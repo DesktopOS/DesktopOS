@@ -12,8 +12,9 @@ using namespace Kernel;
 using namespace Kernel::Memory;
 
 void Test1();
+int test_control(int id, int request, unsigned param1, unsigned param2, unsigned param3);
 
-int main()
+int main(Multiboot info)
 {
 	// Setting up initial console
 	Console console;
@@ -77,10 +78,17 @@ int main()
     console.WriteLine(".");
 	
 	Ob::Initialize();
-	ObjectHandler dev;
-	Ob::CreateDirectory("/Devices", dev);
-	Object floppy("/Devices/Floppy");
-	floppy.Open();
+	
+	ObjectHandler handler;
+	Device::GetObjectHandler(handler);
+	Ob::CreateDirectory("/Devices", handler);
+	Object test("/Devices/Test");
+	test.AssociateHandler(handler);
+	test.Control(DEVICE_REGISTER_DRIVER, 0, 0, 0, &test_control);
+	
+	/*Ob::ChangeDirectory("Devices");
+	Object tst("Test");
+	tst.Write("this is output.");*/
 
 	Process::InitializeScheduler();
 	Process::AddTask(&IdleLoop);
@@ -94,4 +102,18 @@ void Test1()
 {
 	Console* con = Console::CurrentConsole;
 	con->Write("Test1() ");
+}
+
+int test_control(int id, int request, unsigned param1, unsigned param2, unsigned param3)
+{
+	Console* con = Console::CurrentConsole;
+	switch (request)
+	{
+	case DEVICE_REGISTER_DRIVER:
+		con->WriteLine("Test device registered");
+		break;
+	case OB_WRITE:
+		con->Write("Output from Test device: ");
+		con->WriteLine((char*)param1);
+	}
 }

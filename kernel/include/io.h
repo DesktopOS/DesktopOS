@@ -12,6 +12,7 @@
 
 #include <ob.h>
 #define DEVICE_REGISTER_DRIVER 0
+#define DEVICE_UNREGISTER_DRIVER -1
 
 namespace Kernel
 {
@@ -69,7 +70,8 @@ namespace Kernel
 		static void GetObjectHandler(ObjectHandler handler);
 	private:
 		static void open(int id);
-		static void control(int id, int request, unsigned int param1 = 0, unsigned int param2 = 0, unsigned int param3 = 0, unsigned int param4 = 0);
+		static int control(int id, int request, unsigned int param1 = 0, unsigned int param2 = 0, unsigned int param3 = 0, int (*param4)(int, int, unsigned, unsigned, unsigned) = 0);
+		static int defaultHandler(int id, int request, unsigned int param1, unsigned int param2, unsigned int param3);
 	};
 
 	class Console

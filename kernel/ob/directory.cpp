@@ -47,6 +47,17 @@ int Object::Open()
 	return nextId++;
 }
 
+int Object::AssociateHandler(ObjectHandler handler)
+{
+	object[id].open = handler.open;
+	object[id].control = handler.control;
+}
+
+int Object::Write(char* text)
+{
+	return object[id].control(id, OB_WRITE, 0, 0, 0, 0);
+}
+
 int Ob::CreateDirectory(char* path, ObjectHandler handler)
 {
 	char name[256];
@@ -122,6 +133,11 @@ int Ob::ParsePath(char* name, char* buffer)
 	Rtl::CopyString(temp, buffer);
 	return dir;
 }
+
+int Object::Control(int request, unsigned param1, unsigned param2, unsigned param3, int (*param4)(int, int, unsigned, unsigned, unsigned))
+{
+	return object[id].control(id, request, param1, param2, param3, param4);
+}	
 
 void Ob::Initialize()
 {
