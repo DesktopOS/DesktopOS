@@ -68,6 +68,14 @@ void Console::WriteChar(char chr, Color::Color color, BackColor::BackColor backC
 
 void Console::ClearScreen(BackColor::BackColor backColor)
 {
+	x = 0;
+	y = 0;
+	frameBuffer = (unsigned short*)0x000B8000;
+	cursorOffset = 0;
+	consolePort = 0x03D4;
+	CurrentConsole = this;
+	defaultColor = Color::White;
+	defaultBackColor = BackColor::Black;
 	if (backColor == BackColor::Default)
 		backColor = defaultBackColor;
 
@@ -111,11 +119,6 @@ void Console::Write(char* text, Color::Color color, BackColor::BackColor backCol
 	}
 }
 
-void Console::Write(unsigned int text, Color::Color color, BackColor::BackColor backColor)
-{
-	Write(Rtl::UnsignedIntegerToString(text), color, backColor);
-}
-
 void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor backColor)
 {
 	for (int i = 0; ; i++)
@@ -128,9 +131,4 @@ void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor bac
 			return;
 		}
 	}
-}
-
-void Console::WriteLine(unsigned int text, Color::Color color, BackColor::BackColor backColor)
-{
-	WriteLine(Rtl::UnsignedIntegerToString(text), color, backColor);
 }

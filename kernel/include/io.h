@@ -81,9 +81,7 @@ namespace Kernel
 		void ClearScreen(BackColor::BackColor backColor = BackColor::Default);
 		void SetCursorPosition(unsigned short x, unsigned short y);
 		void Write(char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
-		void Write(unsigned int text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void WriteLine(char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
-		void WriteLine(unsigned int text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void WriteChar(char chr, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void SetDefaultColor(Color::Color color);
 		void SetDefaultBackColor(BackColor::BackColor backColor);

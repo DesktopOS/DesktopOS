@@ -19,7 +19,7 @@ unsigned long mmNumFreePages;
 PageDirectory::PageDirectory(unsigned long* address)
 {
 	if (!address)
-		KePanic("Null page directory");
+		Panic("Null page directory");
 	pageDirectory = address;
 }
 

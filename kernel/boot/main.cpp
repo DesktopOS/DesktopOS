@@ -7,12 +7,11 @@
 * Desktop Core Component
 ****************************************/
 
-#include "kernel.h"
+#include <kernel.h>
 using namespace Kernel;
 using namespace Kernel::Memory;
 
 void Test1();
-int test_control(int id, int request, unsigned* param1, unsigned* param2);
 
 int main(Multiboot info)
 {
@@ -78,18 +77,6 @@ int main(Multiboot info)
     console.WriteLine(".");
 	
 	Ob::Initialize();
-	ObjectHandler handler;
-	handler.control = &test_control;
-	Ob::CreateDirectory("/Devices", handler);
-	Object test("/Devicesx/Test");
-	//test.Create();
-	test.AssociateHandler(handler);
-	test.Control(DEVICE_REGISTER_DRIVER);
-	
-	Ob::ChangeDirectory("Devices");
-	Object tst("Test");
-	//tst.Open();
-	tst.Control(DEVICE_REGISTER_DRIVER);
 
 	Process::InitializeScheduler();
 	Process::AddTask(&IdleLoop);
@@ -103,18 +90,4 @@ void Test1()
 {
 	Console* con = Console::CurrentConsole;
 	con->Write("Test1() ");
-}
-
-int test_control(int id, int request, unsigned* param1, unsigned* param2)
-{
-	Console* con = Console::CurrentConsole;
-	switch (request)
-	{
-	case DEVICE_REGISTER_DRIVER:
-		con->WriteLine("Test device registered");
-		break;
-	case OB_WRITE:
-		con->Write("Output from Test device: ");
-		con->WriteLine((char*)param1);
-	}
 }

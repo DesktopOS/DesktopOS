@@ -92,6 +92,13 @@ namespace Kernel
 		InterruptRequest *base;
 	} __attribute__ ((packed)) InterruptTable;
 
+	typedef struct
+	{
+		unsigned eax, ebx, ecx, edx, esp, ebp, esi, edi;
+		unsigned cr0, cr2, cr3;
+		unsigned short cs, ds, es, fs, gs, ss;
+	} Registers;
+
 	enum Ring
 	{
 		Ring0 = 0x8E00, Ring3 = 0xEE00, NotPresent = 0xE00
@@ -101,6 +108,7 @@ namespace Kernel
 	void IoEnableInterrupts();
 	void IoDisableInterrupts();
 	void Reboot();
+	void GetRegisters(Registers*);
 
 	class Interrupts
 	{

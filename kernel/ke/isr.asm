@@ -530,6 +530,7 @@ irq8:
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
 
  pop es
  pop ds
@@ -549,6 +550,7 @@ irq9:
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
 
  pop es
  pop ds
@@ -568,6 +570,7 @@ irq10:
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
 
  pop es
  pop ds
@@ -587,6 +590,7 @@ irq11:
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
 
  pop es
  pop ds
@@ -606,6 +610,7 @@ irq12:
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
 
  pop es
  pop ds
@@ -625,6 +630,7 @@ irq13:
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
 
  pop es
  pop ds
@@ -644,6 +650,7 @@ irq14:
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
 
  pop es
  pop ds
@@ -663,6 +670,7 @@ irq15:
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
 
  pop es
  pop ds
@@ -679,9 +687,6 @@ isr80:
  push es
 
  call isr_syscall
- 
- mov    eax, 0x20
- out    0x20, al
 
  pop es
  pop ds

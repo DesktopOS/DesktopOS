@@ -18,7 +18,7 @@ using namespace Kernel;
 
 extern "C" void isr_divide_error()
 {
-	KePanic("Divide by zero");
+	Panic("Divide by zero");
 }
 
 extern "C" void isr_debug_exceptions()
@@ -33,17 +33,17 @@ extern "C" void isr_breakpoint()
 
 extern "C" void isr_overflow()
 {
-	KePanic("Overflow");
+	Panic("Overflow");
 }
 
 extern "C" void isr_bounds_check()
 {
-	KePanic("Bounds check");
+	Panic("Bounds check");
 }
 
 extern "C" void isr_invalid_opcode()
 {
-	KePanic("Invalid opcode");
+	Panic("Invalid opcode");
 }
 
 extern "C" void isr_coprocessor_not_available()
@@ -53,32 +53,32 @@ extern "C" void isr_coprocessor_not_available()
 
 extern "C" void isr_double_fault()
 {
-	KePanic("Double fault");
+	Panic("Double fault");
 }
 
 extern "C" void isr_coprocessor_segment_overrun()
 {
-	KePanic("Coprocessor segment overrun");
+	Panic("Coprocessor segment overrun");
 }
 
 extern "C" void isr_invalid_tss()
 {
-	KePanic("Invalid TSS");
+	Panic("Invalid TSS");
 }
 
 extern "C" void isr_segment_not_present()
 {
-	KePanic("Segment not present");
+	Panic("Segment not present");
 }
 
 extern "C" void isr_stack_exception()
 {
-	KePanic("Stack exception");
+	Panic("Stack exception");
 }
 
 extern "C" void isr_general_protection_exception()
 {
-	KePanic("General protection exception");
+	Panic("General protection exception");
 }
 
 extern "C" void isr_page_fault(unsigned int error, int address)
@@ -88,7 +88,7 @@ extern "C" void isr_page_fault(unsigned int error, int address)
 
 extern "C" void isr_coprocessor_error()
 {
-	KePanic("Coprocessor error");
+	Panic("Coprocessor error");
 }
 
 extern "C" void isr_system_timer()

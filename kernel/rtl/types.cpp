@@ -10,13 +10,13 @@
 #include <rtl.h>
 using namespace Kernel;
 
-char* Rtl::UnsignedIntegerToString(unsigned int val, unsigned int radix, unsigned int padding, bool prefix)
+void Rtl::ToString(unsigned int val, char* buffer, unsigned int radix, unsigned int padding, bool prefix)
 {
     char *p;                /* pointer to traverse string */
     char *firstdig;         /* pointer to first digit */
     char temp;              /* temp char */
     unsigned digval;        /* value of digit */
-	static char buffer[256];
+	int digits = 0;
     
 	p = buffer;
     firstdig = p;           /* save pointer to first digit */
@@ -33,7 +33,14 @@ char* Rtl::UnsignedIntegerToString(unsigned int val, unsigned int radix, unsigne
             *p++ = (char) (digval - 10 + 'a');  /* a letter */
         else
             *p++ = (char) (digval + '0');       /* a digit */
+		digits++;
     } while (val > 0);
+
+	if (padding && padding > digits)
+	{
+		for (int i=digits; i<padding; i++)
+			*p++ = '0';
+	}
 
 	if (prefix && radix==16)
 	{
@@ -55,6 +62,4 @@ char* Rtl::UnsignedIntegerToString(unsigned int val, unsigned int radix, unsigne
         --p;
         ++firstdig;         /* advance to next two digits */
     } while (firstdig < p); /* repeat until halfway */
-
-	return buffer;
 }

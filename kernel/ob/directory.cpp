@@ -10,6 +10,7 @@
 #include <const.h>
 #include <ob.h>
 #include <rtl.h>
+#include <io.h>
 using namespace Kernel;
 using namespace Kernel::Ob;
 
@@ -27,6 +28,7 @@ Object::Object(char* path, bool action)
 	id = 0;
 	open = 0;
 	control = 0;
+	write = 0;
 	if (action)
 	{
         if (Open() == -5)
@@ -50,6 +52,7 @@ int Object::Create()
 	Rtl::CopyString(name, object[nextId].name);
 	object[nextId].open = open;
 	object[nextId].control = control;
+	object[nextId].write = write;
 	//if (object[nextId].open)
 	//	object[nextId].open(nextId);
 	id = nextId;
@@ -71,11 +74,16 @@ int Object::Open()
 			control = object[n].control;
 			if (!object[n].open)
 			{
-				int prevDir = 0;
+				int prevDir = dir;
 				while (prevDir != 0)
 				{
-
-			return n;
+					if (object[prevDir].open)
+						return object[prevDir].open(n);
+					else
+						prevDir = object[prevDir].parentId;
+				}
+			}
+			return object[n].open(n);
 		}
 	}
 	return STATUS_FILE_NOT_FOUND;
@@ -85,16 +93,30 @@ int Object::AssociateHandler(ObjectHandler handler)
 {
 	open = handler.open;
 	control = handler.control;
+	write = handler.write;
 	if (id)
 	{
 		object[id].open = open;
 		object[id].control = control;
+		object[id].write = write;
 	}
 }
 
 int Object::Write(char* text)
 {
-	return object[id].control(id, OB_WRITE, 0, 0);
+	if (!object[id].write)
+	{
+
+		int prevDir = object[id].parentId;
+		while (prevDir != 0)
+		{
+			if (object[prevDir].write)
+				return object[prevDir].write(id, text);
+			else
+				prevDir = object[prevDir].parentId;
+		}
+	}
+	return object[id].write(id, text);
 }
 
 int Ob::CreateDirectory(char* path, ObjectHandler handler)
@@ -112,6 +134,8 @@ int Ob::CreateDirectory(char* path, ObjectHandler handler)
 	object[nextId].parentId = dir;
 	Rtl::CopyString(name, object[nextId].name);
 	object[nextId].open = handler.open;
+	object[nextId].control = handler.control;
+	object[nextId].write = handler.write;
 	return nextId++;
 }
 
@@ -180,10 +204,13 @@ int Ob::ParsePath(char* name, char* buffer)
 	return dir;
 }
 
-int Object::Control(int request, unsigned* param1, unsigned* param2)
+int Object::Control(int request, ...)
 {
-	if (object[id].control)
-		return object[id].control(id, request, param1, param2);
+	va_list args;
+	va_start(args, request);
+	va_end(args);
+	//if (object[id].control)
+	//	return object[id].control(id, request, param1, param2);
 }	
 
 void Ob::Initialize()
@@ -191,5 +218,8 @@ void Ob::Initialize()
 	nextId = 0;
 	currentDirectory = 0;
 	ObjectHandler handler;
+	handler.open = 0;
+	handler.control = 0;
+	handler.write = 0;
 	CreateDirectory("/", handler);
 }
