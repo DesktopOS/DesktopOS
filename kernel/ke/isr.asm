@@ -480,8 +480,6 @@ irq6:
  push fs
  push ds
  push es
- 
- jmp irq6
 
  call FloppyDone
  

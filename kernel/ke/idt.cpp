@@ -36,13 +36,13 @@ Interrupts::Interrupts()
 void Interrupts::InitPIC()
 {
 	Port* p = (Port*)Ob::Open("/Devices/Port");
-	unsigned char a1, a2;
+	/*unsigned char a1, a2;
 	a1=p->Read(0x21);
-    a2=p->Read(0xA1);
+    a2=p->Read(0xA1);*/
 
     p->Write(0x20, 0x11);
     p->Wait();
-    p->Write(0x20, 0x11);
+	p->Write(0xA0, 0x11);
     p->Wait();
     p->Write(0x21, 0x20);
     p->Wait();
@@ -57,8 +57,8 @@ void Interrupts::InitPIC()
     p->Wait();
     p->Write(0xA1, 0x01);
     p->Wait();
-	p->Write(0x21, a1);
-    p->Write(0xA1, a2);
+	p->Write(0x21, 0);
+    p->Write(0xA1, 0);
 }
 
 void Interrupts::AddInterrupt(int number, void(*handler)(), Ring ring)

@@ -13,6 +13,7 @@
 #include <ps.h>
 #include <mm.h>
 #include <ke.h>
+#include <rtl.h>
 using namespace Kernel;
 
 volatile bool ioDone;
@@ -23,6 +24,8 @@ Port* p;
 
 void FloppyDone()
 {
+	Console* c = (Console*)Ob::Open("/Devices/Console");
+	c->WriteLine("ioDone");
 	ioDone = true;
 }
 
@@ -30,18 +33,25 @@ Floppy::Floppy(char* name)
 : Device(name)
 {
 	p = (Port*)Ob::Open("/Devices/Port");
-	dma = (void*)0xC0001000;
+	dma = (void*)0xC0010000;
 	new Thread(&TimerHandler);
 	Reset();
+	Send(0x10);
+	Get();
 }
 
 void Floppy::TimerHandler()
 {
+	char buf[32];
+	Console* c = (Console*)Ob::Open("/Devices/Console");
 	while (true)
 	{
-		Process::Sleep(18);
+		Process::Sleep(20);
 		if (tmout)
 			--tmout;
+		/*Runtime::ToString(tmout, buf);
+		Runtime::ConcatenateString(buf, " ");
+		c->Write(buf);*/
 		if (mtick > 0)
 			--mtick;
 		else if (!mtick && motor)
@@ -54,25 +64,25 @@ void Floppy::TimerHandler()
 
 void Floppy::Reset()
 {
-	p->Write(0x3f2,0);
 	mtick = 0;
 	motor = false;
+	ioDone = false;
 
-	p->Write(0x3f4,0);
+	p->Write(0x3f2,0);
 	p->Write(0x3f2,0x0c);
-	ioDone = true;
-	Wait(true);
+	while ((p->Read(0x3f4) & 0x80) == 0);
 
 	Send(0x03);
 	Send(0xdf);
 	Send(0x02);
-	Seek(1);
 	Recalibrate();
+	fdc_track = 0;
 	dchange = false;
 }
 
 bool Floppy::Wait(bool sense)
 {
+	Console* c = (Console*)Ob::Open("/Devices/Console");
 	tmout = 18;
 	while (!ioDone && tmout);
    
@@ -90,8 +100,9 @@ bool Floppy::Wait(bool sense)
    
 	if (!tmout)
 	{
+		c->WriteLine("WAIT");
 		if (p->Read(0x3f7) & 0x80)
-		dchange = true;      
+			dchange = true;      
 		return false;
 	}
 	else
@@ -132,6 +143,7 @@ int Floppy::Get()
 
 bool Floppy::Seek(int track)
 {
+	Console* c = (Console*)Ob::Open("/Devices/Console");
 	if (fdc_track == track)
 		return true;
 	MotorOn();
@@ -139,11 +151,12 @@ bool Floppy::Seek(int track)
 	Send(0x0f);
 	Send(0);
 	Send(track);
-
+	c->WriteLine("Seek:!Wait(true)");
 	if (!Wait(true))
 		return false;
 	Process::Sleep(15);
 	MotorOff();
+	c->WriteLine("Seek:MotorOff");
 	   
 	if ((sr0 != 0x20) || (fdc_track != track))
 		return false;
@@ -153,8 +166,10 @@ bool Floppy::Seek(int track)
 
 void Floppy::MotorOn()
 {
+	Console* c = (Console*)Ob::Open("/Devices/Console");
 	if (!motor)
 	{
+		c->WriteLine("Turning motor on");
 		mtick = -1;
 		p->Write(0x3f2, 0x1c);
 		Process::Sleep(500);
@@ -171,9 +186,11 @@ void Floppy::MotorOff()
 void Floppy::Recalibrate()
 {
 	MotorOn();
+	Send(0x0f);
+	Send(0);
+	Send(1);
 	Send(0x07);
 	Send(0);
-	Wait(true);
 	MotorOff();
 }
 
