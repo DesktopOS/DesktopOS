@@ -84,7 +84,8 @@ namespace Kernel
 		public:
 			Segments();
 			void LoadGlobalDescriptorTable();
-			static GlobalDescriptorTable gdt[256];
+		private:
+			GlobalDescriptorTable gdt[256];
 		};
 	}
 }

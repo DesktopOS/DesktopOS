@@ -76,12 +76,12 @@ void Interrupts::AddInterrupt(int number, void(*handler)(), Ring ring)
 	request[number].high_offset = (offset >> 16);
 }
 
-void Interrupts::EnableInterrupts()
+void Kernel::IoEnableInterrupts()
 {
 	asm("sti");
 }
 
-void Interrupts::DisableInterrupts()
+void Kernel::IoDisableInterrupts()
 {
 	asm("cli");
 }

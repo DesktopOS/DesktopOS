@@ -20,6 +20,7 @@ int main()
 	console.WriteLine("\nEnabling Paging... ");
 	Segments gdt;
 	gdt.LoadGlobalDescriptorTable();
+	console.WriteLine("\nGDT initialized.");
 	Physical::InitializeFreePages();
 	console.WriteLine("Free Physical Page list initialized");
 	// Map the first 4 MB of memory
@@ -76,13 +77,13 @@ int main()
 	intr.AddInterrupt(47, &irq15, Ring0);
 	intr.AddInterrupt(80, &isr80, Ring0);
 	intr.LoadInterruptTable();
-	Interrupts::EnableInterrupts();
+	IoEnableInterrupts();
 	console.WriteLine("DONE");
 
-	panic("Kernel mode panic");
+	KePanic("Kernel mode panic");
 
 	// boot.asm will halt the CPU after this function returns
 	console.WriteLine("\nCPU halted.");
-	Interrupts::DisableInterrupts();
-	idle();
+	IoDisableInterrupts();
+	KeIdleLoop();
 }

@@ -11,7 +11,7 @@
 #include "debug.h"
 using namespace Kernel;
 
-void Kernel::DisplayRegisterDump()
+void Kernel::KeDisplayRegisterDump()
 {
 	Console* console;
 	console = Console::CurrentConsole;
@@ -49,7 +49,7 @@ void Kernel::DisplayRegisterDump()
 	console->Write(num);*/
 }
 
-void Kernel::DisplayStackTrace()
+void Kernel::KeDisplayStackTrace()
 {
 	Console* console;
 	console = Console::CurrentConsole;

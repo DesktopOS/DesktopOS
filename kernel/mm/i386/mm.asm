@@ -36,7 +36,6 @@ write_cr3:
 load_segments:
 	push eax
 	mov eax, 16
-	mov cs, ax
 	mov ds, ax
 	mov es, ax
 	mov fs, ax

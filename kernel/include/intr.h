@@ -97,7 +97,9 @@ namespace Kernel
 		Ring0 = 0x8E00, Ring3 = 0xEE00, NotPresent = 0xE00
 	};
 
-	void idle(void);
+	void KeIdleLoop();
+	void IoEnableInterrupts();
+	void IoDisableInterrupts();
 
 	class Interrupts
 	{
@@ -106,8 +108,6 @@ namespace Kernel
 		void AddInterrupt(int number, void (*handler)(), Ring ring);
 		void LoadInterruptTable();
 		void InitPIC();
-		static void EnableInterrupts();
-		static void DisableInterrupts();
 	private:
 		static InterruptTable table;
 		static InterruptRequest request[256];

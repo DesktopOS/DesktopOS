@@ -10,8 +10,6 @@
 #ifndef BOOT_H_131A37A
 #define BOOT_H_131A37A
 
-#include "io.h"
-
 namespace Kernel
 {
 	int main();

@@ -1,13 +1,13 @@
 [BITS 32]
 [global start]
 [extern main]
-[extern _main]
+[extern ExInitialize]
 [extern _atexit]
 
 start:
   mov esp, 0x00101000
   push ebx
-  call _main
+  call ExInitialize
   call main
   call _atexit
   cli

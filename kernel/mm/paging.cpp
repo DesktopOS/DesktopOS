@@ -14,7 +14,7 @@ using namespace Kernel::Memory;
 PageDirectory::PageDirectory(unsigned long* address)
 {
 	if (!address)
-		panic("Null page directory");
+		KePanic("Null page directory");
 	pageDirectory = address;
 }
 

@@ -8,9 +8,10 @@
 ****************************************/
 
 #include "mm.h"
+#include <io.h>
 using namespace Kernel::Memory;
 
-GlobalDescriptorTable gdt[256];
+//GlobalDescriptorTable gdt[256];
 
 Segments::Segments()
 {
@@ -35,4 +36,6 @@ Segments::Segments()
 	data.limit = 0xFFFF;
 	data.settings = 0xCF92;
 	gdt[2] = data;
+	Console* console = Console::CurrentConsole;
+	console->WriteLine((int)&gdt);
 }

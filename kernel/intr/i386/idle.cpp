@@ -10,7 +10,7 @@
 #include "intr.h"
 using namespace Kernel;
 
-void Kernel::idle()
+void Kernel::KeIdleLoop()
 {
 	asm("hlt");
 }

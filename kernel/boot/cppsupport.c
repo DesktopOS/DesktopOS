@@ -1,4 +1,4 @@
-void _main()
+void ExInitialize()
 {
     //Walk and call the constructors in the ctor_list
     

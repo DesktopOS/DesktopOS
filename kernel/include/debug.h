@@ -12,9 +12,9 @@
 
 namespace Kernel
 {
-	void panic(char* message);
-	void DisplayRegisterDump(void);
-	void DisplayStackTrace(void);
+	void KePanic(char* message);
+	void KeDisplayRegisterDump(void);
+	void KeDisplayStackTrace(void);
 }
 
 #endif
