@@ -167,3 +167,8 @@ void* Kernel::Memory::Allocate(unsigned long size)
 {
 	return malloc(size);
 }
+
+void Kernel::Memory::Free(void* ptr)
+{
+	free(ptr);
+}

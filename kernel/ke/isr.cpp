@@ -7,13 +7,13 @@
 * Desktop Core Component
 ****************************************/
 
-#include <ke.h>
 #include "debug.h"
 #include "io.h"
 #include "mm.h"
 #include <rtl.h>
 #include <ps.h>
 #include <ke.h>
+#include <ob.h>
 using namespace Kernel;
 
 extern "C" void isr_divide_error()
@@ -93,8 +93,8 @@ extern "C" void isr_coprocessor_error()
 
 extern "C" void isr_keyboard()
 {
-	static Port keyb(0x60);
-	keyb.Read();
+	static Port* p = (Port*)Ob::Open("/Devices/Port");
+	p->Read(0x60);
 	Reboot();
 }
 

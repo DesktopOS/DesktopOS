@@ -10,20 +10,23 @@
 #include <kernel.h>
 using namespace Kernel;
 
-void Lights();
+//void Lights();
 
 void Kernel::SystemInit()
 {
-	Console::CurrentConsole->WriteLine(" done!\n\nLoading complete. Press any key to reboot.");
-	new Thread(&Lights);
+	new Floppy("/Devices/Floppy");
+	Console* console = (Console*)Ob::Open("/Devices/Console");
+	console->WriteLine(" done!\n\nLoading complete. Press any key to reboot.");
+	
+	/*new Thread(&Lights);
 	while (1)
 	{
 		Process::Sleep(100);
 		Console::CurrentConsole->Write("*");
-	}
+	}*/
 }
 
-void Lights()
+/*void Lights()
 {
 	bool left = true, alt = false;
 	int count = 0;
@@ -75,4 +78,4 @@ void Lights()
 		alt = !alt;
 		Process::Sleep(70);
 	}
-}
+}*/

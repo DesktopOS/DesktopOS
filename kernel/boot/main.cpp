@@ -12,22 +12,32 @@ using namespace Kernel;
 
 int main(Multiboot* info)
 {
-	// Setting up initial console
-	Console console;
-	console.WriteLine("Desktop Operating System");
-	console.WriteLine("Copyright (C) 2003-2005 Andrew Harper");
-	console.WriteLine("Version 1.0 Alpha\n");
-	console.Write("Loading");
-
+	// Get the amount of physical memory in the system from the bootloader,
+	// then set up the list of free physical and virtual pages.
 	info->mem_upper = info->mem_upper / 1024 * 4096 / 4096;
 	Memory::InitializeFreePages(info->mem_upper);
 	Memory::InitializePageTables();
 
-	Port p(0x43);
-	p.Write(0x36);
-	p.SetPort(0x40);
-	p.Write(11931 & 0xFF);
-	p.Write(11931 >> 8);
+	// Set up the object manager, and create a few initial directories. 
+	Ob::Initialize();
+	new Object("/Timers");
+	new Object("/Processes");
+	new Object("/Processes/System");
+	new Object("/Devices");
+
+	// Set the timer to fire once every 10 ms. This will be used for timers, as
+	// well as for multitasking.
+	Port* p = new Port("/Devices/Port");
+	p->Write(0x43, 0x36);
+	p->Write(0x40, 11931 & 0xFF);
+	p->Write(0x40, 11931 >> 8);
+	
+	// Setting up initial console
+	Console* console = new Console("/Devices/Console");
+	console->WriteLine("Desktop Operating System");
+	console->WriteLine("Copyright (C) 2003-2005 Andrew Harper");
+	console->WriteLine("Version 1.0 Alpha\n");
+	console->Write("Loading");
 
 	// First, some interrupt handlers will be added. Then, we will load the
 	// Interrupt Descriptor Table and enable interrupts.
@@ -66,13 +76,7 @@ int main(Multiboot* info)
 	intr.AddInterrupt(80, &isr80, Ring0);
 	intr.LoadInterruptTable();
 	IoEnableInterrupts();
-    console.Write(".");
-
-	Ob::Initialize();
-	new Object("/Timers");
-	new Object("/Processes");
-	new Object("/Processes/System");
-	Console::CurrentConsole->Write(".");
+    console->Write(".");
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.
@@ -81,7 +85,7 @@ int main(Multiboot* info)
 	new Thread(&SystemInit);
 	intr.AddInterrupt(32, &irq0, Ring0);
 
-	// Now we have a kernel thread (Idle loop), and it's running. Our work here is
-	// done. Just loop until the timer interrupt fires for the first time.
+	// Now that there are kernel threads running, our work here is done. Just
+	// loop until the timer interrupt fires for the first time.
 	while (true);
 }

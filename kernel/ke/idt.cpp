@@ -8,7 +8,8 @@
 ****************************************/
 
 #include <ke.h>
-#include "io.h"
+#include <ob.h>
+#include <io.h>
 using namespace Kernel;
 
 InterruptRequest Interrupts::request[256];
@@ -34,35 +35,30 @@ Interrupts::Interrupts()
 
 void Interrupts::InitPIC()
 {
-	Port pic1(0x21);
-	Port pic2(0xA1);
-	Port pic1a(0x20);
-	Port pic2a(0xA0);
+	Port* p = (Port*)Ob::Open("/Devices/Port");
 	unsigned char a1, a2;
+	a1=p->Read(0x21);
+    a2=p->Read(0xA1);
 
-	a1=pic1.Read();
-    a2=pic2.Read();
+    p->Write(0x20, 0x11);
+    p->Wait();
+    p->Write(0x20, 0x11);
+    p->Wait();
+    p->Write(0x21, 0x20);
+    p->Wait();
+    p->Write(0xA1, 0x28);
+    p->Wait();
+    p->Write(0x21, 0x4);
+    p->Wait();
+    p->Write(0xA1, 0x2);
+    p->Wait();
 
-    pic1a.Write(0x10+0x01);
-    Io::WaitPort();
-    pic2a.Write(0x10+0x01);
-    Io::WaitPort();
-    pic1.Write(0x20);
-    Io::WaitPort();
-    pic2.Write(0x28);
-    Io::WaitPort();
-    pic1.Write(4);
-    Io::WaitPort();
-    pic2.Write(2);
-    Io::WaitPort();
-
-	pic1.Write(0x01);
-    Io::WaitPort();
-    pic2.Write(0x01);
-    Io::WaitPort();
-
-    pic1.Write(a1);
-    pic2.Write(a2);
+	p->Write(0x21, 0x01);
+    p->Wait();
+    p->Write(0xA1, 0x01);
+    p->Wait();
+	p->Write(0x21, a1);
+    p->Write(0xA1, a2);
 }
 
 void Interrupts::AddInterrupt(int number, void(*handler)(), Ring ring)

@@ -62,6 +62,7 @@ namespace Kernel
 		unsigned* AllocatePhysicalPage();
 		unsigned* AllocateVirtualPage(int pages = 999, Access rw = ReadWrite);
 		void* Allocate(unsigned long size);
+		void Free(void*);
 
 		/*class PageDirectory
 		{

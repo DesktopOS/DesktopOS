@@ -472,7 +472,8 @@ irq5:
  pop gs
  popa
  iret
- 
+
+[extern FloppyDone]
 irq6:
  pusha
  push gs
@@ -480,7 +481,7 @@ irq6:
  push ds
  push es
 
- call isr_floppy_disk_drive
+ call FloppyDone
  
  mov    eax, 0x20
  out    0x20, al

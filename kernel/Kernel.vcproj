@@ -176,6 +176,9 @@
 				RelativePath=".\rtl\string.cpp">
 			</File>
 			<File
+				RelativePath=".\ps\thread.cpp">
+			</File>
+			<File
 				RelativePath=".\ps\timer.cpp">
 			</File>
 			<File

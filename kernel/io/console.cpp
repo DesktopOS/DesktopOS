@@ -10,26 +10,19 @@
 #include <io.h>
 #include <rtl.h>
 using namespace Kernel;
-using namespace Kernel::Io;
-
-Console* Kernel::Console::CurrentConsole;
 
 void Console::SetCursorPosition(unsigned short x, unsigned short y)
 {
-	Port con(consolePort);
-	Port con2(consolePort + 1);
-
+	Port* p = (Port*)Ob::Open("/Devices/Port");
 	this->x = x;
 	this->y = y;
-	cursorOffset = y * 80 + x;
+	unsigned char first = (y * 80 + x) >> 8;
+	unsigned char second = y * 80 + x;
 
-	unsigned char first = cursorOffset >> 8;
-	unsigned char second = cursorOffset;
-
-	con.Write(14);
-	con2.Write(first);
-	con.Write(15);
-	con2.Write(second);
+	p->Write(0x03D4, 14);
+	p->Write(0x03D5, first);
+	p->Write(0x03D4, 15);
+	p->Write(0x03D5, second);
 }
 
 void Console::WriteChar(char chr, Color::Color color, BackColor::BackColor backColor)
@@ -41,7 +34,7 @@ void Console::WriteChar(char chr, Color::Color color, BackColor::BackColor backC
 	if (color == Color::Default)
 		color = defaultColor;
 	
-	pChar = frameBuffer + cursorOffset;
+	pChar = frameBuffer + (y * 80 + x);
 	switch (chr)
 	{
 		case '\n':
@@ -79,14 +72,12 @@ void Console::ClearScreen(BackColor::BackColor backColor)
 	SetCursorPosition(0, 0);
 }
 
-Console::Console()
+Console::Console(char* name)
+: Device(name)
 {
 	x = 0;
 	y = 0;
 	frameBuffer = (unsigned short*)0xC00B8000;
-	cursorOffset = 0;
-	consolePort = 0x03D4;
-	CurrentConsole = this;
 	defaultColor = Color::White;
 	defaultBackColor = BackColor::Black;
 	ClearScreen();

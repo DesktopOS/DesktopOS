@@ -13,6 +13,6 @@ using namespace Kernel;
 
 void Kernel::Reboot()
 {
-	Port keyb(0x64);
-	keyb.Write(0xFE);
+	Port* p = (Port*)Ob::Open("/Devices/Port");
+	p->Write(0x64, 0xFE);
 }

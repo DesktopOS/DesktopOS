@@ -11,8 +11,8 @@
 #define IO_H_131A37A
 
 #include <ob.h>
-#define DEVICE_REGISTER_DRIVER 0
-#define DEVICE_UNREGISTER_DRIVER -1
+
+extern "C" void FloppyDone();
 
 namespace Kernel
 {
@@ -64,20 +64,49 @@ namespace Kernel
 		};
 	}
 	
-	/*class Device : Object
+	class Device : public Object
 	{
 	public:
-		static void GetObjectHandler(ObjectHandler handler);
-	private:
-		static void open(int id);
-		static int control(int id, int request, unsigned int param1 = 0, unsigned int param2 = 0, unsigned int param3 = 0, int (*param4)(int, int, unsigned, unsigned, unsigned) = 0);
-		static int defaultHandler(int id, int request, unsigned int param1, unsigned int param2, unsigned int param3);
-	};*/
+		Device(char*);
+	};
 
-	class Console
+	class Port : public Device
 	{
 	public:
-		Console();
+		Port(char*);
+		void Write(unsigned char, unsigned char val);
+		unsigned char Read(unsigned char);
+		void Wait();
+	};
+
+	class Floppy : public Device
+	{
+	public:
+		Floppy(char*);
+		void Reset();
+		bool Wait(bool);
+		int Get();
+		void Send(int);
+		bool Seek(int);
+		void MotorOn();
+		void MotorOff();
+		void Recalibrate();
+	private:
+		bool dchange;
+		bool motor;
+		int mtick;
+		int tmout;
+		unsigned char status[7];
+		unsigned char statsz;
+		unsigned char sr0;
+		unsigned char fdc_track;
+		Port* p;
+	};
+
+	class Console : public Device
+	{
+	public:
+		Console(char*);
 		void ClearScreen(BackColor::BackColor backColor = BackColor::Default);
 		void SetCursorPosition(unsigned short x, unsigned short y);
 		void Write(char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
@@ -89,30 +118,12 @@ namespace Kernel
 		void SetDefaultBackColor(BackColor::BackColor backColor);
 		static Console* CurrentConsole;
 	private:
-		unsigned short* frameBuffer;
 		unsigned short x;
 		unsigned short y;
-		unsigned short cursorOffset;
-		unsigned short consolePort;
+		unsigned short* frameBuffer;
 		Color::Color defaultColor;
 		BackColor::BackColor defaultBackColor;
 	};
-	
-	class Port
-	{
-	public:
-		Port(unsigned char port);
-		void Write(unsigned char val);
-		unsigned char Read();
-		void SetPort(unsigned char port);
-	private:
-		unsigned char port;
-	};
-
-	namespace Io
-	{
-		void WaitPort();
-	}
 }
 
 #endif

@@ -36,6 +36,8 @@ namespace Kernel
 		Thread(void(*address)(), Process::Priority priority = Process::MEDIUM);
 		Status Create();
 		Status SetState(Process::State state);
+		Status Suspend();
+		Status Resume();
 
 		unsigned stack;
 		void (*start)();
