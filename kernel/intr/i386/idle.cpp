@@ -11,10 +11,8 @@
 #include <io.h>
 using namespace Kernel;
 
-void Kernel::KeIdleLoop()
+void Kernel::IdleLoop()
 {
-	Console* con = Console::CurrentConsole;
-	con->Write("KeIdleLoop() ");
 	while (true)
 		asm("hlt");
 }

@@ -97,7 +97,7 @@ namespace Kernel
 		Ring0 = 0x8E00, Ring3 = 0xEE00, NotPresent = 0xE00
 	};
 
-	void KeIdleLoop();
+	void IdleLoop();
 	void IoEnableInterrupts();
 	void IoDisableInterrupts();
 

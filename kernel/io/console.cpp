@@ -11,7 +11,6 @@
 #include <rtl.h>
 using namespace Kernel;
 using namespace Kernel::Io;
-using namespace Kernel::Rtl;
 
 Console* Kernel::Console::CurrentConsole;
 
@@ -114,7 +113,7 @@ void Console::Write(char* text, Color::Color color, BackColor::BackColor backCol
 
 void Console::Write(unsigned int text, Color::Color color, BackColor::BackColor backColor)
 {
-	Write(UnsignedIntegerToString(text), color, backColor);
+	Write(Rtl::UnsignedIntegerToString(text), color, backColor);
 }
 
 void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor backColor)
@@ -133,5 +132,5 @@ void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor bac
 
 void Console::WriteLine(unsigned int text, Color::Color color, BackColor::BackColor backColor)
 {
-	WriteLine(UnsignedIntegerToString(text), color, backColor);
+	WriteLine(Rtl::UnsignedIntegerToString(text), color, backColor);
 }

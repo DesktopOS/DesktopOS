@@ -13,10 +13,8 @@
 #include "mm.h"
 #include <rtl.h>
 #include <ps.h>
-using namespace Kernel::Memory;
+#include <ke.h>
 using namespace Kernel;
-
-Io::Port keyb(0x60);
 
 extern "C" void isr_divide_error()
 {
@@ -85,7 +83,7 @@ extern "C" void isr_general_protection_exception()
 
 extern "C" void isr_page_fault(unsigned int error, int address)
 {
-	PageFault(error);
+	Memory::PageFault(error);
 }
 
 extern "C" void isr_coprocessor_error()
@@ -100,8 +98,9 @@ extern "C" void isr_system_timer()
 
 extern "C" void isr_keyboard()
 {
-	keyb.Read(0x60);
-	Restart();
+	static Port keyb(0x60);
+	keyb.Read();
+	Reboot();
 }
 
 extern "C" void isr_irq2()

@@ -90,6 +90,7 @@ namespace Kernel
 		Port(unsigned char port);
 		void Write(unsigned char val);
 		unsigned char Read();
+		void SetPort(unsigned char port);
 	private:
 		unsigned char port;
 	};

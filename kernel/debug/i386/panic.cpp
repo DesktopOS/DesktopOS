@@ -30,7 +30,7 @@ void Kernel::KeDisplayRegisterDump()
 	asm ("movw %%es,%0": "=r"(es));
 	asm ("movw %fs,%0": "=r"(fs));
 	asm ("movw %gs,%0": "=r"(gs));
-	asm ("movw %ss,%0": "=r"(ss));*/
+	asm ("movw %ss,%0": "=r"(ss));
 
 	Registers reg;
 	get_registers(reg);
@@ -76,12 +76,12 @@ void Kernel::KeDisplayRegisterDump()
 	console->Write(num);
 	console->Write("           ss: ");
 	num.SetNumber(reg.ss);
-	console->WriteLine(num);
+	console->WriteLine(num);*/
 }
 
 void Kernel::KeDisplayStackTrace()
 {
-	Console* console;
+	/*Console* console;
 	console = Console::CurrentConsole;
 	Integer num(0, 16);
 	unsigned long stack;
@@ -97,5 +97,5 @@ void Kernel::KeDisplayStackTrace()
 		num.SetNumber(stack);
 		console->WriteLine(num);
 		reg.esp += 4;
-	}
+	}*/
 }

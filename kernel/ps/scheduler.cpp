@@ -15,7 +15,7 @@ using namespace Kernel;
 using namespace Kernel::Process;
 
 ProcessInfo tasks[32];
-int nextTask, numTasks, nextId;
+int nextTask, numTasks, psNextId;
 
 void Process::RunNextTask()
 {
@@ -42,12 +42,12 @@ void Process::RunNextTask()
 		"iret\n"
 		:
 		: "m"(tasks[nextTask]));*/
-	asm volatile("ljmp %0": :"m"(tasks[nextTask].eip));
+	//asm volatile("ljmp %0": :"m"(tasks[nextTask].eip));
 }
 
 void Process::InitializeScheduler()
 {
-	nextTask = numTasks = nextId = 0;
+	nextTask = numTasks = psNextId = 0;
 }
 
 void Process::AddTask(void (*address)())
@@ -56,6 +56,6 @@ void Process::AddTask(void (*address)())
 	tasks[nextTask].esp = (unsigned long)MmAllocatePage;
 	tasks[nextTask].eip = (unsigned long)address;
 	tasks[nextTask].eflags = 0x200;
-	tasks[nextTask++].id = nextId++;
+	tasks[nextTask++].id = psNextId++;
 	numTasks++;
 }

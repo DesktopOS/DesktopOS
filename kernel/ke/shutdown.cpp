@@ -11,8 +11,8 @@
 #include <io.h>
 using namespace Kernel;
 
-void Restart()
+void Kernel::Reboot()
 {
-	Io::Port keyb(0x64);
+	Port keyb(0x64);
 	keyb.Write(0xFE);
 }

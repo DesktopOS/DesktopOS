@@ -36,31 +36,33 @@ void Interrupts::InitPIC()
 {
 	Port pic1(0x21);
 	Port pic2(0xA1);
+	Port pic1a(0x20);
+	Port pic2a(0xA0);
 	unsigned char a1, a2;
 
 	a1=pic1.Read();
     a2=pic2.Read();
 
-    io.WritePort(0x20, 0x10+0x01);
-    io.Wait();
-    io.WritePort(0xA0, 0x10+0x01);
-    io.Wait();
-    io.WritePort(0x21, 0x20);
-    io.Wait();
-    io.WritePort(0xA1, 0x28);
-    io.Wait();
-    io.WritePort(0x21, 4);
-    io.Wait();
-    io.WritePort(0xA1, 2);
-    io.Wait();
+    pic1a.Write(0x10+0x01);
+    Io::WaitPort();
+    pic2a.Write(0x10+0x01);
+    Io::WaitPort();
+    pic1.Write(0x20);
+    Io::WaitPort();
+    pic2.Write(0x28);
+    Io::WaitPort();
+    pic1.Write(4);
+    Io::WaitPort();
+    pic2.Write(2);
+    Io::WaitPort();
 
-	io.WritePort(0x21, 0x01);
-    io.Wait();
-    io.WritePort(0xA1, 0x01);
-    io.Wait();
+	pic1.Write(0x01);
+    Io::WaitPort();
+    pic2.Write(0x01);
+    Io::WaitPort();
 
-    io.WritePort(0x21, a1);
-    io.WritePort(0xA1, a2);
+    pic1.Write(a1);
+    pic2.Write(a2);
 }
 
 void Interrupts::AddInterrupt(int number, void(*handler)(), Ring ring)

@@ -15,6 +15,8 @@ namespace Kernel
 	namespace Rtl
 	{
 		char* UnsignedIntegerToString(unsigned int number, unsigned int radix=10, unsigned int padding=0, bool prefix=true);
+		void CopyString(char* src, char* dest);
+		bool CompareString(char* str1, char* str2);
 	}
 }
 

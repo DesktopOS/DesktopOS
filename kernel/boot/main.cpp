@@ -74,13 +74,20 @@ int main()
 	intr.AddInterrupt(80, &isr80, Ring0);
 	intr.LoadInterruptTable();
 	IoEnableInterrupts();
-    console.Write(".");
+    console.WriteLine(".");
+	
+	Ob::Initialize();
+	ObjectHandler dev;
+	Ob::CreateDirectory("/Devices", dev);
+	Object floppy("/Devices/Floppy");
+	floppy.Open();
 
 	Process::InitializeScheduler();
-	Process::AddTask(&KeIdleLoop);
+	Process::AddTask(&IdleLoop);
 	intr.AddInterrupt(32, &irq0, Ring0);
 	Process::AddTask(&Test1);
-	for (;;);
+	console.WriteLine("\nLoading complete. Press any key to reboot.");
+	IdleLoop();
 }
 
 void Test1()

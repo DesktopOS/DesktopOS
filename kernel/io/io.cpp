@@ -28,7 +28,12 @@ unsigned char Port::Read()
 	return _v;
 }
 
-void WaitPort()
+void Io::WaitPort()
 {
 	__asm__ ("jmp 1f\n 1:\tjmp 1f\n 1:");
+}
+
+void Port::SetPort(unsigned char port)
+{
+	this->port = port;
 }
