@@ -18,8 +18,6 @@ unsigned long mmNumFreePages;
 
 PageDirectory::PageDirectory(unsigned long* address)
 {
-	if (!address)
-		Panic("Null page directory");
 	pageDirectory = address;
 }
 
@@ -102,6 +100,8 @@ void Kernel::Memory::PageFault(unsigned int error)
 {
 	unsigned long* address = read_cr2();
 	PageDirectory pageDir(read_cr3());
+	/*if (!address)
+		Panic("Null pointer exception");*/
 	if (!pageDir.GetPageTable(address))
 	{
 		PageTable pageTable(MmAllocatePage());
@@ -116,7 +116,7 @@ void Kernel::Memory::PageFault(unsigned int error)
 	}
 }
 
-void Kernel::MmInitializeFreePages()
+void Kernel::Memory::InitializeFreePages(unsigned memory)
 {
 	mmNumFreePages = 0;
 	for (int i = 0x300000; i < 0x3FF000; i += 4096)

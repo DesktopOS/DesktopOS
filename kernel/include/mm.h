@@ -12,7 +12,6 @@
 
 namespace Kernel
 {
-	void MmInitializeFreePages();
 	unsigned long* MmAllocatePage();
 
 	namespace Memory
@@ -39,6 +38,7 @@ namespace Kernel
 		extern "C" void write_cr3(unsigned long*);
 		extern "C" void load_segments();
 
+		void InitializeFreePages(unsigned);
 		void StartPaging(unsigned long* directory);
 		void PageFault(unsigned int error);
 
@@ -49,7 +49,7 @@ namespace Kernel
 
 		enum ReadWrite
 		{
-			Both = 2
+			Both = 2, Neither = 0
 		};
 
 		enum IsPresent

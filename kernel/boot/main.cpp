@@ -13,7 +13,7 @@ using namespace Kernel::Memory;
 
 void Test1();
 
-int main(Multiboot info)
+int main(Multiboot* info)
 {
 	// Setting up initial console
 	Console console;
@@ -24,10 +24,11 @@ int main(Multiboot info)
 
 	Segments gdt;
 	gdt.LoadGlobalDescriptorTable();
-	MmInitializeFreePages();
+	InitializeFreePages(info->mem_upper);
 	// Map the first 4 MB of memory
 	PageTable pageTable(MmAllocatePage());
 	pageTable.MapMemory(0, 4);
+	pageTable.SetEntry(0, 0, Supervisor, Neither, No);
 
 	// Add this to the page directory. If we don't have at least one active page
 	// table in the page directory, the kernel will panic!

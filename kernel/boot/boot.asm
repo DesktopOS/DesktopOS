@@ -5,8 +5,9 @@
 [extern _atexit]
 
 start:
-  mov esp, 0x00100000
+  mov esp, 0x00200000
   push ebx
+  call ExInitialize
   call main
   call _atexit
   cli

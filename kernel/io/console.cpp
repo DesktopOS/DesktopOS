@@ -68,14 +68,6 @@ void Console::WriteChar(char chr, Color::Color color, BackColor::BackColor backC
 
 void Console::ClearScreen(BackColor::BackColor backColor)
 {
-	x = 0;
-	y = 0;
-	frameBuffer = (unsigned short*)0x000B8000;
-	cursorOffset = 0;
-	consolePort = 0x03D4;
-	CurrentConsole = this;
-	defaultColor = Color::White;
-	defaultBackColor = BackColor::Black;
 	if (backColor == BackColor::Default)
 		backColor = defaultBackColor;
 
