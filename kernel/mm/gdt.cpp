@@ -7,7 +7,7 @@
 * Desktop Core Component
 ****************************************/
 
-#include "mm.h"
+#include <mm.h>
 using namespace Kernel::Memory;
 
 Segments::Segments()
@@ -51,4 +51,13 @@ Segments::Segments()
 	data_ring3.limit = 0xFFFF;
 	data_ring3.settings = 0xCFF2;
 	gdt[4] = data_ring3;
+}
+
+void Segments::LoadGlobalDescriptorTable()
+{	
+	GlobalDescriptorTable lgdt;
+	lgdt.limit = 63;
+	lgdt.base = (unsigned long)&gdt;
+	__asm__ __volatile__ ("lgdt %0": :"m"(lgdt));
+	load_segments();
 }

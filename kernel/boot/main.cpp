@@ -12,7 +12,7 @@ using namespace Kernel;
 using namespace Kernel::Memory;
 
 void Test1();
-int test_control(int id, int request, unsigned param1, unsigned param2, unsigned param3);
+int test_control(int id, int request, unsigned* param1, unsigned* param2);
 
 int main(Multiboot info)
 {
@@ -77,17 +77,19 @@ int main(Multiboot info)
 	IoEnableInterrupts();
     console.WriteLine(".");
 	
-	/*Ob::Initialize();
+	Ob::Initialize();
 	ObjectHandler handler;
-	Device::GetObjectHandler(handler);
+	handler.control = &test_control;
 	Ob::CreateDirectory("/Devices", handler);
-	Object test("/Devices/Test");
+	Object test("/Devicesx/Test");
+	//test.Create();
 	test.AssociateHandler(handler);
-	test.Control(DEVICE_REGISTER_DRIVER, 0, 0, 0, &test_control);
+	test.Control(DEVICE_REGISTER_DRIVER);
 	
 	Ob::ChangeDirectory("Devices");
 	Object tst("Test");
-	tst.Write("this is output.");*/
+	//tst.Open();
+	tst.Control(DEVICE_REGISTER_DRIVER);
 
 	Process::InitializeScheduler();
 	Process::AddTask(&IdleLoop);
@@ -103,7 +105,7 @@ void Test1()
 	con->Write("Test1() ");
 }
 
-int test_control(int id, int request, unsigned param1, unsigned param2, unsigned param3)
+int test_control(int id, int request, unsigned* param1, unsigned* param2)
 {
 	Console* con = Console::CurrentConsole;
 	switch (request)

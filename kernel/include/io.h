@@ -64,7 +64,7 @@ namespace Kernel
 		};
 	}
 	
-	class Device : Object
+	/*class Device : Object
 	{
 	public:
 		static void GetObjectHandler(ObjectHandler handler);
@@ -72,7 +72,7 @@ namespace Kernel
 		static void open(int id);
 		static int control(int id, int request, unsigned int param1 = 0, unsigned int param2 = 0, unsigned int param3 = 0, int (*param4)(int, int, unsigned, unsigned, unsigned) = 0);
 		static int defaultHandler(int id, int request, unsigned int param1, unsigned int param2, unsigned int param3);
-	};
+	};*/
 
 	class Console
 	{

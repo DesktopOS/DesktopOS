@@ -21,13 +21,20 @@ Object::Object()
 	id = 0;
 }
 
-Object::Object(char* path)
+Object::Object(char* path, bool action)
 {
 	this->path = path;
 	id = 0;
+	open = 0;
+	control = 0;
+	if (action)
+	{
+        if (Open() == -5)
+			Create();
+	}
 }
 
-int Object::Open()
+int Object::Create()
 {
 	char name[256];
 	int dir = ParsePath(path, name);
@@ -41,21 +48,53 @@ int Object::Open()
 	object[nextId].id = nextId;
 	object[nextId].parentId = dir;
 	Rtl::CopyString(name, object[nextId].name);
-	//if (&object[dir].handler.open)
-	//	object[dir].handler.open(nextId);
+	object[nextId].open = open;
+	object[nextId].control = control;
+	//if (object[nextId].open)
+	//	object[nextId].open(nextId);
 	id = nextId;
 	return nextId++;
 }
 
+int Object::Open()
+{
+	char name[256];
+	int dir = ParsePath(path, name);
+	if (dir == -1)
+		return dir;
+	for (int n=0; n<nextId; n++)
+	{
+		if (object[n].id && object[n].parentId == dir && Rtl::CompareString(name, object[n].name))
+		{
+			id = object[n].id;
+			open = object[n].open;
+			control = object[n].control;
+			if (!object[n].open)
+			{
+				int prevDir = 0;
+				while (prevDir != 0)
+				{
+
+			return n;
+		}
+	}
+	return STATUS_FILE_NOT_FOUND;
+}
+
 int Object::AssociateHandler(ObjectHandler handler)
 {
-	object[id].open = handler.open;
-	object[id].control = handler.control;
+	open = handler.open;
+	control = handler.control;
+	if (id)
+	{
+		object[id].open = open;
+		object[id].control = control;
+	}
 }
 
 int Object::Write(char* text)
 {
-	return object[id].control(id, OB_WRITE, 0, 0, 0, 0);
+	return object[id].control(id, OB_WRITE, 0, 0);
 }
 
 int Ob::CreateDirectory(char* path, ObjectHandler handler)
@@ -82,8 +121,15 @@ int Ob::ChangeDirectory(char* path)
 	int dir = ParsePath(path, name);
 	if (dir == -1)
 		return STATUS_DIRECTORY_NOT_FOUND;
-	currentDirectory = dir;
-	return dir;
+	for (int n=0; n<nextId; n++)
+	{
+		if (object[n].id && object[n].parentId == dir && Rtl::CompareString(name, object[n].name))
+		{
+            currentDirectory = n;
+			return n;
+		}
+	}
+	return STATUS_DIRECTORY_NOT_FOUND;
 }
 
 int Ob::ParsePath(char* name, char* buffer)
@@ -134,15 +180,16 @@ int Ob::ParsePath(char* name, char* buffer)
 	return dir;
 }
 
-int Object::Control(int request, unsigned param1, unsigned param2, unsigned param3, int (*param4)(int, int, unsigned, unsigned, unsigned))
+int Object::Control(int request, unsigned* param1, unsigned* param2)
 {
-	return object[id].control(id, request, param1, param2, param3, param4);
+	if (object[id].control)
+		return object[id].control(id, request, param1, param2);
 }	
 
 void Ob::Initialize()
 {
 	nextId = 0;
 	currentDirectory = 0;
-	ObjectHandler hand;
-	CreateDirectory("/", hand);
+	ObjectHandler handler;
+	CreateDirectory("/", handler);
 }

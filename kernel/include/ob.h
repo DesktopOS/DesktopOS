@@ -20,31 +20,36 @@ namespace Kernel
 		unsigned int id;
 		unsigned int parentId;
 		void (*open)(int);
-		int (*control)(int, int, unsigned, unsigned, unsigned, int (*param4)(int, int, unsigned, unsigned, unsigned));
+		int (*control)(int, int, unsigned*, unsigned*);
 		unsigned int* data1;
 		unsigned int* data2;
 		unsigned int* data3;
-		int (*data4)(int, int, unsigned, unsigned, unsigned);
+		unsigned int* data4;
 	} ObjectStore;
 	
 	typedef struct
 	{
 		void (*open)(int);
-		int (*control)(int, int, unsigned int, unsigned int, unsigned int, int (*param4)(int, int, unsigned, unsigned, unsigned));
+		int (*control)(int, int, unsigned int*, unsigned int*);
 	} ObjectHandler;
 	
 	class Object
 	{
 	public:
 		Object();
-		Object(char* path);
+		Object(char* path, bool action = true);
+		int Create();
 		int Open();
 		int Write(char* text);
 		int AssociateHandler(ObjectHandler handler);
-		int Control(int, unsigned = 0, unsigned = 0, unsigned = 0, int (*param4)(int, int, unsigned, unsigned, unsigned) = 0);
+		int Control(int, unsigned* = 0, unsigned* = 0);
 	private:
 		char* path;
 		int id;
+		void (*open)(int);
+		int (*control)(int, int, unsigned int*, unsigned int*);
+		static void defaultOpen(int);
+		static int defaultControl(int, int, unsigned int*, unsigned int*);
 	};
 	
 	namespace Ob

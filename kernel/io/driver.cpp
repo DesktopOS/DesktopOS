@@ -11,7 +11,7 @@
 #include <const.h>
 using namespace Kernel;
 
-extern ObjectStore object[512];
+/*extern ObjectStore object[512];
 
 void Device::GetObjectHandler(ObjectHandler handler)
 {
@@ -45,4 +45,4 @@ int Device::control(int id, int request, unsigned int param1, unsigned int param
 int Device::defaultHandler(int id, int request, unsigned int param1, unsigned int param2, unsigned int param3)
 {
 	return STATUS_NO_DRIVER_REGISTERED;
-}
+}*/

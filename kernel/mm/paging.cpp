@@ -13,6 +13,9 @@
 #include <io.h>
 using namespace Kernel::Memory;
 
+unsigned long* mmFreePages[1024];
+unsigned long mmNumFreePages;
+
 PageDirectory::PageDirectory(unsigned long* address)
 {
 	if (!address)
@@ -111,4 +114,18 @@ void Kernel::Memory::PageFault(unsigned int error)
 		PageTable pageTable(pageDir.GetPageTable(address));
 		pageTable.SetEntry(address, MmAllocatePage());
 	}
+}
+
+void Kernel::MmInitializeFreePages()
+{
+	mmNumFreePages = 0;
+	for (int i = 0x300000; i < 0x3FF000; i += 4096)
+	{
+		mmFreePages[mmNumFreePages++] = (unsigned long*)i;
+	}
+}
+
+unsigned long* Kernel::MmAllocatePage()
+{
+	return mmFreePages[--mmNumFreePages];
 }

@@ -3,11 +3,11 @@
 * Version 1.0 Alpha
 * Copyright (C) 2003-2005 Andrew Harper
 * 
-* Idle loop (i386 specific)
+* Idle loop
 * Desktop Core Component
 ****************************************/
 
-#include "intr.h"
+#include <ke.h>
 #include <io.h>
 using namespace Kernel;
 

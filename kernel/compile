@@ -2,17 +2,14 @@
 
 cd obj
 gcc -c ../boot/*.c -I../include -ffreestanding -nostdlib -fno-builtin -fno-exceptions
-gcc -c ../boot/*.cpp ../ob/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../intr/*.c* ../ke/*.c* ../rtl/*.c* ../ps/*.c* -I../include -nostdlib -fno-builtin -fno-rtti -fno-exceptions
+gcc -c ../boot/*.cpp ../ob/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../ke/*.c* ../rtl/*.c* ../ps/*.c* -I../include -nostdlib -fno-builtin -fno-rtti -fno-exceptions
 nasm -f elf ../boot/*.asm -o boot.o
-nasm -f elf ../intr/isr.asm -o isrentry.o
+nasm -f elf ../ke/isr.asm -o isrentry.o
+nasm -f elf ../mm/mm.asm -o mm.o
+nasm -f elf ../ps/saveregs.asm -o saveregs.o
 
-cd i386
-gcc -c ../../debug/i386/*.c* ../../intr/i386/*.c* ../../mm/i386/*.c* -I../../include -nostdlib -fno-builtin -fno-rtti -fno-exceptions
-nasm -f elf ../../mm/i386/mm.asm -o mm.o
-nasm -f elf ../../ps/i386/saveregs.asm -o saveregs.o
-
-cd ../..
-ld -T link.ld -o Kernel obj/*.o obj/i386/*.o
+cd ..
+ld -T link.ld -o Kernel obj/*.o
 mount ../DesktopOS.img ../floppy -t vfat -o loop
 cp Kernel ../floppy/Desktop/System32/
 umount ../floppy
