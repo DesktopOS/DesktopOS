@@ -1,14 +1,14 @@
 /****************************************
 * Desktop Operating System
-* Version 1.0 Pre-alpha
-* Copyright (C) 1996-2003 Andrew Harper
+* Version 1.0 Alpha
+* Copyright (C) 2003-2005 Andrew Harper
 * 
-* Console driver
+* Input/output subsystem
 * Desktop Core Component
 ****************************************/
 
-#ifndef CONSOLE_H_131A37A
-#define CONSOLE_H_131A37A
+#ifndef IO_H_131A37A
+#define IO_H_131A37A
 
 namespace Kernel
 {
@@ -67,7 +67,9 @@ namespace Kernel
 		void ClearScreen(BackColor::BackColor backColor = BackColor::Default);
 		void SetCursorPosition(unsigned short x, unsigned short y);
 		void Write(char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
+		void Write(Integer text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void WriteLine(char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
+		void WriteLine(Integer text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void WriteChar(char chr, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void SetDefaultColor(Color::Color color);
 		void SetDefaultBackColor(BackColor::BackColor backColor);
@@ -80,6 +82,14 @@ namespace Kernel
 		unsigned short consolePort;
 		Color::Color defaultColor;
 		BackColor::BackColor defaultBackColor;
+	};
+
+	class IO
+	{
+	public:
+		void WritePort(unsigned char port, unsigned char val);
+		unsigned char ReadPort(unsigned char port);
+		void Wait();
 	};
 }
 

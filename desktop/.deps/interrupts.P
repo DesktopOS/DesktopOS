@@ -1,3 +1,0 @@
-interrupts.o: interrupts.cpp interrupts.h
-interrupts.cpp :
-interrupts.h :

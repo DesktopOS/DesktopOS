@@ -7,10 +7,9 @@
 * Desktop Core Component
 ****************************************/
 
-#include "intr/isr.h"
-#include "debug/panic.h"
-#include "io/console.h"
-#include "io/io.h"
+#include "intr.h"
+#include "debug.h"
+#include "io.h"
 using namespace Kernel;
 
 IO io;
@@ -80,9 +79,9 @@ extern "C" void isr_general_protection_exception()
 	panic("General protection exception");
 }
 
-extern "C" void isr_page_fault()
+extern "C" void isr_page_fault(unsigned int error)
 {
-	return;
+   Memory::PageFault(error);
 }
 
 extern "C" void isr_coprocessor_error()

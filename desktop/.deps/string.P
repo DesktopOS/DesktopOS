@@ -1,3 +1,0 @@
-string.o: string.cpp string.h
-string.cpp :
-string.h :

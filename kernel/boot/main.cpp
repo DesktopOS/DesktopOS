@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
-* Version 1.0 Pre-alpha
-* Copyright (C) 1996-2003 Andrew Harper
+* Version 1.0 Alpha
+* Copyright (C) 2003-2005 Andrew Harper
 * 
 * Kernel boot loader
 * Desktop Core Component
@@ -18,15 +18,17 @@ int main()
 	console.WriteLine("Desktop Operating System is loading...");
 
 	console.Write("\nEnabling Paging... ");
+	Physical::InitializeFreePages();
 	// Map the first 4 MB of memory
-	PageTable pageTable;
+	PageTable pageTable(Physical::AllocatePage());
 	pageTable.MapMemory(0, 4);
 
 	// Add this to the page directory. If we don't have at least one active page
 	// table in the page directory, the kernel will panic!
-	PageDirectory pageDir;
+	PageDirectory pageDir(Physical::AllocatePage());
+	pageDir.Initialize();
 	pageDir.AddPageTable(0, pageTable.GetAddress(), Supervisor, Both, Yes);
-	pageDir.StartPaging();
+	StartPaging(pageDir.GetAddress());
 	console.WriteLine("DONE");
 	
 	// First, some interrupt handlers will be added. Then, we will load the
@@ -70,8 +72,10 @@ int main()
 	Interrupts::EnableInterrupts();
 	console.WriteLine("DONE");
 
+	panic("Kernel mode panic");
+
 	// boot.asm will halt the CPU after this function returns
 	console.WriteLine("\nCPU halted.");
 	Interrupts::DisableInterrupts();
-	asm("hlt");
+	idle();
 }

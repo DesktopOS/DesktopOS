@@ -45,7 +45,13 @@
 				RelativePath="boot\cppsupport.c">
 			</File>
 			<File
+				RelativePath=".\intr\i386\idle.cpp">
+			</File>
+			<File
 				RelativePath="intr\idt.cpp">
+			</File>
+			<File
+				RelativePath=".\type\integer.cpp">
 			</File>
 			<File
 				RelativePath="io\io.cpp">
@@ -66,6 +72,9 @@
 				RelativePath="mm\paging.cpp">
 			</File>
 			<File
+				RelativePath=".\debug\i386\panic.cpp">
+			</File>
+			<File
 				RelativePath="debug\panic.cpp">
 			</File>
 		</Filter>
@@ -73,19 +82,16 @@
 			Name="Header Files"
 			Filter="h;hpp;hxx;hm;inl;inc">
 			<File
-				RelativePath="include\boot\boot.h">
+				RelativePath=".\include\boot.h">
 			</File>
 			<File
-				RelativePath="include\io\console.h">
+				RelativePath=".\include\debug.h">
 			</File>
 			<File
-				RelativePath="include\intr\idt.h">
+				RelativePath=".\include\intr.h">
 			</File>
 			<File
-				RelativePath="include\io\io.h">
-			</File>
-			<File
-				RelativePath="include\intr\isr.h">
+				RelativePath=".\include\io.h">
 			</File>
 			<File
 				RelativePath="include\kernel.h">
@@ -94,10 +100,10 @@
 				RelativePath="io\keyboard.h">
 			</File>
 			<File
-				RelativePath="include\mm\paging.h">
+				RelativePath=".\include\mm.h">
 			</File>
 			<File
-				RelativePath="include\debug\panic.h">
+				RelativePath=".\include\type.h">
 			</File>
 		</Filter>
 		<Filter

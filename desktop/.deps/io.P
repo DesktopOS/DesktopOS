@@ -1,3 +1,0 @@
-io.o: io.cpp io.h
-io.cpp :
-io.h :

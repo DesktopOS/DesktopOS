@@ -1,3 +1,0 @@
-floppy.o: floppy.cpp floppy.h
-floppy.cpp :
-floppy.h :

@@ -1,7 +1,0 @@
-device_manager.o: device_manager.cpp device_manager.h \
- service_manager.h adfs.h string.h
-device_manager.cpp :
-device_manager.h :
-service_manager.h :
-adfs.h :
-string.h :

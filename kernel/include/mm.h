@@ -1,14 +1,14 @@
 /****************************************
 * Desktop Operating System
-* Version 1.0 Pre-alpha
-* Copyright (C) 1996-2003 Andrew Harper
+* Version 1.0 Alpha
+* Copyright (C) 2003-2005 Andrew Harper
 * 
-* Paging support
+* Memory manager
 * Desktop Core Component
 ****************************************/
 
-#ifndef PAGING_H_131A37A
-#define PAGING_H_131A37A
+#ifndef MM_H_131A37A
+#define MM_H_131A37A
 
 namespace Kernel
 {
@@ -37,9 +37,11 @@ namespace Kernel
 		class PageDirectory
 		{
 		public:
-			PageDirectory();
+			PageDirectory(unsigned long* address);
+			void Initialize();
 			void AddPageTable(int page, unsigned long* table, PermissionLevel perm, ReadWrite rw, IsPresent present);
-			void StartPaging();
+			unsigned long* GetPageTable(unsigned long* address);
+			unsigned long* GetAddress();
 		private:
 			unsigned long* pageDirectory;
 		};
@@ -47,12 +49,21 @@ namespace Kernel
 		class PageTable
 		{
 		public:
-			PageTable();
+			PageTable(unsigned long* address);
 			void MapMemory(unsigned long address, unsigned int megabytes);
 			unsigned long* GetAddress();
 		private:
 			unsigned long* pageTable;
 		};
+
+		namespace Physical
+		{
+			unsigned long* AllocatePage();
+			void InitializeFreePages();
+		}
+
+		void StartPaging(unsigned long* directory);
+		PageDirectory CurrentPageDirectory;
 	}
 }
 

@@ -7,9 +7,8 @@
 * Desktop Core Component
 ****************************************/
 
-#include "intr/idt.h"
-#include "intr/isr.h"
-#include "io/io.h"
+#include "intr.h"
+#include "io.h"
 using namespace Kernel;
 
 InterruptRequest Interrupts::request[256];

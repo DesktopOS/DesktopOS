@@ -7,7 +7,7 @@
 * Desktop Core Component
 ****************************************/
 
-#include "io/io.h"
+#include "io.h"
 using namespace Kernel;
 
 void IO::WritePort(unsigned char port, unsigned char val)

@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
-* Version 1.0 Pre-alpha
-* Copyright (C) 1996-2003 Andrew Harper
+* Version 1.0 Alpha
+* Copyright (C) 2003-2005 Andrew Harper
 * 
 * Kernel panic
 * Desktop Core Component
@@ -13,6 +13,8 @@
 namespace Kernel
 {
 	void panic(char* message);
+	void DisplayRegisterDump(void);
+	void DisplayStackTrace(void);
 }
 
 #endif

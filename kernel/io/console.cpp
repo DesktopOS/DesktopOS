@@ -7,8 +7,7 @@
 * Desktop Core Component
 ****************************************/
 
-#include "io/console.h"
-#include "io/io.h"
+#include "io.h"
 using namespace Kernel;
 
 Console* Kernel::Console::CurrentConsole;
@@ -98,6 +97,11 @@ void Console::Write(char* text, Color::Color color, BackColor::BackColor backCol
 	}
 }
 
+void Console::Write(Integer text, Color::Color color, BackColor::BackColor backColor)
+{
+	Write(text.GetNumber(), color, backColor);
+}
+
 void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor backColor)
 {
 	for (int i = 0; ; i++)
@@ -110,4 +114,9 @@ void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor bac
 			return;
 		}
 	}
+}
+
+void Console::WriteLine(Integer text, Color::Color color, BackColor::BackColor backColor)
+{
+	WriteLine(text.GetNumber(), color, backColor);
 }
