@@ -30,3 +30,14 @@ bool Rtl::CompareString(char* str1, char* str2)
 		return false;
 	return true;
 }
+
+void Rtl::ConcatenateString(char* str1, char* str2)
+{
+	int i = 0;
+	while (str1[i++]);
+	int n = 0;
+	i--;
+	while (str2[n])
+		str1[i++] = str2[n++];
+	str1[i] = 0;
+}

@@ -6,7 +6,6 @@ gcc -c ../boot/*.cpp ../ob/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../ke/*.c* .
 nasm -f elf ../boot/*.asm -o boot.o
 nasm -f elf ../ke/isr.asm -o isrentry.o
 nasm -f elf ../mm/mm.asm -o mm.o
-nasm -f elf ../ps/saveregs.asm -o saveregs.o
 
 cd ..
 ld -T link.ld -o Kernel obj/*.o

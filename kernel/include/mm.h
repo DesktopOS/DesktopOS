@@ -10,8 +10,6 @@
 #ifndef MM_H_131A37A
 #define MM_H_131A37A
 
-extern "C" void InitPDE();
-
 namespace Kernel
 {
 	unsigned long* MmAllocatePage();
@@ -41,7 +39,6 @@ namespace Kernel
 		extern "C" void load_segments();
 
 		void InitializeFreePages(unsigned);
-		void StartPaging(unsigned long* directory);
 		void PageFault(unsigned int error);
 
         enum PermissionLevel

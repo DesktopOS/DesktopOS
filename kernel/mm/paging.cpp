@@ -13,7 +13,7 @@
 #include <io.h>
 using namespace Kernel::Memory;
 
-unsigned long* mmFreePages[1024];
+unsigned long* mmFreePages;
 unsigned long mmNumFreePages;
 
 PageDirectory::PageDirectory(unsigned long* address)
@@ -25,19 +25,6 @@ void PageDirectory::Initialize()
 {
 	for (int i = 0; i < 1024; i++)
 		AddPageTable(i, (unsigned long*)0, Supervisor, Both, No);
-}
-
-void InitPDE()
-{
-	unsigned* pde = (unsigned*)0x100000;
-	for (int i = 0; i < 1024; i++)
-	{
-		if (i == 0)
-			pde[i] = 0x0000000 | 0x183;
-		if (i == 768)
-			pde[i] = 0x0000000 | 0x183;
-		pde[i] = 0;
-	}
 }
 
 void PageDirectory::AddPageTable(int page, unsigned long* table, PermissionLevel perm, ReadWrite rw, IsPresent present)
@@ -52,22 +39,9 @@ unsigned long* PageDirectory::GetPageTable(unsigned long* address)
 	return (unsigned long*)(pageDirectory[index] & 0xFFFFF000);
 }
 
-unsigned long* MmGetPageTable(unsigned long* base, unsigned long* address)
-{
-	int index = (unsigned long)address / 4194304;
-	unsigned long* pageDirectory = base;
-	return (unsigned long*)(pageDirectory[index] & 0xFFFFF000);
-}
-
 unsigned long* PageDirectory::GetAddress()
 {
 	return pageDirectory;
-}
-
-void Kernel::Memory::StartPaging(unsigned long* directory)
-{
-	write_cr3(directory);
-	write_cr0(read_cr0() | 0x80000000);
 }
 
 PageTable::PageTable(unsigned long* address)
@@ -111,10 +85,9 @@ unsigned long* PageTable::GetAddress()
 
 void Kernel::Memory::PageFault(unsigned int error)
 {
+	Panic("Page fault in non-paged pool");
 	unsigned long* address = read_cr2();
 	PageDirectory pageDir(read_cr3());
-	/*if (!address)
-		Panic("Null pointer exception");*/
 	if (!pageDir.GetPageTable(address))
 	{
 		PageTable pageTable(MmAllocatePage());
@@ -132,7 +105,9 @@ void Kernel::Memory::PageFault(unsigned int error)
 void Kernel::Memory::InitializeFreePages(unsigned memory)
 {
 	mmNumFreePages = 0;
-	for (int i = 0x300000; i < 0x3FF000; i += 4096)
+	mmFreePages = (unsigned long*)0xC0200000;
+	unsigned start = (0x200000 + memory * 1024) / 4096 * 4096;
+	for (unsigned i = start; i <= start + memory * 256; i += 4096)
 	{
 		mmFreePages[mmNumFreePages++] = (unsigned long*)i;
 	}

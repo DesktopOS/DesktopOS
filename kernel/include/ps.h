@@ -10,24 +10,23 @@
 #ifndef PS_H_131F17E
 #define PS_H_131F17E
 
+extern "C" unsigned ScheduleNext();
+
 namespace Kernel
 {
 	namespace Process
 	{
 		typedef struct
 		{
-			unsigned long edi, esi, ebp, esp, ebx, edx, ecx, eax;
-			unsigned long eip, eflags;
+			unsigned long esp;
 			unsigned long id;
 			int priority;
 			char name[256];
 		} ProcessInfo;
 
-		extern "C" int save_registers(ProcessInfo info);
-
-		void RunNextTask();
-		void AddTask(void(*address)());
+		void CreateThread(void(*address)());
 		void InitializeScheduler();
+		unsigned ScheduleNext();
 	}
 }
 

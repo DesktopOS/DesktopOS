@@ -46,7 +46,7 @@
 [extern isr_general_protection_exception]
 [extern isr_page_fault]
 [extern isr_coprocessor_error]
-[extern isr_system_timer]
+[extern ScheduleNext]
 [extern isr_keyboard]
 [extern isr_irq2]
 [extern isr_com2]
@@ -366,16 +366,16 @@ isr16:
  pop gs
  popa
  iret
- 
-irq0:
- pushad
 
- call isr_system_timer
+irq0:
+ pusha
+ call ScheduleNext
  
+ mov esp, eax
  mov    eax, 0x20
  out    0x20, al
 
- popad
+ popa
  iret
  
 irq1:

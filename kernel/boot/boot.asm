@@ -1,29 +1,53 @@
 [BITS 32]
 [global start]
 [extern main]
-[extern ExInitialize]
-[extern _atexit]
-[extern InitPDE]
+[extern _main]
 
 start:
-  mov esp, 0x00200000
+  mov eax, 0x100000
+  mov dword [eax], 0x183
+  mov dword [eax+3072], 0x183
+  
+  mov eax, 0x102000
+  mov dword [eax], 0
+  mov dword [eax+4], 0
+  mov dword [eax+8], 0xFFFF
+  mov dword [eax+12], 0xCF9A00
+  mov dword [eax+16], 0xFFFF
+  mov dword [eax+20], 0xCF9200
+  mov dword [eax+24], 0xFFFF
+  mov dword [eax+28], 0xCFFA00
+  mov dword [eax+32], 0xFFFF
+  mov dword [eax+36], 0xCFF200
+  
+  mov eax, 0x101FFA
+  mov word [eax], 128
+  mov dword [eax+2], 0x102000
+  lgdt [eax]
+  
+  mov eax, 16
+  mov ds,ax
+  mov es,ax
+  mov fs,ax
+  mov gs,ax
+  mov ss,ax
+  
+  mov eax, 0x100000
+  mov cr3, eax
+  mov eax, cr4
+  or eax, 0x10
+  mov cr4, eax
+  mov eax, cr0
+  or eax, 0x80000000
+  mov cr0, eax
+  jmp 0x8:starthigh
+  
+starthigh:
+  mov esp, 0xC0104000
+  mov ebp, esp
   push ebx
-  ;mov eax, 0x100000
-  ;mov dword [eax], 0x183
-  ;mov dword [eax+3072], 0x183
-  ;mov dword [eax+3068], 0x183
-  ;mov dword [eax+3076], 0x183
-  ;mov eax, 0x100000
-  ;mov cr3, eax
-  ;mov eax, cr0
-  ;or eax, 0x80000000
-  ;mov cr0, eax
-  ;add esp, 0xC0000000
-  call ExInitialize
+  call _main
   call main
-  call _atexit
-  cli
-  hlt
 
 MULTIBOOT_PAGE_ALIGN   equ 1<<0
 MULTIBOOT_MEMORY_INFO  equ 1<<1

@@ -1,7 +1,6 @@
-void ExInitialize()
+void _main()
 {
-	
-    //Walk and call the constructors in the ctor_list
+	//Walk and call the constructors in the ctor_list
     
     //the ctor list is defined in the linker script
     extern void (*__CTOR_LIST__)() ;
@@ -20,29 +19,5 @@ void ExInitialize()
         (*constructor)() ;
         total-- ;
         constructor++ ;
-    }
-}
-
-void _atexit()
-{
-    //Walk and call the deconstructors in the dtor_list
-    
-    //the dtor list is defined in the linker script
-    extern void (*__DTOR_LIST__)() ;
-    
-    //hold current deconstructor in list
-    void (**deconstructor)() = &__DTOR_LIST__ ;
-    
-    //the first int is the number of deconstructors
-    int total = *(int *)deconstructor ;
-    
-    //increment to first deconstructor
-    deconstructor++ ;
-    
-    while(total)
-    {
-        (*deconstructor)() ;
-        total-- ;
-        deconstructor++ ;
     }
 }

@@ -58,7 +58,6 @@ extern "C" void isr_stack_exception();
 extern "C" void isr_general_protection_exception();
 extern "C" void isr_page_fault(unsigned int error, int address);
 extern "C" void isr_coprocessor_error();
-extern "C" void isr_system_timer();
 extern "C" void isr_keyboard();
 extern "C" void isr_irq2();
 extern "C" void isr_com2();
@@ -109,6 +108,7 @@ namespace Kernel
 	void IoDisableInterrupts();
 	void Reboot();
 	void GetRegisters(Registers*);
+	void SystemInit();
 
 	class Interrupts
 	{

@@ -91,11 +91,6 @@ extern "C" void isr_coprocessor_error()
 	Panic("Coprocessor error");
 }
 
-extern "C" void isr_system_timer()
-{
-	Process::RunNextTask();
-}
-
 extern "C" void isr_keyboard()
 {
 	static Port keyb(0x60);

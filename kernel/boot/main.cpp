@@ -9,9 +9,6 @@
 
 #include <kernel.h>
 using namespace Kernel;
-using namespace Kernel::Memory;
-
-void Test1();
 
 int main(Multiboot* info)
 {
@@ -21,22 +18,8 @@ int main(Multiboot* info)
 	console.WriteLine("Copyright (C) 2003-2005 Andrew Harper");
 	console.WriteLine("Version 1.0 Alpha\n");
 	console.Write("Loading");
-	
-	Segments gdt;
-	gdt.LoadGlobalDescriptorTable();
-	InitializeFreePages(info->mem_upper);
-	// Map the first 4 MB of memory
-	PageTable pageTable(MmAllocatePage());
-	pageTable.MapMemory(0, 4);
-	pageTable.SetEntry(0, 0, Supervisor, Neither, No);
 
-	// Add this to the page directory. If we don't have at least one active page
-	// table in the page directory, the kernel will panic!
-	PageDirectory pageDir(MmAllocatePage());
-	pageDir.Initialize();
-	pageDir.AddPageTable(0, pageTable.GetAddress(), Supervisor, Both, Yes);
-	StartPaging(pageDir.GetAddress());
-	console.Write(".");
+	Memory::InitializeFreePages(info->mem_upper);
 	
 	// First, some interrupt handlers will be added. Then, we will load the
 	// Interrupt Descriptor Table and enable interrupts.
@@ -75,20 +58,20 @@ int main(Multiboot* info)
 	intr.AddInterrupt(80, &isr80, Ring0);
 	intr.LoadInterruptTable();
 	IoEnableInterrupts();
-    console.WriteLine(".");
+    console.Write(".");
 	
+	// Initialize the object manager
 	Ob::Initialize();
+	console.Write(".");
 
+	// Initialize the scheduler, and add an idle thread. Then, enable the timer
+	// interrupt so that task switching can occur.
 	Process::InitializeScheduler();
-	Process::AddTask(&IdleLoop);
+	Process::CreateThread(&IdleLoop);
+	Process::CreateThread(&SystemInit);
 	intr.AddInterrupt(32, &irq0, Ring0);
-	Process::AddTask(&Test1);
-	console.WriteLine("\nLoading complete. Press any key to reboot.");
-	IdleLoop();
-}
 
-void Test1()
-{
-	Console* con = Console::CurrentConsole;
-	con->Write("Test1() ");
+	// Now we have a kernel thread (Idle loop), and it's running. Our work here is
+	// done. Just loop until the timer interrupt fires for the first time.
+	while (true);
 }

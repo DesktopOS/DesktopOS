@@ -122,73 +122,52 @@
 				RelativePath=".\boot\cppsupport.c">
 			</File>
 			<File
-				RelativePath=".\mm\i386\gdt.cpp">
-				<FileConfiguration
-					Name="Debug|Win32">
-					<Tool
-						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
-				</FileConfiguration>
-				<FileConfiguration
-					Name="Release|Win32">
-					<Tool
-						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
-				</FileConfiguration>
+				RelativePath=".\io\driver.cpp">
 			</File>
 			<File
-				RelativePath=".\mm\gdt.cpp">
+				RelativePath=".\ke\idle.cpp">
 			</File>
 			<File
-				RelativePath=".\intr\i386\idle.cpp">
+				RelativePath=".\ke\idt.cpp">
 			</File>
 			<File
-				RelativePath=".\intr\idt.cpp">
-			</File>
-			<File
-				RelativePath=".\type\integer.cpp">
+				RelativePath=".\ke\init.cpp">
 			</File>
 			<File
 				RelativePath=".\io\io.cpp">
 			</File>
 			<File
-				RelativePath=".\intr\isr.asm">
+				RelativePath=".\ke\isr.asm">
 			</File>
 			<File
-				RelativePath=".\intr\isr.cpp">
+				RelativePath=".\ke\isr.cpp">
 			</File>
 			<File
 				RelativePath=".\boot\main.cpp">
 			</File>
 			<File
-				RelativePath=".\mm\i386\mm.asm">
+				RelativePath=".\mm\mm.asm">
+			</File>
+			<File
+				RelativePath=".\ob\ob.cpp">
 			</File>
 			<File
 				RelativePath=".\mm\paging.cpp">
 			</File>
 			<File
-				RelativePath=".\debug\i386\panic.cpp">
-				<FileConfiguration
-					Name="Debug|Win32">
-					<Tool
-						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
-				</FileConfiguration>
-				<FileConfiguration
-					Name="Release|Win32">
-					<Tool
-						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
-				</FileConfiguration>
-			</File>
-			<File
 				RelativePath=".\debug\panic.cpp">
 			</File>
 			<File
-				RelativePath=".\ps\i386\saveregs.asm">
+				RelativePath=".\ke\registers.cpp">
 			</File>
 			<File
 				RelativePath=".\ps\scheduler.cpp">
+			</File>
+			<File
+				RelativePath=".\ke\shutdown.cpp">
+			</File>
+			<File
+				RelativePath=".\rtl\string.cpp">
 			</File>
 			<File
 				RelativePath=".\rtl\types.cpp">
@@ -202,13 +181,16 @@
 				RelativePath=".\include\boot.h">
 			</File>
 			<File
+				RelativePath=".\include\const.h">
+			</File>
+			<File
 				RelativePath=".\include\debug.h">
 			</File>
 			<File
-				RelativePath=".\include\intr.h">
+				RelativePath=".\include\io.h">
 			</File>
 			<File
-				RelativePath=".\include\io.h">
+				RelativePath=".\include\ke.h">
 			</File>
 			<File
 				RelativePath=".\include\kernel.h">
@@ -217,13 +199,13 @@
 				RelativePath=".\include\mm.h">
 			</File>
 			<File
+				RelativePath=".\include\ob.h">
+			</File>
+			<File
 				RelativePath=".\include\ps.h">
 			</File>
 			<File
 				RelativePath=".\include\rtl.h">
-			</File>
-			<File
-				RelativePath=".\include\type.h">
 			</File>
 		</Filter>
 		<Filter
