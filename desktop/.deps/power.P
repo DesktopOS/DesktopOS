@@ -1,0 +1,3 @@
+power.o: power.cpp power.h
+power.cpp :
+power.h :

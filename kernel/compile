@@ -1,0 +1,9 @@
+#!/bin/sh
+cd obj
+gcc -c ../boot/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../intr/*.c* -I../include -ffreestanding -nostdlib -fno-builtin -fno-rtti -fno-exceptions
+nasm -f elf ../boot/*.asm -o boot.o
+nasm -f elf ../mm/mm.asm -o mm.o
+nasm -f elf ../intr/isr.asm -o isrentry.o
+cd ..
+ld -T link.ld -o kernel obj/*.o
+

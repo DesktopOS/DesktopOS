@@ -1,0 +1,8 @@
+con_drv.o: con_drv.cpp con_drv.h io.h string.h adfs.h \
+ service_manager.h
+con_drv.cpp :
+con_drv.h :
+io.h :
+string.h :
+adfs.h :
+service_manager.h :

@@ -1,0 +1,6 @@
+service_manager.o: service_manager.cpp service_manager.h adfs.h \
+ string.h
+service_manager.cpp :
+service_manager.h :
+adfs.h :
+string.h :

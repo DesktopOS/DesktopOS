@@ -1,0 +1,176 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Pre-alpha
+* Copyright (C) 1996-2003 Andrew Harper
+* 
+* Interrupt Service Request Handler
+* Desktop Core Component
+****************************************/
+
+#include "intr/isr.h"
+#include "debug/panic.h"
+#include "io/console.h"
+#include "io/io.h"
+using namespace Kernel;
+
+IO io;
+
+extern "C" void isr_divide_error()
+{
+	panic("Divide by zero");
+}
+
+extern "C" void isr_debug_exceptions()
+{
+	return;
+}
+
+extern "C" void isr_breakpoint()
+{
+	return;
+}
+
+extern "C" void isr_overflow()
+{
+	panic("Overflow");
+}
+
+extern "C" void isr_bounds_check()
+{
+	panic("Bounds check");
+}
+
+extern "C" void isr_invalid_opcode()
+{
+	panic("Invalid opcode");
+}
+
+extern "C" void isr_coprocessor_not_available()
+{
+	return;
+}
+
+extern "C" void isr_double_fault()
+{
+	panic("Double fault");
+}
+
+extern "C" void isr_coprocessor_segment_overrun()
+{
+	panic("Coprocessor segment overrun");
+}
+
+extern "C" void isr_invalid_tss()
+{
+	panic("Invalid TSS");
+}
+
+extern "C" void isr_segment_not_present()
+{
+	panic("Segment not present");
+}
+
+extern "C" void isr_stack_exception()
+{
+	panic("Stack exception");
+}
+
+extern "C" void isr_general_protection_exception()
+{
+	panic("General protection exception");
+}
+
+extern "C" void isr_page_fault()
+{
+	return;
+}
+
+extern "C" void isr_coprocessor_error()
+{
+	panic("Coprocessor error");
+}
+
+extern "C" void isr_system_timer()
+{
+	return;
+}
+
+extern "C" void isr_keyboard()
+{
+	io.ReadPort(0x60);
+}
+
+extern "C" void isr_irq2()
+{
+	return;
+}
+
+extern "C" void isr_com2()
+{
+	return;
+}
+
+extern "C" void isr_com1()
+{
+	return;
+}
+
+extern "C" void isr_lpt2()
+{
+	return;
+}
+
+extern "C" void isr_floppy_disk_drive()
+{
+	return;
+}
+
+extern "C" void isr_lpt1()
+{
+	return;
+}
+
+extern "C" void isr_cmos_real_time_clock()
+{
+	return;
+}
+
+extern "C" void isr_irq9()
+{
+	return;
+}
+
+extern "C" void isr_irq10()
+{
+	return;
+}
+
+extern "C" void isr_irq11()
+{
+	return;
+}
+
+extern "C" void isr_mouse()
+{
+	return;
+}
+
+extern "C" void isr_numeric_coprocessor()
+{
+	return;
+}
+
+extern "C" void isr_hard_disk_drive()
+{
+	return;
+}
+
+extern "C" void isr_irq15()
+{
+	return;
+}
+
+extern "C" void isr_syscall()
+{
+	return;
+}

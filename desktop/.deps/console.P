@@ -1,0 +1,6 @@
+console.o: console.cpp console.h service_manager.h adfs.h string.h
+console.cpp :
+console.h :
+service_manager.h :
+adfs.h :
+string.h :
