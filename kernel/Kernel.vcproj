@@ -164,21 +164,6 @@
 				RelativePath=".\mm\i386\mm.asm">
 			</File>
 			<File
-				RelativePath=".\mm\i386\paging.cpp">
-				<FileConfiguration
-					Name="Debug|Win32">
-					<Tool
-						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
-				</FileConfiguration>
-				<FileConfiguration
-					Name="Release|Win32">
-					<Tool
-						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
-				</FileConfiguration>
-			</File>
-			<File
 				RelativePath=".\mm\paging.cpp">
 			</File>
 			<File

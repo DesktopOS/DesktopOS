@@ -1,6 +1,6 @@
 OUTPUT_FORMAT("elf32-i386")
 physical_load_addr = 0x00200000;
-virtual_load_addr = 0xC0200000;
+virtual_load_addr = 0x00200000;
 ENTRY(start)
 
 SECTIONS

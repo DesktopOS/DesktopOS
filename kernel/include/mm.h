@@ -10,6 +10,8 @@
 #ifndef MM_H_131A37A
 #define MM_H_131A37A
 
+extern "C" void InitPDE();
+
 namespace Kernel
 {
 	unsigned long* MmAllocatePage();

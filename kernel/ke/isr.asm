@@ -368,22 +368,14 @@ isr16:
  iret
  
 irq0:
- pusha
- push gs
- push fs
- push ds
- push es
+ pushad
 
  call isr_system_timer
  
  mov    eax, 0x20
  out    0x20, al
 
- pop es
- pop ds
- pop fs
- pop gs
- popa
+ popad
  iret
  
 irq1:

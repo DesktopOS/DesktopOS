@@ -21,7 +21,7 @@ int main(Multiboot* info)
 	console.WriteLine("Copyright (C) 2003-2005 Andrew Harper");
 	console.WriteLine("Version 1.0 Alpha\n");
 	console.Write("Loading");
-
+	
 	Segments gdt;
 	gdt.LoadGlobalDescriptorTable();
 	InitializeFreePages(info->mem_upper);

@@ -27,6 +27,19 @@ void PageDirectory::Initialize()
 		AddPageTable(i, (unsigned long*)0, Supervisor, Both, No);
 }
 
+void InitPDE()
+{
+	unsigned* pde = (unsigned*)0x100000;
+	for (int i = 0; i < 1024; i++)
+	{
+		if (i == 0)
+			pde[i] = 0x0000000 | 0x183;
+		if (i == 768)
+			pde[i] = 0x0000000 | 0x183;
+		pde[i] = 0;
+	}
+}
+
 void PageDirectory::AddPageTable(int page, unsigned long* table, PermissionLevel perm, ReadWrite rw, IsPresent present)
 {
 	pageDirectory[page] = (unsigned long)table;
