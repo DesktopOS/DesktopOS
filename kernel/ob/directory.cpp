@@ -16,6 +16,11 @@ using namespace Kernel::Ob;
 ObjectStore object[512];
 unsigned int nextId, currentDirectory;
 
+Object::Object()
+{
+	id = 0;
+}
+
 Object::Object(char* path)
 {
 	this->path = path;

@@ -17,17 +17,24 @@ namespace Kernel
 		char name[256];
 		unsigned int id;
 		unsigned int parentId;
-		void (*open)();
+		void (*open)(int);
+		void (*control)(int, int, unsigned int, unsigned int, unsigned int, unsigned int);
+		unsigned int* data1;
+		unsigned int* data2;
+		unsigned int* data3;
+		unsigned int* data4;
 	} ObjectStore;
 	
 	typedef struct
 	{
-		void (*open)();
+		void (*open)(int);
+		void (*control)(int, int, unsigned int, unsigned int, unsigned int, unsigned int);
 	} ObjectHandler;
 	
 	class Object
 	{
 	public:
+		Object();
 		Object(char* path);
 		int Open();
 	private:

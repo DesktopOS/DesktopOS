@@ -10,6 +10,9 @@
 #ifndef IO_H_131A37A
 #define IO_H_131A37A
 
+#include <ob.h>
+#define DEVICE_REGISTER_DRIVER 0
+
 namespace Kernel
 {
 	namespace Color
@@ -59,6 +62,15 @@ namespace Kernel
 			Default = 0xFFFF
 		};
 	}
+	
+	class Device : Object
+	{
+	public:
+		static void GetObjectHandler(ObjectHandler handler);
+	private:
+		static void open(int id);
+		static void control(int id, int request, unsigned int param1 = 0, unsigned int param2 = 0, unsigned int param3 = 0, unsigned int param4 = 0);
+	};
 
 	class Console
 	{
