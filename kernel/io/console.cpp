@@ -93,7 +93,7 @@ void Console::SetDefaultColor(Color::Color color)
 	defaultColor = color;
 }
 
-void Console::Write(char* text, Color::Color color, BackColor::BackColor backColor)
+void Console::Write(unsigned char* text, Color::Color color, BackColor::BackColor backColor)
 {
 	for (int i = 0; ; i++)
 	{
@@ -104,11 +104,29 @@ void Console::Write(char* text, Color::Color color, BackColor::BackColor backCol
 	}
 }
 
-void Console::Write(unsigned text, Color::Color color, BackColor::BackColor backColor)
+void Console::WriteLine(unsigned char* text, Color::Color color, BackColor::BackColor backColor)
 {
-	char buf[64];
-	Runtime::ToString(text, buf);
-	Write(buf);
+	for (int i = 0; ; i++)
+	{
+		if (text[i])
+			WriteChar(text[i], color, backColor);
+		else
+		{
+			WriteChar('\n', color, backColor);
+			return;
+		}
+	}
+}
+
+void Console::Write(char* text, Color::Color color, BackColor::BackColor backColor)
+{
+	for (int i = 0; ; i++)
+	{
+		if (text[i])
+			WriteChar(text[i], color, backColor);
+		else
+			return;
+	}
 }
 
 void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor backColor)
@@ -123,11 +141,4 @@ void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor bac
 			return;
 		}
 	}
-}
-
-void Console::WriteLine(unsigned text, Color::Color color, BackColor::BackColor backColor)
-{
-	char buf[64];
-	Runtime::ToString(text, buf);
-	WriteLine(buf);
 }

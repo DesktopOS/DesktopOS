@@ -14,12 +14,12 @@ using namespace Kernel;
 
 void Kernel::SystemInit()
 {
-	char buf[512];
 	Floppy* flp = new Floppy("/Devices/Floppy");
-	flp->Read(0, buf);
+	new Object("/Drivers");
+	Fat12* fs = new Fat12("/FileSystem", flp);
 	Console* console = (Console*)Ob::Open("/Devices/Console");
 	console->WriteLine(" done!\n\nLoading complete. Press any key to reboot.");
-	console->WriteLine(buf);
+	fs->Test();
 	
 	/*new Thread(&Lights);
 	while (1)

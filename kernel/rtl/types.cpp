@@ -63,3 +63,19 @@ void Runtime::ToString(unsigned int val, char* buffer, unsigned int radix, unsig
         ++firstdig;         /* advance to next two digits */
     } while (firstdig < p); /* repeat until halfway */
 }
+
+int Runtime::ToInteger(char* string)
+{
+	int value = 0;
+	int i = 0;
+	char c;
+	while (c = string[i++])
+	{
+		int digit = c - '0';
+		if (digit < 0 || digit > 9)
+			return 0;
+		value *= 10;
+		value += digit;
+	}
+	return value;
+}

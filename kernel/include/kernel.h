@@ -19,5 +19,6 @@
 #include <ps.h>
 #include <ob.h>
 #include <const.h>
+#include <fs.h>
 
 #endif

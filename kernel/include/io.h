@@ -74,8 +74,8 @@ namespace Kernel
 	{
 	public:
 		Port(char*);
-		void Write(unsigned char, unsigned char val);
-		unsigned char Read(unsigned char);
+		void Write(unsigned short, unsigned char val);
+		unsigned char Read(unsigned short);
 		void Wait();
 	};
 
@@ -92,13 +92,13 @@ namespace Kernel
 		void MotorOff();
 		void Recalibrate();
 		static void TimerHandler();
-		bool Read(int block, char* buffer);
-		bool Write(int block, char* buffer);
+		bool Read(int block, unsigned char* buffer);
+		bool Write(int block, unsigned char* buffer);
 		void DMAtransfer(int channel, long physaddr, int length, bool read);
 		void BlockToHTS(int block, int* head, int* track, int* sector);
 	private:
 		bool dchange;
-		bool ReadWrite(int block, char* buffer, bool read);
+		bool ReadWrite(int block, unsigned char* buffer, bool read);
 		unsigned char statsz;
 		unsigned char sr0;
 		unsigned char fdc_track;
@@ -117,10 +117,10 @@ namespace Kernel
 		Console(char*);
 		void ClearScreen(BackColor::BackColor backColor = BackColor::Default);
 		void SetCursorPosition(unsigned short x, unsigned short y);
+		void Write(unsigned char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
+		void WriteLine(unsigned char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void Write(char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void WriteLine(char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
-		void Write(unsigned text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
-		void WriteLine(unsigned text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void WriteChar(char chr, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void SetDefaultColor(Color::Color color);
 		void SetDefaultBackColor(BackColor::BackColor backColor);

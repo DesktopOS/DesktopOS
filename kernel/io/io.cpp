@@ -15,12 +15,12 @@ Port::Port(char* name)
 {
 }
 
-void Port::Write(unsigned char port, unsigned char val)
+void Port::Write(unsigned short port, unsigned char val)
 {
 	__asm__ __volatile__ ("outb %%al, %%dx" :: "a" (val), "d" (port));
 }
 
-unsigned char Port::Read(unsigned char port)
+unsigned char Port::Read(unsigned short port)
 {
 	unsigned char _v;
 	__asm__ __volatile__ ("inb %%dx,%%al":"=a" (_v):"d" (port));
