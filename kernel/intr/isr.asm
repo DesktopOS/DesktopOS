@@ -329,23 +329,24 @@ isr13:
  iret
  
 isr14:
- pusha
- push gs
- push fs
- push ds
- push es
-
- call isr_page_fault
- 
- mov    eax, 0x20
- out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+	xchg [esp],eax
+	push ecx
+	push edx
+	push ds
+	push es
+	push fs
+	mov edx,cr2
+	push edx
+	push eax
+	call isr_page_fault
+	add esp,8
+	pop fs
+	pop es
+	pop ds
+	pop edx
+	pop ecx
+	pop eax
+	iret
  
 isr16:
  pusha

@@ -17,5 +17,6 @@
 #include "intr.h"
 #include "type.h"
 #include <rtl.h>
+#include <ps.h>
 
 #endif

@@ -10,13 +10,13 @@
 #include "mm.h"
 using namespace Kernel;
 
-unsigned long* mmFreePages[512];
+unsigned long* mmFreePages[1024];
 unsigned long mmNumFreePages;
 
 void Kernel::MmInitializeFreePages()
 {
 	mmNumFreePages = 0;
-	for (int i = 4194304; i < 4325376; i += 4096)
+	for (int i = 0x300000; i < 0x3FF000; i += 4096)
 	{
 		mmFreePages[mmNumFreePages++] = (unsigned long*)i;
 	}

@@ -8,10 +8,13 @@
 ****************************************/
 
 #include "intr.h"
+#include <io.h>
 using namespace Kernel;
 
 void Kernel::KeIdleLoop()
 {
+	Console* con = Console::CurrentConsole;
+	con->Write("KeIdleLoop() ");
 	while (true)
 		asm("hlt");
 }

@@ -11,17 +11,10 @@
 #include <io.h>
 using namespace Kernel::Memory;
 
-//GlobalDescriptorTable gdt[256];
-
 void Segments::LoadGlobalDescriptorTable()
 {
-	//GlobalDescriptorTable* tablePtr = gdt;
-	typedef struct
-	{
-		unsigned short limit;
-		unsigned long base;
-	} __attribute__ ((packed)) GlobalDescriptor;
-	GlobalDescriptor lgdt;
+	
+	GlobalDescriptorTable lgdt;
 	lgdt.limit = 63;
 	lgdt.base = (unsigned long)&gdt;
 	asm volatile("lgdt %0": :"m"(lgdt));

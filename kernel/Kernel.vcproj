@@ -122,9 +122,6 @@
 				RelativePath=".\boot\cppsupport.c">
 			</File>
 			<File
-				RelativePath=".\mm\gdt.cpp">
-			</File>
-			<File
 				RelativePath=".\mm\i386\gdt.cpp">
 				<FileConfiguration
 					Name="Debug|Win32">
@@ -138,6 +135,9 @@
 						Name="VCCLCompilerTool"
 						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
 				</FileConfiguration>
+			</File>
+			<File
+				RelativePath=".\mm\gdt.cpp">
 			</File>
 			<File
 				RelativePath=".\intr\i386\idle.cpp">
@@ -164,10 +164,25 @@
 				RelativePath=".\mm\i386\mm.asm">
 			</File>
 			<File
+				RelativePath=".\mm\i386\paging.cpp">
+				<FileConfiguration
+					Name="Debug|Win32">
+					<Tool
+						Name="VCCLCompilerTool"
+						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
+				</FileConfiguration>
+				<FileConfiguration
+					Name="Release|Win32">
+					<Tool
+						Name="VCCLCompilerTool"
+						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
+				</FileConfiguration>
+			</File>
+			<File
 				RelativePath=".\mm\paging.cpp">
 			</File>
 			<File
-				RelativePath=".\mm\i386\paging.cpp">
+				RelativePath=".\debug\i386\panic.cpp">
 				<FileConfiguration
 					Name="Debug|Win32">
 					<Tool
@@ -185,19 +200,13 @@
 				RelativePath=".\debug\panic.cpp">
 			</File>
 			<File
-				RelativePath=".\debug\i386\panic.cpp">
-				<FileConfiguration
-					Name="Debug|Win32">
-					<Tool
-						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
-				</FileConfiguration>
-				<FileConfiguration
-					Name="Release|Win32">
-					<Tool
-						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
-				</FileConfiguration>
+				RelativePath=".\ps\i386\saveregs.asm">
+			</File>
+			<File
+				RelativePath=".\ps\scheduler.cpp">
+			</File>
+			<File
+				RelativePath=".\rtl\types.cpp">
 			</File>
 		</Filter>
 		<Filter
@@ -221,6 +230,12 @@
 			</File>
 			<File
 				RelativePath=".\include\mm.h">
+			</File>
+			<File
+				RelativePath=".\include\ps.h">
+			</File>
+			<File
+				RelativePath=".\include\rtl.h">
 			</File>
 			<File
 				RelativePath=".\include\type.h">

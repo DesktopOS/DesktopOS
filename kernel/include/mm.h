@@ -10,8 +10,6 @@
 #ifndef MM_H_131A37A
 #define MM_H_131A37A
 
-void MmPageFault();
-
 namespace Kernel
 {
 	void MmInitializeFreePages();
@@ -26,6 +24,12 @@ namespace Kernel
 			unsigned char base2;
 			unsigned short settings;
 			unsigned char base3;
+		} __attribute__ ((packed)) GDTEntry;
+
+		typedef struct
+		{
+			unsigned short limit;
+			unsigned long base;
 		} __attribute__ ((packed)) GlobalDescriptorTable;
 
 		extern "C" unsigned long read_cr0();
@@ -36,7 +40,7 @@ namespace Kernel
 		extern "C" void load_segments();
 
 		void StartPaging(unsigned long* directory);
-		
+		void PageFault(unsigned int error);
 
         enum PermissionLevel
 		{
@@ -74,6 +78,7 @@ namespace Kernel
 			void MapMemory(unsigned long address, unsigned int megabytes);
 			void SetEntry(unsigned long* index, unsigned long* address, PermissionLevel perm = Supervisor, ReadWrite rw = Both, IsPresent present = Yes);
 			unsigned long* GetAddress();
+			void Initialize();
 		private:
 			unsigned long* pageTable;
 		};
@@ -84,7 +89,7 @@ namespace Kernel
 			Segments();
 			void LoadGlobalDescriptorTable();
 		private:
-			GlobalDescriptorTable gdt[256];
+			GDTEntry gdt[256];
 		};
 	}
 }

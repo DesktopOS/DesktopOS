@@ -48,9 +48,8 @@ load_cs:
 
 [global get_registers]
 get_registers:
-	push ebp
-	mov ebp,esp
-	mov ebx, [ebp+8]
+	push ebx
+	mov ebx,[8+esp]
 	mov [ebx], eax
 	mov [ebx+4], ebx
 	mov [ebx+8], ecx
@@ -66,5 +65,5 @@ get_registers:
 	mov [ebx+40], fs
 	mov [ebx+42], gs
 	mov [ebx+44], ss
-	pop ebp
+	pop ebx
 	retn
