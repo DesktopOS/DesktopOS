@@ -23,7 +23,7 @@ namespace Kernel
 	private:
 		int number;
 		int base;
-		char[32] buffer;
+		char buffer[26];
 	};
 }
 

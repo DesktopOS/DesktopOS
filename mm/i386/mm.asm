@@ -13,6 +13,11 @@ write_cr0:
 	pop ebp
 	retn
 
+[global read_cr2]
+read_cr2:
+	mov eax, cr2
+	retn
+
 [global read_cr3]
 read_cr3:
 	mov eax, cr3

@@ -17,18 +17,23 @@ int main()
 	Console console;
 	console.WriteLine("Desktop Operating System is loading...");
 
-	console.Write("\nEnabling Paging... ");
+	console.WriteLine("\nEnabling Paging... ");
 	Physical::InitializeFreePages();
+	console.WriteLine("Free Physical Page list initialized");
 	// Map the first 4 MB of memory
 	PageTable pageTable(Physical::AllocatePage());
 	pageTable.MapMemory(0, 4);
+	console.WriteLine("Page table initialized");
 
 	// Add this to the page directory. If we don't have at least one active page
 	// table in the page directory, the kernel will panic!
 	PageDirectory pageDir(Physical::AllocatePage());
+	console.WriteLine("Page directory allocated");
 	pageDir.Initialize();
+	console.WriteLine("Page directory initialized");
 	pageDir.AddPageTable(0, pageTable.GetAddress(), Supervisor, Both, Yes);
 	StartPaging(pageDir.GetAddress());
+	console.WriteLine("Paging started...");
 	console.WriteLine("DONE");
 	
 	// First, some interrupt handlers will be added. Then, we will load the

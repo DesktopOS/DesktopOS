@@ -10,7 +10,7 @@
 #include "type.h"
 using namespace Kernel;
 
-Kernel::Integer(int value, int radix)
+Integer::Integer(int value, int radix)
 {
 	number = value;
 	base = radix;
@@ -67,7 +67,7 @@ char* Integer::GetNumber()
 	return buffer;
 }
 
-void Integer::GetBase()
+int Integer::GetBase()
 {
 	return base;
 }

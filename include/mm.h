@@ -14,10 +14,14 @@ namespace Kernel
 {
 	namespace Memory
 	{
-		extern "C" unsigned int read_cr0();
+		extern "C" unsigned long read_cr0();
 		extern "C" void write_cr0(unsigned long);
-		extern "C" unsigned int read_cr3();
+		extern "C" unsigned long* read_cr2();
+		extern "C" unsigned long* read_cr3();
 		extern "C" void write_cr3(unsigned long*);
+
+		void StartPaging(unsigned long* directory);
+		void PageFault(unsigned int error);
 
         enum PermissionLevel
 		{
@@ -40,8 +44,10 @@ namespace Kernel
 			PageDirectory(unsigned long* address);
 			void Initialize();
 			void AddPageTable(int page, unsigned long* table, PermissionLevel perm, ReadWrite rw, IsPresent present);
+			void SetPageTable(unsigned long* address, unsigned long* table, PermissionLevel perm = Supervisor, ReadWrite rw = Both, IsPresent present = Yes);
 			unsigned long* GetPageTable(unsigned long* address);
 			unsigned long* GetAddress();
+			static PageDirectory* CurrentPageDirectory;
 		private:
 			unsigned long* pageDirectory;
 		};
@@ -51,6 +57,7 @@ namespace Kernel
 		public:
 			PageTable(unsigned long* address);
 			void MapMemory(unsigned long address, unsigned int megabytes);
+			void SetEntry(unsigned long* index, unsigned long* address, PermissionLevel perm = Supervisor, ReadWrite rw = Both, IsPresent present = Yes);
 			unsigned long* GetAddress();
 		private:
 			unsigned long* pageTable;
@@ -61,9 +68,6 @@ namespace Kernel
 			unsigned long* AllocatePage();
 			void InitializeFreePages();
 		}
-
-		void StartPaging(unsigned long* directory);
-		PageDirectory CurrentPageDirectory;
 	}
 }
 

@@ -15,6 +15,7 @@ void Kernel::DisplayRegisterDump()
 {
 	Console* console;
 	console = Console::CurrentConsole;
+	/*unsigned long eax,ebx,ecx,edx,esi,edi,esp,ebp,eip,cs,ds,es,fs,gs,ss;
 	__asm__ __volatile__ ("mov eax,%0": "=r"(eax));
 	__asm__ __volatile__ ("mov ebx,%0": "=r"(ebx));
 	__asm__ __volatile__ ("mov ecx,%0": "=r"(ecx));
@@ -23,7 +24,7 @@ void Kernel::DisplayRegisterDump()
 	__asm__ __volatile__ ("mov edi,%0": "=r"(edi));
 	__asm__ __volatile__ ("mov esp,%0": "=r"(esp));
 	__asm__ __volatile__ ("mov ebp,%0": "=r"(ebp));
-	__asm__ __volatile__ ("mov eip,%0": "=r"(ebp));
+	__asm__ __volatile__ ("mov eip,%0": "=r"(eip));
 	__asm__ __volatile__ ("mov cs,%0": "=r"(cs));
 	__asm__ __volatile__ ("mov ds,%0": "=r"(ds));
 	__asm__ __volatile__ ("mov es,%0": "=r"(es));
@@ -37,7 +38,7 @@ void Kernel::DisplayRegisterDump()
 	console->Write("          ebx: ");
 	num.SetNumber(ebx);
 	console->Write(num);
-	Write("           fs: ");
+	console->Write("           fs: ");
 	num.SetNumber(fs);
 	console->Write(num);
 	console->Write("\n gs: ");
@@ -45,7 +46,7 @@ void Kernel::DisplayRegisterDump()
 	console->Write(num);
 	console->Write("           ss: ");
 	num.SetNumber(ss);
-	console->Write(num);
+	console->Write(num);*/
 }
 
 void Kernel::DisplayStackTrace()
@@ -53,6 +54,7 @@ void Kernel::DisplayStackTrace()
 	Console* console;
 	console = Console::CurrentConsole;
 	Integer num(0, 16);
+	/*unsigned long esp,ebp,stack;
 	__asm__ __volatile__ ("mov esp,%0": "=r"(esp));
 	__asm__ __volatile__ ("mov ebp,%0": "=r"(ebp));
 
@@ -64,5 +66,5 @@ void Kernel::DisplayStackTrace()
 		num.SetNumber(stack);
 		console->WriteLine(num);
 		esp += 4;
-	}
+	}*/
 }

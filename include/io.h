@@ -10,6 +10,8 @@
 #ifndef IO_H_131A37A
 #define IO_H_131A37A
 
+#include "type.h"
+
 namespace Kernel
 {
 	namespace Color

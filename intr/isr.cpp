@@ -10,6 +10,7 @@
 #include "intr.h"
 #include "debug.h"
 #include "io.h"
+#include "mm.h"
 using namespace Kernel;
 
 IO io;

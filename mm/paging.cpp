@@ -8,6 +8,7 @@
 ****************************************/
 
 #include "mm.h"
+#include "debug.h"
 using namespace Kernel::Memory;
 
 PageDirectory::PageDirectory(unsigned long* address)
@@ -40,7 +41,7 @@ unsigned long* PageDirectory::GetAddress()
 	return pageDirectory;
 }
 
-void Memory::StartPaging(unsigned long* directory)
+void Kernel::Memory::StartPaging(unsigned long* directory)
 {
 	write_cr3(directory);
 	write_cr0(read_cr0() | 0x80000000);
@@ -69,24 +70,29 @@ void PageTable::MapMemory(unsigned long address, unsigned int megabytes)
 	}
 }
 
+void PageTable::SetEntry(unsigned long* index, unsigned long* address, PermissionLevel perm, ReadWrite rw, IsPresent present)
+{
+	pageTable[(unsigned long)index%4096] = ((unsigned long)address | perm | rw | present);
+}
+
 unsigned long* PageTable::GetAddress()
 {
 	return pageTable;
 }
 
-void Memory::PageFault(unsigned int error)
+void Kernel::Memory::PageFault(unsigned int error)
 {
    unsigned long* address = read_cr2();
    PageDirectory pageDir(read_cr3());
    if (!pageDir.GetPageTable(address))
    {
-      PageTable pageTable;
-      pageTable.SetEntry(address, (unsigned long*)Physical::AllocatePage());
+	  PageTable pageTable(Physical::AllocatePage());
+      pageTable.SetEntry((unsigned long*)address, Physical::AllocatePage());
       pageDir.SetPageTable(address, pageTable.GetAddress());
    }
    else
    {
       PageTable pageTable((unsigned long*)pageDir.GetPageTable(address));
-      pageTable.SetEntry(address, (unsigned long*)Physical::AllocatePage());
+      pageTable.SetEntry((unsigned long*)address, Physical::AllocatePage());
    }
 }

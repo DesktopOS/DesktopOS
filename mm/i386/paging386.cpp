@@ -12,15 +12,15 @@ using namespace Kernel::Memory;
 
 void Physical::InitializeFreePages()
 {
-	for (int i = 4194304; i < 67108864; i += 4096)
+	for (int i = 4194304; i < 8388608; i += 4096)
 	{
-		__asm__ __volatile__ ("push %l": :"r"(i));
+		__asm__ __volatile__ ("push %0": :"r"(i));
 	}
 }
 
 unsigned long* Physical::AllocatePage()
 {
 	unsigned long address;
-	__asm__ __volatile__ ("pop %l": "=r"(address));
+	__asm__ __volatile__ ("pop %0": "=r"(address));
 	return (unsigned long*)address;
 }
