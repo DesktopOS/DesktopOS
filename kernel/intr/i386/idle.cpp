@@ -12,5 +12,6 @@ using namespace Kernel;
 
 void Kernel::KeIdleLoop()
 {
-	asm("hlt");
+	while (true)
+		asm("hlt");
 }

@@ -16,13 +16,15 @@ using namespace Kernel::Memory;
 void Segments::LoadGlobalDescriptorTable()
 {
 	//GlobalDescriptorTable* tablePtr = gdt;
-	asm volatile("lgdt (%0)": :"p"(&gdt));
-	Console* console;
-	console = Console::CurrentConsole;
-	unsigned long* tablePtr = (unsigned long*)&gdt;
-	console->WriteLine((unsigned int)tablePtr);
-	console->WriteLine(*tablePtr);
-	console->WriteLine(*tablePtr+4);
-	console->WriteLine(*tablePtr+8);
+	typedef struct
+	{
+		unsigned short limit;
+		unsigned long base;
+	} __attribute__ ((packed)) GlobalDescriptor;
+	GlobalDescriptor lgdt;
+	lgdt.limit = 63;
+	lgdt.base = (unsigned long)&gdt;
+	asm volatile("lgdt %0": :"m"(lgdt));
+	
 	load_segments();
 }

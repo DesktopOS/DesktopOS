@@ -49,6 +49,17 @@ void Console::WriteChar(char chr, Color::Color color, BackColor::BackColor backC
 			x++;
 			*pChar = ((unsigned char)chr | color | backColor);
 	}
+	if (x > 79)
+	{
+		x = 0;
+		y++;
+	}
+	if (y > 24)
+	{
+		y = 24;
+		for (int i=0; i<1920; i++)
+			frameBuffer[i] = frameBuffer[i+80];
+	}
 	SetCursorPosition(x,y);
 }
 

@@ -17,26 +17,24 @@ int main()
 	Console console;
 	console.WriteLine("Desktop Operating System is loading...");
 
-	console.WriteLine("\nEnabling Paging... ");
+	console.WriteLine("\nEnabling paging... ");
 	Segments gdt;
 	gdt.LoadGlobalDescriptorTable();
-	console.WriteLine("\nGDT initialized.");
-	Physical::InitializeFreePages();
-	console.WriteLine("Free Physical Page list initialized");
+	MmInitializeFreePages();
 	// Map the first 4 MB of memory
-	PageTable pageTable(Physical::AllocatePage());
+	PageTable pageTable(MmAllocatePage());
 	pageTable.MapMemory(0, 4);
-	console.WriteLine("Page table initialized");
 
 	// Add this to the page directory. If we don't have at least one active page
 	// table in the page directory, the kernel will panic!
-	PageDirectory pageDir(Physical::AllocatePage());
-	console.WriteLine("Page directory allocated");
+	//KePanic(RtlUnsignedIntegerToString((unsigned long)MmAllocatePage(),16));
+	PageDirectory pageDir(MmAllocatePage());
 	pageDir.Initialize();
-	console.WriteLine("Page directory initialized");
 	pageDir.AddPageTable(0, pageTable.GetAddress(), Supervisor, Both, Yes);
+	/*PageTable pTable(MmAllocatePage());
+	pTable.MapMemory(0x400000, 4);
+	pageDir.AddPageTable(1, pTable.GetAddress(), Supervisor, Both, Yes);*/
 	StartPaging(pageDir.GetAddress());
-	console.WriteLine("Paging started...");
 	console.WriteLine("DONE");
 	
 	// First, some interrupt handlers will be added. Then, we will load the
@@ -78,12 +76,17 @@ int main()
 	intr.AddInterrupt(80, &isr80, Ring0);
 	intr.LoadInterruptTable();
 	IoEnableInterrupts();
-	console.WriteLine("DONE");
+    console.WriteLine("DONE");
 
-	KePanic("Kernel mode panic");
+	RtlUnsignedIntegerToString(16);
+	/*unsigned int* p = (unsigned int*)4194300;
+	*p = 194;
+	Integer x(*p);
+	console.WriteLine(x);
+	p = (unsigned int*)0x900000;
+	*p = 988;
+	x.SetNumber(*p);
+	console.WriteLine(x);*/
 
-	// boot.asm will halt the CPU after this function returns
-	console.WriteLine("\nCPU halted.");
-	IoDisableInterrupts();
 	KeIdleLoop();
 }

@@ -8,19 +8,21 @@
 ****************************************/
 
 #include "mm.h"
-using namespace Kernel::Memory;
+using namespace Kernel;
 
-void Physical::InitializeFreePages()
+unsigned long* mmFreePages[512];
+unsigned long mmNumFreePages;
+
+void Kernel::MmInitializeFreePages()
 {
-	for (int i = 4194304; i < 8388608; i += 4096)
+	mmNumFreePages = 0;
+	for (int i = 4194304; i < 4325376; i += 4096)
 	{
-		__asm__ __volatile__ ("push %0": :"r"(i));
+		mmFreePages[mmNumFreePages++] = (unsigned long*)i;
 	}
 }
 
-unsigned long* Physical::AllocatePage()
+unsigned long* Kernel::MmAllocatePage()
 {
-	unsigned long address;
-	__asm__ __volatile__ ("pop %0": "=r"(address));
-	return (unsigned long*)address;
+	return mmFreePages[--mmNumFreePages];
 }

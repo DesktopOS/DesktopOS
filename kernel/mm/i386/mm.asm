@@ -43,4 +43,28 @@ load_segments:
 	mov ss, ax
 	jmp 8:load_cs
 load_cs:
+	pop eax
+	retn
+
+[global get_registers]
+get_registers:
+	push ebp
+	mov ebp,esp
+	mov ebx, [ebp+8]
+	mov [ebx], eax
+	mov [ebx+4], ebx
+	mov [ebx+8], ecx
+	mov [ebx+12], edx
+	mov [ebx+16], esi
+	mov [ebx+20], edi
+	mov [ebx+24], esp
+	mov [ebx+28], ebp
+	mov [ebx+32], eax
+	mov [ebx+34], cs
+	mov [ebx+36], ds
+	mov [ebx+38], es
+	mov [ebx+40], fs
+	mov [ebx+42], gs
+	mov [ebx+44], ss
+	pop ebp
 	retn

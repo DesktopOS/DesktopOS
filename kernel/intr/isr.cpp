@@ -11,6 +11,8 @@
 #include "debug.h"
 #include "io.h"
 #include "mm.h"
+#include <rtl.h>
+using namespace Kernel::Memory;
 using namespace Kernel;
 
 IO io;
@@ -80,9 +82,24 @@ extern "C" void isr_general_protection_exception()
 	KePanic("General protection exception");
 }
 
-extern "C" void isr_page_fault(unsigned int error)
+extern "C" void isr_page_fault()
 {
-   Memory::PageFault(error);
+	unsigned long* address = read_cr2();
+	PageDirectory pageDir(read_cr3());
+	//KePanic(RtlUnsignedIntegerToString((unsigned long)address,16));
+	if (1)
+	{
+		PageTable pageTable(MmAllocatePage());
+		pageTable.SetEntry((unsigned long*)address, MmAllocatePage());
+		KePanic("!");
+		pageDir.SetPageTable(address, pageTable.GetAddress());
+	}
+	else
+	{
+		KePanic("Pagedir != 0");
+		PageTable pageTable((unsigned long*)pageDir.GetPageTable(address));
+		pageTable.SetEntry((unsigned long*)address, MmAllocatePage());
+	}
 }
 
 extern "C" void isr_coprocessor_error()
@@ -92,7 +109,9 @@ extern "C" void isr_coprocessor_error()
 
 extern "C" void isr_system_timer()
 {
-	return;
+	static int count = 0;
+	Console* console = Console::CurrentConsole;
+	console->WriteLine(RtlUnsignedIntegerToString(count++));
 }
 
 extern "C" void isr_keyboard()
@@ -132,7 +151,8 @@ extern "C" void isr_lpt1()
 
 extern "C" void isr_cmos_real_time_clock()
 {
-	return;
+	Console* console = Console::CurrentConsole;
+	console->Write("!");
 }
 
 extern "C" void isr_irq9()

@@ -10,8 +10,13 @@
 #ifndef MM_H_131A37A
 #define MM_H_131A37A
 
+void MmPageFault();
+
 namespace Kernel
 {
+	void MmInitializeFreePages();
+	unsigned long* MmAllocatePage();
+
 	namespace Memory
 	{
 		typedef struct
@@ -31,7 +36,7 @@ namespace Kernel
 		extern "C" void load_segments();
 
 		void StartPaging(unsigned long* directory);
-		void PageFault(unsigned int error);
+		
 
         enum PermissionLevel
 		{
@@ -72,12 +77,6 @@ namespace Kernel
 		private:
 			unsigned long* pageTable;
 		};
-
-		namespace Physical
-		{
-			unsigned long* AllocatePage();
-			void InitializeFreePages();
-		}
 
 		class Segments
 		{

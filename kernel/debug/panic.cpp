@@ -22,9 +22,9 @@ void Kernel::KePanic(char* message)
 	
 	console->Write("Kernel Panic: ");
 	console->WriteLine(message);
-	KeDisplayRegisterDump();	
+	//KeDisplayRegisterDump();	
 	console->WriteLine("\n\nStack backtrace:");
-	KeDisplayStackTrace();
+	//KeDisplayStackTrace();
 	
 	console->WriteLine("\n\nThe operating system has been halted to prevent any damage to your data. Please reboot your computer.\n");
 	console->WriteLine("\nDesktop Operating System, Version 1.0.0 Alpha");

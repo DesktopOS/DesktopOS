@@ -16,5 +16,6 @@
 #include "debug.h"
 #include "intr.h"
 #include "type.h"
+#include <rtl.h>
 
 #endif
