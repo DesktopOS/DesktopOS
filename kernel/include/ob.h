@@ -38,6 +38,7 @@ namespace Kernel
 		char* GetName();
 		Status SetName(char*);
 		unsigned GetID();
+		virtual Object* Query(char*);
 	protected:
 		unsigned id;
 		char name[256];
@@ -46,7 +47,7 @@ namespace Kernel
 	namespace Ob
 	{
 		Object* ChangeDirectory(char* path);
-		Object* ParsePath(char* name, char* buffer);
+		Object* ParsePath(char* name, char* buffer, bool query = false);
 		void Initialize();
 		Object* Search(char* name, Object* dir = 0);
 		Object* Open(char*);

@@ -14,16 +14,32 @@
 
 namespace Kernel
 {
+	void PrintSector(unsigned char*);
 	class Fat12 : public Device
 	{
 	public:
 		Fat12(char*, Floppy*);
 		void Test();
-		int GetCluster(int);
+		int GetNextCluster(int);
+		int ClusterToSector(unsigned short);
+		Object* Query(char*);
+		void FilenameToDOS(char*, char*);
 	private:
 		Floppy* device;
 		int FirstRootDirSecNum;
+		int FirstDataSector;
 		unsigned char bpb[512];
+	};
+
+	class File : public Object
+	{
+	public:
+		File(char*, unsigned char*, unsigned);
+		void Read(unsigned char*, bool append = false);
+		unsigned GetSize();
+	private:
+		unsigned char* filebuffer;
+		unsigned size;
 	};
 }
 

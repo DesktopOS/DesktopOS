@@ -82,6 +82,7 @@ namespace Kernel
 		void CopyString(char*, char*);
 		bool CompareString(char* str1, char* str2);
 		void ConcatenateString(char* str1, char* str2);
+		void ToUppercase(char*, char*);
 	}
 }
 

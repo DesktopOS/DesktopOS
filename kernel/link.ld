@@ -10,6 +10,7 @@ SECTIONS
     	code = .;
 	*(.text)
 	*(.rodata)
+	*(.gnu.linkonce.*)
     }
 
     .data ALIGN (0x1000) : AT(physical_load_addr + (data - code))

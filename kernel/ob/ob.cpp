@@ -32,7 +32,7 @@ Object::Object(char* path)
 	Create();
 }
 
-Object* Ob::ParsePath(char* name, char* buffer)
+Object* Ob::ParsePath(char* name, char* buffer, bool query)
 {
 	Object *current, *obj;
 	char ch, temp[256];
@@ -61,7 +61,15 @@ Object* Ob::ParsePath(char* name, char* buffer)
 				t = 0;
 			}
 			else
+			{
+				if (query)
+				{
+					Runtime::CopyString(buffer, temp);
+					Runtime::ConcatenateString(buffer, (name+i-1));
+					return current;
+				}
 				return 0;
+			}
 		}
 		else
 		{
@@ -104,6 +112,13 @@ Object* Ob::Open(char* path)
 		if (obj = Search(buf, dir))
 			return obj;
 	}
+	if (dir = ParsePath(path, buf, true))
+		return dir->Query(buf);
+	return 0;
+}
+
+Object* Object::Query(char* path)
+{
 	return 0;
 }
 

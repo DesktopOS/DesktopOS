@@ -125,6 +125,9 @@
 				RelativePath=".\io\driver.cpp">
 			</File>
 			<File
+				RelativePath=".\fs\file.cpp">
+			</File>
+			<File
 				RelativePath=".\io\floppy.cpp">
 			</File>
 			<File
@@ -190,6 +193,9 @@
 			<File
 				RelativePath=".\rtl\types.cpp">
 			</File>
+			<File
+				RelativePath=".\fs\vfs.cpp">
+			</File>
 		</Filter>
 		<Filter
 			Name="Header Files"
@@ -203,6 +209,9 @@
 			</File>
 			<File
 				RelativePath=".\include\debug.h">
+			</File>
+			<File
+				RelativePath=".\include\fs.h">
 			</File>
 			<File
 				RelativePath=".\include\io.h">

@@ -22,7 +22,7 @@ Fat12::Fat12(char* name, Floppy* device)
 	unsigned char* NumFATs = (unsigned char*)(bpb + 16);
 	unsigned short* FATSz = (unsigned short*)(bpb + 22);
 	int RootDirSectors = ((*RootEntCnt*32) + (*BytsPerSec-1)) / *BytsPerSec;
-	int FirstDataSector = *ResvdSecCnt + (*NumFATs * *FATSz) + RootDirSectors;
+	FirstDataSector = *ResvdSecCnt + (*NumFATs * *FATSz) + RootDirSectors;
 	FirstRootDirSecNum = *ResvdSecCnt + (*NumFATs * *FATSz);
 	/*Console* c = (Console*)Ob::Open("/Devices/Console");
 	char buf[512];
@@ -30,35 +30,126 @@ Fat12::Fat12(char* name, Floppy* device)
 	c->WriteLine(buf);*/
 }
 
+void Kernel::PrintSector(unsigned char* sect)
+{
+	Console* c = (Console*)Ob::Open("/Devices/Console");
+	for (int i=0; i<512; i++)
+		c->WriteChar(sect[i]);
+}
+
 void Fat12::Test()
 {
 	Console* c = (Console*)Ob::Open("/Devices/Console");
 	unsigned char buf[512];
 	char buf2[512];
-	device->Read(FirstRootDirSecNum, buf);
+	//FirstRootDirSecNum
+	//261
+	//262
+	//354
+	//49
+	/*int nx = GetCluster(98);
+	Runtime::ToString(nx, buf2);
+	c->WriteLine(buf2);*/
+	device->Read(51, buf);
 	for (int i=0; i<512; i+=32)
 	{
 		if (buf[i] != 0 && buf[i] != 0xe5)
+		{
 			c->WriteLine((buf+i));
+			unsigned h = (unsigned char)*(buf+i+27);
+			unsigned l = (unsigned char)*(buf+i+26);
+			int filestartcluster = (h<<=8) + l;
+			Runtime::ToString(ClusterToSector(filestartcluster), buf2);
+			c->WriteLine(buf2);
+		}
 	}
-	device->Read(FirstRootDirSecNum+1, buf);
-	for (int i=0; i<512; i+=32)
-	{
-		if (buf[i] != 0 && buf[i] != 0xe5)
-			c->WriteLine((buf+i));
-	}
-	device->Read(FirstRootDirSecNum+2, buf);
-	for (int i=0; i<512; i+=32)
-	{
-		if (buf[i] != 0 && buf[i] != 0xe5)
-			c->WriteLine((buf+i));
-	}
-	/*int clus = GetCluster((int)*(buf+90));
-	Runtime::ToString(clus, buf2);*/
-	c->WriteLine(buf);
+	PrintSector(buf);
 }
 
-int Fat12::GetCluster(int N)
+Object* Fat12::Query(char* path)
+{
+	char ch;
+	int i = 0;
+	char temp[256];
+	int t = 0;
+	int current = FirstRootDirSecNum;
+	unsigned char buf[512];
+	char buf2[256];
+	char fatName[12];
+	Console* c = (Console*)Ob::Open("/Devices/Console");
+	while (ch = path[i++])
+	{
+		if (ch == '/')
+		{
+			temp[t] = 0;
+			FilenameToDOS(fatName, temp);
+			device->Read(current, buf);
+			for (int x=0; x<512; x+=32)
+			{
+				if (buf[x] != 0 && buf[x] != 0xe5)
+				{
+					for (int y=0; y<11; y++)
+						buf2[y] = buf[x+y];
+					buf2[11] = 0;
+					if (Runtime::CompareString(buf2, fatName))
+					{
+						unsigned h = (unsigned char)*(buf+x+27);
+						unsigned l = (unsigned char)*(buf+x+26);
+						int filestartcluster = (h<<=8) + l;
+						current = ClusterToSector(filestartcluster);
+						temp[0] = 0;
+						t = 0;
+						break;
+					}
+				}
+			}
+			if (t)
+				return 0;
+		}
+		else
+			temp[t++] = ch;
+	}
+	
+	temp[t] = 0;
+	FilenameToDOS(fatName, temp);
+	c->WriteLine(fatName);
+	device->Read(current, buf);
+	for (int x=0; x<512; x+=32)
+	{
+		if (buf[x] != 0 && buf[x] != 0xe5)
+		{
+			for (int y=0; y<11; y++)
+				buf2[y] = buf[x+y];
+			buf2[11] = 0;
+			if (Runtime::CompareString(buf2, fatName))
+			{
+				unsigned h2 = (unsigned char)*(buf+x+31);
+				unsigned h1 = (unsigned char)*(buf+x+30);
+				unsigned h = (unsigned char)*(buf+x+29);
+				unsigned l = (unsigned char)*(buf+x+28);
+				unsigned size = (h2<<=24) + (h1<<=16) + (h<<=8) + l;
+				unsigned char* filebuf = (unsigned char*)Memory::Allocate(size/512*512+512);
+
+				unsigned hi = (unsigned char)*(buf+x+27);
+				unsigned lo = (unsigned char)*(buf+x+26);
+				int clus = (hi<<=8) + lo;
+				int sect = ClusterToSector(clus);
+				device->Read(sect, filebuf);
+				int o = 512;
+				while ((clus = GetNextCluster(clus)) != 0xFFF)
+				{
+					sect = ClusterToSector(clus);
+					device->Read(sect, (filebuf+o));
+					o += 512;
+				}
+				return new File(buf2, filebuf, size);
+			}
+		}
+	}
+	return 0;
+}
+
+int Fat12::GetNextCluster(int N)
 {
 	unsigned char buffer[1024];
 	int FATOffset = N + (N / 2);
@@ -67,13 +158,60 @@ int Fat12::GetCluster(int N)
 	int ThisFATSecNum = *ResvdSecCnt + (FATOffset / *BytsPerSec);
 	int ThisFATEntOffset = FATOffset % *BytsPerSec;
 	device->Read(ThisFATSecNum, buffer);
-	device->Read(ThisFATSecNum, buffer+512);
-	unsigned short FAT12ClusEntryVal = (unsigned short)*(buffer+ThisFATEntOffset);
+	device->Read(ThisFATSecNum+1, (buffer+512));
+	unsigned short FAT12ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
+	FAT12ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
 	if (N & 0x0001)
 		FAT12ClusEntryVal = FAT12ClusEntryVal >> 4;
 	else
 		FAT12ClusEntryVal = FAT12ClusEntryVal & 0x0FFF;
 	return (int)FAT12ClusEntryVal;
-	/*for (int i=0; i<512; i++)
-		SecBuff[i] = buffer[i];*/
+}
+
+int Fat12::ClusterToSector(unsigned short N)
+{
+	unsigned char* SecPerClus = (unsigned char*)(bpb + 13);
+	return ((N-2) * *SecPerClus) + FirstDataSector;
+}
+
+void Fat12::FilenameToDOS(char* dest, char* src)
+{
+	int z = 0;
+	bool dot = false;
+	int count = 0;
+	for (int y=0; y<11; y++)
+	{
+		if (src[y] == '.')
+		{
+			if (y<8)
+			{
+				for (; z<8; z++)
+					dest[z] = ' ';
+			}
+			dot = true;
+			count = 0;
+		}
+		else if (src[y] == 0)
+		{
+			if (dot && count < 3)
+			{
+				for (y=count; y<3; y++)
+					dest[z++] = ' ';
+				break;
+			}
+			if (!dot)
+			{
+				for (y=count; y<11; y++)
+					dest[z++] = ' ';
+				break;
+			}
+		}
+		else
+		{
+            dest[z++] = src[y];
+			count++;
+		}
+	}
+	dest[z] = 0;
+	Runtime::ToUppercase(dest, dest);
 }

@@ -41,3 +41,14 @@ void Runtime::ConcatenateString(char* str1, char* str2)
 		str1[i++] = str2[n++];
 	str1[i] = 0;
 }
+
+void Runtime::ToUppercase(char* dest, char* src)
+{
+	int i = 0;
+	while (src[i])
+	{
+		if (src[i] >= 'a' && src[i] <= 'z')
+			dest[i] = src[i] - 32;
+		dest[i] = src[i++];
+	}
+}

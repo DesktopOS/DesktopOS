@@ -19,7 +19,14 @@ void Kernel::SystemInit()
 	Fat12* fs = new Fat12("/FileSystem", flp);
 	Console* console = (Console*)Ob::Open("/Devices/Console");
 	console->WriteLine(" done!\n\nLoading complete. Press any key to reboot.");
-	fs->Test();
+	if (File* f = (File*)Ob::Open("/FileSystem/Desktop/System32/Test.txt"))
+	{
+		unsigned char* text = (unsigned char*)Memory::Allocate(f->GetSize()+1);
+		f->Read(text, true);
+		console->Write(text);
+	}
+	else
+		console->Write("File not found");
 	
 	/*new Thread(&Lights);
 	while (1)
