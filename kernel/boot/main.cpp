@@ -23,6 +23,12 @@ int main(Multiboot* info)
 	Memory::InitializeFreePages(info->mem_upper);
 	Memory::InitializePageTables();
 
+	Port p(0x43);
+	p.Write(0x36);
+	p.SetPort(0x40);
+	p.Write(11931 & 0xFF);
+	p.Write(11931 >> 8);
+
 	// First, some interrupt handlers will be added. Then, we will load the
 	// Interrupt Descriptor Table and enable interrupts.
 	Interrupts intr;

@@ -369,8 +369,8 @@ isr16:
 
 irq0:
  pusha
+ push esp
  call ScheduleNext
- 
  mov esp, eax
  mov    eax, 0x20
  out    0x20, al

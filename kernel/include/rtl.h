@@ -19,17 +19,32 @@ namespace Kernel
 		ListItem* prev;
 	};
 
-	class LinkedList
+	class CircularLinkedList
 	{
 	public:
-		LinkedList();
-		LinkedList(ListItem*);
+		CircularLinkedList();
+		CircularLinkedList(ListItem*);
 		void AddItem(ListItem*);
 		ListItem* NextItem();
 		ListItem* CurrentItem();
 		void RemoveItem();
 	private:
 		ListItem* current;
+	};
+
+	class LinkedList
+	{
+	public:
+		LinkedList();
+		LinkedList(ListItem*);
+		void AddItem(ListItem*);
+		void Next();
+		ListItem* CurrentItem();
+		void RemoveItem();
+		void Reset();
+	private:
+		ListItem* current;
+		ListItem* head;
 	};
 
 	class Tree

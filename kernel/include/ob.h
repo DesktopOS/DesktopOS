@@ -11,6 +11,7 @@
 #define OB_H_131F182
 
 #include <rtl.h>
+#include <const.h>
 #define OB_WRITE -1000
 
 typedef char * va_list;
@@ -28,15 +29,26 @@ typedef char * va_list;
 
 namespace Kernel
 {
-	class Object : public Tree
+	/*class ObjectType
+	{
+	public:
+		Status Create();
+	private:
+		char name[256];
+	};*/
+
+	class Object : public Tree, public ListItem
 	{
 	public:
 		Object();
 		Object(char*);
+		Status Create();
+		Status Wait();
 		char* GetName();
 	private:
 		unsigned id;
 		char name[256];
+		bool wait;
 	};
 		
 		/*int (*open)(int);

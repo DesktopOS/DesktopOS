@@ -18,4 +18,12 @@
 #define STATUS_FILE_NOT_FOUND -5
 #define STATUS_CANNOT_TERMINATE_IDLE_THREAD -6
 
+namespace Kernel
+{
+	enum Status
+	{
+		Ok, WaitForObject
+	};
+}
+
 #endif

@@ -10,6 +10,7 @@
 #include <const.h>
 #include <ob.h>
 #include <rtl.h>
+#include <ps.h>
 using namespace Kernel;
 using namespace Kernel::Ob;
 
@@ -26,27 +27,9 @@ void Ob::Initialize()
 Object::Object(char* path)
 {
 	id = 0;
-	name[0] = 0;
-	char buf[256];
-	Object* dir;
-
-	if (obNextId = 0 && Runtime::CompareString(path, "/"))
-	{
-		Runtime::CopyString(name, "/");
-		id = obNextId++;
-	}
-	else
-	{
-		if (dir = ParsePath(path, buf))
-		{
-			if (!Search(buf, dir))
-			{
-				dir->AddChild(this);
-				Runtime::CopyString(name, buf);
-				id = obNextId++;
-			}
-		}
-	}
+	wait = false;
+	Runtime::CopyString(name, path);
+	Create();
 }
 
 Object* Ob::ParsePath(char* name, char* buffer)
@@ -85,6 +68,7 @@ Object* Ob::ParsePath(char* name, char* buffer)
 			temp[t++] = ch;
 		}
 	}
+	temp[t] = 0;
 
 	Runtime::CopyString(buffer, temp);
 	return current;
@@ -110,6 +94,7 @@ Object::Object()
 {
 	id = 0;
 	name[0] = 0;
+	wait = false;
 }
 
 Object* Ob::Open(char* path)
@@ -143,4 +128,38 @@ Object* Ob::ChangeDirectory(char* path)
 char* Object::GetName()
 {
 	return name;
+}
+
+Status Object::Create()
+{
+	char buf[256];
+	Object* dir;
+
+	if (obNextId = 0 && Runtime::CompareString(name, "/"))
+	{
+		Runtime::CopyString(name, "/");
+		id = obNextId++;
+		return Ok;
+	}
+	else
+	{
+		if (dir = ParsePath(name, buf))
+		{
+			if (!Search(buf, dir))
+			{
+				dir->AddChild(this);
+				Runtime::CopyString(name, buf);
+				id = obNextId++;
+				return Ok;
+			}
+		}
+	}
+	return Ok;
+}
+
+Status Object::Wait()
+{
+	Process::SetThreadState(Process::WAITING);
+	Process::Yield();
+	return Ok;
 }
