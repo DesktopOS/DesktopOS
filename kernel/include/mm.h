@@ -14,11 +14,21 @@ namespace Kernel
 {
 	namespace Memory
 	{
+		typedef struct
+		{
+			unsigned short limit;
+			unsigned short base;
+			unsigned char base2;
+			unsigned short settings;
+			unsigned char base3;
+		} __attribute__ ((packed)) GlobalDescriptorTable;
+
 		extern "C" unsigned long read_cr0();
 		extern "C" void write_cr0(unsigned long);
 		extern "C" unsigned long* read_cr2();
 		extern "C" unsigned long* read_cr3();
 		extern "C" void write_cr3(unsigned long*);
+		extern "C" void load_segments();
 
 		void StartPaging(unsigned long* directory);
 		void PageFault(unsigned int error);
@@ -68,6 +78,14 @@ namespace Kernel
 			unsigned long* AllocatePage();
 			void InitializeFreePages();
 		}
+
+		class Segments
+		{
+		public:
+			Segments();
+			void LoadGlobalDescriptorTable();
+			static GlobalDescriptorTable gdt[256];
+		};
 	}
 }
 

@@ -31,3 +31,17 @@ write_cr3:
 	mov cr3, eax
 	pop ebp
 	retn
+
+[global load_segments]
+load_segments:
+	push eax
+	mov eax, 16
+	mov cs, ax
+	mov ds, ax
+	mov es, ax
+	mov fs, ax
+	mov gs, ax
+	mov ss, ax
+	jmp 8:load_cs
+load_cs:
+	retn

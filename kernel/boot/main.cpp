@@ -18,6 +18,8 @@ int main()
 	console.WriteLine("Desktop Operating System is loading...");
 
 	console.WriteLine("\nEnabling Paging... ");
+	Segments gdt;
+	gdt.LoadGlobalDescriptorTable();
 	Physical::InitializeFreePages();
 	console.WriteLine("Free Physical Page list initialized");
 	// Map the first 4 MB of memory
