@@ -91,16 +91,24 @@ namespace Kernel
 		void MotorOn();
 		void MotorOff();
 		void Recalibrate();
+		static void TimerHandler();
+		bool Read(int block, char* buffer);
+		bool Write(int block, char* buffer);
+		void DMAtransfer(int channel, long physaddr, int length, bool read);
+		void BlockToHTS(int block, int* head, int* track, int* sector);
 	private:
 		bool dchange;
-		bool motor;
-		int mtick;
-		int tmout;
-		unsigned char status[7];
+		bool ReadWrite(int block, char* buffer, bool read);
 		unsigned char statsz;
 		unsigned char sr0;
 		unsigned char fdc_track;
-		Port* p;
+		void* dma;
+		unsigned char status[7];
+		typedef struct DmaChannel {
+			unsigned char page;
+			unsigned char offset;
+			unsigned char length;
+			} DmaChannel;
 	};
 
 	class Console : public Device

@@ -172,3 +172,11 @@ void Kernel::Memory::Free(void* ptr)
 {
 	free(ptr);
 }
+
+void Kernel::Memory::Copy(void* src, void* dest, unsigned size)
+{
+	unsigned char* d = (unsigned char*)dest;
+	unsigned char* s = (unsigned char*)src;
+	for (unsigned i=0; i<size; i++)
+		s[i] = d[i];
+}
