@@ -13,7 +13,7 @@
 #include <rtl.h>
 using namespace Kernel;
 
-void Kernel::Panic(char* message)
+void Kernel::Panic(char* message, unsigned param)
 {
 	IoDisableInterrupts();
 	Console* console;
@@ -23,69 +23,77 @@ void Kernel::Panic(char* message)
 	console->ClearScreen(BackColor::Blue);
 	
 	console->Write("Kernel Panic: ");
-	console->WriteLine(message);
+	console->Write(message);
+	char buf[32];
+	if (param)
+	{
+		Runtime::ToString(param, buf, 16, 8);
+		console->Write(" (");
+		console->Write(buf);
+		console->Write(")");
+	}
+	console->WriteLine("");
 	Registers reg;
 	GetRegisters(&reg);
-	char buf[32];
 	unsigned stack;
 
 	console->Write("\neax: ");
-	Rtl::ToString(reg.eax, buf, 16, 8);
+	Runtime::ToString(reg.eax, buf, 16, 8);
 	console->Write(buf);
 	console->Write("      ebx: ");
-	Rtl::ToString(reg.ebx, buf, 16, 8);
+	Runtime::ToString(reg.ebx, buf, 16, 8);
 	console->Write(buf);
 	console->Write("      ecx: ");
-	Rtl::ToString(reg.ecx, buf, 16, 8);
+	Runtime::ToString(reg.ecx, buf, 16, 8);
 	console->Write(buf);
 	console->Write("      edx: ");
-	Rtl::ToString(reg.edx, buf, 16, 8);
+	Runtime::ToString(reg.edx, buf, 16, 8);
 	console->WriteLine(buf);
 
 	console->Write("esi: ");
-	Rtl::ToString(reg.esi, buf, 16, 8);
+	Runtime::ToString(reg.esi, buf, 16, 8);
 	console->Write(buf);
 	console->Write("      edi: ");
-	Rtl::ToString(reg.edi, buf, 16, 8);
+	Runtime::ToString(reg.edi, buf, 16, 8);
 	console->Write(buf);
 	console->Write("      esp: ");
-	Rtl::ToString(reg.esp, buf, 16, 8);
+	Runtime::ToString(reg.esp, buf, 16, 8);
 	console->Write(buf);
 	console->Write("      ebp: ");
-	Rtl::ToString(reg.ebp, buf, 16, 8);
+	Runtime::ToString(reg.ebp, buf, 16, 8);
 	console->WriteLine(buf);
 
 	console->Write("eip: ");
-	Rtl::ToString(0, buf, 16, 8);
+	Runtime::ToString(0, buf, 16, 8);
 	console->Write(buf);
 	console->Write("      cr0: ");
-	Rtl::ToString(reg.cr0, buf, 16, 8);
+	Runtime::ToString(reg.cr0, buf, 16, 8);
 	console->Write(buf);
 	console->Write("      cr2: ");
-	Rtl::ToString(reg.cr2, buf, 16, 8);
+	Runtime::ToString(reg.cr2, buf, 16, 8);
 	console->Write(buf);
 	console->Write("      cr3: ");
-	Rtl::ToString(reg.cr3, buf, 16, 8);
+	Runtime::ToString(reg.cr3, buf, 16, 8);
 	console->WriteLine(buf);
 	
 	console->Write(" cs: ");
-	Rtl::ToString(reg.cs, buf, 16, 4);
+	Runtime::ToString(reg.cs, buf, 16, 4);
 	console->Write(buf);
 	console->Write("           ds: ");
-	Rtl::ToString(reg.ds, buf, 16, 4);
+	Runtime::ToString(reg.ds, buf, 16, 4);
 	console->Write(buf);
 	console->Write("           es: ");
-	Rtl::ToString(reg.es, buf, 16, 4);
+	Runtime::ToString(reg.es, buf, 16, 4);
 	console->Write(buf);
 	console->Write("           fs: ");
-	Rtl::ToString(reg.fs, buf, 16, 4);
+	Runtime::ToString(reg.fs, buf, 16, 4);
 	console->WriteLine(buf);
 
 	console->Write(" gs: ");
-	Rtl::ToString(reg.ss, buf, 16, 4);
+	Runtime::ToString(reg.ss, buf, 16, 4);
 	console->Write(buf);
 	console->Write("           ss: ");
-	Rtl::ToString(reg.ss, buf, 16, 4);
+	Runtime::ToString(reg.ss, buf, 16, 4);
 	console->WriteLine(buf);
 	
 	if (reg.esp < reg.ebp)
@@ -96,7 +104,7 @@ void Kernel::Panic(char* message)
 			if (reg.esp >= reg.ebp)
 				break;
 			__asm__ __volatile__ ("pop %0": "=r"(stack));
-			Rtl::ToString(stack, buf, 16, 8);
+			Runtime::ToString(stack, buf, 16, 8);
 			console->WriteLine(buf);
 			reg.esp += 4;
 		}

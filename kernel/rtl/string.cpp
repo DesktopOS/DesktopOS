@@ -10,7 +10,7 @@
 #include <rtl.h>
 using namespace Kernel;
 
-void Rtl::CopyString(char* src, char* dest)
+void Runtime::CopyString(char* dest, char* src)
 {
 	int i = 0;
 	while (src[i])
@@ -18,7 +18,7 @@ void Rtl::CopyString(char* src, char* dest)
 	dest[i] = 0;
 }
 
-bool Rtl::CompareString(char* str1, char* str2)
+bool Runtime::CompareString(char* str1, char* str2)
 {
 	int i = 0;
 	while (str1[i])
@@ -31,7 +31,7 @@ bool Rtl::CompareString(char* str1, char* str2)
 	return true;
 }
 
-void Rtl::ConcatenateString(char* str1, char* str2)
+void Runtime::ConcatenateString(char* str1, char* str2)
 {
 	int i = 0;
 	while (str1[i++]);

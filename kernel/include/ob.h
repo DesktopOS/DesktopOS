@@ -10,6 +10,7 @@
 #ifndef OB_H_131F182
 #define OB_H_131F182
 
+#include <rtl.h>
 #define OB_WRITE -1000
 
 typedef char * va_list;
@@ -27,21 +28,27 @@ typedef char * va_list;
 
 namespace Kernel
 {
-	typedef struct
+	class Object : public Tree
 	{
+	public:
+		Object();
+		Object(char*);
+		char* GetName();
+	private:
+		unsigned id;
 		char name[256];
-		unsigned int id;
-		unsigned int parentId;
-		int (*open)(int);
+	};
+		
+		/*int (*open)(int);
 		int (*control)(int, int, ...);
 		int (*write)(int, char*);
 		unsigned int* data1;
 		unsigned int* data2;
 		unsigned int* data3;
 		unsigned int* data4;
-	} ObjectStore;
+	};
 	
-	typedef struct
+	/*typedef struct
 	{
 		int (*open)(int);
 		int (*control)(int, int, ...);
@@ -66,14 +73,15 @@ namespace Kernel
 		int (*write)(int, char*);
 		static void defaultOpen(int);
 		static int defaultControl(int, int, unsigned int*, unsigned int*);
-	};
+	};*/
 	
 	namespace Ob
 	{
-		int CreateDirectory(char* path, ObjectHandler handler);
-		int ChangeDirectory(char* path);
-		int ParsePath(char* name, char* buffer);
+		Object* ChangeDirectory(char* path);
+		Object* ParsePath(char* name, char* buffer);
 		void Initialize();
+		Object* Search(char* name, Object* dir = 0);
+		Object* Open(char*);
 	}
 }
 

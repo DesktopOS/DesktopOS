@@ -10,7 +10,7 @@
 #include <rtl.h>
 using namespace Kernel;
 
-void Rtl::ToString(unsigned int val, char* buffer, unsigned int radix, unsigned int padding, bool prefix)
+void Runtime::ToString(unsigned int val, char* buffer, unsigned int radix, unsigned int padding, bool prefix)
 {
     char *p;                /* pointer to traverse string */
     char *firstdig;         /* pointer to first digit */

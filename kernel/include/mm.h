@@ -10,10 +10,13 @@
 #ifndef MM_H_131A37A
 #define MM_H_131A37A
 
+#include <stddef.h>
+
+extern "C" void PageFault(unsigned error, unsigned);
+void *operator new(size_t size);
+
 namespace Kernel
 {
-	unsigned long* MmAllocatePage();
-
 	namespace Memory
 	{
 		typedef struct
@@ -38,17 +41,14 @@ namespace Kernel
 		extern "C" void write_cr3(unsigned long*);
 		extern "C" void load_segments();
 
-		void InitializeFreePages(unsigned);
-		void PageFault(unsigned int error);
-
         enum PermissionLevel
 		{
 			Supervisor = 0,	User = 4
 		};
 
-		enum ReadWrite
+		enum Access
 		{
-			Both = 2, Neither = 0
+			ReadWrite = 2, ReadOnly = 0
 		};
 
 		enum IsPresent
@@ -56,7 +56,13 @@ namespace Kernel
 			Yes = 1, No = 0
 		};
 
-		class PageDirectory
+		void InitializeFreePages(unsigned);
+		void InitializePageTables();
+		unsigned* AllocatePhysicalPage();
+		unsigned* AllocateVirtualPage(int pages = 0, Access rw = ReadWrite);
+		void* Allocate(unsigned long size);
+
+		/*class PageDirectory
 		{
 		public:
 			PageDirectory(unsigned long* address);
@@ -80,16 +86,7 @@ namespace Kernel
 			void Initialize();
 		private:
 			unsigned long* pageTable;
-		};
-
-		class Segments
-		{
-		public:
-			Segments();
-			void LoadGlobalDescriptorTable();
-		private:
-			GDTEntry gdt[256];
-		};
+		};*/
 	}
 }
 

@@ -81,7 +81,7 @@ Console::Console()
 {
 	x = 0;
 	y = 0;
-	frameBuffer = (unsigned short*)0x000B8000;
+	frameBuffer = (unsigned short*)0xC00B8000;
 	cursorOffset = 0;
 	consolePort = 0x03D4;
 	CurrentConsole = this;

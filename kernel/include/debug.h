@@ -12,7 +12,7 @@
 
 namespace Kernel
 {
-	void Panic(char* message);
+	void Panic(char* message, unsigned param = 0);
 }
 
 #endif

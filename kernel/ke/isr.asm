@@ -44,7 +44,7 @@
 [extern isr_segment_not_present]
 [extern isr_stack_exception]
 [extern isr_general_protection_exception]
-[extern isr_page_fault]
+[extern PageFault]
 [extern isr_coprocessor_error]
 [extern ScheduleNext]
 [extern isr_keyboard]
@@ -338,7 +338,7 @@ isr14:
 	mov edx,cr2
 	push edx
 	push eax
-	call isr_page_fault
+	call PageFault
 	add esp,8
 	pop fs
 	pop es

@@ -4,9 +4,10 @@
 [extern _main]
 
 start:
-  mov eax, 0x100000
+  mov eax, 0x400000
   mov dword [eax], 0x183
   mov dword [eax+3072], 0x183
+  mov dword [eax+4092], 0x400183
   
   mov eax, 0x102000
   mov dword [eax], 0
@@ -32,13 +33,13 @@ start:
   mov gs,ax
   mov ss,ax
   
-  mov eax, 0x100000
+  mov eax, 0x400000
   mov cr3, eax
   mov eax, cr4
   or eax, 0x10
   mov cr4, eax
   mov eax, cr0
-  or eax, 0x80000000
+  or eax, 0x80010000
   mov cr0, eax
   jmp 0x8:starthigh
   

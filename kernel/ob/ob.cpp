@@ -10,216 +10,137 @@
 #include <const.h>
 #include <ob.h>
 #include <rtl.h>
-#include <io.h>
 using namespace Kernel;
 using namespace Kernel::Ob;
 
-ObjectStore object[512];
-unsigned int nextId, currentDirectory;
+Object *obRoot, *obCurrentDirectory;
+unsigned obNextId;
 
-Object::Object()
+void Ob::Initialize()
+{
+	obNextId = 0;
+	obRoot = new Object("/");
+	obCurrentDirectory = obRoot;
+}
+
+Object::Object(char* path)
 {
 	id = 0;
-}
+	name[0] = 0;
+	char buf[256];
+	Object* dir;
 
-Object::Object(char* path, bool action)
-{
-	this->path = path;
-	id = 0;
-	open = 0;
-	control = 0;
-	write = 0;
-	if (action)
+	if (obNextId = 0 && Runtime::CompareString(path, "/"))
 	{
-        if (Open() == -5)
-			Create();
+		Runtime::CopyString(name, "/");
+		id = obNextId++;
 	}
-}
-
-int Object::Create()
-{
-	char name[256];
-	int dir = ParsePath(path, name);
-	if (dir == -1)
-		return dir;
-	for (int n=0; n<nextId; n++)
+	else
 	{
-		if (object[n].id && object[n].parentId == dir && Rtl::CompareString(name, object[n].name))
-			return STATUS_DUPLICATE_FILE;
-	}
-	object[nextId].id = nextId;
-	object[nextId].parentId = dir;
-	Rtl::CopyString(name, object[nextId].name);
-	object[nextId].open = open;
-	object[nextId].control = control;
-	object[nextId].write = write;
-	//if (object[nextId].open)
-	//	object[nextId].open(nextId);
-	id = nextId;
-	return nextId++;
-}
-
-int Object::Open()
-{
-	char name[256];
-	int dir = ParsePath(path, name);
-	if (dir == -1)
-		return dir;
-	for (int n=0; n<nextId; n++)
-	{
-		if (object[n].id && object[n].parentId == dir && Rtl::CompareString(name, object[n].name))
+		if (dir = ParsePath(path, buf))
 		{
-			id = object[n].id;
-			open = object[n].open;
-			control = object[n].control;
-			if (!object[n].open)
+			if (!Search(buf, dir))
 			{
-				int prevDir = dir;
-				while (prevDir != 0)
-				{
-					if (object[prevDir].open)
-						return object[prevDir].open(n);
-					else
-						prevDir = object[prevDir].parentId;
-				}
+				dir->AddChild(this);
+				Runtime::CopyString(name, buf);
+				id = obNextId++;
 			}
-			return object[n].open(n);
 		}
 	}
-	return STATUS_FILE_NOT_FOUND;
 }
 
-int Object::AssociateHandler(ObjectHandler handler)
+Object* Ob::ParsePath(char* name, char* buffer)
 {
-	open = handler.open;
-	control = handler.control;
-	write = handler.write;
-	if (id)
-	{
-		object[id].open = open;
-		object[id].control = control;
-		object[id].write = write;
-	}
-}
+	Object *current, *obj;
+	char ch, temp[256];
+	int i, t = 0;
 
-int Object::Write(char* text)
-{
-	if (!object[id].write)
-	{
-
-		int prevDir = object[id].parentId;
-		while (prevDir != 0)
-		{
-			if (object[prevDir].write)
-				return object[prevDir].write(id, text);
-			else
-				prevDir = object[prevDir].parentId;
-		}
-	}
-	return object[id].write(id, text);
-}
-
-int Ob::CreateDirectory(char* path, ObjectHandler handler)
-{
-	char name[256];
-	int dir = ParsePath(path, name);
-	if (dir == -1)
-		return STATUS_DIRECTORY_NOT_FOUND;
-	for (int n=0; n<nextId; n++)
-	{
-		if (object[n].id && object[n].parentId == dir && Rtl::CompareString(name, object[n].name))
-			return STATUS_DUPLICATE_DIRECTORY;
-	}
-	object[nextId].id = nextId;
-	object[nextId].parentId = dir;
-	Rtl::CopyString(name, object[nextId].name);
-	object[nextId].open = handler.open;
-	object[nextId].control = handler.control;
-	object[nextId].write = handler.write;
-	return nextId++;
-}
-
-int Ob::ChangeDirectory(char* path)
-{
-	char name[256];
-	int dir = ParsePath(path, name);
-	if (dir == -1)
-		return STATUS_DIRECTORY_NOT_FOUND;
-	for (int n=0; n<nextId; n++)
-	{
-		if (object[n].id && object[n].parentId == dir && Rtl::CompareString(name, object[n].name))
-		{
-            currentDirectory = n;
-			return n;
-		}
-	}
-	return STATUS_DIRECTORY_NOT_FOUND;
-}
-
-int Ob::ParsePath(char* name, char* buffer)
-{
-	unsigned char ch;
-	int i, t = 0, dir, oldDir;
-	char temp[256];
-	temp[0] = 0;
-	
 	if (name[0] == '/')
 	{
-		dir = 0;
+		current = obRoot;
 		i = 1;
 	}
 	else
 	{
-		dir = currentDirectory;
+		current = obCurrentDirectory;
 		i = 0;
 	}
-	oldDir = dir;
-	
+
 	while (ch = name[i++])
 	{
 		if (ch == '/')
 		{
-			oldDir = dir;
 			temp[t] = 0;
-			for (int n=0; n<nextId; n++)
+			if (obj = Search(temp, current))
 			{
-				if (object[n].id && object[n].parentId == dir && Rtl::CompareString(object[n].name, temp))
-				{
-					dir = object[n].id;
-					break;
-				}
+				current = obj;
+				temp[0] = 0;
+				t = 0;
 			}
-			if (oldDir == dir)
-				return STATUS_DIRECTORY_NOT_FOUND;
-			temp[0] = 0;
-			t = 0;
+			else
+				return 0;
 		}
 		else
 		{
 			temp[t++] = ch;
 		}
 	}
-	temp[t] = 0;
-	Rtl::CopyString(temp, buffer);
-	return dir;
+
+	Runtime::CopyString(buffer, temp);
+	return current;
 }
 
-int Object::Control(int request, ...)
+Object* Ob::Search(char* name, Object* dir)
 {
-	va_list args;
-	va_start(args, request);
-	va_end(args);
-	//if (object[id].control)
-	//	return object[id].control(id, request, param1, param2);
-}	
+	Object* obj;
+	if (!dir)
+		dir = obCurrentDirectory;
+	while (obj = (Object*)dir->GetNextChild())
+	{
+		if (Runtime::CompareString(obj->GetName(), name))
+		{
+			dir->Reset();
+			return obj;
+		}
+	}
+	return 0;
+}
 
-void Ob::Initialize()
+Object::Object()
 {
-	nextId = 0;
-	currentDirectory = 0;
-	ObjectHandler handler;
-	handler.open = 0;
-	handler.control = 0;
-	handler.write = 0;
-	CreateDirectory("/", handler);
+	id = 0;
+	name[0] = 0;
+}
+
+Object* Ob::Open(char* path)
+{
+	char buf[256];
+	Object *dir, *obj;
+
+	if (dir = ParsePath(path, buf))
+	{
+		if (obj = Search(buf, dir))
+			return obj;
+	}
+	return 0;
+}
+
+Object* Ob::ChangeDirectory(char* path)
+{
+	char name[256];
+	Object *dir, *obj;
+	if (dir = ParsePath(path, name))
+	{
+		if (obj = Search(name, dir))
+		{
+			obCurrentDirectory = obj;
+			return obj;
+		}
+	}
+	return 0;
+}
+
+char* Object::GetName()
+{
+	return name;
 }

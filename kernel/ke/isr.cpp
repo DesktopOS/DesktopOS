@@ -83,7 +83,7 @@ extern "C" void isr_general_protection_exception()
 
 extern "C" void isr_page_fault(unsigned int error, int address)
 {
-	Memory::PageFault(error);
+	//Memory::PageFault(error);
 }
 
 extern "C" void isr_coprocessor_error()

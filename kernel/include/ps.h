@@ -10,23 +10,34 @@
 #ifndef PS_H_131F17E
 #define PS_H_131F17E
 
+#include <rtl.h>
+#define PS_TERMINATE -1
+#define PS_SLEEP -2
+
 extern "C" unsigned ScheduleNext();
 
 namespace Kernel
 {
+	class Thread : ListItem
+	{
+	public:
+		unsigned stack;
+		unsigned id;
+		void (*start)();
+		int priority;
+		int state;
+	};
+
 	namespace Process
 	{
-		typedef struct
-		{
-			unsigned long esp;
-			unsigned long id;
-			int priority;
-			char name[256];
-		} ProcessInfo;
-
 		void CreateThread(void(*address)());
+		void StartThread();
+		int EndThread();
+		Thread* GetCurrentThread();
+		unsigned GetThreadCount();
 		void InitializeScheduler();
 		unsigned ScheduleNext();
+		void Yield();
 	}
 }
 

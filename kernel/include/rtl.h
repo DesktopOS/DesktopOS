@@ -12,10 +12,47 @@
 
 namespace Kernel
 {
-	namespace Rtl
+	class ListItem
+	{
+	public:
+		ListItem* next;
+		ListItem* prev;
+	};
+
+	class LinkedList
+	{
+	public:
+		LinkedList();
+		LinkedList(ListItem*);
+		void AddItem(ListItem*);
+		ListItem* NextItem();
+		ListItem* CurrentItem();
+		void RemoveItem();
+	private:
+		ListItem* current;
+	};
+
+	class Tree
+	{
+	public:
+		Tree();
+		void AddChild(Tree*);
+		void SetSibling(Tree*);
+		Tree* GetSibling();
+		void SetParent(Tree*);
+		Tree* GetNextChild();
+		void Reset();
+	private:
+		Tree* parent;
+		Tree* child;
+		Tree* sibling;
+		Tree* current;
+	};
+
+	namespace Runtime
 	{
 		void ToString(unsigned int number, char* buffer, unsigned int radix=10, unsigned int padding=0, bool prefix=true);
-		void CopyString(char* src, char* dest);
+		void CopyString(char*, char*);
 		bool CompareString(char* str1, char* str2);
 		void ConcatenateString(char* str1, char* str2);
 	}

@@ -19,8 +19,10 @@ int main(Multiboot* info)
 	console.WriteLine("Version 1.0 Alpha\n");
 	console.Write("Loading");
 
+	info->mem_upper = info->mem_upper / 1024 * 4096 / 4096;
 	Memory::InitializeFreePages(info->mem_upper);
-	
+	Memory::InitializePageTables();
+
 	// First, some interrupt handlers will be added. Then, we will load the
 	// Interrupt Descriptor Table and enable interrupts.
 	Interrupts intr;
@@ -59,10 +61,6 @@ int main(Multiboot* info)
 	intr.LoadInterruptTable();
 	IoEnableInterrupts();
     console.Write(".");
-	
-	// Initialize the object manager
-	Ob::Initialize();
-	console.Write(".");
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.

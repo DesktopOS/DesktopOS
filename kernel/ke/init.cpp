@@ -7,12 +7,14 @@
 * Desktop Core Component
 ****************************************/
 
-#include <ke.h>
-#include <io.h>
+#include <kernel.h>
 using namespace Kernel;
 
 void Kernel::SystemInit()
 {
+	// Initialize the object manager
+	Ob::Initialize();
+	Console::CurrentConsole->Write(".");
+
 	Console::CurrentConsole->WriteLine(" done!\n\nLoading complete. Press any key to reboot.");
-	while (true);
 }
