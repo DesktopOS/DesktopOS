@@ -70,6 +70,7 @@ namespace Kernel
 		TreeIterator(Tree*);
 		void Reset();
 		Tree* GetNextChild(bool loop = false);
+		void SetParent(Tree*);
 	private:
 		Tree* current;
 		Tree* parent;

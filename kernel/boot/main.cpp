@@ -22,7 +22,6 @@ int main(Multiboot* info)
 	Ob::Initialize();
 	new Object("/Timers");
 	new Object("/Processes");
-	new Object("/Processes/System");
 	new Object("/Devices");
 
 	// Set the timer to fire once every 10 ms. This will be used for timers, as
@@ -82,7 +81,7 @@ int main(Multiboot* info)
 	// interrupt so that task switching can occur.
 	Ps::InitializeScheduler();
 	Process* system = new Process("");
-	new Thread(system, &SystemInit);
+	new Thread(&SystemInit, system);
 	intr.AddInterrupt(32, &irq0, Ring0);
 
 	// Now that there are kernel threads running, our work here is done. Just

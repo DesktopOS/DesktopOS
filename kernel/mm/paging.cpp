@@ -208,7 +208,9 @@ bool Kernel::Memory::AllocateVirtualPageAtAddress(unsigned address, int pages, A
 	for (int i=address/4096; i<address/4096+pages; i++)
 	{
 		if (ptr[i] & 1)
+		{
 			return false;
+		}
 		ptr[i] = (unsigned)AllocatePhysicalPage();
 		ptr[i] |= rw | 1;
 	}

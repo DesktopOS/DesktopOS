@@ -39,7 +39,7 @@ namespace Kernel
 			unsigned short file_type;
 			unsigned short machine;
 			unsigned ver_2;
-			unsigned entry;
+			void (*entry)();
 			unsigned phtab_offset;
 			unsigned shtab_offset;
 			unsigned flags;
@@ -69,6 +69,7 @@ namespace Kernel
 	public:
 		Process(char*);
 		Status Create();
+		TreeIterator* threads;
 	private:
 		char image[256];
 	};
@@ -76,7 +77,7 @@ namespace Kernel
 	class Thread : public Object
 	{
 	public:
-		Thread(Process*, void(*address)(), Ps::Priority priority = Ps::MEDIUM);
+		Thread(void(*address)(), Process* ps=0, Ps::Priority priority = Ps::MEDIUM);
 		Status Create();
 		Status SetState(Ps::State state);
 		Status Suspend();
@@ -112,6 +113,7 @@ namespace Kernel
 		void Yield();
 		void AddThreadWaitForObject(Object*);
 		void Sleep(unsigned);
+		Process* GetCurrentProcess();
 	}
 }
 

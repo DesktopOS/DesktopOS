@@ -19,14 +19,17 @@ using namespace Kernel::Ps;
 int psNumTasks, psNextId, psQuantum;
 bool psHasFirstTaskRun;
 Thread* psCurrentThread;
-Object *psTasks, *psTimers;
+Process* psCurrentProcess;
 
 unsigned ScheduleNext(unsigned stack)
 {
 	static TreeIterator* timers = new TreeIterator(Ob::Open("/Timers"));
-	static TreeIterator* timerTasks = new TreeIterator(Ob::Open("/Processes/System"));
-	static TreeIterator* tasks = new TreeIterator(Ob::Open("/Processes/System"));
+	static TreeIterator* timerTasks = new TreeIterator(Ob::Open("/Processes"));
+	static TreeIterator* timerThreads = new TreeIterator(0);
+	static TreeIterator* tasks = new TreeIterator(Ob::Open("/Processes"));
+	static TreeIterator* taskThreads = new TreeIterator(0);
 	Thread* thread = 0;
+	Process* process = 0;
 	Timer* timer;
 	Object* wait;
 
@@ -35,26 +38,30 @@ unsigned ScheduleNext(unsigned stack)
 		timer->DecrementTimeRemaining();
 		if (timer->GetTimeRemaining() == 0)
 		{
-			while (thread = (Thread*)timerTasks->GetNextChild())
+			while (process = (Process*)timerTasks->GetNextChild())
 			{
-				if (thread->state == WAIT)
+				timerThreads->SetParent(process);
+				while (thread = (Thread*)timerThreads->GetNextChild())
 				{
-					thread->objectWaits->Reset();
-					while (wait = (Object*)thread->objectWaits->CurrentItem())
+					if (thread->state == WAIT)
 					{
-						if (wait == timer)
+						thread->objectWaits->Reset();
+						while (wait = (Object*)thread->objectWaits->CurrentItem())
 						{
-							thread->objectWaits->RemoveItem();
-							thread->objectWaits->Reset();
-							if (!thread->objectWaits->CurrentItem())
+							if (wait == timer)
 							{
-								thread->state = SLEEP;
-								break;
+								thread->objectWaits->RemoveItem();
+								thread->objectWaits->Reset();
+								if (!thread->objectWaits->CurrentItem())
+								{
+									thread->state = SLEEP;
+									break;
+								}
 							}
+							thread->objectWaits->Next();
 						}
-						thread->objectWaits->Next();
+						thread->objectWaits->Reset();
 					}
-					thread->objectWaits->Reset();
 				}
 			}
 			timerTasks->Reset();
@@ -72,15 +79,19 @@ unsigned ScheduleNext(unsigned stack)
 		psHasFirstTaskRun = true;
 	psQuantum = 2;
 
-	while (thread = (Thread*)tasks->GetNextChild(true))
+	while (process = (Process*)tasks->GetNextChild(true))
 	{
-		if (thread->state == TERMINATE && thread->GetID())
-			Ob::Delete(psCurrentThread);
-		else if ((thread->state == SLEEP || thread->state == RUN))// && (thread->priority >= psCurrentThread->priority || (psCurrentThread->state != SLEEP && psCurrentThread->state != RUN)))
+		while (thread = (Thread*)process->threads->GetNextChild(true))
 		{
-			psCurrentThread = thread;
-			psCurrentThread->state = RUN;
-			return thread->stack;
+			if (thread->state == TERMINATE && thread->GetID())
+				Ob::Delete(psCurrentThread);
+			else if ((thread->state == SLEEP || thread->state == RUN))// && (thread->priority >= psCurrentThread->priority || (psCurrentThread->state != SLEEP && psCurrentThread->state != RUN)))
+			{
+				psCurrentThread = thread;
+				psCurrentProcess = process;
+				psCurrentThread->state = RUN;
+				return thread->stack;
+			}
 		}
 	}
 }
@@ -90,8 +101,6 @@ void Ps::InitializeScheduler()
 	psHasFirstTaskRun = false;
 	psQuantum = 0;
 	psCurrentThread = 0;
-	psTasks = Ob::Open("/Processes/System");
-	psTimers = Ob::Open("/Timers");
 }
 
 void Ps::StartThread()
@@ -112,6 +121,11 @@ int Ps::EndThread()
 Thread* Ps::GetCurrentThread()
 {
 	return psCurrentThread;
+}
+
+Process* Ps::GetCurrentProcess()
+{
+	return psCurrentProcess;
 }
 
 unsigned Ps::GetThreadCount()

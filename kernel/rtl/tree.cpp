@@ -93,3 +93,9 @@ void TreeIterator::Reset()
 {
 	current = parent->GetChild();
 }
+
+void TreeIterator::SetParent(Tree* node)
+{
+	parent = node;
+	current = node->GetChild();
+}

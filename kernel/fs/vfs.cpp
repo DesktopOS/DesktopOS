@@ -43,7 +43,6 @@ Object* Fat12::Query(char* path)
 	unsigned char buf[512];
 	char buf2[256];
 	char fatName[12];
-	Console* c = (Console*)Ob::Open("/Devices/Console");
 	while (ch = path[i++])
 	{
 		if (ch == '/')
@@ -76,7 +75,6 @@ Object* Fat12::Query(char* path)
 		else
 			temp[t++] = ch;
 	}
-	
 	temp[t] = 0;
 	FilenameToDOS(fatName, temp);
 	device->Read(current, buf);

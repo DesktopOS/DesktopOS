@@ -7,21 +7,24 @@
 * Desktop Core Component
 ****************************************/
 
-#include <ps.h>
-#include <mm.h>
-#include <rtl.h>
-#include <const.h>
+#include <kernel.h>
 using namespace Kernel;
 using namespace Kernel::Ps;
 
-Thread::Thread(Process* ps, void (*address)(), Ps::Priority priority)
+Thread::Thread(void (*address)(), Process* ps, Ps::Priority priority)
 : Object()
 {
 	start = address;
+	/*Console* c = (Console*)Ob::Open("/Devices/Console");
+	char buf[32];
+	Runtime::ToString((unsigned)address, buf, 16);
+	c->WriteLine(buf);*/
 	this->priority = priority;
+	if (!ps)
+		ps = Ps::GetCurrentProcess();
 	Runtime::CopyString(name, "/Processes/");
 	Runtime::ConcatenateString(name, ps->GetName());
-	Runtime::ConcatenateString(/Temporary");
+	Runtime::ConcatenateString(name, "/Temporary");
 	Create();
 }
 
