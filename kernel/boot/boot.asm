@@ -5,7 +5,7 @@
 [extern _atexit]
 
 start:
-  mov esp, 0x00101000
+  mov esp, 0x00100000
   push ebx
   call ExInitialize
   call main

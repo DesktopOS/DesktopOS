@@ -77,8 +77,7 @@ int main(Multiboot info)
 	IoEnableInterrupts();
     console.WriteLine(".");
 	
-	Ob::Initialize();
-	
+	/*Ob::Initialize();
 	ObjectHandler handler;
 	Device::GetObjectHandler(handler);
 	Ob::CreateDirectory("/Devices", handler);
@@ -86,7 +85,7 @@ int main(Multiboot info)
 	test.AssociateHandler(handler);
 	test.Control(DEVICE_REGISTER_DRIVER, 0, 0, 0, &test_control);
 	
-	/*Ob::ChangeDirectory("Devices");
+	Ob::ChangeDirectory("Devices");
 	Object tst("Test");
 	tst.Write("this is output.");*/
 
