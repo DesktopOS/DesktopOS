@@ -8,27 +8,25 @@
 ****************************************/
 
 #include <ps.h>
+#include <io.h>
 using namespace Kernel;
 using namespace Kernel::Process;
-
-LinkedList psTimers;
 
 Timer::Timer(char* name, unsigned time)
 : Object(name)
 {
 	this->time = time / 10;
+	Wait();
 }
 
 Status Timer::Create()
 {
 	Object::Create();
-	//wait = true;
 	return WaitForObject;
 }
 
 Status Timer::Wait()
 {
-	AddTimer(this);
 	AddThreadWaitForObject(this);
 	Object::Wait();
 	return Ok;
@@ -45,22 +43,23 @@ unsigned Timer::GetTimeRemaining()
 	return time;
 }
 
-void Kernel::Process::AddTimer(Timer* timer)
-{
-	psTimers.AddItem(timer);
-}
-
 void Kernel::Process::Sleep(unsigned time)
 {
-	static unsigned timerId = 0;
 	char name[64];
 	char buf[32];
+	Timer* timer;
 	Runtime::CopyString(name, "/Timers/Thread ");
-	Runtime::ToString(GetCurrentThread()->id, buf);
-	Runtime::CopyString(name, buf);
-	Runtime::CopyString(name, " - ");
-	Runtime::ToString(timerId++, buf);
-	Runtime::CopyString(name, buf);
-	Timer* timer = new Timer(name, time);
+	Runtime::ToString(GetCurrentThread()->GetID(), buf);
+	Runtime::ConcatenateString(name, buf);
+
+	if (!(timer = (Timer*)Ob::Open(name)))
+		timer = new Timer(name, time);
+	else
+		timer->SetTime(time);
 	timer->Wait();
+}
+
+void Timer::SetTime(unsigned time)
+{
+	this->time = time / 10;
 }

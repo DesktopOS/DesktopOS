@@ -68,11 +68,17 @@ int main(Multiboot* info)
 	IoEnableInterrupts();
     console.Write(".");
 
+	Ob::Initialize();
+	new Object("/Timers");
+	new Object("/Processes");
+	new Object("/Processes/System");
+	Console::CurrentConsole->Write(".");
+
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.
 	Process::InitializeScheduler();
-	Process::CreateThread(&IdleLoop);
-	Process::CreateThread(&SystemInit);
+	new Thread(&IdleLoop, Process::IDLE);
+	new Thread(&SystemInit);
 	intr.AddInterrupt(32, &irq0, Ring0);
 
 	// Now we have a kernel thread (Idle loop), and it's running. Our work here is

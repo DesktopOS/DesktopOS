@@ -51,17 +51,28 @@ namespace Kernel
 	{
 	public:
 		Tree();
+		~Tree();
 		void AddChild(Tree*);
 		void SetSibling(Tree*);
 		Tree* GetSibling();
 		void SetParent(Tree*);
-		Tree* GetNextChild();
-		void Reset();
+		Tree* GetChild();
+		Tree* GetParent();
 	private:
 		Tree* parent;
 		Tree* child;
 		Tree* sibling;
+	};
+
+	class TreeIterator
+	{
+	public:
+		TreeIterator(Tree*);
+		void Reset();
+		Tree* GetNextChild(bool loop = false);
+	private:
 		Tree* current;
+		Tree* parent;
 	};
 
 	namespace Runtime

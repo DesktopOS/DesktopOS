@@ -15,7 +15,25 @@ Tree::Tree()
 	child = 0;
 	sibling = 0;
 	parent = 0;
-	current = 0;
+}
+
+Tree::~Tree()
+{
+	if (parent->child == this)
+		parent->child = sibling;
+	else if (parent)
+	{
+		TreeIterator d(parent);
+		Tree* obj;
+		while (obj = d.GetNextChild())
+		{
+            if (obj->sibling == this)
+			{
+				obj->sibling = sibling;
+				break;
+			}
+		}
+	}
 }
 
 void Tree::AddChild(Tree* node)
@@ -24,10 +42,7 @@ void Tree::AddChild(Tree* node)
 	if (child)
 		child->SetSibling(node);
 	else
-	{
-		current = node;
 		child = node;
-	}
 }
 
 void Tree::SetSibling(Tree* node)
@@ -38,12 +53,19 @@ void Tree::SetSibling(Tree* node)
 		sibling = node;
 }
 
-Tree* Tree::GetNextChild()
+Tree* Tree::GetSibling()
 {
-	Tree* ret = current;
-	if (current)
-		current = current->GetSibling();
-	return ret;
+	return sibling;
+}
+
+Tree* Tree::GetParent()
+{
+	return parent;
+}
+
+Tree* Tree::GetChild()
+{
+	return child;
 }
 
 void Tree::SetParent(Tree* node)
@@ -51,12 +73,23 @@ void Tree::SetParent(Tree* node)
 	parent = node;
 }
 
-void Tree::Reset()
+TreeIterator::TreeIterator(Tree* node)
 {
-	current = child;
+	parent = node;
+	current = node->GetChild();
 }
 
-Tree* Tree::GetSibling()
+Tree* TreeIterator::GetNextChild(bool loop)
 {
-	return sibling;
+	if (!current && loop)
+		current = parent->GetChild();
+	Tree* ret = current;
+	if (current)
+		current = current->GetSibling();
+	return ret;
+}
+
+void TreeIterator::Reset()
+{
+	current = parent->GetChild();
 }

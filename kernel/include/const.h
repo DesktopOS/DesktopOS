@@ -22,7 +22,7 @@ namespace Kernel
 {
 	enum Status
 	{
-		Ok, WaitForObject
+		Ok, WaitForObject, DIRECTORY_NOT_EMPTY
 	};
 }
 

@@ -11,6 +11,7 @@
 #include <ob.h>
 #include <rtl.h>
 #include <ps.h>
+#include <io.h>
 using namespace Kernel;
 using namespace Kernel::Ob;
 
@@ -27,7 +28,6 @@ void Ob::Initialize()
 Object::Object(char* path)
 {
 	id = 0;
-	wait = false;
 	Runtime::CopyString(name, path);
 	Create();
 }
@@ -79,13 +79,11 @@ Object* Ob::Search(char* name, Object* dir)
 	Object* obj;
 	if (!dir)
 		dir = obCurrentDirectory;
-	while (obj = (Object*)dir->GetNextChild())
+	TreeIterator d(dir);
+	while (obj = (Object*)d.GetNextChild())
 	{
 		if (Runtime::CompareString(obj->GetName(), name))
-		{
-			dir->Reset();
 			return obj;
-		}
 	}
 	return 0;
 }
@@ -94,7 +92,6 @@ Object::Object()
 {
 	id = 0;
 	name[0] = 0;
-	wait = false;
 }
 
 Object* Ob::Open(char* path)
@@ -135,7 +132,7 @@ Status Object::Create()
 	char buf[256];
 	Object* dir;
 
-	if (obNextId = 0 && Runtime::CompareString(name, "/"))
+	if (obNextId == 0 && Runtime::CompareString(name, "/"))
 	{
 		Runtime::CopyString(name, "/");
 		id = obNextId++;
@@ -159,7 +156,28 @@ Status Object::Create()
 
 Status Object::Wait()
 {
-	Process::SetThreadState(Process::WAITING);
+	Thread* thread = Process::GetCurrentThread();
+	thread->SetState(Process::WAIT);
 	Process::Yield();
+	return Ok;
+}
+
+Status Object::SetName(char* path)
+{
+	Runtime::CopyString(name, path);
+	return Ok;
+}
+
+unsigned Object::GetID()
+{
+	return id;
+}
+
+Status Ob::Delete(Object* obj)
+{
+	TreeIterator o(obj->GetParent());
+	if (o.GetNextChild())
+		return DIRECTORY_NOT_EMPTY;
+	delete obj;
 	return Ok;
 }

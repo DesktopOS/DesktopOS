@@ -62,6 +62,8 @@ void Console::WriteChar(char chr, Color::Color color, BackColor::BackColor backC
 		y = 24;
 		for (int i=0; i<1920; i++)
 			frameBuffer[i] = frameBuffer[i+80];
+		for (int i=1920; i<2000; i++)
+			frameBuffer[i] = ' ';
 	}
 	SetCursorPosition(x,y);
 }
@@ -111,6 +113,13 @@ void Console::Write(char* text, Color::Color color, BackColor::BackColor backCol
 	}
 }
 
+void Console::Write(unsigned text, Color::Color color, BackColor::BackColor backColor)
+{
+	char buf[64];
+	Runtime::ToString(text, buf);
+	Write(buf);
+}
+
 void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor backColor)
 {
 	for (int i = 0; ; i++)
@@ -123,4 +132,11 @@ void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor bac
 			return;
 		}
 	}
+}
+
+void Console::WriteLine(unsigned text, Color::Color color, BackColor::BackColor backColor)
+{
+	char buf[64];
+	Runtime::ToString(text, buf);
+	WriteLine(buf);
 }

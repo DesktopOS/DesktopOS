@@ -17,6 +17,7 @@ unsigned* mmFreePages;
 unsigned mmNumFreePages;
 
 extern "C" void* malloc(unsigned long n);
+extern "C" void free(void* p);
 
 /*PageDirectory::PageDirectory(unsigned long* address)
 {
@@ -152,9 +153,14 @@ unsigned* Kernel::Memory::AllocateVirtualPage(int pages, Access rw)
 	Panic("Out of virtual memory");
 }
 
-void *operator new(size_t size)
+void* operator new(size_t size)
 {
    return malloc(size);
+}
+
+void operator delete(void* p)
+{
+	free(p);
 }
 
 void* Kernel::Memory::Allocate(unsigned long size)

@@ -13,7 +13,8 @@
 #include <stddef.h>
 
 extern "C" void PageFault(unsigned error, unsigned);
-void *operator new(size_t size);
+void* operator new(size_t size);
+void operator delete(void* p);
 
 namespace Kernel
 {
@@ -59,7 +60,7 @@ namespace Kernel
 		void InitializeFreePages(unsigned);
 		void InitializePageTables();
 		unsigned* AllocatePhysicalPage();
-		unsigned* AllocateVirtualPage(int pages = 0, Access rw = ReadWrite);
+		unsigned* AllocateVirtualPage(int pages = 999, Access rw = ReadWrite);
 		void* Allocate(unsigned long size);
 
 		/*class PageDirectory

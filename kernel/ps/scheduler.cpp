@@ -16,28 +16,30 @@
 using namespace Kernel;
 using namespace Kernel::Process;
 
-CircularLinkedList psTasks;
 int psNumTasks, psNextId, psQuantum;
 bool psHasFirstTaskRun;
 Thread* psCurrentThread;
-extern LinkedList psTimers;
+Object *psTasks, *psTimers;
 
 unsigned ScheduleNext(unsigned stack)
 {
-	Thread* thread;
+	static TreeIterator* timers = new TreeIterator(Ob::Open("/Timers"));
+	static TreeIterator* timerTasks = new TreeIterator(Ob::Open("/Processes/System"));
+	static TreeIterator* tasks = new TreeIterator(Ob::Open("/Processes/System"));
+	Thread* thread = 0;
 	Timer* timer;
 	Object* wait;
 
-	while (timer = (Timer*)psTimers.CurrentItem())
+	while (timer = (Timer*)timers->GetNextChild())
 	{
 		timer->DecrementTimeRemaining();
-		if (!timer->GetTimeRemaining())
+		if (timer->GetTimeRemaining() == 0)
 		{
-			for (int i=0; i<psNumTasks; i++)
+			while (thread = (Thread*)timerTasks->GetNextChild())
 			{
-				thread = (Thread*)psTasks.NextItem();
-				if (thread->state == WAITING)
+				if (thread->state == WAIT)
 				{
+					thread->objectWaits->Reset();
 					while (wait = (Object*)thread->objectWaits->CurrentItem())
 					{
 						if (wait == timer)
@@ -55,12 +57,10 @@ unsigned ScheduleNext(unsigned stack)
 					thread->objectWaits->Reset();
 				}
 			}
-			psTimers.RemoveItem();
+			timerTasks->Reset();
 		}
-		else
-			psTimers.Next();
 	}
-	psTimers.Reset();
+	timers->Reset();
 
 	if (psHasFirstTaskRun)
 	{
@@ -72,17 +72,14 @@ unsigned ScheduleNext(unsigned stack)
 		psHasFirstTaskRun = true;
 	psQuantum = 2;
 
-	while (true)
+	while (thread = (Thread*)tasks->GetNextChild(true))
 	{
-		thread = (Thread*)psTasks.NextItem();
-		if (thread->state == TERMINATE && thread->id)
-		{
-			psTasks.RemoveItem();
-			psNumTasks--;
-		}
-		else if (thread->state == SLEEP)
+		if (thread->state == TERMINATE && thread->GetID())
+			Ob::Delete(psCurrentThread);
+		else if ((thread->state == SLEEP || thread->state == RUN))// && (thread->priority >= psCurrentThread->priority || (psCurrentThread->state != SLEEP && psCurrentThread->state != RUN)))
 		{
 			psCurrentThread = thread;
+			psCurrentThread->state = RUN;
 			return thread->stack;
 		}
 	}
@@ -90,35 +87,11 @@ unsigned ScheduleNext(unsigned stack)
 
 void Process::InitializeScheduler()
 {
-	psNumTasks = psNextId = 0;
 	psHasFirstTaskRun = false;
 	psQuantum = 0;
 	psCurrentThread = 0;
-}
-
-void Process::CreateThread(void (*address)(), Priority priority)
-{
-	Thread* thread = new Thread;
-	thread->stack = (unsigned long)Memory::Allocate(4096) + 4096;
-	thread->id = psNextId;
-	thread->start = address;
-	thread->state = SLEEP;
-	thread->priority = priority;
-	thread->objectWaits = new LinkedList();
-	__asm__ __volatile__ ("mov %%esp, %%eax\n"
-						  "mov %%ebp, %%ebx\n"
-						  "mov %1, %%esp\n"
-						  "mov %%esp, %%ebp\n"
-						  "pushf\n"
-						  "push %%cs\n"
-						  "push %2\n"
-						  "pusha\n"
-						  "mov %%esp, %0\n"
-						  "mov %%eax, %%esp\n"
-						  "mov %%ebx, %%ebp": "=r"(thread->stack):"r"(thread->stack),"r"(Process::StartThread) :"eax","ebx");
-	psTasks.AddItem((ListItem*)thread);
-	psNumTasks++;
-	psNextId++;
+	psTasks = Ob::Open("/Processes/System");
+	psTimers = Ob::Open("/Timers");
 }
 
 void Process::StartThread()
@@ -130,7 +103,7 @@ void Process::StartThread()
 
 int Process::EndThread()
 {
-	if (!psCurrentThread->id)
+	if (psCurrentThread->GetID() == 0)
 		return STATUS_CANNOT_TERMINATE_IDLE_THREAD;
 	psCurrentThread->state = TERMINATE;
 	while (true);
@@ -152,12 +125,45 @@ void Process::Yield()
 	__asm__ __volatile__ ("int $32");
 }
 
-void Process::SetThreadState(State state)
+Status Thread::SetState(Process::State state)
 {
-	psCurrentThread->state = state;
+	this->state = state;
 }
 
 void Process::AddThreadWaitForObject(Object* obj)
 {
 	psCurrentThread->objectWaits->AddItem(obj);
+}
+
+Thread::Thread(void (*address)(), Process::Priority priority)
+: Object()
+{
+	start = address;
+	this->priority = priority;
+	Runtime::CopyString(name, "/Processes/System/Temporary");
+	Create();
+}
+
+Status Thread::Create()
+{
+	Object::Create();
+	char num[32];
+	Runtime::ToString(id, num);
+	Runtime::CopyString(name, num);
+
+	stack = (unsigned long)Memory::Allocate(4096) + 4096;
+	state = SLEEP;
+	objectWaits = new LinkedList();
+	__asm__ __volatile__ ("mov %%esp, %%eax\n"
+						  "mov %%ebp, %%ebx\n"
+						  "mov %1, %%esp\n"
+						  "mov %%esp, %%ebp\n"
+						  "pushf\n"
+						  "push %%cs\n"
+						  "push %2\n"
+						  "pusha\n"
+						  "mov %%esp, %0\n"
+						  "mov %%eax, %%esp\n"
+						  "mov %%ebx, %%ebp": "=r"(stack):"r"(stack),"r"(Process::StartThread) :"eax","ebx");
+	return Ok;
 }

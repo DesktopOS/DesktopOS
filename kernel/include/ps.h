@@ -21,20 +21,23 @@ namespace Kernel
 	{
 		enum State
 		{
-			TERMINATE, SLEEP, WAITING
+			TERMINATE, SLEEP, WAIT, RUN, SUSPEND
 		};
 
 		enum Priority
 		{
-			Idle = 0, VeryLow = 1, Low = 2, LowMedium = 3, Medium = 4, MediumHigh = 5, High = 6, VeryHigh = 7
+			IDLE = 0, VeryLow = 1, Low = 2, LowMedium = 3, MEDIUM = 4, MediumHigh = 5, High = 6, VeryHigh = 7
 		};
 	}
 
-	class Thread : ListItem
+	class Thread : public Object
 	{
 	public:
+		Thread(void(*address)(), Process::Priority priority = Process::MEDIUM);
+		Status Create();
+		Status SetState(Process::State state);
+
 		unsigned stack;
-		unsigned id;
 		void (*start)();
 		Process::Priority priority;
 		Process::State state;
@@ -49,21 +52,19 @@ namespace Kernel
 		Status Wait();
 		void DecrementTimeRemaining();
 		unsigned GetTimeRemaining();
+		void SetTime(unsigned);
 	private:
 		unsigned time;
 	};
 
 	namespace Process
 	{
-		void CreateThread(void(*address)(), Priority priority = Medium);
 		void StartThread();
 		int EndThread();
 		Thread* GetCurrentThread();
 		unsigned GetThreadCount();
 		void InitializeScheduler();
 		void Yield();
-		void AddTimer(Timer*);
-		void SetThreadState(State);
 		void AddThreadWaitForObject(Object*);
 		void Sleep(unsigned);
 	}

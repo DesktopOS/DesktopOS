@@ -10,13 +10,21 @@
 #include <kernel.h>
 using namespace Kernel;
 
+void Lights();
+
 void Kernel::SystemInit()
 {
-	Ob::Initialize();
-	Object* c = new Object("/Timers");
-	Console::CurrentConsole->Write(".");
 	Console::CurrentConsole->WriteLine(" done!\n\nLoading complete. Press any key to reboot.");
+	new Thread(&Lights);
+	while (1)
+	{
+		Process::Sleep(100);
+		Console::CurrentConsole->Write("*");
+	}
+}
 
+void Lights()
+{
 	bool left = true, alt = false;
 	int count = 0;
 	unsigned short* fb = (unsigned short*)0xC00B8000;
@@ -27,24 +35,44 @@ void Kernel::SystemInit()
 			left = !left;
 			alt = false;
 			*(fb + 15*80 + 30) = ' ';
+			*(fb + 15*80 + 29) = ' ';
+			*(fb + 15*80 + 31) = ' ';
 			*(fb + 15*80 + 50) = ' ';
+			*(fb + 15*80 + 49) = ' ';
+			*(fb + 15*80 + 51) = ' ';
 			count = 0;
 		}
 		if (left)
 		{
 			if (alt)
+			{
 				*(fb + 15*80 + 30) = ' ';
+				*(fb + 15*80 + 29) = ' ';
+				*(fb + 15*80 + 31) = ' ';
+			}
 			else
+			{
 				*(fb + 15*80 + 30) = ' ' | 0x9000;
+				*(fb + 15*80 + 29) = ' ' | 0x9000;
+				*(fb + 15*80 + 31) = ' ' | 0x9000;
+			}
 		}
 		else
 		{
 			if (alt)
+			{
 				*(fb + 15*80 + 50) = ' ';
+				*(fb + 15*80 + 49) = ' ';
+				*(fb + 15*80 + 51) = ' ';
+			}
 			else
+			{
 				*(fb + 15*80 + 50) = ' ' | 0x9000;
+				*(fb + 15*80 + 49) = ' ' | 0x9000;
+				*(fb + 15*80 + 51) = ' ' | 0x9000;
+			}
 		}
 		alt = !alt;
-		Process::Sleep(80);
+		Process::Sleep(70);
 	}
 }
