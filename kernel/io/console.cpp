@@ -7,26 +7,30 @@
 * Desktop Core Component
 ****************************************/
 
-#include "io.h"
+#include <io.h>
+#include <rtl.h>
 using namespace Kernel;
+using namespace Kernel::Io;
+using namespace Kernel::Rtl;
 
 Console* Kernel::Console::CurrentConsole;
 
 void Console::SetCursorPosition(unsigned short x, unsigned short y)
 {
-	IO io;
+	Port con(consolePort);
+	Port con2(consolePort + 1);
 
 	this->x = x;
 	this->y = y;
 	cursorOffset = y * 80 + x;
 
-	unsigned char first = cursorOffset & 0xFF;
-	unsigned char second = (cursorOffset >> 8) & 0xFF;
+	unsigned char first = cursorOffset >> 8;
+	unsigned char second = cursorOffset;
 
-	io.WritePort(consolePort, 0x0F);
-	io.WritePort(consolePort + 1, first);
-	io.WritePort(consolePort, 0x0E);
-	io.WritePort(consolePort + 1, second);
+	con.Write(14);
+	con2.Write(first);
+	con.Write(15);
+	con2.Write(second);
 }
 
 void Console::WriteChar(char chr, Color::Color color, BackColor::BackColor backColor)
@@ -108,9 +112,9 @@ void Console::Write(char* text, Color::Color color, BackColor::BackColor backCol
 	}
 }
 
-void Console::Write(Integer text, Color::Color color, BackColor::BackColor backColor)
+void Console::Write(unsigned int text, Color::Color color, BackColor::BackColor backColor)
 {
-	Write(text.GetNumber(), color, backColor);
+	Write(UnsignedIntegerToString(text), color, backColor);
 }
 
 void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor backColor)
@@ -127,7 +131,7 @@ void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor bac
 	}
 }
 
-void Console::WriteLine(Integer text, Color::Color color, BackColor::BackColor backColor)
+void Console::WriteLine(unsigned int text, Color::Color color, BackColor::BackColor backColor)
 {
-	WriteLine(text.GetNumber(), color, backColor);
+	WriteLine(UnsignedIntegerToString(text), color, backColor);
 }

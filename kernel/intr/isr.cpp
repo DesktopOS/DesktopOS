@@ -16,7 +16,7 @@
 using namespace Kernel::Memory;
 using namespace Kernel;
 
-IO io;
+Io::Port keyb(0x60);
 
 extern "C" void isr_divide_error()
 {
@@ -100,7 +100,8 @@ extern "C" void isr_system_timer()
 
 extern "C" void isr_keyboard()
 {
-	io.ReadPort(0x60);
+	keyb.Read(0x60);
+	Restart();
 }
 
 extern "C" void isr_irq2()

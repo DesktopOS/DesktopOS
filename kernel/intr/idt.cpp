@@ -34,11 +34,12 @@ Interrupts::Interrupts()
 
 void Interrupts::InitPIC()
 {
-	IO io;
+	Port pic1(0x21);
+	Port pic2(0xA1);
 	unsigned char a1, a2;
 
-	a1=io.ReadPort(0x21);
-    a2=io.ReadPort(0xA1);
+	a1=pic1.Read();
+    a2=pic2.Read();
 
     io.WritePort(0x20, 0x10+0x01);
     io.Wait();
@@ -85,4 +86,3 @@ void Kernel::IoDisableInterrupts()
 {
 	asm("cli");
 }
-

@@ -7,22 +7,28 @@
 * Desktop Core Component
 ****************************************/
 
-#include "io.h"
+#include <io.h>
 using namespace Kernel;
+using namespace Kernel::Io;
 
-void IO::WritePort(unsigned char port, unsigned char val)
+Port::Port(unsigned char port)
+{
+	this->port = port;
+}
+
+void Port::Write(unsigned char val)
 {
 	__asm__ __volatile__ ("outb %%al, %%dx" :: "a" (val), "d" (port));
 }
 
-unsigned char IO::ReadPort(unsigned char port)
+unsigned char Port::Read()
 {
 	unsigned char _v;
 	__asm__ __volatile__ ("inb %%dx,%%al":"=a" (_v):"d" (port));
 	return _v;
 }
 
-void IO::Wait()
+void WaitPort()
 {
-	__asm__ __volatile__ ("jmp 1f\n 1:\tjmp 1f\n 1:" ::);
+	__asm__ ("jmp 1f\n 1:\tjmp 1f\n 1:");
 }

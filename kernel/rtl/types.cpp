@@ -8,9 +8,9 @@
 ****************************************/
 
 #include <rtl.h>
-//using namespace Kernel;
+using namespace Kernel::Rtl;
 
-char* RtlUnsignedIntegerToString(unsigned int val, unsigned int radix, unsigned int padding, bool prefix)
+char* UnsignedIntegerToString(unsigned int val, unsigned int radix, unsigned int padding, bool prefix)
 {
     char *p;                /* pointer to traverse string */
     char *firstdig;         /* pointer to first digit */

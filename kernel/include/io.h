@@ -10,8 +10,6 @@
 #ifndef IO_H_131A37A
 #define IO_H_131A37A
 
-#include "type.h"
-
 namespace Kernel
 {
 	namespace Color
@@ -69,9 +67,9 @@ namespace Kernel
 		void ClearScreen(BackColor::BackColor backColor = BackColor::Default);
 		void SetCursorPosition(unsigned short x, unsigned short y);
 		void Write(char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
-		void Write(Integer text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
+		void Write(unsigned int text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void WriteLine(char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
-		void WriteLine(Integer text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
+		void WriteLine(unsigned int text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void WriteChar(char chr, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void SetDefaultColor(Color::Color color);
 		void SetDefaultBackColor(BackColor::BackColor backColor);
@@ -85,14 +83,21 @@ namespace Kernel
 		Color::Color defaultColor;
 		BackColor::BackColor defaultBackColor;
 	};
-
-	class IO
+	
+	class Port
 	{
 	public:
-		void WritePort(unsigned char port, unsigned char val);
-		unsigned char ReadPort(unsigned char port);
-		void Wait();
+		Port(unsigned char port);
+		void Write(unsigned char val);
+		unsigned char Read();
+	private:
+		unsigned char port;
 	};
+
+	namespace Io
+	{
+		void WaitPort();
+	}
 }
 
 #endif

@@ -10,6 +10,12 @@
 #ifndef RTL_H_131F133
 #define RTL_H_131F133
 
-char* RtlUnsignedIntegerToString(unsigned int number, unsigned int radix=10, unsigned int padding=0, bool prefix=true);
+namespace Kernel
+{
+	namespace Rtl
+	{
+		char* UnsignedIntegerToString(unsigned int number, unsigned int radix=10, unsigned int padding=0, bool prefix=true);
+	}
+}
 
 #endif

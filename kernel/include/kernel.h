@@ -10,12 +10,11 @@
 #ifndef KERNEL_H_131A37A
 #define KERNEL_H_131A37A
 
-#include "boot.h"
-#include "io.h"
-#include "mm.h"
-#include "debug.h"
-#include "intr.h"
-#include "type.h"
+#include <boot.h>
+#include <io.h>
+#include <mm.h>
+#include <debug.h>
+#include <intr.h>
 #include <rtl.h>
 #include <ps.h>
 
