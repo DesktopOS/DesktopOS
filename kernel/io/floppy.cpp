@@ -42,8 +42,8 @@ void Floppy::Reset()
 	Send(0xdf);
 	Send(0x02);
 	Seek(1);
-	Recalibrate();
-	dchange = false;
+	/*Recalibrate();
+	dchange = false;*/
 }
 
 bool Floppy::Wait(bool sense)
@@ -115,14 +115,14 @@ bool Floppy::Seek(int track)
 	Send(0);
 	Send(track);
 
-	if (!Wait(true))
+	/*if (!Wait(true))
 		return false;
-	Process::Sleep(15);
+	//Process::Sleep(15);
 	MotorOff();
 	   
 	if ((sr0 != 0x20) || (fdc_track != track))
 		return false;
-	else
+	else*/
 		return true;
 }
 
@@ -132,7 +132,7 @@ void Floppy::MotorOn()
 	{
 		mtick = -1;
 		p->Write(0x3f2, 0x1c);
-		Process::Sleep(500);
+		//Process::Sleep(500);
 		motor = true;
 	}
 }
