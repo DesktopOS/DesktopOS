@@ -170,6 +170,9 @@
 				RelativePath=".\debug\panic.cpp">
 			</File>
 			<File
+				RelativePath=".\ps\process.cpp">
+			</File>
+			<File
 				RelativePath=".\ke\registers.cpp">
 			</File>
 			<File

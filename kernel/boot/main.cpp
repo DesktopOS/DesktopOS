@@ -80,9 +80,9 @@ int main(Multiboot* info)
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.
-	Process::InitializeScheduler();
-	new Thread(&IdleLoop, Process::IDLE);
-	new Thread(&SystemInit);
+	Ps::InitializeScheduler();
+	Process* system = new Process("");
+	new Thread(system, &SystemInit);
 	intr.AddInterrupt(32, &irq0, Ring0);
 
 	// Now that there are kernel threads running, our work here is done. Just

@@ -223,7 +223,7 @@ extern Void_t*     sbrk();
 */
 
 #ifndef MORECORE
-#define MORECORE AllocateVirtualPage
+#define MORECORE AllocateLargeVirtualPage
 #endif
 
 /*

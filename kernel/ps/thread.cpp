@@ -12,14 +12,16 @@
 #include <rtl.h>
 #include <const.h>
 using namespace Kernel;
-using namespace Kernel::Process;
+using namespace Kernel::Ps;
 
-Thread::Thread(void (*address)(), Process::Priority priority)
+Thread::Thread(Process* ps, void (*address)(), Ps::Priority priority)
 : Object()
 {
 	start = address;
 	this->priority = priority;
-	Runtime::CopyString(name, "/Processes/System/Temporary");
+	Runtime::CopyString(name, "/Processes/");
+	Runtime::ConcatenateString(name, ps->GetName());
+	Runtime::ConcatenateString(/Temporary");
 	Create();
 }
 
@@ -43,7 +45,7 @@ Status Thread::Create()
 						  "pusha\n"
 						  "mov %%esp, %0\n"
 						  "mov %%eax, %%esp\n"
-						  "mov %%ebx, %%ebp": "=r"(stack):"r"(stack),"r"(Process::StartThread) :"eax","ebx");
+						  "mov %%ebx, %%ebp": "=r"(stack):"r"(stack),"r"(Ps::StartThread) :"eax","ebx");
 	return Ok;
 }
 
@@ -59,7 +61,7 @@ Status Thread::Resume()
 	return Ok;
 }
 
-Status Thread::SetState(Process::State state)
+Status Thread::SetState(Ps::State state)
 {
 	this->state = state;
 }

@@ -17,13 +17,13 @@ File::File(char* name, unsigned char* buffer, unsigned size)
 	this->size = size;
 }
 
-void File::Read(unsigned char* buffer, bool append)
+void File::Read(unsigned char* buffer, int start, int length)
 {
 	int i;
-	for (i=0; i<size; i++)
+	if (!length)
+		length = size;
+	for (i=start; i<start+length; i++)
 		buffer[i] = filebuffer[i];
-	if (append)
-		buffer[i] = 0;
 }
 
 unsigned File::GetSize()

@@ -171,9 +171,9 @@ Status Object::Create()
 
 Status Object::Wait()
 {
-	Thread* thread = Process::GetCurrentThread();
-	thread->SetState(Process::WAIT);
-	Process::Yield();
+	Thread* thread = Ps::GetCurrentThread();
+	thread->SetState(Ps::WAIT);
+	Ps::Yield();
 	return Ok;
 }
 

@@ -13,7 +13,9 @@
 #include <io.h>
 using namespace Kernel::Memory;
 
-unsigned* mmFreePages;
+unsigned* mmFreeLargePages;
+unsigned mmNumFreeLargePages;
+unsigned* mmFreePages[1024];
 unsigned mmNumFreePages;
 
 extern "C" void* malloc(unsigned long n);
@@ -110,8 +112,9 @@ void PageFault(unsigned error, unsigned address)
 
 void Kernel::Memory::InitializeFreePages(unsigned memory)
 {
+	mmNumFreeLargePages = 0;
 	mmNumFreePages = 0;
-	mmFreePages = (unsigned*)0xC0200000;
+	mmFreeLargePages = (unsigned*)0xC0200000;
 	/*unsigned long start = 0x202000 + memory * 1024;
 	start -= start % 4096;
 	for (unsigned long i = start; i < memory * 1048576; i += 4096)
@@ -119,13 +122,24 @@ void Kernel::Memory::InitializeFreePages(unsigned memory)
 	unsigned start = 0x601000 + memory;
 	start -= start % 4194304;
 	for (unsigned i = start; i < memory * 1048576; i += 4194304)
-		mmFreePages[mmNumFreePages++] = i;
+		mmFreeLargePages[mmNumFreeLargePages++] = i;
 }
 
-unsigned* Kernel::Memory::AllocatePhysicalPage()
+unsigned* Kernel::Memory::AllocateLargePhysicalPage(int pages)
 {
-	if (mmNumFreePages == 0)
+	if (mmNumFreeLargePages == 0)
 		Panic("Out of physical memory");
+	return (unsigned*)mmFreeLargePages[--mmNumFreeLargePages];
+}
+
+unsigned* Kernel::Memory::AllocatePhysicalPage(int pages)
+{
+	if (!mmNumFreePages)
+	{
+		unsigned* page = AllocateLargePhysicalPage();
+		for (int i=0; i<4194304; i+=4096)
+			mmFreePages[mmNumFreePages++] = page + i;
+	}
 	return (unsigned*)mmFreePages[--mmNumFreePages];
 }
 
@@ -133,24 +147,72 @@ void Kernel::Memory::InitializePageTables()
 {
 	unsigned* ptr = (unsigned*)0xFFC00000;
 	for (int i=0; i<768; i++)
-		ptr[i] = 0x00401000 + i * 4096;
+		ptr[i] = 0x00401003 + i * 4096;
 	for (int i=769; i<1023; i++)
+		ptr[i] = 0;
+	for (int i=1024; i<787456; i++)
 		ptr[i] = 0;
 }
 
-unsigned* Kernel::Memory::AllocateVirtualPage(int pages, Access rw)
+unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
 {
+	if (!pages)
+		return 0;
 	unsigned* ptr = (unsigned*)0xFFC00000;
 	for (int i=769; i<1023; i++)
 	{
 		if ((ptr[i] & 1) == 0)
 		{
-			ptr[i] = (unsigned)AllocatePhysicalPage();
+			ptr[i] = (unsigned)AllocateLargePhysicalPage();
 			ptr[i] |= rw | 0x181;
             return (unsigned*)(4194304*i);
 		}
 	}
 	Panic("Out of virtual memory");
+}
+
+unsigned* Kernel::Memory::AllocateVirtualPage(int pages, Access rw)
+{
+	unsigned* ptr = (unsigned*)0xFFC00000;
+	for (int i=0; i<768; i++)
+	{
+		if ((ptr[i] & 1) == 0)
+		{
+			ptr[i] = (unsigned)ptr+1024*(i+1);
+			ptr[i] |= rw | 1;
+			ptr[1024*(i+1)] = (unsigned)AllocatePhysicalPage();
+			ptr[1024*(i+1)] |= rw | 1;
+			for (int n=1024*(i+1)+1; n<1024*(i+1)+1024; n++)
+				ptr[n] = 0;
+			return (unsigned*)(4194304*i);
+		}
+		else
+		{
+			for (int n=1024*(i+1); n<1024*(i+1)+1024; n++)
+			{
+				if (!ptr[n])
+				{
+					ptr[n] = (unsigned)AllocatePhysicalPage();
+					ptr[n] |= rw | 1;
+					return (unsigned*)(4194304*i+n*4096);
+				}
+			}
+		}
+	}
+	Panic("Out of virtual memory");
+}
+
+bool Kernel::Memory::AllocateVirtualPageAtAddress(unsigned address, int pages, Access rw)
+{
+	unsigned* ptr = (unsigned*)0xFFC01000;
+	for (int i=address/4096; i<address/4096+pages; i++)
+	{
+		if (ptr[i] & 1)
+			return false;
+		ptr[i] = (unsigned)AllocatePhysicalPage();
+		ptr[i] |= rw | 1;
+	}
+	return true;
 }
 
 void* operator new(size_t size)

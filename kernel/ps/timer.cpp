@@ -10,7 +10,7 @@
 #include <ps.h>
 #include <io.h>
 using namespace Kernel;
-using namespace Kernel::Process;
+using namespace Kernel::Ps;
 
 Timer::Timer(char* name, unsigned time)
 : Object(name)
@@ -43,7 +43,7 @@ unsigned Timer::GetTimeRemaining()
 	return time;
 }
 
-void Kernel::Process::Sleep(unsigned time)
+void Kernel::Ps::Sleep(unsigned time)
 {
 	char name[64];
 	char buf[32];

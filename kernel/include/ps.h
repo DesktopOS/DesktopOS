@@ -17,7 +17,7 @@ extern "C" unsigned ScheduleNext(unsigned);
 
 namespace Kernel
 {
-	namespace Process
+	namespace Ps
 	{
 		enum State
 		{
@@ -28,21 +28,64 @@ namespace Kernel
 		{
 			IDLE = 0, VeryLow = 1, Low = 2, LowMedium = 3, MEDIUM = 4, MediumHigh = 5, High = 6, VeryHigh = 7
 		};
+
+		typedef struct
+		{
+			unsigned char magic[4];
+			unsigned char bitness;
+			unsigned char endian;
+			unsigned char ver_1;
+			unsigned char res[9];
+			unsigned short file_type;
+			unsigned short machine;
+			unsigned ver_2;
+			unsigned entry;
+			unsigned phtab_offset;
+			unsigned shtab_offset;
+			unsigned flags;
+			unsigned short file_hdr_size;
+			unsigned short phtab_ent_size;
+			unsigned short num_phs;
+			unsigned short shtab_ent_size;
+			unsigned short num_shs;
+			unsigned short shstrtab_index;
+		} ElfHeader;
+
+		typedef struct
+		{
+			unsigned type;
+			unsigned offset;
+			unsigned virt_adr;
+			unsigned phys_adr;
+			unsigned disk_size;
+			unsigned mem_size;
+			unsigned flags;
+			unsigned align;
+		} ElfSegment;
 	}
+
+	class Process : public Object
+	{
+	public:
+		Process(char*);
+		Status Create();
+	private:
+		char image[256];
+	};
 
 	class Thread : public Object
 	{
 	public:
-		Thread(void(*address)(), Process::Priority priority = Process::MEDIUM);
+		Thread(Process*, void(*address)(), Ps::Priority priority = Ps::MEDIUM);
 		Status Create();
-		Status SetState(Process::State state);
+		Status SetState(Ps::State state);
 		Status Suspend();
 		Status Resume();
 
 		unsigned stack;
 		void (*start)();
-		Process::Priority priority;
-		Process::State state;
+		Ps::Priority priority;
+		Ps::State state;
 		LinkedList* objectWaits;
 	};
 
@@ -59,7 +102,7 @@ namespace Kernel
 		unsigned time;
 	};
 
-	namespace Process
+	namespace Ps
 	{
 		void StartThread();
 		int EndThread();

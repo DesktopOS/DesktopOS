@@ -36,7 +36,7 @@ void Floppy::TimerHandler()
 {
 	while (true)
 	{
-		Process::Sleep(55);
+		Ps::Sleep(55);
 		if (tmout)
 			--tmout;
 		if (mtick > 0)
@@ -138,7 +138,7 @@ bool Floppy::Seek(int track)
 	Send(track);
 	if (!Wait(true))
 		return false;
-	Process::Sleep(15);
+	Ps::Sleep(15);
 	MotorOff();
 	   
 	if ((sr0 != 0x20) || (fdc_track != track))
@@ -153,7 +153,7 @@ void Floppy::MotorOn()
 	{
 		mtick = -1;
 		p->Write(0x3f2, 0x1c);
-		Process::Sleep(500);
+		Ps::Sleep(500);
 		motor = true;
 	}
 }

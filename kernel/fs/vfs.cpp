@@ -24,10 +24,6 @@ Fat12::Fat12(char* name, Floppy* device)
 	int RootDirSectors = ((*RootEntCnt*32) + (*BytsPerSec-1)) / *BytsPerSec;
 	FirstDataSector = *ResvdSecCnt + (*NumFATs * *FATSz) + RootDirSectors;
 	FirstRootDirSecNum = *ResvdSecCnt + (*NumFATs * *FATSz);
-	/*Console* c = (Console*)Ob::Open("/Devices/Console");
-	char buf[512];
-	Runtime::ToString(*ResvdSecCnt, buf);
-	c->WriteLine(buf);*/
 }
 
 void Kernel::PrintSector(unsigned char* sect)
@@ -35,35 +31,6 @@ void Kernel::PrintSector(unsigned char* sect)
 	Console* c = (Console*)Ob::Open("/Devices/Console");
 	for (int i=0; i<512; i++)
 		c->WriteChar(sect[i]);
-}
-
-void Fat12::Test()
-{
-	Console* c = (Console*)Ob::Open("/Devices/Console");
-	unsigned char buf[512];
-	char buf2[512];
-	//FirstRootDirSecNum
-	//261
-	//262
-	//354
-	//49
-	/*int nx = GetCluster(98);
-	Runtime::ToString(nx, buf2);
-	c->WriteLine(buf2);*/
-	device->Read(51, buf);
-	for (int i=0; i<512; i+=32)
-	{
-		if (buf[i] != 0 && buf[i] != 0xe5)
-		{
-			c->WriteLine((buf+i));
-			unsigned h = (unsigned char)*(buf+i+27);
-			unsigned l = (unsigned char)*(buf+i+26);
-			int filestartcluster = (h<<=8) + l;
-			Runtime::ToString(ClusterToSector(filestartcluster), buf2);
-			c->WriteLine(buf2);
-		}
-	}
-	PrintSector(buf);
 }
 
 Object* Fat12::Query(char* path)
@@ -112,7 +79,6 @@ Object* Fat12::Query(char* path)
 	
 	temp[t] = 0;
 	FilenameToDOS(fatName, temp);
-	c->WriteLine(fatName);
 	device->Read(current, buf);
 	for (int x=0; x<512; x+=32)
 	{
@@ -212,6 +178,6 @@ void Fat12::FilenameToDOS(char* dest, char* src)
 			count++;
 		}
 	}
-	dest[z] = 0;
+	dest[11] = 0;
 	Runtime::ToUppercase(dest, dest);
 }

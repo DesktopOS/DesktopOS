@@ -19,7 +19,6 @@ namespace Kernel
 	{
 	public:
 		Fat12(char*, Floppy*);
-		void Test();
 		int GetNextCluster(int);
 		int ClusterToSector(unsigned short);
 		Object* Query(char*);
@@ -35,7 +34,7 @@ namespace Kernel
 	{
 	public:
 		File(char*, unsigned char*, unsigned);
-		void Read(unsigned char*, bool append = false);
+		void Read(unsigned char*, int start=0, int length=0);
 		unsigned GetSize();
 	private:
 		unsigned char* filebuffer;

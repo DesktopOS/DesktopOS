@@ -14,7 +14,7 @@
 #include <debug.h>
 #include <const.h>
 using namespace Kernel;
-using namespace Kernel::Process;
+using namespace Kernel::Ps;
 
 int psNumTasks, psNextId, psQuantum;
 bool psHasFirstTaskRun;
@@ -85,7 +85,7 @@ unsigned ScheduleNext(unsigned stack)
 	}
 }
 
-void Process::InitializeScheduler()
+void Ps::InitializeScheduler()
 {
 	psHasFirstTaskRun = false;
 	psQuantum = 0;
@@ -94,14 +94,14 @@ void Process::InitializeScheduler()
 	psTimers = Ob::Open("/Timers");
 }
 
-void Process::StartThread()
+void Ps::StartThread()
 {
 	psCurrentThread->start();
 	if (EndThread() == STATUS_CANNOT_TERMINATE_IDLE_THREAD)
 		while (true);
 }
 
-int Process::EndThread()
+int Ps::EndThread()
 {
 	if (psCurrentThread->GetID() == 0)
 		return STATUS_CANNOT_TERMINATE_IDLE_THREAD;
@@ -109,23 +109,23 @@ int Process::EndThread()
 	while (true);
 }
 
-Thread* Process::GetCurrentThread()
+Thread* Ps::GetCurrentThread()
 {
 	return psCurrentThread;
 }
 
-unsigned Process::GetThreadCount()
+unsigned Ps::GetThreadCount()
 {
 	return psNumTasks;
 }
 
-void Process::Yield()
+void Ps::Yield()
 {
 	psQuantum = 1;
 	__asm__ __volatile__ ("int $32");
 }
 
-void Process::AddThreadWaitForObject(Object* obj)
+void Ps::AddThreadWaitForObject(Object* obj)
 {
 	psCurrentThread->objectWaits->AddItem(obj);
 }
