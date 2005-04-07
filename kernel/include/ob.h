@@ -42,6 +42,7 @@ namespace Kernel
 	protected:
 		unsigned id;
 		char name[256];
+		ObjectType type;
 	};
 	
 	namespace Ob

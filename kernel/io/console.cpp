@@ -80,6 +80,7 @@ Console::Console(char* name)
 	frameBuffer = (unsigned short*)0xC00B8000;
 	defaultColor = Color::White;
 	defaultBackColor = BackColor::Black;
+	type = CONSOLE;
 	ClearScreen();
 }
 

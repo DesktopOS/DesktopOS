@@ -64,14 +64,25 @@ namespace Kernel
 		} ElfSegment;
 	}
 
+	class ObjectHandle : public ListItem
+	{
+	public:
+		ObjectHandle(Object*);
+		Object* object;
+		unsigned handle;
+	};
+
 	class Process : public Object
 	{
 	public:
 		Process(char*);
 		Status Create();
 		TreeIterator* threads;
+		void GetProcessName(char*);
+		LinkedList* handles;
 	private:
 		char image[256];
+		char processName[256];
 	};
 
 	class Thread : public Object

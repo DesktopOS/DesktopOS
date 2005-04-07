@@ -7,9 +7,11 @@
 * Desktop Core Application
 ****************************************/
 
+#include <desktop.h>
+using namespace Desktop;
+
 extern "C" int _start()
 {
-	unsigned short* frameBuffer = (unsigned short*)0xC00B8000;
-	*frameBuffer = '%' | 0xF00;
-	while (1);
+	Console* c = (Console*)Open("/Devices/Console");
+	c->WriteLine("IT WORKS");
 }

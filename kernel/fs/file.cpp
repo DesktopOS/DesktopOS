@@ -19,11 +19,11 @@ File::File(char* name, unsigned char* buffer, unsigned size)
 
 void File::Read(unsigned char* buffer, int start, int length)
 {
-	int i;
-	if (!length)
+	int i,n=0;
+	if (length == -1)
 		length = size;
-	for (i=start; i<start+length; i++)
-		buffer[i] = filebuffer[i];
+	for (i=start; i<(start+length); i++)
+		buffer[n++] = filebuffer[i];
 }
 
 unsigned File::GetSize()

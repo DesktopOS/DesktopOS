@@ -74,6 +74,7 @@ extern "C" void isr_numeric_coprocessor();
 extern "C" void isr_hard_disk_drive();
 extern "C" void isr_irq15();
 extern "C" void isr_syscall();
+extern "C" unsigned SystemCall(int, unsigned*);
 
 namespace Kernel
 {

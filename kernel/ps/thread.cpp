@@ -15,10 +15,6 @@ Thread::Thread(void (*address)(), Process* ps, Ps::Priority priority)
 : Object()
 {
 	start = address;
-	/*Console* c = (Console*)Ob::Open("/Devices/Console");
-	char buf[32];
-	Runtime::ToString((unsigned)address, buf, 16);
-	c->WriteLine(buf);*/
 	this->priority = priority;
 	if (!ps)
 		ps = Ps::GetCurrentProcess();

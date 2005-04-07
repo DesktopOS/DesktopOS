@@ -14,6 +14,7 @@ using namespace Kernel::Ps;
 Process::Process(char* path)
 {
 	threads = new TreeIterator(this);
+	handles = new LinkedList();
 	Runtime::CopyString(image, path);
 	Runtime::CopyString(name, "/Processes/Temporary");
 	Create();
@@ -21,13 +22,12 @@ Process::Process(char* path)
 
 Status Process::Create()
 {
-	Console* c = (Console*)Ob::Open("/Devices/Console");
-	char buf[32];
 	Object::Create();
 	Object* dir = (Object*)GetParent();
 	if (!dir->GetChild()->GetSibling())
 	{
 		Runtime::CopyString(name, "System");
+		Runtime::CopyString(processName, "System");
 		new Thread(&IdleLoop, this);
 	}
 	else
@@ -38,6 +38,7 @@ Status Process::Create()
 		File* f = (File*)Ob::Open(image);
 		if (!f)
 			return FILE_NOT_FOUND;
+		Runtime::CopyString(processName, f->GetName());
 		unsigned char* img = (unsigned char*)Memory::Allocate(f->GetSize());
 		f->Read(img);
 		ElfHeader* elf = (ElfHeader*)img;
@@ -56,33 +57,23 @@ Status Process::Create()
 			{
 				unsigned char* chr = (unsigned char*)seg->virt_adr;
 				int pages = (seg->mem_size % 4096 ? 1 : 0) + seg->mem_size / 4096;
-				if (!Memory::AllocateVirtualPageAtAddress(seg->virt_adr, pages))
-					return OUT_OF_MEMORY;
-				Runtime::ToString(seg->virt_adr, buf, 16);
-				c->WriteLine(buf);
-				Runtime::ToString(seg->disk_size, buf, 16);
-				c->WriteLine(buf);
-				Runtime::ToString(seg->mem_size, buf, 16);
-				c->WriteLine(buf);
-				Runtime::ToString(seg->offset, buf, 16);
-				c->WriteLine(buf);
-				Runtime::ToString((unsigned)elf->entry, buf, 16);
-				c->WriteLine(buf);
-				c->WriteChar(*(chr+0x94));
+				Memory::AllocateVirtualPageAtAddress(seg->virt_adr, pages);
 				f->Read((unsigned char*)seg->virt_adr, seg->offset, seg->disk_size);
-				c->WriteChar(*(chr+0x94));
-				//c->WriteChar(*chr);
-				/*if (seg->mem_size > seg->disk_size)
-				{
-					//j = add_section(task, 0x10 | (seg->flags & 7), seg->virt_adr + seg->disk_size, seg->mem_size - seg->disk_size, seg->offset);
-					if (!Memory::AllocateVirtualPageAtAddress(seg->virt_adr + seg->disk_size))
-						return OUT_OF_MEMORY;
-					if (j != 0)
-						return j;
-				}*/
 			}
 		}
 		new Thread(elf->entry, this);
 	}
 	return Ok;
+}
+
+void Process::GetProcessName(char* name)
+{
+	Runtime::CopyString(name, processName);
+}
+
+ObjectHandle::ObjectHandle(Object* object)
+{
+	static unsigned nextHandle = 0;
+	handle = nextHandle++;
+	this->object = object;
 }

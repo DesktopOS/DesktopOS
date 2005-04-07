@@ -672,18 +672,28 @@ irq15:
  popa
  iret
 
+[extern SystemCall]
 isr80:
- pusha
+ push ecx
+ push edx
+ push esi
+ push edi
  push gs
  push fs
  push ds
  push es
+ push ebx
+ push eax
 
- call isr_syscall
+ call SystemCall
+ add esp, 8
 
  pop es
  pop ds
  pop fs
  pop gs
- popa
+ pop edi
+ pop esi
+ pop edx
+ pop ecx
  iret

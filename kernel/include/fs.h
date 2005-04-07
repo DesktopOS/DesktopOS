@@ -34,7 +34,7 @@ namespace Kernel
 	{
 	public:
 		File(char*, unsigned char*, unsigned);
-		void Read(unsigned char*, int start=0, int length=0);
+		void Read(unsigned char*, int start=0, int length=-1);
 		unsigned GetSize();
 	private:
 		unsigned char* filebuffer;

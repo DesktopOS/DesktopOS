@@ -29,6 +29,7 @@ Object::Object(char* path)
 {
 	id = 0;
 	Runtime::CopyString(name, path);
+	type = OBJECT;
 	Create();
 }
 

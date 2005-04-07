@@ -10,6 +10,13 @@ nasm -f elf ../mm/mm.asm -o mm.o
 cd ..
 ld -T link.ld -o Kernel obj/*.o
 mount ../DesktopOS.img ../floppy -t vfat -o loop
+cd ../library/desktop
+gcc -c *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I.
+ar r desktop.a *.o
+cd ../../programs/cmdshell
+gcc main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o CmdShell
+cp CmdShell ../../floppy/Desktop/System32/
+cd ../../kernel
 cp Kernel ../floppy/Desktop/System32/
 umount ../floppy
 
