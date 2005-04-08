@@ -58,7 +58,7 @@ namespace Kernel
 		void SetParent(Tree*);
 		Tree* GetChild();
 		Tree* GetParent();
-	private:
+	protected:
 		Tree* parent;
 		Tree* child;
 		Tree* sibling;

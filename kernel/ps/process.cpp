@@ -11,6 +11,8 @@
 using namespace Kernel;
 using namespace Kernel::Ps;
 
+unsigned psNextHandle;
+
 Process::Process(char* path)
 {
 	threads = new TreeIterator(this);
@@ -73,7 +75,6 @@ void Process::GetProcessName(char* name)
 
 ObjectHandle::ObjectHandle(Object* object)
 {
-	static unsigned nextHandle = 0;
-	handle = nextHandle++;
+	handle = psNextHandle++;
 	this->object = object;
 }

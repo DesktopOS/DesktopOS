@@ -20,6 +20,7 @@ int psNumTasks, psNextId, psQuantum;
 bool psHasFirstTaskRun;
 Thread* psCurrentThread;
 Process* psCurrentProcess;
+extern unsigned psNextHandle;
 
 unsigned ScheduleNext(unsigned stack)
 {
@@ -84,7 +85,11 @@ unsigned ScheduleNext(unsigned stack)
 		while (thread = (Thread*)process->threads->GetNextChild(true))
 		{
 			if (thread->state == TERMINATE && thread->GetID())
+			{
 				Ob::Delete(psCurrentThread);
+				if (!psCurrentProcess->GetChild())
+					Ob::Delete(psCurrentProcess);
+			}
 			else if ((thread->state == SLEEP || thread->state == RUN))// && (thread->priority >= psCurrentThread->priority || (psCurrentThread->state != SLEEP && psCurrentThread->state != RUN)))
 			{
 				psCurrentThread = thread;
@@ -101,6 +106,7 @@ void Ps::InitializeScheduler()
 	psHasFirstTaskRun = false;
 	psQuantum = 0;
 	psCurrentThread = 0;
+	psNextHandle = 0;
 }
 
 void Ps::StartThread()

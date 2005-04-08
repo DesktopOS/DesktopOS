@@ -7,6 +7,10 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Programs", "programs\Progra
 	ProjectSection(ProjectDependencies) = postProject
 	EndProjectSection
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Library", "library\Library.vcproj", "{49320E83-9C12-43FC-BB6C-1C58F7609549}"
+	ProjectSection(ProjectDependencies) = postProject
+	EndProjectSection
+EndProject
 Global
 	GlobalSection(SolutionConfiguration) = preSolution
 		Debug = Debug
@@ -21,6 +25,10 @@ Global
 		{AAFBEB79-5FF7-46DF-B1BE-746E8E348302}.Debug.Build.0 = Debug|Win32
 		{AAFBEB79-5FF7-46DF-B1BE-746E8E348302}.Release.ActiveCfg = Release|Win32
 		{AAFBEB79-5FF7-46DF-B1BE-746E8E348302}.Release.Build.0 = Release|Win32
+		{49320E83-9C12-43FC-BB6C-1C58F7609549}.Debug.ActiveCfg = Debug|Win32
+		{49320E83-9C12-43FC-BB6C-1C58F7609549}.Debug.Build.0 = Debug|Win32
+		{49320E83-9C12-43FC-BB6C-1C58F7609549}.Release.ActiveCfg = Release|Win32
+		{49320E83-9C12-43FC-BB6C-1C58F7609549}.Release.Build.0 = Release|Win32
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 	EndGlobalSection

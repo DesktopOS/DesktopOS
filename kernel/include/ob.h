@@ -39,6 +39,8 @@ namespace Kernel
 		Status SetName(char*);
 		unsigned GetID();
 		virtual Object* Query(char*);
+		Status Write(char*);
+		Status Read(char*);
 	protected:
 		unsigned id;
 		char name[256];

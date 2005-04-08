@@ -197,3 +197,14 @@ Status Ob::Delete(Object* obj)
 	delete obj;
 	return Ok;
 }
+
+Status Object::Read(char* output)
+{
+	Runtime::CopyString(output, "");
+	return NOT_IMPLEMENTED;
+}
+
+Status Object::Write(char* output)
+{
+	return NOT_IMPLEMENTED;
+}

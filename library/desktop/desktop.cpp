@@ -7,7 +7,7 @@
 * Desktop Core Library
 ****************************************/
 
-#define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%ebx; int $80; mov %%eax, %0":"=r"(retn):"r"(a),"r"(param):"eax","ebx");
+#define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%ebx; int $80; mov %%eax, %0":"=r"(retval):"r"(a),"r"(param):"eax","ebx");
 
 #include <desktop.h>
 using namespace Desktop;
@@ -15,7 +15,7 @@ using namespace Desktop;
 extern "C" void* malloc(unsigned long n);
 
 unsigned param[8];
-unsigned retn;
+unsigned retval;
 
 Object* Desktop::Open(char* path)
 {
@@ -27,21 +27,18 @@ Object* Desktop::Open(char* path)
 	switch (type)
 	{
 	case CONSOLE:
-		ob = new Console(retn);
+		ob = new Console(retval);
 		return ob;
 	default:
-		ob = new Object(retn);
+		ob = new Object(retval);
 		return ob;
 	}
 }
 
 Object::Object(unsigned handle)
 {
-	if (!handle)
-	{
-		unsigned char* ch = 0;
-		*ch = 7;
-	}
+	if (handle == 8192)
+		handle = 0;
 	this->handle = handle;
 }
 
@@ -55,7 +52,7 @@ unsigned* Desktop::AllocateVirtualPage(int pages, Access rw)
 	param[0] = pages;
 	param[1] = rw;
 	SYSCALL(MM_ALLOCATEVIRTUALPAGE);
-	return (unsigned*)retn;
+	return (unsigned*)retval;
 }
 
 void* operator new(size_t size)

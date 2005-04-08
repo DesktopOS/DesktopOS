@@ -95,7 +95,7 @@ unsigned* Kernel::Memory::AllocateVirtualPage(int pages, Access rw)
 		if (!ptr[i])
 		{
 			ptr[i] = (unsigned)AllocatePhysicalPage();
-			ptr[i] |= rw | 1;
+			ptr[i] |= rw | 5;
 			unsigned newmem = 4096*i;
 			//__asm__ __volatile__ ("mov %0, %%eax; invlpg (%%eax)": :"m"(newmem) :"eax");
 			return (unsigned*)newmem;
@@ -114,9 +114,12 @@ bool Kernel::Memory::AllocateVirtualPageAtAddress(unsigned address, int pages, A
 		if ((ptr[i] & 1) == 0)
 		{
 			ptr[i] = (unsigned)AllocatePhysicalPage();
-			ptr[i] |= rw | 1;
+			ptr[i] |= rw | 5;
 			unsigned newmem = address-address%4096;
 			__asm__ __volatile__ ("mov %0, %%eax; invlpg (%%eax)": :"m"(newmem) :"eax");
+			unsigned* addr = (unsigned*)newmem;
+			/*for (int n=0; n<1024; n++)
+				addr[n] = 0;*/
 		}
 	}
 	return true;

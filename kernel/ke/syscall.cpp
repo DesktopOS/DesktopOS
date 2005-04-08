@@ -12,8 +12,6 @@ using namespace Kernel;
 
 unsigned SystemCall(int call, unsigned* param)
 {
-	Console* con = (Console*)Ob::Open("/Devices/Console");
-	char buf[32];
 	Process* ps = Ps::GetCurrentProcess();
 	switch (call)
 	{
@@ -34,10 +32,6 @@ unsigned SystemCall(int call, unsigned* param)
 			ps->handles->Reset();
 			while (h = (ObjectHandle*)ps->handles->CurrentItem())
 			{
-				Runtime::ToString(param[0], buf);
-				con->WriteLine(buf);
-				Runtime::ToString(h->handle, buf);
-				con->WriteLine(buf);
 				if (h->handle == param[0])
 				{
 					Console* c = (Console*)h->object;

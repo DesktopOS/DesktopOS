@@ -34,17 +34,42 @@ Status Thread::Create()
 	stack = (unsigned long)Memory::Allocate(4096) + 4096;
 	state = SLEEP;
 	objectWaits = new LinkedList();
-	__asm__ __volatile__ ("mov %%esp, %%eax\n"
-						  "mov %%ebp, %%ebx\n"
-						  "mov %1, %%esp\n"
-						  "mov %%esp, %%ebp\n"
-						  "pushf\n"
-						  "push %%cs\n"
-						  "push %2\n"
-						  "pusha\n"
-						  "mov %%esp, %0\n"
-						  "mov %%eax, %%esp\n"
-						  "mov %%ebx, %%ebp": "=r"(stack):"r"(stack),"r"(Ps::StartThread) :"eax","ebx");
+	if (Runtime::CompareString(((Object*)parent)->GetName(), "System"))
+	{
+		__asm__ __volatile__ ("mov %%esp, %%eax\n"
+							"mov %%ebp, %%ebx\n"
+							"mov %1, %%esp\n"
+							"mov %%esp, %%ebp\n"
+							"pushf\n"
+							"push $8\n"
+							"push %2\n"
+							"pusha\n"
+							"push $0x10\n"
+							"push $0x10\n"
+							"push $0x10\n"
+							"push $0x10\n"
+							"mov %%esp, %0\n"
+							"mov %%eax, %%esp\n"
+							"mov %%ebx, %%ebp": "=r"(stack):"r"(stack),"r"(Ps::StartThread) :"eax","ebx");
+	}
+	else
+	{
+		__asm__ __volatile__ ("mov %%esp, %%eax\n"
+						"mov %%ebp, %%ebx\n"
+						"mov %1, %%esp\n"
+						"mov %%esp, %%ebp\n"
+						"pushf\n"
+						"push $0x1B\n"
+						"push %2\n"
+						"pusha\n"
+						"push $0x23\n"
+						"push $0x23\n"
+						"push $0x23\n"
+						"push $0x23\n"
+						"mov %%esp, %0\n"
+						"mov %%eax, %%esp\n"
+						"mov %%ebx, %%ebp": "=r"(stack):"r"(stack),"r"(Ps::StartThread) :"eax","ebx");
+	}
 	return Ok;
 }
 

@@ -1,4 +1,3 @@
-[global isr]
 [global isr0]
 [global isr1]
 [global isr3]
@@ -64,273 +63,157 @@
 [extern isr_irq15]
 [extern isr_syscall]
 
+%macro pushall 0
+
+	pusha
+	push gs
+	push fs
+	push es
+	push ds
+	
+%endmacro
+
+%macro popall 0
+
+	pop ds
+	pop es
+	pop fs
+	pop gs
+	popa
+	iret
+
+%endmacro
+
+%macro popret 0
+
+	pop ds
+	pop es
+	pop fs
+	pop gs
+	popf
+	pop edi
+	pop esi
+	pop ebp
+	pop ebx
+	pop edx
+	pop ecx
+	xchg [esp], eax
+	pop eax
+	iret
+
+%endmacro
+
+[global isr]
 isr:
- pusha
- push gs
- push fs
- push ds
- push es
-
- mov    eax, 0x20
- out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ pushall
+ popall
 
 isr0:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_divide_error
- 
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
 
 isr1:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_debug_exceptions
- 
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 isr3:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_breakpoint
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 isr4:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_overflow
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 isr5:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_bounds_check
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 isr6:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_invalid_opcode
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 isr7:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_coprocessor_not_available
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 isr8:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_double_fault
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
 
 isr9:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_coprocessor_segment_overrun
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 isr10:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_invalid_tss
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 isr11:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_segment_not_present
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 isr12:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_stack_exception
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 isr13:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_general_protection_exception
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 isr14:
 	xchg [esp],eax
 	push ecx
+	push ebx
 	push edx
 	push ds
 	push es
@@ -345,355 +228,163 @@ isr14:
 	pop ds
 	pop edx
 	pop ecx
+	pop ebx
 	pop eax
 	iret
  
 isr16:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_coprocessor_error
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
 
 irq0:
- pusha
+ pushall
  push esp
  call ScheduleNext
  mov esp, eax
  mov    eax, 0x20
  out    0x20, al
-
- popa
+ popall
  iret
  
 irq1:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_keyboard
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq2:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_irq2
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq3:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_com2
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq4:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_com1
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq5:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_lpt2
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
 
 [extern FloppyDone]
 irq6:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call FloppyDone
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq7:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_lpt1
  
  mov    eax, 0x20
  out    0x20, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq8:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_cmos_real_time_clock
  
  mov    eax, 0x20
  out    0x20, al
  out    0xa0, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq9:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_irq9
  
  mov    eax, 0x20
  out    0x20, al
  out    0xa0, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq10:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_irq10
  
  mov    eax, 0x20
  out    0x20, al
  out    0xa0, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq11:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_irq11
  
  mov    eax, 0x20
  out    0x20, al
  out    0xa0, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq12:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_mouse
  
  mov    eax, 0x20
  out    0x20, al
  out    0xa0, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq13:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_numeric_coprocessor
  
  mov    eax, 0x20
  out    0x20, al
  out    0xa0, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq14:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_hard_disk_drive
  
  mov    eax, 0x20
  out    0x20, al
  out    0xa0, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
  
 irq15:
- pusha
- push gs
- push fs
- push ds
- push es
-
+ pushall
  call isr_irq15
  
  mov    eax, 0x20
  out    0x20, al
  out    0xa0, al
-
- pop es
- pop ds
- pop fs
- pop gs
- popa
- iret
+ popall
 
 [extern SystemCall]
 isr80:
- push ecx
- push edx
- push esi
- push edi
- push gs
- push fs
- push ds
- push es
+ pushall
  push ebx
  push eax
-
  call SystemCall
  add esp, 8
-
- pop es
- pop ds
- pop fs
- pop gs
- pop edi
- pop esi
- pop edx
- pop ecx
- iret
+ popret
+ 
