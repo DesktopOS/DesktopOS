@@ -2,6 +2,7 @@
 [global start]
 [extern main]
 [extern _main]
+[extern tss]
 
 start:
   mov eax, 0x400000
@@ -20,9 +21,11 @@ start:
   mov dword [eax+28], 0xCFFA00
   mov dword [eax+32], 0xFFFF
   mov dword [eax+36], 0xCFF200
+  mov dword [eax+40], 0x21000068
+  mov dword [eax+44], 0xC0808910
   
   mov eax, 0x101FFA
-  mov word [eax], 128
+  mov word [eax], 48
   mov dword [eax+2], 0x102000
   lgdt [eax]
   
@@ -46,6 +49,8 @@ start:
 starthigh:
   mov esp, 0xC0104000
   mov ebp, esp
+  ;mov eax, 0x28
+  ;ltr ax
   push ebx
   call _main
   call main

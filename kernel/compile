@@ -1,20 +1,20 @@
 #!/bin/sh
 
 cd obj
-gcc -c ../boot/*.c -I../include -ffreestanding -nostdlib -fno-builtin -fno-exceptions
-gcc -c ../boot/*.cpp ../ob/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../ke/*.c* ../rtl/*.c* ../ps/*.c* ../fs/*.c* -I../include -nostdlib -fno-builtin -fno-rtti -fno-exceptions
+gcc -m32 -c ../boot/*.c -I../include -ffreestanding -nostdlib -fno-builtin -fno-exceptions
+gcc -m32 -c ../boot/*.cpp ../ob/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../ke/*.c* ../rtl/*.c* ../ps/*.c* ../fs/*.c* -I../include -nostdlib -fno-builtin -fno-rtti -fno-exceptions
 nasm -f elf ../boot/*.asm -o boot.o
 nasm -f elf ../ke/isr.asm -o isrentry.o
 nasm -f elf ../mm/mm.asm -o mm.o
 
 cd ..
-ld -T link.ld -o Kernel obj/*.o
+ld -melf_i386 -T link.ld -o Kernel obj/*.o
 mount ../DesktopOS.img ../floppy -t vfat -o loop
 cd ../library/desktop
-gcc -c *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I.
+gcc -m32 -c *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I.
 ar r desktop.a *.o
 cd ../../programs/cmdshell
-gcc main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o CmdShell
+gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o CmdShell
 cp CmdShell ../../floppy/Desktop/System32/
 cd ../../kernel
 cp Kernel ../floppy/Desktop/System32/

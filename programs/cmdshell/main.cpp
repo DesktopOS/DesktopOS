@@ -12,6 +12,6 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
-	/*Console* c = (Console*)Open("/Devices/Console");
-	c->WriteLine("IT WORKS");*/
+	Console* c = (Console*)Open("/Devices/Console");
+	c->WriteLine("IT WORKS");
 }

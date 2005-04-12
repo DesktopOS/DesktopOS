@@ -57,6 +57,7 @@ int main(Multiboot* info)
 	intr.AddInterrupt(13, &isr13, Ring0);
 	intr.AddInterrupt(14, &isr14, Ring0);
 	intr.AddInterrupt(16, &isr16, Ring0);
+	intr.AddInterrupt(32, &irq0, Ring0);
 	intr.AddInterrupt(33, &irq1, Ring0);
 	intr.AddInterrupt(34, &irq2, Ring0);
 	intr.AddInterrupt(35, &irq3, Ring0);
@@ -74,15 +75,15 @@ int main(Multiboot* info)
 	intr.AddInterrupt(47, &irq15, Ring0);
 	intr.AddInterrupt(80, &isr80, Ring0);
 	intr.LoadInterruptTable();
-	IoEnableInterrupts();
-    console->Write(".");
+	console->Write(".");
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.
 	Ps::InitializeScheduler();
 	Process* system = new Process("");
 	new Thread(&SystemInit, system);
-	intr.AddInterrupt(32, &irq0, Ring0);
+	console->Write(".");
+	IoEnableInterrupts();
 
 	// Now that there are kernel threads running, our work here is done. Just
 	// loop until the timer interrupt fires for the first time.

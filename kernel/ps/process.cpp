@@ -17,6 +17,7 @@ Process::Process(char* path)
 {
 	threads = new TreeIterator(this);
 	handles = new LinkedList();
+	system = false;
 	Runtime::CopyString(image, path);
 	Runtime::CopyString(name, "/Processes/Temporary");
 	Create();
@@ -30,6 +31,7 @@ Status Process::Create()
 	{
 		Runtime::CopyString(name, "System");
 		Runtime::CopyString(processName, "System");
+		system = true;
 		new Thread(&IdleLoop, this);
 	}
 	else
@@ -77,4 +79,9 @@ ObjectHandle::ObjectHandle(Object* object)
 {
 	handle = psNextHandle++;
 	this->object = object;
+}
+
+bool Process::IsSystem()
+{
+	return system;
 }

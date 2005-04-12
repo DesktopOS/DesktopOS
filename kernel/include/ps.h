@@ -62,6 +62,30 @@ namespace Kernel
 			unsigned flags;
 			unsigned align;
 		} ElfSegment;
+
+		typedef struct
+		{
+			unsigned short backlink, __blh;
+			unsigned esp0;
+			unsigned short ss0, __ss0h;
+			unsigned esp1;
+			unsigned short ss1, __ss1h;
+			unsigned esp2;
+			unsigned short ss2, __ss2h;
+			unsigned cr3;
+			unsigned eip;
+			unsigned eflags;
+			unsigned eax, ecx, edx, ebx;
+			unsigned esp, ebp, esi, edi;
+			unsigned short es, __esh;
+			unsigned short cs, __csh;
+			unsigned short ss, __ssh;
+			unsigned short ds, __dsh;
+			unsigned short fs, __fsh;
+			unsigned short gs, __gsh;
+			unsigned short ldt, __ldth;
+			unsigned short trace, bitmap;
+		} TSS;
 	}
 
 	class ObjectHandle : public ListItem
@@ -80,9 +104,11 @@ namespace Kernel
 		TreeIterator* threads;
 		void GetProcessName(char*);
 		LinkedList* handles;
+		bool IsSystem();
 	private:
 		char image[256];
 		char processName[256];
+		bool system;
 	};
 
 	class Thread : public Object
@@ -94,6 +120,7 @@ namespace Kernel
 		Status Suspend();
 		Status Resume();
 
+		unsigned kernelStack;
 		unsigned stack;
 		void (*start)();
 		Ps::Priority priority;

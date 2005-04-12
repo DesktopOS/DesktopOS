@@ -1,3 +1,4 @@
+[BITS 32]
 [global isr0]
 [global isr1]
 [global isr3]
@@ -70,6 +71,11 @@
 	push fs
 	push es
 	push ds
+	;mov ecx, 16
+	;mov ds, cx
+	;mov es, cx
+	;mov fs, cx
+	;mov gs, cx
 	
 %endmacro
 
@@ -84,28 +90,12 @@
 
 %endmacro
 
-%macro popret 0
-
-	pop ds
-	pop es
-	pop fs
-	pop gs
-	popf
-	pop edi
-	pop esi
-	pop ebp
-	pop ebx
-	pop edx
-	pop ecx
-	xchg [esp], eax
-	pop eax
-	iret
-
-%endmacro
-
 [global isr]
 isr:
  pushall
+ mov    eax, 0x20
+ out    0x20, al
+ out    0xa0, al
  popall
 
 isr0:
@@ -242,13 +232,12 @@ isr16:
 
 irq0:
  pushall
- push esp
- call ScheduleNext
- mov esp, eax
+ ;push esp
+ ;call ScheduleNext
+ ;mov esp, eax
  mov    eax, 0x20
  out    0x20, al
  popall
- iret
  
 irq1:
  pushall
@@ -381,10 +370,27 @@ irq15:
 
 [extern SystemCall]
 isr80:
- pushall
+ push ds
+ push es
+ push fs
+ push gs
+ push edi
+ push esi
+ push ebp
+ push edx
+ push ecx
  push ebx
  push eax
  call SystemCall
  add esp, 8
- popret
+ pop ecx
+ pop edx
+ pop ebp
+ pop esi
+ pop edi
+ pop gs
+ pop fs
+ pop es
+ pop ds
+ iret
  

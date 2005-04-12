@@ -36,9 +36,6 @@ Interrupts::Interrupts()
 void Interrupts::InitPIC()
 {
 	Port* p = (Port*)Ob::Open("/Devices/Port");
-	/*unsigned char a1, a2;
-	a1=p->Read(0x21);
-    a2=p->Read(0xA1);*/
 
     p->Write(0x20, 0x11);
     p->Wait();

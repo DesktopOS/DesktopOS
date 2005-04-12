@@ -21,6 +21,7 @@ bool psHasFirstTaskRun;
 Thread* psCurrentThread;
 Process* psCurrentProcess;
 extern unsigned psNextHandle;
+TSS* tss;
 
 unsigned ScheduleNext(unsigned stack)
 {
@@ -33,12 +34,15 @@ unsigned ScheduleNext(unsigned stack)
 	Process* process = 0;
 	Timer* timer;
 	Object* wait;
+	Object* parent;
 
+	timers->Reset();
 	while (timer = (Timer*)timers->GetNextChild())
 	{
 		timer->DecrementTimeRemaining();
 		if (timer->GetTimeRemaining() == 0)
 		{
+			timerTasks->Reset();
 			while (process = (Process*)timerTasks->GetNextChild())
 			{
 				timerThreads->SetParent(process);
@@ -65,37 +69,38 @@ unsigned ScheduleNext(unsigned stack)
 					}
 				}
 			}
-			timerTasks->Reset();
 		}
 	}
-	timers->Reset();
 
 	if (psHasFirstTaskRun)
 	{
 		if (--psQuantum > 0)
 			return stack;
-		psCurrentThread->stack = stack;
+		psCurrentThread->kernelStack = stack;
 	}
 	else
+	{
 		psHasFirstTaskRun = true;
+	}
 	psQuantum = 2;
-
+	
 	while (process = (Process*)tasks->GetNextChild(true))
 	{
 		while (thread = (Thread*)process->threads->GetNextChild(true))
 		{
-			if (thread->state == TERMINATE && thread->GetID())
+			if (thread->state == TERMINATE)
 			{
-				Ob::Delete(psCurrentThread);
-				if (!psCurrentProcess->GetChild())
-					Ob::Delete(psCurrentProcess);
+				parent = (Object*)thread->GetParent();
+				Ob::Delete(thread);
+				if (!parent->GetChild())
+					Ob::Delete(parent);
 			}
 			else if ((thread->state == SLEEP || thread->state == RUN))// && (thread->priority >= psCurrentThread->priority || (psCurrentThread->state != SLEEP && psCurrentThread->state != RUN)))
 			{
 				psCurrentThread = thread;
 				psCurrentProcess = process;
-				psCurrentThread->state = RUN;
-				return thread->stack;
+				thread->state = RUN;
+				return thread->kernelStack;
 			}
 		}
 	}
@@ -107,6 +112,8 @@ void Ps::InitializeScheduler()
 	psQuantum = 0;
 	psCurrentThread = 0;
 	psNextHandle = 0;
+	tss = (TSS*)0xC0102100;
+	//tss->ss0 = 0x10;
 }
 
 void Ps::StartThread()

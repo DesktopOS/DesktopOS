@@ -76,7 +76,10 @@ void Tree::SetParent(Tree* node)
 TreeIterator::TreeIterator(Tree* node)
 {
 	parent = node;
-	current = node->GetChild();
+	if (node)
+		current = node->GetChild();
+	else
+		current = 0;
 }
 
 Tree* TreeIterator::GetNextChild(bool loop)
