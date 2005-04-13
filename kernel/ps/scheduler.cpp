@@ -84,23 +84,27 @@ unsigned ScheduleNext(unsigned stack)
 	}
 	psQuantum = 2;
 	
-	while (process = (Process*)tasks->GetNextChild(true))
+	while (true)
 	{
-		while (thread = (Thread*)process->threads->GetNextChild(true))
+		while (process = (Process*)tasks->GetNextChild(true))
 		{
-			if (thread->state == TERMINATE)
+			while (thread = (Thread*)process->threads->GetNextChild(true))
 			{
-				parent = (Object*)thread->GetParent();
-				Ob::Delete(thread);
-				if (!parent->GetChild())
-					Ob::Delete(parent);
-			}
-			else if ((thread->state == SLEEP || thread->state == RUN))// && (thread->priority >= psCurrentThread->priority || (psCurrentThread->state != SLEEP && psCurrentThread->state != RUN)))
-			{
-				psCurrentThread = thread;
-				psCurrentProcess = process;
-				thread->state = RUN;
-				return thread->kernelStack;
+				if (thread->state == TERMINATE)
+				{
+					parent = (Object*)thread->GetParent();
+					Ob::Delete(thread);
+					if (!parent->GetChild())
+						Ob::Delete(parent);
+				}
+				else if ((thread->state == SLEEP || thread->state == RUN))// && (thread->priority >= psCurrentThread->priority || (psCurrentThread->state != SLEEP && psCurrentThread->state != RUN)))
+				{
+					psCurrentThread = thread;
+					psCurrentProcess = process;
+					thread->state = RUN;
+					tss->esp0 = thread->kernelStack;
+					return thread->kernelStack;
+				}
 			}
 		}
 	}
@@ -113,7 +117,7 @@ void Ps::InitializeScheduler()
 	psCurrentThread = 0;
 	psNextHandle = 0;
 	tss = (TSS*)0xC0102100;
-	//tss->ss0 = 0x10;
+	tss->ss0 = 0x10;
 }
 
 void Ps::StartThread()
@@ -125,8 +129,6 @@ void Ps::StartThread()
 
 int Ps::EndThread()
 {
-	if (psCurrentThread->GetID() == 0)
-		return STATUS_CANNOT_TERMINATE_IDLE_THREAD;
 	psCurrentThread->state = TERMINATE;
 	while (true);
 }

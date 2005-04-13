@@ -232,9 +232,9 @@ isr16:
 
 irq0:
  pushall
- ;push esp
- ;call ScheduleNext
- ;mov esp, eax
+ push esp
+ call ScheduleNext
+ mov esp, eax
  mov    eax, 0x20
  out    0x20, al
  popall

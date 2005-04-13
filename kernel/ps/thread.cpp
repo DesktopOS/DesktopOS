@@ -33,10 +33,16 @@ Status Thread::Create()
 	Runtime::CopyString(name, num);
 
 	kernelStack = (unsigned long)Memory::Allocate(4096) + 4096;
-	/*if (!Runtime::CompareString(((Object*)parent)->GetName(), "System"))
+	//if (((Process*)parent)->IsSystem())
+		stack = 0;
+	/*else
+	{
+		Memory::AllocateVirtualPage();
 		stack = (unsigned)Memory::AllocateVirtualPage() + 4096;
-	else
-		stack = 0;*/
+	}
+	Runtime::ToString(stack, num, 16);
+	Console* c = (Console*)Ob::Open("/Devices/Console");
+	c->WriteLine(num);*/
 	state = SLEEP;
 	objectWaits = new LinkedList();
 	if (1)//((Process*)parent)->IsSystem())
@@ -46,13 +52,13 @@ Status Thread::Create()
 						  "mov %1, %%esp\n"
 						  "mov %%esp, %%ebp\n"
 						  "pushf\n"
-						  "push %%cs\n"
+						  "push $0x8\n"
 						  "push %2\n"
 						  "pusha\n"
-						  "push %%gs\n"
-						  "push %%fs\n"
-						  "push %%es\n"
-						  "push %%ds\n"
+						  "push $0x10\n"
+						  "push $0x10\n"
+						  "push $0x10\n"
+						  "push $0x10\n"
 						  "mov %%esp, %0\n"
 						  "mov %%eax, %%esp\n"
 						  "mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(Ps::StartThread) :"eax","ebx");
@@ -68,18 +74,11 @@ Status Thread::Create()
 							"pushf\n"
 							"push $0x1B\n"
 							"push %2\n"
-							//"pusha\n"
-							"push eax\n"
-							"push ecx\n"
-							"push ebx\n"
-							"push edx\n"
-							"push ebp\n"
-							"push esi\n"
-							"push edi\n"
-							"push $0x23\n"
-							"push $0x23\n"
-							"push $0x23\n"
-							"push $0x23\n"
+							"pusha\n"
+						    "push $0x23\n"
+						    "push $0x23\n"
+						    "push $0x23\n"
+						    "push $0x23\n"
 							"mov %%esp, %0\n"
 							"mov %%eax, %%esp\n"
 							"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(Ps::StartThread),"r"(stack) :"eax","ebx");

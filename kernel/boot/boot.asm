@@ -49,8 +49,8 @@ start:
 starthigh:
   mov esp, 0xC0104000
   mov ebp, esp
-  ;mov eax, 0x28
-  ;ltr ax
+  mov eax, 0x28
+  ltr ax
   push ebx
   call _main
   call main

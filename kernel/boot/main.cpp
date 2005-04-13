@@ -57,7 +57,6 @@ int main(Multiboot* info)
 	intr.AddInterrupt(13, &isr13, Ring0);
 	intr.AddInterrupt(14, &isr14, Ring0);
 	intr.AddInterrupt(16, &isr16, Ring0);
-	intr.AddInterrupt(32, &irq0, Ring0);
 	intr.AddInterrupt(33, &irq1, Ring0);
 	intr.AddInterrupt(34, &irq2, Ring0);
 	intr.AddInterrupt(35, &irq3, Ring0);
@@ -73,8 +72,9 @@ int main(Multiboot* info)
 	intr.AddInterrupt(45, &irq13, Ring0);
 	intr.AddInterrupt(46, &irq14, Ring0);
 	intr.AddInterrupt(47, &irq15, Ring0);
-	intr.AddInterrupt(80, &isr80, Ring0);
+	intr.AddInterrupt(80, &isr80, Ring3);
 	intr.LoadInterruptTable();
+	IoEnableInterrupts();
 	console->Write(".");
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
@@ -83,7 +83,7 @@ int main(Multiboot* info)
 	Process* system = new Process("");
 	new Thread(&SystemInit, system);
 	console->Write(".");
-	IoEnableInterrupts();
+	intr.AddInterrupt(32, &irq0, Ring0);
 
 	// Now that there are kernel threads running, our work here is done. Just
 	// loop until the timer interrupt fires for the first time.

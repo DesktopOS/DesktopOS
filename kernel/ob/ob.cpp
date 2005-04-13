@@ -191,8 +191,7 @@ unsigned Object::GetID()
 
 Status Ob::Delete(Object* obj)
 {
-	TreeIterator o(obj->GetParent());
-	if (o.GetNextChild())
+	if (obj->GetChild())
 		return DIRECTORY_NOT_EMPTY;
 	delete obj;
 	return Ok;
