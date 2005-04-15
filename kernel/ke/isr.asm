@@ -31,6 +31,7 @@
 [global irq14]
 [global irq15]
 [global isr80]
+[global isr81]
 [extern isr_divide_error]
 [extern isr_debug_exceptions]
 [extern isr_breakpoint]
@@ -46,7 +47,8 @@
 [extern isr_general_protection_exception]
 [extern PageFault]
 [extern isr_coprocessor_error]
-[extern ScheduleNext]
+[extern ScheduleThread]
+[extern TimerHandler]
 [extern isr_keyboard]
 [extern isr_irq2]
 [extern isr_com2]
@@ -233,7 +235,7 @@ isr16:
 irq0:
  pushall
  push esp
- call ScheduleNext
+ call TimerHandler
  mov esp, eax
  mov    eax, 0x20
  out    0x20, al
@@ -393,4 +395,11 @@ isr80:
  pop es
  pop ds
  iret
+ 
+isr81:
+ pushall
+ push esp
+ call ScheduleThread
+ mov esp, eax
+ popall
  

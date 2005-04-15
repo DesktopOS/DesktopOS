@@ -43,6 +43,7 @@ extern "C" void irq13();
 extern "C" void irq14();
 extern "C" void irq15();
 extern "C" void isr80();
+extern "C" void isr81();
 extern "C" void isr_divide_error();
 extern "C" void isr_debug_exceptions();
 extern "C" void isr_breakpoint();

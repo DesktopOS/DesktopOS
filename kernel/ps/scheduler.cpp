@@ -21,20 +21,18 @@ bool psHasFirstTaskRun;
 Thread* psCurrentThread;
 Process* psCurrentProcess;
 extern unsigned psNextHandle;
+Queue* psRunQueue[32];
 TSS* tss;
 
-unsigned ScheduleNext(unsigned stack)
+unsigned TimerHandler(unsigned stack)
 {
 	static TreeIterator* timers = new TreeIterator(Ob::Open("/Timers"));
 	static TreeIterator* timerTasks = new TreeIterator(Ob::Open("/Processes"));
 	static TreeIterator* timerThreads = new TreeIterator(0);
-	static TreeIterator* tasks = new TreeIterator(Ob::Open("/Processes"));
-	static TreeIterator* taskThreads = new TreeIterator(0);
 	Thread* thread = 0;
 	Process* process = 0;
 	Timer* timer;
 	Object* wait;
-	Object* parent;
 
 	timers->Reset();
 	while (timer = (Timer*)timers->GetNextChild())
@@ -60,6 +58,7 @@ unsigned ScheduleNext(unsigned stack)
 								if (!thread->objectWaits->CurrentItem())
 								{
 									thread->state = SLEEP;
+									psRunQueue[thread->priority]->Enqueue(thread);
 									break;
 								}
 							}
@@ -72,65 +71,86 @@ unsigned ScheduleNext(unsigned stack)
 		}
 	}
 
+	if (psHasFirstTaskRun && (psCurrentThread->state == SLEEP || psCurrentThread->state == RUN) && --psQuantum > 0)
+		return stack;
+	return ScheduleThread(stack);
+}
+
+unsigned ScheduleThread(unsigned stack)
+{
+	Thread* thread;
 	if (psHasFirstTaskRun)
-	{
-		if (--psQuantum > 0)
-			return stack;
 		psCurrentThread->kernelStack = stack;
-	}
-	else
-	{
-		psHasFirstTaskRun = true;
-	}
+	psHasFirstTaskRun = true;
 	psQuantum = 2;
 	
-	while (true)
+	for (int i=31; i>=0; i--)
 	{
-		while (process = (Process*)tasks->GetNextChild(true))
+		if (!psRunQueue[i]->IsEmpty())
 		{
-			while (thread = (Thread*)process->threads->GetNextChild(true))
-			{
-				if (thread->state == TERMINATE)
-				{
-					parent = (Object*)thread->GetParent();
-					Ob::Delete(thread);
-					if (!parent->GetChild())
-						Ob::Delete(parent);
-				}
-				else if ((thread->state == SLEEP || thread->state == RUN))// && (thread->priority >= psCurrentThread->priority || (psCurrentThread->state != SLEEP && psCurrentThread->state != RUN)))
-				{
-					psCurrentThread = thread;
-					psCurrentProcess = process;
-					thread->state = RUN;
-					tss->esp0 = thread->kernelStack;
-					return thread->kernelStack;
-				}
-			}
+			thread = (Thread*)psRunQueue[i]->Dequeue();
+			psCurrentThread = thread;
+			psCurrentProcess = (Process*)thread->parent;
+			thread->state = RUN;
+			//tss->esp0 = thread->kernelStack;
+			psRunQueue[i]->Enqueue(thread);
+			return thread->kernelStack;
 		}
 	}
+	Panic("System idle thread missing");
 }
 
 void Ps::InitializeScheduler()
 {
 	psHasFirstTaskRun = false;
-	psQuantum = 0;
+	psQuantum = 1;
 	psCurrentThread = 0;
 	psNextHandle = 0;
+	for (int i=0; i<32; i++)
+		psRunQueue[i] = new Queue();
 	tss = (TSS*)0xC0102100;
 	tss->ss0 = 0x10;
 }
 
-void Ps::StartThread()
+void Ps::StartKernelThread()
 {
 	psCurrentThread->start();
-	if (EndThread() == STATUS_CANNOT_TERMINATE_IDLE_THREAD)
-		while (true);
+	EndThread();
+}
+
+void Ps::StartUserThread()
+{
+	unsigned char* img = (unsigned char*)Memory::Allocate(psCurrentProcess->file->GetSize());
+	psCurrentProcess->file->Read(img);
+	ElfHeader* elf = (ElfHeader*)img;
+	ElfSegment* seg;
+	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
+		EndThread();
+	if (elf->bitness != 1 ||	elf->endian != 1 ||	elf->ver_1 != 1 || elf->file_type != 2 || elf->machine != 3 || elf->ver_2 != 1)
+		EndThread();
+	img += elf->phtab_offset;
+	for (int i = 0; i < elf->num_phs; i++)
+	{
+		seg = (ElfSegment*)(img + elf->phtab_ent_size * i);
+		if (seg->type == 2 || seg->type == 5)
+			EndThread();
+		else if(seg->type == 1)
+		{
+			unsigned char* chr = (unsigned char*)seg->virt_adr;
+			int pages = (seg->mem_size % 4096 ? 1 : 0) + seg->mem_size / 4096;
+			Memory::AllocateVirtualPageAtAddress(seg->virt_adr, pages);
+			psCurrentProcess->file->Read((unsigned char*)seg->virt_adr, seg->offset, seg->disk_size);
+		}
+	}
+	psCurrentThread->start();
+	EndThread();
 }
 
 int Ps::EndThread()
 {
 	psCurrentThread->state = TERMINATE;
-	while (true);
+	psRunQueue[psCurrentThread->priority]->FindAndDequeue(psCurrentThread);
+	Ps::Yield();
 }
 
 Thread* Ps::GetCurrentThread()
@@ -150,8 +170,8 @@ unsigned Ps::GetThreadCount()
 
 void Ps::Yield()
 {
-	psQuantum = 1;
-	__asm__ __volatile__ ("int $32");
+	psQuantum = 2;
+	__asm__ __volatile__ ("int $81");
 }
 
 void Ps::AddThreadWaitForObject(Object* obj)

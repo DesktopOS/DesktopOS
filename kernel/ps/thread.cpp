@@ -11,6 +11,8 @@
 using namespace Kernel;
 using namespace Kernel::Ps;
 
+extern Queue* psRunQueue[32];
+
 Thread::Thread(void (*address)(), Process* ps, Ps::Priority priority)
 : Object()
 {
@@ -45,7 +47,7 @@ Status Thread::Create()
 	c->WriteLine(num);*/
 	state = SLEEP;
 	objectWaits = new LinkedList();
-	if (1)//((Process*)parent)->IsSystem())
+	if (((Process*)parent)->IsSystem())
 	{
 		__asm__ __volatile__ ("mov %%esp, %%eax\n"
 						  "mov %%ebp, %%ebx\n"
@@ -61,7 +63,7 @@ Status Thread::Create()
 						  "push $0x10\n"
 						  "mov %%esp, %0\n"
 						  "mov %%eax, %%esp\n"
-						  "mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(Ps::StartThread) :"eax","ebx");
+						  "mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(Ps::StartKernelThread) :"eax","ebx");
 	}
 	else
 	{
@@ -69,36 +71,34 @@ Status Thread::Create()
 							"mov %%ebp, %%ebx\n"
 							"mov %1, %%esp\n"
 							"mov %%esp, %%ebp\n"
-							"push $0x23\n"
-							"push %3\n"
+							//"push $0x23\n"
+							//"push %3\n"
 							"pushf\n"
-							"push $0x1B\n"
+							"push $0x8\n"
 							"push %2\n"
 							"pusha\n"
-						    "push $0x23\n"
-						    "push $0x23\n"
-						    "push $0x23\n"
-						    "push $0x23\n"
+						    "push $0x10\n"
+						    "push $0x10\n"
+						    "push $0x10\n"
+						    "push $0x10\n"
 							"mov %%esp, %0\n"
 							"mov %%eax, %%esp\n"
-							"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(Ps::StartThread),"r"(stack) :"eax","ebx");
+							"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(Ps::StartUserThread),"r"(stack) :"eax","ebx");
 	}
+	psRunQueue[priority]->Enqueue(this);
 	return Ok;
 }
 
 Status Thread::Suspend()
 {
 	state = SUSPEND;
+	psRunQueue[priority]->FindAndDequeue(this);
 	return Ok;
 }
 
 Status Thread::Resume()
 {
 	state = SLEEP;
+	psRunQueue[priority]->Enqueue(this);
 	return Ok;
-}
-
-Status Thread::SetState(Ps::State state)
-{
-	this->state = state;
 }

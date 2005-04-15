@@ -16,6 +16,7 @@ using namespace Kernel;
 void Kernel::Panic(char* message, unsigned param)
 {
 	IoDisableInterrupts();
+	//while(1);
 	Console* console = (Console*)Ob::Open("/Devices/Console");
 	console->SetDefaultColor(Color::BrightWhite);
 	console->SetDefaultBackColor(BackColor::Blue);
@@ -95,16 +96,16 @@ void Kernel::Panic(char* message, unsigned param)
 	Runtime::ToString(reg.ss, buf, 16, 4);
 	console->WriteLine(buf);
 	
-	if (reg.esp < reg.ebp)
+	//if (reg.esp < reg.ebp)
 	{
 		console->WriteLine("\n\nStack backtrace:");
 		for (int i=0; i<5; i++)
 		{
-			if (reg.esp >= reg.ebp)
-				break;
+			//if (reg.esp >= reg.ebp)
+			//	break;
 			__asm__ __volatile__ ("pop %0": "=r"(stack));
 			Runtime::ToString(stack, buf, 16, 8);
-			console->WriteLine(buf);
+			console->Write(buf);
 			reg.esp += 4;
 		}
 	}

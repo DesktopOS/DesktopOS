@@ -7,16 +7,13 @@
 * Desktop Core Component
 ****************************************/
 
-#include <const.h>
-#include <ob.h>
-#include <rtl.h>
-#include <ps.h>
-#include <io.h>
+#include <kernel.h>
 using namespace Kernel;
 using namespace Kernel::Ob;
 
 Object *obRoot, *obCurrentDirectory;
 unsigned obNextId;
+extern Queue* psRunQueue[32];
 
 void Ob::Initialize()
 {
@@ -173,7 +170,8 @@ Status Object::Create()
 Status Object::Wait()
 {
 	Thread* thread = Ps::GetCurrentThread();
-	thread->SetState(Ps::WAIT);
+	thread->state = Ps::WAIT;
+	psRunQueue[thread->priority]->FindAndDequeue(thread);
 	Ps::Yield();
 	return Ok;
 }

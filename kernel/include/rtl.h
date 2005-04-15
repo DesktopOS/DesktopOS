@@ -58,7 +58,7 @@ namespace Kernel
 		void SetParent(Tree*);
 		Tree* GetChild();
 		Tree* GetParent();
-	protected:
+
 		Tree* parent;
 		Tree* child;
 		Tree* sibling;
@@ -76,6 +76,26 @@ namespace Kernel
 		Tree* parent;
 	};
 
+	class QueueItem
+	{
+	public:
+		QueueItem* next;
+	};
+
+	class Queue
+	{
+	public:
+		Queue();
+		void Enqueue(QueueItem*);
+		QueueItem* Dequeue();
+		void QueueFront(QueueItem*);
+		void FindAndDequeue(QueueItem*);
+		bool IsEmpty();
+	private:
+		QueueItem* head;
+		QueueItem* last;
+	};
+
 	namespace Runtime
 	{
 		void ToString(unsigned int number, char* buffer, unsigned int radix=10, unsigned int padding=0, bool prefix=true);
@@ -84,6 +104,7 @@ namespace Kernel
 		bool CompareString(char* str1, char* str2);
 		void ConcatenateString(char* str1, char* str2);
 		void ToUppercase(char*, char*);
+		unsigned Power(unsigned, unsigned);
 	}
 }
 

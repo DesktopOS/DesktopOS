@@ -12,8 +12,10 @@
 
 #include <rtl.h>
 #include <ob.h>
+#include <fs.h>
 
-extern "C" unsigned ScheduleNext(unsigned);
+extern "C" unsigned TimerHandler(unsigned);
+extern "C" unsigned ScheduleThread(unsigned);
 
 namespace Kernel
 {
@@ -26,7 +28,7 @@ namespace Kernel
 
 		enum Priority
 		{
-			IDLE = 0, VeryLow = 1, Low = 2, LowMedium = 3, MEDIUM = 4, MediumHigh = 5, High = 6, VeryHigh = 7
+			IDLE = 0, VERY_LOW = 2, LOW = 4, LOW_MEDIUM = 6, MEDIUM = 8, MEDIUM_HIGH = 10, HIGH = 12, VERY_HIGH = 14, HIGHEST = 16, CRITICAL_LOWEST = 17, CRITICAL_1 = 18, CRITICAL_2 = 19, CRITICAL_3 = 20, CRITICAL_4 = 21, CRITICAL_5 = 22, CRITICAL_6 = 23, CRITICAL_MEDIUM = 24, CRITICAL_7 = 25, CRITICAL_8 = 26, CRITICAL_9 = 27, CRITICAL_10 = 28, CRITICAL_11 = 29, CRITICAL_12 = 30, CRITICAL_HIGHEST = 31
 		};
 
 		typedef struct
@@ -105,18 +107,20 @@ namespace Kernel
 		void GetProcessName(char*);
 		LinkedList* handles;
 		bool IsSystem();
+
+		File* file;
+		unsigned* pageDirectory;
 	private:
 		char image[256];
 		char processName[256];
 		bool system;
 	};
 
-	class Thread : public Object
+	class Thread : public Object, public QueueItem
 	{
 	public:
 		Thread(void(*address)(), Process* ps=0, Ps::Priority priority = Ps::MEDIUM);
 		Status Create();
-		Status SetState(Ps::State state);
 		Status Suspend();
 		Status Resume();
 
@@ -143,7 +147,8 @@ namespace Kernel
 
 	namespace Ps
 	{
-		void StartThread();
+		void StartKernelThread();
+		void StartUserThread();
 		int EndThread();
 		Thread* GetCurrentThread();
 		unsigned GetThreadCount();

@@ -54,8 +54,6 @@ void Interrupts::InitPIC()
     p->Wait();
     p->Write(0xA1, 0x01);
     p->Wait();
-	p->Write(0x21, 0);
-    p->Write(0xA1, 0);
 }
 
 void Interrupts::AddInterrupt(int number, void(*handler)(), Ring ring)
