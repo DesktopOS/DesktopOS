@@ -13,19 +13,6 @@
 #include <rtl.h>
 #include <const.h>
 
-/*typedef char * va_list;
-
-#define va_rounded_size(type) \
-(((sizeof (type) + sizeof (int) - 1) / sizeof (int)) * sizeof (int))
-
-#define va_start(ap, v) \
-((void) (ap = (va_list) &v + va_rounded_size (v)))
-
-#define va_arg(ap, type) \
-(ap += va_rounded_size (type), *((type *)(ap - va_rounded_size (type)))) 
-
-#define va_end(ap) ((void) (ap = 0))*/
-
 namespace Kernel
 {
 	class Object : public Tree, public ListItem
@@ -41,10 +28,12 @@ namespace Kernel
 		virtual Object* Query(char*);
 		Status Write(char*);
 		Status Read(char*);
-	protected:
+		Status Close();
+	
 		unsigned id;
 		char name[256];
 		ObjectType type;
+		bool wait;
 	};
 	
 	namespace Ob
@@ -53,7 +42,7 @@ namespace Kernel
 		Object* ParsePath(char* name, char* buffer, bool query = false);
 		void Initialize();
 		Object* Search(char* name, Object* dir = 0);
-		Object* Open(char*);
+		Object* Open(char*, bool wait=true);
 		Status Delete(Object*);
 	}
 }

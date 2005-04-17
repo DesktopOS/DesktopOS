@@ -10,6 +10,8 @@
 #ifndef KE_H_131F181
 #define KE_H_131F181
 
+#include <ob.h>
+
 extern "C" void isr();
 extern "C" void isr0();
 extern "C" void isr1();
@@ -123,6 +125,17 @@ namespace Kernel
 		static InterruptTable table;
 		static InterruptRequest request[256];
 	};
+
+	class Mutex : public Object
+	{
+	public:
+		Mutex(char*);
+		Status Wait();
+		Status Close();
+	};
+
+	Mutex* AcquireMutex(char*);
+	void ReleaseMutex(Mutex*);
 }
 
 #endif

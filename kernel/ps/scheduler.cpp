@@ -34,6 +34,12 @@ unsigned TimerHandler(unsigned stack)
 	Timer* timer;
 	Object* wait;
 
+	if (psHasFirstTaskRun)
+	{
+		psCurrentThread->time++;
+		psCurrentProcess->time++;
+	}
+
 	timers->Reset();
 	while (timer = (Timer*)timers->GetNextChild())
 	{
@@ -178,3 +184,34 @@ void Ps::AddThreadWaitForObject(Object* obj)
 {
 	psCurrentThread->objectWaits->AddItem(obj);
 }
+
+/*void Ps::RemoveThreadWaitForObject(Object* obj)
+{
+	TreeIterator* processes = new TreeIterator(Ob::Open("/Processes"));
+	TreeIterator* threads = new TreeIterator(0);
+	Process* p;
+	Thread* t;
+
+	while (p = (Process*)processes->GetNextChild())
+	{
+		threads->SetParent(p);
+		while (t = (Thread*)threads->GetNextChild())
+		{
+			if (t->state == WAIT)
+			{
+				t->objectWaits->Reset();
+				while (wait = (Object*)t->objectWaits->CurrentItem())
+				{
+					if (wait == timer)
+					{
+						thread->objectWaits->RemoveItem();
+						thread->objectWaits->Reset();
+						if (!thread->objectWaits->CurrentItem())
+						{
+							thread->state = SLEEP;
+							psRunQueue[thread->priority]->Enqueue(thread);
+							break;
+						}
+					}
+					thread->objectWaits->Next();
+					*/

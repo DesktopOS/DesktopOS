@@ -18,6 +18,7 @@ Process::Process(char* path)
 	threads = new TreeIterator(this);
 	handles = new LinkedList();
 	system = false;
+	time = 0;
 	Runtime::CopyString(image, path);
 	Runtime::CopyString(name, "/Processes/Temporary");
 	Create();
@@ -47,7 +48,10 @@ Status Process::Create()
 		file->Read(img);
 		ElfHeader* elf = (ElfHeader*)img;
 
-		pageDirectory = Memory::Allocate(4096);
+		pageDirectory = (unsigned*)Memory::Allocate(4096);
+		unsigned* systemPagedir = (unsigned*)0xFFC00000;
+		*(pageDirectory+768) = *(systemPagedir+768);
+		*(pageDirectory+769) = *(systemPagedir+769);
 
 		new Thread(elf->entry, this);
 	}

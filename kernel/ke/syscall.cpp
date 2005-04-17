@@ -10,9 +10,25 @@
 #include <kernel.h>
 using namespace Kernel;
 
+void* keSyscall[] = {
+		0,
+		0,
+		(void*)Memory::AllocateVirtualPage,
+		0,
+		(void*)Ps::Sleep
+};
+
 unsigned SystemCall(int call, unsigned* param)
 {
-	Process* ps = Ps::GetCurrentProcess();
+	unsigned ret;
+	for (int i=7; i>=0; i--)
+		__asm__ __volatile__ ("push %0": :"r"(param[i]));
+	/*__asm__ __volatile__ ("call %1\n"
+						  "mov %%eax, %0\n"
+						  "add $32, %%esp": "=r"(ret) : "m"(keSyscall[call]));*/
+	return ret;
+
+	/*Process* ps = Ps::GetCurrentProcess();
 	switch (call)
 	{
 	case OB_OPEN:
@@ -44,5 +60,5 @@ unsigned SystemCall(int call, unsigned* param)
 		}
 	default:
 		return NOT_IMPLEMENTED;
-	}
+	}*/
 }

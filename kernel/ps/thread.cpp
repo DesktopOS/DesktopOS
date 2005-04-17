@@ -19,6 +19,7 @@ Thread::Thread(void (*address)(), Process* ps, Ps::Priority priority)
 	start = address;
 	kernelStack = 0;
 	this->priority = priority;
+	time = 0;
 	if (!ps)
 		ps = Ps::GetCurrentProcess();
 	Runtime::CopyString(name, "/Processes/");

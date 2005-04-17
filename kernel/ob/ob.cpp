@@ -27,6 +27,7 @@ Object::Object(char* path)
 	id = 0;
 	Runtime::CopyString(name, path);
 	type = OBJECT;
+	wait = false;
 	Create();
 }
 
@@ -98,9 +99,10 @@ Object::Object()
 {
 	id = 0;
 	name[0] = 0;
+	wait = false;
 }
 
-Object* Ob::Open(char* path)
+Object* Ob::Open(char* path, bool wait)
 {
 	char buf[256];
 	Object *dir, *obj;
@@ -108,10 +110,19 @@ Object* Ob::Open(char* path)
 	if (dir = ParsePath(path, buf))
 	{
 		if (obj = Search(buf, dir))
+		{
+			if (wait)
+				obj->Wait();
 			return obj;
+		}
 	}
 	if (dir = ParsePath(path, buf, true))
-		return dir->Query(buf);
+	{
+		obj = dir->Query(buf);
+		if (wait)
+			obj->Wait();
+		return obj;
+	}
 	return 0;
 }
 
@@ -169,10 +180,13 @@ Status Object::Create()
 
 Status Object::Wait()
 {
-	Thread* thread = Ps::GetCurrentThread();
-	thread->state = Ps::WAIT;
-	psRunQueue[thread->priority]->FindAndDequeue(thread);
-	Ps::Yield();
+	if (wait)
+	{
+		Thread* thread = Ps::GetCurrentThread();
+		thread->state = Ps::WAIT;
+		psRunQueue[thread->priority]->FindAndDequeue(thread);
+		Ps::Yield();
+	}
 	return Ok;
 }
 
@@ -204,4 +218,9 @@ Status Object::Read(char* output)
 Status Object::Write(char* output)
 {
 	return NOT_IMPLEMENTED;
+}
+
+Status Object::Close()
+{
+	return Ok;
 }

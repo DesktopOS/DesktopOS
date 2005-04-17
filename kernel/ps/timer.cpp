@@ -12,11 +12,14 @@
 using namespace Kernel;
 using namespace Kernel::Ps;
 
-Timer::Timer(char* name, unsigned time)
+Timer::Timer(char* name, unsigned time, bool wait)
 : Object(name)
 {
 	this->time = time / 10;
-	Wait();
+	if (time)
+		this->wait = true;
+	if (wait)
+		Wait();
 }
 
 Status Timer::Create()
@@ -36,6 +39,8 @@ void Timer::DecrementTimeRemaining()
 {
 	if (time > 0)
 		time--;
+	if (!time)
+		wait = false;
 }
 
 unsigned Timer::GetTimeRemaining()
@@ -52,8 +57,8 @@ void Kernel::Ps::Sleep(unsigned time)
 	Runtime::ToString(GetCurrentThread()->GetID(), buf);
 	Runtime::ConcatenateString(name, buf);
 
-	if (!(timer = (Timer*)Ob::Open(name)))
-		timer = new Timer(name, time);
+	if (!(timer = (Timer*)Ob::Open(name, false)))
+		timer = new Timer(name, time, false);
 	else
 		timer->SetTime(time);
 	timer->Wait();
@@ -62,4 +67,6 @@ void Kernel::Ps::Sleep(unsigned time)
 void Timer::SetTime(unsigned time)
 {
 	this->time = time / 10;
+	if (time)
+		wait = true;
 }

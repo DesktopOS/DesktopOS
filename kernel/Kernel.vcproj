@@ -164,6 +164,9 @@
 				RelativePath=".\mm\mm.asm">
 			</File>
 			<File
+				RelativePath=".\ke\mutex.cpp">
+			</File>
+			<File
 				RelativePath=".\ob\ob.cpp">
 			</File>
 			<File

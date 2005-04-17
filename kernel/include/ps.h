@@ -110,6 +110,7 @@ namespace Kernel
 
 		File* file;
 		unsigned* pageDirectory;
+		unsigned time;
 	private:
 		char image[256];
 		char processName[256];
@@ -130,12 +131,13 @@ namespace Kernel
 		Ps::Priority priority;
 		Ps::State state;
 		LinkedList* objectWaits;
+		unsigned time;
 	};
 
 	class Timer : public Object
 	{
 	public:
-		Timer(char*, unsigned);
+		Timer(char*, unsigned, bool wait=true);
 		Status Create();
 		Status Wait();
 		void DecrementTimeRemaining();
