@@ -19,7 +19,7 @@ void Kernel::SystemInit()
 	Floppy* flp = new Floppy("/Devices/Floppy");
 	Fat12* fs = new Fat12("/FileSystem", flp);
 	console->WriteLine(" done!\n\nLoading command-line shell...");
-	new Process("/FileSystem/Desktop/System32/CmdShell");
+	//new Process("/FileSystem/Desktop/System32/CmdShell");
 	while (1)
 	{
 		Ps::Sleep(100);

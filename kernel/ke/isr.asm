@@ -94,6 +94,7 @@
 
 [global isr]
 isr:
+ jmp isr
  pushall
  mov    eax, 0x20
  out    0x20, al

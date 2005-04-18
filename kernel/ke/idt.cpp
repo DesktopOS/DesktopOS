@@ -17,7 +17,7 @@ InterruptTable Interrupts::table;
 
 void Interrupts::LoadInterruptTable()
 {
-	table.limit = 256 * (sizeof(InterruptRequest)-1);
+	table.limit = 0x7FF;
 	table.base = request;
 
 	InterruptTable* tablePtr = &table;

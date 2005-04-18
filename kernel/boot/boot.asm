@@ -5,12 +5,7 @@
 [extern tss]
 
 start:
-  mov eax, 0x400000
-  mov dword [eax], 0x183
-  mov dword [eax+3072], 0x183
-  mov dword [eax+4092], 0x400183
-  
-  mov eax, 0x102000
+  mov eax, 0x100000
   mov dword [eax], 0
   mov dword [eax+4], 0
   mov dword [eax+8], 0xFFFF
@@ -21,13 +16,16 @@ start:
   mov dword [eax+28], 0xCFFA00
   mov dword [eax+32], 0xFFFF
   mov dword [eax+36], 0xCFF200
-  mov dword [eax+40], 0x21000068
-  mov dword [eax+44], 0xC0808910
+  mov dword [eax+40], 0x10000068
+  mov dword [eax+44], 0xC0808911
   
-  mov eax, 0x101FFA
-  mov word [eax], 48
-  mov dword [eax+2], 0x102000
+  mov eax, 0x110000
+  mov word [eax], 0xFFFF
+  mov dword [eax+2], 0x100000
   lgdt [eax]
+  
+  mov dword [eax], 0x183
+  mov dword [eax+3072], 0x183
   
   mov eax, 16
   mov ds,ax
@@ -36,7 +34,7 @@ start:
   mov gs,ax
   mov ss,ax
   
-  mov eax, 0x400000
+  mov eax, 0x110000
   mov cr3, eax
   mov eax, cr4
   or eax, 0x10
@@ -47,10 +45,10 @@ start:
   jmp 0x8:starthigh
   
 starthigh:
-  mov esp, 0xC0104000
+  mov esp, 0xC0112000
   mov ebp, esp
-  mov eax, 0x28
-  ltr ax
+  ;mov eax, 0x28
+  ;ltr ax
   push ebx
   call _main
   call main

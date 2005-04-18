@@ -42,7 +42,7 @@ namespace Kernel
 			Yes = 1, No = 0
 		};
 
-		void InitializeFreePages(unsigned);
+		void InitializeFreePages();
 		void InitializePageTables();
 		unsigned* AllocatePhysicalPage(int pages = 1);
 		unsigned* AllocateLargePhysicalPage(int pages = 1);

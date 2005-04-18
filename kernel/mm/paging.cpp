@@ -13,10 +13,11 @@
 #include <io.h>
 using namespace Kernel::Memory;
 
-unsigned* mmFreeLargePages;
+unsigned mmFreeLargePages[32];
 unsigned mmNumFreeLargePages;
 unsigned* mmFreePages[1024];
 unsigned mmNumFreePages;
+int mmPhysicalMemory;
 
 extern "C" void* malloc(unsigned long n);
 extern "C" void free(void* p);
@@ -29,22 +30,36 @@ void PageFault(unsigned error, unsigned address)
 		Kernel::Panic("Read access violation", address);
 }
 
-void Kernel::Memory::InitializeFreePages(unsigned memory)
+void Kernel::Memory::InitializeFreePages()
 {
 	mmNumFreeLargePages = 0;
 	mmNumFreePages = 0;
-	mmFreeLargePages = (unsigned*)0xC0200000;
-	unsigned start = 0x601000 + memory;
-	start -= start % 4194304;
-	for (unsigned i = start; i < memory * 1048576; i += 4194304)
-		mmFreeLargePages[mmNumFreeLargePages++] = i;
+	unsigned entry = 0;
+	for (int i=0; i<=mmPhysicalMemory/32; i++)
+		mmFreeLargePages[i] = 0;
+	for (int i=1; i<mmPhysicalMemory/4; i++)
+		mmFreeLargePages[i/32] |= Runtime::Power(2, i%32);
 }
 
 unsigned* Kernel::Memory::AllocateLargePhysicalPage(int pages)
 {
-	if (mmNumFreeLargePages == 0)
-		Panic("Out of physical memory");
-	return (unsigned*)mmFreeLargePages[--mmNumFreeLargePages];
+	if (pages > 1)
+		Panic("Contiguous physical memory allocations of over 4MB not currently supported");
+	for (int i=0; i<=mmPhysicalMemory/32; i++)
+	{
+		if (mmFreeLargePages[i])
+		{
+			for (int n=0; n<32; n++)
+			{
+				if (mmFreeLargePages[i] & Runtime::Power(2, n))
+				{
+					mmFreeLargePages[i] |= Runtime::Power(2, n);
+					return (unsigned*)(i*32+n*4);
+				}
+			}
+		}
+	}
+	Panic("Out of physical memory");
 }
 
 unsigned* Kernel::Memory::AllocatePhysicalPage(int pages)
@@ -60,33 +75,21 @@ unsigned* Kernel::Memory::AllocatePhysicalPage(int pages)
 
 void Kernel::Memory::InitializePageTables()
 {
-	unsigned* ptr = (unsigned*)0xFFC00000;
-	for (int i=0; i<768; i++)
-		ptr[i] = 0x00401003 + i * 4096;
-	for (int i=769; i<1023; i++)
+	unsigned* ptr = (unsigned*)0xC0110000;
+	for (int i=1; i<768; i++)
 		ptr[i] = 0;
-	for (int i=1024; i<787456; i++)
+	for (int i=769; i<1024; i++)
 		ptr[i] = 0;
-	/*unsigned* ptr = (unsigned*)0xFFC00000;
-	for (int i=0; i<768; i++)
-		ptr[i] = 0x00401007 + i * 4096;
-	for (int i=769; i<787456; i++)
-		ptr[i] = 0;
-	ptr[1023] = 0x400183;
-	for (int i=0; i<768; i++)
-		ptr[i] = 0;
-	for (int i=769; i<1023; i++)
-		ptr[i] = 0;
-	__asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");*/
+	__asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");
 }
 
 unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
 {
 	if (!pages)
 		return 0;
-	unsigned* ptr = (unsigned*)0xFFC00000;
+	unsigned* ptr = (unsigned*)0xC0110000;
 	char buf[32];
-	for (int i=769; i<1023; i++)
+	for (int i=769; i<1024; i++)
 	{
 		if ((ptr[i] & 1) == 0)
 		{

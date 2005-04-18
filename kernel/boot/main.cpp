@@ -10,43 +10,13 @@
 #include <kernel.h>
 using namespace Kernel;
 
-class QItem : public QueueItem
-{
-public:
-	QItem() { }
-	char ch;
-};
+extern int mmPhysicalMemory;
 
 int main(Multiboot* info)
 {
 	// Get the amount of physical memory in the system from the bootloader,
 	// then set up the list of free physical and virtual pages.
-	info->mem_upper = info->mem_upper / 1024 * 4096 / 4096;
-	Memory::InitializeFreePages(info->mem_upper);
-	Memory::InitializePageTables();
 
-	// Set up the object manager, and create a few initial directories. 
-	Ob::Initialize();
-	new Object("/Timers");
-	new Object("/Processes");
-	new Object("/Devices");
-
-	// Set the timer to fire once every 10 ms. This will be used for timers, as
-	// well as for multitasking.
-	Port* p = new Port("/Devices/Port");
-	p->Write(0x43, 0x36);
-	p->Write(0x40, 11931 & 0xFF);
-	p->Write(0x40, 11931 >> 8);
-	
-	// Setting up initial console
-	Console* console = new Console("/Devices/Console");
-	console->WriteLine("Desktop Operating System");
-	console->WriteLine("Copyright (C) 2003-2005 Andrew Harper");
-	console->WriteLine("Version 1.0 Alpha\n");
-	console->Write("Loading");
-
-	// First, some interrupt handlers will be added. Then, we will load the
-	// Interrupt Descriptor Table and enable interrupts.
 	Interrupts intr;
 	intr.InitPIC();
 	intr.AddInterrupt(0, &isr0, Ring0);
@@ -82,8 +52,37 @@ int main(Multiboot* info)
 	intr.AddInterrupt(80, &isr80, Ring3);
 	intr.AddInterrupt(81, &isr81, Ring0);
 	intr.LoadInterruptTable();
+
+	mmPhysicalMemory = info->mem_upper & 0xFFFFF000;
+	mmPhysicalMemory /= 1024;
+	Memory::InitializeFreePages();
+	Memory::InitializePageTables();
+
+	// Set up the object manager, and create a few initial directories. 
+	Ob::Initialize();
+	new Object("/Timers");
+	new Object("/Processes");
+	new Object("/Devices");
+
+	// Set the timer to fire once every 10 ms. This will be used for timers, as
+	// well as for multitasking.
+	Port* p = new Port("/Devices/Port");
+	p->Write(0x43, 0x36);
+	p->Write(0x40, 11931 & 0xFF);
+	p->Write(0x40, 11931 >> 8);
+	
+	// Setting up initial console
+	Console* console = new Console("/Devices/Console");
+	console->WriteLine("Desktop Operating System");
+	console->WriteLine("Copyright (C) 2003-2005 Andrew Harper");
+	console->WriteLine("Version 1.0 Alpha\n");
+	console->Write("Loading");
+
+	// First, some interrupt handlers will be added. Then, we will load the
+	// Interrupt Descriptor Table and enable interrupts.
+	
 	IoEnableInterrupts();
-	console->Write(".");
+	/*console->Write(".");
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.
@@ -91,7 +90,8 @@ int main(Multiboot* info)
 	Process* system = new Process("");
 	new Thread(&SystemInit, system);
 	console->Write(".");
-	intr.AddInterrupt(32, &irq0, Ring0);
+	while (1);
+	intr.AddInterrupt(32, &irq0, Ring0);*/
 
 	// Now that there are kernel threads running, our work here is done. Just
 	// loop until the timer interrupt fires for the first time.

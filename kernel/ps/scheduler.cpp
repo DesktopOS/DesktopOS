@@ -114,7 +114,7 @@ void Ps::InitializeScheduler()
 	psNextHandle = 0;
 	for (int i=0; i<32; i++)
 		psRunQueue[i] = new Queue();
-	tss = (TSS*)0xC0102100;
+	tss = (TSS*)0xC0111000;
 	tss->ss0 = 0x10;
 }
 
