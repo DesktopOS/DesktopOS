@@ -17,9 +17,36 @@ int main(Multiboot* info)
 	// Get the amount of physical memory in the system from the bootloader,
 	// then set up the list of free physical and virtual pages.
 
+	mmPhysicalMemory = info->mem_upper & 0xFFFFF000;
+	mmPhysicalMemory /= 1024;
+	Memory::InitializeFreePages();
+	Memory::InitializePageTables();
+
+	// Set up the object manager, and create a few initial directories. 
+	Ob::Initialize();
+	new Object("/Timers");
+	new Object("/Processes");
+	new Object("/Devices");
+
+	// Set the timer to fire once every 10 ms. This will be used for timers, as
+	// well as for multitasking.
+	Port* p = new Port("/Devices/Port");
+	p->Write(0x43, 0x36);
+	p->Write(0x40, 11931 & 0xFF);
+	p->Write(0x40, 11931 >> 8);
+	
+	// Setting up initial console
+	Console* console = new Console("/Devices/Console");
+	console->WriteLine("Desktop Operating System");
+	console->WriteLine("Copyright (C) 2003-2005 Andrew Harper");
+	console->WriteLine("Version 1.0 Alpha\n");
+	console->Write("Loading");
+
+	// First, some interrupt handlers will be added. Then, we will load the
+	// Interrupt Descriptor Table and enable interrupts.
 	Interrupts intr;
 	intr.InitPIC();
-	intr.AddInterrupt(0, &isr0, Ring0);
+	/*intr.AddInterrupt(0, &isr0, Ring0);
 	intr.AddInterrupt(1, &isr1, Ring0);
 	intr.AddInterrupt(3, &isr3, Ring0);
 	intr.AddInterrupt(4, &isr4, Ring0);
@@ -50,37 +77,8 @@ int main(Multiboot* info)
 	intr.AddInterrupt(46, &irq14, Ring0);
 	intr.AddInterrupt(47, &irq15, Ring0);
 	intr.AddInterrupt(80, &isr80, Ring3);
-	intr.AddInterrupt(81, &isr81, Ring0);
+	intr.AddInterrupt(81, &isr81, Ring0);*/
 	intr.LoadInterruptTable();
-
-	mmPhysicalMemory = info->mem_upper & 0xFFFFF000;
-	mmPhysicalMemory /= 1024;
-	Memory::InitializeFreePages();
-	Memory::InitializePageTables();
-
-	// Set up the object manager, and create a few initial directories. 
-	Ob::Initialize();
-	new Object("/Timers");
-	new Object("/Processes");
-	new Object("/Devices");
-
-	// Set the timer to fire once every 10 ms. This will be used for timers, as
-	// well as for multitasking.
-	Port* p = new Port("/Devices/Port");
-	p->Write(0x43, 0x36);
-	p->Write(0x40, 11931 & 0xFF);
-	p->Write(0x40, 11931 >> 8);
-	
-	// Setting up initial console
-	Console* console = new Console("/Devices/Console");
-	console->WriteLine("Desktop Operating System");
-	console->WriteLine("Copyright (C) 2003-2005 Andrew Harper");
-	console->WriteLine("Version 1.0 Alpha\n");
-	console->Write("Loading");
-
-	// First, some interrupt handlers will be added. Then, we will load the
-	// Interrupt Descriptor Table and enable interrupts.
-	
 	IoEnableInterrupts();
 	/*console->Write(".");
 

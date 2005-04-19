@@ -76,7 +76,7 @@ unsigned* Kernel::Memory::AllocatePhysicalPage(int pages)
 void Kernel::Memory::InitializePageTables()
 {
 	unsigned* ptr = (unsigned*)0xC0110000;
-	for (int i=1; i<768; i++)
+	for (int i=0; i<768; i++)
 		ptr[i] = 0;
 	for (int i=769; i<1024; i++)
 		ptr[i] = 0;
