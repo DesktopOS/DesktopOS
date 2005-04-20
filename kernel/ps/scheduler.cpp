@@ -7,12 +7,7 @@
 * Desktop Core Component
 ****************************************/
 
-#include <ps.h>
-#include <mm.h>
-#include <io.h>
-#include <rtl.h>
-#include <debug.h>
-#include <const.h>
+#include <kernel.h>
 using namespace Kernel;
 using namespace Kernel::Ps;
 
@@ -96,9 +91,15 @@ unsigned ScheduleThread(unsigned stack)
 		{
 			thread = (Thread*)psRunQueue[i]->Dequeue();
 			psCurrentThread = thread;
-			psCurrentProcess = (Process*)thread->parent;
+			if (psCurrentProcess && (psCurrentProcess != (Process*)thread->parent))
+			{
+				psCurrentProcess = (Process*)thread->parent;
+				__asm__ __volatile__ ("mov %0,%%cr3": :"r"(psCurrentProcess->physPagedir));
+			}
+			else
+				psCurrentProcess = (Process*)thread->parent;
 			thread->state = RUN;
-			//tss->esp0 = thread->kernelStack;
+			tss->esp0 = thread->kernelStack;
 			psRunQueue[i]->Enqueue(thread);
 			return thread->kernelStack;
 		}
@@ -111,6 +112,7 @@ void Ps::InitializeScheduler()
 	psHasFirstTaskRun = false;
 	psQuantum = 1;
 	psCurrentThread = 0;
+	psCurrentProcess = 0;
 	psNextHandle = 0;
 	for (int i=0; i<32; i++)
 		psRunQueue[i] = new Queue();
@@ -145,9 +147,11 @@ void Ps::StartUserThread()
 			unsigned char* chr = (unsigned char*)seg->virt_adr;
 			int pages = (seg->mem_size % 4096 ? 1 : 0) + seg->mem_size / 4096;
 			Memory::AllocateVirtualPageAtAddress(seg->virt_adr, pages);
+			//IoDisableInterrupts();
 			psCurrentProcess->file->Read((unsigned char*)seg->virt_adr, seg->offset, seg->disk_size);
 		}
 	}
+	GetThreadCount();
 	psCurrentThread->start();
 	EndThread();
 }

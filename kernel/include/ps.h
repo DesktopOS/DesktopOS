@@ -110,6 +110,7 @@ namespace Kernel
 
 		File* file;
 		unsigned* pageDirectory;
+		unsigned* physPagedir;
 		unsigned time;
 	private:
 		char image[256];

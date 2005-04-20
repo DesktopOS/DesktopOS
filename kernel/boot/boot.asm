@@ -45,14 +45,14 @@ start:
   jmp 0x8:starthigh
   
 starthigh:
-  mov eax, 0xC0110000
-  mov dword [eax], 0
-  sub eax, 0xC0000000
-  mov cr3, eax
+  mov eax, 0xC010F000
+  mov word [eax], 0xFFFF
+  mov dword [eax+2], 0xC0100000
+  lgdt [eax]
   mov esp, 0xC0112000
   mov ebp, esp
-  ;mov eax, 0x28
-  ;ltr ax
+  mov eax, 0x28
+  ltr ax
   add ebx, 0xC0000000
   push ebx
   call _main

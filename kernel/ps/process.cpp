@@ -32,6 +32,8 @@ Status Process::Create()
 	{
 		Runtime::CopyString(name, "System");
 		Runtime::CopyString(processName, "System");
+		pageDirectory = (unsigned*)0xC0110000;
+		physPagedir = (unsigned*)0x110000;
 		system = true;
 		new Thread(&IdleLoop, this, IDLE);
 	}
@@ -48,11 +50,22 @@ Status Process::Create()
 		file->Read(img);
 		ElfHeader* elf = (ElfHeader*)img;
 
-		pageDirectory = (unsigned*)Memory::Allocate(4096);
-		unsigned* systemPagedir = (unsigned*)0xFFC00000;
-		*(pageDirectory+768) = *(systemPagedir+768);
-		*(pageDirectory+769) = *(systemPagedir+769);
-
+		unsigned pd = (unsigned)Memory::Allocate(8192);
+		char buf[32];
+		Runtime::ToString((unsigned)pd, buf, 16);
+		Console* c = (Console*)Ob::Open("/Devices/Console");
+		c->WriteLine(buf);
+		pd += 4096;
+		pd &= 0xFFFFF000;
+		pageDirectory = (unsigned*)pd;
+		Runtime::ToString((unsigned)pageDirectory, buf, 16);
+		c->WriteLine(buf);
+		physPagedir = (unsigned*)Memory::VirtualToPhysical(pageDirectory);
+		unsigned* systemPagedir = (unsigned*)0xC0110000;
+		for (int i=0; i<768; i++)
+			pageDirectory[i] = 0;
+		for (int i=768; i<1024; i++)
+			pageDirectory[i] = systemPagedir[i];
 		new Thread(elf->entry, this);
 	}
 	return Ok;
