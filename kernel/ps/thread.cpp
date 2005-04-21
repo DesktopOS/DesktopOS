@@ -18,6 +18,7 @@ Thread::Thread(void (*address)(), Process* ps, Ps::Priority priority)
 {
 	start = address;
 	kernelStack = 0;
+	stack = 0;
 	this->priority = priority;
 	time = 0;
 	if (!ps)
@@ -36,8 +37,6 @@ Status Thread::Create()
 	Runtime::CopyString(name, num);
 
 	kernelStack = (unsigned long)Memory::Allocate(4096) + 4096;
-	//if (((Process*)parent)->IsSystem())
-		stack = 0;
 	/*else
 	{
 		Memory::AllocateVirtualPage();
@@ -48,44 +47,47 @@ Status Thread::Create()
 	c->WriteLine(num);*/
 	state = SLEEP;
 	objectWaits = new LinkedList();
+	void (*StartThread)();
 	if (((Process*)parent)->IsSystem())
-	{
-		__asm__ __volatile__ ("mov %%esp, %%eax\n"
+		StartThread = Ps::StartKernelThread;
+	else
+		StartThread = Ps::StartUserThread;
+	__asm__ __volatile__ ("mov %%esp, %%eax\n"
 						  "mov %%ebp, %%ebx\n"
-						  "mov %1, %%esp\n"
-						  "mov %%esp, %%ebp\n"
-						  "pushf\n"
-						  "push $0x8\n"
-						  "push %2\n"
-						  "pusha\n"
-						  "push $0x10\n"
-						  "push $0x10\n"
-						  "push $0x10\n"
-						  "push $0x10\n"
-						  "mov %%esp, %0\n"
-						  "mov %%eax, %%esp\n"
-						  "mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(Ps::StartKernelThread) :"eax","ebx");
-	}
+						"mov %1, %%esp\n"
+						"mov %%esp, %%ebp\n"
+						"pushf\n"
+						"push $0x8\n"
+						"push %2\n"
+						"pusha\n"
+						"push $0x10\n"
+						"push $0x10\n"
+						"push $0x10\n"
+						"push $0x10\n"
+						"mov %%esp, %0\n"
+						"mov %%eax, %%esp\n"
+						"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(StartThread) :"eax","ebx");
+	/*}
 	else
 	{
 		__asm__ __volatile__ ("mov %%esp, %%eax\n"
 							"mov %%ebp, %%ebx\n"
 							"mov %1, %%esp\n"
 							"mov %%esp, %%ebp\n"
-							//"push $0x23\n"
-							//"push %3\n"
+							"push $0x23\n"
+							"push %3\n"
 							"pushf\n"
-							"push $0x8\n"
+							"push $0x1B\n"
 							"push %2\n"
 							"pusha\n"
-						    "push $0x10\n"
-						    "push $0x10\n"
-						    "push $0x10\n"
-						    "push $0x10\n"
+						    "push $0x23\n"
+						    "push $0x23\n"
+						    "push $0x23\n"
+						    "push $0x23\n"
 							"mov %%esp, %0\n"
 							"mov %%eax, %%esp\n"
 							"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(Ps::StartUserThread),"r"(stack) :"eax","ebx");
-	}
+	}*/
 	psRunQueue[priority]->Enqueue(this);
 	return Ok;
 }

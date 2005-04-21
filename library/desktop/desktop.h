@@ -25,18 +25,14 @@ namespace Desktop
 	{
 	public:
 		Object(unsigned);
+		Status Write(char* text);
+
 		unsigned handle;
 	};
 
-	class Console : public Object
-	{
-	public:
-		Console(unsigned);
-		void WriteLine(char* text);
-	};
-
-	Object* Open(char* path);
+	Object* Open(char* path, bool wait=true);
 	unsigned* AllocateVirtualPage(int pages = 1, Access rw = ReadWrite);
+	void Sleep(unsigned time);
 }
 
 #endif

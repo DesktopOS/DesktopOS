@@ -224,3 +224,31 @@ Status Object::Close()
 {
 	return Ok;
 }
+
+Status Ob::Write(unsigned handle, char* text)
+{
+	ObjectHandle* h;
+	LinkedList* handles = Ps::GetCurrentProcess()->handles;
+	handles->Reset();
+	while (h = (ObjectHandle*)handles->CurrentItem())
+	{
+		if (h->handle == handle)
+		{
+			Object* o = h->object;
+			return o->Write(text);
+		}
+		handles->Next();
+	}
+	return INVALID_HANDLE;
+}
+
+unsigned Ob::OpenHandle(char* path, int* type, bool wait)
+{
+	Object* o = Ob::Open(path, wait);
+	if (!o)
+		return FILE_NOT_FOUND;
+	ObjectHandle* h = new ObjectHandle(o);
+	Ps::GetCurrentProcess()->handles->AddItem(h);
+	*type = o->type;
+	return h->handle;
+}

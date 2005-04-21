@@ -15,7 +15,10 @@ gcc -m32 -c *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I.
 ar r desktop.a *.o
 cd ../../programs/cmdshell
 gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o CmdShell
-cp CmdShell ../../floppy/Desktop/System32/
+cp CmdShell ../../floppy/Desktop/System32
+cd ../lights
+gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o Lights
+cp Lights ../../floppy/Desktop/System32/
 cd ../../kernel
 cp Kernel ../floppy/Desktop/System32/
 umount ../floppy

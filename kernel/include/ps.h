@@ -98,19 +98,28 @@ namespace Kernel
 		unsigned handle;
 	};
 
+	class PTE : public ListItem
+	{
+	public:
+		PTE(void* virtualAddr, void* physicalAddr);
+		void* virtualAddress;
+		void* physicalAddress;
+	};
+
 	class Process : public Object
 	{
 	public:
 		Process(char*);
 		Status Create();
-		TreeIterator* threads;
 		void GetProcessName(char*);
-		LinkedList* handles;
 		bool IsSystem();
 
 		File* file;
+		LinkedList* handles;
+		TreeIterator* threads;
 		unsigned* pageDirectory;
 		unsigned* physPagedir;
+		LinkedList* pageTables;
 		unsigned time;
 	private:
 		char image[256];

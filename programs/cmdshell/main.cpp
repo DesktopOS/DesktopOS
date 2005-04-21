@@ -12,9 +12,10 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
-	unsigned short* p = (unsigned short*)0xC00B8000;
-	//Console* c = (Console*)Open("/Devices/Console");
-	//if (c)
-		*p = 0x0C00 | '~';
-	//c->WriteLine("IT WORKS");
+	Object* c = Open("/Devices/Console");
+	while (true)
+	{
+		c->Write("*");
+		Sleep(100);
+	}
 }

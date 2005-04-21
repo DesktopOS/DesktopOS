@@ -26,7 +26,7 @@ namespace Kernel
 		Status SetName(char*);
 		unsigned GetID();
 		virtual Object* Query(char*);
-		Status Write(char*);
+		virtual Status Write(char*);
 		Status Read(char*);
 		Status Close();
 	
@@ -43,7 +43,9 @@ namespace Kernel
 		void Initialize();
 		Object* Search(char* name, Object* dir = 0);
 		Object* Open(char*, bool wait=true);
+		unsigned OpenHandle(char*, int* type, bool wait=true);
 		Status Delete(Object*);
+		Status Write(unsigned handle, char* text);
 	}
 }
 

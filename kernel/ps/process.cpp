@@ -17,6 +17,7 @@ Process::Process(char* path)
 {
 	threads = new TreeIterator(this);
 	handles = new LinkedList();
+	pageTables = new LinkedList();
 	system = false;
 	time = 0;
 	Runtime::CopyString(image, path);
@@ -51,15 +52,9 @@ Status Process::Create()
 		ElfHeader* elf = (ElfHeader*)img;
 
 		unsigned pd = (unsigned)Memory::Allocate(8192);
-		char buf[32];
-		Runtime::ToString((unsigned)pd, buf, 16);
-		Console* c = (Console*)Ob::Open("/Devices/Console");
-		c->WriteLine(buf);
 		pd += 4096;
 		pd &= 0xFFFFF000;
 		pageDirectory = (unsigned*)pd;
-		Runtime::ToString((unsigned)pageDirectory, buf, 16);
-		c->WriteLine(buf);
 		physPagedir = (unsigned*)Memory::VirtualToPhysical(pageDirectory);
 		unsigned* systemPagedir = (unsigned*)0xC0110000;
 		for (int i=0; i<768; i++)

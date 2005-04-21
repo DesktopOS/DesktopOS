@@ -17,18 +17,16 @@ extern "C" void* malloc(unsigned long n);
 unsigned param[8];
 unsigned retval;
 
-Object* Desktop::Open(char* path)
+Object* Desktop::Open(char* path, bool wait)
 {
 	int type;
 	Object* ob;
 	param[0] = (unsigned)path;
 	param[1] = (unsigned)&type;
+	param[2] = (unsigned)wait;
 	SYSCALL(OB_OPEN);
 	switch (type)
 	{
-	case CONSOLE:
-		ob = new Console(retval);
-		return ob;
 	default:
 		ob = new Object(retval);
 		return ob;
@@ -42,9 +40,12 @@ Object::Object(unsigned handle)
 	this->handle = handle;
 }
 
-Console::Console(unsigned handle)
-: Object(handle)
+Status Object::Write(char* text)
 {
+	param[0] = handle;
+	param[1] = (unsigned)text;
+	SYSCALL(OB_WRITE);
+	return (Status)retval;
 }
 
 unsigned* Desktop::AllocateVirtualPage(int pages, Access rw)
@@ -60,9 +61,8 @@ void* operator new(size_t size)
 	return malloc(size);
 }
 
-void Console::WriteLine(char* text)
+void Desktop::Sleep(unsigned time)
 {
-	param[0] = handle;
-	param[1] = (unsigned)text;
-	SYSCALL(OB_CONSOLE_WRITELINE);
+	param[0] = time;
+	SYSCALL(PS_SLEEP);
 }

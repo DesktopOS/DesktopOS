@@ -19,7 +19,7 @@ namespace Desktop
 
 	enum SysCall
 	{
-		OB_OPEN, MM_ALLOCATEVIRTUALPAGE, OB_CONSOLE_WRITELINE
+		OB_OPEN = 1, MM_ALLOCATEVIRTUALPAGE = 2, OB_WRITE = 3, PS_SLEEP = 4
 	};
 
 	enum ObjectType

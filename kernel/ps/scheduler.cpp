@@ -134,7 +134,7 @@ void Ps::StartUserThread()
 	ElfSegment* seg;
 	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
 		EndThread();
-	if (elf->bitness != 1 ||	elf->endian != 1 ||	elf->ver_1 != 1 || elf->file_type != 2 || elf->machine != 3 || elf->ver_2 != 1)
+	if (elf->bitness != 1 || elf->endian != 1 ||	elf->ver_1 != 1 || elf->file_type != 2 || elf->machine != 3 || elf->ver_2 != 1)
 		EndThread();
 	img += elf->phtab_offset;
 	for (int i = 0; i < elf->num_phs; i++)
@@ -147,13 +147,26 @@ void Ps::StartUserThread()
 			unsigned char* chr = (unsigned char*)seg->virt_adr;
 			int pages = (seg->mem_size % 4096 ? 1 : 0) + seg->mem_size / 4096;
 			Memory::AllocateVirtualPageAtAddress(seg->virt_adr, pages);
-			//IoDisableInterrupts();
 			psCurrentProcess->file->Read((unsigned char*)seg->virt_adr, seg->offset, seg->disk_size);
 		}
 	}
 	GetThreadCount();
-	psCurrentThread->start();
-	EndThread();
+	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualPage() + 4096;
+	__asm__ __volatile__ ("push $0x23\n"
+							"push %1\n"
+							"pushf\n"
+							"push $0x1B\n"
+							"push %2\n"
+							"pusha\n"
+						    "push $0x23\n"
+						    "push $0x23\n"
+						    "push $0x23\n"
+						    "push $0x23\n"
+							"mov %%esp,%0\n"
+							: "=r"(tss->esp0): "r"(psCurrentThread->stack),"r"(psCurrentThread->start));
+	Ps::Yield();
+	/*psCurrentThread->start();
+	EndThread();*/
 }
 
 int Ps::EndThread()

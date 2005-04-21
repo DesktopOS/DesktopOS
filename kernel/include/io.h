@@ -115,16 +115,14 @@ namespace Kernel
 	{
 	public:
 		Console(char*);
+		Status Write(char* text);
 		void ClearScreen(BackColor::BackColor backColor = BackColor::Default);
 		void SetCursorPosition(unsigned short x, unsigned short y);
-		void Write(unsigned char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void WriteLine(unsigned char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
-		void Write(char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void WriteLine(char* text, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void WriteChar(char chr, Color::Color color = Color::Default, BackColor::BackColor backColor = BackColor::Default);
 		void SetDefaultColor(Color::Color color);
 		void SetDefaultBackColor(BackColor::BackColor backColor);
-		static Console* CurrentConsole;
 	private:
 		unsigned short x;
 		unsigned short y;

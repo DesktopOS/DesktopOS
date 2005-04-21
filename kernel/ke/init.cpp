@@ -20,11 +20,7 @@ void Kernel::SystemInit()
 	Fat12* fs = new Fat12("/FileSystem", flp);
 	console->WriteLine(" done!\n\nLoading command-line shell...");
 	new Process("/FileSystem/Desktop/System32/CmdShell");
-	while (1)
-	{
-		Ps::Sleep(100);
-		console->Write("*");
-	}
+	//new Process("/FileSystem/Desktop/System32/Lights");
 }
 
 void Lights()

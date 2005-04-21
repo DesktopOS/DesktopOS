@@ -94,14 +94,14 @@ void Console::SetDefaultColor(Color::Color color)
 	defaultColor = color;
 }
 
-void Console::Write(unsigned char* text, Color::Color color, BackColor::BackColor backColor)
+Status Console::Write(char* text)
 {
 	for (int i = 0; ; i++)
 	{
 		if (text[i])
-			WriteChar(text[i], color, backColor);
+			WriteChar(text[i], defaultColor, defaultBackColor);
 		else
-			return;
+			return Ok;
 	}
 }
 
@@ -116,17 +116,6 @@ void Console::WriteLine(unsigned char* text, Color::Color color, BackColor::Back
 			WriteChar('\n', color, backColor);
 			return;
 		}
-	}
-}
-
-void Console::Write(char* text, Color::Color color, BackColor::BackColor backColor)
-{
-	for (int i = 0; ; i++)
-	{
-		if (text[i])
-			WriteChar(text[i], color, backColor);
-		else
-			return;
 	}
 }
 
