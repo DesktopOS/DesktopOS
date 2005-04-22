@@ -12,10 +12,11 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
-	Object* c = Open("/Devices/Console");
+	while (1);
+	/*Object* c = Open("/Devices/Console");
 	while (true)
 	{
 		c->Write("*");
 		Sleep(100);
-	}
+	}*/
 }

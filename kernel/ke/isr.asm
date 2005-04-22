@@ -395,7 +395,7 @@ isr80:
  pop es
  pop ds
  iret
- 
+
 isr81:
  pushall
  push esp

@@ -150,7 +150,6 @@ void Ps::StartUserThread()
 			psCurrentProcess->file->Read((unsigned char*)seg->virt_adr, seg->offset, seg->disk_size);
 		}
 	}
-	GetThreadCount();
 	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualPage() + 4096;
 	__asm__ __volatile__ ("push $0x23\n"
 							"push %1\n"
@@ -193,7 +192,7 @@ unsigned Ps::GetThreadCount()
 
 void Ps::Yield()
 {
-	psQuantum = 2;
+	//psQuantum = 2;
 	__asm__ __volatile__ ("int $81");
 }
 

@@ -77,7 +77,7 @@ int main(Multiboot* info)
 	intr.AddInterrupt(46, &irq14, Ring0);
 	intr.AddInterrupt(47, &irq15, Ring0);
 	intr.AddInterrupt(80, &isr80, Ring3);
-	intr.AddInterrupt(81, &isr81, Ring0);
+	intr.AddInterrupt(81, &isr81, Ring3);
 	intr.LoadInterruptTable();
 	IoEnableInterrupts();
 	console->Write(".");
