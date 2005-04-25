@@ -58,7 +58,7 @@ extern "C" void isr_coprocessor_segment_overrun();
 extern "C" void isr_invalid_tss();
 extern "C" void isr_segment_not_present();
 extern "C" void isr_stack_exception();
-extern "C" void isr_general_protection_exception();
+extern "C" void isr_general_protection_exception(unsigned);
 extern "C" void isr_page_fault(unsigned int error, int address);
 extern "C" void isr_coprocessor_error();
 extern "C" void isr_keyboard();

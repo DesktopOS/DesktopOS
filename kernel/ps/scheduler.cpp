@@ -156,14 +156,15 @@ void Ps::StartUserThread()
 							"pushf\n"
 							"push $0x1B\n"
 							"push %2\n"
-							"pusha\n"
-						    "push $0x23\n"
-						    "push $0x23\n"
-						    "push $0x23\n"
-						    "push $0x23\n"
+							"mov $0x23, %%eax\n"
+							"mov %%eax, %%ds\n"
+							"mov %%eax, %%es\n"
+							"mov %%eax, %%fs\n"
+							"mov %%eax, %%gs\n"
 							"mov %%esp,%0\n"
-							: "=r"(tss->esp0): "r"(psCurrentThread->stack),"r"(psCurrentThread->start));
-	Ps::Yield();
+							"iret\n"
+							: "=m"(tss->esp0): "r"(psCurrentThread->stack),"r"(psCurrentThread->start));
+	//ScheduleNext(
 	/*psCurrentThread->start();
 	EndThread();*/
 }

@@ -76,9 +76,9 @@ extern "C" void isr_stack_exception()
 	Panic("Stack exception");
 }
 
-extern "C" void isr_general_protection_exception()
+extern "C" void isr_general_protection_exception(unsigned error)
 {
-	Panic("General protection exception");
+	Panic("General protection exception", error);
 }
 
 extern "C" void isr_page_fault(unsigned int error, int address)

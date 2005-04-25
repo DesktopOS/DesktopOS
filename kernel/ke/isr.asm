@@ -73,11 +73,11 @@
 	push fs
 	push es
 	push ds
-	;mov ecx, 16
-	;mov ds, cx
-	;mov es, cx
-	;mov fs, cx
-	;mov gs, cx
+	mov ecx, 16
+	mov ds, cx
+	mov es, cx
+	mov fs, cx
+	mov gs, cx
 	
 %endmacro
 
@@ -195,12 +195,29 @@ isr12:
  popall
  
 isr13:
- pushall
- call isr_general_protection_exception
- 
- mov    eax, 0x20
- out    0x20, al
- popall
+	xchg [esp],eax
+	push ecx
+	push ebx
+	push edx
+	push ds
+	push es
+	push fs
+	mov ecx, 16
+	mov ds, cx
+	mov es, cx
+	mov fs, cx
+	mov gs, cx
+	push eax
+	call isr_general_protection_exception
+	add esp,8
+	pop fs
+	pop es
+	pop ds
+	pop edx
+	pop ecx
+	pop ebx
+	pop eax
+	iret
  
 isr14:
 	xchg [esp],eax
@@ -210,6 +227,11 @@ isr14:
 	push ds
 	push es
 	push fs
+	mov ecx, 16
+	mov ds, cx
+	mov es, cx
+	mov fs, cx
+	mov gs, cx
 	mov edx,cr2
 	push edx
 	push eax
