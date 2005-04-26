@@ -405,6 +405,11 @@ isr80:
  push ecx
  push ebx
  push eax
+ mov ecx, 16
+ mov ds, cx
+ mov es, cx
+ mov fs, cx
+ mov gs, cx
  call SystemCall
  add esp, 8
  pop ecx

@@ -99,7 +99,10 @@ unsigned ScheduleThread(unsigned stack)
 			else
 				psCurrentProcess = (Process*)thread->parent;
 			thread->state = RUN;
-			tss->esp0 = thread->kernelStack;
+			if (psCurrentProcess->IsSystem())
+				tss->esp0 = thread->kernelStack + 60;
+			else
+				tss->esp0 = thread->kernelStackTop; //+ 68;
 			psRunQueue[i]->Enqueue(thread);
 			return thread->kernelStack;
 		}
@@ -128,6 +131,7 @@ void Ps::StartKernelThread()
 
 void Ps::StartUserThread()
 {
+	Object* c = Ob::Open("/Devices/Console");
 	unsigned char* img = (unsigned char*)Memory::Allocate(psCurrentProcess->file->GetSize());
 	psCurrentProcess->file->Read(img);
 	ElfHeader* elf = (ElfHeader*)img;
@@ -151,19 +155,19 @@ void Ps::StartUserThread()
 		}
 	}
 	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualPage() + 4096;
+	tss->esp0 = psCurrentThread->kernelStack;
 	__asm__ __volatile__ ("push $0x23\n"
-							"push %1\n"
+							"push %0\n"
 							"pushf\n"
 							"push $0x1B\n"
-							"push %2\n"
+							"push %1\n"
 							"mov $0x23, %%eax\n"
 							"mov %%eax, %%ds\n"
 							"mov %%eax, %%es\n"
 							"mov %%eax, %%fs\n"
 							"mov %%eax, %%gs\n"
-							"mov %%esp,%0\n"
 							"iret\n"
-							: "=m"(tss->esp0): "r"(psCurrentThread->stack),"r"(psCurrentThread->start));
+							: :"r"(psCurrentThread->stack),"r"(psCurrentThread->start));
 	//ScheduleNext(
 	/*psCurrentThread->start();
 	EndThread();*/
@@ -193,7 +197,7 @@ unsigned Ps::GetThreadCount()
 
 void Ps::Yield()
 {
-	//psQuantum = 2;
+	psQuantum = 2;
 	__asm__ __volatile__ ("int $81");
 }
 

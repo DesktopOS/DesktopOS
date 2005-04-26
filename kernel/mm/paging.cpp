@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <kernel.h>
+using namespace Kernel;
 using namespace Kernel::Memory;
 
 unsigned mmFreeLargePages[32];
@@ -34,10 +35,20 @@ void PageFault(unsigned error, unsigned address)
 			}
 		}
 	}
-	if (error & 2)
-		Kernel::Panic("Write access violation", address);
+	if (Kernel::Ps::GetCurrentProcess()->IsSystem())
+	{
+		if (error & 2)
+			Kernel::Panic("Write access violation", address);
+		else
+			Kernel::Panic("Read access violation", address);
+	}
 	else
-		Kernel::Panic("Read access violation", address);
+	{
+		if (error & 2)
+			Ps::Crash(Ps::GetCurrentProcess(), "Write access violation", address);
+		else
+			Ps::Crash(Ps::GetCurrentProcess(), "Read access violation", address);
+	}
 }
 
 void Kernel::Memory::InitializeFreePages()
@@ -119,8 +130,6 @@ unsigned* Kernel::Memory::AllocateVirtualPage(int pages, Access rw)
 {
 	if (!pages)
 		return 0;
-	Console* c = (Console*)Ob::Open("/Devices/Console");
-	c->WriteLine("P");
 	unsigned* ptr = Ps::GetCurrentProcess()->pageDirectory;
 	LinkedList* tbl = Ps::GetCurrentProcess()->pageTables;
 	for (int i=0; i<768; i++)
@@ -132,7 +141,6 @@ unsigned* Kernel::Memory::AllocateVirtualPage(int pages, Access rw)
 			pt &= 0xFFFFF000;
 			ptr[i] = (unsigned)VirtualToPhysical((void*)pt);
 			tbl->AddItem(new PTE((void*)pt, VirtualToPhysical((void*)pt)));
-			//while (1);
 			ptr[i] |= 7;
 			unsigned* pte = (unsigned*)pt;
 			for (int x=1; x<1024; x++)

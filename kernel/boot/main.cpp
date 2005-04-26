@@ -86,7 +86,7 @@ int main(Multiboot* info)
 	// interrupt so that task switching can occur.
 	Ps::InitializeScheduler();
 	Process* system = new Process("");
-	new Thread(&SystemInit, system, Ps::CRITICAL_HIGHEST);
+	new Thread(&SystemInit, system);
 	console->Write(".");
 	intr.AddInterrupt(32, &irq0, Ring0);
 

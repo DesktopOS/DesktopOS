@@ -37,6 +37,7 @@ Status Thread::Create()
 	Runtime::CopyString(name, num);
 
 	kernelStack = (unsigned long)Memory::Allocate(4096) + 4096;
+	kernelStackTop = kernelStack;
 	/*else
 	{
 		Memory::AllocateVirtualPage();
@@ -104,4 +105,11 @@ Status Thread::Resume()
 	state = SLEEP;
 	psRunQueue[priority]->Enqueue(this);
 	return Ok;
+}
+
+void Thread::Terminate()
+{
+	state = TERMINATE;
+	psRunQueue[priority]->FindAndDequeue(this);
+	Ps::Yield();
 }

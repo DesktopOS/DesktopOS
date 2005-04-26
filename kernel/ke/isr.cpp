@@ -81,11 +81,6 @@ extern "C" void isr_general_protection_exception(unsigned error)
 	Panic("General protection exception", error);
 }
 
-extern "C" void isr_page_fault(unsigned int error, int address)
-{
-	//Memory::PageFault(error);
-}
-
 extern "C" void isr_coprocessor_error()
 {
 	Panic("Coprocessor error");

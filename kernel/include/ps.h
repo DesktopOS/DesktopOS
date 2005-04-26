@@ -121,7 +121,7 @@ namespace Kernel
 		unsigned* physPagedir;
 		LinkedList* pageTables;
 		unsigned time;
-	private:
+	
 		char image[256];
 		char processName[256];
 		bool system;
@@ -134,8 +134,10 @@ namespace Kernel
 		Status Create();
 		Status Suspend();
 		Status Resume();
+		void Terminate();
 
 		unsigned kernelStack;
+		unsigned kernelStackTop;
 		unsigned stack;
 		void (*start)();
 		Ps::Priority priority;
@@ -169,6 +171,7 @@ namespace Kernel
 		void AddThreadWaitForObject(Object*);
 		void Sleep(unsigned);
 		Process* GetCurrentProcess();
+		void Crash(Process*, char*, unsigned param=0);
 	}
 }
 

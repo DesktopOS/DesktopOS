@@ -81,3 +81,24 @@ bool Process::IsSystem()
 {
 	return system;
 }
+
+void Ps::Crash(Process* ps, char* message, unsigned param)
+{
+	Console* console = (Console*)Ob::Open("/Devices/Console");
+	console->SetDefaultColor(Color::BrightWhite);
+	console->WriteLine("\n****************************************", Color::BrightWhite);
+	console->Write("**  Exception in process ");
+	console->WriteLine(ps->processName);
+	console->Write("**  ----------------------------------\n** ");
+	console->Write(message);
+	if (param)
+	{
+		char buf[32];
+		Runtime::ToString(param, buf, 16);
+		console->Write(" (");
+		console->Write(buf);
+		console->Write(")");
+	}
+	console->WriteLine("\n****************************************\n\n", Color::BrightWhite);
+	GetCurrentThread()->Terminate();
+}
