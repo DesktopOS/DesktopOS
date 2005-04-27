@@ -27,7 +27,7 @@ namespace Kernel
 
 	enum SysCall
 	{
-		OB_OPEN = 1, MM_ALLOCATEVIRTUALPAGE = 2, OB_WRITE = 3, PS_SLEEP = 4
+		OB_OPEN = 1, MM_ALLOCATEVIRTUALPAGE = 2, OB_WRITE = 3, PS_SLEEP = 4, THREAD_TERMINATE = 5
 	};
 
 	enum ObjectType

@@ -10,7 +10,7 @@
 #include <desktop.h>
 using namespace Desktop;
 
-extern "C" int _start()
+int main()
 {
 	unsigned short* p = (unsigned short*)0xC00B8000;
 	*p = 3;

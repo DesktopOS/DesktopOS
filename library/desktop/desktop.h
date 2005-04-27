@@ -11,7 +11,8 @@
 #define DESKTOP_H_131F1E7
 
 #include <const.h>
-#include <stddef.h>
+#define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%ebx; int $80; mov %%eax, %0":"=r"(retval):"r"(a),"r"(param):"eax","ebx");
+
 void* operator new(size_t size);
 
 namespace Desktop
@@ -28,6 +29,13 @@ namespace Desktop
 		Status Write(char* text);
 
 		unsigned handle;
+	};
+
+	class Thread : public Object
+	{
+	public:
+		Thread(unsigned);
+		void Terminate();
 	};
 
 	Object* Open(char* path, bool wait=true);

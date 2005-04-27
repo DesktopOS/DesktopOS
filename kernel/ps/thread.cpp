@@ -16,6 +16,7 @@ extern Queue* psRunQueue[32];
 Thread::Thread(void (*address)(), Process* ps, Ps::Priority priority)
 : Object()
 {
+	type = THREAD;
 	start = address;
 	kernelStack = 0;
 	stack = 0;
@@ -38,14 +39,6 @@ Status Thread::Create()
 
 	kernelStack = (unsigned long)Memory::Allocate(4096) + 4096;
 	kernelStackTop = kernelStack;
-	/*else
-	{
-		Memory::AllocateVirtualPage();
-		stack = (unsigned)Memory::AllocateVirtualPage() + 4096;
-	}
-	Runtime::ToString(stack, num, 16);
-	Console* c = (Console*)Ob::Open("/Devices/Console");
-	c->WriteLine(num);*/
 	state = SLEEP;
 	objectWaits = new LinkedList();
 	void (*StartThread)();
@@ -68,27 +61,6 @@ Status Thread::Create()
 						"mov %%esp, %0\n"
 						"mov %%eax, %%esp\n"
 						"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(StartThread) :"eax","ebx");
-	/*}
-	else
-	{
-		__asm__ __volatile__ ("mov %%esp, %%eax\n"
-							"mov %%ebp, %%ebx\n"
-							"mov %1, %%esp\n"
-							"mov %%esp, %%ebp\n"
-							"push $0x23\n"
-							"push %3\n"
-							"pushf\n"
-							"push $0x1B\n"
-							"push %2\n"
-							"pusha\n"
-						    "push $0x23\n"
-						    "push $0x23\n"
-						    "push $0x23\n"
-						    "push $0x23\n"
-							"mov %%esp, %0\n"
-							"mov %%eax, %%esp\n"
-							"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(Ps::StartUserThread),"r"(stack) :"eax","ebx");
-	}*/
 	psRunQueue[priority]->Enqueue(this);
 	return Ok;
 }
@@ -112,4 +84,11 @@ void Thread::Terminate()
 	state = TERMINATE;
 	psRunQueue[priority]->FindAndDequeue(this);
 	Ps::Yield();
+}
+
+void Ps::TerminateThread(unsigned handle)
+{
+	Thread* t;
+	if (t == (Thread*)h->object && t->type == THREAD)
+		t->Terminate();
 }

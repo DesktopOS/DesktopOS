@@ -15,7 +15,9 @@ void* keSyscall[] = {
 		(void*)Ob::OpenHandle,
 		(void*)Memory::AllocateVirtualPage,
 		(void*)Ob::Write,
-		(void*)Ps::Sleep
+		(void*)Ps::Sleep,
+		(void*)Ps::TerminateThread
+		(void*)Ps::GetCurrentThreadHandle
 };
 
 unsigned SystemCall(int call, unsigned* param)

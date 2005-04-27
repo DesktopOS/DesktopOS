@@ -227,18 +227,9 @@ Status Object::Close()
 
 Status Ob::Write(unsigned handle, char* text)
 {
-	ObjectHandle* h;
-	LinkedList* handles = Ps::GetCurrentProcess()->handles;
-	handles->Reset();
-	while (h = (ObjectHandle*)handles->CurrentItem())
-	{
-		if (h->handle == handle)
-		{
-			Object* o = h->object;
-			return o->Write(text);
-		}
-		handles->Next();
-	}
+	Object* o;
+	if (o == h->object)
+		return o->Write(text);
 	return INVALID_HANDLE;
 }
 
@@ -251,4 +242,18 @@ unsigned Ob::OpenHandle(char* path, int* type, bool wait)
 	Ps::GetCurrentProcess()->handles->AddItem(h);
 	*type = o->type;
 	return h->handle;
+}
+
+Object* Ob::GetObjectFromHandle(unsigned handle)
+{
+	ObjectHandle* h;
+	LinkedList* handles = Ps::GetCurrentProcess()->handles;
+	handles->Reset();
+	while (h = (ObjectHandle*)handles->CurrentItem())
+	{
+		if (h->handle == handle)
+			return h->object;
+		handles->Next();
+	}
+	return 0;
 }

@@ -10,7 +10,7 @@
 #include <desktop.h>
 using namespace Desktop;
 
-extern "C" int _start()
+int main()
 {
 	//Sleep(5000);
 	Object* c = Open("/Devices/Console");
