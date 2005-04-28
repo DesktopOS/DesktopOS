@@ -16,7 +16,6 @@ int main(Multiboot* info)
 {
 	// Get the amount of physical memory in the system from the bootloader,
 	// then set up the list of free physical and virtual pages.
-
 	mmPhysicalMemory = info->mem_upper & 0xFFFFF000;
 	mmPhysicalMemory /= 1024;
 	Memory::InitializeFreePages();
@@ -37,9 +36,9 @@ int main(Multiboot* info)
 	
 	// Setting up initial console
 	Console* console = new Console("/Devices/Console");
-	console->WriteLine("Desktop Operating System");
-	console->WriteLine("Copyright (C) 2003-2005 Andrew Harper");
-	console->WriteLine("Version 1.0 Alpha\n");
+	console->Write("Desktop Operating System\n");
+	console->Write("Copyright (C) 2003-2005 Andrew Harper\n");
+	console->Write("Version 1.0 Alpha\n\n");
 	console->Write("Loading");
 
 	// First, some interrupt handlers will be added. Then, we will load the

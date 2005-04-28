@@ -1,0 +1,31 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Alpha
+* Copyright (C) 2003-2005 Andrew Harper
+* 
+* Device object
+* Desktop Core Library
+****************************************/
+
+#include <desktop.h>
+using namespace Desktop;
+
+extern unsigned param[8];
+extern unsigned retval;
+
+Device::Device(unsigned handle)
+: Object(handle)
+{
+}
+
+Status Device::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+{
+	param[0] = handle;
+	param[1] = code;
+	param[2] = param1;
+	param[3] = param2;
+	param[4] = param3;
+	param[5] = param4;
+	SYSCALL(DEVICE_CONTROL);
+	return (Status)retval;
+}

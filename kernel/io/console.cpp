@@ -7,8 +7,7 @@
 * Desktop Core Component
 ****************************************/
 
-#include <io.h>
-#include <rtl.h>
+#include <kernel.h>
 using namespace Kernel;
 
 void Console::SetCursorPosition(unsigned short x, unsigned short y)
@@ -25,14 +24,9 @@ void Console::SetCursorPosition(unsigned short x, unsigned short y)
 	p->Write(0x03D5, second);
 }
 
-void Console::WriteChar(char chr, Color::Color color, BackColor::BackColor backColor)
+void Console::WriteChar(char chr)
 {
 	unsigned short* pChar;
-
-	if (backColor == BackColor::Default)
-		backColor = defaultBackColor;
-	if (color == Color::Default)
-		color = defaultColor;
 	
 	pChar = frameBuffer + (y * 80 + x);
 	switch (chr)
@@ -43,7 +37,7 @@ void Console::WriteChar(char chr, Color::Color color, BackColor::BackColor backC
 			break;
 		default:
 			x++;
-			*pChar = ((unsigned char)chr | color | backColor);
+			*pChar = ((unsigned char)chr | defaultColor | defaultBackColor);
 	}
 	if (x > 79)
 	{
@@ -61,12 +55,9 @@ void Console::WriteChar(char chr, Color::Color color, BackColor::BackColor backC
 	SetCursorPosition(x,y);
 }
 
-void Console::ClearScreen(BackColor::BackColor backColor)
+void Console::ClearScreen()
 {
-	if (backColor == BackColor::Default)
-		backColor = defaultBackColor;
-
-	unsigned short filler = (backColor | (unsigned short)' ');
+	unsigned short filler = (defaultBackColor | (unsigned short)' ');
 	for (int i = 0; i < 2000; i++)
 		frameBuffer[i] = filler;
 	SetCursorPosition(0, 0);
@@ -78,20 +69,21 @@ Console::Console(char* name)
 	x = 0;
 	y = 0;
 	frameBuffer = (unsigned short*)0xC00B8000;
-	defaultColor = Color::White;
-	defaultBackColor = BackColor::Black;
-	type = CONSOLE;
+	defaultColor = White;
+	defaultBackColor = (Color)(Black << 4);
 	ClearScreen();
 }
 
-void Console::SetDefaultBackColor(BackColor::BackColor backColor)
+Status Console::SetBackgroundColor(Color backColor)
 {
-	defaultBackColor = backColor;
+	defaultBackColor = (Color)(backColor << 4);
+	return OK;
 }
 
-void Console::SetDefaultColor(Color::Color color)
+Status Console::SetColor(Color color)
 {
 	defaultColor = color;
+	return OK;
 }
 
 Status Console::Write(char* text)
@@ -99,36 +91,54 @@ Status Console::Write(char* text)
 	for (int i = 0; ; i++)
 	{
 		if (text[i])
-			WriteChar(text[i], defaultColor, defaultBackColor);
+			WriteChar(text[i]);
 		else
-			return Ok;
+			return OK;
 	}
 }
 
-void Console::WriteLine(unsigned char* text, Color::Color color, BackColor::BackColor backColor)
+Status Console::WriteAtPosition(char* text, int x, int y)
 {
+	unsigned short* pChar = frameBuffer + (y * 80 + x);
 	for (int i = 0; ; i++)
 	{
 		if (text[i])
-			WriteChar(text[i], color, backColor);
-		else
 		{
-			WriteChar('\n', color, backColor);
-			return;
+			switch (text[i])
+			{
+				case '\n':
+					x = 0;
+					y++;
+					break;
+				default:
+					x++;
+					*pChar = ((unsigned char)text[i] | defaultColor | defaultBackColor);
+			}
+			if (x > 79)
+			{
+				x = 0;
+				y++;
+			}
+			if (y > 24)
+				return OK;
+			pChar = frameBuffer + (y * 80 + x);
 		}
+		else
+			return OK;
 	}
 }
 
-void Console::WriteLine(char* text, Color::Color color, BackColor::BackColor backColor)
+Status Console::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
-	for (int i = 0; ; i++)
+	switch (code)
 	{
-		if (text[i])
-			WriteChar(text[i], color, backColor);
-		else
-		{
-			WriteChar('\n', color, backColor);
-			return;
-		}
+	case CONSOLE_SET_COLOR:
+		return SetColor((Color)param1);
+	case CONSOLE_SET_BACKGROUND_COLOR:
+		return SetBackgroundColor((Color)param1);
+	case CONSOLE_WRITE_AT_POSITION:
+		return WriteAtPosition((char*)param1, (int)param2, (int)param3);
+	default:
+		return NOT_IMPLEMENTED;
 	}
 }

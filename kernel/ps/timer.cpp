@@ -32,7 +32,7 @@ Status Timer::Wait()
 {
 	AddThreadWaitForObject(this);
 	Object::Wait();
-	return Ok;
+	return OK;
 }
 
 void Timer::DecrementTimeRemaining()

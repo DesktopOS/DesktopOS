@@ -10,8 +10,10 @@
 #include <desktop.h>
 using namespace Desktop;
 
-int _start()
+//extern int main();
+
+/*extern "C" int _start()
 {
 	main();
 	GetCurrentThread()->Terminate();
-}
+}*/

@@ -410,7 +410,9 @@ isr80:
  mov es, cx
  mov fs, cx
  mov gs, cx
+ sti
  call SystemCall
+ cli
  add esp, 8
  pop ecx
  pop edx

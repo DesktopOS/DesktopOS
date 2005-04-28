@@ -63,7 +63,7 @@ Status Process::Create()
 			pageDirectory[i] = systemPagedir[i];
 		new Thread(elf->entry, this);
 	}
-	return Ok;
+	return OK;
 }
 
 void Process::GetProcessName(char* name)
@@ -85,11 +85,11 @@ bool Process::IsSystem()
 void Ps::Crash(Process* ps, char* message, unsigned param)
 {
 	Console* console = (Console*)Ob::Open("/Devices/Console");
-	console->SetDefaultColor(Color::BrightWhite);
-	console->WriteLine("\n****************************************", Color::BrightWhite);
+	console->SetColor(BrightWhite);
+	console->Write("\n****************************************\n");
 	console->Write("**  Exception in process ");
-	console->WriteLine(ps->processName);
-	console->Write("**  ----------------------------------\n** ");
+	console->Write(ps->processName);
+	console->Write("\n**  ----------------------------------\n** ");
 	console->Write(message);
 	if (param)
 	{
@@ -99,6 +99,6 @@ void Ps::Crash(Process* ps, char* message, unsigned param)
 		console->Write(buf);
 		console->Write(")");
 	}
-	console->WriteLine("\n****************************************\n\n", Color::BrightWhite);
+	console->Write("\n****************************************\n\n\n");
 	GetCurrentThread()->Terminate();
 }

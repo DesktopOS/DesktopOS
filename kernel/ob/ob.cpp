@@ -160,7 +160,7 @@ Status Object::Create()
 	{
 		Runtime::CopyString(name, "/");
 		id = obNextId++;
-		return Ok;
+		return OK;
 	}
 	else
 	{
@@ -171,11 +171,11 @@ Status Object::Create()
 				dir->AddChild(this);
 				Runtime::CopyString(name, buf);
 				id = obNextId++;
-				return Ok;
+				return OK;
 			}
 		}
 	}
-	return Ok;
+	return OK;
 }
 
 Status Object::Wait()
@@ -187,13 +187,13 @@ Status Object::Wait()
 		psRunQueue[thread->priority]->FindAndDequeue(thread);
 		Ps::Yield();
 	}
-	return Ok;
+	return OK;
 }
 
 Status Object::SetName(char* path)
 {
 	Runtime::CopyString(name, path);
-	return Ok;
+	return OK;
 }
 
 unsigned Object::GetID()
@@ -206,7 +206,7 @@ Status Ob::Delete(Object* obj)
 	if (obj->GetChild())
 		return DIRECTORY_NOT_EMPTY;
 	delete obj;
-	return Ok;
+	return OK;
 }
 
 Status Object::Read(char* output)
@@ -222,13 +222,13 @@ Status Object::Write(char* output)
 
 Status Object::Close()
 {
-	return Ok;
+	return OK;
 }
 
 Status Ob::Write(unsigned handle, char* text)
 {
 	Object* o;
-	if (o == h->object)
+	if (o = GetObjectFromHandle(handle))
 		return o->Write(text);
 	return INVALID_HANDLE;
 }

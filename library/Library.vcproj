@@ -116,7 +116,16 @@
 				RelativePath=".\desktop\desktop.cpp">
 			</File>
 			<File
+				RelativePath=".\desktop\device.cpp">
+			</File>
+			<File
 				RelativePath=".\desktop\malloc.cpp">
+			</File>
+			<File
+				RelativePath=".\desktop\start.cpp">
+			</File>
+			<File
+				RelativePath=".\desktop\thread.cpp">
 			</File>
 		</Filter>
 		<Filter

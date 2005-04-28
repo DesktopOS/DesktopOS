@@ -10,15 +10,10 @@
 #include <desktop.h>
 using namespace Desktop;
 
-int main()
+extern "C" int _start()
 {
-	unsigned short* p = (unsigned short*)0xC00B8000;
-	*p = 3;
 	Object* c = Open("/Devices/Console");
-	//while (true)
-	//{
-		c->Write("*");
-		while (1);
-	//	Sleep(100);
-	//}
+	c->Write("FileSystem/Desktop/System32> ");
+	c->Write("\n\nThis shell does not yet do anything. Watch the pretty lights instead.");
+	GetCurrentThread()->Terminate();
 }

@@ -17,9 +17,9 @@ void Kernel::Panic(char* message, unsigned param)
 {
 	IoDisableInterrupts();
 	Console* console = (Console*)Ob::Open("/Devices/Console");
-	console->SetDefaultColor(Color::BrightWhite);
-	console->SetDefaultBackColor(BackColor::Blue);
-	console->ClearScreen(BackColor::Blue);
+	console->SetColor(BrightWhite);
+	console->SetBackgroundColor(Blue);
+	console->ClearScreen();
 	
 	console->Write("Kernel Panic: ");
 	console->Write(message);
@@ -31,7 +31,7 @@ void Kernel::Panic(char* message, unsigned param)
 		console->Write(buf);
 		console->Write(")");
 	}
-	console->WriteLine("");
+	console->Write("\n");
 	Registers reg;
 	GetRegisters(&reg);
 	unsigned stack;
@@ -47,9 +47,9 @@ void Kernel::Panic(char* message, unsigned param)
 	console->Write(buf);
 	console->Write("      edx: ");
 	Runtime::ToString(reg.edx, buf, 16, 8);
-	console->WriteLine(buf);
+	console->Write(buf);
 
-	console->Write("esi: ");
+	console->Write("\nesi: ");
 	Runtime::ToString(reg.esi, buf, 16, 8);
 	console->Write(buf);
 	console->Write("      edi: ");
@@ -60,9 +60,9 @@ void Kernel::Panic(char* message, unsigned param)
 	console->Write(buf);
 	console->Write("      ebp: ");
 	Runtime::ToString(reg.ebp, buf, 16, 8);
-	console->WriteLine(buf);
+	console->Write(buf);
 
-	console->Write("eip: ");
+	console->Write("\neip: ");
 	Runtime::ToString(0, buf, 16, 8);
 	console->Write(buf);
 	console->Write("      cr0: ");
@@ -73,9 +73,9 @@ void Kernel::Panic(char* message, unsigned param)
 	console->Write(buf);
 	console->Write("      cr3: ");
 	Runtime::ToString(reg.cr3, buf, 16, 8);
-	console->WriteLine(buf);
+	console->Write(buf);
 	
-	console->Write(" cs: ");
+	console->Write("\n cs: ");
 	Runtime::ToString(reg.cs, buf, 16, 4);
 	console->Write(buf);
 	console->Write("           ds: ");
@@ -86,18 +86,18 @@ void Kernel::Panic(char* message, unsigned param)
 	console->Write(buf);
 	console->Write("           fs: ");
 	Runtime::ToString(reg.fs, buf, 16, 4);
-	console->WriteLine(buf);
+	console->Write(buf);
 
-	console->Write(" gs: ");
+	console->Write("\n gs: ");
 	Runtime::ToString(reg.ss, buf, 16, 4);
 	console->Write(buf);
 	console->Write("           ss: ");
 	Runtime::ToString(reg.ss, buf, 16, 4);
-	console->WriteLine(buf);
+	console->Write(buf);
 	
-	//if (reg.esp < reg.ebp)
+	if (reg.esp < reg.ebp)
 	{
-		console->WriteLine("\n\nStack backtrace:");
+		console->Write("\n\nStack backtrace:\n");
 		for (int i=0; i<5; i++)
 		{
 			//if (reg.esp >= reg.ebp)
@@ -109,9 +109,9 @@ void Kernel::Panic(char* message, unsigned param)
 		}
 	}
 	
-	console->WriteLine("\n\nThe operating system has been halted to prevent any damage to your data. Please reboot your computer.\n");
-	console->WriteLine("\nDesktop Operating System, Version 1.0.0 Alpha");
-	console->WriteLine("Copyright (C) 2003-2005 Andrew Harper. All rights reserved.");
+	console->Write("\n\n\nThe operating system has been halted to prevent any damage to your data. Please reboot your computer.\n\n");
+	console->Write("\nDesktop Operating System, Version 1.0.0 Alpha\n");
+	console->Write("Copyright (C) 2003-2005 Andrew Harper. All rights reserved.");
 	while (true)
 		__asm__ __volatile__ ("hlt");
 }

@@ -23,3 +23,9 @@ void Thread::Terminate()
 	param[0] = handle;
 	SYSCALL(THREAD_TERMINATE);
 }
+
+Thread* Desktop::GetCurrentThread()
+{
+	SYSCALL(PS_GETCURRENTTHREAD);
+	return new Thread(retval);
+}

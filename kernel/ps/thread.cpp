@@ -62,21 +62,21 @@ Status Thread::Create()
 						"mov %%eax, %%esp\n"
 						"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(StartThread) :"eax","ebx");
 	psRunQueue[priority]->Enqueue(this);
-	return Ok;
+	return OK;
 }
 
 Status Thread::Suspend()
 {
 	state = SUSPEND;
 	psRunQueue[priority]->FindAndDequeue(this);
-	return Ok;
+	return OK;
 }
 
 Status Thread::Resume()
 {
 	state = SLEEP;
 	psRunQueue[priority]->Enqueue(this);
-	return Ok;
+	return OK;
 }
 
 void Thread::Terminate()
@@ -89,6 +89,13 @@ void Thread::Terminate()
 void Ps::TerminateThread(unsigned handle)
 {
 	Thread* t;
-	if (t == (Thread*)h->object && t->type == THREAD)
+	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
 		t->Terminate();
+}
+
+unsigned Ps::GetCurrentThreadHandle()
+{
+	ObjectHandle* h = new ObjectHandle(GetCurrentThread());
+	GetCurrentProcess()->handles->AddItem(h);
+	return h->handle;
 }

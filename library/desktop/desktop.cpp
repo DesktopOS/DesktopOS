@@ -7,8 +7,6 @@
 * Desktop Core Library
 ****************************************/
 
-#define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%ebx; int $80; mov %%eax, %0":"=r"(retval):"r"(a),"r"(param):"eax","ebx");
-
 #include <desktop.h>
 using namespace Desktop;
 
@@ -21,22 +19,23 @@ Object* Desktop::Open(char* path, bool wait)
 {
 	int type;
 	Object* ob;
+	unsigned handle;
 	param[0] = (unsigned)path;
 	param[1] = (unsigned)&type;
 	param[2] = (unsigned)wait;
 	SYSCALL(OB_OPEN);
+	handle = retval;
 	switch (type)
 	{
+	case DEVICE:
+		return new Device(handle);
 	default:
-		ob = new Object(retval);
-		return ob;
+		return new Object(handle);
 	}
 }
 
 Object::Object(unsigned handle)
 {
-	if (handle == 8192)
-		handle = 0;
 	this->handle = handle;
 }
 

@@ -99,10 +99,10 @@ unsigned ScheduleThread(unsigned stack)
 			else
 				psCurrentProcess = (Process*)thread->parent;
 			thread->state = RUN;
-			if (psCurrentProcess->IsSystem())
+			/*if (psCurrentProcess->IsSystem())
 				tss->esp0 = thread->kernelStack + 60;
-			else
-				tss->esp0 = thread->kernelStackTop; //+ 68;
+			else*/
+				tss->esp0 = thread->kernelStackTop; // + 68;
 			psRunQueue[i]->Enqueue(thread);
 			return thread->kernelStack;
 		}
@@ -116,7 +116,7 @@ void Ps::InitializeScheduler()
 	psQuantum = 1;
 	psCurrentThread = 0;
 	psCurrentProcess = 0;
-	psNextHandle = 0;
+	psNextHandle = 1;
 	for (int i=0; i<32; i++)
 		psRunQueue[i] = new Queue();
 	tss = (TSS*)0xC0111000;

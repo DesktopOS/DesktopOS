@@ -172,6 +172,8 @@ namespace Kernel
 		void Sleep(unsigned);
 		Process* GetCurrentProcess();
 		void Crash(Process*, char*, unsigned param=0);
+		unsigned GetCurrentThreadHandle();
+		void TerminateThread(unsigned handle);
 	}
 }
 
