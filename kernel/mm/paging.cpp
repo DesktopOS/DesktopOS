@@ -3,7 +3,7 @@
 * Version 1.0 Alpha
 * Copyright (C) 2003-2005 Andrew Harper
 * 
-* Paging support
+* Virtual memory routines
 * Desktop Core Component
 ****************************************/
 
@@ -11,15 +11,23 @@
 using namespace Kernel;
 using namespace Kernel::Memory;
 
-unsigned mmFreeLargePages[32];
-unsigned mmNumFreeLargePages;
-unsigned* mmFreePages[1024];
-unsigned mmNumFreePages;
-int mmPhysicalMemory;
-
 extern "C" void* malloc(unsigned long n);
 extern "C" void free(void* p);
 
+/**
+ * Handles the pagefault interrupt. If the fault is due to a memory access
+ * violation in the kernel, this will panic the operating system. If there is
+ * an access violation in a usermode program, the process fault handler is
+ * called to handle it. If there is a fault because of a usermode application
+ * attempting to access a valid kernel page that is not present in its page
+ * directory, it is mapped in.
+ *
+ * Parameters:
+ *	error - error code passed by the processor
+ *	address - memory address that was being accessed
+ *
+ * Operates with interrupts disabled.
+ */
 void PageFault(unsigned error, unsigned address)
 {
 	if ((error & 1) == 0 && Kernel::Ps::GetCurrentProcess())
@@ -51,49 +59,10 @@ void PageFault(unsigned error, unsigned address)
 	}
 }
 
-void Kernel::Memory::InitializeFreePages()
-{
-	mmNumFreeLargePages = 0;
-	mmNumFreePages = 0;
-	unsigned entry = 0;
-	for (int i=0; i<=mmPhysicalMemory/32; i++)
-		mmFreeLargePages[i] = 0;
-	for (int i=1; i<mmPhysicalMemory/4; i++)
-		mmFreeLargePages[i/32] |= Runtime::Power(2, i%32);
-}
-
-unsigned* Kernel::Memory::AllocateLargePhysicalPage(int pages)
-{
-	if (pages > 1)
-		Panic("Contiguous physical memory allocations of over 4MB not currently supported");
-	for (int i=0; i<=mmPhysicalMemory/32; i++)
-	{
-		if (mmFreeLargePages[i])
-		{
-			for (int n=0; n<32; n++)
-			{
-				if (mmFreeLargePages[i] & Runtime::Power(2, n))
-				{
-					mmFreeLargePages[i] ^= Runtime::Power(2, n);
-					return (unsigned*)((i*32+n)*0x400000);
-				}
-			}
-		}
-	}
-	Panic("Out of physical memory");
-}
-
-unsigned* Kernel::Memory::AllocatePhysicalPage(int pages)
-{
-	if (!mmNumFreePages)
-	{
-		unsigned* page = AllocateLargePhysicalPage();
-		for (int i=0; i<1024; i++)
-			mmFreePages[mmNumFreePages++] = page + (i*1024);
-	}
-	return (unsigned*)mmFreePages[--mmNumFreePages];
-}
-
+/**
+ * Initializes the system page directory. Sets all entries to "not present"
+ * except for the space at 0xC0000000, which is mapped to physical address 0.
+ */
 void Kernel::Memory::InitializePageTables()
 {
 	unsigned* ptr = (unsigned*)0xC0110000;
@@ -104,6 +73,19 @@ void Kernel::Memory::InitializePageTables()
 	__asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");
 }
 
+/**
+ * Allocates a large 4MB virtual page, backed by a large physical page. This is
+ * used for kernel memory allocations.
+ *
+ * Parameters:
+ *	pages - number of pages to allocate
+ *	rw - access control; specifies whether the page is read-only or read/write
+ *
+ * Returns a pointer to the beginning of the virtual memory block. Returns 0 if
+ * the memory could not be allocated.
+ *
+ * TODO: Allocations > 1 page
+ */
 unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
 {
 	if (!pages)
@@ -123,9 +105,22 @@ unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
             return (unsigned*)(4194304*i);
 		}
 	}
-	Panic("Out of virtual memory");
+	return 0;
 }
 
+/**
+ * Allocates a 4KB virtual page, backed by a physical page. This is used for
+ * usermode memory allocations.
+ *
+ * Parameters:
+ *	pages - number of pages to allocate
+ *	rw - access control; specifies whether the page is read-only or read/write
+ *
+ * Returns a pointer to the beginning of the virtual memory block. Returns 0 if
+ * the memory could not be allocated.
+ *
+ * TODO: Allocations > 1 page
+ */
 unsigned* Kernel::Memory::AllocateVirtualPage(int pages, Access rw)
 {
 	if (!pages)
@@ -178,10 +173,24 @@ unsigned* Kernel::Memory::AllocateVirtualPage(int pages, Access rw)
 			}
 		}
 	}
-	Panic("Out of virtual memory");
+	return 0;
 }
 
-bool Kernel::Memory::AllocateVirtualPageAtAddress(unsigned address, int pages, Access rw)
+/**
+ * Allocates a series of virtual pages, starting at a specific address. Works
+ * even if some of the pages in the range were previously mapped.
+ *
+ * Parameters:
+ *	address - starting address
+ *	pages - number of pages to allocate
+ *	rw - specifies whether the pages are read/write or read-only
+ *
+ * Returns the status of the allocation, which can be:
+ *	OK - successful allocation
+ *
+ * TODO: Handle other page value possibilities and return codes
+ */
+Status Kernel::Memory::AllocateVirtualPageAtAddress(unsigned address, int pages, Access rw)
 {
 	unsigned* ptr = Ps::GetCurrentProcess()->pageDirectory;
 	unsigned pt;
@@ -216,7 +225,7 @@ bool Kernel::Memory::AllocateVirtualPageAtAddress(unsigned address, int pages, A
 		}
 	}
 	__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
-	return true;
+	return OK;
 }
 
 void* Kernel::Memory::VirtualToPhysical(void* address)

@@ -10,8 +10,9 @@
 #ifndef MM_H_131A37A
 #define MM_H_131A37A
 
-#include <stddef.h>
+#include <const.h>
 
+typedef unsigned size_t;
 extern "C" void PageFault(unsigned error, unsigned);
 void* operator new(size_t size);
 void operator delete(void* p);
@@ -48,7 +49,7 @@ namespace Kernel
 		unsigned* AllocateLargePhysicalPage(int pages = 1);
 		unsigned* AllocateLargeVirtualPage(int pages = 1, Access rw = ReadWrite);
 		unsigned* AllocateVirtualPage(int pages = 1, Access rw = ReadWrite);
-		bool AllocateVirtualPageAtAddress(unsigned address, int pages = 1, Access rw = ReadWrite);
+		Status AllocateVirtualPageAtAddress(unsigned address, int pages = 1, Access rw = ReadWrite);
 		void* Allocate(unsigned long size);
 		void Free(void*);
 		void Copy(void* src, void* dest, unsigned size);

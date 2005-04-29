@@ -12,6 +12,20 @@ using namespace Kernel;
 
 extern int mmPhysicalMemory;
 
+/**
+ * Main startup code for Desktop OS. Initializes the memory manager, object
+ * manager, interrupts, and scheduler. In addition, it creates the console and
+ * port objects, and sets the timer frequency.
+ *
+ * Parameters:
+ *	info - pointer to the multiboot information structure passed by the
+ *		bootloader. Contains important information such as amount of physical
+ *		memory present.
+ *
+ * Technically returns an error code, but this function never returns. It sits
+ * in an idle loop until the scheduler switches to the system initialization
+ * thread.
+ */
 int main(Multiboot* info)
 {
 	// Get the amount of physical memory in the system from the bootloader,
