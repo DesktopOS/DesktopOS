@@ -27,6 +27,7 @@ namespace Desktop
 	{
 	public:
 		Object(unsigned);
+		Object();
 		Status Write(char* text);
 
 		unsigned handle;
@@ -36,6 +37,7 @@ namespace Desktop
 	{
 	public:
 		Thread(unsigned);
+		Thread(void(*address)(), Priority = MEDIUM);
 		void Terminate();
 	};
 

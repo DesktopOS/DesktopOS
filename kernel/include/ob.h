@@ -47,6 +47,7 @@ namespace Kernel
 		Status Delete(Object*);
 		Status Write(unsigned handle, char* text);
 		Object* GetObjectFromHandle(unsigned handle);
+		unsigned Create(int type, unsigned param1, unsigned param2);
 	}
 }
 

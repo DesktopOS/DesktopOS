@@ -257,3 +257,15 @@ Object* Ob::GetObjectFromHandle(unsigned handle)
 	}
 	return 0;
 }
+
+unsigned Ob::Create(int type, unsigned param1, unsigned param2)
+{
+	ObjectHandle* h;
+	switch (type)
+	{
+	case THREAD:
+		h = new ObjectHandle(new Thread((void(*)())param1, Ps::GetCurrentProcess(), (Ps::Priority)param2));
+	}
+	Ps::GetCurrentProcess()->handles->AddItem(h);
+	return h->handle;
+}

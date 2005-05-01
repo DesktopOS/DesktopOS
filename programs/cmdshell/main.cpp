@@ -10,10 +10,23 @@
 #include <desktop.h>
 using namespace Desktop;
 
+Object* c;
+void ThreadTest();
+
 extern "C" int _start()
 {
-	Object* c = Open("/Devices/Console");
+	c = Open("/Devices/Console");
+	new Thread(&ThreadTest);
 	c->Write("FileSystem/Desktop/System32> ");
 	c->Write("\n\nThis shell does not yet do anything. Watch the pretty lights instead.");
 	GetCurrentThread()->Terminate();
+}
+
+void ThreadTest()
+{
+	while (1)
+	{
+		c->Write("%");
+		Sleep(200);
+	}
 }

@@ -18,6 +18,15 @@ Thread::Thread(unsigned handle)
 {
 }
 
+Thread::Thread(void (*address)(), Priority priority)
+{
+	param[0] = THREAD;
+	param[1] = (unsigned)address;
+	param[2] = priority;
+	SYSCALL(OB_CREATE);
+	handle = retval;
+}
+
 void Thread::Terminate()
 {
 	param[0] = handle;

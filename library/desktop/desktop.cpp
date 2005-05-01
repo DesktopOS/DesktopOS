@@ -34,6 +34,10 @@ Object* Desktop::Open(char* path, bool wait)
 	}
 }
 
+Object::Object()
+{
+}
+
 Object::Object(unsigned handle)
 {
 	this->handle = handle;

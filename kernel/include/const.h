@@ -34,7 +34,8 @@ namespace Kernel
 		PS_SLEEP = 4,
 		THREAD_TERMINATE = 5,
 		PS_GETCURRENTTHREAD = 6,
-		DEVICE_CONTROL = 7
+		DEVICE_CONTROL = 7,
+		OB_CREATE = 8
 	};
 
 	enum ObjectType
