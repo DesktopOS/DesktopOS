@@ -12,10 +12,10 @@ using namespace Kernel;
 
 void Kernel::SystemInit()
 {
-	Console* console = (Console*)Ob::Open("/Devices/Console");
+	Object* console = Ob::Open("/Devices/Console");
 	Floppy* flp = new Floppy("/Devices/Floppy");
 	Fat12* fs = new Fat12("/FileSystem", flp);
 	console->Write(".\n\n");
-	new Process("/FileSystem/Desktop/System32/CmdShell");
-	new Process("/FileSystem/Desktop/System32/Lights");
+	Io::AddDriver(&Keyboard::InitializeDriver);
+	new Process("/FileSystem/Desktop/System/Init");
 }

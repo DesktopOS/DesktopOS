@@ -168,9 +168,6 @@ void Ps::StartUserThread()
 							"mov %%eax, %%gs\n"
 							"iret\n"
 							: :"r"(psCurrentThread->stack),"r"(psCurrentThread->start));
-	//ScheduleNext(
-	/*psCurrentThread->start();
-	EndThread();*/
 }
 
 int Ps::EndThread()
@@ -201,17 +198,13 @@ void Ps::Yield()
 	__asm__ __volatile__ ("int $81");
 }
 
-void Ps::AddThreadWaitForObject(Object* obj)
-{
-	psCurrentThread->objectWaits->AddItem(obj);
-}
-
-/*void Ps::RemoveThreadWaitForObject(Object* obj)
+void Ps::RemoveThreadWaitForObject(Object* obj)
 {
 	TreeIterator* processes = new TreeIterator(Ob::Open("/Processes"));
 	TreeIterator* threads = new TreeIterator(0);
 	Process* p;
 	Thread* t;
+	Object* wait;
 
 	while (p = (Process*)processes->GetNextChild())
 	{
@@ -223,16 +216,20 @@ void Ps::AddThreadWaitForObject(Object* obj)
 				t->objectWaits->Reset();
 				while (wait = (Object*)t->objectWaits->CurrentItem())
 				{
-					if (wait == timer)
+					if (wait == obj)
 					{
-						thread->objectWaits->RemoveItem();
-						thread->objectWaits->Reset();
-						if (!thread->objectWaits->CurrentItem())
+						t->objectWaits->RemoveItem();
+						t->objectWaits->Reset();
+						if (!t->objectWaits->CurrentItem())
 						{
-							thread->state = SLEEP;
-							psRunQueue[thread->priority]->Enqueue(thread);
-							break;
+							t->state = SLEEP;
+							psRunQueue[t->priority]->Enqueue(t);
 						}
+						break;
 					}
-					thread->objectWaits->Next();
-					*/
+					t->objectWaits->Next();
+				}
+			}
+		}
+	}
+}

@@ -262,10 +262,11 @@ irq0:
  mov    eax, 0x20
  out    0x20, al
  popall
- 
+
+[extern KeyboardInterruptHandler]
 irq1:
  pushall
- call isr_keyboard
+ call KeyboardInterruptHandler
  
  mov    eax, 0x20
  out    0x20, al

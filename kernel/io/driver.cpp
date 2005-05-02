@@ -31,3 +31,8 @@ Status Io::Control(unsigned handle, int code, unsigned param1, unsigned param2, 
 	else
 		return INVALID_HANDLE;
 }
+
+Status Io::AddDriver(void(*address)())
+{
+	address();
+}

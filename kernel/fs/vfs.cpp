@@ -26,13 +26,6 @@ Fat12::Fat12(char* name, Floppy* device)
 	FirstRootDirSecNum = *ResvdSecCnt + (*NumFATs * *FATSz);
 }
 
-void Kernel::PrintSector(unsigned char* sect)
-{
-	Console* c = (Console*)Ob::Open("/Devices/Console");
-	for (int i=0; i<512; i++)
-		c->WriteChar(sect[i]);
-}
-
 Object* Fat12::Query(char* path)
 {
 	char ch;

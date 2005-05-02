@@ -1,0 +1,29 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Alpha
+* Copyright (C) 2003-2005 Andrew Harper
+* 
+* Timer object
+* Desktop Core Library
+****************************************/
+
+#include <desktop.h>
+using namespace Desktop;
+
+extern unsigned param[8];
+extern unsigned retval;
+
+Timer::Timer(unsigned handle)
+: Object(handle)
+{
+}
+
+Timer::Timer(char* name, unsigned time, bool wait)
+{
+	param[0] = TIMER;
+	param[1] = (unsigned)name;
+	param[2] = time;
+	param[3] = wait;
+	SYSCALL(OB_CREATE);
+	handle = retval;
+}

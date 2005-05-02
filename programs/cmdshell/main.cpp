@@ -10,23 +10,39 @@
 #include <desktop.h>
 using namespace Desktop;
 
-Object* c;
-void ThreadTest();
-
 extern "C" int _start()
 {
-	c = Open("/Devices/Console");
-	new Thread(&ThreadTest);
-	c->Write("FileSystem/Desktop/System32> ");
-	c->Write("\n\nThis shell does not yet do anything. Watch the pretty lights instead.");
-	GetCurrentThread()->Terminate();
-}
+	Device* c = (Device*)Open("/Devices/Console");
+	Object* k = Open("/Devices/Keyboard");
+	char buf[256];
 
-void ThreadTest()
-{
-	while (1)
+	while (true)
 	{
-		c->Write("%");
-		Sleep(200);
+		GetCurrentDirectory()->GetName(buf);
+		c->Write(buf);
+		c->Write(">");
+		k->Read(buf);
+		if (buf[0] == 'c' && buf[1] == 'd')
+		{
+			if (ChangeDirectory(buf+3) == FILE_NOT_FOUND)
+				c->Write("The specified directory could not be found.\n\n");
+		}
+		else if (CompareString("clear", buf))
+		{
+			c->Control(CONSOLE_SET_COLOR, White);
+			c->Control(CONSOLE_SET_BACKGROUND_COLOR, Black);
+			c->Control(CONSOLE_CLEAR_SCREEN);
+		}
+		else if (CompareString("exit", buf))
+		{
+			c->Write("Desktop is shutting down...");
+			GetCurrentProcess()->Terminate();
+		}
+		else if (buf[0] != 0)
+		{
+			Object* p = new Process(buf);
+			if (p->GetStatus() != OK)
+				c->Write("The specified program could not be found.\n\n");
+		}
 	}
 }

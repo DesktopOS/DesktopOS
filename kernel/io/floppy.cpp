@@ -269,7 +269,7 @@ void Floppy::DMAtransfer(int channel, long physaddr, int length, bool read)
 	offset = physaddr & 0xffff;
 	length -= 1;
 
-	IoDisableInterrupts();
+	Io::DisableInterrupts();
 	p->Write(0x0a, channel | 4);
 	p->Write(0x0c, 0);
 	p->Write(0x0b, (read ? 0x48 : 0x44) + channel);
@@ -279,5 +279,5 @@ void Floppy::DMAtransfer(int channel, long physaddr, int length, bool read)
 	p->Write(dmainfo[channel].length, length & 0xff);
 	p->Write(dmainfo[channel].length, length >> 8);
 	p->Write(0x0a, channel);
-	IoEnableInterrupts();
+	Io::EnableInterrupts();
 }

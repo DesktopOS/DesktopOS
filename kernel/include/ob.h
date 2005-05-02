@@ -20,18 +20,21 @@ namespace Kernel
 	public:
 		Object();
 		Object(char*);
-		Status Create();
-		Status Wait();
-		char* GetName();
-		Status SetName(char*);
-		unsigned GetID();
-		virtual Object* Query(char*);
-		virtual Status Write(char*);
-		Status Read(char*);
 		Status Close();
+		Status Create();
+		Status Delete();
+		unsigned GetID();
+		char* GetName();
+		virtual Object* Query(char*);
+		virtual Status Read(char*);
+		Status SetName(char*);
+		Status Wait();
+		virtual Status Write(char*);
 	
 		unsigned id;
 		char name[256];
+		unsigned refs;
+		Status status;
 		ObjectType type;
 		bool wait;
 	};
@@ -39,15 +42,20 @@ namespace Kernel
 	namespace Ob
 	{
 		Object* ChangeDirectory(char* path);
-		Object* ParsePath(char* name, char* buffer, bool query = false);
+		unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3);
+		Status Delete(Object*);
+		Object* GetCurrentDirectory();
+		unsigned GetCurrentDirectoryHandle();
+		void GetNameFromHandle(unsigned handle, char* buffer);
+		Object* GetObjectFromHandle(unsigned handle);
+		Status GetStatus(unsigned handle);
 		void Initialize();
-		Object* Search(char* name, Object* dir = 0);
 		Object* Open(char*, bool wait=true);
 		unsigned OpenHandle(char*, int* type, bool wait=true);
-		Status Delete(Object*);
+		Object* ParsePath(char* name, char* buffer, bool query = false);
+		Status Read(unsigned handle, char* buffer);
+		Object* Search(char* name, Object* dir = 0);
 		Status Write(unsigned handle, char* text);
-		Object* GetObjectFromHandle(unsigned handle);
-		unsigned Create(int type, unsigned param1, unsigned param2);
 	}
 }
 

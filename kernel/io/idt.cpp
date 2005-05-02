@@ -11,30 +11,28 @@
 #include <ob.h>
 #include <io.h>
 using namespace Kernel;
+using namespace Kernel::Io;
 
-InterruptRequest Interrupts::request[256];
-InterruptTable Interrupts::table;
+InterruptRequest request[256];
+InterruptTable table;
 
-void Interrupts::LoadInterruptTable()
+void Io::LoadInterruptTable()
 {
 	table.limit = 0x7FF;
 	table.base = request;
 
 	InterruptTable* tablePtr = &table;
 
-	asm volatile("LIDT (%0) ": :"p" (tablePtr));
+	asm volatile("lidt (%0) ": :"p" (tablePtr));
 }
 
-Interrupts::Interrupts()
+void Io::InitializeInterrupts()
 {
 	for (int i = 0; i < 256; i++)
 	{
 		AddInterrupt(i, &isr, Ring0);
 	}
-}
 
-void Interrupts::InitPIC()
-{
 	Port* p = (Port*)Ob::Open("/Devices/Port");
 
     p->Write(0x20, 0x11);
@@ -56,7 +54,7 @@ void Interrupts::InitPIC()
     p->Wait();
 }
 
-void Interrupts::AddInterrupt(int number, void(*handler)(), Ring ring)
+void Io::AddInterrupt(int number, void(*handler)(), Ring ring)
 {
 	unsigned short selector = 0x08;
 	unsigned short settings = ring;
@@ -70,12 +68,12 @@ void Interrupts::AddInterrupt(int number, void(*handler)(), Ring ring)
 	request[number].high_offset = (offset >> 16);
 }
 
-void Kernel::IoEnableInterrupts()
+void Io::EnableInterrupts()
 {
 	asm("sti");
 }
 
-void Kernel::IoDisableInterrupts()
+void Io::DisableInterrupts()
 {
 	asm("cli");
 }

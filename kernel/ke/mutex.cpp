@@ -19,7 +19,7 @@ Mutex::Mutex(char* name)
 Status Mutex::Wait()
 {
 	Object::Create();
-	return WaitForObject;
+	return WAIT_FOR_OBJECT;
 }
 
 Status Mutex::Close()

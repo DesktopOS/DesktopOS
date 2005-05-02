@@ -82,48 +82,15 @@ namespace Kernel
 {
 	typedef struct
 	{
-		unsigned short low_offset;
-		unsigned short selector;
-		unsigned short settings;
-		unsigned short high_offset;
-	} __attribute__ ((packed)) InterruptRequest;
-
-	typedef struct
-	{
-		unsigned short limit;
-		InterruptRequest *base;
-	} __attribute__ ((packed)) InterruptTable;
-
-	typedef struct
-	{
 		unsigned eax, ebx, ecx, edx, esp, ebp, esi, edi;
 		unsigned cr0, cr2, cr3;
 		unsigned short cs, ds, es, fs, gs, ss;
 	} Registers;
 
-	enum Ring
-	{
-		Ring0 = 0x8E00, Ring3 = 0xEE00, NotPresent = 0xE00
-	};
-
 	void IdleLoop();
-	void IoEnableInterrupts();
-	void IoDisableInterrupts();
 	void Reboot();
 	void GetRegisters(Registers*);
 	void SystemInit();
-
-	class Interrupts
-	{
-	public:
-		Interrupts();
-		void AddInterrupt(int number, void (*handler)(), Ring ring);
-		void LoadInterruptTable();
-		void InitPIC();
-	private:
-		static InterruptTable table;
-		static InterruptRequest request[256];
-	};
 
 	class Mutex : public Object
 	{

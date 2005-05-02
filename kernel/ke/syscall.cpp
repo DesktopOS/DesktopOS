@@ -18,7 +18,16 @@ void* keSyscall[] = {
 		(void*)Ps::Sleep,
 		(void*)Ps::TerminateThread,
 		(void*)Ps::GetCurrentThreadHandle,
-		(void*)Io::Control
+		(void*)Io::Control,
+		(void*)Ob::Create,
+		(void*)Ob::Read,
+		(void*)Ob::GetCurrentDirectoryHandle,
+		(void*)Ob::ChangeDirectory,
+		(void*)Ob::GetNameFromHandle,
+		(void*)Reboot,
+		(void*)Ps::TerminateProcess,
+		(void*)Ps::GetCurrentProcessHandle,
+		(void*)Ob::GetStatus
 };
 
 unsigned SystemCall(int call, unsigned* param)

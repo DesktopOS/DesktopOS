@@ -35,6 +35,22 @@ void Console::WriteChar(char chr)
 			x = 0;
 			y++;
 			break;
+		case 8:
+			if (x == 0)
+			{
+				if (y > 0)
+				{
+					y--;
+					x = 79;
+					*(pChar-1) = ((unsigned char)' ' | defaultColor | defaultBackColor);
+				}
+			}
+			else
+			{
+				x--;
+				*(pChar-1) = ((unsigned char)' ' | defaultColor | defaultBackColor);
+			}
+			break;
 		default:
 			x++;
 			*pChar = ((unsigned char)chr | defaultColor | defaultBackColor);
@@ -138,6 +154,9 @@ Status Console::Control(int code, unsigned param1, unsigned param2, unsigned par
 		return SetBackgroundColor((Color)param1);
 	case CONSOLE_WRITE_AT_POSITION:
 		return WriteAtPosition((char*)param1, (int)param2, (int)param3);
+	case CONSOLE_CLEAR_SCREEN:
+		ClearScreen();
+		return OK;
 	default:
 		return NOT_IMPLEMENTED;
 	}

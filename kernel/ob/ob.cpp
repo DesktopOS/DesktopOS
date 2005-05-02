@@ -11,7 +11,7 @@
 using namespace Kernel;
 using namespace Kernel::Ob;
 
-Object *obRoot, *obCurrentDirectory;
+Object *obRoot;
 unsigned obNextId;
 extern Queue* psRunQueue[32];
 
@@ -19,16 +19,16 @@ void Ob::Initialize()
 {
 	obNextId = 0;
 	obRoot = new Object("/");
-	obCurrentDirectory = obRoot;
 }
 
 Object::Object(char* path)
 {
 	id = 0;
+	refs = 0;
 	Runtime::CopyString(name, path);
 	type = OBJECT;
 	wait = false;
-	Create();
+	status = Create();
 }
 
 Object* Ob::ParsePath(char* name, char* buffer, bool query)
@@ -44,7 +44,10 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 	}
 	else
 	{
-		current = obCurrentDirectory;
+		if (Ps::GetCurrentProcess())
+			current = Ps::GetCurrentProcess()->currentDir;
+		else
+			current = obRoot;
 		i = 0;
 	}
 
@@ -85,7 +88,12 @@ Object* Ob::Search(char* name, Object* dir)
 {
 	Object* obj;
 	if (!dir)
-		dir = obCurrentDirectory;
+	{
+		if (Ps::GetCurrentProcess())
+			dir = Ps::GetCurrentProcess()->currentDir;
+		else
+			dir = obRoot;
+	}
 	TreeIterator d(dir);
 	while (obj = (Object*)d.GetNextChild())
 	{
@@ -98,6 +106,7 @@ Object* Ob::Search(char* name, Object* dir)
 Object::Object()
 {
 	id = 0;
+	refs = 0;
 	name[0] = 0;
 	wait = false;
 }
@@ -139,7 +148,7 @@ Object* Ob::ChangeDirectory(char* path)
 	{
 		if (obj = Search(name, dir))
 		{
-			obCurrentDirectory = obj;
+			Ps::GetCurrentProcess()->currentDir = obj;
 			return obj;
 		}
 	}
@@ -183,6 +192,7 @@ Status Object::Wait()
 	if (wait)
 	{
 		Thread* thread = Ps::GetCurrentThread();
+		thread->objectWaits->AddItem(this);
 		thread->state = Ps::WAIT;
 		psRunQueue[thread->priority]->FindAndDequeue(thread);
 		Ps::Yield();
@@ -205,6 +215,7 @@ Status Ob::Delete(Object* obj)
 {
 	if (obj->GetChild())
 		return DIRECTORY_NOT_EMPTY;
+	obj->Delete();
 	delete obj;
 	return OK;
 }
@@ -222,6 +233,8 @@ Status Object::Write(char* output)
 
 Status Object::Close()
 {
+	if (refs > 0)
+		refs--;
 	return OK;
 }
 
@@ -230,6 +243,14 @@ Status Ob::Write(unsigned handle, char* text)
 	Object* o;
 	if (o = GetObjectFromHandle(handle))
 		return o->Write(text);
+	return INVALID_HANDLE;
+}
+
+Status Ob::Read(unsigned handle, char* buffer)
+{
+	Object* o;
+	if (o = GetObjectFromHandle(handle))
+		return o->Read(buffer);
 	return INVALID_HANDLE;
 }
 
@@ -258,14 +279,57 @@ Object* Ob::GetObjectFromHandle(unsigned handle)
 	return 0;
 }
 
-unsigned Ob::Create(int type, unsigned param1, unsigned param2)
+unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3)
 {
 	ObjectHandle* h;
 	switch (type)
 	{
 	case THREAD:
 		h = new ObjectHandle(new Thread((void(*)())param1, Ps::GetCurrentProcess(), (Ps::Priority)param2));
+		break;
+	case TIMER:
+		h = new ObjectHandle(new Timer((char*)param1, param2, param3));
+	case PROCESS:
+		h = new ObjectHandle(new Process((char*)param1, param2));
+	default:
+		h = new ObjectHandle(new Object((char*)(param1)));
 	}
 	Ps::GetCurrentProcess()->handles->AddItem(h);
 	return h->handle;
+}
+
+Object* Ob::GetCurrentDirectory()
+{
+	return Ps::GetCurrentProcess()->currentDir;
+}
+
+unsigned Ob::GetCurrentDirectoryHandle()
+{
+	ObjectHandle* h = new ObjectHandle(GetCurrentDirectory());
+	Ps::GetCurrentProcess()->handles->AddItem(h);
+	return h->handle;
+}
+
+void Ob::GetNameFromHandle(unsigned handle, char* buffer)
+{
+	Object* o = GetObjectFromHandle(handle);
+	Runtime::CopyString(buffer, o->GetName());
+}
+
+Status Object::Delete()
+{
+	if (refs)
+		return OBJECT_IS_OPEN;
+	else
+		return OK;
+}
+
+Status Ob::GetStatus(unsigned handle)
+{
+	Object* o;
+	if (o = Ob::GetObjectFromHandle(handle))
+	{
+		return o->status;
+	}
+	return INVALID_HANDLE;
 }

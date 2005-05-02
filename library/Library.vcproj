@@ -122,10 +122,22 @@
 				RelativePath=".\desktop\malloc.cpp">
 			</File>
 			<File
+				RelativePath=".\desktop\object.cpp">
+			</File>
+			<File
+				RelativePath=".\desktop\process.cpp">
+			</File>
+			<File
+				RelativePath=".\desktop\runtime.cpp">
+			</File>
+			<File
 				RelativePath=".\desktop\start.cpp">
 			</File>
 			<File
 				RelativePath=".\desktop\thread.cpp">
+			</File>
+			<File
+				RelativePath=".\desktop\timer.cpp">
 			</File>
 		</Filter>
 		<Filter

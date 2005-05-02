@@ -109,10 +109,12 @@ namespace Kernel
 	class Process : public Object
 	{
 	public:
-		Process(char*);
+		Process(char* name, bool wait=false);
 		Status Create();
 		void GetProcessName(char*);
+		Status GetStatus();
 		bool IsSystem();
+		Status Terminate();
 
 		File* file;
 		LinkedList* handles;
@@ -121,10 +123,10 @@ namespace Kernel
 		unsigned* physPagedir;
 		LinkedList* pageTables;
 		unsigned time;
-	
 		char image[256];
 		char processName[256];
 		bool system;
+		Object* currentDir;
 	};
 
 	class Thread : public Object, public QueueItem
@@ -151,7 +153,6 @@ namespace Kernel
 	public:
 		Timer(char*, unsigned, bool wait=true);
 		Status Create();
-		Status Wait();
 		void DecrementTimeRemaining();
 		unsigned GetTimeRemaining();
 		void SetTime(unsigned);
@@ -161,19 +162,22 @@ namespace Kernel
 
 	namespace Ps
 	{
+		int EndThread();
+		Process* GetCurrentProcess();
+		unsigned GetCurrentProcessHandle();
+		Thread* GetCurrentThread();
+		void RemoveThreadWaitForObject(Object* obj);
 		void StartKernelThread();
 		void StartUserThread();
-		int EndThread();
-		Thread* GetCurrentThread();
+		Status TerminateProcess(unsigned handle);
+		void TerminateThread(unsigned handle);
 		unsigned GetThreadCount();
 		void InitializeScheduler();
 		void Yield();
-		void AddThreadWaitForObject(Object*);
 		void Sleep(unsigned);
-		Process* GetCurrentProcess();
 		void Crash(Process*, char*, unsigned param=0);
 		unsigned GetCurrentThreadHandle();
-		void TerminateThread(unsigned handle);
+		
 	}
 }
 

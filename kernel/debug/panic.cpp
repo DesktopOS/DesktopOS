@@ -15,7 +15,7 @@ using namespace Kernel;
 
 void Kernel::Panic(char* message, unsigned param)
 {
-	IoDisableInterrupts();
+	Io::DisableInterrupts();
 	Console* console = (Console*)Ob::Open("/Devices/Console");
 	console->SetColor(BrightWhite);
 	console->SetBackgroundColor(Blue);

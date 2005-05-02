@@ -81,9 +81,11 @@ Status Thread::Resume()
 
 void Thread::Terminate()
 {
+	RemoveThreadWaitForObject(this);
 	state = TERMINATE;
 	psRunQueue[priority]->FindAndDequeue(this);
-	Ps::Yield();
+	if (Ps::GetCurrentThread() == this)
+		Ps::Yield();
 }
 
 void Ps::TerminateThread(unsigned handle)

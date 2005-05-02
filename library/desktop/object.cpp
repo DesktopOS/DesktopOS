@@ -1,0 +1,61 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Alpha
+* Copyright (C) 2003-2005 Andrew Harper
+* 
+* System call
+* Desktop Core Library
+****************************************/
+
+#include <desktop.h>
+using namespace Desktop;
+
+extern unsigned param[8];
+extern unsigned retval;
+
+Object::Object()
+{
+}
+
+Object::Object(unsigned handle)
+{
+	this->handle = handle;
+}
+
+Object::Object(char* name)
+{
+	param[0] = OBJECT;
+	param[1] = (unsigned)name;
+	SYSCALL(OB_CREATE);
+	handle = retval;
+}
+
+Status Object::Write(char* text)
+{
+	param[0] = handle;
+	param[1] = (unsigned)text;
+	SYSCALL(OBJECT_WRITE);
+	return (Status)retval;
+}
+
+Status Object::Read(char* buffer)
+{
+	param[0] = handle;
+	param[1] = (unsigned)buffer;
+	SYSCALL(OBJECT_READ);
+	return (Status)retval;
+}
+
+void Object::GetName(char* buffer)
+{
+	param[0] = handle;
+	param[1] = (unsigned)buffer;
+	SYSCALL(OBJECT_GETNAME);
+}
+
+Status Object::GetStatus()
+{
+	param[0] = handle;
+	SYSCALL(OBJECT_GETSTATUS);
+	return (Status)retval;
+}

@@ -12,17 +12,25 @@ using namespace Kernel;
 using namespace Kernel::Ps;
 
 unsigned psNextHandle;
+extern Object* obRoot;
+extern Queue* psRunQueue[32];
 
-Process::Process(char* path)
+Process::Process(char* path, bool wait)
 {
+	type = PROCESS;
 	threads = new TreeIterator(this);
 	handles = new LinkedList();
 	pageTables = new LinkedList();
 	system = false;
 	time = 0;
+	this->wait = true;
 	Runtime::CopyString(image, path);
 	Runtime::CopyString(name, "/Processes/Temporary");
-	Create();
+	status = Create();
+	if (status != OK)
+		return;
+	if (wait)
+		Wait();
 }
 
 Status Process::Create()
@@ -36,6 +44,7 @@ Status Process::Create()
 		pageDirectory = (unsigned*)0xC0110000;
 		physPagedir = (unsigned*)0x110000;
 		system = true;
+		currentDir = obRoot;
 		new Thread(&IdleLoop, this, IDLE);
 	}
 	else
@@ -46,6 +55,7 @@ Status Process::Create()
 		file = (File*)Ob::Open(image);
 		if (!file)
 			return FILE_NOT_FOUND;
+		currentDir = Ob::Open("/FileSystem/Desktop");
 		Runtime::CopyString(processName, file->GetName());
 		unsigned char* img = (unsigned char*)Memory::Allocate(file->GetSize());
 		file->Read(img);
@@ -100,5 +110,36 @@ void Ps::Crash(Process* ps, char* message, unsigned param)
 		console->Write(")");
 	}
 	console->Write("\n****************************************\n\n\n");
-	GetCurrentThread()->Terminate();
+	GetCurrentProcess()->Terminate();
+}
+
+Status Process::Terminate()
+{
+	Io::DisableInterrupts();
+	threads->Reset();
+	Thread* t;
+	RemoveThreadWaitForObject(this);
+	while (t = (Thread*)threads->GetNextChild())
+	{
+		t->state == TERMINATE;
+		psRunQueue[t->priority]->FindAndDequeue(t);
+	}
+	Io::EnableInterrupts();
+	if (GetCurrentProcess() == this)
+		Yield();
+	return OK;
+}
+
+Status Ps::TerminateProcess(unsigned handle)
+{
+	Process* p;
+	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+		return p->Terminate();
+}
+
+unsigned Ps::GetCurrentProcessHandle()
+{
+	ObjectHandle* h = new ObjectHandle(GetCurrentProcess());
+	GetCurrentProcess()->handles->AddItem(h);
+	return h->handle;
 }

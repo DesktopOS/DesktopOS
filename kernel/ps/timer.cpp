@@ -25,14 +25,7 @@ Timer::Timer(char* name, unsigned time, bool wait)
 Status Timer::Create()
 {
 	Object::Create();
-	return WaitForObject;
-}
-
-Status Timer::Wait()
-{
-	AddThreadWaitForObject(this);
-	Object::Wait();
-	return OK;
+	return WAIT_FOR_OBJECT;
 }
 
 void Timer::DecrementTimeRemaining()

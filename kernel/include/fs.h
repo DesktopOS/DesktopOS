@@ -14,7 +14,6 @@
 
 namespace Kernel
 {
-	void PrintSector(unsigned char*);
 	class Fat12 : public Device
 	{
 	public:
@@ -36,7 +35,8 @@ namespace Kernel
 		File(char*, unsigned char*, unsigned);
 		void Read(unsigned char*, int start=0, int length=-1);
 		unsigned GetSize();
-	private:
+	
+		unsigned directory;
 		unsigned char* filebuffer;
 		unsigned size;
 	};

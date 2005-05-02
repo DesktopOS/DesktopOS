@@ -134,7 +134,7 @@
 				RelativePath=".\ke\idle.cpp">
 			</File>
 			<File
-				RelativePath=".\ke\idt.cpp">
+				RelativePath=".\io\idt.cpp">
 			</File>
 			<File
 				RelativePath=".\ke\init.cpp">
@@ -147,6 +147,12 @@
 			</File>
 			<File
 				RelativePath=".\ke\isr.cpp">
+			</File>
+			<File
+				RelativePath=".\rtl\item.cpp">
+			</File>
+			<File
+				RelativePath=".\io\keyboard.cpp">
 			</File>
 			<File
 				RelativePath=".\rtl\list.cpp">

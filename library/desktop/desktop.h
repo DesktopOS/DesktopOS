@@ -26,10 +26,14 @@ namespace Desktop
 	class Object
 	{
 	public:
-		Object(unsigned);
 		Object();
+		Object(char* name);
+		Object(unsigned);
+		void GetName(char* buffer);
+		Status GetStatus();
+		Status Read(char* buffer);
 		Status Write(char* text);
-
+		
 		unsigned handle;
 	};
 
@@ -41,6 +45,21 @@ namespace Desktop
 		void Terminate();
 	};
 
+	class Timer : public Object
+	{
+	public:
+		Timer(unsigned);
+		Timer(char*, unsigned, bool wait=true);
+	};
+
+	class Process : public Object
+	{
+	public:
+		Process(unsigned);
+		Process(char* name, bool wait=false);
+		Status Terminate();
+	};
+
 	class Device : public Object
 	{
 	public:
@@ -48,10 +67,15 @@ namespace Desktop
 		Status Control(int, unsigned param1=0, unsigned param2=0, unsigned param3=0, unsigned param4=0);
 	};
 
-	Object* Open(char* path, bool wait=true);
 	unsigned* AllocateVirtualPage(int pages = 1, Access rw = ReadWrite);
-	void Sleep(unsigned time);
+	Status ChangeDirectory(char* path);
+	bool CompareString(char* str1, char* str2);
+	Object* GetCurrentDirectory();
+	Process* GetCurrentProcess();
 	Thread* GetCurrentThread();
+	Object* Open(char* path, bool wait=true);
+	Status Shutdown();
+	void Sleep(unsigned time);
 }
 
 #endif

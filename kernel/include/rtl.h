@@ -82,6 +82,13 @@ namespace Kernel
 		QueueItem* next;
 	};
 
+	class Item : public QueueItem
+	{
+	public:
+		Item(unsigned value);
+		unsigned value;
+	};
+
 	class Queue
 	{
 	public:

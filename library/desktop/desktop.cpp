@@ -29,26 +29,13 @@ Object* Desktop::Open(char* path, bool wait)
 	{
 	case DEVICE:
 		return new Device(handle);
+	case THREAD:
+		return new Thread(handle);
+	case TIMER:
+		return new Timer(handle);
 	default:
 		return new Object(handle);
 	}
-}
-
-Object::Object()
-{
-}
-
-Object::Object(unsigned handle)
-{
-	this->handle = handle;
-}
-
-Status Object::Write(char* text)
-{
-	param[0] = handle;
-	param[1] = (unsigned)text;
-	SYSCALL(OB_WRITE);
-	return (Status)retval;
 }
 
 unsigned* Desktop::AllocateVirtualPage(int pages, Access rw)
@@ -68,4 +55,25 @@ void Desktop::Sleep(unsigned time)
 {
 	param[0] = time;
 	SYSCALL(PS_SLEEP);
+}
+
+Object* Desktop::GetCurrentDirectory()
+{
+	SYSCALL(OB_GETCURRENTDIRECTORY);
+	return new Object(retval);
+}
+
+Status Desktop::ChangeDirectory(char* path)
+{
+	param[0] = (unsigned)path;
+	SYSCALL(OB_CHANGEDIRECTORY);
+	if (!retval)
+		return FILE_NOT_FOUND;
+	else
+		return OK;
+}
+
+Status Desktop::Shutdown()
+{
+	SYSCALL(KE_SHUTDOWN);
 }
