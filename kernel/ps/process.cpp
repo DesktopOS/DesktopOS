@@ -3,7 +3,7 @@
 * Version 1.0 Alpha
 * Copyright (C) 2003-2005 Andrew Harper
 * 
-* Process
+* Process object
 * Desktop Core Component
 ****************************************/
 
@@ -11,7 +11,6 @@
 using namespace Kernel;
 using namespace Kernel::Ps;
 
-unsigned psNextHandle;
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
 
@@ -43,8 +42,9 @@ Status Process::Create()
 		Runtime::CopyString(processName, "System");
 		pageDirectory = (unsigned*)0xC0110000;
 		physPagedir = (unsigned*)0x110000;
+		parentProcess = 0;
 		system = true;
-		currentDir = obRoot;
+		Runtime::CopyString(currentDir, "/");
 		new Thread(&IdleLoop, this, IDLE);
 	}
 	else
@@ -55,7 +55,8 @@ Status Process::Create()
 		file = (File*)Ob::Open(image);
 		if (!file)
 			return FILE_NOT_FOUND;
-		currentDir = Ob::Open("/FileSystem/Desktop");
+		parentProcess = GetCurrentProcess();
+		Runtime::CopyString(currentDir, "/FileSystem/Desktop");
 		Runtime::CopyString(processName, file->GetName());
 		unsigned char* img = (unsigned char*)Memory::Allocate(file->GetSize());
 		file->Read(img);
@@ -76,41 +77,19 @@ Status Process::Create()
 	return OK;
 }
 
+Process* Process::GetParentProcess()
+{
+	return parentProcess;
+}
+
 void Process::GetProcessName(char* name)
 {
 	Runtime::CopyString(name, processName);
 }
 
-ObjectHandle::ObjectHandle(Object* object)
-{
-	handle = psNextHandle++;
-	this->object = object;
-}
-
 bool Process::IsSystem()
 {
 	return system;
-}
-
-void Ps::Crash(Process* ps, char* message, unsigned param)
-{
-	Console* console = (Console*)Ob::Open("/Devices/Console");
-	console->SetColor(BrightWhite);
-	console->Write("\n****************************************\n");
-	console->Write("**  Exception in process ");
-	console->Write(ps->processName);
-	console->Write("\n**  ----------------------------------\n** ");
-	console->Write(message);
-	if (param)
-	{
-		char buf[32];
-		Runtime::ToString(param, buf, 16);
-		console->Write(" (");
-		console->Write(buf);
-		console->Write(")");
-	}
-	console->Write("\n****************************************\n\n\n");
-	GetCurrentProcess()->Terminate();
 }
 
 Status Process::Terminate()
@@ -130,16 +109,7 @@ Status Process::Terminate()
 	return OK;
 }
 
-Status Ps::TerminateProcess(unsigned handle)
+Object* Process::GetWorkingDirectory()
 {
-	Process* p;
-	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
-		return p->Terminate();
-}
-
-unsigned Ps::GetCurrentProcessHandle()
-{
-	ObjectHandle* h = new ObjectHandle(GetCurrentProcess());
-	GetCurrentProcess()->handles->AddItem(h);
-	return h->handle;
+	return Ob::Open(currentDir);
 }

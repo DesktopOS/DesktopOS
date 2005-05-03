@@ -45,7 +45,7 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 	else
 	{
 		if (Ps::GetCurrentProcess())
-			current = Ps::GetCurrentProcess()->currentDir;
+			current = Open(Ps::GetCurrentProcess()->currentDir);
 		else
 			current = obRoot;
 		i = 0;
@@ -90,7 +90,7 @@ Object* Ob::Search(char* name, Object* dir)
 	if (!dir)
 	{
 		if (Ps::GetCurrentProcess())
-			dir = Ps::GetCurrentProcess()->currentDir;
+			dir = Open(Ps::GetCurrentProcess()->currentDir);
 		else
 			dir = obRoot;
 	}
@@ -148,7 +148,13 @@ Object* Ob::ChangeDirectory(char* path)
 	{
 		if (obj = Search(name, dir))
 		{
-			Ps::GetCurrentProcess()->currentDir = obj;
+			if (path[0] == '/')
+				Runtime::CopyString(Ps::GetCurrentProcess()->currentDir, path);
+			else
+			{
+				Runtime::ConcatenateString(Ps::GetCurrentProcess()->currentDir, "/");
+				Runtime::ConcatenateString(Ps::GetCurrentProcess()->currentDir, path);
+			}
 			return obj;
 		}
 	}
@@ -300,7 +306,7 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3)
 
 Object* Ob::GetCurrentDirectory()
 {
-	return Ps::GetCurrentProcess()->currentDir;
+	return Ps::GetCurrentProcess()->GetWorkingDirectory();
 }
 
 unsigned Ob::GetCurrentDirectoryHandle()
@@ -327,7 +333,7 @@ Status Object::Delete()
 Status Ob::GetStatus(unsigned handle)
 {
 	Object* o;
-	if (o = Ob::GetObjectFromHandle(handle))
+	if (o = GetObjectFromHandle(handle))
 	{
 		return o->status;
 	}

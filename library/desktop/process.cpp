@@ -39,3 +39,17 @@ Process* Desktop::GetCurrentProcess()
 	SYSCALL(PS_GETCURRENTPROCESS);
 	return new Process(retval);
 }
+
+Process* Process::GetParentProcess()
+{
+	param[0] = handle;
+	SYSCALL(PROCESS_GETPARENTPROCESS);
+	return new Process(retval);
+}
+
+Object* Process::GetWorkingDirectory()
+{
+	param[0] = handle;
+	SYSCALL(PROCESS_GETWORKINGDIRECTORY);
+	return new Object(retval);
+}

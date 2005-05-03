@@ -138,21 +138,21 @@ int Keyboard::ScancodeToChar(unsigned code)
 	static const unsigned char map[] =
 	{
 /* 00 */0,	0,	0,	0,	0,	0,	0,	KEY_F1,
-/* 08 */0x1B,	0,	0,	0,	0,	0x09,	'~',	KEY_F2,
+/* 08 */0x1B,	0,	0,	0,	0,	0x09,	'`',	KEY_F2,
 /* 11 is left Ctrl; 12 is left Shift; 14 is CapsLock */
-/* 10 */0,	0,	0,	0,	0,	'q',	'!',	KEY_F3,
+/* 10 */0,	0,	0,	0,	0,	'q',	'1',	KEY_F3,
 /* 19 is left Alt */
-/* 18 */0,	0,	'z',	's',	'a',	'w',	'@',	KEY_F4,
-/* 20 */0,	'c',	'x',	'd',	'e',	'$',	'#',	KEY_F5,
-/* 28 */0,	' ',	'v',	'f',	't',	'r',	'%',	KEY_F6,
-/* 30 */0,	'n',	'b',	'h',	'g',	'y',	'^',	KEY_F7,
+/* 18 */0,	0,	'z',	's',	'a',	'w',	'2',	KEY_F4,
+/* 20 */0,	'c',	'x',	'd',	'e',	'4',	'3',	KEY_F5,
+/* 28 */0,	' ',	'v',	'f',	't',	'r',	'5',	KEY_F6,
+/* 30 */0,	'n',	'b',	'h',	'g',	'y',	'6',	KEY_F7,
 /* 39 is right Alt */
-/* 38 */0,	0,	'm',	'j',	'u',	'&',	'*',	KEY_F8,
-/* 40 */0,	'<',	'k',	'i',	'o',	')',	'(',	KEY_F9,
-/* 48 */0,	'>',	'?',	'l',	':',	'p',	'_',	KEY_F10,
-/* 50 */0,	0,	'"',	0,	'{',	'+',	KEY_F11,KEY_PRNT,
+/* 38 */0,	0,	'm',	'j',	'u',	'7',	'8',	KEY_F8,
+/* 40 */0,	',',	'k',	'i',	'o',	'0',	'9',	KEY_F9,
+/* 48 */0,	'.',	'/',	'l',	';',	'p',	'-',	KEY_F10,
+/* 50 */0,	0,	'\'',	0,	'[',	'=',	KEY_F11,KEY_PRNT,
 /* 58 is right Ctrl; 59 is right Shift; 5F is Scroll Lock */
-/* 58 */0,	0,	0x0D,	'}',	'|',	0,	KEY_F12,0,
+/* 58 */0,	0,	0x0D,	']',	'\\',	0,	KEY_F12,0,
 /* 60 */KEY_DN,	KEY_LFT,KEY_PAUSE,KEY_UP,KEY_DEL,KEY_END,0x08,	KEY_INS,
 /* 68 */0,	'1',	KEY_RT,	'4',	'7',	KEY_PGDN,KEY_HOME,KEY_PGUP,
 /* 76 is Num Lock */
@@ -164,17 +164,17 @@ int Keyboard::ScancodeToChar(unsigned code)
 	static const unsigned char shift_map[] =
 	{
 /* 00 */0,	0,	0,	0,	0,	0,	0,	KEY_F1,
-/* 08 */0x1B,	0,	0,	0,	0,	0x09,	'`',	KEY_F2,
-/* 10 */0,	0,	0,	0,	0,	'Q',	'1',	KEY_F3,
-/* 18 */0,	0,	'Z',	'S',	'A',	'W',	'2',	KEY_F4,
-/* 20 */0,	'C',	'X',	'D',	'E',	'4',	'3',	KEY_F5,
-/* 28 */0,	' ',	'V',	'F',	'T',	'R',	'5',	KEY_F6,
-/* 30 */0,	'N',	'B',	'H',	'G',	'Y',	'6',	KEY_F7,
-/* 38 */0,	0,	'M',	'J',	'U',	'7',	'8',	KEY_F8,
-/* 40 */0,	',',	'K',	'I',	'O',	'0',	'9',	KEY_F9,
-/* 48 */0,	'.',	'/',	'L',	';',	'P',	'-',	KEY_F10,
-/* 50 */0,	0,	'\'',	0,	'[',	'=',	KEY_F11,KEY_PRNT,
-/* 58 */0,	0,	0x0D,	']',	'\\',	0,	KEY_F12,0,
+/* 08 */0x1B,	0,	0,	0,	0,	0x09,	'~',	KEY_F2,
+/* 10 */0,	0,	0,	0,	0,	'Q',	'!',	KEY_F3,
+/* 18 */0,	0,	'Z',	'S',	'A',	'W',	'@',	KEY_F4,
+		/* 20 */0,	'C',	'X',	'D',	'E',	'4',	'#',	KEY_F5,
+/* 28 */0,	' ',	'V',	'F',	'T',	'R',	'%',	KEY_F6,
+/* 30 */0,	'N',	'B',	'H',	'G',	'Y',	'^',	KEY_F7,
+/* 38 */0,	0,	'M',	'J',	'U',	'&',	'*',	KEY_F8,
+/* 40 */0,	'<',	'K',	'I',	'O',	')',	'(',	KEY_F9,
+		/* 48 */0,	'>',	'?',	'L',	':',	'P',	'_',	KEY_F10,
+/* 50 */0,	0,	'\'',	0,	'[',	'+',	KEY_F11,KEY_PRNT,
+		/* 58 */0,	0,	0x0D,	'}',	'|',	0,	KEY_F12,0,
 /* 60 */KEY_DN,	KEY_LFT,KEY_PAUSE,KEY_UP,KEY_DEL,KEY_END,0x08,	KEY_INS,
 /* 68 */0,	KEY_END,KEY_RT,	KEY_LFT,KEY_HOME,KEY_PGDN,KEY_HOME,KEY_PGUP,
 /* 70 */KEY_INS,KEY_DEL,KEY_DN,	'5',	KEY_RT,	KEY_UP,	0,	'/',
@@ -243,7 +243,7 @@ LEDS:	WritePort(0x60, 0xED);	/* "set LEDs" command */
 			temp |= 2;
 		if(kbd_status & KBD_META_CAPS)
 			temp |= 4;
-		port->Write(0x60, temp);	/* bottom 3 bits set LEDs */
+		WritePort(0x60, temp);	/* bottom 3 bits set LEDs */
 		return -1;
 	}
 /* no conversion if Alt pressed */

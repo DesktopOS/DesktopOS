@@ -57,6 +57,8 @@ namespace Desktop
 	public:
 		Process(unsigned);
 		Process(char* name, bool wait=false);
+		Process* GetParentProcess();
+		Object* GetWorkingDirectory();
 		Status Terminate();
 	};
 

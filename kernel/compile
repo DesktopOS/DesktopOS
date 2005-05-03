@@ -13,13 +13,17 @@ mount ../DesktopOS.img ../floppy -t vfat -o loop
 cd ../library/desktop
 gcc -m32 -c *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I.
 ar r desktop.a *.o
-cd ../../programs/cmdshell
-gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o CmdShell
-cp CmdShell ../../floppy/Desktop/
-cd ../lights
-gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o Lights
-cp Lights ../../floppy/Desktop/
-cd ../init
+
+cd ../../programs
+for FILE in cmdshell lights dir ver
+do
+cd $FILE
+gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o $FILE
+cp $FILE ../../floppy/Desktop/
+cd ..
+done
+
+cd init
 gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o Init
 cp Init ../../floppy/Desktop/System/
 cd ../../kernel

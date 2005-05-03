@@ -27,7 +27,9 @@ void* keSyscall[] = {
 		(void*)Reboot,
 		(void*)Ps::TerminateProcess,
 		(void*)Ps::GetCurrentProcessHandle,
-		(void*)Ob::GetStatus
+		(void*)Ob::GetStatus,
+		(void*)Ps::GetWorkingDirectoryFromHandle,
+		(void*)Ps::GetParentProcess
 };
 
 unsigned SystemCall(int call, unsigned* param)

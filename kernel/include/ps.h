@@ -111,13 +111,16 @@ namespace Kernel
 	public:
 		Process(char* name, bool wait=false);
 		Status Create();
+		Process* GetParentProcess();
 		void GetProcessName(char*);
 		Status GetStatus();
+		Object* GetWorkingDirectory();
 		bool IsSystem();
 		Status Terminate();
 
 		File* file;
 		LinkedList* handles;
+		Process* parentProcess;
 		TreeIterator* threads;
 		unsigned* pageDirectory;
 		unsigned* physPagedir;
@@ -126,7 +129,7 @@ namespace Kernel
 		char image[256];
 		char processName[256];
 		bool system;
-		Object* currentDir;
+		char currentDir[256];
 	};
 
 	class Thread : public Object, public QueueItem
@@ -166,6 +169,9 @@ namespace Kernel
 		Process* GetCurrentProcess();
 		unsigned GetCurrentProcessHandle();
 		Thread* GetCurrentThread();
+		
+		unsigned GetParentProcess(unsigned handle);
+		unsigned GetWorkingDirectoryFromHandle(unsigned handle);
 		void RemoveThreadWaitForObject(Object* obj);
 		void StartKernelThread();
 		void StartUserThread();
@@ -177,7 +183,6 @@ namespace Kernel
 		void Sleep(unsigned);
 		void Crash(Process*, char*, unsigned param=0);
 		unsigned GetCurrentThreadHandle();
-		
 	}
 }
 

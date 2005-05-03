@@ -15,7 +15,8 @@ void Kernel::SystemInit()
 	Object* console = Ob::Open("/Devices/Console");
 	Floppy* flp = new Floppy("/Devices/Floppy");
 	Fat12* fs = new Fat12("/FileSystem", flp);
-	console->Write(".\n\n");
+	Ob::ChangeDirectory("/FileSystem/Desktop/System");
+	console->Write(".");
 	Io::AddDriver(&Keyboard::InitializeDriver);
 	new Process("/FileSystem/Desktop/System/Init");
 }
