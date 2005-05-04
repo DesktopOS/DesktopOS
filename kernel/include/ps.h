@@ -129,7 +129,7 @@ namespace Kernel
 		char image[256];
 		char processName[256];
 		bool system;
-		char currentDir[256];
+		Object* currentDir;
 	};
 
 	class Thread : public Object, public QueueItem

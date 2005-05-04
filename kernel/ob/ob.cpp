@@ -45,7 +45,7 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 	else
 	{
 		if (Ps::GetCurrentProcess())
-			current = Open(Ps::GetCurrentProcess()->currentDir);
+			current = Ps::GetCurrentProcess()->currentDir;
 		else
 			current = obRoot;
 		i = 0;
@@ -90,7 +90,7 @@ Object* Ob::Search(char* name, Object* dir)
 	if (!dir)
 	{
 		if (Ps::GetCurrentProcess())
-			dir = Open(Ps::GetCurrentProcess()->currentDir);
+			dir = Ps::GetCurrentProcess()->currentDir;
 		else
 			dir = obRoot;
 	}
@@ -144,17 +144,16 @@ Object* Ob::ChangeDirectory(char* path)
 {
 	char name[256];
 	Object *dir, *obj;
+	if (Runtime::CompareString(path, "/"))
+	{
+		Ps::GetCurrentProcess()->currentDir = obRoot;
+		return obRoot;
+	}
 	if (dir = ParsePath(path, name))
 	{
 		if (obj = Search(name, dir))
 		{
-			if (path[0] == '/')
-				Runtime::CopyString(Ps::GetCurrentProcess()->currentDir, path);
-			else
-			{
-				Runtime::ConcatenateString(Ps::GetCurrentProcess()->currentDir, "/");
-				Runtime::ConcatenateString(Ps::GetCurrentProcess()->currentDir, path);
-			}
+			Ps::GetCurrentProcess()->currentDir = obj;
 			return obj;
 		}
 	}
@@ -306,7 +305,7 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3)
 
 Object* Ob::GetCurrentDirectory()
 {
-	return Ps::GetCurrentProcess()->GetWorkingDirectory();
+	return Ps::GetCurrentProcess()->currentDir;
 }
 
 unsigned Ob::GetCurrentDirectoryHandle()

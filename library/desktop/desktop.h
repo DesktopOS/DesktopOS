@@ -72,6 +72,8 @@ namespace Desktop
 	unsigned* AllocateVirtualPage(int pages = 1, Access rw = ReadWrite);
 	Status ChangeDirectory(char* path);
 	bool CompareString(char* str1, char* str2);
+	void ConcatenateString(char* str1, char* str2);
+	void CopyString(char* dest, char* src);
 	Object* GetCurrentDirectory();
 	Process* GetCurrentProcess();
 	Thread* GetCurrentThread();

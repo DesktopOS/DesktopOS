@@ -22,3 +22,22 @@ bool Desktop::CompareString(char* str1, char* str2)
 		return false;
 	return true;
 }
+
+void Desktop::ConcatenateString(char* str1, char* str2)
+{
+	int i = 0;
+	while (str1[i++]);
+	int n = 0;
+	i--;
+	while (str2[n])
+		str1[i++] = str2[n++];
+	str1[i] = 0;
+}
+
+void Desktop::CopyString(char* dest, char* src)
+{
+	int i = 0;
+	while (src[i])
+		dest[i] = src[i++];
+	dest[i] = 0;
+}

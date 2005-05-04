@@ -44,7 +44,7 @@ Status Process::Create()
 		physPagedir = (unsigned*)0x110000;
 		parentProcess = 0;
 		system = true;
-		Runtime::CopyString(currentDir, "/");
+		currentDir = obRoot;
 		new Thread(&IdleLoop, this, IDLE);
 	}
 	else
@@ -56,7 +56,7 @@ Status Process::Create()
 		if (!file)
 			return FILE_NOT_FOUND;
 		parentProcess = GetCurrentProcess();
-		Runtime::CopyString(currentDir, "/FileSystem/Desktop");
+		currentDir = Ob::Open("/FileSystem/Desktop");
 		Runtime::CopyString(processName, file->GetName());
 		unsigned char* img = (unsigned char*)Memory::Allocate(file->GetSize());
 		file->Read(img);
@@ -111,5 +111,5 @@ Status Process::Terminate()
 
 Object* Process::GetWorkingDirectory()
 {
-	return Ob::Open(currentDir);
+	return currentDir;
 }

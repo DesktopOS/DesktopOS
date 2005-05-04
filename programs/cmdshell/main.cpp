@@ -12,7 +12,6 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
-	while(1);
 	Device* c = (Device*)Open("/Devices/Console");
 	Object* k = Open("/Devices/Keyboard");
 	char buf[256];
@@ -38,7 +37,10 @@ extern "C" int _start()
 			GetCurrentProcess()->Terminate();
 		else if (buf[0] != 0)
 		{
-			Object* p = new Process(buf, true);
+			char buf2[256];
+			CopyString(buf2, "/FileSystem/Desktop/");
+			ConcatenateString(buf2, buf);
+			Object* p = new Process(buf2, true);
 			if (p->GetStatus() != OK)
 				c->Write("The specified program could not be found.\n\n");
 		}

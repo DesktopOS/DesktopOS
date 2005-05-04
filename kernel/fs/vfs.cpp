@@ -31,15 +31,13 @@ Object* Fat12::Query(char* path)
 	char ch;
 	int i = 0;
 	char temp[256];
-	char qPath[256];
-	int t = 0, q = 0;
+	int t = 0;
 	int current = FirstRootDirSecNum;
 	unsigned char buf[512];
 	char buf2[256];
 	char fatName[12];
 	while (ch = path[i++])
 	{
-		qPath[q++] = ch;
 		if (ch == '/')
 		{
 			temp[t] = 0;
