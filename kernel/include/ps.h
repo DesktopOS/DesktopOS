@@ -94,6 +94,8 @@ namespace Kernel
 	{
 	public:
 		ObjectHandle(Object*);
+
+		TreeIterator* iterator;
 		Object* object;
 		unsigned handle;
 	};
@@ -157,6 +159,7 @@ namespace Kernel
 		Timer(char*, unsigned, bool wait=true);
 		Status Create();
 		void DecrementTimeRemaining();
+		static unsigned GetTimeRemainingFromHandle(unsigned handle);
 		unsigned GetTimeRemaining();
 		void SetTime(unsigned);
 	private:

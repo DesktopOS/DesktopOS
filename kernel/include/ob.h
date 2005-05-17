@@ -38,6 +38,12 @@ namespace Kernel
 		ObjectType type;
 		bool wait;
 	};
+
+	typedef struct
+	{
+		char name[256];
+		ObjectType type;
+	} ObjectInfo;
 	
 	namespace Ob
 	{
@@ -47,6 +53,7 @@ namespace Kernel
 		Object* GetCurrentDirectory();
 		unsigned GetCurrentDirectoryHandle();
 		void GetNameFromHandle(unsigned handle, char* buffer);
+		bool GetNextChild(unsigned handle, ObjectInfo* info);
 		Object* GetObjectFromHandle(unsigned handle);
 		Status GetStatus(unsigned handle);
 		void Initialize();
@@ -54,6 +61,7 @@ namespace Kernel
 		unsigned OpenHandle(char*, int* type, bool wait=true);
 		Object* ParsePath(char* name, char* buffer, bool query = false);
 		Status Read(unsigned handle, char* buffer);
+		void Reset(unsigned handle);
 		Object* Search(char* name, Object* dir = 0);
 		Status Write(unsigned handle, char* text);
 	}

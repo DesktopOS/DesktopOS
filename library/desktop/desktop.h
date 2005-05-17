@@ -23,6 +23,12 @@ namespace Desktop
 		ReadWrite = 2, ReadOnly = 0
 	};
 
+	typedef struct
+	{
+		char name[256];
+		ObjectType type;
+	} ObjectInfo;
+
 	class Object
 	{
 	public:
@@ -30,8 +36,10 @@ namespace Desktop
 		Object(char* name);
 		Object(unsigned);
 		void GetName(char* buffer);
+		bool GetNextChild(ObjectInfo* info);
 		Status GetStatus();
 		Status Read(char* buffer);
+		void Reset();
 		Status Write(char* text);
 		
 		unsigned handle;
@@ -50,6 +58,7 @@ namespace Desktop
 	public:
 		Timer(unsigned);
 		Timer(char*, unsigned, bool wait=true);
+		unsigned GetTimeRemaining();
 	};
 
 	class Process : public Object
@@ -80,6 +89,7 @@ namespace Desktop
 	Object* Open(char* path, bool wait=true);
 	Status Shutdown();
 	void Sleep(unsigned time);
+	void ToString(unsigned int val, char* buffer, unsigned int radix, unsigned int padding, bool prefix);
 }
 
 #endif

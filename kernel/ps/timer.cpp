@@ -15,6 +15,7 @@ using namespace Kernel::Ps;
 Timer::Timer(char* name, unsigned time, bool wait)
 : Object(name)
 {
+	type = TIMER;
 	this->time = time / 10;
 	if (time)
 		this->wait = true;
@@ -34,6 +35,14 @@ void Timer::DecrementTimeRemaining()
 		time--;
 	if (!time)
 		wait = false;
+}
+
+unsigned Timer::GetTimeRemainingFromHandle(unsigned handle)
+{
+	Timer* t;
+	if ((t = (Timer*)Ob::GetObjectFromHandle(handle)) && t->type == TIMER)
+		return t->GetTimeRemaining();
+	return 0;
 }
 
 unsigned Timer::GetTimeRemaining()

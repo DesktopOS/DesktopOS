@@ -27,3 +27,10 @@ Timer::Timer(char* name, unsigned time, bool wait)
 	SYSCALL(OB_CREATE);
 	handle = retval;
 }
+
+unsigned Timer::GetTimeRemaining()
+{
+	param[0] = handle;
+	SYSCALL(TIMER_GETTIMEREMAINING);
+	return retval;
+}

@@ -15,10 +15,53 @@ Object *obRoot;
 unsigned obNextId;
 extern Queue* psRunQueue[32];
 
+bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
+{
+	ObjectHandle* h;
+	LinkedList* handles = Ps::GetCurrentProcess()->handles;
+	handles->Reset();
+	while (h = (ObjectHandle*)handles->CurrentItem())
+	{
+		if (h->handle == handle)
+		{
+			if (h->iterator == 0)
+				h->iterator = new TreeIterator(h->object);
+			Object* ob = (Object*)h->iterator->GetNextChild();
+			if (ob == 0)
+				return false;
+			Runtime::CopyString(info->name, ob->name);
+			info->type = ob->type;
+			return true;
+		}
+		handles->Next();
+	}
+	return false;
+}
+
 void Ob::Initialize()
 {
 	obNextId = 0;
-	obRoot = new Object("/");
+	obRoot = new Object("");
+}
+
+void Ob::Reset(unsigned handle)
+{
+	ObjectHandle* h;
+	LinkedList* handles = Ps::GetCurrentProcess()->handles;
+	handles->Reset();
+	while (h = (ObjectHandle*)handles->CurrentItem())
+	{
+		if (h->handle == handle)
+		{
+			if (h->iterator == 0)
+				h->iterator = new TreeIterator(h->object);
+			else
+				h->iterator->Reset();
+			return;
+		}
+		handles->Next();
+	}
+	return;
 }
 
 Object::Object(char* path)

@@ -99,10 +99,7 @@ unsigned ScheduleThread(unsigned stack)
 			else
 				psCurrentProcess = (Process*)thread->parent;
 			thread->state = RUN;
-			/*if (psCurrentProcess->IsSystem())
-				tss->esp0 = thread->kernelStack + 60;
-			else*/
-				tss->esp0 = thread->kernelStackTop; // + 68;
+				tss->esp0 = thread->kernelStackTop;
 			psRunQueue[i]->Enqueue(thread);
 			return thread->kernelStack;
 		}

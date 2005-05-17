@@ -30,6 +30,14 @@ Object::Object(char* name)
 	handle = retval;
 }
 
+bool Object::GetNextChild(ObjectInfo* info)
+{
+	param[0] = handle;
+	param[1] = (unsigned)info;
+	SYSCALL(OBJECT_GETNEXTCHILD);
+	return retval;
+}
+
 Status Object::Write(char* text)
 {
 	param[0] = handle;
@@ -44,6 +52,12 @@ Status Object::Read(char* buffer)
 	param[1] = (unsigned)buffer;
 	SYSCALL(OBJECT_READ);
 	return (Status)retval;
+}
+
+void Object::Reset()
+{
+	param[0] = handle;
+	SYSCALL(OBJECT_RESET);
 }
 
 void Object::GetName(char* buffer)

@@ -185,6 +185,9 @@
 				RelativePath=".\ps\process.cpp">
 			</File>
 			<File
+				RelativePath=".\ps\ps.cpp">
+			</File>
+			<File
 				RelativePath=".\ps\pte.cpp">
 			</File>
 			<File

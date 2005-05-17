@@ -17,6 +17,7 @@ ObjectHandle::ObjectHandle(Object* object)
 {
 	handle = psNextHandle++;
 	this->object = object;
+	iterator = 0;
 }
 
 void Ps::Crash(Process* ps, char* message, unsigned param)
