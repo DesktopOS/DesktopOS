@@ -15,6 +15,7 @@ typedef unsigned size_t;
 #define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%ebx; int $80; mov %%eax, %0":"=m"(retval):"r"(a),"r"(param):"eax","ebx");
 
 void* operator new(size_t size);
+void* operator new[](size_t size);
 
 namespace Desktop
 {
@@ -22,6 +23,12 @@ namespace Desktop
 	{
 		ReadWrite = 2, ReadOnly = 0
 	};
+
+	typedef struct
+	{
+		char arguments[256];
+		unsigned numArguments;
+	} Arguments;
 
 	typedef struct
 	{
@@ -37,12 +44,21 @@ namespace Desktop
 		Object(unsigned);
 		void GetName(char* buffer);
 		bool GetNextChild(ObjectInfo* info);
-		Status GetStatus();
+		ObjectType GetType();
 		Status Read(char* buffer);
 		void Reset();
 		Status Write(char* text);
 		
 		unsigned handle;
+		ObjectType type;
+	};
+
+	class File : public Object
+	{
+	public:
+		File(unsigned);
+		unsigned GetSize();
+		void Read(char* buffer, int start=0, int length=-1);
 	};
 
 	class Thread : public Object
@@ -65,9 +81,10 @@ namespace Desktop
 	{
 	public:
 		Process(unsigned);
-		Process(char* name, bool wait=false);
+		Process(char* name, bool wait=false, char* args[] = 0, unsigned numArgs = 0);
 		Process* GetParentProcess();
-		Object* GetWorkingDirectory();
+		void GetProcessName(char* name);
+		void GetWorkingDirectory(char* path);
 		Status Terminate();
 	};
 
@@ -83,13 +100,18 @@ namespace Desktop
 	bool CompareString(char* str1, char* str2);
 	void ConcatenateString(char* str1, char* str2);
 	void CopyString(char* dest, char* src);
-	Object* GetCurrentDirectory();
+	Status Delete(char* filename);
+	void GetArguments(Arguments* args);
+	void GetCurrentDirectory(char* path);
 	Process* GetCurrentProcess();
 	Thread* GetCurrentThread();
+	Status GetError();
+	void GetFullPath(char* name, char* path);
 	Object* Open(char* path, bool wait=true);
 	Status Shutdown();
 	void Sleep(unsigned time);
-	void ToString(unsigned int val, char* buffer, unsigned int radix, unsigned int padding, bool prefix);
+	int ToInteger(char* str);
+	void ToString(unsigned int val, char* buffer, unsigned int radix = 10, unsigned int padding = 0, bool prefix = true);
 }
 
 #endif

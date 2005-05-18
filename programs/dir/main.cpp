@@ -13,15 +13,15 @@ using namespace Desktop;
 extern "C" int _start()
 {
 	Device* c = (Device*)Open("/Devices/Console");
-	Object* dir = GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory();
-	ChangeDirectory(dir);
 	char buf[256];
+	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
+	ChangeDirectory(buf);	
 
 	c->Write("Directory listing of '");
-	dir->GetName(buf);
 	c->Write(buf);
 	c->Write("'\n\n");
 	ObjectInfo info;
+	Object* dir = Open(buf, false);
 	while (dir->GetNextChild(&info))
 	{
 		switch (info.type)
@@ -43,6 +43,21 @@ extern "C" int _start()
 		}
 		c->Write("          ");
 		c->Write(info.name);
+		if (info.type == TIMER)
+		{
+			c->Write("          Time remaining: ");
+			Timer* timer = (Timer*)Open(info.name);
+			ToString(timer->GetTimeRemaining(), buf);
+			c->Write(buf);
+			c->Write(" msec");
+		}
+		if (info.type == PROCESS)
+		{
+			c->Write("          Image name: ");
+			Process* process = (Process*)Open(info.name, false);
+			process->GetProcessName(buf);
+			c->Write(buf);
+		}
 		c->Write("\n");
 	}
 	c->Write("\n");

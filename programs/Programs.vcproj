@@ -187,6 +187,27 @@
 					</FileConfiguration>
 				</File>
 			</Filter>
+			<Filter
+				Name="del"
+				Filter="">
+				<File
+					RelativePath=".\del\del.cpp">
+				</File>
+			</Filter>
+			<Filter
+				Name="view"
+				Filter="">
+				<File
+					RelativePath=".\view\view.cpp">
+				</File>
+			</Filter>
+			<Filter
+				Name="sleep"
+				Filter="">
+				<File
+					RelativePath=".\sleep\sleep.cpp">
+				</File>
+			</Filter>
 		</Filter>
 		<Filter
 			Name="Header Files"

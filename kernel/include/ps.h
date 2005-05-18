@@ -88,6 +88,12 @@ namespace Kernel
 			unsigned short ldt, __ldth;
 			unsigned short trace, bitmap;
 		} TSS;
+
+		typedef struct
+		{
+			char arguments[256];
+			unsigned numArguments;
+		} Arguments;
 	}
 
 	class ObjectHandle : public ListItem
@@ -111,17 +117,20 @@ namespace Kernel
 	class Process : public Object
 	{
 	public:
-		Process(char* name, bool wait=false);
+		Process(char* name, bool wait=false, char* args[]=0, unsigned numArgs=0);
 		Status Create();
+		Status Delete();
 		Process* GetParentProcess();
 		void GetProcessName(char*);
 		Status GetStatus();
-		Object* GetWorkingDirectory();
+		void GetWorkingDirectory(char* path);
 		bool IsSystem();
 		Status Terminate();
 
+		char** args;
 		File* file;
 		LinkedList* handles;
+		unsigned numArgs;
 		Process* parentProcess;
 		TreeIterator* threads;
 		unsigned* pageDirectory;
@@ -131,7 +140,7 @@ namespace Kernel
 		char image[256];
 		char processName[256];
 		bool system;
-		Object* currentDir;
+		char currentDir[256];
 	};
 
 	class Thread : public Object, public QueueItem
@@ -139,10 +148,12 @@ namespace Kernel
 	public:
 		Thread(void(*address)(), Process* ps=0, Ps::Priority priority = Ps::MEDIUM);
 		Status Create();
+		Status Delete();
 		Status Suspend();
 		Status Resume();
 		void Terminate();
 
+		Status error;
 		unsigned kernelStack;
 		unsigned kernelStackTop;
 		unsigned stack;
@@ -173,9 +184,13 @@ namespace Kernel
 		unsigned GetCurrentProcessHandle();
 		Thread* GetCurrentThread();
 		
+		void GetArguments(Arguments* args);
 		unsigned GetParentProcess(unsigned handle);
-		unsigned GetWorkingDirectoryFromHandle(unsigned handle);
+		Status GetError();
+		void GetProcessName(unsigned handle, char* name);
+		void GetWorkingDirectory(unsigned handle, char* path);
 		void RemoveThreadWaitForObject(Object* obj);
+		void SetError(Status status);
 		void StartKernelThread();
 		void StartUserThread();
 		Status TerminateProcess(unsigned handle);

@@ -40,6 +40,12 @@ namespace Kernel
 		unsigned char* filebuffer;
 		unsigned size;
 	};
+
+	namespace Fs
+	{
+		unsigned GetSize(unsigned handle);
+		void Read(unsigned handle, unsigned char*, int start=0, int length=-1);
+	}
 }
 
 #endif

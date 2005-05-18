@@ -25,7 +25,9 @@ Thread::Thread(void (*address)(), Process* ps, Ps::Priority priority)
 	if (!ps)
 		ps = Ps::GetCurrentProcess();
 	Runtime::CopyString(name, "/Processes/");
-	Runtime::ConcatenateString(name, ps->GetName());
+	char buf[256];
+	ps->GetName(buf);
+	Runtime::ConcatenateString(name, buf);
 	Runtime::ConcatenateString(name, "/Temporary");
 	Create();
 }
@@ -63,6 +65,18 @@ Status Thread::Create()
 						"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(StartThread) :"eax","ebx");
 	psRunQueue[priority]->Enqueue(this);
 	return OK;
+}
+
+Status Thread::Delete()
+{
+	if (state != TERMINATE)
+		return OBJECT_IN_USE;
+	else
+	{
+		Memory::Free((void*)(kernelStackTop - 4096));
+		Memory::Free(objectWaits);
+		return OK;
+	}
 }
 
 Status Thread::Suspend()

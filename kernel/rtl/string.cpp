@@ -42,6 +42,13 @@ void Runtime::ConcatenateString(char* str1, char* str2)
 	str1[i] = 0;
 }
 
+unsigned Runtime::StringLength(char* str)
+{
+	unsigned i = 0;
+	while (str[i++] != 0);
+	return i - 1;
+}
+
 void Runtime::ToUppercase(char* dest, char* src)
 {
 	int i = 0;

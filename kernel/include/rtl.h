@@ -110,6 +110,7 @@ namespace Kernel
 		void CopyString(char*, char*);
 		bool CompareString(char* str1, char* str2);
 		void ConcatenateString(char* str1, char* str2);
+		unsigned StringLength(char* str);
 		void ToUppercase(char*, char*);
 		unsigned Power(unsigned, unsigned);
 	}

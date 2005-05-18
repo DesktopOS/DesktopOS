@@ -18,7 +18,7 @@ extern "C" int _start()
 
 	while (true)
 	{
-		GetCurrentDirectory()->GetName(buf);
+		GetCurrentDirectory(buf);
 		c->Write(buf);
 		c->Write(">");
 		k->Read(buf);
@@ -39,9 +39,27 @@ extern "C" int _start()
 		{
 			char buf2[256];
 			CopyString(buf2, "/FileSystem/Desktop/");
-			ConcatenateString(buf2, buf);
-			Object* p = new Process(buf2, true);
-			if (p->GetStatus() != OK)
+			int i = 0;
+			bool foundArg = false;
+			while (buf[i] != 0)
+			{
+				if (buf[i] == ' ')
+				{
+					buf[i] = 0;
+					ConcatenateString(buf2, buf);
+					char** args = new char*[1];
+					CopyString(args[0], (buf+i+1));
+					foundArg = true;
+					Object* p = new Process(buf2, true, args, 1);
+				}
+				i++;
+			}
+			if (!foundArg)
+			{
+				ConcatenateString(buf2, buf);
+				Object* p = new Process(buf2, true);
+			}
+			if (GetError() != OK)
 				c->Write("The specified program could not be found.\n\n");
 		}
 	}

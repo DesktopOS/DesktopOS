@@ -38,6 +38,11 @@ bool Object::GetNextChild(ObjectInfo* info)
 	return retval;
 }
 
+ObjectType Object::GetType()
+{
+	return type;
+}
+
 Status Object::Write(char* text)
 {
 	param[0] = handle;
@@ -65,11 +70,4 @@ void Object::GetName(char* buffer)
 	param[0] = handle;
 	param[1] = (unsigned)buffer;
 	SYSCALL(OBJECT_GETNAME);
-}
-
-Status Object::GetStatus()
-{
-	param[0] = handle;
-	SYSCALL(OBJECT_GETSTATUS);
-	return (Status)retval;
 }

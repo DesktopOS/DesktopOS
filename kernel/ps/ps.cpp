@@ -12,6 +12,7 @@ using namespace Kernel;
 using namespace Kernel::Ps;
 
 unsigned psNextHandle;
+extern bool psHasFirstTaskRun;
 
 ObjectHandle::ObjectHandle(Object* object)
 {
@@ -48,6 +49,15 @@ Status Ps::TerminateProcess(unsigned handle)
 		return p->Terminate();
 }
 
+void Ps::GetArguments(Arguments* args)
+{
+	args->numArguments = Ps::GetCurrentProcess()->numArgs;
+	if (args->numArguments)
+	{
+		Runtime::CopyString(args->arguments, Ps::GetCurrentProcess()->args[0]);
+	}
+}
+
 unsigned Ps::GetCurrentProcessHandle()
 {
 	ObjectHandle* h = new ObjectHandle(GetCurrentProcess());
@@ -55,16 +65,32 @@ unsigned Ps::GetCurrentProcessHandle()
 	return h->handle;
 }
 
-unsigned Ps::GetWorkingDirectoryFromHandle(unsigned handle)
+Status Ps::GetError()
+{
+	if (psHasFirstTaskRun)
+		return GetCurrentThread()->error;
+	else
+		return OK;
+}
+
+void Ps::GetProcessName(unsigned handle, char* name)
 {
 	Process* p;
 	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
 	{
-		ObjectHandle* h = new ObjectHandle(p->GetWorkingDirectory());
-		GetCurrentProcess()->handles->AddItem(h);
-		return h->handle;
+		p->GetProcessName(name);
+		return;
 	}
-	return 0;
+}
+
+void Ps::GetWorkingDirectory(unsigned handle, char* name)
+{
+	Process* p;
+	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+	{
+		p->GetWorkingDirectory(name);
+		return;
+	}
 }
 
 unsigned Ps::GetParentProcess(unsigned handle)
@@ -77,4 +103,10 @@ unsigned Ps::GetParentProcess(unsigned handle)
 		return h->handle;
 	}
 	return 0;
+}
+
+void Ps::SetError(Status status)
+{
+	if (psHasFirstTaskRun)
+		GetCurrentThread()->error = status;
 }

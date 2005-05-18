@@ -18,11 +18,13 @@ Process::Process(unsigned handle)
 {
 }
 
-Process::Process(char* name, bool wait)
+Process::Process(char* name, bool wait, char* args[], unsigned numArgs)
 {
 	param[0] = PROCESS;
 	param[1] = (unsigned)name;
 	param[2] = wait;
+	param[3] = (unsigned)args;
+	param[4] = numArgs;
 	SYSCALL(OB_CREATE);
 	handle = retval;
 }
@@ -47,9 +49,16 @@ Process* Process::GetParentProcess()
 	return new Process(retval);
 }
 
-Object* Process::GetWorkingDirectory()
+void Process::GetProcessName(char* name)
 {
 	param[0] = handle;
+	param[1] = (unsigned)name;
+	SYSCALL(PROCESS_GETPROCESSNAME);
+}
+
+void Process::GetWorkingDirectory(char* path)
+{
+	param[0] = handle;
+	param[1] = (unsigned)path;
 	SYSCALL(PROCESS_GETWORKINGDIRECTORY);
-	return new Object(retval);
 }

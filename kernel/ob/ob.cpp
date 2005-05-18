@@ -71,7 +71,7 @@ Object::Object(char* path)
 	Runtime::CopyString(name, path);
 	type = OBJECT;
 	wait = false;
-	status = Create();
+	Ps::SetError(Create());
 }
 
 Object* Ob::ParsePath(char* name, char* buffer, bool query)
@@ -88,7 +88,7 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 	else
 	{
 		if (Ps::GetCurrentProcess())
-			current = Ps::GetCurrentProcess()->currentDir;
+			current = Open(Ps::GetCurrentProcess()->currentDir, false);
 		else
 			current = obRoot;
 		i = 0;
@@ -133,14 +133,14 @@ Object* Ob::Search(char* name, Object* dir)
 	if (!dir)
 	{
 		if (Ps::GetCurrentProcess())
-			dir = Ps::GetCurrentProcess()->currentDir;
+			dir = Open(Ps::GetCurrentProcess()->currentDir, false);
 		else
 			dir = obRoot;
 	}
 	TreeIterator d(dir);
 	while (obj = (Object*)d.GetNextChild())
 	{
-		if (Runtime::CompareString(obj->GetName(), name))
+		if (Runtime::CompareString(obj->name, name))
 			return obj;
 	}
 	return 0;
@@ -159,6 +159,8 @@ Object* Ob::Open(char* path, bool wait)
 	char buf[256];
 	Object *dir, *obj;
 
+	if (path[0] == '/' && path[1] == 0)
+		return obRoot;
 	if (dir = ParsePath(path, buf))
 	{
 		if (obj = Search(buf, dir))
@@ -189,23 +191,31 @@ Object* Ob::ChangeDirectory(char* path)
 	Object *dir, *obj;
 	if (Runtime::CompareString(path, "/"))
 	{
-		Ps::GetCurrentProcess()->currentDir = obRoot;
+		Runtime::CopyString(Ps::GetCurrentProcess()->currentDir, "/");
 		return obRoot;
 	}
 	if (dir = ParsePath(path, name))
 	{
 		if (obj = Search(name, dir))
 		{
-			Ps::GetCurrentProcess()->currentDir = obj;
+			if (path[0] == '/')
+				Runtime::CopyString(Ps::GetCurrentProcess()->currentDir, path);
+			else
+			{
+				obj->GetName(name);
+				if (Ps::GetCurrentProcess()->currentDir[1] != 0)
+					Runtime::ConcatenateString(Ps::GetCurrentProcess()->currentDir, "/");
+				Runtime::ConcatenateString(Ps::GetCurrentProcess()->currentDir, name);
+			}
 			return obj;
 		}
 	}
 	return 0;
 }
 
-char* Object::GetName()
+void Object::GetName(char* name)
 {
-	return name;
+	Runtime::CopyString(name, this->name);
 }
 
 Status Object::Create()
@@ -259,13 +269,17 @@ unsigned Object::GetID()
 	return id;
 }
 
-Status Ob::Delete(Object* obj)
+Status Ob::Delete(char* name)
 {
+	Object* obj = Open(name, false);
+	if (!obj)
+		return FILE_NOT_FOUND;
 	if (obj->GetChild())
 		return DIRECTORY_NOT_EMPTY;
-	obj->Delete();
-	delete obj;
-	return OK;
+	Status err = obj->Delete();
+	if (err == OK)
+		delete obj;
+	return err;
 }
 
 Status Object::Read(char* output)
@@ -327,7 +341,7 @@ Object* Ob::GetObjectFromHandle(unsigned handle)
 	return 0;
 }
 
-unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3)
+unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
 	ObjectHandle* h;
 	switch (type)
@@ -337,8 +351,10 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3)
 		break;
 	case TIMER:
 		h = new ObjectHandle(new Timer((char*)param1, param2, param3));
+		break;
 	case PROCESS:
-		h = new ObjectHandle(new Process((char*)param1, param2));
+		h = new ObjectHandle(new Process((char*)param1, param2, (char**)param3, param4));
+		break;
 	default:
 		h = new ObjectHandle(new Object((char*)(param1)));
 	}
@@ -346,38 +362,21 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3)
 	return h->handle;
 }
 
-Object* Ob::GetCurrentDirectory()
+void Ob::GetCurrentDirectory(char* path)
 {
-	return Ps::GetCurrentProcess()->currentDir;
-}
-
-unsigned Ob::GetCurrentDirectoryHandle()
-{
-	ObjectHandle* h = new ObjectHandle(GetCurrentDirectory());
-	Ps::GetCurrentProcess()->handles->AddItem(h);
-	return h->handle;
+	Ps::GetCurrentProcess()->GetWorkingDirectory(path);
 }
 
 void Ob::GetNameFromHandle(unsigned handle, char* buffer)
 {
 	Object* o = GetObjectFromHandle(handle);
-	Runtime::CopyString(buffer, o->GetName());
+	o->GetName(buffer);
 }
 
 Status Object::Delete()
 {
 	if (refs)
-		return OBJECT_IS_OPEN;
+		return OBJECT_IN_USE;
 	else
 		return OK;
-}
-
-Status Ob::GetStatus(unsigned handle)
-{
-	Object* o;
-	if (o = GetObjectFromHandle(handle))
-	{
-		return o->status;
-	}
-	return INVALID_HANDLE;
 }

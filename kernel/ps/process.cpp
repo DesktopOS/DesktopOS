@@ -14,7 +14,7 @@ using namespace Kernel::Ps;
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
 
-Process::Process(char* path, bool wait)
+Process::Process(char* path, bool wait, char* args[], unsigned numArgs)
 {
 	type = PROCESS;
 	threads = new TreeIterator(this);
@@ -22,11 +22,21 @@ Process::Process(char* path, bool wait)
 	pageTables = new LinkedList();
 	system = false;
 	time = 0;
+	if (numArgs)
+	{
+		this->args = new char*[numArgs];
+		for (int i=0; i<numArgs; i++)
+		{
+			this->args[i] = new char[Runtime::StringLength(args[i])+1];
+			Runtime::CopyString(this->args[i], args[i]);
+		}
+	}
+	this->numArgs = numArgs;
 	this->wait = true;
 	Runtime::CopyString(image, path);
 	Runtime::CopyString(name, "/Processes/Temporary");
-	status = Create();
-	if (status != OK)
+	SetError(Create());
+	if (GetError() != OK)
 		return;
 	if (wait)
 		Wait();
@@ -44,7 +54,7 @@ Status Process::Create()
 		physPagedir = (unsigned*)0x110000;
 		parentProcess = 0;
 		system = true;
-		currentDir = obRoot;
+		Runtime::CopyString(currentDir, "/");
 		new Thread(&IdleLoop, this, IDLE);
 	}
 	else
@@ -56,8 +66,8 @@ Status Process::Create()
 		if (!file)
 			return FILE_NOT_FOUND;
 		parentProcess = GetCurrentProcess();
-		currentDir = Ob::Open("/FileSystem/Desktop");
-		Runtime::CopyString(processName, file->GetName());
+		Runtime::CopyString(currentDir, "/FileSystem/Desktop");
+		file->GetName(processName);
 		unsigned char* img = (unsigned char*)Memory::Allocate(file->GetSize());
 		file->Read(img);
 		ElfHeader* elf = (ElfHeader*)img;
@@ -74,6 +84,14 @@ Status Process::Create()
 			pageDirectory[i] = systemPagedir[i];
 		new Thread(elf->entry, this);
 	}
+	return OK;
+}
+
+Status Process::Delete()
+{
+	delete threads;
+	delete handles;
+	delete pageTables;
 	return OK;
 }
 
@@ -102,14 +120,19 @@ Status Process::Terminate()
 	{
 		t->state == TERMINATE;
 		psRunQueue[t->priority]->FindAndDequeue(t);
+		t->Delete();
+		delete t;
 	}
+	
+	Delete();
+	delete this;
 	Io::EnableInterrupts();
 	if (GetCurrentProcess() == this)
 		Yield();
 	return OK;
 }
 
-Object* Process::GetWorkingDirectory()
+void Process::GetWorkingDirectory(char* path)
 {
-	return currentDir;
+	Runtime::CopyString(path, currentDir);
 }

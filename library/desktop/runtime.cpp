@@ -42,6 +42,22 @@ void Desktop::CopyString(char* dest, char* src)
 	dest[i] = 0;
 }
 
+int Desktop::ToInteger(char* string)
+{
+	int value = 0;
+	int i = 0;
+	char c;
+	while (c = string[i++])
+	{
+		int digit = c - '0';
+		if (digit < 0 || digit > 9)
+			return 0;
+		value *= 10;
+		value += digit;
+	}
+	return value;
+}
+
 void Desktop::ToString(unsigned int val, char* buffer, unsigned int radix, unsigned int padding, bool prefix)
 {
     char *p;                /* pointer to traverse string */

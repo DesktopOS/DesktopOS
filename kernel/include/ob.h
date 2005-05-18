@@ -22,9 +22,9 @@ namespace Kernel
 		Object(char*);
 		Status Close();
 		Status Create();
-		Status Delete();
+		virtual Status Delete();
 		unsigned GetID();
-		char* GetName();
+		void GetName(char* name);
 		virtual Object* Query(char*);
 		virtual Status Read(char*);
 		Status SetName(char*);
@@ -34,7 +34,6 @@ namespace Kernel
 		unsigned id;
 		char name[256];
 		unsigned refs;
-		Status status;
 		ObjectType type;
 		bool wait;
 	};
@@ -48,14 +47,12 @@ namespace Kernel
 	namespace Ob
 	{
 		Object* ChangeDirectory(char* path);
-		unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3);
-		Status Delete(Object*);
-		Object* GetCurrentDirectory();
-		unsigned GetCurrentDirectoryHandle();
+		unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
+		Status Delete(char* name);
+		void GetCurrentDirectory(char* path);
 		void GetNameFromHandle(unsigned handle, char* buffer);
 		bool GetNextChild(unsigned handle, ObjectInfo* info);
 		Object* GetObjectFromHandle(unsigned handle);
-		Status GetStatus(unsigned handle);
 		void Initialize();
 		Object* Open(char*, bool wait=true);
 		unsigned OpenHandle(char*, int* type, bool wait=true);

@@ -15,6 +15,19 @@ extern "C" void* malloc(unsigned long n);
 unsigned param[8];
 unsigned retval;
 
+Status Desktop::Delete(char* filename)
+{
+	param[0] = (unsigned)filename;
+	SYSCALL(OB_DELETE);
+	return (Status)retval;
+}
+
+Status Desktop::GetError()
+{
+	SYSCALL(PS_GETERROR);
+	return (Status)retval;
+}
+
 Object* Desktop::Open(char* path, bool wait)
 {
 	int type;
@@ -33,6 +46,10 @@ Object* Desktop::Open(char* path, bool wait)
 		return new Thread(handle);
 	case TIMER:
 		return new Timer(handle);
+	case FILE:
+		return new File(handle);
+	case PROCESS:
+		return new Process(handle);
 	default:
 		return new Object(handle);
 	}
@@ -51,16 +68,34 @@ void* operator new(size_t size)
 	return malloc(size);
 }
 
+void* operator new[](size_t size)
+{
+	return malloc(size);
+}
+
 void Desktop::Sleep(unsigned time)
 {
 	param[0] = time;
 	SYSCALL(PS_SLEEP);
 }
 
-Object* Desktop::GetCurrentDirectory()
+void Desktop::GetArguments(Arguments* args)
 {
+	param[0] = (unsigned)args;
+	SYSCALL(PS_GETARGUMENTS);
+}
+
+void Desktop::GetCurrentDirectory(char* path)
+{
+	param[0] = (unsigned)path;
 	SYSCALL(OB_GETCURRENTDIRECTORY);
-	return new Object(retval);
+}
+
+void Desktop::GetFullPath(char* name, char* path)
+{
+	GetCurrentDirectory(path);
+	ConcatenateString(path, "/");
+	ConcatenateString(path, name);
 }
 
 Status Desktop::ChangeDirectory(char* path)
