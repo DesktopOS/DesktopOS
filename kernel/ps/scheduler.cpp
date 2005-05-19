@@ -59,7 +59,7 @@ unsigned TimerHandler(unsigned stack)
 								if (!thread->objectWaits->CurrentItem())
 								{
 									thread->state = SLEEP;
-									psRunQueue[thread->priority]->Enqueue(thread);
+									psRunQueue[thread->GetPriority()]->Enqueue(thread);
 									break;
 								}
 							}
@@ -128,7 +128,6 @@ void Ps::StartKernelThread()
 
 void Ps::StartUserThread()
 {
-	Object* c = Ob::Open("/Devices/Console");
 	unsigned char* img = (unsigned char*)Memory::Allocate(psCurrentProcess->file->GetSize());
 	psCurrentProcess->file->Read(img);
 	ElfHeader* elf = (ElfHeader*)img;
@@ -170,7 +169,7 @@ void Ps::StartUserThread()
 int Ps::EndThread()
 {
 	psCurrentThread->state = TERMINATE;
-	psRunQueue[psCurrentThread->priority]->FindAndDequeue(psCurrentThread);
+	psRunQueue[psCurrentThread->GetPriority()]->FindAndDequeue(psCurrentThread);
 	Ps::Yield();
 }
 
@@ -220,7 +219,7 @@ void Ps::RemoveThreadWaitForObject(Object* obj)
 						if (!t->objectWaits->CurrentItem())
 						{
 							t->state = SLEEP;
-							psRunQueue[t->priority]->Enqueue(t);
+							psRunQueue[t->GetPriority()]->Enqueue(t);
 						}
 						break;
 					}

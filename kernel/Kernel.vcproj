@@ -176,6 +176,9 @@
 				RelativePath=".\ob\ob.cpp">
 			</File>
 			<File
+				RelativePath=".\ob\object.cpp">
+			</File>
+			<File
 				RelativePath=".\mm\paging.cpp">
 			</File>
 			<File

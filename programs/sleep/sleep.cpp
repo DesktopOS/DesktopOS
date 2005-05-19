@@ -12,16 +12,16 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
-	Arguments args;
-	GetArguments(&args);
-	if (args.numArguments == 0)
+	char buf[256];
+	GetArguments(buf);
+	if (buf[0] == 0)
 	{
 		Object* c = Open("/Devices/Console");
 		c->Write("Usage: sleep milliseconds\n\n");
 	}
 	else
 	{
-		unsigned time = ToInteger(args.arguments);
+		unsigned time = ToInteger(buf);
 		Sleep(time);
 	}
 	GetCurrentProcess()->Terminate();

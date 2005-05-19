@@ -52,7 +52,8 @@ namespace Desktop
 		PROCESS_GETPROCESSNAME = 23,
 		PS_GETARGUMENTS = 24,
 		FILE_READ = 25,
-		FILE_GET_SIZE = 26
+		FILE_GET_SIZE = 26,
+		OBJECT_CLOSE = 27
 	};
 
 	enum ObjectType
@@ -91,6 +92,16 @@ namespace Desktop
 		CONSOLE_SET_BACKGROUND_COLOR = 2,
 		CONSOLE_WRITE_AT_POSITION = 3,
 		CONSOLE_CLEAR_SCREEN = 4
+	};
+
+	enum ThreadPriority
+	{
+		THREAD_IDLE = -31,
+		THREAD_LOW = -4,
+		THREAD_LOW_MEDIUM = -2,
+		THREAD_MEDIUM = 0,
+		THREAD_MEDIUM_HIGH = 2,
+		THREAD_HIGH = 4
 	};
 
 	enum Priority

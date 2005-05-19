@@ -16,6 +16,8 @@ typedef unsigned size_t;
 
 void* operator new(size_t size);
 void* operator new[](size_t size);
+void operator delete(void* p);
+void operator delete[](void* p);
 
 namespace Desktop
 {
@@ -23,12 +25,6 @@ namespace Desktop
 	{
 		ReadWrite = 2, ReadOnly = 0
 	};
-
-	typedef struct
-	{
-		char arguments[256];
-		unsigned numArguments;
-	} Arguments;
 
 	typedef struct
 	{
@@ -42,6 +38,7 @@ namespace Desktop
 		Object();
 		Object(char* name);
 		Object(unsigned);
+		void Close();
 		void GetName(char* buffer);
 		bool GetNextChild(ObjectInfo* info);
 		ObjectType GetType();
@@ -65,7 +62,7 @@ namespace Desktop
 	{
 	public:
 		Thread(unsigned);
-		Thread(void(*address)(), Priority = MEDIUM);
+		Thread(void(*address)(), bool wait = false, ThreadPriority priority = THREAD_MEDIUM);
 		void Terminate();
 	};
 
@@ -81,7 +78,7 @@ namespace Desktop
 	{
 	public:
 		Process(unsigned);
-		Process(char* name, bool wait=false, char* args[] = 0, unsigned numArgs = 0);
+		Process(char* name, char* args = 0, bool wait=false, Priority priority = MEDIUM);
 		Process* GetParentProcess();
 		void GetProcessName(char* name);
 		void GetWorkingDirectory(char* path);
@@ -101,7 +98,7 @@ namespace Desktop
 	void ConcatenateString(char* str1, char* str2);
 	void CopyString(char* dest, char* src);
 	Status Delete(char* filename);
-	void GetArguments(Arguments* args);
+	void GetArguments(char* args);
 	void GetCurrentDirectory(char* path);
 	Process* GetCurrentProcess();
 	Thread* GetCurrentThread();

@@ -26,6 +26,16 @@ namespace Kernel
 			TERMINATE, SLEEP, WAIT, RUN, SUSPEND
 		};
 
+		enum ThreadPriority
+		{
+			THREAD_IDLE = -31,
+			THREAD_LOW = -4,
+			THREAD_LOW_MEDIUM = -2,
+			THREAD_MEDIUM = 0,
+			THREAD_MEDIUM_HIGH = 2,
+			THREAD_HIGH = 4
+		};
+
 		enum Priority
 		{
 			IDLE = 0, VERY_LOW = 2, LOW = 4, LOW_MEDIUM = 6, MEDIUM = 8, MEDIUM_HIGH = 10, HIGH = 12, VERY_HIGH = 14, HIGHEST = 16, CRITICAL_LOWEST = 17, CRITICAL_1 = 18, CRITICAL_2 = 19, CRITICAL_3 = 20, CRITICAL_4 = 21, CRITICAL_5 = 22, CRITICAL_6 = 23, CRITICAL_MEDIUM = 24, CRITICAL_7 = 25, CRITICAL_8 = 26, CRITICAL_9 = 27, CRITICAL_10 = 28, CRITICAL_11 = 29, CRITICAL_12 = 30, CRITICAL_HIGHEST = 31
@@ -88,12 +98,6 @@ namespace Kernel
 			unsigned short ldt, __ldth;
 			unsigned short trace, bitmap;
 		} TSS;
-
-		typedef struct
-		{
-			char arguments[256];
-			unsigned numArguments;
-		} Arguments;
 	}
 
 	class ObjectHandle : public ListItem
@@ -117,7 +121,7 @@ namespace Kernel
 	class Process : public Object
 	{
 	public:
-		Process(char* name, bool wait=false, char* args[]=0, unsigned numArgs=0);
+		Process(char* name, char* args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
 		Status Create();
 		Status Delete();
 		Process* GetParentProcess();
@@ -127,15 +131,15 @@ namespace Kernel
 		bool IsSystem();
 		Status Terminate();
 
-		char** args;
+		char args[256];
 		File* file;
 		LinkedList* handles;
-		unsigned numArgs;
 		Process* parentProcess;
 		TreeIterator* threads;
 		unsigned* pageDirectory;
 		unsigned* physPagedir;
 		LinkedList* pageTables;
+		Ps::Priority priority;
 		unsigned time;
 		char image[256];
 		char processName[256];
@@ -146,9 +150,10 @@ namespace Kernel
 	class Thread : public Object, public QueueItem
 	{
 	public:
-		Thread(void(*address)(), Process* ps=0, Ps::Priority priority = Ps::MEDIUM);
+		Thread(void(*address)(), Process* ps=0, bool wait=false, Ps::ThreadPriority priority = Ps::THREAD_MEDIUM);
 		Status Create();
 		Status Delete();
+		unsigned GetPriority();
 		Status Suspend();
 		Status Resume();
 		void Terminate();
@@ -158,7 +163,7 @@ namespace Kernel
 		unsigned kernelStackTop;
 		unsigned stack;
 		void (*start)();
-		Ps::Priority priority;
+		Ps::ThreadPriority priority;
 		Ps::State state;
 		LinkedList* objectWaits;
 		unsigned time;
@@ -184,7 +189,7 @@ namespace Kernel
 		unsigned GetCurrentProcessHandle();
 		Thread* GetCurrentThread();
 		
-		void GetArguments(Arguments* args);
+		void GetArguments(char* args);
 		unsigned GetParentProcess(unsigned handle);
 		Status GetError();
 		void GetProcessName(unsigned handle, char* name);

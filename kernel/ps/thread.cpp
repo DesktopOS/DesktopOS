@@ -12,8 +12,9 @@ using namespace Kernel;
 using namespace Kernel::Ps;
 
 extern Queue* psRunQueue[32];
+extern bool psHasFirstTaskRun;
 
-Thread::Thread(void (*address)(), Process* ps, Ps::Priority priority)
+Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority priority)
 : Object()
 {
 	type = THREAD;
@@ -22,12 +23,10 @@ Thread::Thread(void (*address)(), Process* ps, Ps::Priority priority)
 	stack = 0;
 	this->priority = priority;
 	time = 0;
-	if (!ps)
-		ps = Ps::GetCurrentProcess();
 	Runtime::CopyString(name, "/Processes/");
-	char buf[256];
-	ps->GetName(buf);
-	Runtime::ConcatenateString(name, buf);
+	if (!ps)
+		ps = GetCurrentProcess();
+	Runtime::ConcatenateString(name, ps->name);
 	Runtime::ConcatenateString(name, "/Temporary");
 	Create();
 }
@@ -63,33 +62,50 @@ Status Thread::Create()
 						"mov %%esp, %0\n"
 						"mov %%eax, %%esp\n"
 						"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(StartThread) :"eax","ebx");
-	psRunQueue[priority]->Enqueue(this);
+	psRunQueue[GetPriority()]->Enqueue(this);
 	return OK;
 }
 
 Status Thread::Delete()
 {
-	if (state != TERMINATE)
-		return OBJECT_IN_USE;
-	else
+	Status err = Object::Delete();
+	if (err == OK)
 	{
-		Memory::Free((void*)(kernelStackTop - 4096));
-		Memory::Free(objectWaits);
-		return OK;
+		if (state != TERMINATE)
+			return OBJECT_IN_USE;
+		else
+		{
+			Memory::Free((void*)(kernelStackTop - 4096));
+			Memory::Free(objectWaits);
+			return OK;
+		}
 	}
+	else
+		return err;
+}
+
+unsigned Thread::GetPriority()
+{
+	int pri = ((Process*)parent)->priority;
+	pri += priority;
+	if (pri < 0)
+		pri = 0;
+	if (pri > 31)
+		pri = 31;
+	return (unsigned)pri;
 }
 
 Status Thread::Suspend()
 {
 	state = SUSPEND;
-	psRunQueue[priority]->FindAndDequeue(this);
+	psRunQueue[GetPriority()]->FindAndDequeue(this);
 	return OK;
 }
 
 Status Thread::Resume()
 {
 	state = SLEEP;
-	psRunQueue[priority]->Enqueue(this);
+	psRunQueue[GetPriority()]->Enqueue(this);
 	return OK;
 }
 
@@ -97,7 +113,7 @@ void Thread::Terminate()
 {
 	RemoveThreadWaitForObject(this);
 	state = TERMINATE;
-	psRunQueue[priority]->FindAndDequeue(this);
+	psRunQueue[GetPriority()]->FindAndDequeue(this);
 	if (Ps::GetCurrentThread() == this)
 		Ps::Yield();
 }

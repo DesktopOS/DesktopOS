@@ -47,6 +47,7 @@ namespace Kernel
 	namespace Ob
 	{
 		Object* ChangeDirectory(char* path);
+		void Close(unsigned handle);
 		unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
 		Status Delete(char* name);
 		void GetCurrentDirectory(char* path);

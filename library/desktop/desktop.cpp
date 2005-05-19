@@ -11,6 +11,7 @@
 using namespace Desktop;
 
 extern "C" void* malloc(unsigned long n);
+extern "C" void free(void* p);
 
 unsigned param[8];
 unsigned retval;
@@ -73,13 +74,23 @@ void* operator new[](size_t size)
 	return malloc(size);
 }
 
+void operator delete(void* p)
+{
+	free(p);
+}
+
+void operator delete[](void* p)
+{
+	free(p);
+}
+
 void Desktop::Sleep(unsigned time)
 {
 	param[0] = time;
 	SYSCALL(PS_SLEEP);
 }
 
-void Desktop::GetArguments(Arguments* args)
+void Desktop::GetArguments(char* args)
 {
 	param[0] = (unsigned)args;
 	SYSCALL(PS_GETARGUMENTS);

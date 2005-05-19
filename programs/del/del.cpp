@@ -17,17 +17,18 @@ extern "C" int _start()
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
 	ChangeDirectory(buf);	
 
-	Arguments args;
-	GetArguments(&args);
-	if (args.numArguments == 0)
+	GetArguments(buf);
+	if (buf[0] == 0)
 		c->Write("Usage: del filename\n\n");
 	else
 	{
-		Status err = Delete(args.arguments);
+		Status err = Delete(buf);
 		if (err == DIRECTORY_NOT_EMPTY)
 			c->Write("Directory not empty\n\n");
-		if (err == FILE_NOT_FOUND)
+		else if (err == FILE_NOT_FOUND)
 			c->Write("File not found\n\n");
+		else if (err != OK)
+			c->Write("Access denied\n\n");
 	}
 	GetCurrentProcess()->Terminate();
 }

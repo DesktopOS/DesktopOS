@@ -17,13 +17,12 @@ extern "C" int _start()
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
 	ChangeDirectory(buf);	
 
-	Arguments args;
-	GetArguments(&args);
-	if (args.numArguments == 0)
+	GetArguments(buf);
+	if (buf[0] == 0)
 		c->Write("Usage: view filename\n\n");
 	else
 	{
-		File* file = (File*)Open(args.arguments);
+		File* file = (File*)Open(buf);
 		if (!file)
 			c->Write("File not found\n\n");
 		else if (file->GetType() != FILE)
@@ -33,7 +32,9 @@ extern "C" int _start()
 			char* buffer = new char[file->GetSize()+1];
 			file->Read(buffer);
 			c->Write(buffer);
+			c->Write("\n");
 		}
+		file->Close();
 	}
 	GetCurrentProcess()->Terminate();
 }

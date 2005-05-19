@@ -60,7 +60,8 @@ namespace Kernel
 		PROCESS_GETPROCESSNAME = 23,
 		PS_GETARGUMENTS = 24,
 		FILE_READ = 25,
-		FILE_GET_SIZE = 26
+		FILE_GET_SIZE = 26,
+		OBJECT_CLOSE = 27
 	};
 
 	enum ObjectType

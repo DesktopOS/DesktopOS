@@ -47,17 +47,15 @@ extern "C" int _start()
 				{
 					buf[i] = 0;
 					ConcatenateString(buf2, buf);
-					char** args = new char*[1];
-					CopyString(args[0], (buf+i+1));
 					foundArg = true;
-					Object* p = new Process(buf2, true, args, 1);
+					Object* p = new Process(buf2, (buf+i+1), true);
 				}
 				i++;
 			}
 			if (!foundArg)
 			{
 				ConcatenateString(buf2, buf);
-				Object* p = new Process(buf2, true);
+				Object* p = new Process(buf2, 0, true);
 			}
 			if (GetError() != OK)
 				c->Write("The specified program could not be found.\n\n");

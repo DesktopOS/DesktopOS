@@ -252,7 +252,7 @@ Status Object::Wait()
 		Thread* thread = Ps::GetCurrentThread();
 		thread->objectWaits->AddItem(this);
 		thread->state = Ps::WAIT;
-		psRunQueue[thread->priority]->FindAndDequeue(thread);
+		psRunQueue[thread->GetPriority()]->FindAndDequeue(thread);
 		Ps::Yield();
 	}
 	return OK;
@@ -341,19 +341,26 @@ Object* Ob::GetObjectFromHandle(unsigned handle)
 	return 0;
 }
 
+void Ob::Close(unsigned handle)
+{
+	Object* o = GetObjectFromHandle(handle);
+	if (o)
+		o->Close();
+}
+
 unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
 	ObjectHandle* h;
 	switch (type)
 	{
 	case THREAD:
-		h = new ObjectHandle(new Thread((void(*)())param1, Ps::GetCurrentProcess(), (Ps::Priority)param2));
+		h = new ObjectHandle(new Thread((void(*)())param1, Ps::GetCurrentProcess(), param2, (Ps::ThreadPriority)param3));
 		break;
 	case TIMER:
 		h = new ObjectHandle(new Timer((char*)param1, param2, param3));
 		break;
 	case PROCESS:
-		h = new ObjectHandle(new Process((char*)param1, param2, (char**)param3, param4));
+		h = new ObjectHandle(new Process((char*)param1, (char*)param2, param3, (Ps::Priority)param4));
 		break;
 	default:
 		h = new ObjectHandle(new Object((char*)(param1)));
@@ -375,7 +382,7 @@ void Ob::GetNameFromHandle(unsigned handle, char* buffer)
 
 Status Object::Delete()
 {
-	if (refs)
+	if (refs > 1)
 		return OBJECT_IN_USE;
 	else
 		return OK;

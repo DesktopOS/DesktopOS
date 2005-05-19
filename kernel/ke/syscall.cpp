@@ -37,7 +37,8 @@ void* keSyscall[] = {
 		(void*)Ps::GetProcessName,
 		(void*)Ps::GetArguments,
 		(void*)Fs::Read,
-		(void*)Fs::GetSize
+		(void*)Fs::GetSize,
+		(void*)Ob::Close
 };
 
 unsigned SystemCall(int call, unsigned* param)

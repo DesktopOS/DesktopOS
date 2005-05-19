@@ -49,13 +49,9 @@ Status Ps::TerminateProcess(unsigned handle)
 		return p->Terminate();
 }
 
-void Ps::GetArguments(Arguments* args)
+void Ps::GetArguments(char* args)
 {
-	args->numArguments = Ps::GetCurrentProcess()->numArgs;
-	if (args->numArguments)
-	{
-		Runtime::CopyString(args->arguments, Ps::GetCurrentProcess()->args[0]);
-	}
+	Runtime::CopyString(args, Ps::GetCurrentProcess()->args);
 }
 
 unsigned Ps::GetCurrentProcessHandle()

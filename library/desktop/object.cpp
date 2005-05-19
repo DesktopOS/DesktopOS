@@ -30,6 +30,12 @@ Object::Object(char* name)
 	handle = retval;
 }
 
+void Object::Close()
+{
+	param[0] = handle;
+	SYSCALL(OBJECT_CLOSE);
+}
+
 bool Object::GetNextChild(ObjectInfo* info)
 {
 	param[0] = handle;

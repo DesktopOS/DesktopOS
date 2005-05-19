@@ -18,13 +18,13 @@ Process::Process(unsigned handle)
 {
 }
 
-Process::Process(char* name, bool wait, char* args[], unsigned numArgs)
+Process::Process(char* name, char* args, bool wait, Priority priority)
 {
 	param[0] = PROCESS;
 	param[1] = (unsigned)name;
-	param[2] = wait;
-	param[3] = (unsigned)args;
-	param[4] = numArgs;
+	param[2] = (unsigned)args;
+	param[3] = wait;
+	param[4] = priority;
 	SYSCALL(OB_CREATE);
 	handle = retval;
 }

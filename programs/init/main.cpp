@@ -14,7 +14,7 @@ extern "C" int _start()
 {
 	Object* c = Open("/Devices/Console");
 	c->Write(".\n\n");
-	new Process("/FileSystem/Desktop/CmdShell", true);
+	new Process("/FileSystem/Desktop/CmdShell", 0, true);
 	c->Write("Desktop is shutting down...");
 	Shutdown();
 }

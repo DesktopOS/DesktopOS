@@ -14,24 +14,19 @@ using namespace Kernel::Ps;
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
 
-Process::Process(char* path, bool wait, char* args[], unsigned numArgs)
+Process::Process(char* path, char* args, bool wait, Priority priority)
 {
 	type = PROCESS;
 	threads = new TreeIterator(this);
 	handles = new LinkedList();
 	pageTables = new LinkedList();
 	system = false;
+	this->priority = priority;
 	time = 0;
-	if (numArgs)
-	{
-		this->args = new char*[numArgs];
-		for (int i=0; i<numArgs; i++)
-		{
-			this->args[i] = new char[Runtime::StringLength(args[i])+1];
-			Runtime::CopyString(this->args[i], args[i]);
-		}
-	}
-	this->numArgs = numArgs;
+	if (args != 0)
+		Runtime::CopyString(this->args, args);
+	else
+		this->args[0] = 0;
 	this->wait = true;
 	Runtime::CopyString(image, path);
 	Runtime::CopyString(name, "/Processes/Temporary");
@@ -55,7 +50,7 @@ Status Process::Create()
 		parentProcess = 0;
 		system = true;
 		Runtime::CopyString(currentDir, "/");
-		new Thread(&IdleLoop, this, IDLE);
+		new Thread(&IdleLoop, this, false, THREAD_IDLE);
 	}
 	else
 	{
@@ -89,10 +84,16 @@ Status Process::Create()
 
 Status Process::Delete()
 {
-	delete threads;
-	delete handles;
-	delete pageTables;
-	return OK;
+	Status err = Object::Delete();
+	if (err == OK)
+	{
+		delete threads;
+		delete handles;
+		delete pageTables;
+		return OK;
+	}
+	else
+		return err;
 }
 
 Process* Process::GetParentProcess()
@@ -119,7 +120,7 @@ Status Process::Terminate()
 	while (t = (Thread*)threads->GetNextChild())
 	{
 		t->state == TERMINATE;
-		psRunQueue[t->priority]->FindAndDequeue(t);
+		psRunQueue[t->GetPriority()]->FindAndDequeue(t);
 		t->Delete();
 		delete t;
 	}
