@@ -20,6 +20,7 @@ Process::Process(char* path, char* args, bool wait, Priority priority)
 	threads = new TreeIterator(this);
 	handles = new LinkedList();
 	pageTables = new LinkedList();
+	memoryMap = new LinkedList();
 	system = false;
 	this->priority = priority;
 	time = 0;
@@ -40,6 +41,7 @@ Process::Process(char* path, char* args, bool wait, Priority priority)
 Status Process::Create()
 {
 	Object::Create();
+	memoryMap->AddItem(new MemoryRange(0, 0x1000, 0xBFFFFFFF));
 	Object* dir = (Object*)GetParent();
 	if (!dir->GetChild()->GetSibling())
 	{
@@ -101,6 +103,16 @@ Process* Process::GetParentProcess()
 	return parentProcess;
 }
 
+unsigned Process::GetPriority()
+{
+	return (unsigned)priority;
+}
+
+unsigned Process::GetProcessingTime()
+{
+	return time * 10;
+}
+
 void Process::GetProcessName(char* name)
 {
 	Runtime::CopyString(name, processName);
@@ -109,6 +121,26 @@ void Process::GetProcessName(char* name)
 bool Process::IsSystem()
 {
 	return system;
+}
+
+void Process::SetPriority(Priority priority)
+{
+	Io::DisableInterrupts();
+	unsigned oldPri = this->priority;
+	threads->Reset();
+	Thread* t;
+	while (t = (Thread*)threads->GetNextChild())
+	{
+		if (t->state == RUN || t->state == SLEEP)
+		{
+			this->priority = (Priority)oldPri;
+			psRunQueue[t->GetAbsolutePriority()]->FindAndDequeue(t);
+			this->priority = priority;
+			psRunQueue[t->GetAbsolutePriority()]->Enqueue(t);
+		}
+	}
+	this->priority = priority;
+	Io::EnableInterrupts();
 }
 
 Status Process::Terminate()
@@ -120,7 +152,7 @@ Status Process::Terminate()
 	while (t = (Thread*)threads->GetNextChild())
 	{
 		t->state == TERMINATE;
-		psRunQueue[t->GetPriority()]->FindAndDequeue(t);
+		psRunQueue[t->GetAbsolutePriority()]->FindAndDequeue(t);
 		t->Delete();
 		delete t;
 	}

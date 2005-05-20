@@ -42,6 +42,13 @@ void Desktop::CopyString(char* dest, char* src)
 	dest[i] = 0;
 }
 
+unsigned Desktop::StringLength(char* str)
+{
+	unsigned i = 0;
+	while (str[i++] != 0);
+	return i - 1;
+}
+
 int Desktop::ToInteger(char* string)
 {
 	int value = 0;

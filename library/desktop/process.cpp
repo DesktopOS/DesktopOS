@@ -16,10 +16,12 @@ extern unsigned retval;
 Process::Process(unsigned handle)
 : Object(handle)
 {
+	type = PROCESS;
 }
 
 Process::Process(char* name, char* args, bool wait, Priority priority)
 {
+	type = PROCESS;
 	param[0] = PROCESS;
 	param[1] = (unsigned)name;
 	param[2] = (unsigned)args;
@@ -27,6 +29,27 @@ Process::Process(char* name, char* args, bool wait, Priority priority)
 	param[4] = priority;
 	SYSCALL(OB_CREATE);
 	handle = retval;
+}
+
+unsigned Process::GetPriority()
+{
+	param[0] = handle;
+	SYSCALL(PROCESS_GET_PRIORITY);
+	return retval;
+}
+
+unsigned Process::GetProcessingTime()
+{
+	param[0] = handle;
+	SYSCALL(PROCESS_GET_PROCESSING_TIME);
+	return retval;
+}
+
+void Process::SetPriority(Priority priority)
+{
+	param[0] = handle;
+	param[1] = priority;
+	SYSCALL(PROCESS_SET_PRIORITY);
 }
 
 Status Process::Terminate()

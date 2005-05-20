@@ -14,13 +14,6 @@ void lights();
 
 extern "C" int _start()
 {
-	new Thread(&lights);
-	Sleep(7500);
-	GetCurrentProcess()->Terminate();
-}
-
-void lights()
-{
 	Device* c = (Device*)Open("/Devices/Console");
 	bool left = true, alt = false;
 	int count = 0;

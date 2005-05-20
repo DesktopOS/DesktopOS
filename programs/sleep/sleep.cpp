@@ -22,7 +22,10 @@ extern "C" int _start()
 	else
 	{
 		unsigned time = ToInteger(buf);
+		GetCurrentProcess()->Terminate();
 		Sleep(time);
+		GetCurrentProcess()->Terminate();
+		while (1);
 	}
 	GetCurrentProcess()->Terminate();
 }

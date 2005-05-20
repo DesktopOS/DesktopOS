@@ -47,7 +47,7 @@ unsigned Timer::GetTimeRemainingFromHandle(unsigned handle)
 
 unsigned Timer::GetTimeRemaining()
 {
-	return time;
+	return time * 10;
 }
 
 void Kernel::Ps::Sleep(unsigned time)

@@ -58,14 +58,6 @@ namespace Desktop
 		void Read(char* buffer, int start=0, int length=-1);
 	};
 
-	class Thread : public Object
-	{
-	public:
-		Thread(unsigned);
-		Thread(void(*address)(), bool wait = false, ThreadPriority priority = THREAD_MEDIUM);
-		void Terminate();
-	};
-
 	class Timer : public Object
 	{
 	public:
@@ -80,9 +72,26 @@ namespace Desktop
 		Process(unsigned);
 		Process(char* name, char* args = 0, bool wait=false, Priority priority = MEDIUM);
 		Process* GetParentProcess();
+		unsigned GetPriority();
+		unsigned GetProcessingTime();
 		void GetProcessName(char* name);
 		void GetWorkingDirectory(char* path);
+		void SetPriority(Priority priority);
 		Status Terminate();
+	};
+
+	class Thread : public Object
+	{
+	public:
+		Thread(unsigned);
+		Thread(void(*address)(), bool wait = false, ThreadPriority priority = THREAD_MEDIUM, Process* process = 0);
+		unsigned GetAbsolutePriority();
+		unsigned GetPriority();
+		unsigned GetProcessingTime();
+		void Resume();
+		void SetPriority(ThreadPriority priority);
+		void Suspend();
+		void Terminate();
 	};
 
 	class Device : public Object
@@ -92,7 +101,7 @@ namespace Desktop
 		Status Control(int, unsigned param1=0, unsigned param2=0, unsigned param3=0, unsigned param4=0);
 	};
 
-	unsigned* AllocateVirtualPage(int pages = 1, Access rw = ReadWrite);
+	unsigned* AllocateVirtualMemory(unsigned size = 0, unsigned base = 0, Access rw = ReadWrite);
 	Status ChangeDirectory(char* path);
 	bool CompareString(char* str1, char* str2);
 	void ConcatenateString(char* str1, char* str2);
@@ -107,8 +116,10 @@ namespace Desktop
 	Object* Open(char* path, bool wait=true);
 	Status Shutdown();
 	void Sleep(unsigned time);
+	unsigned StringLength(char* str);
 	int ToInteger(char* str);
 	void ToString(unsigned int val, char* buffer, unsigned int radix = 10, unsigned int padding = 0, bool prefix = true);
+	void Yield();
 }
 
 #endif

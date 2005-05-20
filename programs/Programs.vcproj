@@ -113,18 +113,27 @@
 			Filter="cpp;c;cxx;def;odl;idl;hpj;bat;asm;asmx"
 			UniqueIdentifier="{4FC737F1-C7A5-4376-A066-2A32D752A2FF}">
 			<File
-				RelativePath=".\ver\main.cpp">
+				RelativePath=".\del\del.cpp">
+			</File>
+			<File
+				RelativePath=".\info\info.cpp">
+			</File>
+			<File
+				RelativePath=".\kill\kill.cpp">
+			</File>
+			<File
+				RelativePath=".\init\main.cpp">
 				<FileConfiguration
 					Name="Debug|Win32">
 					<Tool
 						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)4.obj"/>
+						ObjectFile="$(IntDir)/$(InputName)2.obj"/>
 				</FileConfiguration>
 				<FileConfiguration
 					Name="Release|Win32">
 					<Tool
 						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)4.obj"/>
+						ObjectFile="$(IntDir)/$(InputName)2.obj"/>
 				</FileConfiguration>
 			</File>
 			<File
@@ -142,72 +151,48 @@
 						ObjectFile="$(IntDir)/$(InputName)1.obj"/>
 				</FileConfiguration>
 			</File>
-			<Filter
-				Name="dir"
-				Filter="">
-				<File
-					RelativePath=".\dir\main.cpp">
-					<FileConfiguration
-						Name="Debug|Win32">
-						<Tool
-							Name="VCCLCompilerTool"
-							ObjectFile="$(IntDir)/$(InputName)3.obj"/>
-					</FileConfiguration>
-					<FileConfiguration
-						Name="Release|Win32">
-						<Tool
-							Name="VCCLCompilerTool"
-							ObjectFile="$(IntDir)/$(InputName)3.obj"/>
-					</FileConfiguration>
-				</File>
-			</Filter>
-			<Filter
-				Name="cmdshell"
-				Filter="">
-				<File
-					RelativePath=".\cmdshell\main.cpp">
-				</File>
-			</Filter>
-			<Filter
-				Name="init"
-				Filter="">
-				<File
-					RelativePath=".\init\main.cpp">
-					<FileConfiguration
-						Name="Debug|Win32">
-						<Tool
-							Name="VCCLCompilerTool"
-							ObjectFile="$(IntDir)/$(InputName)2.obj"/>
-					</FileConfiguration>
-					<FileConfiguration
-						Name="Release|Win32">
-						<Tool
-							Name="VCCLCompilerTool"
-							ObjectFile="$(IntDir)/$(InputName)2.obj"/>
-					</FileConfiguration>
-				</File>
-			</Filter>
-			<Filter
-				Name="del"
-				Filter="">
-				<File
-					RelativePath=".\del\del.cpp">
-				</File>
-			</Filter>
-			<Filter
-				Name="view"
-				Filter="">
-				<File
-					RelativePath=".\view\view.cpp">
-				</File>
-			</Filter>
-			<Filter
-				Name="sleep"
-				Filter="">
-				<File
-					RelativePath=".\sleep\sleep.cpp">
-				</File>
-			</Filter>
+			<File
+				RelativePath=".\dir\main.cpp">
+				<FileConfiguration
+					Name="Debug|Win32">
+					<Tool
+						Name="VCCLCompilerTool"
+						ObjectFile="$(IntDir)/$(InputName)3.obj"/>
+				</FileConfiguration>
+				<FileConfiguration
+					Name="Release|Win32">
+					<Tool
+						Name="VCCLCompilerTool"
+						ObjectFile="$(IntDir)/$(InputName)3.obj"/>
+				</FileConfiguration>
+			</File>
+			<File
+				RelativePath=".\cmdshell\main.cpp">
+			</File>
+			<File
+				RelativePath=".\ver\main.cpp">
+				<FileConfiguration
+					Name="Debug|Win32">
+					<Tool
+						Name="VCCLCompilerTool"
+						ObjectFile="$(IntDir)/$(InputName)4.obj"/>
+				</FileConfiguration>
+				<FileConfiguration
+					Name="Release|Win32">
+					<Tool
+						Name="VCCLCompilerTool"
+						ObjectFile="$(IntDir)/$(InputName)4.obj"/>
+				</FileConfiguration>
+			</File>
+			<File
+				RelativePath=".\sleep\sleep.cpp">
+			</File>
+			<File
+				RelativePath=".\test\test.cpp">
+			</File>
+			<File
+				RelativePath=".\view\view.cpp">
+			</File>
 		</Filter>
 		<Filter
 			Name="Header Files"

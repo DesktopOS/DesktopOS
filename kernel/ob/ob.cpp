@@ -64,16 +64,6 @@ void Ob::Reset(unsigned handle)
 	return;
 }
 
-Object::Object(char* path)
-{
-	id = 0;
-	refs = 0;
-	Runtime::CopyString(name, path);
-	type = OBJECT;
-	wait = false;
-	Ps::SetError(Create());
-}
-
 Object* Ob::ParsePath(char* name, char* buffer, bool query)
 {
 	Object *current, *obj;
@@ -146,14 +136,6 @@ Object* Ob::Search(char* name, Object* dir)
 	return 0;
 }
 
-Object::Object()
-{
-	id = 0;
-	refs = 0;
-	name[0] = 0;
-	wait = false;
-}
-
 Object* Ob::Open(char* path, bool wait)
 {
 	char buf[256];
@@ -177,11 +159,6 @@ Object* Ob::Open(char* path, bool wait)
 			obj->Wait();
 		return obj;
 	}
-	return 0;
-}
-
-Object* Object::Query(char* path)
-{
 	return 0;
 }
 
@@ -241,19 +218,6 @@ Status Object::Create()
 				return OK;
 			}
 		}
-	}
-	return OK;
-}
-
-Status Object::Wait()
-{
-	if (wait)
-	{
-		Thread* thread = Ps::GetCurrentThread();
-		thread->objectWaits->AddItem(this);
-		thread->state = Ps::WAIT;
-		psRunQueue[thread->GetPriority()]->FindAndDequeue(thread);
-		Ps::Yield();
 	}
 	return OK;
 }
@@ -354,8 +318,17 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 	switch (type)
 	{
 	case THREAD:
-		h = new ObjectHandle(new Thread((void(*)())param1, Ps::GetCurrentProcess(), param2, (Ps::ThreadPriority)param3));
-		break;
+		{
+			Process* parent = Ps::GetCurrentProcess();
+			if (param2)
+			{
+				Process* p;
+				if ((p = (Process*)Ob::GetObjectFromHandle(param2)) && p->type == PROCESS)
+					parent = p;
+			}
+			h = new ObjectHandle(new Thread((void(*)())param1, parent, param3, (Ps::ThreadPriority)param4));
+			break;
+		}
 	case TIMER:
 		h = new ObjectHandle(new Timer((char*)param1, param2, param3));
 		break;

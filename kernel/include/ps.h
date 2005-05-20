@@ -43,6 +43,12 @@ namespace Kernel
 
 		typedef struct
 		{
+			unsigned type;
+			unsigned ptr;
+		} ElfDynamic;
+
+		typedef struct
+		{
 			unsigned char magic[4];
 			unsigned char bitness;
 			unsigned char endian;
@@ -124,16 +130,20 @@ namespace Kernel
 		Process(char* name, char* args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
 		Status Create();
 		Status Delete();
+		unsigned GetProcessingTime();
 		Process* GetParentProcess();
+		unsigned GetPriority();
 		void GetProcessName(char*);
 		Status GetStatus();
 		void GetWorkingDirectory(char* path);
 		bool IsSystem();
+		void SetPriority(Ps::Priority priority);
 		Status Terminate();
 
 		char args[256];
 		File* file;
 		LinkedList* handles;
+		LinkedList* memoryMap;
 		Process* parentProcess;
 		TreeIterator* threads;
 		unsigned* pageDirectory;
@@ -153,7 +163,10 @@ namespace Kernel
 		Thread(void(*address)(), Process* ps=0, bool wait=false, Ps::ThreadPriority priority = Ps::THREAD_MEDIUM);
 		Status Create();
 		Status Delete();
+		unsigned GetAbsolutePriority();
 		unsigned GetPriority();
+		unsigned GetProcessingTime();
+		void SetPriority(Ps::ThreadPriority priority);
 		Status Suspend();
 		Status Resume();
 		void Terminate();
@@ -189,15 +202,25 @@ namespace Kernel
 		unsigned GetCurrentProcessHandle();
 		Thread* GetCurrentThread();
 		
+		unsigned GetAbsoluteThreadPriority(unsigned handle);
 		void GetArguments(char* args);
 		unsigned GetParentProcess(unsigned handle);
 		Status GetError();
+		unsigned GetThreadPriority(unsigned handle);
+		unsigned GetThreadProcessingTime(unsigned handle);
+		unsigned GetPriority(unsigned handle);
+		unsigned GetProcessingTime(unsigned handle);
 		void GetProcessName(unsigned handle, char* name);
 		void GetWorkingDirectory(unsigned handle, char* path);
+		Status LoadLibrary(char* name);
 		void RemoveThreadWaitForObject(Object* obj);
+		void ResumeThread(unsigned handle);
 		void SetError(Status status);
+		void SetThreadPriority(unsigned handle, Ps::ThreadPriority priority);
+		void SetPriority(unsigned handle, Ps::Priority priority);
 		void StartKernelThread();
 		void StartUserThread();
+		void SuspendThread(unsigned handle);
 		Status TerminateProcess(unsigned handle);
 		void TerminateThread(unsigned handle);
 		unsigned GetThreadCount();

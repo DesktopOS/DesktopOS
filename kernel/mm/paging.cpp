@@ -118,114 +118,100 @@ unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
  *
  * Returns a pointer to the beginning of the virtual memory block. Returns 0 if
  * the memory could not be allocated.
- *
- * TODO: Allocations > 1 page
  */
-unsigned* Kernel::Memory::AllocateVirtualPage(int pages, Access rw)
+unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBase, Access rw)
 {
-	if (!pages)
+	if (!oldSize)
 		return 0;
-	unsigned* ptr = Ps::GetCurrentProcess()->pageDirectory;
-	LinkedList* tbl = Ps::GetCurrentProcess()->pageTables;
-	for (int i=0; i<768; i++)
+	bool found = false;
+	unsigned* pageDir = Ps::GetCurrentProcess()->pageDirectory;
+	MemoryRange* mem;
+	unsigned* pte;
+	LinkedList* tables = Ps::GetCurrentProcess()->pageTables;
+	LinkedList* mmap = Ps::GetCurrentProcess()->memoryMap;
+	mmap->Reset();
+	unsigned size = oldSize + (4096 - oldSize % 4096);
+	unsigned base = oldBase - (oldBase % 4096);
+	if (oldBase && !base)
+		return 0;
+	if (oldBase && (oldBase + oldSize) > (base + size))
+		size += 4096;
+
+	if (base)
 	{
-		if ((ptr[i] & 1) == 0)
+		while (mem = (MemoryRange*)mmap->CurrentItem())
 		{
-			unsigned pt = (unsigned)Memory::Allocate(8192);
-			pt += 4096;
-			pt &= 0xFFFFF000;
-			ptr[i] = (unsigned)VirtualToPhysical((void*)pt);
-			tbl->AddItem(new PTE((void*)pt, VirtualToPhysical((void*)pt)));
-			ptr[i] |= 7;
-			unsigned* pte = (unsigned*)pt;
-			for (int x=1; x<1024; x++)
+			if (mem->type == 0 && (mem->start <= base) && (mem->end >= (base + size)))
+			{
+				found = true;
+				break;
+			}
+			mmap->Next();
+		}
+	}
+	else
+	{
+		while (mem = (MemoryRange*)mmap->CurrentItem())
+		{
+			if (mem->type == 0 && (mem->end - mem->start) >= size)
+			{
+				base = mem->start;
+				found = true;
+				break;
+			}
+			mmap->Next();
+		}
+	}
+	if (!found)
+		return 0;
+
+	for (int i=0; i<size; i+=4096)
+	{
+		if ((pageDir[(base + i)/0x400000] & 1) == 0)
+		{
+			unsigned pageTable = (unsigned)Memory::Allocate(8192);
+			pageTable += 4096;
+			pageTable &= 0xFFFFF000;
+			pageDir[(base + i)/0x400000] = (unsigned)VirtualToPhysical((void*)pageTable);
+			pageDir[(base + i)/0x400000] |= 7;
+			tables->AddItem(new PTE((void*)pageTable, VirtualToPhysical((void*)pageTable)));
+
+			pte = (unsigned*)pageTable;
+			for (int x=0; x<1024; x++)
 				pte[x] = 0;
-			pte[0] = (unsigned)AllocatePhysicalPage();
-			pte[0] |= rw | 5;
-			Ps::GetThreadCount();
-			return (unsigned*)(0x400000*i);
 		}
 		else
 		{
-			void* pt = (void*)(ptr[i] & 0xFFFFF000);
-			tbl->Reset();
+			unsigned* physicalPTE = (unsigned*)(pageDir[(base + i)/0x400000] & 0xFFFFF000);
+			tables->Reset();
 			PTE* entry;
-			unsigned* pte = 0;
-			while (entry = (PTE*)tbl->CurrentItem())
+			pte = 0;
+			while (entry = (PTE*)tables->CurrentItem())
 			{
-				if (entry->physicalAddress == pt)
+				if (entry->physicalAddress == physicalPTE)
 				{
 					pte = (unsigned*)entry->virtualAddress;
 					break;
 				}
-				tbl->Next();
+				tables->Next();
 			}
 			if (!pte)
-				Panic("Page table discrepancy");
-			for (int n=0; n<1024; n++)
-			{
-				if ((pte[n] & 1) == 0)
-				{
-					pte[n] = (unsigned)AllocatePhysicalPage();
-					pte[n] |= rw | 5;
-					return (unsigned*)(0x400000*i+n*4096);
-				}
-			}
+				Panic("Page table mismatch");
 		}
-	}
-	return 0;
-}
 
-/**
- * Allocates a series of virtual pages, starting at a specific address. Works
- * even if some of the pages in the range were previously mapped.
- *
- * Parameters:
- *	address - starting address
- *	pages - number of pages to allocate
- *	rw - specifies whether the pages are read/write or read-only
- *
- * Returns the status of the allocation, which can be:
- *	OK - successful allocation
- *
- * TODO: Handle other page value possibilities and return codes
- */
-Status Kernel::Memory::AllocateVirtualPageAtAddress(unsigned address, int pages, Access rw)
-{
-	unsigned* ptr = Ps::GetCurrentProcess()->pageDirectory;
-	unsigned pt;
-	unsigned* pte;
-	for (int i=address/0x400000; i<=address/0x400000+pages/0x400; i++)
-	{
-		if (!ptr[i])
-		{
-			pt = (unsigned)Memory::Allocate(8192);
-			pt += 4096;
-			pt &= 0xFFFFF000;
-			ptr[i] = (unsigned)VirtualToPhysical((void*)pt);
-			ptr[i] |= 7;
-			pte = (unsigned*)pt;
-			for (int x=0; x<1024; x++)
-				pte[x] = 0;
-		}
-		pt = ptr[i] & 0xFFFFF000;
-		pt += 0xC0000000;
-		pte = (unsigned*)pt;
-		if (pages/0x400 == 0)
-		{
-			for (int n=(address%0x400000)/0x1000; n<(address%0x400000)/0x1000+pages; n++)
-			{
-				pte[n] = (unsigned)AllocatePhysicalPage();
-				pte[n] |= rw | 5;
-			}
-		}
-		else
-		{
-			Panic("MmNotImplemented");
-		}
+		pte[((base+i)%0x400000)/0x1000] = (unsigned)AllocatePhysicalPage();
+		pte[((base+i)%0x400000)/0x1000] |= rw | 5;
 	}
+		
+	mmap->RemoveItem();
+	if (mem->start < base)
+		mmap->AddItem(new MemoryRange(0, mem->start, base));
+	mmap->AddItem(new MemoryRange(1, base, base + size));
+	if (mem->end > base + size)
+		mmap->AddItem(new MemoryRange(0, base + size, mem->end));
+
 	__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
-	return OK;
+	return (unsigned*)base;
 }
 
 void* Kernel::Memory::VirtualToPhysical(void* address)
@@ -276,4 +262,11 @@ void Kernel::Memory::Copy(void* src, void* dest, unsigned size)
 	unsigned char* s = (unsigned char*)src;
 	for (unsigned i=0; i<size; i++)
 		d[i] = s[i];
+}
+
+MemoryRange::MemoryRange(int type, unsigned start, unsigned end)
+{
+	this->type = type;
+	this->start = start;
+	this->end = end;
 }

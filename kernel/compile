@@ -11,11 +11,12 @@ cd ..
 ld -melf_i386 -T link.ld -o Kernel obj/*.o
 sudo mount ../DesktopOS.img ../floppy -t vfat -o loop,umask=000
 cd ../library/desktop
+gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I. -o libDesktop.so
 gcc -m32 -c *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I.
 ar r desktop.a *.o
 
 cd ../../programs
-for FILE in cmdshell lights dir ver del view sleep
+for FILE in cmdshell lights dir ver del view sleep info kill
 do
 cd $FILE
 gcc -m32 *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o $FILE
@@ -26,6 +27,9 @@ done
 cd init
 gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o Init
 cp Init ../../floppy/Desktop/System/
+cd ../test
+gcc -m32 *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop -L../../library/desktop -ldesktop -o test
+cp test ../../floppy/Desktop/
 cd ../../kernel
 cp Kernel ../floppy/Desktop/System/
 sudo umount ../floppy

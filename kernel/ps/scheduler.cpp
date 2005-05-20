@@ -59,7 +59,7 @@ unsigned TimerHandler(unsigned stack)
 								if (!thread->objectWaits->CurrentItem())
 								{
 									thread->state = SLEEP;
-									psRunQueue[thread->GetPriority()]->Enqueue(thread);
+									psRunQueue[thread->GetAbsolutePriority()]->Enqueue(thread);
 									break;
 								}
 							}
@@ -132,25 +132,52 @@ void Ps::StartUserThread()
 	psCurrentProcess->file->Read(img);
 	ElfHeader* elf = (ElfHeader*)img;
 	ElfSegment* seg;
+	ElfDynamic* dyn;
 	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
 		EndThread();
-	if (elf->bitness != 1 || elf->endian != 1 ||	elf->ver_1 != 1 || elf->file_type != 2 || elf->machine != 3 || elf->ver_2 != 1)
+	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || elf->file_type != 2 || elf->machine != 3 || elf->ver_2 != 1)
 		EndThread();
 	img += elf->phtab_offset;
 	for (int i = 0; i < elf->num_phs; i++)
 	{
 		seg = (ElfSegment*)(img + elf->phtab_ent_size * i);
-		if (seg->type == 2 || seg->type == 5)
-			EndThread();
-		else if(seg->type == 1)
+		if (seg->type == 3)			// DYNAMIC
+		{
+			unsigned offset = seg->offset;
+			Queue libs;
+			unsigned shrOffset;
+			Item* lib;
+			char loadPath[256];
+			while (dyn = (ElfDynamic*)(img + offset))
+			{
+				if (dyn->type == 0)	// NULL
+				{
+					while (!libs.IsEmpty())
+					{
+						lib = (Item*)libs.Dequeue();
+						Runtime::CopyString(loadPath, "/FileSystem/Desktop/Libraries/");
+						Runtime::ConcatenateString(loadPath, (char*)(img + shrOffset + lib->value + 3));
+						loadPath[Runtime::StringLength(loadPath)-3] = 0;
+						LoadLibrary(loadPath);
+					}
+				}
+				if (dyn->type == 1)	// NEEDED
+					libs.Enqueue(new Item(dyn->ptr));
+				if (dyn->type == 5)	// SHRTAB
+					shrOffset = dyn->ptr;
+			}
+		}
+		else if(seg->type == 1)		// LOAD
 		{
 			unsigned char* chr = (unsigned char*)seg->virt_adr;
-			int pages = (seg->mem_size % 4096 ? 1 : 0) + seg->mem_size / 4096;
-			Memory::AllocateVirtualPageAtAddress(seg->virt_adr, pages);
+			if (!Memory::AllocateVirtualMemory(seg->mem_size, seg->virt_adr))
+				EndThread();
 			psCurrentProcess->file->Read((unsigned char*)seg->virt_adr, seg->offset, seg->disk_size);
 		}
 	}
-	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualPage() + 4096;
+	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualMemory() + 4096;
+	if (psCurrentThread->stack == 4096)
+		EndThread();
 	tss->esp0 = psCurrentThread->kernelStack;
 	__asm__ __volatile__ ("push $0x23\n"
 							"push %0\n"
@@ -169,7 +196,7 @@ void Ps::StartUserThread()
 int Ps::EndThread()
 {
 	psCurrentThread->state = TERMINATE;
-	psRunQueue[psCurrentThread->GetPriority()]->FindAndDequeue(psCurrentThread);
+	psRunQueue[psCurrentThread->GetAbsolutePriority()]->FindAndDequeue(psCurrentThread);
 	Ps::Yield();
 }
 
@@ -219,7 +246,7 @@ void Ps::RemoveThreadWaitForObject(Object* obj)
 						if (!t->objectWaits->CurrentItem())
 						{
 							t->state = SLEEP;
-							psRunQueue[t->GetPriority()]->Enqueue(t);
+							psRunQueue[t->GetAbsolutePriority()]->Enqueue(t);
 						}
 						break;
 					}

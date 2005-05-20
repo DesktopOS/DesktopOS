@@ -62,7 +62,7 @@ Status Thread::Create()
 						"mov %%esp, %0\n"
 						"mov %%eax, %%esp\n"
 						"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(StartThread) :"eax","ebx");
-	psRunQueue[GetPriority()]->Enqueue(this);
+	psRunQueue[GetAbsolutePriority()]->Enqueue(this);
 	return OK;
 }
 
@@ -84,7 +84,7 @@ Status Thread::Delete()
 		return err;
 }
 
-unsigned Thread::GetPriority()
+unsigned Thread::GetAbsolutePriority()
 {
 	int pri = ((Process*)parent)->priority;
 	pri += priority;
@@ -95,17 +95,39 @@ unsigned Thread::GetPriority()
 	return (unsigned)pri;
 }
 
+unsigned Thread::GetPriority()
+{
+	return priority;
+}
+
+unsigned Thread::GetProcessingTime()
+{
+	return time * 10;
+}
+
+void Thread::SetPriority(ThreadPriority priority)
+{
+	if (state == SLEEP || state == RUN)
+	{
+		psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
+		this->priority = priority;
+		psRunQueue[GetAbsolutePriority()]->Enqueue(this);
+	}
+	else
+		this->priority = priority;
+}
+
 Status Thread::Suspend()
 {
 	state = SUSPEND;
-	psRunQueue[GetPriority()]->FindAndDequeue(this);
+	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
 	return OK;
 }
 
 Status Thread::Resume()
 {
 	state = SLEEP;
-	psRunQueue[GetPriority()]->Enqueue(this);
+	psRunQueue[GetAbsolutePriority()]->Enqueue(this);
 	return OK;
 }
 
@@ -113,7 +135,7 @@ void Thread::Terminate()
 {
 	RemoveThreadWaitForObject(this);
 	state = TERMINATE;
-	psRunQueue[GetPriority()]->FindAndDequeue(this);
+	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
 	if (Ps::GetCurrentThread() == this)
 		Ps::Yield();
 }

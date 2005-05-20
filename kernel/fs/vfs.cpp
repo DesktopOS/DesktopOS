@@ -36,6 +36,7 @@ Object* Fat12::Query(char* path)
 	unsigned char buf[512];
 	char buf2[256];
 	char fatName[12];
+	int filestartcluster;
 	while (ch = path[i++])
 	{
 		if (ch == '/')
@@ -54,7 +55,7 @@ Object* Fat12::Query(char* path)
 					{
 						unsigned h = (unsigned char)*(buf+x+27);
 						unsigned l = (unsigned char)*(buf+x+26);
-						int filestartcluster = (h<<=8) + l;
+						filestartcluster = (h<<=8) + l;
 						current = ClusterToSector(filestartcluster);
 						temp[0] = 0;
 						t = 0;
@@ -100,6 +101,42 @@ Object* Fat12::Query(char* path)
 					o += 512;
 				}
 				return new File(buf2, filebuf, size);
+			}
+		}
+	}
+	while ((filestartcluster = GetNextCluster(filestartcluster)) != 0xFFF)
+	{
+		device->Read(ClusterToSector(filestartcluster), buf);
+		for (int x=0; x<512; x+=32)
+		{
+			if (buf[x] != 0 && buf[x] != 0xe5)
+			{
+				for (int y=0; y<11; y++)
+					buf2[y] = buf[x+y];
+				buf2[11] = 0;
+				if (Runtime::CompareString(buf2, fatName))
+				{
+					unsigned h2 = (unsigned char)*(buf+x+31);
+					unsigned h1 = (unsigned char)*(buf+x+30);
+					unsigned h = (unsigned char)*(buf+x+29);
+					unsigned l = (unsigned char)*(buf+x+28);
+					unsigned size = (h2<<=24) + (h1<<=16) + (h<<=8) + l;
+					unsigned char* filebuf = (unsigned char*)Memory::Allocate(size/512*512+512);
+
+					unsigned hi = (unsigned char)*(buf+x+27);
+					unsigned lo = (unsigned char)*(buf+x+26);
+					int clus = (hi<<=8) + lo;
+					int sect = ClusterToSector(clus);
+					device->Read(sect, filebuf);
+					int o = 512;
+					while ((clus = GetNextCluster(clus)) != 0xFFF)
+					{
+						sect = ClusterToSector(clus);
+						device->Read(sect, (filebuf+o));
+						o += 512;
+					}
+					return new File(buf2, filebuf, size);
+				}
 			}
 		}
 	}

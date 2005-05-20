@@ -13,7 +13,7 @@ using namespace Kernel;
 void* keSyscall[] = {
 		0,
 		(void*)Ob::OpenHandle,
-		(void*)Memory::AllocateVirtualPage,
+		(void*)Memory::AllocateVirtualMemory,
 		(void*)Ob::Write,
 		(void*)Ps::Sleep,
 		(void*)Ps::TerminateThread,
@@ -21,7 +21,7 @@ void* keSyscall[] = {
 		(void*)Io::Control,
 		(void*)Ob::Create,
 		(void*)Ob::Read,
-		(void*)Ob::GetCurrentDirectory,
+		(void*)Ob::GetCurrentDirectory,					// 10
 		(void*)Ob::ChangeDirectory,
 		(void*)Ob::GetNameFromHandle,
 		(void*)Reboot,
@@ -31,14 +31,24 @@ void* keSyscall[] = {
 		(void*)Ps::GetWorkingDirectory,
 		(void*)Ps::GetParentProcess,
 		(void*)Ob::GetNextChild,
-		(void*)Ob::Reset,
+		(void*)Ob::Reset,								// 20
 		(void*)Timer::GetTimeRemainingFromHandle,
 		(void*)Ob::Delete,
 		(void*)Ps::GetProcessName,
 		(void*)Ps::GetArguments,
 		(void*)Fs::Read,
 		(void*)Fs::GetSize,
-		(void*)Ob::Close
+		(void*)Ob::Close,
+		(void*)Ps::GetPriority,
+		(void*)Ps::SetPriority,
+		(void*)Ps::SetThreadPriority,					// 30
+		(void*)Ps::GetThreadPriority,
+		(void*)Ps::SuspendThread,
+		(void*)Ps::ResumeThread,
+		(void*)Ps::GetAbsoluteThreadPriority,
+		(void*)Ps::GetProcessingTime,
+		(void*)Ps::Yield,
+		(void*)Ps::GetThreadProcessingTime
 };
 
 unsigned SystemCall(int call, unsigned* param)

@@ -15,13 +15,24 @@ extern "C" int _start()
 	Device* c = (Device*)Open("/Devices/Console");
 	char buf[256];
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
-	ChangeDirectory(buf);	
+	ChangeDirectory(buf);
 
+	GetArguments(buf);
+	if (buf[0] != 0)
+	{
+		if (ChangeDirectory(buf) != OK)
+		{
+			c->Write("Directory not found\n\n");
+			GetCurrentProcess()->Terminate();
+		}
+	}
+	GetCurrentDirectory(buf);
+
+	Object* dir = Open(buf, false);
 	c->Write("Directory listing of '");
 	c->Write(buf);
 	c->Write("'\n\n");
 	ObjectInfo info;
-	Object* dir = Open(buf, false);
 	while (dir->GetNextChild(&info))
 	{
 		switch (info.type)

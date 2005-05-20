@@ -16,10 +16,12 @@ extern unsigned retval;
 Timer::Timer(unsigned handle)
 : Object(handle)
 {
+	type = TIMER;
 }
 
 Timer::Timer(char* name, unsigned time, bool wait)
 {
+	type = TIMER;
 	param[0] = TIMER;
 	param[1] = (unsigned)name;
 	param[2] = time;

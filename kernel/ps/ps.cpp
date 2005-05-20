@@ -42,11 +42,52 @@ void Ps::Crash(Process* ps, char* message, unsigned param)
 	ps->Terminate();
 }
 
+unsigned Ps::GetAbsoluteThreadPriority(unsigned handle)
+{
+	Thread* t;
+	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+		return t->GetAbsolutePriority();
+	return 0;
+}
+
+unsigned Ps::GetThreadPriority(unsigned handle)
+{
+	Thread* t;
+	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+		return t->GetPriority();
+	return 0;
+}
+
+unsigned Ps::GetThreadProcessingTime(unsigned handle)
+{
+	Thread* t;
+	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+		return t->GetProcessingTime();
+	return 0;
+}
+
+unsigned Ps::GetPriority(unsigned handle)
+{
+	Process* p;
+	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+		return p->GetPriority();
+	return 0;
+}
+
+unsigned Ps::GetProcessingTime(unsigned handle)
+{
+	Process* p;
+	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+		return p->GetProcessingTime();
+	return 0;
+}
+
 Status Ps::TerminateProcess(unsigned handle)
 {
 	Process* p;
 	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
 		return p->Terminate();
+	return INVALID_HANDLE;
 }
 
 void Ps::GetArguments(char* args)
@@ -101,8 +142,40 @@ unsigned Ps::GetParentProcess(unsigned handle)
 	return 0;
 }
 
+Status Ps::LoadLibrary(char* name)
+{
+}
+
+void Ps::ResumeThread(unsigned handle)
+{
+	Thread* t;
+	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+		t->Resume();
+}
+
 void Ps::SetError(Status status)
 {
 	if (psHasFirstTaskRun)
 		GetCurrentThread()->error = status;
+}
+
+void Ps::SetThreadPriority(unsigned handle, ThreadPriority priority)
+{
+	Thread* t;
+	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+		t->SetPriority(priority);
+}
+
+void Ps::SetPriority(unsigned handle, Priority priority)
+{
+	Process* p;
+	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+		p->SetPriority(priority);
+}
+
+void Ps::SuspendThread(unsigned handle)
+{
+	Thread* t;
+	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+		t->Suspend();
 }

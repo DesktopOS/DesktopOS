@@ -11,6 +11,7 @@
 #define MM_H_131A37A
 
 #include <const.h>
+#include <rtl.h>
 
 typedef unsigned size_t;
 extern "C" void PageFault(unsigned error, unsigned);
@@ -21,6 +22,15 @@ void operator delete[](void* p);
 
 namespace Kernel
 {
+	class MemoryRange : public ListItem
+	{
+	public:
+		MemoryRange(int type, unsigned start, unsigned end);
+		int type;
+		unsigned start;
+		unsigned end;
+	};
+
 	namespace Memory
 	{
 		extern "C" unsigned long read_cr0();
@@ -50,8 +60,7 @@ namespace Kernel
 		unsigned* AllocatePhysicalPage(int pages = 1);
 		unsigned* AllocateLargePhysicalPage(int pages = 1);
 		unsigned* AllocateLargeVirtualPage(int pages = 1, Access rw = ReadWrite);
-		unsigned* AllocateVirtualPage(int pages = 1, Access rw = ReadWrite);
-		Status AllocateVirtualPageAtAddress(unsigned address, int pages = 1, Access rw = ReadWrite);
+		unsigned* AllocateVirtualMemory(unsigned size = 4096, unsigned base = 0, Access rw = ReadWrite);
 		void* Allocate(unsigned long size);
 		void Free(void*);
 		void Copy(void* src, void* dest, unsigned size);

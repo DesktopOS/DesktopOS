@@ -56,10 +56,11 @@ Object* Desktop::Open(char* path, bool wait)
 	}
 }
 
-unsigned* Desktop::AllocateVirtualPage(int pages, Access rw)
+unsigned* Desktop::AllocateVirtualMemory(unsigned size, unsigned base, Access rw)
 {
-	param[0] = pages;
-	param[1] = rw;
+	param[0] = size;
+	param[1] = base;
+	param[2] = rw;
 	SYSCALL(MM_ALLOCATEVIRTUALPAGE);
 	return (unsigned*)retval;
 }
@@ -122,4 +123,9 @@ Status Desktop::ChangeDirectory(char* path)
 Status Desktop::Shutdown()
 {
 	SYSCALL(KE_SHUTDOWN);
+}
+
+void Desktop::Yield()
+{
+	SYSCALL(PS_YIELD);
 }

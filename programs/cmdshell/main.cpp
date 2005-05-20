@@ -41,6 +41,9 @@ extern "C" int _start()
 			CopyString(buf2, "/FileSystem/Desktop/");
 			int i = 0;
 			bool foundArg = false;
+			bool wait = true;
+			if (buf[StringLength(buf)-1] == '&')
+				wait = false;
 			while (buf[i] != 0)
 			{
 				if (buf[i] == ' ')
@@ -48,14 +51,14 @@ extern "C" int _start()
 					buf[i] = 0;
 					ConcatenateString(buf2, buf);
 					foundArg = true;
-					Object* p = new Process(buf2, (buf+i+1), true);
+					Object* p = new Process(buf2, (buf+i+1), wait);
 				}
 				i++;
 			}
 			if (!foundArg)
 			{
 				ConcatenateString(buf2, buf);
-				Object* p = new Process(buf2, 0, true);
+				Object* p = new Process(buf2, 0, wait);
 			}
 			if (GetError() != OK)
 				c->Write("The specified program could not be found.\n\n");

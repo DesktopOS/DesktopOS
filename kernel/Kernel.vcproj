@@ -185,6 +185,9 @@
 				RelativePath=".\debug\panic.cpp">
 			</File>
 			<File
+				RelativePath=".\mm\physical.cpp">
+			</File>
+			<File
 				RelativePath=".\ps\process.cpp">
 			</File>
 			<File
