@@ -85,6 +85,13 @@ void operator delete[](void* p)
 	free(p);
 }
 
+Status Desktop::LoadLibrary(char* name)
+{
+	param[0] = (unsigned)name;
+	SYSCALL(PS_LOAD_LIBRARY);
+	return (Status)retval;
+}
+
 void Desktop::Sleep(unsigned time)
 {
 	param[0] = time;

@@ -48,7 +48,8 @@ void* keSyscall[] = {
 		(void*)Ps::GetAbsoluteThreadPriority,
 		(void*)Ps::GetProcessingTime,
 		(void*)Ps::Yield,
-		(void*)Ps::GetThreadProcessingTime
+		(void*)Ps::GetThreadProcessingTime,
+		(void*)Ps::LoadLibrary
 };
 
 unsigned SystemCall(int call, unsigned* param)

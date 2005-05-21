@@ -144,6 +144,58 @@ unsigned Ps::GetParentProcess(unsigned handle)
 
 Status Ps::LoadLibrary(char* name)
 {
+	File* file = (File*)Ob::Open(name);
+	if (!file)
+		return FILE_NOT_FOUND;
+
+	unsigned char* img = (unsigned char*)Memory::Allocate(file->GetSize());
+	file->Read(img);
+	ElfHeader* elf = (ElfHeader*)img;
+	ElfSegment* seg;
+	ElfDynamic* dyn;
+	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
+		return INVALID_IMAGE;
+	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || elf->file_type != 2 || elf->machine != 3 || elf->ver_2 != 1)
+		return INVALID_IMAGE;
+	img += elf->phtab_offset;
+	for (int i = 0; i < elf->num_phs; i++)
+	{
+		seg = (ElfSegment*)(img + elf->phtab_ent_size * i);
+		if (seg->type == 3)			// DYNAMIC
+		{
+			unsigned offset = seg->offset;
+			Queue libs;
+			unsigned shrOffset;
+			Item* lib;
+			char loadPath[256];
+			while (dyn = (ElfDynamic*)(img + offset))
+			{
+				if (dyn->type == 0)	// NULL
+				{
+					while (!libs.IsEmpty())
+					{
+						lib = (Item*)libs.Dequeue();
+						Runtime::CopyString(loadPath, "/FileSystem/Desktop/Libraries/");
+						Runtime::ConcatenateString(loadPath, (char*)(img + shrOffset + lib->value + 3));
+						loadPath[Runtime::StringLength(loadPath)-3] = 0;
+						LoadLibrary(loadPath);
+					}
+				}
+				if (dyn->type == 1)	// NEEDED
+					libs.Enqueue(new Item(dyn->ptr));
+				if (dyn->type == 5)	// SHRTAB
+					shrOffset = dyn->ptr;
+				offset += 4;
+			}
+		}
+		else if(seg->type == 1)		// LOAD
+		{
+			unsigned char* chr;
+			if (!(chr = (unsigned char*)Memory::AllocateVirtualMemory(seg->mem_size)))
+				return OUT_OF_MEMORY;
+			file->Read(chr, seg->offset, seg->disk_size);
+		}
+	}
 }
 
 void Ps::ResumeThread(unsigned handle)

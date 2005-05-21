@@ -165,6 +165,7 @@ void Ps::StartUserThread()
 					libs.Enqueue(new Item(dyn->ptr));
 				if (dyn->type == 5)	// SHRTAB
 					shrOffset = dyn->ptr;
+				offset += 4;
 			}
 		}
 		else if(seg->type == 1)		// LOAD

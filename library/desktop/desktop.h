@@ -113,6 +113,7 @@ namespace Desktop
 	Thread* GetCurrentThread();
 	Status GetError();
 	void GetFullPath(char* name, char* path);
+	Status LoadLibrary(char* name);
 	Object* Open(char* path, bool wait=true);
 	Status Shutdown();
 	void Sleep(unsigned time);
