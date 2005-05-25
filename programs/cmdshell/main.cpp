@@ -52,6 +52,7 @@ extern "C" int _start()
 					ConcatenateString(buf2, buf);
 					foundArg = true;
 					Object* p = new Process(buf2, (buf+i+1), wait);
+					break;
 				}
 				i++;
 			}
