@@ -27,7 +27,7 @@ namespace Kernel
 		unsigned map_addr;
 	} Multiboot;
 	
-	int main();
+	extern "C" int main();
 }
 
 #endif

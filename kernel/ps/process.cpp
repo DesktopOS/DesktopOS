@@ -60,13 +60,8 @@ Status Process::Create()
 		Runtime::ToString(id, num);
 		Runtime::CopyString(name, num);
 		file = (File*)Ob::Open(image);
-		Object* c = Ob::Open("/Devices/Console");
-		c->Write("!");
 		if (!file)
-		{
-			Panic("NOT FOUND");
 			return FILE_NOT_FOUND;
-		}
 		parentProcess = GetCurrentProcess();
 		Runtime::CopyString(currentDir, "/FileSystem/Desktop");
 		file->GetName(processName);

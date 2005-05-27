@@ -197,38 +197,41 @@ namespace Kernel
 
 	namespace Ps
 	{
-		int EndThread();
-		Process* GetCurrentProcess();
-		unsigned GetCurrentProcessHandle();
-		Thread* GetCurrentThread();
-		
-		unsigned GetAbsoluteThreadPriority(unsigned handle);
-		void GetArguments(char* args);
-		unsigned GetParentProcess(unsigned handle);
-		Status GetError();
-		unsigned GetThreadPriority(unsigned handle);
-		unsigned GetThreadProcessingTime(unsigned handle);
-		unsigned GetPriority(unsigned handle);
-		unsigned GetProcessingTime(unsigned handle);
-		void GetProcessName(unsigned handle, char* name);
-		void GetWorkingDirectory(unsigned handle, char* path);
-		Status LoadLibrary(char* name);
-		void RemoveThreadWaitForObject(Object* obj);
-		void ResumeThread(unsigned handle);
-		void SetError(Status status);
-		void SetThreadPriority(unsigned handle, Ps::ThreadPriority priority);
-		void SetPriority(unsigned handle, Ps::Priority priority);
-		void StartKernelThread();
-		void StartUserThread();
-		void SuspendThread(unsigned handle);
-		Status TerminateProcess(unsigned handle);
-		void TerminateThread(unsigned handle);
-		unsigned GetThreadCount();
-		void InitializeScheduler();
-		void Yield();
-		void Sleep(unsigned);
-		void Crash(Process*, char*, unsigned param=0);
-		unsigned GetCurrentThreadHandle();
+		extern "C"
+		{
+			int EndThread();
+			Process* GetCurrentProcess();
+			unsigned GetCurrentProcessHandle();
+			Thread* GetCurrentThread();
+			
+			unsigned GetAbsoluteThreadPriority(unsigned handle);
+			void GetArguments(char* args);
+			unsigned GetParentProcess(unsigned handle);
+			Status GetError();
+			unsigned GetThreadPriority(unsigned handle);
+			unsigned GetThreadProcessingTime(unsigned handle);
+			unsigned GetPriority(unsigned handle);
+			unsigned GetProcessingTime(unsigned handle);
+			void GetProcessName(unsigned handle, char* name);
+			void GetWorkingDirectory(unsigned handle, char* path);
+			Status LoadLibrary(char* name);
+			void RemoveThreadWaitForObject(Object* obj);
+			void ResumeThread(unsigned handle);
+			void SetError(Status status);
+			void SetThreadPriority(unsigned handle, Ps::ThreadPriority priority);
+			void SetPriority(unsigned handle, Ps::Priority priority);
+			void StartKernelThread();
+			void StartUserThread();
+			void SuspendThread(unsigned handle);
+			Status TerminateProcess(unsigned handle);
+			void TerminateThread(unsigned handle);
+			unsigned GetThreadCount();
+			void InitializeScheduler();
+			void Yield();
+			void Sleep(unsigned);
+			void Crash(Process*, char*, unsigned param=0);
+			unsigned GetCurrentThreadHandle();
+		}
 	}
 }
 

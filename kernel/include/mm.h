@@ -55,16 +55,19 @@ namespace Kernel
 			Yes = 1, No = 0
 		};
 
-		void InitializeFreePages();
-		void InitializePageTables();
-		unsigned* AllocatePhysicalPage(int pages = 1);
-		unsigned* AllocateLargePhysicalPage(int pages = 1);
-		unsigned* AllocateLargeVirtualPage(int pages = 1, Access rw = ReadWrite);
-		unsigned* AllocateVirtualMemory(unsigned size = 4096, unsigned base = 0, Access rw = ReadWrite);
-		void* Allocate(unsigned long size);
-		void Free(void*);
-		void Copy(void* src, void* dest, unsigned size);
-		void* VirtualToPhysical(void* address);
+		extern "C"
+		{
+			void InitializeFreePages();
+			void InitializePageTables();
+			unsigned* AllocatePhysicalPage(int pages = 1);
+			unsigned* AllocateLargePhysicalPage(int pages = 1);
+			unsigned* AllocateLargeVirtualPage(int pages = 1, Access rw = ReadWrite);
+			unsigned* AllocateVirtualMemory(unsigned size = 4096, unsigned base = 0, Access rw = ReadWrite);
+			void* Allocate(unsigned long size);
+			void Free(void*);
+			void Copy(void* src, void* dest, unsigned size);
+			void* VirtualToPhysical(void* address);
+		}
 	}
 }
 

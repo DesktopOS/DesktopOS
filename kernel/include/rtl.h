@@ -105,14 +105,17 @@ namespace Kernel
 
 	namespace Runtime
 	{
-		void ToString(unsigned int number, char* buffer, unsigned int radix=10, unsigned int padding=0, bool prefix=true);
-		int ToInteger(char*);
-		void CopyString(char*, char*);
-		bool CompareString(char* str1, char* str2);
-		void ConcatenateString(char* str1, char* str2);
-		unsigned StringLength(char* str);
-		void ToUppercase(char*, char*);
-		unsigned Power(unsigned, unsigned);
+		extern "C"
+		{
+			void ToString(unsigned int number, char* buffer, unsigned int radix=10, unsigned int padding=0, bool prefix=true);
+			int ToInteger(char*);
+			void CopyString(char*, char*);
+			bool CompareString(char* str1, char* str2);
+			void ConcatenateString(char* str1, char* str2);
+			unsigned StringLength(char* str);
+			void ToUppercase(char*, char*);
+			unsigned Power(unsigned, unsigned);
+		}
 	}
 }
 

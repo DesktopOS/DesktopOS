@@ -157,6 +157,9 @@ Status Console::Control(int code, unsigned param1, unsigned param2, unsigned par
 	case CONSOLE_CLEAR_SCREEN:
 		ClearScreen();
 		return OK;
+	case CONSOLE_WRITE_CHARACTER:
+		WriteChar(param1);
+		return OK;
 	default:
 		return NOT_IMPLEMENTED;
 	}

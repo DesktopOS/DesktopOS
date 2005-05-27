@@ -158,6 +158,7 @@ Status Ps::LoadLibrary(char* name)
 	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || elf->file_type != 2 || elf->machine != 3 || elf->ver_2 != 1)
 		return INVALID_IMAGE;
 	img += elf->phtab_offset;
+	Panic("LoadLibrary()");
 	for (int i = 0; i < elf->num_phs; i++)
 	{
 		seg = (ElfSegment*)(img + elf->phtab_ent_size * i);

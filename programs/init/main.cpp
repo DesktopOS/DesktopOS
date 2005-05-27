@@ -15,6 +15,14 @@ extern "C" int _start()
 	Object* c = Open("/Devices/Console");
 	c->Write(".\n\n");
 	new Process("/FileSystem/Desktop/CmdShell", 0, true);
-	c->Write("Desktop is shutting down...");
-	Shutdown();
+	if (GetError() != OK)
+	{
+		c->Write("Could not load shell: 'CmdShell'");
+		GetCurrentProcess()->Terminate();
+	}
+	else
+	{
+		c->Write("Desktop is shutting down...");
+		Shutdown();
+	}
 }

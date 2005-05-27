@@ -155,7 +155,7 @@ Object* Ob::Open(char* path, bool wait)
 	if (dir = ParsePath(path, buf, true))
 	{
 		obj = dir->Query(buf);
-		if (wait)
+		if (obj && wait)
 			obj->Wait();
 		return obj;
 	}

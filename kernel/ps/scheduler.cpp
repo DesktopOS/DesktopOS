@@ -145,26 +145,33 @@ void Ps::StartUserThread()
 		{
 			unsigned offset = seg->offset;
 			Queue libs;
-			unsigned shrOffset;
+			unsigned strOffset = 0;
 			Item* lib;
 			char loadPath[256];
 			while (dyn = (ElfDynamic*)(img + offset))
 			{
+				if (dyn->type != 0 && dyn->type != 1 && dyn->type != 5)
+					Panic("UN");
 				if (dyn->type == 0)	// NULL
 				{
+					if (!strOffset)
+						EndThread();
 					while (!libs.IsEmpty())
 					{
 						lib = (Item*)libs.Dequeue();
 						Runtime::CopyString(loadPath, "/FileSystem/Desktop/Libraries/");
-						Runtime::ConcatenateString(loadPath, (char*)(img + shrOffset + lib->value + 3));
+						Runtime::ConcatenateString(loadPath, (char*)(img + strOffset + lib->value + 3));
 						loadPath[Runtime::StringLength(loadPath)-3] = 0;
 						LoadLibrary(loadPath);
 					}
 				}
 				if (dyn->type == 1)	// NEEDED
 					libs.Enqueue(new Item(dyn->ptr));
-				if (dyn->type == 5)	// SHRTAB
-					shrOffset = dyn->ptr;
+				if (dyn->type == 5)	// STRTAB
+				{
+					strOffset = dyn->ptr;
+					Panic("STRTAB");
+				}
 				offset += 4;
 			}
 		}
@@ -196,9 +203,7 @@ void Ps::StartUserThread()
 
 int Ps::EndThread()
 {
-	psCurrentThread->state = TERMINATE;
-	psRunQueue[psCurrentThread->GetAbsolutePriority()]->FindAndDequeue(psCurrentThread);
-	Ps::Yield();
+	psCurrentThread->Terminate();
 }
 
 Thread* Ps::GetCurrentThread()

@@ -12,7 +12,12 @@ using namespace Kernel;
 
 Queue* Keyboard::queue;
 Port* Keyboard::port;
-Console* Keyboard::console;
+Device* Keyboard::console;
+bool Keyboard::caps;
+bool Keyboard::escaped;
+bool Keyboard::num;
+bool Keyboard::scrl;
+bool Keyboard::shift;
 
 void Keyboard::InitializeDriver()
 {
@@ -23,39 +28,35 @@ Keyboard::Keyboard(char* name)
 : Device(name)
 {
 	queue = new Queue();
+	escaped = false;
+	caps = false;
+	num = true;
+	scrl = false;
+	shift = false;
 	port = (Port*)Ob::Open("/Devices/Port");
-	console = (Console*)Ob::Open("/Devices/Console");
-	while(ReadPort() != -1);
+	console = (Device*)Ob::Open("/Devices/Console");
+	while (ReadPort() != -1);
 	if (WritePortAndWait(0xF5) != 0)
 		return;
-/* disable PS/2 mouse, set SYS bit, and Enable Keyboard Interrupt... */
 	WritePort(0x64, 0x60);
-/* ...and either disable or enable AT-to-XT keystroke conversion */
-	WritePort(0x60, 0x25);
-/* program desired scancode set */
-	if(WritePortAndWait(0xF0) != 0)
+	WritePort(0x60, 0x65);
+	if (WritePortAndWait(0xF0) != 0)
 		return;
-	if(WritePortAndWait(3) != 0)
+	if (WritePortAndWait(2) != 0)
 		return;
-/* we want all keys to return both a make code (when pressed)
-and a break code (when released -- scancode set 3 only) */
-	if (WritePortAndWait(0xFA) != 0)
-		return;
-/* set typematic delay and rate */
-	if (WritePortAndWait(0xF3) != 0)
-		return;
-	if (WritePortAndWait(0x70) != 0)
-		return;
-/* enable keyboard */
 	if (WritePortAndWait(0xF4) != 0)
 		return;
+
 	Io::AddInterrupt(33, &irq1, Ring0);
+	SetLights(num, caps, scrl);
 }
 
 void KeyboardInterruptHandler()
 {
 	unsigned scancode = Kernel::Keyboard::port->Read(0x60);
-	Kernel::Keyboard::queue->Enqueue(new Item(scancode));
+	scancode = Keyboard::ScancodeToChar(scancode);
+	if (scancode)
+		Kernel::Keyboard::queue->Enqueue(new Item(scancode));
 }
 
 Status Keyboard::Read(char* buffer)
@@ -65,13 +66,13 @@ Status Keyboard::Read(char* buffer)
 	while (true)
 	{
 		while (queue->IsEmpty());
-		key = ScancodeToChar(((Item*)queue->Dequeue())->value);
+		key = ((Item*)queue->Dequeue())->value;
 		if (key > 31 && key < 127)
 		{
 			buffer[i++] = key;
-			console->WriteChar(key);
+			console->Control(CONSOLE_WRITE_CHARACTER, key);
 		}
-		if (key == 13)
+		if (key == '\n')
 		{
 			buffer[i] = 0;
 			console->Write("\n");
@@ -82,7 +83,7 @@ Status Keyboard::Read(char* buffer)
 			if (i > 0)
 			{
 				i--;
-				console->WriteChar(8);
+				console->Control(CONSOLE_WRITE_CHARACTER, 8);
 			}
 		}
 	}
@@ -137,161 +138,114 @@ int Keyboard::ScancodeToChar(unsigned code)
 {
 	static const unsigned char map[] =
 	{
-/* 00 */0,	0,	0,	0,	0,	0,	0,	KEY_F1,
-/* 08 */0x1B,	0,	0,	0,	0,	0x09,	'`',	KEY_F2,
-/* 11 is left Ctrl; 12 is left Shift; 14 is CapsLock */
-/* 10 */0,	0,	0,	0,	0,	'q',	'1',	KEY_F3,
-/* 19 is left Alt */
-/* 18 */0,	0,	'z',	's',	'a',	'w',	'2',	KEY_F4,
-/* 20 */0,	'c',	'x',	'd',	'e',	'4',	'3',	KEY_F5,
-/* 28 */0,	' ',	'v',	'f',	't',	'r',	'5',	KEY_F6,
-/* 30 */0,	'n',	'b',	'h',	'g',	'y',	'6',	KEY_F7,
-/* 39 is right Alt */
-/* 38 */0,	0,	'm',	'j',	'u',	'7',	'8',	KEY_F8,
-/* 40 */0,	',',	'k',	'i',	'o',	'0',	'9',	KEY_F9,
-/* 48 */0,	'.',	'/',	'l',	';',	'p',	'-',	KEY_F10,
-/* 50 */0,	0,	'\'',	0,	'[',	'=',	KEY_F11,KEY_PRNT,
-/* 58 is right Ctrl; 59 is right Shift; 5F is Scroll Lock */
-/* 58 */0,	0,	0x0D,	']',	'\\',	0,	KEY_F12,0,
-/* 60 */KEY_DN,	KEY_LFT,KEY_PAUSE,KEY_UP,KEY_DEL,KEY_END,0x08,	KEY_INS,
-/* 68 */0,	'1',	KEY_RT,	'4',	'7',	KEY_PGDN,KEY_HOME,KEY_PGUP,
-/* 76 is Num Lock */
-/* 70 */'0',	'.',	'2',	'5',	'6',	'8',	0,	'/',
-/* 78 */0,	0x0D,	'3',	0,	'+',	'9',	'*',	0,
-/* 80 */0,	0,	0,	0,	'-',	0,	0,	0,
-/* 88 */0,	0,	0,	KEY_LWIN,KEY_RWIN,KEY_MENU,0,	0
+/* 00 */0,	0x1B,	'1',	'2',	'3',	'4',	'5',	'6',
+/* 08 */'7',	'8',	'9',	'0',	'-',	'=',	'\b',	'\t',
+/* 10 */'q',	'w',	'e',	'r',	't',	'y',	'u',	'i',
+/* 1Dh is left Ctrl */
+/* 18 */'o',	'p',	'[',	']',	'\n',	0,	'a',	's',
+/* 20 */'d',	'f',	'g',	'h',	'j',	'k',	'l',	';',
+/* 2Ah is left Shift */
+/* 28 */'\'',	'`',	0,	'\\',	'z',	'x',	'c',	'v',
+/* 36h is right Shift */
+/* 30 */'b',	'n',	'm',	',',	'.',	'/',	0,	0,
+/* 38h is left Alt, 3Ah is Caps Lock */
+/* 38 */0,	' ',	0,	KEY_F1,	KEY_F2,	KEY_F3,	KEY_F4,	KEY_F5,
+/* 45h is Num Lock, 46h is Scroll Lock */
+/* 40 */KEY_F6,	KEY_F7,	KEY_F8,	KEY_F9,	KEY_F10,0,	0,	KEY_HOME,
+/* 48 */KEY_UP,	KEY_PGUP,'-',	KEY_LFT,'5',	KEY_RT,	'+',	KEY_END,
+/* 50 */KEY_DN,	KEY_PGDN,KEY_INS,KEY_DEL,0,	0,	0,	KEY_F11,
+/* 58 */KEY_F12
 	};
 	static const unsigned char shift_map[] =
 	{
-/* 00 */0,	0,	0,	0,	0,	0,	0,	KEY_F1,
-/* 08 */0x1B,	0,	0,	0,	0,	0x09,	'~',	KEY_F2,
-/* 10 */0,	0,	0,	0,	0,	'Q',	'!',	KEY_F3,
-/* 18 */0,	0,	'Z',	'S',	'A',	'W',	'@',	KEY_F4,
-		/* 20 */0,	'C',	'X',	'D',	'E',	'4',	'#',	KEY_F5,
-/* 28 */0,	' ',	'V',	'F',	'T',	'R',	'%',	KEY_F6,
-/* 30 */0,	'N',	'B',	'H',	'G',	'Y',	'^',	KEY_F7,
-/* 38 */0,	0,	'M',	'J',	'U',	'&',	'*',	KEY_F8,
-/* 40 */0,	'<',	'K',	'I',	'O',	')',	'(',	KEY_F9,
-		/* 48 */0,	'>',	'?',	'L',	':',	'P',	'_',	KEY_F10,
-/* 50 */0,	0,	'\'',	0,	'[',	'+',	KEY_F11,KEY_PRNT,
-		/* 58 */0,	0,	0x0D,	'}',	'|',	0,	KEY_F12,0,
-/* 60 */KEY_DN,	KEY_LFT,KEY_PAUSE,KEY_UP,KEY_DEL,KEY_END,0x08,	KEY_INS,
-/* 68 */0,	KEY_END,KEY_RT,	KEY_LFT,KEY_HOME,KEY_PGDN,KEY_HOME,KEY_PGUP,
-/* 70 */KEY_INS,KEY_DEL,KEY_DN,	'5',	KEY_RT,	KEY_UP,	0,	'/',
-/* 78 */0,	0x0D,	KEY_PGDN,0,	'+',	KEY_PGUP,'*',	0,
-/* 80 */0,	0,	0,	0,	'-',	0,	0,	0,
-/* 88 */0,	0,	0,	KEY_LWIN,KEY_RWIN,KEY_MENU,0,	0
+/* 00 */0,	0x1B,	'!',	'@',	'#',	'$',	'%',	'^',
+/* 08 */'&',	'*',	'(',	')',	'_',	'+',	'\b',	'\t',
+/* 10 */'Q',	'W',	'E',	'R',	'T',	'Y',	'U',	'I',
+/* 1Dh is left Ctrl */
+/* 18 */'O',	'P',	'{',	'}',	'\n',	0,	'A',	'S',
+/* 20 */'D',	'F',	'G',	'H',	'J',	'K',	'L',	':',
+/* 2Ah is left Shift */
+/* 28 */'"',	'~',	0,	'|',	'Z',	'X',	'C',	'V',
+/* 36h is right Shift */
+/* 30 */'B',	'N',	'M',	'<',	'>',	'?',	0,	0,
+/* 38h is left Alt, 3Ah is Caps Lock */
+/* 38 */0,	' ',	0,	KEY_F1,	KEY_F2,	KEY_F3,	KEY_F4,	KEY_F5,
+/* 45h is Num Lock, 46h is Scroll Lock */
+/* 40 */KEY_F6,	KEY_F7,	KEY_F8,	KEY_F9,	KEY_F10,0,	0,	KEY_HOME,
+/* 48 */KEY_UP,	KEY_PGUP,'-',	KEY_LFT,'5',	KEY_RT,	'+',	KEY_END,
+/* 50 */KEY_DN,	KEY_PGDN,KEY_INS,KEY_DEL,0,	0,	0,	KEY_F11,
+/* 58 */KEY_F12
 	};
-	static unsigned saw_break_code, kbd_status;
-/**/
-	unsigned temp;
 
-/* check for break code (i.e. a key is released) */
-	if(code == 0xF0)
+	if (escaped)
 	{
-		saw_break_code = 1;
-		return -1;
-	}
-/* the only break codes we're interested in are Shift, Ctrl, Alt */
-	if(saw_break_code)
-	{
-		if(code == RAW3_LEFT_ALT || code == RAW3_RIGHT_ALT)
-			kbd_status &= ~KBD_META_ALT;
-		else if(code == RAW3_LEFT_CTRL || code == RAW3_RIGHT_CTRL)
-			kbd_status &= ~KBD_META_CTRL;
-		else if(code == RAW3_LEFT_SHIFT || code == RAW3_RIGHT_SHIFT)
-			kbd_status &= ~KBD_META_SHIFT;
-		saw_break_code = 0;
-		return -1;
-	}
-/* it's a make code: check the "meta" keys, as above */
-	if(code == RAW3_LEFT_ALT || code == RAW3_RIGHT_ALT)
-	{
-		kbd_status |= KBD_META_ALT;
-		return -1;
-	}
-	if(code == RAW3_LEFT_CTRL || code == RAW3_RIGHT_CTRL)
-	{
-		kbd_status |= KBD_META_CTRL;
-		return -1;
-	}
-	if(code == RAW3_LEFT_SHIFT || code == RAW3_RIGHT_SHIFT)
-	{
-		kbd_status |= KBD_META_SHIFT;
-		return -1;
-	}
-/* Scroll Lock, Num Lock, and Caps Lock set the LEDs. These keys
-have on-off (toggle or XOR) action, instead of momentary action */
-	if(code == RAW3_SCROLL_LOCK)
-	{
-		kbd_status ^= KBD_META_SCRL;
-		goto LEDS;
-	}
-	if(code == RAW3_NUM_LOCK)
-	{
-		kbd_status ^= KBD_META_NUM;
-		goto LEDS;
-	}
-	if(code == RAW3_CAPS_LOCK)
-	{
-		kbd_status ^= KBD_META_CAPS;
-LEDS:	WritePort(0x60, 0xED);	/* "set LEDs" command */
-		temp = 0;
-		if(kbd_status & KBD_META_SCRL)
-			temp |= 1;
-		if(kbd_status & KBD_META_NUM)
-			temp |= 2;
-		if(kbd_status & KBD_META_CAPS)
-			temp |= 4;
-		WritePort(0x60, temp);	/* bottom 3 bits set LEDs */
-		return -1;
-	}
-/* no conversion if Alt pressed */
-	if(kbd_status & KBD_META_ALT)
-		return code;
-/* convert A-Z[\]^_ to control chars */
-	if(kbd_status & KBD_META_CTRL)
-	{
-		if(code >= sizeof(map) / sizeof(map[0]))
-			return -1;
-		temp = map[code];
-		if(temp >= 'a' && temp <= 'z')
-			return temp - 'a';
-		if(temp >= '[' && temp <= '_')
-			return temp - '[' + 0x1B;
-		return -1;
-	}
-/* convert raw scancode to ASCII */
-	if(kbd_status & KBD_META_SHIFT)
-	{
-/* ignore invalid scan codes */
-		if(code >= sizeof(shift_map) / sizeof(shift_map[0]))
-			return -1;
-		temp = shift_map[code];
-/* defective keyboard? non-US keyboard? more than 104 keys? */
-		if(temp == 0)
-			return -1;
-/* caps lock? */
-		if(kbd_status & KBD_META_CAPS)
+		escaped = false;
+		switch (code)
 		{
-			if(temp >= 'A' && temp <= 'Z')
-				temp = map[code];
+		case 0x1c:
+			return '\n';
 		}
+		return 0;
+	}
+	else if (code == 0xe0)
+	{
+		escaped = true;
+		return 0;
 	}
 	else
 	{
-		if(code >= sizeof(map) / sizeof(map[0]))
-			return -1;
-		temp = map[code];
-		if(temp == 0)
-			return -1;
-		if(kbd_status & KBD_META_CAPS)
+		switch (code)
 		{
-			if(temp >= 'a' && temp <= 'z')
-				temp = shift_map[code];
+		case 0x2a:
+		case 0x36:
+			shift = true;
+			return 0;
+		case 0xaa:
+		case 0xb6:
+			shift = false;
+			return 0;
+		case 0x3a:
+			caps = !caps;
+			SetLights(num, caps, scrl);
+			return 0;
+		case 0x45:
+			num = !num;
+			SetLights(num, caps, scrl);
+			return 0;
+		case 0x46:
+			scrl = !scrl;
+			SetLights(num, caps, scrl);
+			return 0;
+		}
+		if (code & 0x80)
+			return 0;
+		if (shift && !caps)
+			return shift_map[code];
+		if (!shift && !caps)
+			return map[code];
+
+		char temp = map[code];
+		if (!shift && caps)
+		{
+			if (temp >= 'a' && temp <= 'z')
+				return shift_map[code];
+			else
+				return map[code];
+		}
+		if (shift && caps)
+		{
+			if (temp >= 'a' && temp <= 'z')
+				return temp;
+			else
+				return shift_map[code];
 		}
 	}
-	return temp;
+}
+
+void Keyboard::SetLights(bool num, bool caps, bool scrl)
+{
+	WritePort(0x60, 0xED);
+	WritePort(0x60, scrl | (num * 2) | (caps * 4));
 }
 
 Status Keyboard::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)

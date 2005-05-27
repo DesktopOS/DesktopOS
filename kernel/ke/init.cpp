@@ -19,4 +19,6 @@ void Kernel::SystemInit()
 	console->Write(".");
 	Io::AddDriver(&Keyboard::InitializeDriver);
 	new Process("/FileSystem/Desktop/System/Init");
+	if (Ps::GetError() != OK)
+		console->Write("\n\nCould not load 'Init'. System halted.");
 }

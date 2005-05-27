@@ -24,6 +24,11 @@ extern "C" int _start()
 	else
 	{
 		Object* obj = Open(buf, false);
+		if (!obj)
+		{
+			c->Write("File not found");
+			GetCurrentProcess()->Terminate();
+		}
 		c->Write("Information for '");
 		obj->GetName(buf2);
 		c->Write(buf2);

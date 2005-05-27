@@ -67,7 +67,21 @@ extern "C" void FloppyDone();
 extern "C" void KeyboardInterruptHandler();
 
 namespace Kernel
-{	
+{
+	typedef struct
+	{
+		unsigned short low_offset;
+		unsigned short selector;
+		unsigned short settings;
+		unsigned short high_offset;
+	} __attribute__ ((packed)) InterruptRequest;
+
+	typedef struct
+	{
+		unsigned short limit;
+		InterruptRequest *base;
+	} __attribute__ ((packed)) InterruptTable;
+
 	class Device : public Object
 	{
 	public:
@@ -141,16 +155,22 @@ namespace Kernel
 	public:
 		Keyboard(char*);
 		Status Read(char* buffer);
-		int ScancodeToChar(unsigned code);
+		static int ScancodeToChar(unsigned code);
+		static void SetLights(bool num, bool caps, bool scrl);
 		static void InitializeDriver();
-		void WritePort(unsigned adr, unsigned data);
+		static void WritePort(unsigned adr, unsigned data);
 		int ReadPort();
 		int WritePortAndWait(unsigned val);
 		Status Control(int, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 	
 		static Queue* queue;
 		static Port* port;
-		static Console* console;
+		static Device* console;
+		static bool caps;
+		static bool escaped;
+		static bool num;
+		static bool scrl;
+		static bool shift;
 	};
 
 	enum Ring
@@ -160,27 +180,16 @@ namespace Kernel
 
 	namespace Io
 	{
-		typedef struct
+		extern "C"
 		{
-			unsigned short low_offset;
-			unsigned short selector;
-			unsigned short settings;
-			unsigned short high_offset;
-		} __attribute__ ((packed)) InterruptRequest;
-
-		typedef struct
-		{
-			unsigned short limit;
-			InterruptRequest *base;
-		} __attribute__ ((packed)) InterruptTable;
-
-		Status AddDriver(void(*address)());
-		void AddInterrupt(int number, void (*handler)(), Ring ring);
-		Status Control(unsigned, int, unsigned, unsigned, unsigned, unsigned);
-		void DisableInterrupts();
-		void EnableInterrupts();
-		void LoadInterruptTable();
-		void InitializeInterrupts();
+			Status AddDriver(void(*address)());
+			void AddInterrupt(int number, void (*handler)(), Ring ring);
+			Status Control(unsigned, int, unsigned, unsigned, unsigned, unsigned);
+			void DisableInterrupts();
+			void EnableInterrupts();
+			void LoadInterruptTable();
+			void InitializeInterrupts();
+		}
 	}
 }
 

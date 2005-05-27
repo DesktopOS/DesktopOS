@@ -12,6 +12,7 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
+	while (1);
 	Object* c = Open("/Devices/Console");
 	c->Write("DLL test\n\n");
 	GetCurrentProcess()->Terminate();
