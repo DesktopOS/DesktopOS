@@ -146,47 +146,55 @@ Status Ps::LoadLibrary(char* name)
 {
 	File* file = (File*)Ob::Open(name);
 	if (!file)
+	{
+		Panic(name);
 		return FILE_NOT_FOUND;
+	}
 
 	unsigned char* img = (unsigned char*)Memory::Allocate(file->GetSize());
 	file->Read(img);
 	ElfHeader* elf = (ElfHeader*)img;
 	ElfSegment* seg;
 	ElfDynamic* dyn;
+	Panic("loaded");
 	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
 		return INVALID_IMAGE;
-	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || elf->file_type != 2 || elf->machine != 3 || elf->ver_2 != 1)
+	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || elf->file_type != 3 || elf->machine != 3 || elf->ver_2 != 1)
 		return INVALID_IMAGE;
 	img += elf->phtab_offset;
-	Panic("LoadLibrary()");
+	unsigned char* origImg = img;
+
 	for (int i = 0; i < elf->num_phs; i++)
 	{
 		seg = (ElfSegment*)(img + elf->phtab_ent_size * i);
-		if (seg->type == 3)			// DYNAMIC
+		if (seg->type == 2)			// DYNAMIC
 		{
 			unsigned offset = seg->offset;
 			Queue libs;
-			unsigned shrOffset;
+			unsigned strOffset = 0;
 			Item* lib;
 			char loadPath[256];
-			while (dyn = (ElfDynamic*)(img + offset))
+			while (dyn = (ElfDynamic*)(origImg + offset))
 			{
-				if (dyn->type == 0)	// NULL
-				{
-					while (!libs.IsEmpty())
-					{
-						lib = (Item*)libs.Dequeue();
-						Runtime::CopyString(loadPath, "/FileSystem/Desktop/Libraries/");
-						Runtime::ConcatenateString(loadPath, (char*)(img + shrOffset + lib->value + 3));
-						loadPath[Runtime::StringLength(loadPath)-3] = 0;
-						LoadLibrary(loadPath);
-					}
-				}
+				if (dyn->type == 0) // NULL
+					break;
 				if (dyn->type == 1)	// NEEDED
 					libs.Enqueue(new Item(dyn->ptr));
-				if (dyn->type == 5)	// SHRTAB
-					shrOffset = dyn->ptr;
-				offset += 4;
+				if (dyn->type == 5)	// STRTAB
+					strOffset = dyn->ptr;
+				offset += 8;
+			}
+			
+			if (!strOffset)
+				EndThread();
+			while (!libs.IsEmpty())
+			{
+				lib = (Item*)libs.Dequeue();
+				Runtime::CopyString(loadPath, "/FileSystem/Desktop/Library/");
+				Runtime::ConcatenateString(loadPath, (char*)(strOffset + lib->value + 3));
+				loadPath[Runtime::StringLength(loadPath)-3] = 0;
+				if (LoadLibrary(loadPath) != OK)
+					EndThread();
 			}
 		}
 		else if(seg->type == 1)		// LOAD
@@ -197,6 +205,7 @@ Status Ps::LoadLibrary(char* name)
 			file->Read(chr, seg->offset, seg->disk_size);
 		}
 	}
+	return OK;
 }
 
 void Ps::ResumeThread(unsigned handle)

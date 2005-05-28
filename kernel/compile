@@ -28,7 +28,7 @@ cd init
 gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o Init
 cp Init ../../floppy/Desktop/System/
 cd ../test
-gcc -m32 *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop -L../../library/desktop -ldesktop -o test
+gcc -m32 *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop -L../../library/desktop -lDesktop -o test
 cp test ../../floppy/Desktop/
 cd ../../kernel
 cp Kernel ../floppy/Desktop/System/
