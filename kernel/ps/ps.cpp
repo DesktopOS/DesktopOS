@@ -147,6 +147,7 @@ Status Ps::LoadLibrary(char* name)
 	File* file = (File*)Ob::Open(name);
 	if (!file)
 	{
+		while (1);
 		Panic(name);
 		return FILE_NOT_FOUND;
 	}

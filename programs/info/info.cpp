@@ -24,7 +24,7 @@ extern "C" int _start()
 	else
 	{
 		Object* obj = Open(buf, false);
-		if (!obj)
+		if (!obj->handle)
 		{
 			c->Write("File not found");
 			GetCurrentProcess()->Terminate();

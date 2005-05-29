@@ -22,6 +22,7 @@ namespace Kernel
 		int ClusterToSector(unsigned short);
 		Object* Query(char*);
 		void FilenameToDOS(char*, char*);
+		int SectorToCluster(unsigned short);
 	private:
 		Floppy* device;
 		int FirstRootDirSecNum;

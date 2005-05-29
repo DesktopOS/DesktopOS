@@ -28,6 +28,8 @@ Fat12::Fat12(char* name, Floppy* device)
 
 Object* Fat12::Query(char* path)
 {
+	char debug[32];
+	Object* c = Ob::Open("/Devices/Console");
 	char ch;
 	int i = 0;
 	char temp[256];
@@ -37,6 +39,7 @@ Object* Fat12::Query(char* path)
 	char buf2[256];
 	char fatName[12];
 	int filestartcluster;
+	c->Write(debug);
 	while (ch = path[i++])
 	{
 		if (ch == '/')
@@ -64,11 +67,43 @@ Object* Fat12::Query(char* path)
 				}
 			}
 			if (t)
+			{
+				current = SectorToCluster(current);
+				while ((current = GetNextCluster(current)) != 0xFFF)
+				{
+					device->Read(ClusterToSector(current), buf);
+					Runtime::ToString(ClusterToSector(current), debug);
+					c->Write(debug);
+					for (int x=0; x<512; x+=32)
+					{
+						if (buf[x] != 0 && buf[x] != 0xe5)
+						{
+							for (int y=0; y<11; y++)
+								buf2[y] = buf[x+y];
+							buf2[11] = 0;
+							if (Runtime::CompareString(buf2, fatName))
+							{
+								unsigned h = (unsigned char)*(buf+x+27);
+								unsigned l = (unsigned char)*(buf+x+26);
+								filestartcluster = (h<<=8) + l;
+								current = ClusterToSector(filestartcluster);
+								temp[0] = 0;
+								t = 0;
+								break;
+							}
+						}
+					}
+				}
+				current = ClusterToSector(current);
+			}
+
+			if (t)
 				return 0;
 		}
 		else
 			temp[t++] = ch;
 	}
+outOfLoop:
 	temp[t] = 0;
 	FilenameToDOS(fatName, temp);
 	device->Read(current, buf);
@@ -92,6 +127,11 @@ Object* Fat12::Query(char* path)
 				unsigned lo = (unsigned char)*(buf+x+26);
 				int clus = (hi<<=8) + lo;
 				int sect = ClusterToSector(clus);
+				Runtime::ToString(sect, debug);
+				c->Write(debug);
+				c->Write("   ");
+				Runtime::ToString(clus, debug);
+				c->Write(debug);
 				device->Read(sect, filebuf);
 				int o = 512;
 				while ((clus = GetNextCluster(clus)) != 0xFFF)
@@ -208,4 +248,10 @@ void Fat12::FilenameToDOS(char* dest, char* src)
 	}
 	dest[11] = 0;
 	Runtime::ToUppercase(dest, dest);
+}
+
+int Fat12::SectorToCluster(unsigned short N)
+{
+	unsigned char* SecPerClus = (unsigned char*)(bpb + 13);
+	return (N - FirstDataSector) / *SecPerClus + 2;
 }
