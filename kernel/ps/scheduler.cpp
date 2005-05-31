@@ -188,6 +188,7 @@ void Ps::StartUserThread()
 	if (psCurrentThread->stack == 4096)
 		EndThread();
 	tss->esp0 = psCurrentThread->kernelStack;
+	Panic("test loaded");
 	__asm__ __volatile__ ("push $0x23\n"
 							"push %0\n"
 							"pushf\n"

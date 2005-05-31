@@ -144,32 +144,31 @@ unsigned Ps::GetParentProcess(unsigned handle)
 
 Status Ps::LoadLibrary(char* name)
 {
+	Object* c = Ob::Open("/Devices/Console");
 	File* file = (File*)Ob::Open(name);
 	if (!file)
-	{
-		while (1);
-		Panic(name);
 		return FILE_NOT_FOUND;
-	}
+	c->Write("File loaded\n");
 
 	unsigned char* img = (unsigned char*)Memory::Allocate(file->GetSize());
 	file->Read(img);
 	ElfHeader* elf = (ElfHeader*)img;
 	ElfSegment* seg;
 	ElfDynamic* dyn;
-	Panic("loaded");
 	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
 		return INVALID_IMAGE;
 	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || elf->file_type != 3 || elf->machine != 3 || elf->ver_2 != 1)
 		return INVALID_IMAGE;
 	img += elf->phtab_offset;
 	unsigned char* origImg = img;
+	c->Write("Image loaded\n");
 
 	for (int i = 0; i < elf->num_phs; i++)
 	{
 		seg = (ElfSegment*)(img + elf->phtab_ent_size * i);
 		if (seg->type == 2)			// DYNAMIC
 		{
+			c->Write("DYNAMIC segment\n");
 			unsigned offset = seg->offset;
 			Queue libs;
 			unsigned strOffset = 0;
@@ -186,7 +185,7 @@ Status Ps::LoadLibrary(char* name)
 				offset += 8;
 			}
 			
-			if (!strOffset)
+			if (!strOffset && !libs.IsEmpty())
 				EndThread();
 			while (!libs.IsEmpty())
 			{
@@ -200,12 +199,14 @@ Status Ps::LoadLibrary(char* name)
 		}
 		else if(seg->type == 1)		// LOAD
 		{
+			c->Write("LOAD segment\n");
 			unsigned char* chr;
 			if (!(chr = (unsigned char*)Memory::AllocateVirtualMemory(seg->mem_size)))
 				return OUT_OF_MEMORY;
 			file->Read(chr, seg->offset, seg->disk_size);
 		}
 	}
+	c->Write("Library loaded\n");
 	return OK;
 }
 
