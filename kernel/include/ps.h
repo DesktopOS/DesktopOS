@@ -71,6 +71,12 @@ namespace Kernel
 
 		typedef struct
 		{
+			unsigned offset;
+			unsigned info;
+		} ElfRelocation;
+
+		typedef struct
+		{
 			unsigned type;
 			unsigned offset;
 			unsigned virt_adr;

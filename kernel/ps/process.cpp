@@ -158,7 +158,6 @@ Status Process::Terminate()
 	}
 	
 	Delete();
-	delete this;
 	Io::EnableInterrupts();
 	if (GetCurrentProcess() == this)
 		Yield();

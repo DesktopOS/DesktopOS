@@ -142,6 +142,7 @@ void Ps::StartUserThread()
 
 	char buf[32];
 	Object* c = Ob::Open("/Devices/Console");
+	char debug[32];
 
 	for (int i = 0; i < elf->num_phs; i++)
 	{
@@ -188,7 +189,6 @@ void Ps::StartUserThread()
 	if (psCurrentThread->stack == 4096)
 		EndThread();
 	tss->esp0 = psCurrentThread->kernelStack;
-	Panic("test loaded");
 	__asm__ __volatile__ ("push $0x23\n"
 							"push %0\n"
 							"pushf\n"
