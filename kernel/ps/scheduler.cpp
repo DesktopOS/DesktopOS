@@ -160,6 +160,11 @@ void Ps::StartUserThread()
 					break;
 				if (dyn->type == 1)	// NEEDED
 					libs.Enqueue(new Item(dyn->ptr));
+				if (dyn->type == 3) // PLTGOT
+				{
+					unsigned* got = (unsigned*)dyn->ptr;
+					//*(got+8) = (unsigned)Ps::ResolveSymbol;
+				}
 				if (dyn->type == 5)	// STRTAB
 					strOffset = dyn->ptr;
 				offset += 8;
@@ -205,8 +210,6 @@ void Ps::StartUserThread()
 
 int Ps::EndThread()
 {
-	Object* c = Ob::Open("/Devices/Console");
-	c->Write("EndThread");
 	psCurrentThread->Terminate();
 }
 

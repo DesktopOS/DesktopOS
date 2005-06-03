@@ -30,7 +30,7 @@ Keyboard::Keyboard(char* name)
 	queue = new Queue();
 	escaped = false;
 	caps = false;
-	num = true;
+	num = false;
 	scrl = false;
 	shift = false;
 	port = (Port*)Ob::Open("/Devices/Port");

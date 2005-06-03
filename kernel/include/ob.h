@@ -51,6 +51,7 @@ namespace Kernel
 		unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
 		Status Delete(char* name);
 		void GetCurrentDirectory(char* path);
+		void GetFullPath(char* name, char* path);
 		void GetNameFromHandle(unsigned handle, char* buffer);
 		bool GetNextChild(unsigned handle, ObjectInfo* info);
 		Object* GetObjectFromHandle(unsigned handle);

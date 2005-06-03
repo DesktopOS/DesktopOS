@@ -11,7 +11,8 @@ cd ..
 ld -melf_i386 -T link.ld -o Kernel obj/*.o
 sudo mount ../DesktopOS.img ../floppy -t vfat -o loop,umask=000
 cd ../library/desktop
-gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I. -o libDesktop.so
+gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I. -fPIC --version-script=desktop.map -o libDesktop.so
+cp libDesktop.so ../../floppy/Desktop/Library/Desktop
 gcc -m32 -c *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I.
 ar r desktop.a *.o
 

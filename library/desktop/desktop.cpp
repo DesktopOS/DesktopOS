@@ -112,9 +112,9 @@ void Desktop::GetCurrentDirectory(char* path)
 
 void Desktop::GetFullPath(char* name, char* path)
 {
-	GetCurrentDirectory(path);
-	ConcatenateString(path, "/");
-	ConcatenateString(path, name);
+	param[0] = (unsigned)name;
+	param[1] = (unsigned)path;
+	SYSCALL(OB_GET_FULL_PATH);
 }
 
 Status Desktop::ChangeDirectory(char* path)

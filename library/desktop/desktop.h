@@ -101,26 +101,29 @@ namespace Desktop
 		Status Control(int, unsigned param1=0, unsigned param2=0, unsigned param3=0, unsigned param4=0);
 	};
 
-	unsigned* AllocateVirtualMemory(unsigned size = 0, unsigned base = 0, Access rw = ReadWrite);
-	Status ChangeDirectory(char* path);
-	bool CompareString(char* str1, char* str2);
-	void ConcatenateString(char* str1, char* str2);
-	void CopyString(char* dest, char* src);
-	Status Delete(char* filename);
-	void GetArguments(char* args);
-	void GetCurrentDirectory(char* path);
-	Process* GetCurrentProcess();
-	Thread* GetCurrentThread();
-	Status GetError();
-	void GetFullPath(char* name, char* path);
-	Status LoadLibrary(char* name);
-	Object* Open(char* path, bool wait=true);
-	Status Shutdown();
-	void Sleep(unsigned time);
-	unsigned StringLength(char* str);
-	int ToInteger(char* str);
-	void ToString(unsigned int val, char* buffer, unsigned int radix = 10, unsigned int padding = 0, bool prefix = true);
-	void Yield();
+	extern "C"
+	{
+		unsigned* AllocateVirtualMemory(unsigned size = 0, unsigned base = 0, Access rw = ReadWrite);
+		Status ChangeDirectory(char* path);
+		bool CompareString(char* str1, char* str2);
+		void ConcatenateString(char* str1, char* str2);
+		void CopyString(char* dest, char* src);
+		Status Delete(char* filename);
+		void GetArguments(char* args);
+		void GetCurrentDirectory(char* path);
+		Process* GetCurrentProcess();
+		Thread* GetCurrentThread();
+		Status GetError();
+		void GetFullPath(char* name, char* path);
+		Status LoadLibrary(char* name);
+		Object* Open(char* path, bool wait=true);
+		Status Shutdown();
+		void Sleep(unsigned time);
+		unsigned StringLength(char* str);
+		int ToInteger(char* str);
+		void ToString(unsigned int val, char* buffer, unsigned int radix = 10, unsigned int padding = 0, bool prefix = true);
+		void Yield();
+	}
 }
 
 #endif

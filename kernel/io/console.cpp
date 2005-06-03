@@ -60,14 +60,14 @@ void Console::WriteChar(char chr)
 		x = 0;
 		y++;
 	}
-	/*if (y > 24)
+	if (y > 24)
 	{
 		y = 24;
 		for (int i=0; i<1920; i++)
 			frameBuffer[i] = frameBuffer[i+80];
 		for (int i=1920; i<2000; i++)
 			frameBuffer[i] = ' ';
-	}*/
+	}
 	SetCursorPosition(x,y);
 }
 

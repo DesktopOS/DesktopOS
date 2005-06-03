@@ -15,6 +15,18 @@ Object *obRoot;
 unsigned obNextId;
 extern Queue* psRunQueue[32];
 
+void Ob::GetFullPath(char* name, char* path)
+{
+	if (name[0] == '/')
+		Runtime::CopyString(path, name);
+	else
+	{
+		GetCurrentDirectory(path);
+		Runtime::ConcatenateString(path, "/");
+		Runtime::ConcatenateString(path, name);
+	}
+}
+
 bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
 {
 	ObjectHandle* h;

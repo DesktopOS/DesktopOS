@@ -223,6 +223,7 @@ namespace Kernel
 			Status LoadLibrary(char* name);
 			void RemoveThreadWaitForObject(Object* obj);
 			void ResumeThread(unsigned handle);
+			void ResolveSymbol();
 			void SetError(Status status);
 			void SetThreadPriority(unsigned handle, Ps::ThreadPriority priority);
 			void SetPriority(unsigned handle, Ps::Priority priority);

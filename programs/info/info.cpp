@@ -33,8 +33,8 @@ extern "C" int _start()
 		obj->GetName(buf2);
 		c->Write(buf2);
 		c->Write("'\n\nPath:             ");
-		GetFullPath(buf2, buf);
-		c->Write(buf);
+		GetFullPath(buf, buf2);
+		c->Write(buf2);
 		c->Write("\n");
 		switch (obj->GetType())
 		{
