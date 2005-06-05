@@ -79,7 +79,8 @@ void Ob::Reset(unsigned handle)
 Object* Ob::ParsePath(char* name, char* buffer, bool query)
 {
 	Object *current, *obj;
-	char ch, temp[256];
+	char ch;
+	char* temp = new char[256];
 	int i, t = 0;
 
 	if (name[0] == '/')
@@ -113,8 +114,10 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 				{
 					Runtime::CopyString(buffer, temp);
 					Runtime::ConcatenateString(buffer, (name+i-1));
+					delete temp;
 					return current;
 				}
+				delete temp;
 				return 0;
 			}
 		}
@@ -126,6 +129,7 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 	temp[t] = 0;
 
 	Runtime::CopyString(buffer, temp);
+	delete temp;
 	return current;
 }
 
@@ -139,8 +143,8 @@ Object* Ob::Search(char* name, Object* dir)
 		else
 			dir = obRoot;
 	}
-	TreeIterator d(dir);
-	while (obj = (Object*)d.GetNextChild())
+	TreeIterator* d = new TreeIterator(dir);
+	while (obj = (Object*)d->GetNextChild())
 	{
 		if (Runtime::CompareString(obj->name, name))
 			return obj;
@@ -150,17 +154,21 @@ Object* Ob::Search(char* name, Object* dir)
 
 Object* Ob::Open(char* path, bool wait)
 {
-	char buf[256];
+	char* buf = new char[256];
 	Object *dir, *obj;
 
 	if (path[0] == '/' && path[1] == 0)
+	{
+		delete buf;
 		return obRoot;
+	}
 	if (dir = ParsePath(path, buf))
 	{
 		if (obj = Search(buf, dir))
 		{
 			if (wait)
 				obj->Wait();
+			delete buf;
 			return obj;
 		}
 	}
@@ -169,8 +177,10 @@ Object* Ob::Open(char* path, bool wait)
 		obj = dir->Query(buf);
 		if (obj && wait)
 			obj->Wait();
+		delete buf;
 		return obj;
 	}
+	delete buf;
 	return 0;
 }
 

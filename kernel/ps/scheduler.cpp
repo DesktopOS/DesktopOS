@@ -143,6 +143,7 @@ void Ps::StartUserThread()
 	char buf[32];
 	Object* c = Ob::Open("/Devices/Console");
 	char debug[32];
+	unsigned* got;
 
 	for (int i = 0; i < elf->num_phs; i++)
 	{
@@ -162,8 +163,8 @@ void Ps::StartUserThread()
 					libs.Enqueue(new Item(dyn->ptr));
 				if (dyn->type == 3) // PLTGOT
 				{
-					unsigned* got = (unsigned*)dyn->ptr;
-					//*(got+8) = (unsigned)Ps::ResolveSymbol;
+					//got = (unsigned*)(dyn->ptr);
+					//*(got+2) = (unsigned)Ps::ResolveSymbol;
 				}
 				if (dyn->type == 5)	// STRTAB
 					strOffset = dyn->ptr;

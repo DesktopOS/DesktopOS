@@ -14,6 +14,7 @@ extern "C" int _start()
 {
 	Object* c = Open("/Devices/Console");
 	c->Write(".\n\n");
+	while (1);
 	new Process("/FileSystem/Desktop/CmdShell", 0, true);
 	if (GetError() != OK)
 	{

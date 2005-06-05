@@ -185,8 +185,8 @@ Status Ps::LoadLibrary(char* name)
 					libs.Enqueue(new Item(dyn->ptr));
 				if (dyn->type == 3) // PLTGOT
 				{
-					unsigned* got = (unsigned*)dyn->ptr + base;
-					//*(got+8) = (unsigned)Ps::ResolveSymbol;
+					unsigned* got = (unsigned*)(dyn->ptr + base);
+					*(got+2) = (unsigned)Ps::ResolveSymbol;
 				}
 				if (dyn->type == 17) // REL
 					rel = dyn->ptr;
