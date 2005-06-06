@@ -28,7 +28,7 @@
 00000000000i[MEM0 ] rom at 0xf0000/65536 ('/usr/local/share/bochs/BIOS-bochs-latest')
 00000000000i[MEM0 ] rom at 0xc0000/32768 ('/usr/local/share/bochs/VGABIOS-lgpl-latest')
 00000000000i[CMOS ] Using local time for initial clock
-00000000000i[CMOS ] Setting initial clock to: Sat Jun  4 11:13:24 2005 (time0=1117898004)
+00000000000i[CMOS ] Setting initial clock to: Sun Jun  5 18:18:17 2005 (time0=1118009897)
 00000000000i[DMA  ] channel 4 used by cascade
 00000000000i[DMA  ] channel 2 used by Floppy Drive
 00000000000i[FDD  ] fd0: '../DesktopOS.img' ro=0, h=2,t=80,spt=18
@@ -71,34 +71,23 @@
 00001026850i[BIOS ] int13_harddisk: function 08, unmapped device for ELDL=80
 00001031492i[BIOS ] *** int 15h function AX=00C0, BX=0000 not yet supported!
 00003000000i[XGUI ] charmap update. Font Height is 16
-00003019837i[CPU  ] MOV_RdCd: read of CR4
-00003469398e[FDD  ] io_write: data rate select register unsupported
-00021941779i[KBD  ] reset-disable command received
-00021945107i[KBD  ] Switched to scancode set 2
-00036637569i[CPU  ] PE is 1
-00036637569i[CPU  ] VM is 0
-00036637569i[CPU  ] CPL is 3, IOPL is 0
-00036637569i[CPU  ] addr is 8192, len = 1
-00036637569p[CPU  ] >>PANIC<< allow_io(): TR:io_base (0) <= 103
-00036637569i[SYS  ] Last time is 1117898007
-00036637569i[XGUI ] Exit.
-00036637569i[CPU  ] protected mode
-00036637569i[CPU  ] CS.d_b = 32 bit
-00036637569i[CPU  ] SS.d_b = 32 bit
-00036637569i[CPU  ] | EAX=00000023  EBX=c0412310  ECX=c04065d0  EDX=00002000
-00036637569i[CPU  ] | ESP=00002000  EBP=c0413464  ESI=c0412310  EDI=0002bede
-00036637569i[CPU  ] | IOPL=0 NV UP EI PL NZ NA PE NC
-00036637569i[CPU  ] | SEG selector     base    limit G D
-00036637569i[CPU  ] | SEG sltr(index|ti|rpl)     base    limit G D
-00036637569i[CPU  ] |  CS:001b( 0003| 0|  3) 00000000 000fffff 1 1
-00036637569i[CPU  ] |  DS:0023( 0004| 0|  3) 00000000 000fffff 1 1
-00036637569i[CPU  ] |  SS:0023( 0004| 0|  3) 00000000 000fffff 1 1
-00036637569i[CPU  ] |  ES:0023( 0004| 0|  3) 00000000 000fffff 1 1
-00036637569i[CPU  ] |  FS:0023( 0004| 0|  3) 00000000 000fffff 1 1
-00036637569i[CPU  ] |  GS:0023( 0004| 0|  3) 00000000 000fffff 1 1
-00036637569i[CPU  ] | EIP=08048019 (08048018)
-00036637569i[CPU  ] | CR0=0x80010011 CR1=0 CR2=0x00000000
-00036637569i[CPU  ] | CR3=0x00411000 CR4=0x00000010
-00036637569i[CPU  ] >> 6c
-00036637569i[CPU  ] >> : insb byte ptr es:[edi], dx
-00036637569i[CTRL ] quit_sim called with exit code 1
+00003019518i[CPU  ] MOV_RdCd: read of CR4
+00003252299e[FDD  ] io_write: data rate select register unsupported
+00021664101i[KBD  ] reset-disable command received
+00021667611i[KBD  ] Switched to scancode set 2
+00106795512i[KBD  ] io write 0x64: command 0xfe: reset cpu
+00106795512i[SYS  ] bx_pc_system_c::Reset(SOFTWARE) called
+00106799676i[BIOS ]  rombios.c,v 1.138 2005/05/07 15:55:26 vruppert Exp $
+00107375068i[KBD  ] reset-disable command received
+00107481771i[VBIOS] VGABios $Id: vgabios.c,v 1.61 2005/05/24 16:50:50 vruppert Exp $
+00107484777i[VBIOS] VBE Bios $Id: vbe.c,v 1.47 2005/05/24 16:50:50 vruppert Exp $
+00107752279e[HD   ] device set to 0 which does not exist
+00107752572e[HD   ] device set to 1 which does not exist
+00108000000i[XGUI ] charmap update. Font Height is 16
+00108074578i[BIOS ] int13_harddisk: function 41, unmapped device for ELDL=80
+00108079334i[BIOS ] int13_harddisk: function 08, unmapped device for ELDL=80
+00108083976i[BIOS ] *** int 15h function AX=00C0, BX=0000 not yet supported!
+00110071999i[CPU  ] MOV_RdCd: read of CR4
+00110304780e[FDD  ] io_write: data rate select register unsupported
+00128716592i[KBD  ] reset-disable command received
+00128720128i[KBD  ] Switched to scancode set 2

@@ -114,10 +114,10 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 				{
 					Runtime::CopyString(buffer, temp);
 					Runtime::ConcatenateString(buffer, (name+i-1));
-					delete temp;
+					//delete temp;
 					return current;
 				}
-				delete temp;
+				//delete temp;
 				return 0;
 			}
 		}
@@ -129,7 +129,7 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 	temp[t] = 0;
 
 	Runtime::CopyString(buffer, temp);
-	delete temp;
+	//delete temp;
 	return current;
 }
 
@@ -159,7 +159,7 @@ Object* Ob::Open(char* path, bool wait)
 
 	if (path[0] == '/' && path[1] == 0)
 	{
-		delete buf;
+		//delete buf;
 		return obRoot;
 	}
 	if (dir = ParsePath(path, buf))
@@ -168,7 +168,7 @@ Object* Ob::Open(char* path, bool wait)
 		{
 			if (wait)
 				obj->Wait();
-			delete buf;
+			//delete buf;
 			return obj;
 		}
 	}
@@ -177,10 +177,10 @@ Object* Ob::Open(char* path, bool wait)
 		obj = dir->Query(buf);
 		if (obj && wait)
 			obj->Wait();
-		delete buf;
+		//delete buf;
 		return obj;
 	}
-	delete buf;
+	//delete buf;
 	return 0;
 }
 
