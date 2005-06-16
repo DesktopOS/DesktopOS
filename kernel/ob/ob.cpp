@@ -15,6 +15,16 @@ Object *obRoot;
 unsigned obNextId;
 extern Queue* psRunQueue[32];
 
+
+/**
+ * Returns full path, given a relative path.
+ *
+ * Parameters
+ * --------------------
+ *  - name:	Relative or absolute path name.
+ *  - path: Absolute path returned by the function.
+ */
+ 
 void Ob::GetFullPath(char* name, char* path)
 {
 	if (name[0] == '/')
@@ -50,11 +60,25 @@ bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
 	return false;
 }
 
+
+/**
+ * Initializes the object manager subsystem. This function is meant for
+ * internal use only.
+ */
+
 void Ob::Initialize()
 {
 	obNextId = 0;
 	obRoot = new Object("");
 }
+
+/**
+ * Resets an object child tree iterator to the beginning.
+ *
+ * Parameters
+ * --------------------
+ *  - handle: Handle of the parent object
+ */
 
 void Ob::Reset(unsigned handle)
 {
