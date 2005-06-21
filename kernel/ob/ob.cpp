@@ -14,6 +14,7 @@ using namespace Kernel::Ob;
 Object *obRoot;
 unsigned obNextId;
 extern Queue* psRunQueue[32];
+extern bool psHasFirstTaskRun;
 
 
 /**
@@ -185,6 +186,13 @@ Object* Ob::Open(char* path, bool wait)
 	{
 		//delete buf;
 		return obRoot;
+	}
+	if (path[0] != '/' && psHasFirstTaskRun)
+	{
+		Runtime::CopyString(buf, path);
+		Runtime::CopyString(path, Ps::GetCurrentProcess()->currentDir);
+		Runtime::ConcatenateString(path, "/");
+		Runtime::ConcatenateString(path, buf);
 	}
 	if (dir = ParsePath(path, buf))
 	{

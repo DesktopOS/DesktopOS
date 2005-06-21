@@ -59,8 +59,8 @@ Status Process::Create()
 		char num[32];
 		Runtime::ToString(id, num);
 		Runtime::CopyString(name, num);
-		Object* c = Ob::Open("/Devices/Console");
-		c->Write(GetCurrentProcess()->currentDir);
+		//Object* c = Ob::Open("/Devices/Console");
+		//c->Write(GetCurrentProcess()->currentDir);
 		file = (File*)Ob::Open(image);
 		if (!file)
 			return FILE_NOT_FOUND;
