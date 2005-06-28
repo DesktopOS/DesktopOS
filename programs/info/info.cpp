@@ -29,7 +29,7 @@ extern "C" int _start()
 			c->Write("File not found");
 			GetCurrentProcess()->Terminate();
 		}
-		c->Write("Information for '");
+		c->Write("Information about '");
 		obj->GetName(buf2);
 		c->Write(buf2);
 		c->Write("'\n\nPath:             ");

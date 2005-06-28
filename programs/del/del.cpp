@@ -22,13 +22,19 @@ extern "C" int _start()
 		c->Write("Usage: del filename\n\n");
 	else
 	{
-		Status err = Delete(buf);
-		if (err == DIRECTORY_NOT_EMPTY)
-			c->Write("Directory not empty\n\n");
-		else if (err == FILE_NOT_FOUND)
-			c->Write("File not found\n\n");
-		else if (err != OK)
-			c->Write("Access denied\n\n");
+		Object* keyb = Open("/Devices/Keyboard");
+		char buf2[32];
+		keyb->Read(buf);
+		if (CompareString(buf2, "Y") || CompareString(buf2, "y"))
+		{
+			Status err = Delete(buf);
+			if (err == DIRECTORY_NOT_EMPTY)
+				c->Write("Directory not empty\n\n");
+			else if (err == FILE_NOT_FOUND)
+				c->Write("File not found\n\n");
+			else if (err != OK)
+				c->Write("Access denied\n\n");
+		}
 	}
 	GetCurrentProcess()->Terminate();
 }

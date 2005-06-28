@@ -12,6 +12,8 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
+	new Process("/FileSystem/Desktop/CmdShell", 0, true);
+	Shutdown();
 	Object* c = Open("/Devices/Console");
 	c->Write(".\n\n");
 	new Process("/FileSystem/Desktop/CmdShell", 0, true);

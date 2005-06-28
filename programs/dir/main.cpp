@@ -29,7 +29,7 @@ extern "C" int _start()
 	GetCurrentDirectory(buf);
 
 	Object* dir = Open(buf, false);
-	c->Write("Directory listing of '");
+	c->Write("Listing of files in '");
 	c->Write(buf);
 	c->Write("'\n\n");
 	ObjectInfo info;
