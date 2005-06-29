@@ -42,6 +42,24 @@ void Desktop::CopyString(char* dest, char* src)
 	dest[i] = 0;
 }
 
+void Desktop::PadString(char* src, char* dest, unsigned padding)
+{
+	unsigned i;
+	bool zero = false;
+	
+	for (i=0; i<padding; i++)
+	{
+		if (src[i] == 0 || zero)
+		{
+			dest[i] = ' ';
+			zero = true;
+		}
+		else
+			dest[i] = src[i];
+	}
+	dest[i] = 0;
+}
+
 unsigned Desktop::StringLength(char* str)
 {
 	unsigned i = 0;

@@ -140,7 +140,8 @@ module.source.files=\
 	kernel/fs/vfs.cpp\
 	kernel/debug/panic.cpp\
 	kernel/boot/cppsupport.c\
-	kernel/boot/main.cpp
+	kernel/boot/main.cpp\
+	kernel/ob/objectiterator.cpp
 
 module.pixmap.name=.
 module.pixmap.type=

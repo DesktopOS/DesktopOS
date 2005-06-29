@@ -14,6 +14,7 @@ extern "C" int _start()
 {
 	Object* c = Open("/Devices/Console");
 	char buf[256];
+	char buf2[256];
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
 	ChangeDirectory(buf);	
 
@@ -23,8 +24,7 @@ extern "C" int _start()
 	else
 	{
 		Object* keyb = Open("/Devices/Keyboard");
-		char buf2[32];
-		keyb->Read(buf);
+		keyb->Read(buf2);
 		if (CompareString(buf2, "Y") || CompareString(buf2, "y"))
 		{
 			Status err = Delete(buf);

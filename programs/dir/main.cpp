@@ -14,6 +14,7 @@ extern "C" int _start()
 {
 	Device* c = (Device*)Open("/Devices/Console");
 	char buf[256];
+	char buf2[256];
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
 	ChangeDirectory(buf);
 
@@ -35,40 +36,15 @@ extern "C" int _start()
 	ObjectInfo info;
 	while (dir->GetNextChild(&info))
 	{
-		switch (info.type)
-		{
-		case OBJECT:
-			c->Write("OBJECT  ");
-			break;
-		case DEVICE:
-			c->Write("DEVICE  ");
-			break;
-		case TIMER:
-			c->Write("TIMER   ");
-			break;
-		case THREAD:
-			c->Write("THREAD  ");
-			break;
-		case PROCESS:
-			c->Write("PROCESS ");
-		}
-		c->Write("          ");
-		c->Write(info.name);
-		if (info.type == TIMER)
-		{
-			c->Write("          Time remaining: ");
-			Timer* timer = (Timer*)Open(info.name);
-			ToString(timer->GetTimeRemaining(), buf);
-			c->Write(buf);
-			c->Write(" msec");
-		}
-		if (info.type == PROCESS)
-		{
-			c->Write("          Image name: ");
-			Process* process = (Process*)Open(info.name, false);
-			process->GetProcessName(buf);
-			c->Write(buf);
-		}
+		PadString(info.name, buf, 20);
+		c->Write(buf);
+		c->Write("     ");
+		if (info.type == FILE)
+			c->Write("File");
+		else if (info.type == DEVICE)
+			c->Write("Device");
+		else
+			c->Write("System");
 		c->Write("\n");
 	}
 	c->Write("\n");

@@ -117,6 +117,7 @@ namespace Desktop
 		void GetFullPath(char* name, char* path);
 		Status LoadLibrary(char* name);
 		Object* Open(char* path, bool wait=true);
+		void PadString(char* src, char* dest, unsigned padding);
 		Status Shutdown();
 		void Sleep(unsigned time);
 		unsigned StringLength(char* str);

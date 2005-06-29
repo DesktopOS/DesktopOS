@@ -49,17 +49,17 @@ extern "C" int _start()
 				if (buf[i] == ' ')
 				{
 					buf[i] = 0;
-					//ConcatenateString(buf2, buf);
+					ConcatenateString(buf2, buf);
 					foundArg = true;
-					Object* p = new Process(buf, (buf+i+1), wait);
+					Object* p = new Process(buf2, (buf+i+1), wait);
 					break;
 				}
 				i++;
 			}
 			if (!foundArg)
 			{
-				//ConcatenateString(buf2, buf);
-				Object* p = new Process(buf, 0, wait);
+				ConcatenateString(buf2, buf);
+				Object* p = new Process(buf2, 0, wait);
 			}
 			if (GetError() != OK)
 				c->Write("The specified program could not be found.\n\n");

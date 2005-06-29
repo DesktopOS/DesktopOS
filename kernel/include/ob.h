@@ -37,6 +37,18 @@ namespace Kernel
 		ObjectType type;
 		bool wait;
 	};
+	
+	class ObjectIterator
+	{
+		public:
+			ObjectIterator(Object* parent);
+			void Reset();
+			Object* GetNextChild(bool loop = false);
+			void SetParent(Object* parent);
+		private:
+			Object* current;
+			Object* parent;
+	};
 
 	typedef struct
 	{

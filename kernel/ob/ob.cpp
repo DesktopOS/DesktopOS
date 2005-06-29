@@ -48,8 +48,8 @@ bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
 		if (h->handle == handle)
 		{
 			if (h->iterator == 0)
-				h->iterator = new TreeIterator(h->object);
-			Object* ob = (Object*)h->iterator->GetNextChild();
+				h->iterator = new ObjectIterator(h->object);
+			Object* ob = h->iterator->GetNextChild();
 			if (ob == 0)
 				return false;
 			Runtime::CopyString(info->name, ob->name);
@@ -91,7 +91,7 @@ void Ob::Reset(unsigned handle)
 		if (h->handle == handle)
 		{
 			if (h->iterator == 0)
-				h->iterator = new TreeIterator(h->object);
+				h->iterator = new ObjectIterator(h->object);
 			else
 				h->iterator->Reset();
 			return;

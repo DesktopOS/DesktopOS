@@ -117,7 +117,7 @@ namespace Kernel
 	public:
 		ObjectHandle(Object*);
 
-		TreeIterator* iterator;
+		ObjectIterator* iterator;
 		Object* object;
 		unsigned handle;
 	};
