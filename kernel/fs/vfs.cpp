@@ -112,6 +112,11 @@ Object* Fat12::Query(char* path)
 			buf2[11] = 0;
 			if (Runtime::CompareString(buf2, fatName))
 			{
+				if ((unsigned char)*(buf+x+11) == 16)
+				{
+					Object* dir = new Object(buf2);
+					return dir;
+				}
 				unsigned h2 = (unsigned char)*(buf+x+31);
 				unsigned h1 = (unsigned char)*(buf+x+30);
 				unsigned h = (unsigned char)*(buf+x+29);

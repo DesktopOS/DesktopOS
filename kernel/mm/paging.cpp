@@ -90,10 +90,10 @@ unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
 {
 	if (!pages)
 		return 0;
-	Object* c = Ob::Open("/Devices/Console");
+	/*Object* c = Ob::Open("/Devices/Console");
 	char b[32];
 	Runtime::ToString(pages, b);
-	c->Write(b);
+	c->Write(b);*/
 	unsigned* ptr = (unsigned*)0xC0110000;
 	for (int i=769; i<1024; i++)
 	{
@@ -125,10 +125,10 @@ unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
  */
 unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBase, Access rw)
 {
-	Object* c = Ob::Open("/Devices/Console");
+	/*Object* c = Ob::Open("/Devices/Console");
 	char b[32];
 	Runtime::ToString(oldSize, b);
-	c->Write(b);
+	c->Write(b);*/
 	if (!oldSize)
 		return 0;
 	bool found = false;
