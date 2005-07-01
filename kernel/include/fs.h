@@ -14,22 +14,6 @@
 
 namespace Kernel
 {
-	class Fat12 : public Device
-	{
-	public:
-		Fat12(char*, Floppy*);
-		int GetNextCluster(int);
-		int ClusterToSector(unsigned short);
-		Object* Query(char*);
-		void FilenameToDOS(char*, char*);
-		int SectorToCluster(unsigned short);
-	private:
-		Floppy* device;
-		int FirstRootDirSecNum;
-		int FirstDataSector;
-		unsigned char bpb[512];
-	};
-
 	class File : public Object
 	{
 	public:
@@ -40,6 +24,24 @@ namespace Kernel
 		unsigned directory;
 		unsigned char* filebuffer;
 		unsigned size;
+	};
+	
+	class Fat12 : public Device
+	{
+	public:
+		Fat12(char*, Floppy*);
+		int GetNextCluster(int);
+		int ClusterToSector(unsigned short);
+		void ReadFile(File* file, unsigned char* buffer, int start = 0, int length = -1);
+		Object* Query(void* object, QueryType type=QUERY_OPEN, unsigned char* buffer=0);
+		void FilenameToDOS(char*, char*);
+		int SectorToCluster(unsigned short);
+	private:
+		Floppy* device;
+		int FirstRootDirSecNum;
+		int FirstDataSector;
+		unsigned char bpb[512];
+		LinkedList* iterator;
 	};
 
 	namespace Fs

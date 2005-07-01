@@ -15,6 +15,7 @@ File::File(char* name, unsigned char* buffer, unsigned size)
 	Runtime::CopyString(this->name, name);
 	filebuffer = buffer;
 	this->size = size;
+	query = true;
 	type = FILE;
 }
 

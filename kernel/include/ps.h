@@ -147,7 +147,7 @@ namespace Kernel
 		Status Terminate();
 
 		char args[256];
-		File* file;
+		Object* file;
 		LinkedList* handles;
 		LinkedList* memoryMap;
 		Process* parentProcess;

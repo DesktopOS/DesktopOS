@@ -191,7 +191,8 @@ Object* Ob::Open(char* path, bool wait)
 	{
 		Runtime::CopyString(buf, path);
 		Runtime::CopyString(path, Ps::GetCurrentProcess()->currentDir);
-		Runtime::ConcatenateString(path, "/");
+		if (path[0] != '/' || path[1] != 0)
+			Runtime::ConcatenateString(path, "/");
 		Runtime::ConcatenateString(path, buf);
 	}
 	if (dir = ParsePath(path, buf))
@@ -218,30 +219,14 @@ Object* Ob::Open(char* path, bool wait)
 
 Object* Ob::ChangeDirectory(char* path)
 {
-	char name[256];
-	Object *dir, *obj;
-	if (Runtime::CompareString(path, "/"))
+	Object* obj = Open(path);
+	if (obj)
 	{
-		Runtime::CopyString(Ps::GetCurrentProcess()->currentDir, "/");
-		return obRoot;
+		GetFullPath(path, Ps::GetCurrentProcess()->currentDir);
+		return obj;
 	}
-	if (dir = ParsePath(path, name))
-	{
-		if (obj = Search(name, dir))
-		{
-			if (path[0] == '/')
-				Runtime::CopyString(Ps::GetCurrentProcess()->currentDir, path);
-			else
-			{
-				obj->GetName(name);
-				if (Ps::GetCurrentProcess()->currentDir[1] != 0)
-					Runtime::ConcatenateString(Ps::GetCurrentProcess()->currentDir, "/");
-				Runtime::ConcatenateString(Ps::GetCurrentProcess()->currentDir, name);
-			}
-			return obj;
-		}
-	}
-	return 0;
+	else
+		return 0;
 }
 
 void Object::GetName(char* name)
@@ -300,9 +285,13 @@ Status Ob::Delete(char* name)
 	return err;
 }
 
-Status Object::Read(char* output)
+Status Object::Read(unsigned char* output)
 {
-	Runtime::CopyString(output, "");
+	if (query)
+	{
+		void* out = query->Query(this, QUERY_READ, output);
+		return out;
+	}
 	return NOT_IMPLEMENTED;
 }
 
@@ -316,6 +305,29 @@ Status Object::Close()
 	if (refs > 0)
 		refs--;
 	return OK;
+}
+
+AttributeType Ob::GetAttribute(unsigned handle, char* name, void* buffer)
+{
+	Object* o;
+	if (o = GetObjectFromHandle(handle))
+		return o->GetAttribute(name, buffer);
+	return NOT_FOUND;
+}
+
+unsigned Ob::GetAttributeSize(unsigned handle, char* name)
+{
+	Object* o;
+	if (o = GetObjectFromHandle(handle))
+		return o->GetAttributeSize(name);
+	return 0;
+}
+
+void Ob::SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type, unsigned size)
+{
+	Object* o;
+	if (o = GetObjectFromHandle(handle))
+		o->SetAttribute(name, buffer, type, size);
 }
 
 Status Ob::Write(unsigned handle, char* text)

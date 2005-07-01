@@ -50,7 +50,10 @@ void* keSyscall[] = {
 		(void*)Ps::Yield,
 		(void*)Ps::GetThreadProcessingTime,
 		(void*)Ps::LoadLibrary,
-		(void*)Ob::GetFullPath
+		(void*)Ob::GetFullPath,
+		(void*)Ob::GetAttribute,						// 40
+		(void*)Ob::GetAttributeSize,
+		(void*)Ob::SetAttribute
 };
 
 unsigned SystemCall(int call, unsigned* param)

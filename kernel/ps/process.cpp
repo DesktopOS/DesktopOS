@@ -61,13 +61,15 @@ Status Process::Create()
 		Runtime::CopyString(name, num);
 		//Object* c = Ob::Open("/Devices/Console");
 		//c->Write(GetCurrentProcess()->currentDir);
-		file = (File*)Ob::Open(image);
+		file = Ob::Open(image);
 		if (!file)
 			return FILE_NOT_FOUND;
 		parentProcess = GetCurrentProcess();
 		Runtime::CopyString(currentDir, "/FileSystem/Desktop");
 		file->GetName(processName);
-		unsigned char* img = (unsigned char*)Memory::Allocate(file->GetSize());
+		unsigned* size;
+		file->GetAttribute("Size", size);
+		unsigned char* img = (unsigned char*)Memory::Allocate(*size);
 		file->Read(img);
 		ElfHeader* elf = (ElfHeader*)img;
 

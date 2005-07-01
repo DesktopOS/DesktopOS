@@ -39,11 +39,14 @@ namespace Desktop
 		Object(char* name);
 		Object(unsigned);
 		void Close();
+		AttributeType GetAttribute(char* name, void* buffer);
+		unsigned GetAttributeSize(char* name);
 		void GetName(char* buffer);
 		bool GetNextChild(ObjectInfo* info);
 		ObjectType GetType();
 		Status Read(char* buffer);
 		void Reset();
+		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status Write(char* text);
 		
 		unsigned handle;

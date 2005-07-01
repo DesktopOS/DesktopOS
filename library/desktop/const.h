@@ -24,6 +24,15 @@ namespace Desktop
 		INVALID_HANDLE = 8,
 		OBJECT_IN_USE = 9
 	};
+	
+	enum AttributeType
+	{
+		NOT_FOUND = 0,
+		INTEGER = 1,
+		STRING = 2,
+		DATA = 3,
+		BOOLEAN = 4
+	};
 
 	enum SysCall
 	{
@@ -65,7 +74,10 @@ namespace Desktop
 		PS_YIELD = 36,
 		THREAD_GET_PROCESSING_TIME = 37,
 		PS_LOAD_LIBRARY = 38,
-		OB_GET_FULL_PATH = 39
+		OB_GET_FULL_PATH = 39,
+		OBJECT_GET_ATTRIBUTE = 40,
+		OBJECT_GET_ATTRIBUTE_SIZE = 41,
+		OBJECT_SET_ATTRIBUTE = 42
 	};
 
 	enum ObjectType

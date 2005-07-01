@@ -15,23 +15,94 @@ extern Queue* psRunQueue[32];
 
 Object::Object()
 {
+	attributes = new LinkedList();
 	id = 0;
 	refs = 0;
 	name[0] = 0;
+	query = 0;
+	type = OBJECT;
 	wait = false;
 }
 
 Object::Object(char* path)
 {
+	attributes = new LinkedList();
 	id = 0;
 	refs = 0;
 	Runtime::CopyString(name, path);
 	type = OBJECT;
+	query = 0;
 	wait = false;
 	Ps::SetError(Create());
 }
 
-Object* Object::Query(char* path)
+bool Object::GetBooleanAttribute(char* name, void* buffer)
+{
+	Attribute* attrib;
+	attributes->Reset();
+	
+	while (attrib = (Attribute*)(attributes->CurrentItem()))
+	{
+		if (Runtime::CompareString(name, attrib->name))
+		{
+			if (attrib->type == STRING)
+				Runtime::CopyString((char*)buffer, (char*)attrib->data);
+			else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
+			{
+				unsigned* num = (unsigned*)buffer;
+				*num = (unsigned)attrib->data;
+			}
+			else
+				Memory::Copy(attrib->data, buffer, attrib->size);
+			return attrib->type;
+		}
+		attributes->Next();
+	}
+	return NOT_FOUND;
+}
+
+unsigned Object::GetAttributeSize(char* name)
+{
+	Attribute* attrib;
+	attributes->Reset();
+	
+	while (attrib = (Attribute*)(attributes->CurrentItem()))
+	{
+		if (Runtime::CompareString(name, attrib->name))
+			return attrib->size;
+		attributes->Next();
+	}
+	return 0;
+}
+
+void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned size)
+{
+	Attribute* attrib;
+	attributes->Reset();
+	
+	while (attrib = (Attribute*)(attributes->CurrentItem()))
+	{
+		if (Runtime::CompareString(name, attrib->name))
+		{
+			attrib->type = type;
+			attrib->size = size;
+			if (attrib->type == STRING)
+				Runtime::CopyString((char*)attrib->data, (char*)buffer);
+			else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
+			{
+				unsigned* num = (unsigned*)buffer;
+				attrib->data = (void*)*num;
+			}
+			else
+				Memory::Copy(buffer, attrib->data, attrib->size);
+		}
+		attributes->Next();
+	}
+	attributes->AddItem(new Attribute(name, buffer, type, size));
+}
+	
+
+Object* Object::Query(void* path, QueryType type, unsigned char* buffer)
 {
 	return 0;
 }

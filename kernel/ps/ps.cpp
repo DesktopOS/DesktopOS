@@ -147,13 +147,15 @@ Status Ps::LoadLibrary(char* name)
 	char* debug = new char[32];
 	Object* c = Ob::Open("/Devices/Console");
 	c->Write(name);
-	File* file = (File*)Ob::Open(name);
+	Object* file = Ob::Open(name);
 	if (!file)
 		return FILE_NOT_FOUND;
 	c->Write("File loaded\n");
 
 	unsigned base = 0;
-	unsigned char* img = (unsigned char*)Memory::Allocate(file->GetSize());
+	int* size;
+	file->GetAttribute("Size", file);
+	unsigned char* img = (unsigned char*)Memory::Allocate(*size);
 	file->Read(img);
 	ElfHeader* elf = (ElfHeader*)img;
 	ElfSegment* seg;

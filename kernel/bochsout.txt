@@ -28,7 +28,7 @@
 00000000000i[MEM0 ] rom at 0xf0000/65536 ('/usr/local/share/bochs/BIOS-bochs-latest')
 00000000000i[MEM0 ] rom at 0xc0000/32768 ('/usr/local/share/bochs/VGABIOS-lgpl-latest')
 00000000000i[CMOS ] Using local time for initial clock
-00000000000i[CMOS ] Setting initial clock to: Tue Jun 28 10:39:33 2005 (time0=1119969573)
+00000000000i[CMOS ] Setting initial clock to: Thu Jun 30 11:16:35 2005 (time0=1120144595)
 00000000000i[DMA  ] channel 4 used by cascade
 00000000000i[DMA  ] channel 2 used by Floppy Drive
 00000000000i[FDD  ] fd0: '../DesktopOS.img' ro=0, h=2,t=80,spt=18
@@ -62,55 +62,95 @@
 00000000000i[     ] reset of 'speaker' plugin device by virtual method
 00000000000i[     ] set SIGINT handler to bx_debug_ctrlc_handler
 00000004163i[BIOS ]  rombios.c,v 1.138 2005/05/07 15:55:26 vruppert Exp $
-00000325069i[KBD  ] reset-disable command received
-00000431772i[VBIOS] VGABios $Id: vgabios.c,v 1.61 2005/05/24 16:50:50 vruppert Exp $
-00000434778i[VBIOS] VBE Bios $Id: vbe.c,v 1.47 2005/05/24 16:50:50 vruppert Exp $
-00000702280e[HD   ] device set to 0 which does not exist
-00000702573e[HD   ] device set to 1 which does not exist
-00001024579i[BIOS ] int13_harddisk: function 41, unmapped device for ELDL=80
-00001029335i[BIOS ] int13_harddisk: function 08, unmapped device for ELDL=80
-00001033977i[BIOS ] *** int 15h function AX=00C0, BX=0000 not yet supported!
+00000322546i[KBD  ] reset-disable command received
+00000429287i[VBIOS] VGABios $Id: vgabios.c,v 1.61 2005/05/24 16:50:50 vruppert Exp $
+00000432293i[VBIOS] VBE Bios $Id: vbe.c,v 1.47 2005/05/24 16:50:50 vruppert Exp $
+00000699795e[HD   ] device set to 0 which does not exist
+00000700088e[HD   ] device set to 1 which does not exist
+00001022094i[BIOS ] int13_harddisk: function 41, unmapped device for ELDL=80
+00001026850i[BIOS ] int13_harddisk: function 08, unmapped device for ELDL=80
+00001031492i[BIOS ] *** int 15h function AX=00C0, BX=0000 not yet supported!
 00003000000i[XGUI ] charmap update. Font Height is 16
-00003022292i[CPU  ] MOV_RdCd: read of CR4
-00003255085e[FDD  ] io_write: data rate select register unsupported
-00021666935i[KBD  ] reset-disable command received
-00021670107i[KBD  ] Switched to scancode set 2
-00036341214i[KBD  ] io write 0x64: command 0xfe: reset cpu
-00036341214i[SYS  ] bx_pc_system_c::Reset(SOFTWARE) called
-00036345378i[BIOS ]  rombios.c,v 1.138 2005/05/07 15:55:26 vruppert Exp $
-00036662545i[KBD  ] reset-disable command received
-00036769286i[VBIOS] VGABios $Id: vgabios.c,v 1.61 2005/05/24 16:50:50 vruppert Exp $
-00036772292i[VBIOS] VBE Bios $Id: vbe.c,v 1.47 2005/05/24 16:50:50 vruppert Exp $
-00037039794e[HD   ] device set to 0 which does not exist
-00037040087e[HD   ] device set to 1 which does not exist
-00037362093i[BIOS ] int13_harddisk: function 41, unmapped device for ELDL=80
-00037366849i[BIOS ] int13_harddisk: function 08, unmapped device for ELDL=80
-00037371491i[BIOS ] *** int 15h function AX=00C0, BX=0000 not yet supported!
-00039000000i[XGUI ] charmap update. Font Height is 16
-00039359806i[CPU  ] MOV_RdCd: read of CR4
-00039592599e[FDD  ] io_write: data rate select register unsupported
-00058004459i[KBD  ] reset-disable command received
-00058007605i[KBD  ] Switched to scancode set 2
-00072674624i[     ] dbg: Quit
-00072674624i[CPU  ] protected mode
-00072674624i[CPU  ] CS.d_b = 32 bit
-00072674624i[CPU  ] SS.d_b = 32 bit
-00072674624i[CPU  ] | EAX=00000004  EBX=0804c140  ECX=00000001  EDX=0804c140
-00072674624i[CPU  ] | ESP=c0430c74  EBP=00001f9c  ESI=c042fc00  EDI=0002bede
-00072674624i[CPU  ] | IOPL=0 NV UP DI PL NZ NA PE NC
-00072674624i[CPU  ] | SEG selector     base    limit G D
-00072674624i[CPU  ] | SEG sltr(index|ti|rpl)     base    limit G D
-00072674624i[CPU  ] |  CS:0008( 0001| 0|  0) 00000000 000fffff 1 1
-00072674624i[CPU  ] |  DS:0023( 0004| 0|  3) 00000000 000fffff 1 1
-00072674624i[CPU  ] |  SS:0010( 0002| 0|  0) 00000000 000fffff 1 1
-00072674624i[CPU  ] |  ES:0023( 0004| 0|  3) 00000000 000fffff 1 1
-00072674624i[CPU  ] |  FS:0023( 0004| 0|  3) 00000000 000fffff 1 1
-00072674624i[CPU  ] |  GS:0023( 0004| 0|  3) 00000000 000fffff 1 1
-00072674624i[CPU  ] | EIP=c0113b57 (c0113b57)
-00072674624i[CPU  ] | CR0=0x80010011 CR1=0 CR2=0x00003014
-00072674624i[CPU  ] | CR3=0x0042e000 CR4=0x00000010
-00072674624i[CPU  ] >> 1e
-00072674624i[CPU  ] >> : push ds
-00072674624i[SYS  ] Last time is 1119969580
-00072674624i[XGUI ] Exit.
-00072674624i[CTRL ] quit_sim called with exit code 0
+00003020528i[CPU  ] MOV_RdCd: read of CR4
+00003253323e[FDD  ] io_write: data rate select register unsupported
+00021859033i[KBD  ] reset-disable command received
+00021862621i[KBD  ] Switched to scancode set 2
+00553747077e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747122e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747167e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747212e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747257e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747302e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747347e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747392e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747437e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747482e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747527e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747572e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747617e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747662e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747707e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747752e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747797e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747842e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747887e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747932e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553747977e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748022e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748067e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748112e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748157e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748202e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748247e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748292e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748337e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748382e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748427e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748472e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748517e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748562e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748607e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748652e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748697e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748742e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748787e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748832e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748877e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748922e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553748967e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749012e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749057e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749102e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749147e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749192e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749237e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749282e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749327e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749372e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749417e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749462e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749507e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749552e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749597e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749642e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749687e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749732e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749777e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749822e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749867e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749912e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553749957e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750002e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750047e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750092e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750137e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750182e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750227e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750272e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750317e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750362e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750407e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750452e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553750497e[DEV  ] read from port 0x008b with len 4 returns 0xffffffff
+00553757202e[CPU  ] exception(): 3rd (13) exception with no resolution, shutdown status is 00h, resetting
+00553757202i[SYS  ] bx_pc_system_c::Reset(SOFTWARE) called

@@ -26,6 +26,7 @@ extern "C" int _start()
 		{
 			if (ChangeDirectory(buf+3) == FILE_NOT_FOUND)
 				c->Write("The specified directory could not be found.\n\n");
+			//ChangeDirectory("/FileSystem/Desktop/boot");
 		}
 		else if (CompareString("clear", buf))
 		{

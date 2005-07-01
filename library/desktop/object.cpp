@@ -36,6 +36,33 @@ void Object::Close()
 	SYSCALL(OBJECT_CLOSE);
 }
 
+AttributeType Object::GetAttribute(char* name, void* buffer)
+{
+	param[0] = handle;
+	param[1] = (unsigned)name;
+	param[2] = (unsigned)buffer;
+	SYSCALL(OBJECT_GET_ATTRIBUTE);
+	return (AttributeType)retval;
+}
+
+unsigned Object::GetAttributeSize(char* name)
+{
+	param[0] = handle;
+	param[1] = (unsigned)name;
+	SYSCALL(OBJECT_GET_ATTRIBUTE_SIZE);
+	return retval;
+}
+
+void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned size)
+{
+	param[0] = handle;
+	param[1] = (unsigned)name;
+	param[2] = (unsigned)buffer;
+	param[3] = type;
+	param[4] = size;
+	SYSCALL(OBJECT_SET_ATTRIBUTE);
+}
+
 bool Object::GetNextChild(ObjectInfo* info)
 {
 	param[0] = handle;
