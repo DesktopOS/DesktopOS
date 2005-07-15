@@ -26,7 +26,7 @@ Fat12::Fat12(char* name, Floppy* device)
 	FirstRootDirSecNum = *ResvdSecCnt + (*NumFATs * *FATSz);
 }
 
-Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer)
+Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int start, int length)
 {
 	if (type == QUERY_READ)
 	{
@@ -34,14 +34,21 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer)
 		((Object*)path)->GetAttribute("$CLUSTER", temp);
 		int clus = *temp;
 		int sect = ClusterToSector(clus);
-		device->Read(sect, buffer);
+		unsigned char* tempbuf = new unsigned char[((Object*)path)->GetSize()];
+		device->Read(sect, tempbuf);
 		int o = 512;
 		while ((clus = GetNextCluster(clus)) != 0xFFF)
 		{
 			sect = ClusterToSector(clus);
-			device->Read(sect, (buffer+o));
+			device->Read(sect, (tempbuf+o));
 			o += 512;
 		}
+		int n=0;
+		if (length == -1)
+			length = ((Object*)path)->GetSize();
+		for (int i=start; i<(start+length); i++)
+			buffer[n++] = tempbuf[i];
+		return 0;
 	}
 	else if (type == QUERY_OPEN)
 	{
@@ -54,8 +61,9 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer)
 		char buf2[256];
 		char fatName[12];
 		int filestartcluster;
+		char* pth = (char*)path;
 	
-		while (ch = (char*)path[i++])
+		while (ch = pth[i++])
 		{
 			if (ch == '/')
 			{
@@ -160,8 +168,8 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer)
 					
 					Object* file = new Object();
 					file->SetName(buf2);
-					file->SetAttribute("Size", size, INTEGER);
-					file->SetAttribute("$CLUSTER", clus, INTEGER);
+					file->size = size;
+					file->SetAttribute("$CLUSTER", (void*)clus, INTEGER);
 					file->query = this;
 					return file;
 				}
@@ -198,8 +206,8 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer)
 						
 						Object* file = new Object();
 						file->SetName(buf2);
-						file->SetAttribute("Size", size, INTEGER);
-						file->SetAttribute("$CLUSTER", clus, INTEGER);
+						file->size = size;
+						file->SetAttribute("$CLUSTER", (void*)clus, INTEGER);
 						file->query = this;
 						return file;
 					}

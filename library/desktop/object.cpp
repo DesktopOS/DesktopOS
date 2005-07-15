@@ -53,6 +53,13 @@ unsigned Object::GetAttributeSize(char* name)
 	return retval;
 }
 
+int Object::GetSize()
+{
+	param[0] = handle;
+	SYSCALL(OBJECT_GET_SIZE);
+	return retval;
+}
+
 void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned size)
 {
 	param[0] = handle;
@@ -84,10 +91,12 @@ Status Object::Write(char* text)
 	return (Status)retval;
 }
 
-Status Object::Read(char* buffer)
+Status Object::Read(char* buffer, int start, int length)
 {
 	param[0] = handle;
 	param[1] = (unsigned)buffer;
+	param[2] = start;
+	param[3] = length;
 	SYSCALL(OBJECT_READ);
 	return (Status)retval;
 }

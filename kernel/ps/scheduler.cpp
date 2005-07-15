@@ -141,7 +141,6 @@ void Ps::StartUserThread()
 	img += elf->phtab_offset;
 
 	char buf[32];
-	Object* c = Ob::Open("/Devices/Console");
 	char debug[32];
 	unsigned* got;
 

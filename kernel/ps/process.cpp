@@ -67,9 +67,7 @@ Status Process::Create()
 		parentProcess = GetCurrentProcess();
 		Runtime::CopyString(currentDir, "/FileSystem/Desktop");
 		file->GetName(processName);
-		unsigned* size;
-		file->GetAttribute("Size", size);
-		unsigned char* img = (unsigned char*)Memory::Allocate(*size);
+		unsigned char* img = (unsigned char*)Memory::Allocate(file->GetSize());
 		file->Read(img);
 		ElfHeader* elf = (ElfHeader*)img;
 

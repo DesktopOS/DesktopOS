@@ -22,11 +22,11 @@ extern "C" int _start()
 		c->Write("Usage: view filename\n\n");
 	else
 	{
-		File* file = (File*)Open(buf);
+		Object* file = Open(buf);
 		if (!file)
 			c->Write("File not found\n\n");
-		else if (file->GetType() != FILE)
-			c->Write("You may only view files\n\n");
+		else if (file->GetSize() == -1)
+			c->Write("Only files may be viewed\n\n");
 		else
 		{
 			char* buffer = new char[file->GetSize()+1];

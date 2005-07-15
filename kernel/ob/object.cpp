@@ -20,6 +20,7 @@ Object::Object()
 	refs = 0;
 	name[0] = 0;
 	query = 0;
+	size = -1;
 	type = OBJECT;
 	wait = false;
 }
@@ -32,11 +33,12 @@ Object::Object(char* path)
 	Runtime::CopyString(name, path);
 	type = OBJECT;
 	query = 0;
+	size = -1;
 	wait = false;
 	Ps::SetError(Create());
 }
 
-bool Object::GetBooleanAttribute(char* name, void* buffer)
+AttributeType Object::GetAttribute(char* name, void* buffer)
 {
 	Attribute* attrib;
 	attributes->Reset();
@@ -59,6 +61,11 @@ bool Object::GetBooleanAttribute(char* name, void* buffer)
 		attributes->Next();
 	}
 	return NOT_FOUND;
+}
+
+int Object::GetSize()
+{
+	return size;
 }
 
 unsigned Object::GetAttributeSize(char* name)
@@ -91,7 +98,7 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 			else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
 			{
 				unsigned* num = (unsigned*)buffer;
-				attrib->data = (void*)*num;
+				attrib->data = buffer;
 			}
 			else
 				Memory::Copy(buffer, attrib->data, attrib->size);
@@ -102,7 +109,7 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 }
 	
 
-Object* Object::Query(void* path, QueryType type, unsigned char* buffer)
+Object* Object::Query(void* path, QueryType type, unsigned char* buffer, int start, int length)
 {
 	return 0;
 }

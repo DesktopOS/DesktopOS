@@ -13,27 +13,14 @@
 #include <io.h>
 
 namespace Kernel
-{
-	class File : public Object
-	{
-	public:
-		File(char*, unsigned char*, unsigned);
-		void Read(unsigned char*, int start=0, int length=-1);
-		unsigned GetSize();
-	
-		unsigned directory;
-		unsigned char* filebuffer;
-		unsigned size;
-	};
-	
+{	
 	class Fat12 : public Device
 	{
 	public:
 		Fat12(char*, Floppy*);
 		int GetNextCluster(int);
 		int ClusterToSector(unsigned short);
-		void ReadFile(File* file, unsigned char* buffer, int start = 0, int length = -1);
-		Object* Query(void* object, QueryType type=QUERY_OPEN, unsigned char* buffer=0);
+		Object* Query(void* object, QueryType type=QUERY_OPEN, unsigned char* buffer=0, int start=0, int length=-1);
 		void FilenameToDOS(char*, char*);
 		int SectorToCluster(unsigned short);
 	private:
@@ -46,7 +33,6 @@ namespace Kernel
 
 	namespace Fs
 	{
-		unsigned GetSize(unsigned handle);
 		void Read(unsigned handle, unsigned char*, int start=0, int length=-1);
 	}
 }

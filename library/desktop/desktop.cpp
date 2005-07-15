@@ -47,8 +47,6 @@ Object* Desktop::Open(char* path, bool wait)
 		return new Thread(handle);
 	case TIMER:
 		return new Timer(handle);
-	case FILE:
-		return new File(handle);
 	case PROCESS:
 		return new Process(handle);
 	default:

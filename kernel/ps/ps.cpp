@@ -153,9 +153,7 @@ Status Ps::LoadLibrary(char* name)
 	c->Write("File loaded\n");
 
 	unsigned base = 0;
-	int* size;
-	file->GetAttribute("Size", file);
-	unsigned char* img = (unsigned char*)Memory::Allocate(*size);
+	unsigned char* img = (unsigned char*)Memory::Allocate(file->GetSize());
 	file->Read(img);
 	ElfHeader* elf = (ElfHeader*)img;
 	ElfSegment* seg;

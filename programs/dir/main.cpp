@@ -39,12 +39,10 @@ extern "C" int _start()
 		PadString(info.name, buf, 20);
 		c->Write(buf);
 		c->Write("     ");
-		if (info.type == FILE)
-			c->Write("File");
-		else if (info.type == DEVICE)
+		if (info.type == DEVICE)
 			c->Write("Device");
 		else
-			c->Write("System");
+			c->Write("Object");
 		c->Write("\n");
 	}
 	c->Write("\n");

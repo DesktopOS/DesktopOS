@@ -43,22 +43,15 @@ namespace Desktop
 		unsigned GetAttributeSize(char* name);
 		void GetName(char* buffer);
 		bool GetNextChild(ObjectInfo* info);
+		int GetSize();
 		ObjectType GetType();
-		Status Read(char* buffer);
+		Status Read(char* buffer, int start=0, int length=-1);
 		void Reset();
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status Write(char* text);
 		
 		unsigned handle;
 		ObjectType type;
-	};
-
-	class File : public Object
-	{
-	public:
-		File(unsigned);
-		unsigned GetSize();
-		void Read(char* buffer, int start=0, int length=-1);
 	};
 
 	class Timer : public Object

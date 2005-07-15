@@ -104,7 +104,6 @@ module.source.files=\
 	library/desktop/runtime.cpp\
 	library/desktop/object.cpp\
 	library/desktop/process.cpp\
-	library/desktop/file.cpp\
 	kernel/rtl/list.cpp\
 	kernel/rtl/math.cpp\
 	kernel/rtl/queue.cpp\
@@ -136,12 +135,12 @@ module.source.files=\
 	kernel/io/io.cpp\
 	kernel/io/keyboard.cpp\
 	kernel/io/idt.cpp\
-	kernel/fs/file.cpp\
 	kernel/fs/vfs.cpp\
 	kernel/debug/panic.cpp\
 	kernel/boot/cppsupport.c\
 	kernel/boot/main.cpp\
-	kernel/ob/objectiterator.cpp
+	kernel/ob/objectiterator.cpp\
+	kernel/ob/attribute.cpp
 
 module.pixmap.name=.
 module.pixmap.type=

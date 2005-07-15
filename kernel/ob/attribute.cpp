@@ -27,8 +27,7 @@ Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 	}
 	else
 	{
-		unsigned* num = (unsigned*)data;
-		this->data = (void*)*num;
+		this->data = data;
 	}
 	this->type = type;
 }
