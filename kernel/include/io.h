@@ -154,7 +154,7 @@ namespace Kernel
 	{
 	public:
 		Keyboard(char*);
-		Status Read(char* buffer);
+		Status Read(unsigned char* buffer, int start, int length);
 		static int ScancodeToChar(unsigned code);
 		static void SetLights(bool num, bool caps, bool scrl);
 		static void InitializeDriver();

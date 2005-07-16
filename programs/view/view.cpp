@@ -25,14 +25,20 @@ extern "C" int _start()
 		Object* file = Open(buf);
 		if (!file)
 			c->Write("File not found\n\n");
-		else if (file->GetSize() == -1)
-			c->Write("Only files may be viewed\n\n");
 		else
 		{
-			char* buffer = new char[file->GetSize()+1];
-			file->Read(buffer);
-			c->Write(buffer);
-			c->Write("\n");
+			char* buffer;
+			if (file->GetSize() == -1)
+				buffer = new char[512];
+			else
+				buffer = new char[file->GetSize()+1];
+			if (file->Read(buffer) != OK)
+				c->Write("Only files may be viewed\n\n");
+			else
+			{
+				c->Write(buffer);
+				c->Write("\n");
+			}
 		}
 		file->Close();
 	}

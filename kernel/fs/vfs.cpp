@@ -29,9 +29,9 @@ Fat12::Fat12(char* name, Floppy* device)
 Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int start, int length)
 {
 	if (type == QUERY_READ)
-	{
-		int* temp;
-		((Object*)path)->GetAttribute("$CLUSTER", temp);
+	{		
+		int* temp = new int;
+		((Object*)path)->GetAttribute("$CLUSTER", temp);		
 		int clus = *temp;
 		int sect = ClusterToSector(clus);
 		unsigned char* tempbuf = new unsigned char[((Object*)path)->GetSize()];
@@ -54,11 +54,11 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int star
 	{
 		char ch;
 		int i = 0;
-		char temp[256];
+		char* temp = new char[256];
 		int t = 0;
 		int current = FirstRootDirSecNum;
-		unsigned char buf[512];
-		char buf2[256];
+		unsigned char* buf = new unsigned char[512];
+		char* buf2 = new char[256];
 		char fatName[12];
 		int filestartcluster;
 		char* pth = (char*)path;

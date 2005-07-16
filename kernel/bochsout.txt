@@ -28,7 +28,7 @@
 00000000000i[MEM0 ] rom at 0xf0000/65536 ('/usr/local/share/bochs/BIOS-bochs-latest')
 00000000000i[MEM0 ] rom at 0xc0000/32768 ('/usr/local/share/bochs/VGABIOS-lgpl-latest')
 00000000000i[CMOS ] Using local time for initial clock
-00000000000i[CMOS ] Setting initial clock to: Fri Jul 15 01:28:10 2005 (time0=1121405290)
+00000000000i[CMOS ] Setting initial clock to: Sat Jul 16 02:02:23 2005 (time0=1121493743)
 00000000000i[DMA  ] channel 4 used by cascade
 00000000000i[DMA  ] channel 2 used by Floppy Drive
 00000000000i[FDD  ] fd0: '../DesktopOS.img' ro=0, h=2,t=80,spt=18
@@ -62,40 +62,56 @@
 00000000000i[     ] reset of 'speaker' plugin device by virtual method
 00000000000i[     ] set SIGINT handler to bx_debug_ctrlc_handler
 00000004163i[BIOS ]  rombios.c,v 1.138 2005/05/07 15:55:26 vruppert Exp $
-00000325069i[KBD  ] reset-disable command received
-00000431772i[VBIOS] VGABios $Id: vgabios.c,v 1.61 2005/05/24 16:50:50 vruppert Exp $
-00000434778i[VBIOS] VBE Bios $Id: vbe.c,v 1.47 2005/05/24 16:50:50 vruppert Exp $
-00000702280e[HD   ] device set to 0 which does not exist
-00000702573e[HD   ] device set to 1 which does not exist
-00001024579i[BIOS ] int13_harddisk: function 41, unmapped device for ELDL=80
-00001029335i[BIOS ] int13_harddisk: function 08, unmapped device for ELDL=80
-00001033977i[BIOS ] *** int 15h function AX=00C0, BX=0000 not yet supported!
+00000322546i[KBD  ] reset-disable command received
+00000429287i[VBIOS] VGABios $Id: vgabios.c,v 1.61 2005/05/24 16:50:50 vruppert Exp $
+00000432293i[VBIOS] VBE Bios $Id: vbe.c,v 1.47 2005/05/24 16:50:50 vruppert Exp $
+00000699795e[HD   ] device set to 0 which does not exist
+00000700088e[HD   ] device set to 1 which does not exist
+00001022094i[BIOS ] int13_harddisk: function 41, unmapped device for ELDL=80
+00001026850i[BIOS ] int13_harddisk: function 08, unmapped device for ELDL=80
+00001031492i[BIOS ] *** int 15h function AX=00C0, BX=0000 not yet supported!
 00003000000i[XGUI ] charmap update. Font Height is 16
-00003028591i[CPU  ] MOV_RdCd: read of CR4
-00003262079e[FDD  ] io_write: data rate select register unsupported
-00021868020i[KBD  ] reset-disable command received
-00021872622i[KBD  ] Switched to scancode set 2
-00237038490i[     ] Ctrl-C detected in signal handler.
-00237038491i[     ] dbg: Quit
-00237038491i[CPU  ] protected mode
-00237038491i[CPU  ] CS.d_b = 32 bit
-00237038491i[CPU  ] SS.d_b = 32 bit
-00237038491i[CPU  ] | EAX=c049aaa8  EBX=00000010  ECX=c0400278  EDX=c049a9a0
-00237038491i[CPU  ] | ESP=c0400298  EBP=c0400298  ESI=c04305c0  EDI=0002bede
-00237038491i[CPU  ] | IOPL=0 NV UP DI PL ZR NA PE NC
-00237038491i[CPU  ] | SEG selector     base    limit G D
-00237038491i[CPU  ] | SEG sltr(index|ti|rpl)     base    limit G D
-00237038491i[CPU  ] |  CS:0008( 0001| 0|  0) 00000000 000fffff 1 1
-00237038491i[CPU  ] |  DS:0010( 0002| 0|  0) 00000000 000fffff 1 1
-00237038491i[CPU  ] |  SS:0010( 0002| 0|  0) 00000000 000fffff 1 1
-00237038491i[CPU  ] |  ES:0010( 0002| 0|  0) 00000000 000fffff 1 1
-00237038491i[CPU  ] |  FS:0010( 0002| 0|  0) 00000000 000fffff 1 1
-00237038491i[CPU  ] |  GS:0010( 0002| 0|  0) 00000000 000fffff 1 1
-00237038491i[CPU  ] | EIP=c011cc35 (c011cc35)
-00237038491i[CPU  ] | CR0=0x80010011 CR1=0 CR2=0x8022f689
-00237038491i[CPU  ] | CR3=0x0042f000 CR4=0x00000010
-00237038491i[CPU  ] >> 53
-00237038491i[CPU  ] >> : push ebx
-00237038491i[SYS  ] Last time is 1121405313
-00237038491i[XGUI ] Exit.
-00237038491i[CTRL ] quit_sim called with exit code 0
+00003025718i[CPU  ] MOV_RdCd: read of CR4
+00003259206e[FDD  ] io_write: data rate select register unsupported
+00021865058i[KBD  ] reset-disable command received
+00021870128i[KBD  ] Switched to scancode set 2
+00279145710i[KBD  ] io write 0x64: command 0xfe: reset cpu
+00279145710i[SYS  ] bx_pc_system_c::Reset(SOFTWARE) called
+00279149874i[BIOS ]  rombios.c,v 1.138 2005/05/07 15:55:26 vruppert Exp $
+00279467573i[KBD  ] reset-disable command received
+00279574276i[VBIOS] VGABios $Id: vgabios.c,v 1.61 2005/05/24 16:50:50 vruppert Exp $
+00279577282i[VBIOS] VBE Bios $Id: vbe.c,v 1.47 2005/05/24 16:50:50 vruppert Exp $
+00279844784e[HD   ] device set to 0 which does not exist
+00279845077e[HD   ] device set to 1 which does not exist
+00280167083i[BIOS ] int13_harddisk: function 41, unmapped device for ELDL=80
+00280171839i[BIOS ] int13_harddisk: function 08, unmapped device for ELDL=80
+00280176481i[BIOS ] *** int 15h function AX=00C0, BX=0000 not yet supported!
+00282000000i[XGUI ] charmap update. Font Height is 16
+00282170707i[CPU  ] MOV_RdCd: read of CR4
+00282404195e[FDD  ] io_write: data rate select register unsupported
+00301010047i[KBD  ] reset-disable command received
+00301015117i[KBD  ] Switched to scancode set 2
+00465700000p[XGUI ] >>PANIC<< POWER button turned off.
+00465700000i[SYS  ] Last time is 1121493789
+00465700000i[XGUI ] Exit.
+00465700000i[CPU  ] protected mode
+00465700000i[CPU  ] CS.d_b = 32 bit
+00465700000i[CPU  ] SS.d_b = 32 bit
+00465700000i[CPU  ] | EAX=c0113574  EBX=c0111ef8  ECX=c040f348  EDX=c011b98c
+00465700000i[CPU  ] | ESP=c040f334  EBP=c040f334  ESI=c040e0a0  EDI=0002bede
+00465700000i[CPU  ] | IOPL=0 NV UP EI NG NZ AC PE NC
+00465700000i[CPU  ] | SEG selector     base    limit G D
+00465700000i[CPU  ] | SEG sltr(index|ti|rpl)     base    limit G D
+00465700000i[CPU  ] |  CS:0008( 0001| 0|  0) 00000000 000fffff 1 1
+00465700000i[CPU  ] |  DS:0010( 0002| 0|  0) 00000000 000fffff 1 1
+00465700000i[CPU  ] |  SS:0010( 0002| 0|  0) 00000000 000fffff 1 1
+00465700000i[CPU  ] |  ES:0010( 0002| 0|  0) 00000000 000fffff 1 1
+00465700000i[CPU  ] |  FS:0010( 0002| 0|  0) 00000000 000fffff 1 1
+00465700000i[CPU  ] |  GS:0010( 0002| 0|  0) 00000000 000fffff 1 1
+00465700000i[CPU  ] | EIP=c0113579 (c0113579)
+00465700000i[CPU  ] | CR0=0x80010011 CR1=0 CR2=0x00003024
+00465700000i[CPU  ] | CR3=0x00110000 CR4=0x00000010
+00465700000i[CPU  ] >> eb
+00465700000i[CPU  ] >> fd
+00465700000i[CPU  ] >> : jmp .+0xc0113578
+00465700000i[CTRL ] quit_sim called with exit code 1

@@ -23,3 +23,7 @@ void Kernel::SystemInit()
 	if (Ps::GetError() != OK)
 		console->Write("\n\nCould not load 'Init'. System halted.");
 }
+
+void Kernel::Breakpoint()
+{
+}

@@ -149,6 +149,7 @@ namespace Kernel
 		char args[256];
 		Object* file;
 		LinkedList* handles;
+		unsigned char* imageContent;
 		LinkedList* memoryMap;
 		Process* parentProcess;
 		TreeIterator* threads;

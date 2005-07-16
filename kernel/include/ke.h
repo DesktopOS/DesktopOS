@@ -87,6 +87,7 @@ namespace Kernel
 		unsigned short cs, ds, es, fs, gs, ss;
 	} Registers;
 
+	void Breakpoint();
 	void IdleLoop();
 	void Reboot();
 	void GetRegisters(Registers*);

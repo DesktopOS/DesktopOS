@@ -59,7 +59,7 @@ void KeyboardInterruptHandler()
 		Kernel::Keyboard::queue->Enqueue(new Item(scancode));
 }
 
-Status Keyboard::Read(char* buffer)
+Status Keyboard::Read(unsigned char* buffer, int start, int length)
 {
 	char key;
 	int i=0;

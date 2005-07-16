@@ -128,8 +128,7 @@ void Ps::StartKernelThread()
 
 void Ps::StartUserThread()
 {
-	unsigned char* img = (unsigned char*)Memory::Allocate(psCurrentProcess->file->GetSize());
-	psCurrentProcess->file->Read(img);
+	unsigned char* img = psCurrentProcess->imageContent;
 	ElfHeader* elf = (ElfHeader*)img;
 	ElfSegment* seg;
 	ElfDynamic* dyn;
@@ -184,16 +183,17 @@ void Ps::StartUserThread()
 		}
 		else if(seg->type == 1)		// LOAD
 		{
-			unsigned char* chr = (unsigned char*)seg->virt_adr;
+			unsigned char* chr = (unsigned char*)(origImg + seg->offset);
 			if (!Memory::AllocateVirtualMemory(seg->mem_size, seg->virt_adr))
 				EndThread();
-			psCurrentProcess->file->Read((unsigned char*)seg->virt_adr, seg->offset, seg->disk_size);
+			Memory::Copy((origImg + seg->offset), (void*)seg->virt_adr, seg->disk_size);
 		}
 	}
 	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualMemory() + 4096;
 	if (psCurrentThread->stack == 4096)
 		EndThread();
 	tss->esp0 = psCurrentThread->kernelStack;
+	Breakpoint();
 	__asm__ __volatile__ ("push $0x23\n"
 							"push %0\n"
 							"pushf\n"

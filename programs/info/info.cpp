@@ -32,17 +32,17 @@ extern "C" int _start()
 		c->Write("Information about '");
 		obj->GetName(buf2);
 		c->Write(buf2);
-		c->Write("'\n\nPath:             ");
+		c->Write("'\n\nPath:   ");
 		GetFullPath(buf, buf2);
 		c->Write(buf2);
 		c->Write("\n");
 		switch (obj->GetType())
 		{
 		case PROCESS:
-			c->Write("Image name:       ");
+			c->Write("Image name:   ");
 			((Process*)obj)->GetProcessName(buf);
 			c->Write(buf);
-			c->Write("\nPriority:         ");
+			c->Write("\nPriority:   ");
 			switch (((Process*)obj)->GetPriority())
 			{
 			case 0:
@@ -73,13 +73,13 @@ extern "C" int _start()
 			case 13:
 				c->Write("High");
 			}
-			c->Write("\nProcessing time:  ");
+			c->Write("\nProcessing time:   ");
 			ToString(((Process*)obj)->GetProcessingTime(), buf);
 			c->Write(buf);
 			c->Write(" milliseconds\n");
 			break;
 		case THREAD:
-			c->Write("Priority:         ");
+			c->Write("Priority:   ");
 			switch(((Thread*)obj)->GetPriority())
 			{
 			case -31:
@@ -105,7 +105,7 @@ extern "C" int _start()
 				c->Write("High");
 				break;
 			}
-			c->Write("\nProcessing time:  ");
+			c->Write("\nProcessing time:   ");
 			ToString(((Thread*)obj)->GetProcessingTime(), buf);
 			c->Write(buf);
 			c->Write(" milliseconds\n");
@@ -116,6 +116,14 @@ extern "C" int _start()
 			c->Write(buf);
 			c->Write(" milliseconds\n");
 			break;
+		}
+		int size = obj->GetSize();
+		if (size != -1)
+		{
+			c->Write("Size:   ");
+			ToString(size, buf);
+			c->Write(buf);
+			c->Write(" bytes\n");
 		}
 		c->Write("\n");
 	}
