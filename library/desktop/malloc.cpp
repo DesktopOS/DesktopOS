@@ -1,5 +1,17 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Alpha
+* Copyright (C) 2003-2005 Andrew Harper
+* 
+* Fine-grained memory allocator
+* Desktop Core Library
+****************************************/
+
 #include <desktop.h>
 using namespace Desktop;
+
+
+#define MORECORE_CANNOT_TRIM 1
 
 #ifndef __STD_C
 #if defined(__STDC__) || defined(_cplusplus)
@@ -23,9 +35,9 @@ using namespace Desktop;
 #endif /*Void_t*/
 
 #if __STD_C
-#include <stddef.h>   /* for size_t */
+//#include <stddef.h>   /* for size_t */
 #else
-#include <sys/types.h>
+//#include <sys/types.h>
 #endif
 
 #ifdef __cplusplus
@@ -37,13 +49,19 @@ extern "C" {
 /* #define  LACKS_UNISTD_H */
 
 #ifndef LACKS_UNISTD_H
-#include <unistd.h>
+//#include <unistd.h>
 #endif
 
-#include <errno.h>    /* needed for optional MALLOC_FAILURE_ACTION */
+/* define LACKS_SYS_PARAM_H if your system does not have a <sys/param.h>. */
+
+/* #define  LACKS_SYS_PARAM_H */
+
+
+//#include <stdio.h>    /* needed for malloc_stats */
+//#include <errno.h>    /* needed for optional MALLOC_FAILURE_ACTION */
 
 #if DEBUG
-#include <assert.h>
+//#include <assert.h>
 #else
 #define assert(x) ((void)0)
 #endif
@@ -310,7 +328,7 @@ extern Void_t*     sbrk();
 #endif
 
 #ifdef HAVE_USR_INCLUDE_MALLOC_H
-#include "/usr/include/malloc.h"
+//#include "/usr/include/malloc.h"
 #else
 
 /* SVID2/XPG mallinfo structure */
@@ -595,7 +613,7 @@ static int mALLOC_MUTEx;
 
 #else
 
-#include <pthread.h>
+//#include <pthread.h>
 
 static pthread_mutex_t mALLOC_MUTEx = PTHREAD_MUTEX_INITIALIZER;
 
@@ -839,11 +857,11 @@ do {                                                                          \
 #if HAVE_MMAP
 
 #ifndef LACKS_FCNTL_H
-#include <fcntl.h>
+//#include <fcntl.h>
 #endif
 
 #ifndef LACKS_SYS_MMAN_H
-#include <sys/mman.h>
+//#include <sys/mman.h>
 #endif
 
 #if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)

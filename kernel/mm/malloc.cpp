@@ -12,100 +12,22 @@ using namespace Kernel;
 using namespace Kernel::Memory;
 
 
-#ifndef __STD_C
-#if defined(__STDC__) || defined(_cplusplus)
+#define MORECORE_CANNOT_TRIM
 #define __STD_C     1
-#else
-#define __STD_C     0
-#endif 
-#endif /*__STD_C*/
 
-
-/*
-  Void_t* is the pointer type that malloc should say it returns
-*/
-
-#ifndef Void_t
-#if (__STD_C || defined(WIN32))
 #define Void_t      void
-#else
-#define Void_t      char
-#endif
-#endif /*Void_t*/
-
-#if __STD_C
-//#include <stddef.h>   /* for size_t */
-#else
-//#include <sys/types.h>
-#endif
-
-#ifdef __cplusplus
 extern "C" {
-#endif
-
-/* define LACKS_UNISTD_H if your system does not have a <unistd.h>. */
-
-/* #define  LACKS_UNISTD_H */
-
-#ifndef LACKS_UNISTD_H
-//#include <unistd.h>
-#endif
-
-/* define LACKS_SYS_PARAM_H if your system does not have a <sys/param.h>. */
-
-/* #define  LACKS_SYS_PARAM_H */
-
-
-//#include <stdio.h>    /* needed for malloc_stats */
-//#include <errno.h>    /* needed for optional MALLOC_FAILURE_ACTION */
-
-#if DEBUG
-//#include <assert.h>
-#else
 #define assert(x) ((void)0)
-#endif
 
-/*
-  The unsigned integer type used for comparing any two chunk sizes.
-  This should be at least as wide as size_t, but should not be signed.
-*/
-
-#ifndef CHUNK_SIZE_T
 #define CHUNK_SIZE_T unsigned long
-#endif
-
-/* 
-  The unsigned integer type used to hold addresses when they are are
-  manipulated as integers. Except that it is not defined on all
-  systems, intptr_t would suffice.
-*/
-#ifndef PTR_UINT
 #define PTR_UINT unsigned long
-#endif
-
-#ifndef INTERNAL_SIZE_T
 #define INTERNAL_SIZE_T size_t
-#endif
-
-/* The corresponding word size */
 #define SIZE_SZ                (sizeof(INTERNAL_SIZE_T))
 
-#ifndef MALLOC_ALIGNMENT
 #define MALLOC_ALIGNMENT       (2 * SIZE_SZ)
-#endif
-
-/* The corresponding bit mask value */
 #define MALLOC_ALIGN_MASK      (MALLOC_ALIGNMENT - 1)
 
-#ifndef TRIM_FASTBINS
 #define TRIM_FASTBINS  0
-#endif
-
-#ifdef USE_MALLOC_LOCK
-#define USE_PUBLIC_MALLOC_WRAPPERS
-#else
-/* #define USE_PUBLIC_MALLOC_WRAPPERS */
-#endif
 
 
 /* 

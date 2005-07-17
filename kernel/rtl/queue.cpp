@@ -66,4 +66,5 @@ void Queue::FindAndDequeue(QueueItem* item)
 	}
 	while (!queue->IsEmpty())
 		Enqueue(queue->Dequeue());
+	delete queue;
 }

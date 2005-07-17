@@ -268,4 +268,6 @@ void Ps::RemoveThreadWaitForObject(Object* obj)
 			}
 		}
 	}
+	delete processes;
+	delete threads;
 }

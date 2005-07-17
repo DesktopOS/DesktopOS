@@ -33,6 +33,7 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int star
 		int* temp = new int;
 		((Object*)path)->GetAttribute("$CLUSTER", temp);		
 		int clus = *temp;
+		delete temp;
 		int sect = ClusterToSector(clus);
 		unsigned char* tempbuf = new unsigned char[((Object*)path)->GetSize()];
 		device->Read(sect, tempbuf);
@@ -48,6 +49,7 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int star
 			length = ((Object*)path)->GetSize();
 		for (int i=start; i<(start+length); i++)
 			buffer[n++] = tempbuf[i];
+		delete tempbuf;
 		return 0;
 	}
 	else if (type == QUERY_OPEN)
@@ -119,7 +121,12 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int star
 				}
 				outOfLoop:
 				if (t)
+				{
+					delete temp;
+					delete buf;
+					delete buf2;
 					return 0;
+				}
 			}
 			else
 				temp[t++] = ch;
@@ -155,6 +162,9 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int star
 						Object* dir = new Object();
 						dir->SetName(buf2);
 						dir->query = this;
+						delete temp;
+						delete buf;
+						delete buf2;
 						return dir;
 					}
 					unsigned h2 = (unsigned char)*(buf+x+31);
@@ -171,6 +181,9 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int star
 					file->size = size;
 					file->SetAttribute("$CLUSTER", (void*)clus, INTEGER);
 					file->query = this;
+					delete temp;
+					delete buf;
+					delete buf2;
 					return file;
 				}
 			}
@@ -192,6 +205,9 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int star
 							Object* dir = new Object();
 							dir->SetName(buf2);
 							dir->query = this;
+							delete temp;
+							delete buf;
+							delete buf2;
 							return dir;
 						}
 						
@@ -209,6 +225,9 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int star
 						file->size = size;
 						file->SetAttribute("$CLUSTER", (void*)clus, INTEGER);
 						file->query = this;
+						delete temp;
+						delete buf;
+						delete buf2;
 						return file;
 					}
 				}

@@ -13,6 +13,7 @@ using namespace Kernel::Memory;
 
 extern "C" void* malloc(unsigned long n);
 extern "C" void free(void* p);
+extern bool psHasFirstTaskRun;
 
 /**
  * Handles the pagefault interrupt. If the fault is due to a memory access
@@ -246,7 +247,7 @@ void* operator new[](size_t size)
 
 void operator delete(void* p)
 {
-	free(p);
+	//free(p);
 }
 
 void operator delete[](void* p)
