@@ -12,6 +12,7 @@ using namespace Kernel;
 using namespace Kernel::Memory;
 
 extern "C" void* malloc(unsigned long n);
+extern "C" void* memalign(unsigned long a, unsigned long b);
 extern "C" void free(void* p);
 extern bool psHasFirstTaskRun;
 
@@ -247,7 +248,7 @@ void* operator new[](size_t size)
 
 void operator delete(void* p)
 {
-	//free(p);
+	free(p);
 }
 
 void operator delete[](void* p)
@@ -255,9 +256,12 @@ void operator delete[](void* p)
 	free(p);
 }
 
-void* Kernel::Memory::Allocate(unsigned long size)
+void* Kernel::Memory::Allocate(unsigned long size, bool align)
 {
-	return malloc(size);
+	if (align)
+		return memalign(4096, size);
+	else
+		return malloc(size);
 }
 
 void Kernel::Memory::Free(void* ptr)

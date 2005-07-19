@@ -63,7 +63,7 @@ namespace Kernel
 			unsigned* AllocateLargePhysicalPage(int pages = 1);
 			unsigned* AllocateLargeVirtualPage(int pages = 1, Access rw = ReadWrite);
 			unsigned* AllocateVirtualMemory(unsigned size = 4096, unsigned base = 0, Access rw = ReadWrite);
-			void* Allocate(unsigned long size);
+			void* Allocate(unsigned long size, bool align = false);
 			void Free(void*);
 			void Copy(void* src, void* dest, unsigned size);
 			void* VirtualToPhysical(void* address);

@@ -189,8 +189,8 @@ void Ps::StartUserThread()
 			Memory::Copy((origImg + seg->offset), (void*)seg->virt_adr, seg->disk_size);
 		}
 	}
-	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualMemory() + 4096;
-	if (psCurrentThread->stack == 4096)
+	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualMemory(8192) + 8192;
+	if (psCurrentThread->stack == 8192)
 		EndThread();
 	tss->esp0 = psCurrentThread->kernelStack;
 	Breakpoint();

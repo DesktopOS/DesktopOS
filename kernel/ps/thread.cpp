@@ -38,7 +38,7 @@ Status Thread::Create()
 	Runtime::ToString(id, num);
 	Runtime::CopyString(name, num);
 
-	kernelStack = (unsigned long)Memory::Allocate(4096) + 4096;
+	kernelStack = (unsigned long)Memory::Allocate(8192) + 4096;
 	kernelStackTop = kernelStack;
 	state = SLEEP;
 	objectWaits = new LinkedList();
