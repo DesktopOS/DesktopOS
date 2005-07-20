@@ -38,7 +38,7 @@ Status Thread::Create()
 	Runtime::ToString(id, num);
 	Runtime::CopyString(name, num);
 
-	kernelStack = (unsigned long)Memory::Allocate(8192) + 4096;
+	kernelStack = (unsigned long)Memory::Allocate(8192) + 8192;
 	kernelStackTop = kernelStack;
 	state = SLEEP;
 	objectWaits = new LinkedList();
@@ -75,7 +75,7 @@ Status Thread::Delete()
 			return OBJECT_IN_USE;
 		else
 		{
-			Memory::Free((void*)(kernelStackTop - 4096));
+			Memory::Free((void*)(kernelStackTop - 8192));
 			Memory::Free(objectWaits);
 			return OK;
 		}

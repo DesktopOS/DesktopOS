@@ -71,9 +71,7 @@ Status Process::Create()
 		file->Read(imageContent);
 		ElfHeader* elf = (ElfHeader*)imageContent;
 
-		unsigned pd = (unsigned)Memory::Allocate(8192);
-		pd += 4096;
-		pd &= 0xFFFFF000;
+		unsigned pd = (unsigned)Memory::Allocate(4096, true);
 		pageDirectory = (unsigned*)pd;
 		physPagedir = (unsigned*)Memory::VirtualToPhysical(pageDirectory);
 		unsigned* systemPagedir = (unsigned*)0xC0110000;

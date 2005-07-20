@@ -179,9 +179,7 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 	{
 		if ((pageDir[(base + i)/0x400000] & 1) == 0)
 		{
-			unsigned pageTable = (unsigned)Memory::Allocate(8192);
-			pageTable += 4096;
-			pageTable &= 0xFFFFF000;
+			unsigned pageTable = (unsigned)Memory::Allocate(4096, true);
 			pageDir[(base + i)/0x400000] = (unsigned)VirtualToPhysical((void*)pageTable);
 			pageDir[(base + i)/0x400000] |= 7;
 			tables->AddItem(new PTE((void*)pageTable, VirtualToPhysical((void*)pageTable)));
@@ -248,7 +246,7 @@ void* operator new[](size_t size)
 
 void operator delete(void* p)
 {
-	free(p);
+	//free(p);
 }
 
 void operator delete[](void* p)
