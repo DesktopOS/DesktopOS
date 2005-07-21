@@ -56,7 +56,7 @@ void KeyboardInterruptHandler()
 	unsigned scancode = Kernel::Keyboard::port->Read(0x60);
 	scancode = Keyboard::ScancodeToChar(scancode);
 	if (scancode)
-		Kernel::Keyboard::queue->Enqueue(new Item(scancode));
+		Kernel::Keyboard::queue->Enqueue(new GenericItem(scancode));
 }
 
 Status Keyboard::Read(unsigned char* buffer, int start, int length)
@@ -66,7 +66,7 @@ Status Keyboard::Read(unsigned char* buffer, int start, int length)
 	while (true)
 	{
 		while (queue->IsEmpty());
-		key = ((Item*)queue->Dequeue())->value;
+		key = ((GenericItem*)queue->Dequeue())->value;
 		if (key > 31 && key < 127)
 		{
 			buffer[i++] = key;

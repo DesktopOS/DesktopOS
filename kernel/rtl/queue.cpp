@@ -16,7 +16,7 @@ Queue::Queue()
 	last = 0;
 }
 
-void Queue::Enqueue(QueueItem* item)
+void Queue::Enqueue(Item* item)
 {
 	item->next = 0;
 	if (last)
@@ -31,9 +31,9 @@ void Queue::Enqueue(QueueItem* item)
 	}
 }
 
-QueueItem* Queue::Dequeue()
+Item* Queue::Dequeue()
 {
-	QueueItem* ret = head;
+	Item* ret = head;
 	if (head == last)
 		last = 0;
 	if (head)
@@ -41,7 +41,7 @@ QueueItem* Queue::Dequeue()
 	return ret;
 }
 
-void Queue::QueueFront(QueueItem* item)
+void Queue::QueueFront(Item* item)
 {
 	item->next = head;
 	head = item;
@@ -54,10 +54,10 @@ bool Queue::IsEmpty()
 	return head==0;
 }
 
-void Queue::FindAndDequeue(QueueItem* item)
+void Queue::FindAndDequeue(Item* item)
 {
 	Queue* queue = new Queue();
-	QueueItem* temp;
+	Item* temp;
 	while (!IsEmpty())
 	{
 		temp = Dequeue();

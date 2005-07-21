@@ -30,11 +30,6 @@ namespace Kernel
 		unsigned char bpb[512];
 		LinkedList* iterator;
 	};
-
-	namespace Fs
-	{
-		void Read(unsigned handle, unsigned char*, int start=0, int length=-1);
-	}
 }
 
 #endif

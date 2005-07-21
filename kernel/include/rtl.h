@@ -12,39 +12,33 @@
 
 namespace Kernel
 {
-	class ListItem
+	class Item
 	{
 	public:
-		ListItem* next;
-		ListItem* prev;
+		Item* next;
+		Item* prev;
 	};
 
-	class CircularLinkedList
+	class GenericItem : public Item
 	{
 	public:
-		CircularLinkedList();
-		CircularLinkedList(ListItem*);
-		void AddItem(ListItem*);
-		ListItem* NextItem();
-		ListItem* CurrentItem();
-		void RemoveItem();
-	private:
-		ListItem* current;
+		GenericItem(unsigned value);
+		unsigned value;
 	};
 
 	class LinkedList
 	{
 	public:
 		LinkedList();
-		LinkedList(ListItem*);
-		void AddItem(ListItem*);
+		LinkedList(Item*);
+		void AddItem(Item*);
 		void Next();
-		ListItem* CurrentItem();
+		Item* CurrentItem();
 		void RemoveItem();
 		void Reset();
 	private:
-		ListItem* current;
-		ListItem* head;
+		Item* current;
+		Item* head;
 	};
 
 	class Tree
@@ -76,31 +70,18 @@ namespace Kernel
 		Tree* parent;
 	};
 
-	class QueueItem
-	{
-	public:
-		QueueItem* next;
-	};
-
-	class Item : public QueueItem
-	{
-	public:
-		Item(unsigned value);
-		unsigned value;
-	};
-
 	class Queue
 	{
 	public:
 		Queue();
-		void Enqueue(QueueItem*);
-		QueueItem* Dequeue();
-		void QueueFront(QueueItem*);
-		void FindAndDequeue(QueueItem*);
+		void Enqueue(Item*);
+		Item* Dequeue();
+		void QueueFront(Item*);
+		void FindAndDequeue(Item*);
 		bool IsEmpty();
 	private:
-		QueueItem* head;
-		QueueItem* last;
+		Item* head;
+		Item* last;
 	};
 
 	namespace Runtime

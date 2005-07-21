@@ -10,54 +10,7 @@
 #include <rtl.h>
 using namespace Kernel;
 
-CircularLinkedList::CircularLinkedList(ListItem* item)
-{
-	item->next = item;
-	item->prev = item;
-	current = item;
-}
-
-CircularLinkedList::CircularLinkedList()
-{
-	current = 0;
-}
-
-void CircularLinkedList::AddItem(ListItem* item)
-{
-	if (!current)
-	{
-		item->next = item;
-		item->prev = item;
-		current = item;
-	}
-	else
-	{
-		item->next = current->next;
-		item->prev = current;
-		current->next = item;
-		if (current->prev == current)
-			current->prev = item;
-	}
-}
-
-ListItem* CircularLinkedList::NextItem()
-{
-	current = current->next;
-	return current;
-}
-
-ListItem* CircularLinkedList::CurrentItem()
-{
-	return current;
-}
-
-void CircularLinkedList::RemoveItem()
-{
-	current->prev->next = current->next;
-	current->next->prev = current->prev;
-}
-
-LinkedList::LinkedList(ListItem* item)
+LinkedList::LinkedList(Item* item)
 {
 	item->next = 0;
 	item->prev = 0;
@@ -69,7 +22,7 @@ LinkedList::LinkedList()
 	current = 0;
 }
 
-void LinkedList::AddItem(ListItem* item)
+void LinkedList::AddItem(Item* item)
 {
 	if (!current)
 	{
@@ -92,7 +45,7 @@ void LinkedList::Next()
 		current = current->next;
 }
 
-ListItem* LinkedList::CurrentItem()
+Item* LinkedList::CurrentItem()
 {
 	return current;
 }

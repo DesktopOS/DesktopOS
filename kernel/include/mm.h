@@ -22,7 +22,7 @@ void operator delete[](void* p);
 
 namespace Kernel
 {
-	class MemoryRange : public ListItem
+	class MemoryRange : public Item
 	{
 	public:
 		MemoryRange(int type, unsigned start, unsigned end);

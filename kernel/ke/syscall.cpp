@@ -36,7 +36,7 @@ void* keSyscall[] = {
 		(void*)Ob::Delete,
 		(void*)Ps::GetProcessName,
 		(void*)Ps::GetArguments,
-		0,
+		(void*)Ob::ResetAttributes,
 		(void*)Ob::GetSize,
 		(void*)Ob::Close,
 		(void*)Ps::GetPriority,
@@ -53,7 +53,9 @@ void* keSyscall[] = {
 		(void*)Ob::GetFullPath,
 		(void*)Ob::GetAttribute,						// 40
 		(void*)Ob::GetAttributeSize,
-		(void*)Ob::SetAttribute
+		(void*)Ob::SetAttribute,
+		(void*)Ob::GetNextAttribute,
+		(void*)Ps::ResolveSymbol
 };
 
 unsigned SystemCall(int call, unsigned* param)

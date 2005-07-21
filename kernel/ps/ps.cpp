@@ -19,6 +19,7 @@ ObjectHandle::ObjectHandle(Object* object)
 	handle = psNextHandle++;
 	this->object = object;
 	iterator = 0;
+	aIterator = 0;
 }
 
 void Ps::Crash(Process* ps, char* message, unsigned param)
@@ -175,14 +176,14 @@ Status Ps::LoadLibrary(char* name)
 			unsigned offset = seg->offset;
 			Queue libs;
 			unsigned strOffset = 0;
-			Item* lib;
+			GenericItem* lib;
 			char loadPath[256];
 			while (dyn = (ElfDynamic*)(origImg + offset))
 			{
 				if (dyn->type == 0) // NULL
 					break;
 				if (dyn->type == 1)	// NEEDED
-					libs.Enqueue(new Item(dyn->ptr));
+					libs.Enqueue(new GenericItem(dyn->ptr));
 				if (dyn->type == 3) // PLTGOT
 				{
 					unsigned* got = (unsigned*)(dyn->ptr + base);
@@ -203,7 +204,7 @@ Status Ps::LoadLibrary(char* name)
 				EndThread();
 			while (!libs.IsEmpty())
 			{
-				lib = (Item*)libs.Dequeue();
+				lib = (GenericItem*)libs.Dequeue();
 				Runtime::CopyString(loadPath, "/FileSystem/Desktop/Library/");
 				Runtime::ConcatenateString(loadPath, (char*)(strOffset + lib->value + 3));
 				loadPath[Runtime::StringLength(loadPath)-3] = 0;
@@ -231,7 +232,7 @@ Status Ps::LoadLibrary(char* name)
 				return OUT_OF_MEMORY;
 			if (!base)
 				base = (unsigned)chr;
-			file->Read(chr, seg->offset, seg->disk_size);
+			Memory::Copy((origImg + seg->offset), (void*)chr, seg->disk_size);
 		}
 	}
 	c->Write("Library loaded\n");

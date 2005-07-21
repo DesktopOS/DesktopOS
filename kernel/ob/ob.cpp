@@ -98,7 +98,6 @@ void Ob::Reset(unsigned handle)
 		}
 		handles->Next();
 	}
-	return;
 }
 
 Object* Ob::ParsePath(char* name, char* buffer, bool query)
@@ -223,7 +222,7 @@ Object* Ob::Open(char* path, bool wait)
 
 Object* Ob::ChangeDirectory(char* path)
 {
-	Object* obj = Open(path);
+	Object* obj = Open(path, false);
 	if (obj)
 	{
 		GetFullPath(path, Ps::GetCurrentProcess()->currentDir);
@@ -429,6 +428,52 @@ void Ob::GetNameFromHandle(unsigned handle, char* buffer)
 {
 	Object* o = GetObjectFromHandle(handle);
 	o->GetName(buffer);
+}
+
+AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer)
+{
+	ObjectHandle* h;
+	LinkedList* handles = Ps::GetCurrentProcess()->handles;
+	handles->Reset();
+	while (h = (ObjectHandle*)handles->CurrentItem())
+	{
+		if (h->handle == handle)
+		{
+			Attribute* attrib = (Attribute*)h->object->attributes->CurrentItem();
+			if (!attrib)
+				return NOT_FOUND;
+			h->object->attributes->Next();
+			if (attrib->type == STRING)
+				Runtime::CopyString((char*)buffer, (char*)attrib->data);
+			else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
+			{
+				unsigned* num = (unsigned*)buffer;
+				*num = (unsigned)attrib->data;
+			}
+			else
+				Memory::Copy(attrib->data, buffer, attrib->size);
+			Runtime::CopyString(name, attrib->name);
+			return attrib->type;
+		}
+		handles->Next();
+	}
+	return NOT_FOUND;
+}
+
+void Ob::ResetAttributes(unsigned handle)
+{
+	ObjectHandle* h;
+	LinkedList* handles = Ps::GetCurrentProcess()->handles;
+	handles->Reset();
+	while (h = (ObjectHandle*)handles->CurrentItem())
+	{
+		if (h->handle == handle)
+		{
+			h->object->attributes->Reset();
+			return;
+		}
+		handles->Next();
+	}
 }
 
 Status Object::Delete()

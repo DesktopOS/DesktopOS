@@ -30,7 +30,7 @@ extern "C" int _start()
 	GetCurrentDirectory(buf);
 
 	Object* dir = Open(buf, false);
-	c->Write("Listing of files in '");
+	c->Write("\nListing of files in '");
 	c->Write(buf);
 	c->Write("'\n\n");
 	ObjectInfo info;

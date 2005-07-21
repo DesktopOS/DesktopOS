@@ -12,6 +12,8 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
+	ChangeDirectory("/Timers");
+	while (1);
 	Shutdown();
 	Object* c = Open("/Devices/Console");
 	c->Write("DLL test\n\n");

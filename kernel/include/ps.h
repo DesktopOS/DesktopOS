@@ -14,6 +14,7 @@
 #include <ob.h>
 #include <fs.h>
 
+extern "C" void user_resolve_symbol();
 extern "C" unsigned TimerHandler(unsigned);
 extern "C" unsigned ScheduleThread(unsigned);
 
@@ -112,17 +113,18 @@ namespace Kernel
 		} TSS;
 	}
 
-	class ObjectHandle : public ListItem
+	class ObjectHandle : public Item
 	{
 	public:
 		ObjectHandle(Object*);
 
+		TreeIterator* aIterator;
 		ObjectIterator* iterator;
 		Object* object;
 		unsigned handle;
 	};
 
-	class PTE : public ListItem
+	class PTE : public Item
 	{
 	public:
 		PTE(void* virtualAddr, void* physicalAddr);
@@ -164,7 +166,7 @@ namespace Kernel
 		char currentDir[256];
 	};
 
-	class Thread : public Object, public QueueItem
+	class Thread : public Object
 	{
 	public:
 		Thread(void(*address)(), Process* ps=0, bool wait=false, Ps::ThreadPriority priority = Ps::THREAD_MEDIUM);

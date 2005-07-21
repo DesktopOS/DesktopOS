@@ -1,4 +1,9 @@
 [BITS 32]
+[global user_resolve_symbol]
+user_resolve_symbol:
+	mov eax, 44
+	int 80
+
 [global read_cr0]
 read_cr0:
 	mov eax, cr0

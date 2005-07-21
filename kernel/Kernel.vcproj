@@ -125,10 +125,10 @@
 				RelativePath=".\io\driver.cpp">
 			</File>
 			<File
-				RelativePath=".\fs\file.cpp">
+				RelativePath=".\io\floppy.cpp">
 			</File>
 			<File
-				RelativePath=".\io\floppy.cpp">
+				RelativePath=".\rtl\genericitem.cpp">
 			</File>
 			<File
 				RelativePath=".\ke\idle.cpp">
@@ -147,9 +147,6 @@
 			</File>
 			<File
 				RelativePath=".\ke\isr.cpp">
-			</File>
-			<File
-				RelativePath=".\rtl\item.cpp">
 			</File>
 			<File
 				RelativePath=".\io\keyboard.cpp">
@@ -177,6 +174,9 @@
 			</File>
 			<File
 				RelativePath=".\ob\object.cpp">
+			</File>
+			<File
+				RelativePath=".\ob\objectiterator.cpp">
 			</File>
 			<File
 				RelativePath=".\mm\paging.cpp">

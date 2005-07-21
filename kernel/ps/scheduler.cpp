@@ -151,18 +151,20 @@ void Ps::StartUserThread()
 			unsigned offset = seg->offset;
 			Queue libs;
 			unsigned strOffset = 0;
-			Item* lib;
+			GenericItem* lib;
 			char loadPath[256];
 			while (dyn = (ElfDynamic*)(origImg + offset))
 			{
 				if (dyn->type == 0) // NULL
 					break;
 				if (dyn->type == 1)	// NEEDED
-					libs.Enqueue(new Item(dyn->ptr));
+					libs.Enqueue(new GenericItem(dyn->ptr));
 				if (dyn->type == 3) // PLTGOT
 				{
-					//got = (unsigned*)(dyn->ptr);
-					//*(got+2) = (unsigned)Ps::ResolveSymbol;
+					got = (unsigned*)(dyn->ptr);
+					void* urs = Memory::AllocateVirtualMemory(4096);
+					Memory::Copy((void*)user_resolve_symbol, urs, 4096);
+					*(got+2) = (unsigned)urs;
 				}
 				if (dyn->type == 5)	// STRTAB
 					strOffset = dyn->ptr;
@@ -173,7 +175,7 @@ void Ps::StartUserThread()
 				EndThread();
 			while (!libs.IsEmpty())
 			{
-				lib = (Item*)libs.Dequeue();
+				lib = (GenericItem*)libs.Dequeue();
 				Runtime::CopyString(loadPath, "/FileSystem/Desktop/Library/");
 				Runtime::ConcatenateString(loadPath, (char*)(strOffset + lib->value + 3));
 				loadPath[Runtime::StringLength(loadPath)-3] = 0;

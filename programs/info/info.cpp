@@ -15,6 +15,7 @@ extern "C" int _start()
 	Object* c = Open("/Devices/Console");
 	char buf[256];
 	char buf2[256];
+	char buf3[256];
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
 	ChangeDirectory(buf);	
 
@@ -32,14 +33,19 @@ extern "C" int _start()
 		c->Write("Information about '");
 		obj->GetName(buf2);
 		c->Write(buf2);
-		c->Write("'\n\nPath:   ");
+		c->Write("'\n\n");
+
+		PadString("Path: ", buf3, 20);
+		c->Write(buf3);
 		GetFullPath(buf, buf2);
 		c->Write(buf2);
 		c->Write("\n");
+
 		switch (obj->GetType())
 		{
 		case PROCESS:
-			c->Write("Image name:   ");
+			PadString("Image name: ", buf3, 20);
+			c->Write(buf3);
 			((Process*)obj)->GetProcessName(buf);
 			c->Write(buf);
 			c->Write("\nPriority:   ");
@@ -117,14 +123,45 @@ extern "C" int _start()
 			c->Write(" milliseconds\n");
 			break;
 		}
+
 		int size = obj->GetSize();
 		if (size != -1)
 		{
-			c->Write("Size:   ");
+			PadString("Size: ", buf3, 20);
+			c->Write(buf3);
 			ToString(size, buf);
 			c->Write(buf);
 			c->Write(" bytes\n");
 		}
+
+		obj->ResetAttributes();
+		AttributeType type;
+		type = obj->GetNextAttribute(buf, buf2);
+		while (type != NOT_FOUND)
+		{
+			ConcatenateString(buf, ": ");
+			PadString(buf, buf3, 20);
+			c->Write(buf3);
+			if (type == INTEGER)
+			{
+				ToString(*buf2, buf);
+				c->Write(buf);
+			}
+			if (type == BOOLEAN)
+			{
+				if (*buf2)
+					c->Write("True");
+				else
+					c->Write("False");
+			}
+			if (type == STRING)
+			{
+				c->Write(buf2);
+			}
+			c->Write("\n");
+			type = obj->GetNextAttribute(buf, buf2);
+		}
+		
 		c->Write("\n");
 	}
 	GetCurrentProcess()->Terminate();
