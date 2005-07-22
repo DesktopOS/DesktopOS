@@ -90,6 +90,16 @@ namespace Kernel
 
 		typedef struct
 		{
+			unsigned name;
+			unsigned value;
+			unsigned size;
+			unsigned char info;
+			unsigned char other;
+			unsigned short index;
+		} ElfSymbol;
+
+		typedef struct
+		{
 			unsigned short backlink, __blh;
 			unsigned esp0;
 			unsigned short ss0, __ss0h;
@@ -159,6 +169,11 @@ namespace Kernel
 		unsigned* physPagedir;
 		LinkedList* pageTables;
 		Ps::Priority priority;
+		char* rel;
+		unsigned relTotalSize;
+		unsigned relEntrySize;
+		char* strtab;
+		char* sym;
 		unsigned time;
 		char image[256];
 		char processName[256];
@@ -226,7 +241,7 @@ namespace Kernel
 			Status LoadLibrary(char* name);
 			void RemoveThreadWaitForObject(Object* obj);
 			void ResumeThread(unsigned handle);
-			void ResolveSymbol();
+			void* ResolveSymbol(unsigned index);
 			void SetError(Status status);
 			void SetThreadPriority(unsigned handle, Ps::ThreadPriority priority);
 			void SetPriority(unsigned handle, Ps::Priority priority);

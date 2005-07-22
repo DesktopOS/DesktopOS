@@ -239,9 +239,13 @@ Status Ps::LoadLibrary(char* name)
 	return OK;
 }
 
-void Ps::ResolveSymbol()
+void* Ps::ResolveSymbol(unsigned index)
 {
-	Panic("RESOLVE SYMBOL");
+	ElfRelocation* rel = (ElfRelocation*)(GetCurrentProcess()->rel + index * 8);
+	ElfSymbol* sym = (ElfSymbol*)(GetCurrentProcess()->sym + (rel->info >> 8) * 16);
+	Object* c = Ob::Open("/Devices/Console");
+	c->Write(GetCurrentProcess()->strtab + sym->name);
+	while (1);
 }
 
 void Ps::ResumeThread(unsigned handle)

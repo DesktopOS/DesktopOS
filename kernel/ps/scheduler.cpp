@@ -143,6 +143,8 @@ void Ps::StartUserThread()
 	char debug[32];
 	unsigned* got;
 
+	psCurrentProcess->rel = 0, psCurrentProcess->sym = 0;
+
 	for (int i = 0; i < elf->num_phs; i++)
 	{
 		seg = (ElfSegment*)(img + elf->phtab_ent_size * i);
@@ -159,6 +161,8 @@ void Ps::StartUserThread()
 					break;
 				if (dyn->type == 1)	// NEEDED
 					libs.Enqueue(new GenericItem(dyn->ptr));
+				if (dyn->type == 2) // PLTRELSZ
+					psCurrentProcess->relTotalSize = dyn->ptr;
 				if (dyn->type == 3) // PLTGOT
 				{
 					got = (unsigned*)(dyn->ptr);
@@ -167,7 +171,14 @@ void Ps::StartUserThread()
 					*(got+2) = (unsigned)urs;
 				}
 				if (dyn->type == 5)	// STRTAB
+				{
 					strOffset = dyn->ptr;
+					psCurrentProcess->strtab = (char*)strOffset;
+				}
+				if (dyn->type == 6) // SYMTAB
+					psCurrentProcess->sym = (char*)dyn->ptr;
+				if (dyn->type == 23) // JMPREL
+					psCurrentProcess->rel = (char*)dyn->ptr;
 				offset += 8;
 			}
 			
@@ -191,6 +202,7 @@ void Ps::StartUserThread()
 			Memory::Copy((origImg + seg->offset), (void*)seg->virt_adr, seg->disk_size);
 		}
 	}
+
 	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualMemory(8192) + 8192;
 	if (psCurrentThread->stack == 8192)
 		EndThread();

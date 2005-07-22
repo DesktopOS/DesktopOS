@@ -2,6 +2,8 @@
 [global user_resolve_symbol]
 user_resolve_symbol:
 	mov eax, 44
+	mov ebx, esp
+	;add ebx, 4
 	int 80
 
 [global read_cr0]

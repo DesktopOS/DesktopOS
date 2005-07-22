@@ -18,8 +18,8 @@ void Kernel::SystemInit()
 	Ob::ChangeDirectory("/FileSystem/Desktop/System");
 	console->Write(".");
 	Io::AddDriver(&Keyboard::InitializeDriver);
-	new Process("/FileSystem/Desktop/System/Init");
-	//new Process("/FileSystem/Desktop/test");
+	//new Process("/FileSystem/Desktop/System/Init");
+	new Process("/FileSystem/Desktop/test");
 	if (Ps::GetError() != OK)
 		console->Write("\n\nCould not load 'Init'. System halted.");
 }
