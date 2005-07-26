@@ -27,6 +27,12 @@ namespace Kernel
 			TERMINATE, SLEEP, WAIT, RUN, SUSPEND
 		};
 
+		enum ExecutableType
+		{
+			LIBRARY = 0,
+			PROGRAM = 1
+		};
+
 		enum ThreadPriority
 		{
 			THREAD_IDLE = -31,
@@ -69,6 +75,23 @@ namespace Kernel
 			unsigned short num_shs;
 			unsigned short shstrtab_index;
 		} ElfHeader;
+
+		class ElfInfo : public Item
+		{
+		public:
+			ElfInfo();
+
+			unsigned filler;
+			unsigned base;
+			unsigned* got;
+			LinkedList* library;
+			unsigned number;
+			char* relocation;
+			unsigned relocationSize;
+			void* resolve;
+			char* string;
+			char* symbol;
+		};
 
 		typedef struct
 		{
@@ -159,6 +182,7 @@ namespace Kernel
 		Status Terminate();
 
 		char args[256];
+		Ps::ElfInfo elfInfo;
 		Object* file;
 		LinkedList* handles;
 		unsigned char* imageContent;
@@ -238,10 +262,10 @@ namespace Kernel
 			unsigned GetProcessingTime(unsigned handle);
 			void GetProcessName(unsigned handle, char* name);
 			void GetWorkingDirectory(unsigned handle, char* path);
-			Status LoadLibrary(char* name);
+			Status LoadLibrary(char* name, ExecutableType type = LIBRARY);
 			void RemoveThreadWaitForObject(Object* obj);
 			void ResumeThread(unsigned handle);
-			void* ResolveSymbol(unsigned index);
+			void* ResolveSymbol(unsigned library, unsigned index);
 			void SetError(Status status);
 			void SetThreadPriority(unsigned handle, Ps::ThreadPriority priority);
 			void SetPriority(unsigned handle, Ps::Priority priority);

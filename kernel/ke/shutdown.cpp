@@ -7,12 +7,12 @@
 * Desktop Core Component
 ****************************************/
 
-#include <ke.h>
-#include <io.h>
+#include <kernel.h>
 using namespace Kernel;
 
 void Kernel::Reboot()
 {
+	Panic("IT WORKS!!");
 	Port* p = (Port*)Ob::Open("/Devices/Port");
 	p->Write(0x64, 0xFE);
 }

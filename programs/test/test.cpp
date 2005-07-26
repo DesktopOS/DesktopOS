@@ -12,7 +12,7 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
-	ChangeDirectory("/Timers");
+	Shutdown();
 	while (1);
 	Shutdown();
 	Object* c = Open("/Devices/Console");

@@ -3,8 +3,8 @@
 user_resolve_symbol:
 	mov eax, 44
 	mov ebx, esp
-	;add ebx, 4
 	int 80
+	jmp eax
 
 [global read_cr0]
 read_cr0:

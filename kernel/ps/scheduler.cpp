@@ -16,6 +16,7 @@ bool psHasFirstTaskRun;
 Thread* psCurrentThread;
 Process* psCurrentProcess;
 extern unsigned psNextHandle;
+extern unsigned psNextElf;
 Queue* psRunQueue[32];
 TSS* tss;
 
@@ -114,6 +115,7 @@ void Ps::InitializeScheduler()
 	psCurrentThread = 0;
 	psCurrentProcess = 0;
 	psNextHandle = 1;
+	psNextElf = 1;
 	for (int i=0; i<32; i++)
 		psRunQueue[i] = new Queue();
 	tss = (TSS*)0xC0111000;
@@ -128,80 +130,8 @@ void Ps::StartKernelThread()
 
 void Ps::StartUserThread()
 {
-	unsigned char* img = psCurrentProcess->imageContent;
-	ElfHeader* elf = (ElfHeader*)img;
-	ElfSegment* seg;
-	ElfDynamic* dyn;
-	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
+	if (LoadLibrary("", PROGRAM) == INVALID_IMAGE)
 		EndThread();
-	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || elf->file_type != 2 || elf->machine != 3 || elf->ver_2 != 1)
-		EndThread();
-	unsigned char* origImg = img;
-	img += elf->phtab_offset;
-
-	char buf[32];
-	char debug[32];
-	unsigned* got;
-
-	psCurrentProcess->rel = 0, psCurrentProcess->sym = 0;
-
-	for (int i = 0; i < elf->num_phs; i++)
-	{
-		seg = (ElfSegment*)(img + elf->phtab_ent_size * i);
-		if (seg->type == 2)			// DYNAMIC
-		{
-			unsigned offset = seg->offset;
-			Queue libs;
-			unsigned strOffset = 0;
-			GenericItem* lib;
-			char loadPath[256];
-			while (dyn = (ElfDynamic*)(origImg + offset))
-			{
-				if (dyn->type == 0) // NULL
-					break;
-				if (dyn->type == 1)	// NEEDED
-					libs.Enqueue(new GenericItem(dyn->ptr));
-				if (dyn->type == 2) // PLTRELSZ
-					psCurrentProcess->relTotalSize = dyn->ptr;
-				if (dyn->type == 3) // PLTGOT
-				{
-					got = (unsigned*)(dyn->ptr);
-					void* urs = Memory::AllocateVirtualMemory(4096);
-					Memory::Copy((void*)user_resolve_symbol, urs, 4096);
-					*(got+2) = (unsigned)urs;
-				}
-				if (dyn->type == 5)	// STRTAB
-				{
-					strOffset = dyn->ptr;
-					psCurrentProcess->strtab = (char*)strOffset;
-				}
-				if (dyn->type == 6) // SYMTAB
-					psCurrentProcess->sym = (char*)dyn->ptr;
-				if (dyn->type == 23) // JMPREL
-					psCurrentProcess->rel = (char*)dyn->ptr;
-				offset += 8;
-			}
-			
-			if (!strOffset)
-				EndThread();
-			while (!libs.IsEmpty())
-			{
-				lib = (GenericItem*)libs.Dequeue();
-				Runtime::CopyString(loadPath, "/FileSystem/Desktop/Library/");
-				Runtime::ConcatenateString(loadPath, (char*)(strOffset + lib->value + 3));
-				loadPath[Runtime::StringLength(loadPath)-3] = 0;
-				if (LoadLibrary(loadPath) != OK)
-					EndThread();
-			}
-		}
-		else if(seg->type == 1)		// LOAD
-		{
-			unsigned char* chr = (unsigned char*)(origImg + seg->offset);
-			if (!Memory::AllocateVirtualMemory(seg->mem_size, seg->virt_adr))
-				EndThread();
-			Memory::Copy((origImg + seg->offset), (void*)seg->virt_adr, seg->disk_size);
-		}
-	}
 
 	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualMemory(8192) + 8192;
 	if (psCurrentThread->stack == 8192)
