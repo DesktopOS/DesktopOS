@@ -155,6 +155,9 @@
 				RelativePath=".\rtl\list.cpp">
 			</File>
 			<File
+				RelativePath=".\ps\loader.cpp">
+			</File>
+			<File
 				RelativePath=".\boot\main.cpp">
 			</File>
 			<File

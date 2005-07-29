@@ -140,7 +140,8 @@ module.source.files=\
 	kernel/boot/cppsupport.c\
 	kernel/boot/main.cpp\
 	kernel/ob/objectiterator.cpp\
-	kernel/ob/attribute.cpp
+	kernel/ob/attribute.cpp\
+	kernel/ps/loader.cpp
 
 module.pixmap.name=.
 module.pixmap.type=

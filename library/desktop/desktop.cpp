@@ -37,6 +37,17 @@ Object* Desktop::Open(char* path, bool wait)
 	param[0] = (unsigned)path;
 	param[1] = (unsigned)&type;
 	param[2] = (unsigned)wait;
+	/*if ((unsigned)path == 0)
+	{
+		unsigned* p = (unsigned*)3145729;
+		*p = 14;
+	}
+	else
+	{
+		unsigned* p = (unsigned*)9437185;
+		*p = 16;
+	}*/		
+		
 	SYSCALL(OB_OPEN);
 	handle = retval;
 	switch (type)
@@ -125,9 +136,18 @@ Status Desktop::ChangeDirectory(char* path)
 		return OK;
 }
 
-Status Desktop::Shutdown()
+Status Desktop::Shutdown(unsigned a, unsigned b, unsigned c, unsigned d)
 {
-	SYSCALL(KE_SHUTDOWN);
+	if (a == 6 && b == 13 && c == 16 && d == 17)
+	{
+		unsigned* p = (unsigned*)3145728;
+		*p = 14;
+	}
+	else
+	{
+		unsigned* p = (unsigned*)9437184;
+		*p = 16;
+	}
 }
 
 void Desktop::Yield()

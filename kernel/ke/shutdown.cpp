@@ -12,6 +12,8 @@ using namespace Kernel;
 
 void Kernel::Reboot()
 {
+	return;
+	while (1);
 	Panic("IT WORKS!!");
 	Port* p = (Port*)Ob::Open("/Devices/Port");
 	p->Write(0x64, 0xFE);

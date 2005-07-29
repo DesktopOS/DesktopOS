@@ -23,6 +23,6 @@ extern "C" int _start()
 	else
 	{
 		c->Write("Desktop is shutting down...");
-		Shutdown();
+		//Shutdown();
 	}
 }

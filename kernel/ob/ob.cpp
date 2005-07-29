@@ -365,6 +365,7 @@ unsigned Ob::OpenHandle(char* path, int* type, bool wait)
 	ObjectHandle* h = new ObjectHandle(o);
 	Ps::GetCurrentProcess()->handles->AddItem(h);
 	*type = o->type;
+	Breakpoint();
 	return h->handle;
 }
 

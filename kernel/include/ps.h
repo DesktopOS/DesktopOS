@@ -81,11 +81,12 @@ namespace Kernel
 		public:
 			ElfInfo();
 
-			unsigned filler;
 			unsigned base;
 			unsigned* got;
+			char* jumpRelocation;
 			LinkedList* library;
 			unsigned number;
+			unsigned pltRelocationSize;
 			char* relocation;
 			unsigned relocationSize;
 			void* resolve;
@@ -182,7 +183,7 @@ namespace Kernel
 		Status Terminate();
 
 		char args[256];
-		Ps::ElfInfo elfInfo;
+		Ps::ElfInfo* elfInfo;
 		Object* file;
 		LinkedList* handles;
 		unsigned char* imageContent;

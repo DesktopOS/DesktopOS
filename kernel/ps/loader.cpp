@@ -21,8 +21,8 @@ ElfInfo::ElfInfo()
 
 Status Ps::LoadLibrary(char* name, ExecutableType type)
 {
-	//Object* c = Ob::Open("/Devices/Console");
-	//char debug[256];
+	Object* c = Ob::Open("/Devices/Console");
+	char* debug = new char[256];
 
 	unsigned offset;
 	Queue libs;
@@ -33,15 +33,17 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	ElfInfo* elfInfo;
 	if (type == PROGRAM)
 	{
-		elfInfo = &psCurrentProcess->elfInfo;
+		psCurrentProcess->elfInfo = new ElfInfo();
+		elfInfo = psCurrentProcess->elfInfo;
 		elfInfo->library = new LinkedList();
 		elfInfo->resolve = 0;
+		elfInfo->number = 0;
 	}
 	else
 	{
-		ElfInfo* elfInfo = new ElfInfo();
+		elfInfo = new ElfInfo();
 		elfInfo->number = psNextElf++;
-		psCurrentProcess->elfInfo.library->AddItem(elfInfo);
+		psCurrentProcess->elfInfo->library->AddItem(elfInfo);
 	}
 	unsigned base = 0;
 
@@ -76,17 +78,17 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 				if (dyn->type == 1)	// NEEDED
 					libs.Enqueue(new GenericItem(dyn->ptr));
 				if (dyn->type == 2) // PLTRELSZ
-					elfInfo->relocationSize = (unsigned)dyn->ptr + base;
+					elfInfo->pltRelocationSize = (unsigned)dyn->ptr;
 				if (dyn->type == 3) // PLTGOT
 				{	
 					elfInfo->got = (unsigned*)(dyn->ptr + base);
-					if (!psCurrentProcess->elfInfo.resolve)
+					if (!psCurrentProcess->elfInfo->resolve)
 					{
-						psCurrentProcess->elfInfo.resolve = Memory::AllocateVirtualMemory(4096);
-						Memory::Copy((void*)user_resolve_symbol, psCurrentProcess->elfInfo.resolve, 4096);
+						psCurrentProcess->elfInfo->resolve = Memory::AllocateVirtualMemory(4096);
+						Memory::Copy((void*)user_resolve_symbol, psCurrentProcess->elfInfo->resolve, 4096);
 					}
 					*(elfInfo->got+1) = elfInfo->number;
-					*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo.resolve;
+					*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo->resolve;
 				}
 				if (dyn->type == 5)	// STRTAB
 					elfInfo->string = (char*)dyn->ptr + base;
@@ -95,11 +97,37 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 				if (dyn->type == 17) // REL
 					elfInfo->relocation = (char*)dyn->ptr + base;
 				if (dyn->type == 18) // RELSZ
-					elfInfo->relocationSize = (unsigned)dyn->ptr + base;
+					elfInfo->relocationSize = (unsigned)dyn->ptr;
 				if (dyn->type == 23) // JMPREL
-					elfInfo->relocation = (char*)dyn->ptr + base;
+					elfInfo->jumpRelocation = (char*)dyn->ptr + base;
 				offset += 8;
 			}
+			
+			if (elfInfo->relocation)
+			{
+				ElfRelocation* rel;
+				ElfSymbol* sym;
+				for (char* i = elfInfo->relocation; i < elfInfo->relocation + elfInfo->relocationSize; i += 8)
+				{
+					rel = (ElfRelocation*)i;
+					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
+					unsigned* gotEntry = (unsigned*)(rel->offset + base);
+					*gotEntry = sym->value + base;
+				}
+			}
+			
+			/*if (elfInfo->jumpRelocation && type == LIBRARY)
+			{
+				ElfRelocation* rel;
+				ElfSymbol* sym;
+				for (char* i = elfInfo->jumpRelocation; i < elfInfo->jumpRelocation + elfInfo->pltRelocationSize; i += 8)
+				{
+					rel = (ElfRelocation*)i;
+					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
+					unsigned* gotEntry = (unsigned*)(rel->offset + base);
+					*gotEntry = sym->value + base;
+				}
+			}*/
 			
 			while (!libs.IsEmpty())
 			{
@@ -139,34 +167,65 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	}
 
 	elfInfo->base = base;
+
 	return OK;
 }
 
 void* Ps::ResolveSymbol(unsigned library, unsigned index)
 {
-	ElfRelocation* rel = (ElfRelocation*)(psCurrentProcess->elfInfo.relocation + index * 8);
-	ElfSymbol* sym = (ElfSymbol*)(psCurrentProcess->elfInfo.symbol + (rel->info >> 8) * 16);
-	char name[256];
-	Runtime::CopyString(name, psCurrentProcess->elfInfo.string + sym->name);
+	//Panic("RESOLVE", index);
+	Object* c = Ob::Open("/Devices/Console");
+	char* debug = new char[256];
+	
+	Runtime::ToString(library, debug);
+	c->Write(debug);
+	c->Write("\n");
+	Runtime::ToString(index, debug);
+	c->Write(debug);
+	c->Write("\n");
 
 	ElfInfo* lib;
+	ElfInfo* elfInfo;
+	if (library)
+	{
+		psCurrentProcess->elfInfo->library->Reset();
+		while (lib = (ElfInfo*)(psCurrentProcess->elfInfo->library->CurrentItem()))
+		{
+			if (lib->number == library)
+			{
+				elfInfo = lib;
+				break;
+			}
+			psCurrentProcess->elfInfo->library->Next();
+		}
+		Crash(psCurrentProcess, "Library not found", library);
+	}
+	else
+		elfInfo = psCurrentProcess->elfInfo;
+
+	ElfRelocation* rel = (ElfRelocation*)(elfInfo->jumpRelocation + index/8 * 8);
+	ElfSymbol* sym = (ElfSymbol*)(elfInfo->symbol + (rel->info >> 8) * 16);
+	char* name = new char[256];
+	Runtime::CopyString(name, elfInfo->string + sym->name);
+
 	unsigned offset;
-	psCurrentProcess->elfInfo.library->Reset();
-	while (lib = (ElfInfo*)psCurrentProcess->elfInfo.library->CurrentItem())
+	psCurrentProcess->elfInfo->library->Reset();
+	while (lib = (ElfInfo*)(psCurrentProcess->elfInfo->library->CurrentItem()))
 	{
 		for (char* i=lib->symbol; i<lib->string; i += 16)
 		{
 			sym = (ElfSymbol*)i;
-			//if (sym->info >> 4 == 1)
+			if (sym->info >> 4 == 1)
 			{
 				if (Runtime::CompareString(name, lib->string + sym->name))
 				{
-					*(psCurrentProcess->elfInfo.got+index+3) = lib->base + sym->value;
+					//Panic("GOT", (unsigned)(elfInfo->got + 3));
+					*(elfInfo->got + index/8 + 3) = lib->base + sym->value;
 					return (void*)(lib->base + sym->value);
 				}
 			}
 		}
-		psCurrentProcess->elfInfo.library->Next();
+		psCurrentProcess->elfInfo->library->Next();
 	}
 	Crash(psCurrentProcess, "Library function not found", index);
 }

@@ -4,6 +4,7 @@ user_resolve_symbol:
 	mov eax, 44
 	mov ebx, esp
 	int 80
+	add esp, 8
 	jmp eax
 
 [global read_cr0]
