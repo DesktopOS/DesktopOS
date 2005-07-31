@@ -12,6 +12,8 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
+	GetError();
+	while (1);
 	Object* c = Open("/Devices/Console");
 	c->Write("DLL test\n\n");
 	while (1);

@@ -34,12 +34,27 @@ void Desktop::ConcatenateString(char* str1, char* str2)
 	str1[i] = 0;
 }
 
+void Desktop::Copy(void* src, void* dest, unsigned size)
+{
+	unsigned char* d = (unsigned char*)dest;
+	unsigned char* s = (unsigned char*)src;
+	for (unsigned i=0; i<size; i++)
+		d[i] = s[i];
+}
+
 void Desktop::CopyString(char* dest, char* src)
 {
 	int i = 0;
 	while (src[i])
 		dest[i] = src[i++];
 	dest[i] = 0;
+}
+
+void Desktop::FillBuffer(void* src, unsigned char c, unsigned size)
+{
+	unsigned char* b = (unsigned char*)src;
+	for (unsigned i=0; i<size; i++)
+		b[i] = c;
 }
 
 void Desktop::PadString(char* src, char* dest, unsigned padding)

@@ -66,6 +66,7 @@ namespace Kernel
 			void* Allocate(unsigned long size, bool align = false);
 			void Free(void*);
 			void Copy(void* src, void* dest, unsigned size);
+			void FillBuffer(void* buffer, unsigned char c, unsigned size);
 			void* VirtualToPhysical(void* address);
 		}
 	}

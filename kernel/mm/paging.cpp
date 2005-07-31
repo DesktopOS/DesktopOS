@@ -275,6 +275,13 @@ void Kernel::Memory::Copy(void* src, void* dest, unsigned size)
 		d[i] = s[i];
 }
 
+void Kernel::Memory::FillBuffer(void* src, unsigned char c, unsigned size)
+{
+	unsigned char* b = (unsigned char*)src;
+	for (unsigned i=0; i<size; i++)
+		b[i] = c;
+}
+
 MemoryRange::MemoryRange(int type, unsigned start, unsigned end)
 {
 	this->type = type;

@@ -136,18 +136,9 @@ Status Desktop::ChangeDirectory(char* path)
 		return OK;
 }
 
-Status Desktop::Shutdown(unsigned a, unsigned b, unsigned c, unsigned d)
+Status Desktop::Shutdown()
 {
-	if (a == 6 && b == 13 && c == 16 && d == 17)
-	{
-		unsigned* p = (unsigned*)3145728;
-		*p = 14;
-	}
-	else
-	{
-		unsigned* p = (unsigned*)9437184;
-		*p = 16;
-	}
+	SYSCALL(KE_SHUTDOWN);
 }
 
 void Desktop::Yield()

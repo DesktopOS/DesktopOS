@@ -105,8 +105,10 @@ namespace Desktop
 		Status ChangeDirectory(char* path);
 		bool CompareString(char* str1, char* str2);
 		void ConcatenateString(char* str1, char* str2);
+		void Copy(void* src, void* dest, unsigned size);
 		void CopyString(char* dest, char* src);
 		Status Delete(char* filename);
+		void FillBuffer(void* src, unsigned char c, unsigned size);
 		void GetArguments(char* args);
 		void GetCurrentDirectory(char* path);
 		Process* GetCurrentProcess();
@@ -116,7 +118,7 @@ namespace Desktop
 		Status LoadLibrary(char* name);
 		Object* Open(char* path, bool wait=true);
 		void PadString(char* src, char* dest, unsigned padding);
-		Status Shutdown(unsigned, unsigned, unsigned, unsigned);
+		Status Shutdown();
 		void Sleep(unsigned time);
 		unsigned StringLength(char* str);
 		int ToInteger(char* str);

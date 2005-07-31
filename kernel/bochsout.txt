@@ -28,7 +28,7 @@
 00000000000i[MEM0 ] rom at 0xf0000/65536 ('/usr/local/share/bochs/BIOS-bochs-latest')
 00000000000i[MEM0 ] rom at 0xc0000/32768 ('/usr/local/share/bochs/VGABIOS-lgpl-latest')
 00000000000i[CMOS ] Using local time for initial clock
-00000000000i[CMOS ] Setting initial clock to: Fri Jul 29 02:56:11 2005 (time0=1122620171)
+00000000000i[CMOS ] Setting initial clock to: Sat Jul 30 03:11:55 2005 (time0=1122707515)
 00000000000i[DMA  ] channel 4 used by cascade
 00000000000i[DMA  ] channel 2 used by Floppy Drive
 00000000000i[FDD  ] fd0: '../DesktopOS.img' ro=0, h=2,t=80,spt=18
@@ -71,7 +71,7 @@
 00001029335i[BIOS ] int13_harddisk: function 08, unmapped device for ELDL=80
 00001033977i[BIOS ] *** int 15h function AX=00C0, BX=0000 not yet supported!
 00003000000i[XGUI ] charmap update. Font Height is 16
-00003049293i[CPU  ] MOV_RdCd: read of CR4
-00003283007e[FDD  ] io_write: data rate select register unsupported
-00021889419i[KBD  ] reset-disable command received
-00021892617i[KBD  ] Switched to scancode set 2
+00003049295i[CPU  ] MOV_RdCd: read of CR4
+00003283009e[FDD  ] io_write: data rate select register unsupported
+00021889421i[KBD  ] reset-disable command received
+00021892619i[KBD  ] Switched to scancode set 2
