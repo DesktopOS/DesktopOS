@@ -205,6 +205,8 @@ Object* Ob::Open(char* path, bool wait)
 			if (wait)
 				obj->Wait();
 			delete buf;
+			/*if (obj->type == LINK)
+				return Open(((Link*)obj)->link);*/
 			return obj;
 		}
 	}
@@ -214,6 +216,8 @@ Object* Ob::Open(char* path, bool wait)
 		if (obj && wait)
 			obj->Wait();
 		delete buf;
+		/*if (obj->type == LINK)
+			return Open(((Link*)obj)->link);*/
 		return obj;
 	}
 	delete buf;

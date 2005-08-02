@@ -33,7 +33,7 @@ void Io::InitializeInterrupts()
 		AddInterrupt(i, &isr, Ring0);
 	}
 
-	Port* p = (Port*)Ob::Open("/Devices/Port");
+	Port* p = (Port*)Ob::Open("/System/Devices/Port");
 
     p->Write(0x20, 0x11);
     p->Wait();

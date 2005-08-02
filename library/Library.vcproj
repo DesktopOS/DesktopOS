@@ -148,10 +148,10 @@
 			Filter="h;hpp;hxx;hm;inl;inc;xsd"
 			UniqueIdentifier="{93995380-89BD-4b04-88EB-625FBE52EBFB}">
 			<File
-				RelativePath=".\desktop\const.h">
+				RelativePath=".\includes\const.h">
 			</File>
 			<File
-				RelativePath=".\desktop\desktop.h">
+				RelativePath=".\includes\desktop.h">
 			</File>
 		</Filter>
 	</Files>

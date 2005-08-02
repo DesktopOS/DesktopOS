@@ -16,11 +16,23 @@ extern "C" void free(void* p);
 unsigned param[8];
 unsigned retval;
 
+void* Desktop::Allocate(unsigned size)
+{
+	return malloc(size);
+}
+
 Status Desktop::Delete(char* filename)
 {
 	param[0] = (unsigned)filename;
 	SYSCALL(OB_DELETE);
 	return (Status)retval;
+}
+
+void Desktop::Debug(char* message, unsigned num)
+{
+	param[0] = (unsigned)message;
+	param[1] = num;
+	SYSCALL(DEBUG);
 }
 
 Status Desktop::GetError()
@@ -36,20 +48,10 @@ Object* Desktop::Open(char* path, bool wait)
 	unsigned handle;
 	param[0] = (unsigned)path;
 	param[1] = (unsigned)&type;
-	param[2] = (unsigned)wait;
-	/*if ((unsigned)path == 0)
-	{
-		unsigned* p = (unsigned*)3145729;
-		*p = 14;
-	}
-	else
-	{
-		unsigned* p = (unsigned*)9437185;
-		*p = 16;
-	}*/		
-		
+	param[2] = (unsigned)wait;		
 	SYSCALL(OB_OPEN);
 	handle = retval;
+
 	switch (type)
 	{
 	case DEVICE:

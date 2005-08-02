@@ -12,9 +12,9 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
-	Object* c = Open("/Devices/Console");
+	Object* c = Open("/System/Devices/Console");
 	c->Write(".\n\n");
-	new Process("/FileSystem/Desktop/CmdShell", 0, true);
+	new Process("/Floppy Disk/Desktop/CmdShell", 0, true);
 	if (GetError() != OK)
 	{
 		c->Write("Could not load shell: 'CmdShell'");
@@ -23,6 +23,6 @@ extern "C" int _start()
 	else
 	{
 		c->Write("Desktop is shutting down...");
-		//Shutdown();
+		Shutdown();
 	}
 }

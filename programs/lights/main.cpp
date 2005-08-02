@@ -14,7 +14,7 @@ void lights();
 
 extern "C" int _start()
 {
-	Device* c = (Device*)Open("/Devices/Console");
+	Device* c = (Device*)Open("/System/Devices/Console");
 	bool left = true, alt = false;
 	int count = 0;
 	while (1)

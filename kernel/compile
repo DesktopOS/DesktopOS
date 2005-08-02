@@ -9,29 +9,28 @@ nasm -f elf ../mm/mm.asm -o mm.o
 
 cd ..
 ld -melf_i386 -T link.ld -o Kernel obj/*.o
+ld -melf_i386 -T link.ld -shared -o libKernel.so obj/*.o
 sudo mount ../DesktopOS.img ../floppy -t vfat -o loop,umask=000
 cd ../library/desktop
-ccache gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I. -fPIC --version-script=desktop.map -o libDesktop.so
-ccache gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I. --version-script=desktop.map -o libDesktop.a
-cp libDesktop.so ../../floppy/Desktop/Library/Desktop
-ccache gcc -m32 -c *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I.
-ar r desktop.a *.o
+ccache gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../includes -fPIC -o ../libDesktop.so
+cp ../libDesktop.so ../../floppy/Desktop/Library/Desktop
+
+cd ../../drivers/null
+ccache gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../kernel/include -fPIC -L../../kernel -lKernel -o Null
+cp Null ../../floppy/Desktop/Drivers/
 
 cd ../../programs
 for FILE in cmdshell lights dir ver del view sleep info kill echo
 do
 cd $FILE
-ccache gcc -m32 *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o $FILE
+ccache gcc -m32 *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o $FILE
 cp $FILE ../../floppy/Desktop/
 cd ..
 done
 
 cd init
-ccache gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop ../../library/desktop/desktop.a -o Init
+ccache gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o Init
 cp Init ../../floppy/Desktop/System/
-cd ../test
-ccache gcc -m32 *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/desktop -L../../library/desktop -lDesktop -o test
-cp test ../../floppy/Desktop/
 cd ../../kernel
 cp Kernel ../floppy/Desktop/System/
 sudo umount ../floppy

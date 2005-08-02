@@ -24,7 +24,7 @@ ObjectHandle::ObjectHandle(Object* object)
 
 void Ps::Crash(Process* ps, char* message, unsigned param)
 {
-	Console* console = (Console*)Ob::Open("/Devices/Console");
+	Console* console = (Console*)Ob::Open("/System/Devices/Console");
 	console->SetColor(BrightWhite);
 	console->Write("\n****************************************\n");
 	console->Write("**  Exception in process ");

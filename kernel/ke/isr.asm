@@ -402,9 +402,9 @@ isr80:
  push edi
  push esi
  push ebp
- push edx
- push ecx
  push ebx
+ push ecx
+ push edx
  push eax
  mov ecx, 16
  mov ds, cx
@@ -416,7 +416,7 @@ isr80:
  cli
  add esp, 8
  pop ecx
- pop edx
+ pop ebx
  pop ebp
  pop esi
  pop edi

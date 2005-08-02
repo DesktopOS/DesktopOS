@@ -2,7 +2,7 @@
 [global user_resolve_symbol]
 user_resolve_symbol:
 	mov eax, 44
-	mov ebx, esp
+	mov edx, esp
 	int 80
 	add esp, 8
 	jmp eax

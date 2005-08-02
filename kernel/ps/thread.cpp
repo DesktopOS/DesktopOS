@@ -23,7 +23,7 @@ Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority pri
 	stack = 0;
 	this->priority = priority;
 	time = 0;
-	Runtime::CopyString(name, "/Processes/");
+	Runtime::CopyString(name, "/System/Processes/");
 	if (!ps)
 		ps = GetCurrentProcess();
 	Runtime::ConcatenateString(name, ps->name);

@@ -55,7 +55,7 @@ void Kernel::Ps::Sleep(unsigned time)
 	char name[64];
 	char buf[32];
 	Timer* timer;
-	Runtime::CopyString(name, "/Timers/Thread ");
+	Runtime::CopyString(name, "/System/Timers/Thread ");
 	Runtime::ToString(GetCurrentThread()->GetID(), buf);
 	Runtime::ConcatenateString(name, buf);
 

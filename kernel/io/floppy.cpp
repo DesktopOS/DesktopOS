@@ -24,7 +24,7 @@ void FloppyDone()
 Floppy::Floppy(char* name)
 : Device(name)
 {
-	p = (Port*)Ob::Open("/Devices/Port");
+	p = (Port*)Ob::Open("/System/Devices/Port");
 	dma = (void*)0xC0010000;
 	new Thread(&TimerHandler);
 	Reset();

@@ -55,6 +55,14 @@ namespace Kernel
 		ObjectType type;
 		bool wait;
 	};
+
+	class Link : public Object
+	{
+	public:
+		Link(char* name, char* link);
+
+		char link[256];
+	};
 	
 	class ObjectIterator
 	{

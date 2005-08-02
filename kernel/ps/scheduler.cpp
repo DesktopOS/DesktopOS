@@ -22,8 +22,8 @@ TSS* tss;
 
 unsigned TimerHandler(unsigned stack)
 {
-	static TreeIterator* timers = new TreeIterator(Ob::Open("/Timers"));
-	static TreeIterator* timerTasks = new TreeIterator(Ob::Open("/Processes"));
+	static TreeIterator* timers = new TreeIterator(Ob::Open("/System/Timers"));
+	static TreeIterator* timerTasks = new TreeIterator(Ob::Open("/System/Processes"));
 	static TreeIterator* timerThreads = new TreeIterator(0);
 	Thread* thread = 0;
 	Process* process = 0;
@@ -180,7 +180,7 @@ void Ps::Yield()
 
 void Ps::RemoveThreadWaitForObject(Object* obj)
 {
-	TreeIterator* processes = new TreeIterator(Ob::Open("/Processes"));
+	TreeIterator* processes = new TreeIterator(Ob::Open("/System/Processes"));
 	TreeIterator* threads = new TreeIterator(0);
 	Process* p;
 	Thread* t;

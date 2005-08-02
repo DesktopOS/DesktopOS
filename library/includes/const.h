@@ -36,6 +36,7 @@ namespace Desktop
 
 	enum SysCall
 	{
+		DEBUG = 0,
 		OB_OPEN = 1,
 		MM_ALLOCATEVIRTUALPAGE = 2,
 		OBJECT_WRITE = 3,
@@ -89,7 +90,8 @@ namespace Desktop
 		THREAD = 3,
 		TIMER = 4,
 		PROCESS = 5,
-		FILE = 6
+		DRIVER = 6,
+		LINK = 7
 	};
 
 	enum Color

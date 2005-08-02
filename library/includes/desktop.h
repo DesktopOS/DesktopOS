@@ -12,7 +12,7 @@
 
 #include <const.h>
 typedef unsigned size_t;
-#define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%ebx; int $80; mov %%eax, %0":"=m"(retval):"r"(a),"r"(param):"eax","ebx");
+#define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%edx; int $80; mov %%eax, %0":"=m"(retval):"r"(a),"r"(param):"eax","edx");
 
 void* operator new(size_t size);
 void* operator new[](size_t size);
@@ -101,12 +101,14 @@ namespace Desktop
 
 	extern "C"
 	{
+		void* Allocate(unsigned size);
 		unsigned* AllocateVirtualMemory(unsigned size = 0, unsigned base = 0, Access rw = ReadWrite);
 		Status ChangeDirectory(char* path);
 		bool CompareString(char* str1, char* str2);
 		void ConcatenateString(char* str1, char* str2);
 		void Copy(void* src, void* dest, unsigned size);
 		void CopyString(char* dest, char* src);
+		void Debug(char* message, unsigned num = 0);
 		Status Delete(char* filename);
 		void FillBuffer(void* src, unsigned char c, unsigned size);
 		void GetArguments(char* args);

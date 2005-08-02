@@ -12,7 +12,7 @@ using namespace Kernel;
 
 void Console::SetCursorPosition(unsigned short x, unsigned short y)
 {
-	Port* p = (Port*)Ob::Open("/Devices/Port");
+	Port* p = (Port*)Ob::Open("/System/Devices/Port");
 	this->x = x;
 	this->y = y;
 	unsigned char first = (y * 80 + x) >> 8;

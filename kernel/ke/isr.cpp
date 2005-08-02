@@ -88,7 +88,7 @@ extern "C" void isr_coprocessor_error()
 
 extern "C" void isr_keyboard()
 {
-	static Port* p = (Port*)Ob::Open("/Devices/Port");
+	static Port* p = (Port*)Ob::Open("/System/Devices/Port");
 	p->Read(0x60);
 	Reboot();
 }

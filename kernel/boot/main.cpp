@@ -40,19 +40,21 @@ int main(Multiboot* info)
 
 	// Set up the object manager, and create a few initial directories. 
 	Ob::Initialize();
-	new Object("/Timers");
-	new Object("/Processes");
-	new Object("/Devices");
+	new Object("/System");
+	new Object("/System/Drivers");
+	new Object("/System/Timers");
+	new Object("/System/Processes");
+	new Object("/System/Devices");
 
 	// Set the timer to fire once every 10 ms. This will be used for timers, as
 	// well as for multitasking.
-	Port* p = new Port("/Devices/Port");
+	Port* p = new Port("/System/Devices/Port");
 	p->Write(0x43, 0x36);
 	p->Write(0x40, 11931 & 0xFF);
 	p->Write(0x40, 11931 >> 8);
 	
 	// Setting up initial console
-	Console* console = new Console("/Devices/Console");
+	Console* console = new Console("/System/Devices/Console");
 	console->Write("Desktop Operating System\n");
 	console->Write("Copyright (C) 2003-2005 Andrew Harper\n");
 	console->Write("Version 1.0 Alpha\n\n");

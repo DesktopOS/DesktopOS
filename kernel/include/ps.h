@@ -102,6 +102,20 @@ namespace Kernel
 
 		typedef struct
 		{
+			unsigned name;
+			unsigned type;
+			unsigned flags;
+			unsigned addr;
+			unsigned offset;
+			unsigned size;
+			unsigned link;
+			unsigned info;
+			unsigned addralign;
+			unsigned entsize;
+		} ElfSection;
+
+		typedef struct
+		{
 			unsigned type;
 			unsigned offset;
 			unsigned virt_adr;

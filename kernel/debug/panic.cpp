@@ -13,10 +13,21 @@
 #include <rtl.h>
 using namespace Kernel;
 
+void Kernel::Debug(char* message, unsigned num)
+{
+	Object* c = Ob::Open("/System/Devices/Console");
+	c->Write(message);
+	c->Write("  ");
+	char buf[32];
+	Runtime::ToString(num, buf, 16);
+	c->Write(buf);
+	c->Write("\n");
+}
+
 void Kernel::Panic(char* message, unsigned param)
 {
 	Io::DisableInterrupts();
-	Console* console = (Console*)Ob::Open("/Devices/Console");
+	Console* console = (Console*)Ob::Open("/System/Devices/Console");
 	console->SetColor(BrightWhite);
 	console->SetBackgroundColor(Blue);
 	console->ClearScreen();

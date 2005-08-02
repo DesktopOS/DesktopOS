@@ -21,7 +21,7 @@ bool Keyboard::shift;
 
 void Keyboard::InitializeDriver()
 {
-	new Keyboard("/Devices/Keyboard");
+	new Keyboard("/System/Devices/Keyboard");
 }
 
 Keyboard::Keyboard(char* name)
@@ -33,8 +33,8 @@ Keyboard::Keyboard(char* name)
 	num = false;
 	scrl = false;
 	shift = false;
-	port = (Port*)Ob::Open("/Devices/Port");
-	console = (Device*)Ob::Open("/Devices/Console");
+	port = (Port*)Ob::Open("/System/Devices/Port");
+	console = (Device*)Ob::Open("/System/Devices/Console");
 	while (ReadPort() != -1);
 	if (WritePortAndWait(0xF5) != 0)
 		return;

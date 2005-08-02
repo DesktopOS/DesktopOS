@@ -188,9 +188,6 @@
 				RelativePath=".\sleep\sleep.cpp">
 			</File>
 			<File
-				RelativePath=".\test\test.cpp">
-			</File>
-			<File
 				RelativePath=".\view\view.cpp">
 			</File>
 		</Filter>

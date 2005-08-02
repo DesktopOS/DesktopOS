@@ -12,7 +12,7 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
-	Object* c = Open("/Devices/Console");
+	Object* c = Open("/System/Devices/Console");
 	c->Write("Desktop Operating System\n");
 	c->Write("Version 1.0 Alpha\n");
 	c->Write("Copyright (C)2003-2005 Andrew Harper\n\n");

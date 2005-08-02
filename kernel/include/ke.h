@@ -88,6 +88,7 @@ namespace Kernel
 	} Registers;
 
 	void Breakpoint();
+	void Debug(char* message, unsigned num);
 	void IdleLoop();
 	void Reboot();
 	void GetRegisters(Registers*);

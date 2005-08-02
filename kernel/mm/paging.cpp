@@ -92,7 +92,7 @@ unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
 {
 	if (!pages)
 		return 0;
-	/*Object* c = Ob::Open("/Devices/Console");
+	/*Object* c = Ob::Open("/System/Devices/Console");
 	char b[32];
 	Runtime::ToString(pages, b);
 	c->Write(b);*/
@@ -127,7 +127,7 @@ unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
  */
 unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBase, Access rw)
 {
-	/*Object* c = Ob::Open("/Devices/Console");
+	/*Object* c = Ob::Open("/System/Devices/Console");
 	char b[32];
 	Runtime::ToString(oldSize, b);
 	c->Write(b);*/
@@ -219,6 +219,9 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 		mmap->AddItem(new MemoryRange(0, base + size, mem->end));
 
 	__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
+	
+	for (unsigned* zero = (unsigned*)base; (unsigned)zero < base + size; zero++)
+		*zero = 0;
 	return (unsigned*)base;
 }
 

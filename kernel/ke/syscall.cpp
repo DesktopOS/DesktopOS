@@ -11,7 +11,7 @@
 using namespace Kernel;
 
 void* keSyscall[] = {
-		0,
+		(void*)Debug,
 		(void*)Ob::OpenHandle,
 		(void*)Memory::AllocateVirtualMemory,
 		(void*)Ob::Write,

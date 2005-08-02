@@ -12,7 +12,7 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
-	Object* c = Open("/Devices/Console");
+	Object* c = Open("/System/Devices/Console");
 	char buf[256];
 	char buf2[256];
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
@@ -23,7 +23,7 @@ extern "C" int _start()
 		c->Write("Usage: del filename\n\n");
 	else
 	{
-		Object* keyb = Open("/Devices/Keyboard");
+		Object* keyb = Open("/System/Devices/Keyboard");
 		keyb->Read(buf2);
 		if (CompareString(buf2, "Y") || CompareString(buf2, "y"))
 		{

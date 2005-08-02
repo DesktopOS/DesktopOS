@@ -89,6 +89,12 @@ namespace Kernel
 		virtual Status Control(int, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 	};
 
+	class Driver : public Object
+	{
+	public:
+		Driver(char* name);
+	};
+
 	class Port : public Device
 	{
 	public:

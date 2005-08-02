@@ -30,7 +30,7 @@ Process::Process(char* path, char* args, bool wait, Priority priority)
 		this->args[0] = 0;
 	this->wait = true;
 	Runtime::CopyString(image, path);
-	Runtime::CopyString(name, "/Processes/Temporary");
+	Runtime::CopyString(name, "/System/Processes/Temporary");
 	SetError(Create());
 	if (GetError() != OK)
 		return;
@@ -63,7 +63,7 @@ Status Process::Create()
 		if (!file)
 			return FILE_NOT_FOUND;
 		parentProcess = GetCurrentProcess();
-		Runtime::CopyString(currentDir, "/FileSystem/Desktop");
+		Runtime::CopyString(currentDir, "/Floppy Disk/Desktop");
 		file->GetName(processName);
 		imageContent = (unsigned char*)Memory::Allocate(file->GetSize());
 		file->Read(imageContent);

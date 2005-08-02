@@ -21,7 +21,7 @@ ElfInfo::ElfInfo()
 
 Status Ps::LoadLibrary(char* name, ExecutableType type)
 {
-	Object* c = Ob::Open("/Devices/Console");
+	Object* c = Ob::Open("/System/Devices/Console");
 	char* debug = new char[256];
 
 	unsigned offset;
@@ -116,7 +116,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 				}
 			}
 			
-			/*if (elfInfo->jumpRelocation && type == LIBRARY)
+			if (elfInfo->jumpRelocation && type == LIBRARY)
 			{
 				ElfRelocation* rel;
 				ElfSymbol* sym;
@@ -127,12 +127,12 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 					unsigned* gotEntry = (unsigned*)(rel->offset + base);
 					*gotEntry = sym->value + base;
 				}
-			}*/
+			}
 			
 			while (!libs.IsEmpty())
 			{
 				lib = (GenericItem*)libs.Dequeue();
-				Runtime::CopyString(loadPath, "/FileSystem/Desktop/Library/");
+				Runtime::CopyString(loadPath, "/Floppy Disk/Desktop/Library/");
 				Runtime::ConcatenateString(loadPath, elfInfo->string + lib->value + 3);
 				loadPath[Runtime::StringLength(loadPath)-3] = 0;
 				if (LoadLibrary(loadPath) != OK)
@@ -174,7 +174,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 void* Ps::ResolveSymbol(unsigned library, unsigned index)
 {
 	//Panic("RESOLVE", index);
-	Object* c = Ob::Open("/Devices/Console");
+	/*Object* c = Ob::Open("/System/Devices/Console");
 	char* debug = new char[256];
 	
 	Runtime::ToString(library, debug);
@@ -182,7 +182,7 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 	c->Write("\n");
 	Runtime::ToString(index, debug);
 	c->Write(debug);
-	c->Write("\n");
+	c->Write("\n");*/
 
 	ElfInfo* lib;
 	ElfInfo* elfInfo;
@@ -219,7 +219,6 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 			{
 				if (Runtime::CompareString(name, lib->string + sym->name))
 				{
-					//Panic("GOT", (unsigned)(elfInfo->got + 3));
 					*(elfInfo->got + index/8 + 3) = lib->base + sym->value;
 					return (void*)(lib->base + sym->value);
 				}

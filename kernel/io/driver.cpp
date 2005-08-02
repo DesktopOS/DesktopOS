@@ -7,32 +7,116 @@
 * Desktop Core Component
 ****************************************/
 
-#include <io.h>
-#include <ob.h>
-#include <const.h>
+#include <kernel.h>
 using namespace Kernel;
+using namespace Kernel::Ps;
 
-Device::Device(char* name)
-: Object(name)
-{
-	type = DEVICE;
-}
+unsigned char* psKernel;
+unsigned char* psKernelSymtab;
+char* psKernelStrtab;
+unsigned psKernelSize;
 
-Status Device::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+Driver::Driver(char* name)
+: Object()
 {
-	return NOT_IMPLEMENTED;
-}
+	Object* file = Ob::Open(name);
+	unsigned char* img = new unsigned char[file->GetSize()];
+	file->Read(img);
+    type = DRIVER;
+	Runtime::CopyString(name, "/System/Drivers/");
+	Runtime::ConcatenateString(name, file->name);
+	Create();
 
-Status Io::Control(unsigned handle, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
-{
-	Device* device;
-	if ((device = (Device*)Ob::GetObjectFromHandle(handle)) && device->type == DEVICE)
-		return device->Control(code, param1, param2, param3, param4);
-	else
-		return INVALID_HANDLE;
-}
+	ElfHeader* elf = (ElfHeader*)img;
+	ElfSegment* seg;
+	ElfDynamic* dyn;
+	ElfSymbol* sym;
+	ElfInfo* elfInfo = new ElfInfo();
 
-Status Io::AddDriver(void(*address)())
-{
-	address();
+	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
+		return;
+	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || elf->machine != 3 || elf->ver_2 != 1)
+		return;
+
+	unsigned base = (unsigned)Memory::Allocate(file->GetSize(), true);
+
+    for (int i = 0; i < elf->num_phs; i++)
+    {
+        seg = (ElfSegment*)(img + elf->phtab_offset + elf->phtab_ent_size * i);
+        if (seg->type == 2)			// DYNAMIC
+		{
+			unsigned offset = seg->offset;
+			while (dyn = (ElfDynamic*)(img + offset))
+			{
+				if (dyn->type == 0) // NULL
+					break;
+				if (dyn->type == 2) // PLTRELSZ
+					elfInfo->pltRelocationSize = (unsigned)dyn->ptr;
+				if (dyn->type == 3) // PLTGOT
+				{	
+					elfInfo->got = (unsigned*)(dyn->ptr + base);
+				}
+				if (dyn->type == 5)	// STRTAB
+					elfInfo->string = (char*)dyn->ptr + base;
+				if (dyn->type == 6) // SYMTAB
+					elfInfo->symbol = (char*)dyn->ptr + base;
+				if (dyn->type == 17) // REL
+					elfInfo->relocation = (char*)dyn->ptr + base;
+				if (dyn->type == 18) // RELSZ
+					elfInfo->relocationSize = (unsigned)dyn->ptr;
+				if (dyn->type == 23) // JMPREL
+					elfInfo->jumpRelocation = (char*)dyn->ptr + base;
+				offset += 8;
+			}
+		}
+		else if(seg->type == 1)		// LOAD
+		{
+			Memory::Copy((img + seg->offset), (void*)(base + seg->virt_adr), seg->disk_size);
+		}
+	}
+
+	if (elfInfo->jumpRelocation)
+	{
+		ElfRelocation* rel;
+		ElfSymbol* sym;
+		ElfSymbol* kSym;
+		for (char* i = elfInfo->jumpRelocation; i < elfInfo->jumpRelocation + elfInfo->pltRelocationSize; i += 8)
+		{
+			rel = (ElfRelocation*)i;
+			sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
+			unsigned* gotEntry = (unsigned*)(rel->offset + base);
+			if (sym->value)
+				*gotEntry = sym->value + base;
+			else
+			{
+				for (unsigned char* i=psKernelSymtab; i<psKernelSymtab + psKernelSize; i += 16)
+				{
+					kSym = (ElfSymbol*)i;
+					if (kSym->info >> 4 == 1)
+					{
+						if (Runtime::CompareString(elfInfo->string + sym->name, psKernelStrtab + kSym->name))
+						{
+							*gotEntry = kSym->value;
+							break;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for (char* i=elfInfo->symbol; i<elfInfo->string; i += 16)
+	{
+		sym = (ElfSymbol*)i;
+		if (sym->info >> 4 == 1)
+		{
+			if (Runtime::CompareString("InitializeDriver", elfInfo->string + sym->name))
+			{
+				void (*init)() = (void(*)())(base + sym->value);
+				Breakpoint();
+				init();
+				return;
+			}
+		}
+	}
 }

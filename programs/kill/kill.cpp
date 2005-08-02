@@ -12,7 +12,7 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
-	Object* c = Open("/Devices/Console");
+	Object* c = Open("/System/Devices/Console");
 	char buf[256];
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
 	ChangeDirectory(buf);	
@@ -23,7 +23,7 @@ extern "C" int _start()
 	else
 	{
 		char path[256];
-		CopyString(path, "/Processes/");
+		CopyString(path, "/System/Processes/");
 		ConcatenateString(path, buf);
 		Process* obj = (Process*)Open(path, false);
 		if (!obj)

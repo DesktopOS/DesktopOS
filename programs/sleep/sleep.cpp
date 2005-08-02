@@ -16,7 +16,7 @@ extern "C" int _start()
 	GetArguments(buf);
 	if (buf[0] == 0)
 	{
-		Object* c = Open("/Devices/Console");
+		Object* c = Open("/System/Devices/Console");
 		c->Write("Usage: sleep milliseconds\n\n");
 	}
 	else

@@ -12,7 +12,7 @@ using namespace Desktop;
 
 extern "C" int _start()
 {
-	Device* c = (Device*)Open("/Devices/Console");
+	Device* c = (Device*)Open("/System/Devices/Console");
 	char buf[256];
 	char buf2[256];
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
