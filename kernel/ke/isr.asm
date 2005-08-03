@@ -65,6 +65,7 @@
 [extern isr_hard_disk_drive]
 [extern isr_irq15]
 [extern isr_syscall]
+[extern keInterrupts]
 
 %macro pushall 0
 
@@ -263,13 +264,14 @@ irq0:
  out    0x20, al
  popall
 
-[extern KeyboardInterruptHandler]
 irq1:
  pushall
- call KeyboardInterruptHandler
+ mov	eax, keInterrupts + 132
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
  popall
  
 irq2:

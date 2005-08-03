@@ -152,6 +152,9 @@
 				RelativePath=".\io\keyboard.cpp">
 			</File>
 			<File
+				RelativePath=".\ob\link.cpp">
+			</File>
+			<File
 				RelativePath=".\rtl\list.cpp">
 			</File>
 			<File

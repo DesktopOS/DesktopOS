@@ -46,8 +46,9 @@ void Kernel::SystemInit()
 	}
 	console->Write(".");
 
-	Io::AddDriver(&Keyboard::InitializeDriver);
-	new Driver("/Floppy Disk/Desktop/Drivers/Null");
+	Io::AddInterrupt(33, &irq1);
+
+	new Driver("/Floppy Disk/Desktop/Drivers/Keyboard");
 	new Process("/Floppy Disk/Desktop/System/Init");
 	if (Ps::GetError() != OK)
 		console->Write("\n\nCould not load 'Init'. System halted.");

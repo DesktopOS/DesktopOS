@@ -15,6 +15,7 @@ using namespace Kernel::Io;
 
 InterruptRequest request[256];
 InterruptTable table;
+unsigned keInterrupts[257];
 
 void Io::LoadInterruptTable()
 {
@@ -76,4 +77,9 @@ void Io::EnableInterrupts()
 void Io::DisableInterrupts()
 {
 	asm("cli");
+}
+
+void Io::RegisterInterrupt(int number, void (*handler)())
+{
+	keInterrupts[number] = (unsigned)handler;
 }

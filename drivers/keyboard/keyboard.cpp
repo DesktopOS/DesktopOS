@@ -10,31 +10,90 @@
 #include <kernel.h>
 using namespace Kernel;
 
-Queue* Keyboard::queue;
-Port* Keyboard::port;
-Device* Keyboard::console;
-bool Keyboard::caps;
-bool Keyboard::escaped;
-bool Keyboard::num;
-bool Keyboard::scrl;
-bool Keyboard::shift;
+#define	RAW3_LEFT_CTRL		0x11
+#define	RAW3_LEFT_SHIFT		0x12
+#define	RAW3_CAPS_LOCK		0x14
+#define	RAW3_LEFT_ALT		0x19
+#define	RAW3_RIGHT_ALT		0x39
+#define	RAW3_RIGHT_CTRL		0x58
+#define	RAW3_RIGHT_SHIFT	0x59
+#define	RAW3_SCROLL_LOCK	0x5F
+#define	RAW3_NUM_LOCK		0x76
+#define	RAW3_DEL		0x64
+#define	KEY_F1		0x80
+#define	KEY_F2		(KEY_F1 + 1)
+#define	KEY_F3		(KEY_F2 + 1)
+#define	KEY_F4		(KEY_F3 + 1)
+#define	KEY_F5		(KEY_F4 + 1)
+#define	KEY_F6		(KEY_F5 + 1)
+#define	KEY_F7		(KEY_F6 + 1)
+#define	KEY_F8		(KEY_F7 + 1)
+#define	KEY_F9		(KEY_F8 + 1)
+#define	KEY_F10		(KEY_F9 + 1)
+#define	KEY_F11		(KEY_F10 + 1)
+#define	KEY_F12		(KEY_F11 + 1)
+/* cursor keys */
+#define	KEY_INS		0x90
+#define	KEY_DEL		(KEY_INS + 1)
+#define	KEY_HOME	(KEY_DEL + 1)
+#define	KEY_END		(KEY_HOME + 1)
+#define	KEY_PGUP	(KEY_END + 1)
+#define	KEY_PGDN	(KEY_PGUP + 1)
+#define	KEY_LFT		(KEY_PGDN + 1)
+#define	KEY_UP		(KEY_LFT + 1)
+#define	KEY_DN		(KEY_UP + 1)
+#define	KEY_RT		(KEY_DN + 1)
+/* print screen/sys rq and pause/break */
+#define	KEY_PRNT	(KEY_RT + 1)
+#define	KEY_PAUSE	(KEY_PRNT + 1)
+/* these return a value but they could also act as additional meta keys */
+#define	KEY_LWIN	(KEY_PAUSE + 1)
+#define	KEY_RWIN	(KEY_LWIN + 1)
+#define	KEY_MENU	(KEY_RWIN + 1)
 
-void Keyboard::InitializeDriver()
+/* "meta bits"
+0x0100 is reserved for non-ASCII keys, so start with 0x200 */
+#define	KBD_META_ALT	0x0200	/* Alt is pressed */
+#define	KBD_META_CTRL	0x0400	/* Ctrl is pressed */
+#define	KBD_META_SHIFT	0x0800	/* Shift is pressed */
+#define	KBD_META_ANY	(KBD_META_ALT | KBD_META_CTRL | KBD_META_SHIFT)
+#define	KBD_META_CAPS	0x1000	/* CapsLock is on */
+#define	KBD_META_NUM	0x2000	/* NumLock is on */
+#define	KBD_META_SCRL	0x4000	/* ScrollLock is on */
+
+Device* console
+Device* port;
+Driver* drv;
+
+typedef struct
 {
-	new Keyboard("/System/Devices/Keyboard");
+	Queue* queue;
+	bool caps, escaped, num, scrl, shift;
+	Device* port;
+} KeyboardInfo;
+
+
+extern "C" void InitializeDriver(Driver* driver)
+{
+	console = Ob::Open("/System/Devices/Console");
+	port = Ob::Open("/System/Devices/Port");
+	drv = driver;
+	AddDevice();
 }
 
-Keyboard::Keyboard(char* name)
-: Device(name)
+extern "C" void AddDevice()
 {
-	queue = new Queue();
-	escaped = false;
-	caps = false;
-	num = false;
-	scrl = false;
-	shift = false;
-	port = (Port*)Ob::Open("/System/Devices/Port");
-	console = (Device*)Ob::Open("/System/Devices/Console");
+	Device2* dev = new Device2("/System/Devices/Keyboard", drv);
+	dev->extra = new KeyboardInfo;
+	KeyboardInfo* info = (KeyboardInfo*)dev->extra;
+
+	info->queue = new Queue();
+	info->escaped = false;
+	info->caps = false;
+	info->num = false;
+	info->scrl = false;
+	info->shift = false;
+	
 	while (ReadPort() != -1);
 	if (WritePortAndWait(0xF5) != 0)
 		return;
@@ -47,26 +106,29 @@ Keyboard::Keyboard(char* name)
 	if (WritePortAndWait(0xF4) != 0)
 		return;
 
-	Io::AddInterrupt(33, &irq1, Ring0);
+	Io::RegisterInterrupt(33, &KeyboardInterruptHandler);
 	SetLights(num, caps, scrl);
 }
 
 void KeyboardInterruptHandler()
 {
-	unsigned scancode = Kernel::Keyboard::port->Read(0x60);
-	scancode = Keyboard::ScancodeToChar(scancode);
+	KeyboardInfo* info = (KeyboardInfo*)device->extra;
+	unsigned scancode = port->Read(0x60);
+	scancode = ScancodeToChar(scancode);
 	if (scancode)
-		Kernel::Keyboard::queue->Enqueue(new GenericItem(scancode));
+		info->queue->Enqueue(new GenericItem(scancode));
 }
 
-Status Keyboard::Read(unsigned char* buffer, int start, int length)
+extern "C" Status Read(Object* device, unsigned char* buffer, int start, int length)
 {
+	KeyboardInfo* info = (KeyboardInfo*)device->extra;
 	char key;
 	int i=0;
+
 	while (true)
 	{
-		while (queue->IsEmpty());
-		key = ((GenericItem*)queue->Dequeue())->value;
+		while (info->queue->IsEmpty());
+		key = ((GenericItem*)info->queue->Dequeue())->value;
 		if (key > 31 && key < 127)
 		{
 			buffer[i++] = key;
@@ -89,7 +151,7 @@ Status Keyboard::Read(unsigned char* buffer, int start, int length)
 	}
 }
 
-void Keyboard::WritePort(unsigned adr, unsigned data)
+void WritePort(unsigned adr, unsigned data)
 {
 	unsigned long timeout;
 	unsigned stat;
@@ -105,7 +167,7 @@ void Keyboard::WritePort(unsigned adr, unsigned data)
 	port->Write(adr, data);
 }
 
-int Keyboard::ReadPort()
+int ReadPort()
 {
 	unsigned long timeout;
 	unsigned stat, data;
@@ -123,7 +185,7 @@ int Keyboard::ReadPort()
 	return -1;
 }
 
-int Keyboard::WritePortAndWait(unsigned val)
+int WritePortAndWait(unsigned val)
 {
 	int got;
 
@@ -134,8 +196,10 @@ int Keyboard::WritePortAndWait(unsigned val)
 	return 0;
 }
 
-int Keyboard::ScancodeToChar(unsigned code)
+int ScancodeToChar(unsigned code)
 {
+	KeyboardInfo* info = (KeyboardInfo*)device->extra;
+
 	static const unsigned char map[] =
 	{
 /* 00 */0,	0x1B,	'1',	'2',	'3',	'4',	'5',	'6',
@@ -177,9 +241,9 @@ int Keyboard::ScancodeToChar(unsigned code)
 /* 58 */KEY_F12
 	};
 
-	if (escaped)
+	if (info->escaped)
 	{
-		escaped = false;
+		info->escaped = false;
 		switch (code)
 		{
 		case 0x1c:
@@ -189,7 +253,7 @@ int Keyboard::ScancodeToChar(unsigned code)
 	}
 	else if (code == 0xe0)
 	{
-		escaped = true;
+		info->escaped = true;
 		return 0;
 	}
 	else
@@ -198,41 +262,41 @@ int Keyboard::ScancodeToChar(unsigned code)
 		{
 		case 0x2a:
 		case 0x36:
-			shift = true;
+			info->shift = true;
 			return 0;
 		case 0xaa:
 		case 0xb6:
-			shift = false;
+			info->shift = false;
 			return 0;
 		case 0x3a:
-			caps = !caps;
+			info->caps = !cinfo->aps;
 			SetLights(num, caps, scrl);
 			return 0;
 		case 0x45:
-			num = !num;
-			SetLights(num, caps, scrl);
+			info->num = !info->num;
+			SetLights(info->num, info->caps, info->scrl);
 			return 0;
 		case 0x46:
-			scrl = !scrl;
-			SetLights(num, caps, scrl);
+			info->scrl = !info->scrl;
+			SetLights(info->num, info->caps, info->scrl);
 			return 0;
 		}
 		if (code & 0x80)
 			return 0;
-		if (shift && !caps)
+		if (info->shift && !info->caps)
 			return shift_map[code];
-		if (!shift && !caps)
+		if (!info->shift && !info->caps)
 			return map[code];
 
 		char temp = map[code];
-		if (!shift && caps)
+		if (!info->shift && info->caps)
 		{
 			if (temp >= 'a' && temp <= 'z')
 				return shift_map[code];
 			else
 				return map[code];
 		}
-		if (shift && caps)
+		if (info->shift && info->caps)
 		{
 			if (temp >= 'a' && temp <= 'z')
 				return temp;
@@ -242,13 +306,13 @@ int Keyboard::ScancodeToChar(unsigned code)
 	}
 }
 
-void Keyboard::SetLights(bool num, bool caps, bool scrl)
+void SetLights(bool num, bool caps, bool scrl)
 {
 	WritePort(0x60, 0xED);
 	WritePort(0x60, scrl | (num * 2) | (caps * 4));
 }
 
-Status Keyboard::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+extern "C" Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
 	switch (code)
 	{

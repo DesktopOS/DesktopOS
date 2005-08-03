@@ -27,6 +27,8 @@ Driver::Driver(char* name)
 	Runtime::ConcatenateString(name, file->name);
 	Create();
 
+	read = 0;
+
 	ElfHeader* elf = (ElfHeader*)img;
 	ElfSegment* seg;
 	ElfDynamic* dyn;
@@ -112,11 +114,13 @@ Driver::Driver(char* name)
 		{
 			if (Runtime::CompareString("InitializeDriver", elfInfo->string + sym->name))
 			{
-				void (*init)() = (void(*)())(base + sym->value);
-				Breakpoint();
-				init();
-				return;
+				void (*init)(Driver*) = (void(*)(Driver*))(base + sym->value);
+				init(this);
 			}
+			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
+				read = (Status(*)(Object*, unsigned char*, int, int))(base + sym->value);
+			if (Runtime::CompareString("Control", elfInfo->string + sym->name))
+				control = (Status(*)(Object*, int, unsigned, unsigned, unsigned, unsigned))(base + sym->value);
 		}
 	}
 }

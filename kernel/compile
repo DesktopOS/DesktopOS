@@ -15,11 +15,16 @@ cd ../library/desktop
 ccache gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../includes -fPIC -o ../libDesktop.so
 cp ../libDesktop.so ../../floppy/Desktop/Library/Desktop
 
-cd ../../drivers/null
-ccache gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../kernel/include -fPIC -L../../kernel -lKernel -o Null
-cp Null ../../floppy/Desktop/Drivers/
+cd ../../drivers
+for FILE in keyboard
+do
+cd $FILE
+ccache gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../kernel/include -fPIC -L../../kernel -lKernel -o $FILE
+cp $FILE ../../floppy/Desktop/Drivers/
+cd ..
+done
 
-cd ../../programs
+cd ../programs
 for FILE in cmdshell lights dir ver del view sleep info kill echo
 do
 cd $FILE

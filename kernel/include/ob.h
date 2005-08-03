@@ -47,6 +47,7 @@ namespace Kernel
 		virtual Status Write(char*);
 	
 		LinkedList* attributes;
+		void* extra;
 		unsigned id;
 		char name[256];
 		Object* query;
