@@ -44,7 +44,7 @@ namespace Kernel
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(char*);
 		Status Wait();
-		virtual Status Write(char*);
+		virtual Status Write(char* buffer, int start = 0);
 	
 		LinkedList* attributes;
 		void* extra;

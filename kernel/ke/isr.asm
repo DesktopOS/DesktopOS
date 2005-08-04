@@ -32,6 +32,7 @@
 [global irq15]
 [global isr80]
 [global isr81]
+[global defaultIsr]
 [extern isr_divide_error]
 [extern isr_debug_exceptions]
 [extern isr_breakpoint]
@@ -49,21 +50,6 @@
 [extern isr_coprocessor_error]
 [extern ScheduleThread]
 [extern TimerHandler]
-[extern isr_keyboard]
-[extern isr_irq2]
-[extern isr_com2]
-[extern isr_com1]
-[extern isr_lpt2]
-[extern isr_floppy_disk_drive]
-[extern isr_lpt1]
-[extern isr_cmos_real_time_clock]
-[extern isr_irq9]
-[extern isr_irq10]
-[extern isr_irq11]
-[extern isr_mouse]
-[extern isr_numeric_coprocessor]
-[extern isr_hard_disk_drive]
-[extern isr_irq15]
 [extern isr_syscall]
 [extern keInterrupts]
 
@@ -92,6 +78,9 @@
 	iret
 
 %endmacro
+
+defaultIsr:
+ ret
 
 [global isr]
 isr:
@@ -276,56 +265,68 @@ irq1:
  
 irq2:
  pushall
- call isr_irq2
+ mov	eax, keInterrupts + 136
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
  popall
  
 irq3:
  pushall
- call isr_com2
+ mov	eax, keInterrupts + 140
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
  popall
  
 irq4:
  pushall
- call isr_com1
+ mov	eax, keInterrupts + 144
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
  popall
  
 irq5:
  pushall
- call isr_lpt2
+ mov	eax, keInterrupts + 148
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
  popall
 
-[extern FloppyDone]
 irq6:
  pushall
- call FloppyDone
+ mov	eax, keInterrupts + 152
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
  popall
  
 irq7:
  pushall
- call isr_lpt1
+ mov	eax, keInterrupts + 156
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
+ out    0xa0, al
  popall
  
 irq8:
  pushall
- call isr_cmos_real_time_clock
+ mov	eax, keInterrupts + 160
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
@@ -334,7 +335,8 @@ irq8:
  
 irq9:
  pushall
- call isr_irq9
+ mov	eax, keInterrupts + 164
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
@@ -343,7 +345,8 @@ irq9:
  
 irq10:
  pushall
- call isr_irq10
+ mov	eax, keInterrupts + 168
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
@@ -352,7 +355,8 @@ irq10:
  
 irq11:
  pushall
- call isr_irq11
+ mov	eax, keInterrupts + 172
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
@@ -361,7 +365,8 @@ irq11:
  
 irq12:
  pushall
- call isr_mouse
+ mov	eax, keInterrupts + 176
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
@@ -370,7 +375,8 @@ irq12:
  
 irq13:
  pushall
- call isr_numeric_coprocessor
+ mov	eax, keInterrupts + 180
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
@@ -379,7 +385,8 @@ irq13:
  
 irq14:
  pushall
- call isr_hard_disk_drive
+ mov	eax, keInterrupts + 184
+ call eax
  
  mov    eax, 0x20
  out    0x20, al
@@ -388,7 +395,8 @@ irq14:
  
 irq15:
  pushall
- call isr_irq15
+ mov	eax, keInterrupts + 188
+ call eax
  
  mov    eax, 0x20
  out    0x20, al

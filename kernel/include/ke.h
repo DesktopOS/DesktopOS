@@ -78,6 +78,13 @@ extern "C" void isr_irq15();
 extern "C" void isr_syscall();
 extern "C" unsigned SystemCall(int, unsigned*);
 
+extern "C"
+{
+	void KiSetupPanic();
+	void KiPanicWrite(char* message);
+	void KiPanicWriteCharacter(char character);
+}
+
 namespace Kernel
 {
 	typedef struct

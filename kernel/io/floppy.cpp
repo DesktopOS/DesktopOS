@@ -6,7 +6,7 @@
 * Floppy disk driver
 * Desktop Core Component
 ****************************************/
-
+/*
 #include <kernel.h>
 using namespace Kernel;
 
@@ -14,7 +14,6 @@ volatile bool ioDone;
 bool motor;
 int mtick;
 int tmout;
-Port* p;
 
 void FloppyDone()
 {
@@ -24,7 +23,6 @@ void FloppyDone()
 Floppy::Floppy(char* name)
 : Device(name)
 {
-	p = (Port*)Ob::Open("/System/Devices/Port");
 	dma = (void*)0xC0010000;
 	new Thread(&TimerHandler);
 	Reset();
@@ -43,7 +41,7 @@ void Floppy::TimerHandler()
 			--mtick;
 		else if (!mtick && motor)
 		{
-			p->Write(0x3f2, 0x0c);
+			IoWritePort(0x3f2, 0x0c);
 			motor = false;
 		}
 	}
@@ -54,9 +52,9 @@ void Floppy::Reset()
 	mtick = 0;
 	motor = false;
 	
-	p->Write(0x3f2,0);
-	p->Write(0x3f4,0);
-	p->Write(0x3f2,0x0c);
+	IoWritePort(0x3f2,0);
+	IoWritePort(0x3f4,0);
+	IoWritePort(0x3f2, 0x0c);
 	ioDone = true;
 	Wait(true);
 
@@ -74,7 +72,7 @@ bool Floppy::Wait(bool sense)
 	while (!ioDone && tmout);
    
 	statsz = 0;
-	while ((statsz < 7) && (p->Read(0x3f4) & (1<<4)))
+	while ((statsz < 7) && (IoReadPort(0x3f4) & (1<<4)))
 		status[statsz++] = Get();
 
 	if (sense)
@@ -87,7 +85,7 @@ bool Floppy::Wait(bool sense)
    
 	if (!tmout)
 	{
-		if (p->Read(0x3f7) & 0x80)
+		if (IoReadPort(0x3f7) & 0x80)
 			dchange = true;      
 		return false;
 	}
@@ -102,13 +100,13 @@ void Floppy::Send(int byte)
 	   
 	for (tmo=0; tmo<128; tmo++)
 	{
-		msr = p->Read(0x3f4);
+		msr = IoReadPort(0x3f4);
 		if ((msr & 0xc0) == 0x80)
 		{
-			p->Write(0x3f5, byte);
+			IoWritePort(0x3f5, byte);
 			return;
 		}
-		p->Read(0x80);
+		IoReadPort(0x80);
 	}
 }
 
@@ -119,10 +117,10 @@ int Floppy::Get()
 	   
 	for (tmo=0; tmo<128; tmo++)
 	{
-		msr = p->Read(0x3f4);
+		msr = IoReadPort(0x3f4);
 		if ((msr & 0xd0) == 0xd0)
-			return p->Read(0x3f5);
-		p->Read(0x80);
+			return IoReadPort(0x3f5);
+		IoReadPort(0x80);
 	}
 	return -1;
 }
@@ -152,7 +150,7 @@ void Floppy::MotorOn()
 	if (!motor)
 	{
 		mtick = -1;
-		p->Write(0x3f2, 0x1c);
+		IoWritePort(0x3f2, 0x1c);
 		Ps::Sleep(500);
 		motor = true;
 	}
@@ -194,7 +192,7 @@ bool Floppy::ReadWrite(int block, unsigned char* buffer, bool read)
 	   
 	for (tries=0; tries<3; tries++)
 	{
-		if (p->Read(0x3f7) & 0x80)
+		if (IoReadPort(0x3f7) & 0x80)
 		{
 			dchange = true;
 			Seek(1);
@@ -209,7 +207,7 @@ bool Floppy::ReadWrite(int block, unsigned char* buffer, bool read)
 			return false;
 		}
 	      
-		p->Write(0x3f7, 0);
+		IoWritePort(0x3f7, 0);
 	      
 		if (read)
 		{
@@ -270,14 +268,15 @@ void Floppy::DMAtransfer(int channel, long physaddr, int length, bool read)
 	length -= 1;
 
 	Io::DisableInterrupts();
-	p->Write(0x0a, channel | 4);
-	p->Write(0x0c, 0);
-	p->Write(0x0b, (read ? 0x48 : 0x44) + channel);
-	p->Write(dmainfo[channel].page, page);
-	p->Write(dmainfo[channel].offset, offset & 0xff);
-	p->Write(dmainfo[channel].offset, offset >> 8);
-	p->Write(dmainfo[channel].length, length & 0xff);
-	p->Write(dmainfo[channel].length, length >> 8);
-	p->Write(0x0a, channel);
+	IoWritePort(0x0a, channel | 4);
+	IoWritePort(0x0c, 0);
+	IoWritePort(0x0b, (read ? 0x48 : 0x44) + channel);
+	IoWritePort(dmainfo[channel].page, page);
+	IoWritePort(dmainfo[channel].offset, offset & 0xff);
+	IoWritePort(dmainfo[channel].offset, offset >> 8);
+	IoWritePort(dmainfo[channel].length, length & 0xff);
+	IoWritePort(dmainfo[channel].length, length >> 8);
+	IoWritePort(0x0a, channel);
 	Io::EnableInterrupts();
 }
+*/

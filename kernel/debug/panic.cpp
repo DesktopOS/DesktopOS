@@ -13,6 +13,9 @@
 #include <rtl.h>
 using namespace Kernel;
 
+unsigned short* keFrameBuffer;
+int keX, keY;
+
 void Kernel::Debug(char* message, unsigned num)
 {
 	Object* c = Ob::Open("/System/Devices/Console");
@@ -24,105 +27,157 @@ void Kernel::Debug(char* message, unsigned num)
 	c->Write("\n");
 }
 
-void Kernel::Panic(char* message, unsigned param)
+void KiPanicWrite(char* message)
+{
+	for (unsigned i = 0; ; i++)
+	{
+		if (message[i])
+			KiPanicWriteCharacter(message[i]);
+		else
+			return;
+	}
+}
+
+void KiPanicWriteCharacter(char chr)
+{
+	unsigned short* pChar;
+	
+	pChar = keFrameBuffer + (keY * 80 + keX);
+	switch (chr)
+	{
+		case '\n':
+			keX = 0;
+			keY++;
+			break;
+		case 8:
+			if (keX == 0)
+			{
+				if (keY > 0)
+				{
+					keY--;
+					keX = 79;
+					*(pChar-1) = ((unsigned char)' ' | 0x4f00);
+				}
+			}
+			else
+			{
+				keX--;
+				*(pChar-1) = ((unsigned char)' ' | 0x4f00);
+			}
+			break;
+		default:
+			keX++;
+			*pChar = ((unsigned char)chr | 0x4f00);
+	}
+	if (keX > 79)
+	{
+		keX = 0;
+		keY++;
+	}
+}
+
+void KiSetupPanic()
 {
 	Io::DisableInterrupts();
-	Console* console = (Console*)Ob::Open("/System/Devices/Console");
-	console->SetColor(BrightWhite);
-	console->SetBackgroundColor(Blue);
-	console->ClearScreen();
+	keFrameBuffer = (unsigned short*)0xc00b8000;
+	keX = 0;
+	keY = 0;
+	for (int i=0; i<2000; i++)
+		keFrameBuffer[i] = ' ' | 0x4000;
+}
+
+void Kernel::Panic(char* message, unsigned param)
+{
+	KiSetupPanic();
 	
-	console->Write("Kernel Panic: ");
-	console->Write(message);
+	KiPanicWrite("\n Desktop has encountered a problem. The computer has been halted to prevent\n any damage.\n\n   ");
+	KiPanicWrite(message);
 	char buf[32];
 	if (param)
 	{
 		Runtime::ToString(param, buf, 16, 8);
-		console->Write(" (");
-		console->Write(buf);
-		console->Write(")");
+		KiPanicWrite("\n   Error code: ");
+		KiPanicWrite(buf);
 	}
-	console->Write("\n");
 	Registers reg;
 	GetRegisters(&reg);
 	unsigned stack;
 
-	console->Write("\neax: ");
+	KiPanicWrite("\n\n\nRegisters:\n eax: ");
 	Runtime::ToString(reg.eax, buf, 16, 8);
-	console->Write(buf);
-	console->Write("      ebx: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("      ebx: ");
 	Runtime::ToString(reg.ebx, buf, 16, 8);
-	console->Write(buf);
-	console->Write("      ecx: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("      ecx: ");
 	Runtime::ToString(reg.ecx, buf, 16, 8);
-	console->Write(buf);
-	console->Write("      edx: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("      edx: ");
 	Runtime::ToString(reg.edx, buf, 16, 8);
-	console->Write(buf);
+	KiPanicWrite(buf);
 
-	console->Write("\nesi: ");
+	KiPanicWrite("\n esi: ");
 	Runtime::ToString(reg.esi, buf, 16, 8);
-	console->Write(buf);
-	console->Write("      edi: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("      edi: ");
 	Runtime::ToString(reg.edi, buf, 16, 8);
-	console->Write(buf);
-	console->Write("      esp: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("      esp: ");
 	Runtime::ToString(reg.esp, buf, 16, 8);
-	console->Write(buf);
-	console->Write("      ebp: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("      ebp: ");
 	Runtime::ToString(reg.ebp, buf, 16, 8);
-	console->Write(buf);
+	KiPanicWrite(buf);
 
-	console->Write("\neip: ");
+	KiPanicWrite("\n eip: ");
 	Runtime::ToString(0, buf, 16, 8);
-	console->Write(buf);
-	console->Write("      cr0: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("      cr0: ");
 	Runtime::ToString(reg.cr0, buf, 16, 8);
-	console->Write(buf);
-	console->Write("      cr2: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("      cr2: ");
 	Runtime::ToString(reg.cr2, buf, 16, 8);
-	console->Write(buf);
-	console->Write("      cr3: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("      cr3: ");
 	Runtime::ToString(reg.cr3, buf, 16, 8);
-	console->Write(buf);
+	KiPanicWrite(buf);
 	
-	console->Write("\n cs: ");
+	KiPanicWrite("\n  cs: ");
 	Runtime::ToString(reg.cs, buf, 16, 4);
-	console->Write(buf);
-	console->Write("           ds: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("           ds: ");
 	Runtime::ToString(reg.ds, buf, 16, 4);
-	console->Write(buf);
-	console->Write("           es: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("           es: ");
 	Runtime::ToString(reg.es, buf, 16, 4);
-	console->Write(buf);
-	console->Write("           fs: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("           fs: ");
 	Runtime::ToString(reg.fs, buf, 16, 4);
-	console->Write(buf);
+	KiPanicWrite(buf);
 
-	console->Write("\n gs: ");
+	KiPanicWrite("\n  gs: ");
 	Runtime::ToString(reg.ss, buf, 16, 4);
-	console->Write(buf);
-	console->Write("           ss: ");
+	KiPanicWrite(buf);
+	KiPanicWrite("           ss: ");
 	Runtime::ToString(reg.ss, buf, 16, 4);
-	console->Write(buf);
+	KiPanicWrite(buf);
 	
 	if (reg.esp < reg.ebp)
 	{
-		console->Write("\n\nStack backtrace:\n");
+		KiPanicWrite("\n\nStack backtrace:\n");
 		for (int i=0; i<5; i++)
 		{
 			//if (reg.esp >= reg.ebp)
 			//	break;
 			__asm__ __volatile__ ("pop %0": "=r"(stack));
 			Runtime::ToString(stack, buf, 16, 8);
-			console->Write(buf);
+			KiPanicWrite(buf);
 			reg.esp += 4;
 		}
 	}
 	
-	console->Write("\n\n\nThe operating system has been halted to prevent any damage to your data. Please reboot your computer.\n\n");
-	console->Write("\nDesktop Operating System, Version 1.0.0 Alpha\n");
-	console->Write("Copyright (C) 2003-2005 Andrew Harper. All rights reserved.");
+	KiPanicWrite("\n\n\nDesktop Operating System, Version 1.0.0 Alpha\n");
+	KiPanicWrite("Copyright (C) 2003-2005 Andrew Harper. All rights reserved.");
 	while (true)
 		__asm__ __volatile__ ("hlt");
 }

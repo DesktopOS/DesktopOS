@@ -30,29 +30,28 @@ void Io::LoadInterruptTable()
 void Io::InitializeInterrupts()
 {
 	for (int i = 0; i < 256; i++)
-	{
 		AddInterrupt(i, &isr, Ring0);
-	}
 
-	Port* p = (Port*)Ob::Open("/System/Devices/Port");
+	IoWritePort(0x20, 0x11);
+	IoWaitPort();
+	IoWritePort(0xA0, 0x11);
+	IoWaitPort();
+	IoWritePort(0x21, 0x20);
+	IoWaitPort();
+	IoWritePort(0xA1, 0x28);
+	IoWaitPort();
+	IoWritePort(0x21, 0x4);
+	IoWaitPort();
+	IoWritePort(0xA1, 0x2);
+	IoWaitPort();
 
-    p->Write(0x20, 0x11);
-    p->Wait();
-	p->Write(0xA0, 0x11);
-    p->Wait();
-    p->Write(0x21, 0x20);
-    p->Wait();
-    p->Write(0xA1, 0x28);
-    p->Wait();
-    p->Write(0x21, 0x4);
-    p->Wait();
-    p->Write(0xA1, 0x2);
-    p->Wait();
+	IoWritePort(0x21, 0x01);
+	IoWaitPort();
+	IoWritePort(0xA1, 0x01);
+	IoWaitPort();
 
-	p->Write(0x21, 0x01);
-    p->Wait();
-    p->Write(0xA1, 0x01);
-    p->Wait();
+	for (int i=0; i<257; i++)
+		keInterrupts[i] = (unsigned)defaultIsr;
 }
 
 void Io::AddInterrupt(int number, void(*handler)(), Ring ring)
@@ -82,4 +81,21 @@ void Io::DisableInterrupts()
 void Io::RegisterInterrupt(int number, void (*handler)())
 {
 	keInterrupts[number] = (unsigned)handler;
+}
+
+unsigned char IoReadPort(unsigned short port)
+{
+	unsigned char _v;
+	__asm__ __volatile__ ("inb %%dx,%%al":"=a" (_v):"d" (port));
+	return _v;
+}
+
+void IoWritePort(unsigned short port, unsigned char val)
+{
+	__asm__ __volatile__ ("outb %%al, %%dx" :: "a" (val), "d" (port));
+}
+
+void IoWaitPort()
+{
+	__asm__ ("jmp 1f\n 1:\tjmp 1f\n 1:");
 }

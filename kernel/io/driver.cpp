@@ -16,18 +16,43 @@ unsigned char* psKernelSymtab;
 char* psKernelStrtab;
 unsigned psKernelSize;
 
-Driver::Driver(char* name)
+Driver::Driver(char* name, unsigned start, unsigned size)
 : Object()
 {
-	Object* file = Ob::Open(name);
-	unsigned char* img = new unsigned char[file->GetSize()];
-	file->Read(img);
+	unsigned char* img;
+	unsigned base;
+	unsigned driverSize;
+	char* driverName = new char[256];
+
+	if (start)
+	{
+		img = (unsigned char*)start;
+		driverSize = size;
+		for (int i=Runtime::StringLength(name)-1; i>=0; i--)
+		{
+			if (name[i] == '/')
+			{
+				Runtime::CopyString(driverName, name+1);
+				break;
+			}
+		}
+	}
+	else
+	{
+		Object* file = Ob::Open(name);
+		img = new unsigned char[file->GetSize()];
+		file->Read(img);
+		file->GetName(driverName);
+		driverSize = file->GetSize();
+	}
+	base = (unsigned)Memory::Allocate(driverSize, true);
     type = DRIVER;
 	Runtime::CopyString(name, "/System/Drivers/");
-	Runtime::ConcatenateString(name, file->name);
+	Runtime::ConcatenateString(name, driverName);
 	Create();
 
 	read = 0;
+	control = 0;
 
 	ElfHeader* elf = (ElfHeader*)img;
 	ElfSegment* seg;
@@ -39,8 +64,6 @@ Driver::Driver(char* name)
 		return;
 	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || elf->machine != 3 || elf->ver_2 != 1)
 		return;
-
-	unsigned base = (unsigned)Memory::Allocate(file->GetSize(), true);
 
     for (int i = 0; i < elf->num_phs; i++)
     {
@@ -72,8 +95,19 @@ Driver::Driver(char* name)
 			}
 		}
 		else if(seg->type == 1)		// LOAD
-		{
 			Memory::Copy((img + seg->offset), (void*)(base + seg->virt_adr), seg->disk_size);
+	}
+
+	if (elfInfo->relocation)
+	{
+		ElfRelocation* rel;
+		ElfSymbol* sym;
+		for (char* i = elfInfo->relocation; i < elfInfo->relocation + elfInfo->relocationSize; i += 8)
+		{
+			rel = (ElfRelocation*)i;
+			sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
+			unsigned* gotEntry = (unsigned*)(rel->offset + base);
+			*gotEntry = sym->value + base;
 		}
 	}
 
@@ -117,10 +151,12 @@ Driver::Driver(char* name)
 				void (*init)(Driver*) = (void(*)(Driver*))(base + sym->value);
 				init(this);
 			}
-			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
-				read = (Status(*)(Object*, unsigned char*, int, int))(base + sym->value);
 			if (Runtime::CompareString("Control", elfInfo->string + sym->name))
 				control = (Status(*)(Object*, int, unsigned, unsigned, unsigned, unsigned))(base + sym->value);
+			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
+				read = (Status(*)(Object*, unsigned char*, int, int))(base + sym->value);
+			if (Runtime::CompareString("Write", elfInfo->string + sym->name))
+				write = (Status(*)(Object*, char*, int))(base + sym->value);
 		}
 	}
 }

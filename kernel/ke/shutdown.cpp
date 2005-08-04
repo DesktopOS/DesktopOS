@@ -12,6 +12,5 @@ using namespace Kernel;
 
 void Kernel::Reboot()
 {
-	Port* p = (Port*)Ob::Open("/System/Devices/Port");
-	p->Write(0x64, 0xFE);
+	IoWritePort(0x64, 0xFE);
 }

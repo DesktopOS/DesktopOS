@@ -6,7 +6,7 @@
 * Virtual file system
 * Desktop Core Component
 ****************************************/
-
+/*
 #include <kernel.h>
 using namespace Kernel;
 
@@ -144,7 +144,7 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int star
 				buf2[11] = 0;
 				if (Runtime::CompareString(buf2, fatName))
 				{
-					/*if (type == QUERY_GET_NEXT_CHILD)
+					if (type == QUERY_GET_NEXT_CHILD)
 					{
 						if (x < 480)
 						{
@@ -155,7 +155,7 @@ Object* Fat12::Query(void* path, QueryType type, unsigned char* buffer, int star
 									for (int y=0; y<11; y++)
 										buf2[y] = buf[x+y];
 									buf2[11] = 0;
-						*/			
+								
 							
 					if ((unsigned char)*(buf+x+11) == 16)
 					{
@@ -311,3 +311,4 @@ int Fat12::SectorToCluster(unsigned short N)
 	unsigned char* SecPerClus = (unsigned char*)(bpb + 13);
 	return (N - FirstDataSector) / *SecPerClus + 2;
 }
+*/

@@ -15,18 +15,15 @@ extern unsigned char* psKernel;
 extern unsigned char* psKernelSymtab;
 extern char* psKernelStrtab;
 extern unsigned psKernelSize;
+Multiboot* keMultiboot;
 
 void Kernel::SystemInit()
 {
-	Object* console = Ob::Open("/System/Devices/Console");
-	Floppy* flp = new Floppy("/System/Devices/Floppy");
-	Fat12* fs = new Fat12("/Floppy Disk", flp);
-	Ob::ChangeDirectory("/Floppy Disk/Desktop/System");
-	console->Write(".");
+	if (keMultiboot->mods_count < 2)
+		Panic("Some drivers required for Desktop to start have not loaded");
 
-	Object* kernel = Ob::Open("/Floppy Disk/Desktop/System/Kernel");
-	psKernel = new unsigned char[kernel->GetSize()];
-	kernel->Read(psKernel);
+	MultibootModule* mod = (MultibootModule*)(keMultiboot->mods_addr + 0xc0000000);
+	psKernel = (unsigned char*)(mod->start + 0xc0000000);
 	ElfHeader* elf = (ElfHeader*)psKernel;
 	ElfSection* sec;
 	sec = (ElfSection*)(psKernel + elf->shtab_offset + elf->shtab_ent_size * 6);
@@ -40,14 +37,22 @@ void Kernel::SystemInit()
 			psKernelSize = sec->size;
 		}
 		if (Runtime::CompareString(".strtab", (char*)(strtab + sec->name)))
-		{
 			psKernelStrtab = (char*)(sec->offset + psKernel);
-		}
 	}
-	console->Write(".");
 
-	Io::AddInterrupt(33, &irq1);
+	mod++;
+	for (int i=1; i<keMultiboot->mods_count; i++, mod++)
+		new Driver(mod->name + 0xc0000000, mod->start + 0xc0000000, mod->end - mod->start);
 
+	Object* console = Ob::Open("/System/Devices/Console");
+	console->Write("Desktop Operating System\n");
+	console->Write("Copyright (C) 2003-2005 Andrew Harper\n");
+	console->Write("Version 1.0 Alpha\n\n");
+	console->Write("Loading...");
+
+	while (1);
+
+	Ob::ChangeDirectory("/Floppy Disk/Desktop/System");
 	new Driver("/Floppy Disk/Desktop/Drivers/Keyboard");
 	new Process("/Floppy Disk/Desktop/System/Init");
 	if (Ps::GetError() != OK)

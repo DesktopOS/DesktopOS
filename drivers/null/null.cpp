@@ -3,6 +3,7 @@ using namespace Kernel;
 
 extern "C" void InitializeDriver(Driver* driver)
 {
+	Panic("NULLNULL");
 	new Device2("/System/Devices/Null", driver);
 }
 

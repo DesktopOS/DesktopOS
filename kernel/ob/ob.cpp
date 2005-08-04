@@ -302,7 +302,7 @@ Status Object::Read(unsigned char* output, int start, int length)
 	return NOT_IMPLEMENTED;
 }
 
-Status Object::Write(char* output)
+Status Object::Write(char* output, int start)
 {
 	return NOT_IMPLEMENTED;
 }

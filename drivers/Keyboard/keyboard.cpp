@@ -61,31 +61,42 @@ using namespace Kernel;
 #define	KBD_META_NUM	0x2000	/* NumLock is on */
 #define	KBD_META_SCRL	0x4000	/* ScrollLock is on */
 
-Device* console
-Device* port;
-Driver* drv;
-
 typedef struct
 {
 	Queue* queue;
-	bool caps, escaped, num, scrl, shift;
-	Device* port;
+	bool caps;
+	bool escaped;
+	bool num;
+	bool scrl;
+	bool shift;
 } KeyboardInfo;
+
+Device* console;
+Driver* drv;
+KeyboardInfo* info;
+
+extern "C" void AddDevice();
+extern "C" void KeyboardInterruptHandler();
+extern "C" void WritePort(unsigned adr, unsigned data);
+extern "C" int ReadPort();
+extern "C" int WritePortAndWait(unsigned val);
+extern "C" int ScancodeToChar(unsigned code);
+extern "C" void SetLights(bool num, bool caps, bool scrl);
 
 
 extern "C" void InitializeDriver(Driver* driver)
 {
-	console = Ob::Open("/System/Devices/Console");
-	port = Ob::Open("/System/Devices/Port");
+	console = (Device*)Ob::Open("/System/Devices/Console");
 	drv = driver;
 	AddDevice();
 }
 
 extern "C" void AddDevice()
 {
-	Device2* dev = new Device2("/System/Devices/Keyboard", drv);
-	dev->extra = new KeyboardInfo;
-	KeyboardInfo* info = (KeyboardInfo*)dev->extra;
+
+	Device* dev = new Device("/System/Devices/Keyboard", drv);
+	//dev->extra = new KeyboardInfo;
+	info = new KeyboardInfo;//(KeyboardInfo*)(dev->extra);
 
 	info->queue = new Queue();
 	info->escaped = false;
@@ -97,6 +108,7 @@ extern "C" void AddDevice()
 	while (ReadPort() != -1);
 	if (WritePortAndWait(0xF5) != 0)
 		return;
+	while (1);
 	WritePort(0x64, 0x60);
 	WritePort(0x60, 0x65);
 	if (WritePortAndWait(0xF0) != 0)
@@ -107,13 +119,12 @@ extern "C" void AddDevice()
 		return;
 
 	Io::RegisterInterrupt(33, &KeyboardInterruptHandler);
-	SetLights(num, caps, scrl);
+	SetLights(info->num, info->caps, info->scrl);
 }
 
 void KeyboardInterruptHandler()
 {
-	KeyboardInfo* info = (KeyboardInfo*)device->extra;
-	unsigned scancode = port->Read(0x60);
+	unsigned scancode = IoReadPort(0x60);
 	scancode = ScancodeToChar(scancode);
 	if (scancode)
 		info->queue->Enqueue(new GenericItem(scancode));
@@ -121,7 +132,6 @@ void KeyboardInterruptHandler()
 
 extern "C" Status Read(Object* device, unsigned char* buffer, int start, int length)
 {
-	KeyboardInfo* info = (KeyboardInfo*)device->extra;
 	char key;
 	int i=0;
 
@@ -151,20 +161,20 @@ extern "C" Status Read(Object* device, unsigned char* buffer, int start, int len
 	}
 }
 
-void WritePort(unsigned adr, unsigned data)
+extern "C" void WritePort(unsigned adr, unsigned data)
 {
 	unsigned long timeout;
 	unsigned stat;
 
 	for (timeout = 500000L; timeout != 0; timeout--)
 	{
-		stat = port->Read(0x64);
+		stat = IoReadPort(0x64);
 		if ((stat & 0x02) == 0)
 			break;
 	}
 	if(timeout == 0)
 		return;
-	port->Write(adr, data);
+	IoWritePort(adr, data);
 }
 
 int ReadPort()
@@ -174,10 +184,10 @@ int ReadPort()
 
 	for(timeout = 500000L; timeout != 0; timeout--)
 	{
-		stat = port->Read(0x64);
+		stat = IoReadPort(0x64);
 		if(stat & 0x01)
 		{
-			data = port->Read(0x60);
+			data = IoReadPort(0x60);
 			if ((stat & 0xC0) == 0)
 				return data;
 		}
@@ -198,8 +208,6 @@ int WritePortAndWait(unsigned val)
 
 int ScancodeToChar(unsigned code)
 {
-	KeyboardInfo* info = (KeyboardInfo*)device->extra;
-
 	static const unsigned char map[] =
 	{
 /* 00 */0,	0x1B,	'1',	'2',	'3',	'4',	'5',	'6',
@@ -269,8 +277,8 @@ int ScancodeToChar(unsigned code)
 			info->shift = false;
 			return 0;
 		case 0x3a:
-			info->caps = !cinfo->aps;
-			SetLights(num, caps, scrl);
+			info->caps = !info->caps;
+			SetLights(info->num, info->caps, info->scrl);
 			return 0;
 		case 0x45:
 			info->num = !info->num;
@@ -310,13 +318,4 @@ void SetLights(bool num, bool caps, bool scrl)
 {
 	WritePort(0x60, 0xED);
 	WritePort(0x60, scrl | (num * 2) | (caps * 4));
-}
-
-extern "C" Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
-{
-	switch (code)
-	{
-	default:
-		return NOT_IMPLEMENTED;
-	}
 }

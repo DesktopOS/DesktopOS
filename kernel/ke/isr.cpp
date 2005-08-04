@@ -7,13 +7,7 @@
 * Desktop Core Component
 ****************************************/
 
-#include "debug.h"
-#include "io.h"
-#include "mm.h"
-#include <rtl.h>
-#include <ps.h>
-#include <ke.h>
-#include <ob.h>
+#include <kernel.h>
 using namespace Kernel;
 
 extern "C" void isr_divide_error()
@@ -84,86 +78,4 @@ extern "C" void isr_general_protection_exception(unsigned error)
 extern "C" void isr_coprocessor_error()
 {
 	Panic("Coprocessor error");
-}
-
-extern "C" void isr_keyboard()
-{
-	static Port* p = (Port*)Ob::Open("/System/Devices/Port");
-	p->Read(0x60);
-	Reboot();
-}
-
-extern "C" void isr_irq2()
-{
-	return;
-}
-
-extern "C" void isr_com2()
-{
-	return;
-}
-
-extern "C" void isr_com1()
-{
-	return;
-}
-
-extern "C" void isr_lpt2()
-{
-	return;
-}
-
-extern "C" void isr_floppy_disk_drive()
-{
-	return;
-}
-
-extern "C" void isr_lpt1()
-{
-	return;
-}
-
-extern "C" void isr_cmos_real_time_clock()
-{
-	return;
-}
-
-extern "C" void isr_irq9()
-{
-	return;
-}
-
-extern "C" void isr_irq10()
-{
-	return;
-}
-
-extern "C" void isr_irq11()
-{
-	return;
-}
-
-extern "C" void isr_mouse()
-{
-	return;
-}
-
-extern "C" void isr_numeric_coprocessor()
-{
-	return;
-}
-
-extern "C" void isr_hard_disk_drive()
-{
-	return;
-}
-
-extern "C" void isr_irq15()
-{
-	return;
-}
-
-extern "C" void isr_syscall()
-{
-	return;
 }

@@ -12,7 +12,6 @@
 
 #include <rtl.h>
 #include <ob.h>
-#include <fs.h>
 
 extern "C" void user_resolve_symbol();
 extern "C" unsigned TimerHandler(unsigned);

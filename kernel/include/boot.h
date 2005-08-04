@@ -10,6 +10,14 @@
 #ifndef BOOT_H_131A37A
 #define BOOT_H_131A37A
 
+typedef struct
+{
+	unsigned start;
+	unsigned end;
+	char* name;
+	unsigned reserved;
+} MultibootModule;
+
 namespace Kernel
 {
 	typedef struct
