@@ -83,7 +83,7 @@ void Io::RegisterInterrupt(int number, void (*handler)())
 	keInterrupts[number] = (unsigned)handler;
 }
 
-unsigned char IoReadPort(unsigned short port)
+/*unsigned char IoReadPort(unsigned short port)
 {
 	unsigned char _v;
 	__asm__ __volatile__ ("inb %%dx,%%al":"=a" (_v):"d" (port));
@@ -98,4 +98,4 @@ void IoWritePort(unsigned short port, unsigned char val)
 void IoWaitPort()
 {
 	__asm__ ("jmp 1f\n 1:\tjmp 1f\n 1:");
-}
+}*/

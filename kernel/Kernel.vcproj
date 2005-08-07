@@ -116,10 +116,10 @@
 				RelativePath=".\boot\boot.asm">
 			</File>
 			<File
-				RelativePath=".\io\console.cpp">
+				RelativePath=".\boot\cppsupport.c">
 			</File>
 			<File
-				RelativePath=".\boot\cppsupport.c">
+				RelativePath=".\io\device.cpp">
 			</File>
 			<File
 				RelativePath=".\io\driver.cpp">
@@ -138,9 +138,6 @@
 			</File>
 			<File
 				RelativePath=".\ke\init.cpp">
-			</File>
-			<File
-				RelativePath=".\io\io.cpp">
 			</File>
 			<File
 				RelativePath=".\ke\isr.asm">
@@ -248,9 +245,6 @@
 			</File>
 			<File
 				RelativePath=".\include\debug.h">
-			</File>
-			<File
-				RelativePath=".\include\fs.h">
 			</File>
 			<File
 				RelativePath=".\include\io.h">

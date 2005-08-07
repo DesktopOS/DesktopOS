@@ -31,10 +31,10 @@ Status Device::Read(unsigned char* buffer, int start, int length)
 	return NOT_IMPLEMENTED;
 }
 
-Status Device::Write(char* text, int start)
+Status Device::Write(char* text, int start, int length)
 {
 	if (driver->write)
-		return driver->write(this, text, start);
+		return driver->write(this, text, start, length);
 	return NOT_IMPLEMENTED;
 }
 

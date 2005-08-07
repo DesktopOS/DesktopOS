@@ -44,7 +44,7 @@ namespace Kernel
 
 		Status (*control)(Object*, int, unsigned, unsigned, unsigned, unsigned);
 		Status (*read)(Object*, unsigned char* buffer, int start=0, int length=-1);
-		Status (*write)(Object*, char*, int start=0);
+		Status (*write)(Object*, char*, int start=0, int length=-1);
 	};
 
 	class Device : public Object
@@ -53,7 +53,7 @@ namespace Kernel
 		Device(char* name, Driver* driver);
 		Status Control(int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 		Status Read(unsigned char* buffer, int start=0, int length=-1);
-		Status Write(char* text, int start=0);
+		Status Write(char* text, int start=0, int length=-1);
 
 		Driver* driver;
 	};

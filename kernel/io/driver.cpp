@@ -32,7 +32,7 @@ Driver::Driver(char* name, unsigned start, unsigned size)
 		{
 			if (name[i] == '/')
 			{
-				Runtime::CopyString(driverName, name+1);
+				Runtime::CopyString(driverName, name+i+1);
 				break;
 			}
 		}
@@ -156,7 +156,7 @@ Driver::Driver(char* name, unsigned start, unsigned size)
 			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
 				read = (Status(*)(Object*, unsigned char*, int, int))(base + sym->value);
 			if (Runtime::CompareString("Write", elfInfo->string + sym->name))
-				write = (Status(*)(Object*, char*, int))(base + sym->value);
+				write = (Status(*)(Object*, char*, int, int))(base + sym->value);
 		}
 	}
 }

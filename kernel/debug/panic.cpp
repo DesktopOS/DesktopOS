@@ -90,7 +90,7 @@ void Kernel::Panic(char* message, unsigned param)
 {
 	KiSetupPanic();
 	
-	KiPanicWrite("\n Desktop has encountered a problem. The computer has been halted to prevent\n any damage.\n\n   ");
+	KiPanicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all programs have been stopped.\n\n   ");
 	KiPanicWrite(message);
 	char buf[32];
 	if (param)

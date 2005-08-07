@@ -1,4 +1,26 @@
 [BITS 32]
+[global IoReadPort]
+IoReadPort:
+	xor eax, eax
+	mov edx, [esp+4]
+	in al, dx
+	retn
+	
+[global IoWritePort]
+IoWritePort:
+	mov edx, [esp+4]
+	mov eax, [esp+8]
+	out dx, al
+	retn
+
+[global IoWaitPort]
+IoWaitPort:
+	jmp IoWait1
+IoWait1:
+	jmp IoWait2
+IoWait2:
+	retn
+
 [global user_resolve_symbol]
 user_resolve_symbol:
 	mov eax, 44

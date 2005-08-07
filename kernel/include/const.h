@@ -10,14 +10,6 @@
 #ifndef CONST_H_131F182
 #define CONST_H_131F182
 
-#define STATUS_OK 0
-#define STATUS_DIRECTORY_NOT_FOUND -1
-#define STATUS_DUPLICATE_DIRECTORY -2
-#define STATUS_DUPLICATE_FILE -3
-#define STATUS_NO_DRIVER_REGISTERED -4
-#define STATUS_FILE_NOT_FOUND -5
-#define STATUS_CANNOT_TERMINATE_IDLE_THREAD -6
-
 namespace Kernel
 {
 	enum Status
@@ -30,7 +22,9 @@ namespace Kernel
 		OUT_OF_MEMORY = 6,
 		NOT_IMPLEMENTED = 7,
 		INVALID_HANDLE = 8,
-		OBJECT_IN_USE = 9
+		OBJECT_IN_USE = 9,
+		READ_ERROR = 10,
+		WRITE_ERROR = 11
 	};
 	
 	enum AttributeType

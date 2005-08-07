@@ -95,8 +95,8 @@ extern "C" void AddDevice()
 {
 
 	Device* dev = new Device("/System/Devices/Keyboard", drv);
-	//dev->extra = new KeyboardInfo;
-	info = new KeyboardInfo;//(KeyboardInfo*)(dev->extra);
+	dev->extra = new KeyboardInfo;
+	info = (KeyboardInfo*)(dev->extra);
 
 	info->queue = new Queue();
 	info->escaped = false;
@@ -108,7 +108,6 @@ extern "C" void AddDevice()
 	while (ReadPort() != -1);
 	if (WritePortAndWait(0xF5) != 0)
 		return;
-	while (1);
 	WritePort(0x64, 0x60);
 	WritePort(0x60, 0x65);
 	if (WritePortAndWait(0xF0) != 0)

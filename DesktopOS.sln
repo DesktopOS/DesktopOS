@@ -11,6 +11,10 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Library", "library\Library.
 	ProjectSection(ProjectDependencies) = postProject
 	EndProjectSection
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Drivers", "Drivers\Drivers.vcproj", "{A8B10815-D8AB-434E-9C24-8DCA8303EB44}"
+	ProjectSection(ProjectDependencies) = postProject
+	EndProjectSection
+EndProject
 Global
 	GlobalSection(SolutionConfiguration) = preSolution
 		Debug = Debug
@@ -29,6 +33,10 @@ Global
 		{49320E83-9C12-43FC-BB6C-1C58F7609549}.Debug.Build.0 = Debug|Win32
 		{49320E83-9C12-43FC-BB6C-1C58F7609549}.Release.ActiveCfg = Release|Win32
 		{49320E83-9C12-43FC-BB6C-1C58F7609549}.Release.Build.0 = Release|Win32
+		{A8B10815-D8AB-434E-9C24-8DCA8303EB44}.Debug.ActiveCfg = Debug|Win32
+		{A8B10815-D8AB-434E-9C24-8DCA8303EB44}.Debug.Build.0 = Debug|Win32
+		{A8B10815-D8AB-434E-9C24-8DCA8303EB44}.Release.ActiveCfg = Release|Win32
+		{A8B10815-D8AB-434E-9C24-8DCA8303EB44}.Release.Build.0 = Release|Win32
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 	EndGlobalSection

@@ -4,58 +4,103 @@
 * Copyright (C) 2003-2005 Andrew Harper
 * 
 * Floppy disk driver
-* Desktop Core Component
+* Desktop Core Driver
 ****************************************/
-/*
+
 #include <kernel.h>
 using namespace Kernel;
 
-volatile bool ioDone;
-bool motor;
-int mtick;
-int tmout;
-
-void FloppyDone()
+extern "C"
 {
-	ioDone = true;
+	void AddDevice();
+	void Reset();
+	bool Wait(bool);
+	int Get();
+	void Send(int);
+	bool Seek(int);
+	void MotorOn();
+	void MotorOff();
+	void Recalibrate();
+	void FloppyTimer();
+	void FloppyDone();
+	Status Read(unsigned char* buffer, int start, int length);
+	Status Write(char* text, int start, int length);
+	bool ReadWrite(int block, unsigned char* buffer, bool read);
+	void DMAtransfer(int channel, long physaddr, int length, bool read);
+	void BlockToHTS(int block, int* head, int* track, int* sector);
 }
 
-Floppy::Floppy(char* name)
-: Device(name)
+typedef struct
 {
-	dma = (void*)0xC0010000;
-	new Thread(&TimerHandler);
+	unsigned char page;
+	unsigned char offset;
+	unsigned char length;
+} DmaChannel;
+
+typedef struct
+{
+	void* dma;
+	volatile bool ioDone;
+	bool motor, dchange;
+	int mtick, tmout;
+	unsigned char status[7];
+	unsigned char statsz, sr0, fdc_track;
+} FloppyInfo;
+
+Driver* driver;
+FloppyInfo* info;
+
+extern "C" void InitializeDriver(Driver* drv)
+{
+	driver = drv;
+	AddDevice();
+}
+
+void AddDevice()
+{
+	Device* flp = new Device("/System/Devices/Floppy", driver);
+	flp->extra = new FloppyInfo;
+	info = (FloppyInfo*)(flp->extra);
+	Io::RegisterInterrupt(38, &FloppyDone);
+	info->dma = (void*)0xC0010000;
+	new Thread(&FloppyTimer);
+	while (1);
 	Reset();
 	Send(0x10);
 	Get();
 }
 
-void Floppy::TimerHandler()
+void FloppyDone()
+{
+	info->ioDone = true;
+}
+
+void FloppyTimer()
 {
 	while (true)
 	{
 		Ps::Sleep(55);
-		if (tmout)
-			--tmout;
-		if (mtick > 0)
-			--mtick;
-		else if (!mtick && motor)
+		if (info->tmout)
+			--(info->tmout);
+		if (info->mtick > 0)
+			--(info->mtick);
+		else if (!info->mtick && info->motor)
 		{
 			IoWritePort(0x3f2, 0x0c);
-			motor = false;
+			info->motor = false;
 		}
 	}
 }
 
-void Floppy::Reset()
+void Reset()
 {
-	mtick = 0;
-	motor = false;
+	info->mtick = 0;
+	info->motor = false;
 	
-	IoWritePort(0x3f2,0);
-	IoWritePort(0x3f4,0);
+	IoWritePort(0x3f2, 0);
+	IoWritePort(0x3f4, 0);
 	IoWritePort(0x3f2, 0x0c);
-	ioDone = true;
+	info->ioDone = true;
 	Wait(true);
 
 	Send(0x03);
@@ -63,37 +108,37 @@ void Floppy::Reset()
 	Send(0x02);
 	Seek(1);
 	Recalibrate();
-	dchange = false;
+	info->dchange = false;
 }
 
-bool Floppy::Wait(bool sense)
+bool Wait(bool sense)
 {
-	tmout = 18;
-	while (!ioDone && tmout);
+	info->tmout = 18;
+	while (!info->ioDone && info->tmout);
    
-	statsz = 0;
-	while ((statsz < 7) && (IoReadPort(0x3f4) & (1<<4)))
-		status[statsz++] = Get();
+	info->statsz = 0;
+	while ((info->statsz < 7) && (IoReadPort(0x3f4) & (1<<4)))
+		info->status[info->statsz++] = Get();
 
 	if (sense)
 	{
 		Send(0x08);
-		sr0 = Get();
-		fdc_track = Get();
+		info->sr0 = Get();
+		info->fdc_track = Get();
 	}
-	ioDone = false;
+	info->ioDone = false;
    
-	if (!tmout)
+	if (!info->tmout)
 	{
 		if (IoReadPort(0x3f7) & 0x80)
-			dchange = true;      
+			info->dchange = true;      
 		return false;
 	}
 	else
 		return true;
 }
 
-void Floppy::Send(int byte)
+void Send(int byte)
 {
 	volatile int msr;
 	int tmo;
@@ -110,7 +155,7 @@ void Floppy::Send(int byte)
 	}
 }
 
-int Floppy::Get()
+int Get()
 {
 	volatile int msr;
 	int tmo;
@@ -125,9 +170,9 @@ int Floppy::Get()
 	return -1;
 }
 
-bool Floppy::Seek(int track)
+bool Seek(int track)
 {
-	if (fdc_track == track)
+	if (info->fdc_track == track)
 		return true;
 	MotorOn();
 	   
@@ -139,30 +184,30 @@ bool Floppy::Seek(int track)
 	Ps::Sleep(15);
 	MotorOff();
 	   
-	if ((sr0 != 0x20) || (fdc_track != track))
+	if ((info->sr0 != 0x20) || (info->fdc_track != track))
 		return false;
 	else
 		return true;
 }
 
-void Floppy::MotorOn()
+void MotorOn()
 {
-	if (!motor)
+	if (!info->motor)
 	{
-		mtick = -1;
+		info->mtick = -1;
 		IoWritePort(0x3f2, 0x1c);
 		Ps::Sleep(500);
-		motor = true;
+		info->motor = true;
 	}
 }
 
-void Floppy::MotorOff()
+void MotorOff()
 {
-	if (motor)
-		mtick = 36;
+	if (info->motor)
+		info->mtick = 36;
 }
 
-void Floppy::Recalibrate()
+void Recalibrate()
 {
 	MotorOn();
 	Send(0x07);
@@ -171,30 +216,34 @@ void Floppy::Recalibrate()
 	MotorOff();
 }
 
-bool Floppy::Read(int block, unsigned char* buffer)
+Status Read(unsigned char* buffer, int start, int length)
 {
-	return ReadWrite(block, buffer, true);
+	if (ReadWrite(start / 512, buffer, true))
+		return OK;
+	return READ_ERROR;
 }
 
-bool Floppy::Write(int block, unsigned char* buffer)
+Status Write(char* text, int start, int length)
 {
-	return ReadWrite(block, buffer, false);
+	if (ReadWrite(start / 512, (unsigned char*)text, false))
+		return OK;
+	return WRITE_ERROR;
 }
 
-bool Floppy::ReadWrite(int block, unsigned char* buffer, bool read)
+bool ReadWrite(int block, unsigned char* buffer, bool read)
 {
 	int head, track, sector, tries, i;
 
 	BlockToHTS(block, &head, &track, &sector);
 	MotorOn();
 	if (!read && buffer)
-		Memory::Copy(buffer, dma, 512);
+		Memory::Copy(buffer, info->dma, 512);
 	   
 	for (tries=0; tries<3; tries++)
 	{
 		if (IoReadPort(0x3f7) & 0x80)
 		{
-			dchange = true;
+			info->dchange = true;
 			Seek(1);
 			Recalibrate();
 			MotorOff();
@@ -211,12 +260,12 @@ bool Floppy::ReadWrite(int block, unsigned char* buffer, bool read)
 	      
 		if (read)
 		{
-			DMAtransfer(2, (long)dma & 0xFFFFFF, 512, false);
+			DMAtransfer(2, (long)info->dma & 0xFFFFFF, 512, false);
 			Send(0xe6);
 		}
 		else
 		{
-			DMAtransfer(2, (long)dma & 0xFFFFFF, 512, true);
+			DMAtransfer(2, (long)info->dma & 0xFFFFFF, 512, true);
 			Send(0xc5);
 		}
 	      
@@ -232,7 +281,7 @@ bool Floppy::ReadWrite(int block, unsigned char* buffer, bool read)
 		if (!Wait(false))
 			return false;
 			  
-		if ((status[0] & 0xc0) == 0)
+		if ((info->status[0] & 0xc0) == 0)
 			break;
 	   
 		Recalibrate();
@@ -241,19 +290,19 @@ bool Floppy::ReadWrite(int block, unsigned char* buffer, bool read)
 	MotorOff();
 
 	if (read && buffer)
-		Memory::Copy(dma, buffer, 512);
+		Memory::Copy(info->dma, buffer, 512);
 
 	return (tries != 3);
 }
 
-void Floppy::BlockToHTS(int block, int* head, int* track, int* sector)
+void BlockToHTS(int block, int* head, int* track, int* sector)
 {
    *head = (block % (18 * 2)) / (18);
    *track = block / (18 * 2);
    *sector = block % 18 + 1;
 }
 
-void Floppy::DMAtransfer(int channel, long physaddr, int length, bool read)
+void DMAtransfer(int channel, long physaddr, int length, bool read)
 {
 	long page, offset;
 	const static DmaChannel dmainfo[] = {
@@ -279,4 +328,3 @@ void Floppy::DMAtransfer(int channel, long physaddr, int length, bool read)
 	IoWritePort(0x0a, channel);
 	Io::EnableInterrupts();
 }
-*/
