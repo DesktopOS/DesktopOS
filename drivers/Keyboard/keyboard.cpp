@@ -160,7 +160,7 @@ extern "C" Status Read(Object* device, unsigned char* buffer, int start, int len
 	}
 }
 
-extern "C" void WritePort(unsigned adr, unsigned data)
+void WritePort(unsigned adr, unsigned data)
 {
 	unsigned long timeout;
 	unsigned stat;
