@@ -117,6 +117,8 @@ extern "C" void AddDevice()
 	if (WritePortAndWait(0xF4) != 0)
 		return;
 
+	while (1);
+
 	Io::RegisterInterrupt(33, &KeyboardInterruptHandler);
 	SetLights(info->num, info->caps, info->scrl);
 }
