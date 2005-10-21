@@ -93,7 +93,6 @@ extern "C" void InitializeDriver(Driver* driver)
 
 extern "C" void AddDevice()
 {
-
 	Device* dev = new Device("/System/Devices/Keyboard", drv);
 	dev->extra = new KeyboardInfo;
 	info = (KeyboardInfo*)(dev->extra);
@@ -116,8 +115,6 @@ extern "C" void AddDevice()
 		return;
 	if (WritePortAndWait(0xF4) != 0)
 		return;
-
-	while (1);
 
 	Io::RegisterInterrupt(33, &KeyboardInterruptHandler);
 	SetLights(info->num, info->caps, info->scrl);

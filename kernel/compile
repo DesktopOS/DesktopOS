@@ -1,25 +1,25 @@
 #!/bin/sh
 
 cd obj
-ccache gcc -m32 -c ../boot/*.c -I../include -ffreestanding -nostdlib -fno-builtin -fno-exceptions
-ccache gcc -m32 -c ../boot/*.cpp ../ob/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../ke/*.c* ../rtl/*.c* ../ps/*.c* -I../include -nostdlib -fno-builtin -fno-rtti -fno-exceptions
+gcc -m32 -c ../boot/*.c -I../include -ffreestanding -nostdlib -fno-builtin -fno-exceptions
+gcc -m32 -c ../boot/*.cpp ../ob/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../ke/*.c* ../rtl/*.c* ../ps/*.c* -I../include -nostdlib -fno-builtin -fno-rtti -fno-exceptions -fno-threadsafe-statics
 nasm -f elf ../boot/*.asm -o boot.o
 nasm -f elf ../ke/isr.asm -o isrentry.o
 nasm -f elf ../mm/mm.asm -o mm.o
 
 cd ..
 ld -melf_i386 -T link.ld -o Kernel obj/*.o
-ld -melf_i386 -T link.ld -shared -o libKernel.so obj/*.o
+ld -melf_i386 -shared -o libKernel.so obj/*.o
 sudo mount ../DesktopOS.img ../floppy -t vfat -o loop,umask=000
 cd ../library/desktop
-ccache gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../includes -fPIC -o ../libDesktop.so
+gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../includes -fPIC -o ../libDesktop.so -fno-threadsafe-statics
 cp ../libDesktop.so ../../floppy/Desktop/Library/Desktop
 
 cd ../../drivers
 for FILE in Keyboard Console Floppy Test
 do
 cd $FILE
-ccache gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../kernel/include -fPIC -L../../kernel -lKernel -o $FILE
+gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../kernel/include -fPIC -L../../kernel -lKernel -o $FILE -fno-threadsafe-statics
 cp $FILE ../../floppy/Desktop/Drivers/
 cd ..
 done
@@ -28,13 +28,13 @@ cd ../programs
 for FILE in cmdshell lights dir ver del view sleep info kill echo
 do
 cd $FILE
-ccache gcc -m32 *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o $FILE
+gcc -m32 *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o $FILE -fno-threadsafe-statics
 cp $FILE ../../floppy/Desktop/
 cd ..
 done
 
 cd init
-ccache gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o Init
+gcc -m32 main.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o Init -fno-threadsafe-statics
 cp Init ../../floppy/Desktop/System/
 cd ../../kernel
 cp Kernel ../floppy/Desktop/System/

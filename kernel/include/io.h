@@ -43,8 +43,8 @@ namespace Kernel
 		Driver(char* name, unsigned start=0, unsigned size=0);
 
 		Status (*control)(Object*, int, unsigned, unsigned, unsigned, unsigned);
-		Status (*read)(Object*, unsigned char* buffer, int start=0, int length=-1);
-		Status (*write)(Object*, char*, int start=0, int length=-1);
+		Status (*read)(Object*, unsigned char* buffer, int start, int length);
+		Status (*write)(Object*, char*, int start, int length);
 	};
 
 	class Device : public Object

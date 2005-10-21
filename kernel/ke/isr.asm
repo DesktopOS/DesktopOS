@@ -256,7 +256,7 @@ irq0:
 irq1:
  pushall
  mov	eax, keInterrupts + 132
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -266,7 +266,7 @@ irq1:
 irq2:
  pushall
  mov	eax, keInterrupts + 136
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -276,7 +276,7 @@ irq2:
 irq3:
  pushall
  mov	eax, keInterrupts + 140
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -286,7 +286,7 @@ irq3:
 irq4:
  pushall
  mov	eax, keInterrupts + 144
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -296,7 +296,7 @@ irq4:
 irq5:
  pushall
  mov	eax, keInterrupts + 148
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -306,7 +306,7 @@ irq5:
 irq6:
  pushall
  mov	eax, keInterrupts + 152
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -316,7 +316,7 @@ irq6:
 irq7:
  pushall
  mov	eax, keInterrupts + 156
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -326,7 +326,7 @@ irq7:
 irq8:
  pushall
  mov	eax, keInterrupts + 160
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -336,7 +336,7 @@ irq8:
 irq9:
  pushall
  mov	eax, keInterrupts + 164
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -346,7 +346,7 @@ irq9:
 irq10:
  pushall
  mov	eax, keInterrupts + 168
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -356,7 +356,7 @@ irq10:
 irq11:
  pushall
  mov	eax, keInterrupts + 172
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -366,7 +366,7 @@ irq11:
 irq12:
  pushall
  mov	eax, keInterrupts + 176
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -376,7 +376,7 @@ irq12:
 irq13:
  pushall
  mov	eax, keInterrupts + 180
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -386,7 +386,7 @@ irq13:
 irq14:
  pushall
  mov	eax, keInterrupts + 184
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al
@@ -396,7 +396,7 @@ irq14:
 irq15:
  pushall
  mov	eax, keInterrupts + 188
- call eax
+ call [eax]
  
  mov    eax, 0x20
  out    0x20, al

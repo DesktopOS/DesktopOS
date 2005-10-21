@@ -52,9 +52,9 @@ void Kernel::SystemInit()
 	console->Write("Version 1.0 Alpha\n\n");
 	console->Write("Loading...");
 
-	InitializeDriver((Driver*)(new Object("/System/Drivers/Keyboard")));
-
 	while (1);
+
+	InitializeDriver((Driver*)(new Object("/System/Drivers/Keyboard")));
 
 	Ob::ChangeDirectory("/Floppy Disk/Desktop/System");
 	new Driver("/Floppy Disk/Desktop/Drivers/Keyboard");

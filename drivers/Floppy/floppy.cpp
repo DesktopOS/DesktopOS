@@ -63,7 +63,7 @@ void AddDevice()
 	info = (FloppyInfo*)(flp->extra);
 	Io::RegisterInterrupt(38, &FloppyDone);
 	info->dma = (void*)0xC0010000;
-	new Thread(&FloppyTimer);
+	//new Thread(&FloppyTimer);
 	while (1);
 	Reset();
 	Send(0x10);

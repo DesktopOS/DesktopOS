@@ -10,78 +10,65 @@
 #include <kernel.h>
 using namespace Kernel;
 
-typedef struct
-{
-	Queue* queue;
-	bool caps;
-	bool escaped;
-	bool num;
-	int num1;
-	bool scrl;
-	bool shift;
-	int num2;
-} KeyboardInfo;
-
-Device* console;
-Driver* drv;
-KeyboardInfo* info;
-
 extern "C" void AddDevice();
-void T1();
-void T2();
+extern "C" void KeyboardInterruptHandler();
+extern "C" void WritePort(unsigned adr, unsigned data);
+extern "C" int ReadPort();
+extern "C" int WritePortAndWait(unsigned val);
+extern "C" int ScancodeToChar(unsigned code);
+extern "C" void SetLights(bool num, bool caps, bool scrl);
 
 extern "C" void InitializeDriver(Driver* driver)
 {
-	console = (Device*)Ob::Open("/System/Devices/Console");
-	drv = driver;
 	AddDevice();
 }
 
 extern "C" void AddDevice()
 {
-	Device* dev = new Device("/System/Devices/Test", drv);
-	dev->extra = new KeyboardInfo;
-	info = (KeyboardInfo*)(dev->extra);
-
-	IoWritePort(0x03D4, 14);
-	IoWritePort(0x03D5, 0);
-	IoWritePort(0x03D4, 15);
-	IoWritePort(0x03D5, 0);
-
-	info->queue = new Queue();
-	info->escaped = false;
-	info->caps = false;
-	info->num = false;
-	info->scrl = false;
-	info->shift = false;
-	info->num1 = 7;
-	info->num2 = 14;
-
-	T1();
-	T2();
+	//WritePort(0x50, 0xF5);
 }
 
-void T1()
+void WritePort(unsigned adr, unsigned data)
 {
-	IoWritePort(0x03D4, 14);
-	IoWritePort(0x03D5, 0);
-	IoWritePort(0x03D4, 15);
-	IoWritePort(0x03D5, 0);
-	info->num1 = 14;
-	info->num2 = 21;
+	unsigned long timeout;
+	unsigned stat;
+
+	for (timeout = 500000L; timeout != 0; timeout--)
+	{
+		stat = IoReadPort(0x64);
+		if ((stat & 0x02) == 0)
+			break;
+	}
+	if(timeout == 0)
+		return;
+	IoWritePort(adr, data);
 }
 
-void T2()
+int ReadPort()
 {
-	IoWritePort(0x03D4, 14);
-	IoWritePort(0x03D5, 0);
-	IoWritePort(0x03D4, 15);
-	IoWritePort(0x03D5, 0);
-	info->num2 = 144;
-	T1();
-	IoWritePort(0x03D4, 14);
-	IoWritePort(0x03D5, 0);
-	IoWritePort(0x03D4, 15);
-	IoWritePort(0x03D5, 0);
-	info->num1 = 9;
+	unsigned long timeout;
+	unsigned stat, data;
+
+	for(timeout = 500000L; timeout != 0; timeout--)
+	{
+		stat = IoReadPort(0x64);
+		if(stat & 0x01)
+		{
+			data = IoReadPort(0x60);
+			if ((stat & 0xC0) == 0)
+				return data;
+		}
+	}
+	return -1;
+}
+
+int WritePortAndWait(unsigned val)
+{
+	int got;
+
+	WritePort(0x60, val);
+	got = ReadPort();
+	if(got != 0xFA)
+		return -1;
+	return 0;
 }
