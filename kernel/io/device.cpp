@@ -24,6 +24,13 @@ Status Device::Control(int code, unsigned param1, unsigned param2, unsigned para
 	return NOT_IMPLEMENTED;
 }
 
+Object* Device::Query(void* object, QueryType type, unsigned char* buffer, int start, int length)
+{
+	if (driver->query)
+		return driver->query(this, object, type, buffer, start, length);
+	return 0;
+}
+
 Status Device::Read(unsigned char* buffer, int start, int length)
 {
 	if (driver->read)

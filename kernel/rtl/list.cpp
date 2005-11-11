@@ -15,11 +15,13 @@ LinkedList::LinkedList(Item* item)
 	item->next = 0;
 	item->prev = 0;
 	current = item;
+	head = item;
 }
 
 LinkedList::LinkedList()
 {
 	current = 0;
+	head = 0;
 }
 
 void LinkedList::AddItem(Item* item)

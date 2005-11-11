@@ -16,7 +16,7 @@ gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../inc
 cp ../libDesktop.so ../../floppy/Desktop/Library/Desktop
 
 cd ../../drivers
-for FILE in Keyboard Console Floppy Test
+for FILE in Keyboard Console Floppy Fat
 do
 cd $FILE
 gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../kernel/include -fPIC -L../../kernel -lKernel -o $FILE -fno-threadsafe-statics
@@ -25,7 +25,7 @@ cd ..
 done
 
 cd ../programs
-for FILE in cmdshell lights dir ver del view sleep info kill echo
+for FILE in cmdshell lights dir ver del view sleep info kill echo loaddrv
 do
 cd $FILE
 gcc -m32 *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o $FILE -fno-threadsafe-statics

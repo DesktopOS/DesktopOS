@@ -119,6 +119,9 @@
 				RelativePath=".\desktop\device.cpp">
 			</File>
 			<File
+				RelativePath=".\desktop\driver.cpp">
+			</File>
+			<File
 				RelativePath=".\desktop\file.cpp">
 			</File>
 			<File

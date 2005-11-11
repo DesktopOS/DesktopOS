@@ -127,12 +127,8 @@ unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
  */
 unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBase, Access rw)
 {
-	/*Object* c = Ob::Open("/System/Devices/Console");
-	char b[32];
-	Runtime::ToString(oldSize, b);
-	c->Write(b);*/
 	if (!oldSize)
-		return 0;
+		return (unsigned*)0;
 	bool found = false;
 	unsigned* pageDir = Ps::GetCurrentProcess()->pageDirectory;
 	MemoryRange* mem;
@@ -249,7 +245,7 @@ void* operator new[](size_t size)
 
 void operator delete(void* p)
 {
-	//free(p);
+	free(p);
 }
 
 void operator delete[](void* p)

@@ -15,10 +15,13 @@ unsigned char* psKernel;
 unsigned char* psKernelSymtab;
 char* psKernelStrtab;
 unsigned psKernelSize;
+extern bool keUsermode;
 
-Driver::Driver(char* name, unsigned start, unsigned size)
+Driver::Driver(char* drvName, unsigned start, unsigned size)
 : Object()
 {
+	if (keUsermode)
+		start = size = 0;
 	unsigned char* img;
 	unsigned base;
 	unsigned driverSize;
@@ -32,19 +35,22 @@ Driver::Driver(char* name, unsigned start, unsigned size)
 		{
 			if (name[i] == '/')
 			{
-				Runtime::CopyString(driverName, name+i+1);
+				Runtime::CopyString(driverName, drvName+i+1);
 				break;
 			}
 		}
 	}
 	else
 	{
-		Object* file = Ob::Open(name);
+		Object* file = Ob::Open(drvName);
+		if (!file)
+			return;
 		img = new unsigned char[file->GetSize()];
 		file->Read(img);
 		file->GetName(driverName);
 		driverSize = file->GetSize();
 	}
+	//Breakpoint();
 	base = (unsigned)Memory::Allocate(driverSize, true);
     type = DRIVER;
 	Runtime::CopyString(name, "/System/Drivers/");
@@ -153,6 +159,8 @@ Driver::Driver(char* name, unsigned start, unsigned size)
 			}
 			if (Runtime::CompareString("Control", elfInfo->string + sym->name))
 				control = (Status(*)(Object*, int, unsigned, unsigned, unsigned, unsigned))(base + sym->value);
+			if (Runtime::CompareString("Query", elfInfo->string + sym->name))
+				query = (Object*(*)(Object*, void*, QueryType, unsigned char*, int, int))(base + sym->value);
 			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
 				read = (Status(*)(Object*, unsigned char*, int, int))(base + sym->value);
 			if (Runtime::CompareString("Write", elfInfo->string + sym->name))

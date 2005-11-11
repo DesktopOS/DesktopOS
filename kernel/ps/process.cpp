@@ -66,6 +66,7 @@ Status Process::Create()
 		Runtime::CopyString(currentDir, "/Floppy Disk/Desktop");
 		file->GetName(processName);
 		imageContent = (unsigned char*)Memory::Allocate(file->GetSize());
+		while (1);
 		file->Read(imageContent);
 		ElfHeader* elf = (ElfHeader*)imageContent;
 

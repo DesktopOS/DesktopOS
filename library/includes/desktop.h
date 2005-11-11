@@ -3,7 +3,7 @@
 * Version 1.0 Alpha
 * Copyright (C) 2003-2005 Andrew Harper
 * 
-* System call
+* Desktop Standard Library
 * Desktop Core Library
 ****************************************/
 
@@ -97,6 +97,12 @@ namespace Desktop
 	public:
 		Device(unsigned);
 		Status Control(int, unsigned param1=0, unsigned param2=0, unsigned param3=0, unsigned param4=0);
+	};
+
+	class Driver : public Object
+	{
+	public:
+		Driver(char* name);
 	};
 
 	extern "C"

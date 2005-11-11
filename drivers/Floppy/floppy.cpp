@@ -23,8 +23,8 @@ extern "C"
 	void Recalibrate();
 	void FloppyTimer();
 	void FloppyDone();
-	Status Read(unsigned char* buffer, int start, int length);
-	Status Write(char* text, int start, int length);
+	Status Read(Object* device, unsigned char* buffer, int start, int length);
+	Status Write(Object* device, char* text, int start, int length);
 	bool ReadWrite(int block, unsigned char* buffer, bool read);
 	void DMAtransfer(int channel, long physaddr, int length, bool read);
 	void BlockToHTS(int block, int* head, int* track, int* sector);
@@ -61,10 +61,11 @@ void AddDevice()
 	Device* flp = new Device("/System/Devices/Floppy", driver);
 	flp->extra = new FloppyInfo;
 	info = (FloppyInfo*)(flp->extra);
+
 	Io::RegisterInterrupt(38, &FloppyDone);
 	info->dma = (void*)0xC0010000;
-	//new Thread(&FloppyTimer);
-	while (1);
+	info->motor = false;
+	new Thread(&FloppyTimer);
 	Reset();
 	Send(0x10);
 	Get();
@@ -95,6 +96,7 @@ void FloppyTimer()
 void Reset()
 {
 	info->mtick = 0;
+	info->tmout = 0;
 	info->motor = false;
 	
 	IoWritePort(0x3f2, 0);
@@ -216,16 +218,16 @@ void Recalibrate()
 	MotorOff();
 }
 
-Status Read(unsigned char* buffer, int start, int length)
+Status Read(Object* device, unsigned char* buffer, int start, int length)
 {
-	if (ReadWrite(start / 512, buffer, true))
+	if (ReadWrite(start, buffer, true))
 		return OK;
 	return READ_ERROR;
 }
 
-Status Write(char* text, int start, int length)
+Status Write(Object* device, char* text, int start, int length)
 {
-	if (ReadWrite(start / 512, (unsigned char*)text, false))
+	if (ReadWrite(start, (unsigned char*)text, false))
 		return OK;
 	return WRITE_ERROR;
 }

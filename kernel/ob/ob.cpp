@@ -416,6 +416,9 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 	case PROCESS:
 		h = new ObjectHandle(new Process((char*)param1, (char*)param2, param3, (Ps::Priority)param4));
 		break;
+	case DRIVER:
+		h = new ObjectHandle(new Driver((char*)param1, 0, 0));
+		break;
 	default:
 		h = new ObjectHandle(new Object((char*)(param1)));
 	}

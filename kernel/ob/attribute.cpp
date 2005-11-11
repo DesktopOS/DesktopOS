@@ -13,7 +13,7 @@ using namespace Kernel::Ob;
 
 Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 {
-	this->name = new char[Runtime::StringLength(name)+1];
+	/*this->name = new char[Runtime::StringLength(name)+1];
 	Runtime::CopyString(this->name, name);
 	if (type == STRING)
 	{
@@ -29,5 +29,5 @@ Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 	{
 		this->data = data;
 	}
-	this->type = type;
+	this->type = type;*/
 }

@@ -10,6 +10,8 @@
 #include <kernel.h>
 using namespace Kernel;
 
+bool keUsermode;
+
 void* keSyscall[] = {
 		(void*)Debug,
 		(void*)Ob::OpenHandle,
@@ -61,10 +63,12 @@ void* keSyscall[] = {
 unsigned SystemCall(int call, unsigned* param)
 {
 	unsigned ret;
+	keUsermode = true;
 	for (int i=7; i>=0; i--)
 		__asm__ __volatile__ ("push %0": :"r"(param[i]));
 	__asm__ __volatile__ ("call *%1\n"
 						  "mov %%eax, %0\n"
 						  "add $32, %%esp": "=r"(ret) : "m"(keSyscall[call]));
+	keUsermode = false;
 	return ret;
 }

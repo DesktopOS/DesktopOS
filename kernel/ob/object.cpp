@@ -15,13 +15,18 @@ extern Queue* psRunQueue[32];
 
 Object::Object()
 {
-	attributes = new LinkedList();
+	//attributes = new LinkedList();
 	id = 0;
 	refs = 0;
 	name[0] = 0;
 	query = 0;
 	size = -1;
 	type = OBJECT;
+	parent = 0;
+	child = 0;
+	sibling = 0;
+	next = 0;
+	prev = 0;
 	wait = false;
 }
 
@@ -34,6 +39,11 @@ Object::Object(char* path)
 	type = OBJECT;
 	query = 0;
 	size = -1;
+	parent = 0;
+	child = 0;
+	sibling = 0;
+	next = 0;
+	prev = 0;
 	wait = false;
 	Ps::SetError(Create());
 }
@@ -102,6 +112,7 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 			}
 			else
 				Memory::Copy(buffer, attrib->data, attrib->size);
+			return;
 		}
 		attributes->Next();
 	}
