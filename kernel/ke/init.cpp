@@ -58,14 +58,12 @@ void Kernel::SystemInit()
 	//Ob::ChangeDirectory("/Floppy Disk/Desktop/Drivers");
 	
 	//Object* dir = new Object();
-	for (int i=0; i<1; i++)
+	for (int i=0; i<7; i++)
 	{
-		//new Object();
-		//new char[1024];
 		Ob::ChangeDirectory("/Floppy Disk/Desktop/System");
-		Ob::Open("/Floppy Disk/boot/menu.cfg", false);
+		//Ob::Open("/Floppy Disk/boot/menu.cfg", false);
 	}
-	Ob::ChangeDirectory("/Floppy Disk/Desktop/System");
+	//Ob::ChangeDirectory("/Floppy Disk/Desktop/System");
 
 	while (1);
 

@@ -10,17 +10,16 @@
 #include <kernel.h>
 using namespace Kernel;
 
-/*typedef struct
-{*/
+typedef struct
+{
 	Device* drive;
 	int FirstRootDirSecNum;
 	int FirstDataSector;
 	unsigned char bpb[512];
-	LinkedList* iterator;
-//} FatInfo;
+} FatInfo;
 
 Driver* drv;
-//FatInfo* info;
+FatInfo* info;
 
 extern "C" 
 {
@@ -42,33 +41,33 @@ extern "C" void InitializeDriver(Driver* driver)
 extern "C" void AddDevice()
 {
 	Device* dev = new Device("/Floppy Disk", drv);
-	//dev->extra = new FatInfo;
-	//info = (FatInfo*)(dev->extra);
+	dev->extra = new FatInfo;
+	info = (FatInfo*)(dev->extra);
 
-	drive = (Device*)Ob::Open("/System/Devices/Floppy");
-	drive->Read(bpb, 0);
+	info->drive = (Device*)Ob::Open("/System/Devices/Floppy");
+	info->drive->Read(info->bpb, 0);
 
-	unsigned short* RootEntCnt = (unsigned short*)(bpb + 17);
-	unsigned short* BytsPerSec = (unsigned short*)(bpb + 11);
-	unsigned short* ResvdSecCnt = (unsigned short*)(bpb + 14);
-	unsigned char* NumFATs = (unsigned char*)(bpb + 16);
-	unsigned short* FATSz = (unsigned short*)(bpb + 22);
+	unsigned short* RootEntCnt = (unsigned short*)(info->bpb + 17);
+	unsigned short* BytsPerSec = (unsigned short*)(info->bpb + 11);
+	unsigned short* ResvdSecCnt = (unsigned short*)(info->bpb + 14);
+	unsigned char* NumFATs = (unsigned char*)(info->bpb + 16);
+	unsigned short* FATSz = (unsigned short*)(info->bpb + 22);
 	int RootDirSectors = ((*RootEntCnt*32) + (*BytsPerSec-1)) / *BytsPerSec;
-	FirstDataSector = *ResvdSecCnt + (*NumFATs * *FATSz) + RootDirSectors;
-	FirstRootDirSecNum = *ResvdSecCnt + (*NumFATs * *FATSz);
+	info->FirstDataSector = *ResvdSecCnt + (*NumFATs * *FATSz) + RootDirSectors;
+	info->FirstRootDirSecNum = *ResvdSecCnt + (*NumFATs * *FATSz);
 
 	//Debug("info AddDevice()", (unsigned)&info);
-	//Debug("FirstDataSector AddDevice()", (unsigned)&FirstDataSector);
+	//Debug("info->FirstDataSector AddDevice()", (unsigned)&info->FirstDataSector);
 }
 
 Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer, int start, int length)
 {
 	//Debug("query", 0);
-	//int a = FirstRootDirSecNum;
-	//int b = FirstDataSector;
-	//Device* d = drive;
+	//int a = info->FirstRootDirSecNum;
+	//int b = info->FirstDataSector;
+	//Device* d = info->drive;
 	//Debug("info AddDevice()", (unsigned)&info);
-	//Debug("FirstDataSector AddDevice()", (unsigned)&FirstDataSector);
+	//Debug("info->FirstDataSector AddDevice()", (unsigned)&info->FirstDataSector);
 	//Panic("OK so far");
 	if (type == QUERY_READ)
 	{		
@@ -78,12 +77,12 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 		delete temp;
 		int sect = ClusterToSector(clus);
 		unsigned char* tempbuf = new unsigned char[((Object*)path)->GetSize()];
-		drive->Read(tempbuf, sect);
+		info->drive->Read(tempbuf, sect);
 		int o = 512;
 		while ((clus = GetNextCluster(clus)) != 0xFFF)
 		{
 			sect = ClusterToSector(clus);
-			drive->Read((tempbuf+o), sect);
+			info->drive->Read((tempbuf+o), sect);
 			o += 512;
 		}
 		int n=0;
@@ -100,7 +99,7 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 		int i = 0;
 		char* temp = new char[256];
 		int t = 0;
-		int current = FirstRootDirSecNum;
+		int current = info->FirstRootDirSecNum;
 		unsigned char* buf = new unsigned char[512];
 		char* buf2 = new char[256];
 		char fatName[12];
@@ -113,7 +112,7 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 			{
 				temp[t] = 0;
 				FilenameToDOS(fatName, temp);
-				drive->Read(buf, current);
+				info->drive->Read(buf, current);
 				for (int x=0; x<512; x+=32)
 				{
 					if (buf[x] != 0 && buf[x] != 0xe5)
@@ -138,7 +137,7 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 					current = SectorToCluster(current);
 					while ((current = GetNextCluster(current)) != 0xFFF)
 					{
-						drive->Read(buf, ClusterToSector(current));
+						info->drive->Read(buf, ClusterToSector(current));
 						for (int x=0; x<512; x+=32)
 						{
 							if (buf[x] != 0 && buf[x] != 0xe5)
@@ -176,7 +175,7 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 
 		temp[t] = 0;
 		FilenameToDOS(fatName, temp);
-		drive->Read(buf, current);
+		info->drive->Read(buf, current);
 		for (int x=0; x<512; x+=32)
 		{
 			if (buf[x] != 0 && buf[x] != 0xe5)
@@ -238,7 +237,7 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 		}
 		while ((filestartcluster = GetNextCluster(filestartcluster)) != 0xFFF)
 		{
-			drive->Read(buf, ClusterToSector(filestartcluster));
+			info->drive->Read(buf, ClusterToSector(filestartcluster));
 			for (int x=0; x<512; x+=32)
 			{
 				if (buf[x] != 0 && buf[x] != 0xe5)
@@ -292,12 +291,12 @@ int GetNextCluster(int N)
 {
 	unsigned char* buffer = new unsigned char[1024];
 	int FATOffset = N + (N / 2);
-	unsigned short* ResvdSecCnt = (unsigned short*)(bpb + 14);
-	unsigned short* BytsPerSec = (unsigned short*)(bpb + 11);
+	unsigned short* ResvdSecCnt = (unsigned short*)(info->bpb + 14);
+	unsigned short* BytsPerSec = (unsigned short*)(info->bpb + 11);
 	int ThisFATSecNum = *ResvdSecCnt + (FATOffset / *BytsPerSec);
 	int ThisFATEntOffset = FATOffset % *BytsPerSec;
-	drive->Read(buffer, ThisFATSecNum);
-	drive->Read((buffer+512), ThisFATSecNum+1);
+	info->drive->Read(buffer, ThisFATSecNum);
+	info->drive->Read((buffer+512), ThisFATSecNum+1);
 	unsigned short FAT12ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
 	FAT12ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
 	if (N & 0x0001)
@@ -310,8 +309,8 @@ int GetNextCluster(int N)
 
 int ClusterToSector(unsigned short N)
 {
-	unsigned char* SecPerClus = (unsigned char*)(bpb + 13);
-	return ((N-2) * *SecPerClus) + FirstDataSector;
+	unsigned char* SecPerClus = (unsigned char*)(info->bpb + 13);
+	return ((N-2) * *SecPerClus) + info->FirstDataSector;
 }
 
 void FilenameToDOS(char* dest, char* src)
@@ -358,6 +357,6 @@ void FilenameToDOS(char* dest, char* src)
 
 int SectorToCluster(unsigned short N)
 {
-	unsigned char* SecPerClus = (unsigned char*)(bpb + 13);
-	return (N - FirstDataSector) / *SecPerClus + 2;
+	unsigned char* SecPerClus = (unsigned char*)(info->bpb + 13);
+	return (N - info->FirstDataSector) / *SecPerClus + 2;
 }
