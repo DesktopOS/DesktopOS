@@ -91,7 +91,10 @@ void Kernel::Memory::InitializePageTables()
 unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
 {
 	if (!pages)
+	{
+		Panic("Allocate 0");
 		return 0;
+	}
 	/*Object* c = Ob::Open("/System/Devices/Console");
 	char b[32];
 	Runtime::ToString(pages, b);

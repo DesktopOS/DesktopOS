@@ -19,6 +19,8 @@ int keX, keY;
 void Kernel::Debug(char* message, unsigned num)
 {
 	Object* c = Ob::Open("/System/Devices/Console");
+	if (!c)
+		return;
 	c->Write(message);
 	c->Write("  ");
 	char buf[32];

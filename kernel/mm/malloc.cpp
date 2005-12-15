@@ -3463,11 +3463,12 @@ static void* sys_alloc(mstate m, size_t nb) {
       char* end = CMFAIL;
       ACQUIRE_MORECORE_LOCK();
       br = (char*)(CALL_MORECORE(asize));
-	  end = br + asize;
+	  end = br + 0x400000;
       //end = (char*)(CALL_MORECORE(0));
       RELEASE_MORECORE_LOCK();
       if (br != CMFAIL && end != CMFAIL && br < end) {
         size_t ssize = end - br;
+		//Panic("OK!", (unsigned)ssize);
         if (ssize > nb + TOP_FOOT_SIZE) {
           tbase = br;
           tsize = ssize;

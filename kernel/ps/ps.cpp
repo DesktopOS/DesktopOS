@@ -26,6 +26,7 @@ void Ps::Crash(Process* ps, char* message, unsigned param)
 {
 	Device* console = (Device*)Ob::Open("/System/Devices/Console");
 	console->Control(CONSOLE_SET_COLOR, BrightWhite);
+	console->Control(CONSOLE_SET_BACKGROUND_COLOR, Red);
 	console->Write("\n****************************************\n");
 	console->Write("**  Exception in process ");
 	console->Write(ps->processName);
@@ -40,6 +41,8 @@ void Ps::Crash(Process* ps, char* message, unsigned param)
 		console->Write(")");
 	}
 	console->Write("\n****************************************\n\n\n");
+	console->Control(CONSOLE_SET_COLOR, White);
+	console->Control(CONSOLE_SET_BACKGROUND_COLOR, Black);
 	ps->Terminate();
 }
 

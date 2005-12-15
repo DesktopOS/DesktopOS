@@ -59,6 +59,7 @@ unsigned* Kernel::Memory::AllocateLargePhysicalPage(int pages)
 			}
 		}
 	}
+	Panic("Out of memory");
 	return 0;
 }
 

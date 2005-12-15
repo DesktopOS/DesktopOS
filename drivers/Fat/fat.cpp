@@ -70,7 +70,8 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 	//Debug("info->FirstDataSector AddDevice()", (unsigned)&info->FirstDataSector);
 	//Panic("OK so far");
 	if (type == QUERY_READ)
-	{		
+	{
+		Panic("QUERY_READ");
 		int* temp = new int;
 		((Object*)path)->GetAttribute("$CLUSTER", temp);		
 		int clus = *temp;
@@ -163,6 +164,7 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 				outOfLoop:
 				if (t)
 				{
+					Panic("NOT FOUND");
 					delete temp;
 					delete buf;
 					delete buf2;

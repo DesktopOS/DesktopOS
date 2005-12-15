@@ -52,31 +52,21 @@ void Kernel::SystemInit()
 
 	Breakpoint();
 
-	//Ob::ChangeDirectory("/Floppy Disk/Desktop/System");
-	//Ob::ChangeDirectory("/Floppy Disk/Desktop");
-	//Ob::ChangeDirectory("/Floppy Disk/boot");
-	//Ob::ChangeDirectory("/Floppy Disk/Desktop/Drivers");
-	
-	//Object* dir = new Object();
-	for (int i=0; i<7; i++)
+	for (int i=0; i<3000000; i++)
 	{
-		Ob::ChangeDirectory("/Floppy Disk/Desktop/System");
+		char* a = new char[256];
+		char* b = new char[512];
+		char* c = new char[256];
+		//new Object();
+		delete a;
+		delete b;
+		delete c;
+		//Ob::ChangeDirectory("/Floppy Disk/Desktop/System");
 		//Ob::Open("/Floppy Disk/boot/menu.cfg", false);
 	}
-	//Ob::ChangeDirectory("/Floppy Disk/Desktop/System");
 
-	while (1);
-
-	//char* buf = new char[1024];
+	console->Write(" done");
 	
-	Ob::Open("/Floppy Disk/Desktop/System/Init", false);
-	Ob::Open("/Floppy Disk/Desktop/Drivers/Keyboard", false);
-	Ob::Open("/Floppy Disk/Desktop/Drivers/Keyboard", false);
-	Ob::Open("/Floppy Disk/Desktop/Drivers/Keyboard", false);
-	Ob::Open("/Floppy Disk/Desktop/Drivers/Keyboard", false);
-	Ob::Open("/Floppy Disk/Desktop/Drivers/Keyboard", false);
-	//new Process("/Floppy Disk/Desktop/System/Init");
-	while (1);
 	if (Ps::GetError() != OK)
 		console->Write("\n\nCould not load 'Init'. System halted.");
 }
