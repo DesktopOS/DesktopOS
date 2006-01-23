@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2005 Andrew Harper
+* Copyright (C) 2003-2006 Andrew Harper
 * 
 * Attribute support
 * Desktop Core Component
@@ -13,7 +13,7 @@ using namespace Kernel::Ob;
 
 Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 {
-	/*this->name = new char[Runtime::StringLength(name)+1];
+	this->name = new char[Runtime::StringLength(name)+1];
 	Runtime::CopyString(this->name, name);
 	if (type == STRING)
 	{
@@ -29,5 +29,5 @@ Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 	{
 		this->data = data;
 	}
-	this->type = type;*/
+	this->type = type;
 }

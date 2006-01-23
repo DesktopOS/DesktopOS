@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2005 Andrew Harper
+* Copyright (C) 2003-2006 Andrew Harper
 * 
 * Tree
 * Desktop Core Component
@@ -19,7 +19,7 @@ Tree::Tree()
 
 Tree::~Tree()
 {
-	if (parent->child == this)
+	if (parent && parent->child == this)
 		parent->child = sibling;
 	else if (parent)
 	{

@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2005 Andrew Harper
+* Copyright (C) 2003-2006 Andrew Harper
 * 
 * Object manager
 * Desktop Core Component
@@ -25,12 +25,31 @@ namespace Kernel
 		unsigned size;
 		AttributeType type;
 	};
+
+	/*class ObjectCopy// : public Tree, public Item
+	{
+	public:
+		ObjectCopy();
+		~ObjectCopy();
+	
+		LinkedList* attributes;
+		void* extra;
+		unsigned id;
+		char name[256];
+		ObjectCopy* query;
+		unsigned refs;
+		int size;
+		ObjectType type;
+		bool wait;
+	};*/
 	
 	class Object : public Tree, public Item
 	{
 	public:
 		Object();
 		Object(char*);
+		~Object();
+
 		Status Close();
 		Status Create();
 		virtual Status Delete();

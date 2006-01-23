@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2005 Andrew Harper
+* Copyright (C) 2003-2006 Andrew Harper
 * 
 * Kernel panic
 * Desktop Core Component
@@ -90,6 +90,7 @@ void KiSetupPanic()
 
 void Kernel::Panic(char* message, unsigned param)
 {
+	//while (1);
 	KiSetupPanic();
 	
 	KiPanicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all programs have been stopped.\n\n   ");
@@ -179,7 +180,7 @@ void Kernel::Panic(char* message, unsigned param)
 	}
 	
 	KiPanicWrite("\n\n\nDesktop Operating System, Version 1.0.0 Alpha\n");
-	KiPanicWrite("Copyright (C) 2003-2005 Andrew Harper. All rights reserved.");
+	KiPanicWrite("Copyright (C) 2003-2006 Andrew Harper. All rights reserved.");
 	while (true)
 		__asm__ __volatile__ ("hlt");
 }

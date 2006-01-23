@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2005 Andrew Harper
+* Copyright (C) 2003-2006 Andrew Harper
 * 
 * Memory manager
 * Desktop Core Component
@@ -14,11 +14,17 @@
 #include <rtl.h>
 
 typedef unsigned size_t;
+typedef unsigned off_t;
 extern "C" void PageFault(unsigned error, unsigned);
 void* operator new(size_t size);
 void* operator new[](size_t size);
 void operator delete(void* p);
 void operator delete[](void* p);
+void* mmap(void *start, size_t length, int prot, int flags, int fd, off_t offset);
+int munmap(void *start, size_t length);
+void *memcpy(void *s1, const void *s2, size_t n);
+void *memset(void *s, int c, size_t n);
+void* sbrk(int addr);
 
 namespace Kernel
 {

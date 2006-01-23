@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2005 Andrew Harper
+* Copyright (C) 2003-2006 Andrew Harper
 * 
 * Virtual memory routines
 * Desktop Core Component
@@ -15,6 +15,7 @@ extern "C" void* malloc(unsigned long n);
 extern "C" void* memalign(unsigned long a, unsigned long b);
 extern "C" void free(void* p);
 extern bool psHasFirstTaskRun;
+unsigned sbrk_top;
 
 /**
  * Handles the pagefault interrupt. If the fault is due to a memory access
@@ -67,6 +68,7 @@ void PageFault(unsigned error, unsigned address)
  */
 void Kernel::Memory::InitializePageTables()
 {
+	sbrk_top = 0xC0400000;
 	unsigned* ptr = (unsigned*)0xC0110000;
 	for (int i=0; i<768; i++)
 		ptr[i] = 0;
@@ -254,6 +256,43 @@ void operator delete(void* p)
 void operator delete[](void* p)
 {
 	free(p);
+}
+
+void* mmap(void *start, size_t length, int prot , int flags, int fd, off_t offset)
+{
+	return AllocateLargeVirtualPage(length, ReadWrite);
+}
+
+int munmap(void *start, size_t length)
+{
+	if (length > 0)
+		Panic("munmap", (unsigned)length);
+	return 0;
+}
+
+void *memcpy(void *s1, const void *s2, size_t n)
+{
+	Copy((void*)s2, s1, n);
+	return s1;
+}
+
+void *memset(void *s, int c, size_t n)
+{
+	FillBuffer(s, c, n);
+	return s;
+}
+
+void* sbrk(int addr)
+{
+	if (addr < 0)
+		return -1;
+	else if (addr == 0)
+		return sbrk_top;
+	else
+	{
+		sbrk_top = AllocateLargeVirtualPage(1, ReadWrite) + 0x400000;
+		return sbrk_top - 0x400000;
+	}
 }
 
 void* Kernel::Memory::Allocate(unsigned long size, bool align)

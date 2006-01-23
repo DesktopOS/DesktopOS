@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2005 Andrew Harper
+* Copyright (C) 2003-2006 Andrew Harper
 * 
 * Fine-grained memory allocator
 * Desktop Core Library
@@ -451,16 +451,18 @@ DEFAULT_MMAP_THRESHOLD       default: 256K
 
 */
 
+
 #define ABORT						Reboot()
 #define MALLOC_FAILURE_ACTION
-#define MORECORE					AllocateLargeVirtualPage
-#define MORECORE_CONTIGUOUS			0
+#define HAVE_MORECORE				1
+#define MORECORE_CONTIGUOUS			1
 #define MORECORE_CANNOT_TRIM		1
 #define HAVE_MMAP					0
 #define HAVE_MREMAP					0
 #define MMAP_CLEARS					1
 #define NO_MALLINFO					1
 #define malloc_getpagesize			0x400000
+#define DEFAULT_GRANULARITY			0x400000
 #define LACKS_UNISTD_H				1
 #define LACKS_FCNTL_H				1
 #define LACKS_SYS_PARAM_H			1
@@ -470,6 +472,13 @@ DEFAULT_MMAP_THRESHOLD       default: 256K
 #define LACKS_SYS_TYPES_H			1
 #define LACKS_ERRNO_H				1
 #define LACKS_STDLIB_H				1
+
+#define MAP_ANONYMOUS				1
+#define O_RDWR						0
+#define PROT_READ					0
+#define PROT_WRITE					0
+#define MAP_PRIVATE					0
+
 
 #ifndef WIN32
 #ifdef _WIN32
@@ -1218,7 +1227,7 @@ int mspace_mallopt(int, int);
 #include <unistd.h>     /* for sbrk */
 #else /* LACKS_UNISTD_H */
 #if !defined(__FreeBSD__) && !defined(__OpenBSD__) && !defined(__NetBSD__)
-//extern void*     sbrk(ptrdiff_t);
+extern void*     sbrk(ptrdiff_t);
 #endif /* FreeBSD etc */
 #endif /* LACKS_UNISTD_H */
 #endif /* HAVE_MMAP */
@@ -3463,12 +3472,10 @@ static void* sys_alloc(mstate m, size_t nb) {
       char* end = CMFAIL;
       ACQUIRE_MORECORE_LOCK();
       br = (char*)(CALL_MORECORE(asize));
-	  end = br + 0x400000;
-      //end = (char*)(CALL_MORECORE(0));
+      end = (char*)(CALL_MORECORE(0));
       RELEASE_MORECORE_LOCK();
       if (br != CMFAIL && end != CMFAIL && br < end) {
         size_t ssize = end - br;
-		//Panic("OK!", (unsigned)ssize);
         if (ssize > nb + TOP_FOOT_SIZE) {
           tbase = br;
           tsize = ssize;
@@ -3618,14 +3625,13 @@ static int sys_trim(mstate m, size_t pad) {
           ACQUIRE_MORECORE_LOCK();
           {
             /* Make sure end of memory is where we last set it. */
-            /*char* old_br = (char*)(CALL_MORECORE(0));
+            char* old_br = (char*)(CALL_MORECORE(0));
             if (old_br == sp->base + sp->size) {
               char* rel_br = (char*)(CALL_MORECORE(-extra));
               char* new_br = (char*)(CALL_MORECORE(0));
               if (rel_br != CMFAIL && new_br < old_br)
                 released = old_br - new_br;
-            }*/
-			released = extra;
+            }
           }
           RELEASE_MORECORE_LOCK();
         }
@@ -3827,7 +3833,7 @@ static void* internal_realloc(mstate m, void* oldmem, size_t bytes) {
       void* newmem = internal_malloc(m, bytes);
       if (newmem != 0) {
         size_t oc = oldsize - overhead_for(oldp);
-        Copy(oldmem, newmem, (oc < bytes)? oc : bytes);
+        memcpy(newmem, oldmem, (oc < bytes)? oc : bytes);
         internal_free(m, oldmem);
       }
       return newmem;
@@ -4000,7 +4006,7 @@ static void** ialloc(mstate m,
   assert(!is_mmapped(p));
 
   if (opts & 0x2) {       /* optionally clear the elements */
-    FillBuffer((size_t*)mem, 0, remainder_size - SIZE_T_SIZE - array_size);
+    memset((size_t*)mem, 0, remainder_size - SIZE_T_SIZE - array_size);
   }
 
   /* If not provided, allocate the pointer array as final part of chunk */
@@ -4299,7 +4305,7 @@ void* dlcalloc(size_t n_elements, size_t elem_size) {
   }
   mem = dlmalloc(req);
   if (mem != 0 && calloc_must_clear(mem2chunk(mem)))
-    FillBuffer(mem, 0, req);
+    memset(mem, 0, req);
   return mem;
 }
 

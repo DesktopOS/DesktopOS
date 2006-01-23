@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2005 Andrew Harper
+* Copyright (C) 2003-2006 Andrew Harper
 * 
 * Object
 * Desktop Core Component
@@ -15,7 +15,7 @@ extern Queue* psRunQueue[32];
 
 Object::Object()
 {
-	//attributes = new LinkedList();
+	attributes = new LinkedList();
 	id = 0;
 	refs = 0;
 	name[0] = 0;
@@ -46,6 +46,11 @@ Object::Object(char* path)
 	prev = 0;
 	wait = false;
 	Ps::SetError(Create());
+}
+
+Object::~Object()
+{
+	delete attributes;
 }
 
 AttributeType Object::GetAttribute(char* name, void* buffer)

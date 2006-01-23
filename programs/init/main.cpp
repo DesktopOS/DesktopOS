@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2005 Andrew Harper
+* Copyright (C) 2003-2006 Andrew Harper
 * 
 * User initialization
 * Desktop Core Application
@@ -13,7 +13,7 @@ using namespace Desktop;
 extern "C" int _start()
 {
 	Object* c = Open("/System/Devices/Console");
-	c->Write(".");
+	c->Write(".!!!");
 	new Driver("/Floppy Disk/Desktop/Drivers/Keyboard");
 	c->Write(".\n\n");
 	new Process("/Floppy Disk/Desktop/CmdShell", 0, true);

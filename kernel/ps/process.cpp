@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2005 Andrew Harper
+* Copyright (C) 2003-2006 Andrew Harper
 * 
 * Process object
 * Desktop Core Component
@@ -66,7 +66,6 @@ Status Process::Create()
 		Runtime::CopyString(currentDir, "/Floppy Disk/Desktop");
 		file->GetName(processName);
 		imageContent = (unsigned char*)Memory::Allocate(file->GetSize());
-		while (1);
 		file->Read(imageContent);
 		ElfHeader* elf = (ElfHeader*)imageContent;
 

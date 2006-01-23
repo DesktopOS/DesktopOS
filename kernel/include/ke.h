@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2005 Andrew Harper
+* Copyright (C) 2003-2006 Andrew Harper
 * 
 * Kernel support functions
 * Desktop Core Component
@@ -95,7 +95,7 @@ namespace Kernel
 	} Registers;
 
 	void Breakpoint();
-	void Debug(char* message, unsigned num);
+	void Debug(char* message, unsigned num = 0);
 	void IdleLoop();
 	void Reboot();
 	void GetRegisters(Registers*);
