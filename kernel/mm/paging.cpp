@@ -113,6 +113,9 @@ unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
 				unsigned* pd = Ps::GetCurrentProcess()->pageDirectory;
 				pd[i] = ptr[i];
 			}
+			ptr = (unsigned*)(4194304*i);
+			for (int z=0; z<0x100000; z++)
+				ptr[z] = 0;
             return (unsigned*)(4194304*i);
 		}
 	}
@@ -285,13 +288,13 @@ void *memset(void *s, int c, size_t n)
 void* sbrk(int addr)
 {
 	if (addr < 0)
-		return -1;
+		return (void*)-1;
 	else if (addr == 0)
-		return sbrk_top;
+		return (void*)sbrk_top;
 	else
 	{
-		sbrk_top = AllocateLargeVirtualPage(1, ReadWrite) + 0x400000;
-		return sbrk_top - 0x400000;
+		sbrk_top = (unsigned)AllocateLargeVirtualPage(1, ReadWrite) + 0x400000;
+		return (void*)(sbrk_top - 0x400000);
 	}
 }
 

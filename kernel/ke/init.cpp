@@ -71,6 +71,8 @@ void Kernel::SystemInit()
 	console->Write("Version 1.0 Alpha\n\n");
 	console->Write("Loading...");
 
+	Breakpoint();
+
 	for (int i=0; i<1; i++)
 	{
 		char* a = new char[256];
