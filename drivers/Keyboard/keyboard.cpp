@@ -131,12 +131,15 @@ void KeyboardInterruptHandler()
 extern "C" Status Read(Object* device, unsigned char* buffer, int start, int length)
 {
 	char key;
+	GenericItem* keyItem;
 	int i=0;
 
 	while (true)
 	{
 		while (info->queue->IsEmpty());
-		key = ((GenericItem*)info->queue->Dequeue())->value;
+		keyItem = (GenericItem*)info->queue->Dequeue();
+		key = keyItem->value;
+		delete keyItem;
 		if (key > 31 && key < 127)
 		{
 			buffer[i++] = key;

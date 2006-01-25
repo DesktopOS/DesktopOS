@@ -13,9 +13,10 @@ using namespace Desktop;
 extern "C" int _start()
 {
 	Object* c = Open("/System/Devices/Console");
-	c->Write(".!!!");
+	c->Write(".");
 	new Driver("/Floppy Disk/Desktop/Drivers/Keyboard");
 	c->Write(".\n\n");
+
 	new Process("/Floppy Disk/Desktop/CmdShell", 0, true);
 	if (GetError() != OK)
 	{

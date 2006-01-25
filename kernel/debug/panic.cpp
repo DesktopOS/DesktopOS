@@ -15,9 +15,17 @@ using namespace Kernel;
 
 unsigned short* keFrameBuffer;
 int keX, keY;
+extern bool psHasFirstTaskRun;
+
+void MallocPanic()
+{
+	Panic("Memory allocation failed");
+}
 
 void Kernel::Debug(char* message, unsigned num)
 {
+	if (!psHasFirstTaskRun)
+		return;
 	Object* c = Ob::Open("/System/Devices/Console");
 	if (!c)
 		return;

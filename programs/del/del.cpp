@@ -24,6 +24,9 @@ extern "C" int _start()
 	else
 	{
 		Object* keyb = Open("/System/Devices/Keyboard");
+		c->Write("Are you sure you want to delete '");
+		c->Write(buf);
+		c->Write("'? ");
 		keyb->Read(buf2);
 		if (CompareString(buf2, "Y") || CompareString(buf2, "y"))
 		{

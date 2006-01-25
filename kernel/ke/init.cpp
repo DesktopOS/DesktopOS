@@ -17,26 +17,6 @@ extern char* psKernelStrtab;
 extern unsigned psKernelSize;
 Multiboot* keMultiboot;
 
-/*ObjectCopy::ObjectCopy()
-{
-	//attributes = new LinkedList();
-	id = 0;
-	refs = 0;
-	name[0] = 0;
-	query = 0;
-	size = -1;
-	type = OBJECT;
-	//parent = 0;
-	//child = 0;
-	//sibling = 0;
-	//next = 0;
-	//prev = 0;
-	wait = false;
-}
-
-ObjectCopy::~ObjectCopy()
-{
-}*/
 
 void Kernel::SystemInit()
 {
@@ -71,32 +51,8 @@ void Kernel::SystemInit()
 	console->Write("Version 1.0 Alpha\n\n");
 	console->Write("Loading...");
 
-	Breakpoint();
-
-	for (int i=0; i<1; i++)
-	{
-		char* a = new char[256];
-		char* b = new char[512];
-		char* c = new char[256];
-		char* d = new char[256];
-		Debug("a", (unsigned)a);
-		Debug("b", (unsigned)b);
-		Debug("c", (unsigned)c);
-		Debug("d", (unsigned)d);
-		//Memory::FillBuffer(a, 3, 256);
-		//Memory::FillBuffer(b, 3, 512);
-		Memory::FillBuffer(c, 3, 256);
-		//delete a;
-		//delete b;
-		//delete c;
-	}
-	//new Process("/Floppy Disk/Desktop/System/Init");
-	/*unsigned char* a = new unsigned char[4512];
-	Object* file = Ob::Open("/Floppy Disk/Desktop/System/Init");
-	file->Read(a);
-	console->Write((char*)a);*/
-
-	console->Write(" done");
+	Ob::ChangeDirectory("/Floppy Disk/Desktop");
+	new Process("/Floppy Disk/Desktop/System/Init");
 	
 	if (Ps::GetError() != OK)
 		console->Write("\n\nCould not load 'Init'. System halted.");

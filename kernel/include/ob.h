@@ -19,6 +19,7 @@ namespace Kernel
 	{
 	public:
 		Attribute(char* name, void* data, AttributeType type=STRING, unsigned size=0);
+		~Attribute();
 	
 		char* name;
 		void* data;
@@ -26,23 +27,6 @@ namespace Kernel
 		AttributeType type;
 	};
 
-	/*class ObjectCopy// : public Tree, public Item
-	{
-	public:
-		ObjectCopy();
-		~ObjectCopy();
-	
-		LinkedList* attributes;
-		void* extra;
-		unsigned id;
-		char name[256];
-		ObjectCopy* query;
-		unsigned refs;
-		int size;
-		ObjectType type;
-		bool wait;
-	};*/
-	
 	class Object : public Tree, public Item
 	{
 	public:

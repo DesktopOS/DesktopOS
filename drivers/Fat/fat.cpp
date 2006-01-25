@@ -20,7 +20,6 @@ typedef struct
 
 Driver* drv;
 FatInfo* info;
-//unsigned char tempbuf[37000];
 
 extern "C" 
 {
@@ -56,199 +55,53 @@ extern "C" void AddDevice()
 	int RootDirSectors = ((*RootEntCnt*32) + (*BytsPerSec-1)) / *BytsPerSec;
 	info->FirstDataSector = *ResvdSecCnt + (*NumFATs * *FATSz) + RootDirSectors;
 	info->FirstRootDirSecNum = *ResvdSecCnt + (*NumFATs * *FATSz);
-
-	//Debug("info AddDevice()", (unsigned)&info);
-	//Debug("info->FirstDataSector AddDevice()", (unsigned)&info->FirstDataSector);
 }
 
 Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer, int start, int length)
 {
-	/*Debug("query", 0);
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 0x13);
-	Debug((char*)(info->bpb));
-	info->drive->Read(info->bpb, 300);
-	Debug((char*)(info->bpb));*/
-	//int a = info->FirstRootDirSecNum;
-	//int b = info->FirstDataSector;
-	//Device* d = info->drive;
-	//Debug("info AddDevice()", (unsigned)&info);
-	//Debug("info->FirstDataSector AddDevice()", (unsigned)&info->FirstDataSector);
-	//Panic("OK so far");
 	if (type == QUERY_READ)
 	{
 		int clus;
-		//Debug("0", (unsigned)&temp);
 		((Object*)path)->GetAttribute("$CLUSTER", &clus);
-		//Debug("0.5");
-		//int clus = temp;
-		//delete temp;
-		//Debug("0.8");
 		int sect = ClusterToSector(clus);
-		unsigned char* tempbuf = new unsigned char[((Object*)path)->GetSize()];
+		unsigned char* tempbuf = new unsigned char[((Object*)path)->GetSize()+512];
 		
-		//Debug("1");
 		info->drive->Read(tempbuf, sect);
 		int o = 512;
-		//Debug("2");
 		while ((clus = GetNextCluster(clus)) != 0xFFF)
 		{
-			//Debug("x", clus);
 			sect = ClusterToSector(clus);
 			info->drive->Read((tempbuf+o), sect);
 			o += 512;
 		}
-		//Debug("3");
 		int n=0;
 		if (length == -1)
 			length = ((Object*)path)->GetSize();
-		//Debug("3.5");
 		for (int i=start; i<(start+length); i++)
 			buffer[n++] = tempbuf[i];
-		//Debug("4");
 		delete tempbuf;
 		return 0;
 	}
 	else if (type == QUERY_OPEN)
 	{
-		//Panic("OPEN");
 		char ch;
 		int i = 0;
 		char* temp = new char[256];
 		int t = 0;
 		int current = info->FirstRootDirSecNum;
 		unsigned char* buf = new unsigned char[512];
-		char* buf2 = new char[12];
+		char buf2[12];
 		char fatName[12];
 		int filestartcluster;
 		char* pth = (char*)path;
 
-		//Debug("1");
-	
 		while (ch = pth[i++])
 		{
 			if (ch == '/')
 			{
 				temp[t] = 0;
 				FilenameToDOS(fatName, temp);
-				/*Debug("1.1", (unsigned)buf);
-				Object* flp = Ob::Open("/System/Devices/Floppy");
-				Debug("1.11");
-				flp->Read(buf, 0);
-				Debug("1.12");
-				Debug("1.1", (unsigned)buf2);
-				for (int zz=0; zz<512; zz++)
-					buf2[zz] = 6;
-				Debug("1.2");*/
 				info->drive->Read(buf, current);
-				//Debug("1.3");
 				for (int x=0; x<512; x+=32)
 				{
 					if (buf[x] != 0 && buf[x] != 0xe5)
@@ -261,7 +114,6 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 							unsigned h = (unsigned char)*(buf+x+27);
 							unsigned l = (unsigned char)*(buf+x+26);
 							filestartcluster = (h<<=8) + l;
-							//Debug("1.7");
 							current = ClusterToSector(filestartcluster);
 							temp[0] = 0;
 							t = 0;
@@ -271,7 +123,6 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 				}
 				if (t)
 				{
-					//Debug("2");
 					current = SectorToCluster(current);
 					while ((current = GetNextCluster(current)) != 0xFFF)
 					{
@@ -301,11 +152,8 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 				outOfLoop:
 				if (t)
 				{
-					Debug("NOT FOUND");
-					Panic("NOT FOUND");
 					delete temp;
 					delete buf;
-					delete buf2;
 					return 0;
 				}
 			}
@@ -313,7 +161,6 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 				temp[t++] = ch;
 		}
 
-		//Debug("3");
 		temp[t] = 0;
 		FilenameToDOS(fatName, temp);
 		info->drive->Read(buf, current);
@@ -341,19 +188,11 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 					
 					if ((unsigned char)*(buf+x+11) == 16)
 					{
-						//Debug("first");
-						/*delete temp;
-						delete buf;
-						delete buf2;
-						return 0;*/
-
-						Panic("!!!!!");
 						Object* dir = new Object();
 						dir->SetName(buf2);
 						dir->query = device;
 						delete temp;
 						delete buf;
-						delete buf2;
 						return dir;
 					}
 
@@ -371,10 +210,8 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 					file->size = size;
 					file->SetAttribute("$CLUSTER", (void*)clus, INTEGER);
 					file->query = device;
-					//Debug("second");
 					delete temp;
 					delete buf;
-					delete buf2;
 					return file;
 				}
 			}
@@ -391,16 +228,13 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 					buf2[11] = 0;
 					if (Runtime::CompareString(buf2, fatName))
 					{
-						Panic("!!!!");
 						if ((unsigned char)*(buf+x+11) == 16)
 						{
 							Object* dir = new Object();
 							dir->SetName(buf2);
 							dir->query = device;
-							//Debug("third");
 							delete temp;
 							delete buf;
-							delete buf2;
 							return dir;
 						}
 						
@@ -418,10 +252,8 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 						file->size = size;
 						file->SetAttribute("$CLUSTER", (void*)clus, INTEGER);
 						file->query = device;
-						//Debug("fourth");
 						delete temp;
 						delete buf;
-						delete buf2;
 						return file;
 					}
 				}

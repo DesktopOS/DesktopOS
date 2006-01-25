@@ -31,3 +31,10 @@ Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 	}
 	this->type = type;
 }
+
+Attribute::~Attribute()
+{
+	delete name;
+	if (type == STRING || type == DATA)
+		delete (unsigned*)data;
+}

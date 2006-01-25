@@ -20,8 +20,6 @@ void* operator new(size_t size);
 void* operator new[](size_t size);
 void operator delete(void* p);
 void operator delete[](void* p);
-void* mmap(void *start, size_t length, int prot, int flags, int fd, off_t offset);
-int munmap(void *start, size_t length);
 void *memcpy(void *s1, const void *s2, size_t n);
 void *memset(void *s, int c, size_t n);
 void* sbrk(int addr);

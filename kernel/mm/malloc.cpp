@@ -11,6 +11,33 @@
 using namespace Kernel;
 using namespace Kernel::Memory;
 
+extern unsigned sbrk_top;
+
+void *memcpy(void *s1, const void *s2, size_t n)
+{
+	Copy((void*)s2, s1, n);
+	return s1;
+}
+
+void *memset(void *s, int c, size_t n)
+{
+	FillBuffer(s, c, n);
+	return s;
+}
+
+void* sbrk(int addr)
+{
+	if (addr < 0)
+		return (void*)-1;
+	else if (addr == 0)
+		return (void*)sbrk_top;
+	else
+	{
+		sbrk_top = (unsigned)AllocateLargeVirtualPage(1, ReadWrite) + 0x400000;
+		return (void*)(sbrk_top - 0x400000);
+	}
+}
+
 /*
   This is a version (aka dlmalloc) of malloc/free/realloc written by
   Doug Lea and released to the public domain, as explained at
@@ -452,7 +479,7 @@ DEFAULT_MMAP_THRESHOLD       default: 256K
 */
 
 
-#define ABORT						Reboot()
+#define ABORT						MallocPanic()
 #define MALLOC_FAILURE_ACTION
 #define HAVE_MORECORE				1
 #define MORECORE_CONTIGUOUS			1
@@ -472,12 +499,6 @@ DEFAULT_MMAP_THRESHOLD       default: 256K
 #define LACKS_SYS_TYPES_H			1
 #define LACKS_ERRNO_H				1
 #define LACKS_STDLIB_H				1
-
-#define MAP_ANONYMOUS				1
-#define O_RDWR						0
-#define PROT_READ					0
-#define PROT_WRITE					0
-#define MAP_PRIVATE					0
 
 
 #ifndef WIN32

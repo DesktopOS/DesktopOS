@@ -17,13 +17,11 @@ unsigned psNextElf;
 
 ElfInfo::ElfInfo()
 {
+	relocation = 0;
 }
 
 Status Ps::LoadLibrary(char* name, ExecutableType type)
 {
-	Object* c = Ob::Open("/System/Devices/Console");
-	char* debug = new char[256];
-
 	unsigned offset;
 	Queue libs;
 	GenericItem* lib;
@@ -61,9 +59,19 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	ElfSegment* seg;
 	ElfDynamic* dyn;
 	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
+	{
+		delete loadPath;
+		if (type != PROGRAM)
+			delete img;
 		return INVALID_IMAGE;
+	}
 	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || ((elf->file_type == 2 && type != PROGRAM) || (elf->file_type == 3 && type != LIBRARY) || elf->file_type < 2 || elf->file_type > 3) || elf->machine != 3 || elf->ver_2 != 1)
+	{
+		delete loadPath;
+		if (type != PROGRAM)
+			delete img;
 		return INVALID_IMAGE;
+	}
 
     for (int i = 0; i < elf->num_phs; i++)
     {
@@ -134,9 +142,17 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 				lib = (GenericItem*)libs.Dequeue();
 				Runtime::CopyString(loadPath, "/Floppy Disk/Desktop/Library/");
 				Runtime::ConcatenateString(loadPath, elfInfo->string + lib->value + 3);
+				delete lib;
 				loadPath[Runtime::StringLength(loadPath)-3] = 0;
 				if (LoadLibrary(loadPath) != OK)
+				{
+					delete loadPath;
+					if (type != PROGRAM)
+						delete img;
+					while (!libs.IsEmpty())
+						delete (GenericItem*)libs.Dequeue();
 					return INVALID_IMAGE;
+				}
 			}
 		}
 		else if(seg->type == 1)		// LOAD
@@ -145,7 +161,12 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 			{
 				load = Memory::AllocateVirtualMemory(seg->mem_size, seg->virt_adr);
 				if (!load)
+				{
+					delete loadPath;
+					if (type != PROGRAM)
+						delete img;
 					return INVALID_IMAGE;
+				}
 				Memory::Copy((img + seg->offset), (void*)seg->virt_adr, seg->disk_size);
 			}
 			else
@@ -153,13 +174,23 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 				if (base)
 				{
 					if (!Memory::AllocateVirtualMemory(seg->mem_size, seg->virt_adr + base))
+					{
+						delete loadPath;
+						if (type != PROGRAM)
+							delete img;
 						return INVALID_IMAGE;
+					}
 				}
 				else
 				{
 					base = (unsigned)Memory::AllocateVirtualMemory(seg->mem_size);
 					if (!base)
+					{
+						delete loadPath;
+						if (type != PROGRAM)
+							delete img;
 						return INVALID_IMAGE;
+					}
 				}
 				Memory::Copy((img + seg->offset), (void*)(base + seg->virt_adr), seg->disk_size);
 			}
@@ -167,23 +198,14 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	}
 
 	elfInfo->base = base;
-
+	delete loadPath;
+	if (type != PROGRAM)
+		delete img;
 	return OK;
 }
 
 void* Ps::ResolveSymbol(unsigned library, unsigned index)
 {
-	//Panic("RESOLVE", index);
-	/*Object* c = Ob::Open("/System/Devices/Console");
-	char* debug = new char[256];
-	
-	Runtime::ToString(library, debug);
-	c->Write(debug);
-	c->Write("\n");
-	Runtime::ToString(index, debug);
-	c->Write(debug);
-	c->Write("\n");*/
-
 	ElfInfo* lib;
 	ElfInfo* elfInfo;
 	if (library)
@@ -220,11 +242,13 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 				if (Runtime::CompareString(name, lib->string + sym->name))
 				{
 					*(elfInfo->got + index/8 + 3) = lib->base + sym->value;
+					delete name;
 					return (void*)(lib->base + sym->value);
 				}
 			}
 		}
 		psCurrentProcess->elfInfo->library->Next();
 	}
+	delete name;
 	Crash(psCurrentProcess, "Library function not found", index);
 }

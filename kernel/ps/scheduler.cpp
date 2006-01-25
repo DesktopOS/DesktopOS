@@ -137,7 +137,6 @@ void Ps::StartUserThread()
 	if (psCurrentThread->stack == 8192)
 		EndThread();
 	tss->esp0 = psCurrentThread->kernelStack;
-	Breakpoint();
 	__asm__ __volatile__ ("push $0x23\n"
 							"push %0\n"
 							"pushf\n"

@@ -83,6 +83,7 @@ extern "C"
 	void KiSetupPanic();
 	void KiPanicWrite(char* message);
 	void KiPanicWriteCharacter(char character);
+	void MallocPanic();
 }
 
 namespace Kernel

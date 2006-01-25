@@ -143,7 +143,7 @@ Status Write(Object* device, char* text, int start)
 
 Status WriteAtPosition(char* text, int x, int y)
 {
-	unsigned short* pChar = info->frameBuffer + (info->y * 80 + info->x);
+	unsigned short* pChar = info->frameBuffer + (y * 80 + x);
 	for (int i = 0; ; i++)
 	{
 		if (text[i])
@@ -151,21 +151,21 @@ Status WriteAtPosition(char* text, int x, int y)
 			switch (text[i])
 			{
 				case '\n':
-					info->x = 0;
-					info->y++;
+					x = 0;
+					y++;
 					break;
 				default:
-					info->x++;
+					x++;
 					*pChar = ((unsigned char)text[i] | info->defaultColor | info->defaultBackColor);
 			}
-			if (info->x > 79)
+			if (x > 79)
 			{
-				info->x = 0;
-				info->y++;
+				x = 0;
+				y++;
 			}
-			if (info->y > 24)
+			if (y > 24)
 				return OK;
-			pChar = info->frameBuffer + (info->y * 80 + info->x);
+			pChar = info->frameBuffer + (y * 80 + x);
 		}
 		else
 			return OK;

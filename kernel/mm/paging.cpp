@@ -46,19 +46,19 @@ void PageFault(unsigned error, unsigned address)
 			}
 		}
 	}
-	if (Kernel::Ps::GetCurrentProcess()->IsSystem())
-	{
-		if (error & 2)
-			Kernel::Panic("Write access violation", address);
-		else
-			Kernel::Panic("Read access violation", address);
-	}
-	else
+	if (error & 4)
 	{
 		if (error & 2)
 			Ps::Crash(Ps::GetCurrentProcess(), "Write access violation", address);
 		else
 			Ps::Crash(Ps::GetCurrentProcess(), "Read access violation", address);
+	}
+	else
+	{
+		if (error & 2)
+			Kernel::Panic("Write access violation", address);
+		else
+			Kernel::Panic("Read access violation", address);
 	}
 }
 
@@ -259,43 +259,6 @@ void operator delete(void* p)
 void operator delete[](void* p)
 {
 	free(p);
-}
-
-void* mmap(void *start, size_t length, int prot , int flags, int fd, off_t offset)
-{
-	return AllocateLargeVirtualPage(length, ReadWrite);
-}
-
-int munmap(void *start, size_t length)
-{
-	if (length > 0)
-		Panic("munmap", (unsigned)length);
-	return 0;
-}
-
-void *memcpy(void *s1, const void *s2, size_t n)
-{
-	Copy((void*)s2, s1, n);
-	return s1;
-}
-
-void *memset(void *s, int c, size_t n)
-{
-	FillBuffer(s, c, n);
-	return s;
-}
-
-void* sbrk(int addr)
-{
-	if (addr < 0)
-		return (void*)-1;
-	else if (addr == 0)
-		return (void*)sbrk_top;
-	else
-	{
-		sbrk_top = (unsigned)AllocateLargeVirtualPage(1, ReadWrite) + 0x400000;
-		return (void*)(sbrk_top - 0x400000);
-	}
 }
 
 void* Kernel::Memory::Allocate(unsigned long size, bool align)

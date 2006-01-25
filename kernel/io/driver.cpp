@@ -30,8 +30,8 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 	if (start)
 	{
 		img = (unsigned char*)start;
-		driverSize = size;
-		for (int i=Runtime::StringLength(name)-1; i>=0; i--)
+		driverSize = size + 0x1000;
+		for (int i=Runtime::StringLength(drvName)-1; i>=0; i--)
 		{
 			if (name[i] == '/')
 			{
@@ -48,13 +48,14 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 		img = new unsigned char[file->GetSize()];
 		file->Read(img);
 		file->GetName(driverName);
-		driverSize = file->GetSize();
+		driverSize = file->GetSize()+0x1000;
 	}
-	//Breakpoint();
+
 	base = (unsigned)Memory::Allocate(driverSize, true);
     type = DRIVER;
 	Runtime::CopyString(name, "/System/Drivers/");
 	Runtime::ConcatenateString(name, driverName);
+	delete driverName;
 	Create();
 
 	read = 0;
@@ -84,9 +85,7 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 				if (dyn->type == 2) // PLTRELSZ
 					elfInfo->pltRelocationSize = (unsigned)dyn->ptr;
 				if (dyn->type == 3) // PLTGOT
-				{	
 					elfInfo->got = (unsigned*)(dyn->ptr + base);
-				}
 				if (dyn->type == 5)	// STRTAB
 					elfInfo->string = (char*)dyn->ptr + base;
 				if (dyn->type == 6) // SYMTAB
@@ -103,6 +102,9 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 		else if(seg->type == 1)		// LOAD
 			Memory::Copy((img + seg->offset), (void*)(base + seg->virt_adr), seg->disk_size);
 	}
+
+	if (!start)
+		delete img;
 
 	if (elfInfo->relocation)
 	{
@@ -167,4 +169,6 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 				write = (Status(*)(Object*, char*, int, int))(base + sym->value);
 		}
 	}
+
+	delete elfInfo;
 }
