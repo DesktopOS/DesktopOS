@@ -283,7 +283,7 @@ Status Ob::Delete(char* name)
 {
 	Object* obj = Open(name, false);
 	if (!obj)
-		return FILE_NOT_FOUND;
+		return NOT_FOUND;
 	if (obj->GetChild())
 		return DIRECTORY_NOT_EMPTY;
 	Status err = obj->Delete();
@@ -319,7 +319,7 @@ AttributeType Ob::GetAttribute(unsigned handle, char* name, void* buffer)
 	Object* o;
 	if (o = GetObjectFromHandle(handle))
 		return o->GetAttribute(name, buffer);
-	return NOT_FOUND;
+	return ATTR_NOT_FOUND;
 }
 
 unsigned Ob::GetAttributeSize(unsigned handle, char* name)
@@ -365,7 +365,7 @@ unsigned Ob::OpenHandle(char* path, int* type, bool wait)
 {
 	Object* o = Ob::Open(path, wait);
 	if (!o)
-		return FILE_NOT_FOUND;
+		return NOT_FOUND;
 	ObjectHandle* h = new ObjectHandle(o);
 	Ps::GetCurrentProcess()->handles->AddItem(h);
 	*type = o->type;
@@ -448,7 +448,7 @@ AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer)
 		{
 			Attribute* attrib = (Attribute*)h->object->attributes->CurrentItem();
 			if (!attrib)
-				return NOT_FOUND;
+				return ATTR_NOT_FOUND;
 			h->object->attributes->Next();
 			if (attrib->type == STRING)
 				Runtime::CopyString((char*)buffer, (char*)attrib->data);
@@ -464,7 +464,7 @@ AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer)
 		}
 		handles->Next();
 	}
-	return NOT_FOUND;
+	return ATTR_NOT_FOUND;
 }
 
 void Ob::ResetAttributes(unsigned handle)

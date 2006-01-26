@@ -185,6 +185,7 @@ namespace Kernel
 		Process(char* name, char* args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
 		Status Create();
 		Status Delete();
+		unsigned GetMemoryUsage();
 		unsigned GetProcessingTime();
 		Process* GetParentProcess();
 		unsigned GetPriority();
@@ -217,6 +218,7 @@ namespace Kernel
 		char processName[256];
 		bool system;
 		char currentDir[256];
+		unsigned memoryInUse;
 	};
 
 	class Thread : public Object
@@ -270,6 +272,7 @@ namespace Kernel
 			void GetArguments(char* args);
 			unsigned GetParentProcess(unsigned handle);
 			Status GetError();
+			unsigned GetMemoryUsage(unsigned handle);
 			unsigned GetThreadPriority(unsigned handle);
 			unsigned GetThreadProcessingTime(unsigned handle);
 			unsigned GetPriority(unsigned handle);

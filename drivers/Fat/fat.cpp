@@ -41,6 +41,8 @@ extern "C" void InitializeDriver(Driver* driver)
 extern "C" void AddDevice()
 {
 	Device* dev = new Device("/Floppy Disk", drv);
+	dev->query = dev;
+
 	dev->extra = new FatInfo;
 	info = (FatInfo*)(dev->extra);
 
@@ -55,6 +57,7 @@ extern "C" void AddDevice()
 	int RootDirSectors = ((*RootEntCnt*32) + (*BytsPerSec-1)) / *BytsPerSec;
 	info->FirstDataSector = *ResvdSecCnt + (*NumFATs * *FATSz) + RootDirSectors;
 	info->FirstRootDirSecNum = *ResvdSecCnt + (*NumFATs * *FATSz);
+	dev->SetAttribute("$CLUSTER", (void*)SectorToCluster(info->FirstRootDirSecNum), INTEGER);
 }
 
 Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer, int start, int length)
@@ -82,80 +85,127 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 		delete tempbuf;
 		return 0;
 	}
+	else if (type == QUERY_GET_NEXT_CHILD)
+	{
+		unsigned short currentCluster, currentSector;
+		unsigned char* buf = new unsigned char[512];
+		char buf2[12];
+		int idx = 0;
+		((Object*)path)->GetAttribute("$CLUSTER", &currentCluster);
+
+		do
+		{
+			currentSector = ClusterToSector(currentCluster);
+			info->drive->Read(buf, currentSector);
+
+			for (int x=0; x<512; x+=32)
+			{
+				if (buf[x] == 0)
+				{
+					delete buf;
+					return 0;
+				}
+				if (buf[x] != 0xe5 && (unsigned char)*(buf+x+11) != 15 && buf[x] != '.')
+				{
+					if (idx == start)
+					{
+						for (int y=0; y<11; y++)
+							buf2[y] = buf[x+y];
+						buf2[11] = 0;
+
+						if ((unsigned char)*(buf+x+11) == 16)
+						{
+							unsigned hi = (unsigned char)*(buf+x+27);
+							unsigned lo = (unsigned char)*(buf+x+26);
+							currentCluster = (hi<<=8) + lo;
+
+							Object* dir = new Object();
+							dir->SetName(buf2);
+							dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
+							dir->query = device;
+							delete buf;
+							return dir;
+						}
+
+						unsigned h2 = (unsigned char)*(buf+x+31);
+						unsigned h1 = (unsigned char)*(buf+x+30);
+						unsigned h = (unsigned char)*(buf+x+29);
+						unsigned l = (unsigned char)*(buf+x+28);
+						unsigned size = (h2<<=24) + (h1<<=16) + (h<<=8) + l;
+						unsigned hi = (unsigned char)*(buf+x+27);
+						unsigned lo = (unsigned char)*(buf+x+26);
+						currentCluster = (hi<<=8) + lo;
+
+						Object* file = new Object();
+						file->SetName(buf2);
+						file->size = size;
+						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
+						file->query = device;
+						delete buf;
+						return file;
+					}
+
+					idx++;
+				}
+			}
+		}
+		while ((currentCluster = GetNextCluster(currentCluster)) != 0xFFF);
+	}
 	else if (type == QUERY_OPEN)
 	{
 		char ch;
-		int i = 0;
-		char* temp = new char[256];
-		int t = 0;
-		int current = info->FirstRootDirSecNum;
+		int i = 0, t = 0;
+		char* temp = new char[262];
+		unsigned short currentSector = info->FirstRootDirSecNum;
+		unsigned short currentCluster = SectorToCluster(currentSector);
 		unsigned char* buf = new unsigned char[512];
 		char buf2[12];
 		char fatName[12];
-		int filestartcluster;
 		char* pth = (char*)path;
 
+outOfLoop:
 		while (ch = pth[i++])
 		{
 			if (ch == '/')
 			{
 				temp[t] = 0;
 				FilenameToDOS(fatName, temp);
-				info->drive->Read(buf, current);
-				for (int x=0; x<512; x+=32)
+
+				do
 				{
-					if (buf[x] != 0 && buf[x] != 0xe5)
+					currentSector = ClusterToSector(currentCluster);
+					info->drive->Read(buf, currentSector);
+
+					for (int x=0; x<512; x+=32)
 					{
-						for (int y=0; y<11; y++)
-							buf2[y] = buf[x+y];
-						buf2[11] = 0;
-						if (Runtime::CompareString(buf2, fatName))
+						if (buf[x] == 0)
 						{
-							unsigned h = (unsigned char)*(buf+x+27);
-							unsigned l = (unsigned char)*(buf+x+26);
-							filestartcluster = (h<<=8) + l;
-							current = ClusterToSector(filestartcluster);
-							temp[0] = 0;
-							t = 0;
-							break;
+							delete temp;
+							delete buf;
+							return 0;
 						}
-					}
-				}
-				if (t)
-				{
-					current = SectorToCluster(current);
-					while ((current = GetNextCluster(current)) != 0xFFF)
-					{
-						info->drive->Read(buf, ClusterToSector(current));
-						for (int x=0; x<512; x+=32)
+						if (buf[x] != 0xe5)
 						{
-							if (buf[x] != 0 && buf[x] != 0xe5)
+							for (int y=0; y<11; y++)
+								buf2[y] = buf[x+y];
+							buf2[11] = 0;
+							if (Runtime::CompareString(buf2, fatName))
 							{
-								for (int y=0; y<11; y++)
-									buf2[y] = buf[x+y];
-								buf2[11] = 0;
-								if (Runtime::CompareString(buf2, fatName))
-								{
-									unsigned h = (unsigned char)*(buf+x+27);
-									unsigned l = (unsigned char)*(buf+x+26);
-									filestartcluster = (h<<=8) + l;
-									current = ClusterToSector(filestartcluster);
-									temp[0] = 0;
-									t = 0;
-									goto outOfLoop;
-								}
+								unsigned h = (unsigned char)*(buf+x+27);
+								unsigned l = (unsigned char)*(buf+x+26);
+								currentCluster = (h<<=8) + l;
+								temp[0] = 0;
+								t = 0;
+								goto outOfLoop;
 							}
 						}
 					}
-					current = ClusterToSector(current);
 				}
-				outOfLoop:
-				if (t)
-				{
-					delete temp;
-					delete buf;
-					return 0;
-				}
+				while ((currentCluster = GetNextCluster(currentCluster)) != 0xFFF);
+				
+				delete temp;
+				delete buf;
+				return 0;
 			}
 			else
 				temp[t++] = ch;
@@ -163,65 +213,21 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 
 		temp[t] = 0;
 		FilenameToDOS(fatName, temp);
-		info->drive->Read(buf, current);
-		for (int x=0; x<512; x+=32)
-		{
-			if (buf[x] != 0 && buf[x] != 0xe5)
-			{
-				for (int y=0; y<11; y++)
-					buf2[y] = buf[x+y];
-				buf2[11] = 0;
-				if (Runtime::CompareString(buf2, fatName))
-				{
-					/*if (type == QUERY_GET_NEXT_CHILD)
-					{
-						if (x < 480)
-						{
-							for (int xx = x+32; xx < 512; xx+= 32)
-							{
-								if (buf[x] != 0 && buf[x] != 0xe5)
-								{
-									for (int y=0; y<11; y++)
-										buf2[y] = buf[x+y];
-									buf2[11] = 0;
-								*/
-					
-					if ((unsigned char)*(buf+x+11) == 16)
-					{
-						Object* dir = new Object();
-						dir->SetName(buf2);
-						dir->query = device;
-						delete temp;
-						delete buf;
-						return dir;
-					}
 
-					unsigned h2 = (unsigned char)*(buf+x+31);
-					unsigned h1 = (unsigned char)*(buf+x+30);
-					unsigned h = (unsigned char)*(buf+x+29);
-					unsigned l = (unsigned char)*(buf+x+28);
-					unsigned size = (h2<<=24) + (h1<<=16) + (h<<=8) + l;
-					unsigned hi = (unsigned char)*(buf+x+27);
-					unsigned lo = (unsigned char)*(buf+x+26);
-					int clus = (hi<<=8) + lo;
-
-					Object* file = new Object();
-					file->SetName(buf2);
-					file->size = size;
-					file->SetAttribute("$CLUSTER", (void*)clus, INTEGER);
-					file->query = device;
-					delete temp;
-					delete buf;
-					return file;
-				}
-			}
-		}
-		while ((filestartcluster = GetNextCluster(filestartcluster)) != 0xFFF)
+		do
 		{
-			info->drive->Read(buf, ClusterToSector(filestartcluster));
+			currentSector = ClusterToSector(currentCluster);
+			info->drive->Read(buf, currentSector);
+
 			for (int x=0; x<512; x+=32)
 			{
-				if (buf[x] != 0 && buf[x] != 0xe5)
+				if (buf[x] == 0)
+				{
+					delete temp;
+					delete buf;
+					return 0;
+				}
+				if (buf[x] != 0xe5)
 				{
 					for (int y=0; y<11; y++)
 						buf2[y] = buf[x+y];
@@ -230,14 +236,19 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 					{
 						if ((unsigned char)*(buf+x+11) == 16)
 						{
+							unsigned hi = (unsigned char)*(buf+x+27);
+							unsigned lo = (unsigned char)*(buf+x+26);
+							currentCluster = (hi<<=8) + lo;
+
 							Object* dir = new Object();
 							dir->SetName(buf2);
+							dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							dir->query = device;
 							delete temp;
 							delete buf;
 							return dir;
 						}
-						
+
 						unsigned h2 = (unsigned char)*(buf+x+31);
 						unsigned h1 = (unsigned char)*(buf+x+30);
 						unsigned h = (unsigned char)*(buf+x+29);
@@ -245,12 +256,12 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 						unsigned size = (h2<<=24) + (h1<<=16) + (h<<=8) + l;
 						unsigned hi = (unsigned char)*(buf+x+27);
 						unsigned lo = (unsigned char)*(buf+x+26);
-						int clus = (hi<<=8) + lo;
-						
+						currentCluster = (hi<<=8) + lo;
+
 						Object* file = new Object();
 						file->SetName(buf2);
 						file->size = size;
-						file->SetAttribute("$CLUSTER", (void*)clus, INTEGER);
+						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 						file->query = device;
 						delete temp;
 						delete buf;
@@ -259,10 +270,10 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 				}
 			}
 		}
-		return 0;
+		while ((currentCluster = GetNextCluster(currentCluster)) != 0xFFF);
 	}
-	else
-		return 0;
+	
+	return 0;
 }
 
 int GetNextCluster(int N)

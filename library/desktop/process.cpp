@@ -31,6 +31,13 @@ Process::Process(char* name, char* args, bool wait, Priority priority)
 	handle = retval;
 }
 
+unsigned Process::GetMemoryUsage()
+{
+	param[0] = handle;
+	SYSCALL(PROCESS_GET_MEMORY_USAGE);
+	return retval;
+}
+
 unsigned Process::GetPriority()
 {
 	param[0] = handle;

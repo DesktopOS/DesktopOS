@@ -30,6 +30,11 @@ Object::Object(char* name)
 	handle = retval;
 }
 
+Object::~Object()
+{
+	Close();
+}
+
 void Object::Close()
 {
 	param[0] = handle;

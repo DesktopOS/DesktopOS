@@ -92,15 +92,6 @@ void Kernel::Memory::InitializePageTables()
  */
 unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
 {
-	if (!pages)
-	{
-		Panic("Allocate 0");
-		return 0;
-	}
-	/*Object* c = Ob::Open("/System/Devices/Console");
-	char b[32];
-	Runtime::ToString(pages, b);
-	c->Write(b);*/
 	unsigned* ptr = (unsigned*)0xC0110000;
 	for (int i=769; i<1024; i++)
 	{
@@ -226,6 +217,7 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 	
 	for (unsigned* zero = (unsigned*)base; (unsigned)zero < base + size; zero++)
 		*zero = 0;
+	Ps::GetCurrentProcess()->memoryInUse += size;
 	return (unsigned*)base;
 }
 

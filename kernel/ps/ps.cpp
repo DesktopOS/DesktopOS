@@ -54,6 +54,14 @@ unsigned Ps::GetAbsoluteThreadPriority(unsigned handle)
 	return 0;
 }
 
+unsigned Ps::GetMemoryUsage(unsigned handle)
+{
+	Process* p;
+	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+		return p->GetMemoryUsage();
+	return 0;
+}
+
 unsigned Ps::GetThreadPriority(unsigned handle)
 {
 	Thread* t;

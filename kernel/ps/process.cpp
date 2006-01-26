@@ -22,6 +22,7 @@ Process::Process(char* path, char* args, bool wait, Priority priority)
 	pageTables = new LinkedList();
 	memoryMap = new LinkedList();
 	system = false;
+	memoryInUse = 0;
 	this->priority = priority;
 	time = 0;
 	if (args != 0)
@@ -50,6 +51,7 @@ Status Process::Create()
 		pageDirectory = (unsigned*)0xC0110000;
 		physPagedir = (unsigned*)0x110000;
 		parentProcess = 0;
+		memoryInUse = 0x800000;
 		system = true;
 		Runtime::CopyString(currentDir, "/");
 		new Thread(&IdleLoop, this, false, THREAD_IDLE);
@@ -160,6 +162,11 @@ Status Process::Terminate()
 	if (GetCurrentProcess() == this)
 		Yield();
 	return OK;
+}
+
+unsigned Process::GetMemoryUsage()
+{
+	return memoryInUse;
 }
 
 void Process::GetWorkingDirectory(char* path)

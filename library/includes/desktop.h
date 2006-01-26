@@ -38,6 +38,8 @@ namespace Desktop
 		Object();
 		Object(char* name);
 		Object(unsigned);
+		~Object();
+
 		void Close();
 		AttributeType GetAttribute(char* name, void* buffer);
 		unsigned GetAttributeSize(char* name);
@@ -69,6 +71,8 @@ namespace Desktop
 	public:
 		Process(unsigned);
 		Process(char* name, char* args = 0, bool wait=false, Priority priority = MEDIUM);
+
+		unsigned GetMemoryUsage();
 		Process* GetParentProcess();
 		unsigned GetPriority();
 		unsigned GetProcessingTime();

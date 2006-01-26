@@ -4,6 +4,7 @@
 	Version="8.00"
 	Name="Kernel"
 	ProjectGUID="{1F97282D-D7E5-471D-85FA-E23E2D526D71}"
+	RootNamespace="Kernel"
 	Keyword="Win32Proj"
 	>
 	<Platforms>
@@ -223,10 +224,6 @@
 			</File>
 			<File
 				RelativePath=".\ke\isr.cpp"
-				>
-			</File>
-			<File
-				RelativePath=".\io\keyboard.cpp"
 				>
 			</File>
 			<File

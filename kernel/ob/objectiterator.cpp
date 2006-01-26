@@ -7,13 +7,14 @@
 * Desktop Core Component
 ****************************************/
 
-#include <ob.h>
+#include <kernel.h>
 using namespace Kernel;
 
 ObjectIterator::ObjectIterator(Object* node)
 {
 	parent = node;
-	if (node)
+	index = 0;
+	if (node && !node->query)
 		current = (Object*)node->GetChild();
 	else
 		current = 0;
@@ -21,17 +22,29 @@ ObjectIterator::ObjectIterator(Object* node)
 
 Object* ObjectIterator::GetNextChild(bool loop)
 {
-	if (!current && loop)
-		current = (Object*)parent->GetChild();
 	Object* ret = current;
-	if (current)
-		current = (Object*)current->GetSibling();
+
+	if (parent->query)
+	{
+		ret = parent->query->Query(parent, QUERY_GET_NEXT_CHILD, 0, index, 0);
+		if (ret)
+			index++;
+	}
+	else
+	{
+		if (!current && loop)
+			current = (Object*)parent->GetChild();
+		if (current)
+			current = (Object*)current->GetSibling();
+	}
+
 	return ret;
 }
 
 void ObjectIterator::Reset()
 {
 	current = (Object*)parent->GetChild();
+	index = 0;
 }
 
 void ObjectIterator::SetParent(Object* node)

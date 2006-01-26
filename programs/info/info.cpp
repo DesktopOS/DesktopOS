@@ -48,7 +48,7 @@ extern "C" int _start()
 			c->Write(buf3);
 			((Process*)obj)->GetProcessName(buf);
 			c->Write(buf);
-			c->Write("\nPriority:   ");
+			c->Write("\nPriority:           ");
 			switch (((Process*)obj)->GetPriority())
 			{
 			case 0:
@@ -79,13 +79,17 @@ extern "C" int _start()
 			case 13:
 				c->Write("High");
 			}
-			c->Write("\nProcessing time:   ");
+			c->Write("\nProcessing time:    ");
 			ToString(((Process*)obj)->GetProcessingTime(), buf);
 			c->Write(buf);
-			c->Write(" milliseconds\n");
+			c->Write(" milliseconds");
+			c->Write("\nMemory Usage:       ");
+			ToString((((Process*)obj)->GetMemoryUsage())/1024, buf);
+			c->Write(buf);
+			c->Write(" kb\n");
 			break;
 		case THREAD:
-			c->Write("Priority:   ");
+			c->Write("Priority:             ");
 			switch(((Thread*)obj)->GetPriority())
 			{
 			case -31:

@@ -57,7 +57,8 @@ void* keSyscall[] = {
 		(void*)Ob::GetAttributeSize,
 		(void*)Ob::SetAttribute,
 		(void*)Ob::GetNextAttribute,
-		(void*)Ps::ResolveSymbol
+		(void*)Ps::ResolveSymbol,
+		(void*)Ps::GetMemoryUsage
 };
 
 unsigned SystemCall(int call, unsigned* param)

@@ -78,6 +78,7 @@ namespace Kernel
 		private:
 			Object* current;
 			Object* parent;
+			unsigned index;
 	};
 
 	typedef struct
