@@ -89,8 +89,10 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 	{
 		unsigned short currentCluster, currentSector;
 		unsigned char* buf = new unsigned char[512];
+		char* lfn = new char[262];
+		lfn[0] = 0;
 		char buf2[12];
-		int idx = 0;
+		int idx = 0, lfnIdx;
 		((Object*)path)->GetAttribute("$CLUSTER", &currentCluster);
 
 		do
@@ -102,17 +104,37 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 			{
 				if (buf[x] == 0)
 				{
+					delete lfn;
 					delete buf;
 					return 0;
 				}
-				if (buf[x] != 0xe5 && (unsigned char)*(buf+x+11) != 15 && buf[x] != '.')
+				if ((unsigned char)*(buf+x+11) == 15)
 				{
 					if (idx == start)
 					{
-						for (int y=0; y<11; y++)
-							buf2[y] = buf[x+y];
-						buf2[11] = 0;
-
+						lfnIdx = ((buf[x] && 0x2f) - 1) * 13;
+						lfn[lfnIdx++] = buf[x+1];		// 1
+						lfn[lfnIdx++] = buf[x+3];
+						lfn[lfnIdx++] = buf[x+5];
+						lfn[lfnIdx++] = buf[x+7];
+						lfn[lfnIdx++] = buf[x+9];		// 5
+						lfn[lfnIdx++] = buf[x+14];
+						lfn[lfnIdx++] = buf[x+16];
+						lfn[lfnIdx++] = buf[x+18];
+						lfn[lfnIdx++] = buf[x+20];
+						lfn[lfnIdx++] = buf[x+22];		// 10
+						lfn[lfnIdx++] = buf[x+24];
+						lfn[lfnIdx++] = buf[x+28];
+						lfn[lfnIdx++] = buf[x+30];
+						
+						if (buf[x] && 0x40)
+							lfn[lfnIdx] = 0;
+					}
+				}
+				else if (buf[x] != 0xe5 && buf[x] != '.')
+				{
+					if (idx == start)
+					{
 						if ((unsigned char)*(buf+x+11) == 16)
 						{
 							unsigned hi = (unsigned char)*(buf+x+27);
@@ -120,10 +142,19 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 							currentCluster = (hi<<=8) + lo;
 
 							Object* dir = new Object();
-							dir->SetName(buf2);
+							if (lfn[0])
+								dir->SetName(lfn);
+							else
+							{
+								for (int y=0; y<11; y++)
+									buf2[y] = buf[x+y];
+								buf2[11] = 0;
+								dir->SetName(buf2);
+							}
 							dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							dir->query = device;
 							delete buf;
+							delete lfn;
 							return dir;
 						}
 
@@ -137,11 +168,20 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 						currentCluster = (hi<<=8) + lo;
 
 						Object* file = new Object();
-						file->SetName(buf2);
+						if (lfn[0])
+							file->SetName(lfn);
+						else
+						{
+							for (int y=0; y<11; y++)
+								buf2[y] = buf[x+y];
+							buf2[11] = 0;
+							file->SetName(buf2);
+						}
 						file->size = size;
 						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 						file->query = device;
 						delete buf;
+						delete lfn;
 						return file;
 					}
 
@@ -154,11 +194,15 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 	else if (type == QUERY_OPEN)
 	{
 		char ch;
-		int i = 0, t = 0;
+		int i = 0, t = 0, lfnIdx;
 		char* temp = new char[262];
+		char* tempUpper = new char[262];
 		unsigned short currentSector = info->FirstRootDirSecNum;
 		unsigned short currentCluster = SectorToCluster(currentSector);
 		unsigned char* buf = new unsigned char[512];
+		char* lfn = new char[262];
+		char* lfnUpper = new char[262];
+		lfn[0] = 0;
 		char buf2[12];
 		char fatName[12];
 		char* pth = (char*)path;
@@ -169,6 +213,7 @@ outOfLoop:
 			if (ch == '/')
 			{
 				temp[t] = 0;
+				Runtime::ToUppercase(tempUpper, temp);
 				FilenameToDOS(fatName, temp);
 
 				do
@@ -181,22 +226,62 @@ outOfLoop:
 						if (buf[x] == 0)
 						{
 							delete temp;
+							delete tempUpper;
+							delete lfn;
+							delete lfnUpper;
 							delete buf;
 							return 0;
 						}
-						if (buf[x] != 0xe5)
+						if ((unsigned char)*(buf+x+11) == 15)
 						{
-							for (int y=0; y<11; y++)
-								buf2[y] = buf[x+y];
-							buf2[11] = 0;
-							if (Runtime::CompareString(buf2, fatName))
+							lfnIdx = ((buf[x] && 0x2f) - 1) * 13;
+							lfn[lfnIdx++] = buf[x+1];		// 1
+							lfn[lfnIdx++] = buf[x+3];
+							lfn[lfnIdx++] = buf[x+5];
+							lfn[lfnIdx++] = buf[x+7];
+							lfn[lfnIdx++] = buf[x+9];		// 5
+							lfn[lfnIdx++] = buf[x+14];
+							lfn[lfnIdx++] = buf[x+16];
+							lfn[lfnIdx++] = buf[x+18];
+							lfn[lfnIdx++] = buf[x+20];
+							lfn[lfnIdx++] = buf[x+22];		// 10
+							lfn[lfnIdx++] = buf[x+24];
+							lfn[lfnIdx++] = buf[x+28];
+							lfn[lfnIdx++] = buf[x+30];
+							
+							if (buf[x] && 0x40)
+								lfn[lfnIdx] = 0;
+						}
+						else if (buf[x] != 0xe5)
+						{
+							if (lfn[0])
 							{
-								unsigned h = (unsigned char)*(buf+x+27);
-								unsigned l = (unsigned char)*(buf+x+26);
-								currentCluster = (h<<=8) + l;
-								temp[0] = 0;
-								t = 0;
-								goto outOfLoop;
+								Runtime::ToUppercase(lfnUpper, lfn);
+								lfn[0] = 0;
+								if (Runtime::CompareString(lfnUpper, tempUpper))
+								{
+									unsigned h = (unsigned char)*(buf+x+27);
+									unsigned l = (unsigned char)*(buf+x+26);
+									currentCluster = (h<<=8) + l;
+									temp[0] = 0;
+									t = 0;
+									goto outOfLoop;
+								}
+							}
+							else
+							{
+								for (int y=0; y<11; y++)
+									buf2[y] = buf[x+y];
+								buf2[11] = 0;
+								if (Runtime::CompareString(buf2, fatName))
+								{
+									unsigned h = (unsigned char)*(buf+x+27);
+									unsigned l = (unsigned char)*(buf+x+26);
+									currentCluster = (h<<=8) + l;
+									temp[0] = 0;
+									t = 0;
+									goto outOfLoop;
+								}
 							}
 						}
 					}
@@ -204,6 +289,9 @@ outOfLoop:
 				while ((currentCluster = GetNextCluster(currentCluster)) != 0xFFF);
 				
 				delete temp;
+				delete tempUpper;
+				delete lfn;
+				delete lfnUpper;
 				delete buf;
 				return 0;
 			}
@@ -212,6 +300,8 @@ outOfLoop:
 		}
 
 		temp[t] = 0;
+		lfn[0] = 0;
+		Runtime::ToUppercase(tempUpper, temp);
 		FilenameToDOS(fatName, temp);
 
 		do
@@ -224,48 +314,126 @@ outOfLoop:
 				if (buf[x] == 0)
 				{
 					delete temp;
+					delete tempUpper;
+					delete lfn;
+					delete lfnUpper;
 					delete buf;
 					return 0;
 				}
-				if (buf[x] != 0xe5)
+				if ((unsigned char)*(buf+x+11) == 15)
 				{
-					for (int y=0; y<11; y++)
-						buf2[y] = buf[x+y];
-					buf2[11] = 0;
-					if (Runtime::CompareString(buf2, fatName))
+					lfnIdx = ((buf[x] && 0x2f) - 1) * 13;
+					lfn[lfnIdx++] = buf[x+1];		// 1
+					lfn[lfnIdx++] = buf[x+3];
+					lfn[lfnIdx++] = buf[x+5];
+					lfn[lfnIdx++] = buf[x+7];
+					lfn[lfnIdx++] = buf[x+9];		// 5
+					lfn[lfnIdx++] = buf[x+14];
+					lfn[lfnIdx++] = buf[x+16];
+					lfn[lfnIdx++] = buf[x+18];
+					lfn[lfnIdx++] = buf[x+20];
+					lfn[lfnIdx++] = buf[x+22];		// 10
+					lfn[lfnIdx++] = buf[x+24];
+					lfn[lfnIdx++] = buf[x+28];
+					lfn[lfnIdx++] = buf[x+30];
+					
+					if (buf[x] && 0x40)
+						lfn[lfnIdx] = 0;
+				}
+				else if (buf[x] != 0xe5)
+				{
+					if (lfn[0])
 					{
-						if ((unsigned char)*(buf+x+11) == 16)
+						Runtime::ToUppercase(lfnUpper, lfn);
+						if (Runtime::CompareString(lfnUpper, tempUpper))
 						{
+							if ((unsigned char)*(buf+x+11) == 16)
+							{
+								unsigned hi = (unsigned char)*(buf+x+27);
+								unsigned lo = (unsigned char)*(buf+x+26);
+								currentCluster = (hi<<=8) + lo;
+
+								Object* dir = new Object();
+								dir->SetName(lfn);
+								dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
+								dir->query = device;
+								delete temp;
+								delete tempUpper;
+								delete lfn;
+								delete lfnUpper;
+								delete buf;
+								return dir;
+							}
+
+							unsigned h2 = (unsigned char)*(buf+x+31);
+							unsigned h1 = (unsigned char)*(buf+x+30);
+							unsigned h = (unsigned char)*(buf+x+29);
+							unsigned l = (unsigned char)*(buf+x+28);
+							unsigned size = (h2<<=24) + (h1<<=16) + (h<<=8) + l;
 							unsigned hi = (unsigned char)*(buf+x+27);
 							unsigned lo = (unsigned char)*(buf+x+26);
 							currentCluster = (hi<<=8) + lo;
 
-							Object* dir = new Object();
-							dir->SetName(buf2);
-							dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
-							dir->query = device;
+							Object* file = new Object();
+							file->SetName(lfn);
+							file->size = size;
+							file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
+							file->query = device;
 							delete temp;
+							delete tempUpper;
+							delete lfn;
+							delete lfnUpper;
 							delete buf;
-							return dir;
+							return file;
 						}
+						lfn[0] = 0;
+					}
+					else
+					{
+						for (int y=0; y<11; y++)
+							buf2[y] = buf[x+y];
+						buf2[11] = 0;
+						if (Runtime::CompareString(buf2, fatName))
+						{
+							if ((unsigned char)*(buf+x+11) == 16)
+							{
+								unsigned hi = (unsigned char)*(buf+x+27);
+								unsigned lo = (unsigned char)*(buf+x+26);
+								currentCluster = (hi<<=8) + lo;
 
-						unsigned h2 = (unsigned char)*(buf+x+31);
-						unsigned h1 = (unsigned char)*(buf+x+30);
-						unsigned h = (unsigned char)*(buf+x+29);
-						unsigned l = (unsigned char)*(buf+x+28);
-						unsigned size = (h2<<=24) + (h1<<=16) + (h<<=8) + l;
-						unsigned hi = (unsigned char)*(buf+x+27);
-						unsigned lo = (unsigned char)*(buf+x+26);
-						currentCluster = (hi<<=8) + lo;
+								Object* dir = new Object();
+								dir->SetName(buf2);
+								dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
+								dir->query = device;
+								delete temp;
+								delete tempUpper;
+								delete lfn;
+								delete lfnUpper;
+								delete buf;
+								return dir;
+							}
 
-						Object* file = new Object();
-						file->SetName(buf2);
-						file->size = size;
-						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
-						file->query = device;
-						delete temp;
-						delete buf;
-						return file;
+							unsigned h2 = (unsigned char)*(buf+x+31);
+							unsigned h1 = (unsigned char)*(buf+x+30);
+							unsigned h = (unsigned char)*(buf+x+29);
+							unsigned l = (unsigned char)*(buf+x+28);
+							unsigned size = (h2<<=24) + (h1<<=16) + (h<<=8) + l;
+							unsigned hi = (unsigned char)*(buf+x+27);
+							unsigned lo = (unsigned char)*(buf+x+26);
+							currentCluster = (hi<<=8) + lo;
+
+							Object* file = new Object();
+							file->SetName(buf2);
+							file->size = size;
+							file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
+							file->query = device;
+							delete temp;
+							delete tempUpper;
+							delete lfn;
+							delete lfnUpper;
+							delete buf;
+							return file;
+						}
 					}
 				}
 			}

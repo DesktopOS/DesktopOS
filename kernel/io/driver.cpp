@@ -33,7 +33,7 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 		driverSize = size + 0x1000;
 		for (int i=Runtime::StringLength(drvName)-1; i>=0; i--)
 		{
-			if (name[i] == '/')
+			if (drvName[i] == '/')
 			{
 				Runtime::CopyString(driverName, drvName+i+1);
 				break;

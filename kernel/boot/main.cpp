@@ -30,10 +30,6 @@ extern Multiboot* keMultiboot;
  */
 int main(Multiboot* info)
 {
-	/*unsigned* ptr = (unsigned*)0xC01200e0;
-	for (int i=0; i<0x808; i++)
-		ptr[i] = 0;*/
-
 	keMultiboot = info;
 	psCurrentProcess = 0;
 

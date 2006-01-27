@@ -222,6 +222,112 @@ Object* Ob::Open(char* path, bool wait)
 	}
 	delete buf;
 	return 0;
+
+
+	/*Object *current, *obj;
+	char ch;
+	char* temp = new char[262];
+	char* buffer = new char[262];
+	char* name = new char[262];
+	buffer[0] = 0;
+	int i = 0, t = 0;
+
+	Runtime::CopyString(name, path);
+	if (path[0] == '/' && path[1] == 0)
+	{
+		delete temp;
+		delete buffer;
+		delete name;
+		return obRoot;
+	}
+	if (path[0] != '/' && psHasFirstTaskRun)
+	{
+		Runtime::CopyString(name, Ps::GetCurrentProcess()->currentDir);
+		if (path[0] != '/' || path[1] != 0)
+			Runtime::ConcatenateString(name, "/");
+		Runtime::ConcatenateString(name, path);
+	}
+	if (name[0] == '/')
+	{
+		current = obRoot;
+		i = 1;
+	}
+	else
+	{
+		if (Ps::GetCurrentProcess())
+			current = Open(Ps::GetCurrentProcess()->currentDir, false);
+		else
+			current = obRoot;
+		i = 0;
+	}
+
+	while (ch = name[i++])
+	{
+		if (ch == '/')
+		{
+			temp[t] = 0;
+			if (!current->query)
+			{
+				if (obj = Search(temp, current))
+				{
+					current = obj;
+					temp[0] = 0;
+					t = 0;
+				}
+				else
+				{
+					delete temp;
+					delete buffer;
+					delete name;
+					return 0;
+				}
+			}
+			else
+			{
+				Runtime::CopyString(buffer, temp);
+				Runtime::ConcatenateString(buffer, (name+i-1));
+				break;
+			}
+		}
+		else
+		{
+			temp[t++] = ch;
+		}
+	}
+	temp[t] = 0;
+	if (current->query && !buffer[0])
+	{
+		Runtime::CopyString(buffer, temp);
+		Runtime::ConcatenateString(buffer, (name+i-1));
+	}
+
+	if (current->query)
+	{
+		obj = current->Query(buffer);
+		if (obj && wait)
+			obj->Wait();
+		delete temp;
+		delete buffer;
+		delete name;
+		return obj;
+	}
+	else
+	{
+		if (obj = Search(temp, current))
+		{
+			if (wait)
+				obj->Wait();
+			delete temp;
+			delete buffer;
+			delete name;
+			return obj;
+		}
+	}
+	
+	delete temp;
+	delete buffer;
+	delete name;
+	return 0;*/
 }
 
 Object* Ob::ChangeDirectory(char* path)
@@ -283,7 +389,7 @@ Status Ob::Delete(char* name)
 {
 	Object* obj = Open(name, false);
 	if (!obj)
-		return NOT_FOUND;
+		return FILE_NOT_FOUND;
 	if (obj->GetChild())
 		return DIRECTORY_NOT_EMPTY;
 	Status err = obj->Delete();
@@ -319,7 +425,7 @@ AttributeType Ob::GetAttribute(unsigned handle, char* name, void* buffer)
 	Object* o;
 	if (o = GetObjectFromHandle(handle))
 		return o->GetAttribute(name, buffer);
-	return ATTR_NOT_FOUND;
+	return NOT_FOUND;
 }
 
 unsigned Ob::GetAttributeSize(unsigned handle, char* name)
@@ -365,7 +471,7 @@ unsigned Ob::OpenHandle(char* path, int* type, bool wait)
 {
 	Object* o = Ob::Open(path, wait);
 	if (!o)
-		return NOT_FOUND;
+		return FILE_NOT_FOUND;
 	ObjectHandle* h = new ObjectHandle(o);
 	Ps::GetCurrentProcess()->handles->AddItem(h);
 	*type = o->type;
@@ -448,7 +554,7 @@ AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer)
 		{
 			Attribute* attrib = (Attribute*)h->object->attributes->CurrentItem();
 			if (!attrib)
-				return ATTR_NOT_FOUND;
+				return NOT_FOUND;
 			h->object->attributes->Next();
 			if (attrib->type == STRING)
 				Runtime::CopyString((char*)buffer, (char*)attrib->data);
@@ -464,7 +570,7 @@ AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer)
 		}
 		handles->Next();
 	}
-	return ATTR_NOT_FOUND;
+	return NOT_FOUND;
 }
 
 void Ob::ResetAttributes(unsigned handle)

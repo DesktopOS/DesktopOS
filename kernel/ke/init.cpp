@@ -52,10 +52,10 @@ void Kernel::SystemInit()
 	console->Write("Loading...");
 
 	Ob::ChangeDirectory("/Floppy Disk/Desktop");
-	new Process("/Floppy Disk/Desktop/System/Init");
+	new Process("/Floppy Disk/Desktop/System/System Loader");
 	
 	if (Ps::GetError() != OK)
-		console->Write("\n\nCould not load 'Init'. System halted.");
+		console->Write("\n\nCould not load 'System Loader'. System halted.");
 }
 
 void Kernel::Breakpoint()

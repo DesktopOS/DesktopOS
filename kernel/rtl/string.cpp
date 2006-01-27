@@ -56,6 +56,9 @@ void Runtime::ToUppercase(char* dest, char* src)
 	{
 		if (src[i] >= 'a' && src[i] <= 'z')
 			dest[i] = src[i] - 32;
-		dest[i] = src[i++];
+		else
+			dest[i] = src[i];
+		i++;
 	}
+	dest[i] = 0;
 }
