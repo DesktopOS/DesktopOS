@@ -10,7 +10,7 @@
 #include <desktop.h>
 using namespace Desktop;
 
-extern "C" int _start()
+int main()
 {
 	Object* c = Open("/System/Devices/Console");
 	char buf[256];
@@ -42,5 +42,4 @@ extern "C" int _start()
 		}
 		file->Close();
 	}
-	GetCurrentProcess()->Terminate();
 }

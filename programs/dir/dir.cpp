@@ -10,7 +10,7 @@
 #include <desktop.h>
 using namespace Desktop;
 
-extern "C" int _start()
+int main()
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
 	char buf[256];
@@ -24,7 +24,7 @@ extern "C" int _start()
 		if (ChangeDirectory(buf) != OK)
 		{
 			c->Write("Directory not found\n\n");
-			GetCurrentProcess()->Terminate();
+			return 0;
 		}
 	}
 	GetCurrentDirectory(buf);
@@ -46,5 +46,4 @@ extern "C" int _start()
 		c->Write("\n");
 	}
 	c->Write("\n");
-	GetCurrentProcess()->Terminate();
 }

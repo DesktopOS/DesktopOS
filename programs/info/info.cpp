@@ -10,7 +10,7 @@
 #include <desktop.h>
 using namespace Desktop;
 
-extern "C" int _start()
+int main()
 {
 	Object* c = Open("/System/Devices/Console");
 	char buf[256];
@@ -28,7 +28,7 @@ extern "C" int _start()
 		if (!obj->handle)
 		{
 			c->Write("File not found");
-			GetCurrentProcess()->Terminate();
+			return 0;
 		}
 		c->Write("Information about '");
 		obj->GetName(buf2);
@@ -168,5 +168,4 @@ extern "C" int _start()
 		
 		c->Write("\n");
 	}
-	GetCurrentProcess()->Terminate();
 }

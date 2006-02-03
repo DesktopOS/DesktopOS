@@ -10,12 +10,11 @@
 #include <desktop.h>
 using namespace Desktop;
 
-extern "C" int _start()
+int main()
 {
 	char buf[256];
 	Object* c = Open("/Devices/Console");
 	GetArguments(buf);
 	c->Write(buf);
 	c->Write("\n");
-	GetCurrentProcess()->Terminate();
 }

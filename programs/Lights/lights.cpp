@@ -10,9 +10,7 @@
 #include <desktop.h>
 using namespace Desktop;
 
-void lights();
-
-extern "C" int _start()
+int main()
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
 	bool left = true, alt = false;

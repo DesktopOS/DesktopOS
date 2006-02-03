@@ -10,7 +10,7 @@
 #include <desktop.h>
 using namespace Desktop;
 
-extern "C" int _start()
+int main()
 {
 	char buf[256];
 	GetArguments(buf);
@@ -22,10 +22,6 @@ extern "C" int _start()
 	else
 	{
 		unsigned time = ToInteger(buf);
-		GetCurrentProcess()->Terminate();
 		Sleep(time);
-		GetCurrentProcess()->Terminate();
-		while (1);
 	}
-	GetCurrentProcess()->Terminate();
 }

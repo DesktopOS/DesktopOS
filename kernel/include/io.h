@@ -11,6 +11,7 @@
 #define IO_H_131A37A
 
 #include <ob.h>
+#include <rtl.h>
 
 extern "C" void defaultIsr();
 

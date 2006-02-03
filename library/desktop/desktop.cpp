@@ -143,6 +143,12 @@ Status Desktop::Shutdown()
 	SYSCALL(KE_SHUTDOWN);
 }
 
+void Desktop::Startup(int (*main)())
+{
+	main();
+	GetCurrentProcess()->Terminate();
+}
+
 void Desktop::Yield()
 {
 	SYSCALL(PS_YIELD);

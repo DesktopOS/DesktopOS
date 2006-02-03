@@ -11,6 +11,7 @@ cd ..
 ld -melf_i386 -T link.ld -o Kernel obj/*.o
 ld -melf_i386 -shared -o libKernel.so obj/*.o
 sudo mount ../DesktopOS.img ../floppy -t vfat -o loop,umask=000
+
 cd ../library/desktop
 gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../includes -fPIC -o ../libDesktop.so -fno-threadsafe-statics
 cp ../libDesktop.so ../../floppy/Desktop/Libraries/Desktop
@@ -28,13 +29,13 @@ cd ../programs
 for FILE in Command\ Shell Lights dir ver del view sleep info kill echo startdriver
 do
 cd "$FILE"
-gcc -m32 *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o "$FILE" -fno-threadsafe-statics
+gcc -m32 *.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o "$FILE" -fno-threadsafe-statics
 cp "$FILE" ../../floppy/Desktop/
 cd ..
 done
 
 cd "System Loader"
-gcc -m32 init.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o "System Loader" -fno-threadsafe-statics
+gcc -m32 init.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o "System Loader" -fno-threadsafe-statics
 cp "System Loader" ../../floppy/Desktop/System/
 cd ../../kernel
 cp Kernel ../floppy/Desktop/System/

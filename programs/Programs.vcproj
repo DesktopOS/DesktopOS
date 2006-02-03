@@ -178,7 +178,7 @@
 			UniqueIdentifier="{4FC737F1-C7A5-4376-A066-2A32D752A2FF}"
 			>
 			<File
-				RelativePath=".\cmdshell\cmdshell.cpp"
+				RelativePath=".\Command Shell\cmdshell.cpp"
 				>
 			</File>
 			<File
@@ -206,28 +206,16 @@
 				</FileConfiguration>
 			</File>
 			<File
+				RelativePath=".\echo\echo.cpp"
+				>
+			</File>
+			<File
 				RelativePath=".\info\info.cpp"
 				>
 			</File>
 			<File
-				RelativePath=".\init\init.cpp"
+				RelativePath=".\System Loader\init.cpp"
 				>
-				<FileConfiguration
-					Name="Debug|Win32"
-					>
-					<Tool
-						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)2.obj"
-					/>
-				</FileConfiguration>
-				<FileConfiguration
-					Name="Release|Win32"
-					>
-					<Tool
-						Name="VCCLCompilerTool"
-						ObjectFile="$(IntDir)/$(InputName)2.obj"
-					/>
-				</FileConfiguration>
 			</File>
 			<File
 				RelativePath=".\kill\kill.cpp"

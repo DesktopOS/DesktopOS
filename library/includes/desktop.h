@@ -127,11 +127,13 @@ namespace Desktop
 		Thread* GetCurrentThread();
 		Status GetError();
 		void GetFullPath(char* name, char* path);
+		int main();
 		Status LoadLibrary(char* name);
 		Object* Open(char* path, bool wait=true);
 		void PadString(char* src, char* dest, unsigned padding);
 		Status Shutdown();
 		void Sleep(unsigned time);
+		void Startup(int (*main)());
 		unsigned StringLength(char* str);
 		int ToInteger(char* str);
 		void ToString(unsigned int val, char* buffer, unsigned int radix = 10, unsigned int padding = 0, bool prefix = true);

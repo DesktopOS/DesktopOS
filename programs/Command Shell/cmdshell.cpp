@@ -10,7 +10,7 @@
 #include <desktop.h>
 using namespace Desktop;
 
-extern "C" int _start()
+int main()
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
 	Object* k = Open("/System/Devices/Keyboard");
@@ -26,7 +26,6 @@ extern "C" int _start()
 		{
 			if (ChangeDirectory(buf+3) == FILE_NOT_FOUND)
 				c->Write("The specified directory could not be found.\n\n");
-			//ChangeDirectory("/Floppy Disk/Desktop/boot");
 		}
 		else if (CompareString("clear", buf))
 		{
@@ -35,7 +34,7 @@ extern "C" int _start()
 			c->Control(CONSOLE_CLEAR_SCREEN);
 		}
 		else if (CompareString("exit", buf))
-			GetCurrentProcess()->Terminate();
+			return 0;
 		else if (buf[0] != 0)
 		{
 			char buf2[256];
