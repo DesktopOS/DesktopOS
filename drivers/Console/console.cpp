@@ -16,6 +16,7 @@ extern "C" void WriteChar(char chr);
 extern "C" void ClearScreen();
 extern "C" Status SetBackgroundColor(Color backColor);
 extern "C" Status SetColor(Color color);
+extern "C" Status Read(Object* device, unsigned char* buffer, int start, int length);
 extern "C" Status Write(Object* device, char* text, int start);
 extern "C" Status WriteAtPosition(char* text, int x, int y);
 extern "C" Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
@@ -47,7 +48,20 @@ void AddDevice()
 	info->frameBuffer = (unsigned short*)0xC00B8000;
 	info->defaultColor = White;
 	info->defaultBackColor = (Color)(Black << 4);
+	console->size = 2000;
 	ClearScreen();
+}
+
+Status Read(Object* device, unsigned char* buffer, int start, int length)
+{
+	if (start > 2000)
+		return OUT_OF_RANGE;
+	if (length <= -1 || (start + length > 2000))
+		length = 2000;
+	unsigned short* ptr = info->frameBuffer + start;
+	for (int i = 0; i < length; i++)
+		buffer[i] = ptr[i] & 0xFF;
+	return OK;
 }
 
 void SetCursorPosition(unsigned short x, unsigned short y)

@@ -202,6 +202,8 @@ Object* Ob::Open(char* path, bool wait)
 	{
 		if (obj = Search(buf, dir))
 		{
+			if (obj->deleteInProgress)
+				return NOT_FOUND;
 			if (wait)
 				obj->Wait();
 			delete buf;
@@ -213,6 +215,8 @@ Object* Ob::Open(char* path, bool wait)
 	if (dir = ParsePath(path, buf, true))
 	{
 		obj = dir->Query(buf);
+		if (obj->deleteInProgress)
+			return NOT_FOUND;
 		if (obj && wait)
 			obj->Wait();
 		delete buf;
@@ -392,6 +396,13 @@ Status Ob::Delete(char* name)
 		return FILE_NOT_FOUND;
 	if (obj->GetChild())
 		return DIRECTORY_NOT_EMPTY;
+	if (obj->deleteInProgress)
+		return OK;
+	if (refs > 1)
+	{
+		obj->deleteInProgress = true;
+		return OK;
+	}
 	Status err = obj->Delete();
 	if (err == OK)
 		delete obj;

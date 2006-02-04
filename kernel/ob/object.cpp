@@ -17,7 +17,7 @@ Object::Object()
 {
 	attributes = new LinkedList();
 	id = 0;
-	refs = 0;
+	refs = 1;
 	name[0] = 0;
 	query = 0;
 	size = -1;
@@ -28,13 +28,14 @@ Object::Object()
 	next = 0;
 	prev = 0;
 	wait = false;
+	deleteInProgress = false;
 }
 
 Object::Object(char* path)
 {
 	attributes = new LinkedList();
 	id = 0;
-	refs = 0;
+	refs = 1;
 	Runtime::CopyString(name, path);
 	type = OBJECT;
 	query = 0;
@@ -45,6 +46,7 @@ Object::Object(char* path)
 	next = 0;
 	prev = 0;
 	wait = false;
+	deleteInProgress = false;
 	Ps::SetError(Create());
 }
 

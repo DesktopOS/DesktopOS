@@ -54,9 +54,10 @@ namespace Kernel
 		unsigned id;
 		char name[256];
 		Object* query;
-		unsigned refs;
+		int refs;
 		int size;
 		ObjectType type;
+		bool deleteInProgress;
 		bool wait;
 	};
 

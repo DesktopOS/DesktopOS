@@ -24,7 +24,8 @@ namespace Kernel
 		INVALID_HANDLE = 8,
 		OBJECT_IN_USE = 9,
 		READ_ERROR = 10,
-		WRITE_ERROR = 11
+		WRITE_ERROR = 11,
+		OUT_OF_RANGE = 12
 	};
 	
 	enum AttributeType
