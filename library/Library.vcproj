@@ -190,6 +190,10 @@
 				>
 			</File>
 			<File
+				RelativePath=".\desktop\event.cpp"
+				>
+			</File>
+			<File
 				RelativePath=".\desktop\malloc.cpp"
 				>
 			</File>
@@ -203,6 +207,10 @@
 			</File>
 			<File
 				RelativePath=".\desktop\runtime.cpp"
+				>
+			</File>
+			<File
+				RelativePath=".\desktop\start.cpp"
 				>
 			</File>
 			<File
@@ -226,10 +234,6 @@
 						XMLDocumentationFileName="$(IntDir)\$(InputName)1.xdc"
 					/>
 				</FileConfiguration>
-			</File>
-			<File
-				RelativePath=".\desktop\start.cpp"
-				>
 			</File>
 			<File
 				RelativePath=".\desktop\thread.cpp"

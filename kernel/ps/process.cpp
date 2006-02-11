@@ -22,6 +22,7 @@ Process::Process(char* path, char* args, bool wait, Priority priority)
 	pageTables = new LinkedList();
 	memoryMap = new LinkedList();
 	system = false;
+	elfInfo = 0;
 	memoryInUse = 0;
 	this->priority = priority;
 	time = 0;

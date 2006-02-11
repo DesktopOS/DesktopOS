@@ -54,6 +54,14 @@ unsigned Ps::GetAbsoluteThreadPriority(unsigned handle)
 	return 0;
 }
 
+bool Ps::GetEventStatus(unsigned handle)
+{
+	Event* e;
+	if ((e = (Event*)Ob::GetObjectFromHandle(handle)) && e->type == EVENT)
+		return e->GetStatus();
+	return false;
+}
+
 unsigned Ps::GetMemoryUsage(unsigned handle)
 {
 	Process* p;
@@ -154,6 +162,13 @@ unsigned Ps::GetParentProcess(unsigned handle)
 	return 0;
 }
 
+void Ps::PulseEvent(unsigned handle)
+{
+	Event* e;
+	if ((e = (Event*)Ob::GetObjectFromHandle(handle)) && e->type == EVENT)
+		e->Pulse();
+}
+
 void Ps::ResumeThread(unsigned handle)
 {
 	Thread* t;
@@ -165,6 +180,13 @@ void Ps::SetError(Status status)
 {
 	if (psHasFirstTaskRun)
 		GetCurrentThread()->error = status;
+}
+
+void Ps::SetEventStatus(unsigned handle, bool status)
+{
+	Event* e;
+	if ((e = (Event*)Ob::GetObjectFromHandle(handle)) && e->type == EVENT)
+		e->SetStatus(status);
 }
 
 void Ps::SetThreadPriority(unsigned handle, ThreadPriority priority)

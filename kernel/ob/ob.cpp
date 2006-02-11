@@ -202,8 +202,9 @@ Object* Ob::Open(char* path, bool wait)
 	{
 		if (obj = Search(buf, dir))
 		{
-			if (obj->deleteInProgress)
-				return NOT_FOUND;
+			//if (obj->deleteInProgress)
+			//	return 0;
+			//obj->refs++;
 			if (wait)
 				obj->Wait();
 			delete buf;
@@ -215,8 +216,9 @@ Object* Ob::Open(char* path, bool wait)
 	if (dir = ParsePath(path, buf, true))
 	{
 		obj = dir->Query(buf);
-		if (obj->deleteInProgress)
-			return NOT_FOUND;
+		//if (obj->deleteInProgress)
+		//	return 0;
+		//obj->refs++;
 		if (obj && wait)
 			obj->Wait();
 		delete buf;
@@ -396,13 +398,13 @@ Status Ob::Delete(char* name)
 		return FILE_NOT_FOUND;
 	if (obj->GetChild())
 		return DIRECTORY_NOT_EMPTY;
-	if (obj->deleteInProgress)
+	/*if (obj->deleteInProgress)
 		return OK;
-	if (refs > 1)
+	if (obj->refs > 1)
 	{
 		obj->deleteInProgress = true;
 		return OK;
-	}
+	}*/
 	Status err = obj->Delete();
 	if (err == OK)
 		delete obj;
@@ -422,13 +424,6 @@ Status Object::Read(unsigned char* output, int start, int length)
 Status Object::Write(char* output, int start, int length)
 {
 	return NOT_IMPLEMENTED;
-}
-
-Status Object::Close()
-{
-	if (refs > 0)
-		refs--;
-	return OK;
 }
 
 AttributeType Ob::GetAttribute(unsigned handle, char* name, void* buffer)
@@ -510,7 +505,7 @@ void Ob::Close(unsigned handle)
 		o->Close();
 }
 
-unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5)
 {
 	ObjectHandle* h;
 	switch (type)
@@ -524,7 +519,7 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 				if ((p = (Process*)Ob::GetObjectFromHandle(param2)) && p->type == PROCESS)
 					parent = p;
 			}
-			h = new ObjectHandle(new Thread((void(*)())param1, parent, param3, (Ps::ThreadPriority)param4));
+			h = new ObjectHandle(new Thread((void(*)())param1, parent, param3, (Ps::ThreadPriority)param4, (void(*)())param5));
 			break;
 		}
 	case TIMER:
@@ -535,6 +530,9 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 		break;
 	case DRIVER:
 		h = new ObjectHandle(new Driver((char*)param1, 0, 0));
+		break;
+	case EVENT:
+		h = new ObjectHandle(new Event((char*)param1, param2, param3));
 		break;
 	default:
 		h = new ObjectHandle(new Object((char*)(param1)));
@@ -600,10 +598,9 @@ void Ob::ResetAttributes(unsigned handle)
 	}
 }
 
-Status Object::Delete()
+Status Ob::Wait(unsigned handle)
 {
-	if (refs > 1)
-		return OBJECT_IN_USE;
-	else
-		return OK;
+	Object* o = GetObjectFromHandle(handle);
+	if (o)
+		return o->Wait();
 }

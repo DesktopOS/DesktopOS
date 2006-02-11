@@ -199,7 +199,7 @@
 				>
 			</File>
 			<File
-				RelativePath=".\io\floppy.cpp"
+				RelativePath=".\ps\event.cpp"
 				>
 			</File>
 			<File

@@ -193,6 +193,10 @@
 				RelativePath=".\keyboard\keyboard.cpp"
 				>
 			</File>
+			<File
+				RelativePath=".\Parallel Port\parallel.cpp"
+				>
+			</File>
 		</Filter>
 		<Filter
 			Name="Header Files"

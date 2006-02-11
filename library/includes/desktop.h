@@ -52,10 +52,22 @@ namespace Desktop
 		void Reset();
 		void ResetAttributes();
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
+		Status Wait();
 		Status Write(char* text);
 		
 		unsigned handle;
 		ObjectType type;
+	};
+
+	class Event : public Object
+	{
+	public:
+		Event(unsigned);
+		Event(char* name, bool wait=false, bool status=false);
+
+		bool GetStatus();
+		void Pulse();
+		void SetStatus(bool status);
 	};
 
 	class Timer : public Object
@@ -131,10 +143,12 @@ namespace Desktop
 		Status LoadLibrary(char* name);
 		Object* Open(char* path, bool wait=true);
 		void PadString(char* src, char* dest, unsigned padding);
+		void* ResolveSymbol(char* name);
 		Status Shutdown();
 		void Sleep(unsigned time);
 		void Startup(int (*main)());
 		unsigned StringLength(char* str);
+		void ThreadStartup(void (*main)());
 		int ToInteger(char* str);
 		void ToString(unsigned int val, char* buffer, unsigned int radix = 10, unsigned int padding = 0, bool prefix = true);
 		void Yield();

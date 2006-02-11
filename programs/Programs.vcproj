@@ -250,6 +250,10 @@
 				>
 			</File>
 			<File
+				RelativePath=".\test\test.cpp"
+				>
+			</File>
+			<File
 				RelativePath=".\ver\ver.cpp"
 				>
 				<FileConfiguration

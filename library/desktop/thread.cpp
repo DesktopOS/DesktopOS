@@ -23,13 +23,14 @@ Thread::Thread(void (*address)(), bool wait, ThreadPriority priority, Process* p
 {
 	type = THREAD;
 	param[0] = THREAD;
-	param[1] = (unsigned)address;
+	param[1] = (unsigned)&ThreadStartup;
 	if (process)
 		param[2] = process->handle;
 	else
 		param[2] = 0;
 	param[3] = wait;
 	param[4] = priority;
+	param[5] = (unsigned)address;
 	SYSCALL(OB_CREATE);
 	handle = retval;
 }

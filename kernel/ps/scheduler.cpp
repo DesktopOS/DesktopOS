@@ -130,13 +130,18 @@ void Ps::StartKernelThread()
 
 void Ps::StartUserThread()
 {
-	if (LoadLibrary("", PROGRAM) == INVALID_IMAGE)
+	if (!psCurrentProcess->elfInfo && (LoadLibrary("", PROGRAM) == INVALID_IMAGE))
 		EndThread();
 
 	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualMemory(8192) + 8192;
 	if (psCurrentThread->stack == 8192)
 		EndThread();
 	tss->esp0 = psCurrentThread->kernelStack;
+	if (psCurrentThread->userAddress)
+	{
+		unsigned* ptr = (unsigned*)(psCurrentThread->stack - 4);
+		*ptr = (unsigned)psCurrentThread->userAddress;
+	}
 	__asm__ __volatile__ ("push $0x23\n"
 							"push %0\n"
 							"pushf\n"
@@ -148,7 +153,7 @@ void Ps::StartUserThread()
 							"mov %%eax, %%fs\n"
 							"mov %%eax, %%gs\n"
 							"iret\n"
-							: :"r"(psCurrentThread->stack),"r"(psCurrentThread->start));
+							: :"r"(psCurrentThread->userAddress ? psCurrentThread->stack-8 : psCurrentThread->stack),"r"(psCurrentThread->start));
 }
 
 int Ps::EndThread()

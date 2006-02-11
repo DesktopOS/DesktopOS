@@ -204,6 +204,31 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	return OK;
 }
 
+void* Ps::ResolveSymbolByName(char* name)
+{
+	/*ElfInfo* lib;
+	ElfInfo* elfInfo;
+	elfInfo = psCurrentProcess->elfInfo;
+	ElfSymbol* sym = (ElfSymbol*)(elfInfo->symbol + (rel->info >> 8) * 16);
+	
+	unsigned offset;
+	psCurrentProcess->elfInfo->library->Reset();
+	while (lib = (ElfInfo*)(psCurrentProcess->elfInfo->library->CurrentItem()))
+	{
+		for (char* i=lib->symbol; i<lib->string; i += 16)
+		{
+			sym = (ElfSymbol*)i;
+			if (sym->info >> 4 == 1)
+			{
+				if (Runtime::CompareString(name, lib->string + sym->name))
+					return (void*)(lib->base + sym->value);
+			}
+		}
+		psCurrentProcess->elfInfo->library->Next();
+	}*/
+	return 0;
+}
+
 void* Ps::ResolveSymbol(unsigned library, unsigned index)
 {
 	ElfInfo* lib;

@@ -84,7 +84,11 @@ namespace Kernel
 		OBJECT_SET_ATTRIBUTE = 42,
 		OBJECT_GET_NEXT_ATTRIBUTE = 43,
 		PS_RESOLVE_SYMBOL = 44,
-		PROCESS_GET_MEMORY_USAGE = 45
+		PROCESS_GET_MEMORY_USAGE = 45,
+		EVENT_GET_STATUS = 46,
+		EVENT_SET_STATUS = 47,
+		EVENT_PULSE = 48,
+		OBJECT_WAIT = 49
 	};
 	
 	enum QueryType
@@ -102,7 +106,8 @@ namespace Kernel
 		TIMER = 4,
 		PROCESS = 5,
 		DRIVER = 6,
-		LINK = 7
+		LINK = 7,
+		EVENT = 8
 	};
 
 	enum Color
@@ -132,6 +137,12 @@ namespace Kernel
 		CONSOLE_WRITE_AT_POSITION = 3,
 		CONSOLE_CLEAR_SCREEN = 4,
 		CONSOLE_WRITE_CHARACTER = 5
+	};
+
+	enum ParallelControl
+	{
+		PARALLEL_READ_BITS = 1,
+		PARALLEL_WRITE_BITS = 2
 	};
 }
 

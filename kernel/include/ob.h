@@ -94,7 +94,7 @@ namespace Kernel
 		{
 			Object* ChangeDirectory(char* path);
 			void Close(unsigned handle);
-			unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
+			unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5);
 			Status Delete(char* name);
 			AttributeType GetAttribute(unsigned handle, char* name, void* buffer);
 			unsigned GetAttributeSize(unsigned handle, char* name);
@@ -114,6 +114,7 @@ namespace Kernel
 			void ResetAttributes(unsigned handle);
 			Object* Search(char* name, Object* dir = 0);
 			void SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
+			Status Wait(unsigned);
 			Status Write(unsigned handle, char* text);
 		}
 	}

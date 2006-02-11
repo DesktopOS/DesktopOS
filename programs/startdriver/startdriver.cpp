@@ -19,7 +19,7 @@ int main()
 	
 	GetArguments(buf);
 	if (buf[0] == 0)
-		c->Write("Usage: loaddrv filename\n\n");
+		c->Write("Usage: startdriver filename\n\n");
 	else
 	{
 		ConcatenateString(buf2, buf);

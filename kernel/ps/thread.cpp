@@ -14,11 +14,12 @@ using namespace Kernel::Ps;
 extern Queue* psRunQueue[32];
 extern bool psHasFirstTaskRun;
 
-Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority priority)
+Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority priority, void (*userAddress)())
 : Object()
 {
 	type = THREAD;
 	start = address;
+	this->userAddress = userAddress;
 	kernelStack = 0;
 	stack = 0;
 	this->priority = priority;

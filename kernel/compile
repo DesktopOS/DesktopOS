@@ -17,16 +17,16 @@ gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../inc
 cp ../libDesktop.so ../../floppy/Desktop/Libraries/Desktop
 
 cd ../../drivers
-for FILE in Keyboard Console Floppy Fat
+for FILE in Keyboard Console Floppy Fat Parallel\ Port
 do
-cd $FILE
-gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../kernel/include -fPIC -L../../kernel -lKernel -o $FILE -fno-threadsafe-statics
-cp $FILE ../../floppy/Desktop/Drivers/
+cd "$FILE"
+gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../kernel/include -fPIC -L../../kernel -lKernel -o "$FILE" -fno-threadsafe-statics
+cp "$FILE" ../../floppy/Desktop/Drivers/
 cd ..
 done
 
 cd ../programs
-for FILE in Command\ Shell Lights dir ver del view sleep info kill echo startdriver
+for FILE in Command\ Shell Lights dir ver del view sleep info kill echo startdriver test
 do
 cd "$FILE"
 gcc -m32 *.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o "$FILE" -fno-threadsafe-statics

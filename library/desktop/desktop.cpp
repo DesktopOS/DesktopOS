@@ -56,6 +56,8 @@ Object* Desktop::Open(char* path, bool wait)
 	{
 	case DEVICE:
 		return new Device(handle);
+	case EVENT:
+		return new Event(handle);
 	case THREAD:
 		return new Thread(handle);
 	case TIMER:
@@ -138,6 +140,13 @@ Status Desktop::ChangeDirectory(char* path)
 		return OK;
 }
 
+void* Desktop::ResolveSymbol(char* name)
+{
+	param[0] = (unsigned)name;
+	SYSCALL(PS_RESOLVE_SYMBOL);
+	return (void*)retval;
+}
+
 Status Desktop::Shutdown()
 {
 	SYSCALL(KE_SHUTDOWN);
@@ -147,6 +156,12 @@ void Desktop::Startup(int (*main)())
 {
 	main();
 	GetCurrentProcess()->Terminate();
+}
+
+void Desktop::ThreadStartup(void (*main)())
+{
+	main();
+	GetCurrentThread()->Terminate();
 }
 
 void Desktop::Yield()

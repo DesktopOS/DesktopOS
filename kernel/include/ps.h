@@ -221,10 +221,22 @@ namespace Kernel
 		unsigned memoryInUse;
 	};
 
+	class Event : public Object
+	{
+	public:
+		Event(char* name, bool wait = false, bool status = 0);
+		
+		bool GetStatus();
+		void Pulse();
+		void SetStatus(bool status);
+
+		bool status;
+	};
+
 	class Thread : public Object
 	{
 	public:
-		Thread(void(*address)(), Process* ps=0, bool wait=false, Ps::ThreadPriority priority = Ps::THREAD_MEDIUM);
+		Thread(void(*address)(), Process* ps=0, bool wait=false, Ps::ThreadPriority priority = Ps::THREAD_MEDIUM, void (*userAddress)() = 0);
 		Status Create();
 		Status Delete();
 		unsigned GetAbsolutePriority();
@@ -244,6 +256,7 @@ namespace Kernel
 		Ps::State state;
 		LinkedList* objectWaits;
 		unsigned time;
+		void (*userAddress)();
 	};
 
 	class Timer : public Object
@@ -272,6 +285,7 @@ namespace Kernel
 			void GetArguments(char* args);
 			unsigned GetParentProcess(unsigned handle);
 			Status GetError();
+			bool GetEventStatus(unsigned handle);
 			unsigned GetMemoryUsage(unsigned handle);
 			unsigned GetThreadPriority(unsigned handle);
 			unsigned GetThreadProcessingTime(unsigned handle);
@@ -280,10 +294,13 @@ namespace Kernel
 			void GetProcessName(unsigned handle, char* name);
 			void GetWorkingDirectory(unsigned handle, char* path);
 			Status LoadLibrary(char* name, ExecutableType type = LIBRARY);
+			void PulseEvent(unsigned);
 			void RemoveThreadWaitForObject(Object* obj);
 			void ResumeThread(unsigned handle);
 			void* ResolveSymbol(unsigned library, unsigned index);
+			void* ResolveSymbolByName(char* name);
 			void SetError(Status status);
+			void SetEventStatus(unsigned handle, bool status);
 			void SetThreadPriority(unsigned handle, Ps::ThreadPriority priority);
 			void SetPriority(unsigned handle, Ps::Priority priority);
 			void StartKernelThread();

@@ -55,6 +55,27 @@ Object::~Object()
 	delete attributes;
 }
 
+Status Object::Close()
+{
+	if (refs > 0)
+		refs--;
+	/*if (refs <= 1 && deleteInProgress)
+	{
+		Status err = Delete();
+		if (err == OK)
+			delete this;
+	}*/
+	return OK;
+}
+
+Status Object::Delete()
+{
+	if (refs > 1)
+		return OBJECT_IN_USE;
+	else
+		return OK;
+}
+
 AttributeType Object::GetAttribute(char* name, void* buffer)
 {
 	Attribute* attrib;

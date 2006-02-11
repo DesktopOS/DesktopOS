@@ -133,3 +133,9 @@ void Object::GetName(char* buffer)
 	param[1] = (unsigned)buffer;
 	SYSCALL(OBJECT_GETNAME);
 }
+
+Status Object::Wait()
+{
+	param[0] = handle;
+	SYSCALL(OBJECT_WAIT);
+}
