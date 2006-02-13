@@ -10,11 +10,14 @@
 #include <desktop.h>
 using namespace Desktop;
 
-int main()
+int main(int argc, char* argv[])
 {
-	char buf[256];
-	Object* c = Open("/Devices/Console");
-	GetArguments(buf);
-	c->Write(buf);
+	Object* c = Open("/System/Devices/Console");
+	for (int i=1; i<argc; i++)
+	{
+		c->Write(argv[i]);
+		if (i < argc - 1)
+			c->Write(" ");
+	}
 	c->Write("\n");
 }

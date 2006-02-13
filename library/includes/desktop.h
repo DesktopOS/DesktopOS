@@ -82,8 +82,9 @@ namespace Desktop
 	{
 	public:
 		Process(unsigned);
-		Process(char* name, char* args = 0, bool wait=false, Priority priority = MEDIUM);
+		Process(char* name, char** args = 0, bool wait=false, Priority priority = MEDIUM);
 
+		int GetArguments(char* args[]);
 		unsigned GetMemoryUsage();
 		Process* GetParentProcess();
 		unsigned GetPriority();
@@ -133,20 +134,19 @@ namespace Desktop
 		void Debug(char* message, unsigned num = 0);
 		Status Delete(char* filename);
 		void FillBuffer(void* src, unsigned char c, unsigned size);
-		void GetArguments(char* args);
 		void GetCurrentDirectory(char* path);
 		Process* GetCurrentProcess();
 		Thread* GetCurrentThread();
 		Status GetError();
 		void GetFullPath(char* name, char* path);
-		int main();
+		//int main();
 		Status LoadLibrary(char* name);
 		Object* Open(char* path, bool wait=true);
 		void PadString(char* src, char* dest, unsigned padding);
 		void* ResolveSymbol(char* name);
 		Status Shutdown();
 		void Sleep(unsigned time);
-		void Startup(int (*main)());
+		void Startup(int (*main)(int argc, char* argv[]));
 		unsigned StringLength(char* str);
 		void ThreadStartup(void (*main)());
 		int ToInteger(char* str);

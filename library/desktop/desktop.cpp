@@ -111,12 +111,6 @@ void Desktop::Sleep(unsigned time)
 	SYSCALL(PS_SLEEP);
 }
 
-void Desktop::GetArguments(char* args)
-{
-	param[0] = (unsigned)args;
-	SYSCALL(PS_GETARGUMENTS);
-}
-
 void Desktop::GetCurrentDirectory(char* path)
 {
 	param[0] = (unsigned)path;
@@ -152,9 +146,11 @@ Status Desktop::Shutdown()
 	SYSCALL(KE_SHUTDOWN);
 }
 
-void Desktop::Startup(int (*main)())
+void Desktop::Startup(int (*main)(int argc, char* argv[]))
 {
-	main();
+	char** args = new char*[256];
+	int num = GetCurrentProcess()->GetArguments(args);
+	main(num, args);
 	GetCurrentProcess()->Terminate();
 }
 

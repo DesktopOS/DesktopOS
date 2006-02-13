@@ -182,9 +182,10 @@ namespace Kernel
 	class Process : public Object
 	{
 	public:
-		Process(char* name, char* args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
+		Process(char* name, char** args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
 		Status Create();
 		Status Delete();
+		int GetArguments(char* arg[]);
 		unsigned GetMemoryUsage();
 		unsigned GetProcessingTime();
 		Process* GetParentProcess();
@@ -196,7 +197,7 @@ namespace Kernel
 		void SetPriority(Ps::Priority priority);
 		Status Terminate();
 
-		char args[256];
+		char** args;
 		Ps::ElfInfo* elfInfo;
 		Object* file;
 		LinkedList* handles;
@@ -280,9 +281,8 @@ namespace Kernel
 			Process* GetCurrentProcess();
 			unsigned GetCurrentProcessHandle();
 			Thread* GetCurrentThread();
-			
 			unsigned GetAbsoluteThreadPriority(unsigned handle);
-			void GetArguments(char* args);
+			int GetArguments(unsigned handle, char* args[]);
 			unsigned GetParentProcess(unsigned handle);
 			Status GetError();
 			bool GetEventStatus(unsigned handle);
@@ -315,6 +315,11 @@ namespace Kernel
 			void Crash(Process*, char*, unsigned param=0);
 			unsigned GetCurrentThreadHandle();
 		}
+	}
+
+	extern "C"
+	{
+		void PsAddThreadWaitForObject(Object* obj);
 	}
 }
 

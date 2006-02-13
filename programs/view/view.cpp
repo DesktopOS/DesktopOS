@@ -10,36 +10,38 @@
 #include <desktop.h>
 using namespace Desktop;
 
-int main()
+int main(int argc, char* argv[])
 {
 	Object* c = Open("/System/Devices/Console");
 	char buf[256];
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
 	ChangeDirectory(buf);	
 
-	GetArguments(buf);
-	if (buf[0] == 0)
+	if (argc < 2)
 		c->Write("Usage: view filename\n\n");
 	else
 	{
-		Object* file = Open(buf);
-		if (!file)
-			c->Write("File not found\n\n");
-		else
+		for (int i=1; i<argc; i++)
 		{
-			char* buffer;
-			if (file->GetSize() == -1)
-				buffer = new char[512];
-			else
-				buffer = new char[file->GetSize()+1];
-			if (file->Read(buffer) != OK)
-				c->Write("Only files may be viewed\n\n");
+			Object* file = Open(argv[i]);
+			if (!file)
+				c->Write("File not found\n\n");
 			else
 			{
-				c->Write(buffer);
-				c->Write("\n");
+				char* buffer;
+				if (file->GetSize() == -1)
+					buffer = new char[512];
+				else
+					buffer = new char[file->GetSize()+1];
+				if (file->Read(buffer) != OK)
+					c->Write("Only files may be viewed\n\n");
+				else
+				{
+					c->Write(buffer);
+					c->Write("\n");
+				}
 			}
+			file->Close();
 		}
-		file->Close();
 	}
 }

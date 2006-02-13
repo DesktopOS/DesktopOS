@@ -10,23 +10,34 @@
 #include <desktop.h>
 using namespace Desktop;
 
-int main()
+void ListDirectory(Device* c);
+
+int main(int argc, char* argv[])
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
 	char buf[256];
-	char buf2[256];
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
 	ChangeDirectory(buf);
 
-	GetArguments(buf);
-	if (buf[0] != 0)
+	if (argc > 1)
 	{
-		if (ChangeDirectory(buf) != OK)
+		for (int i=1; i<argc; i++)
 		{
-			c->Write("Directory not found\n\n");
-			return 0;
+			if (ChangeDirectory(argv[i]) != OK)
+				c->Write("Directory not found\n\n");
+			else
+				ListDirectory(c);
+			ChangeDirectory(buf);
 		}
 	}
+	else
+		ListDirectory(c);
+}
+
+void ListDirectory(Device* c)
+{
+	char buf[256];
+	char buf2[256];
 	GetCurrentDirectory(buf);
 
 	Object* dir = Open(buf, false);

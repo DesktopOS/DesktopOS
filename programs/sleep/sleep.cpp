@@ -10,18 +10,16 @@
 #include <desktop.h>
 using namespace Desktop;
 
-int main()
+int main(int argc, char* argv[])
 {
-	char buf[256];
-	GetArguments(buf);
-	if (buf[0] == 0)
+	if (argc != 2)
 	{
 		Object* c = Open("/System/Devices/Console");
 		c->Write("Usage: sleep milliseconds\n\n");
 	}
 	else
 	{
-		unsigned time = ToInteger(buf);
+		unsigned time = ToInteger(argv[1]);
 		Sleep(time);
 	}
 }

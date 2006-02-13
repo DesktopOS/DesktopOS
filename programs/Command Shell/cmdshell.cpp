@@ -15,6 +15,11 @@ int main()
 	Device* c = (Device*)Open("/System/Devices/Console");
 	Object* k = Open("/System/Devices/Keyboard");
 	char buf[256];
+	char buf2[256];
+	bool quote, escape, wait;
+	int i, x, y;
+	char** args = new char*[256];
+	char* arg1;
 
 	while (true)
 	{
@@ -37,32 +42,73 @@ int main()
 			return 0;
 		else if (buf[0] != 0)
 		{
-			char buf2[256];
+			quote = false;
+			escape = false;
 			CopyString(buf2, "/Floppy Disk/Desktop/");
-			int i = 0;
-			bool foundArg = false;
+			i = 0, x = 0, y = 0;
 			bool wait = true;
 			if (buf[StringLength(buf)-1] == '&')
 				wait = false;
-			while (buf[i] != 0)
+			char* arg1 = new char[256];
+			while (buf[i])
 			{
-				if (buf[i] == ' ')
+				if (escape)
 				{
-					buf[i] = 0;
-					ConcatenateString(buf2, buf);
-					foundArg = true;
-					Object* p = new Process(buf2, (buf+i+1), wait);
-					break;
+					arg1[y++] = buf[i];
+					escape = false;
+				}
+				else
+				{
+					if (buf[i] == ' ')
+					{
+						if (!quote)
+						{
+							arg1[y] = 0;
+							args[x] = arg1;
+							x++;
+							y = 0;
+							arg1 = new char[256];
+						}
+						else
+							arg1[y++] = buf[i];
+					}
+					else if (buf[i] == '"')
+					{
+						if (quote)
+						{
+							quote = false;
+						}
+						else
+						{
+							quote = true;
+						}
+					}
+					else if (buf[i] == '\\')
+					{
+						escape = true;
+					}
+					else
+						arg1[y++] = buf[i];
 				}
 				i++;
 			}
-			if (!foundArg)
-			{
-				ConcatenateString(buf2, buf);
+			arg1[y] = 0;
+			args[x++] = arg1;
+			args[x] = 0;
+
+			ConcatenateString(buf2, args[0]);
+			if (!args[1])
 				Object* p = new Process(buf2, 0, wait);
+			else
+			{
+				for (int y=0; y<x; y++)
+					args[y] = args[y+1];
+				Object* p = new Process(buf2, args, wait);
 			}
+			
 			if (GetError() != OK)
 				c->Write("The specified program could not be found.\n\n");
+			delete arg1;
 		}
 	}
 }

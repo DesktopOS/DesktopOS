@@ -110,9 +110,28 @@ Status Ps::TerminateProcess(unsigned handle)
 	return INVALID_HANDLE;
 }
 
-void Ps::GetArguments(char* args)
+int Ps::GetArguments(unsigned handle, char* args[])
 {
-	Runtime::CopyString(args, Ps::GetCurrentProcess()->args);
+	Process* p;
+	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+	{
+		char** arg;
+		int num = p->GetArguments(arg);
+		arg = p->args;
+		char* buf = (char*)Memory::AllocateVirtualMemory();
+
+		int x = 0;
+		int i = 0;
+		for (i=0; i<num; i++)
+		{
+			Runtime::CopyString(buf + x, arg[i]);
+			args[i] = buf + x;
+			x += Runtime::StringLength(arg[i]) + 1;
+		}
+		args[++i] = 0;
+		return num;
+	}
+	return INVALID_HANDLE;
 }
 
 unsigned Ps::GetCurrentProcessHandle()

@@ -10,27 +10,29 @@
 #include <desktop.h>
 using namespace Desktop;
 
-int main()
+int main(int argc, char* argv[])
 {
 	Object* c = Open("/System/Devices/Console");
 	char buf[256];
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
 	ChangeDirectory(buf);	
 
-	GetArguments(buf);
-	if (buf[0] == 0)
+	if (argc < 2)
 		c->Write("Usage: kill processid\n\n");
 	else
 	{
-		char path[256];
-		CopyString(path, "/System/Processes/");
-		ConcatenateString(path, buf);
-		Process* obj = (Process*)Open(path, false);
-		if (!obj)
-			c->Write("Invalid process specified\n\n");
-		else if (obj->GetType() != PROCESS)
-			c->Write("Not a process\n\n");
-		else
-			obj->Terminate();
+		for (int i=1; i<argc; i++)
+		{
+			char path[256];
+			CopyString(path, "/System/Processes/");
+			ConcatenateString(path, argv[i]);
+			Process* obj = (Process*)Open(path, false);
+			if (!obj)
+				c->Write("Invalid process specified\n\n");
+			else if (obj->GetType() != PROCESS)
+				c->Write("Not a process\n\n");
+			else
+				obj->Terminate();
+		}
 	}
 }

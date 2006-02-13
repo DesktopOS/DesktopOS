@@ -14,7 +14,7 @@ using namespace Kernel::Ps;
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
 
-Process::Process(char* path, char* args, bool wait, Priority priority)
+Process::Process(char* path, char** args, bool wait, Priority priority)
 {
 	type = PROCESS;
 	threads = new TreeIterator(this);
@@ -26,10 +26,33 @@ Process::Process(char* path, char* args, bool wait, Priority priority)
 	memoryInUse = 0;
 	this->priority = priority;
 	time = 0;
+	char* arg0 = new char[Runtime::StringLength(path) + 1];
+	Runtime::CopyString(arg0, path);
 	if (args != 0)
-		Runtime::CopyString(this->args, args);
+	{
+		this->args = new char*[256];
+		this->args[0] = arg0;
+		int x = 0;
+		char* arg1;
+		while (args[x])
+		{
+			arg1 = new char[Runtime::StringLength(args[x]) + 1];
+			Runtime::CopyString(arg1, args[x]);
+			this->args[x+1] = arg1;
+			x++;
+		}
+		this->args[x+1] = 0;
+	}
 	else
-		this->args[0] = 0;
+	{
+		char** arg = new char*[2];
+		arg[0] = arg0;
+		//Debug(arg[0]);
+		//Debug("arg", (unsigned)arg);
+		//Debug("arg[]", (unsigned)arg[0]);
+		arg[1] = 0;
+		this->args = arg;
+	}
 	this->wait = true;
 	Runtime::CopyString(image, path);
 	Runtime::CopyString(name, "/System/Processes/Temporary");
@@ -97,6 +120,16 @@ Status Process::Delete()
 	}
 	else
 		return err;
+}
+
+int Process::GetArguments(char* arg[])
+{
+	int i = 0;
+	while (args[i])
+		i++;
+	//Debug(args[0]);
+	arg = args;
+	return i;
 }
 
 Process* Process::GetParentProcess()

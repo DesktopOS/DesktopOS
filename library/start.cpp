@@ -10,6 +10,9 @@
 #include <desktop.h>
 using namespace Desktop;
 
+//int main();
+int main(int argc, char* argv[]);
+
 extern "C" int _start()
 {
 	Startup(main);

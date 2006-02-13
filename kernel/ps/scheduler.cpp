@@ -182,14 +182,24 @@ void Ps::Yield()
 	__asm__ __volatile__ ("int $81");
 }
 
+void Kernel::PsAddThreadWaitForObject(Object* obj)
+{
+	Thread* thread = Ps::GetCurrentThread();
+	thread->objectWaits->AddItem(obj);
+	thread->state = Ps::WAIT;
+	psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);
+	Ps::Yield();
+}
+
 void Ps::RemoveThreadWaitForObject(Object* obj)
 {
-	TreeIterator* processes = new TreeIterator(Ob::Open("/System/Processes"));
-	TreeIterator* threads = new TreeIterator(0);
+	static TreeIterator* processes = new TreeIterator(Ob::Open("/System/Processes"));
+	static TreeIterator* threads = new TreeIterator(0);
 	Process* p;
 	Thread* t;
 	Object* wait;
 
+	processes->Reset();
 	while (p = (Process*)processes->GetNextChild())
 	{
 		threads->SetParent(p);
@@ -216,6 +226,4 @@ void Ps::RemoveThreadWaitForObject(Object* obj)
 			}
 		}
 	}
-	delete processes;
-	delete threads;
 }

@@ -156,12 +156,6 @@ Object* Object::Query(void* path, QueryType type, unsigned char* buffer, int sta
 Status Object::Wait()
 {
 	if (wait)
-	{
-		Thread* thread = Ps::GetCurrentThread();
-		thread->objectWaits->AddItem(this);
-		thread->state = Ps::WAIT;
-		psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);
-		Ps::Yield();
-	}
+		PsAddThreadWaitForObject(this);
 	return OK;
 }

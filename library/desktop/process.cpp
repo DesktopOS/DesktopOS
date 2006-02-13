@@ -19,7 +19,7 @@ Process::Process(unsigned handle)
 	type = PROCESS;
 }
 
-Process::Process(char* name, char* args, bool wait, Priority priority)
+Process::Process(char* name, char** args, bool wait, Priority priority)
 {
 	type = PROCESS;
 	param[0] = PROCESS;
@@ -64,6 +64,14 @@ Status Process::Terminate()
 	param[0] = handle;
 	SYSCALL(PROCESS_TERMINATE);
 	return (Status)retval;
+}
+
+int Process::GetArguments(char* args[])
+{
+	param[0] = handle;
+	param[1] = (unsigned)args;
+	SYSCALL(PROCESS_GETARGUMENTS);
+	return retval;
 }
 
 Process* Desktop::GetCurrentProcess()

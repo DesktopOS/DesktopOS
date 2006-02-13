@@ -181,6 +181,10 @@
 				RelativePath=".\ctype.cpp"
 				>
 			</File>
+			<File
+				RelativePath=".\string.cpp"
+				>
+			</File>
 		</Filter>
 		<Filter
 			Name="Header Files"
@@ -189,6 +193,18 @@
 			>
 			<File
 				RelativePath="..\includes\ctype.h"
+				>
+			</File>
+			<File
+				RelativePath="..\includes\errno.h"
+				>
+			</File>
+			<File
+				RelativePath="..\includes\stdlib.h"
+				>
+			</File>
+			<File
+				RelativePath="..\includes\string.h"
 				>
 			</File>
 		</Filter>

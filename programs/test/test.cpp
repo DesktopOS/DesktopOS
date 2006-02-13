@@ -8,30 +8,12 @@
 ****************************************/
 
 #include <desktop.h>
+#include <ctype.h>
 using namespace Desktop;
-
-void Thread2();
 
 int main()
 {
-	Event* e = new Event("/System/Event1");
-	new Thread(&Thread2);
-	Object* c = Open("/System/Devices/Console");
+	Device* c = (Device*)Open("/System/Devices/Console");
+	c->Control(CONSOLE_WRITE_CHARACTER, toupper('a'));
 	c->Write("Tester\n");
-
-	for (int i=0; i< 10; i++)
-	{
-		e->Wait();
-		c->Write("Trigger\n");
-	}
-}
-
-void Thread2()
-{
-	Event* ev = (Event*)Open("/System/Event1", false);
-	for (int i=0; i< 10; i++)
-	{
-		Sleep(500);
-		ev->Pulse();
-	}
 }

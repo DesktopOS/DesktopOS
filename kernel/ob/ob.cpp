@@ -180,14 +180,17 @@ Object* Ob::Search(char* name, Object* dir)
 	return 0;
 }
 
-Object* Ob::Open(char* path, bool wait)
+Object* Ob::Open(char* pth, bool wait)
 {
 	char* buf = new char[256];
+	char* path = new char[262];
+	Runtime::CopyString(path, pth);
 	Object *dir, *obj;
 
 	if (path[0] == '/' && path[1] == 0)
 	{
 		delete buf;
+		delete path;
 		return obRoot;
 	}
 	if (path[0] != '/' && psHasFirstTaskRun)
@@ -208,6 +211,7 @@ Object* Ob::Open(char* path, bool wait)
 			if (wait)
 				obj->Wait();
 			delete buf;
+			delete path;
 			/*if (obj->type == LINK)
 				return Open(((Link*)obj)->link);*/
 			return obj;
@@ -222,11 +226,13 @@ Object* Ob::Open(char* path, bool wait)
 		if (obj && wait)
 			obj->Wait();
 		delete buf;
+		delete path;
 		/*if (obj->type == LINK)
 			return Open(((Link*)obj)->link);*/
 		return obj;
 	}
 	delete buf;
+	delete path;
 	return 0;
 
 
@@ -526,7 +532,7 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 		h = new ObjectHandle(new Timer((char*)param1, param2, param3));
 		break;
 	case PROCESS:
-		h = new ObjectHandle(new Process((char*)param1, (char*)param2, param3, (Ps::Priority)param4));
+		h = new ObjectHandle(new Process((char*)param1, (char**)param2, param3, (Ps::Priority)param4));
 		break;
 	case DRIVER:
 		h = new ObjectHandle(new Driver((char*)param1, 0, 0));

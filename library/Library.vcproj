@@ -210,10 +210,6 @@
 				>
 			</File>
 			<File
-				RelativePath=".\desktop\start.cpp"
-				>
-			</File>
-			<File
 				RelativePath=".\start.cpp"
 				>
 				<FileConfiguration

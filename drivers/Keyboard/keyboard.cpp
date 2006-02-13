@@ -72,16 +72,20 @@ typedef struct
 } KeyboardInfo;
 
 Device* console;
+Device* dev;
 Driver* drv;
 KeyboardInfo* info;
 
 extern "C" void AddDevice();
+extern "C" Status GetCharacter();
 extern "C" void KeyboardInterruptHandler();
 extern "C" void WritePort(unsigned adr, unsigned data);
 extern "C" int ReadPort();
 extern "C" int WritePortAndWait(unsigned val);
 extern "C" int ScancodeToChar(unsigned code);
-extern "C" void SetLights(bool num, bool caps, bool scrl);
+Status GetLights(bool* num, bool* caps, bool* scrl);
+extern "C" Status SetLights(bool num, bool caps, bool scrl);
+extern "C" Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
 
 
 extern "C" void InitializeDriver(Driver* driver)
@@ -93,7 +97,7 @@ extern "C" void InitializeDriver(Driver* driver)
 
 extern "C" void AddDevice()
 {
-	Device* dev = new Device("/System/Devices/Keyboard", drv);
+	dev = new Device("/System/Devices/Keyboard", drv);
 	dev->extra = new KeyboardInfo;
 	info = (KeyboardInfo*)(dev->extra);
 
@@ -125,7 +129,23 @@ void KeyboardInterruptHandler()
 	unsigned scancode = IoReadPort(0x60);
 	scancode = ScancodeToChar(scancode);
 	if (scancode)
+	{
 		info->queue->Enqueue(new GenericItem(scancode));
+		Ps::RemoveThreadWaitForObject(dev);
+	}
+}
+
+Status GetCharacter()
+{
+	if (info->queue->IsEmpty())
+		PsAddThreadWaitForObject(dev);
+	
+	char key;
+	GenericItem* keyItem;
+	keyItem = (GenericItem*)info->queue->Dequeue();
+	key = keyItem->value;
+	delete keyItem;
+	return (Status)key;
 }
 
 extern "C" Status Read(Object* device, unsigned char* buffer, int start, int length)
@@ -136,8 +156,11 @@ extern "C" Status Read(Object* device, unsigned char* buffer, int start, int len
 
 	while (true)
 	{
-		while (info->queue->IsEmpty());
+		if (info->queue->IsEmpty())
+			PsAddThreadWaitForObject(dev);
 		keyItem = (GenericItem*)info->queue->Dequeue();
+		if (!keyItem)
+			continue;
 		key = keyItem->value;
 		delete keyItem;
 		if (key > 31 && key < 127)
@@ -315,8 +338,32 @@ int ScancodeToChar(unsigned code)
 	}
 }
 
-void SetLights(bool num, bool caps, bool scrl)
+Status GetLights(bool* num, bool* caps, bool* scrl)
+{
+	*num = info->num;
+	*caps = info->caps;
+	*scrl = info->scrl;
+	return OK;
+}
+
+Status SetLights(bool num, bool caps, bool scrl)
 {
 	WritePort(0x60, 0xED);
 	WritePort(0x60, scrl | (num * 2) | (caps * 4));
+	return OK;
+}
+
+Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+{
+	switch (code)
+	{
+	case KEYBOARD_GET_CHARACTER:
+		return GetCharacter();
+	case KEYBOARD_SET_LIGHTS:
+		return SetLights(param1, param2, param3);
+	case KEYBOARD_GET_LIGHTS:
+		return GetLights((bool*)param1, (bool*)param2, (bool*)param3);
+	default:
+		return NOT_IMPLEMENTED;
+	}
 }
