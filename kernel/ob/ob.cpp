@@ -483,7 +483,7 @@ unsigned Ob::OpenHandle(char* path, int* type, bool wait)
 {
 	Object* o = Ob::Open(path, wait);
 	if (!o)
-		return FILE_NOT_FOUND;
+		return 0;
 	ObjectHandle* h = new ObjectHandle(o);
 	Ps::GetCurrentProcess()->handles->AddItem(h);
 	*type = o->type;

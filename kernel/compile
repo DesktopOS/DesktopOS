@@ -24,7 +24,7 @@ gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../inc
 cp ../libStandard\ C.so ../../floppy/Desktop/Libraries/Standard\ C
 
 cd ../../drivers
-for FILE in Keyboard Console Floppy Fat Parallel\ Port
+for FILE in Keyboard Console Floppy Fat Parallel\ Port Null
 do
 cd "$FILE"
 gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../kernel/include -fPIC -L../../kernel -lKernel -o "$FILE" -fno-threadsafe-statics

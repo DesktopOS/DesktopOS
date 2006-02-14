@@ -36,7 +36,7 @@ namespace Kernel
 		Item* CurrentItem();
 		void RemoveItem();
 		void Reset();
-	private:
+
 		Item* current;
 		Item* head;
 	};

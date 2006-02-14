@@ -258,6 +258,7 @@ namespace Kernel
 		LinkedList* objectWaits;
 		unsigned time;
 		void (*userAddress)();
+		bool waitAll;
 	};
 
 	class Timer : public Object
@@ -320,6 +321,7 @@ namespace Kernel
 	extern "C"
 	{
 		void PsAddThreadWaitForObject(Object* obj);
+		int PsWaitForMultipleObjects(Object** objs, bool waitAll=true, int timeout=0);
 	}
 }
 

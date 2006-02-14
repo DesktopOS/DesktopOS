@@ -63,6 +63,16 @@ unsigned TimerHandler(unsigned stack)
 									psRunQueue[thread->GetAbsolutePriority()]->Enqueue(thread);
 									break;
 								}
+								else
+								{
+									if (!thread->waitAll)
+									{
+										thread->objectWaits->current = thread->objectWaits->head = 0;
+										thread->state = SLEEP;
+										psRunQueue[thread->GetAbsolutePriority()]->Enqueue(thread);
+										break;
+									}
+								}
 							}
 							thread->objectWaits->Next();
 						}
@@ -219,6 +229,15 @@ void Ps::RemoveThreadWaitForObject(Object* obj)
 							t->state = SLEEP;
 							psRunQueue[t->GetAbsolutePriority()]->Enqueue(t);
 						}
+						else
+						{
+							if (!t->waitAll)
+							{
+								t->objectWaits->current = t->objectWaits->head = 0;
+								t->state = SLEEP;
+								psRunQueue[t->GetAbsolutePriority()]->Enqueue(t);
+							}
+						}
 						break;
 					}
 					t->objectWaits->Next();
@@ -226,4 +245,33 @@ void Ps::RemoveThreadWaitForObject(Object* obj)
 			}
 		}
 	}
+}
+
+int Kernel::PsWaitForMultipleObjects(Object** objs, bool waitAll, int timeout)
+{
+	Thread* thread = Ps::GetCurrentThread();
+	int i=0;
+	while (objs[i])
+		thread->objectWaits->AddItem(objs[i++]);
+
+	if (timeout)
+	{
+		char name[64];
+		char buf[32];
+		Timer* timer;
+		Runtime::CopyString(name, "/System/Timers/Thread ");
+		Runtime::ToString(thread->GetID(), buf);
+		Runtime::ConcatenateString(name, buf);
+
+		if (!(timer = (Timer*)Ob::Open(name, false)))
+			timer = new Timer(name, timeout, false);
+		else
+			timer->SetTime(timeout);
+		thread->objectWaits->AddItem(timer);
+	}
+
+	thread->waitAll = waitAll;
+	thread->state = Ps::WAIT;
+	psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);
+	Ps::Yield();
 }

@@ -52,6 +52,9 @@ Object* Desktop::Open(char* path, bool wait)
 	SYSCALL(OB_OPEN);
 	handle = retval;
 
+	if (!handle)
+		return 0;
+
 	switch (type)
 	{
 	case DEVICE:

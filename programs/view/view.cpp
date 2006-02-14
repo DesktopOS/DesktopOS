@@ -40,8 +40,8 @@ int main(int argc, char* argv[])
 					c->Write(buffer);
 					c->Write("\n");
 				}
+				file->Close();
 			}
-			file->Close();
 		}
 	}
 }
