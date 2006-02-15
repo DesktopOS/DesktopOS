@@ -259,7 +259,7 @@ int Kernel::PsWaitForMultipleObjects(Object** objs, bool waitAll, int timeout)
 		char name[64];
 		char buf[32];
 		Timer* timer;
-		Runtime::CopyString(name, "/System/Timers/Thread ");
+		RtlCopyString(name, "/System/Timers/Thread ", 64);
 		Runtime::ToString(thread->GetID(), buf);
 		Runtime::ConcatenateString(name, buf);
 

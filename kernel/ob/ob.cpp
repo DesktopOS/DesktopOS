@@ -29,11 +29,12 @@ extern bool psHasFirstTaskRun;
 void Ob::GetFullPath(char* name, char* path)
 {
 	if (name[0] == '/')
-		Runtime::CopyString(path, name);
+		RtlCopyString(path, name, 1024);
 	else
 	{
 		GetCurrentDirectory(path);
-		Runtime::ConcatenateString(path, "/");
+		if (!(path[0] == '/' && !path[1]))
+			Runtime::ConcatenateString(path, "/");
 		Runtime::ConcatenateString(path, name);
 	}
 }
@@ -52,7 +53,7 @@ bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
 			Object* ob = h->iterator->GetNextChild();
 			if (ob == 0)
 				return false;
-			Runtime::CopyString(info->name, ob->name);
+			RtlCopyString(info->name, ob->name, 256);
 			info->type = ob->type;
 			return true;
 		}
@@ -136,7 +137,7 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 			{
 				if (query)
 				{
-					Runtime::CopyString(buffer, temp);
+					RtlCopyString(buffer, temp, 1024);
 					Runtime::ConcatenateString(buffer, (name+i-1));
 					delete temp;
 					return current;
@@ -152,7 +153,7 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 	}
 	temp[t] = 0;
 
-	Runtime::CopyString(buffer, temp);
+	RtlCopyString(buffer, temp, 1024);
 	delete temp;
 	return current;
 }
@@ -182,9 +183,9 @@ Object* Ob::Search(char* name, Object* dir)
 
 Object* Ob::Open(char* pth, bool wait)
 {
-	char* buf = new char[256];
-	char* path = new char[262];
-	Runtime::CopyString(path, pth);
+	char* buf = new char[1024];
+	char* path = new char[1024];
+	RtlCopyString(path, pth, 1024);
 	Object *dir, *obj;
 
 	if (path[0] == '/' && path[1] == 0)
@@ -195,8 +196,8 @@ Object* Ob::Open(char* pth, bool wait)
 	}
 	if (path[0] != '/' && psHasFirstTaskRun)
 	{
-		Runtime::CopyString(buf, path);
-		Runtime::CopyString(path, Ps::GetCurrentProcess()->currentDir);
+		RtlCopyString(buf, path, 1024);
+		RtlCopyString(path, Ps::GetCurrentProcess()->currentDir, 1024);
 		if (path[0] != '/' || path[1] != 0)
 			Runtime::ConcatenateString(path, "/");
 		Runtime::ConcatenateString(path, buf);
@@ -356,17 +357,17 @@ Object* Ob::ChangeDirectory(char* path)
 
 void Object::GetName(char* name)
 {
-	Runtime::CopyString(name, this->name);
+	RtlCopyString(name, this->name, 256);
 }
 
 Status Object::Create()
 {
-	char buf[256];
+	char buf[1024];
 	Object* dir;
 
 	if (obNextId == 0 && Runtime::CompareString(name, "/"))
 	{
-		Runtime::CopyString(name, "/");
+		RtlCopyString(name, "/", 256);
 		id = obNextId++;
 		return OK;
 	}
@@ -377,7 +378,7 @@ Status Object::Create()
 			if (!Search(buf, dir))
 			{
 				dir->AddChild(this);
-				Runtime::CopyString(name, buf);
+				RtlCopyString(name, buf, 1024);
 				id = obNextId++;
 				return OK;
 			}
@@ -388,7 +389,7 @@ Status Object::Create()
 
 Status Object::SetName(char* path)
 {
-	Runtime::CopyString(name, path);
+	RtlCopyString(name, path, 256);
 	return OK;
 }
 
@@ -432,11 +433,11 @@ Status Object::Write(char* output, int start, int length)
 	return NOT_IMPLEMENTED;
 }
 
-AttributeType Ob::GetAttribute(unsigned handle, char* name, void* buffer)
+AttributeType Ob::GetAttribute(unsigned handle, char* name, void* buffer, unsigned size)
 {
 	Object* o;
 	if (o = GetObjectFromHandle(handle))
-		return o->GetAttribute(name, buffer);
+		return o->GetAttribute(name, buffer, size);
 	return NOT_FOUND;
 }
 
@@ -558,7 +559,7 @@ void Ob::GetNameFromHandle(unsigned handle, char* buffer)
 	o->GetName(buffer);
 }
 
-AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer)
+AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size)
 {
 	ObjectHandle* h;
 	LinkedList* handles = Ps::GetCurrentProcess()->handles;
@@ -572,15 +573,15 @@ AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer)
 				return NOT_FOUND;
 			h->object->attributes->Next();
 			if (attrib->type == STRING)
-				Runtime::CopyString((char*)buffer, (char*)attrib->data);
+				RtlCopyString((char*)buffer, (char*)attrib->data, size);
 			else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
 			{
 				unsigned* num = (unsigned*)buffer;
 				*num = (unsigned)attrib->data;
 			}
 			else
-				Memory::Copy(attrib->data, buffer, attrib->size);
-			Runtime::CopyString(name, attrib->name);
+				Memory::Copy(attrib->data, buffer, (size < attrib->size ? size : attrib->size));
+			RtlCopyString(name, attrib->name, 256);
 			return attrib->type;
 		}
 		handles->Next();

@@ -37,7 +37,7 @@ namespace Kernel
 		Status Close();
 		Status Create();
 		virtual Status Delete();
-		AttributeType GetAttribute(char* name, void* buffer);
+		AttributeType GetAttribute(char* name, void* buffer, unsigned size);
 		int GetSize();
 		unsigned GetAttributeSize(char* name);
 		unsigned GetID();
@@ -52,7 +52,7 @@ namespace Kernel
 		LinkedList* attributes;
 		void* extra;
 		unsigned id;
-		char name[256];
+		char name[1024];
 		Object* query;
 		int refs;
 		int size;
@@ -96,12 +96,12 @@ namespace Kernel
 			void Close(unsigned handle);
 			unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5);
 			Status Delete(char* name);
-			AttributeType GetAttribute(unsigned handle, char* name, void* buffer);
+			AttributeType GetAttribute(unsigned handle, char* name, void* buffer, unsigned size);
 			unsigned GetAttributeSize(unsigned handle, char* name);
 			void GetCurrentDirectory(char* path);
 			void GetFullPath(char* name, char* path);
 			void GetNameFromHandle(unsigned handle, char* buffer);
-			AttributeType GetNextAttribute(unsigned handle, char* name, void* buffer);
+			AttributeType GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size);
 			bool GetNextChild(unsigned handle, ObjectInfo* info);
 			Object* GetObjectFromHandle(unsigned handle);
 			int GetSize(unsigned handle);

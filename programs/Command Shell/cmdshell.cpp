@@ -27,7 +27,7 @@ int main()
 		c->Write(buf);
 		c->Write(">");
 		k->Read(buf);
-		if (buf[0] == 'c' && buf[1] == 'd')
+		if (buf[0] == 'c' && buf[1] == 'd' && buf[2] == ' ')
 		{
 			if (ChangeDirectory(buf+3) == FILE_NOT_FOUND)
 				c->Write("The specified directory could not be found.\n\n");

@@ -65,7 +65,7 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 	if (type == QUERY_READ)
 	{
 		int clus;
-		((Object*)path)->GetAttribute("$CLUSTER", &clus);
+		((Object*)path)->GetAttribute("$CLUSTER", &clus, 0);
 		int sect = ClusterToSector(clus);
 		unsigned char* tempbuf = new unsigned char[((Object*)path)->GetSize()+512];
 		
@@ -93,7 +93,7 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 		lfn[0] = 0;
 		char buf2[12];
 		int idx = 0, lfnIdx;
-		((Object*)path)->GetAttribute("$CLUSTER", &currentCluster);
+		((Object*)path)->GetAttribute("$CLUSTER", &currentCluster, 0);
 
 		do
 		{

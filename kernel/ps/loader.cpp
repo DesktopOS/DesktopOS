@@ -26,7 +26,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	Queue libs;
 	GenericItem* lib;
 	void* load;
-	char* loadPath = new char[256];
+	char* loadPath = new char[1024];
 
 	ElfInfo* elfInfo;
 	if (type == PROGRAM)
@@ -140,7 +140,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 			while (!libs.IsEmpty())
 			{
 				lib = (GenericItem*)libs.Dequeue();
-				Runtime::CopyString(loadPath, "/Floppy Disk/Desktop/Libraries/");
+				RtlCopyString(loadPath, "/Floppy Disk/Desktop/Libraries/", 1024);
 				Runtime::ConcatenateString(loadPath, elfInfo->string + lib->value + 3);
 				delete lib;
 				loadPath[Runtime::StringLength(loadPath)-3] = 0;
@@ -252,8 +252,9 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 
 	ElfRelocation* rel = (ElfRelocation*)(elfInfo->jumpRelocation + index/8 * 8);
 	ElfSymbol* sym = (ElfSymbol*)(elfInfo->symbol + (rel->info >> 8) * 16);
-	char* name = new char[256];
-	Runtime::CopyString(name, elfInfo->string + sym->name);
+	unsigned length = Runtime::StringLength(elfInfo->string + sym->name) + 1;
+	char* name = new char[length];
+	RtlCopyString(name, elfInfo->string + sym->name, length);
 
 	unsigned offset;
 	psCurrentProcess->elfInfo->library->Reset();

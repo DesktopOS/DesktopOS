@@ -25,7 +25,7 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 	unsigned char* img;
 	unsigned base;
 	unsigned driverSize;
-	char* driverName = new char[256];
+	char* driverName = new char[1024];
 
 	if (start)
 	{
@@ -35,7 +35,7 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 		{
 			if (drvName[i] == '/')
 			{
-				Runtime::CopyString(driverName, drvName+i+1);
+				RtlCopyString(driverName, drvName+i+1, 1024);
 				break;
 			}
 		}
@@ -53,7 +53,7 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 
 	base = (unsigned)Memory::Allocate(driverSize, true);
     type = DRIVER;
-	Runtime::CopyString(name, "/System/Drivers/");
+	RtlCopyString(name, "/System/Drivers/", 1024);
 	Runtime::ConcatenateString(name, driverName);
 	delete driverName;
 	Create();

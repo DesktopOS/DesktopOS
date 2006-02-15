@@ -17,7 +17,7 @@ Event::Event(char* path, bool wait, bool status)
 	this->status = status;
 	if (!status)
 		this->wait = true;
-	Runtime::CopyString(name, path);
+	RtlCopyString(name, path, 1024);
 	SetError(Create());
 	if (GetError() != OK)
 		return;

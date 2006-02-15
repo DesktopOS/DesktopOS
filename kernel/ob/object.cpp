@@ -36,7 +36,7 @@ Object::Object(char* path)
 	attributes = new LinkedList();
 	id = 0;
 	refs = 1;
-	Runtime::CopyString(name, path);
+	RtlCopyString(name, path, 1024);
 	type = OBJECT;
 	query = 0;
 	size = -1;
@@ -76,7 +76,7 @@ Status Object::Delete()
 		return OK;
 }
 
-AttributeType Object::GetAttribute(char* name, void* buffer)
+AttributeType Object::GetAttribute(char* name, void* buffer, unsigned size)
 {
 	Attribute* attrib;
 	attributes->Reset();
@@ -86,14 +86,14 @@ AttributeType Object::GetAttribute(char* name, void* buffer)
 		if (Runtime::CompareString(name, attrib->name))
 		{
 			if (attrib->type == STRING)
-				Runtime::CopyString((char*)buffer, (char*)attrib->data);
+				RtlCopyString((char*)buffer, (char*)attrib->data, size);
 			else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
 			{
 				unsigned* num = (unsigned*)buffer;
 				*num = (unsigned)attrib->data;
 			}
 			else
-				Memory::Copy(attrib->data, buffer, attrib->size);
+				Memory::Copy(attrib->data, buffer, (size < attrib->size ? size : attrib->size));
 			return attrib->type;
 		}
 		attributes->Next();
@@ -132,14 +132,21 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 			attrib->type = type;
 			attrib->size = size;
 			if (attrib->type == STRING)
-				Runtime::CopyString((char*)attrib->data, (char*)buffer);
+			{
+				unsigned length = Runtime::StringLength((char*)buffer) + 1;
+				attrib->data = new char[length];
+				RtlCopyString((char*)attrib->data, (char*)buffer, length);
+			}
 			else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
 			{
 				unsigned* num = (unsigned*)buffer;
 				attrib->data = buffer;
 			}
 			else
+			{
+				attrib->data = Memory::Allocate(size);
 				Memory::Copy(buffer, attrib->data, attrib->size);
+			}
 			return;
 		}
 		attributes->Next();

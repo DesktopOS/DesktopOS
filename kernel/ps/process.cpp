@@ -26,8 +26,9 @@ Process::Process(char* path, char** args, bool wait, Priority priority)
 	memoryInUse = 0;
 	this->priority = priority;
 	time = 0;
-	char* arg0 = new char[Runtime::StringLength(path) + 1];
-	Runtime::CopyString(arg0, path);
+	unsigned length = Runtime::StringLength(path) + 1;
+	char* arg0 = new char[length];
+	RtlCopyString(arg0, path, length);
 	if (args != 0)
 	{
 		this->args = new char*[256];
@@ -36,8 +37,9 @@ Process::Process(char* path, char** args, bool wait, Priority priority)
 		char* arg1;
 		while (args[x])
 		{
-			arg1 = new char[Runtime::StringLength(args[x]) + 1];
-			Runtime::CopyString(arg1, args[x]);
+			length = Runtime::StringLength(args[x]) + 1;
+			arg1 = new char[length];
+			RtlCopyString(arg1, args[x], length);
 			this->args[x+1] = arg1;
 			x++;
 		}
@@ -54,8 +56,8 @@ Process::Process(char* path, char** args, bool wait, Priority priority)
 		this->args = arg;
 	}
 	this->wait = true;
-	Runtime::CopyString(image, path);
-	Runtime::CopyString(name, "/System/Processes/Temporary");
+	RtlCopyString(image, path, 1024);
+	RtlCopyString(name, "/System/Processes/Temporary", 1024);
 	SetError(Create());
 	if (GetError() != OK)
 		return;
@@ -70,26 +72,26 @@ Status Process::Create()
 	Object* dir = (Object*)GetParent();
 	if (!dir->GetChild()->GetSibling())
 	{
-		Runtime::CopyString(name, "System");
-		Runtime::CopyString(processName, "System");
+		RtlCopyString(name, "System", 1024);
+		RtlCopyString(processName, "System", 1024);
 		pageDirectory = (unsigned*)0xC0110000;
 		physPagedir = (unsigned*)0x110000;
 		parentProcess = 0;
 		memoryInUse = 0x800000;
 		system = true;
-		Runtime::CopyString(currentDir, "/");
+		RtlCopyString(currentDir, "/", 1024);
 		new Thread(&IdleLoop, this, false, THREAD_IDLE);
 	}
 	else
 	{
 		char num[32];
 		Runtime::ToString(id, num);
-		Runtime::CopyString(name, num);
+		RtlCopyString(name, num, 256);
 		file = Ob::Open(image);
 		if (!file)
 			return FILE_NOT_FOUND;
 		parentProcess = GetCurrentProcess();
-		Runtime::CopyString(currentDir, "/Floppy Disk/Desktop");
+		RtlCopyString(currentDir, "/Floppy Disk/Desktop", 1024);
 		file->GetName(processName);
 		imageContent = (unsigned char*)Memory::Allocate(file->GetSize());
 		file->Read(imageContent);
@@ -149,7 +151,7 @@ unsigned Process::GetProcessingTime()
 
 void Process::GetProcessName(char* name)
 {
-	Runtime::CopyString(name, processName);
+	RtlCopyString(name, processName, 256);
 }
 
 bool Process::IsSystem()
@@ -205,5 +207,5 @@ unsigned Process::GetMemoryUsage()
 
 void Process::GetWorkingDirectory(char* path)
 {
-	Runtime::CopyString(path, currentDir);
+	RtlCopyString(path, currentDir, 1024);
 }

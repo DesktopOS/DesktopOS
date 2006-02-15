@@ -13,12 +13,14 @@ using namespace Kernel::Ob;
 
 Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 {
-	this->name = new char[Runtime::StringLength(name)+1];
-	Runtime::CopyString(this->name, name);
+	unsigned length = Runtime::StringLength(name) + 1;
+	this->name = new char[length];
+	RtlCopyString(this->name, name, length);
 	if (type == STRING)
 	{
-		this->data = new char[Runtime::StringLength((char*)data)+1];
-		Runtime::CopyString((char*)this->data, (char*)data);
+		length = Runtime::StringLength((char*)data) + 1;
+		this->data = new char[length];
+		RtlCopyString((char*)this->data, (char*)data, length);
 	}
 	else if (type == DATA)
 	{

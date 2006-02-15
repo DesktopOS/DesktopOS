@@ -10,12 +10,22 @@
 #include <rtl.h>
 using namespace Kernel;
 
-void Runtime::CopyString(char* dest, char* src)
+bool Kernel::RtlCopyString(char* dest, const char* src, unsigned size)
 {
 	int i = 0;
-	while (src[i])
-		dest[i] = src[i++];
-	dest[i] = 0;
+	do
+	{
+		dest[i] = src[i];
+		if (size <= i + 2)
+		{
+			dest[++i] = 0;
+			if (src[i])
+				return false;
+			else
+				return true;
+		}
+	} while (src[i++]);
+	return true;
 }
 
 bool Runtime::CompareString(char* str1, char* str2)

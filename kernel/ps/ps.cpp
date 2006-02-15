@@ -124,7 +124,7 @@ int Ps::GetArguments(unsigned handle, char* args[])
 		int i = 0;
 		for (i=0; i<num; i++)
 		{
-			Runtime::CopyString(buf + x, arg[i]);
+			RtlCopyString(buf + x, arg[i], 4096-x);
 			args[i] = buf + x;
 			x += Runtime::StringLength(arg[i]) + 1;
 		}

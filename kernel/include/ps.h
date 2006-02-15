@@ -215,10 +215,10 @@ namespace Kernel
 		char* strtab;
 		char* sym;
 		unsigned time;
-		char image[256];
+		char image[1024];
 		char processName[256];
 		bool system;
-		char currentDir[256];
+		char currentDir[1024];
 		unsigned memoryInUse;
 	};
 
