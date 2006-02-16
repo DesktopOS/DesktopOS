@@ -34,8 +34,8 @@ void Ob::GetFullPath(char* name, char* path)
 	{
 		GetCurrentDirectory(path);
 		if (!(path[0] == '/' && !path[1]))
-			Runtime::ConcatenateString(path, "/");
-		Runtime::ConcatenateString(path, name);
+			RtlConcatenateString(path, "/", 1024);
+		RtlConcatenateString(path, name, 1024);
 	}
 }
 
@@ -138,7 +138,7 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 				if (query)
 				{
 					RtlCopyString(buffer, temp, 1024);
-					Runtime::ConcatenateString(buffer, (name+i-1));
+					RtlConcatenateString(buffer, (name+i-1), 1024);
 					delete temp;
 					return current;
 				}
@@ -199,8 +199,8 @@ Object* Ob::Open(char* pth, bool wait)
 		RtlCopyString(buf, path, 1024);
 		RtlCopyString(path, Ps::GetCurrentProcess()->currentDir, 1024);
 		if (path[0] != '/' || path[1] != 0)
-			Runtime::ConcatenateString(path, "/");
-		Runtime::ConcatenateString(path, buf);
+			RtlConcatenateString(path, "/", 1024);
+		RtlConcatenateString(path, buf, 1024);
 	}
 	if (dir = ParsePath(path, buf))
 	{

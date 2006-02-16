@@ -27,8 +27,8 @@ Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority pri
 	RtlCopyString(name, "/System/Processes/", 1024);
 	if (!ps)
 		ps = GetCurrentProcess();
-	Runtime::ConcatenateString(name, ps->name);
-	Runtime::ConcatenateString(name, "/Temporary");
+	RtlConcatenateString(name, ps->name, 1024);
+	RtlConcatenateString(name, "/Temporary", 1024);
 	Create();
 }
 

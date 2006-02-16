@@ -1,0 +1,19 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Alpha
+* Copyright (C) 2003-2006 Andrew Harper
+* 
+* Display uptime
+* Desktop Core Application
+****************************************/
+
+#include <desktop.h>
+using namespace Desktop;
+
+int main()
+{
+	Object* c = Open("/System/Devices/Console");
+	c->Write("Desktop Operating System\n");
+	c->Write("Version 1.0 Alpha\n");
+	c->Write("Copyright (C)2003-2006 Andrew Harper\n\n");
+}

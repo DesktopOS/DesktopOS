@@ -57,7 +57,7 @@ void Kernel::Ps::Sleep(unsigned time)
 	Timer* timer;
 	RtlCopyString(name, "/System/Timers/Thread ", 64);
 	Runtime::ToString(GetCurrentThread()->GetID(), buf);
-	Runtime::ConcatenateString(name, buf);
+	RtlConcatenateString(name, buf, 64);
 
 	if (!(timer = (Timer*)Ob::Open(name, false)))
 		timer = new Timer(name, time, false);

@@ -16,6 +16,7 @@ extern unsigned char* psKernelSymtab;
 extern char* psKernelStrtab;
 extern unsigned psKernelSize;
 Multiboot* keMultiboot;
+unsigned keUptime;
 
 
 void Kernel::SystemInit()
@@ -56,6 +57,11 @@ void Kernel::SystemInit()
 	
 	if (Ps::GetError() != OK)
 		console->Write("\n\nCould not load 'System Loader'. System halted.");
+}
+
+unsigned Kernel::KeGetUptime()
+{
+	return keUptime * 10;
 }
 
 void Kernel::Breakpoint()

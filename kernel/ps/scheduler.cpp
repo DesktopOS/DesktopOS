@@ -19,6 +19,7 @@ extern unsigned psNextHandle;
 extern unsigned psNextElf;
 Queue* psRunQueue[32];
 TSS* tss;
+extern unsigned keUptime;
 
 unsigned TimerHandler(unsigned stack)
 {
@@ -34,6 +35,7 @@ unsigned TimerHandler(unsigned stack)
 	{
 		psCurrentThread->time++;
 		psCurrentProcess->time++;
+		keUptime++;
 	}
 
 	timers->Reset();
@@ -130,6 +132,7 @@ void Ps::InitializeScheduler()
 		psRunQueue[i] = new Queue();
 	tss = (TSS*)0xC0111000;
 	tss->ss0 = 0x10;
+	keUptime = 0;
 }
 
 void Ps::StartKernelThread()
@@ -261,7 +264,7 @@ int Kernel::PsWaitForMultipleObjects(Object** objs, bool waitAll, int timeout)
 		Timer* timer;
 		RtlCopyString(name, "/System/Timers/Thread ", 64);
 		Runtime::ToString(thread->GetID(), buf);
-		Runtime::ConcatenateString(name, buf);
+		RtlConcatenateString(name, buf, 64);
 
 		if (!(timer = (Timer*)Ob::Open(name, false)))
 			timer = new Timer(name, timeout, false);

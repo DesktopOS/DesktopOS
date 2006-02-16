@@ -40,39 +40,37 @@ void Lights()
 			port->Control(PARALLEL_WRITE_BITS, 0);
 			k->Control(KEYBOARD_SET_LIGHTS, false, false, false);
 			count = 0;
+			Sleep(10);
 			total++;
 		}
 
-		if (total == 10)
+		if (total == 8)
 		{
-			for (int j=0; j<2; j++)
+			for (int i=0; i<4; i++)
 			{
-				for (int i=0; i<4; i++)
-				{
-					c->Control(CONSOLE_SET_BACKGROUND_COLOR, Blue);
-					c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"   ", 29, 15);
-					port->Control(PARALLEL_WRITE_BITS, 0x80);
-					k->Control(KEYBOARD_SET_LIGHTS, true, false, false);
-					Sleep(30);
+				c->Control(CONSOLE_SET_BACKGROUND_COLOR, Blue);
+				c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"   ", 29, 15);
+				port->Control(PARALLEL_WRITE_BITS, 0x80);
+				k->Control(KEYBOARD_SET_LIGHTS, true, false, false);
+				Sleep(30);
 
-					c->Control(CONSOLE_SET_BACKGROUND_COLOR, Black);
-					c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"   ", 29, 15);
-					port->Control(PARALLEL_WRITE_BITS, 0);
-					k->Control(KEYBOARD_SET_LIGHTS, false, false, false);
-					Sleep(161);
+				c->Control(CONSOLE_SET_BACKGROUND_COLOR, Black);
+				c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"   ", 29, 15);
+				port->Control(PARALLEL_WRITE_BITS, 0);
+				k->Control(KEYBOARD_SET_LIGHTS, false, false, false);
+				Sleep(161);
 
-					c->Control(CONSOLE_SET_BACKGROUND_COLOR, Blue);
-					c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"   ", 49, 15);
-					port->Control(PARALLEL_WRITE_BITS, 1);
-					k->Control(KEYBOARD_SET_LIGHTS, false, false, true);
-					Sleep(30);
+				c->Control(CONSOLE_SET_BACKGROUND_COLOR, Blue);
+				c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"   ", 49, 15);
+				port->Control(PARALLEL_WRITE_BITS, 1);
+				k->Control(KEYBOARD_SET_LIGHTS, false, false, true);
+				Sleep(30);
 
-					c->Control(CONSOLE_SET_BACKGROUND_COLOR, Black);
-					c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"   ", 49, 15);
-					port->Control(PARALLEL_WRITE_BITS, 0);
-					k->Control(KEYBOARD_SET_LIGHTS, false, false, false);
-					Sleep(161);
-				}
+				c->Control(CONSOLE_SET_BACKGROUND_COLOR, Black);
+				c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"   ", 49, 15);
+				port->Control(PARALLEL_WRITE_BITS, 0);
+				k->Control(KEYBOARD_SET_LIGHTS, false, false, false);
+				Sleep(161);
 			}
 			total = 0;
 		}

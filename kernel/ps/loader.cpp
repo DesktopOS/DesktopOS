@@ -141,7 +141,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 			{
 				lib = (GenericItem*)libs.Dequeue();
 				RtlCopyString(loadPath, "/Floppy Disk/Desktop/Libraries/", 1024);
-				Runtime::ConcatenateString(loadPath, elfInfo->string + lib->value + 3);
+				RtlConcatenateString(loadPath, elfInfo->string + lib->value + 3, 1024);
 				delete lib;
 				loadPath[Runtime::StringLength(loadPath)-3] = 0;
 				if (LoadLibrary(loadPath) != OK)

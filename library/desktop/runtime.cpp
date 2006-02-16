@@ -23,15 +23,29 @@ bool Desktop::CompareString(char* str1, char* str2)
 	return true;
 }
 
-void Desktop::ConcatenateString(char* str1, char* str2)
+bool Desktop::ConcatenateString(char* dest, const char* src, unsigned size)
 {
-	int i = 0;
-	while (str1[i++]);
-	int n = 0;
+	if (!size)
+		return false;
+
+	int i = 0, n = 0;
+	while (dest[i++]);
 	i--;
-	while (str2[n])
-		str1[i++] = str2[n++];
-	str1[i] = 0;
+
+	do
+	{
+		if (size <= i + 1)
+		{
+			dest[i] = 0;
+			if (src[n])
+				return false;
+			else
+				return true;
+		}
+		dest[i++] = src[n];
+	} while (src[n++]);
+
+	return true;
 }
 
 void Desktop::Copy(void* src, void* dest, unsigned size)
@@ -42,12 +56,26 @@ void Desktop::Copy(void* src, void* dest, unsigned size)
 		d[i] = s[i];
 }
 
-void Desktop::CopyString(char* dest, char* src)
+bool Desktop::CopyString(char* dest, const char* src, unsigned size)
 {
+	if (!size)
+		return false;
+
 	int i = 0;
-	while (src[i])
-		dest[i] = src[i++];
-	dest[i] = 0;
+	do
+	{
+		if (size <= i + 1)
+		{
+			dest[i] = 0;
+			if (src[i])
+				return false;
+			else
+				return true;
+		}
+		dest[i] = src[i];
+	} while (src[i++]);
+
+	return true;
 }
 
 void Desktop::FillBuffer(void* src, unsigned char c, unsigned size)

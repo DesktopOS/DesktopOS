@@ -88,7 +88,8 @@ namespace Kernel
 		EVENT_GET_STATUS = 46,
 		EVENT_SET_STATUS = 47,
 		EVENT_PULSE = 48,
-		OBJECT_WAIT = 49
+		OBJECT_WAIT = 49,
+		KE_GETUPTIME = 50
 	};
 	
 	enum QueryType

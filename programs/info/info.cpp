@@ -143,7 +143,7 @@ int main(int argc, char* argv[])
 				type = obj->GetNextAttribute(buf, buf2);
 				while (type != NOT_FOUND)
 				{
-					ConcatenateString(buf, ": ");
+					ConcatenateString(buf, ": ", 256);
 					PadString(buf, buf3, 20);
 					c->Write(buf3);
 					if (type == INTEGER)

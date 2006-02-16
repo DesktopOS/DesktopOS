@@ -122,37 +122,34 @@ namespace Desktop
 		Driver(char* name);
 	};
 
-	extern "C"
-	{
-		void* Allocate(unsigned size);
-		unsigned* AllocateVirtualMemory(unsigned size = 0, unsigned base = 0, Access rw = ReadWrite);
-		Status ChangeDirectory(char* path);
-		bool CompareString(char* str1, char* str2);
-		void ConcatenateString(char* str1, char* str2);
-		void Copy(void* src, void* dest, unsigned size);
-		void CopyString(char* dest, char* src);
-		void Debug(char* message, unsigned num = 0);
-		Status Delete(char* filename);
-		void FillBuffer(void* src, unsigned char c, unsigned size);
-		void GetCurrentDirectory(char* path);
-		Process* GetCurrentProcess();
-		Thread* GetCurrentThread();
-		Status GetError();
-		void GetFullPath(char* name, char* path);
-		//int main();
-		Status LoadLibrary(char* name);
-		Object* Open(char* path, bool wait=true);
-		void PadString(char* src, char* dest, unsigned padding);
-		void* ResolveSymbol(char* name);
-		Status Shutdown();
-		void Sleep(unsigned time);
-		void Startup(int (*main)(int argc, char* argv[]));
-		unsigned StringLength(char* str);
-		void ThreadStartup(void (*main)());
-		int ToInteger(char* str);
-		void ToString(unsigned int val, char* buffer, unsigned int radix = 10, unsigned int padding = 0, bool prefix = true);
-		void Yield();
-	}
+	void* Allocate(unsigned size);
+	unsigned* AllocateVirtualMemory(unsigned size = 0, unsigned base = 0, Access rw = ReadWrite);
+	Status ChangeDirectory(char* path);
+	bool CompareString(char* str1, char* str2);
+	bool ConcatenateString(char* dest, const char* src, unsigned size);
+	void Copy(void* src, void* dest, unsigned size);
+	bool CopyString(char* dest, const char* src, unsigned size);
+	void Debug(char* message, unsigned num = 0);
+	Status Delete(char* filename);
+	void FillBuffer(void* src, unsigned char c, unsigned size);
+	void GetCurrentDirectory(char* path);
+	Process* GetCurrentProcess();
+	Thread* GetCurrentThread();
+	Status GetError();
+	void GetFullPath(char* name, char* path);
+	unsigned GetUptime();
+	Status LoadLibrary(char* name);
+	Object* Open(char* path, bool wait=true);
+	void PadString(char* src, char* dest, unsigned padding);
+	void* ResolveSymbol(char* name);
+	Status Shutdown();
+	void Sleep(unsigned time);
+	void Startup(int (*main)(int argc, char* argv[]));
+	unsigned StringLength(char* str);
+	void ThreadStartup(void (*main)());
+	int ToInteger(char* str);
+	void ToString(unsigned int val, char* buffer, unsigned int radix = 10, unsigned int padding = 0, bool prefix = true);
+	void Yield();
 }
 
 #endif

@@ -41,6 +41,12 @@ Status Desktop::GetError()
 	return (Status)retval;
 }
 
+unsigned Desktop::GetUptime()
+{
+	SYSCALL(KE_GETUPTIME);
+	return retval;
+}
+
 Object* Desktop::Open(char* path, bool wait)
 {
 	int type;

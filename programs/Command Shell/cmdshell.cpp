@@ -14,8 +14,8 @@ int main()
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
 	Object* k = Open("/System/Devices/Keyboard");
-	char buf[256];
-	char buf2[256];
+	char* buf = new char[256];
+	char* buf2 = new char[1024];
 	bool quote, escape, wait;
 	int i, x, y;
 	char** args = new char*[256];
@@ -44,7 +44,7 @@ int main()
 		{
 			quote = false;
 			escape = false;
-			CopyString(buf2, "/Floppy Disk/Desktop/");
+			CopyString(buf2, "/Floppy Disk/Desktop/", 1024);
 			i = 0, x = 0, y = 0;
 			bool wait = true;
 			if (buf[StringLength(buf)-1] == '&')
@@ -96,7 +96,7 @@ int main()
 			args[x++] = arg1;
 			args[x] = 0;
 
-			ConcatenateString(buf2, args[0]);
+			ConcatenateString(buf2, args[0], 1024);
 			if (!args[1])
 				Object* p = new Process(buf2, 0, wait);
 			else
@@ -111,4 +111,7 @@ int main()
 			delete arg1;
 		}
 	}
+
+	delete buf;
+	delete buf2;
 }

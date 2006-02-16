@@ -94,7 +94,7 @@ namespace Kernel
 		unsigned cr0, cr2, cr3;
 		unsigned short cs, ds, es, fs, gs, ss;
 	} Registers;
-
+	
 	void Breakpoint();
 	void Debug(char* message, unsigned num = 0);
 	void IdleLoop();
@@ -112,6 +112,8 @@ namespace Kernel
 
 	Mutex* AcquireMutex(char*);
 	void ReleaseMutex(Mutex*);
+
+	unsigned KeGetUptime();
 }
 
 #endif

@@ -91,7 +91,6 @@ namespace Kernel
 			void ToString(unsigned int number, char* buffer, unsigned int radix=10, unsigned int padding=0, bool prefix=true);
 			int ToInteger(char*);
 			bool CompareString(char* str1, char* str2);
-			void ConcatenateString(char* str1, char* str2);
 			unsigned StringLength(char* str);
 			void ToUppercase(char*, char*);
 			unsigned Power(unsigned, unsigned);
@@ -100,6 +99,7 @@ namespace Kernel
 
 	extern "C"
 	{
+		bool RtlConcatenateString(char* dest, const char* src, unsigned size);
 		bool RtlCopyString(char* dest, const char* src, unsigned size);
 	}
 }

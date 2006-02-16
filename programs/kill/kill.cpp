@@ -14,6 +14,7 @@ int main(int argc, char* argv[])
 {
 	Object* c = Open("/System/Devices/Console");
 	char buf[256];
+	char* path = new char[1024];
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
 	ChangeDirectory(buf);	
 
@@ -24,8 +25,8 @@ int main(int argc, char* argv[])
 		for (int i=1; i<argc; i++)
 		{
 			char path[256];
-			CopyString(path, "/System/Processes/");
-			ConcatenateString(path, argv[i]);
+			CopyString(path, "/System/Processes/", 1024);
+			ConcatenateString(path, argv[i], 1024);
 			Process* obj = (Process*)Open(path, false);
 			if (!obj)
 				c->Write("Invalid process specified\n\n");
@@ -35,4 +36,6 @@ int main(int argc, char* argv[])
 				obj->Terminate();
 		}
 	}
+
+	delete path;
 }

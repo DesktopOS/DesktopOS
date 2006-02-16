@@ -10,21 +10,50 @@
 #include <rtl.h>
 using namespace Kernel;
 
+bool Kernel::RtlConcatenateString(char* dest, const char* src, unsigned size)
+{
+	if (!size)
+		return false;
+
+	int i = 0, n = 0;
+	while (dest[i++]);
+	i--;
+
+	do
+	{
+		if (size <= i + 1)
+		{
+			dest[i] = 0;
+			if (src[n])
+				return false;
+			else
+				return true;
+		}
+		dest[i++] = src[n];
+	} while (src[n++]);
+
+	return true;
+}
+
 bool Kernel::RtlCopyString(char* dest, const char* src, unsigned size)
 {
+	if (!size)
+		return false;
+
 	int i = 0;
 	do
 	{
-		dest[i] = src[i];
-		if (size <= i + 2)
+		if (size <= i + 1)
 		{
-			dest[++i] = 0;
+			dest[i] = 0;
 			if (src[i])
 				return false;
 			else
 				return true;
 		}
+		dest[i] = src[i];
 	} while (src[i++]);
+
 	return true;
 }
 
@@ -39,17 +68,6 @@ bool Runtime::CompareString(char* str1, char* str2)
 	if (str2[i] != 0)
 		return false;
 	return true;
-}
-
-void Runtime::ConcatenateString(char* str1, char* str2)
-{
-	int i = 0;
-	while (str1[i++]);
-	int n = 0;
-	i--;
-	while (str2[n])
-		str1[i++] = str2[n++];
-	str1[i] = 0;
 }
 
 unsigned Runtime::StringLength(char* str)
