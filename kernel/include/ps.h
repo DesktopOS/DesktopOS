@@ -12,6 +12,7 @@
 
 #include <rtl.h>
 #include <ob.h>
+#include <list>
 
 extern "C" void user_resolve_symbol();
 extern "C" unsigned TimerHandler(unsigned);
@@ -83,7 +84,7 @@ namespace Kernel
 			unsigned base;
 			unsigned* got;
 			char* jumpRelocation;
-			LinkedList* library;
+			std::list<ElfInfo*> library;
 			unsigned number;
 			unsigned pltRelocationSize;
 			char* relocation;
@@ -160,18 +161,20 @@ namespace Kernel
 		} TSS;
 	}
 
-	class ObjectHandle : public Item
+	class ObjectHandle
 	{
 	public:
 		ObjectHandle(Object*);
+		ObjectHandle(unsigned handle);
+		bool operator==(const ObjectHandle*& roh);
 
-		TreeIterator* aIterator;
+		std::list<Attribute*>::iterator aIterator;
 		ObjectIterator* iterator;
 		Object* object;
 		unsigned handle;
 	};
 
-	class PTE : public Item
+	class PTE
 	{
 	public:
 		PTE(void* virtualAddr, void* physicalAddr);
@@ -200,14 +203,14 @@ namespace Kernel
 		char** args;
 		Ps::ElfInfo* elfInfo;
 		Object* file;
-		LinkedList* handles;
+		std::list<ObjectHandle*> handles;
 		unsigned char* imageContent;
-		LinkedList* memoryMap;
+		std::list<MemoryRange*> memoryMap;
 		Process* parentProcess;
 		TreeIterator* threads;
 		unsigned* pageDirectory;
 		unsigned* physPagedir;
-		LinkedList* pageTables;
+		std::list<PTE*> pageTables;
 		Ps::Priority priority;
 		char* rel;
 		unsigned relTotalSize;
@@ -255,7 +258,7 @@ namespace Kernel
 		void (*start)();
 		Ps::ThreadPriority priority;
 		Ps::State state;
-		LinkedList* objectWaits;
+		std::list<Object*> objectWaits;
 		unsigned time;
 		void (*userAddress)();
 		bool waitAll;

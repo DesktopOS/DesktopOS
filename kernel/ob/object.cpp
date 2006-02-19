@@ -9,13 +9,13 @@
 
 #include <kernel.h>
 using namespace Kernel;
+using namespace std;
 using namespace Kernel::Ob;
 
 extern Queue* psRunQueue[32];
 
 Object::Object()
 {
-	attributes = new LinkedList();
 	id = 0;
 	refs = 1;
 	name[0] = 0;
@@ -33,7 +33,6 @@ Object::Object()
 
 Object::Object(char* path)
 {
-	attributes = new LinkedList();
 	id = 0;
 	refs = 1;
 	RtlCopyString(name, path, 1024);
@@ -52,7 +51,6 @@ Object::Object(char* path)
 
 Object::~Object()
 {
-	delete attributes;
 }
 
 Status Object::Close()
@@ -78,27 +76,21 @@ Status Object::Delete()
 
 AttributeType Object::GetAttribute(char* name, void* buffer, unsigned size)
 {
-	Attribute* attrib;
-	attributes->Reset();
+	list<Attribute*>::iterator itr = find(attributes.begin(), attributes.end(), &Attribute(name));
+	if (itr == attributes.end())
+		return NOT_FOUND;
 	
-	while (attrib = (Attribute*)(attributes->CurrentItem()))
+	Attribute* attrib = *itr;
+	if (attrib->type == STRING)
+		RtlCopyString((char*)buffer, (char*)attrib->data, size);
+	else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
 	{
-		if (Runtime::CompareString(name, attrib->name))
-		{
-			if (attrib->type == STRING)
-				RtlCopyString((char*)buffer, (char*)attrib->data, size);
-			else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
-			{
-				unsigned* num = (unsigned*)buffer;
-				*num = (unsigned)attrib->data;
-			}
-			else
-				Memory::Copy(attrib->data, buffer, (size < attrib->size ? size : attrib->size));
-			return attrib->type;
-		}
-		attributes->Next();
+		unsigned* num = (unsigned*)buffer;
+		*num = (unsigned)attrib->data;
 	}
-	return NOT_FOUND;
+	else
+		Memory::Copy(attrib->data, buffer, (size < attrib->size ? size : attrib->size));
+	return attrib->type;
 }
 
 int Object::GetSize()
@@ -108,50 +100,40 @@ int Object::GetSize()
 
 unsigned Object::GetAttributeSize(char* name)
 {
-	Attribute* attrib;
-	attributes->Reset();
-	
-	while (attrib = (Attribute*)(attributes->CurrentItem()))
-	{
-		if (Runtime::CompareString(name, attrib->name))
-			return attrib->size;
-		attributes->Next();
-	}
-	return 0;
+	list<Attribute*>::iterator itr = find(attributes.begin(), attributes.end(), name);
+	if (itr == attributes.end())
+		return NOT_FOUND;
+
+	return (*itr)->size;
 }
 
 void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned size)
 {
-	Attribute* attrib;
-	attributes->Reset();
-	
-	while (attrib = (Attribute*)(attributes->CurrentItem()))
+	list<Attribute*>::iterator itr = find(attributes.begin(), attributes.end(), name);
+	if (itr == attributes.end())
+		attributes.AddItem(new Attribute(name, buffer, type, size));
+	else
 	{
-		if (Runtime::CompareString(name, attrib->name))
+		Attribute* attrib = *itr;
+		attrib->type = type;
+		attrib->size = size;
+		if (attrib->type == STRING)
 		{
-			attrib->type = type;
-			attrib->size = size;
-			if (attrib->type == STRING)
-			{
-				unsigned length = Runtime::StringLength((char*)buffer) + 1;
-				attrib->data = new char[length];
-				RtlCopyString((char*)attrib->data, (char*)buffer, length);
-			}
-			else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
-			{
-				unsigned* num = (unsigned*)buffer;
-				attrib->data = buffer;
-			}
-			else
-			{
-				attrib->data = Memory::Allocate(size);
-				Memory::Copy(buffer, attrib->data, attrib->size);
-			}
-			return;
+			unsigned length = Runtime::StringLength((char*)buffer) + 1;
+			attrib->data = new char[length];
+			RtlCopyString((char*)attrib->data, (char*)buffer, length);
 		}
-		attributes->Next();
+		else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
+		{
+			unsigned* num = (unsigned*)buffer;
+			attrib->data = buffer;
+		}
+		else
+		{
+			attrib->data = Memory::Allocate(size);
+			Memory::Copy(buffer, attrib->data, attrib->size);
+		}
 	}
-	attributes->AddItem(new Attribute(name, buffer, type, size));
 }
 	
 

@@ -44,7 +44,7 @@ namespace Desktop
 		AttributeType GetAttribute(char* name, void* buffer);
 		unsigned GetAttributeSize(char* name);
 		void GetName(char* buffer);
-		AttributeType GetNextAttribute(char* name, void* buffer);
+		AttributeType GetNextAttribute(char* name, void* buffer, unsigned size=0);
 		bool GetNextChild(ObjectInfo* info);
 		int GetSize();
 		ObjectType GetType();
@@ -146,9 +146,11 @@ namespace Desktop
 	void Sleep(unsigned time);
 	void Startup(int (*main)(int argc, char* argv[]));
 	unsigned StringLength(char* str);
+	char* SubString(const char* str, char c);
 	void ThreadStartup(void (*main)());
 	int ToInteger(char* str);
 	void ToString(unsigned int val, char* buffer, unsigned int radix = 10, unsigned int padding = 0, bool prefix = true);
+	char* ToUppercase(char* dest, const char* src);
 	void Yield();
 }
 

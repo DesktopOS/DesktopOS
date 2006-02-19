@@ -169,6 +169,21 @@ void Desktop::ThreadStartup(void (*main)())
 	GetCurrentThread()->Terminate();
 }
 
+char* Desktop::ToUppercase(char* dest, const char* src)
+{
+	int i = 0;
+	while (src[i])
+	{
+		if (src[i] >= 'a' && src[i] <= 'z')
+			dest[i] = src[i] - 32;
+		else
+			dest[i] = src[i];
+		i++;
+	}
+	dest[i] = 0;
+	return dest;
+}
+
 void Desktop::Yield()
 {
 	SYSCALL(PS_YIELD);

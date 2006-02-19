@@ -253,6 +253,10 @@
 				RelativePath=".\includes\desktop.h"
 				>
 			</File>
+			<File
+				RelativePath=".\includes\list"
+				>
+			</File>
 		</Filter>
 	</Files>
 	<Globals>

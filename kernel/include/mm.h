@@ -26,7 +26,7 @@ void* sbrk(int addr);
 
 namespace Kernel
 {
-	class MemoryRange : public Item
+	class MemoryRange
 	{
 	public:
 		MemoryRange(int type, unsigned start, unsigned end);

@@ -26,21 +26,6 @@ namespace Kernel
 		unsigned value;
 	};
 
-	class LinkedList
-	{
-	public:
-		LinkedList();
-		LinkedList(Item*);
-		void AddItem(Item*);
-		void Next();
-		Item* CurrentItem();
-		void RemoveItem();
-		void Reset();
-
-		Item* current;
-		Item* head;
-	};
-
 	class Tree
 	{
 	public:
@@ -90,7 +75,7 @@ namespace Kernel
 		{
 			void ToString(unsigned int number, char* buffer, unsigned int radix=10, unsigned int padding=0, bool prefix=true);
 			int ToInteger(char*);
-			bool CompareString(char* str1, char* str2);
+			bool CompareString(const char* str1, const char* str2);
 			unsigned StringLength(char* str);
 			void ToUppercase(char*, char*);
 			unsigned Power(unsigned, unsigned);

@@ -242,6 +242,10 @@
 				</FileConfiguration>
 			</File>
 			<File
+				RelativePath=".\set\set.cpp"
+				>
+			</File>
+			<File
 				RelativePath=".\sleep\sleep.cpp"
 				>
 			</File>
@@ -251,6 +255,10 @@
 			</File>
 			<File
 				RelativePath=".\test\test.cpp"
+				>
+			</File>
+			<File
+				RelativePath=".\uptime\uptime.cpp"
 				>
 			</File>
 			<File

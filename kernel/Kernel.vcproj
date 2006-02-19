@@ -231,10 +231,6 @@
 				>
 			</File>
 			<File
-				RelativePath=".\rtl\list.cpp"
-				>
-			</File>
-			<File
 				RelativePath=".\ps\loader.cpp"
 				>
 			</File>
@@ -341,6 +337,10 @@
 			UniqueIdentifier="{93995380-89BD-4b04-88EB-625FBE52EBFB}"
 			>
 			<File
+				RelativePath=".\include\algorithm"
+				>
+			</File>
+			<File
 				RelativePath=".\include\boot.h"
 				>
 			</File>
@@ -362,6 +362,10 @@
 			</File>
 			<File
 				RelativePath=".\include\kernel.h"
+				>
+			</File>
+			<File
+				RelativePath=".\include\list"
 				>
 			</File>
 			<File

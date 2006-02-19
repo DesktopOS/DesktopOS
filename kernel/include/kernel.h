@@ -19,5 +19,7 @@
 #include <ps.h>
 #include <ob.h>
 #include <const.h>
+#include <algorithm>
+#include <list>
 
 #endif

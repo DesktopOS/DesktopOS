@@ -9,6 +9,7 @@
 
 #include <kernel.h>
 using namespace Kernel;
+using namespace std;
 using namespace Kernel::Ob;
 
 Object *obRoot;
@@ -41,25 +42,19 @@ void Ob::GetFullPath(char* name, char* path)
 
 bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
 {
-	ObjectHandle* h;
-	LinkedList* handles = Ps::GetCurrentProcess()->handles;
-	handles->Reset();
-	while (h = (ObjectHandle*)handles->CurrentItem())
-	{
-		if (h->handle == handle)
-		{
-			if (h->iterator == 0)
-				h->iterator = new ObjectIterator(h->object);
-			Object* ob = h->iterator->GetNextChild();
-			if (ob == 0)
-				return false;
-			RtlCopyString(info->name, ob->name, 256);
-			info->type = ob->type;
-			return true;
-		}
-		handles->Next();
-	}
-	return false;
+	ObjectHandle hnd(handle);
+	list<ObjectHandle*>::iterator itr = find(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), &hnd);
+	if (itr == Ps::GetCurrentProcess()->handles.end())
+		return false;
+	
+	if ((*itr)->iterator == 0)
+		(*itr)->iterator = new ObjectIterator((*itr)->object);
+	Object* ob = (*itr)->iterator->GetNextChild();
+	if (ob == 0)
+		return false;
+	RtlCopyString(info->name, ob->name, 256);
+	info->type = ob->type;
+	return true;
 }
 
 
@@ -84,21 +79,15 @@ void Ob::Initialize()
 
 void Ob::Reset(unsigned handle)
 {
-	ObjectHandle* h;
-	LinkedList* handles = Ps::GetCurrentProcess()->handles;
-	handles->Reset();
-	while (h = (ObjectHandle*)handles->CurrentItem())
-	{
-		if (h->handle == handle)
-		{
-			if (h->iterator == 0)
-				h->iterator = new ObjectIterator(h->object);
-			else
-				h->iterator->Reset();
-			return;
-		}
-		handles->Next();
-	}
+	ObjectHandle hnd(handle);
+	list<ObjectHandle*>::iterator itr = find(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), &hnd);
+	if (itr == Ps::GetCurrentProcess()->handles.end())
+		return;
+
+	if ((*itr)->iterator == 0)
+		(*itr)->iterator = new ObjectIterator((*itr)->object);
+	else
+		(*itr)->iterator->Reset();
 }
 
 Object* Ob::ParsePath(char* name, char* buffer, bool query)
@@ -486,23 +475,19 @@ unsigned Ob::OpenHandle(char* path, int* type, bool wait)
 	if (!o)
 		return 0;
 	ObjectHandle* h = new ObjectHandle(o);
-	Ps::GetCurrentProcess()->handles->AddItem(h);
+	Ps::GetCurrentProcess()->handles.push_front(h);
 	*type = o->type;
 	return h->handle;
 }
 
 Object* Ob::GetObjectFromHandle(unsigned handle)
 {
-	ObjectHandle* h;
-	LinkedList* handles = Ps::GetCurrentProcess()->handles;
-	handles->Reset();
-	while (h = (ObjectHandle*)handles->CurrentItem())
-	{
-		if (h->handle == handle)
-			return h->object;
-		handles->Next();
-	}
-	return 0;
+	ObjectHandle hnd(handle);
+	list<ObjectHandle*>::iterator itr = find(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), &hnd);
+	if (itr == Ps::GetCurrentProcess()->handles.end())
+		return 0;
+
+	return (*itr)->object;
 }
 
 void Ob::Close(unsigned handle)
@@ -544,7 +529,7 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 	default:
 		h = new ObjectHandle(new Object((char*)(param1)));
 	}
-	Ps::GetCurrentProcess()->handles->AddItem(h);
+	Ps::GetCurrentProcess()->handles.push_front(h);
 	return h->handle;
 }
 
@@ -561,48 +546,37 @@ void Ob::GetNameFromHandle(unsigned handle, char* buffer)
 
 AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size)
 {
-	ObjectHandle* h;
-	LinkedList* handles = Ps::GetCurrentProcess()->handles;
-	handles->Reset();
-	while (h = (ObjectHandle*)handles->CurrentItem())
+	ObjectHandle hndl(handle);
+	list<ObjectHandle*>::iterator hnd = find(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), &hndl);
+	if (hnd == Ps::GetCurrentProcess()->handles.end())
+		return NOT_FOUND;
+
+	if ((*hnd)->aIterator == (*hnd)->object->attributes.end())
+		return NOT_FOUND;
+
+	Attribute* attrib = *((*hnd)->aIterator);
+	if (attrib->type == STRING)
+		RtlCopyString((char*)buffer, (char*)attrib->data, size);
+	else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
 	{
-		if (h->handle == handle)
-		{
-			Attribute* attrib = (Attribute*)h->object->attributes->CurrentItem();
-			if (!attrib)
-				return NOT_FOUND;
-			h->object->attributes->Next();
-			if (attrib->type == STRING)
-				RtlCopyString((char*)buffer, (char*)attrib->data, size);
-			else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
-			{
-				unsigned* num = (unsigned*)buffer;
-				*num = (unsigned)attrib->data;
-			}
-			else
-				Memory::Copy(attrib->data, buffer, (size < attrib->size ? size : attrib->size));
-			RtlCopyString(name, attrib->name, 256);
-			return attrib->type;
-		}
-		handles->Next();
+		unsigned* num = (unsigned*)buffer;
+		*num = (unsigned)attrib->data;
 	}
-	return NOT_FOUND;
+	else
+		Memory::Copy(attrib->data, buffer, (size < attrib->size ? size : attrib->size));
+	RtlCopyString(name, attrib->name, 256);
+	++((*hnd)->aIterator);
+	return attrib->type;
 }
 
 void Ob::ResetAttributes(unsigned handle)
 {
-	ObjectHandle* h;
-	LinkedList* handles = Ps::GetCurrentProcess()->handles;
-	handles->Reset();
-	while (h = (ObjectHandle*)handles->CurrentItem())
-	{
-		if (h->handle == handle)
-		{
-			h->object->attributes->Reset();
-			return;
-		}
-		handles->Next();
-	}
+	ObjectHandle hndl(handle);
+	list<ObjectHandle*>::iterator hnd = find(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), &hndl);
+	if (hnd == Ps::GetCurrentProcess()->handles.end())
+		return;
+
+	(*hnd)->aIterator = (*hnd)->object->attributes.begin();
 }
 
 Status Ob::Wait(unsigned handle)

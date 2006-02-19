@@ -12,14 +12,16 @@
 
 #include <rtl.h>
 #include <const.h>
+#include <list>
 
 namespace Kernel
 {
-	class Attribute : public Item
+	class Attribute
 	{
 	public:
 		Attribute(char* name, void* data, AttributeType type=STRING, unsigned size=0);
 		~Attribute();
+		bool operator==(const char*& ra);
 	
 		char* name;
 		void* data;
@@ -49,7 +51,7 @@ namespace Kernel
 		Status Wait();
 		virtual Status Write(char* buffer, int start=0, int length=-1);
 	
-		LinkedList* attributes;
+		std::list<Attribute*> attributes;
 		void* extra;
 		unsigned id;
 		char name[1024];
@@ -76,6 +78,7 @@ namespace Kernel
 			void Reset();
 			Object* GetNextChild(bool loop = false);
 			void SetParent(Object* parent);
+			//bool operator==(const ObjectIterator& roi);
 		private:
 			Object* current;
 			Object* parent;

@@ -88,6 +88,9 @@ void WriteChar(char chr)
 			info->x = 0;
 			info->y++;
 			break;
+		case '\r':
+			info->x = 0;
+			break;
 		case 8:
 			if (info->x == 0)
 			{
@@ -126,6 +129,8 @@ void WriteChar(char chr)
 
 void ClearScreen()
 {
+	SetBackgroundColor(Black);
+	SetColor(White);
 	unsigned short filler = (info->defaultBackColor | (unsigned short)' ');
 	for (int i = 0; i < 2000; i++)
 		info->frameBuffer[i] = filler;
@@ -167,6 +172,9 @@ Status WriteAtPosition(char* text, int x, int y)
 				case '\n':
 					x = 0;
 					y++;
+					break;
+				case '\r':
+					x = 0;
 					break;
 				default:
 					x++;

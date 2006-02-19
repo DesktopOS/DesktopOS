@@ -19,7 +19,16 @@ ObjectHandle::ObjectHandle(Object* object)
 	handle = psNextHandle++;
 	this->object = object;
 	iterator = 0;
-	aIterator = 0;
+}
+
+ObjectHandle::ObjectHandle(unsigned handle)
+{
+	this->handle = handle;
+}
+
+bool ObjectHandle::operator==(const ObjectHandle*& roh)
+{
+	return handle == roh->handle;
 }
 
 void Ps::Crash(Process* ps, char* message, unsigned param)

@@ -52,3 +52,8 @@ void ObjectIterator::SetParent(Object* node)
 	parent = node;
 	current = (Object*)node->GetChild();
 }
+
+/*bool ObjectIterator::operator==(const ObjectIterator& roi)
+{
+	return handle == roi.handle;
+}*/

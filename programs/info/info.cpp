@@ -14,8 +14,9 @@ int main(int argc, char* argv[])
 {
 	Object* c = Open("/System/Devices/Console");
 	char buf[256];
-	char buf2[256];
+	char* buf2 = new char[1024];
 	char buf3[256];
+	char* oldBuf2 = buf2;
 	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
 	ChangeDirectory(buf);	
 
@@ -33,7 +34,8 @@ int main(int argc, char* argv[])
 				c->Write("\nInformation about '");
 				obj->GetName(buf2);
 				c->Write(buf2);
-				c->Write("'\n\n");
+				c->Write("'\n");
+				c->Write("----------------------------------------\n");
 
 				PadString("Path: ", buf3, 20);
 				c->Write(buf3);
@@ -44,11 +46,11 @@ int main(int argc, char* argv[])
 				switch (obj->GetType())
 				{
 				case PROCESS:
-					PadString("Image name: ", buf3, 20);
+					PadString("Image name:  ", buf3, 20);
 					c->Write(buf3);
 					((Process*)obj)->GetProcessName(buf);
 					c->Write(buf);
-					c->Write("\nPriority:           ");
+					c->Write("\nPriority:      ");
 					switch (((Process*)obj)->GetPriority())
 					{
 					case 0:
@@ -140,32 +142,36 @@ int main(int argc, char* argv[])
 
 				obj->ResetAttributes();
 				AttributeType type;
-				type = obj->GetNextAttribute(buf, buf2);
+				type = obj->GetNextAttribute(buf, buf2, 1024);
 				while (type != NOT_FOUND)
 				{
-					ConcatenateString(buf, ": ", 256);
-					PadString(buf, buf3, 20);
-					c->Write(buf3);
-					if (type == INTEGER)
+					if (buf[0] != '$')
 					{
-						ToString(*buf2, buf);
-						c->Write(buf);
+						ConcatenateString(buf, ": ", 256);
+						PadString(buf, buf3, 20);
+						c->Write(buf3);
+						if (type == INTEGER)
+						{
+							unsigned z = (unsigned)buf2;
+							ToString(*buf2, buf);
+							c->Write(buf);
+						}
+						if (type == BOOLEAN)
+						{
+							if (*buf2)
+								c->Write("True");
+							else
+								c->Write("False");
+						}
+						if (type == STRING)
+						{
+							c->Write(buf2);
+						}
+						c->Write("\n");
+						buf2 = oldBuf2;
 					}
-					if (type == BOOLEAN)
-					{
-						if (*buf2)
-							c->Write("True");
-						else
-							c->Write("False");
-					}
-					if (type == STRING)
-					{
-						c->Write(buf2);
-					}
-					c->Write("\n");
-					type = obj->GetNextAttribute(buf, buf2);
+					type = obj->GetNextAttribute(buf, buf2, 1024);
 				}
-				
 				c->Write("\n");
 			}
 		}

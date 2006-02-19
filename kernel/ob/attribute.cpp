@@ -40,3 +40,8 @@ Attribute::~Attribute()
 	if (type == STRING || type == DATA)
 		delete (unsigned*)data;
 }
+
+bool Attribute::operator==(const char*& ra)
+{
+	return Runtime::CompareString(name, ra);
+}

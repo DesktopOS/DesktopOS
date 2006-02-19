@@ -110,6 +110,18 @@ unsigned Desktop::StringLength(char* str)
 	return i - 1;
 }
 
+char* Desktop::SubString(const char* str, char c)
+{
+	int i = 0;
+	while (str[i])
+	{
+		if (str[i] == c)
+			return (char*)(str + i);
+		i++;
+	}
+	return 0;
+}
+
 int Desktop::ToInteger(char* string)
 {
 	int value = 0;

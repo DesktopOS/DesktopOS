@@ -58,11 +58,12 @@ unsigned Object::GetAttributeSize(char* name)
 	return retval;
 }
 
-AttributeType Object::GetNextAttribute(char* name, void* buffer)
+AttributeType Object::GetNextAttribute(char* name, void* buffer, unsigned size)
 {
 	param[0] = handle;
 	param[1] = (unsigned)name;
 	param[2] = (unsigned)buffer;
+	param[3] = size;
 	SYSCALL(OBJECT_GET_NEXT_ATTRIBUTE);
 	return (AttributeType)retval;
 }
