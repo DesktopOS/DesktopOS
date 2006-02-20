@@ -21,18 +21,53 @@ Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 		length = Runtime::StringLength((char*)data) + 1;
 		this->data = new char[length];
 		RtlCopyString((char*)this->data, (char*)data, length);
+		this->size = length - 1;
 	}
 	else if (type == DATA)
 	{
 		this->data = Memory::Allocate(size);
 		Memory::Copy(data, this->data, size);
+		this->size = size;
+	}
+	else
+	{
+		this->data = data;
+		this->size = 0;
+	}
+	this->type = type;
+}
+
+Attribute::Attribute(char* name)
+{
+	unsigned length = Runtime::StringLength(name) + 1;
+	this->name = new char[length];
+	RtlCopyString(this->name, name, length);
+	type = INTEGER;
+}
+
+/*Attribute::Attribute(const Attribute& ra)
+{
+	unsigned length = Runtime::StringLength(ra.name) + 1;
+	this->name = new char[length];
+	RtlCopyString(this->name, ra.name, length);
+	type = ra.type;
+	size = ra.size;
+	if (type == STRING)
+	{
+		length = Runtime::StringLength((char*)ra.data) + 1;
+		this->data = new char[length];
+		RtlCopyString((char*)this->data, (char*)ra.data, length);
+	}
+	else if (type == DATA)
+	{
+		this->data = Memory::Allocate(size);
+		Memory::Copy(ra.data, this->data, size);
 	}
 	else
 	{
 		this->data = data;
 	}
-	this->type = type;
-}
+}*/
 
 Attribute::~Attribute()
 {
@@ -41,7 +76,7 @@ Attribute::~Attribute()
 		delete (unsigned*)data;
 }
 
-bool Attribute::operator==(const char*& ra)
+bool Attribute::operator==(const char* rcp)
 {
-	return Runtime::CompareString(name, ra);
+	return Runtime::CompareString(name, rcp);
 }

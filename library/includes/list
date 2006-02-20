@@ -23,8 +23,8 @@ namespace std
 			T element;
 			ListNode *next, *prev;
 
-			ListNode() : element(0), next(0), prev(0) {}
-			ListNode(const T& x, ListNode* n = 0, ListNode* p = 0) : element(x), next(n), prev(p) {}
+			ListNode() : next(0), prev(0) {}
+			ListNode(const T& x, ListNode* n = 0, ListNode* p = 0) : next(n), prev(p) {element = x;}
 		};
 
 
@@ -78,7 +78,7 @@ namespace std
 			{
 				return current != ritr.current;
 			}
-		private:
+		//private:
 			ListNode* current;
 		};
 
@@ -86,6 +86,8 @@ namespace std
 		list()
 		{
 			head = new ListNode;
+			head->next = head;
+			head->prev = head;
 			listsize = 0;
 		}
 
@@ -114,8 +116,8 @@ namespace std
 				next = ptr->next;
 				delete ptr;
 			}
-			head->next = 0;
-			head->prev = 0;
+			head->next = head;
+			head->prev = head;
 			listsize = 0;
 		}
 
@@ -128,6 +130,15 @@ namespace std
 		{
 			return iterator(*head);
 		}
+
+		void erase(iterator position)
+		{
+			ListNode* ptr = position.current;
+			ptr->prev->next = ptr->next;
+			ptr->next->prev = ptr->prev;
+			delete ptr;
+			listsize--;
+		}
 		
 		const T& front() const
 		{
@@ -136,7 +147,7 @@ namespace std
 
 		void pop_back()
 		{
-			if (head->prev)
+			if (listsize)
 			{
 				ListNode* ptr = head->prev;
 				head->prev = ptr->prev;
@@ -149,7 +160,7 @@ namespace std
 
 		void pop_front()
 		{
-			if (head->next)
+			if (listsize)
 			{
 				ListNode* ptr = head->next;
 				head->next = ptr->next;
@@ -164,10 +175,7 @@ namespace std
 		{
 			ListNode* ptr = head->prev;
 			head->prev = new ListNode(x, head, ptr);
-			if (!head->next)
-				head->next = head->prev;
-			if (ptr)
-				ptr->next = head->prev;
+			ptr->next = head->prev;
 			listsize++;
 		}
 
@@ -175,10 +183,7 @@ namespace std
 		{
 			ListNode* ptr = head->next;
 			head->next = new ListNode(x, ptr, head);
-			if (!head->prev)
-				head->prev = head->next;
-			if (ptr)
-				ptr->prev = head->next;
+			ptr->prev = head->next;
 			listsize++;
 		}
 

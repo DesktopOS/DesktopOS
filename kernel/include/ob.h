@@ -20,8 +20,11 @@ namespace Kernel
 	{
 	public:
 		Attribute(char* name, void* data, AttributeType type=STRING, unsigned size=0);
+		Attribute(char* name);
+		//Attribute() {}
+		//Attribute(const Attribute& ra);
 		~Attribute();
-		bool operator==(const char*& ra);
+		bool operator==(const char* rcp);
 	
 		char* name;
 		void* data;
@@ -39,7 +42,7 @@ namespace Kernel
 		Status Close();
 		Status Create();
 		virtual Status Delete();
-		AttributeType GetAttribute(char* name, void* buffer, unsigned size);
+		AttributeType GetAttribute(const char* name, void* buffer, unsigned size);
 		int GetSize();
 		unsigned GetAttributeSize(char* name);
 		unsigned GetID();
@@ -49,7 +52,7 @@ namespace Kernel
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(char*);
 		Status Wait();
-		virtual Status Write(char* buffer, int start=0, int length=-1);
+		virtual Status Write(const char* buffer, int start=0, int length=-1);
 	
 		std::list<Attribute*> attributes;
 		void* extra;
@@ -90,6 +93,8 @@ namespace Kernel
 		char name[256];
 		ObjectType type;
 	} ObjectInfo;
+
+	void ObWaitForMultipleObjects(Object** objs, bool waitAll=true, int timeout=0);
 	
 	namespace Ob
 	{

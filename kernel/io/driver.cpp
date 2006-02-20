@@ -166,7 +166,7 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
 				read = (Status(*)(Object*, unsigned char*, int, int))(base + sym->value);
 			if (Runtime::CompareString("Write", elfInfo->string + sym->name))
-				write = (Status(*)(Object*, char*, int, int))(base + sym->value);
+				write = (Status(*)(Object*, const char*, int, int))(base + sym->value);
 		}
 	}
 

@@ -81,7 +81,7 @@ extern "C" unsigned SystemCall(int, unsigned*);
 extern "C"
 {
 	void KiSetupPanic();
-	void KiPanicWrite(char* message);
+	void KiPanicWrite(const char* message);
 	void KiPanicWriteCharacter(char character);
 	void MallocPanic();
 }
@@ -96,10 +96,11 @@ namespace Kernel
 	} Registers;
 	
 	void Breakpoint();
-	void Debug(char* message, unsigned num = 0);
+	void Debug(const char* message, unsigned num = 0);
 	void IdleLoop();
 	void Reboot();
 	void GetRegisters(Registers*);
+	void Panic(const char* message, unsigned param = 0);
 	void SystemInit();
 
 	class Mutex : public Object

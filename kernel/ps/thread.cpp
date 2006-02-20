@@ -8,7 +8,10 @@
 ****************************************/
 
 #include <kernel.h>
+#include <algorithm>
+#include <list>
 using namespace Kernel;
+using namespace std;
 using namespace Kernel::Ps;
 
 extern Queue* psRunQueue[32];
@@ -42,7 +45,6 @@ Status Thread::Create()
 	kernelStack = (unsigned long)Memory::Allocate(8192, true) + 8192;
 	kernelStackTop = kernelStack;
 	state = SLEEP;
-	objectWaits = new LinkedList();
 	void (*StartThread)();
 	if (((Process*)parent)->IsSystem())
 		StartThread = Ps::StartKernelThread;
@@ -77,7 +79,6 @@ Status Thread::Delete()
 		else
 		{
 			Memory::Free((void*)(kernelStackTop - 8192));
-			Memory::Free(objectWaits);
 			return OK;
 		}
 	}
@@ -151,6 +152,6 @@ void Ps::TerminateThread(unsigned handle)
 unsigned Ps::GetCurrentThreadHandle()
 {
 	ObjectHandle* h = new ObjectHandle(GetCurrentThread());
-	GetCurrentProcess()->handles->AddItem(h);
+	GetCurrentProcess()->handles.push_front(h);
 	return h->handle;
 }

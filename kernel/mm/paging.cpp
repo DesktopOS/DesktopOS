@@ -8,7 +8,10 @@
 ****************************************/
 
 #include <kernel.h>
+#include <dtl.h>
+#include <list>
 using namespace Kernel;
+using namespace std;
 using namespace Kernel::Memory;
 
 extern "C" void* malloc(unsigned long n);
@@ -132,9 +135,6 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 	unsigned* pageDir = Ps::GetCurrentProcess()->pageDirectory;
 	MemoryRange* mem;
 	unsigned* pte;
-	LinkedList* tables = Ps::GetCurrentProcess()->pageTables;
-	LinkedList* mmap = Ps::GetCurrentProcess()->memoryMap;
-	mmap->Reset();
 	unsigned size = oldSize + (4096 - oldSize % 4096);
 	unsigned base = oldBase - (oldBase % 4096);
 	if (oldBase && !base)
@@ -142,29 +142,30 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 	if (oldBase && (oldBase + oldSize) > (base + size))
 		size += 4096;
 
+	list<MemoryRange*>::iterator memitr;
 	if (base)
 	{
-		while (mem = (MemoryRange*)mmap->CurrentItem())
+		for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
 		{
+			mem = *memitr;
 			if (mem->type == 0 && (mem->start <= base) && (mem->end >= (base + size)))
 			{
 				found = true;
 				break;
 			}
-			mmap->Next();
 		}
 	}
 	else
 	{
-		while (mem = (MemoryRange*)mmap->CurrentItem())
+		for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
 		{
+			mem = *memitr;
 			if (mem->type == 0 && (mem->end - mem->start) >= size)
 			{
 				base = mem->start;
 				found = true;
 				break;
 			}
-			mmap->Next();
 		}
 	}
 	if (!found)
@@ -177,7 +178,7 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 			unsigned pageTable = (unsigned)Memory::Allocate(4096, true);
 			pageDir[(base + i)/0x400000] = (unsigned)VirtualToPhysical((void*)pageTable);
 			pageDir[(base + i)/0x400000] |= 7;
-			tables->AddItem(new PTE((void*)pageTable, VirtualToPhysical((void*)pageTable)));
+			Ps::GetCurrentProcess()->pageTables.push_back(new PTE((void*)pageTable, VirtualToPhysical((void*)pageTable)));
 
 			pte = (unsigned*)pageTable;
 			for (int x=0; x<1024; x++)
@@ -186,32 +187,23 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 		else
 		{
 			unsigned* physicalPTE = (unsigned*)(pageDir[(base + i)/0x400000] & 0xFFFFF000);
-			tables->Reset();
-			PTE* entry;
-			pte = 0;
-			while (entry = (PTE*)tables->CurrentItem())
-			{
-				if (entry->physicalAddress == physicalPTE)
-				{
-					pte = (unsigned*)entry->virtualAddress;
-					break;
-				}
-				tables->Next();
-			}
-			if (!pte)
+			list<PTE*>::iterator entry = ptrfind(Ps::GetCurrentProcess()->pageTables.begin(), Ps::GetCurrentProcess()->pageTables.end(), physicalPTE);
+			if (entry == Ps::GetCurrentProcess()->pageTables.end())
 				Panic("Page table mismatch");
+
+			pte = (unsigned*)((*entry)->virtualAddress);
 		}
 
 		pte[((base+i)%0x400000)/0x1000] = (unsigned)AllocatePhysicalPage();
 		pte[((base+i)%0x400000)/0x1000] |= rw | 5;
 	}
 		
-	mmap->RemoveItem();
+	Ps::GetCurrentProcess()->memoryMap.erase(memitr);
 	if (mem->start < base)
-		mmap->AddItem(new MemoryRange(0, mem->start, base));
-	mmap->AddItem(new MemoryRange(1, base, base + size));
+		Ps::GetCurrentProcess()->memoryMap.push_back(new MemoryRange(0, mem->start, base));
+	Ps::GetCurrentProcess()->memoryMap.push_back(new MemoryRange(1, base, base + size));
 	if (mem->end > base + size)
-		mmap->AddItem(new MemoryRange(0, base + size, mem->end));
+		Ps::GetCurrentProcess()->memoryMap.push_back(new MemoryRange(0, base + size, mem->end));
 
 	__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
 	

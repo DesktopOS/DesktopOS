@@ -17,7 +17,7 @@ extern "C" void ClearScreen();
 extern "C" Status SetBackgroundColor(Color backColor);
 extern "C" Status SetColor(Color color);
 extern "C" Status Read(Object* device, unsigned char* buffer, int start, int length);
-extern "C" Status Write(Object* device, char* text, int start);
+extern "C" Status Write(Object* device, const char* text, int start);
 extern "C" Status WriteAtPosition(char* text, int x, int y);
 extern "C" Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
 
@@ -149,7 +149,7 @@ Status SetColor(Color color)
 	return OK;
 }
 
-Status Write(Object* device, char* text, int start)
+Status Write(Object* device, const char* text, int start)
 {
 	for (int i = 0; ; i++)
 	{

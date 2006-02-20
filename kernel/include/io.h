@@ -46,7 +46,7 @@ namespace Kernel
 		Status (*control)(Object*, int, unsigned, unsigned, unsigned, unsigned);
 		Status (*read)(Object*, unsigned char* buffer, int start, int length);
 		Object* (*query)(Object*, void*, QueryType, unsigned char*, int, int);
-		Status (*write)(Object*, char*, int start, int length);
+		Status (*write)(Object*, const char*, int start, int length);
 	};
 
 	class Device : public Object
@@ -56,7 +56,7 @@ namespace Kernel
 		Status Control(int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 		Object* Query(void* object, QueryType type=QUERY_OPEN, unsigned char* buffer=0, int start=0, int length=-1);
 		Status Read(unsigned char* buffer, int start=0, int length=-1);
-		Status Write(char* text, int start=0, int length=-1);
+		Status Write(const char* text, int start=0, int length=-1);
 
 		Driver* driver;
 	};

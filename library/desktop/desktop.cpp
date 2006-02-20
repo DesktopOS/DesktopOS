@@ -184,6 +184,10 @@ char* Desktop::ToUppercase(char* dest, const char* src)
 	return dest;
 }
 
+void Desktop::WaitForMultipleObjects(Object** objs, bool waitAll, int timeout)
+{
+}
+
 void Desktop::Yield()
 {
 	SYSCALL(PS_YIELD);

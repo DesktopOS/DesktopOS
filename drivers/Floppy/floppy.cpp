@@ -24,7 +24,7 @@ extern "C"
 	void FloppyTimer();
 	void FloppyDone();
 	Status Read(Object* device, unsigned char* buffer, int start, int length);
-	Status Write(Object* device, char* text, int start, int length);
+	Status Write(Object* device, const char* text, int start, int length);
 	bool ReadWrite(int block, unsigned char* buffer, bool read);
 	void DMAtransfer(int channel, long physaddr, int length, bool read);
 	void BlockToHTS(int block, int* head, int* track, int* sector);
@@ -225,7 +225,7 @@ Status Read(Object* device, unsigned char* buffer, int start, int length)
 	return READ_ERROR;
 }
 
-Status Write(Object* device, char* text, int start, int length)
+Status Write(Object* device, const char* text, int start, int length)
 {
 	if (ReadWrite(start, (unsigned char*)text, false))
 		return OK;

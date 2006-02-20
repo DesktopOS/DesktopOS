@@ -8,7 +8,10 @@
 ****************************************/
 
 #include <kernel.h>
+#include <algorithm>
+#include <list>
 using namespace Kernel;
+using namespace std;
 using namespace Kernel::Ps;
 
 extern Process* psCurrentProcess;
@@ -18,6 +21,16 @@ unsigned psNextElf;
 ElfInfo::ElfInfo()
 {
 	relocation = 0;
+}
+
+ElfInfo::ElfInfo(unsigned num)
+{
+	number = num;
+}
+
+bool ElfInfo::operator==(const ElfInfo*& rei)
+{
+	return number == rei->number;
 }
 
 Status Ps::LoadLibrary(char* name, ExecutableType type)
@@ -33,7 +46,6 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	{
 		psCurrentProcess->elfInfo = new ElfInfo();
 		elfInfo = psCurrentProcess->elfInfo;
-		elfInfo->library = new LinkedList();
 		elfInfo->resolve = 0;
 		elfInfo->number = 0;
 	}
@@ -41,7 +53,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	{
 		elfInfo = new ElfInfo();
 		elfInfo->number = psNextElf++;
-		psCurrentProcess->elfInfo->library->AddItem(elfInfo);
+		psCurrentProcess->elfInfo->library.push_back(elfInfo);
 	}
 	unsigned base = 0;
 
@@ -233,19 +245,15 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 {
 	ElfInfo* lib;
 	ElfInfo* elfInfo;
+	list<ElfInfo*>::iterator itr;
 	if (library)
 	{
-		psCurrentProcess->elfInfo->library->Reset();
-		while (lib = (ElfInfo*)(psCurrentProcess->elfInfo->library->CurrentItem()))
-		{
-			if (lib->number == library)
-			{
-				elfInfo = lib;
-				break;
-			}
-			psCurrentProcess->elfInfo->library->Next();
-		}
-		Crash(psCurrentProcess, "Library not found", library);
+		ElfInfo elfComp(library);
+		itr = find(psCurrentProcess->elfInfo->library.begin(), psCurrentProcess->elfInfo->library.end(), &elfComp);
+		if (itr == psCurrentProcess->elfInfo->library.end())
+			Crash(psCurrentProcess, "Library not found", library);
+
+		elfInfo = *itr;
 	}
 	else
 		elfInfo = psCurrentProcess->elfInfo;
@@ -257,9 +265,9 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 	RtlCopyString(name, elfInfo->string + sym->name, length);
 
 	unsigned offset;
-	psCurrentProcess->elfInfo->library->Reset();
-	while (lib = (ElfInfo*)(psCurrentProcess->elfInfo->library->CurrentItem()))
+	for (itr = psCurrentProcess->elfInfo->library.begin(); itr != psCurrentProcess->elfInfo->library.end(); ++itr)
 	{
+		lib = *itr;
 		for (char* i=lib->symbol; i<lib->string; i += 16)
 		{
 			sym = (ElfSymbol*)i;
@@ -273,7 +281,6 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 				}
 			}
 		}
-		psCurrentProcess->elfInfo->library->Next();
 	}
 	delete name;
 	Crash(psCurrentProcess, "Library function not found", index);

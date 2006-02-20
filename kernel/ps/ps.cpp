@@ -21,14 +21,9 @@ ObjectHandle::ObjectHandle(Object* object)
 	iterator = 0;
 }
 
-ObjectHandle::ObjectHandle(unsigned handle)
+bool ObjectHandle::operator==(const unsigned& rhs)
 {
-	this->handle = handle;
-}
-
-bool ObjectHandle::operator==(const ObjectHandle*& roh)
-{
-	return handle == roh->handle;
+	return handle == rhs;
 }
 
 void Ps::Crash(Process* ps, char* message, unsigned param)
@@ -146,7 +141,7 @@ int Ps::GetArguments(unsigned handle, char* args[])
 unsigned Ps::GetCurrentProcessHandle()
 {
 	ObjectHandle* h = new ObjectHandle(GetCurrentProcess());
-	GetCurrentProcess()->handles->AddItem(h);
+	GetCurrentProcess()->handles.push_front(h);
 	return h->handle;
 }
 
@@ -184,7 +179,7 @@ unsigned Ps::GetParentProcess(unsigned handle)
 	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
 	{
 		ObjectHandle* h = new ObjectHandle(p->GetParentProcess());
-		GetCurrentProcess()->handles->AddItem(h);
+		GetCurrentProcess()->handles.push_front(h);
 		return h->handle;
 	}
 	return 0;

@@ -57,7 +57,7 @@ bool Kernel::RtlCopyString(char* dest, const char* src, unsigned size)
 	return true;
 }
 
-bool Runtime::CompareString(char* str1, char* str2)
+bool Runtime::CompareString(const char* str1, const char* str2)
 {
 	int i = 0;
 	while (str1[i])

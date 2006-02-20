@@ -15,3 +15,8 @@ PTE::PTE(void* virtualAddr, void* physicalAddr)
 	virtualAddress = virtualAddr;
 	physicalAddress = physicalAddr;
 }
+
+bool PTE::operator==(const void* rhs)
+{
+	return physicalAddress == rhs;
+}

@@ -8,7 +8,10 @@
 ****************************************/
 
 #include <kernel.h>
+#include <algorithm>
+#include <list>
 using namespace Kernel;
+using namespace std;
 using namespace Kernel::Ps;
 
 int psNumTasks, psNextId, psQuantum;
@@ -52,14 +55,13 @@ unsigned TimerHandler(unsigned stack)
 				{
 					if (thread->state == WAIT)
 					{
-						thread->objectWaits->Reset();
-						while (wait = (Object*)thread->objectWaits->CurrentItem())
+						for (list<Object*>::iterator itr = thread->objectWaits.begin(); itr != thread->objectWaits.end(); ++itr)
 						{
+							wait = *itr;
 							if (wait == timer)
 							{
-								thread->objectWaits->RemoveItem();
-								thread->objectWaits->Reset();
-								if (!thread->objectWaits->CurrentItem())
+								thread->objectWaits.erase(itr);
+								if (thread->objectWaits.empty())
 								{
 									thread->state = SLEEP;
 									psRunQueue[thread->GetAbsolutePriority()]->Enqueue(thread);
@@ -69,16 +71,14 @@ unsigned TimerHandler(unsigned stack)
 								{
 									if (!thread->waitAll)
 									{
-										thread->objectWaits->current = thread->objectWaits->head = 0;
+										thread->objectWaits.clear();
 										thread->state = SLEEP;
 										psRunQueue[thread->GetAbsolutePriority()]->Enqueue(thread);
 										break;
 									}
 								}
 							}
-							thread->objectWaits->Next();
 						}
-						thread->objectWaits->Reset();
 					}
 				}
 			}
@@ -198,7 +198,7 @@ void Ps::Yield()
 void Kernel::PsAddThreadWaitForObject(Object* obj)
 {
 	Thread* thread = Ps::GetCurrentThread();
-	thread->objectWaits->AddItem(obj);
+	thread->objectWaits.push_back(obj);
 	thread->state = Ps::WAIT;
 	psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);
 	Ps::Yield();
@@ -220,14 +220,13 @@ void Ps::RemoveThreadWaitForObject(Object* obj)
 		{
 			if (t->state == WAIT)
 			{
-				t->objectWaits->Reset();
-				while (wait = (Object*)t->objectWaits->CurrentItem())
+				for (list<Object*>::iterator itr = t->objectWaits.begin(); itr != t->objectWaits.end(); ++itr)
 				{
+					wait = *itr;
 					if (wait == obj)
 					{
-						t->objectWaits->RemoveItem();
-						t->objectWaits->Reset();
-						if (!t->objectWaits->CurrentItem())
+						t->objectWaits.erase(itr);
+						if (t->objectWaits.empty())
 						{
 							t->state = SLEEP;
 							psRunQueue[t->GetAbsolutePriority()]->Enqueue(t);
@@ -236,26 +235,25 @@ void Ps::RemoveThreadWaitForObject(Object* obj)
 						{
 							if (!t->waitAll)
 							{
-								t->objectWaits->current = t->objectWaits->head = 0;
+								t->objectWaits.clear();
 								t->state = SLEEP;
 								psRunQueue[t->GetAbsolutePriority()]->Enqueue(t);
 							}
 						}
 						break;
 					}
-					t->objectWaits->Next();
 				}
 			}
 		}
 	}
 }
 
-int Kernel::PsWaitForMultipleObjects(Object** objs, bool waitAll, int timeout)
+void Kernel::ObWaitForMultipleObjects(Object** objs, bool waitAll, int timeout)
 {
 	Thread* thread = Ps::GetCurrentThread();
 	int i=0;
 	while (objs[i])
-		thread->objectWaits->AddItem(objs[i++]);
+		thread->objectWaits.push_back(objs[i++]);
 
 	if (timeout)
 	{
@@ -270,7 +268,7 @@ int Kernel::PsWaitForMultipleObjects(Object** objs, bool waitAll, int timeout)
 			timer = new Timer(name, timeout, false);
 		else
 			timer->SetTime(timeout);
-		thread->objectWaits->AddItem(timer);
+		thread->objectWaits.push_back(timer);
 	}
 
 	thread->waitAll = waitAll;

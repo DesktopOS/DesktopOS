@@ -349,7 +349,7 @@
 				>
 			</File>
 			<File
-				RelativePath=".\include\debug.h"
+				RelativePath=".\include\dtl.h"
 				>
 			</File>
 			<File

@@ -42,7 +42,7 @@ int main(Multiboot* info)
 	Memory::InitializeFreePages();
 	Memory::InitializePageTables();
 
-	// Set up the object manager, and create a few initial directories. 
+	// Set up the object manager, and create a few initial directories.
 	Ob::Initialize();
 	new Object("/System");
 	new Object("/System/Drivers");

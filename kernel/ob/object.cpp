@@ -8,6 +8,8 @@
 ****************************************/
 
 #include <kernel.h>
+#include <dtl.h>
+#include <list>
 using namespace Kernel;
 using namespace std;
 using namespace Kernel::Ob;
@@ -74,12 +76,12 @@ Status Object::Delete()
 		return OK;
 }
 
-AttributeType Object::GetAttribute(char* name, void* buffer, unsigned size)
+AttributeType Object::GetAttribute(const char* name, void* buffer, unsigned size)
 {
-	list<Attribute*>::iterator itr = find(attributes.begin(), attributes.end(), &Attribute(name));
+	list<Attribute*>::iterator itr = ptrfind(attributes.begin(), attributes.end(), name);
 	if (itr == attributes.end())
 		return NOT_FOUND;
-	
+		
 	Attribute* attrib = *itr;
 	if (attrib->type == STRING)
 		RtlCopyString((char*)buffer, (char*)attrib->data, size);
@@ -100,7 +102,7 @@ int Object::GetSize()
 
 unsigned Object::GetAttributeSize(char* name)
 {
-	list<Attribute*>::iterator itr = find(attributes.begin(), attributes.end(), name);
+	list<Attribute*>::iterator itr = ptrfind(attributes.begin(), attributes.end(), name);
 	if (itr == attributes.end())
 		return NOT_FOUND;
 
@@ -109,9 +111,9 @@ unsigned Object::GetAttributeSize(char* name)
 
 void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned size)
 {
-	list<Attribute*>::iterator itr = find(attributes.begin(), attributes.end(), name);
+	list<Attribute*>::iterator itr = ptrfind(attributes.begin(), attributes.end(), name);
 	if (itr == attributes.end())
-		attributes.AddItem(new Attribute(name, buffer, type, size));
+		attributes.push_back(new Attribute(name, buffer, type, size));
 	else
 	{
 		Attribute* attrib = *itr;

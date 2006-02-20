@@ -7,8 +7,7 @@
 * Desktop Core Component
 ****************************************/
 
-#include "io.h"
-#include "debug.h"
+#include <io.h>
 #include <ke.h>
 #include <rtl.h>
 using namespace Kernel;
@@ -22,7 +21,7 @@ void MallocPanic()
 	Panic("Memory allocation failed");
 }
 
-void Kernel::Debug(char* message, unsigned num)
+void Kernel::Debug(const char* message, unsigned num)
 {
 	if (!psHasFirstTaskRun)
 		return;
@@ -37,7 +36,7 @@ void Kernel::Debug(char* message, unsigned num)
 	c->Write("\n");
 }
 
-void KiPanicWrite(char* message)
+void KiPanicWrite(const char* message)
 {
 	for (unsigned i = 0; ; i++)
 	{
@@ -96,7 +95,7 @@ void KiSetupPanic()
 		keFrameBuffer[i] = ' ' | 0x4000;
 }
 
-void Kernel::Panic(char* message, unsigned param)
+void Kernel::Panic(const char* message, unsigned param)
 {
 	//while (1);
 	KiSetupPanic();

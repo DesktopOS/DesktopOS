@@ -8,6 +8,9 @@
 ****************************************/
 
 #include <kernel.h>
+#include <algorithm>
+#include <dtl.h>
+#include <list>
 using namespace Kernel;
 using namespace std;
 using namespace Kernel::Ob;
@@ -42,8 +45,7 @@ void Ob::GetFullPath(char* name, char* path)
 
 bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
 {
-	ObjectHandle hnd(handle);
-	list<ObjectHandle*>::iterator itr = find(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), &hnd);
+	list<ObjectHandle*>::iterator itr = ptrfind(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), handle);
 	if (itr == Ps::GetCurrentProcess()->handles.end())
 		return false;
 	
@@ -79,8 +81,7 @@ void Ob::Initialize()
 
 void Ob::Reset(unsigned handle)
 {
-	ObjectHandle hnd(handle);
-	list<ObjectHandle*>::iterator itr = find(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), &hnd);
+	list<ObjectHandle*>::iterator itr = ptrfind(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), handle);
 	if (itr == Ps::GetCurrentProcess()->handles.end())
 		return;
 
@@ -417,7 +418,7 @@ Status Object::Read(unsigned char* output, int start, int length)
 	return NOT_IMPLEMENTED;
 }
 
-Status Object::Write(char* output, int start, int length)
+Status Object::Write(const char* output, int start, int length)
 {
 	return NOT_IMPLEMENTED;
 }
@@ -482,8 +483,7 @@ unsigned Ob::OpenHandle(char* path, int* type, bool wait)
 
 Object* Ob::GetObjectFromHandle(unsigned handle)
 {
-	ObjectHandle hnd(handle);
-	list<ObjectHandle*>::iterator itr = find(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), &hnd);
+	list<ObjectHandle*>::iterator itr = ptrfind(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), handle);
 	if (itr == Ps::GetCurrentProcess()->handles.end())
 		return 0;
 
@@ -546,8 +546,7 @@ void Ob::GetNameFromHandle(unsigned handle, char* buffer)
 
 AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size)
 {
-	ObjectHandle hndl(handle);
-	list<ObjectHandle*>::iterator hnd = find(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), &hndl);
+	list<ObjectHandle*>::iterator hnd = ptrfind(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), handle);
 	if (hnd == Ps::GetCurrentProcess()->handles.end())
 		return NOT_FOUND;
 
@@ -571,8 +570,7 @@ AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer, un
 
 void Ob::ResetAttributes(unsigned handle)
 {
-	ObjectHandle hndl(handle);
-	list<ObjectHandle*>::iterator hnd = find(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), &hndl);
+	list<ObjectHandle*>::iterator hnd = ptrfind(Ps::GetCurrentProcess()->handles.begin(), Ps::GetCurrentProcess()->handles.end(), handle);
 	if (hnd == Ps::GetCurrentProcess()->handles.end())
 		return;
 

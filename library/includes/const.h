@@ -86,7 +86,8 @@ namespace Desktop
 		EVENT_SET_STATUS = 47,
 		EVENT_PULSE = 48,
 		OBJECT_WAIT = 49,
-		KE_GETUPTIME = 50
+		KE_GETUPTIME = 50,
+		OB_WAITFORMULTIPLEOBJECTS = 51
 	};
 
 	enum ObjectType

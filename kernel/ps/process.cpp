@@ -8,6 +8,8 @@
 ****************************************/
 
 #include <kernel.h>
+#include <algorithm>
+#include <list>
 using namespace Kernel;
 using namespace Kernel::Ps;
 
@@ -18,9 +20,6 @@ Process::Process(char* path, char** args, bool wait, Priority priority)
 {
 	type = PROCESS;
 	threads = new TreeIterator(this);
-	handles = new LinkedList();
-	pageTables = new LinkedList();
-	memoryMap = new LinkedList();
 	system = false;
 	elfInfo = 0;
 	memoryInUse = 0;
@@ -68,7 +67,7 @@ Process::Process(char* path, char** args, bool wait, Priority priority)
 Status Process::Create()
 {
 	Object::Create();
-	memoryMap->AddItem(new MemoryRange(0, 0x1000, 0xBFFFFFFF));
+	memoryMap.push_front(new MemoryRange(0, 0x1000, 0xBFFFFFFF));
 	Object* dir = (Object*)GetParent();
 	if (!dir->GetChild()->GetSibling())
 	{
@@ -116,8 +115,6 @@ Status Process::Delete()
 	if (err == OK)
 	{
 		delete threads;
-		delete handles;
-		delete pageTables;
 		return OK;
 	}
 	else

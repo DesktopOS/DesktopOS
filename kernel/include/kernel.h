@@ -13,13 +13,10 @@
 #include <boot.h>
 #include <io.h>
 #include <mm.h>
-#include <debug.h>
 #include <ke.h>
 #include <rtl.h>
 #include <ps.h>
 #include <ob.h>
 #include <const.h>
-#include <algorithm>
-#include <list>
 
 #endif

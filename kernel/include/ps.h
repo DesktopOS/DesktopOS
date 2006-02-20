@@ -12,6 +12,7 @@
 
 #include <rtl.h>
 #include <ob.h>
+#include <mm.h>
 #include <list>
 
 extern "C" void user_resolve_symbol();
@@ -76,10 +77,12 @@ namespace Kernel
 			unsigned short shstrtab_index;
 		} ElfHeader;
 
-		class ElfInfo : public Item
+		class ElfInfo
 		{
 		public:
 			ElfInfo();
+			ElfInfo(unsigned num);
+			bool operator==(const ElfInfo*& rei);
 
 			unsigned base;
 			unsigned* got;
@@ -165,8 +168,7 @@ namespace Kernel
 	{
 	public:
 		ObjectHandle(Object*);
-		ObjectHandle(unsigned handle);
-		bool operator==(const ObjectHandle*& roh);
+		bool operator==(const unsigned& rhs);
 
 		std::list<Attribute*>::iterator aIterator;
 		ObjectIterator* iterator;
@@ -178,6 +180,7 @@ namespace Kernel
 	{
 	public:
 		PTE(void* virtualAddr, void* physicalAddr);
+		bool operator==(const void* rhs);
 		void* virtualAddress;
 		void* physicalAddress;
 	};
@@ -324,7 +327,6 @@ namespace Kernel
 	extern "C"
 	{
 		void PsAddThreadWaitForObject(Object* obj);
-		int PsWaitForMultipleObjects(Object** objs, bool waitAll=true, int timeout=0);
 	}
 }
 
