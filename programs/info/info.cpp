@@ -50,7 +50,7 @@ int main(int argc, char* argv[])
 					c->Write(buf3);
 					((Process*)obj)->GetProcessName(buf);
 					c->Write(buf);
-					c->Write("\nPriority:      ");
+					c->Write("\nPriority:           ");
 					switch (((Process*)obj)->GetPriority())
 					{
 					case 0:
@@ -91,7 +91,7 @@ int main(int argc, char* argv[])
 					c->Write(" kb\n");
 					break;
 				case THREAD:
-					c->Write("Priority:             ");
+					c->Write("Priority:           ");
 					switch(((Thread*)obj)->GetPriority())
 					{
 					case -31:

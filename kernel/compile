@@ -15,12 +15,12 @@ sudo mount ../DesktopOS.img ../floppy -t vfat -o loop,umask=000
 
 cd ../library/desktop
 gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../includes -fPIC -o ../libDesktop.so -fno-threadsafe-statics
-#strip ../libDesktop.so
+strip ../libDesktop.so
 cp ../libDesktop.so ../../floppy/Desktop/Libraries/Desktop
 
 cd ../stdc
 gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../includes -fPIC -L.. -lDesktop -o ../libStandard\ C.so -fno-threadsafe-statics
-#strip ../libStandard\ C.so
+strip ../libStandard\ C.so
 cp ../libStandard\ C.so ../../floppy/Desktop/Libraries/Standard\ C
 
 cd ../../drivers
@@ -28,7 +28,7 @@ for FILE in Keyboard Console Floppy Fat Parallel\ Port Null
 do
 cd "$FILE"
 gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../kernel/include -fPIC -L../../kernel -lKernel -o "$FILE" -fno-threadsafe-statics
-#strip "$FILE"
+strip "$FILE"
 cp "$FILE" ../../floppy/Desktop/Drivers/
 cd ..
 done
@@ -38,20 +38,20 @@ for FILE in Command\ Shell Lights dir ver del view sleep info kill echo set star
 do
 cd "$FILE"
 gcc -m32 *.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o "$FILE" -fno-threadsafe-statics
-#strip "$FILE"
+strip "$FILE"
 cp "$FILE" ../../floppy/Desktop/
 cd ..
 done
 
 cd test
 gcc -m32 *.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o test -fno-threadsafe-statics
-#strip test
+strip test
 cp test ../../floppy/Desktop/
 cd ..
 
 cd "System Loader"
 gcc -m32 init.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o "System Loader" -fno-threadsafe-statics
-#strip "System Loader"
+strip "System Loader"
 cp "System Loader" ../../floppy/Desktop/System/
 cd ../../kernel
 cp Kernel ../floppy/Desktop/System/

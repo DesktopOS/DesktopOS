@@ -46,8 +46,12 @@ void FastLights()
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
 	Device* k = (Device*)Open("/System/Devices/Keyboard");
-	new Driver("/Floppy Disk/Desktop/Drivers/Parallel Port");
 	Device* port = (Device*)Open("/System/Devices/Parallel Port");
+	if (!port)
+	{
+		new Driver("/Floppy Disk/Desktop/Drivers/Parallel Port");
+		port = (Device*)Open("/System/Devices/Parallel Port");
+	}
 	bool left = true, alt = false;
 	int count = 0, total = 0;
 	while (1)
@@ -160,8 +164,12 @@ void Lights()
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
 	Device* k = (Device*)Open("/System/Devices/Keyboard");
-	new Driver("/Floppy Disk/Desktop/Drivers/Parallel Port");
 	Device* port = (Device*)Open("/System/Devices/Parallel Port");
+	if (!port)
+	{
+		new Driver("/Floppy Disk/Desktop/Drivers/Parallel Port");
+		port = (Device*)Open("/System/Devices/Parallel Port");
+	}
 	bool left = true, alt = false;
 	int count = 0, total = 0;
 	while (1)
