@@ -15,6 +15,7 @@ using namespace std;
 using namespace Kernel::Ob;
 
 extern Queue* psRunQueue[32];
+extern unsigned obNextId;
 
 Object::Object()
 {
@@ -30,6 +31,8 @@ Object::Object()
 	next = 0;
 	prev = 0;
 	wait = false;
+	persistent = true;
+	canHaveChildren = true;
 	deleteInProgress = false;
 }
 
@@ -37,17 +40,21 @@ Object::Object(char* path)
 {
 	id = 0;
 	refs = 1;
-	RtlCopyString(name, path, 1024);
-	type = OBJECT;
+	name[0] = 0;
 	query = 0;
 	size = -1;
+	type = OBJECT;
 	parent = 0;
 	child = 0;
 	sibling = 0;
 	next = 0;
 	prev = 0;
 	wait = false;
+	persistent = true;
+	canHaveChildren = true;
 	deleteInProgress = false;
+
+	RtlCopyString(name, path, 1024);
 	Ps::SetError(Create());
 }
 
@@ -59,12 +66,41 @@ Status Object::Close()
 {
 	if (refs > 0)
 		refs--;
-	/*if (refs <= 1 && deleteInProgress)
+	/*if (!refs && (deleteInProgress || !persistent))
 	{
 		Status err = Delete();
 		if (err == OK)
 			delete this;
 	}*/
+	return OK;
+}
+
+Status Object::Create()
+{
+	char buf[1024];
+	Object* dir;
+
+	if (obNextId == 0 && Runtime::CompareString(name, "/"))
+	{
+		RtlCopyString(name, "/", 256);
+		id = obNextId++;
+		return OK;
+	}
+	else
+	{
+		if (dir = ParsePath(name, buf))
+		{
+			if (!dir->canHaveChildren)
+				return NOT_A_DIRECTORY;
+			if (!Search(buf, dir))
+			{
+				dir->AddChild(this);
+				RtlCopyString(name, buf, 1024);
+				id = obNextId++;
+				return OK;
+			}
+		}
+	}
 	return OK;
 }
 

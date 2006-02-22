@@ -151,7 +151,7 @@ namespace Desktop
 	int ToInteger(char* str);
 	void ToString(unsigned int val, char* buffer, unsigned int radix = 10, unsigned int padding = 0, bool prefix = true);
 	char* ToUppercase(char* dest, const char* src);
-	void WaitForMultipleObjects(Object** objs, bool waitAll, int timeout);
+	int WaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
 	void Yield();
 }
 

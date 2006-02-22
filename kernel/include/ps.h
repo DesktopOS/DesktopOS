@@ -189,6 +189,8 @@ namespace Kernel
 	{
 	public:
 		Process(char* name, char** args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
+		~Process();
+
 		Status Create();
 		Status Delete();
 		int GetArguments(char* arg[]);
@@ -240,10 +242,25 @@ namespace Kernel
 		bool status;
 	};
 
+	class Timer : public Object
+	{
+	public:
+		Timer(char*, unsigned, bool wait=true);
+		Status Create();
+		void DecrementTimeRemaining();
+		static unsigned GetTimeRemainingFromHandle(unsigned handle);
+		unsigned GetTimeRemaining();
+		void SetTime(unsigned);
+	private:
+		unsigned time;
+	};
+
 	class Thread : public Object
 	{
 	public:
 		Thread(void(*address)(), Process* ps=0, bool wait=false, Ps::ThreadPriority priority = Ps::THREAD_MEDIUM, void (*userAddress)() = 0);
+		~Thread();
+
 		Status Create();
 		Status Delete();
 		unsigned GetAbsolutePriority();
@@ -265,19 +282,8 @@ namespace Kernel
 		unsigned time;
 		void (*userAddress)();
 		bool waitAll;
-	};
-
-	class Timer : public Object
-	{
-	public:
-		Timer(char*, unsigned, bool wait=true);
-		Status Create();
-		void DecrementTimeRemaining();
-		static unsigned GetTimeRemainingFromHandle(unsigned handle);
-		unsigned GetTimeRemaining();
-		void SetTime(unsigned);
-	private:
-		unsigned time;
+		Object* timeout;
+		Object* waited;
 	};
 
 	namespace Ps
@@ -302,7 +308,6 @@ namespace Kernel
 			void GetWorkingDirectory(unsigned handle, char* path);
 			Status LoadLibrary(char* name, ExecutableType type = LIBRARY);
 			void PulseEvent(unsigned);
-			void RemoveThreadWaitForObject(Object* obj);
 			void ResumeThread(unsigned handle);
 			void* ResolveSymbol(unsigned library, unsigned index);
 			void* ResolveSymbolByName(char* name);

@@ -12,15 +12,13 @@ using namespace Kernel;
 using namespace Kernel::Ps;
 
 Event::Event(char* path, bool wait, bool status)
+: Object(path)
 {
 	type = EVENT;
+	canHaveChildren = false;
 	this->status = status;
 	if (!status)
 		this->wait = true;
-	RtlCopyString(name, path, 1024);
-	SetError(Create());
-	if (GetError() != OK)
-		return;
 	if (wait)
 		Wait();
 }
@@ -40,7 +38,10 @@ void Event::SetStatus(bool status)
 {
 	this->status = status;
 	if (status)
-		RemoveThreadWaitForObject(this);
+	{
+		wait = false;
+		ObRemoveThreadWaitForObject(this);
+	}
 	else
 		wait = true;
 }

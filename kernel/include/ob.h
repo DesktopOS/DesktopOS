@@ -37,10 +37,10 @@ namespace Kernel
 	public:
 		Object();
 		Object(char*);
-		~Object();
+		virtual ~Object();
 
-		Status Close();
-		Status Create();
+		virtual Status Close();
+		virtual Status Create();
 		virtual Status Delete();
 		AttributeType GetAttribute(const char* name, void* buffer, unsigned size);
 		int GetSize();
@@ -51,7 +51,7 @@ namespace Kernel
 		virtual Status Read(unsigned char*, int start=0, int length=-1);
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(char*);
-		Status Wait();
+		virtual Status Wait();
 		virtual Status Write(const char* buffer, int start=0, int length=-1);
 	
 		std::list<Attribute*> attributes;
@@ -62,8 +62,10 @@ namespace Kernel
 		int refs;
 		int size;
 		ObjectType type;
+		bool canHaveChildren;
 		bool deleteInProgress;
 		bool wait;
+		bool persistent;
 	};
 
 	class Link : public Object
@@ -94,7 +96,9 @@ namespace Kernel
 		ObjectType type;
 	} ObjectInfo;
 
-	void ObWaitForMultipleObjects(Object** objs, bool waitAll=true, int timeout=0);
+	bool ObRemoveThreadWaitForObject(Object* obj);
+	int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
+	int ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll = false, int timeout = -1);
 	
 	namespace Ob
 	{

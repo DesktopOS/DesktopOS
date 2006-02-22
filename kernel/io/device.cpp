@@ -14,6 +14,7 @@ Device::Device(char* name, Driver* driver)
 : Object(name)
 {
 	type = DEVICE;
+	canHaveChildren = false;
 	this->driver = driver;
 }
 

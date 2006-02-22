@@ -9,7 +9,6 @@ SECTIONS
     {
     	code = .;
 	*(.text)
-	*(.rodata)
 	*(.gnu.linkonce.*)
     }
 
@@ -23,6 +22,12 @@ SECTIONS
 	__CTOR_END__ = .;
 	*(.data)
     }
+
+   .rodata : AT(physical_load_addr + (rodata - code))
+   {
+	rodata = .;
+	*(.rodata)
+   }
 
     .bss : AT(physical_load_addr + (bss - code))
     {

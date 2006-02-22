@@ -43,47 +43,7 @@ unsigned TimerHandler(unsigned stack)
 
 	timers->Reset();
 	while (timer = (Timer*)timers->GetNextChild())
-	{
 		timer->DecrementTimeRemaining();
-		if (timer->GetTimeRemaining() == 0)
-		{
-			timerTasks->Reset();
-			while (process = (Process*)timerTasks->GetNextChild())
-			{
-				timerThreads->SetParent(process);
-				while (thread = (Thread*)timerThreads->GetNextChild())
-				{
-					if (thread->state == WAIT)
-					{
-						for (list<Object*>::iterator itr = thread->objectWaits.begin(); itr != thread->objectWaits.end(); ++itr)
-						{
-							wait = *itr;
-							if (wait == timer)
-							{
-								thread->objectWaits.erase(itr);
-								if (thread->objectWaits.empty())
-								{
-									thread->state = SLEEP;
-									psRunQueue[thread->GetAbsolutePriority()]->Enqueue(thread);
-									break;
-								}
-								else
-								{
-									if (!thread->waitAll)
-									{
-										thread->objectWaits.clear();
-										thread->state = SLEEP;
-										psRunQueue[thread->GetAbsolutePriority()]->Enqueue(thread);
-										break;
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
 
 	if (psHasFirstTaskRun && (psCurrentThread->state == SLEEP || psCurrentThread->state == RUN) && --psQuantum > 0)
 		return stack;
@@ -204,13 +164,14 @@ void Kernel::PsAddThreadWaitForObject(Object* obj)
 	Ps::Yield();
 }
 
-void Ps::RemoveThreadWaitForObject(Object* obj)
+bool Kernel::ObRemoveThreadWaitForObject(Object* obj)
 {
 	static TreeIterator* processes = new TreeIterator(Ob::Open("/System/Processes"));
 	static TreeIterator* threads = new TreeIterator(0);
 	Process* p;
 	Thread* t;
 	Object* wait;
+	bool removed = false;
 
 	processes->Reset();
 	while (p = (Process*)processes->GetNextChild())
@@ -226,19 +187,13 @@ void Ps::RemoveThreadWaitForObject(Object* obj)
 					if (wait == obj)
 					{
 						t->objectWaits.erase(itr);
-						if (t->objectWaits.empty())
+						if (t->objectWaits.empty() || t->timeout == obj || !t->waitAll)
 						{
+							t->objectWaits.clear();
 							t->state = SLEEP;
+							t->waited = obj;
+							removed = true;
 							psRunQueue[t->GetAbsolutePriority()]->Enqueue(t);
-						}
-						else
-						{
-							if (!t->waitAll)
-							{
-								t->objectWaits.clear();
-								t->state = SLEEP;
-								psRunQueue[t->GetAbsolutePriority()]->Enqueue(t);
-							}
 						}
 						break;
 					}
@@ -246,20 +201,40 @@ void Ps::RemoveThreadWaitForObject(Object* obj)
 			}
 		}
 	}
+	return removed;
 }
 
-void Kernel::ObWaitForMultipleObjects(Object** objs, bool waitAll, int timeout)
+int Kernel::ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll, int timeout)
 {
 	Thread* thread = Ps::GetCurrentThread();
-	int i=0;
-	while (objs[i])
-		thread->objectWaits.push_back(objs[i++]);
+	if (timeout == 0)
+	{
+		for (int i=0; i<num; i++)
+		{
+			if (objs[i]->wait)
+				return i;
+		}
+		return NO_WAITS;
+	}
 
-	if (timeout)
+	Timer* timer;
+	bool waits = false;
+	for (int i=0; i<num; i++)
+	{
+		if (objs[i]->wait)
+		{
+			thread->objectWaits.push_back(objs[i]);
+			waits = true;
+		}
+	}
+	if (!waits)
+		return NO_WAITS;
+
+	thread->waitAll = waitAll;
+	if (timeout != -1)
 	{
 		char name[64];
 		char buf[32];
-		Timer* timer;
 		RtlCopyString(name, "/System/Timers/Thread ", 64);
 		Runtime::ToString(thread->GetID(), buf);
 		RtlConcatenateString(name, buf, 64);
@@ -269,10 +244,20 @@ void Kernel::ObWaitForMultipleObjects(Object** objs, bool waitAll, int timeout)
 		else
 			timer->SetTime(timeout);
 		thread->objectWaits.push_back(timer);
+		thread->timeout = timer;
 	}
 
-	thread->waitAll = waitAll;
 	thread->state = Ps::WAIT;
 	psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);
 	Ps::Yield();
+	thread->waitAll = true;
+	thread->timeout = 0;
+	if (timeout != -1 && thread->waited == timer)
+		return WAIT_TIMED_OUT;
+	for (int i=0; i<num; i++)
+	{
+		if (objs[i] == thread->waited)
+			return i;
+	}
+	return NO_WAITS;
 }

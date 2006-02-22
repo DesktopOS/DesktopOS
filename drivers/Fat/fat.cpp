@@ -42,6 +42,7 @@ extern "C" void AddDevice()
 {
 	Device* dev = new Device("/Floppy Disk", drv);
 	dev->query = dev;
+	dev->canHaveChildren = true;
 
 	dev->extra = new FatInfo;
 	info = (FatInfo*)(dev->extra);
@@ -178,6 +179,7 @@ Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer,
 							file->SetName(buf2);
 						}
 						file->size = size;
+						file->canHaveChildren = false;
 						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 						file->query = device;
 						delete buf;
@@ -377,6 +379,7 @@ outOfLoop:
 							Object* file = new Object();
 							file->SetName(lfn);
 							file->size = size;
+							file->canHaveChildren = false;
 							file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							file->query = device;
 							delete temp;
@@ -425,6 +428,7 @@ outOfLoop:
 							Object* file = new Object();
 							file->SetName(buf2);
 							file->size = size;
+							file->canHaveChildren = false;
 							file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							file->query = device;
 							delete temp;

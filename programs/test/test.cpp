@@ -14,9 +14,13 @@ using namespace Desktop;
 int main()
 {
 	Object* c = Open("/System/Devices/Console");
-	Timer* t1 = new Timer("/System/Timers/1", 1000);
-	Timer* t2 = new Timer("/System/Timers/2", 5000);
+	Timer* t1 = new Timer("/System/Timers/1", 2000, false);
+	Timer* t2 = new Timer("/System/Timers/2", 8000, false);
+	Object* objects[2];
+	objects[0] = t1;
+	objects[1] = t2;
 	c->Write("Test\n");
-	//WaitForMultipleObjects({t1, t2, 0}, false, 0);
+	int response = WaitForMultipleObjects(2, objects, false);
+	Debug("Response", response);
 	c->Write("Done waiting\n\n");
 }

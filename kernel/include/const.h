@@ -25,7 +25,10 @@ namespace Kernel
 		OBJECT_IN_USE = 9,
 		READ_ERROR = 10,
 		WRITE_ERROR = 11,
-		OUT_OF_RANGE = 12
+		OUT_OF_RANGE = 12,
+		NOT_A_DIRECTORY = 13,
+		WAIT_TIMED_OUT = -1,
+		NO_WAITS = -2
 	};
 	
 	enum AttributeType
@@ -145,7 +148,9 @@ namespace Kernel
 	{
 		KEYBOARD_GET_CHARACTER = 1,
 		KEYBOARD_SET_LIGHTS = 2,
-		KEYBOARD_GET_LIGHTS = 3
+		KEYBOARD_GET_LIGHTS = 3,
+		KEYBOARD_ECHO_INPUT = 4,
+		KEYBOARD_WAIT_FOR_ENTER = 5
 	};
 
 	enum ParallelControl

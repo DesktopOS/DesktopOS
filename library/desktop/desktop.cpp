@@ -138,9 +138,7 @@ Status Desktop::ChangeDirectory(char* path)
 	param[0] = (unsigned)path;
 	SYSCALL(OB_CHANGEDIRECTORY);
 	if (!retval)
-		return FILE_NOT_FOUND;
-	else
-		return OK;
+		return GetError();
 }
 
 void* Desktop::ResolveSymbol(char* name)
@@ -184,8 +182,17 @@ char* Desktop::ToUppercase(char* dest, const char* src)
 	return dest;
 }
 
-void Desktop::WaitForMultipleObjects(Object** objs, bool waitAll, int timeout)
+int Desktop::WaitForMultipleObjects(int num, Object* objs[], bool waitAll, int timeout)
 {
+	unsigned objectHandles[num];
+	for (int i = 0; i < num; i++)
+		objectHandles[i] = objs[i]->handle;
+	param[0] = num;
+	param[1] = (unsigned)objectHandles;
+	param[2] = waitAll;
+	param[3] = timeout;
+	SYSCALL(OB_WAITFORMULTIPLEOBJECTS);
+	return retval;
 }
 
 void Desktop::Yield()

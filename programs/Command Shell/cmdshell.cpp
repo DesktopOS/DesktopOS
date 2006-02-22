@@ -29,8 +29,11 @@ int main()
 		k->Read(buf);
 		if (buf[0] == 'c' && buf[1] == 'd' && buf[2] == ' ')
 		{
-			if (ChangeDirectory(buf+3) == FILE_NOT_FOUND)
+			Status err = ChangeDirectory(buf+3);
+			if (err == FILE_NOT_FOUND)
 				c->Write("The specified directory could not be found.\n\n");
+			if (err == NOT_A_DIRECTORY)
+				c->Write("Not a directory\n\n");
 		}
 		else if (CompareString("clear", buf))
 		{
@@ -97,17 +100,19 @@ int main()
 			args[x] = 0;
 
 			ConcatenateString(buf2, args[0], 1024);
+			Object* p;
 			if (!args[1])
-				Object* p = new Process(buf2, 0, wait);
+				p = new Process(buf2, 0, wait);
 			else
 			{
 				for (int y=0; y<x; y++)
 					args[y] = args[y+1];
-				Object* p = new Process(buf2, args, wait);
+				p = new Process(buf2, args, wait);
 			}
 			
 			if (GetError() != OK)
 				c->Write("The specified program could not be found.\n\n");
+			p->Close();
 			delete arg1;
 		}
 	}

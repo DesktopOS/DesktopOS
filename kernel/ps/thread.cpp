@@ -22,11 +22,15 @@ Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority pri
 {
 	type = THREAD;
 	start = address;
+	canHaveChildren = false;
 	this->userAddress = userAddress;
 	kernelStack = 0;
+	kernelStackTop = 8192;
 	stack = 0;
 	this->priority = priority;
 	time = 0;
+	waitAll = true;
+	timeout = 0;
 	RtlCopyString(name, "/System/Processes/", 1024);
 	if (!ps)
 		ps = GetCurrentProcess();
@@ -69,6 +73,11 @@ Status Thread::Create()
 	return OK;
 }
 
+Thread::~Thread()
+{
+	Memory::Free((void*)(kernelStackTop - 8192));
+}
+
 Status Thread::Delete()
 {
 	Status err = Object::Delete();
@@ -77,10 +86,7 @@ Status Thread::Delete()
 		if (state != TERMINATE)
 			return OBJECT_IN_USE;
 		else
-		{
-			Memory::Free((void*)(kernelStackTop - 8192));
 			return OK;
-		}
 	}
 	else
 		return err;
@@ -135,7 +141,7 @@ Status Thread::Resume()
 
 void Thread::Terminate()
 {
-	RemoveThreadWaitForObject(this);
+	ObRemoveThreadWaitForObject(this);
 	state = TERMINATE;
 	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
 	if (Ps::GetCurrentThread() == this)

@@ -69,6 +69,7 @@ typedef struct
 	bool num;
 	bool scrl;
 	bool shift;
+	bool wait, echo;
 } KeyboardInfo;
 
 Device* console;
@@ -86,6 +87,9 @@ extern "C" int ScancodeToChar(unsigned code);
 Status GetLights(bool* num, bool* caps, bool* scrl);
 extern "C" Status SetLights(bool num, bool caps, bool scrl);
 extern "C" Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
+
+Status WaitForEnter(bool wait);
+Status EchoInput(bool echo);
 
 
 extern "C" void InitializeDriver(Driver* driver)
@@ -107,6 +111,8 @@ extern "C" void AddDevice()
 	info->num = false;
 	info->scrl = false;
 	info->shift = false;
+	info->wait = true;
+	info->echo = true;
 	
 	while (ReadPort() != -1);
 	if (WritePortAndWait(0xF5) != 0)
@@ -131,7 +137,7 @@ void KeyboardInterruptHandler()
 	if (scancode)
 	{
 		info->queue->Enqueue(new GenericItem(scancode));
-		Ps::RemoveThreadWaitForObject(dev);
+		ObRemoveThreadWaitForObject(dev);
 	}
 }
 
@@ -163,15 +169,22 @@ extern "C" Status Read(Object* device, unsigned char* buffer, int start, int len
 			continue;
 		key = keyItem->value;
 		delete keyItem;
+		if (!info->wait)
+		{
+			buffer[0] = key;
+			return OK;
+		}
 		if (key > 31 && key < 127)
 		{
 			buffer[i++] = key;
-			console->Control(CONSOLE_WRITE_CHARACTER, key);
+			if (info->echo)
+				console->Control(CONSOLE_WRITE_CHARACTER, key);
 		}
 		if (key == '\n')
 		{
 			buffer[i] = 0;
-			console->Write("\n");
+			if (info->echo)
+				console->Write("\n");
 			return OK;
 		}
 		if (key == 8)
@@ -179,7 +192,8 @@ extern "C" Status Read(Object* device, unsigned char* buffer, int start, int len
 			if (i > 0)
 			{
 				i--;
-				console->Control(CONSOLE_WRITE_CHARACTER, 8);
+				if (info->echo)
+					console->Control(CONSOLE_WRITE_CHARACTER, 8);
 			}
 		}
 	}
@@ -353,6 +367,18 @@ Status SetLights(bool num, bool caps, bool scrl)
 	return OK;
 }
 
+Status WaitForEnter(bool wait)
+{
+	info->wait = wait;
+	return OK;
+}
+
+Status EchoInput(bool echo)
+{
+	info->echo = echo;
+	return OK;
+}
+
 Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
 	switch (code)
@@ -363,6 +389,10 @@ Status Control(Object* device, int code, unsigned param1, unsigned param2, unsig
 		return SetLights(param1, param2, param3);
 	case KEYBOARD_GET_LIGHTS:
 		return GetLights((bool*)param1, (bool*)param2, (bool*)param3);
+	case KEYBOARD_ECHO_INPUT:
+		return EchoInput(param1);
+	case KEYBOARD_WAIT_FOR_ENTER:
+		return WaitForEnter(param1);
 	default:
 		return NOT_IMPLEMENTED;
 	}

@@ -198,7 +198,7 @@ Object* Ob::Open(char* pth, bool wait)
 		{
 			//if (obj->deleteInProgress)
 			//	return 0;
-			//obj->refs++;
+			obj->refs++;
 			if (wait)
 				obj->Wait();
 			delete buf;
@@ -210,10 +210,10 @@ Object* Ob::Open(char* pth, bool wait)
 	}
 	if (dir = ParsePath(path, buf, true))
 	{
-		obj = dir->Query(buf);
+		if (obj = dir->Query(buf))
+			obj->refs++;
 		//if (obj->deleteInProgress)
 		//	return 0;
-		//obj->refs++;
 		if (obj && wait)
 			obj->Wait();
 		delete buf;
@@ -338,43 +338,25 @@ Object* Ob::ChangeDirectory(char* path)
 	Object* obj = Open(path, false);
 	if (obj)
 	{
+		if (!obj->canHaveChildren)
+		{
+			Ps::SetError(NOT_A_DIRECTORY);
+			return 0;
+		}
+		Ps::SetError(OK);
 		GetFullPath(path, Ps::GetCurrentProcess()->currentDir);
 		return obj;
 	}
 	else
+	{
+		Ps::SetError(FILE_NOT_FOUND);
 		return 0;
+	}
 }
 
 void Object::GetName(char* name)
 {
 	RtlCopyString(name, this->name, 256);
-}
-
-Status Object::Create()
-{
-	char buf[1024];
-	Object* dir;
-
-	if (obNextId == 0 && Runtime::CompareString(name, "/"))
-	{
-		RtlCopyString(name, "/", 256);
-		id = obNextId++;
-		return OK;
-	}
-	else
-	{
-		if (dir = ParsePath(name, buf))
-		{
-			if (!Search(buf, dir))
-			{
-				dir->AddChild(this);
-				RtlCopyString(name, buf, 1024);
-				id = obNextId++;
-				return OK;
-			}
-		}
-	}
-	return OK;
 }
 
 Status Object::SetName(char* path)
@@ -397,7 +379,7 @@ Status Ob::Delete(char* name)
 		return DIRECTORY_NOT_EMPTY;
 	/*if (obj->deleteInProgress)
 		return OK;
-	if (obj->refs > 1)
+	if (obj->refs >= 1)
 	{
 		obj->deleteInProgress = true;
 		return OK;
@@ -582,4 +564,12 @@ Status Ob::Wait(unsigned handle)
 	Object* o = GetObjectFromHandle(handle);
 	if (o)
 		return o->Wait();
+}
+
+int Kernel::ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll, int timeout)
+{
+	Object* objects[num];
+	for (int i=0; i<num; i++)
+		objects[i] = GetObjectFromHandle(objs[i]);
+	return ObWaitForMultipleObjects(num, objects, waitAll, timeout);
 }

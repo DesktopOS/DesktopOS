@@ -11,18 +11,22 @@
 #include <algorithm>
 #include <list>
 using namespace Kernel;
+using namespace std;
 using namespace Kernel::Ps;
 
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
 
 Process::Process(char* path, char** args, bool wait, Priority priority)
+: Object()
 {
 	type = PROCESS;
+	persistent = false;
 	threads = new TreeIterator(this);
 	system = false;
 	elfInfo = 0;
 	memoryInUse = 0;
+	imageContent = 0;
 	this->priority = priority;
 	time = 0;
 	unsigned length = Runtime::StringLength(path) + 1;
@@ -48,9 +52,6 @@ Process::Process(char* path, char** args, bool wait, Priority priority)
 	{
 		char** arg = new char*[2];
 		arg[0] = arg0;
-		//Debug(arg[0]);
-		//Debug("arg", (unsigned)arg);
-		//Debug("arg[]", (unsigned)arg[0]);
 		arg[1] = 0;
 		this->args = arg;
 	}
@@ -109,14 +110,18 @@ Status Process::Create()
 	return OK;
 }
 
+Process::~Process()
+{
+	delete threads;
+	delete elfInfo;
+	delete imageContent;
+}
+
 Status Process::Delete()
 {
 	Status err = Object::Delete();
 	if (err == OK)
-	{
-		delete threads;
 		return OK;
-	}
 	else
 		return err;
 }
@@ -126,7 +131,6 @@ int Process::GetArguments(char* arg[])
 	int i = 0;
 	while (args[i])
 		i++;
-	//Debug(args[0]);
 	arg = args;
 	return i;
 }
@@ -181,7 +185,7 @@ Status Process::Terminate()
 	Io::DisableInterrupts();
 	threads->Reset();
 	Thread* t;
-	RemoveThreadWaitForObject(this);
+	ObRemoveThreadWaitForObject(this);
 	while (t = (Thread*)threads->GetNextChild())
 	{
 		t->state == TERMINATE;
@@ -191,6 +195,14 @@ Status Process::Terminate()
 	}
 	
 	Delete();
+	
+	list<ObjectHandle*>::iterator itr;
+	for (itr = handles.begin(); itr != handles.end(); ++itr)
+	{
+		(*itr)->object->Close();
+		delete *itr;
+	}
+
 	Io::EnableInterrupts();
 	if (GetCurrentProcess() == this)
 		Yield();

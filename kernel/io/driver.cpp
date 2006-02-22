@@ -25,6 +25,7 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 	unsigned char* img;
 	unsigned base;
 	unsigned driverSize;
+	canHaveChildren = false;
 	char* driverName = new char[256];
 
 	if (start)

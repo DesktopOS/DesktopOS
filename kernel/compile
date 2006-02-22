@@ -45,7 +45,7 @@ done
 
 cd test
 gcc -m32 *.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o test -fno-threadsafe-statics
-strip test
+#strip test
 cp test ../../floppy/Desktop/
 cd ..
 

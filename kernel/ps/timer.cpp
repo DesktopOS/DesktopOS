@@ -16,6 +16,7 @@ Timer::Timer(char* name, unsigned time, bool wait)
 : Object(name)
 {
 	type = TIMER;
+	canHaveChildren = false;
 	this->time = time / 10;
 	if (time)
 		this->wait = true;
@@ -34,7 +35,10 @@ void Timer::DecrementTimeRemaining()
 	if (time > 0)
 		time--;
 	if (!time)
+	{
 		wait = false;
+		ObRemoveThreadWaitForObject(this);
+	}
 }
 
 unsigned Timer::GetTimeRemainingFromHandle(unsigned handle)
