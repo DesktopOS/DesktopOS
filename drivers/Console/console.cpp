@@ -20,12 +20,14 @@ extern "C" Status Read(Object* device, unsigned char* buffer, int start, int len
 extern "C" Status Write(Object* device, const char* text, int start);
 extern "C" Status WriteAtPosition(char* text, int x, int y);
 extern "C" Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
+Status HandleControlCharacters(bool handle);
 
 typedef struct
 {
 	int x, y;
 	unsigned short* frameBuffer;
 	Color defaultColor, defaultBackColor;
+	bool handleControl;
 } ConsoleInfo;
 
 Driver* driver;
@@ -45,6 +47,7 @@ void AddDevice()
 	info = (ConsoleInfo*)(console->extra);
 	info->x = 0;
 	info->y = 0;
+	info->handleControl = true;
 	info->frameBuffer = (unsigned short*)0xC00B8000;
 	info->defaultColor = White;
 	info->defaultBackColor = (Color)(Black << 4);
@@ -82,35 +85,44 @@ void WriteChar(char chr)
 	unsigned short* pChar;
 	
 	pChar = info->frameBuffer + (info->y * 80 + info->x);
-	switch (chr)
+	if (info->handleControl)
 	{
-		case '\n':
-			info->x = 0;
-			info->y++;
-			break;
-		case '\r':
-			info->x = 0;
-			break;
-		case 8:
-			if (info->x == 0)
-			{
-				if (info->y > 0)
+		switch (chr)
+		{
+			case '\n':
+				info->x = 0;
+				info->y++;
+				break;
+			case '\r':
+				info->x = 0;
+				break;
+			case 8:
+				if (info->x == 0)
 				{
-					info->y--;
-					info->x = 79;
+					if (info->y > 0)
+					{
+						info->y--;
+						info->x = 79;
+						*(pChar-1) = ((unsigned char)' ' | info->defaultColor | info->defaultBackColor);
+					}
+				}
+				else
+				{
+					info->x--;
 					*(pChar-1) = ((unsigned char)' ' | info->defaultColor | info->defaultBackColor);
 				}
-			}
-			else
-			{
-				info->x--;
-				*(pChar-1) = ((unsigned char)' ' | info->defaultColor | info->defaultBackColor);
-			}
-			break;
-		default:
-			info->x++;
-			*pChar = ((unsigned char)chr | info->defaultColor | info->defaultBackColor);
+				break;
+			default:
+				info->x++;
+				*pChar = ((unsigned char)chr | info->defaultColor | info->defaultBackColor);
+		}
 	}
+	else
+	{
+		info->x++;
+		*pChar = ((unsigned char)chr | info->defaultColor | info->defaultBackColor);
+	}
+
 	if (info->x > 79)
 	{
 		info->x = 0;
@@ -194,6 +206,12 @@ Status WriteAtPosition(char* text, int x, int y)
 	}
 }
 
+Status HandleControlCharacters(bool handle)
+{
+	info->handleControl = handle;
+	return OK;
+}
+
 Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
 	switch (code)
@@ -210,6 +228,8 @@ Status Control(Object* device, int code, unsigned param1, unsigned param2, unsig
 	case CONSOLE_WRITE_CHARACTER:
 		WriteChar(param1);
 		return OK;
+	case CONSOLE_HANDLE_CONTROL_CHARACTERS:
+		return HandleControlCharacters(param1);
 	default:
 		return NOT_IMPLEMENTED;
 	}

@@ -188,10 +188,11 @@ Status Process::Terminate()
 	ObRemoveThreadWaitForObject(this);
 	while (t = (Thread*)threads->GetNextChild())
 	{
+		ObRemoveThreadWaitForObject(t);
 		t->state == TERMINATE;
 		psRunQueue[t->GetAbsolutePriority()]->FindAndDequeue(t);
 		t->Delete();
-		delete t;
+		//delete t;
 	}
 	
 	Delete();

@@ -75,7 +75,7 @@ Status Thread::Create()
 
 Thread::~Thread()
 {
-	Memory::Free((void*)(kernelStackTop - 8192));
+	//Memory::Free((void*)(kernelStackTop - 8192));
 }
 
 Status Thread::Delete()
