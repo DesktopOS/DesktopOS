@@ -161,13 +161,13 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 				init(this);
 			}
 			if (Runtime::CompareString("Control", elfInfo->string + sym->name))
-				control = (Status(*)(Object*, int, unsigned, unsigned, unsigned, unsigned))(base + sym->value);
+				control = (Status(*)(void*, int, unsigned, unsigned, unsigned, unsigned))(base + sym->value);
 			if (Runtime::CompareString("Query", elfInfo->string + sym->name))
-				query = (Object*(*)(Object*, void*, QueryType, unsigned char*, int, int))(base + sym->value);
+				query = (Object*(*)(void*, void*, QueryType, unsigned char*, int, int))(base + sym->value);
 			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
-				read = (Status(*)(Object*, unsigned char*, int, int))(base + sym->value);
+				read = (Status(*)(void*, unsigned char*, int, int))(base + sym->value);
 			if (Runtime::CompareString("Write", elfInfo->string + sym->name))
-				write = (Status(*)(Object*, const char*, int, int))(base + sym->value);
+				write = (Status(*)(void*, const char*, int, int))(base + sym->value);
 		}
 	}
 

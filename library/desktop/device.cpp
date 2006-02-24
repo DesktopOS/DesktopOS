@@ -18,6 +18,14 @@ Device::Device(unsigned handle)
 {
 }
 
+void Device::Attach(Device* filter, AttachPosition position)
+{
+	param[0] = handle;
+	param[1] = filter->handle;
+	param[2] = position;
+	SYSCALL(DEVICE_ATTACH);
+}
+
 Status Device::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
 	param[0] = handle;

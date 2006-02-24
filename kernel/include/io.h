@@ -12,6 +12,7 @@
 
 #include <ob.h>
 #include <rtl.h>
+#include <list>
 
 extern "C" void defaultIsr();
 
@@ -43,28 +44,43 @@ namespace Kernel
 	public:
 		Driver(char* name, unsigned start=0, unsigned size=0);
 
-		Status (*control)(Object*, int, unsigned, unsigned, unsigned, unsigned);
-		Status (*read)(Object*, unsigned char* buffer, int start, int length);
-		Object* (*query)(Object*, void*, QueryType, unsigned char*, int, int);
-		Status (*write)(Object*, const char*, int start, int length);
+		Status (*control)(void*, int, unsigned, unsigned, unsigned, unsigned);
+		Status (*read)(void*, unsigned char* buffer, int start, int length);
+		Object* (*query)(void*, void*, QueryType, unsigned char*, int, int);
+		Status (*write)(void*, const char*, int start, int length);
 	};
 
 	class Device : public Object
 	{
 	public:
 		Device(char* name, Driver* driver);
+		void Attach(Device* filter, AttachPosition position = ATTACH_TOP);
 		Status Control(int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 		Object* Query(void* object, QueryType type=QUERY_OPEN, unsigned char* buffer=0, int start=0, int length=-1);
 		Status Read(unsigned char* buffer, int start=0, int length=-1);
 		Status Write(const char* text, int start=0, int length=-1);
 
 		Driver* driver;
+		std::list<Device*> stack;
 	};
+
+	typedef struct
+	{
+		Device* device;
+		Device* mainDevice;
+		std::list<Device*>::iterator currentDevice;
+	} IoRequest;
 
 	enum Ring
 	{
 		Ring0 = 0x8E00, Ring3 = 0xEE00, NotPresent = 0xE00
 	};
+
+	void IoAttachDeviceByHandle(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
+	Status IoControlNextDevice(IoRequest* ioreq, int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
+	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type=QUERY_OPEN, unsigned char* buffer=0, int start=0, int length=-1);
+	Status IoReadNextDevice(IoRequest* ioreq, unsigned char* buffer, int start=0, int length=-1);
+	Status IoWriteNextDevice(IoRequest* ioreq, const char* text, int start=0, int length=-1);
 
 	namespace Io
 	{

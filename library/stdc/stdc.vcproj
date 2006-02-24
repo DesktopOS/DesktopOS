@@ -182,6 +182,14 @@
 				>
 			</File>
 			<File
+				RelativePath=".\init.cpp"
+				>
+			</File>
+			<File
+				RelativePath=".\stdio.cpp"
+				>
+			</File>
+			<File
 				RelativePath=".\string.cpp"
 				>
 			</File>
@@ -197,6 +205,10 @@
 			</File>
 			<File
 				RelativePath="..\includes\errno.h"
+				>
+			</File>
+			<File
+				RelativePath="..\includes\stdio.h"
 				>
 			</File>
 			<File

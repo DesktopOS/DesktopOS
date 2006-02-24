@@ -11,11 +11,10 @@
 using namespace Kernel;
 
 extern "C" void AddDevice();
-extern "C" Status Read(Object* device, unsigned char* buffer, int start, int length);
-extern "C" Status Write(Object* device, char* text, int start);
+extern "C" Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length);
+extern "C" Status Write(IoRequest* ioreq, char* text, int start);
 
 Driver* driver;
-
 
 extern "C" void InitializeDriver(Driver* drv)
 {
@@ -29,13 +28,15 @@ void AddDevice()
 	null->size = 1;
 }
 
-Status Read(Object* device, unsigned char* buffer, int start, int length)
+Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length)
 {
+	IoReadNextDevice(ioreq, buffer, start, length);
 	buffer[0] = 0;
 	return OK;
 }
 
-Status Write(Object* device, char* text, int start)
+Status Write(IoRequest* ioreq, char* text, int start)
 {
+	IoWriteNextDevice(ioreq, text, start);
 	return OK;
 }

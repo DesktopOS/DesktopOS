@@ -77,6 +77,8 @@ Status Object::Close()
 
 Status Object::Create()
 {
+	if (!name[0])
+		return OK;
 	char buf[1024];
 	Object* dir;
 

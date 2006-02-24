@@ -139,6 +139,7 @@ Status Desktop::ChangeDirectory(char* path)
 	SYSCALL(OB_CHANGEDIRECTORY);
 	if (!retval)
 		return GetError();
+	return OK;
 }
 
 void* Desktop::ResolveSymbol(char* name)

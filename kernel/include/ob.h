@@ -21,8 +21,6 @@ namespace Kernel
 	public:
 		Attribute(char* name, void* data, AttributeType type=STRING, unsigned size=0);
 		Attribute(char* name);
-		//Attribute() {}
-		//Attribute(const Attribute& ra);
 		~Attribute();
 		bool operator==(const char* rcp);
 	
@@ -94,6 +92,8 @@ namespace Kernel
 	{
 		char name[256];
 		ObjectType type;
+		int size;
+		bool isDirectory;
 	} ObjectInfo;
 
 	bool ObRemoveThreadWaitForObject(Object* obj);

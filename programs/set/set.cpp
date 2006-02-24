@@ -18,8 +18,6 @@ int main(int argc, char* argv[])
 	Object* obj;
 	AttributeType type;
 	int intAttrib;
-	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
-	ChangeDirectory(buf);	
 
 	if (argc < 3)
 		c->Write("Usage: set filename:attribute value\n\n");

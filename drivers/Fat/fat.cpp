@@ -26,7 +26,7 @@ extern "C"
 	void AddDevice();
 	int GetNextCluster(int);
 	int ClusterToSector(unsigned short);
-	Object* Query(Object* device, void* object, QueryType type, unsigned char* buffer, int start, int length);
+	Object* Query(IoRequest* ioreq, void* object, QueryType type, unsigned char* buffer, int start, int length);
 	void FilenameToDOS(char*, char*);
 	int SectorToCluster(unsigned short);
 }
@@ -61,8 +61,9 @@ extern "C" void AddDevice()
 	dev->SetAttribute("$CLUSTER", (void*)SectorToCluster(info->FirstRootDirSecNum), INTEGER);
 }
 
-Object* Query(Object* device, void* path, QueryType type, unsigned char* buffer, int start, int length)
+Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigned char* buffer, int start, int length)
 {
+	Device* device = ioreq->device;
 	if (type == QUERY_READ)
 	{
 		int clus;

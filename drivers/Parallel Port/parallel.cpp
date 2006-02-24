@@ -13,7 +13,7 @@ using namespace Kernel;
 extern "C" void AddDevice();
 extern "C" Status ReadBits();
 extern "C" Status WriteBits(unsigned bits);
-extern "C" Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
+extern "C" Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
 
 Driver* driver;
 
@@ -43,8 +43,9 @@ Status WriteBits(unsigned bits)
 	return OK;
 }
 
-Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
+	IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
 	switch (code)
 	{
 	case PARALLEL_READ_BITS:

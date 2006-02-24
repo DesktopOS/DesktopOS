@@ -86,7 +86,7 @@ extern "C" int WritePortAndWait(unsigned val);
 extern "C" int ScancodeToChar(unsigned code);
 Status GetLights(bool* num, bool* caps, bool* scrl);
 extern "C" Status SetLights(bool num, bool caps, bool scrl);
-extern "C" Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
+extern "C" Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
 
 Status WaitForEnter(bool wait);
 Status EchoInput(bool echo);
@@ -154,8 +154,9 @@ Status GetCharacter()
 	return (Status)key;
 }
 
-extern "C" Status Read(Object* device, unsigned char* buffer, int start, int length)
+extern "C" Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length)
 {
+	IoReadNextDevice(ioreq, buffer, start, length);
 	char key;
 	GenericItem* keyItem;
 	int i=0;
@@ -379,8 +380,9 @@ Status EchoInput(bool echo)
 	return OK;
 }
 
-Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
+	IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
 	switch (code)
 	{
 	case KEYBOARD_GET_CHARACTER:

@@ -16,10 +16,10 @@ extern "C" void WriteChar(char chr);
 extern "C" void ClearScreen();
 extern "C" Status SetBackgroundColor(Color backColor);
 extern "C" Status SetColor(Color color);
-extern "C" Status Read(Object* device, unsigned char* buffer, int start, int length);
-extern "C" Status Write(Object* device, const char* text, int start);
+extern "C" Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length);
+extern "C" Status Write(IoRequest* ioreq, const char* text, int start);
 extern "C" Status WriteAtPosition(char* text, int x, int y);
-extern "C" Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
+extern "C" Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
 Status HandleControlCharacters(bool handle);
 
 typedef struct
@@ -32,7 +32,6 @@ typedef struct
 
 Driver* driver;
 ConsoleInfo* info;
-
 
 extern "C" void InitializeDriver(Driver* drv)
 {
@@ -55,8 +54,9 @@ void AddDevice()
 	ClearScreen();
 }
 
-Status Read(Object* device, unsigned char* buffer, int start, int length)
+Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length)
 {
+	IoReadNextDevice(ioreq, buffer, start, length);
 	if (start > 2000)
 		return OUT_OF_RANGE;
 	if (length <= -1 || (start + length > 2000))
@@ -161,15 +161,20 @@ Status SetColor(Color color)
 	return OK;
 }
 
-Status Write(Object* device, const char* text, int start)
+Status Write(IoRequest* ioreq, const char* text, int start)
 {
 	for (int i = 0; ; i++)
 	{
 		if (text[i])
 			WriteChar(text[i]);
 		else
+		{
+			IoWriteNextDevice(ioreq, text, start);
 			return OK;
+		}
 	}
+	IoWriteNextDevice(ioreq, text, start);
+	return OK;
 }
 
 Status WriteAtPosition(char* text, int x, int y)
@@ -212,8 +217,9 @@ Status HandleControlCharacters(bool handle)
 	return OK;
 }
 
-Status Control(Object* device, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
+	IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
 	switch (code)
 	{
 	case CONSOLE_SET_COLOR:

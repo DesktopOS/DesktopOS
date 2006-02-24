@@ -16,8 +16,6 @@ int main(int argc, char* argv[])
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
 	char buf[256];
-	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
-	ChangeDirectory(buf);
 
 	if (argc > 1)
 	{
@@ -27,7 +25,6 @@ int main(int argc, char* argv[])
 				c->Write("Directory not found\n\n");
 			else
 				ListDirectory(c);
-			ChangeDirectory(buf);
 		}
 	}
 	else
@@ -51,9 +48,27 @@ void ListDirectory(Device* c)
 		c->Write(buf);
 		c->Write("     ");
 		if (info.type == DEVICE)
-			c->Write("Device");
+			c->Write("Device               ");
+		else if (info.type == PROCESS)
+			c->Write("Process              ");
+		else if (info.type == THREAD)
+			c->Write("Thread               ");
+		else if (info.type == TIMER)
+			c->Write("Timer                ");
+		else if (info.type == EVENT)
+			c->Write("Event                ");
+		else if (info.type == DRIVER)
+			c->Write("Driver               ");
+		else if (info.isDirectory)
+			c->Write("Directory            ");
 		else
-			c->Write("Object");
+			c->Write("File                 ");
+		if (info.size >= 0)
+		{
+			ToString(info.size, buf);
+			c->Write(buf);
+			c->Write(" bytes");
+		}
 		c->Write("\n");
 	}
 	c->Write("\n");

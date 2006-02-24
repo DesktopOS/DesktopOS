@@ -15,8 +15,6 @@ int main(int argc, char* argv[])
 	Object* c = Open("/System/Devices/Console");
 	char buf[256];
 	char buf2[256];
-	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
-	ChangeDirectory(buf);	
 
 	if (argc < 2)
 		c->Write("Usage: del filename\n\n");

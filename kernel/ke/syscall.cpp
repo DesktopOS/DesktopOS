@@ -64,7 +64,8 @@ void* keSyscall[] = {
 		(void*)Ps::PulseEvent,
 		(void*)Ob::Wait,
 		(void*)KeGetUptime,								// 50
-		(void*)ObWaitForMultipleObjectsByHandle
+		(void*)ObWaitForMultipleObjectsByHandle,
+		(void*)IoAttachDeviceByHandle
 };
 
 unsigned SystemCall(int call, unsigned* param)

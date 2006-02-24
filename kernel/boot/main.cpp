@@ -49,6 +49,7 @@ int main(Multiboot* info)
 	new Object("/System/Timers");
 	new Object("/System/Processes");
 	new Object("/System/Devices");
+	new Object("/System/Devices/Layered");
 
 	// Set the timer to fire once every 10 ms. This will be used for timers, as
 	// well as for multitasking.

@@ -178,6 +178,10 @@
 			UniqueIdentifier="{4FC737F1-C7A5-4376-A066-2A32D752A2FF}"
 			>
 			<File
+				RelativePath=".\Cache\cache.cpp"
+				>
+			</File>
+			<File
 				RelativePath=".\console\console.cpp"
 				>
 			</File>
@@ -199,6 +203,10 @@
 			</File>
 			<File
 				RelativePath=".\Parallel Port\parallel.cpp"
+				>
+			</File>
+			<File
+				RelativePath=".\Test\test.cpp"
 				>
 			</File>
 		</Filter>

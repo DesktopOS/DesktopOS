@@ -16,34 +16,104 @@ Device::Device(char* name, Driver* driver)
 	type = DEVICE;
 	canHaveChildren = false;
 	this->driver = driver;
+	stack.push_front(this);
 }
 
 Status Device::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
-	if (driver->control)
-		return driver->control(this, code, param1, param2, param3, param4);
+	IoRequest ioreq;
+	ioreq.currentDevice = stack.begin();
+	ioreq.mainDevice = this;
+	
+	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
+	{
+		Device* current = *(ioreq.currentDevice);
+		if (current->driver->control)
+		{
+			ioreq.device = current;
+			return current->driver->control(&ioreq, code, param1, param2, param3, param4);
+		}
+		++(ioreq.currentDevice);
+	}
 	return NOT_IMPLEMENTED;
 }
 
 Object* Device::Query(void* object, QueryType type, unsigned char* buffer, int start, int length)
 {
-	if (driver->query)
-		return driver->query(this, object, type, buffer, start, length);
+	IoRequest ioreq;
+	ioreq.currentDevice = stack.begin();
+	ioreq.mainDevice = this;
+	
+	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
+	{
+		Device* current = *(ioreq.currentDevice);
+		if (current->driver->query)
+		{
+			ioreq.device = current;
+			return current->driver->query(&ioreq, object, type, buffer, start, length);
+		}
+		++(ioreq.currentDevice);
+	}
 	return 0;
 }
 
 Status Device::Read(unsigned char* buffer, int start, int length)
 {
-	if (driver->read)
-		return driver->read(this, buffer, start, length);
+	IoRequest ioreq;
+	ioreq.currentDevice = stack.begin();
+	ioreq.mainDevice = this;
+	
+	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
+	{
+		Device* current = *(ioreq.currentDevice);
+		if (current->driver->read)
+		{
+			ioreq.device = current;
+			return current->driver->read(&ioreq, buffer, start, length);
+		}
+		++(ioreq.currentDevice);
+	}
 	return NOT_IMPLEMENTED;
 }
 
 Status Device::Write(const char* text, int start, int length)
 {
-	if (driver->write)
-		return driver->write(this, text, start, length);
+	IoRequest ioreq;
+	ioreq.currentDevice = stack.begin();
+	ioreq.mainDevice = this;
+	
+	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
+	{
+		Device* current = *(ioreq.currentDevice);
+		if (current->driver->write)
+		{
+			ioreq.device = current;
+			return current->driver->write(&ioreq, text, start, length);
+		}
+		++(ioreq.currentDevice);
+	}
 	return NOT_IMPLEMENTED;
+}
+
+void Device::Attach(Device* filter, AttachPosition position)
+{
+	if (position == ATTACH_BOTTOM)
+		stack.push_back(filter);
+	else
+		stack.push_front(filter);
+}
+
+void Kernel::IoAttachDeviceByHandle(unsigned attachToHandle, unsigned filterHandle, AttachPosition position)
+{
+	Device* attachTo = (Device*)Ob::GetObjectFromHandle(attachToHandle);
+	Device* filter = (Device*)Ob::GetObjectFromHandle(filterHandle);
+	if (!attachTo || attachTo->type != DEVICE || !filter || filter->type != DEVICE)
+		return;
+
+	if (position == ATTACH_BOTTOM)
+		attachTo->stack.push_back(filter);
+	else
+		attachTo->stack.push_front(filter);
 }
 
 Status Io::Control(unsigned handle, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
@@ -53,4 +123,96 @@ Status Io::Control(unsigned handle, int code, unsigned param1, unsigned param2, 
 		return device->Control(code, param1, param2, param3, param4);
 	else
 		return INVALID_HANDLE;
+}
+
+Status Kernel::IoControlNextDevice(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+{
+	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
+		Panic("Past end of device stack");
+	++(ioreq->currentDevice);
+	
+	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
+	{
+		Device* current = *(ioreq->currentDevice);
+		if (current->driver->control)
+		{
+			ioreq->device = current;
+			Status ret = current->driver->control(ioreq, code, param1, param2, param3, param4);
+			--(ioreq->currentDevice);
+			ioreq->device = *(ioreq->currentDevice);
+			return ret;
+		}
+		++(ioreq->currentDevice);
+	}
+	--(ioreq->currentDevice);
+	return NOT_IMPLEMENTED;
+}
+
+Status Kernel::IoReadNextDevice(IoRequest* ioreq, unsigned char* buffer, int start, int length)
+{
+	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
+		Panic("Past end of device stack");
+	++(ioreq->currentDevice);
+	
+	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
+	{
+		Device* current = *(ioreq->currentDevice);
+		if (current->driver->read)
+		{
+			ioreq->device = current;
+			Status ret = current->driver->read(ioreq, buffer, start, length);
+			--(ioreq->currentDevice);
+			ioreq->device = *(ioreq->currentDevice);
+			return ret;
+		}
+		++(ioreq->currentDevice);
+	}
+	--(ioreq->currentDevice);
+	return NOT_IMPLEMENTED;
+}
+
+Object* Kernel::IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, unsigned char* buffer, int start, int length)
+{
+	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
+		Panic("Past end of device stack");
+	++(ioreq->currentDevice);
+	
+	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
+	{
+		Device* current = *(ioreq->currentDevice);
+		if (current->driver->query)
+		{
+			ioreq->device = current;
+			Object* ret = current->driver->query(ioreq, object, type, buffer, start, length);
+			--(ioreq->currentDevice);
+			ioreq->device = *(ioreq->currentDevice);
+			return ret;
+		}
+		++(ioreq->currentDevice);
+	}
+	--(ioreq->currentDevice);
+	return 0;
+}
+
+Status Kernel::IoWriteNextDevice(IoRequest* ioreq, const char* text, int start, int length)
+{
+	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
+		Panic("Past end of device stack");
+	++(ioreq->currentDevice);
+	
+	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
+	{
+		Device* current = *(ioreq->currentDevice);
+		if (current->driver->write)
+		{
+			ioreq->device = current;
+			Status ret = current->driver->write(ioreq, text, start, length);
+			--(ioreq->currentDevice);
+			ioreq->device = *(ioreq->currentDevice);
+			return ret;
+		}
+		++(ioreq->currentDevice);
+	}
+	--(ioreq->currentDevice);
+	return NOT_IMPLEMENTED;
 }

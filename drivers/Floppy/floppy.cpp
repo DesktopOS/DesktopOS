@@ -23,8 +23,8 @@ extern "C"
 	void Recalibrate();
 	void FloppyTimer();
 	void FloppyDone();
-	Status Read(Object* device, unsigned char* buffer, int start, int length);
-	Status Write(Object* device, const char* text, int start, int length);
+	Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length);
+	Status Write(IoRequest* ioreq, const char* text, int start, int length);
 	bool ReadWrite(int block, unsigned char* buffer, bool read);
 	void DMAtransfer(int channel, long physaddr, int length, bool read);
 	void BlockToHTS(int block, int* head, int* track, int* sector);
@@ -218,17 +218,22 @@ void Recalibrate()
 	MotorOff();
 }
 
-Status Read(Object* device, unsigned char* buffer, int start, int length)
+Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length)
 {
+	IoReadNextDevice(ioreq, buffer, start, length);
 	if (ReadWrite(start, buffer, true))
 		return OK;
 	return READ_ERROR;
 }
 
-Status Write(Object* device, const char* text, int start, int length)
+Status Write(IoRequest* ioreq, const char* text, int start, int length)
 {
 	if (ReadWrite(start, (unsigned char*)text, false))
+	{
+		IoWriteNextDevice(ioreq, text, start);
 		return OK;
+	}
+	IoWriteNextDevice(ioreq, text, start);
 	return WRITE_ERROR;
 }
 

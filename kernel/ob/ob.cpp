@@ -56,6 +56,8 @@ bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
 		return false;
 	RtlCopyString(info->name, ob->name, 256);
 	info->type = ob->type;
+	info->size = ob->size;
+	info->isDirectory = ob->canHaveChildren;
 	return true;
 }
 

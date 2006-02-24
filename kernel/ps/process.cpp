@@ -91,7 +91,7 @@ Status Process::Create()
 		if (!file)
 			return FILE_NOT_FOUND;
 		parentProcess = GetCurrentProcess();
-		RtlCopyString(currentDir, "/Floppy Disk/Desktop", 1024);
+		RtlCopyString(currentDir, parentProcess->currentDir, 1024);
 		file->GetName(processName);
 		imageContent = (unsigned char*)Memory::Allocate(file->GetSize());
 		file->Read(imageContent);

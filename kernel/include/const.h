@@ -93,7 +93,14 @@ namespace Kernel
 		EVENT_PULSE = 48,
 		OBJECT_WAIT = 49,
 		KE_GETUPTIME = 50,
-		OB_WAITFORMULTIPLEOBJECTS = 51
+		OB_WAITFORMULTIPLEOBJECTS = 51,
+		DEVICE_ATTACH = 52
+	};
+
+	enum AttachPosition
+	{
+		ATTACH_TOP = 1,
+		ATTACH_BOTTOM = 2
 	};
 	
 	enum QueryType
@@ -133,6 +140,11 @@ namespace Kernel
 		LightMagenta = 0x0D00,
 		Yellow = 0x0E00,
 		BrightWhite = 0x0F00
+	};
+
+	enum CacheControl
+	{
+		CACHE_RESET = 10000
 	};
 
 	enum ConsoleControl

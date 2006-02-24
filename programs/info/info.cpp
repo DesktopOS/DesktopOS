@@ -17,8 +17,6 @@ int main(int argc, char* argv[])
 	char* buf2 = new char[1024];
 	char buf3[256];
 	char* oldBuf2 = buf2;
-	GetCurrentProcess()->GetParentProcess()->GetWorkingDirectory(buf);
-	ChangeDirectory(buf);	
 
 	if (argc < 2)
 		c->Write("Usage: info filename\n\n");
