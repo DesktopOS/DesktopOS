@@ -34,7 +34,7 @@ namespace Kernel
 	{
 	public:
 		Object();
-		Object(char*);
+		Object(const char*);
 		virtual ~Object();
 
 		virtual Status Close();
@@ -96,6 +96,7 @@ namespace Kernel
 		bool isDirectory;
 	} ObjectInfo;
 
+	Status ObMountByHandle(unsigned deviceHandle, const char* directory, const char* filesystem);
 	bool ObRemoveThreadWaitForObject(Object* obj);
 	int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
 	int ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll = false, int timeout = -1);
@@ -118,7 +119,7 @@ namespace Kernel
 			Object* GetObjectFromHandle(unsigned handle);
 			int GetSize(unsigned handle);
 			void Initialize();
-			Object* Open(char*, bool wait=true);
+			Object* Open(const char*, bool wait=true);
 			unsigned OpenHandle(char*, int* type, bool wait=true);
 			Object* ParsePath(char* name, char* buffer, bool query = false);
 			Status Read(unsigned handle, unsigned char* buffer, int start=0, int length=-1);

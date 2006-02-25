@@ -76,17 +76,14 @@ namespace Kernel
 			void ToString(unsigned int number, char* buffer, unsigned int radix=10, unsigned int padding=0, bool prefix=true);
 			int ToInteger(char*);
 			bool CompareString(const char* str1, const char* str2);
-			unsigned StringLength(char* str);
 			void ToUppercase(char*, char*);
 			unsigned Power(unsigned, unsigned);
 		}
 	}
 
-	extern "C"
-	{
-		bool RtlConcatenateString(char* dest, const char* src, unsigned size);
-		bool RtlCopyString(char* dest, const char* src, unsigned size);
-	}
+	int RtlStringLength(const char* str);
+	bool RtlConcatenateString(char* dest, const char* src, unsigned size);
+	bool RtlCopyString(char* dest, const char* src, unsigned size);
 }
 
 #endif

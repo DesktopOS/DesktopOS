@@ -35,6 +35,8 @@ namespace Kernel
 		unsigned end;
 	};
 
+	void* MmAllocateLowMemory(int size = 512);
+
 	namespace Memory
 	{
 		extern "C" unsigned long read_cr0();

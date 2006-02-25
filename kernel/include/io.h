@@ -19,7 +19,9 @@ extern "C" void defaultIsr();
 extern "C"
 {
 	unsigned char IoReadPort(unsigned short port);
+	unsigned short IoReadPort16(unsigned short port);
 	void IoWritePort(unsigned short port, unsigned char val);
+	void IoWritePort16(unsigned short port, unsigned short val);
 	void IoWaitPort();
 }
 
@@ -42,9 +44,10 @@ namespace Kernel
 	class Driver : public Object
 	{
 	public:
-		Driver(char* name, unsigned start=0, unsigned size=0);
+		Driver(const char* name, unsigned start=0, unsigned size=0);
 
 		Status (*control)(void*, int, unsigned, unsigned, unsigned, unsigned);
+		Status (*mount)(void*, void*, const char*);
 		Status (*read)(void*, unsigned char* buffer, int start, int length);
 		Object* (*query)(void*, void*, QueryType, unsigned char*, int, int);
 		Status (*write)(void*, const char*, int start, int length);
@@ -53,7 +56,7 @@ namespace Kernel
 	class Device : public Object
 	{
 	public:
-		Device(char* name, Driver* driver);
+		Device(const char* name, Driver* driver);
 		void Attach(Device* filter, AttachPosition position = ATTACH_TOP);
 		Status Control(int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 		Object* Query(void* object, QueryType type=QUERY_OPEN, unsigned char* buffer=0, int start=0, int length=-1);
@@ -81,6 +84,7 @@ namespace Kernel
 	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type=QUERY_OPEN, unsigned char* buffer=0, int start=0, int length=-1);
 	Status IoReadNextDevice(IoRequest* ioreq, unsigned char* buffer, int start=0, int length=-1);
 	Status IoWriteNextDevice(IoRequest* ioreq, const char* text, int start=0, int length=-1);
+	Status ObMount(Device* device, const char* directory, const char* filesystem);
 
 	namespace Io
 	{

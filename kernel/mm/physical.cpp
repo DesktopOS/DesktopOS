@@ -16,6 +16,15 @@ unsigned mmNumFreeLargePages;
 unsigned* mmFreePages[1024];
 unsigned mmNumFreePages;
 int mmPhysicalMemory;
+void* mmLowMemoryLocation;
+
+
+void* Kernel::MmAllocateLowMemory(int size)
+{
+	void* ret = mmLowMemoryLocation;
+	mmLowMemoryLocation = (void*)((unsigned)mmLowMemoryLocation + size);
+	return ret;
+}
 
 /**
  * Initializes the free physical page lists. Gets amount of physical memory
@@ -25,6 +34,7 @@ void Kernel::Memory::InitializeFreePages()
 {
 	mmNumFreeLargePages = 0;
 	mmNumFreePages = 0;
+	mmLowMemoryLocation = (void*)0xc0000600;
 	unsigned entry = 0;
 	for (int i=0; i<=mmPhysicalMemory/32; i++)
 		mmFreeLargePages[i] = 0;

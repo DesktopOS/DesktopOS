@@ -46,6 +46,7 @@ Status Thread::Create()
 	Runtime::ToString(id, num);
 	RtlCopyString(name, num, 256);
 
+	refs++;
 	kernelStack = (unsigned long)Memory::Allocate(8192, true) + 8192;
 	kernelStackTop = kernelStack;
 	state = SLEEP;
@@ -86,7 +87,10 @@ Status Thread::Delete()
 		if (state != TERMINATE)
 			return OBJECT_IN_USE;
 		else
+		{
+			Memory::Free((void*)(kernelStackTop - 8192));
 			return OK;
+		}
 	}
 	else
 		return err;
@@ -143,6 +147,7 @@ void Thread::Terminate()
 {
 	ObRemoveThreadWaitForObject(this);
 	state = TERMINATE;
+	refs--;
 	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
 	if (Ps::GetCurrentThread() == this)
 		Ps::Yield();

@@ -11,6 +11,7 @@
 #define DESKTOP_H_131F1E7
 
 #include <const.h>
+#include <driver.h>
 typedef unsigned size_t;
 #define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%edx; int $80; mov %%eax, %0":"=m"(retval):"r"(a),"r"(param):"eax","edx");
 
@@ -142,6 +143,7 @@ namespace Desktop
 	void GetFullPath(char* name, char* path);
 	unsigned GetUptime();
 	Status LoadLibrary(char* name);
+	Status Mount(Device* device, const char* directory, const char* filesystem);
 	Object* Open(char* path, bool wait=true);
 	void PadString(char* src, char* dest, unsigned padding);
 	void* ResolveSymbol(char* name);

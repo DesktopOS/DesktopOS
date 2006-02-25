@@ -246,6 +246,10 @@
 				</FileConfiguration>
 			</File>
 			<File
+				RelativePath=".\mount\mount.cpp"
+				>
+			</File>
+			<File
 				RelativePath=".\set\set.cpp"
 				>
 			</File>

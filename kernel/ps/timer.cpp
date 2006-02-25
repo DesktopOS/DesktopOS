@@ -12,7 +12,7 @@
 using namespace Kernel;
 using namespace Kernel::Ps;
 
-Timer::Timer(char* name, unsigned time, bool wait)
+Timer::Timer(const char* name, unsigned time, bool wait)
 : Object(name)
 {
 	type = TIMER;

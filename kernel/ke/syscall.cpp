@@ -65,7 +65,8 @@ void* keSyscall[] = {
 		(void*)Ob::Wait,
 		(void*)KeGetUptime,								// 50
 		(void*)ObWaitForMultipleObjectsByHandle,
-		(void*)IoAttachDeviceByHandle
+		(void*)IoAttachDeviceByHandle,
+		(void*)ObMountByHandle
 };
 
 unsigned SystemCall(int call, unsigned* param)

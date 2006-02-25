@@ -21,6 +21,28 @@ extern Queue* psRunQueue[32];
 extern bool psHasFirstTaskRun;
 
 
+Status Kernel::ObMount(Device* device, const char* directory, const char* filesystem)
+{
+	char* buf = new char[1024];
+	RtlCopyString(buf, "/System/Drivers/", 1024);
+	RtlConcatenateString(buf, filesystem, 1024);
+	Driver* fs = (Driver*)Ob::Open(buf);
+	if (!fs)
+		return FILE_NOT_FOUND;
+	if (fs->mount)
+		return fs->mount(fs, device, directory);
+	else
+		return NOT_A_FILESYSTEM;
+}
+
+Status Kernel::ObMountByHandle(unsigned deviceHandle, const char* directory, const char* filesystem)
+{
+	Device* device = (Device*)GetObjectFromHandle(deviceHandle);
+	if (!device || device->type != DEVICE)
+		return FILE_NOT_FOUND;
+	return ObMount(device, directory, filesystem);
+}
+
 /**
  * Returns full path, given a relative path.
  *
@@ -173,7 +195,7 @@ Object* Ob::Search(char* name, Object* dir)
 	return 0;
 }
 
-Object* Ob::Open(char* pth, bool wait)
+Object* Ob::Open(const char* pth, bool wait)
 {
 	char* buf = new char[1024];
 	char* path = new char[1024];

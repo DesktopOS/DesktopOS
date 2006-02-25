@@ -194,6 +194,14 @@
 				>
 			</File>
 			<File
+				RelativePath=".\Hard Drive\hdd.cpp"
+				>
+			</File>
+			<File
+				RelativePath=".\ide\ide.cpp"
+				>
+			</File>
+			<File
 				RelativePath=".\keyboard\keyboard.cpp"
 				>
 			</File>

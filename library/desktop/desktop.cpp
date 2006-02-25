@@ -47,6 +47,15 @@ unsigned Desktop::GetUptime()
 	return retval;
 }
 
+Status Desktop::Mount(Device* device, const char* directory, const char* filesystem)
+{
+	param[0] = (unsigned)device->handle;
+	param[1] = (unsigned)directory;
+	param[2] = (unsigned)filesystem;
+	SYSCALL(OB_MOUNT);
+	return (Status)retval;
+}
+
 Object* Desktop::Open(char* path, bool wait)
 {
 	int type;

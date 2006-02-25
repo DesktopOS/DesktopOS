@@ -49,7 +49,7 @@ Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length)
 	{
 		RtlConcatenateString(info->buffer, (char*)buffer, 4096);
 		RtlConcatenateString(info->buffer, "\n", 4096);
-		logger->size = Runtime::StringLength(info->buffer);
+		logger->size = RtlStringLength(info->buffer);
 	}
 	else
 		RtlCopyString((char*)buffer, info->buffer, 4096);

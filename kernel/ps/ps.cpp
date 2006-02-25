@@ -130,7 +130,7 @@ int Ps::GetArguments(unsigned handle, char* args[])
 		{
 			RtlCopyString(buf + x, arg[i], 4096-x);
 			args[i] = buf + x;
-			x += Runtime::StringLength(arg[i]) + 1;
+			x += RtlStringLength(arg[i]) + 1;
 		}
 		args[++i] = 0;
 		return num;

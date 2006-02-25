@@ -9,8 +9,9 @@
 
 #include <kernel.h>
 using namespace Kernel;
+using namespace std;
 
-Device::Device(char* name, Driver* driver)
+Device::Device(const char* name, Driver* driver)
 : Object(name)
 {
 	type = DEVICE;
@@ -129,6 +130,8 @@ Status Kernel::IoControlNextDevice(IoRequest* ioreq, int code, unsigned param1, 
 {
 	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
 		Panic("Past end of device stack");
+	
+	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
 	
 	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
@@ -138,13 +141,13 @@ Status Kernel::IoControlNextDevice(IoRequest* ioreq, int code, unsigned param1, 
 		{
 			ioreq->device = current;
 			Status ret = current->driver->control(ioreq, code, param1, param2, param3, param4);
-			--(ioreq->currentDevice);
+			ioreq->currentDevice = cDevice;
 			ioreq->device = *(ioreq->currentDevice);
 			return ret;
 		}
 		++(ioreq->currentDevice);
 	}
-	--(ioreq->currentDevice);
+	ioreq->currentDevice = cDevice;
 	return NOT_IMPLEMENTED;
 }
 
@@ -152,6 +155,8 @@ Status Kernel::IoReadNextDevice(IoRequest* ioreq, unsigned char* buffer, int sta
 {
 	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
 		Panic("Past end of device stack");
+	
+	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
 	
 	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
@@ -161,13 +166,13 @@ Status Kernel::IoReadNextDevice(IoRequest* ioreq, unsigned char* buffer, int sta
 		{
 			ioreq->device = current;
 			Status ret = current->driver->read(ioreq, buffer, start, length);
-			--(ioreq->currentDevice);
+			ioreq->currentDevice = cDevice;
 			ioreq->device = *(ioreq->currentDevice);
 			return ret;
 		}
 		++(ioreq->currentDevice);
 	}
-	--(ioreq->currentDevice);
+	ioreq->currentDevice = cDevice;
 	return NOT_IMPLEMENTED;
 }
 
@@ -175,6 +180,8 @@ Object* Kernel::IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type
 {
 	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
 		Panic("Past end of device stack");
+	
+	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
 	
 	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
@@ -184,13 +191,13 @@ Object* Kernel::IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type
 		{
 			ioreq->device = current;
 			Object* ret = current->driver->query(ioreq, object, type, buffer, start, length);
-			--(ioreq->currentDevice);
+			ioreq->currentDevice = cDevice;
 			ioreq->device = *(ioreq->currentDevice);
 			return ret;
 		}
 		++(ioreq->currentDevice);
 	}
-	--(ioreq->currentDevice);
+	ioreq->currentDevice = cDevice;
 	return 0;
 }
 
@@ -198,6 +205,8 @@ Status Kernel::IoWriteNextDevice(IoRequest* ioreq, const char* text, int start, 
 {
 	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
 		Panic("Past end of device stack");
+	
+	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
 	
 	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
@@ -207,12 +216,12 @@ Status Kernel::IoWriteNextDevice(IoRequest* ioreq, const char* text, int start, 
 		{
 			ioreq->device = current;
 			Status ret = current->driver->write(ioreq, text, start, length);
-			--(ioreq->currentDevice);
+			ioreq->currentDevice = cDevice;
 			ioreq->device = *(ioreq->currentDevice);
 			return ret;
 		}
 		++(ioreq->currentDevice);
 	}
-	--(ioreq->currentDevice);
+	ioreq->currentDevice = cDevice;
 	return NOT_IMPLEMENTED;
 }

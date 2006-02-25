@@ -69,15 +69,12 @@ Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length)
 
 void SetCursorPosition(unsigned short x, unsigned short y)
 {
-	info->x = x;
-	info->y = y;
-	unsigned char first = (y * 80 + x) >> 8;
-	unsigned char second = y * 80 + x;
+	unsigned short pos = y * 80 + x;
 
-	IoWritePort(0x03D4, 14);
-	IoWritePort(0x03D5, first);
-	IoWritePort(0x03D4, 15);
-	IoWritePort(0x03D5, second);
+	IoWritePort(0x03D4, 0xF);
+	IoWritePort(0x03D5, (unsigned char)(pos & 0xFF));
+	IoWritePort(0x03D4, 0xE);
+	IoWritePort(0x03D5, (unsigned char)(pos>>8 & 0xFF));
 }
 
 void WriteChar(char chr)

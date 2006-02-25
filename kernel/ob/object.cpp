@@ -36,7 +36,7 @@ Object::Object()
 	deleteInProgress = false;
 }
 
-Object::Object(char* path)
+Object::Object(const char* path)
 {
 	id = 0;
 	refs = 1;
@@ -159,7 +159,7 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 		attrib->size = size;
 		if (attrib->type == STRING)
 		{
-			unsigned length = Runtime::StringLength((char*)buffer) + 1;
+			unsigned length = RtlStringLength((char*)buffer) + 1;
 			attrib->data = new char[length];
 			RtlCopyString((char*)attrib->data, (char*)buffer, length);
 		}

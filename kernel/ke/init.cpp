@@ -52,12 +52,16 @@ void Kernel::SystemInit()
 	console->Write("Version 1.0 Alpha\n\n");
 	console->Write("Loading...");
 
-	new Driver("/Floppy Disk/Desktop/Drivers/Cache");
 	Device* floppy = (Device*)Ob::Open("/System/Devices/Floppy");
+	ObMount(floppy, "/Floppy Disk", "Fat");
+	console->Write(".");
+
+	new Driver("/Floppy Disk/Desktop/Drivers/Cache");
 	Device* cache = (Device*)Ob::Open("/System/Devices/Layered/Cache");
 	floppy->Attach(cache);
-
 	Ob::ChangeDirectory("/Floppy Disk/Desktop");
+	console->Write(".");
+
 	new Process("/Floppy Disk/Desktop/System/System Loader");
 	
 	if (Ps::GetError() != OK)

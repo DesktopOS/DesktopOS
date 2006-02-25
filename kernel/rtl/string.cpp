@@ -70,7 +70,7 @@ bool Runtime::CompareString(const char* str1, const char* str2)
 	return true;
 }
 
-unsigned Runtime::StringLength(char* str)
+int Kernel::RtlStringLength(const char* str)
 {
 	unsigned i = 0;
 	while (str[i++] != 0);

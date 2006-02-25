@@ -17,7 +17,7 @@ using namespace Kernel::Ps;
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
 
-Process::Process(char* path, char** args, bool wait, Priority priority)
+Process::Process(const char* path, char** args, bool wait, Priority priority)
 : Object()
 {
 	type = PROCESS;
@@ -29,7 +29,7 @@ Process::Process(char* path, char** args, bool wait, Priority priority)
 	imageContent = 0;
 	this->priority = priority;
 	time = 0;
-	unsigned length = Runtime::StringLength(path) + 1;
+	unsigned length = RtlStringLength(path) + 1;
 	char* arg0 = new char[length];
 	RtlCopyString(arg0, path, length);
 	if (args != 0)
@@ -40,7 +40,7 @@ Process::Process(char* path, char** args, bool wait, Priority priority)
 		char* arg1;
 		while (args[x])
 		{
-			length = Runtime::StringLength(args[x]) + 1;
+			length = RtlStringLength(args[x]) + 1;
 			arg1 = new char[length];
 			RtlCopyString(arg1, args[x], length);
 			this->args[x+1] = arg1;

@@ -13,12 +13,12 @@ using namespace Kernel::Ob;
 
 Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 {
-	unsigned length = Runtime::StringLength(name) + 1;
+	unsigned length = RtlStringLength(name) + 1;
 	this->name = new char[length];
 	RtlCopyString(this->name, name, length);
 	if (type == STRING)
 	{
-		length = Runtime::StringLength((char*)data) + 1;
+		length = RtlStringLength((char*)data) + 1;
 		this->data = new char[length];
 		RtlCopyString((char*)this->data, (char*)data, length);
 		this->size = length - 1;
@@ -39,7 +39,7 @@ Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 
 Attribute::Attribute(char* name)
 {
-	unsigned length = Runtime::StringLength(name) + 1;
+	unsigned length = RtlStringLength(name) + 1;
 	this->name = new char[length];
 	RtlCopyString(this->name, name, length);
 	type = INTEGER;

@@ -11,7 +11,7 @@
 using namespace Kernel;
 using namespace Kernel::Ps;
 
-Event::Event(char* path, bool wait, bool status)
+Event::Event(const char* path, bool wait, bool status)
 : Object(path)
 {
 	type = EVENT;

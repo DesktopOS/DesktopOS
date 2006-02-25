@@ -254,6 +254,10 @@
 				>
 			</File>
 			<File
+				RelativePath=".\includes\driver.h"
+				>
+			</File>
+			<File
 				RelativePath=".\includes\list"
 				>
 			</File>

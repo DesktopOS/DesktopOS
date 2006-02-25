@@ -17,7 +17,7 @@ char* psKernelStrtab;
 unsigned psKernelSize;
 extern bool keUsermode;
 
-Driver::Driver(char* drvName, unsigned start, unsigned size)
+Driver::Driver(const char* drvName, unsigned start, unsigned size)
 : Object()
 {
 	if (keUsermode)
@@ -32,7 +32,7 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 	{
 		img = (unsigned char*)start;
 		driverSize = size + 0x1000;
-		for (int i=Runtime::StringLength(drvName)-1; i>=0; i--)
+		for (int i=RtlStringLength(drvName)-1; i>=0; i--)
 		{
 			if (drvName[i] == '/')
 			{
@@ -150,6 +150,11 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 		}
 	}
 
+	control = 0;
+	mount = 0;
+	query = 0;
+	read = 0;
+	write = 0;
 	for (char* i=elfInfo->symbol; i<elfInfo->string; i += 16)
 	{
 		sym = (ElfSymbol*)i;
@@ -162,6 +167,8 @@ Driver::Driver(char* drvName, unsigned start, unsigned size)
 			}
 			if (Runtime::CompareString("Control", elfInfo->string + sym->name))
 				control = (Status(*)(void*, int, unsigned, unsigned, unsigned, unsigned))(base + sym->value);
+			if (Runtime::CompareString("Mount", elfInfo->string + sym->name))
+				mount = (Status(*)(void*, void*, const char*))(base + sym->value);
 			if (Runtime::CompareString("Query", elfInfo->string + sym->name))
 				query = (Object*(*)(void*, void*, QueryType, unsigned char*, int, int))(base + sym->value);
 			if (Runtime::CompareString("Read", elfInfo->string + sym->name))

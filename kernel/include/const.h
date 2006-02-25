@@ -27,6 +27,7 @@ namespace Kernel
 		WRITE_ERROR = 11,
 		OUT_OF_RANGE = 12,
 		NOT_A_DIRECTORY = 13,
+		NOT_A_FILESYSTEM = 14,
 		WAIT_TIMED_OUT = -1,
 		NO_WAITS = -2
 	};
@@ -94,7 +95,8 @@ namespace Kernel
 		OBJECT_WAIT = 49,
 		KE_GETUPTIME = 50,
 		OB_WAITFORMULTIPLEOBJECTS = 51,
-		DEVICE_ATTACH = 52
+		DEVICE_ATTACH = 52,
+		OB_MOUNT = 53
 	};
 
 	enum AttachPosition

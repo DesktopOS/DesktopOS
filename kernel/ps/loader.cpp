@@ -155,7 +155,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 				RtlCopyString(loadPath, "/Floppy Disk/Desktop/Libraries/", 1024);
 				RtlConcatenateString(loadPath, elfInfo->string + lib->value + 3, 1024);
 				delete lib;
-				loadPath[Runtime::StringLength(loadPath)-3] = 0;
+				loadPath[RtlStringLength(loadPath)-3] = 0;
 				if (LoadLibrary(loadPath) != OK)
 				{
 					delete loadPath;
@@ -260,7 +260,7 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 
 	ElfRelocation* rel = (ElfRelocation*)(elfInfo->jumpRelocation + index/8 * 8);
 	ElfSymbol* sym = (ElfSymbol*)(elfInfo->symbol + (rel->info >> 8) * 16);
-	unsigned length = Runtime::StringLength(elfInfo->string + sym->name) + 1;
+	unsigned length = RtlStringLength(elfInfo->string + sym->name) + 1;
 	char* name = new char[length];
 	RtlCopyString(name, elfInfo->string + sym->name, length);
 

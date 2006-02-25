@@ -188,7 +188,7 @@ namespace Kernel
 	class Process : public Object
 	{
 	public:
-		Process(char* name, char** args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
+		Process(const char* name, char** args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
 		~Process();
 
 		Status Create();
@@ -233,7 +233,7 @@ namespace Kernel
 	class Event : public Object
 	{
 	public:
-		Event(char* name, bool wait = false, bool status = 0);
+		Event(const char* name, bool wait = false, bool status = 0);
 		
 		bool GetStatus();
 		void Pulse();
@@ -245,7 +245,7 @@ namespace Kernel
 	class Timer : public Object
 	{
 	public:
-		Timer(char*, unsigned, bool wait=true);
+		Timer(const char*, unsigned, bool wait=true);
 		Status Create();
 		void DecrementTimeRemaining();
 		static unsigned GetTimeRemainingFromHandle(unsigned handle);
