@@ -33,6 +33,11 @@ namespace Kernel
 		IDE_READ = 0x20,
 		IDE_IDENTIFY = 0xEC
 	};
+
+	enum PartitionType
+	{
+		PARTITION_FAT32 = 0xc
+	};
 }
 
 #endif

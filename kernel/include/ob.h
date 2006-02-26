@@ -122,7 +122,7 @@ namespace Kernel
 			Object* Open(const char*, bool wait=true);
 			unsigned OpenHandle(char*, int* type, bool wait=true);
 			Object* ParsePath(char* name, char* buffer, bool query = false);
-			Status Read(unsigned handle, unsigned char* buffer, int start=0, int length=-1);
+			Status Read(unsigned handle, unsigned char* buffer, int start, int length);
 			void Reset(unsigned handle);
 			void ResetAttributes(unsigned handle);
 			Object* Search(char* name, Object* dir = 0);

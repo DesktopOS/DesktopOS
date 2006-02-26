@@ -3,7 +3,7 @@
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
 * 
-* Virtual file system
+* FAT file system
 * Desktop Core Component
 ****************************************/
 
@@ -13,70 +13,138 @@ using namespace Kernel;
 typedef struct
 {
 	Device* drive;
-	int FirstRootDirSecNum;
-	int FirstDataSector;
-	unsigned char bpb[512];
+	int FatType;
+
+	unsigned short BPB_BytsPerSec;
+	unsigned short BPB_FATSz16;
+	unsigned BPB_FATSz32;
+	unsigned char BPB_NumFATs;
+	unsigned short BPB_ResvdSecCnt;
+	unsigned BPB_RootClus;
+	unsigned short BPB_RootEntCnt;
+	unsigned BPB_SecPerClus;
+	unsigned short BPB_TotSec16;
+	unsigned BPB_TotSec32;
+	unsigned CountofClusters;
+	unsigned DataSec;
+	unsigned FATSz;
+	unsigned FirstDataSector;
+	unsigned FirstRootDirSecNum;
+	unsigned RootDirSectors;
+	unsigned TotSec;
 } FatInfo;
 
-Driver* drv;
-
-extern "C"
-{
-	void AddDevice();
-	int GetNextCluster(int, FatInfo* info);
-	int ClusterToSector(unsigned short, FatInfo* info);
-	Status Mount(Driver* driver, Device* disk, const char* directory);
-	Object* Query(IoRequest* ioreq, void* object, QueryType type, unsigned char* buffer, int start, int length);
-	void FilenameToDOS(char*, char*);
-	int SectorToCluster(unsigned short, FatInfo* info);
-}
+void FilenameToDOS(char* dest, char* src);
+int GetNextCluster(FatInfo* info, int cluster);
+int ClusterToSector(FatInfo* info, int cluster);
+int SectorToCluster(FatInfo* info, int sector);
 
 
-extern "C" void InitializeDriver(Driver* driver)
-{
-	drv = driver;
-}
-
-Status Mount(Driver* driver, Device* disk, const char* directory)
+DriverExport Status Mount(Driver* driver, Device* disk, const char* directory)
 {
 	Device* dev = new Device(directory, driver);
 	dev->query = dev;
 	dev->canHaveChildren = true;
-
-	dev->extra = new FatInfo;
-	FatInfo* info = (FatInfo*)(dev->extra);
-
+	FatInfo* info = new FatInfo;
+	dev->extra = info;
 	info->drive = disk;
-	info->drive->Read(info->bpb, 0);
+	char* bpb = new char[512];
+	disk->Read((unsigned char*)bpb, 0, 1);
+	unsigned char s1, s2, s3, s4;
 
-	unsigned short* RootEntCnt = (unsigned short*)(info->bpb + 17);
-	unsigned short* BytsPerSec = (unsigned short*)(info->bpb + 11);
-	unsigned short* ResvdSecCnt = (unsigned short*)(info->bpb + 14);
-	unsigned char* NumFATs = (unsigned char*)(info->bpb + 16);
-	unsigned short* FATSz = (unsigned short*)(info->bpb + 22);
-	int RootDirSectors = ((*RootEntCnt*32) + (*BytsPerSec-1)) / *BytsPerSec;
-	info->FirstDataSector = *ResvdSecCnt + (*NumFATs * *FATSz) + RootDirSectors;
-	info->FirstRootDirSecNum = *ResvdSecCnt + (*NumFATs * *FATSz);
-	dev->SetAttribute("$CLUSTER", (void*)SectorToCluster(info->FirstRootDirSecNum, info), INTEGER);
+	s2 = bpb[18];
+	s1 = bpb[17];
+	info->BPB_RootEntCnt = (s2 << 8) + s1;
+
+	s2 = bpb[12];
+	s1 = bpb[11];
+	info->BPB_BytsPerSec = (s2 << 8) + s1;
+	info->RootDirSectors = ((info->BPB_RootEntCnt * 32) + (info->BPB_BytsPerSec - 1)) / info->BPB_BytsPerSec;
+
+	s2 = bpb[23];
+	s1 = bpb[22];
+	info->BPB_FATSz16 = (s2 << 8) + s1;
+
+	s4 = bpb[39];
+	s3 = bpb[38];
+	s2 = bpb[37];
+	s1 = bpb[36];
+	info->BPB_FATSz32 = (s4 << 24) + (s3 << 16) + (s2 << 8) + s1;
+
+	if (info->BPB_FATSz16 != 0)
+		info->FATSz = info->BPB_FATSz16;
+	else
+		info->FATSz = info->BPB_FATSz32;
+
+	s2 = bpb[15];
+	s1 = bpb[14];
+	info->BPB_ResvdSecCnt = (s2 << 8) + s1;
+	info->BPB_NumFATs = bpb[16];
+	info->FirstDataSector = info->BPB_ResvdSecCnt + (info->BPB_NumFATs * info->FATSz) + info->RootDirSectors;
+	info->BPB_SecPerClus = bpb[13];
+
+	s2 = bpb[20];
+	s1 = bpb[19];
+	info->BPB_TotSec16 = (s2 << 8) + s1;
+
+	s4 = bpb[35];
+	s3 = bpb[34];
+	s2 = bpb[33];
+	s1 = bpb[32];
+	info->BPB_TotSec32 = (s4 << 24) + (s3 << 16) + (s2 << 8) + s1;
+
+	if (info->BPB_TotSec16 != 0)
+		info->TotSec = info->BPB_TotSec16;
+	else
+		info->TotSec = info->BPB_TotSec32;
+	info->DataSec = info->TotSec - (info->BPB_ResvdSecCnt + (info->BPB_NumFATs * info->FATSz) + info->RootDirSectors);
+	info->CountofClusters = info->DataSec / info->BPB_SecPerClus;
+
+	if (info->CountofClusters < 4085)
+		info->FatType = 12;
+	else if (info->CountofClusters < 65525)
+		info->FatType = 16;
+	else
+		info->FatType = 32;
+
+	s4 = bpb[47];
+	s3 = bpb[46];
+	s2 = bpb[45];
+	s1 = bpb[44];
+	info->BPB_RootClus = (s4 << 24) + (s3 << 16) + (s2 << 8) + s1;
+
+	if (info->FatType != 32)
+		info->FirstRootDirSecNum = info->BPB_ResvdSecCnt + (info->BPB_NumFATs * info->BPB_FATSz16);
+	else
+		info->FirstRootDirSecNum = ClusterToSector(info, info->BPB_RootClus);
+
+	dev->SetAttribute("$CLUSTER", (void*)SectorToCluster(info, info->FirstRootDirSecNum), INTEGER);
 	return OK;
 }
 
-Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigned char* buffer, int start, int length)
+DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigned char* buffer, int start, int length)
 {
 	Device* device = ioreq->device;
 	FatInfo* info = (FatInfo*)(ioreq->device->extra);
+	unsigned eof;
+	if (info->FatType == 32)
+		eof = 0xFFFFFF8;
+	else if (info->FatType == 16)
+		eof = 0xFFF8;
+	else
+		eof = 0xFF8;
 	if (type == QUERY_READ)
 	{
 		int clus;
 		((Object*)path)->GetAttribute("$CLUSTER", &clus, 0);
-		int sect = ClusterToSector(clus, info);
+		int sect = ClusterToSector(info, clus);
 		unsigned char* tempbuf = new unsigned char[((Object*)path)->GetSize()+512];
 		
 		info->drive->Read(tempbuf, sect);
 		int o = 512;
-		while ((clus = GetNextCluster(clus, info)) != 0xFFF)
+		while ((clus = GetNextCluster(info, clus)) < eof)
 		{
-			sect = ClusterToSector(clus, info);
+			sect = ClusterToSector(info, clus);
 			info->drive->Read((tempbuf+o), sect);
 			o += 512;
 		}
@@ -90,7 +158,7 @@ Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigned char* buffe
 	}
 	else if (type == QUERY_GET_NEXT_CHILD)
 	{
-		unsigned short currentCluster, currentSector;
+		int currentCluster, currentSector;
 		unsigned char* buf = new unsigned char[512];
 		char* lfn = new char[262];
 		lfn[0] = 0;
@@ -100,7 +168,7 @@ Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigned char* buffe
 
 		do
 		{
-			currentSector = ClusterToSector(currentCluster, info);
+			currentSector = ClusterToSector(info, currentCluster);
 			info->drive->Read(buf, currentSector);
 
 			for (int x=0; x<512; x+=32)
@@ -115,7 +183,7 @@ Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigned char* buffe
 				{
 					if (idx == start)
 					{
-						lfnIdx = ((buf[x] && 0x2f) - 1) * 13;
+						lfnIdx = ((buf[x] & 0x2f) - 1) * 13;
 						lfn[lfnIdx++] = buf[x+1];		// 1
 						lfn[lfnIdx++] = buf[x+3];
 						lfn[lfnIdx++] = buf[x+5];
@@ -130,19 +198,22 @@ Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigned char* buffe
 						lfn[lfnIdx++] = buf[x+28];
 						lfn[lfnIdx++] = buf[x+30];
 						
-						if (buf[x] && 0x40)
+						if (buf[x] & 0x40)
 							lfn[lfnIdx] = 0;
 					}
 				}
-				else if (buf[x] != 0xe5 && buf[x] != '.')
+				else if (buf[x] != 0xe5 && buf[x] != '.' && buf[x+11] != 8)
 				{
 					if (idx == start)
 					{
-						if ((unsigned char)*(buf+x+11) == 16)
+						if ((unsigned char)*(buf+x+11) & 16)
 						{
-							unsigned hi = (unsigned char)*(buf+x+27);
-							unsigned lo = (unsigned char)*(buf+x+26);
-							currentCluster = (hi<<=8) + lo;
+							unsigned h2 = (unsigned char)*(buf+x+21);
+							unsigned h = (unsigned char)*(buf+x+20);
+							unsigned l2 = (unsigned char)*(buf+x+27);
+							unsigned l = (unsigned char)*(buf+x+26);
+							currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
+							currentCluster &= 0xFFFFFFF;
 
 							Object* dir = new Object();
 							if (lfn[0])
@@ -162,13 +233,16 @@ Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigned char* buffe
 						}
 
 						unsigned h2 = (unsigned char)*(buf+x+31);
-						unsigned h1 = (unsigned char)*(buf+x+30);
-						unsigned h = (unsigned char)*(buf+x+29);
+						unsigned h = (unsigned char)*(buf+x+30);
+						unsigned l2 = (unsigned char)*(buf+x+29);
 						unsigned l = (unsigned char)*(buf+x+28);
-						unsigned size = (h2<<=24) + (h1<<=16) + (h<<=8) + l;
-						unsigned hi = (unsigned char)*(buf+x+27);
-						unsigned lo = (unsigned char)*(buf+x+26);
-						currentCluster = (hi<<=8) + lo;
+						unsigned size = (h2<<24) + (h<<16) + (l2<<8) + l;
+						h2 = (unsigned char)*(buf+x+21);
+						h = (unsigned char)*(buf+x+20);
+						l2 = (unsigned char)*(buf+x+27);
+						l = (unsigned char)*(buf+x+26);
+						currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
+						currentCluster &= 0xFFFFFFF;
 
 						Object* file = new Object();
 						if (lfn[0])
@@ -193,7 +267,7 @@ Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigned char* buffe
 				}
 			}
 		}
-		while ((currentCluster = GetNextCluster(currentCluster, info)) != 0xFFF);
+		while ((currentCluster = GetNextCluster(info, currentCluster)) < eof);
 	}
 	else if (type == QUERY_OPEN)
 	{
@@ -201,8 +275,8 @@ Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigned char* buffe
 		int i = 0, t = 0, lfnIdx;
 		char* temp = new char[262];
 		char* tempUpper = new char[262];
-		unsigned short currentSector = info->FirstRootDirSecNum;
-		unsigned short currentCluster = SectorToCluster(currentSector, info);
+		int currentSector = info->FirstRootDirSecNum;
+		int currentCluster = SectorToCluster(info, currentSector);
 		unsigned char* buf = new unsigned char[512];
 		char* lfn = new char[262];
 		char* lfnUpper = new char[262];
@@ -222,7 +296,7 @@ outOfLoop:
 
 				do
 				{
-					currentSector = ClusterToSector(currentCluster, info);
+					currentSector = ClusterToSector(info, currentCluster);
 					info->drive->Read(buf, currentSector);
 
 					for (int x=0; x<512; x+=32)
@@ -238,7 +312,7 @@ outOfLoop:
 						}
 						if ((unsigned char)*(buf+x+11) == 15)
 						{
-							lfnIdx = ((buf[x] && 0x2f) - 1) * 13;
+							lfnIdx = ((buf[x] & 0x2f) - 1) * 13;
 							lfn[lfnIdx++] = buf[x+1];		// 1
 							lfn[lfnIdx++] = buf[x+3];
 							lfn[lfnIdx++] = buf[x+5];
@@ -253,10 +327,10 @@ outOfLoop:
 							lfn[lfnIdx++] = buf[x+28];
 							lfn[lfnIdx++] = buf[x+30];
 							
-							if (buf[x] && 0x40)
+							if (buf[x] & 0x40)
 								lfn[lfnIdx] = 0;
 						}
-						else if (buf[x] != 0xe5)
+						else if (buf[x] != 0xe5 && buf[x+11] != 8)
 						{
 							if (lfn[0])
 							{
@@ -264,9 +338,12 @@ outOfLoop:
 								lfn[0] = 0;
 								if (Runtime::CompareString(lfnUpper, tempUpper))
 								{
-									unsigned h = (unsigned char)*(buf+x+27);
+									unsigned h2 = (unsigned char)*(buf+x+21);
+									unsigned h = (unsigned char)*(buf+x+20);
+									unsigned l2 = (unsigned char)*(buf+x+27);
 									unsigned l = (unsigned char)*(buf+x+26);
-									currentCluster = (h<<=8) + l;
+									currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
+									currentCluster &= 0xFFFFFFF;
 									temp[0] = 0;
 									t = 0;
 									goto outOfLoop;
@@ -279,9 +356,12 @@ outOfLoop:
 								buf2[11] = 0;
 								if (Runtime::CompareString(buf2, fatName))
 								{
-									unsigned h = (unsigned char)*(buf+x+27);
+									unsigned h2 = (unsigned char)*(buf+x+21);
+									unsigned h = (unsigned char)*(buf+x+20);
+									unsigned l2 = (unsigned char)*(buf+x+27);
 									unsigned l = (unsigned char)*(buf+x+26);
-									currentCluster = (h<<=8) + l;
+									currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
+									currentCluster &= 0xFFFFFFF;
 									temp[0] = 0;
 									t = 0;
 									goto outOfLoop;
@@ -290,7 +370,7 @@ outOfLoop:
 						}
 					}
 				}
-				while ((currentCluster = GetNextCluster(currentCluster, info)) != 0xFFF);
+				while ((currentCluster = GetNextCluster(info, currentCluster)) < eof);
 				
 				delete temp;
 				delete tempUpper;
@@ -310,7 +390,7 @@ outOfLoop:
 
 		do
 		{
-			currentSector = ClusterToSector(currentCluster, info);
+			currentSector = ClusterToSector(info, currentCluster);
 			info->drive->Read(buf, currentSector);
 
 			for (int x=0; x<512; x+=32)
@@ -326,7 +406,7 @@ outOfLoop:
 				}
 				if ((unsigned char)*(buf+x+11) == 15)
 				{
-					lfnIdx = ((buf[x] && 0x2f) - 1) * 13;
+					lfnIdx = ((buf[x] & 0x2f) - 1) * 13;
 					lfn[lfnIdx++] = buf[x+1];		// 1
 					lfn[lfnIdx++] = buf[x+3];
 					lfn[lfnIdx++] = buf[x+5];
@@ -341,21 +421,24 @@ outOfLoop:
 					lfn[lfnIdx++] = buf[x+28];
 					lfn[lfnIdx++] = buf[x+30];
 					
-					if (buf[x] && 0x40)
+					if (buf[x] & 0x40)
 						lfn[lfnIdx] = 0;
 				}
-				else if (buf[x] != 0xe5)
+				else if (buf[x] != 0xe5 && buf[x+11] != 8)
 				{
 					if (lfn[0])
 					{
 						Runtime::ToUppercase(lfnUpper, lfn);
 						if (Runtime::CompareString(lfnUpper, tempUpper))
 						{
-							if ((unsigned char)*(buf+x+11) == 16)
+							if ((unsigned char)*(buf+x+11) & 16)
 							{
-								unsigned hi = (unsigned char)*(buf+x+27);
-								unsigned lo = (unsigned char)*(buf+x+26);
-								currentCluster = (hi<<=8) + lo;
+								unsigned h2 = (unsigned char)*(buf+x+21);
+								unsigned h = (unsigned char)*(buf+x+20);
+								unsigned l2 = (unsigned char)*(buf+x+27);
+								unsigned l = (unsigned char)*(buf+x+26);
+								currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
+								currentCluster &= 0xFFFFFFF;
 
 								Object* dir = new Object();
 								dir->SetName(lfn);
@@ -370,13 +453,16 @@ outOfLoop:
 							}
 
 							unsigned h2 = (unsigned char)*(buf+x+31);
-							unsigned h1 = (unsigned char)*(buf+x+30);
-							unsigned h = (unsigned char)*(buf+x+29);
+							unsigned h = (unsigned char)*(buf+x+30);
+							unsigned l2 = (unsigned char)*(buf+x+29);
 							unsigned l = (unsigned char)*(buf+x+28);
-							unsigned size = (h2<<=24) + (h1<<=16) + (h<<=8) + l;
-							unsigned hi = (unsigned char)*(buf+x+27);
-							unsigned lo = (unsigned char)*(buf+x+26);
-							currentCluster = (hi<<=8) + lo;
+							unsigned size = (h2<<24) + (h<<16) + (l2<<8) + l;
+							h2 = (unsigned char)*(buf+x+21);
+							h = (unsigned char)*(buf+x+20);
+							l2 = (unsigned char)*(buf+x+27);
+							l = (unsigned char)*(buf+x+26);
+							currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
+							currentCluster &= 0xFFFFFFF;
 
 							Object* file = new Object();
 							file->SetName(lfn);
@@ -400,11 +486,14 @@ outOfLoop:
 						buf2[11] = 0;
 						if (Runtime::CompareString(buf2, fatName))
 						{
-							if ((unsigned char)*(buf+x+11) == 16)
+							if ((unsigned char)*(buf+x+11) & 16)
 							{
-								unsigned hi = (unsigned char)*(buf+x+27);
-								unsigned lo = (unsigned char)*(buf+x+26);
-								currentCluster = (hi<<=8) + lo;
+								unsigned h2 = (unsigned char)*(buf+x+21);
+								unsigned h = (unsigned char)*(buf+x+20);
+								unsigned l2 = (unsigned char)*(buf+x+27);
+								unsigned l = (unsigned char)*(buf+x+26);
+								currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
+								currentCluster &= 0xFFFFFFF;
 
 								Object* dir = new Object();
 								dir->SetName(buf2);
@@ -419,13 +508,16 @@ outOfLoop:
 							}
 
 							unsigned h2 = (unsigned char)*(buf+x+31);
-							unsigned h1 = (unsigned char)*(buf+x+30);
-							unsigned h = (unsigned char)*(buf+x+29);
+							unsigned h = (unsigned char)*(buf+x+30);
+							unsigned l2 = (unsigned char)*(buf+x+29);
 							unsigned l = (unsigned char)*(buf+x+28);
-							unsigned size = (h2<<=24) + (h1<<=16) + (h<<=8) + l;
-							unsigned hi = (unsigned char)*(buf+x+27);
-							unsigned lo = (unsigned char)*(buf+x+26);
-							currentCluster = (hi<<=8) + lo;
+							unsigned size = (h2<<24) + (h<<16) + (l2<<8) + l;
+							h2 = (unsigned char)*(buf+x+21);
+							h = (unsigned char)*(buf+x+20);
+							l2 = (unsigned char)*(buf+x+27);
+							l = (unsigned char)*(buf+x+26);
+							currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
+							currentCluster &= 0xFFFFFFF;
 
 							Object* file = new Object();
 							file->SetName(buf2);
@@ -444,36 +536,71 @@ outOfLoop:
 				}
 			}
 		}
-		while ((currentCluster = GetNextCluster(currentCluster, info)) != 0xFFF);
+		while ((currentCluster = GetNextCluster(info, currentCluster)) < eof);
 	}
 	
 	return 0;
 }
 
-int GetNextCluster(int N, FatInfo* info)
+
+int ClusterToSector(FatInfo* info, int N)
 {
-	unsigned char* buffer = new unsigned char[1024];
-	int FATOffset = N + (N / 2);
-	unsigned short* ResvdSecCnt = (unsigned short*)(info->bpb + 14);
-	unsigned short* BytsPerSec = (unsigned short*)(info->bpb + 11);
-	int ThisFATSecNum = *ResvdSecCnt + (FATOffset / *BytsPerSec);
-	int ThisFATEntOffset = FATOffset % *BytsPerSec;
-	info->drive->Read(buffer, ThisFATSecNum);
-	info->drive->Read((buffer+512), ThisFATSecNum+1);
-	unsigned short FAT12ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
-	FAT12ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
-	if (N & 0x0001)
-		FAT12ClusEntryVal = FAT12ClusEntryVal >> 4;
-	else
-		FAT12ClusEntryVal = FAT12ClusEntryVal & 0x0FFF;
-	delete buffer;
-	return (int)FAT12ClusEntryVal;
+	return ((N - 2) * info->BPB_SecPerClus) + info->FirstDataSector;
 }
 
-int ClusterToSector(unsigned short N, FatInfo* info)
+int SectorToCluster(FatInfo* info, int N)
 {
-	unsigned char* SecPerClus = (unsigned char*)(info->bpb + 13);
-	return ((N-2) * *SecPerClus) + info->FirstDataSector;
+	return ((N - info->FirstDataSector) / info->BPB_SecPerClus) + 2;
+}
+
+int GetNextCluster(FatInfo* info, int N)
+{
+	if (info->FatType == 12)
+	{
+		unsigned char* buffer = new unsigned char[1024];
+
+		int FATOffset = N + (N / 2);
+		int ThisFATSecNum = info->BPB_ResvdSecCnt + (FATOffset / info->BPB_BytsPerSec);
+		int ThisFATEntOffset = FATOffset % info->BPB_BytsPerSec;
+		info->drive->Read(buffer, ThisFATSecNum);
+		info->drive->Read((buffer+512), ThisFATSecNum+1);
+		unsigned short FAT12ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
+		FAT12ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
+		if (N & 0x0001)
+			FAT12ClusEntryVal = FAT12ClusEntryVal >> 4;
+		else
+			FAT12ClusEntryVal = FAT12ClusEntryVal & 0x0FFF;
+		delete buffer;
+		return FAT12ClusEntryVal;
+	}
+	else if (info->FatType == 16)
+	{
+		unsigned char* buffer = new unsigned char[512];
+
+		int FATOffset = N * 2;
+		int ThisFATSecNum = info->BPB_ResvdSecCnt + (FATOffset / info->BPB_BytsPerSec);
+		int ThisFATEntOffset = FATOffset % info->BPB_BytsPerSec;
+		info->drive->Read(buffer, ThisFATSecNum);
+		unsigned short FAT16ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
+		FAT16ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
+		delete buffer;
+		return FAT16ClusEntryVal;
+	}
+	else
+	{
+		unsigned char* buffer = new unsigned char[512];
+
+		int FATOffset = N * 4;
+		int ThisFATSecNum = info->BPB_ResvdSecCnt + (FATOffset / info->BPB_BytsPerSec);
+		int ThisFATEntOffset = FATOffset % info->BPB_BytsPerSec;
+		info->drive->Read(buffer, ThisFATSecNum);
+		unsigned short FAT32ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
+		FAT32ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
+		FAT32ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+2))<<16;
+		FAT32ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+3))<<24 & 0xF;
+		delete buffer;
+		return FAT32ClusEntryVal;
+	}
 }
 
 void FilenameToDOS(char* dest, char* src)
@@ -516,10 +643,4 @@ void FilenameToDOS(char* dest, char* src)
 	}
 	dest[11] = 0;
 	Runtime::ToUppercase(dest, dest);
-}
-
-int SectorToCluster(unsigned short N, FatInfo* info)
-{
-	unsigned char* SecPerClus = (unsigned char*)(info->bpb + 13);
-	return (N - info->FirstDataSector) / *SecPerClus + 2;
 }

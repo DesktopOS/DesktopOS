@@ -44,7 +44,7 @@ void ListDirectory(Device* c)
 	ObjectInfo info;
 	while (dir->GetNextChild(&info))
 	{
-		PadString(info.name, buf, 20);
+		PadString(info.name, buf, 26);
 		c->Write(buf);
 		c->Write("     ");
 		if (info.type == DEVICE)

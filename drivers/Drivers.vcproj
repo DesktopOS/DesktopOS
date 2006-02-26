@@ -186,6 +186,10 @@
 				>
 			</File>
 			<File
+				RelativePath=".\Disk Partition\diskpart.cpp"
+				>
+			</File>
+			<File
 				RelativePath=".\Fat\fat.cpp"
 				>
 			</File>

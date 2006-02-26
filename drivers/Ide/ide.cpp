@@ -107,7 +107,7 @@ void GenericInterrupt(Device* device)
 		break;
 	case IDE_READ:
 		for (int i=0; i < 256; i++)
-			info->externalBuffer[i + info->current*256] = IoReadPort16(info->basePort);
+			info->buffer[i + info->current*256] = IoReadPort16(info->basePort);
 		info->current++;
 		if (info->current < info->total)
 			return;
@@ -122,7 +122,7 @@ Status IdeRead(Device* device, unsigned drive, char* buffer, unsigned sector, un
 	IdeInfo* info = (IdeInfo*)(device->extra);
 	CheckBusy(device);
 	info->inProgress = IDE_READ;
-	info->externalBuffer = (short*)buffer;
+	short* externalBuffer = (short*)buffer;
 	info->current = 0;
 	info->total = number;
 	unsigned short lba1 = sector & 0xFFFF;
@@ -138,6 +138,9 @@ Status IdeRead(Device* device, unsigned drive, char* buffer, unsigned sector, un
 	IoWritePort(info->basePort + 7, 0x20);
 	if (info->inProgress)
 		PsAddThreadWaitForObject(device);
+
+	for (int i=0; i<256*number; i++)
+		externalBuffer[i] = info->buffer[i];
 
 	return OK;
 }

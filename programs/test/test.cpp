@@ -13,16 +13,9 @@ using namespace Desktop;
 
 int main()
 {
-	new Driver("/Floppy Disk/Desktop/Drivers/Hard Drive");
-	Device* hdd = (Device*)Open("/System/Devices/Hard Drive");
-	if (hdd)
-	{
-		Object* con = Open("/System/Devices/Console");
-		con->Write("First HDD sector:\n\n");
-		char buffer[512];
-		hdd->Read(buffer, 0, 512);
-		con->Write(buffer);
-	}
+	new Driver("/Floppy Disk/Desktop/Drivers/Disk Partition");
+	Device* drv = (Device*)Open("/System/Devices/Hard Disk/Partition 1");
+	Mount(drv, "/C", "Fat");
 }
 
 
@@ -34,8 +27,8 @@ int main()
 
 
 
-
-/*void PrintInfo(Device* dev, int drive);
+/*
+void PrintInfo(Device* dev, int drive);
 
 int main()
 {

@@ -18,10 +18,15 @@ typedef struct
 
 DriverExport void InitializeDriver(Driver* driver)
 {
-	new Driver("/Floppy Disk/Desktop/Drivers/Ide");
-	Device* hdd = new Device("/System/Devices/Hard Drive", driver);
 	Device* ide = (Device*)Ob::Open("/System/Devices/Layered/Primary IDE");
+	if (!ide)
+	{
+		new Driver("/Floppy Disk/Desktop/Drivers/Ide");
+		ide = (Device*)Ob::Open("/System/Devices/Layered/Primary IDE");
+	}
+	Device* hdd = new Device("/System/Devices/Hard Disk", driver);
 	hdd->Attach(ide, ATTACH_BOTTOM);
+	hdd->canHaveChildren = true;
 	
 	HddInfo* info = new HddInfo;
 	hdd->extra = info;
@@ -33,11 +38,19 @@ DriverExport Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int
 	HddInfo* info = (HddInfo*)(ioreq->device->extra);
 	IoReadNextDevice(ioreq, buffer, start, length);
 
-	IoControlNextDevice(ioreq, IDE_READ, info->drive, (unsigned)buffer, start/512, length/512);
+	if (length < 1)
+		length = 1;
+	IoControlNextDevice(ioreq, IDE_READ, info->drive, (unsigned)buffer, start, length);
 	return OK;
 }
 
 DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int length)
 {
+/*	HddInfo* info = (HddInfo*)(ioreq->device->extra);
+	if (length < 1)
+		length = 1;
+	IoControlNextDevice(ioreq, IDE_WRITE, info->drive, (unsigned)text, start, length);
+*/
 	IoWriteNextDevice(ioreq, text, start, length);
+	return OK;
 }
