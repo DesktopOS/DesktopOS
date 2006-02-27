@@ -138,15 +138,25 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigne
 		int clus;
 		((Object*)path)->GetAttribute("$CLUSTER", &clus, 0);
 		int sect = ClusterToSector(info, clus);
-		unsigned char* tempbuf = new unsigned char[((Object*)path)->GetSize()+512];
+		unsigned char* tempbuf = new unsigned char[((Object*)path)->GetSize()+info->BPB_SecPerClus*512];
 		
-		info->drive->Read(tempbuf, sect);
-		int o = 512;
+		info->drive->Read(tempbuf, sect, info->BPB_SecPerClus);
+		/*if (info->FatType == 32)
+		{
+			Debug("clus", clus);
+			Debug("sect", sect);
+		}*/
+		int o = info->BPB_SecPerClus*512;
 		while ((clus = GetNextCluster(info, clus)) < eof)
 		{
+			/*if (info->FatType == 32)
+			{
+				Debug("clus", clus);
+				Debug("sect", sect);
+			}*/
 			sect = ClusterToSector(info, clus);
-			info->drive->Read((tempbuf+o), sect);
-			o += 512;
+			info->drive->Read((tempbuf+o), sect, info->BPB_SecPerClus);
+			o += info->BPB_SecPerClus*512;
 		}
 		int n=0;
 		if (length == -1)
@@ -159,7 +169,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigne
 	else if (type == QUERY_GET_NEXT_CHILD)
 	{
 		int currentCluster, currentSector;
-		unsigned char* buf = new unsigned char[512];
+		unsigned char* buf = new unsigned char[info->BPB_SecPerClus*512];
 		char* lfn = new char[262];
 		lfn[0] = 0;
 		char buf2[12];
@@ -169,9 +179,9 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigne
 		do
 		{
 			currentSector = ClusterToSector(info, currentCluster);
-			info->drive->Read(buf, currentSector);
+			info->drive->Read(buf, currentSector, info->BPB_SecPerClus);
 
-			for (int x=0; x<512; x+=32)
+			for (int x=0; x<512*info->BPB_SecPerClus; x+=32)
 			{
 				if (buf[x] == 0)
 				{
@@ -277,7 +287,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigne
 		char* tempUpper = new char[262];
 		int currentSector = info->FirstRootDirSecNum;
 		int currentCluster = SectorToCluster(info, currentSector);
-		unsigned char* buf = new unsigned char[512];
+		unsigned char* buf = new unsigned char[info->BPB_SecPerClus*512];
 		char* lfn = new char[262];
 		char* lfnUpper = new char[262];
 		lfn[0] = 0;
@@ -297,9 +307,9 @@ outOfLoop:
 				do
 				{
 					currentSector = ClusterToSector(info, currentCluster);
-					info->drive->Read(buf, currentSector);
+					info->drive->Read(buf, currentSector, info->BPB_SecPerClus);
 
-					for (int x=0; x<512; x+=32)
+					for (int x=0; x<512*info->BPB_SecPerClus; x+=32)
 					{
 						if (buf[x] == 0)
 						{
@@ -391,9 +401,9 @@ outOfLoop:
 		do
 		{
 			currentSector = ClusterToSector(info, currentCluster);
-			info->drive->Read(buf, currentSector);
+			info->drive->Read(buf, currentSector, info->BPB_SecPerClus);
 
-			for (int x=0; x<512; x+=32)
+			for (int x=0; x<512*info->BPB_SecPerClus; x+=32)
 			{
 				if (buf[x] == 0)
 				{
@@ -594,10 +604,11 @@ int GetNextCluster(FatInfo* info, int N)
 		int ThisFATSecNum = info->BPB_ResvdSecCnt + (FATOffset / info->BPB_BytsPerSec);
 		int ThisFATEntOffset = FATOffset % info->BPB_BytsPerSec;
 		info->drive->Read(buffer, ThisFATSecNum);
-		unsigned short FAT32ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
+		unsigned FAT32ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
 		FAT32ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
 		FAT32ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+2))<<16;
-		FAT32ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+3))<<24 & 0xF;
+		FAT32ClusEntryVal += (((unsigned char)*(buffer+ThisFATEntOffset+3))<<24);
+		FAT32ClusEntryVal &= 0xFFFFFFF;
 		delete buffer;
 		return FAT32ClusEntryVal;
 	}

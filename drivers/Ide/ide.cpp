@@ -12,9 +12,9 @@ using namespace Kernel;
 
 typedef struct
 {
-	unsigned short buffer[256];
+	unsigned short buffer[2048];
 	int basePort;
-	IdeControl inProgress;
+	volatile IdeControl inProgress;
 	short* externalBuffer;
 	unsigned current, total;
 } IdeInfo;
@@ -106,11 +106,11 @@ void GenericInterrupt(Device* device)
 			info->buffer[i] = IoReadPort16(info->basePort);
 		break;
 	case IDE_READ:
-		for (int i=0; i < 256; i++)
+		for (int i=0; i < 256 * info->total; i++)
 			info->buffer[i + info->current*256] = IoReadPort16(info->basePort);
-		info->current++;
-		if (info->current < info->total)
-			return;
+		//info->current++;
+		//if (info->current < info->total)
+		//	return;
 		break;
 	}
 	info->inProgress = (IdeControl)0;
@@ -136,8 +136,15 @@ Status IdeRead(Device* device, unsigned drive, char* buffer, unsigned sector, un
 	IoWritePort(info->basePort + 5, lba3);
 	IoWritePort(info->basePort + 6, 0x40 + (drive ? 0x10 : 0) + lba4);
 	IoWritePort(info->basePort + 7, 0x20);
+	/*Debug("ip0", info->inProgress);
 	if (info->inProgress)
+	{
+		Debug("ip", info->inProgress);
+		Debug("ADD WAIT", (unsigned)device);
 		PsAddThreadWaitForObject(device);
+	}*/
+
+	while (info->inProgress);
 
 	for (int i=0; i<256*number; i++)
 		externalBuffer[i] = info->buffer[i];

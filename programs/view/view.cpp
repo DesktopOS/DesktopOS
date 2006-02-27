@@ -28,9 +28,15 @@ int main(int argc, char* argv[])
 			{
 				char* buffer;
 				if (file->GetSize() == -1)
-					buffer = new char[512];
+				{
+					buffer = new char[513];
+					buffer[512] = 0;
+				}
 				else
+				{
 					buffer = new char[file->GetSize()+1];
+					buffer[file->GetSize()] = 0;
+				}
 				if (file->Read(buffer) != OK)
 					c->Write("Only files may be viewed\n\n");
 				else

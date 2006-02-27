@@ -13,13 +13,24 @@ using namespace Desktop;
 
 int main()
 {
+	Object* con = Open("/System/Devices/Console");
 	new Driver("/Floppy Disk/Desktop/Drivers/Disk Partition");
 	Device* drv = (Device*)Open("/System/Devices/Hard Disk/Partition 1");
+	/*char buf[4096];
+	drv->Read(buf, 0, 8);
+	con->Write(buf);*/
 	Mount(drv, "/C", "Fat");
 }
 
 
-
+/*int main()
+{
+	Device* drv = (Device*)Open("/System/Devices/Hard Disk/Partition 1");
+	Object* con = Open("/System/Devices/Console");
+	char buf[512];
+	drv->Read(buf, 0x98d8, 1);
+	con->Write(buf);
+}*/
 
 
 
