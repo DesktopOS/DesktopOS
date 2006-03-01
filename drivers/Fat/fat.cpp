@@ -34,9 +34,9 @@ typedef struct
 	unsigned TotSec;
 } FatInfo;
 
-void FilenameToDOS(char* dest, char* src);
-int GetNextCluster(FatInfo* info, int cluster);
 int ClusterToSector(FatInfo* info, int cluster);
+char* DOStoFilename(char* dest, const char* src, bool lowercase = false);
+int GetNextCluster(FatInfo* info, int cluster);
 int SectorToCluster(FatInfo* info, int sector);
 
 
@@ -141,19 +141,9 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigne
 		unsigned char* tempbuf = new unsigned char[((Object*)path)->GetSize()+info->BPB_SecPerClus*512];
 		
 		info->drive->Read(tempbuf, sect, info->BPB_SecPerClus);
-		/*if (info->FatType == 32)
-		{
-			Debug("clus", clus);
-			Debug("sect", sect);
-		}*/
 		int o = info->BPB_SecPerClus*512;
 		while ((clus = GetNextCluster(info, clus)) < eof)
 		{
-			/*if (info->FatType == 32)
-			{
-				Debug("clus", clus);
-				Debug("sect", sect);
-			}*/
 			sect = ClusterToSector(info, clus);
 			info->drive->Read((tempbuf+o), sect, info->BPB_SecPerClus);
 			o += info->BPB_SecPerClus*512;
@@ -172,7 +162,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigne
 		unsigned char* buf = new unsigned char[info->BPB_SecPerClus*512];
 		char* lfn = new char[262];
 		lfn[0] = 0;
-		char buf2[12];
+		char buf2[13];
+		char fatName[13];
 		int idx = 0, lfnIdx;
 		((Object*)path)->GetAttribute("$CLUSTER", &currentCluster, 0);
 
@@ -232,8 +223,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigne
 							{
 								for (int y=0; y<11; y++)
 									buf2[y] = buf[x+y];
-								buf2[11] = 0;
-								dir->SetName(buf2);
+								DOStoFilename(fatName, buf2, (char)*(buf+12));
+								dir->SetName(fatName);
 							}
 							dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							dir->query = device;
@@ -261,8 +252,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigne
 						{
 							for (int y=0; y<11; y++)
 								buf2[y] = buf[x+y];
-							buf2[11] = 0;
-							file->SetName(buf2);
+							DOStoFilename(fatName, buf2, (char)*(buf+12));
+							file->SetName(fatName);
 						}
 						file->size = size;
 						file->canHaveChildren = false;
@@ -291,8 +282,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigne
 		char* lfn = new char[262];
 		char* lfnUpper = new char[262];
 		lfn[0] = 0;
-		char buf2[12];
-		char fatName[12];
+		char buf2[13];
+		char fatName[13];
 		char* pth = (char*)path;
 
 outOfLoop:
@@ -302,8 +293,7 @@ outOfLoop:
 			{
 				temp[t] = 0;
 				Runtime::ToUppercase(tempUpper, temp);
-				FilenameToDOS(fatName, temp);
-
+				
 				do
 				{
 					currentSector = ClusterToSector(info, currentCluster);
@@ -359,23 +349,21 @@ outOfLoop:
 									goto outOfLoop;
 								}
 							}
-							else
+							
+							for (int y=0; y<11; y++)
+								buf2[y] = buf[x+y];
+							DOStoFilename(fatName, buf2);
+							if (Runtime::CompareString(tempUpper, fatName))
 							{
-								for (int y=0; y<11; y++)
-									buf2[y] = buf[x+y];
-								buf2[11] = 0;
-								if (Runtime::CompareString(buf2, fatName))
-								{
-									unsigned h2 = (unsigned char)*(buf+x+21);
-									unsigned h = (unsigned char)*(buf+x+20);
-									unsigned l2 = (unsigned char)*(buf+x+27);
-									unsigned l = (unsigned char)*(buf+x+26);
-									currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
-									currentCluster &= 0xFFFFFFF;
-									temp[0] = 0;
-									t = 0;
-									goto outOfLoop;
-								}
+								unsigned h2 = (unsigned char)*(buf+x+21);
+								unsigned h = (unsigned char)*(buf+x+20);
+								unsigned l2 = (unsigned char)*(buf+x+27);
+								unsigned l = (unsigned char)*(buf+x+26);
+								currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
+								currentCluster &= 0xFFFFFFF;
+								temp[0] = 0;
+								t = 0;
+								goto outOfLoop;
 							}
 						}
 					}
@@ -396,7 +384,6 @@ outOfLoop:
 		temp[t] = 0;
 		lfn[0] = 0;
 		Runtime::ToUppercase(tempUpper, temp);
-		FilenameToDOS(fatName, temp);
 
 		do
 		{
@@ -489,59 +476,61 @@ outOfLoop:
 						}
 						lfn[0] = 0;
 					}
-					else
+					
+					for (int y=0; y<11; y++)
+						buf2[y] = buf[x+y];
+					DOStoFilename(fatName, buf2);
+					if (Runtime::CompareString(tempUpper, fatName))
 					{
-						for (int y=0; y<11; y++)
-							buf2[y] = buf[x+y];
-						buf2[11] = 0;
-						if (Runtime::CompareString(buf2, fatName))
+						if ((unsigned char)*(buf+x+11) & 16)
 						{
-							if ((unsigned char)*(buf+x+11) & 16)
-							{
-								unsigned h2 = (unsigned char)*(buf+x+21);
-								unsigned h = (unsigned char)*(buf+x+20);
-								unsigned l2 = (unsigned char)*(buf+x+27);
-								unsigned l = (unsigned char)*(buf+x+26);
-								currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
-								currentCluster &= 0xFFFFFFF;
-
-								Object* dir = new Object();
-								dir->SetName(buf2);
-								dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
-								dir->query = device;
-								delete temp;
-								delete tempUpper;
-								delete lfn;
-								delete lfnUpper;
-								delete buf;
-								return dir;
-							}
-
-							unsigned h2 = (unsigned char)*(buf+x+31);
-							unsigned h = (unsigned char)*(buf+x+30);
-							unsigned l2 = (unsigned char)*(buf+x+29);
-							unsigned l = (unsigned char)*(buf+x+28);
-							unsigned size = (h2<<24) + (h<<16) + (l2<<8) + l;
-							h2 = (unsigned char)*(buf+x+21);
-							h = (unsigned char)*(buf+x+20);
-							l2 = (unsigned char)*(buf+x+27);
-							l = (unsigned char)*(buf+x+26);
+							unsigned h2 = (unsigned char)*(buf+x+21);
+							unsigned h = (unsigned char)*(buf+x+20);
+							unsigned l2 = (unsigned char)*(buf+x+27);
+							unsigned l = (unsigned char)*(buf+x+26);
 							currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
 							currentCluster &= 0xFFFFFFF;
 
-							Object* file = new Object();
-							file->SetName(buf2);
-							file->size = size;
-							file->canHaveChildren = false;
-							file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
-							file->query = device;
+							Object* dir = new Object();
+							if ((unsigned char)*(buf+x+12))
+								RtlToLowercase(buf2, buf2);
+							dir->SetName(buf2);
+							dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
+							dir->query = device;
 							delete temp;
 							delete tempUpper;
 							delete lfn;
 							delete lfnUpper;
 							delete buf;
-							return file;
+							return dir;
 						}
+
+						unsigned h2 = (unsigned char)*(buf+x+31);
+						unsigned h = (unsigned char)*(buf+x+30);
+						unsigned l2 = (unsigned char)*(buf+x+29);
+						unsigned l = (unsigned char)*(buf+x+28);
+						unsigned size = (h2<<24) + (h<<16) + (l2<<8) + l;
+						h2 = (unsigned char)*(buf+x+21);
+						h = (unsigned char)*(buf+x+20);
+						l2 = (unsigned char)*(buf+x+27);
+						l = (unsigned char)*(buf+x+26);
+						currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
+						currentCluster &= 0xFFFFFFF;
+
+						Object* file = new Object();
+						if ((unsigned char)*(buf+x+12))
+							RtlToLowercase(buf2, buf2);
+						file->SetName(buf2);
+						file->size = size;
+						file->canHaveChildren = false;
+						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
+						file->query = device;
+						delete temp;
+						delete tempUpper;
+						delete lfn;
+						delete lfnUpper;
+						delete buf;
+						return file;
 					}
 				}
 			}
@@ -556,6 +545,34 @@ outOfLoop:
 int ClusterToSector(FatInfo* info, int N)
 {
 	return ((N - 2) * info->BPB_SecPerClus) + info->FirstDataSector;
+}
+
+char* DOStoFilename(char* dest, const char* src, bool lowercase)
+{
+	int n=0;
+	for (int i=0; i<8; i++)
+	{
+		if (src[i] != ' ')
+			dest[n++] = src[i];
+	}
+
+	bool ext = false;
+	for (int i=8; i<11; i++)
+	{
+		if (src[i] != ' ')
+		{
+			if (!ext)
+			{
+				dest[n++] = '.';
+				ext = true;
+			}
+			dest[n++] = src[i];
+		}
+	}
+	dest[n] = 0;
+	if (lowercase)
+		RtlToLowercase(dest, dest);
+	return dest;
 }
 
 int SectorToCluster(FatInfo* info, int N)
@@ -612,46 +629,4 @@ int GetNextCluster(FatInfo* info, int N)
 		delete buffer;
 		return FAT32ClusEntryVal;
 	}
-}
-
-void FilenameToDOS(char* dest, char* src)
-{
-	int z = 0;
-	bool dot = false;
-	int count = 0;
-	for (int y=0; y<11; y++)
-	{
-		if (src[y] == '.')
-		{
-			if (y<8)
-			{
-				for (; z<8; z++)
-					dest[z] = ' ';
-			}
-			dot = true;
-			count = 0;
-		}
-		else if (src[y] == 0)
-		{
-			if (dot && count < 3)
-			{
-				for (y=count; y<3; y++)
-					dest[z++] = ' ';
-				break;
-			}
-			if (!dot)
-			{
-				for (y=count; y<11; y++)
-					dest[z++] = ' ';
-				break;
-			}
-		}
-		else
-		{
-            dest[z++] = src[y];
-			count++;
-		}
-	}
-	dest[11] = 0;
-	Runtime::ToUppercase(dest, dest);
 }

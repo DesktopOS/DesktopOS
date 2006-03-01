@@ -81,9 +81,13 @@ namespace Kernel
 		}
 	}
 
-	int RtlStringLength(const char* str);
-	bool RtlConcatenateString(char* dest, const char* src, unsigned size);
-	bool RtlCopyString(char* dest, const char* src, unsigned size);
+	extern "C"
+	{
+		bool RtlConcatenateString(char* dest, const char* src, unsigned size);
+		bool RtlCopyString(char* dest, const char* src, unsigned size);
+		int RtlStringLength(const char* str);
+		char* RtlToLowercase(char* dest, const char* src);
+	}
 }
 
 #endif

@@ -133,6 +133,7 @@ void WriteChar(char chr)
 		for (int i=1920; i<2000; i++)
 			info->frameBuffer[i] = ' ';
 	}
+	SetCursorPosition(info->x, info->y);
 }
 
 void ClearScreen()
@@ -165,7 +166,6 @@ Status Write(IoRequest* ioreq, const char* text, int start)
 			WriteChar(text[i]);
 		else
 		{
-			SetCursorPosition(info->x, info->y);
 			IoWriteNextDevice(ioreq, text, start);
 			return OK;
 		}

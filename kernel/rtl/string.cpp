@@ -57,6 +57,21 @@ bool Kernel::RtlCopyString(char* dest, const char* src, unsigned size)
 	return true;
 }
 
+char* Kernel::RtlToLowercase(char* dest, const char* src)
+{
+	int i = 0;
+	while (src[i])
+	{
+		if (src[i] >= 'A' && src[i] <= 'Z')
+			dest[i] = src[i] + 32;
+		else
+			dest[i] = src[i];
+		i++;
+	}
+	dest[i] = 0;
+	return dest;
+}
+
 bool Runtime::CompareString(const char* str1, const char* str2)
 {
 	int i = 0;
