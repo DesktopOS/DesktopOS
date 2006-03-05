@@ -52,17 +52,44 @@ Status Kernel::ObMountByHandle(unsigned deviceHandle, const char* directory, con
  *  - path: Absolute path returned by the function.
  */
  
-void Ob::GetFullPath(char* name, char* path)
+bool Kernel::ObGetFullPath(char* fullPath, const char* relativePath)
 {
-	if (name[0] == '/')
-		RtlCopyString(path, name, 1024);
-	else
+	if (relativePath[0] != '/' && psHasFirstTaskRun)
 	{
-		GetCurrentDirectory(path);
-		if (!(path[0] == '/' && !path[1]))
-			RtlConcatenateString(path, "/", 1024);
-		RtlConcatenateString(path, name, 1024);
+		RtlCopyString(fullPath, Ps::GetCurrentProcess()->currentDir, 1024);
+		if (relativePath[0] != '/' || relativePath[1] != 0)
+			RtlConcatenateString(fullPath, "/", 1024);
+		RtlConcatenateString(fullPath, relativePath, 1024);
 	}
+	else
+		RtlCopyString(fullPath, relativePath, 1024);
+
+	int last = -1;
+	for (int i=0; fullPath[i]; i++)
+	{
+		if (RtlStringLength(fullPath) > i + 3)
+		{
+			if (fullPath[i] == '/')
+			{
+				if (fullPath[i+1] == '.' && fullPath[i+2] == '.' && (fullPath[i+3] == '/' || !fullPath[i+3]))
+				{
+					if (last < 0)
+						return false;
+					RtlCopyString(fullPath + last, fullPath + i + 3, 1024);
+					i = last;
+					last = -1;
+					for (int x = i - 1; x >= 0; x--)
+					{
+						if (fullPath[x] == '/')
+							last = x;
+					}
+				}
+				else
+					last = i;
+			}
+		}
+	}
+	return true;
 }
 
 bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
@@ -199,23 +226,11 @@ Object* Ob::Open(const char* pth, bool wait)
 {
 	char* buf = new char[1024];
 	char* path = new char[1024];
-	RtlCopyString(path, pth, 1024);
 	Object *dir, *obj;
 
-	if (path[0] == '/' && path[1] == 0)
-	{
-		delete buf;
-		delete path;
-		return obRoot;
-	}
-	if (path[0] != '/' && psHasFirstTaskRun)
-	{
-		RtlCopyString(buf, path, 1024);
-		RtlCopyString(path, Ps::GetCurrentProcess()->currentDir, 1024);
-		if (path[0] != '/' || path[1] != 0)
-			RtlConcatenateString(path, "/", 1024);
-		RtlConcatenateString(path, buf, 1024);
-	}
+	if (!ObGetFullPath(path, pth))
+		return 0;
+	
 	if (dir = ParsePath(path, buf))
 	{
 		if (obj = Search(buf, dir))
@@ -368,7 +383,7 @@ Object* Ob::ChangeDirectory(char* path)
 			return 0;
 		}
 		Ps::SetError(OK);
-		GetFullPath(path, Ps::GetCurrentProcess()->currentDir);
+		ObGetFullPath(Ps::GetCurrentProcess()->currentDir, path);
 		return obj;
 	}
 	else

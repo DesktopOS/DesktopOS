@@ -140,7 +140,7 @@ namespace Desktop
 	Process* GetCurrentProcess();
 	Thread* GetCurrentThread();
 	Status GetError();
-	void GetFullPath(char* name, char* path);
+	void GetFullPath(char* fullPath, const char* relativePath);
 	unsigned GetUptime();
 	Status LoadLibrary(char* name);
 	Status Mount(Device* device, const char* directory, const char* filesystem);

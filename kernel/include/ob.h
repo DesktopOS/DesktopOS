@@ -96,6 +96,7 @@ namespace Kernel
 		bool isDirectory;
 	} ObjectInfo;
 
+	bool ObGetFullPath(char* fullPath, const char* relativePath);
 	Status ObMountByHandle(unsigned deviceHandle, const char* directory, const char* filesystem);
 	bool ObRemoveThreadWaitForObject(Object* obj);
 	int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
@@ -112,7 +113,6 @@ namespace Kernel
 			AttributeType GetAttribute(unsigned handle, char* name, void* buffer, unsigned size);
 			unsigned GetAttributeSize(unsigned handle, char* name);
 			void GetCurrentDirectory(char* path);
-			void GetFullPath(char* name, char* path);
 			void GetNameFromHandle(unsigned handle, char* buffer);
 			AttributeType GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size);
 			bool GetNextChild(unsigned handle, ObjectInfo* info);

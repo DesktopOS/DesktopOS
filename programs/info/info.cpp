@@ -37,7 +37,7 @@ int main(int argc, char* argv[])
 
 				PadString("Path: ", buf3, 20);
 				c->Write(buf3);
-				GetFullPath(buf, buf2);
+				GetFullPath(buf2, argv[i]);
 				c->Write(buf2);
 				c->Write("\n");
 

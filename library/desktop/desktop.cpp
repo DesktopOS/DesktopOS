@@ -135,10 +135,10 @@ void Desktop::GetCurrentDirectory(char* path)
 	SYSCALL(OB_GETCURRENTDIRECTORY);
 }
 
-void Desktop::GetFullPath(char* name, char* path)
+void Desktop::GetFullPath(char* fullPath, const char* relativePath)
 {
-	param[0] = (unsigned)name;
-	param[1] = (unsigned)path;
+	param[0] = (unsigned)fullPath;
+	param[1] = (unsigned)relativePath;
 	SYSCALL(OB_GET_FULL_PATH);
 }
 
