@@ -26,7 +26,7 @@ extern "C" void InitializeDriver(Driver* drv)
 
 void AddDevice()
 {
-	Device* parallel = new Device("/System/Devices/Parallel Port", driver);
+	new Device("/System/Devices/Parallel Port", driver);
 	IoReadPort(0x379);
 	IoWritePort(0x37a, 0);
 	IoReadPort(0x379);
@@ -52,5 +52,7 @@ Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, uns
 		return ReadBits();
 	case PARALLEL_WRITE_BITS:
 		return WriteBits(param1);
+	default:
+		return NOT_IMPLEMENTED;
 	}
 }

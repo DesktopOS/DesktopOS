@@ -18,7 +18,7 @@ int main()
 	new Driver("/Floppy Disk/Desktop/Drivers/Keyboard");
 	c->Write(".\n\n");
 
-	new Process("/Floppy Disk/Desktop/Command Shell", 0, true);
+	new Process("/Floppy Disk/Desktop/System/Command Shell", 0, true);
 	if (GetError() != OK)
 		c->Write("Could not load shell: 'Command Shell'");
 	else

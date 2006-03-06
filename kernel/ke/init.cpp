@@ -43,7 +43,7 @@ void Kernel::SystemInit()
 	}
 
 	mod++;
-	for (int i=1; i<keMultiboot->mods_count; i++, mod++)
+	for (unsigned i=1; i<keMultiboot->mods_count; i++, mod++)
 		new Driver(mod->name + 0xc0000000, mod->start + 0xc0000000, mod->end - mod->start);
 
 	Object* console = Ob::Open("/System/Devices/Console");

@@ -15,7 +15,7 @@ bool Kernel::RtlConcatenateString(char* dest, const char* src, unsigned size)
 	if (!size)
 		return false;
 
-	int i = 0, n = 0;
+	unsigned i = 0, n = 0;
 	while (dest[i++]);
 	i--;
 
@@ -40,7 +40,7 @@ bool Kernel::RtlCopyString(char* dest, const char* src, unsigned size)
 	if (!size)
 		return false;
 
-	int i = 0;
+	unsigned i = 0;
 	do
 	{
 		if (size <= i + 1)

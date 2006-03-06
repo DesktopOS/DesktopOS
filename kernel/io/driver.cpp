@@ -79,7 +79,7 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
         if (seg->type == 2)			// DYNAMIC
 		{
 			unsigned offset = seg->offset;
-			while (dyn = (ElfDynamic*)(img + offset))
+			while ((dyn = (ElfDynamic*)(img + offset)))
 			{
 				if (dyn->type == 0) // NULL
 					break;

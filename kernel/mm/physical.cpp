@@ -35,7 +35,6 @@ void Kernel::Memory::InitializeFreePages()
 	mmNumFreeLargePages = 0;
 	mmNumFreePages = 0;
 	mmLowMemoryLocation = (void*)0xc0000600;
-	unsigned entry = 0;
 	for (int i=0; i<=mmPhysicalMemory/32; i++)
 		mmFreeLargePages[i] = 0;
 	for (int i=1; i<mmPhysicalMemory/4; i++)

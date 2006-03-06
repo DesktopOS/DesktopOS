@@ -90,7 +90,7 @@ Status Object::Create()
 	}
 	else
 	{
-		if (dir = ParsePath(name, buf))
+		if ((dir = ParsePath(name, buf)))
 		{
 			if (!dir->canHaveChildren)
 				return NOT_A_DIRECTORY;
@@ -164,10 +164,7 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 			RtlCopyString((char*)attrib->data, (char*)buffer, length);
 		}
 		else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
-		{
-			unsigned* num = (unsigned*)buffer;
 			attrib->data = buffer;
-		}
 		else
 		{
 			attrib->data = Memory::Allocate(size);

@@ -139,4 +139,5 @@ Status Object::Wait()
 {
 	param[0] = handle;
 	SYSCALL(OBJECT_WAIT);
+	return (Status)retval;
 }

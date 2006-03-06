@@ -13,7 +13,6 @@ using namespace Desktop;
 int main(int argc, char* argv[])
 {
 	Object* c = Open("/System/Devices/Console");
-	char buf[256];
 	
 	if (argc < 2)
 		c->Write("Usage: view filename\n\n");

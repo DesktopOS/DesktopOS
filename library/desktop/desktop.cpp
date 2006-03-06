@@ -49,7 +49,7 @@ unsigned Desktop::GetUptime()
 
 Status Desktop::Mount(Device* device, const char* directory, const char* filesystem)
 {
-	param[0] = (unsigned)device->handle;
+	param[0] = (unsigned)(device ? device->handle : 0);
 	param[1] = (unsigned)directory;
 	param[2] = (unsigned)filesystem;
 	SYSCALL(OB_MOUNT);
@@ -59,7 +59,6 @@ Status Desktop::Mount(Device* device, const char* directory, const char* filesys
 Object* Desktop::Open(char* path, bool wait)
 {
 	int type;
-	Object* ob;
 	unsigned handle;
 	param[0] = (unsigned)path;
 	param[1] = (unsigned)&type;
@@ -161,6 +160,7 @@ void* Desktop::ResolveSymbol(char* name)
 Status Desktop::Shutdown()
 {
 	SYSCALL(KE_SHUTDOWN);
+	return (Status)retval;
 }
 
 void Desktop::Startup(int (*main)(int argc, char* argv[]))

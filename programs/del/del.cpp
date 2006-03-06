@@ -14,7 +14,6 @@ int main(int argc, char* argv[])
 {
 	Object* c = Open("/System/Devices/Console");
 	char buf[256];
-	char buf2[256];
 
 	if (argc < 2)
 		c->Write("Usage: del filename\n\n");
@@ -26,8 +25,8 @@ int main(int argc, char* argv[])
 			c->Write("Are you sure you want to delete '");
 			c->Write(argv[i]);
 			c->Write("'? ");
-			keyb->Read(buf2);
-			if (CompareString(buf2, "Y") || CompareString(buf2, "y"))
+			keyb->Read(buf);
+			if (CompareString(buf, "Y") || CompareString(buf, "y"))
 			{
 				Status err = Delete(argv[i]);
 				if (err == DIRECTORY_NOT_EMPTY)

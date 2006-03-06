@@ -1,25 +1,27 @@
 #!/bin/sh
 
+STDOPT="-m32 -nostdlib -fno-exceptions -fno-threadsafe-statics -lgcc -Wall"
+
 cd obj
-gcc -m32 -c ../boot/*.c -I../include -ffreestanding -nostdlib -fno-builtin -fno-exceptions
-gcc -m32 -c ../boot/*.cpp ../ob/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../ke/*.c* ../rtl/*.c* ../ps/*.c* -I../include -nostdlib -fno-builtin -fno-rtti -fno-exceptions -fno-threadsafe-statics
+gcc -m32 -c ../boot/*.c -I../include -ffreestanding -nostdlib -fno-exceptions -Wall
+gcc -c ../boot/*.cpp ../ob/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../ke/*.c* ../rtl/*.c* ../ps/*.c* -I../include -m32 -nostdlib -fno-rtti -fno-exceptions -fno-threadsafe-statics -Wall
 nasm -f elf ../boot/*.asm -o boot.o
 nasm -f elf ../ke/isr.asm -o isrentry.o
 nasm -f elf ../mm/mm.asm -o mm.o
 
 cd ..
-ld -melf_i386 -T link.ld -o Kernel obj/*.o
-ld -melf_i386 -shared -o libKernel.so obj/*.o
+ld -melf_i386 -L/usr/lib/gcc/x86_64-linux-gnu/4.0.2/32/ -lgcc -T link.ld -o Kernel obj/*.o
+ld -melf_i386 -L/usr/lib/gcc/x86_64-linux-gnu/4.0.2/32/ -lgcc -shared -o libKernel.so obj/*.o
 #strip Kernel
 sudo mount ../DesktopOS.img ../floppy -t vfat -o loop,umask=000
 
 cd ../library/desktop
-gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../includes -fPIC -o ../libDesktop.so -fno-threadsafe-statics
+gcc -shared *.cpp -I../includes -fPIC -o ../libDesktop.so $STDOPT
 strip ../libDesktop.so
 cp ../libDesktop.so ../../floppy/Desktop/Libraries/Desktop
 
 cd ../stdc
-gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../includes -fPIC -L.. -lDesktop -o ../libStandard\ C.so -fno-threadsafe-statics
+gcc -shared *.cpp -I../includes -fPIC -L.. -lDesktop -o ../libStandard\ C.so $STDOPT
 strip ../libStandard\ C.so
 cp ../libStandard\ C.so ../../floppy/Desktop/Libraries/Standard\ C
 
@@ -27,32 +29,36 @@ cd ../../drivers
 for FILE in Cache Disk\ Partition Keyboard Console Floppy Fat Hard\ Drive Ide Parallel\ Port Null Test
 do
 cd "$FILE"
-gcc -m32 -shared *.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../kernel/include -fPIC -L../../kernel -lKernel -o "$FILE" -fno-threadsafe-statics
-#strip "$FILE"
+gcc -shared *.cpp -I../../kernel/include -fPIC -L../../kernel -lKernel -o "$FILE" $STDOPT
+strip "$FILE"
 cp "$FILE" ../../floppy/Desktop/Drivers/
 cd ..
 done
 
 cd ../programs
-for FILE in attachdevice Command\ Shell Lights dir mount ver del view sleep info kill echo set startdriver uncache uptime
+for FILE in attachdevice Lights dir mount ver del view sleep info kill echo set startdriver uncache uptime
 do
 cd "$FILE"
-gcc -m32 *.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o "$FILE" -fno-threadsafe-statics
+gcc *.cpp ../../library/start.cpp -I../../library/includes -L../../library -lDesktop -o "$FILE" $STDOPT
 strip "$FILE"
-cp "$FILE" ../../floppy/Desktop/
+cp "$FILE" ../../floppy/Desktop/Utilities/
+cd ..
+done
+
+for FILE in Command\ Shell System\ Loader
+do
+cd "$FILE"
+gcc *.cpp ../../library/start.cpp -I../../library/includes -L../../library -lDesktop -o "$FILE" $STDOPT
+strip "$FILE"
+cp "$FILE" ../../floppy/Desktop/System/
 cd ..
 done
 
 cd test
-gcc -m32 *.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o test -fno-threadsafe-statics
+gcc -m32 *.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -lgcc -o test -fno-threadsafe-statics
 #strip test
-cp test ../../floppy/Desktop/
-cd ..
+cp test ../../floppy/Desktop/Utilities/
 
-cd "System Loader"
-gcc -m32 init.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -o "System Loader" -fno-threadsafe-statics
-strip "System Loader"
-cp "System Loader" ../../floppy/Desktop/System/
 cd ../../kernel
 cp Kernel ../floppy/Desktop/System/
 sudo umount ../floppy

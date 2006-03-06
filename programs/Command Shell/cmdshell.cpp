@@ -19,7 +19,6 @@ int main()
 	bool quote, escape, wait;
 	int i, x, y;
 	char** args = new char*[256];
-	char* arg1;
 
 	while (true)
 	{
@@ -47,9 +46,9 @@ int main()
 		{
 			quote = false;
 			escape = false;
-			CopyString(buf2, "/Floppy Disk/Desktop/", 1024);
+			wait = true;
+			CopyString(buf2, "/Floppy Disk/Desktop/Utilities/", 1024);
 			i = 0, x = 0, y = 0;
-			bool wait = true;
 			if (buf[StringLength(buf)-1] == '&')
 				wait = false;
 			char* arg1 = new char[256];

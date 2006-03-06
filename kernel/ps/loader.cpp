@@ -91,7 +91,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
         if (seg->type == 2)			// DYNAMIC
 		{
 			offset = seg->offset;
-			while (dyn = (ElfDynamic*)(img + offset))
+			while ((dyn = (ElfDynamic*)(img + offset)))
 			{
 				if (dyn->type == 0) // NULL
 					break;
@@ -264,7 +264,6 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 	char* name = new char[length];
 	RtlCopyString(name, elfInfo->string + sym->name, length);
 
-	unsigned offset;
 	for (itr = psCurrentProcess->elfInfo->library.begin(); itr != psCurrentProcess->elfInfo->library.end(); ++itr)
 	{
 		lib = *itr;
@@ -284,4 +283,5 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 	}
 	delete name;
 	Crash(psCurrentProcess, "Library function not found", index);
+	return 0;
 }

@@ -24,7 +24,7 @@ char* strcpy(char* s, const char* ct)
 
 char* strncpy(char* s, const char* ct, size_t n)
 {
-	int i = 0;
+	unsigned i = 0;
 	while (ct[i])
 	{
 		s[i] = ct[i];
@@ -51,10 +51,10 @@ char* strcat(char* s, const char* ct)
 
 char* strncat(char* s, const char* ct, size_t n)
 {
-	int i = 0;
+	unsigned i = 0;
 	while (s[i])
 		i++;
-	int t = 0;
+	unsigned t = 0;
 	while (ct[t])
 	{
 		s[i++] = ct[t++];
@@ -104,7 +104,7 @@ void* memcpy(void* s, const void* ct, size_t n)
 {
 	char* dest = (char*)s;
 	char* source = (char*)ct;
-	for (int i=0; i<n; i++)
+	for (unsigned i=0; i<n; i++)
 		dest[i] = source[i];
 	return s;
 }
@@ -114,9 +114,9 @@ void* memmove(void* s, const void* ct, size_t n)
 	char* dest = (char*)s;
 	char* source = (char*)ct;
 	char* u = (char*)malloc(n);
-	for (int i=0; i<n; i++)
+	for (unsigned i=0; i<n; i++)
 		u[i] = source[i];
-	for (int i=0; i<n; i++)
+	for (unsigned i=0; i<n; i++)
 		dest[i] = u[i];
 	free(u);
 	return s;

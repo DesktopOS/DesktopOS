@@ -25,7 +25,7 @@ Tree::~Tree()
 	{
 		TreeIterator d(parent);
 		Tree* obj;
-		while (obj = d.GetNextChild())
+		while ((obj = d.GetNextChild()))
 		{
             if (obj->sibling == this)
 			{

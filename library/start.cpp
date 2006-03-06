@@ -16,4 +16,5 @@ int main(int argc, char* argv[]);
 extern "C" int _start()
 {
 	Startup(main);
+	return 0;
 }

@@ -15,7 +15,6 @@ void ListDirectory(Device* c);
 int main(int argc, char* argv[])
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
-	char buf[256];
 
 	if (argc > 1)
 	{
@@ -34,7 +33,6 @@ int main(int argc, char* argv[])
 void ListDirectory(Device* c)
 {
 	char buf[256];
-	char buf2[256];
 	GetCurrentDirectory(buf);
 
 	Object* dir = Open(buf, false);

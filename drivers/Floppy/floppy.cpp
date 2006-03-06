@@ -239,7 +239,7 @@ Status Write(IoRequest* ioreq, const char* text, int start, int length)
 
 bool ReadWrite(int block, unsigned char* buffer, bool read)
 {
-	int head, track, sector, tries, i;
+	int head, track, sector, tries;
 
 	BlockToHTS(block, &head, &track, &sector);
 	MotorOn();

@@ -28,7 +28,7 @@ bool Desktop::ConcatenateString(char* dest, const char* src, unsigned size)
 	if (!size)
 		return false;
 
-	int i = 0, n = 0;
+	unsigned i = 0, n = 0;
 	while (dest[i++]);
 	i--;
 
@@ -61,7 +61,7 @@ bool Desktop::CopyString(char* dest, const char* src, unsigned size)
 	if (!size)
 		return false;
 
-	int i = 0;
+	unsigned i = 0;
 	do
 	{
 		if (size <= i + 1)
@@ -127,7 +127,7 @@ int Desktop::ToInteger(char* string)
 	int value = 0;
 	int i = 0;
 	char c;
-	while (c = string[i++])
+	while ((c = string[i++]))
 	{
 		int digit = c - '0';
 		if (digit < 0 || digit > 9)
@@ -138,7 +138,7 @@ int Desktop::ToInteger(char* string)
 	return value;
 }
 
-void Desktop::ToString(unsigned int val, char* buffer, unsigned int radix, unsigned int padding, bool prefix)
+void Desktop::ToString(unsigned int val, char* buffer, int radix, int padding, bool prefix)
 {
     char *p;                /* pointer to traverse string */
     char *firstdig;         /* pointer to first digit */

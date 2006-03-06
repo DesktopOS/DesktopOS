@@ -25,4 +25,5 @@ Status Mutex::Wait()
 Status Mutex::Close()
 {
 	wait = false;
+	return OK;
 }

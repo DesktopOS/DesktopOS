@@ -166,7 +166,7 @@ void Process::SetPriority(Priority priority)
 	unsigned oldPri = this->priority;
 	threads->Reset();
 	Thread* t;
-	while (t = (Thread*)threads->GetNextChild())
+	while ((t = (Thread*)threads->GetNextChild()))
 	{
 		if (t->state == RUN || t->state == SLEEP)
 		{
@@ -186,10 +186,10 @@ Status Process::Terminate()
 	threads->Reset();
 	Thread* t;
 	ObRemoveThreadWaitForObject(this);
-	while (t = (Thread*)threads->GetNextChild())
+	while ((t = (Thread*)threads->GetNextChild()))
 	{
 		ObRemoveThreadWaitForObject(t);
-		t->state == TERMINATE;
+		t->state = TERMINATE;
 		psRunQueue[t->GetAbsolutePriority()]->FindAndDequeue(t);
 		t->Delete();
 		//delete t;

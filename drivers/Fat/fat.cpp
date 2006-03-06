@@ -22,7 +22,7 @@ typedef struct
 	unsigned short BPB_ResvdSecCnt;
 	unsigned BPB_RootClus;
 	unsigned short BPB_RootEntCnt;
-	unsigned BPB_SecPerClus;
+	unsigned char BPB_SecPerClus;
 	unsigned short BPB_TotSec16;
 	unsigned BPB_TotSec32;
 	unsigned CountofClusters;
@@ -126,7 +126,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigne
 {
 	Device* device = ioreq->device;
 	FatInfo* info = (FatInfo*)(ioreq->device->extra);
-	unsigned eof;
+	int eof;
 	if (info->FatType == 32)
 		eof = 0xFFFFFF8;
 	else if (info->FatType == 16)
@@ -287,7 +287,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, unsigne
 		char* pth = (char*)path;
 
 outOfLoop:
-		while (ch = pth[i++])
+		while ((ch = pth[i++]))
 		{
 			if (ch == '/')
 			{

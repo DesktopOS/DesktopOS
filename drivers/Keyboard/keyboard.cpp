@@ -351,6 +351,7 @@ int ScancodeToChar(unsigned code)
 				return shift_map[code];
 		}
 	}
+	return 0;
 }
 
 Status GetLights(bool* num, bool* caps, bool* scrl)

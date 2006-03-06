@@ -126,6 +126,7 @@ int main(int argc, char* argv[])
 					c->Write(buf);
 					c->Write(" milliseconds\n");
 					break;
+				default:;
 				}
 
 				int size = obj->GetSize();
@@ -150,7 +151,6 @@ int main(int argc, char* argv[])
 						c->Write(buf3);
 						if (type == INTEGER)
 						{
-							unsigned z = (unsigned)buf2;
 							ToString(*buf2, buf);
 							c->Write(buf);
 						}

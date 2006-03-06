@@ -27,6 +27,7 @@ Status Kernel::ObMount(Device* device, const char* directory, const char* filesy
 	RtlCopyString(buf, "/System/Drivers/", 1024);
 	RtlConcatenateString(buf, filesystem, 1024);
 	Driver* fs = (Driver*)Ob::Open(buf);
+	delete[] buf;
 	if (!fs)
 		return FILE_NOT_FOUND;
 	if (fs->mount)
@@ -57,7 +58,7 @@ bool Kernel::ObGetFullPath(char* fullPath, const char* relativePath)
 	if (relativePath[0] != '/' && psHasFirstTaskRun)
 	{
 		RtlCopyString(fullPath, Ps::GetCurrentProcess()->currentDir, 1024);
-		if (relativePath[0] != '/' || relativePath[1] != 0)
+		if (fullPath[0] != '/' || fullPath[1] != 0)
 			RtlConcatenateString(fullPath, "/", 1024);
 		RtlConcatenateString(fullPath, relativePath, 1024);
 	}
@@ -67,27 +68,38 @@ bool Kernel::ObGetFullPath(char* fullPath, const char* relativePath)
 	int last = -1;
 	for (int i=0; fullPath[i]; i++)
 	{
-		if (RtlStringLength(fullPath) > i + 3)
+		if (fullPath[i] == '/')
 		{
-			if (fullPath[i] == '/')
+			if (RtlStringLength(fullPath) >= i + 3 && fullPath[i+1] == '.' && fullPath[i+2] == '.' && (fullPath[i+3] == '/' || !fullPath[i+3]))
 			{
-				if (fullPath[i+1] == '.' && fullPath[i+2] == '.' && (fullPath[i+3] == '/' || !fullPath[i+3]))
+				if (last < 0)
+					return false;
+				RtlCopyString(fullPath + last, fullPath + i + 3, 1024);
+				i = last - 1;
+				last = -1;
+				for (int x = i - 1; x >= 0; x--)
 				{
-					if (last < 0)
-						return false;
-					RtlCopyString(fullPath + last, fullPath + i + 3, 1024);
-					i = last;
-					last = -1;
-					for (int x = i - 1; x >= 0; x--)
+					if (fullPath[x] == '/')
 					{
-						if (fullPath[x] == '/')
-							last = x;
+						last = x;
+						break;
 					}
 				}
-				else
-					last = i;
 			}
+			else if (fullPath[i+1] == '.' && (fullPath[i+2] == '/' || !fullPath[i+2]))
+			{
+				RtlCopyString(fullPath + i, fullPath + i + 2, 1024);
+				i--;
+			}
+			else
+				last = i;
 		}
+	}
+
+	if (!fullPath[0])
+	{
+		fullPath[0] = '/';
+		fullPath[1] = 0;
 	}
 	return true;
 }
@@ -163,12 +175,12 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 		i = 0;
 	}
 
-	while (ch = name[i++])
+	while ((ch = name[i++]))
 	{
 		if (ch == '/')
 		{
 			temp[t] = 0;
-			if (obj = Search(temp, current))
+			if ((obj = Search(temp, current)))
 			{
 				current = obj;
 				temp[0] = 0;
@@ -210,7 +222,7 @@ Object* Ob::Search(char* name, Object* dir)
 			dir = obRoot;
 	}
 	TreeIterator* d = new TreeIterator(dir);
-	while (obj = (Object*)d->GetNextChild())
+	while ((obj = (Object*)d->GetNextChild()))
 	{
 		if (Runtime::CompareString(obj->name, name))
 		{
@@ -224,16 +236,23 @@ Object* Ob::Search(char* name, Object* dir)
 
 Object* Ob::Open(const char* pth, bool wait)
 {
+	if (pth[0] == '/' && !pth[1])
+		return obRoot;
+
 	char* buf = new char[1024];
 	char* path = new char[1024];
 	Object *dir, *obj;
 
 	if (!ObGetFullPath(path, pth))
-		return 0;
-	
-	if (dir = ParsePath(path, buf))
 	{
-		if (obj = Search(buf, dir))
+		delete[] buf;
+		delete[] path;
+		return 0;
+	}
+	
+	if ((dir = ParsePath(path, buf)))
+	{
+		if ((obj = Search(buf, dir)))
 		{
 			//if (obj->deleteInProgress)
 			//	return 0;
@@ -247,9 +266,9 @@ Object* Ob::Open(const char* pth, bool wait)
 			return obj;
 		}
 	}
-	if (dir = ParsePath(path, buf, true))
+	if ((dir = ParsePath(path, buf, true)))
 	{
-		if (obj = dir->Query(buf))
+		if ((obj = dir->Query(buf)))
 			obj->refs++;
 		//if (obj->deleteInProgress)
 		//	return 0;
@@ -447,7 +466,7 @@ Status Object::Write(const char* output, int start, int length)
 AttributeType Ob::GetAttribute(unsigned handle, char* name, void* buffer, unsigned size)
 {
 	Object* o;
-	if (o = GetObjectFromHandle(handle))
+	if ((o = GetObjectFromHandle(handle)))
 		return o->GetAttribute(name, buffer, size);
 	return NOT_FOUND;
 }
@@ -455,7 +474,7 @@ AttributeType Ob::GetAttribute(unsigned handle, char* name, void* buffer, unsign
 unsigned Ob::GetAttributeSize(unsigned handle, char* name)
 {
 	Object* o;
-	if (o = GetObjectFromHandle(handle))
+	if ((o = GetObjectFromHandle(handle)))
 		return o->GetAttributeSize(name);
 	return 0;
 }
@@ -463,14 +482,14 @@ unsigned Ob::GetAttributeSize(unsigned handle, char* name)
 void Ob::SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type, unsigned size)
 {
 	Object* o;
-	if (o = GetObjectFromHandle(handle))
+	if ((o = GetObjectFromHandle(handle)))
 		o->SetAttribute(name, buffer, type, size);
 }
 
 Status Ob::Write(unsigned handle, char* text)
 {
 	Object* o;
-	if (o = GetObjectFromHandle(handle))
+	if ((o = GetObjectFromHandle(handle)))
 		return o->Write(text);
 	return INVALID_HANDLE;
 }
@@ -478,7 +497,7 @@ Status Ob::Write(unsigned handle, char* text)
 Status Ob::Read(unsigned handle, unsigned char* buffer, int start, int length)
 {
 	Object* o;
-	if (o = GetObjectFromHandle(handle))
+	if ((o = GetObjectFromHandle(handle)))
 		return o->Read(buffer, start, length);
 	return INVALID_HANDLE;
 }
@@ -486,7 +505,7 @@ Status Ob::Read(unsigned handle, unsigned char* buffer, int start, int length)
 int Ob::GetSize(unsigned handle)
 {
 	Object* o;
-	if (o = GetObjectFromHandle(handle))
+	if ((o = GetObjectFromHandle(handle)))
 		return o->GetSize();
 	return -2;
 }
@@ -603,6 +622,7 @@ Status Ob::Wait(unsigned handle)
 	Object* o = GetObjectFromHandle(handle);
 	if (o)
 		return o->Wait();
+	return FILE_NOT_FOUND;
 }
 
 int Kernel::ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll, int timeout)

@@ -171,7 +171,7 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 	if (!found)
 		return 0;
 
-	for (int i=0; i<size; i+=4096)
+	for (unsigned i=0; i<size; i+=4096)
 	{
 		if ((pageDir[(base + i)/0x400000] & 1) == 0)
 		{
@@ -221,8 +221,7 @@ void* Kernel::Memory::VirtualToPhysical(void* address)
 		unsigned* pd = (unsigned*)0xC0110000;
 		return (void*)((pd[adr/0x400000] & 0xFFFFF000) + adr % 0x400000);
 	}
-	else
-		Panic("MmNotImplemented");
+	return 0;
 }
 
 void* operator new(size_t size)

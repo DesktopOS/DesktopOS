@@ -106,7 +106,7 @@ void GenericInterrupt(Device* device)
 			info->buffer[i] = IoReadPort16(info->basePort);
 		break;
 	case IDE_READ:
-		for (int i=0; i < 256 * info->total; i++)
+		for (unsigned i=0; i < 256 * info->total; i++)
 			info->buffer[i + info->current*256] = IoReadPort16(info->basePort);
 		//info->current++;
 		//if (info->current < info->total)
@@ -146,7 +146,7 @@ Status IdeRead(Device* device, unsigned drive, char* buffer, unsigned sector, un
 
 	while (info->inProgress);
 
-	for (int i=0; i<256*number; i++)
+	for (unsigned i=0; i<256*number; i++)
 		externalBuffer[i] = info->buffer[i];
 
 	return OK;

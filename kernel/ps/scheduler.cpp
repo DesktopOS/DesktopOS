@@ -27,13 +27,8 @@ extern unsigned keUptime;
 unsigned TimerHandler(unsigned stack)
 {
 	static TreeIterator* timers = new TreeIterator(Ob::Open("/System/Timers"));
-	static TreeIterator* timerTasks = new TreeIterator(Ob::Open("/System/Processes"));
-	static TreeIterator* timerThreads = new TreeIterator(0);
-	Thread* thread = 0;
-	Process* process = 0;
 	Timer* timer;
-	Object* wait;
-
+	
 	if (psHasFirstTaskRun)
 	{
 		psCurrentThread->time++;
@@ -42,7 +37,7 @@ unsigned TimerHandler(unsigned stack)
 	}
 
 	timers->Reset();
-	while (timer = (Timer*)timers->GetNextChild())
+	while ((timer = (Timer*)timers->GetNextChild()))
 		timer->DecrementTimeRemaining();
 
 	if (psHasFirstTaskRun && (psCurrentThread->state == SLEEP || psCurrentThread->state == RUN) && --psQuantum > 0)
@@ -78,6 +73,7 @@ unsigned ScheduleThread(unsigned stack)
 		}
 	}
 	Panic("System idle thread missing");
+	return 0;
 }
 
 void Ps::InitializeScheduler()
@@ -132,6 +128,7 @@ void Ps::StartUserThread()
 int Ps::EndThread()
 {
 	psCurrentThread->Terminate();
+	return 0;
 }
 
 Thread* Ps::GetCurrentThread()
@@ -174,10 +171,10 @@ bool Kernel::ObRemoveThreadWaitForObject(Object* obj)
 	bool removed = false;
 
 	processes->Reset();
-	while (p = (Process*)processes->GetNextChild())
+	while ((p = (Process*)processes->GetNextChild()))
 	{
 		threads->SetParent(p);
-		while (t = (Thread*)threads->GetNextChild())
+		while ((t = (Thread*)threads->GetNextChild()))
 		{
 			if (t->state == WAIT)
 			{

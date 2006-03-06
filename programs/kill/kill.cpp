@@ -13,7 +13,6 @@ using namespace Desktop;
 int main(int argc, char* argv[])
 {
 	Object* c = Open("/System/Devices/Console");
-	char buf[256];
 	char* path = new char[1024];
 
 	if (argc < 2)
