@@ -104,7 +104,7 @@ ObjectType Object::GetType()
 	return type;
 }
 
-Status Object::Write(char* text)
+Status Object::Write(const char* text)
 {
 	param[0] = handle;
 	param[1] = (unsigned)text;
@@ -112,12 +112,12 @@ Status Object::Write(char* text)
 	return (Status)retval;
 }
 
-Status Object::Read(char* buffer, int start, int length)
+Status Object::Read(char* buffer, int length, unsigned start)
 {
 	param[0] = handle;
 	param[1] = (unsigned)buffer;
-	param[2] = start;
-	param[3] = length;
+	param[2] = length;
+	param[3] = start;
 	SYSCALL(OBJECT_READ);
 	return (Status)retval;
 }

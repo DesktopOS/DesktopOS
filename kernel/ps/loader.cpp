@@ -10,6 +10,7 @@
 #include <kernel.h>
 #include <algorithm>
 #include <list>
+#include <dtl.h>
 using namespace Kernel;
 using namespace std;
 using namespace Kernel::Ps;
@@ -26,6 +27,11 @@ ElfInfo::ElfInfo()
 ElfInfo::ElfInfo(unsigned num)
 {
 	number = num;
+}
+
+bool ElfInfo::operator==(const char* rhs)
+{
+	return Runtime::CompareString(name, rhs);
 }
 
 bool ElfInfo::operator==(const ElfInfo*& rei)
@@ -51,20 +57,27 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	}
 	else
 	{
+		ObGetFullPath(loadPath, name);
+		list<ElfInfo*>::iterator itr = ptrfind(psCurrentProcess->elfInfo->library.begin(), psCurrentProcess->elfInfo->library.end(), loadPath);
+		if (itr != psCurrentProcess->elfInfo->library.end())
+			return OK;
+
 		elfInfo = new ElfInfo();
+		elfInfo->name = new char[RtlStringLength(loadPath) + 1];
+		RtlCopyString(elfInfo->name, loadPath, RtlStringLength(loadPath)+1);
 		elfInfo->number = psNextElf++;
 		psCurrentProcess->elfInfo->library.push_back(elfInfo);
 	}
 	unsigned base = 0;
 
-    unsigned char* img;
+    char* img;
 	if (type == PROGRAM)
 		img = psCurrentProcess->imageContent;
 	else
 	{
 		Object* file = Ob::Open(name);
-		img = new unsigned char[file->GetSize()];
-		file->Read(img);
+		img = new char[file->GetSize()];
+		file->Read(img, file->GetSize());
 	}
     
     ElfHeader* elf = (ElfHeader*)img;
@@ -216,17 +229,15 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	return OK;
 }
 
-void* Ps::ResolveSymbolByName(char* name)
+void* Kernel::PsResolveSymbolByName(char* name)
 {
-	/*ElfInfo* lib;
-	ElfInfo* elfInfo;
-	elfInfo = psCurrentProcess->elfInfo;
-	ElfSymbol* sym = (ElfSymbol*)(elfInfo->symbol + (rel->info >> 8) * 16);
-	
-	unsigned offset;
-	psCurrentProcess->elfInfo->library->Reset();
-	while (lib = (ElfInfo*)(psCurrentProcess->elfInfo->library->CurrentItem()))
+	ElfInfo* lib;
+	ElfSymbol* sym;
+	list<ElfInfo*>::iterator itr;
+
+	for (itr = psCurrentProcess->elfInfo->library.begin(); itr != psCurrentProcess->elfInfo->library.end(); ++itr)
 	{
+		lib = *itr;
 		for (char* i=lib->symbol; i<lib->string; i += 16)
 		{
 			sym = (ElfSymbol*)i;
@@ -236,8 +247,7 @@ void* Ps::ResolveSymbolByName(char* name)
 					return (void*)(lib->base + sym->value);
 			}
 		}
-		psCurrentProcess->elfInfo->library->Next();
-	}*/
+	}
 	return 0;
 }
 

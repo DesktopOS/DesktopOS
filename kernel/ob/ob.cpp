@@ -448,16 +448,6 @@ Status Ob::Delete(char* name)
 	return err;
 }
 
-Status Object::Read(unsigned char* output, int start, int length)
-{
-	if (query)
-	{
-		query->Query(this, QUERY_READ, output, start, length);
-		return OK;
-	}
-	return NOT_IMPLEMENTED;
-}
-
 Status Object::Write(const char* output, int start, int length)
 {
 	return NOT_IMPLEMENTED;
@@ -494,12 +484,13 @@ Status Ob::Write(unsigned handle, char* text)
 	return INVALID_HANDLE;
 }
 
-Status Ob::Read(unsigned handle, unsigned char* buffer, int start, int length)
+Status Kernel::ObReadByHandle(unsigned handle, char* buffer, int length, unsigned start)
 {
 	Object* o;
 	if ((o = GetObjectFromHandle(handle)))
-		return o->Read(buffer, start, length);
-	return INVALID_HANDLE;
+		return o->Read(buffer, length, start);
+	else
+		return INVALID_HANDLE;
 }
 
 int Ob::GetSize(unsigned handle)

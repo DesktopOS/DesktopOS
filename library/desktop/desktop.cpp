@@ -28,7 +28,7 @@ Status Desktop::Delete(char* filename)
 	return (Status)retval;
 }
 
-void Desktop::Debug(char* message, unsigned num)
+void Desktop::Debug(const char* message, unsigned num)
 {
 	param[0] = (unsigned)message;
 	param[1] = num;
@@ -56,7 +56,7 @@ Status Desktop::Mount(Device* device, const char* directory, const char* filesys
 	return (Status)retval;
 }
 
-Object* Desktop::Open(char* path, bool wait)
+Object* Desktop::Open(const char* path, bool wait)
 {
 	int type;
 	unsigned handle;
@@ -118,6 +118,7 @@ void operator delete[](void* p)
 Status Desktop::LoadLibrary(char* name)
 {
 	param[0] = (unsigned)name;
+	param[1] = LIBRARY;
 	SYSCALL(PS_LOAD_LIBRARY);
 	return (Status)retval;
 }
@@ -153,7 +154,7 @@ Status Desktop::ChangeDirectory(char* path)
 void* Desktop::ResolveSymbol(char* name)
 {
 	param[0] = (unsigned)name;
-	SYSCALL(PS_RESOLVE_SYMBOL);
+	SYSCALL(PS_RESOLVE_SYMBOL_BY_NAME);
 	return (void*)retval;
 }
 
@@ -201,7 +202,7 @@ int Desktop::WaitForMultipleObjects(int num, Object* objs[], bool waitAll, int t
 	param[1] = (unsigned)objectHandles;
 	param[2] = waitAll;
 	param[3] = timeout;
-	SYSCALL(OB_WAITFORMULTIPLEOBJECTS);
+	SYSCALL(OB_WAIT_FOR_MULTIPLE_OBJECTS);
 	return retval;
 }
 

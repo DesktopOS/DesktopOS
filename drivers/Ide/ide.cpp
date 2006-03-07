@@ -30,7 +30,7 @@ void AsciiCopy(char* dest, const unsigned short* src, int size);
 void CheckBusy(Device* device);
 void GenericInterrupt(Device* device);
 Status Identify(Device* device, DriveInformation* driveInfo, unsigned drive);
-Status IdeRead(Device* device, unsigned drive, char* buffer, unsigned sector, unsigned number);
+Status IdeRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector);
 void InterruptChannel1();
 void InterruptChannel2();
 
@@ -117,7 +117,7 @@ void GenericInterrupt(Device* device)
 	ObRemoveThreadWaitForObject(device);
 }
 
-Status IdeRead(Device* device, unsigned drive, char* buffer, unsigned sector, unsigned number)
+Status IdeRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector)
 {
 	IdeInfo* info = (IdeInfo*)(device->extra);
 	CheckBusy(device);
@@ -146,7 +146,7 @@ Status IdeRead(Device* device, unsigned drive, char* buffer, unsigned sector, un
 
 	while (info->inProgress);
 
-	for (unsigned i=0; i<256*number; i++)
+	for (int i=0; i<256*number; i++)
 		externalBuffer[i] = info->buffer[i];
 
 	return OK;

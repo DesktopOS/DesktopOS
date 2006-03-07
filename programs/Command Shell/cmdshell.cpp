@@ -25,7 +25,7 @@ int main()
 		GetCurrentDirectory(buf);
 		c->Write(buf);
 		c->Write(">");
-		k->Read(buf);
+		k->Read(buf, 256);
 		if (buf[0] == 'c' && buf[1] == 'd' && buf[2] == ' ')
 		{
 			Status err = ChangeDirectory(buf+3);

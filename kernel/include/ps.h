@@ -82,12 +82,14 @@ namespace Kernel
 		public:
 			ElfInfo();
 			ElfInfo(unsigned num);
+			bool operator==(const char* rhs);
 			bool operator==(const ElfInfo*& rei);
 
 			unsigned base;
 			unsigned* got;
 			char* jumpRelocation;
 			std::list<ElfInfo*> library;
+			char* name;
 			unsigned number;
 			unsigned pltRelocationSize;
 			char* relocation;
@@ -209,7 +211,7 @@ namespace Kernel
 		Ps::ElfInfo* elfInfo;
 		Object* file;
 		std::list<ObjectHandle*> handles;
-		unsigned char* imageContent;
+		char* imageContent;
 		std::list<MemoryRange*> memoryMap;
 		Process* parentProcess;
 		TreeIterator* threads;
@@ -310,7 +312,6 @@ namespace Kernel
 			void PulseEvent(unsigned);
 			void ResumeThread(unsigned handle);
 			void* ResolveSymbol(unsigned library, unsigned index);
-			void* ResolveSymbolByName(char* name);
 			void SetError(Status status);
 			void SetEventStatus(unsigned handle, bool status);
 			void SetThreadPriority(unsigned handle, Ps::ThreadPriority priority);
@@ -332,6 +333,7 @@ namespace Kernel
 	extern "C"
 	{
 		void PsAddThreadWaitForObject(Object* obj);
+		void* PsResolveSymbolByName(char* name);
 	}
 }
 

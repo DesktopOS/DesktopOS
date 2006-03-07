@@ -33,14 +33,14 @@ DriverExport void InitializeDriver(Driver* driver)
 	info->drive = 0;
 }
 
-DriverExport Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
 	HddInfo* info = (HddInfo*)(ioreq->device->extra);
-	IoReadNextDevice(ioreq, buffer, start, length);
+	IoReadNextDevice(ioreq, buffer, length, start);
 
 	if (length < 1)
 		length = 1;
-	IoControlNextDevice(ioreq, IDE_READ, info->drive, (unsigned)buffer, start, length);
+	IoControlNextDevice(ioreq, IDE_READ, info->drive, (unsigned)buffer, length, start);
 	return OK;
 }
 

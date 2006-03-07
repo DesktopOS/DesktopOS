@@ -10,25 +10,19 @@
 #include <kernel.h>
 using namespace Kernel;
 
-extern "C"
-{
-	void AddDevice();
-	void Reset();
-	bool Wait(bool);
-	int Get();
-	void Send(int);
-	bool Seek(int);
-	void MotorOn();
-	void MotorOff();
-	void Recalibrate();
-	void FloppyTimer();
-	void FloppyDone();
-	Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length);
-	Status Write(IoRequest* ioreq, const char* text, int start, int length);
-	bool ReadWrite(int block, unsigned char* buffer, bool read);
-	void DMAtransfer(int channel, long physaddr, int length, bool read);
-	void BlockToHTS(int block, int* head, int* track, int* sector);
-}
+void Reset();
+bool Wait(bool);
+int Get();
+void Send(int);
+bool Seek(int);
+void MotorOn();
+void MotorOff();
+void Recalibrate();
+void FloppyTimer();
+void FloppyDone();
+bool ReadWrite(int block, char* buffer, bool read);
+void DMAtransfer(int channel, long physaddr, int length, bool read);
+void BlockToHTS(int block, int* head, int* track, int* sector);
 
 typedef struct
 {
@@ -50,14 +44,9 @@ typedef struct
 Driver* driver;
 FloppyInfo* info;
 
-extern "C" void InitializeDriver(Driver* drv)
+DriverExport void InitializeDriver(Driver* drv)
 {
 	driver = drv;
-	AddDevice();
-}
-
-void AddDevice()
-{
 	Device* flp = new Device("/System/Devices/Floppy", driver);
 	flp->extra = new FloppyInfo;
 	info = (FloppyInfo*)(flp->extra);
@@ -218,17 +207,17 @@ void Recalibrate()
 	MotorOff();
 }
 
-Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
-	IoReadNextDevice(ioreq, buffer, start, length);
+	IoReadNextDevice(ioreq, buffer, length, start);
 	if (ReadWrite(start, buffer, true))
 		return OK;
 	return READ_ERROR;
 }
 
-Status Write(IoRequest* ioreq, const char* text, int start, int length)
+DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int length)
 {
-	if (ReadWrite(start, (unsigned char*)text, false))
+	if (ReadWrite(start, const_cast<char*>(text), false))
 	{
 		IoWriteNextDevice(ioreq, text, start);
 		return OK;
@@ -237,7 +226,7 @@ Status Write(IoRequest* ioreq, const char* text, int start, int length)
 	return WRITE_ERROR;
 }
 
-bool ReadWrite(int block, unsigned char* buffer, bool read)
+bool ReadWrite(int block, char* buffer, bool read)
 {
 	int head, track, sector, tries;
 

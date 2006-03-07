@@ -1,4 +1,4 @@
-/****************************************
+/****************	************************
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
@@ -7,57 +7,17 @@
 * Desktop Core Application
 ****************************************/
 
-#include <desktop.h>
-#include <list>
-using namespace Desktop;
+#include <stdio.h>
 
 int main()
 {
-	Object* con = Open("/System/Devices/Console");
-	new Driver("/Floppy Disk/Desktop/Drivers/Disk Partition");
-	Device* drv = (Device*)Open("/System/Devices/Hard Disk/Partition 1");
-	/*char buf[4096];
-	drv->Read(buf, 0, 8);
-	con->Write(buf);*/
-	Mount(drv, "/C", "Fat");
+	puts("Hello world!");
 }
-
-
-/*int main()
-{
-	Device* drv = (Device*)Open("/System/Devices/Hard Disk/Partition 1");
-	Object* con = Open("/System/Devices/Console");
-	char buf[512];
-	drv->Read(buf, 0x98d8, 1);
-	con->Write(buf);
-}*/
-
-
-
 
 
 
 
 /*
-void PrintInfo(Device* dev, int drive);
-
-int main()
-{
-	new Driver("/Floppy Disk/Desktop/Drivers/Ide");
-	Device* ide = (Device*)Open("/System/Devices/Layered/Primary IDE");
-	if (ide)
-	{
-		PrintInfo(ide, 0);
-		//PrintInfo(ide, 1);
-	}
-	ide = (Device*)Open("/System/Devices/Layered/Secondary IDE");
-	if (ide)
-	{
-		PrintInfo(ide, 0);
-		//PrintInfo(ide, 1);
-	}
-}
-
 void PrintInfo(Device* ide, int drive)
 {
 	DriveInformation* info = new DriveInformation;

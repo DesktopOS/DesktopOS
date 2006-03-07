@@ -45,8 +45,8 @@ namespace Kernel
 		unsigned GetAttributeSize(char* name);
 		unsigned GetID();
 		void GetName(char* name);
-		virtual Object* Query(void* object, QueryType type=QUERY_OPEN, unsigned char* buffer=0, int start=0, int length=-1);
-		virtual Status Read(unsigned char*, int start=0, int length=-1);
+		virtual Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, int length = -1, unsigned start = 0);
+		virtual Status Read(char* buffer, int length, unsigned start = 0);
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(char*);
 		virtual Status Wait();
@@ -96,11 +96,15 @@ namespace Kernel
 		bool isDirectory;
 	} ObjectInfo;
 
-	bool ObGetFullPath(char* fullPath, const char* relativePath);
-	Status ObMountByHandle(unsigned deviceHandle, const char* directory, const char* filesystem);
-	bool ObRemoveThreadWaitForObject(Object* obj);
-	int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
-	int ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll = false, int timeout = -1);
+	extern "C"
+	{
+		bool ObGetFullPath(char* fullPath, const char* relativePath);
+		Status ObMountByHandle(unsigned deviceHandle, const char* directory, const char* filesystem);
+		Status ObReadByHandle(unsigned handle, char* buffer, int length, unsigned start);
+		bool ObRemoveThreadWaitForObject(Object* obj);
+		int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
+		int ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll = false, int timeout = -1);
+	}
 	
 	namespace Ob
 	{
@@ -122,7 +126,6 @@ namespace Kernel
 			Object* Open(const char*, bool wait=true);
 			unsigned OpenHandle(char*, int* type, bool wait=true);
 			Object* ParsePath(char* name, char* buffer, bool query = false);
-			Status Read(unsigned handle, unsigned char* buffer, int start, int length);
 			void Reset(unsigned handle);
 			void ResetAttributes(unsigned handle);
 			Object* Search(char* name, Object* dir = 0);

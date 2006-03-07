@@ -10,16 +10,12 @@
 #include <kernel.h>
 using namespace Kernel;
 
-extern "C" void AddDevice();
-extern "C" void SetCursorPosition(unsigned short x, unsigned short y);
-extern "C" void WriteChar(char chr);
-extern "C" void ClearScreen();
-extern "C" Status SetBackgroundColor(Color backColor);
-extern "C" Status SetColor(Color color);
-extern "C" Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length);
-extern "C" Status Write(IoRequest* ioreq, const char* text, int start);
-extern "C" Status WriteAtPosition(char* text, int x, int y);
-extern "C" Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
+void SetCursorPosition(unsigned short x, unsigned short y);
+void WriteChar(char chr);
+void ClearScreen();
+Status SetBackgroundColor(Color backColor);
+Status SetColor(Color color);
+Status WriteAtPosition(char* text, int x, int y);
 Status HandleControlCharacters(bool handle);
 
 typedef struct
@@ -33,14 +29,10 @@ typedef struct
 Driver* driver;
 ConsoleInfo* info;
 
-extern "C" void InitializeDriver(Driver* drv)
+
+DriverExport void InitializeDriver(Driver* drv)
 {
 	driver = drv;
-	AddDevice();
-}
-
-void AddDevice()
-{
 	Device* console = new Device("/System/Devices/Console", driver);
 	console->extra = new ConsoleInfo;
 	info = (ConsoleInfo*)(console->extra);
@@ -54,9 +46,9 @@ void AddDevice()
 	ClearScreen();
 }
 
-Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
-	IoReadNextDevice(ioreq, buffer, start, length);
+	IoReadNextDevice(ioreq, buffer, length, start);
 	if (start > 2000)
 		return OUT_OF_RANGE;
 	if (length <= -1 || (start + length > 2000))
@@ -158,7 +150,7 @@ Status SetColor(Color color)
 	return OK;
 }
 
-Status Write(IoRequest* ioreq, const char* text, int start)
+DriverExport Status Write(IoRequest* ioreq, const char* text, int start)
 {
 	for (int i = 0; ; i++)
 	{
@@ -214,7 +206,7 @@ Status HandleControlCharacters(bool handle)
 	return OK;
 }
 
-Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
 	IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
 	switch (code)

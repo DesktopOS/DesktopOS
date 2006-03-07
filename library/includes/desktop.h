@@ -27,6 +27,12 @@ namespace Desktop
 		ReadWrite = 2, ReadOnly = 0
 	};
 
+	enum ExecutableType
+	{
+		LIBRARY = 0,
+		PROGRAM = 1
+	};
+
 	typedef struct
 	{
 		char name[256];
@@ -51,12 +57,12 @@ namespace Desktop
 		bool GetNextChild(ObjectInfo* info);
 		int GetSize();
 		ObjectType GetType();
-		Status Read(char* buffer, int start=0, int length=-1);
+		Status Read(char* buffer, int length, unsigned start = 0);
 		void Reset();
 		void ResetAttributes();
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status Wait();
-		Status Write(char* text);
+		Status Write(const char* text);
 		
 		unsigned handle;
 		ObjectType type;
@@ -126,38 +132,41 @@ namespace Desktop
 		Driver(char* name);
 	};
 
-	void* Allocate(unsigned size);
-	unsigned* AllocateVirtualMemory(unsigned size = 0, unsigned base = 0, Access rw = ReadWrite);
-	Status ChangeDirectory(char* path);
-	bool CompareString(char* str1, char* str2);
-	bool ConcatenateString(char* dest, const char* src, unsigned size);
-	void Copy(void* src, void* dest, unsigned size);
-	bool CopyString(char* dest, const char* src, unsigned size);
-	void Debug(char* message, unsigned num = 0);
-	Status Delete(char* filename);
-	void FillBuffer(void* src, unsigned char c, unsigned size);
-	void GetCurrentDirectory(char* path);
-	Process* GetCurrentProcess();
-	Thread* GetCurrentThread();
-	Status GetError();
-	void GetFullPath(char* fullPath, const char* relativePath);
-	unsigned GetUptime();
-	Status LoadLibrary(char* name);
-	Status Mount(Device* device, const char* directory, const char* filesystem);
-	Object* Open(char* path, bool wait=true);
-	void PadString(char* src, char* dest, unsigned padding);
-	void* ResolveSymbol(char* name);
-	Status Shutdown();
-	void Sleep(unsigned time);
-	void Startup(int (*main)(int argc, char* argv[]));
-	unsigned StringLength(char* str);
-	char* SubString(const char* str, char c);
-	void ThreadStartup(void (*main)());
-	int ToInteger(char* str);
-	void ToString(unsigned int val, char* buffer, int radix = 10, int padding = 0, bool prefix = true);
-	char* ToUppercase(char* dest, const char* src);
-	int WaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
-	void Yield();
+	extern "C"
+	{
+		void* Allocate(unsigned size);
+		unsigned* AllocateVirtualMemory(unsigned size = 0, unsigned base = 0, Access rw = ReadWrite);
+		Status ChangeDirectory(char* path);
+		bool CompareString(char* str1, char* str2);
+		bool ConcatenateString(char* dest, const char* src, unsigned size);
+		void Copy(void* src, void* dest, unsigned size);
+		bool CopyString(char* dest, const char* src, unsigned size);
+		void Debug(const char* message, unsigned num = 0);
+		Status Delete(char* filename);
+		void FillBuffer(void* src, unsigned char c, unsigned size);
+		void GetCurrentDirectory(char* path);
+		Process* GetCurrentProcess();
+		Thread* GetCurrentThread();
+		Status GetError();
+		void GetFullPath(char* fullPath, const char* relativePath);
+		unsigned GetUptime();
+		Status LoadLibrary(char* name);
+		Status Mount(Device* device, const char* directory, const char* filesystem);
+		Object* Open(const char* path, bool wait=true);
+		void PadString(char* src, char* dest, unsigned padding);
+		void* ResolveSymbol(char* name);
+		Status Shutdown();
+		void Sleep(unsigned time);
+		void Startup(int (*main)(int argc, char* argv[]));
+		unsigned StringLength(char* str);
+		char* SubString(const char* str, char c);
+		void ThreadStartup(void (*main)());
+		int ToInteger(char* str);
+		void ToString(unsigned int val, char* buffer, int radix = 10, int padding = 0, bool prefix = true);
+		char* ToUppercase(char* dest, const char* src);
+		int WaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
+		void Yield();
+	}
 }
 
 #endif

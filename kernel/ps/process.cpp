@@ -93,8 +93,8 @@ Status Process::Create()
 		parentProcess = GetCurrentProcess();
 		RtlCopyString(currentDir, parentProcess->currentDir, 1024);
 		file->GetName(processName);
-		imageContent = (unsigned char*)Memory::Allocate(file->GetSize());
-		file->Read(imageContent);
+		imageContent = (char*)Memory::Allocate(file->GetSize());
+		file->Read(imageContent, file->GetSize());
 		ElfHeader* elf = (ElfHeader*)imageContent;
 
 		unsigned pd = (unsigned)Memory::Allocate(4096, true);

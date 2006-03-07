@@ -22,7 +22,7 @@ void* keSyscall[] = {
 		(void*)Ps::GetCurrentThreadHandle,
 		(void*)Io::Control,
 		(void*)Ob::Create,
-		(void*)Ob::Read,
+		(void*)ObReadByHandle,
 		(void*)Ob::GetCurrentDirectory,					// 10
 		(void*)Ob::ChangeDirectory,
 		(void*)Ob::GetNameFromHandle,
@@ -66,7 +66,8 @@ void* keSyscall[] = {
 		(void*)KeGetUptime,								// 50
 		(void*)ObWaitForMultipleObjectsByHandle,
 		(void*)IoAttachDeviceByHandle,
-		(void*)ObMountByHandle
+		(void*)ObMountByHandle,
+		(void*)PsResolveSymbolByName
 };
 
 unsigned SystemCall(int call, unsigned* param)

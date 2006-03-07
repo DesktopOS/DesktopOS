@@ -10,23 +10,13 @@
 #include <kernel.h>
 using namespace Kernel;
 
-extern "C" void AddDevice();
-extern "C" Status ReadBits();
-extern "C" Status WriteBits(unsigned bits);
-extern "C" Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
-
-Driver* driver;
+Status ReadBits();
+Status WriteBits(unsigned bits);
 
 
-extern "C" void InitializeDriver(Driver* drv)
+DriverExport void InitializeDriver(Driver* drv)
 {
-	driver = drv;
-	AddDevice();
-}
-
-void AddDevice()
-{
-	new Device("/System/Devices/Parallel Port", driver);
+	new Device("/System/Devices/Parallel Port", drv);
 	IoReadPort(0x379);
 	IoWritePort(0x37a, 0);
 	IoReadPort(0x379);
@@ -43,7 +33,7 @@ Status WriteBits(unsigned bits)
 	return OK;
 }
 
-Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
 	IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
 	switch (code)

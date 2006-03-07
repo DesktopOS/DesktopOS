@@ -48,8 +48,8 @@ namespace Kernel
 
 		Status (*control)(void*, int, unsigned, unsigned, unsigned, unsigned);
 		Status (*mount)(void*, void*, const char*);
-		Status (*read)(void*, unsigned char* buffer, int start, int length);
-		Object* (*query)(void*, void*, QueryType, unsigned char*, int, int);
+		Status (*read)(void*, char* buffer, int length, unsigned start);
+		Object* (*query)(void*, void*, QueryType, char*, int, unsigned);
 		Status (*write)(void*, const char*, int start, int length);
 	};
 
@@ -59,8 +59,8 @@ namespace Kernel
 		Device(const char* name, Driver* driver);
 		void Attach(Device* filter, AttachPosition position = ATTACH_TOP);
 		Status Control(int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
-		Object* Query(void* object, QueryType type=QUERY_OPEN, unsigned char* buffer=0, int start=0, int length=-1);
-		Status Read(unsigned char* buffer, int start=0, int length=-1);
+		Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, int length = -1, unsigned start = 0);
+		Status Read(char* buffer, int length, unsigned start = 0);
 		Status Write(const char* text, int start=0, int length=-1);
 
 		Driver* driver;
@@ -81,8 +81,8 @@ namespace Kernel
 
 	void IoAttachDeviceByHandle(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
 	Status IoControlNextDevice(IoRequest* ioreq, int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
-	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type=QUERY_OPEN, unsigned char* buffer=0, int start=0, int length=-1);
-	Status IoReadNextDevice(IoRequest* ioreq, unsigned char* buffer, int start=0, int length=-1);
+	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, char* buffer, int length, unsigned start);
+	Status IoReadNextDevice(IoRequest* ioreq, char* buffer, int length, unsigned start);
 	Status IoWriteNextDevice(IoRequest* ioreq, const char* text, int start=0, int length=-1);
 	Status ObMount(Device* device, const char* directory, const char* filesystem);
 

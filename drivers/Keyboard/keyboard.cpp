@@ -77,30 +77,22 @@ Device* dev;
 Driver* drv;
 KeyboardInfo* info;
 
-extern "C" void AddDevice();
-extern "C" Status GetCharacter();
-extern "C" void KeyboardInterruptHandler();
-extern "C" void WritePort(unsigned adr, unsigned data);
-extern "C" int ReadPort();
-extern "C" int WritePortAndWait(unsigned val);
-extern "C" int ScancodeToChar(unsigned code);
+Status GetCharacter();
+void KeyboardInterruptHandler();
+void WritePort(unsigned adr, unsigned data);
+int ReadPort();
+int WritePortAndWait(unsigned val);
+int ScancodeToChar(unsigned code);
 Status GetLights(bool* num, bool* caps, bool* scrl);
-extern "C" Status SetLights(bool num, bool caps, bool scrl);
-extern "C" Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
-
+Status SetLights(bool num, bool caps, bool scrl);
 Status WaitForEnter(bool wait);
 Status EchoInput(bool echo);
 
 
-extern "C" void InitializeDriver(Driver* driver)
+DriverExport void InitializeDriver(Driver* driver)
 {
 	console = (Device*)Ob::Open("/System/Devices/Console");
 	drv = driver;
-	AddDevice();
-}
-
-extern "C" void AddDevice()
-{
 	dev = new Device("/System/Devices/Keyboard", drv);
 	dev->extra = new KeyboardInfo;
 	info = (KeyboardInfo*)(dev->extra);
@@ -154,9 +146,9 @@ Status GetCharacter()
 	return (Status)key;
 }
 
-extern "C" Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
-	IoReadNextDevice(ioreq, buffer, start, length);
+	IoReadNextDevice(ioreq, buffer, length, start);
 	char key;
 	GenericItem* keyItem;
 	int i=0;
@@ -381,7 +373,7 @@ Status EchoInput(bool echo)
 	return OK;
 }
 
-Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
 	IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
 	switch (code)

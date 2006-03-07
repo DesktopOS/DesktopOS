@@ -6,18 +6,42 @@
 * Standard Input/Output (Standard C)
 * Desktop Core Library
 ****************************************/
-/*
+
+#include <desktop.h>
 #include <stdio.h>
+#include <stdlib.h>
+using namespace Desktop;
+
+FILE* fopen(const char* filename, const char* mode)
+{
+	Object* object = Open(filename);
+	Debug(filename, object->handle);
+	if (object)
+	{
+		FILE* file = (FILE*)malloc(sizeof(FILE));
+		file->object = object;
+		return file;
+	}
+	return NULL;
+}
 
 int fputc(int c, FILE *stream)
 {
 	char buf[2];
 	buf[0] = c;
 	buf[1] = 0;
-	//if (stream->object->Write(buf) == OK)
+	if (stream->object->Write(buf) == OK)
 		return 0;
-	//else
-	//	return EOF;
+	else
+		return EOF;
+}
+
+int fputs(const char* s, FILE* stream)
+{
+	if (stream->object->Write(s) == OK)
+		return 0;
+	else
+		return EOF;
 }
 
 int putc(int c, FILE *stream)
@@ -27,14 +51,14 @@ int putc(int c, FILE *stream)
 
 int putchar(int c)
 {
+	if (!stdout)
+		stdout = fopen("/System/Devices/Console", "w");
 	return fputc(c, stdout);
 }
 
-int puts(const char *str)
+int puts(const char *s)
 {
-	int ret = 0;
-	for (int i=0; str[i]; i++)
-		ret = putchar(str[i]);
-	return ret;
+	//if (!stdout)
+		stdout = fopen("/System/Devices/Console", "w");
+	return fputs(s, stdout);
 }
-*/

@@ -25,7 +25,7 @@ int main(int argc, char* argv[])
 			c->Write("Are you sure you want to delete '");
 			c->Write(argv[i]);
 			c->Write("'? ");
-			keyb->Read(buf);
+			keyb->Read(buf, 1);
 			if (CompareString(buf, "Y") || CompareString(buf, "y"))
 			{
 				Status err = Delete(argv[i]);

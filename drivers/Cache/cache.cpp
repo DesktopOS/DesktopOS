@@ -8,14 +8,9 @@
 ****************************************/
 
 #include <kernel.h>
-#include <list>
 using namespace Kernel;
-using namespace std;
 
-extern "C" void AddDevice();
-extern "C" Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length);
 Status Reset();
-extern "C" Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4);
 
 typedef struct
 {
@@ -23,34 +18,27 @@ typedef struct
 	bool hasRead[2847];
 } CacheInfo;
 
-Device *layer, *logger;
-Driver* driver;
+Device *layer;
 CacheInfo* info;
 
 
-extern "C" void InitializeDriver(Driver* drv)
+DriverExport void InitializeDriver(Driver* drv)
 {
-	driver = drv;
-	AddDevice();
-}
-
-void AddDevice()
-{
-	layer = new Device("/System/Devices/Layered/Cache", driver);
+	layer = new Device("/System/Devices/Layered/Cache", drv);
 	layer->extra = new CacheInfo;
 	info = (CacheInfo*)(layer->extra);
 	for (int i=0; i<2847; i++)
 		info->hasRead[i] = false;
 }
 
-Status Read(IoRequest* ioreq, unsigned char* buffer, int start, int length)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
 	if (info->hasRead[start])
-		Memory::Copy(info->buffer + start*512, (char*)buffer, 512);
+		Memory::Copy(info->buffer + start*512, buffer, 512);
 	else
 	{
-		IoReadNextDevice(ioreq, buffer, start, length);
-		Memory::Copy((char*)buffer, info->buffer + start*512, 512);
+		IoReadNextDevice(ioreq, buffer, length, start);
+		Memory::Copy(buffer, info->buffer + start*512, 512);
 		info->hasRead[start] = true;
 	}
 	return OK;
@@ -63,7 +51,7 @@ Status Reset()
 	return OK;
 }
 
-Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
 	Status ret = IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
 	if (ret == NOT_IMPLEMENTED)

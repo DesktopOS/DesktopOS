@@ -147,6 +147,17 @@ unsigned Object::GetAttributeSize(char* name)
 	return (*itr)->size;
 }
 
+Status Object::Read(char* output, int length, unsigned start)
+{
+	if (query)
+	{
+		query->Query(this, QUERY_READ, output, length, start);
+		return OK;
+	}
+	else
+		return NOT_IMPLEMENTED;
+}
+
 void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned size)
 {
 	list<Attribute*>::iterator itr = ptrfind(attributes.begin(), attributes.end(), name);
@@ -172,9 +183,8 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 		}
 	}
 }
-	
 
-Object* Object::Query(void* path, QueryType type, unsigned char* buffer, int start, int length)
+Object* Object::Query(void* path, QueryType type, char* buffer, int length, unsigned start)
 {
 	return 0;
 }

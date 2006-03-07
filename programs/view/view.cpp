@@ -26,17 +26,20 @@ int main(int argc, char* argv[])
 			else
 			{
 				char* buffer;
+				int size;
 				if (file->GetSize() == -1)
 				{
+					size = 512;
 					buffer = new char[513];
 					buffer[512] = 0;
 				}
 				else
 				{
+					size = file->GetSize();
 					buffer = new char[file->GetSize()+1];
 					buffer[file->GetSize()] = 0;
 				}
-				if (file->Read(buffer) != OK)
+				if (file->Read(buffer, size) != OK)
 					c->Write("Only files may be viewed\n\n");
 				else
 				{

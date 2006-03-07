@@ -22,7 +22,7 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 {
 	if (keUsermode)
 		start = size = 0;
-	unsigned char* img;
+	char* img;
 	unsigned base;
 	unsigned driverSize;
 	canHaveChildren = false;
@@ -30,7 +30,7 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 
 	if (start)
 	{
-		img = (unsigned char*)start;
+		img = (char*)start;
 		driverSize = size + 0x1000;
 		for (int i=RtlStringLength(drvName)-1; i>=0; i--)
 		{
@@ -46,8 +46,8 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 		Object* file = Ob::Open(drvName);
 		if (!file)
 			return;
-		img = new unsigned char[file->GetSize()];
-		file->Read(img);
+		img = new char[file->GetSize()];
+		file->Read(img, file->GetSize());
 		file->GetName(driverName);
 		driverSize = file->GetSize()+0x1000;
 	}
@@ -170,9 +170,9 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 			if (Runtime::CompareString("Mount", elfInfo->string + sym->name))
 				mount = (Status(*)(void*, void*, const char*))(base + sym->value);
 			if (Runtime::CompareString("Query", elfInfo->string + sym->name))
-				query = (Object*(*)(void*, void*, QueryType, unsigned char*, int, int))(base + sym->value);
+				query = (Object*(*)(void*, void*, QueryType, char*, int, unsigned))(base + sym->value);
 			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
-				read = (Status(*)(void*, unsigned char*, int, int))(base + sym->value);
+				read = (Status(*)(void*, char*, int, unsigned))(base + sym->value);
 			if (Runtime::CompareString("Write", elfInfo->string + sym->name))
 				write = (Status(*)(void*, const char*, int, int))(base + sym->value);
 		}
