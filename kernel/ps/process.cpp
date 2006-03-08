@@ -89,11 +89,11 @@ Status Process::Create()
 		RtlCopyString(name, num, 256);
 		file = Ob::Open(image);
 		if (!file)
-			return FILE_NOT_FOUND;
+			return NOT_FOUND;
 		parentProcess = GetCurrentProcess();
 		RtlCopyString(currentDir, parentProcess->currentDir, 1024);
 		file->GetName(processName);
-		imageContent = (char*)Memory::Allocate(file->GetSize());
+		imageContent = new char[file->GetSize()];
 		file->Read(imageContent, file->GetSize());
 		ElfHeader* elf = (ElfHeader*)imageContent;
 
@@ -114,7 +114,7 @@ Process::~Process()
 {
 	delete threads;
 	delete elfInfo;
-	delete imageContent;
+	delete[] imageContent;
 }
 
 Status Process::Delete()

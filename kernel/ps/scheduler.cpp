@@ -214,7 +214,7 @@ int Kernel::ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll, int 
 		return NO_WAITS;
 	}
 
-	Timer* timer;
+	Timer* timer = 0;
 	bool waits = false;
 	for (int i=0; i<num; i++)
 	{

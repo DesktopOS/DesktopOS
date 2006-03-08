@@ -122,7 +122,7 @@ namespace Desktop
 	{
 	public:
 		Device(unsigned);
-		void Attach(Device* filter, AttachPosition position = ATTACH_TOP);
+		Status Attach(Device* filter, AttachPosition position = ATTACH_TOP);
 		Status Control(int, unsigned param1=0, unsigned param2=0, unsigned param3=0, unsigned param4=0);
 	};
 

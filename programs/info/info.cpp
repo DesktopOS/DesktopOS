@@ -142,7 +142,7 @@ int main(int argc, char* argv[])
 				obj->ResetAttributes();
 				AttributeType type;
 				type = obj->GetNextAttribute(buf, buf2, 1024);
-				while (type != NOT_FOUND)
+				while (type != ATTR_NOT_FOUND)
 				{
 					if (buf[0] != '$')
 					{

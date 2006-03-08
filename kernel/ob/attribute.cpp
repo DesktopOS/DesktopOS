@@ -25,7 +25,7 @@ Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 	}
 	else if (type == DATA)
 	{
-		this->data = Memory::Allocate(size);
+		this->data = new char[size];
 		Memory::Copy(data, this->data, size);
 		this->size = size;
 	}
@@ -71,9 +71,9 @@ Attribute::Attribute(char* name)
 
 Attribute::~Attribute()
 {
-	delete name;
+	delete[] name;
 	if (type == STRING || type == DATA)
-		delete (unsigned*)data;
+		delete[] (char*)data;
 }
 
 bool Attribute::operator==(const char* rcp)

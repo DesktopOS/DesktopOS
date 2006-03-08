@@ -96,25 +96,34 @@ Status Device::Write(const char* text, int start, int length)
 	return NOT_IMPLEMENTED;
 }
 
-void Device::Attach(Device* filter, AttachPosition position)
+Status Device::Attach(Device* filter, AttachPosition position)
 {
+	if (!filter)
+		return INVALID_OBJECT_POINTER;
+	if (filter->type != DEVICE)
+		return INCORRECT_TYPE;
+
 	if (position == ATTACH_BOTTOM)
 		stack.push_back(filter);
 	else
 		stack.push_front(filter);
+	return OK;
 }
 
-void Kernel::IoAttachDeviceByHandle(unsigned attachToHandle, unsigned filterHandle, AttachPosition position)
+Status Kernel::IoAttachDeviceByHandle(unsigned attachToHandle, unsigned filterHandle, AttachPosition position)
 {
 	Device* attachTo = (Device*)Ob::GetObjectFromHandle(attachToHandle);
 	Device* filter = (Device*)Ob::GetObjectFromHandle(filterHandle);
-	if (!attachTo || attachTo->type != DEVICE || !filter || filter->type != DEVICE)
-		return;
+	if (!attachTo || !filter)
+		return INVALID_HANDLE;
+	if (attachTo->type != DEVICE || filter->type != DEVICE)
+		return INCORRECT_TYPE;
 
 	if (position == ATTACH_BOTTOM)
 		attachTo->stack.push_back(filter);
 	else
 		attachTo->stack.push_front(filter);
+	return OK;
 }
 
 Status Io::Control(unsigned handle, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)

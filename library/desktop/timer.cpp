@@ -33,6 +33,6 @@ Timer::Timer(char* name, unsigned time, bool wait)
 unsigned Timer::GetTimeRemaining()
 {
 	param[0] = handle;
-	SYSCALL(TIMER_GETTIMEREMAINING);
+	SYSCALL(TIMER_GET_TIME_REMAINING);
 	return retval;
 }

@@ -31,7 +31,7 @@ int main(int argc, char* argv[])
 				Status err = Delete(argv[i]);
 				if (err == DIRECTORY_NOT_EMPTY)
 					c->Write("Directory not empty\n\n");
-				else if (err == FILE_NOT_FOUND)
+				else if (err == NOT_FOUND)
 					c->Write("File not found\n\n");
 				else if (err != OK)
 					c->Write("Access denied\n\n");

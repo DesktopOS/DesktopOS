@@ -85,16 +85,16 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	ElfDynamic* dyn;
 	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
 	{
-		delete loadPath;
+		delete[] loadPath;
 		if (type != PROGRAM)
-			delete img;
+			delete[] img;
 		return INVALID_IMAGE;
 	}
 	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || ((elf->file_type == 2 && type != PROGRAM) || (elf->file_type == 3 && type != LIBRARY) || elf->file_type < 2 || elf->file_type > 3) || elf->machine != 3 || elf->ver_2 != 1)
 	{
-		delete loadPath;
+		delete[] loadPath;
 		if (type != PROGRAM)
-			delete img;
+			delete[] img;
 		return INVALID_IMAGE;
 	}
 
@@ -171,9 +171,9 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 				loadPath[RtlStringLength(loadPath)-3] = 0;
 				if (LoadLibrary(loadPath) != OK)
 				{
-					delete loadPath;
+					delete[] loadPath;
 					if (type != PROGRAM)
-						delete img;
+						delete[] img;
 					while (!libs.IsEmpty())
 						delete (GenericItem*)libs.Dequeue();
 					return INVALID_IMAGE;
@@ -187,9 +187,9 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 				load = Memory::AllocateVirtualMemory(seg->mem_size, seg->virt_adr);
 				if (!load)
 				{
-					delete loadPath;
+					delete[] loadPath;
 					if (type != PROGRAM)
-						delete img;
+						delete[] img;
 					return INVALID_IMAGE;
 				}
 				Memory::Copy((img + seg->offset), (void*)seg->virt_adr, seg->disk_size);
@@ -200,9 +200,9 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 				{
 					if (!Memory::AllocateVirtualMemory(seg->mem_size, seg->virt_adr + base))
 					{
-						delete loadPath;
+						delete[] loadPath;
 						if (type != PROGRAM)
-							delete img;
+							delete[] img;
 						return INVALID_IMAGE;
 					}
 				}
@@ -211,9 +211,9 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 					base = (unsigned)Memory::AllocateVirtualMemory(seg->mem_size);
 					if (!base)
 					{
-						delete loadPath;
+						delete[] loadPath;
 						if (type != PROGRAM)
-							delete img;
+							delete[] img;
 						return INVALID_IMAGE;
 					}
 				}
@@ -223,9 +223,9 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	}
 
 	elfInfo->base = base;
-	delete loadPath;
+	delete[] loadPath;
 	if (type != PROGRAM)
-		delete img;
+		delete[] img;
 	return OK;
 }
 
@@ -285,13 +285,13 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 				if (Runtime::CompareString(name, lib->string + sym->name))
 				{
 					*(elfInfo->got + index/8 + 3) = lib->base + sym->value;
-					delete name;
+					delete[] name;
 					return (void*)(lib->base + sym->value);
 				}
 			}
 		}
 	}
-	delete name;
+	delete[] name;
 	Crash(psCurrentProcess, "Library function not found", index);
 	return 0;
 }

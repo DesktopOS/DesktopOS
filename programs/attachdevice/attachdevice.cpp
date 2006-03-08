@@ -37,16 +37,23 @@ int main(int argc, char* argv[])
 			if (CompareString(argv[3], "BOTTOM"))
 				position = ATTACH_BOTTOM;
 		}
-		attachTo->Attach(filter, position);
-		filter->GetName(buf);
-		c->Write(buf);
-		c->Write(" attached to ");
-		if (position == ATTACH_TOP)
-			c->Write("top of ");
+		Status ret = attachTo->Attach(filter, position);
+		if (ret == INCORRECT_TYPE)
+			c->Write("The device being attached to and/or the filter device are not devices\n\n");
+		else if (ret != OK)
+			c->Write("Unknown error\n\n");
 		else
-			c->Write("bottom of ");
-		attachTo->GetName(buf);
-		c->Write(buf);
-		c->Write("\n\n");
+		{
+			filter->GetName(buf);
+			c->Write(buf);
+			c->Write(" attached to ");
+			if (position == ATTACH_TOP)
+				c->Write("top of ");
+			else
+				c->Write("bottom of ");
+			attachTo->GetName(buf);
+			c->Write(buf);
+			c->Write("\n\n");
+		}
 	}
 }

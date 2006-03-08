@@ -18,12 +18,13 @@ Device::Device(unsigned handle)
 {
 }
 
-void Device::Attach(Device* filter, AttachPosition position)
+Status Device::Attach(Device* filter, AttachPosition position)
 {
 	param[0] = handle;
 	param[1] = (filter ? filter->handle : 0);
 	param[2] = position;
 	SYSCALL(DEVICE_ATTACH);
+	return (Status)retval;
 }
 
 Status Device::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)

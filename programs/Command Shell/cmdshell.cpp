@@ -29,7 +29,7 @@ int main()
 		if (buf[0] == 'c' && buf[1] == 'd' && buf[2] == ' ')
 		{
 			Status err = ChangeDirectory(buf+3);
-			if (err == FILE_NOT_FOUND)
+			if (err == NOT_FOUND)
 				c->Write("The specified directory could not be found.\n\n");
 			if (err == NOT_A_DIRECTORY)
 				c->Write("Not a directory\n\n");
@@ -112,10 +112,10 @@ int main()
 			if (GetError() != OK)
 				c->Write("The specified program could not be found.\n\n");
 			p->Close();
-			delete arg1;
+			delete[] arg1;
 		}
 	}
 
-	delete buf;
-	delete buf2;
+	delete[] buf;
+	delete[] buf2;
 }

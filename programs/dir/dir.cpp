@@ -20,8 +20,11 @@ int main(int argc, char* argv[])
 	{
 		for (int i=1; i<argc; i++)
 		{
-			if (ChangeDirectory(argv[i]) != OK)
+			Status ret = ChangeDirectory(argv[i]);
+			if (ret == NOT_FOUND)
 				c->Write("Directory not found\n\n");
+			else if (ret == NOT_A_DIRECTORY)
+				c->Write("Not a directory\n\n");
 			else
 				ListDirectory(c);
 		}

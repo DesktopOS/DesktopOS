@@ -95,7 +95,7 @@ bool Object::GetNextChild(ObjectInfo* info)
 {
 	param[0] = handle;
 	param[1] = (unsigned)info;
-	SYSCALL(OBJECT_GETNEXTCHILD);
+	SYSCALL(OBJECT_GET_NEXT_CHILD);
 	return retval;
 }
 
@@ -132,7 +132,7 @@ void Object::GetName(char* buffer)
 {
 	param[0] = handle;
 	param[1] = (unsigned)buffer;
-	SYSCALL(OBJECT_GETNAME);
+	SYSCALL(OBJECT_GET_NAME);
 }
 
 Status Object::Wait()

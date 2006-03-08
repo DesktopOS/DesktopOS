@@ -1,6 +1,6 @@
 #!/bin/sh
 
-STDOPT="-m32 -nostdlib -nostdinc -fno-exceptions -fno-threadsafe-statics -lgcc -Wall"
+STDOPT="-m32 -nostdlib -nostdinc -fno-exceptions -fno-threadsafe-statics -lgcc -Wall -O2"
 
 cd obj
 ccache gcc -m32 -c ../boot/*.c -I../include -ffreestanding -nostdlib -fno-exceptions -Wall

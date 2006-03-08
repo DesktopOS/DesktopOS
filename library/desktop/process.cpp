@@ -70,20 +70,20 @@ int Process::GetArguments(char* args[])
 {
 	param[0] = handle;
 	param[1] = (unsigned)args;
-	SYSCALL(PROCESS_GETARGUMENTS);
+	SYSCALL(PROCESS_GET_ARGUMENTS);
 	return retval;
 }
 
 Process* Desktop::GetCurrentProcess()
 {
-	SYSCALL(PS_GETCURRENTPROCESS);
+	SYSCALL(PS_GET_CURRENT_PROCESS);
 	return new Process(retval);
 }
 
 Process* Process::GetParentProcess()
 {
 	param[0] = handle;
-	SYSCALL(PROCESS_GETPARENTPROCESS);
+	SYSCALL(PROCESS_GET_PARENT_PROCESS);
 	return new Process(retval);
 }
 
@@ -91,12 +91,12 @@ void Process::GetProcessName(char* name)
 {
 	param[0] = handle;
 	param[1] = (unsigned)name;
-	SYSCALL(PROCESS_GETPROCESSNAME);
+	SYSCALL(PROCESS_GET_PROCESS_NAME);
 }
 
 void Process::GetWorkingDirectory(char* path)
 {
 	param[0] = handle;
 	param[1] = (unsigned)path;
-	SYSCALL(PROCESS_GETWORKINGDIRECTORY);
+	SYSCALL(PROCESS_GET_WORKING_DIRECTORY);
 }

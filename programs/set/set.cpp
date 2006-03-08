@@ -17,7 +17,7 @@ int main(int argc, char* argv[])
 	char* attrib;
 	Object* obj;
 	AttributeType type;
-	int intAttrib;
+	int intAttrib = 0;
 
 	if (argc < 3)
 		c->Write("Usage: set filename:attribute value\n\n");

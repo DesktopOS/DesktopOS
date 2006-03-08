@@ -153,7 +153,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 			length = ((Object*)path)->GetSize();
 		for (unsigned i=start; i<(start+length); i++)
 			buffer[n++] = tempbuf[i];
-		delete tempbuf;
+		delete[] tempbuf;
 		return 0;
 	}
 	else if (type == QUERY_GET_NEXT_CHILD)
@@ -176,8 +176,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 			{
 				if (buf[x] == 0)
 				{
-					delete lfn;
-					delete buf;
+					delete[] lfn;
+					delete[] buf;
 					return 0;
 				}
 				if ((unsigned char)*(buf+x+11) == 15)
@@ -228,8 +228,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 							}
 							dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							dir->query = device;
-							delete buf;
-							delete lfn;
+							delete[] buf;
+							delete[] lfn;
 							return dir;
 						}
 
@@ -259,8 +259,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 						file->canHaveChildren = false;
 						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 						file->query = device;
-						delete buf;
-						delete lfn;
+						delete[] buf;
+						delete[] lfn;
 						return file;
 					}
 
@@ -303,11 +303,11 @@ outOfLoop:
 					{
 						if (buf[x] == 0)
 						{
-							delete temp;
-							delete tempUpper;
-							delete lfn;
-							delete lfnUpper;
-							delete buf;
+							delete[] temp;
+							delete[] tempUpper;
+							delete[] lfn;
+							delete[] lfnUpper;
+							delete[] buf;
 							return 0;
 						}
 						if ((unsigned char)*(buf+x+11) == 15)
@@ -370,11 +370,11 @@ outOfLoop:
 				}
 				while ((currentCluster = GetNextCluster(info, currentCluster)) < eof);
 				
-				delete temp;
-				delete tempUpper;
-				delete lfn;
-				delete lfnUpper;
-				delete buf;
+				delete[] temp;
+				delete[] tempUpper;
+				delete[] lfn;
+				delete[] lfnUpper;
+				delete[] buf;
 				return 0;
 			}
 			else
@@ -394,11 +394,11 @@ outOfLoop:
 			{
 				if (buf[x] == 0)
 				{
-					delete temp;
-					delete tempUpper;
-					delete lfn;
-					delete lfnUpper;
-					delete buf;
+					delete[] temp;
+					delete[] tempUpper;
+					delete[] lfn;
+					delete[] lfnUpper;
+					delete[] buf;
 					return 0;
 				}
 				if ((unsigned char)*(buf+x+11) == 15)
@@ -441,11 +441,11 @@ outOfLoop:
 								dir->SetName(lfn);
 								dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 								dir->query = device;
-								delete temp;
-								delete tempUpper;
-								delete lfn;
-								delete lfnUpper;
-								delete buf;
+								delete[] temp;
+								delete[] tempUpper;
+								delete[] lfn;
+								delete[] lfnUpper;
+								delete[] buf;
 								return dir;
 							}
 
@@ -467,11 +467,11 @@ outOfLoop:
 							file->canHaveChildren = false;
 							file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							file->query = device;
-							delete temp;
-							delete tempUpper;
-							delete lfn;
-							delete lfnUpper;
-							delete buf;
+							delete[] temp;
+							delete[] tempUpper;
+							delete[] lfn;
+							delete[] lfnUpper;
+							delete[] buf;
 							return file;
 						}
 						lfn[0] = 0;
@@ -497,11 +497,11 @@ outOfLoop:
 							dir->SetName(buf2);
 							dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							dir->query = device;
-							delete temp;
-							delete tempUpper;
-							delete lfn;
-							delete lfnUpper;
-							delete buf;
+							delete[] temp;
+							delete[] tempUpper;
+							delete[] lfn;
+							delete[] lfnUpper;
+							delete[] buf;
 							return dir;
 						}
 
@@ -525,11 +525,11 @@ outOfLoop:
 						file->canHaveChildren = false;
 						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 						file->query = device;
-						delete temp;
-						delete tempUpper;
-						delete lfn;
-						delete lfnUpper;
-						delete buf;
+						delete[] temp;
+						delete[] tempUpper;
+						delete[] lfn;
+						delete[] lfnUpper;
+						delete[] buf;
 						return file;
 					}
 				}
@@ -597,7 +597,7 @@ int GetNextCluster(FatInfo* info, int N)
 			FAT12ClusEntryVal = FAT12ClusEntryVal >> 4;
 		else
 			FAT12ClusEntryVal = FAT12ClusEntryVal & 0x0FFF;
-		delete buffer;
+		delete[] buffer;
 		return FAT12ClusEntryVal;
 	}
 	else if (info->FatType == 16)
@@ -610,7 +610,7 @@ int GetNextCluster(FatInfo* info, int N)
 		info->drive->Read(buffer, 1, ThisFATSecNum);
 		unsigned short FAT16ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
 		FAT16ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
-		delete buffer;
+		delete[] buffer;
 		return FAT16ClusEntryVal;
 	}
 	else
@@ -626,7 +626,7 @@ int GetNextCluster(FatInfo* info, int N)
 		FAT32ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+2))<<16;
 		FAT32ClusEntryVal += (((unsigned char)*(buffer+ThisFATEntOffset+3))<<24);
 		FAT32ClusEntryVal &= 0xFFFFFFF;
-		delete buffer;
+		delete[] buffer;
 		return FAT32ClusEntryVal;
 	}
 }

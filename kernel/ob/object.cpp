@@ -118,7 +118,7 @@ AttributeType Object::GetAttribute(const char* name, void* buffer, unsigned size
 {
 	list<Attribute*>::iterator itr = ptrfind(attributes.begin(), attributes.end(), name);
 	if (itr == attributes.end())
-		return NOT_FOUND;
+		return ATTR_NOT_FOUND;
 		
 	Attribute* attrib = *itr;
 	if (attrib->type == STRING)
@@ -142,7 +142,7 @@ unsigned Object::GetAttributeSize(char* name)
 {
 	list<Attribute*>::iterator itr = ptrfind(attributes.begin(), attributes.end(), name);
 	if (itr == attributes.end())
-		return NOT_FOUND;
+		return ATTR_NOT_FOUND;
 
 	return (*itr)->size;
 }

@@ -135,6 +135,8 @@ void ClearScreen()
 	unsigned short filler = (info->defaultBackColor | (unsigned short)' ');
 	for (int i = 0; i < 2000; i++)
 		info->frameBuffer[i] = filler;
+	info->x = 0;
+	info->y = 0;
 	SetCursorPosition(0, 0);
 }
 

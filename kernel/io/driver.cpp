@@ -56,7 +56,7 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
     type = DRIVER;
 	RtlCopyString(name, "/System/Drivers/", 1024);
 	RtlConcatenateString(name, driverName, 1024);
-	delete driverName;
+	delete[] driverName;
 	Create();
 
 	read = 0;
@@ -105,7 +105,7 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 	}
 
 	if (!start)
-		delete img;
+		delete[] img;
 
 	if (elfInfo->relocation)
 	{

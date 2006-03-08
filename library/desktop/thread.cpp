@@ -83,6 +83,6 @@ void Thread::Terminate()
 
 Thread* Desktop::GetCurrentThread()
 {
-	SYSCALL(PS_GETCURRENTTHREAD);
+	SYSCALL(PS_GET_CURRENT_THREAD);
 	return new Thread(retval);
 }

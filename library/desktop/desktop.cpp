@@ -37,13 +37,13 @@ void Desktop::Debug(const char* message, unsigned num)
 
 Status Desktop::GetError()
 {
-	SYSCALL(PS_GETERROR);
+	SYSCALL(PS_GET_ERROR);
 	return (Status)retval;
 }
 
 unsigned Desktop::GetUptime()
 {
-	SYSCALL(KE_GETUPTIME);
+	SYSCALL(KE_GET_UPTIME);
 	return retval;
 }
 
@@ -91,7 +91,7 @@ unsigned* Desktop::AllocateVirtualMemory(unsigned size, unsigned base, Access rw
 	param[0] = size;
 	param[1] = base;
 	param[2] = rw;
-	SYSCALL(MM_ALLOCATEVIRTUALPAGE);
+	SYSCALL(MM_ALLOCATE_VIRTUAL_MEMORY);
 	return (unsigned*)retval;
 }
 
@@ -132,7 +132,7 @@ void Desktop::Sleep(unsigned time)
 void Desktop::GetCurrentDirectory(char* path)
 {
 	param[0] = (unsigned)path;
-	SYSCALL(OB_GETCURRENTDIRECTORY);
+	SYSCALL(OB_GET_CURRENT_DIRECTORY);
 }
 
 void Desktop::GetFullPath(char* fullPath, const char* relativePath)
@@ -145,7 +145,7 @@ void Desktop::GetFullPath(char* fullPath, const char* relativePath)
 Status Desktop::ChangeDirectory(char* path)
 {
 	param[0] = (unsigned)path;
-	SYSCALL(OB_CHANGEDIRECTORY);
+	SYSCALL(OB_CHANGE_DIRECTORY);
 	if (!retval)
 		return GetError();
 	return OK;

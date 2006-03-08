@@ -57,7 +57,7 @@ namespace Kernel
 	{
 	public:
 		Device(const char* name, Driver* driver);
-		void Attach(Device* filter, AttachPosition position = ATTACH_TOP);
+		Status Attach(Device* filter, AttachPosition position = ATTACH_TOP);
 		Status Control(int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 		Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, int length = -1, unsigned start = 0);
 		Status Read(char* buffer, int length, unsigned start = 0);
@@ -79,7 +79,7 @@ namespace Kernel
 		Ring0 = 0x8E00, Ring3 = 0xEE00, NotPresent = 0xE00
 	};
 
-	void IoAttachDeviceByHandle(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
+	Status IoAttachDeviceByHandle(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
 	Status IoControlNextDevice(IoRequest* ioreq, int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, char* buffer, int length, unsigned start);
 	Status IoReadNextDevice(IoRequest* ioreq, char* buffer, int length, unsigned start);

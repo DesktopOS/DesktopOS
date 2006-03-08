@@ -17,7 +17,7 @@ void WigWag();
 
 int main(int argc, char* argv[])
 {
-	Thread *l, *nl, *sl;
+	Thread *l, *nl = 0, *sl = 0;
 	if (argc == 1)
 	{
 		Device* c = (Device*)Open("/System/Devices/Console");

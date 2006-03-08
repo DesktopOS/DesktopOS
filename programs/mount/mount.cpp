@@ -19,12 +19,19 @@ int main(int argc, char* argv[])
 	{
 		Device* drive = (Device*)Open(argv[1]);
 		Status ret = Mount(drive, argv[2], argv[3]);
-		if (ret == FILE_NOT_FOUND)
-			c->Write("Could not find drive and/or filesystem\n\n");
+		if (ret == NOT_FOUND)
+			c->Write("Could not find drive, directory, and/or filesystem\n\n");
 		else if (ret == NOT_A_FILESYSTEM)
 		{
 			c->Write(argv[3]);
 			c->Write(" is not a filesystem\n\n");
 		}
+		else if (ret == INCORRECT_TYPE)
+		{
+			c->Write(argv[1]);
+			c->Write(" is not a drive\n\n");
+		}
+		else if (ret != OK)
+			c->Write("Unknown error\n\n");
 	}
 }

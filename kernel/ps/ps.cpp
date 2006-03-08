@@ -119,7 +119,7 @@ int Ps::GetArguments(unsigned handle, char* args[])
 	Process* p;
 	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
 	{
-		char** arg;
+		char** arg = 0;
 		int num = p->GetArguments(arg);
 		arg = p->args;
 		char* buf = (char*)Memory::AllocateVirtualMemory();
