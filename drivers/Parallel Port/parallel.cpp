@@ -14,12 +14,15 @@ Status ReadBits();
 Status WriteBits(unsigned bits);
 
 
-DriverExport void InitializeDriver(Driver* drv)
+DriverExport Status InitializeDriver(Driver* drv)
 {
-	new Device("/System/Devices/Parallel Port", drv);
+	Device* port = new Device("/System/Devices/Parallel Port", drv);
+	if (!port)
+		return Ps::GetError();
 	IoReadPort(0x379);
 	IoWritePort(0x37a, 0);
 	IoReadPort(0x379);
+	return OK;
 }
 
 Status ReadBits()

@@ -193,7 +193,6 @@ namespace Kernel
 		Process(const char* name, char** args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
 		~Process();
 
-		Status Create();
 		Status Delete();
 		int GetArguments(char* arg[]);
 		unsigned GetMemoryUsage();
@@ -263,7 +262,6 @@ namespace Kernel
 		Thread(void(*address)(), Process* ps=0, bool wait=false, Ps::ThreadPriority priority = Ps::THREAD_MEDIUM, void (*userAddress)() = 0);
 		~Thread();
 
-		Status Create();
 		Status Delete();
 		unsigned GetAbsolutePriority();
 		unsigned GetPriority();

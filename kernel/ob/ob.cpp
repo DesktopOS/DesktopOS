@@ -135,7 +135,7 @@ bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
 void Ob::Initialize()
 {
 	obNextId = 0;
-	obRoot = new Object("");
+	obRoot = new Object("/");
 }
 
 /**
@@ -215,7 +215,7 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 	return current;
 }
 
-Object* Ob::Search(char* name, Object* dir)
+Object* Ob::Search(const char* name, Object* dir)
 {
 	Object* obj;
 	if (!dir)
@@ -287,7 +287,7 @@ Object* Ob::Open(const char* pth, bool wait)
 	return 0;
 }
 
-Object* Ob::ChangeDirectory(char* path)
+Object* Kernel::ObChangeDirectory(const char* path)
 {
 	Object* obj = Open(path, false);
 	if (obj)
@@ -305,17 +305,6 @@ Object* Ob::ChangeDirectory(char* path)
 		Ps::SetError(NOT_FOUND);
 		return 0;
 	}
-}
-
-void Object::GetName(char* name)
-{
-	RtlCopyString(name, this->name, 256);
-}
-
-Status Object::SetName(char* path)
-{
-	RtlCopyString(name, path, 256);
-	return OK;
 }
 
 unsigned Object::GetID()
@@ -464,10 +453,12 @@ void Ob::GetCurrentDirectory(char* path)
 	Ps::GetCurrentProcess()->GetWorkingDirectory(path);
 }
 
-void Ob::GetNameFromHandle(unsigned handle, char* buffer)
+unsigned Kernel::ObGetNameByHandle(unsigned handle, char* buffer)
 {
 	Object* o = GetObjectFromHandle(handle);
-	o->GetName(buffer);
+	if (!o)
+		return 0;
+	return o->GetName(buffer);
 }
 
 AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size)
@@ -501,6 +492,14 @@ void Ob::ResetAttributes(unsigned handle)
 		return;
 
 	(*hnd)->aIterator = (*hnd)->object->attributes.begin();
+}
+
+Status Kernel::ObSetNameByHandle(unsigned handle, const char* buffer)
+{
+	Object* o = GetObjectFromHandle(handle);
+	if (!o)
+		return INVALID_HANDLE;
+	return o->SetName(buffer);
 }
 
 Status Ob::Wait(unsigned handle)

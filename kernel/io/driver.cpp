@@ -57,7 +57,13 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 	RtlCopyString(name, "/System/Drivers/", 1024);
 	RtlConcatenateString(name, driverName, 1024);
 	delete[] driverName;
-	Create();
+	Status create = Create();
+	if (create != OK)
+	{
+		Ps::SetError(create);
+		delete this;
+		return;
+	}
 
 	read = 0;
 	control = 0;
@@ -162,8 +168,14 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 		{
 			if (Runtime::CompareString("InitializeDriver", elfInfo->string + sym->name))
 			{
-				void (*init)(Driver*) = (void(*)(Driver*))(base + sym->value);
-				init(this);
+				Status (*init)(Driver*) = (Status(*)(Driver*))(base + sym->value);
+				Status ret = init(this);
+				if (ret != OK)
+				{
+					Panic(name);
+					Ps::SetError(ret);
+					return;
+				}
 			}
 			if (Runtime::CompareString("Control", elfInfo->string + sym->name))
 				control = (Status(*)(void*, int, unsigned, unsigned, unsigned, unsigned))(base + sym->value);

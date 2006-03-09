@@ -24,8 +24,8 @@ void* keSyscall[] = {
 		(void*)Ob::Create,
 		(void*)ObReadByHandle,
 		(void*)Ob::GetCurrentDirectory,					// 10
-		(void*)Ob::ChangeDirectory,
-		(void*)Ob::GetNameFromHandle,
+		(void*)ObChangeDirectory,
+		(void*)ObGetNameByHandle,
 		(void*)Reboot,
 		(void*)Ps::TerminateProcess,
 		(void*)Ps::GetCurrentProcessHandle,
@@ -67,7 +67,8 @@ void* keSyscall[] = {
 		(void*)ObWaitForMultipleObjectsByHandle,
 		(void*)IoAttachDeviceByHandle,
 		(void*)ObMountByHandle,
-		(void*)PsResolveSymbolByName
+		(void*)PsResolveSymbolByName,
+		(void*)ObSetNameByHandle
 };
 
 unsigned SystemCall(int call, unsigned* param)

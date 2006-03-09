@@ -19,13 +19,15 @@ typedef struct
 } PartInfo;
 
 
-DriverExport void InitializeDriver(Driver* driver)
+DriverExport Status InitializeDriver(Driver* driver)
 {
 	Device* hdd = (Device*)Ob::Open("/System/Devices/Hard Disk");
 	if (!hdd)
 	{
 		new Driver("/Floppy Disk/Desktop/Drivers/Hard Drive");
 		hdd = (Device*)Ob::Open("/System/Devices/Hard Disk");
+		if (!hdd)
+			return Ps::GetError();
 	}
 
 	PartInfo* info;
@@ -42,6 +44,8 @@ DriverExport void InitializeDriver(Driver* driver)
 		{
 			partName[36] = partNum;
 			part = new Device(partName, driver);
+			if (!part)
+				return Ps::GetError();
 			info = new PartInfo;
 			part->extra = info;
 
@@ -61,6 +65,7 @@ DriverExport void InitializeDriver(Driver* driver)
 		}
 		partNum++;
 	}
+	return OK;
 }
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)

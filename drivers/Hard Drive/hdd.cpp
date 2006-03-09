@@ -16,21 +16,26 @@ typedef struct
 } HddInfo;
 
 
-DriverExport void InitializeDriver(Driver* driver)
+DriverExport Status InitializeDriver(Driver* driver)
 {
 	Device* ide = (Device*)Ob::Open("/System/Devices/Layered/Primary IDE");
 	if (!ide)
 	{
 		new Driver("/Floppy Disk/Desktop/Drivers/Ide");
 		ide = (Device*)Ob::Open("/System/Devices/Layered/Primary IDE");
+		if (!ide)
+			return Ps::GetError();
 	}
 	Device* hdd = new Device("/System/Devices/Hard Disk", driver);
+	if (!hdd)
+		return Ps::GetError();
 	hdd->Attach(ide, ATTACH_BOTTOM);
 	hdd->canHaveChildren = true;
 	
 	HddInfo* info = new HddInfo;
 	hdd->extra = info;
 	info->drive = 0;
+	return OK;
 }
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)

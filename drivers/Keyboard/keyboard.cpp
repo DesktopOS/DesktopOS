@@ -89,11 +89,13 @@ Status WaitForEnter(bool wait);
 Status EchoInput(bool echo);
 
 
-DriverExport void InitializeDriver(Driver* driver)
+DriverExport Status InitializeDriver(Driver* driver)
 {
 	console = (Device*)Ob::Open("/System/Devices/Console");
 	drv = driver;
 	dev = new Device("/System/Devices/Keyboard", drv);
+	if (!dev)
+		return Ps::GetError();
 	dev->extra = new KeyboardInfo;
 	info = (KeyboardInfo*)(dev->extra);
 
@@ -104,22 +106,24 @@ DriverExport void InitializeDriver(Driver* driver)
 	info->scrl = false;
 	info->shift = false;
 	info->wait = true;
-	info->echo = true;
+	info->echo = (console ? true : false);
 	
 	while (ReadPort() != -1);
 	if (WritePortAndWait(0xF5) != 0)
-		return;
+		return DEVICE_ERROR;
 	WritePort(0x64, 0x60);
 	WritePort(0x60, 0x65);
 	if (WritePortAndWait(0xF0) != 0)
-		return;
+		return DEVICE_ERROR;
 	if (WritePortAndWait(2) != 0)
-		return;
+		return DEVICE_ERROR;
 	if (WritePortAndWait(0xF4) != 0)
-		return;
+		return DEVICE_ERROR;
 
 	Io::RegisterInterrupt(33, &KeyboardInterruptHandler);
 	SetLights(info->num, info->caps, info->scrl);
+	Debug("key loaded");
+	return OK;
 }
 
 void KeyboardInterruptHandler()
@@ -369,6 +373,8 @@ Status WaitForEnter(bool wait)
 
 Status EchoInput(bool echo)
 {
+	if (!console)
+		return NOT_FOUND;
 	info->echo = echo;
 	return OK;
 }

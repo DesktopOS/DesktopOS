@@ -16,6 +16,7 @@ using namespace Kernel::Ps;
 
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
+extern unsigned obNextId;
 
 Process::Process(const char* path, char** args, bool wait, Priority priority)
 : Object()
@@ -57,22 +58,20 @@ Process::Process(const char* path, char** args, bool wait, Priority priority)
 	}
 	this->wait = true;
 	RtlCopyString(image, path, 1024);
-	RtlCopyString(name, "/System/Processes/Temporary", 1024);
-	SetError(Create());
-	if (GetError() != OK)
-		return;
-	if (wait)
-		Wait();
-}
-
-Status Process::Create()
-{
-	Object::Create();
+	RtlCopyString(name, "/System/Processes/", 1024);
+	
 	memoryMap.push_front(new MemoryRange(0, 0x1000, 0xBFFFFFFF));
-	Object* dir = (Object*)GetParent();
-	if (!dir->GetChild()->GetSibling())
+	Object* dir = Ob::Open("/System/Processes/System", false);
+	if (!dir)
 	{
-		RtlCopyString(name, "System", 1024);
+		RtlConcatenateString(name, "System", 1024);
+		Status create = Create();
+		if (create != OK)
+		{
+			Ps::SetError(create);
+			delete this;
+			return;
+		}
 		RtlCopyString(processName, "System", 1024);
 		pageDirectory = (unsigned*)0xC0110000;
 		physPagedir = (unsigned*)0x110000;
@@ -85,11 +84,23 @@ Status Process::Create()
 	else
 	{
 		char num[32];
+		id = obNextId++;
 		Runtime::ToString(id, num);
-		RtlCopyString(name, num, 256);
+		RtlConcatenateString(name, num, 1024);
+		Status create = Create();
+		if (create != OK)
+		{
+			Ps::SetError(create);
+			delete this;
+			return;
+		}
 		file = Ob::Open(image);
 		if (!file)
-			return NOT_FOUND;
+		{
+			Ps::SetError(NOT_FOUND);
+			delete this;
+			return;
+		}
 		parentProcess = GetCurrentProcess();
 		RtlCopyString(currentDir, parentProcess->currentDir, 1024);
 		file->GetName(processName);
@@ -107,7 +118,16 @@ Status Process::Create()
 			pageDirectory[i] = systemPagedir[i];
 		new Thread(elf->entry, this);
 	}
-	return OK;
+
+	if (Ps::GetError() != OK)
+	{
+		Panic("PSERR");
+		delete this;
+		return;
+	}
+
+	if (wait)
+		Wait();
 }
 
 Process::~Process()

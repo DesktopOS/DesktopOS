@@ -22,13 +22,16 @@ Device *layer;
 CacheInfo* info;
 
 
-DriverExport void InitializeDriver(Driver* drv)
+DriverExport Status InitializeDriver(Driver* drv)
 {
 	layer = new Device("/System/Devices/Layered/Cache", drv);
+	if (!layer)
+		return Ps::GetError();
 	layer->extra = new CacheInfo;
 	info = (CacheInfo*)(layer->extra);
 	for (int i=0; i<2847; i++)
 		info->hasRead[i] = false;
+	return OK;
 }
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)

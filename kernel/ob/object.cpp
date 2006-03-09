@@ -34,6 +34,7 @@ Object::Object()
 	persistent = true;
 	canHaveChildren = true;
 	deleteInProgress = false;
+	Ps::SetError(OK);
 }
 
 Object::Object(const char* path)
@@ -55,7 +56,10 @@ Object::Object(const char* path)
 	deleteInProgress = false;
 
 	RtlCopyString(name, path, 1024);
-	Ps::SetError(Create());
+	Status create = Create();
+	Ps::SetError(create);
+	if (create != OK)
+		delete this;
 }
 
 Object::~Object()
@@ -78,8 +82,7 @@ Status Object::Close()
 Status Object::Create()
 {
 	if (!name[0])
-		return OK;
-	char buf[1024];
+		return INVALID_NAME;
 	Object* dir;
 
 	if (obNextId == 0 && Runtime::CompareString(name, "/"))
@@ -90,20 +93,30 @@ Status Object::Create()
 	}
 	else
 	{
+		char* buf = new char[1024];
 		if ((dir = ParsePath(name, buf)))
 		{
 			if (!dir->canHaveChildren)
+			{
+				delete[] buf;
 				return NOT_A_DIRECTORY;
+			}
 			if (!Search(buf, dir))
 			{
 				dir->AddChild(this);
 				RtlCopyString(name, buf, 1024);
 				id = obNextId++;
+				delete[] buf;
 				return OK;
+			}
+			else
+			{
+				delete[] buf;
+				return DUPLICATE_NAME;
 			}
 		}
 	}
-	return OK;
+	return NOT_FOUND;
 }
 
 Status Object::Delete()
@@ -131,6 +144,12 @@ AttributeType Object::GetAttribute(const char* name, void* buffer, unsigned size
 	else
 		Memory::Copy(attrib->data, buffer, (size < attrib->size ? size : attrib->size));
 	return attrib->type;
+}
+
+unsigned Object::GetName(char* name)
+{
+	RtlCopyString(name, this->name, 256);
+	return RtlStringLength(name);
 }
 
 int Object::GetSize()
@@ -182,6 +201,16 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 			Memory::Copy(buffer, attrib->data, attrib->size);
 		}
 	}
+}
+
+Status Object::SetName(const char* path)
+{
+	if (!parent)
+		return NOT_FOUND;
+	if (Search(path, (Object*)parent))
+		return DUPLICATE_NAME;
+	RtlCopyString(name, path, 256);
+	return OK;
 }
 
 Object* Object::Query(void* path, QueryType type, char* buffer, int length, unsigned start)

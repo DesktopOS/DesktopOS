@@ -35,9 +35,11 @@ void InterruptChannel1();
 void InterruptChannel2();
 
 
-DriverExport void InitializeDriver(Driver* driver)
+DriverExport Status InitializeDriver(Driver* driver)
 {
 	Device* ide1 = new Device("/System/Devices/Layered/Primary IDE", driver);
+	if (!ide1)
+		return Ps::GetError();
 	IdeInfo* info = new IdeInfo;
 	ide1->extra = info;
 	ideChannel1 = ide1;
@@ -46,12 +48,15 @@ DriverExport void InitializeDriver(Driver* driver)
 	Io::RegisterInterrupt(46, &InterruptChannel1);
 
 	Device* ide2 = new Device("/System/Devices/Layered/Secondary IDE", driver);
+	if (!ide2)
+		return Ps::GetError();
 	info = new IdeInfo;
 	ide2->extra = info;
 	ideChannel2 = ide2;
 	info->basePort = 0x170;
 	info->inProgress = (IdeControl)0;
 	Io::RegisterInterrupt(47, &InterruptChannel2);
+	return OK;
 }
 
 DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)

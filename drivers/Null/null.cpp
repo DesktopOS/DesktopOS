@@ -11,9 +11,13 @@
 using namespace Kernel;
 
 
-DriverExport void InitializeDriver(Driver* drv)
+DriverExport Status InitializeDriver(Driver* drv)
 {
-	new Device("/System/Devices/Null", drv);
+	Device* nullDevice = new Device("/System/Devices/Null", drv);
+	if (!nullDevice)
+		return Ps::GetError();
+	else
+		return OK;
 }
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)

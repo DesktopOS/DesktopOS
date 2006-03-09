@@ -44,10 +44,12 @@ typedef struct
 Driver* driver;
 FloppyInfo* info;
 
-DriverExport void InitializeDriver(Driver* drv)
+DriverExport Status InitializeDriver(Driver* drv)
 {
 	driver = drv;
 	Device* flp = new Device("/System/Devices/Floppy", driver);
+	if (!flp)
+		return Ps::GetError();
 	flp->extra = new FloppyInfo;
 	info = (FloppyInfo*)(flp->extra);
 
@@ -58,6 +60,7 @@ DriverExport void InitializeDriver(Driver* drv)
 	Reset();
 	Send(0x10);
 	Get();
+	return OK;
 }
 
 void FloppyDone()

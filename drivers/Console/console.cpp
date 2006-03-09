@@ -30,10 +30,12 @@ Driver* driver;
 ConsoleInfo* info;
 
 
-DriverExport void InitializeDriver(Driver* drv)
+DriverExport Status InitializeDriver(Driver* drv)
 {
 	driver = drv;
 	Device* console = new Device("/System/Devices/Console", driver);
+	if (!console)
+		return Ps::GetError();
 	console->extra = new ConsoleInfo;
 	info = (ConsoleInfo*)(console->extra);
 	info->x = 0;
@@ -44,6 +46,7 @@ DriverExport void InitializeDriver(Driver* drv)
 	info->defaultBackColor = (Color)(Black << 4);
 	console->size = 2000;
 	ClearScreen();
+	return OK;
 }
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)

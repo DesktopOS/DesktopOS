@@ -58,6 +58,14 @@ unsigned Object::GetAttributeSize(char* name)
 	return retval;
 }
 
+unsigned Object::GetName(char* name)
+{
+	param[0] = handle;
+	param[1] = (unsigned)name;
+	SYSCALL(OBJECT_GET_NAME);
+	return retval;
+}
+
 AttributeType Object::GetNextAttribute(char* name, void* buffer, unsigned size)
 {
 	param[0] = handle;
@@ -89,6 +97,14 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 	param[3] = type;
 	param[4] = size;
 	SYSCALL(OBJECT_SET_ATTRIBUTE);
+}
+
+Status Object::SetName(const char* name)
+{
+	param[0] = handle;
+	param[1] = (unsigned)name;
+	SYSCALL(OBJECT_SET_NAME);
+	return (Status)retval;
 }
 
 bool Object::GetNextChild(ObjectInfo* info)
@@ -126,13 +142,6 @@ void Object::Reset()
 {
 	param[0] = handle;
 	SYSCALL(OBJECT_RESET);
-}
-
-void Object::GetName(char* buffer)
-{
-	param[0] = handle;
-	param[1] = (unsigned)buffer;
-	SYSCALL(OBJECT_GET_NAME);
 }
 
 Status Object::Wait()

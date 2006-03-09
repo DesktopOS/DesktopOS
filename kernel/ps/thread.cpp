@@ -16,6 +16,7 @@ using namespace Kernel::Ps;
 
 extern Queue* psRunQueue[32];
 extern bool psHasFirstTaskRun;
+extern unsigned obNextId;
 
 Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority priority, void (*userAddress)())
 : Object()
@@ -35,16 +36,19 @@ Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority pri
 	if (!ps)
 		ps = GetCurrentProcess();
 	RtlConcatenateString(name, ps->name, 1024);
-	RtlConcatenateString(name, "/Temporary", 1024);
-	Create();
-}
-
-Status Thread::Create()
-{
-	Object::Create();
+	RtlConcatenateString(name, "/", 1024);
 	char num[32];
+	id = obNextId++;
 	Runtime::ToString(id, num);
-	RtlCopyString(name, num, 256);
+	RtlConcatenateString(name, num, 1024);
+	Status create = Create();
+	if (create != OK)
+	{
+		Panic("THREAD ERR");
+		Ps::SetError(create);
+		delete this;
+		return;
+	}
 
 	refs++;
 	kernelStack = (unsigned long)Memory::Allocate(8192, true) + 8192;
@@ -71,7 +75,7 @@ Status Thread::Create()
 						"mov %%eax, %%esp\n"
 						"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(StartThread) :"eax","ebx");
 	psRunQueue[GetAbsolutePriority()]->Enqueue(this);
-	return OK;
+	Ps::SetError(OK);
 }
 
 Thread::~Thread()

@@ -52,7 +52,7 @@ namespace Desktop
 		void Close();
 		AttributeType GetAttribute(char* name, void* buffer);
 		unsigned GetAttributeSize(char* name);
-		void GetName(char* buffer);
+		unsigned GetName(char* name);
 		AttributeType GetNextAttribute(char* name, void* buffer, unsigned size=0);
 		bool GetNextChild(ObjectInfo* info);
 		int GetSize();
@@ -61,6 +61,7 @@ namespace Desktop
 		void Reset();
 		void ResetAttributes();
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
+		Status SetName(const char* name);
 		Status Wait();
 		Status Write(const char* text);
 		

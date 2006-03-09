@@ -4,6 +4,7 @@
 	Version="8.00"
 	Name="Drivers"
 	ProjectGUID="{A8B10815-D8AB-434E-9C24-8DCA8303EB44}"
+	RootNamespace="Drivers"
 	Keyword="Win32Proj"
 	>
 	<Platforms>
@@ -226,12 +227,6 @@
 			Name="Header Files"
 			Filter="h;hpp;hxx;hm;inl;inc;xsd"
 			UniqueIdentifier="{93995380-89BD-4b04-88EB-625FBE52EBFB}"
-			>
-		</Filter>
-		<Filter
-			Name="Resource Files"
-			Filter="rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx"
-			UniqueIdentifier="{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}"
 			>
 		</Filter>
 	</Files>

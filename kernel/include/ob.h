@@ -34,7 +34,7 @@ namespace Kernel
 	{
 	public:
 		Object();
-		Object(const char*);
+		Object(const char* path);
 		virtual ~Object();
 
 		virtual Status Close();
@@ -44,11 +44,11 @@ namespace Kernel
 		int GetSize();
 		unsigned GetAttributeSize(char* name);
 		unsigned GetID();
-		void GetName(char* name);
+		unsigned GetName(char* name);
 		virtual Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, int length = -1, unsigned start = 0);
 		virtual Status Read(char* buffer, int length, unsigned start = 0);
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
-		Status SetName(char*);
+		Status SetName(const char* name);
 		virtual Status Wait();
 		virtual Status Write(const char* buffer, int start=0, int length=-1);
 	
@@ -98,10 +98,13 @@ namespace Kernel
 
 	extern "C"
 	{
+		Object* ObChangeDirectory(const char* path);
 		bool ObGetFullPath(char* fullPath, const char* relativePath);
+		unsigned ObGetNameByHandle(unsigned handle, char* buffer);
 		Status ObMountByHandle(unsigned deviceHandle, const char* directory, const char* filesystem);
 		Status ObReadByHandle(unsigned handle, char* buffer, int length, unsigned start);
 		bool ObRemoveThreadWaitForObject(Object* obj);
+		Status ObSetNameByHandle(unsigned handle, const char* buffer);
 		int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
 		int ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll = false, int timeout = -1);
 	}
@@ -110,14 +113,12 @@ namespace Kernel
 	{
 		extern "C"
 		{
-			Object* ChangeDirectory(char* path);
 			void Close(unsigned handle);
 			unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5);
 			Status Delete(char* name);
 			AttributeType GetAttribute(unsigned handle, char* name, void* buffer, unsigned size);
 			unsigned GetAttributeSize(unsigned handle, char* name);
 			void GetCurrentDirectory(char* path);
-			void GetNameFromHandle(unsigned handle, char* buffer);
 			AttributeType GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size);
 			bool GetNextChild(unsigned handle, ObjectInfo* info);
 			Object* GetObjectFromHandle(unsigned handle);
@@ -128,7 +129,7 @@ namespace Kernel
 			Object* ParsePath(char* name, char* buffer, bool query = false);
 			void Reset(unsigned handle);
 			void ResetAttributes(unsigned handle);
-			Object* Search(char* name, Object* dir = 0);
+			Object* Search(const char* name, Object* dir = 0);
 			void SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 			Status Wait(unsigned);
 			Status Write(unsigned handle, char* text);
