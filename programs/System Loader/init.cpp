@@ -15,7 +15,7 @@ int main()
 	Object* c = Open("/System/Devices/Console");
 	c->Write(".");
 	new Driver("/Floppy Disk/Desktop/Drivers/Null");
-	
+	new Driver("/Floppy Disk/Desktop/Drivers/Keyboard");
 	c->Write(".\n\n");
 
 	new Process("/Floppy Disk/Desktop/System/Command Shell", 0, true);

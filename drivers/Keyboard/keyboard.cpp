@@ -122,7 +122,6 @@ DriverExport Status InitializeDriver(Driver* driver)
 
 	Io::RegisterInterrupt(33, &KeyboardInterruptHandler);
 	SetLights(info->num, info->caps, info->scrl);
-	Debug("key loaded");
 	return OK;
 }
 

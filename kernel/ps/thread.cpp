@@ -44,7 +44,6 @@ Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority pri
 	Status create = Create();
 	if (create != OK)
 	{
-		Panic("THREAD ERR");
 		Ps::SetError(create);
 		delete this;
 		return;

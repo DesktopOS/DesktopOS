@@ -22,8 +22,6 @@ extern "C"
 		Desktop::Object* object;
 	};
 
-	FILE *stdin, *stdout, *stderr;
-
 	FILE* fopen(const char* filename, const char* mode);
 	int fputc(int c, FILE *stream);
 	int fputs(const char *s);

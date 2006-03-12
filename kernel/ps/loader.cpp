@@ -120,7 +120,8 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 						psCurrentProcess->elfInfo->resolve = Memory::AllocateVirtualMemory(4096);
 						Memory::Copy((void*)user_resolve_symbol, psCurrentProcess->elfInfo->resolve, 4096);
 					}
-					*(elfInfo->got+1) = elfInfo->number;
+					Debug("elfNum", elfInfo->number);
+					*(elfInfo->got+1) = elfInfo->number++;
 					*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo->resolve;
 				}
 				if (dyn->type == 5)	// STRTAB
@@ -253,6 +254,8 @@ void* Kernel::PsResolveSymbolByName(char* name)
 
 void* Ps::ResolveSymbol(unsigned library, unsigned index)
 {
+	//Debug("lib", library);
+	Debug("idx", index);
 	ElfInfo* lib;
 	ElfInfo* elfInfo;
 	list<ElfInfo*>::iterator itr;
@@ -284,6 +287,7 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 			{
 				if (Runtime::CompareString(name, lib->string + sym->name))
 				{
+					Debug(name, lib->base);
 					*(elfInfo->got + index/8 + 3) = lib->base + sym->value;
 					delete[] name;
 					return (void*)(lib->base + sym->value);

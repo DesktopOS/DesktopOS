@@ -25,10 +25,7 @@ int main()
 		GetCurrentDirectory(buf);
 		c->Write(buf);
 		c->Write(">");
-		if (!k)
-			Debug("NO KEYB");
 		k->Read(buf, 256);
-		while (1);
 		if (buf[0] == 'c' && buf[1] == 'd' && buf[2] == ' ')
 		{
 			Status err = ChangeDirectory(buf+3);

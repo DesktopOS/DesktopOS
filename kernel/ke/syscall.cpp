@@ -68,7 +68,8 @@ void* keSyscall[] = {
 		(void*)IoAttachDeviceByHandle,
 		(void*)ObMountByHandle,
 		(void*)PsResolveSymbolByName,
-		(void*)ObSetNameByHandle
+		(void*)ObSetNameByHandle,
+		(void*)ObGetIDByHandle
 };
 
 unsigned SystemCall(int call, unsigned* param)

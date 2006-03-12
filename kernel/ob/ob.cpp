@@ -307,11 +307,6 @@ Object* Kernel::ObChangeDirectory(const char* path)
 	}
 }
 
-unsigned Object::GetID()
-{
-	return id;
-}
-
 Status Ob::Delete(char* name)
 {
 	Object* obj = Open(name, false);
@@ -459,6 +454,14 @@ unsigned Kernel::ObGetNameByHandle(unsigned handle, char* buffer)
 	if (!o)
 		return 0;
 	return o->GetName(buffer);
+}
+
+unsigned Kernel::ObGetIDByHandle(unsigned handle)
+{
+	Object* o = GetObjectFromHandle(handle);
+	if (!o)
+		return 0;
+	return o->GetID();
 }
 
 AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size)

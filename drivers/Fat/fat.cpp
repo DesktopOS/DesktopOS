@@ -43,6 +43,8 @@ int SectorToCluster(FatInfo* info, int sector);
 DriverExport Status Mount(Driver* driver, Device* disk, const char* directory)
 {
 	Device* dev = new Device(directory, driver);
+	if (!dev)
+		return Ps::GetError();
 	dev->query = dev;
 	dev->canHaveChildren = true;
 	FatInfo* info = new FatInfo;
@@ -59,6 +61,9 @@ DriverExport Status Mount(Driver* driver, Device* disk, const char* directory)
 	s2 = bpb[12];
 	s1 = bpb[11];
 	info->BPB_BytsPerSec = (s2 << 8) + s1;
+	if (info->BPB_BytsPerSec != 512 && info->BPB_BytsPerSec != 1024 && info->BPB_BytsPerSec != 2048 && info->BPB_BytsPerSec != 4096)
+		return INVALID_FILESYSTEM;
+	
 	info->RootDirSectors = ((info->BPB_RootEntCnt * 32) + (info->BPB_BytsPerSec - 1)) / info->BPB_BytsPerSec;
 
 	s2 = bpb[23];
@@ -82,10 +87,15 @@ DriverExport Status Mount(Driver* driver, Device* disk, const char* directory)
 	info->BPB_NumFATs = bpb[16];
 	info->FirstDataSector = info->BPB_ResvdSecCnt + (info->BPB_NumFATs * info->FATSz) + info->RootDirSectors;
 	info->BPB_SecPerClus = bpb[13];
+	if (bpb[13] != 1 && bpb[13] != 2 && bpb[13] != 4 && bpb[13] != 8 && bpb[13] != 16 && bpb[13] != 32 && bpb[13] != 64 && (unsigned char)bpb[13] != 128)
+		return INVALID_FILESYSTEM;
 
 	s2 = bpb[20];
 	s1 = bpb[19];
 	info->BPB_TotSec16 = (s2 << 8) + s1;
+	
+	if ((unsigned char)bpb[21] != 0xFF && ((unsigned char)bpb[21] < 0xF8 && (unsigned char)bpb[21] != 0xF0))
+		return INVALID_FILESYSTEM;
 
 	s4 = bpb[35];
 	s3 = bpb[34];
@@ -135,6 +145,12 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		eof = 0xFF8;
 	if (type == QUERY_READ)
 	{
+		if (((Object*)path)->canHaveChildren)
+		{
+			if (length != 0)
+				buffer[0] = 0;
+			return 0;
+		}
 		int clus;
 		((Object*)path)->GetAttribute("$CLUSTER", &clus, 0);
 		int sect = ClusterToSector(info, clus);

@@ -10,8 +10,8 @@
 #include <desktop.h>
 using namespace Desktop;
 
-extern unsigned param[8];
-extern unsigned retval;
+extern unsigned long param[8];
+extern unsigned long retval;
 
 Object::Object()
 {
@@ -55,6 +55,13 @@ unsigned Object::GetAttributeSize(char* name)
 	param[0] = handle;
 	param[1] = (unsigned)name;
 	SYSCALL(OBJECT_GET_ATTRIBUTE_SIZE);
+	return retval;
+}
+
+unsigned Object::GetID()
+{
+	param[0] = handle;
+	SYSCALL(OBJECT_GET_ID);
 	return retval;
 }
 

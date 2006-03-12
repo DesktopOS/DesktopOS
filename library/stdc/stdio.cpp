@@ -12,8 +12,11 @@
 #include <stdlib.h>
 using namespace Desktop;
 
+FILE *stdin, *stdout, *stderr;
+
 FILE* fopen(const char* filename, const char* mode)
 {
+	Debug(filename, 0x12345678);
 	Object* object = Open(filename);
 	Debug(filename, object->handle);
 	if (object)
@@ -58,6 +61,8 @@ int putchar(int c)
 
 int puts(const char *s)
 {
+	Debug(s);
+	return 0;
 	//if (!stdout)
 		stdout = fopen("/System/Devices/Console", "w");
 	return fputs(s, stdout);

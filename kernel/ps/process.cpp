@@ -17,6 +17,8 @@ using namespace Kernel::Ps;
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
 extern unsigned obNextId;
+extern unsigned* mmFreePages[1024];
+extern unsigned mmNumFreePages;
 
 Process::Process(const char* path, char** args, bool wait, Priority priority)
 : Object()
@@ -121,7 +123,6 @@ Process::Process(const char* path, char** args, bool wait, Priority priority)
 
 	if (Ps::GetError() != OK)
 	{
-		Panic("PSERR");
 		delete this;
 		return;
 	}
@@ -215,13 +216,21 @@ Status Process::Terminate()
 		//delete t;
 	}
 	
-	Delete();
+	//Delete();
 	
 	list<ObjectHandle*>::iterator itr;
 	for (itr = handles.begin(); itr != handles.end(); ++itr)
 	{
 		(*itr)->object->Close();
 		delete *itr;
+	}
+	
+	list<PTE*>::iterator pte;
+	for (pte = pageTables.begin(); pte != pageTables.end(); ++pte)
+	{
+		if (mmNumFreePages > 1023)
+			break;
+		mmFreePages[mmNumFreePages++] = (unsigned*)((*pte)->physicalAddress);
 	}
 
 	Io::EnableInterrupts();

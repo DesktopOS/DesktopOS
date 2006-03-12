@@ -146,6 +146,11 @@ AttributeType Object::GetAttribute(const char* name, void* buffer, unsigned size
 	return attrib->type;
 }
 
+unsigned Object::GetID()
+{
+	return id;
+}
+
 unsigned Object::GetName(char* name)
 {
 	RtlCopyString(name, this->name, 256);
@@ -205,9 +210,7 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 
 Status Object::SetName(const char* path)
 {
-	if (!parent)
-		return NOT_FOUND;
-	if (Search(path, (Object*)parent))
+	if (parent && Search(path, (Object*)parent))
 		return DUPLICATE_NAME;
 	RtlCopyString(name, path, 256);
 	return OK;

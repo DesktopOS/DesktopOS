@@ -34,6 +34,7 @@ namespace Desktop
 		INVALID_NAME = 18,
 		DUPLICATE_NAME = 19,
 		DEVICE_ERROR = 20,
+		INVALID_FILESYSTEM = 21,
 		WAIT_TIMED_OUT = -1,
 		NO_WAITS = -2
 	};
@@ -104,7 +105,8 @@ namespace Desktop
 		DEVICE_ATTACH = 52,
 		OB_MOUNT = 53,
 		PS_RESOLVE_SYMBOL_BY_NAME = 54,
-		OBJECT_SET_NAME = 55
+		OBJECT_SET_NAME = 55,
+		OBJECT_GET_ID = 56
 	};
 
 	enum AttachPosition

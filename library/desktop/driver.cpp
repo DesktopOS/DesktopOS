@@ -10,8 +10,8 @@
 #include <desktop.h>
 using namespace Desktop;
 
-extern unsigned param[8];
-extern unsigned retval;
+extern unsigned long param[8];
+extern unsigned long retval;
 
 Driver::Driver(char* name)
 {

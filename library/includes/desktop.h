@@ -20,6 +20,8 @@ void* operator new[](size_t size);
 void operator delete(void* p);
 void operator delete[](void* p);
 
+typedef unsigned long Handle, Size;
+
 namespace Desktop
 {
 	enum Access
@@ -52,6 +54,7 @@ namespace Desktop
 		void Close();
 		AttributeType GetAttribute(char* name, void* buffer);
 		unsigned GetAttributeSize(char* name);
+		unsigned GetID();
 		unsigned GetName(char* name);
 		AttributeType GetNextAttribute(char* name, void* buffer, unsigned size=0);
 		bool GetNextChild(ObjectInfo* info);
@@ -65,7 +68,7 @@ namespace Desktop
 		Status Wait();
 		Status Write(const char* text);
 		
-		unsigned handle;
+		Handle handle;
 		ObjectType type;
 	};
 
@@ -136,7 +139,7 @@ namespace Desktop
 	extern "C"
 	{
 		void* Allocate(unsigned size);
-		unsigned* AllocateVirtualMemory(unsigned size = 0, unsigned base = 0, Access rw = ReadWrite);
+		unsigned* AllocateVirtualMemory(unsigned size = 0, unsigned base = 0, Desktop::Access rw = ReadWrite);
 		Status ChangeDirectory(char* path);
 		bool CompareString(char* str1, char* str2);
 		bool ConcatenateString(char* dest, const char* src, unsigned size);

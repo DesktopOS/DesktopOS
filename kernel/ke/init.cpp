@@ -62,21 +62,9 @@ void Kernel::SystemInit()
 	ObChangeDirectory("/Floppy Disk/Desktop");
 	console->Write(".");
 
-	/*new Driver("/Floppy Disk/Desktop/Drivers/Keyboard");
-	if (Ob::Open("/System/Devices/Keyboard"))
-		Debug("OPENED KEY");
-	new Driver("/Floppy Disk/Desktop/Drivers/Null");
-	if (Ob::Open("/System/Devices/Null"))
-		Debug("OPENED NULL");
-
 	new Process("/Floppy Disk/Desktop/System/System Loader");
 	if (Ps::GetError() != OK)
-		console->Write("\n\nCould not load 'System Loader'. System halted.");*/
-
-	ObChangeDirectory("/System/Drivers");
-	new Process("/Floppy Disk/Desktop/Utilities/dir");
-	ObChangeDirectory("/System/Devices");
-	new Process("/Floppy Disk/Desktop/Utilities/dir");
+		console->Write("\n\nCould not load 'System Loader'. System halted.");
 }
 
 unsigned Kernel::KeGetUptime()

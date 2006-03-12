@@ -13,8 +13,8 @@ using namespace Desktop;
 extern "C" void* malloc(unsigned long n);
 extern "C" void free(void* p);
 
-unsigned param[8];
-unsigned retval;
+unsigned long param[8];
+unsigned long retval;
 
 void* Desktop::Allocate(unsigned size)
 {

@@ -100,6 +100,7 @@ namespace Kernel
 	{
 		Object* ObChangeDirectory(const char* path);
 		bool ObGetFullPath(char* fullPath, const char* relativePath);
+		unsigned ObGetIDByHandle(unsigned handle);
 		unsigned ObGetNameByHandle(unsigned handle, char* buffer);
 		Status ObMountByHandle(unsigned deviceHandle, const char* directory, const char* filesystem);
 		Status ObReadByHandle(unsigned handle, char* buffer, int length, unsigned start);
