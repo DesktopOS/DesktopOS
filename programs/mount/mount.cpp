@@ -26,11 +26,6 @@ int main(int argc, char* argv[])
 			c->Write(argv[3]);
 			c->Write(" is not a filesystem\n\n");
 		}
-		else if (ret == INCORRECT_TYPE)
-		{
-			c->Write(argv[1]);
-			c->Write(" is not a drive\n\n");
-		}
 		else if (ret == INVALID_FILESYSTEM)
 		{
 			c->Write(argv[1]);

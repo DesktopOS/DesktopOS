@@ -81,7 +81,6 @@ namespace Kernel
 			void Reset();
 			Object* GetNextChild(bool loop = false);
 			void SetParent(Object* parent);
-			//bool operator==(const ObjectIterator& roi);
 		private:
 			Object* current;
 			Object* parent;
@@ -102,7 +101,8 @@ namespace Kernel
 		bool ObGetFullPath(char* fullPath, const char* relativePath);
 		unsigned ObGetIDByHandle(unsigned handle);
 		unsigned ObGetNameByHandle(unsigned handle, char* buffer);
-		Status ObMountByHandle(unsigned deviceHandle, const char* directory, const char* filesystem);
+		Status ObMount(Object* image, const char* directory, const char* filesystem);
+		Status ObMountByHandle(unsigned imageHandle, const char* directory, const char* filesystem);
 		Status ObReadByHandle(unsigned handle, char* buffer, int length, unsigned start);
 		bool ObRemoveThreadWaitForObject(Object* obj);
 		Status ObSetNameByHandle(unsigned handle, const char* buffer);

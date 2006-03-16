@@ -111,7 +111,8 @@ int main()
 			
 			if (GetError() != OK)
 				c->Write("The specified program could not be found.\n\n");
-			p->Close();
+			else
+				p->Close();
 			delete[] arg1;
 		}
 	}

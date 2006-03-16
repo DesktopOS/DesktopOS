@@ -41,11 +41,8 @@ DriverExport Status InitializeDriver(Driver* driver)
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
 	HddInfo* info = (HddInfo*)(ioreq->device->extra);
-	IoReadNextDevice(ioreq, buffer, length, start);
-
-	if (length < 1)
-		length = 1;
-	IoControlNextDevice(ioreq, IDE_READ, info->drive, (unsigned)buffer, length, start);
+	IoReadNextDevice(ioreq, buffer, length / 512, start / 512);
+	IoControlNextDevice(ioreq, IDE_READ, info->drive, (unsigned)buffer, length / 512, start / 512);
 	return OK;
 }
 
@@ -56,6 +53,6 @@ DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int len
 		length = 1;
 	IoControlNextDevice(ioreq, IDE_WRITE, info->drive, (unsigned)text, start, length);
 */
-	IoWriteNextDevice(ioreq, text, start, length);
+	IoWriteNextDevice(ioreq, text, start / 512, length / 512);
 	return OK;
 }

@@ -36,7 +36,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	char partNum = '1';
 	char bootsect[512];
 	char partName[] = "/System/Devices/Hard Disk/Partition x";
-	hdd->Read(bootsect, 1, 0);
+	hdd->Read(bootsect, 512, 0);
 
 	for (int i = 0x1be; i < 0x1fe; i += 0x10)
 	{
@@ -71,16 +71,13 @@ DriverExport Status InitializeDriver(Driver* driver)
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
 	PartInfo* info = (PartInfo*)(ioreq->device->extra);
-	if (length < 1)
-		length = 1;
 	IoReadNextDevice(ioreq, buffer, length, start);
-
-	info->hdd->Read(buffer, length, start + info->start);
+	info->hdd->Read(buffer, length, start + info->start * 512);
 	return OK;
 }
 
 DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int length)
 {
 	PartInfo* info = (PartInfo*)(ioreq->device->extra);
-	return IoWriteNextDevice(ioreq, text, start + info->start, length);
+	return IoWriteNextDevice(ioreq, text, start + info->start * 512, length);
 }

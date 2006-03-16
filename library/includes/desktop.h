@@ -155,7 +155,7 @@ namespace Desktop
 		void GetFullPath(char* fullPath, const char* relativePath);
 		unsigned GetUptime();
 		Status LoadLibrary(char* name);
-		Status Mount(Device* device, const char* directory, const char* filesystem);
+		Status Mount(Object* image, const char* directory, const char* filesystem);
 		Object* Open(const char* path, bool wait=true);
 		void PadString(char* src, char* dest, unsigned padding);
 		void* ResolveSymbol(char* name);

@@ -21,7 +21,7 @@ extern Queue* psRunQueue[32];
 extern bool psHasFirstTaskRun;
 
 
-Status Kernel::ObMount(Device* device, const char* directory, const char* filesystem)
+Status Kernel::ObMount(Object* image, const char* directory, const char* filesystem)
 {
 	char* buf = new char[1024];
 	RtlCopyString(buf, "/System/Drivers/", 1024);
@@ -33,19 +33,17 @@ Status Kernel::ObMount(Device* device, const char* directory, const char* filesy
 	if (fs->type != DRIVER)
 		return NOT_A_FILESYSTEM;
 	if (fs->mount)
-		return fs->mount(fs, device, directory);
+		return fs->mount(fs, image, directory);
 	else
 		return NOT_A_FILESYSTEM;
 }
 
-Status Kernel::ObMountByHandle(unsigned deviceHandle, const char* directory, const char* filesystem)
+Status Kernel::ObMountByHandle(unsigned objectHandle, const char* directory, const char* filesystem)
 {
-	Device* device = (Device*)GetObjectFromHandle(deviceHandle);
-	if (!device)
+	Object* image = GetObjectFromHandle(objectHandle);
+	if (!image)
 		return NOT_FOUND;
-	if (device->type != DEVICE)
-		return INCORRECT_TYPE;
-	return ObMount(device, directory, filesystem);
+	return ObMount(image, directory, filesystem);
 }
 
 /**

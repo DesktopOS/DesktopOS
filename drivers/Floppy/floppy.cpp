@@ -212,20 +212,20 @@ void Recalibrate()
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
-	IoReadNextDevice(ioreq, buffer, length, start);
-	if (ReadWrite(start, buffer, true))
+	IoReadNextDevice(ioreq, buffer, length / 512, start / 512);
+	if (ReadWrite(start / 512, buffer, true))
 		return OK;
 	return READ_ERROR;
 }
 
 DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int length)
 {
-	if (ReadWrite(start, const_cast<char*>(text), false))
+	if (ReadWrite(start / 512, const_cast<char*>(text), false))
 	{
-		IoWriteNextDevice(ioreq, text, start);
+		IoWriteNextDevice(ioreq, text, start / 512);
 		return OK;
 	}
-	IoWriteNextDevice(ioreq, text, start);
+	IoWriteNextDevice(ioreq, text, start / 512);
 	return WRITE_ERROR;
 }
 

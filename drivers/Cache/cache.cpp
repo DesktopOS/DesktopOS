@@ -36,13 +36,13 @@ DriverExport Status InitializeDriver(Driver* drv)
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
-	if (info->hasRead[start])
-		Memory::Copy(info->buffer + start*512, buffer, 512);
+	if (info->hasRead[start / 512])
+		Memory::Copy(info->buffer + start, buffer, 512);
 	else
 	{
 		IoReadNextDevice(ioreq, buffer, length, start);
-		Memory::Copy(buffer, info->buffer + start*512, 512);
-		info->hasRead[start] = true;
+		Memory::Copy(buffer, info->buffer + start, 512);
+		info->hasRead[start / 512] = true;
 	}
 	return OK;
 }
