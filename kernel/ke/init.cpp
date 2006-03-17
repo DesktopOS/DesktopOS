@@ -56,9 +56,9 @@ void Kernel::SystemInit()
 	ObMount(floppy, "/Floppy Disk", "Fat");
 	console->Write(".");
 
-	new Driver("/Floppy Disk/Desktop/Drivers/Cache");
+	/*new Driver("/Floppy Disk/Desktop/Drivers/Cache");
 	Device* cache = (Device*)Ob::Open("/System/Devices/Layered/Cache");
-	floppy->Attach(cache);
+	floppy->Attach(cache);*/
 	ObChangeDirectory("/Floppy Disk/Desktop");
 	console->Write(".");
 

@@ -212,6 +212,7 @@ void Recalibrate()
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
+	//Debug("FLOPPY", start);
 	IoReadNextDevice(ioreq, buffer, length / 512, start / 512);
 	if (ReadWrite(start / 512, buffer, true))
 		return OK;
