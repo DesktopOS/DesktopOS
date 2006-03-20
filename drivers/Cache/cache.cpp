@@ -19,7 +19,7 @@ typedef struct
 } CacheInfo;
 
 Device *layer;
-CacheInfo* info;
+volatile CacheInfo* info;
 
 
 DriverExport Status InitializeDriver(Driver* drv)
@@ -37,11 +37,11 @@ DriverExport Status InitializeDriver(Driver* drv)
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
 	if (info->hasRead[start / 512])
-		Memory::Copy(info->buffer + start, buffer, 512);
+		Memory::Copy((void*)(info->buffer + start), buffer, 512);
 	else
 	{
 		IoReadNextDevice(ioreq, buffer, length, start);
-		Memory::Copy(buffer, info->buffer + start, 512);
+		Memory::Copy(buffer, (void*)(info->buffer + start), 512);
 		info->hasRead[start / 512] = true;
 	}
 	return OK;

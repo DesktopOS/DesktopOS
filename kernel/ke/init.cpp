@@ -56,13 +56,17 @@ void Kernel::SystemInit()
 	ObMount(floppy, "/Floppy Disk", "Fat");
 	console->Write(".");
 
-	/*new Driver("/Floppy Disk/Desktop/Drivers/Cache");
+	new Driver("/Floppy Disk/Desktop/Drivers/Cache");
 	Device* cache = (Device*)Ob::Open("/System/Devices/Layered/Cache");
-	floppy->Attach(cache);*/
+	floppy->Attach(cache);
 	ObChangeDirectory("/Floppy Disk/Desktop");
 	console->Write(".");
 
 	new Process("/Floppy Disk/Desktop/System/System Loader");
+	//new Process("/Floppy Disk/Desktop/Utilities/dir", 0, true);
+	//new Process("/Floppy Disk/Desktop/Utilities/dir", 0, true);
+	//Ps::Sleep(200);
+	//Reboot();
 	if (Ps::GetError() != OK)
 		console->Write("\n\nCould not load 'System Loader'. System halted.");
 }

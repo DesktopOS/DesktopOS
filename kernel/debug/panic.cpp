@@ -97,7 +97,7 @@ void KiSetupPanic()
 
 void Kernel::Panic(const char* message, unsigned param)
 {
-	while (1);
+	//while (1);
 	KiSetupPanic();
 	
 	KiPanicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all programs have been stopped.\n\n   ");
