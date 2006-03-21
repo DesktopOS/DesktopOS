@@ -140,16 +140,9 @@ Status IdeRead(Device* device, unsigned drive, char* buffer, int number, unsigne
 	IoWritePort(info->basePort + 4, lba2);
 	IoWritePort(info->basePort + 5, lba3);
 	IoWritePort(info->basePort + 6, 0x40 + (drive ? 0x10 : 0) + lba4);
+	IoDisableInterrupts();
 	IoWritePort(info->basePort + 7, 0x20);
-	/*Debug("ip0", info->inProgress);
-	if (info->inProgress)
-	{
-		Debug("ip", info->inProgress);
-		Debug("ADD WAIT", (unsigned)device);
-		PsAddThreadWaitForObject(device);
-	}*/
-
-	while (info->inProgress);
+	PsAddThreadWaitForObject(device);
 
 	for (int i=0; i<256*number; i++)
 		externalBuffer[i] = info->buffer[i];
@@ -164,11 +157,11 @@ Status Identify(Device* device, DriveInformation* driveInfo, unsigned drive)
 	info->inProgress = IDE_IDENTIFY;
 	IoWritePort(info->basePort + 6, 0xA0 + (drive ? 0x10 : 0));
 
+	IoDisableInterrupts();
 	if (device == ideChannel1)
 	{
 		IoWritePort(info->basePort + 7, 0xEC);
-		if (info->inProgress)
-			PsAddThreadWaitForObject(device);
+		PsAddThreadWaitForObject(device);
 
 		AsciiCopy(driveInfo->serial, info->buffer + 10, 10);
 		AsciiCopy(driveInfo->firmware, info->buffer + 23, 4);
@@ -185,8 +178,7 @@ Status Identify(Device* device, DriveInformation* driveInfo, unsigned drive)
 	else
 	{
 		IoWritePort(info->basePort + 7, 0xA1);
-		if (info->inProgress)
-			PsAddThreadWaitForObject(device);
+		PsAddThreadWaitForObject(device);
 
 		AsciiCopy(driveInfo->serial, info->buffer + 10, 10);
 		AsciiCopy(driveInfo->firmware, info->buffer + 23, 4);

@@ -4,7 +4,7 @@ STDOPT="-m32 -nostdlib -nostdinc -fno-exceptions -fno-threadsafe-statics -lgcc -
 
 cd obj
 ccache gcc -m32 -c ../boot/*.c -I../include -ffreestanding -nostdlib -fno-exceptions -Wall
-ccache gcc -c ../boot/*.cpp ../ob/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../ke/*.c* ../rtl/*.c* ../ps/*.c* -I../include -m32 -nostdlib -nostdinc -fno-rtti -fno-exceptions -fno-threadsafe-statics -Wall
+ccache gcc -c ../boot/*.cpp ../ex/*.cpp ../ob/*.c* ../io/*.c* ../mm/*.c* ../debug/*.c* ../ke/*.c* ../rtl/*.c* ../ps/*.c* -I../include -m32 -nostdlib -nostdinc -fno-rtti -fno-exceptions -fno-threadsafe-statics -Wall
 nasm -f elf ../boot/*.asm -o boot.o
 nasm -f elf ../ke/isr.asm -o isrentry.o
 nasm -f elf ../mm/mm.asm -o mm.o

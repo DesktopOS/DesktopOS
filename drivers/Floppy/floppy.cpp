@@ -316,7 +316,7 @@ void DMAtransfer(int channel, long physaddr, int length, bool read)
 	offset = physaddr & 0xffff;
 	length -= 1;
 
-	Io::DisableInterrupts();
+	IoDisableInterrupts();
 	IoWritePort(0x0a, channel | 4);
 	IoWritePort(0x0c, 0);
 	IoWritePort(0x0b, (read ? 0x48 : 0x44) + channel);
@@ -326,5 +326,5 @@ void DMAtransfer(int channel, long physaddr, int length, bool read)
 	IoWritePort(dmainfo[channel].length, length & 0xff);
 	IoWritePort(dmainfo[channel].length, length >> 8);
 	IoWritePort(0x0a, channel);
-	Io::EnableInterrupts();
+	IoEnableInterrupts();
 }

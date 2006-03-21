@@ -223,7 +223,9 @@ Object* Object::Query(void* path, QueryType type, char* buffer, int length, unsi
 
 Status Object::Wait()
 {
+	IoDisableInterrupts();
 	if (wait)
 		PsAddThreadWaitForObject(this);
+	IoEnableInterrupts();
 	return OK;
 }

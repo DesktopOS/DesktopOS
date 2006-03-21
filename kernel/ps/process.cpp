@@ -183,7 +183,7 @@ bool Process::IsSystem()
 
 void Process::SetPriority(Priority priority)
 {
-	Io::DisableInterrupts();
+	IoDisableInterrupts();
 	unsigned oldPri = this->priority;
 	threads->Reset();
 	Thread* t;
@@ -198,12 +198,12 @@ void Process::SetPriority(Priority priority)
 		}
 	}
 	this->priority = priority;
-	Io::EnableInterrupts();
+	IoEnableInterrupts();
 }
 
 Status Process::Terminate()
 {
-	Io::DisableInterrupts();
+	IoDisableInterrupts();
 	threads->Reset();
 	Thread* t;
 	ObRemoveThreadWaitForObject(this);
@@ -233,7 +233,7 @@ Status Process::Terminate()
 		mmFreePages[mmNumFreePages++] = (unsigned*)((*pte)->physicalAddress);
 	}*/
 
-	Io::EnableInterrupts();
+	IoEnableInterrupts();
 	if (GetCurrentProcess() == this)
 		Yield();
 	return OK;

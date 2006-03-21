@@ -131,7 +131,8 @@ namespace Kernel
 		PROCESS = 5,
 		DRIVER = 6,
 		LINK = 7,
-		EVENT = 8
+		EVENT = 8,
+		MUTEX = 9
 	};
 
 	enum Color

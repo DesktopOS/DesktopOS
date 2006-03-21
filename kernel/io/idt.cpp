@@ -68,14 +68,14 @@ void Io::AddInterrupt(int number, void(*handler)(), Ring ring)
 	request[number].high_offset = (offset >> 16);
 }
 
-void Io::EnableInterrupts()
+void Kernel::IoEnableInterrupts()
 {
-	asm("sti");
+	__asm__ __volatile__ ("sti");
 }
 
-void Io::DisableInterrupts()
+void Kernel::IoDisableInterrupts()
 {
-	asm("cli");
+	__asm__ __volatile__ ("cli");
 }
 
 void Io::RegisterInterrupt(int number, void (*handler)())

@@ -11,6 +11,7 @@
 #define KERNEL_H_131A37A
 
 #include <boot.h>
+#include <ex.h>
 #include <io.h>
 #include <mm.h>
 #include <ke.h>

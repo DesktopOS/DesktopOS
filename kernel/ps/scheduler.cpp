@@ -161,14 +161,14 @@ void Kernel::PsAddThreadWaitForObject(Object* obj)
 	Ps::Yield();
 }
 
-bool Kernel::ObRemoveThreadWaitForObject(Object* obj)
+bool Kernel::ObRemoveThreadWaitForObject(Object* obj, int maxToRemove)
 {
-	static TreeIterator* processes = new TreeIterator(Ob::Open("/System/Processes"));
-	static TreeIterator* threads = new TreeIterator(0);
+	TreeIterator* processes = new TreeIterator(Ob::Open("/System/Processes"));
+	TreeIterator* threads = new TreeIterator(0);
 	Process* p;
 	Thread* t;
 	Object* wait;
-	bool removed = false;
+	int removed = 0;
 
 	processes->Reset();
 	while ((p = (Process*)processes->GetNextChild()))
@@ -189,8 +189,10 @@ bool Kernel::ObRemoveThreadWaitForObject(Object* obj)
 							t->objectWaits.clear();
 							t->state = SLEEP;
 							t->waited = obj;
-							removed = true;
+							removed++;
 							psRunQueue[t->GetAbsolutePriority()]->Enqueue(t);
+							if (maxToRemove > 0 && removed >= maxToRemove)
+								return removed;
 						}
 						break;
 					}
@@ -198,7 +200,7 @@ bool Kernel::ObRemoveThreadWaitForObject(Object* obj)
 			}
 		}
 	}
-	return removed;
+	return (removed > 0);
 }
 
 int Kernel::ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll, int timeout)

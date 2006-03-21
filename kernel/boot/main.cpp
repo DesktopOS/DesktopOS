@@ -95,7 +95,7 @@ int main(Multiboot* info)
 	Io::AddInterrupt(80, &isr80, Ring3);
 	Io::AddInterrupt(81, &isr81, Ring0);
 	Io::LoadInterruptTable();
-	Io::EnableInterrupts();
+	IoEnableInterrupts();
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.

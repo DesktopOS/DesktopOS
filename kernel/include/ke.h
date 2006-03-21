@@ -102,18 +102,6 @@ namespace Kernel
 	void GetRegisters(Registers*);
 	void Panic(const char* message, unsigned param = 0);
 	void SystemInit();
-
-	class Mutex : public Object
-	{
-	public:
-		Mutex(char*);
-		Status Wait();
-		Status Close();
-	};
-
-	Mutex* AcquireMutex(char*);
-	void ReleaseMutex(Mutex*);
-
 	unsigned KeGetUptime();
 }
 

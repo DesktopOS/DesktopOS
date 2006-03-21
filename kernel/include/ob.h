@@ -104,7 +104,7 @@ namespace Kernel
 		Status ObMount(Object* image, const char* directory, const char* filesystem);
 		Status ObMountByHandle(unsigned imageHandle, const char* directory, const char* filesystem);
 		Status ObReadByHandle(unsigned handle, char* buffer, int length, unsigned start);
-		bool ObRemoveThreadWaitForObject(Object* obj);
+		bool ObRemoveThreadWaitForObject(Object* obj, int maxToRemove = -1);
 		Status ObSetNameByHandle(unsigned handle, const char* buffer);
 		int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
 		int ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll = false, int timeout = -1);

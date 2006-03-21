@@ -81,6 +81,8 @@ namespace Kernel
 
 	Status IoAttachDeviceByHandle(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
 	Status IoControlNextDevice(IoRequest* ioreq, int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
+	void IoDisableInterrupts();
+	void IoEnableInterrupts();
 	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, char* buffer, int length, unsigned start);
 	Status IoReadNextDevice(IoRequest* ioreq, char* buffer, int length, unsigned start);
 	Status IoWriteNextDevice(IoRequest* ioreq, const char* text, int start=0, int length=-1);
@@ -91,8 +93,6 @@ namespace Kernel
 		{
 			void AddInterrupt(int number, void (*handler)(), Ring ring);
 			Status Control(unsigned, int, unsigned, unsigned, unsigned, unsigned);
-			void DisableInterrupts();
-			void EnableInterrupts();
 			void LoadInterruptTable();
 			void InitializeInterrupts();
 			void RegisterInterrupt(int number, void (*handler)());

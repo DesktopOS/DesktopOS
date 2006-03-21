@@ -87,7 +87,7 @@ void KiPanicWriteCharacter(char chr)
 
 void KiSetupPanic()
 {
-	Io::DisableInterrupts();
+	IoDisableInterrupts();
 	keFrameBuffer = (unsigned short*)0xc00b8000;
 	keX = 0;
 	keY = 0;
