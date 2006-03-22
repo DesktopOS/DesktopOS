@@ -83,6 +83,14 @@ namespace Desktop
 		void SetStatus(bool status);
 	};
 
+	class Mutex : public Object
+	{
+	public:
+		Mutex(unsigned);
+		Mutex(const char* name = 0, bool wait = false);
+		Status Release();
+	};
+
 	class Timer : public Object
 	{
 	public:

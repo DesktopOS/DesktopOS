@@ -10,17 +10,37 @@
 #ifndef EX_H_13218A1
 #define EX_H_13218A1
 
+#include <driver.h>
 #include <ob.h>
 
 namespace Kernel
 {
+	class Event : public Object
+	{
+	public:
+		Event(const char* name, bool wait = false, bool status = 0);
+		bool GetStatus();
+		void Pulse();
+		void SetStatus(bool status);
+
+		bool status;
+	};
+
 	class Mutex : public Object
 	{
 	public:
+		Mutex();
 		Mutex(const char* name, bool wait = false);
 		Status Release();
 		Status Wait();
+
+		int signaled;
 	};
+
+	DriverExport
+	{
+		Status ExReleaseMutex(unsigned handle);
+	}
 }
 
 #endif

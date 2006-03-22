@@ -55,11 +55,16 @@ Object::Object(const char* path)
 	canHaveChildren = true;
 	deleteInProgress = false;
 
-	RtlCopyString(name, path, 1024);
-	Status create = Create();
-	Ps::SetError(create);
-	if (create != OK)
-		delete this;
+	if (path)
+	{
+		RtlCopyString(name, path, 1024);
+		Status create = Create();
+		Ps::SetError(create);
+		if (create != OK)
+			delete this;
+	}
+	else
+		Ps::SetError(OK);
 }
 
 Object::~Object()

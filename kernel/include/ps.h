@@ -10,6 +10,7 @@
 #ifndef PS_H_131F17E
 #define PS_H_131F17E
 
+#include <ex.h>
 #include <rtl.h>
 #include <ob.h>
 #include <mm.h>
@@ -211,6 +212,7 @@ namespace Kernel
 		Object* file;
 		std::list<ObjectHandle*> handles;
 		char* imageContent;
+		Mutex* memoryLock;
 		std::list<MemoryRange*> memoryMap;
 		Process* parentProcess;
 		TreeIterator* threads;
@@ -229,18 +231,6 @@ namespace Kernel
 		bool system;
 		char currentDir[1024];
 		unsigned memoryInUse;
-	};
-
-	class Event : public Object
-	{
-	public:
-		Event(const char* name, bool wait = false, bool status = 0);
-		
-		bool GetStatus();
-		void Pulse();
-		void SetStatus(bool status);
-
-		bool status;
 	};
 
 	class Timer : public Object

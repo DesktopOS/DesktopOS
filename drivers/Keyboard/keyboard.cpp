@@ -75,7 +75,7 @@ typedef struct
 Device* console;
 Device* dev;
 Driver* drv;
-KeyboardInfo* info;
+volatile KeyboardInfo* info;
 
 Status GetCharacter();
 void KeyboardInterruptHandler();

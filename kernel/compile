@@ -30,13 +30,13 @@ for FILE in Cache Disk\ Partition Keyboard Console Floppy Fat Hard\ Drive Ide Pa
 do
 cd "$FILE"
 ccache gcc -shared *.cpp -I../../kernel/include -fPIC -L../../kernel -lKernel -o "$FILE" $STDOPT
-strip "$FILE"
+#strip "$FILE"
 cp "$FILE" ../../floppy/Desktop/Drivers/
 cd ..
 done
 
 cd ../programs
-for FILE in attachdevice Lights dir mount move ver del view sleep info kill echo set startdriver uncache uptime
+for FILE in attachdevice fdisk Lights dir mount move ver del view sleep info kill echo set startdriver uncache uptime
 do
 cd "$FILE"
 ccache gcc *.cpp ../../library/start.cpp -I../../library/includes -L../../library -lDesktop -o "$FILE" $STDOPT

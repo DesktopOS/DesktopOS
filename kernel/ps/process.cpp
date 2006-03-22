@@ -26,6 +26,7 @@ Process::Process(const char* path, char** args, bool wait, Priority priority)
 	type = PROCESS;
 	persistent = false;
 	threads = new TreeIterator(this);
+	memoryLock = new Mutex();
 	system = false;
 	elfInfo = 0;
 	memoryInUse = 0;
@@ -134,6 +135,7 @@ Process::Process(const char* path, char** args, bool wait, Priority priority)
 Process::~Process()
 {
 	delete threads;
+	delete memoryLock;
 	delete elfInfo;
 	delete[] imageContent;
 }
@@ -233,9 +235,9 @@ Status Process::Terminate()
 		mmFreePages[mmNumFreePages++] = (unsigned*)((*pte)->physicalAddress);
 	}*/
 
-	IoEnableInterrupts();
 	if (GetCurrentProcess() == this)
 		Yield();
+	IoEnableInterrupts();
 	return OK;
 }
 

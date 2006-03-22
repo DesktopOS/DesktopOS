@@ -56,6 +56,7 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
     type = DRIVER;
 	RtlCopyString(name, "/System/Drivers/", 1024);
 	RtlConcatenateString(name, driverName, 1024);
+	//Debug(driverName, base);
 	delete[] driverName;
 	Status create = Create();
 	if (create != OK)

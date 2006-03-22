@@ -106,7 +106,8 @@ namespace Desktop
 		OB_MOUNT = 53,
 		PS_RESOLVE_SYMBOL_BY_NAME = 54,
 		OBJECT_SET_NAME = 55,
-		OBJECT_GET_ID = 56
+		OBJECT_GET_ID = 56,
+		MUTEX_RELEASE = 57
 	};
 
 	enum AttachPosition
@@ -124,7 +125,8 @@ namespace Desktop
 		PROCESS = 5,
 		DRIVER = 6,
 		LINK = 7,
-		EVENT = 8
+		EVENT = 8,
+		MUTEX = 9
 	};
 
 	enum Color

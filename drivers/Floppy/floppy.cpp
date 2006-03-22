@@ -39,10 +39,11 @@ typedef struct
 	int mtick, tmout;
 	unsigned char status[7];
 	unsigned char statsz, sr0, fdc_track;
+	Mutex* lock;
 } FloppyInfo;
 
 Driver* driver;
-FloppyInfo* info;
+volatile FloppyInfo* info;
 
 DriverExport Status InitializeDriver(Driver* drv)
 {
@@ -56,6 +57,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	Io::RegisterInterrupt(38, &FloppyDone);
 	info->dma = MmAllocateLowMemory(512);
 	info->motor = false;
+	info->lock = new Mutex();
 	new Thread(&FloppyTimer);
 	Reset();
 	Send(0x10);
@@ -212,7 +214,6 @@ void Recalibrate()
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
-	//Debug("FLOPPY", start);
 	IoReadNextDevice(ioreq, buffer, length / 512, start / 512);
 	if (ReadWrite(start / 512, buffer, true))
 		return OK;
@@ -235,6 +236,8 @@ bool ReadWrite(int block, char* buffer, bool read)
 	int head, track, sector, tries;
 
 	BlockToHTS(block, &head, &track, &sector);
+
+	info->lock->Wait();
 	MotorOn();
 	if (!read && buffer)
 		Memory::Copy(buffer, info->dma, 512);
@@ -247,12 +250,14 @@ bool ReadWrite(int block, char* buffer, bool read)
 			Seek(1);
 			Recalibrate();
 			MotorOff();
+			info->lock->Release();
 			return false;
 		}
 	         
 		if (!Seek(track))
 		{
 			MotorOff();
+			info->lock->Release();
 			return false;
 		}
 	      
@@ -279,7 +284,10 @@ bool ReadWrite(int block, char* buffer, bool read)
 		Send(0xff);
 	      
 		if (!Wait(false))
+		{
+			info->lock->Release();
 			return false;
+		}
 			  
 		if ((info->status[0] & 0xc0) == 0)
 			break;
@@ -292,6 +300,7 @@ bool ReadWrite(int block, char* buffer, bool read)
 	if (read && buffer)
 		Memory::Copy(info->dma, buffer, 512);
 
+	info->lock->Release();
 	return (tries != 3);
 }
 

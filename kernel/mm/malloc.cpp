@@ -499,6 +499,7 @@ DEFAULT_MMAP_THRESHOLD       default: 256K
 #define LACKS_SYS_TYPES_H			1
 #define LACKS_ERRNO_H				1
 #define LACKS_STDLIB_H				1
+#define USE_LOCKS					1
 
 
 #ifndef WIN32
@@ -1450,19 +1451,42 @@ static int win32munmap(void* ptr, size_t size) {
     unique mparams values are initialized only once.
 */
 
+int MiLock(long*);
+int MiUnlock(long*);
+
+int MiLock(long* l)
+{
+	while (*l);
+	*l = 1;
+	return 0;
+}
+
+int MiUnlock(long* l)
+{
+	*l = 0;
+	return 0;
+}
+
 #ifndef WIN32
 /* By default use posix locks */
-#include <pthread.h>
+/*#include <pthread.h>
 #define MLOCK_T pthread_mutex_t
 #define INITIAL_LOCK(l)      pthread_mutex_init(l, NULL)
 #define ACQUIRE_LOCK(l)      pthread_mutex_lock(l)
-#define RELEASE_LOCK(l)      pthread_mutex_unlock(l)
+#define RELEASE_LOCK(l)      pthread_mutex_unlock(l)*/
+
+
+#define MLOCK_T long
+#define INITIAL_LOCK(l)      *(l)=0
+#define ACQUIRE_LOCK(l)      MiLock(l)
+#define RELEASE_LOCK(l)      MiUnlock(l)
 
 #if HAVE_MORECORE
-static MLOCK_T morecore_mutex = PTHREAD_MUTEX_INITIALIZER;
+static MLOCK_T morecore_mutex;
 #endif /* HAVE_MORECORE */
 
-static MLOCK_T magic_init_mutex = PTHREAD_MUTEX_INITIALIZER;
+static MLOCK_T magic_init_mutex;
+
 
 #else /* WIN32 */
 /*
@@ -2171,8 +2195,8 @@ static int has_segment_link(mstate m, msegmentptr ss) {
 /* Ensure locks are initialized */
 #define GLOBALLY_INITIALIZE() (mparams.page_size == 0 && init_mparams())
 
-#define PREACTION(M)  ((GLOBALLY_INITIALIZE() || use_lock(M))? ACQUIRE_LOCK(&(M)->mutex) : 0)
-#define POSTACTION(M) { if (use_lock(M)) RELEASE_LOCK(&(M)->mutex); }
+#define PREACTION(M)  (ACQUIRE_LOCK(&(M)->mutex))
+#define POSTACTION(M) {RELEASE_LOCK(&(M)->mutex);}
 #else /* USE_LOCKS */
 
 #ifndef PREACTION

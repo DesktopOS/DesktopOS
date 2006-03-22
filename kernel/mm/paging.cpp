@@ -36,6 +36,8 @@ unsigned sbrk_top;
  */
 void PageFault(unsigned error, unsigned address)
 {
+	unsigned* esp;
+	__asm__ __volatile__ ("mov %%esp, %0": "=r"(esp));
 	if ((error & 1) == 0 && Kernel::Ps::GetCurrentProcess())
 	{
 		if (address > 0xC0000000)
@@ -59,9 +61,9 @@ void PageFault(unsigned error, unsigned address)
 	else
 	{
 		if (error & 2)
-			Kernel::Panic("Write access violation", address);
+			Kernel::Panic("Write access violation", address, esp);
 		else
-			Kernel::Panic("Read access violation", address);
+			Kernel::Panic("Read access violation", address, esp);
 	}
 }
 
@@ -142,6 +144,7 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 	if (oldBase && (oldBase + oldSize) > (base + size))
 		size += 4096;
 
+	Ps::GetCurrentProcess()->memoryLock->Wait();
 	list<MemoryRange*>::iterator memitr;
 	if (base)
 	{
@@ -169,7 +172,10 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 		}
 	}
 	if (!found)
+	{
+		Ps::GetCurrentProcess()->memoryLock->Release();
 		return 0;
+	}
 
 	for (unsigned i=0; i<size; i+=4096)
 	{
@@ -189,7 +195,7 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 			unsigned* physicalPTE = (unsigned*)(pageDir[(base + i)/0x400000] & 0xFFFFF000);
 			list<PTE*>::iterator entry = ptrfind(Ps::GetCurrentProcess()->pageTables.begin(), Ps::GetCurrentProcess()->pageTables.end(), physicalPTE);
 			if (entry == Ps::GetCurrentProcess()->pageTables.end())
-				Panic("Page table mismatch");
+				Ps::Crash(Ps::GetCurrentProcess(), "Page table mismatch");
 
 			pte = (unsigned*)((*entry)->virtualAddress);
 		}
@@ -210,6 +216,7 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 	for (unsigned* zero = (unsigned*)base; (unsigned)zero < base + size; zero++)
 		*zero = 0;
 	Ps::GetCurrentProcess()->memoryInUse += size;
+	Ps::GetCurrentProcess()->memoryLock->Release();
 	return (unsigned*)base;
 }
 

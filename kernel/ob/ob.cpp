@@ -434,6 +434,9 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 	case EVENT:
 		h = new ObjectHandle(new Event((char*)param1, param2, param3));
 		break;
+	case MUTEX:
+		h = new ObjectHandle(new Mutex((char*)param1, param2));
+		break;
 	default:
 		h = new ObjectHandle(new Object((char*)(param1)));
 	}

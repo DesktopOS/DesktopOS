@@ -95,8 +95,13 @@ void KiSetupPanic()
 		keFrameBuffer[i] = ' ' | 0x4000;
 }
 
-void Kernel::Panic(const char* message, unsigned param)
+void Kernel::Panic(const char* message, unsigned param, unsigned* origEsp)
 {
+	unsigned* esp;
+	if (origEsp)
+		esp = origEsp;
+	else
+		__asm__ __volatile__ ("mov %%esp, %0": "=r"(esp));
 	//while (1);
 	KiSetupPanic();
 	
@@ -111,7 +116,7 @@ void Kernel::Panic(const char* message, unsigned param)
 	}
 	Registers reg;
 	GetRegisters(&reg);
-	unsigned stack;
+	//unsigned stack;
 
 	KiPanicWrite("\n\n\nRegisters:\n eax: ");
 	Runtime::ToString(reg.eax, buf, 16, 8);
@@ -172,22 +177,21 @@ void Kernel::Panic(const char* message, unsigned param)
 	Runtime::ToString(reg.ss, buf, 16, 4);
 	KiPanicWrite(buf);
 	
-	if (reg.esp < reg.ebp)
+	//if (reg.esp < reg.ebp)
 	{
-		KiPanicWrite("\n\nStack backtrace:\n");
-		for (int i=0; i<5; i++)
+		KiPanicWrite("\n\nStack backtrace:");
+		for (int i=17; i<26; i++)
 		{
 			//if (reg.esp >= reg.ebp)
 			//	break;
-			__asm__ __volatile__ ("pop %0": "=r"(stack));
-			Runtime::ToString(stack, buf, 16, 8);
+			Runtime::ToString(esp[i], buf, 16, 8);
+			KiPanicWrite("\n ");
 			KiPanicWrite(buf);
-			reg.esp += 4;
 		}
 	}
 	
-	KiPanicWrite("\n\n\nDesktop Operating System, Version 1.0.0 Alpha\n");
-	KiPanicWrite("Copyright (C) 2003-2006 Andrew Harper. All rights reserved.");
+	KiPanicWrite("\n\n Desktop Operating System, Version 1.0.0 Alpha\n");
+	KiPanicWrite(" Copyright (C) 2003-2006 Andrew Harper. All rights reserved.");
 	while (true)
 		__asm__ __volatile__ ("hlt");
 }

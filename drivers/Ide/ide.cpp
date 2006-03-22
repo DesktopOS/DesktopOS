@@ -17,6 +17,7 @@ typedef struct
 	volatile IdeControl inProgress;
 	short* externalBuffer;
 	unsigned current, total;
+	Mutex* lock;
 } IdeInfo;
 
 enum IdeFlags
@@ -45,6 +46,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	ideChannel1 = ide1;
 	info->basePort = 0x1f0;
 	info->inProgress = (IdeControl)0;
+	info->lock = new Mutex();
 	Io::RegisterInterrupt(46, &InterruptChannel1);
 
 	Device* ide2 = new Device("/System/Devices/Layered/Secondary IDE", driver);
@@ -55,6 +57,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	ideChannel2 = ide2;
 	info->basePort = 0x170;
 	info->inProgress = (IdeControl)0;
+	info->lock = new Mutex();
 	Io::RegisterInterrupt(47, &InterruptChannel2);
 	return OK;
 }
@@ -113,9 +116,6 @@ void GenericInterrupt(Device* device)
 	case IDE_READ:
 		for (unsigned i=0; i < 256 * info->total; i++)
 			info->buffer[i + info->current*256] = IoReadPort16(info->basePort);
-		//info->current++;
-		//if (info->current < info->total)
-		//	return;
 		break;
 	}
 	info->inProgress = (IdeControl)0;
@@ -135,17 +135,19 @@ Status IdeRead(Device* device, unsigned drive, char* buffer, int number, unsigne
 	unsigned short lba3 = (sector>>16 & 0xFFFF);
 	unsigned char lba4 = (sector>>24 & 0xFF);
 
+	info->lock->Wait();
+	IoDisableInterrupts();
 	IoWritePort(info->basePort + 2, number);
 	IoWritePort(info->basePort + 3, lba1);
 	IoWritePort(info->basePort + 4, lba2);
 	IoWritePort(info->basePort + 5, lba3);
 	IoWritePort(info->basePort + 6, 0x40 + (drive ? 0x10 : 0) + lba4);
-	IoDisableInterrupts();
 	IoWritePort(info->basePort + 7, 0x20);
 	PsAddThreadWaitForObject(device);
 
 	for (int i=0; i<256*number; i++)
 		externalBuffer[i] = info->buffer[i];
+	info->lock->Release();
 
 	return OK;
 }
@@ -157,6 +159,7 @@ Status Identify(Device* device, DriveInformation* driveInfo, unsigned drive)
 	info->inProgress = IDE_IDENTIFY;
 	IoWritePort(info->basePort + 6, 0xA0 + (drive ? 0x10 : 0));
 
+	info->lock->Wait();
 	IoDisableInterrupts();
 	if (device == ideChannel1)
 	{
@@ -187,6 +190,7 @@ Status Identify(Device* device, DriveInformation* driveInfo, unsigned drive)
 		driveInfo->hardDrive = false;
 		driveInfo->removable = true;
 	}
-
+	
+	info->lock->Release();
 	return OK;
 }

@@ -36,6 +36,8 @@ DriverExport Status InitializeDriver(Driver* drv)
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
 {
+	if (start % 512 != 0)
+		Panic("CACHE", start);
 	if (info->hasRead[start / 512])
 		Memory::Copy((void*)(info->buffer + start), buffer, 512);
 	else
