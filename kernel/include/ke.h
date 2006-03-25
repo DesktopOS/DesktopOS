@@ -100,7 +100,7 @@ namespace Kernel
 	void IdleLoop();
 	void Reboot();
 	void GetRegisters(Registers*);
-	void Panic(const char* message, unsigned param = 0, unsigned* origEsp = 0);
+	void Panic(const char* message, unsigned param = 0);
 	void SystemInit();
 	unsigned KeGetUptime();
 }

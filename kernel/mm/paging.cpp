@@ -61,9 +61,9 @@ void PageFault(unsigned error, unsigned address)
 	else
 	{
 		if (error & 2)
-			Kernel::Panic("Write access violation", address, esp);
+			Kernel::Panic("Write access violation", address);
 		else
-			Kernel::Panic("Read access violation", address, esp);
+			Kernel::Panic("Read access violation", address);
 	}
 }
 

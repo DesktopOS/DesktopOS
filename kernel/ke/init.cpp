@@ -52,21 +52,28 @@ void Kernel::SystemInit()
 	console->Write("Version 1.0 Alpha\n\n");
 	console->Write("Loading...");
 
-	Device* floppy = (Device*)Ob::Open("/System/Devices/Floppy");
-	ObMount(floppy, "/Floppy Disk", "Fat");
+	Device* bootDisk = 0;
+	if ((keMultiboot->boot_device & 0xFF000000) == 0x80000000)
+		bootDisk = (Device*)Ob::Open("/System/Devices/Hard Disk/Partition 1");
+	else
+		bootDisk = (Device*)Ob::Open("/System/Devices/Floppy");
+
+	if (!bootDisk)
+		Panic("Could not open boot drive");
+	if (ObMount(bootDisk, "/Boot Disk", "Fat") != OK)
+		Panic("Desktop could not recognize the filesystem on the boot drive");
 	console->Write(".");
 
-	new Driver("/Floppy Disk/Desktop/Drivers/Cache");
-	Device* cache = (Device*)Ob::Open("/System/Devices/Layered/Cache");
-	floppy->Attach(cache);
-	ObChangeDirectory("/Floppy Disk/Desktop");
+	if ((keMultiboot->boot_device & 0xFF000000) != 0x80000000)
+	{
+		new Driver("/Boot Disk/Desktop/Drivers/Cache");
+		Device* cache = (Device*)Ob::Open("/System/Devices/Layered/Cache");
+		bootDisk->Attach(cache);
+	}
+	ObChangeDirectory("/Boot Disk/Desktop");
 	console->Write(".");
 
-	new Process("/Floppy Disk/Desktop/System/System Loader");
-	//new Process("/Floppy Disk/Desktop/Utilities/dir", 0, true);
-	//new Process("/Floppy Disk/Desktop/Utilities/dir", 0, true);
-	//Ps::Sleep(200);
-	//Reboot();
+	new Process("/Boot Disk/Desktop/System/System Loader");
 	if (Ps::GetError() != OK)
 		console->Write("\n\nCould not load 'System Loader'. System halted.");
 }

@@ -163,18 +163,18 @@ void Kernel::PsAddThreadWaitForObject(Object* obj)
 
 bool Kernel::ObRemoveThreadWaitForObject(Object* obj, int maxToRemove)
 {
-	TreeIterator* processes = new TreeIterator(Ob::Open("/System/Processes"));
-	TreeIterator* threads = new TreeIterator(0);
+	TreeIterator processes(Ob::Open("/System/Processes"));
+	TreeIterator threads(0);
 	Process* p;
 	Thread* t;
 	Object* wait;
 	int removed = 0;
 
-	processes->Reset();
-	while ((p = (Process*)processes->GetNextChild()))
+	processes.Reset();
+	while ((p = (Process*)processes.GetNextChild()))
 	{
-		threads->SetParent(p);
-		while ((t = (Thread*)threads->GetNextChild()))
+		threads.SetParent(p);
+		while ((t = (Thread*)threads.GetNextChild()))
 		{
 			if (t->state == WAIT)
 			{

@@ -95,14 +95,10 @@ void KiSetupPanic()
 		keFrameBuffer[i] = ' ' | 0x4000;
 }
 
-void Kernel::Panic(const char* message, unsigned param, unsigned* origEsp)
+void Kernel::Panic(const char* message, unsigned param)
 {
 	unsigned* esp;
-	if (origEsp)
-		esp = origEsp;
-	else
 		__asm__ __volatile__ ("mov %%esp, %0": "=r"(esp));
-	//while (1);
 	KiSetupPanic();
 	
 	KiPanicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all programs have been stopped.\n\n   ");
@@ -116,7 +112,6 @@ void Kernel::Panic(const char* message, unsigned param, unsigned* origEsp)
 	}
 	Registers reg;
 	GetRegisters(&reg);
-	//unsigned stack;
 
 	KiPanicWrite("\n\n\nRegisters:\n eax: ");
 	Runtime::ToString(reg.eax, buf, 16, 8);
@@ -177,17 +172,12 @@ void Kernel::Panic(const char* message, unsigned param, unsigned* origEsp)
 	Runtime::ToString(reg.ss, buf, 16, 4);
 	KiPanicWrite(buf);
 	
-	//if (reg.esp < reg.ebp)
+	KiPanicWrite("\n\nStack backtrace:");
+	for (int i=0; i<6; i++)
 	{
-		KiPanicWrite("\n\nStack backtrace:");
-		for (int i=17; i<26; i++)
-		{
-			//if (reg.esp >= reg.ebp)
-			//	break;
-			Runtime::ToString(esp[i], buf, 16, 8);
-			KiPanicWrite("\n ");
-			KiPanicWrite(buf);
-		}
+		Runtime::ToString(esp[i], buf, 16, 8);
+		KiPanicWrite("\n ");
+		KiPanicWrite(buf);
 	}
 	
 	KiPanicWrite("\n\n Desktop Operating System, Version 1.0.0 Alpha\n");

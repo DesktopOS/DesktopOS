@@ -49,7 +49,7 @@ void FastLights()
 	Device* port = (Device*)Open("/System/Devices/Parallel Port");
 	if (!port)
 	{
-		new Driver("/Floppy Disk/Desktop/Drivers/Parallel Port");
+		new Driver("/Boot Disk/Desktop/Drivers/Parallel Port");
 		port = (Device*)Open("/System/Devices/Parallel Port");
 	}
 	bool left = true, alt = false;
@@ -167,7 +167,7 @@ void Lights()
 	Device* port = (Device*)Open("/System/Devices/Parallel Port");
 	if (!port)
 	{
-		new Driver("/Floppy Disk/Desktop/Drivers/Parallel Port");
+		new Driver("/Boot Disk/Desktop/Drivers/Parallel Port");
 		port = (Device*)Open("/System/Devices/Parallel Port");
 	}
 	bool left = true, alt = false;

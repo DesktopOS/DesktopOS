@@ -227,13 +227,13 @@ Status Process::Terminate()
 		delete *itr;
 	}
 	
-	/*list<PTE*>::iterator pte;
+	list<PTE*>::iterator pte;
 	for (pte = pageTables.begin(); pte != pageTables.end(); ++pte)
 	{
 		if (mmNumFreePages > 1023)
 			break;
 		mmFreePages[mmNumFreePages++] = (unsigned*)((*pte)->physicalAddress);
-	}*/
+	}
 
 	if (GetCurrentProcess() == this)
 		Yield();

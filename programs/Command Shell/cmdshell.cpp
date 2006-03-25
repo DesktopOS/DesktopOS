@@ -47,7 +47,7 @@ int main()
 			quote = false;
 			escape = false;
 			wait = true;
-			CopyString(buf2, "/Floppy Disk/Desktop/Utilities/", 1024);
+			CopyString(buf2, "/Boot Disk/Desktop/Utilities/", 1024);
 			i = 0, x = 0, y = 0;
 			if (buf[StringLength(buf)-1] == '&')
 				wait = false;

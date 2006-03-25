@@ -36,7 +36,7 @@ int main(int argc, char* argv[])
 		}
 
 		c->Control(CONSOLE_CLEAR_SCREEN);
-		c->Write("\n\n                         Disk Partition Manager\n\n\n");
+		c->Write("\n\n                          Disk Partition Manager\n\n\n");
 		c->Write(" Number    Type                       Starting sector     Size in MB     Active\n");
 		c->Write(" ------------------------------------------------------------------------------\n");
 		for (int i = 0; i < 4; i++)
@@ -64,12 +64,13 @@ void Display(int num)
 		break;
 	case 0xb:
 	case 0xc:
-		c->Write("FAT32                     ");
+		c->Write("FAT32                      ");
 		break;
 	default:
 		c->Write("UNKNOWN ");
-		ToString(type, buf, 16, 18);
-		c->Write(buf);
+		ToString(type, buf, 16);
+		PadString(buf, padding, 19);
+		c->Write(padding);
 		break;
 	}
 
