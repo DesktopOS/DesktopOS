@@ -155,8 +155,8 @@ void Ps::Yield()
 void Kernel::PsAddThreadWaitForObject(Object* obj)
 {
 	Thread* thread = Ps::GetCurrentThread();
-	thread->objectWaits.push_back(obj);
 	thread->state = Ps::WAIT;
+	thread->objectWaits.push_back(obj);
 	psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);
 	Ps::Yield();
 }

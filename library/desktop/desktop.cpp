@@ -137,6 +137,12 @@ void Desktop::GetCurrentDirectory(char* path)
 	SYSCALL(OB_GET_CURRENT_DIRECTORY);
 }
 
+void Desktop::GetCurrentTime(Time* time)
+{
+	param[0] = (unsigned)time;
+	SYSCALL(KE_GET_CURRENT_TIME);
+}
+
 void Desktop::GetFullPath(char* fullPath, const char* relativePath)
 {
 	param[0] = (unsigned)fullPath;

@@ -70,7 +70,8 @@ void* keSyscall[] = {
 		(void*)PsResolveSymbolByName,
 		(void*)ObSetNameByHandle,
 		(void*)ObGetIDByHandle,
-		(void*)ExReleaseMutex
+		(void*)ExReleaseMutex,
+		(void*)KeGetCurrentTime
 };
 
 unsigned SystemCall(int call, unsigned* param)

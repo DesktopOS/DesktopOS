@@ -1454,16 +1454,20 @@ static int win32munmap(void* ptr, size_t size) {
 int MiLock(long*);
 int MiUnlock(long*);
 
+bool miEnable;
+extern bool ioInterruptsDisabled;
+
 int MiLock(long* l)
 {
-	while (*l);
-	*l = 1;
+	miEnable = !ioInterruptsDisabled;
+	IoDisableInterrupts();
 	return 0;
 }
 
 int MiUnlock(long* l)
 {
-	*l = 0;
+	if (miEnable)
+		IoEnableInterrupts();
 	return 0;
 }
 

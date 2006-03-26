@@ -43,6 +43,12 @@ namespace Desktop
 		bool isDirectory;
 	} ObjectInfo;
 
+	struct Time
+	{
+		unsigned char second, minute, hour, day, month;
+		int year;
+	};
+
 	class Object
 	{
 	public:
@@ -159,6 +165,7 @@ namespace Desktop
 		void GetCurrentDirectory(char* path);
 		Process* GetCurrentProcess();
 		Thread* GetCurrentThread();
+		void GetCurrentTime(Time* time);
 		Status GetError();
 		void GetFullPath(char* fullPath, const char* relativePath);
 		unsigned GetUptime();

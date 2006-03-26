@@ -62,9 +62,43 @@ void Display(int num)
 		c->Write("NOT PRESENT");
 		return;
 		break;
+	case 0x1:
+		c->Write("FAT12                      ");
+		break;
+	case 0x4:
+	case 0x6:
+		c->Write("FAT16                      ");
+		break;
+	case 0x7:
+		c->Write("NTFS                       ");
+		break;
 	case 0xb:
 	case 0xc:
 		c->Write("FAT32                      ");
+		break;
+	case 0x82:
+		c->Write("Linux Swap                 ");
+		break;
+	case 0x83:
+		c->Write("Linux                      ");
+		break;
+	case 0xa5:
+		c->Write("FreeBSD                    ");
+		break;
+	case 0xa8:
+	case 0xab:
+		c->Write("Mac OS X                   ");
+		break;
+	case 0xbe:
+	case 0xbf:
+		c->Write("Solaris                    ");
+		break;
+	case 0xeb:
+		c->Write("BeFS                       ");
+		break;
+	case 0xee:
+	case 0xef:
+		c->Write("EFI                        ");
 		break;
 	default:
 		c->Write("UNKNOWN ");

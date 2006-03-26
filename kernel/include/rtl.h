@@ -83,6 +83,7 @@ namespace Kernel
 
 	extern "C"
 	{
+		unsigned RtlBCDtoInteger(unsigned bcd);
 		bool RtlConcatenateString(char* dest, const char* src, unsigned size);
 		bool RtlCopyString(char* dest, const char* src, unsigned size);
 		int RtlStringLength(const char* str);

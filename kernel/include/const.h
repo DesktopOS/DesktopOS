@@ -107,7 +107,8 @@ namespace Kernel
 		PS_RESOLVE_SYMBOL_BY_NAME = 54,
 		OBJECT_SET_NAME = 55,
 		OBJECT_GET_ID = 56,
-		MUTEX_RELEASE = 57
+		MUTEX_RELEASE = 57,
+		KE_GET_CURRENT_TIME = 58
 	};
 
 	enum AttachPosition

@@ -88,6 +88,12 @@ extern "C"
 
 namespace Kernel
 {
+	struct Time
+	{
+		unsigned char second, minute, hour, day, month;
+		int year;
+	};
+
 	typedef struct
 	{
 		unsigned eax, ebx, ecx, edx, esp, ebp, esi, edi;
@@ -102,7 +108,14 @@ namespace Kernel
 	void GetRegisters(Registers*);
 	void Panic(const char* message, unsigned param = 0);
 	void SystemInit();
-	unsigned KeGetUptime();
+
+	extern "C"
+	{
+		void KeGetCurrentTime(Time* time);
+		unsigned KeGetUptime();
+
+		//void KiInitializeClock();
+	}
 }
 
 #endif
