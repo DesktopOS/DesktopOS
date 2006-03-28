@@ -252,6 +252,8 @@ Object* Ob::Open(const char* pth, bool wait)
 		Ps::SetError(NOT_FOUND);
 		return 0;
 	}
+	if (path[0] == '/' && !path[1])
+		return obRoot;
 	
 	if ((dir = ParsePath(path, buf)))
 	{

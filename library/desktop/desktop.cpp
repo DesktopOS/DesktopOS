@@ -150,6 +150,19 @@ void Desktop::GetFullPath(char* fullPath, const char* relativePath)
 	SYSCALL(OB_GET_FULL_PATH);
 }
 
+void GetSystemInformation(SystemInfo* info)
+{
+	param[0] = (unsigned)info;
+	SYSCALL(KE_GET_SYSTEM_INFORMATION);
+}
+
+unsigned Desktop::GetVersion(Version* version)
+{
+	param[0] = (unsigned)version;
+	SYSCALL(KE_GET_VERSION);
+	return retval;
+}
+
 Status Desktop::ChangeDirectory(char* path)
 {
 	param[0] = (unsigned)path;

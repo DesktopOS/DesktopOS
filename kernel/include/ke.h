@@ -88,6 +88,23 @@ extern "C"
 
 namespace Kernel
 {
+	enum BetaStatus
+	{
+		VERSION_ALPHA_1 = 1,
+		VERSION_BETA_1 = 100,
+		VERSION_RC_1 = 1000,
+		VERSION_FINAL = 10000
+	};
+
+	enum ProcessorType
+	{
+		ARCHITECTURE_INTEL_I386 = 1,
+		PROCESSOR_INTEL_PENTIUM_PRO = 686,
+		PROCESSOR_INTEL_PENTIUM_II = 719,
+		PROCESSOR_INTEL_PENTIUM_III = 753,
+		PROCESSOR_INTEL_PENTIUM_4 = 786
+	};
+
 	struct Time
 	{
 		unsigned char second, minute, hour, day, month;
@@ -100,6 +117,19 @@ namespace Kernel
 		unsigned cr0, cr2, cr3;
 		unsigned short cs, ds, es, fs, gs, ss;
 	} Registers;
+
+	struct SystemInfo
+	{
+		ProcessorType architecture;
+		ProcessorType processor;
+		unsigned totalMemory;
+	};
+
+	struct Version
+	{
+		unsigned major, minor, subminor;
+		BetaStatus betaStatus;
+	};
 	
 	void Breakpoint();
 	void Debug(const char* message, unsigned num = 0);
@@ -112,7 +142,9 @@ namespace Kernel
 	extern "C"
 	{
 		void KeGetCurrentTime(Time* time);
+		void KeGetSystemInformation(SystemInfo* info);
 		unsigned KeGetUptime();
+		unsigned KeGetVersion(Version* version);
 
 		//void KiInitializeClock();
 	}

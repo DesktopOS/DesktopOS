@@ -13,7 +13,7 @@ using namespace Kernel;
 bool keUsermode;
 
 void* keSyscall[] = {
-		(void*)Debug,
+		(void*)Debug,									// 0
 		(void*)Ob::OpenHandle,
 		(void*)Memory::AllocateVirtualMemory,
 		(void*)Ob::Write,
@@ -71,7 +71,9 @@ void* keSyscall[] = {
 		(void*)ObSetNameByHandle,
 		(void*)ObGetIDByHandle,
 		(void*)ExReleaseMutex,
-		(void*)KeGetCurrentTime
+		(void*)KeGetCurrentTime,
+		(void*)KeGetVersion,
+		(void*)KeGetSystemInformation					// 60
 };
 
 unsigned SystemCall(int call, unsigned* param)

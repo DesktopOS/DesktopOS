@@ -29,10 +29,27 @@ namespace Desktop
 		ReadWrite = 2, ReadOnly = 0
 	};
 
+	enum BetaStatus
+	{
+		VERSION_ALPHA_1 = 1,
+		VERSION_BETA_1 = 100,
+		VERSION_RC_1 = 1000,
+		VERSION_FINAL = 10000
+	};
+
 	enum ExecutableType
 	{
 		LIBRARY = 0,
 		PROGRAM = 1
+	};
+
+	enum ProcessorType
+	{
+		ARCHITECTURE_INTEL_I386 = 1,
+		PROCESSOR_INTEL_PENTIUM_PRO = 686,
+		PROCESSOR_INTEL_PENTIUM_II = 719,
+		PROCESSOR_INTEL_PENTIUM_III = 753,
+		PROCESSOR_INTEL_PENTIUM_4 = 786
 	};
 
 	typedef struct
@@ -43,10 +60,23 @@ namespace Desktop
 		bool isDirectory;
 	} ObjectInfo;
 
+	struct SystemInfo
+	{
+		ProcessorType architecture;
+		ProcessorType processor;
+		unsigned totalMemory;
+	};
+
 	struct Time
 	{
 		unsigned char second, minute, hour, day, month;
 		int year;
+	};
+
+	struct Version
+	{
+		unsigned major, minor, subminor;
+		BetaStatus betaStatus;
 	};
 
 	class Object
@@ -168,7 +198,9 @@ namespace Desktop
 		void GetCurrentTime(Time* time);
 		Status GetError();
 		void GetFullPath(char* fullPath, const char* relativePath);
+		void GetSystemInformation(SystemInfo* info);
 		unsigned GetUptime();
+		unsigned GetVersion(Version* version);
 		Status LoadLibrary(char* name);
 		Status Mount(Object* image, const char* directory, const char* filesystem);
 		Object* Open(const char* path, bool wait=true);
