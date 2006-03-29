@@ -37,7 +37,7 @@ cd ..
 done
 
 cd ../programs
-for FILE in attachdevice fdisk Lights dir mount move time ver del view sleep info kill echo set startdriver uncache uptime
+for FILE in attachdevice fdisk Lights dir mount move time ver del view sleep info kill echo set startdriver systeminfo uncache uptime
 do
 cd "$FILE"
 ccache gcc *.cpp ../../library/start.cpp -I../../library/includes -L../../library -lDesktop -o "$UTILITIES/$FILE" $STDOPT

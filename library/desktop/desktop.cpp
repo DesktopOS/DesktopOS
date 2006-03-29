@@ -150,7 +150,7 @@ void Desktop::GetFullPath(char* fullPath, const char* relativePath)
 	SYSCALL(OB_GET_FULL_PATH);
 }
 
-void GetSystemInformation(SystemInfo* info)
+void Desktop::GetSystemInformation(SystemInfo* info)
 {
 	param[0] = (unsigned)info;
 	SYSCALL(KE_GET_SYSTEM_INFORMATION);

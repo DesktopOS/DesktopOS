@@ -11,11 +11,12 @@
 using namespace Kernel;
 
 extern int mmPhysicalMemory;
+extern ProcessorType keProcessorType;
 
 void Kernel::KeGetSystemInformation(SystemInfo* info)
 {
 	info->architecture = ARCHITECTURE_INTEL_I386;
-	info->processor = PROCESSOR_INTEL_PENTIUM_PRO;
+	info->processor = keProcessorType;
 	info->totalMemory = mmPhysicalMemory;
 }
 

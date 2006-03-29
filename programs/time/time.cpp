@@ -41,7 +41,7 @@ int main()
 	c->Write(":");
 	ToString(time.second, buf, 10, 2);
 	c->Write(buf);
-	if (time.hour > 12)
+	if (time.hour >= 12)
 		c->Write(" PM\n\n");
 	else
 		c->Write(" AM\n\n");
