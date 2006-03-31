@@ -1,6 +1,6 @@
 #!/bin/sh
 
-STDOPT="-m32 -nostdlib -nostdinc -fno-exceptions -fno-threadsafe-statics -lgcc -Wall -O2"
+STDOPT="-m32 -nostdlib -nostdinc -fno-exceptions -fno-threadsafe-statics -lgcc -Wall -ansi -O2"
 DRIVERS="../../floppy/Desktop/Drivers"
 UTILITIES="../../floppy/Desktop/Utilities"
 SYSTEM="../../floppy/Desktop/System"

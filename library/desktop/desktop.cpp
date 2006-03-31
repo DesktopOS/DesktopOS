@@ -216,7 +216,7 @@ char* Desktop::ToUppercase(char* dest, const char* src)
 
 int Desktop::WaitForMultipleObjects(int num, Object* objs[], bool waitAll, int timeout)
 {
-	unsigned objectHandles[num];
+	unsigned* objectHandles = new unsigned[num];
 	for (int i = 0; i < num; i++)
 		objectHandles[i] = objs[i]->handle;
 	param[0] = num;
@@ -224,6 +224,7 @@ int Desktop::WaitForMultipleObjects(int num, Object* objs[], bool waitAll, int t
 	param[2] = waitAll;
 	param[3] = timeout;
 	SYSCALL(OB_WAIT_FOR_MULTIPLE_OBJECTS);
+	delete [] objectHandles;
 	return retval;
 }
 
