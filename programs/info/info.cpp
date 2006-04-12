@@ -19,7 +19,10 @@ int main(int argc, char* argv[])
 	char* oldBuf2 = buf2;
 
 	if (argc < 2)
-		c->Write("Usage: info filename\n\n");
+	{
+		c->Write("Usage: info filename\n");
+		c->Write("Displays information about 'filename'. You can specify more than one file.\n\n");
+	}
 	else
 	{
 		for (int i=1; i<argc; i++)

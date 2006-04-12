@@ -16,7 +16,10 @@ int main(int argc, char* argv[])
 	char* path = new char[1024];
 
 	if (argc < 2)
-		c->Write("Usage: kill processid\n\n");
+	{
+		c->Write("Usage: kill processid\n");
+		c->Write("Forcefully terminates the program given by 'processid'. You can view a list of processid's by entering the command \"dir /System/Processes\". You can specify more than one processid.\n\n");
+	}
 	else
 	{
 		for (int i=1; i<argc; i++)

@@ -18,7 +18,10 @@ int main(int argc, char* argv[])
 {
 	c = (Device*)Open("/System/Devices/Console");	
 	if (argc < 2)
-		c->Write("Usage: fdisk drive\n\n");
+	{
+		c->Write("Usage: fdisk drive\n");
+		c->Write("Allows you to view the partitions on 'drive'.\n\n");
+	}
 	else
 	{
 		Object* drive = Open(argv[1]);

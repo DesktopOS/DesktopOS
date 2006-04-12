@@ -15,7 +15,10 @@ int main(int argc, char* argv[])
 	Object* c = Open("/System/Devices/Console");
 	
 	if (argc < 2)
-		c->Write("Usage: view filename\n\n");
+	{
+		c->Write("Usage: view filename\n");
+		c->Write("Displays the contents of one or more files, specified by 'filename'.\n\n");
+	}
 	else
 	{
 		for (int i=1; i<argc; i++)

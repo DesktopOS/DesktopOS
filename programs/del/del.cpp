@@ -16,7 +16,10 @@ int main(int argc, char* argv[])
 	char buf[256];
 
 	if (argc < 2)
-		c->Write("Usage: del filename\n\n");
+	{
+		c->Write("Usage: del filename\n");
+		c->Write("Deletes the file 'filename'. You can specify more than one file.\n\n");
+	}
 	else
 	{
 		for (int i=1; i<argc; i++)

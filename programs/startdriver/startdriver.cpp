@@ -16,7 +16,10 @@ int main(int argc, char* argv[])
 	char buf[256];
 	
 	if (argc < 2)
-		c->Write("Usage: startdriver filename\n\n");
+	{
+		c->Write("Usage: startdriver filename\n");
+		c->Write("Loads a driver, specified by 'filename'. You can specify multiple drivers to load.\n\n");
+	}
 	else
 	{
 		for (int i=1; i<argc; i++)

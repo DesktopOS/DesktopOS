@@ -14,7 +14,10 @@ int main(int argc, char* argv[])
 {
 	Object* c = Open("/System/Devices/Console");	
 	if (argc < 3)
-		c->Write("Usage: attachdevice attachTo filterDevice [position]\n\n");
+	{
+		c->Write("Usage: attachdevice attachTo filterDevice [position]\n");
+		c->Write("Attachs a device to another device. 'filterDevice' will intercept requests heading to 'attachTo'. You can attach either to the top or bottom of the device.\n\n");
+	}
 	else
 	{
 		char buf[256];

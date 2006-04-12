@@ -15,7 +15,8 @@ int main(int argc, char* argv[])
 	if (argc != 2)
 	{
 		Object* c = Open("/System/Devices/Console");
-		c->Write("Usage: sleep milliseconds\n\n");
+		c->Write("Usage: sleep milliseconds\n");
+		c->Write("Pauses for 'milliseconds' milliseconds.\n\n");
 	}
 	else
 	{

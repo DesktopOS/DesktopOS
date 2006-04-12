@@ -14,7 +14,10 @@ int main(int argc, char* argv[])
 {
 	Object* c = Open("/System/Devices/Console");	
 	if (argc < 4)
-		c->Write("Usage: mount drive directory filesystem\n\n");
+	{
+		c->Write("Usage: mount drive directory filesystem\n");
+		c->Write("Allows you to access 'drive' via the directory 'directory'. You also must specify which filesystem the drive uses.\n\n");
+	}
 	else
 	{
 		Device* drive = (Device*)Open(argv[1]);

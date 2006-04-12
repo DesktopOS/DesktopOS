@@ -14,7 +14,10 @@ int main(int argc, char* argv[])
 {
 	Object* c = Open("/System/Devices/Console");	
 	if (argc < 2)
-		c->Write("Usage: move from to\n\n");
+	{
+		c->Write("Usage: move from to\n");
+		c->Write("Renames 'from' to 'to'.\n\n");
+	}
 	else
 	{
 		for (int i=1; i<argc - 1; i++)
