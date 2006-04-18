@@ -30,7 +30,9 @@ namespace Kernel
 
 	enum IdeControl
 	{
+		ATAPI_EJECT = 0x1b,
 		IDE_READ = 0x20,
+		ATAPI_READ = 0x28,
 		IDE_IDENTIFY = 0xEC
 	};
 

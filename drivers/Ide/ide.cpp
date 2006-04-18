@@ -28,9 +28,12 @@ enum IdeFlags
 Device *ideChannel1, *ideChannel2;
 
 void AsciiCopy(char* dest, const unsigned short* src, int size);
+Status AtapiEject(Device* device, unsigned drive);
+Status AtapiRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector);
 void CheckBusy(Device* device);
 void GenericInterrupt(Device* device);
 Status Identify(Device* device, DriveInformation* driveInfo, unsigned drive);
+bool IdePacket(Device* device, unsigned drive);
 Status IdeRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector);
 void InterruptChannel1();
 void InterruptChannel2();
@@ -66,6 +69,10 @@ DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigne
 {
 	switch (code)
 	{
+	case ATAPI_EJECT:
+		return AtapiEject(ioreq->device, param1);
+	case ATAPI_READ:
+		return AtapiRead(ioreq->device, param1, (char*)param2, param3, param4);
 	case IDE_IDENTIFY:
 		return Identify(ioreq->device, (DriveInformation*)param1, param2);
 	case IDE_READ:
@@ -96,6 +103,68 @@ void AsciiCopy(char* dest, const unsigned short* src, int size)
 	dest[n] = 0;
 }
 
+Status AtapiEject(Device* device, unsigned drive)
+{
+	IdePacket(device, drive);
+	IoDisableInterrupts();
+	IdeInfo* info = (IdeInfo*)(device->extra);
+	info->inProgress = ATAPI_EJECT;
+
+	IoWritePort16(info->basePort, 0x001b);
+	IoReadPort(0x376);
+	IoWritePort16(info->basePort, 0);
+	IoReadPort(0x376);
+	IoWritePort16(info->basePort, 0x0002);
+	IoReadPort(0x376);
+	IoWritePort16(info->basePort, 0);
+	IoReadPort(0x376);
+	IoWritePort16(info->basePort, 0);
+	IoReadPort(0x376);
+	IoWritePort16(info->basePort, 0);
+	IoReadPort(0x376);
+	PsAddThreadWaitForObject(device);
+	IoReadPort(0x376);
+
+	info->lock->Release();
+	return OK;
+}
+
+Status AtapiRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector)
+{
+	IdePacket(device, drive);
+	IoDisableInterrupts();
+	IdeInfo* info = (IdeInfo*)(device->extra);
+	info->inProgress = ATAPI_READ;
+	short* externalBuffer = (short*)buffer;
+	info->current = 0;
+	info->total = number;
+	unsigned short lbaMSB = (sector>>24 & 0xFF) + (sector>>8 & 0xFF00);
+	unsigned short lbaLSB = (sector>>8 & 0xFF) + (sector<<8 & 0xFF00);
+	unsigned short tranMSB = (number & 0xFF00);
+	unsigned short tranLSB = number & 0xFF;
+
+	IoWritePort16(info->basePort, 0x0028);
+	IoReadPort(0x376);
+	IoWritePort16(info->basePort, lbaMSB);
+	IoReadPort(0x376);
+	IoWritePort16(info->basePort, lbaLSB);
+	IoReadPort(0x376);
+	IoWritePort16(info->basePort, tranMSB);
+	IoReadPort(0x376);
+	IoWritePort16(info->basePort, tranLSB);
+	IoReadPort(0x376);
+	IoWritePort16(info->basePort, 0);
+	IoReadPort(0x376);
+	PsAddThreadWaitForObject(device);
+	IoReadPort(0x376);
+
+	for (int i=0; i<1024*number; i++)
+		externalBuffer[i] = info->buffer[i];
+
+	info->lock->Release();
+	return OK;
+}
+
 void CheckBusy(Device* device)
 {
 	IdeInfo* info = (IdeInfo*)(device->extra);
@@ -109,8 +178,14 @@ void GenericInterrupt(Device* device)
 	IdeInfo* info = (IdeInfo*)(device->extra);
 	switch (info->inProgress)
 	{
+	case ATAPI_EJECT:
+		break;
 	case IDE_IDENTIFY:
 		for (int i=0; i<256; i++)
+			info->buffer[i] = IoReadPort16(info->basePort);
+		break;
+	case ATAPI_READ:
+		for (unsigned i=0; i < 1024 * info->total; i++)
 			info->buffer[i] = IoReadPort16(info->basePort);
 		break;
 	case IDE_READ:
@@ -120,6 +195,26 @@ void GenericInterrupt(Device* device)
 	}
 	info->inProgress = (IdeControl)0;
 	ObRemoveThreadWaitForObject(device);
+}
+
+bool IdePacket(Device* device, unsigned drive)
+{
+	IdeInfo* info = (IdeInfo*)(device->extra);
+	CheckBusy(device);
+	info->inProgress = (IdeControl)0xA0;
+
+	info->lock->Wait();
+	IoDisableInterrupts();
+	IoWritePort(info->basePort + 1, 0);
+	IoWritePort(info->basePort + 2, 0);
+	IoWritePort(info->basePort + 3, 0);
+	IoWritePort(info->basePort + 4, 0xFF);
+	IoWritePort(info->basePort + 5, 0xFF);
+	IoWritePort(info->basePort + 6, drive ? 0x10 : 0);
+	IoWritePort(info->basePort + 7, 0xA0);
+	while ((IoReadPort(info->basePort + 7) & 0x88) != 0x8);
+
+	return true;
 }
 
 Status IdeRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector)

@@ -28,7 +28,7 @@ strip ../libStandard\ C.so
 cp ../libStandard\ C.so ../../floppy/Desktop/Libraries/Standard\ C
 
 cd ../../drivers
-for FILE in Cache DiskPartition Keyboard Console Floppy Fat DiskDrive Ide Parallel\ Port Null Test
+for FILE in AtapiDisk Cache Cdfs DiskPartition Keyboard Console Floppy Fat DiskDrive Ide Parallel\ Port Null Test
 do
 cd "$FILE"
 ccache gcc -shared *.cpp -I../../kernel/include -fPIC -L../../kernel -lKernel -o "$DRIVERS/$FILE" $STDOPT
