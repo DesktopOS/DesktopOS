@@ -123,7 +123,8 @@ namespace Kernel
 	{
 		QUERY_OPEN = 1,
 		QUERY_GET_NEXT_CHILD = 2,
-		QUERY_READ = 3
+		QUERY_READ = 3,
+		QUERY_WRITE = 4
 	};
 
 	enum ObjectType

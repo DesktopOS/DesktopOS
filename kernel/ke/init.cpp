@@ -55,16 +55,26 @@ void Kernel::SystemInit()
 	Device* bootDisk = 0;
 	if ((keMultiboot->boot_device & 0xFF000000) == 0x80000000)
 		bootDisk = (Device*)Ob::Open("/System/Devices/Hard Disk/Partition 1");
+	else if ((keMultiboot->boot_device & 0xFF000000) > 0x80000000)
+		bootDisk = (Device*)Ob::Open("/System/Devices/CD-ROM");
 	else
 		bootDisk = (Device*)Ob::Open("/System/Devices/Floppy");
 
 	if (!bootDisk)
-		Panic("Could not open boot drive");
-	if (ObMount(bootDisk, "/Boot Disk", "Fat") != OK)
-		Panic("Desktop could not recognize the filesystem on the boot drive");
+		Panic("Could not open boot drive", keMultiboot->boot_device);
+	if ((keMultiboot->boot_device & 0xFF000000) > 0x80000000)
+	{
+		if (ObMount(bootDisk, "/Boot Disk", "Cdfs") != OK)
+			Panic("Desktop could not recognize the filesystem on the boot drive");
+	}
+	else
+	{
+		if (ObMount(bootDisk, "/Boot Disk", "Fat") != OK)
+			Panic("Desktop could not recognize the filesystem on the boot drive");
+	}
 	console->Write(".");
 
-	if ((keMultiboot->boot_device & 0xFF000000) != 0x80000000)
+	if ((keMultiboot->boot_device & 0xFF000000) == 0)
 	{
 		new Driver("/Boot Disk/Desktop/Drivers/Cache");
 		Device* cache = (Device*)Ob::Open("/System/Devices/Layered/Cache");

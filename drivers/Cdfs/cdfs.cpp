@@ -14,8 +14,12 @@ typedef struct
 {
 	Object* drive;
 	unsigned short blockSize;
+	unsigned rootLength;
+	unsigned rootSector;
 	unsigned size;
 } CdfsInfo;
+
+void StripIsoVersion(char* name);
 
 
 DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
@@ -35,13 +39,212 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	if (pvd[1] != 'C' || pvd[2] != 'D' || pvd[3] != '0' || pvd[4] != '0' || pvd[5] != '1')
 		return INVALID_FILESYSTEM;
 
-	dev->size = lpvd[20];
-	info->size = size;
-	dev->blockSize = (unsigned short)lpvd[32];
+	info->blockSize = (unsigned short)lpvd[32];
+	info->size = lpvd[20] * info->blockSize;
+	dev->size = info->size;
+
+	info->rootSector = *(unsigned long*)(pvd + 0x9e);
+	info->rootLength = *(unsigned long*)(pvd + 0xa6);
+	dev->SetAttribute("$CLUSTER", (void*)info->rootSector, INTEGER);
+	dev->SetAttribute("$LENGTH", (void*)info->rootLength, INTEGER);
 	return OK;
 }
 
 DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* buffer, int length, unsigned start)
 {
+	Device* device = ioreq->device;
+	CdfsInfo* info = (CdfsInfo*)(ioreq->device->extra);
+
+	if (type == QUERY_READ)
+	{
+		if (((Object*)path)->canHaveChildren)
+		{
+			if (length != 0)
+				buffer[0] = 0;
+			return 0;
+		}
+		int sector;
+		((Object*)path)->GetAttribute("$CLUSTER", &sector, 0);
+		unsigned size = ((Object*)path)->GetSize();
+		char* tempbuf = new char[((Object*)path)->GetSize()+info->blockSize];
+		
+		for (unsigned i = 0; i < size; i += info->blockSize)
+		{
+			info->drive->Read(tempbuf + i, info->blockSize, i + sector * info->blockSize);
+		}
+		
+		int n=0;
+		if (length == -1)
+			length = ((Object*)path)->GetSize();
+		for (unsigned i=start; i<(start+length); i++)
+			buffer[n++] = tempbuf[i];
+		delete[] tempbuf;
+		return 0;
+	}
+	else if (type == QUERY_GET_NEXT_CHILD)
+	{
+		char* buf = new char[info->blockSize];
+		unsigned currentSector, currentLength;
+		((Object*)path)->GetAttribute("$CLUSTER", &currentSector, 0);
+		((Object*)path)->GetAttribute("$LENGTH", &currentLength, 0);
+		int idx = 0;
+
+		for (unsigned z=0; z<currentLength; z += info->blockSize)
+		{
+			info->drive->Read(buf, info->blockSize, currentSector * info->blockSize);
+			unsigned x = 0;
+			while (x < 2048)
+			{
+				if (buf[x] != 0)
+				{
+					if ((unsigned char)buf[x+33] >= 32)
+					{
+						if (idx == length)
+						{
+							char* name = new char[buf[x + 32] + 2];
+							Memory::Copy(buf + x + 33, name, buf[x + 32]);
+							name[buf[x+32]] = 0;
+							StripIsoVersion(name);
+							Object* file = new Object();
+							file->SetName(name);
+							file->query = device;
+							file->persistent = false;
+							file->SetAttribute("$CLUSTER", (void*)*(unsigned long*)(buf + x + 2), INTEGER);
+							if ((buf[x+25] & 2) == 0)
+							{
+								file->canHaveChildren = false;
+								file->size = *(unsigned long*)(buf + x + 10);
+							}
+							else
+								file->SetAttribute("$LENGTH", (void*)*(unsigned long*)(buf + x + 10), INTEGER);
+							delete[] name;
+							delete[] buf;
+							return file;
+						}
+						idx++;
+					}
+					x += (buf[x] & 0xFF);
+				}
+				else
+					x = 2049;
+			}
+			currentSector++;
+		}
+		delete[] buf;
+		return 0;
+	}
+	else if (type == QUERY_OPEN)
+	{
+		char* buf = new char[info->blockSize];
+		char* temp = new char[262];
+		char* pth = new char[262];
+		char* name = new char[262];
+		char* nameUpper = new char[262];
+		char ch;
+		int i=0, t=0;
+		unsigned currentSector = info->rootSector;
+		unsigned currentLength = info->rootLength;
+		Runtime::ToUppercase(pth, (char*)path);
+
+outOfLoop:
+		while ((ch = pth[i++]))
+		{
+			if (ch == '/')
+			{
+				temp[t] = 0;
+				for (unsigned z=0; z<currentLength; z += info->blockSize)
+				{
+					info->drive->Read(buf, info->blockSize, currentSector * info->blockSize);
+					unsigned x = 0;
+					while (x < 2048)
+					{
+						if (buf[x] != 0)
+						{
+							Memory::Copy(buf + x + 33, name, buf[x + 32]);
+							name[buf[x+32]] = 0;
+							StripIsoVersion(name);
+							if (Runtime::CompareString(name, temp))
+							{
+								currentSector = *(unsigned long*)(buf + x + 2);
+								currentLength = *(unsigned long*)(buf + x + 10);
+								temp[0] = 0;
+								t = 0;
+								goto outOfLoop;
+							}
+							x += (buf[x] & 0xFF);
+						}
+						else
+							x = 2049;
+					}
+					currentSector++;
+				}
+				delete[] buf;
+				delete[] temp;
+				delete[] pth;
+				delete[] name;
+				delete[] nameUpper;
+				return 0;
+			}
+			else
+				temp[t++] = ch;
+		}
+
+		temp[t] = 0;
+		for (unsigned z=0; z<currentLength; z += info->blockSize)
+		{
+			info->drive->Read(buf, info->blockSize, currentSector * info->blockSize);
+			unsigned x = 0;
+			while (x < 2048)
+			{
+				if (buf[x] != 0)
+				{
+					Memory::Copy(buf + x + 33, name, buf[x + 32]);
+					name[buf[x+32]] = 0;
+					StripIsoVersion(name);
+					if (Runtime::CompareString(name, temp))
+					{
+						currentSector = *(unsigned long*)(buf + x + 2);
+						Object* file = new Object();
+						file->SetName(name);
+						file->SetAttribute("$CLUSTER", (void*)currentSector, INTEGER);
+						file->query = device;
+						file->persistent = false;
+						if ((buf[x+25] & 2) == 0)
+						{
+							file->canHaveChildren = false;
+							file->size = *(unsigned long*)(buf + x + 10);
+						}
+						else
+							file->SetAttribute("$LENGTH", (void*)*(unsigned long*)(buf + x + 10), INTEGER);
+						delete[] buf;
+						delete[] temp;
+						delete[] pth;
+						delete[] name;
+						delete[] nameUpper;
+						return file;
+					}
+					x += (buf[x] & 0xFF);
+				}
+				else
+					x = 2049;
+			}
+			currentSector++;
+		}
+		delete[] buf;
+		delete[] temp;
+		delete[] pth;
+		delete[] name;
+		delete[] nameUpper;
+		return 0;
+	}
 	return 0;
+}
+
+void StripIsoVersion(char* name)
+{
+	unsigned len = RtlStringLength(name);
+	if (name[len-3] == '.' && name[len-2] == ';' && name[len-1] == '1')
+		name[len-3] = 0;
+	if (name[len-2] == ';' && name[len-1] == '1')
+		name[len-2] = 0;
 }

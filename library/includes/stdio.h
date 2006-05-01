@@ -10,24 +10,37 @@
 #ifndef STDIO_H_132183F
 #define STDIO_H_132183F
 
-#include <desktop.h>
+#include <stdarg.h>
 
 #define EOF					-1
 #define NULL				0
 
-extern "C"
-{
-	struct FILE
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+	typedef struct
 	{
-		Desktop::Object* object;
-	};
+		void* object;
+	} FILE;
+
+	extern FILE *stdin, *stdout, *stderr;
 
 	FILE* fopen(const char* filename, const char* mode);
+	int fprintf(FILE* stream, const char* format, ...);
 	int fputc(int c, FILE *stream);
 	int fputs(const char *s);
+	int printf(const char* format, ...);
 	int putc(int c, FILE *stream);
 	int putchar(int c);
 	int puts(const char *s);
+	int sprintf(char* s, const char* format, ...);
+	int vfprintf(FILE* stream, const char* format, va_list arg);
+	int vprintf(const char* format, va_list arg);
+	int vsprintf(char* s, const char* format, va_list arg);
+
+#ifdef __cplusplus
 }
+#endif
 
 #endif

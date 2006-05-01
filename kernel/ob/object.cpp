@@ -75,12 +75,8 @@ Status Object::Close()
 {
 	if (refs > 0)
 		refs--;
-	/*if (!refs && (deleteInProgress || !persistent))
-	{
-		Status err = Delete();
-		if (err == OK)
-			delete this;
-	}*/
+	if (!refs && (deleteInProgress || !persistent))
+		delete this;
 	return OK;
 }
 
@@ -126,6 +122,10 @@ Status Object::Create()
 
 Status Object::Delete()
 {
+	if (GetChild())
+		return DIRECTORY_NOT_EMPTY;
+
+	deleteInProgress = true;
 	if (refs > 1)
 		return OBJECT_IN_USE;
 	else
@@ -233,4 +233,15 @@ Status Object::Wait()
 		PsAddThreadWaitForObject(this);
 	IoEnableInterrupts();
 	return OK;
+}
+
+Status Object::Write(const char* output, int start, int length)
+{
+	if (query)
+	{
+		query->Query(this, QUERY_WRITE, const_cast<char*>(output), length, start);
+		return OK;
+	}
+	else
+		return NOT_IMPLEMENTED;
 }

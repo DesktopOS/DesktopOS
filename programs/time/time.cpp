@@ -8,41 +8,20 @@
 ****************************************/
 
 #include <desktop.h>
+#include <stdio.h>
 using namespace Desktop;
 
 int main()
 {
 	Time time;
 	GetCurrentTime(&time);
-	Object* c = Open("/System/Devices/Console");
-	c->Write("It is currently ");
-	
-	char buf[32];
-	ToString(time.month, buf);
-	c->Write(buf);
-	c->Write("/");
-	ToString(time.day, buf);
-	c->Write(buf);
-	c->Write("/");
-	ToString(time.year, buf);
-	c->Write(buf);
-	c->Write(" ");
-	
+	unsigned hour = 12;
 	if (time.hour)
-	{
-		ToString((time.hour > 12 ? time.hour - 12 : time.hour), buf);
-		c->Write(buf);
-	}
-	else
-		c->Write("12");
-	c->Write(":");
-	ToString(time.minute, buf, 10, 2);
-	c->Write(buf);
-	c->Write(":");
-	ToString(time.second, buf, 10, 2);
-	c->Write(buf);
+		hour = (time.hour > 12 ? time.hour - 12 : time.hour);
+
+	printf("It is currently %u/%u/%u %u:%02u:%02u ", time.month, time.day, time.year, hour, time.minute, time.second);
 	if (time.hour >= 12)
-		c->Write(" PM\n\n");
+		puts("PM\n\n");
 	else
-		c->Write(" AM\n\n");
+		puts("AM\n\n");
 }

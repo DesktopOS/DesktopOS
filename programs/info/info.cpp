@@ -147,7 +147,7 @@ int main(int argc, char* argv[])
 				type = obj->GetNextAttribute(buf, buf2, 1024);
 				while (type != ATTR_NOT_FOUND)
 				{
-					if (buf[0] != '$')
+					//if (buf[0] != '$')
 					{
 						ConcatenateString(buf, ": ", 256);
 						PadString(buf, buf3, 20);

@@ -40,8 +40,8 @@ int main(Multiboot* info)
 	mmPhysicalMemory = info->mem_upper & 0xFFFFF000;
 	mmPhysicalMemory /= 1024;
 	mmPhysicalMemory += 4;
-	if (mmPhysicalMemory < 16)
-		Panic("Desktop requires at least 16MB of memory.");
+	if (mmPhysicalMemory < 12)
+		Panic("Desktop requires at least 12MB of memory.");
 	Memory::InitializeFreePages();
 	Memory::InitializePageTables();
 

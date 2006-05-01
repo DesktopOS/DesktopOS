@@ -24,7 +24,7 @@ Process::Process(const char* path, char** args, bool wait, Priority priority)
 : Object()
 {
 	type = PROCESS;
-	persistent = false;
+	//persistent = false;
 	threads = new TreeIterator(this);
 	memoryLock = new Mutex();
 	system = false;

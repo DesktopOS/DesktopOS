@@ -121,6 +121,7 @@ bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
 	info->type = ob->type;
 	info->size = ob->size;
 	info->isDirectory = ob->canHaveChildren;
+	ob->Close();
 	return true;
 }
 
@@ -312,24 +313,9 @@ Status Ob::Delete(char* name)
 	Object* obj = Open(name, false);
 	if (!obj)
 		return NOT_FOUND;
-	if (obj->GetChild())
-		return DIRECTORY_NOT_EMPTY;
-	/*if (obj->deleteInProgress)
-		return OK;
-	if (obj->refs >= 1)
-	{
-		obj->deleteInProgress = true;
-		return OK;
-	}*/
 	Status err = obj->Delete();
-	if (err == OK)
-		delete obj;
+	obj->Close();
 	return err;
-}
-
-Status Object::Write(const char* output, int start, int length)
-{
-	return NOT_IMPLEMENTED;
 }
 
 AttributeType Ob::GetAttribute(unsigned handle, char* name, void* buffer, unsigned size)

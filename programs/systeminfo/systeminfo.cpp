@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <desktop.h>
+#include <stdio.h>
 using namespace Desktop;
 
 int main()
@@ -16,80 +17,67 @@ int main()
 	GetVersion(&ver);
 	SystemInfo info;
 	GetSystemInformation(&info);
-	char buf[32];
-
-	Object* c = Open("/System/Devices/Console");
-	c->Write("\nDesktop Operating System, version ");
-	ToString(ver.major, buf);
-	c->Write(buf);
-	c->Write(".");
-	ToString(ver.minor, buf);
-	c->Write(buf);
-	c->Write(".");
-	ToString(ver.minor, buf);
-	c->Write(buf);
-
+	
+	printf("\nDesktop Operating System, version %d.%d.%d", ver.major, ver.minor, ver.subminor);
 	if (ver.betaStatus < VERSION_BETA_1)
-		c->Write(" Alpha");
+		puts(" Alpha");
 	else if (ver.betaStatus < VERSION_FINAL)
-		c->Write(" Beta");
+		puts(" Beta");
 
-	c->Write("\n\nTotal memory: ");
-	ToString(info.totalMemory, buf);
-	c->Write(buf);
-	c->Write(" MB\nProcessor:    ");
+	printf("\n\nTotal memory: %dMB", info.totalMemory);
+	puts("\nProcessor:    ");
 	switch (info.processor)
 	{
 	case PROCESSOR_AMD_UNKNOWN:
-		c->Write("Unknown AMD");
+		puts("Unknown AMD");
 		break;
 	case PROCESSOR_AMD_UNKNOWN_686:
-		c->Write("Unknown AMD Athlon family");
+		puts("Unknown AMD Athlon family");
 		break;
 	case PROCESSOR_AMD_UNKNOWN_786:
-		c->Write("Unknown AMD Athlon 64 family");
+		puts("Unknown AMD Athlon 64 family");
 		break;
 	case PROCESSOR_AMD_ATHLON:
-		c->Write("AMD Athlon");
+		puts("AMD Athlon");
 		break;
 	case PROCESSOR_AMD_DURON:
-		c->Write("AMD Duron");
+		puts("AMD Duron");
 		break;
 	case PROCESSOR_AMD_ATHLON_64:
-		c->Write("AMD Athlon 64");
+		puts("AMD Athlon 64");
 		break;
 	case PROCESSOR_AMD_OPTERON:
-		c->Write("AMD Opteron");
+		puts("AMD Opteron");
 		break;
 
 	case PROCESSOR_INTEL_UNKNOWN:
-		c->Write("Unknown Intel");
+		puts("Unknown Intel");
 		break;
 	case PROCESSOR_INTEL_UNKNOWN_686:
-		c->Write("Unknown Intel Pentium Pro family");
+		puts("Unknown Intel Pentium Pro family");
 		break;
 	case PROCESSOR_INTEL_UNKNOWN_786:
-		c->Write("Unknown Intel Pentium 4 family");
+		puts("Unknown Intel Pentium 4 family");
 		break;
 	case PROCESSOR_INTEL_PENTIUM_PRO:
-		c->Write("Intel Pentium Pro");
+		puts("Intel Pentium Pro");
 		break;
 	case PROCESSOR_INTEL_PENTIUM_II:
-		c->Write("Intel Pentium II");
+		puts("Intel Pentium II");
 		break;
 	case PROCESSOR_INTEL_PENTIUM_III:
-		c->Write("Intel Pentium III");
+		puts("Intel Pentium III");
 		break;
 	case PROCESSOR_INTEL_PENTIUM_4:
-		c->Write("Intel Pentium 4");
+		puts("Intel Pentium 4");
 		break;
 
 	case PROCESSOR_GENERIC_686:
-		c->Write("Unknown 686");
+		puts("Unknown 686");
 		break;
 	case PROCESSOR_GENERIC_UNKNOWN:
 	default:
-		c->Write("Unknown");
+		puts("Unknown");
 	}
-	c->Write("\n\n");
+	puts("\n\n");
 }

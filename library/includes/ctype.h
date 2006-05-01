@@ -10,8 +10,10 @@
 #ifndef CTYPE_H_131F454
 #define CTYPE_H_131F454
 
-extern "C"
-{
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 	int isalnum(int c);
 	int isalpha(int c);
 	int iscntrl(int c);
@@ -25,6 +27,9 @@ extern "C"
 	int isxdigit(int c);
 	int tolower(int c);
 	int toupper(int c);
+
+#ifdef __cplusplus
 }
+#endif
 
 #endif

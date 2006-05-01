@@ -84,7 +84,7 @@ namespace Kernel
 			ElfInfo();
 			ElfInfo(unsigned num);
 			bool operator==(const char* rhs);
-			bool operator==(const ElfInfo*& rei);
+			bool operator==(const ElfInfo* rei);
 
 			unsigned base;
 			unsigned* got;

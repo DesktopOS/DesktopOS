@@ -172,6 +172,22 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		delete[] tempbuf;
 		return 0;
 	}
+	else if (type == QUERY_WRITE)
+	{
+		int clus;
+		((Object*)path)->GetAttribute("$CLUSTER", &clus, 0);
+		int sect = ClusterToSector(info, clus);		
+		int o = 0;
+
+		do
+		{
+			sect = ClusterToSector(info, clus);
+			info->drive->Write((buffer+o), sect * 512, info->BPB_SecPerClus * 512);
+			o += info->BPB_SecPerClus*512;
+		} while ((clus = GetNextCluster(info, clus)) < eof);
+
+		return 0;
+	}
 	else if (type == QUERY_GET_NEXT_CHILD)
 	{
 		int currentCluster, currentSector;
@@ -244,6 +260,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 							}
 							dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							dir->query = device;
+							dir->persistent = false;
 							delete[] buf;
 							delete[] lfn;
 							return dir;
@@ -275,6 +292,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 						file->canHaveChildren = false;
 						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 						file->query = device;
+						file->persistent = false;
 						delete[] buf;
 						delete[] lfn;
 						return file;
@@ -457,6 +475,7 @@ outOfLoop:
 								dir->SetName(lfn);
 								dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 								dir->query = device;
+								dir->persistent = false;
 								delete[] temp;
 								delete[] tempUpper;
 								delete[] lfn;
@@ -483,6 +502,7 @@ outOfLoop:
 							file->canHaveChildren = false;
 							file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							file->query = device;
+							file->persistent = false;
 							delete[] temp;
 							delete[] tempUpper;
 							delete[] lfn;
@@ -513,6 +533,7 @@ outOfLoop:
 							dir->SetName(buf2);
 							dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							dir->query = device;
+							dir->persistent = false;
 							delete[] temp;
 							delete[] tempUpper;
 							delete[] lfn;
@@ -541,6 +562,7 @@ outOfLoop:
 						file->canHaveChildren = false;
 						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 						file->query = device;
+						file->persistent = false;
 						delete[] temp;
 						delete[] tempUpper;
 						delete[] lfn;

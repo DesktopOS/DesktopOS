@@ -56,3 +56,8 @@ DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int len
 	IoWriteNextDevice(ioreq, text, start / 512, length / 512);
 	return OK;
 }
+
+DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+{
+	return IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
+}

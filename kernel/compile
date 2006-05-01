@@ -4,6 +4,7 @@ STDOPT="-m32 -nostdlib -nostdinc -fno-exceptions -fno-threadsafe-statics -lgcc -
 DRIVERS="../../floppy/Desktop/Drivers"
 UTILITIES="../../floppy/Desktop/Utilities"
 SYSTEM="../../floppy/Desktop/System"
+UNIX="../../floppy/Desktop/UNIX Utilities"
 
 cd obj
 rm *
@@ -19,29 +20,34 @@ ld -melf_i386 -L/usr/lib/gcc/x86_64-linux-gnu/4.0.2/32/ -lgcc -shared -o libKern
 
 cd ../library/desktop
 ccache gcc -shared *.cpp -I../includes -fPIC -o ../libDesktop.so $STDOPT
-strip ../libDesktop.so
+#strip ../libDesktop.so
 cp ../libDesktop.so ../../floppy/Desktop/Libraries/Desktop
 
 cd ../stdc
 ccache gcc -shared *.cpp -I../includes -fPIC -L.. -lDesktop -o ../libStandard\ C.so $STDOPT
-strip ../libStandard\ C.so
+#strip ../libStandard\ C.so
 cp ../libStandard\ C.so ../../floppy/Desktop/Libraries/Standard\ C
+
+cd ../posix
+ccache gcc -shared *.cpp -I../includes -fPIC -L.. -lDesktop -lStandard\ C -o ../libPOSIX.so $STDOPT
+#strip ../libStandard\ C.so
+cp ../libPOSIX.so ../../floppy/Desktop/Libraries/POSIX
 
 cd ../../drivers
 for FILE in AtapiDisk Cache Cdfs DiskPartition Keyboard Console Floppy Fat DiskDrive Ide Parallel\ Port Null Test
 do
 cd "$FILE"
 ccache gcc -shared *.cpp -I../../kernel/include -fPIC -L../../kernel -lKernel -o "$DRIVERS/$FILE" $STDOPT
-strip "$DRIVERS/$FILE"
+#strip "$DRIVERS/$FILE"
 cd ..
 done
 
 cd ../programs
-for FILE in attachdevice fdisk Lights dir mount move time ver del view sleep info kill echo set startdriver systeminfo uncache uptime
+for FILE in attachdevice eject fdisk Lights dir mount move time ver del view sleep info kill echo set startdriver systeminfo uncache uptime
 do
 cd "$FILE"
-ccache gcc *.cpp ../../library/start.cpp -I../../library/includes -L../../library -lDesktop -o "$UTILITIES/$FILE" $STDOPT
-strip "$UTILITIES/$FILE"
+ccache gcc *.cpp ../../library/start.cpp -I../../library/includes -L../../library -lDesktop -lStandard\ C -o "$UTILITIES/$FILE" $STDOPT
+#strip "$UTILITIES/$FILE"
 cd ..
 done
 
@@ -54,9 +60,16 @@ cd ..
 done
 
 cd test
-ccache gcc -m32 *.cpp ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -lStandard\ C -lgcc -o $UTILITIES/test -fno-threadsafe-statics
+ccache gcc -m32 *.c* ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -lStandard\ C -lPOSIX -lgcc -o $UTILITIES/test -fno-threadsafe-statics
+cd ..
 
-cd ../..
+cd ../unixprograms
+for FILE in yes.c
+do
+gcc "$FILE" ../library/start.cpp -I./include -I../library/includes -L../library -lDesktop -lStandard\ C -lPOSIX -o "$UNIX/$FILE" $STDOPT
+done
+
+cd ..
 
 sudo mount DesktopOS.img ../Desktop\ Floppy\ Mount -t vfat -o loop,umask=000
 cp -R floppy/* ../Desktop\ Floppy\ Mount/

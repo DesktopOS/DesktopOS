@@ -8,31 +8,20 @@
 ****************************************/
 
 #include <desktop.h>
+#include <stdio.h>
 using namespace Desktop;
 
 int main()
 {
 	Version ver;
 	GetVersion(&ver);
-	char buf[32];
 
-	Object* c = Open("/System/Devices/Console");
-	c->Write("Desktop Operating System\n");
-
-	ToString(ver.major, buf);
-	c->Write("Version ");
-	c->Write(buf);
-	c->Write(".");
-	ToString(ver.minor, buf);
-	c->Write(buf);
-	c->Write(".");
-	ToString(ver.minor, buf);
-	c->Write(buf);
-
+	puts("Desktop Operating System\n");
+	printf("Version %u.%u.%u", ver.major, ver.minor, ver.subminor);
+	
 	if (ver.betaStatus < VERSION_BETA_1)
-		c->Write(" Alpha");
+		puts(" Alpha");
 	else if (ver.betaStatus < VERSION_FINAL)
-		c->Write(" Beta");
-	c->Write("\n");
-	c->Write("Copyright (C)2003-2006 Andrew Harper\n\n");
+		puts(" Beta");
+	puts("\nCopyright (C)2003-2006 Andrew Harper\n\n");
 }

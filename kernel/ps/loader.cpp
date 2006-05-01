@@ -22,6 +22,7 @@ unsigned psNextElf;
 ElfInfo::ElfInfo()
 {
 	relocation = 0;
+	relocationSize = 0;
 }
 
 ElfInfo::ElfInfo(unsigned num)
@@ -34,7 +35,7 @@ bool ElfInfo::operator==(const char* rhs)
 	return Runtime::CompareString(name, rhs);
 }
 
-bool ElfInfo::operator==(const ElfInfo*& rei)
+bool ElfInfo::operator==(const ElfInfo* rei)
 {
 	return number == rei->number;
 }
@@ -120,8 +121,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 						psCurrentProcess->elfInfo->resolve = Memory::AllocateVirtualMemory(4096);
 						Memory::Copy((void*)user_resolve_symbol, psCurrentProcess->elfInfo->resolve, 4096);
 					}
-					//Debug("elfNum", elfInfo->number);
-					*(elfInfo->got+1) = elfInfo->number++;
+					*(elfInfo->got+1) = elfInfo->number;
 					*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo->resolve;
 				}
 				if (dyn->type == 5)	// STRTAB
@@ -136,33 +136,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 					elfInfo->jumpRelocation = (char*)dyn->ptr + base;
 				offset += 8;
 			}
-			
-			if (elfInfo->relocation)
-			{
-				ElfRelocation* rel;
-				ElfSymbol* sym;
-				for (char* i = elfInfo->relocation; i < elfInfo->relocation + elfInfo->relocationSize; i += 8)
-				{
-					rel = (ElfRelocation*)i;
-					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
-					unsigned* gotEntry = (unsigned*)(rel->offset + base);
-					*gotEntry = sym->value + base;
-				}
-			}
-			
-			if (elfInfo->jumpRelocation && type == LIBRARY)
-			{
-				ElfRelocation* rel;
-				ElfSymbol* sym;
-				for (char* i = elfInfo->jumpRelocation; i < elfInfo->jumpRelocation + elfInfo->pltRelocationSize; i += 8)
-				{
-					rel = (ElfRelocation*)i;
-					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
-					unsigned* gotEntry = (unsigned*)(rel->offset + base);
-					*gotEntry = sym->value + base;
-				}
-			}
-			
+
 			while (!libs.IsEmpty())
 			{
 				lib = (GenericItem*)libs.Dequeue();
@@ -178,6 +152,60 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 					while (!libs.IsEmpty())
 						delete (GenericItem*)libs.Dequeue();
 					return INVALID_IMAGE;
+				}
+			}
+			
+			if (elfInfo->relocation && type == LIBRARY)
+			{
+				ElfRelocation *rel, *psRel;
+				ElfSymbol *sym, *psSym;
+				for (char* i = elfInfo->relocation; i < elfInfo->relocation + elfInfo->relocationSize; i += 8)
+				{
+					rel = (ElfRelocation*)i;
+					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
+					unsigned* gotEntry = (unsigned*)(rel->offset + base);
+
+					for (char* i = psCurrentProcess->elfInfo->relocation; i < psCurrentProcess->elfInfo->relocation + psCurrentProcess->elfInfo->relocationSize; i += 8)
+					{
+						psRel = (ElfRelocation*)i;
+						psSym = (ElfSymbol*)(psCurrentProcess->elfInfo->symbol + ((psRel->info >> 8) * 16));
+						if (Runtime::CompareString(elfInfo->string + sym->name, psCurrentProcess->elfInfo->string + psSym->name))
+						{
+							if (sym->value)
+							{
+								unsigned* oldval = (unsigned*)(sym->value + base);
+							//	Debug(elfInfo->string + sym->name, *oldval);
+								unsigned* newval = (unsigned*)psRel->offset;
+								*newval = *oldval;
+							}
+							*gotEntry = psRel->offset;
+							break;
+						}
+					}
+					if (!*gotEntry)
+					{
+						if (sym->value)
+						{
+							*gotEntry = sym->value + base;
+						}
+						else
+						{
+							*gotEntry = (unsigned)PsResolveSymbolByName(elfInfo->string + sym->name);
+						}
+					}
+				}
+			}
+			
+			if (elfInfo->jumpRelocation && type == LIBRARY)
+			{
+				ElfRelocation* rel;
+				ElfSymbol* sym;
+				for (char* i = elfInfo->jumpRelocation; i < elfInfo->jumpRelocation + elfInfo->pltRelocationSize; i += 8)
+				{
+					rel = (ElfRelocation*)i;
+					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
+					unsigned* gotEntry = (unsigned*)(rel->offset + base);
+					*gotEntry = (sym->value ? sym->value : *gotEntry) + base;
 				}
 			}
 		}
@@ -261,8 +289,9 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 	list<ElfInfo*>::iterator itr;
 	if (library)
 	{
+
 		ElfInfo elfComp(library);
-		itr = find(psCurrentProcess->elfInfo->library.begin(), psCurrentProcess->elfInfo->library.end(), &elfComp);
+		list<ElfInfo*>::iterator itr = ptrfind(psCurrentProcess->elfInfo->library.begin(), psCurrentProcess->elfInfo->library.end(), &elfComp);
 		if (itr == psCurrentProcess->elfInfo->library.end())
 			Crash(psCurrentProcess, "Library not found", library);
 
