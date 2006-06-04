@@ -174,7 +174,6 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 							if (sym->value)
 							{
 								unsigned* oldval = (unsigned*)(sym->value + base);
-							//	Debug(elfInfo->string + sym->name, *oldval);
 								unsigned* newval = (unsigned*)psRel->offset;
 								*newval = *oldval;
 							}
