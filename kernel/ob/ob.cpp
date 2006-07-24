@@ -290,20 +290,35 @@ Object* Ob::Open(const char* pth, bool wait)
 
 Object* Kernel::ObChangeDirectory(const char* path)
 {
-	Object* obj = Open(path, false);
+	char* newPath;
+	if ((RtlStringLength(path) > 1) && (path[RtlStringLength(path)-1] == '/'))
+	{
+		newPath = new char[RtlStringLength(path) + 1];
+		RtlCopyString(newPath, path, RtlStringLength(path));
+	}
+	else
+		newPath = const_cast<char*>(path);
+
+	Object* obj = Open(newPath, false);
 	if (obj)
 	{
 		if (!obj->canHaveChildren)
 		{
 			Ps::SetError(NOT_A_DIRECTORY);
+			if (newPath != path)
+				delete[] newPath;
 			return 0;
 		}
-		ObGetFullPath(Ps::GetCurrentProcess()->currentDir, path);
+		ObGetFullPath(Ps::GetCurrentProcess()->currentDir, newPath);
+		if (newPath != path)
+			delete[] newPath;
 		return obj;
 	}
 	else
 	{
 		Ps::SetError(NOT_FOUND);
+		if (newPath != path)
+			delete[] newPath;
 		return 0;
 	}
 }

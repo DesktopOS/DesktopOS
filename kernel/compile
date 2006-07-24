@@ -63,11 +63,11 @@ cd test
 gcc -m32 *.c* ../../library/start.cpp -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -lStandard\ C -lPOSIX -lgcc -o $UTILITIES/test -fno-threadsafe-statics
 cd ..
 
-#cd ../unixprograms
-#for FILE in yes.c
-#do
-#gcc "$FILE" ../library/start.cpp -I./include -I../library/includes -L../library -lDesktop -lStandard\ C -lPOSIX -o "$UNIX/$FILE" $STDOPT
-#done
+cd ../unixprograms
+for FILE in yes.c
+do
+gcc "$FILE" ../library/start.cpp -I./include -I../library/includes -L../library -lDesktop -lStandard\ C -lPOSIX -o "$UNIX/$FILE" $STDOPT
+done
 
 cd ..
 

@@ -29,7 +29,7 @@ extern "C" {
 	FILE* fopen(const char* filename, const char* mode);
 	int fprintf(FILE* stream, const char* format, ...);
 	int fputc(int c, FILE *stream);
-	int fputs(const char *s);
+	int fputs(const char *s, FILE *stream);
 	int printf(const char* format, ...);
 	int putc(int c, FILE *stream);
 	int putchar(int c);
