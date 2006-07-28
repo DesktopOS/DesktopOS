@@ -12,6 +12,7 @@
 
 typedef unsigned size_t;
 #define NULL				0
+#define EXIT_FAILURE		1
 
 #ifdef __cplusplus
 extern "C" {

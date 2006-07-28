@@ -66,7 +66,7 @@ cd ..
 cd ../unixprograms
 for FILE in yes.c
 do
-gcc "$FILE" ../library/start.cpp -I./include -I../library/includes -L../library -lDesktop -lStandard\ C -lPOSIX -o "$UNIX/$FILE" $STDOPT
+gcc "$FILE" ../library/start.cpp -I../library/includes/posix -I../library/includes -L../library -lDesktop -lStandard\ C -lPOSIX -o "../floppy/Desktop/Utilities/yes" $STDOPT
 done
 
 cd ..

@@ -13,9 +13,14 @@
 #define LC_ALL			1
 #define NULL			0
 
-extern "C"
-{
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 	char* setlocale(int category, const char* locale);
+
+#ifdef __cplusplus
 }
+#endif
 
 #endif
