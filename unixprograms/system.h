@@ -3,6 +3,7 @@
 #include <locale.h>
 #include "localedir.h"
 #include "closeout.h"
+#include "version-etc.h"
 
 #ifndef EXIT_SUCCESS
 # define EXIT_SUCCESS 0
