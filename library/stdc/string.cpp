@@ -390,6 +390,13 @@ void* memmove(void* s, const void* ct, size_t n)
 	return s;
 }
 
+char generic_error[] = "Generic Standard C error message";
+
+char* strerror(int n)
+{
+	return generic_error;
+}
+
 char* strtok(char* s, const char* delim)
 {
 	char *token;

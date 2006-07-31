@@ -10,7 +10,8 @@
 #ifndef STRING_H_1321834
 #define STRING_H_1321834
 
-typedef unsigned size_t;
+#include <stdlib.h>
+
 #define NULL				0
 
 #ifdef __cplusplus
@@ -25,6 +26,7 @@ extern "C" {
 	int strcmp(const char* cs, const char* ct);
 	char* strcpy(char* s, const char* ct);
 	size_t strcspn(const char* cs, const char* ct);
+	char* strerror(int n);
 	size_t strlen(const char* cs);
 	char* strncat(char* s, const char* ct, size_t n);
 	int strncmp(const char* cs, const char* ct, size_t n);

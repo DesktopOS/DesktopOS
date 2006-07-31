@@ -11,6 +11,7 @@
 #define STDIO_H_132183F
 
 #include <stdarg.h>
+#include <stdlib.h>
 
 #define EOF					-1
 #define NULL				0
@@ -26,10 +27,12 @@ extern "C" {
 
 	extern FILE *stdin, *stdout, *stderr;
 
+	int fflush(FILE* stream);
 	FILE* fopen(const char* filename, const char* mode);
 	int fprintf(FILE* stream, const char* format, ...);
 	int fputc(int c, FILE *stream);
 	int fputs(const char *s, FILE *stream);
+	size_t fwrite(const void* ptr, size_t size, size_t nobj, FILE* stream);
 	int printf(const char* format, ...);
 	int putc(int c, FILE *stream);
 	int putchar(int c);

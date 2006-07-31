@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <locale.h>
+#include <string.h>
 #include "localedir.h"
 #include "closeout.h"
 #include "version-etc.h"

@@ -29,6 +29,11 @@ FILE *stdout = (FILE*)1, *stderr = (FILE*)2, *stdin = (FILE*)0;
 static char * number(char * buf, char * end, unsigned long long num, int base, int size, int precision, int type);
 static int skip_atoi(const char **s);
 
+int fflush(FILE* stream)
+{
+	return 0;
+}
+
 FILE* fopen(const char* filename, const char* mode)
 {
 	Object* object = Open(filename);
@@ -78,10 +83,16 @@ int fputs(const char* s, FILE* stream)
 		stdout = fopen("/System/Devices/Console", "w");
 		stream = stdout;
 	}
+	//Debug(s, (unsigned)stream);
 	if (((Object*)(stream->object))->Write(s) == OK)
 		return 0;
 	else
 		return EOF;
+}
+
+size_t fwrite(const void* ptr, size_t size, size_t nobj, FILE* stream)
+{
+	return 0;
 }
 
 int printf(const char* format, ...)

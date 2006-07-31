@@ -10,6 +10,8 @@
 #ifndef UNISTD_H_132190D
 #define UNISTD_H_132190D
 
+#define no_argument		0
+
 #define NULL				0
 
 #ifdef	__cplusplus
