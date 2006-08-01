@@ -24,12 +24,12 @@ gcc -shared *.cpp -I../includes -fPIC -o ../libDesktop.so $STDOPT
 cp ../libDesktop.so ../../floppy/Desktop/Libraries/Desktop
 
 cd ../stdc
-gcc -shared *.cpp -I../includes -fPIC -L.. -lDesktop -o ../libStandard\ C.so $STDOPT
-#strip ../libStandard\ C.so
-cp ../libStandard\ C.so ../../floppy/Desktop/Libraries/Standard\ C
+gcc -shared *.cpp -I../includes -fPIC -L.. -lDesktop -o ../libStandardC.so $STDOPT
+#strip ../libStandardC.so
+cp ../libStandardC.so ../../floppy/Desktop/Libraries/StandardC
 
 cd ../posix
-gcc -shared *.cpp -I../includes -fPIC -L.. -lDesktop -lStandard\ C -o ../libPOSIX.so $STDOPT
+gcc -shared *.cpp -I../includes -fPIC -L.. -lDesktop -lStandardC -o ../libPOSIX.so $STDOPT
 #strip ../libStandard\ C.so
 cp ../libPOSIX.so ../../floppy/Desktop/Libraries/POSIX
 
@@ -46,7 +46,7 @@ cd ../programs
 for FILE in attachdevice eject fdisk Lights dir mount move time ver del view sleep info kill echo set startdriver systeminfo uncache uptime
 do
 cd "$FILE"
-gcc *.cpp ../../library/start.o -I../../library/includes -L../../library -lDesktop -lStandard\ C -o "$UTILITIES/$FILE" $STDOPT
+gcc *.cpp ../../library/start.o -I../../library/includes -L../../library -lDesktop -lStandardC -o "$UTILITIES/$FILE" $STDOPT
 #strip "$UTILITIES/$FILE"
 cd ..
 done
@@ -60,14 +60,14 @@ cd ..
 done
 
 cd test
-gcc -m32 *.c* ../../library/start.o -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -lStandard\ C -lPOSIX -lgcc -o $UTILITIES/test -fno-threadsafe-statics
+gcc -m32 *.c* ../../library/start.o -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -lStandardC -lPOSIX -lgcc -o $UTILITIES/test -fno-threadsafe-statics
 cd ..
 
-cd ../unixprograms
-for FILE in yes.c
-do
-gcc "$FILE" ../library/start.o -I../library/includes/posix -I../library/includes -L../library -lDesktop -lStandard\ C -lPOSIX -o "../floppy/Desktop/Utilities/yes" $STDOPT
-done
+#cd ../unixprograms
+#for FILE in yes.c
+#do
+#gcc "$FILE" ../library/start.o -I../library/includes/posix -I../library/includes -L../library -lDesktop -lStandardC -lPOSIX -o "../floppy/Desktop/Utilities/yes" $STDOPT
+#done
 
 cd ..
 

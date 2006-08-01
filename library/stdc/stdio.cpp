@@ -29,6 +29,17 @@ FILE *stdout = (FILE*)1, *stderr = (FILE*)2, *stdin = (FILE*)0;
 static char * number(char * buf, char * end, unsigned long long num, int base, int size, int precision, int type);
 static int skip_atoi(const char **s);
 
+int fclose(FILE *stream)
+{
+	((Object*)(stream->object))->Close();
+	return 0;
+}
+
+int ferror(FILE *stream)
+{
+	return 0;
+}
+
 int fflush(FILE* stream)
 {
 	return 0;

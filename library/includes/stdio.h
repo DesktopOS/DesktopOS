@@ -27,6 +27,8 @@ extern "C" {
 
 	extern FILE *stdin, *stdout, *stderr;
 
+	int fclose(FILE *stream);
+	int ferror(FILE *stream);
 	int fflush(FILE* stream);
 	FILE* fopen(const char* filename, const char* mode);
 	int fprintf(FILE* stream, const char* format, ...);
