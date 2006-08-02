@@ -51,6 +51,15 @@ gcc *.cpp ../../library/start.o -I../../library/includes -L../../library -lDeskt
 cd ..
 done
 
+cd ../programs
+for FILE in false true
+do
+cd "$FILE"
+gcc *.c ../../library/start.o -I../../library/includes -L../../library -lDesktop -lStandardC -lPOSIX -o "$UTILITIES/$FILE" $STDOPT
+#strip "$UTILITIES/$FILE"
+cd ..
+done
+
 for FILE in Command\ Shell System\ Loader
 do
 cd "$FILE"
