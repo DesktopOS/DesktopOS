@@ -31,6 +31,7 @@ extern "C" {
 
 	void _exit(int);
 	int getopt(int argc, char *const *argv, const char *optstring);
+	unsigned sleep(unsigned seconds);
 	int getopt_long(int argc, char *const *argv, const char *options, const struct option *long_options, int *opt_index);
 
 #ifdef __cplusplus

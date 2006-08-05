@@ -16,3 +16,9 @@ void _exit(int status)
 	GetCurrentProcess()->Terminate();
 	while (1);
 }
+
+unsigned sleep(unsigned seconds)
+{
+	Sleep(seconds * 1000);
+	return 0;
+}

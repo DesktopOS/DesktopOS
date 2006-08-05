@@ -13,6 +13,9 @@
 #define LC_ALL			1
 #define NULL			0
 
+#define textdomain(x)	0
+#define gettext(x)		x
+
 #ifdef __cplusplus
 extern "C" {
 #endif

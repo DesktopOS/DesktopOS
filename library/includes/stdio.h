@@ -25,7 +25,11 @@ extern "C" {
 		void* object;
 	} FILE;
 
-	extern FILE *stdin, *stdout, *stderr;
+	#ifdef __cplusplus
+		extern "C" FILE *stdin, *stdout, *stderr;
+	#else
+		extern FILE *stdin, *stdout, *stderr;
+	#endif
 
 	int fclose(FILE *stream);
 	int ferror(FILE *stream);
