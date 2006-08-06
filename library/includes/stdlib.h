@@ -10,9 +10,13 @@
 #ifndef STDLIB_H_1321834
 #define STDLIB_H_1321834
 
+#include <wchar.h>
+
 typedef unsigned size_t;
+typedef long ssize_t;
 #define NULL				0
 #define EXIT_FAILURE		1
+#define MB_CUR_MAX			2
 
 #ifdef __cplusplus
 extern "C" {
@@ -43,6 +47,7 @@ extern "C" {
 	long labs(long n);
 	ldiv_t ldiv(long num, long denom);
 	void* malloc(size_t size);
+	int mbtowc(wchar_t *pwc, const char *s, size_t n);
 	void* realloc(void* p, size_t size);
 	long strtol(const char* s, char** endp, int base);
 

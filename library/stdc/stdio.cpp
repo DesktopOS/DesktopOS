@@ -63,7 +63,6 @@ int fprintf(FILE* stream, const char* format, ...)
 	int ret = 0;
 
 	va_start(args, format);
-	Debug(format, (unsigned)stream);
 	ret = vfprintf(stream, format, args);
 	va_end(args);
 
@@ -95,7 +94,6 @@ int fputs(const char* s, FILE* stream)
 		stdout = fopen("/System/Devices/Console", "w");
 		stream = stdout;
 	}
-	Debug(s, (unsigned)stream);
 	if (((Object*)(stream->object))->Write(s) == OK)
 		return 0;
 	else
@@ -127,6 +125,11 @@ int putc(int c, FILE *stream)
 int putchar(int c)
 {
 	return fputc(c, stdout);
+}
+
+wint_t putwchar(wchar_t wc)
+{
+	return putchar((int)wc);
 }
 
 int puts(const char *s)

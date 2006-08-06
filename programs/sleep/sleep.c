@@ -56,13 +56,13 @@ main(int argc, char **argv)
 	while ((c = getopt(argc, argv, "")) != -1)
 		switch (c) {
 		case '?':
-		(void) fprintf(3, gettext("usage: sleep time\n"));
+		(void) fprintf(stderr, gettext("usage: sleep time\n"));
 		(void) exit(2);
 		}
 	argc -= optind-1;
 	argv += optind-1;
 	if (argc < 2) {
-		(void) fprintf(3, gettext("usage: sleep time\n"));
+		(void) fprintf(stderr, gettext("usage: sleep time\n"));
 		(void) exit(2);
 	}
 

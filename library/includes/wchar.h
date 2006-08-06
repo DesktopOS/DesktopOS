@@ -3,20 +3,26 @@
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
 * 
-* Standard Library (Standard C)
+* Wide character support (Standard C)
 * Desktop Core Library
 ****************************************/
 
-#ifdef	__cplusplus
+#ifndef WCHAR_H_1321A85
+#define WCHAR_H_1321A85
+
+#ifndef __cplusplus
+	typedef int wchar_t;
+#endif
+typedef long wint_t;
+
+#ifdef __cplusplus
 extern "C" {
 #endif
 
-	void close_stdout();
-
-	void close_stdout()
-	{
-	}
+	 wint_t putwchar(wchar_t wc);
 
 #ifdef __cplusplus
 }
+#endif
+
 #endif

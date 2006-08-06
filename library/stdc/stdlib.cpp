@@ -96,6 +96,17 @@ ldiv_t ldiv(long num, long denom)
 	return r;
 }
 
+int mbtowc(wchar_t *pwc, const char *s, size_t n)
+{
+	if (!s || !pwc)
+		return 0;
+	*pwc = *s & 0xFF;
+	/*if (*s)
+		return 2;
+	else*/
+		return 0;
+}
+
 long strtol(const char* s, char** endptr, int base)
 {
 	register unsigned long acc;

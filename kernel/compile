@@ -43,7 +43,7 @@ cd ..
 done
 
 cd ../programs
-for FILE in attachdevice eject fdisk Lights dir mount move time ver del view info kill echo set startdriver systeminfo uncache uptime
+for FILE in attachdevice eject fdisk Lights dir mount move time ver del view info kill set startdriver systeminfo uncache uptime
 do
 cd "$FILE"
 gcc *.cpp ../../library/start.o -I../../library/includes -L../../library -lDesktop -lStandardC -o "$UTILITIES/$FILE" $STDOPT
@@ -52,10 +52,10 @@ cd ..
 done
 
 cd ../programs
-for FILE in false sleep true
+for FILE in echo false pwd sleep true
 do
 cd "$FILE"
-gcc *.c ../../library/start.o -I../../library/includes -L../../library -lDesktop -lStandardC -lPOSIX -o "$UTILITIES/$FILE" -m32 -nostdlib -nostdinc -lgcc -O2
+gcc *.c ../../library/start.o -I../../library/includes -L../../library -lDesktop -lStandardC -lPOSIX -o "$UTILITIES/$FILE" -m32 -nostdlib -nostdinc -fno-builtin -lgcc -O2
 #strip "$UTILITIES/$FILE"
 cd ..
 done
@@ -71,12 +71,6 @@ done
 cd test
 gcc -m32 *.c* ../../library/start.o -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -lStandardC -lPOSIX -lgcc -o $UTILITIES/test -fno-threadsafe-statics
 cd ..
-
-#cd ../unixprograms
-#for FILE in yes.c
-#do
-#gcc "$FILE" ../library/start.o -I../library/includes/posix -I../library/includes -L../library -lDesktop -lStandardC -lPOSIX -o "../floppy/Desktop/Utilities/yes" $STDOPT
-#done
 
 cd ..
 

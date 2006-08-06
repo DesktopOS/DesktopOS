@@ -18,6 +18,8 @@
 #define MB_LEN_MAX 1
 #endif
 
+#define PATH_MAX	1023
+
 /* Minimum and maximum values a `signed char' can hold.  */
 #undef SCHAR_MIN
 #define SCHAR_MIN (-SCHAR_MAX - 1)
