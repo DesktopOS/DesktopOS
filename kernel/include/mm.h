@@ -67,7 +67,7 @@ namespace Kernel
 			void InitializePageTables();
 			unsigned* AllocatePhysicalPage(int pages = 1);
 			unsigned* AllocateLargePhysicalPage(int pages = 1);
-			unsigned* AllocateLargeVirtualPage(int pages = 1, Access rw = ReadWrite);
+			unsigned* AllocateLargeVirtualPage(int pages = 1, Access rw = ReadWrite, unsigned physicalBase = 0);
 			unsigned* AllocateVirtualMemory(unsigned size = 4096, unsigned base = 0, Access rw = ReadWrite);
 			void* Allocate(unsigned long size, bool align = false);
 			void Free(void*);

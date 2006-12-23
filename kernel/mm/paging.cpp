@@ -95,15 +95,20 @@ void Kernel::Memory::InitializePageTables()
  *
  * TODO: Allocations > 1 page
  */
-unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw)
+unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw, unsigned physicalBase)
 {
 	unsigned* ptr = (unsigned*)0xC0110000;
 	for (int i=769; i<1024; i++)
 	{
 		if ((ptr[i] & 1) == 0)
 		{
-			ptr[i] = (unsigned)AllocateLargePhysicalPage();
-			ptr[i] |= rw | 0x181;
+			if (physicalBase)
+				ptr[i] = physicalBase | rw | 0x185;
+			else
+			{
+				ptr[i] = (unsigned)AllocateLargePhysicalPage();
+				ptr[i] |= rw | 0x181;
+			}
 			if (Ps::GetCurrentProcess() && !Ps::GetCurrentProcess()->IsSystem())
 			{
 				unsigned* pd = Ps::GetCurrentProcess()->pageDirectory;

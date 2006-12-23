@@ -13,6 +13,13 @@ IoReadPort16:
 	in ax, dx
 	retn
 	
+[global IoReadPort32]
+IoReadPort32:
+	xor eax, eax
+	mov edx, [esp+4]
+	in eax, dx
+	retn
+	
 [global IoWritePort]
 IoWritePort:
 	mov edx, [esp+4]
@@ -25,6 +32,13 @@ IoWritePort16:
 	mov edx, [esp+4]
 	mov eax, [esp+8]
 	out dx, ax
+	retn
+
+[global IoWritePort32]
+IoWritePort32:
+	mov edx, [esp+4]
+	mov eax, [esp+8]
+	out dx, eax
 	retn
 
 [global IoWaitPort]

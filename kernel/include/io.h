@@ -20,8 +20,10 @@ extern "C"
 {
 	unsigned char IoReadPort(unsigned short port);
 	unsigned short IoReadPort16(unsigned short port);
+	unsigned IoReadPort32(unsigned port);
 	void IoWritePort(unsigned short port, unsigned char val);
 	void IoWritePort16(unsigned short port, unsigned short val);
+	void IoWritePort32(unsigned port, unsigned val);
 	void IoWaitPort();
 }
 

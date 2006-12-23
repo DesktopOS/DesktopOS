@@ -182,6 +182,14 @@ namespace Desktop
 		PARALLEL_WRITE_BITS = 2
 	};
 
+	enum VideoControl
+	{
+		VIDEO_SET_GRAPHICS_MODE = 1,
+		VIDEO_SET_PIXEL = 2,
+		VIDEO_FILL_SCREEN = 3,
+		VIDEO_GET_FRAMEBUFFER_ADDRESS = 4
+	};
+
 	enum ThreadPriority
 	{
 		THREAD_IDLE = -31,

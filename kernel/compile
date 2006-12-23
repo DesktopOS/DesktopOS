@@ -33,8 +33,13 @@ gcc -shared *.cpp -I../includes -fPIC -L.. -lDesktop -lStandardC -o ../libPOSIX.
 #strip ../libStandard\ C.so
 cp ../libPOSIX.so ../../floppy/Desktop/Libraries/POSIX
 
+cd ../graphics
+gcc -shared *.cpp -I../includes -fPIC -L.. -lDesktop -lStandardC -o ../libGraphics.so $STDOPT
+#strip ../libStandard\ C.so
+cp ../libGraphics.so ../../floppy/Desktop/Libraries/Graphics
+
 cd ../../drivers
-for FILE in AtapiDisk Cache Cdfs DiskPartition Keyboard Console Floppy Fat DiskDrive Ide Parallel\ Port Null Test
+for FILE in AtapiDisk Cache Cdfs DiskPartition Keyboard Console Floppy Fat DiskDrive Ide Parallel\ Port Null Test VMWareGraphics
 do
 cd "$FILE"
 gcc -shared *.cpp -I../../kernel/include -fPIC -L../../kernel -lKernel -o "$DRIVERS/$FILE" $STDOPT
@@ -69,7 +74,7 @@ cd ..
 done
 
 cd test
-gcc -m32 *.c* ../../library/start.o -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -lStandardC -lPOSIX -lgcc -o $UTILITIES/test -fno-threadsafe-statics
+gcc -m32 *.c* ../../library/start.o -nostdlib -fno-builtin -fno-rtti -fno-exceptions -I../../library/includes -L../../library -lDesktop -lStandardC -lPOSIX -lGraphics -lgcc -o $UTILITIES/test -fno-threadsafe-statics
 cd ..
 
 cd ..
