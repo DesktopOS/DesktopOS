@@ -11,6 +11,8 @@
 #include <stdlib.h>
 using namespace Desktop;
 
+#define PLOT(x,y,c)		fb[y*width + x] = c
+
 extern Device* fbdev;
 extern unsigned* fb;
 extern int width, height;
@@ -22,7 +24,7 @@ void swap(int& x, int& y)
 	y = z;
 }
 
-Status Desktop::DrawLine(int x0, int y0, int x1, int y1, int color, int width)
+Status Desktop::DrawLine(int x0, int y0, int x1, int y1, int color)
 {
 	bool steep = abs(y1 - y0) > abs(x1 - x0);
     if (steep)
@@ -47,9 +49,9 @@ Status Desktop::DrawLine(int x0, int y0, int x1, int y1, int color, int width)
 	for (int x=x0; x<x1; x++)
 	{
 		if (steep)
-			fb[x * width + y] = color;
+			PLOT(y,x,color);
 		else
-			fb[y * width + x] = color;
+			PLOT(x,y,color);
         error += deltay;
         if (2*error >= deltax)
 		{

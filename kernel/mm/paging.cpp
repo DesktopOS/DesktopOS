@@ -269,7 +269,7 @@ void Kernel::Memory::Free(void* ptr)
 	free(ptr);
 }
 
-void Kernel::Memory::Copy(void* src, void* dest, unsigned size)
+void Kernel::Memory::Copy(const void* src, void* dest, unsigned size)
 {
 	unsigned char* d = (unsigned char*)dest;
 	unsigned char* s = (unsigned char*)src;

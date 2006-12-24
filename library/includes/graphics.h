@@ -14,9 +14,11 @@
 
 namespace Desktop
 {
-	Status DrawLine(int topLeftX, int topLeftY, int bottomRightX, int bottomRightY, int color = 0, int width = 1);
+	Status DrawLine(int topLeftX, int topLeftY, int bottomRightX, int bottomRightY, int color = 0);
 	Status DrawPixel(int x, int y, int color);
+	Status DrawRectangle(int x0, int y0, int x1, int y1, int color, int fillColor = -1);
 	unsigned* GetFramebuffer();
+	Status FillRectangle(int x0, int y0, int x1, int y1, int color);
 	Status SetGraphicsMode(int width, int height);
 }
 

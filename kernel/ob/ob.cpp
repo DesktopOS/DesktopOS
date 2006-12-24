@@ -356,11 +356,11 @@ void Ob::SetAttribute(unsigned handle, char* name, void* buffer, AttributeType t
 		o->SetAttribute(name, buffer, type, size);
 }
 
-Status Ob::Write(unsigned handle, char* text)
+Status Ob::Write(unsigned handle, char* text, int start, int length)
 {
 	Object* o;
 	if ((o = GetObjectFromHandle(handle)))
-		return o->Write(text);
+		return o->Write(text, start, length);
 	return INVALID_HANDLE;
 }
 

@@ -127,10 +127,12 @@ ObjectType Object::GetType()
 	return type;
 }
 
-Status Object::Write(const char* text)
+Status Object::Write(const char* text, int start, int length)
 {
 	param[0] = handle;
 	param[1] = (unsigned)text;
+	param[2] = start;
+	param[3] = length;
 	SYSCALL(OBJECT_WRITE);
 	return (Status)retval;
 }

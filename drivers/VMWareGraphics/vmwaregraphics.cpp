@@ -398,6 +398,21 @@ Status SetPixel(unsigned x, unsigned y, unsigned value)
 	return OK;
 }
 
+DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int length)
+{
+	if (length <= 0)
+		return OUT_OF_RANGE;
+
+	if ((unsigned)start >= (fbHeight * fbWidth * 4))
+		return OUT_OF_RANGE;
+	if ((unsigned)(length + start) > (fbHeight * fbWidth * 4))
+		length = fbHeight * fbWidth * 4 - start;
+
+	Memory::Copy(text, fbBase + start, length);
+	IoWriteNextDevice(ioreq, text, start, length);
+	return OK;
+}
+
 DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
 	IoControlNextDevice(ioreq, code, param1, param2, param3, param4);

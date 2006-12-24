@@ -133,7 +133,7 @@ namespace Kernel
 			Object* Search(const char* name, Object* dir = 0);
 			void SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 			Status Wait(unsigned);
-			Status Write(unsigned handle, char* text);
+			Status Write(unsigned handle, char* text, int start, int length);
 		}
 	}
 }

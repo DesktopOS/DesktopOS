@@ -114,7 +114,7 @@ namespace Desktop
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(const char* name);
 		Status Wait();
-		Status Write(const char* text);
+		Status Write(const char* text, int start=0, int length=-1);
 		
 		Handle handle;
 		ObjectType type;
