@@ -203,6 +203,9 @@ namespace Desktop
 		bool CopyString(char* dest, const char* src, unsigned size);
 		void Debug(const char* message, unsigned num = 0);
 		Status Delete(char* filename);
+		unsigned EndianFlip(const void* number);
+		unsigned EndianFlip24(const void* number);
+		unsigned short EndianFlip16(const void* number);
 		void FillBuffer(void* src, unsigned char c, unsigned size);
 		void GetCurrentDirectory(char* path);
 		Process* GetCurrentProcess();

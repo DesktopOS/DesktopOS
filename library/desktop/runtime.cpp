@@ -78,6 +78,36 @@ bool Desktop::CopyString(char* dest, const char* src, unsigned size)
 	return true;
 }
 
+unsigned Desktop::EndianFlip(const void* number)
+{
+	unsigned char* numPtr = (unsigned char*)number;
+	unsigned h2 = (unsigned char)*(numPtr+3);
+	unsigned h = (unsigned char)*(numPtr+2);
+	unsigned l2 = (unsigned char)*(numPtr+1);
+	unsigned l = (unsigned char)*(numPtr);
+	unsigned newnum = (h2<<24) + (h<<16) + (l2<<8) + l;
+	return newnum;
+}
+
+unsigned Desktop::EndianFlip24(const void* number)
+{
+	unsigned char* numPtr = (unsigned char*)number;
+	unsigned h2 = (unsigned char)*(numPtr+2);
+	unsigned h = (unsigned char)*(numPtr+1);
+	unsigned l = (unsigned char)*(numPtr);
+	unsigned newnum = (h2<<16) + (h<<8) + l;
+	return newnum & 0xffffff;
+}
+
+unsigned short Desktop::EndianFlip16(const void* number)
+{
+	unsigned char* numPtr = (unsigned char*)number;
+	unsigned h = (unsigned char)*(numPtr+1);
+	unsigned l = (unsigned char)*(numPtr);
+	unsigned newnum = (h<<8) + l;
+	return newnum;
+}
+
 void Desktop::FillBuffer(void* src, unsigned char c, unsigned size)
 {
 	unsigned char* b = (unsigned char*)src;

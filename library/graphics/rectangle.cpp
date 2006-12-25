@@ -15,7 +15,7 @@ using namespace Desktop;
 
 extern Device* fbdev;
 extern unsigned* fb;
-extern int width, height;
+extern unsigned width, height;
 
 
 Status Desktop::DrawRectangle(int x0, int y0, int x1, int y1, int color, int fillColor)

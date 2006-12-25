@@ -15,7 +15,7 @@ using namespace Desktop;
 
 extern Device* fbdev;
 extern unsigned* fb;
-extern int width, height;
+extern unsigned width, height;
 
 void swap(int& x, int& y)
 {
