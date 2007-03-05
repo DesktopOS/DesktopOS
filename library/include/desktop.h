@@ -12,7 +12,7 @@
 
 #include <const.h>
 #include <driver.h>
-typedef unsigned size_t;
+typedef unsigned long size_t;
 #define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%edx; int $80; mov %%eax, %0":"=m"(retval):"r"(a),"r"(param):"eax","edx");
 
 void* operator new(size_t size);
@@ -95,7 +95,7 @@ namespace Desktop
 	{
 	public:
 		Object();
-		Object(char* name);
+		Object(const char* name);
 		Object(unsigned);
 		~Object();
 
@@ -124,7 +124,7 @@ namespace Desktop
 	{
 	public:
 		Event(unsigned);
-		Event(char* name, bool wait=false, bool status=false);
+		Event(const char* name, bool wait=false, bool status=false);
 
 		bool GetStatus();
 		void Pulse();
@@ -143,7 +143,7 @@ namespace Desktop
 	{
 	public:
 		Timer(unsigned);
-		Timer(char*, unsigned, bool wait=true);
+		Timer(const char*, unsigned, bool wait=true);
 		unsigned GetTimeRemaining();
 	};
 
@@ -151,7 +151,7 @@ namespace Desktop
 	{
 	public:
 		Process(unsigned);
-		Process(char* name, char** args = 0, bool wait=false, Priority priority = MEDIUM);
+		Process(const char* name, char** args = 0, bool wait=false, Priority priority = MEDIUM);
 
 		int GetArguments(char* args[]);
 		unsigned GetMemoryUsage();
@@ -189,7 +189,7 @@ namespace Desktop
 	class Driver : public Object
 	{
 	public:
-		Driver(char* name);
+		Driver(const char* name);
 	};
 
 	extern "C"

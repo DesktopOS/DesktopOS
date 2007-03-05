@@ -19,7 +19,7 @@ Timer::Timer(unsigned handle)
 	type = TIMER;
 }
 
-Timer::Timer(char* name, unsigned time, bool wait)
+Timer::Timer(const char* name, unsigned time, bool wait)
 {
 	type = TIMER;
 	param[0] = TIMER;

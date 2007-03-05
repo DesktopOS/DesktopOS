@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2006 Andrew Harper
+* Copyright (C) 2003-2007 Andrew Harper
 * 
 * Memory manager
 * Desktop Core Component
@@ -13,7 +13,7 @@
 #include <const.h>
 #include <rtl.h>
 
-typedef unsigned size_t;
+typedef unsigned long size_t;
 typedef unsigned off_t;
 extern "C" void PageFault(unsigned error, unsigned);
 void* operator new(size_t size);

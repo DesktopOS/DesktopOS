@@ -13,7 +13,7 @@ using namespace Desktop;
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Driver::Driver(char* name)
+Driver::Driver(const char* name)
 {
 	type = DRIVER;
 	param[0] = DRIVER;

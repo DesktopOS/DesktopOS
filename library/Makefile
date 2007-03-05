@@ -1,0 +1,45 @@
+desktop_source := $(shell find desktop -name "*.cpp")
+stdc_source := $(shell find stdc -name "*.cpp")
+posix_source := $(shell find posix -name "*.cpp")
+graphics_source := $(shell find graphics -name "*.cpp")
+all_source := $(desktop_source) $(stdc_source) $(posix_source) $(graphics_source)
+objects := $(patsubst %.cpp,%.o,$(all_source))
+desktop_objects := $(patsubst %.cpp,%.o,$(desktop_source))
+stdc_objects := $(patsubst %.cpp,%.o,$(stdc_source))
+posix_objects := $(patsubst %.cpp,%.o,$(posix_source))
+graphics_objects := $(patsubst %.cpp,%.o,$(graphics_source))
+cc_flags := -Iinclude -shared -fPIC
+link_flags := -L. -shared
+headers := $(shell find ../kernel/include -name "*.h")
+depends := $(headers) Makefile ../Makefile
+
+
+.PHONY: all
+
+all: start.o libDesktop.so libStandardC.so libPOSIX.so libGraphics.so
+
+libDesktop.so: $(desktop_objects)
+	$(LINK) $(link_flags) $^ -o $@
+	cp $@ $(store_library)/Desktop
+	cp $@ $(disk_library)/Desktop
+
+libStandardC.so: $(stdc_objects) libDesktop.so
+	$(LINK) $(link_flags) -lDesktop $^ -o $@
+	cp $@ $(store_library)/StandardC
+	cp $@ $(disk_library)/StandardC
+
+libPOSIX.so: $(posix_objects) libDesktop.so libStandardC.so
+	$(LINK) $(link_flags) -lDesktop -lStandardC $^ -o $@
+	cp $@ $(store_library)/POSIX
+	cp $@ $(disk_library)/POSIX
+
+libGraphics.so: $(graphics_objects) libDesktop.so libStandardC.so
+	$(LINK) $(link_flags) -lDesktop -lStandardC $^ -o $@
+	cp $@ $(store_library)/Graphics
+	cp $@ $(disk_library)/Graphics
+
+start.o: start.cpp
+	$(CC) $(standard_cpp) -Iinclude -c $< -o $@
+
+%.o: %.cpp $(depends)
+	$(CC) $(standard_cpp) $(cc_flags) $(optimizations) -c $< -o $@

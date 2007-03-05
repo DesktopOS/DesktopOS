@@ -22,7 +22,7 @@ Object::Object(unsigned handle)
 	this->handle = handle;
 }
 
-Object::Object(char* name)
+Object::Object(const char* name)
 {
 	param[0] = OBJECT;
 	param[1] = (unsigned)name;

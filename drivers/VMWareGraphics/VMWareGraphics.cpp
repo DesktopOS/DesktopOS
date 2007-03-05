@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2006 Andrew Harper
+* Copyright (C) 2003-2007 Andrew Harper
 * 
 * Console driver
 * Desktop Core Driver
@@ -133,8 +133,6 @@ typedef struct PCI_DEVICE_INFO
    PCI_BASE Bases[6];
 }PCI_DEVICE_INFO, *PPCI_DEVICE_INFO;
 
-#pragma pack(push, 1)
-
 typedef struct PCI_CONFIG
 {
   UCHAR Reg    : 8;
@@ -144,8 +142,6 @@ typedef struct PCI_CONFIG
   UCHAR Rsvd   : 7;
   UCHAR Enable : 1;
 }PCI_CONFIG, *PPCI_CONFIG;
-
-#pragma pack(pop)
 
 ULONG PciReadConfig(ULONG bus, ULONG device,
                ULONG function, ULONG reg)

@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2006 Andrew Harper
+* Copyright (C) 2003-2007 Andrew Harper
 * 
 * Interrupt Descriptor Table
 * Desktop Core Component
@@ -22,10 +22,7 @@ void Io::LoadInterruptTable()
 {
 	table.limit = 0x7FF;
 	table.base = request;
-
-	InterruptTable* tablePtr = &table;
-
-	asm volatile("lidt (%0) ": :"p" (tablePtr));
+	asm volatile("lidt (%%eax) ": :"a" (&table));
 }
 
 void Io::InitializeInterrupts()

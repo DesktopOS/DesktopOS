@@ -19,7 +19,7 @@ Event::Event(unsigned handle)
 	type = EVENT;
 }
 
-Event::Event(char* name, bool wait, bool status)
+Event::Event(const char* name, bool wait, bool status)
 {
 	type = EVENT;
 	param[0] = EVENT;

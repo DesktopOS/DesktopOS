@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2006 Andrew Harper
+* Copyright (C) 2003-2007 Andrew Harper
 * 
 * Kernel panic
 * Desktop Core Component
@@ -181,7 +181,7 @@ void Kernel::Panic(const char* message, unsigned param)
 	}
 	
 	KiPanicWrite("\n\n Desktop Operating System, Version 1.0.0 Alpha\n");
-	KiPanicWrite(" Copyright (C) 2003-2006 Andrew Harper. All rights reserved.");
+	KiPanicWrite(" Copyright (C) 2003-2007 Andrew Harper. All rights reserved.");
 	while (true)
 		__asm__ __volatile__ ("hlt");
 }

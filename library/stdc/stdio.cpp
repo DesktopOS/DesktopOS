@@ -47,13 +47,41 @@ int fflush(FILE* stream)
 
 FILE* fopen(const char* filename, const char* mode)
 {
+	FILE* file = (FILE*)malloc(sizeof(FILE));
+	if (!strcmp(mode, "w") || !strcmp(mode, "wb"))
+		file->mode = FOPEN_WRITE;
+	else if (!strcmp(mode, "a") || !strcmp(mode, "ab"))
+		file->mode = FOPEN_APPEND;
+	else if (!strcmp(mode, "r+") || !strcmp(mode, "rb+") || !strcmp(mode, "r+b"))
+		file->mode = FOPEN_READWRITE;
+	else if (!strcmp(mode, "w+") || !strcmp(mode, "wb+") || !strcmp(mode, "w+b"))
+		file->mode = FOPEN_WRITEUPDATE;
+	else if (!strcmp(mode, "a+") || !strcmp(mode, "ab+") || !strcmp(mode, "a+b"))
+		file->mode = FOPEN_APPENDUPDATE;
+	else
+		file->mode = FOPEN_READ;
+	
 	Object* object = Open(filename);
 	if (object)
 	{
-		FILE* file = (FILE*)malloc(sizeof(FILE));
 		file->object = object;
 		return file;
 	}
+	
+	if (file->mode == FOPEN_READ || file->mode == FOPEN_READWRITE)
+	{
+		free(file);
+		return NULL;
+	}
+	
+	object = new Object(filename);
+	if (object)
+	{
+		file->object = object;
+		return file;
+	}
+	
+	free(file);
 	return NULL;
 }
 

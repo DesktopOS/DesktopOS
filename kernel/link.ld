@@ -9,6 +9,7 @@ SECTIONS
     {
     	code = .;
 	*(.text)
+	*(.text.*)
 	*(.gnu.linkonce.*)
     }
 
@@ -27,6 +28,7 @@ SECTIONS
    {
 	rodata = .;
 	*(.rodata)
+	*(.rodata.*)
    }
 
     .bss : AT(physical_load_addr + (bss - code))

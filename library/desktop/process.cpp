@@ -19,7 +19,7 @@ Process::Process(unsigned handle)
 	type = PROCESS;
 }
 
-Process::Process(char* name, char** args, bool wait, Priority priority)
+Process::Process(const char* name, char** args, bool wait, Priority priority)
 {
 	type = PROCESS;
 	param[0] = PROCESS;

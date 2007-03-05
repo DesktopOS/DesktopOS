@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2006 Andrew Harper
+* Copyright (C) 2003-2007 Andrew Harper
 * 
 * Device driver manager
 * Desktop Core Component
@@ -173,7 +173,6 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 				Status ret = init(this);
 				if (ret != OK)
 				{
-					Panic(name);
 					Ps::SetError(ret);
 					return;
 				}
@@ -190,6 +189,6 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 				write = (Status(*)(void*, const char*, int, int))(base + sym->value);
 		}
 	}
-
+	Ps::SetError(OK);
 	delete elfInfo;
 }

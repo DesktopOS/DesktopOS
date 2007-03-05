@@ -1,0 +1,33 @@
+export
+volume := /Volumes/DESKTOPOS
+disk_system := $(volume)/Desktop/System
+disk_library := $(volume)/Desktop/Libraries
+disk_drivers := $(volume)/Desktop/Drivers
+disk_programs := $(volume)/Desktop/Utilities
+store := $(CURDIR)/floppy
+store_system := $(store)/Desktop/System
+store_drivers := $(store)/Desktop/Drivers
+store_drivers := $(store)/Desktop/Libraries
+store_programs := $(store)/Desktop/Utilities
+standard_flags := -nostdlib -nostdinc -fno-exceptions -Wall -march=pentium-mmx -mtune=i686
+optimizations := -O2
+standard_c := -ffreestanding
+standard_cpp := -fno-rtti -fno-threadsafe-statics
+standard_ld := -L/usr/cross/lib/gcc/i386-elf/4.1.2/ -lgcc
+standard_asm := -f elf
+CC := i386-elf-gcc $(standard_flags)
+LINK := i386-elf-ld $(standard_ld)
+ASM := nasm $(standard_asm)
+
+.PHONY:	floppy clean
+
+floppy:
+	@if [ ! -d $(volume) ]; then hdiutil attach DesktopOS.img; fi
+	@make --directory=kernel -s
+	@make --directory=drivers -s
+	@make --directory=library -s
+	@make --directory=programs -s
+	@sync
+
+clean:
+	@find . -name "*.o" -exec rm {} \;

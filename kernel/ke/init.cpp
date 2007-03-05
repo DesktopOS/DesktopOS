@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2006 Andrew Harper
+* Copyright (C) 2003-2007 Andrew Harper
 * 
 * System initialization thread
 * Desktop Core Component
@@ -22,8 +22,8 @@ unsigned keUptime;
 
 void Kernel::SystemInit()
 {
-	if (keMultiboot->mods_count < 3)
-		Panic("Some drivers required for Desktop to start have not loaded");
+	//if (keMultiboot->mods_count < 3)
+	//	Panic("Some drivers required for Desktop to start have not loaded");
 
 	MultibootModule* mod = (MultibootModule*)(keMultiboot->mods_addr + 0xc0000000);
 	psKernel = (unsigned char*)(mod->start + 0xc0000000);
@@ -49,7 +49,7 @@ void Kernel::SystemInit()
 
 	Object* console = Ob::Open("/System/Devices/Console");
 	console->Write("Desktop Operating System\n");
-	console->Write("Copyright (C) 2003-2006 Andrew Harper\n");
+	console->Write("Copyright (C) 2003-2007 Andrew Harper\n");
 	console->Write("Version 1.0 Alpha\n\n");
 	console->Write("Loading...");
 
