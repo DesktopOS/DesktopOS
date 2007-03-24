@@ -15,7 +15,7 @@ bool keUsermode;
 void* keSyscall[] = {
 		(void*)Debug,									// 0
 		(void*)Ob::OpenHandle,
-		(void*)Memory::AllocateVirtualMemory,
+		(void*)MmAllocateVirtualMemory,
 		(void*)Ob::Write,
 		(void*)Ps::Sleep,
 		(void*)Ps::TerminateThread,

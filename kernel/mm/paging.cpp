@@ -19,6 +19,14 @@ extern "C" void* memalign(unsigned long a, unsigned long b);
 extern "C" void free(void* p);
 extern bool psHasFirstTaskRun;
 unsigned sbrk_top;
+unsigned* mmKernelPageDir = (unsigned*)0xC0110000;
+
+#define PRESENT			1
+#define READ_WRITE		2
+#define WRITE_VIOLATION	2
+#define USERMODE		4
+#define LARGE			128
+#define GLOBAL			256
 
 /**
  * Handles the pagefault interrupt. If the fault is due to a memory access
@@ -36,36 +44,136 @@ unsigned sbrk_top;
  */
 void PageFault(unsigned error, unsigned address)
 {
-	unsigned* esp;
-	__asm__ __volatile__ ("mov %%esp, %0": "=r"(esp));
-	if ((error & 1) == 0 && Kernel::Ps::GetCurrentProcess())
+	if (address >= 0xC0000000)											//Kernel-mode page
 	{
-		if (address > 0xC0000000)
+		if ((error & PRESENT) == 0)										//Page not present
 		{
-			unsigned* sysPd = (unsigned*)0xC0110000;
-			if (sysPd[address/0x400000] & 1)
+			//Page is present in global kernel page directory
+			if (Kernel::Ps::GetCurrentProcess() && (mmKernelPageDir[address/0x400000] & PRESENT))
 			{
 				unsigned* curPd = Kernel::Ps::GetCurrentProcess()->pageDirectory;
-				curPd[address/0x400000] = sysPd[address/0x400000];
+				curPd[address/0x400000] = mmKernelPageDir[address/0x400000];		//Copy entry to current process's page directory
 				return;
 			}
+			else
+			{
+				if (error & USERMODE)									//User-mode program caused the violation
+					Ps::Crash(Ps::GetCurrentProcess(), "Memory access violation (KP)", address);
+				else
+					Kernel::Panic("2Memory access violation (KP)", address);	//Kernel or driver caused violation
+			}
+		}
+		else if (error & USERMODE)										//User-mode accessed kernel memory
+		{
+			if (mmKernelPageDir[address/0x400000] & USERMODE)			//However, it should have been allowed
+			{
+				if (error & WRITE_VIOLATION)							//Wrote to a read-only page
+					Ps::Crash(Ps::GetCurrentProcess(), "Write access violation (KUW)", address);
+				else													//Unknown error
+					Ps::Crash(Ps::GetCurrentProcess(), "Unknown access violation (KU)", address);
+			}
+			else														//Kernel-mode only page
+			{
+				Ps::Crash(Ps::GetCurrentProcess(), "Memory access violation (K)", address);
+			}
+		}
+		else															//Kernel-mode violation
+		{
+			if (error & WRITE_VIOLATION)
+				Kernel::Panic("6Write access violation (KW)", address);
+			else
+				Kernel::Panic("7Unknown access violation (K)", address);
 		}
 	}
-	if (error & 4)
+	else																//User-mode memory range
 	{
-		if (error & 2)
-			Ps::Crash(Ps::GetCurrentProcess(), "Write access violation", address);
-		else
-			Ps::Crash(Ps::GetCurrentProcess(), "Read access violation", address);
-	}
-	else
-	{
-		if (error & 2)
-			Kernel::Panic("Write access violation", address);
-		else
-			Kernel::Panic("Read access violation", address);
+		MemoryRange* mem;
+		list<MemoryRange*>::iterator memitr;
+		for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
+		{
+			mem = *memitr;
+			if (mem->start <= address && mem->end > address)			//Find the memory range for the address
+			{
+				if ((mem->flags & USED) == 0)
+				{
+					if (error & USERMODE)
+					{
+						if (error & WRITE_VIOLATION)
+							Ps::Crash(Ps::GetCurrentProcess(), "Write access violation (U)", address);
+						else
+							Ps::Crash(Ps::GetCurrentProcess(), "Read access violation (U)", address);
+					}
+					else
+					{
+						if (error & WRITE_VIOLATION)
+							Kernel::Panic("Write access violation (U)", address);
+						else
+							Kernel::Panic("Read access violation (U)", address);
+					}
+				}
+				if ((error & PRESENT) == 0)								//Page not present
+				{
+					if (mem->flags & ALLOCATED)
+					{
+						if (error & USERMODE)
+							Ps::Crash(Ps::GetCurrentProcess(), "Unknown access violation (PA)", address);
+						else
+							Kernel::Panic("Unknown access violation (PA)", address);
+					}
+					else
+					{
+						unsigned* pageDir = Ps::GetCurrentProcess()->pageDirectory;
+						if (pageDir[address/0x400000] & PRESENT)
+						{
+							unsigned* physicalPTE = (unsigned*)(pageDir[address/0x400000] & 0xFFFFF000);
+							list<PTE*>::iterator entry = ptrfind(Ps::GetCurrentProcess()->pageTables.begin(), Ps::GetCurrentProcess()->pageTables.end(), physicalPTE);
+							if (entry == Ps::GetCurrentProcess()->pageTables.end())
+								Ps::Crash(Ps::GetCurrentProcess(), "Memory tables corrupted (PTE)");
+							unsigned* pte = (unsigned*)((*entry)->virtualAddress);
+							Debug("physPTE", (unsigned)physicalPTE);
+							Debug("physPTE", (unsigned)pte);
+							pte[(address%0x400000)/0x1000] |= (unsigned)MmAllocatePhysicalMemory() | PRESENT;
+							return;
+						}
+						else
+						{
+							if (error & USERMODE)
+							{
+								if (error & WRITE_VIOLATION)
+									Ps::Crash(Ps::GetCurrentProcess(), "Write access violation (D)", address);
+								else
+									Ps::Crash(Ps::GetCurrentProcess(), "Read access violation (D)", address);
+							}
+							else
+							{
+								if (error & WRITE_VIOLATION)
+									Kernel::Panic("Write access violation (D)", address);
+								else
+									Kernel::Panic("Read access violation (D)", address);
+							}
+						}
+					}
+				}
+				else if (error & WRITE_VIOLATION)
+				{
+					if (error & USERMODE)
+						Ps::Crash(Ps::GetCurrentProcess(), "Write access violation", address);
+					else
+						Kernel::Panic("Write access violation", address);
+				}
+				else
+				{
+					if (error & USERMODE)
+						Ps::Crash(Ps::GetCurrentProcess(), "Unknown access violation", address);
+					else
+						Kernel::Panic("Unknown access violation", address);
+				}
+			}
+		}
+		Ps::Crash(Ps::GetCurrentProcess(), "Memory tables corrupted (range)", address);
 	}
 }
+
 
 /**
  * Initializes the system page directory. Sets all entries to "not present"
@@ -82,117 +190,129 @@ void Kernel::Memory::InitializePageTables()
 	__asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");
 }
 
-/**
- * Allocates a large 4MB virtual page, backed by a large physical page. This is
- * used for kernel memory allocations.
- *
- * Parameters:
- *	pages - number of pages to allocate
- *	rw - access control; specifies whether the page is read-only or read/write
- *
- * Returns a pointer to the beginning of the virtual memory block. Returns 0 if
- * the memory could not be allocated.
- *
- * TODO: Allocations > 1 page
- */
-unsigned* Kernel::Memory::AllocateLargeVirtualPage(int pages, Access rw, unsigned physicalBase)
+void* Kernel::MmAllocateVirtualKernelMemory(unsigned size, VirtualMemoryFlags flags, void* preferredBase, void* physicalBacking)
 {
-	unsigned* ptr = (unsigned*)0xC0110000;
-	for (int i=769; i<1024; i++)
-	{
-		if ((ptr[i] & 1) == 0)
-		{
-			if (physicalBase)
-				ptr[i] = physicalBase | rw | 0x185;
-			else
-			{
-				ptr[i] = (unsigned)AllocateLargePhysicalPage();
-				ptr[i] |= rw | 0x181;
-			}
-			if (Ps::GetCurrentProcess() && !Ps::GetCurrentProcess()->IsSystem())
-			{
-				unsigned* pd = Ps::GetCurrentProcess()->pageDirectory;
-				pd[i] = ptr[i];
-			}
-			ptr = (unsigned*)(4194304*i);
-			for (int z=0; z<0x100000; z++)
-				ptr[z] = 0;
-            return (unsigned*)(4194304*i);
-		}
-	}
-	return 0;
-}
-
-/**
- * Allocates a 4KB virtual page, backed by a physical page. This is used for
- * usermode memory allocations.
- *
- * Parameters:
- *	pages - number of pages to allocate
- *	rw - access control; specifies whether the page is read-only or read/write
- *
- * Returns a pointer to the beginning of the virtual memory block. Returns 0 if
- * the memory could not be allocated.
- */
-unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBase, Access rw)
-{
-	if (!oldSize)
-		return (unsigned*)0;
-	bool found = false;
-	unsigned* pageDir = Ps::GetCurrentProcess()->pageDirectory;
-	MemoryRange* mem;
-	unsigned* pte;
-	unsigned size = oldSize + (4096 - oldSize % 4096);
-	unsigned base = oldBase - (oldBase % 4096);
-	if (oldBase && !base)
+	if (!size)
 		return 0;
-	if (oldBase && (oldBase + oldSize) > (base + size))
-		size += 4096;
-
-	Ps::GetCurrentProcess()->memoryLock->Wait();
-	list<MemoryRange*>::iterator memitr;
-	if (base)
+	unsigned base = (unsigned)preferredBase;
+	unsigned physical = (unsigned)physicalBacking & 0xFFC00000;
+	if (flags & SMALL_PAGES)
 	{
-		for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
-		{
-			mem = *memitr;
-			if (mem->type == 0 && (mem->start <= base) && (mem->end >= (base + size)))
-			{
-				found = true;
-				break;
-			}
-		}
+		size = RtlAlign(size, 0x1000);
+		base = RtlAlign(size, 0x1000);
 	}
 	else
 	{
-		for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
+		size = RtlAlign(size, 0x400000);
+		base = RtlAlign(size, 0x400000);
+	}
+	
+	if (base < 0xC0000000)
+		base = 0xC0000000;
+	unsigned* processPageDir = mmKernelPageDir;
+	if (Ps::GetCurrentProcess() && !Ps::GetCurrentProcess()->IsSystem())
+		processPageDir = Ps::GetCurrentProcess()->pageDirectory;
+	
+	if ((flags & SMALL_PAGES) == 0)
+	{
+		for (unsigned i=base/0x400000; i<1024; i++)
 		{
-			mem = *memitr;
-			if (mem->type == 0 && (mem->end - mem->start) >= size)
+			if ((mmKernelPageDir[i] & PRESENT) == 0)
 			{
-				base = mem->start;
-				found = true;
-				break;
+				unsigned start = i;
+				for (; i < start + size / 0x400000; i++)
+				{
+					if (mmKernelPageDir[i] & PRESENT)
+						break;
+				}
+				if (i != start)
+				{
+					for (i = start; i < start + size / 0x400000; i++)
+					{
+						if (physical)
+						{
+							processPageDir[i] = mmKernelPageDir[i] = physical;
+							physical += 0x400000;
+						}
+						else
+							processPageDir[i] = mmKernelPageDir[i] = (unsigned)MmAllocatePhysicalMemory(0x400000);
+						processPageDir[i] = mmKernelPageDir[i] |= PRESENT | LARGE | GLOBAL;
+
+						if ((flags & READ_ONLY) == 0)
+							processPageDir[i] = mmKernelPageDir[i] |= READ_WRITE;
+						if (flags & ALLOW_USERMODE)
+							processPageDir[i] = mmKernelPageDir[i] |= USERMODE;
+					}
+					return (void*)(start * 0x400000);
+				}
 			}
 		}
 	}
+	//TODO: small pages
+	return 0;
+}
+
+void* Kernel::MmAllocateVirtualUserMemory(unsigned size, VirtualMemoryFlags flags, void* preferredBase, void* physicalBacking, Process* process)
+{
+	Debug("size", size);
+	if (!size)
+		return 0;
+	unsigned base = (unsigned)preferredBase;
+	Debug("base", base);
+	unsigned physical = (unsigned)physicalBacking & 0xFFFFF000;
+	MemoryRange* mem;
+	if (flags & LARGE_PAGES)
+	{
+		size = RtlAlign(size, 0x400000);
+		base = base / 0x400000 * 0x400000;
+	}
+	else
+	{
+		size = RtlAlign(size, 0x1000);
+		base = base / 0x1000 * 0x1000;
+	}
+	if (!process)
+		process = Ps::GetCurrentProcess();
+	unsigned* pageDir = process->pageDirectory;
+
+	bool found = false;
+	Ps::GetCurrentProcess()->memoryLock->Wait();
+	//TODO: large pages
+	
+	list<MemoryRange*>::iterator memitr;
+	for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
+	{
+		mem = *memitr;
+		if ((mem->flags & USED) == 0 && (mem->start <= base) && (mem->end >= (base + size)))
+		{
+			found = true;
+			break;
+		}
+		else if ((mem->flags & USED) == 0 && (mem->start >= base) && ((mem->end - mem->start) >= size))
+		{
+			found = true;
+			base = mem->start;
+			break;
+		}
+	}
+
 	if (!found)
 	{
 		Ps::GetCurrentProcess()->memoryLock->Release();
 		return 0;
 	}
 
+	unsigned* pte;
 	for (unsigned i=0; i<size; i+=4096)
 	{
-		if ((pageDir[(base + i)/0x400000] & 1) == 0)
+		if ((pageDir[(base + i)/0x400000] & PRESENT) == 0)			//If pagedir entry is null
 		{
-			unsigned pageTable = (unsigned)Memory::Allocate(4096, true);
-			pageDir[(base + i)/0x400000] = (unsigned)VirtualToPhysical((void*)pageTable);
-			pageDir[(base + i)/0x400000] |= 7;
-			Ps::GetCurrentProcess()->pageTables.push_back(new PTE((void*)pageTable, VirtualToPhysical((void*)pageTable)));
-
+			void* pageTable = Memory::Allocate(4096, true);			//Allocate a new page table
+			pageDir[(base + i)/0x400000] = (unsigned)VirtualToPhysical(pageTable);
+			pageDir[(base + i)/0x400000] |= PRESENT | USERMODE | READ_WRITE;
+			process->pageTables.push_back(new PTE((void*)pageTable, VirtualToPhysical((void*)pageTable)));
 			pte = (unsigned*)pageTable;
-			for (int x=0; x<1024; x++)
+			for (int x=0; x<1024; x++)								//Clear the page table entries
 				pte[x] = 0;
 		}
 		else
@@ -200,29 +320,56 @@ unsigned* Kernel::Memory::AllocateVirtualMemory(unsigned oldSize, unsigned oldBa
 			unsigned* physicalPTE = (unsigned*)(pageDir[(base + i)/0x400000] & 0xFFFFF000);
 			list<PTE*>::iterator entry = ptrfind(Ps::GetCurrentProcess()->pageTables.begin(), Ps::GetCurrentProcess()->pageTables.end(), physicalPTE);
 			if (entry == Ps::GetCurrentProcess()->pageTables.end())
-				Ps::Crash(Ps::GetCurrentProcess(), "Page table mismatch");
-
+				Ps::Crash(Ps::GetCurrentProcess(), "Memory tables corrupted");
 			pte = (unsigned*)((*entry)->virtualAddress);
 		}
-
-		pte[((base+i)%0x400000)/0x1000] = (unsigned)AllocatePhysicalPage();
-		pte[((base+i)%0x400000)/0x1000] |= rw | 5;
-	}
-		
-	Ps::GetCurrentProcess()->memoryMap.erase(memitr);
-	if (mem->start < base)
-		Ps::GetCurrentProcess()->memoryMap.push_back(new MemoryRange(0, mem->start, base));
-	Ps::GetCurrentProcess()->memoryMap.push_back(new MemoryRange(1, base, base + size));
-	if (mem->end > base + size)
-		Ps::GetCurrentProcess()->memoryMap.push_back(new MemoryRange(0, base + size, mem->end));
-
-	__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
 	
-	for (unsigned* zero = (unsigned*)base; (unsigned)zero < base + size; zero++)
-		*zero = 0;
+		if (true)//(flags & IMMEDIATE_ALLOCATION) || physical)
+		{
+			if (physical)
+			{
+				pte[((base+i)%0x400000)/0x1000] = physical | PRESENT | USERMODE;
+				physical += 4096;
+			}
+			else
+				pte[((base+i)%0x400000)/0x1000] = (unsigned)MmAllocatePhysicalMemory() | PRESENT | USERMODE;
+			flags = (VirtualMemoryFlags)(flags | ALLOCATED);
+		}
+		else
+			pte[((base+i)%0x400000)/0x1000] = USERMODE;
+		if ((flags & READ_ONLY) == 0)
+			pte[((base+i)%0x400000)/0x1000] |= READ_WRITE;
+	}
+
+	process->memoryMap.erase(memitr);
+	if (mem->start < base)
+		process->memoryMap.push_back(new MemoryRange(NONE, mem->start, base));
+	process->memoryMap.push_back(new MemoryRange((VirtualMemoryFlags)(flags | USED), base, base + size));
+	if (mem->end > base + size)
+		process->memoryMap.push_back(new MemoryRange(NONE, base + size, mem->end));
+	//TODO: keep regions in order and consolidate contiguous regions
+
+	if (Ps::GetCurrentProcess() == process)
+	{
+		__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
+		for (unsigned* zero = (unsigned*)base; (unsigned)zero < base + size; zero++)
+			*zero = 0;
+	}
+	//TODO: Zero memory if current process != process
+	
 	Ps::GetCurrentProcess()->memoryInUse += size;
 	Ps::GetCurrentProcess()->memoryLock->Release();
-	return (unsigned*)base;
+	Debug("actual size", size);
+	Debug("actual base", base);
+	return (void*)base;
+}
+
+void* Kernel::MmAllocateVirtualMemory(unsigned size, VirtualMemoryFlags flags, void* preferredBase, void* physicalBacking, unsigned processId)
+{
+	Process* p = 0;
+	if (!(processId && (p = (Process*)Ob::GetObjectFromHandle(processId)) && p->type == PROCESS))
+		p = 0;
+	return MmAllocateVirtualUserMemory(size, flags, preferredBase, physicalBacking, p);
 }
 
 void* Kernel::Memory::VirtualToPhysical(void* address)
@@ -284,9 +431,9 @@ void Kernel::Memory::FillBuffer(void* src, unsigned char c, unsigned size)
 		b[i] = c;
 }
 
-MemoryRange::MemoryRange(int type, unsigned start, unsigned end)
+MemoryRange::MemoryRange(VirtualMemoryFlags flags, unsigned start, unsigned end)
 {
-	this->type = type;
+	this->flags = flags;
 	this->start = start;
 	this->end = end;
 }

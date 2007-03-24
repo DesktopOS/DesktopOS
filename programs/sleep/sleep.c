@@ -22,8 +22,6 @@
 /*	Copyright (c) 1984, 1986, 1987, 1988, 1989 AT&T	*/
 /*	  All Rights Reserved  	*/
 
-
-#ident	"@(#)sleep.c	1.16	05/06/08 SMI"	/* SVr4.0 1.3	*/
 /*
 **	sleep -- suspend execution for an interval
 **
@@ -73,7 +71,7 @@ main(int argc, char **argv)
 
 	signal(SIGALRM, catch_sig);
 	s = argv[1];
-	while (c = *s++) {
+	while ((c = *s++)) {
 		if (c < '0' || c > '9') {
 			(void) fprintf(stderr,
 				gettext("sleep: bad character in argument\n"));

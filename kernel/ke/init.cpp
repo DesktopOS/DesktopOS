@@ -22,8 +22,8 @@ unsigned keUptime;
 
 void Kernel::SystemInit()
 {
-	//if (keMultiboot->mods_count < 3)
-	//	Panic("Some drivers required for Desktop to start have not loaded");
+	if (keMultiboot->mods_count < 3)
+		Panic("Some drivers required for Desktop to start have not loaded");
 
 	MultibootModule* mod = (MultibootModule*)(keMultiboot->mods_addr + 0xc0000000);
 	psKernel = (unsigned char*)(mod->start + 0xc0000000);

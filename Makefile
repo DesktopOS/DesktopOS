@@ -7,7 +7,7 @@ disk_programs := $(volume)/Desktop/Utilities
 store := $(CURDIR)/floppy
 store_system := $(store)/Desktop/System
 store_drivers := $(store)/Desktop/Drivers
-store_drivers := $(store)/Desktop/Libraries
+store_library := $(store)/Desktop/Libraries
 store_programs := $(store)/Desktop/Utilities
 standard_flags := -nostdlib -nostdinc -fno-exceptions -Wall -march=pentium-mmx -mtune=i686
 optimizations := -O2

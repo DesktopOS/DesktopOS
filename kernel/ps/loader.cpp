@@ -118,7 +118,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 					elfInfo->got = (unsigned*)(dyn->ptr + base);
 					if (!psCurrentProcess->elfInfo->resolve)
 					{
-						psCurrentProcess->elfInfo->resolve = Memory::AllocateVirtualMemory(4096);
+						psCurrentProcess->elfInfo->resolve = MmAllocateVirtualUserMemory();
 						Memory::Copy((void*)user_resolve_symbol, psCurrentProcess->elfInfo->resolve, 4096);
 					}
 					*(elfInfo->got+1) = elfInfo->number;
@@ -212,7 +212,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 		{
 			if (type == PROGRAM)
 			{
-				load = Memory::AllocateVirtualMemory(seg->mem_size, seg->virt_adr);
+				load = MmAllocateVirtualUserMemory(seg->mem_size, NONE, (void*)seg->virt_adr);
 				if (!load)
 				{
 					delete[] loadPath;
@@ -226,7 +226,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 			{
 				if (base)
 				{
-					if (!Memory::AllocateVirtualMemory(seg->mem_size, seg->virt_adr + base))
+					if (!MmAllocateVirtualUserMemory(seg->mem_size, NONE, (void*)(seg->virt_adr + base)))
 					{
 						delete[] loadPath;
 						if (type != PROGRAM)
@@ -236,7 +236,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 				}
 				else
 				{
-					base = (unsigned)Memory::AllocateVirtualMemory(seg->mem_size);
+					base = (unsigned)MmAllocateVirtualUserMemory(seg->mem_size);
 					if (!base)
 					{
 						delete[] loadPath;
@@ -254,6 +254,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	delete[] loadPath;
 	if (type != PROGRAM)
 		delete[] img;
+	Debug(name);
 	return OK;
 }
 

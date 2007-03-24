@@ -13,7 +13,6 @@
 #include <ex.h>
 #include <rtl.h>
 #include <ob.h>
-#include <mm.h>
 #include <list>
 
 extern "C" void user_resolve_symbol();
@@ -22,6 +21,15 @@ extern "C" unsigned ScheduleThread(unsigned);
 
 namespace Kernel
 {
+	class MemoryRange
+	{
+	public:
+		MemoryRange(VirtualMemoryFlags flags, unsigned start, unsigned end);
+		VirtualMemoryFlags flags;
+		unsigned start;
+		unsigned end;
+	};
+	
 	namespace Ps
 	{
 		enum State

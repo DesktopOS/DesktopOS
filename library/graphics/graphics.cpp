@@ -12,7 +12,7 @@ using namespace Desktop;
 
 Device* fbdev;
 unsigned* fb;
-unsigned width, height;
+int width, height;
 
 Status Desktop::DrawPixel(int x, int y, int color)
 {

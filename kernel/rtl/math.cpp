@@ -17,3 +17,11 @@ unsigned Kernel::Runtime::Power(unsigned base, unsigned exp)
 		ret *= base;
 	return ret;
 }
+
+unsigned Kernel::RtlAlign(unsigned number, unsigned bound)
+{
+	if (number % bound)
+		return number + (bound - (number % bound));
+	else
+		return number;
+}

@@ -348,7 +348,7 @@ Status VmwSetVideoMode(ULONG Width, ULONG Height)
 
 	  fbWidth = Width;
 	  fbHeight = Height;
-	  fbBase = AllocateLargeVirtualPage(1, ReadWrite, (unsigned)VmwFramebuffer);
+	  fbBase = MmAllocateVirtualKernelMemory(0x400000, ALLOW_USERMODE, 0xC0000000, VmwFramebuffer);
 
       return OK;
    }

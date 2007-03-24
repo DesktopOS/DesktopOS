@@ -48,6 +48,18 @@ namespace Kernel
 		BOOLEAN = 4
 	};
 
+	enum VirtualMemoryFlags
+	{
+		NONE = 0,
+		READ_ONLY = 1,
+		ALLOW_USERMODE = 2,
+		SMALL_PAGES = 4,
+		LARGE_PAGES = 8,
+		IMMEDIATE_ALLOCATION = 16,
+		USED = 32,
+		ALLOCATED = 64
+	};
+
 	enum SysCall
 	{
 		DEBUG = 0,

@@ -88,13 +88,15 @@ Object* Desktop::Open(const char* path, bool wait)
 	}
 }
 
-unsigned* Desktop::AllocateVirtualMemory(unsigned size, unsigned base, Access rw)
+void* Desktop::AllocateVirtualMemory(unsigned size, VirtualMemoryFlags flags, void* preferredBase, void* physicalBacking, Process* process)
 {
 	param[0] = size;
-	param[1] = base;
-	param[2] = rw;
+	param[1] = flags;
+	param[2] = (unsigned)preferredBase;
+	param[3] = (unsigned)physicalBacking;
+	param[4] = (process ? process->handle : 0);
 	SYSCALL(MM_ALLOCATE_VIRTUAL_MEMORY);
-	return (unsigned*)retval;
+	return (void*)retval;
 }
 
 void* operator new(size_t size)

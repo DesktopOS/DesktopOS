@@ -16,10 +16,10 @@ using namespace Desktop;
 
 extern Device* fbdev;
 extern unsigned* fb;
-extern unsigned width, height;
+extern int width, height;
 
 
-Status Desktop::DrawBitmap(const char* bitmap, int size, int x, int y)
+Status Desktop::DrawBitmap(const char* bitmap, unsigned size, int x, int y)
 {
 	if (size < 58)
 		return INVALID_IMAGE;
@@ -31,9 +31,9 @@ Status Desktop::DrawBitmap(const char* bitmap, int size, int x, int y)
 	if (s > size)
 		return INVALID_IMAGE;
 
-	unsigned w = EndianFlip(bitmap + 18);
-	unsigned h = EndianFlip(bitmap + 22);
-	unsigned depth = EndianFlip16(bitmap + 28);
+	int w = EndianFlip(bitmap + 18);
+	int h = EndianFlip(bitmap + 22);
+	int depth = EndianFlip16(bitmap + 28);
 
 	if (((x + w) > width) || ((y + h) > height))
 		return OUT_OF_RANGE;		

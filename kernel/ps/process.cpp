@@ -17,8 +17,6 @@ using namespace Kernel::Ps;
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
 extern unsigned obNextId;
-extern unsigned* mmFreePages[1024];
-extern unsigned mmNumFreePages;
 
 Process::Process(const char* path, char** args, bool wait, Priority priority)
 : Object()
@@ -63,7 +61,7 @@ Process::Process(const char* path, char** args, bool wait, Priority priority)
 	RtlCopyString(image, path, 1024);
 	RtlCopyString(name, "/System/Processes/", 1024);
 	
-	memoryMap.push_front(new MemoryRange(0, 0x1000, 0xBFFFFFFF));
+	memoryMap.push_front(new MemoryRange(NONE, 0x1000, 0xBFFFFFFF));
 	Object* dir = Ob::Open("/System/Processes/System", false);
 	if (!dir)
 	{
@@ -230,9 +228,6 @@ Status Process::Terminate()
 	list<PTE*>::iterator pte;
 	for (pte = pageTables.begin(); pte != pageTables.end(); ++pte)
 	{
-		if (mmNumFreePages > 1023)
-			break;
-		mmFreePages[mmNumFreePages++] = (unsigned*)((*pte)->physicalAddress);
 	}
 
 	if (GetCurrentProcess() == this)

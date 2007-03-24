@@ -122,7 +122,7 @@ int Ps::GetArguments(unsigned handle, char* args[])
 		char** arg = 0;
 		int num = p->GetArguments(arg);
 		arg = p->args;
-		char* buf = (char*)Memory::AllocateVirtualMemory();
+		char* buf = (char*)MmAllocateVirtualUserMemory();
 
 		int x = 0;
 		int i = 0;

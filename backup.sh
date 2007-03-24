@@ -1,7 +1,7 @@
 #!/bin/sh
 
 cd /Users/andrew/DesktopOS
-if [ `md5 < DesktopOS.img` != `md5 < DesktopOS.img.old` ]
+if [ `/sbin/md5 < DesktopOS.img` != `/sbin/md5 < DesktopOS.img.old` ]
 then
 	cd /Users/andrew/DesktopOS\ Backups
 	mkdir `date +%Y`

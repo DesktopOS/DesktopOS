@@ -10,7 +10,7 @@
 #include <kernel.h>
 using namespace Kernel;
 
-extern int mmPhysicalMemory;
+extern unsigned mmPhysicalMemory;
 extern Process* psCurrentProcess;
 extern Multiboot* keMultiboot;
 
@@ -42,9 +42,8 @@ int main(Multiboot* info)
 	mmPhysicalMemory += 4;
 	if (mmPhysicalMemory < 12)
 		Panic("Desktop requires at least 12MB of memory.");
-	Memory::InitializeFreePages();
+	MiInitializeFreePages();
 	Memory::InitializePageTables();
-
 	KiDetectCPU();
 
 	// Set up the object manager, and create a few initial directories.

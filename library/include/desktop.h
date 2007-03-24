@@ -195,7 +195,7 @@ namespace Desktop
 	extern "C"
 	{
 		void* Allocate(unsigned size);
-		unsigned* AllocateVirtualMemory(unsigned size = 0, unsigned base = 0, Desktop::Access rw = ReadWrite);
+		void* AllocateVirtualMemory(unsigned size = 0x1000, VirtualMemoryFlags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
 		Status ChangeDirectory(char* path);
 		bool CompareString(char* str1, char* str2);
 		bool ConcatenateString(char* dest, const char* src, unsigned size);

@@ -27,8 +27,6 @@
 /*	Copyright (c) 1984, 1986, 1987, 1988, 1989 AT&T	*/
 /*	  All Rights Reserved  	*/
 
-
-#pragma ident	"@(#)pwd.c	1.11	05/06/08 SMI"	/* SVr4.0 1.14	*/
 /*
  *	Print working (current) directory
  */
@@ -61,4 +59,5 @@ main()
 	(void) fprintf(stderr,
 		gettext("pwd: cannot determine current directory!\n"));
 	exit(2);
+	return 2;
 }

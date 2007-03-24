@@ -102,10 +102,11 @@ void Ps::StartUserThread()
 	if (!psCurrentProcess->elfInfo && (LoadLibrary("", PROGRAM) == INVALID_IMAGE))
 		EndThread();
 
-	psCurrentThread->stack = (unsigned)Memory::AllocateVirtualMemory(8192) + 8192;
+	psCurrentThread->stack = (unsigned)MmAllocateVirtualUserMemory(8192) + 8192;
 	if (psCurrentThread->stack == 8192)
 		EndThread();
 	tss->esp0 = psCurrentThread->kernelStack;
+	Debug("stack", psCurrentThread->stack);
 	if (psCurrentThread->userAddress)
 	{
 		unsigned* ptr = (unsigned*)(psCurrentThread->stack - 4);

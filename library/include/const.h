@@ -39,6 +39,17 @@ namespace Desktop
 		NO_WAITS = -2
 	};
 	
+	enum VirtualMemoryFlags
+	{
+		NONE = 0,
+		READ_ONLY = 1,
+		ALLOW_USERMODE = 2,
+		SMALL_PAGES = 4,
+		LARGE_PAGES = 8,
+		IMMEDIATE_ALLOCATION = 16,
+		PRESENT = 32
+	};
+	
 	enum AttributeType
 	{
 		ATTR_NOT_FOUND = 0,

@@ -12,6 +12,7 @@
 
 #include <const.h>
 #include <rtl.h>
+#include <ps.h>
 
 typedef unsigned long size_t;
 typedef unsigned off_t;
@@ -26,17 +27,17 @@ void* sbrk(int addr);
 
 namespace Kernel
 {
-	class MemoryRange
+	extern "C"
 	{
-	public:
-		MemoryRange(int type, unsigned start, unsigned end);
-		int type;
-		unsigned start;
-		unsigned end;
-	};
-
-	void* MmAllocateLowMemory(int size = 512);
-
+		void* MmAllocateVirtualKernelMemory(unsigned size = 0x400000, VirtualMemoryFlags flags = NONE, void* preferredBase = (void*)0xC0000000, void* physicalBacking = 0);
+		void* MmAllocateVirtualMemory(unsigned size = 0x1000, VirtualMemoryFlags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, unsigned processId = 0);
+		void* MmAllocateVirtualUserMemory(unsigned size = 0x1000, VirtualMemoryFlags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
+		void MiInitializeFreePages();
+		void* MmAllocatePhysicalMemory(unsigned size = 4096);
+		void* MmAllocateLowMemory(int size = 512);
+		int MmFreePhysicalMemory(void* address, unsigned size);
+	}
+		
 	namespace Memory
 	{
 		extern "C" unsigned long read_cr0();
@@ -63,12 +64,7 @@ namespace Kernel
 
 		extern "C"
 		{
-			void InitializeFreePages();
 			void InitializePageTables();
-			unsigned* AllocatePhysicalPage(int pages = 1);
-			unsigned* AllocateLargePhysicalPage(int pages = 1);
-			unsigned* AllocateLargeVirtualPage(int pages = 1, Access rw = ReadWrite, unsigned physicalBase = 0);
-			unsigned* AllocateVirtualMemory(unsigned size = 4096, unsigned base = 0, Access rw = ReadWrite);
 			void* Allocate(unsigned long size, bool align = false);
 			void Free(void*);
 			void Copy(const void* src, void* dest, unsigned size);

@@ -33,7 +33,7 @@ void* sbrk(int addr)
 		return (void*)sbrk_top;
 	else
 	{
-		sbrk_top = (unsigned)AllocateLargeVirtualPage(1, ReadWrite) + 0x400000;
+		sbrk_top = (unsigned)MmAllocateVirtualKernelMemory(0x400000) + 0x400000;
 		return (void*)(sbrk_top - 0x400000);
 	}
 }
