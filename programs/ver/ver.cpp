@@ -23,5 +23,5 @@ int main()
 		puts(" Alpha");
 	else if (ver.betaStatus < VERSION_FINAL)
 		puts(" Beta");
-	puts("\nCopyright (C)2003-2006 Andrew Harper\n\n");
+	puts("\nCopyright (C)2003-2007 Andrew Harper\n\n");
 }

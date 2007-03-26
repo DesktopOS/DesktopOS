@@ -10,6 +10,8 @@
 #ifndef CONST_H_131F182
 #define CONST_H_131F182
 
+typedef int Flags;
+
 namespace Kernel
 {
 	enum Status
@@ -48,7 +50,7 @@ namespace Kernel
 		BOOLEAN = 4
 	};
 
-	enum VirtualMemoryFlags
+	enum MemoryFlags
 	{
 		NONE = 0,
 		READ_ONLY = 1,
@@ -57,7 +59,9 @@ namespace Kernel
 		LARGE_PAGES = 8,
 		IMMEDIATE_ALLOCATION = 16,
 		USED = 32,
-		ALLOCATED = 64
+		ALLOCATED = 64,
+		COPY_ON_WRITE = 128,
+		SHARED = 256
 	};
 
 	enum SysCall
@@ -122,7 +126,8 @@ namespace Kernel
 		MUTEX_RELEASE = 57,
 		KE_GET_CURRENT_TIME = 58,
 		KE_GET_VERSION = 59,
-		KE_GET_SYSTEM_INFORMATION = 60
+		KE_GET_SYSTEM_INFORMATION = 60,
+		MAPPING_MAP = 61
 	};
 
 	enum AttachPosition
@@ -149,7 +154,8 @@ namespace Kernel
 		DRIVER = 6,
 		LINK = 7,
 		EVENT = 8,
-		MUTEX = 9
+		MUTEX = 9,
+		MAPPING = 10
 	};
 
 	enum Color

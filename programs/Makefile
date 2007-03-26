@@ -27,7 +27,7 @@ endef
 
 .PHONY: all
 
-all: $(store_system)/System\ Loader $(store_system)/Command\ Shell $(standard_dirs) $(unix_dirs) $(store_programs)/test
+all: $(store_system)/System\ Loader $(store_system)/Command\ Shell $(standard_dirs) $(unix_dirs) $(store_programs)/test $(store_programs)/test2
 
 $(store_system)/System\ Loader: System\ Loader/init.o ../library/libDesktop.so
 	$(LINK) $(link_flags) -lDesktop "System Loader/init.o" -o "$(store_system)/System Loader"
@@ -40,6 +40,10 @@ $(store_system)/Command\ Shell: Command\ Shell/cmdshell.o ../library/libDesktop.
 $(store_programs)/test: test/test.o ../library/libDesktop.so ../library/libStandardC.so ../library/libPOSIX.so ../library/libGraphics.so
 	$(LINK) $(link_flags) -lDesktop -lStandardC -lPOSIX -lGraphics test/test.o -o $(store_programs)/test
 	cp $(store_programs)/test $(disk_programs)/test
+	
+$(store_programs)/test2: test2/test2.o ../library/libDesktop.so ../library/libStandardC.so ../library/libPOSIX.so ../library/libGraphics.so
+	$(LINK) $(link_flags) -lDesktop -lStandardC -lPOSIX -lGraphics test2/test2.o -o $(store_programs)/test2
+	cp $(store_programs)/test2 $(disk_programs)/test2
 
 $(eval $(foreach target,$(standard_targets),$(standard_make_target)))
 $(eval $(foreach target,$(unix_targets),$(unix_make_target)))

@@ -10,6 +10,8 @@
 #ifndef CONST_H_131F182
 #define CONST_H_131F182
 
+typedef int Flags;
+
 namespace Desktop
 {
 	enum Status
@@ -39,15 +41,13 @@ namespace Desktop
 		NO_WAITS = -2
 	};
 	
-	enum VirtualMemoryFlags
+	enum MemoryFlags
 	{
 		NONE = 0,
 		READ_ONLY = 1,
-		ALLOW_USERMODE = 2,
-		SMALL_PAGES = 4,
 		LARGE_PAGES = 8,
 		IMMEDIATE_ALLOCATION = 16,
-		PRESENT = 32
+		COPY_ON_WRITE = 128
 	};
 	
 	enum AttributeType
@@ -121,7 +121,8 @@ namespace Desktop
 		MUTEX_RELEASE = 57,
 		KE_GET_CURRENT_TIME = 58,
 		KE_GET_VERSION = 59,
-		KE_GET_SYSTEM_INFORMATION = 60
+		KE_GET_SYSTEM_INFORMATION = 60,
+		MAPPING_MAP = 61
 	};
 
 	enum AttachPosition
@@ -140,7 +141,8 @@ namespace Desktop
 		DRIVER = 6,
 		LINK = 7,
 		EVENT = 8,
-		MUTEX = 9
+		MUTEX = 9,
+		MAPPING = 10
 	};
 
 	enum Color

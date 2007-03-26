@@ -164,6 +164,14 @@ namespace Desktop
 		Status Terminate();
 	};
 
+	class Mapping : public Object
+	{
+	public:
+		Mapping(unsigned);
+		Mapping(const char* name=0, Object* file=0, unsigned size=4096, Flags flags=0);
+		void* Map(void* base=0, Process* process=0);
+	};
+
 	class Thread : public Object
 	{
 	public:
@@ -195,7 +203,7 @@ namespace Desktop
 	extern "C"
 	{
 		void* Allocate(unsigned size);
-		void* AllocateVirtualMemory(unsigned size = 0x1000, VirtualMemoryFlags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
+		void* AllocateVirtualMemory(unsigned size = 0x1000, Flags flags = 0, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
 		Status ChangeDirectory(char* path);
 		bool CompareString(char* str1, char* str2);
 		bool ConcatenateString(char* dest, const char* src, unsigned size);

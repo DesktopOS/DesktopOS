@@ -83,12 +83,14 @@ Object* Desktop::Open(const char* path, bool wait)
 		return new Process(handle);
 	case MUTEX:
 		return new Mutex(handle);
+	case MAPPING:
+		return new Mapping(handle);
 	default:
 		return new Object(handle);
 	}
 }
 
-void* Desktop::AllocateVirtualMemory(unsigned size, VirtualMemoryFlags flags, void* preferredBase, void* physicalBacking, Process* process)
+void* Desktop::AllocateVirtualMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking, Process* process)
 {
 	param[0] = size;
 	param[1] = flags;

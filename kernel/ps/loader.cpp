@@ -254,7 +254,6 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 	delete[] loadPath;
 	if (type != PROGRAM)
 		delete[] img;
-	Debug(name);
 	return OK;
 }
 

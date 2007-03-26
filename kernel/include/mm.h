@@ -27,15 +27,28 @@ void* sbrk(int addr);
 
 namespace Kernel
 {
+	class Mapping : public Object
+	{
+	public:
+		Mapping(const char* name = 0, Object* file = 0, unsigned size = 4096, Flags flags = NONE);
+		void* Map(void* base=0, Process* process=0);
+		
+		Object* file;
+		Flags flags;
+		void* base;
+		Process* originalProcess;
+	};
+
 	extern "C"
 	{
-		void* MmAllocateVirtualKernelMemory(unsigned size = 0x400000, VirtualMemoryFlags flags = NONE, void* preferredBase = (void*)0xC0000000, void* physicalBacking = 0);
-		void* MmAllocateVirtualMemory(unsigned size = 0x1000, VirtualMemoryFlags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, unsigned processId = 0);
-		void* MmAllocateVirtualUserMemory(unsigned size = 0x1000, VirtualMemoryFlags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
+		void* MmAllocateVirtualKernelMemory(unsigned size = 0x400000, Flags flags = NONE, void* preferredBase = (void*)0xC0000000, void* physicalBacking = 0);
+		void* MmAllocateVirtualMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, unsigned processId = 0);
+		void* MmAllocateVirtualUserMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
 		void MiInitializeFreePages();
 		void* MmAllocatePhysicalMemory(unsigned size = 4096);
 		void* MmAllocateLowMemory(int size = 512);
 		int MmFreePhysicalMemory(void* address, unsigned size);
+		void* MmMapByHandle(unsigned handle, void* base, unsigned process);
 	}
 		
 	namespace Memory

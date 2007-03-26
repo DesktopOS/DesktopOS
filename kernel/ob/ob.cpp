@@ -440,6 +440,14 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 	case MUTEX:
 		h = new ObjectHandle(new Mutex((char*)param1, param2));
 		break;
+	case MAPPING:
+		{
+			Object* o = (Object*)Ob::GetObjectFromHandle(param2);
+			if (!o)
+				o = 0;
+			h = new ObjectHandle(new Mapping((const char*)param1, o, param3, param4));
+			break;
+		}
 	default:
 		h = new ObjectHandle(new Object((char*)(param1)));
 	}

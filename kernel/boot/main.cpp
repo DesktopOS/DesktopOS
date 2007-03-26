@@ -50,6 +50,8 @@ int main(Multiboot* info)
 	Ob::Initialize();
 	new Object("/System");
 	new Object("/System/Drivers");
+	new Object("/System/Events");
+	new Object("/System/Mappings");
 	new Object("/System/Timers");
 	new Object("/System/Processes");
 	new Object("/System/Devices");

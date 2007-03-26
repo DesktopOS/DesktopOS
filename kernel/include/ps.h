@@ -21,11 +21,14 @@ extern "C" unsigned ScheduleThread(unsigned);
 
 namespace Kernel
 {
+	class Mapping;
+
 	class MemoryRange
 	{
 	public:
-		MemoryRange(VirtualMemoryFlags flags, unsigned start, unsigned end);
-		VirtualMemoryFlags flags;
+		MemoryRange(Flags flags, unsigned start, unsigned end, Mapping* map=0);
+		Flags flags;
+		Mapping* map;
 		unsigned start;
 		unsigned end;
 	};
@@ -227,6 +230,7 @@ namespace Kernel
 		unsigned* pageDirectory;
 		unsigned* physPagedir;
 		std::list<PTE*> pageTables;
+		//std::list<Mapping*> origMappings;
 		Ps::Priority priority;
 		char* rel;
 		unsigned relTotalSize;

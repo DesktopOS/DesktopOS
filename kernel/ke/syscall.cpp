@@ -73,7 +73,8 @@ void* keSyscall[] = {
 		(void*)ExReleaseMutex,
 		(void*)KeGetCurrentTime,
 		(void*)KeGetVersion,
-		(void*)KeGetSystemInformation					// 60
+		(void*)KeGetSystemInformation,					// 60
+		(void*)MmMapByHandle
 };
 
 unsigned SystemCall(int call, unsigned* param)

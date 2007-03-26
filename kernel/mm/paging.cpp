@@ -80,9 +80,9 @@ void PageFault(unsigned error, unsigned address)
 		else															//Kernel-mode violation
 		{
 			if (error & WRITE_VIOLATION)
-				Kernel::Panic("6Write access violation (KW)", address);
+				Kernel::Panic("Write access violation (KW)", address);
 			else
-				Kernel::Panic("7Unknown access violation (K)", address);
+				Kernel::Panic("Unknown access violation (K)", address);
 		}
 	}
 	else																//User-mode memory range
@@ -130,8 +130,6 @@ void PageFault(unsigned error, unsigned address)
 							if (entry == Ps::GetCurrentProcess()->pageTables.end())
 								Ps::Crash(Ps::GetCurrentProcess(), "Memory tables corrupted (PTE)");
 							unsigned* pte = (unsigned*)((*entry)->virtualAddress);
-							Debug("physPTE", (unsigned)physicalPTE);
-							Debug("physPTE", (unsigned)pte);
 							pte[(address%0x400000)/0x1000] |= (unsigned)MmAllocatePhysicalMemory() | PRESENT;
 							return;
 						}
@@ -190,7 +188,7 @@ void Kernel::Memory::InitializePageTables()
 	__asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");
 }
 
-void* Kernel::MmAllocateVirtualKernelMemory(unsigned size, VirtualMemoryFlags flags, void* preferredBase, void* physicalBacking)
+void* Kernel::MmAllocateVirtualKernelMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking)
 {
 	if (!size)
 		return 0;
@@ -199,12 +197,12 @@ void* Kernel::MmAllocateVirtualKernelMemory(unsigned size, VirtualMemoryFlags fl
 	if (flags & SMALL_PAGES)
 	{
 		size = RtlAlign(size, 0x1000);
-		base = RtlAlign(size, 0x1000);
+		base = base / 0x1000 * 0x1000;
 	}
 	else
 	{
 		size = RtlAlign(size, 0x400000);
-		base = RtlAlign(size, 0x400000);
+		base = base / 0x400000 * 0x400000;
 	}
 	
 	if (base < 0xC0000000)
@@ -252,13 +250,12 @@ void* Kernel::MmAllocateVirtualKernelMemory(unsigned size, VirtualMemoryFlags fl
 	return 0;
 }
 
-void* Kernel::MmAllocateVirtualUserMemory(unsigned size, VirtualMemoryFlags flags, void* preferredBase, void* physicalBacking, Process* process)
+void* Kernel::MmAllocateVirtualUserMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking, Process* process)
 {
-	Debug("size", size);
 	if (!size)
 		return 0;
+	flags = flags & (READ_ONLY | LARGE_PAGES | IMMEDIATE_ALLOCATION | COPY_ON_WRITE | SHARED);
 	unsigned base = (unsigned)preferredBase;
-	Debug("base", base);
 	unsigned physical = (unsigned)physicalBacking & 0xFFFFF000;
 	MemoryRange* mem;
 	if (flags & LARGE_PAGES)
@@ -280,21 +277,32 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, VirtualMemoryFlags flag
 	//TODO: large pages
 	
 	list<MemoryRange*>::iterator memitr;
-	for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
+	if (base)
 	{
-		mem = *memitr;
-		if ((mem->flags & USED) == 0 && (mem->start <= base) && (mem->end >= (base + size)))
+		for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
 		{
-			found = true;
-			break;
-		}
-		else if ((mem->flags & USED) == 0 && (mem->start >= base) && ((mem->end - mem->start) >= size))
-		{
-			found = true;
-			base = mem->start;
-			break;
+			mem = *memitr;
+			if ((mem->flags & USED) == 0 && (mem->start <= base) && (mem->end >= (base + size)))
+			{
+				found = true;
+				break;
+			}
 		}
 	}
+	else
+	{
+		for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
+		{
+			mem = *memitr;
+			if ((mem->flags & USED) == 0 && (mem->end - mem->start) >= size)
+			{
+				base = mem->start;
+				found = true;
+				break;
+			}
+		}
+	}
+	//TODO: strict vs. non-strict base
 
 	if (!found)
 	{
@@ -302,6 +310,10 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, VirtualMemoryFlags flag
 		return 0;
 	}
 
+	unsigned* sharedDir = 0;
+	Mapping* map = (Mapping*)physicalBacking;
+	if (flags & SHARED)
+		sharedDir = map->originalProcess->pageDirectory;
 	unsigned* pte;
 	for (unsigned i=0; i<size; i+=4096)
 	{
@@ -324,7 +336,7 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, VirtualMemoryFlags flag
 			pte = (unsigned*)((*entry)->virtualAddress);
 		}
 	
-		if (true)//(flags & IMMEDIATE_ALLOCATION) || physical)
+		if (((flags & SHARED) == 0) && ((flags & IMMEDIATE_ALLOCATION) || physical))
 		{
 			if (physical)
 			{
@@ -333,7 +345,17 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, VirtualMemoryFlags flag
 			}
 			else
 				pte[((base+i)%0x400000)/0x1000] = (unsigned)MmAllocatePhysicalMemory() | PRESENT | USERMODE;
-			flags = (VirtualMemoryFlags)(flags | ALLOCATED);
+			flags |= ALLOCATED;
+		}
+		else if (flags & SHARED)
+		{
+			unsigned* physicalPTE = (unsigned*)(sharedDir[((unsigned)map->base + i)/0x400000] & 0xFFFFF000);
+			list<PTE*>::iterator entry = ptrfind(map->originalProcess->pageTables.begin(), map->originalProcess->pageTables.end(), physicalPTE);
+			if (entry == map->originalProcess->pageTables.end())
+				Ps::Crash(Ps::GetCurrentProcess(), "Memory tables corrupted (Shared PTE)");
+			unsigned* mapPte = (unsigned*)((*entry)->virtualAddress);
+			pte[((base+i)%0x400000)/0x1000] |= (mapPte[(((unsigned)map->base + i)%0x400000)/0x1000] & 0xFFFFF000) | PRESENT | USERMODE;
+			flags |= ALLOCATED;
 		}
 		else
 			pte[((base+i)%0x400000)/0x1000] = USERMODE;
@@ -344,7 +366,10 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, VirtualMemoryFlags flag
 	process->memoryMap.erase(memitr);
 	if (mem->start < base)
 		process->memoryMap.push_back(new MemoryRange(NONE, mem->start, base));
-	process->memoryMap.push_back(new MemoryRange((VirtualMemoryFlags)(flags | USED), base, base + size));
+	if (flags & SHARED)
+		process->memoryMap.push_back(new MemoryRange(flags | USED, base, base + size, (Mapping*)physicalBacking));
+	else
+		process->memoryMap.push_back(new MemoryRange(flags | USED, base, base + size));
 	if (mem->end > base + size)
 		process->memoryMap.push_back(new MemoryRange(NONE, base + size, mem->end));
 	//TODO: keep regions in order and consolidate contiguous regions
@@ -352,19 +377,20 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, VirtualMemoryFlags flag
 	if (Ps::GetCurrentProcess() == process)
 	{
 		__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
-		for (unsigned* zero = (unsigned*)base; (unsigned)zero < base + size; zero++)
-			*zero = 0;
+		if ((flags & SHARED) == 0)
+		{
+			for (unsigned* zero = (unsigned*)base; (unsigned)zero < base + size; zero++)
+				*zero = 0;
+		}
 	}
 	//TODO: Zero memory if current process != process
 	
 	Ps::GetCurrentProcess()->memoryInUse += size;
 	Ps::GetCurrentProcess()->memoryLock->Release();
-	Debug("actual size", size);
-	Debug("actual base", base);
 	return (void*)base;
 }
 
-void* Kernel::MmAllocateVirtualMemory(unsigned size, VirtualMemoryFlags flags, void* preferredBase, void* physicalBacking, unsigned processId)
+void* Kernel::MmAllocateVirtualMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking, unsigned processId)
 {
 	Process* p = 0;
 	if (!(processId && (p = (Process*)Ob::GetObjectFromHandle(processId)) && p->type == PROCESS))
@@ -431,9 +457,10 @@ void Kernel::Memory::FillBuffer(void* src, unsigned char c, unsigned size)
 		b[i] = c;
 }
 
-MemoryRange::MemoryRange(VirtualMemoryFlags flags, unsigned start, unsigned end)
+MemoryRange::MemoryRange(Flags flags, unsigned start, unsigned end, Mapping* map)
 {
 	this->flags = flags;
 	this->start = start;
 	this->end = end;
+	this->map = map;
 }

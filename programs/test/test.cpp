@@ -7,26 +7,18 @@
 * Desktop Core Application
 ****************************************/
 
-#include <graphics.h>
+#include <desktop.h>
+#include <stdio.h>
+#include <stdlib.h>
 using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
-	SetGraphicsMode(800, 600);
-	//unsigned* frame = GetFramebuffer();
-	FillRectangle(0, 0, 800, 600, 0x3a6ea5);
-	DrawRectangle(100, 100, 700, 500, 0x808080, 0xd4d0c8);
-	DrawRectangle(101, 101, 699, 130, 0x0a246a, 0x0a246a);
-
-	
-	Object* img = Open("/Boot Disk/tulips.bmp");
-	int size = img->GetSize();
-	char* buf = new char[size];
-	img->Read(buf, size);
-	DrawBitmap(buf, size, 200, 150);
-
-	//Copy(buf, frame, 320000);
-	
-	//Object* fb = Open("/System/Devices/Framebuffer");
-	//fb->Write(buf, 160000, 320000);
+	Mapping* map = (Mapping*)Open("/System/Mappings/TestMap");
+	void* region = map->Map();
+	for (int i=0; i<10; i++)
+	{
+		Sleep (1000);
+		puts((char*)region);
+	}
 }
