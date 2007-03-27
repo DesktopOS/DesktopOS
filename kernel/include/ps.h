@@ -230,7 +230,7 @@ namespace Kernel
 		unsigned* pageDirectory;
 		unsigned* physPagedir;
 		std::list<PTE*> pageTables;
-		//std::list<Mapping*> origMappings;
+		std::list<Mapping*> mappings;
 		Ps::Priority priority;
 		char* rel;
 		unsigned relTotalSize;

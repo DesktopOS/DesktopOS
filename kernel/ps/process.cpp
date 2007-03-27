@@ -224,6 +224,13 @@ Status Process::Terminate()
 		(*itr)->object->Close();
 		delete *itr;
 	}
+
+	list<Mapping*>::iterator mapping;
+	for (mapping = mappings.begin(); mapping != mappings.end(); ++mapping)
+	{
+		Mapping* map = *mapping;
+		mappings.erase(*mapping);
+	}
 	
 	list<PTE*>::iterator pte;
 	for (pte = pageTables.begin(); pte != pageTables.end(); ++pte)
