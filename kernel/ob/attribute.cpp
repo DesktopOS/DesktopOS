@@ -26,7 +26,7 @@ Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
 	else if (type == DATA)
 	{
 		this->data = new char[size];
-		Memory::Copy(data, this->data, size);
+		memcpy(this->data, data, size);
 		this->size = size;
 	}
 	else

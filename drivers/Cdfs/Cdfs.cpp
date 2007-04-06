@@ -102,7 +102,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 						if (idx == length)
 						{
 							char* name = new char[buf[x + 32] + 2];
-							Memory::Copy(buf + x + 33, name, buf[x + 32]);
+							memcpy(name, buf + x + 33, buf[x + 32]);
 							name[buf[x+32]] = 0;
 							StripIsoVersion(name);
 							Object* file = new Object();
@@ -160,7 +160,7 @@ outOfLoop:
 					{
 						if (buf[x] != 0)
 						{
-							Memory::Copy(buf + x + 33, name, buf[x + 32]);
+							memcpy(name, buf + x + 33, buf[x + 32]);
 							name[buf[x+32]] = 0;
 							StripIsoVersion(name);
 							if (Runtime::CompareString(name, temp))
@@ -198,7 +198,7 @@ outOfLoop:
 			{
 				if (buf[x] != 0)
 				{
-					Memory::Copy(buf + x + 33, name, buf[x + 32]);
+					memcpy(name, buf + x + 33, buf[x + 32]);
 					name[buf[x+32]] = 0;
 					StripIsoVersion(name);
 					if (Runtime::CompareString(name, temp))

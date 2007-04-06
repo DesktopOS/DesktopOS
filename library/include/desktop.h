@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2006 Andrew Harper
+* Copyright (C) 2003-2007 Andrew Harper
 * 
 * Desktop Standard Library
 * Desktop Core Library
@@ -207,14 +207,12 @@ namespace Desktop
 		Status ChangeDirectory(char* path);
 		bool CompareString(char* str1, char* str2);
 		bool ConcatenateString(char* dest, const char* src, unsigned size);
-		void Copy(void* src, void* dest, unsigned size);
 		bool CopyString(char* dest, const char* src, unsigned size);
 		void Debug(const char* message, unsigned num = 0);
 		Status Delete(char* filename);
 		unsigned EndianFlip(const void* number);
 		unsigned EndianFlip24(const void* number);
 		unsigned short EndianFlip16(const void* number);
-		void FillBuffer(void* src, unsigned char c, unsigned size);
 		void GetCurrentDirectory(char* path);
 		Process* GetCurrentProcess();
 		Thread* GetCurrentThread();

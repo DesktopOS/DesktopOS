@@ -271,7 +271,7 @@ BOOL DetectVmwareVideoAdapter(PPCI_DEVICE_INFO Info)
       else {
          if (dev.DeviceId == 0x405) {
             if (Info != NULL)
-               Copy(&dev, Info, sizeof(PCI_DEVICE_INFO));
+               memcpy(Info, &dev, sizeof(PCI_DEVICE_INFO));
             return TRUE;
          }
          index++;
@@ -404,7 +404,7 @@ DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int len
 	if ((unsigned)(length + start) > (fbHeight * fbWidth * 4))
 		length = fbHeight * fbWidth * 4 - start;
 
-	Memory::Copy(text, fbBase + start, length);
+	memcpy(fbBase + start, text, length);
 	IoWriteNextDevice(ioreq, text, start, length);
 	return OK;
 }

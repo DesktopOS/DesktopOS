@@ -119,7 +119,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 					if (!psCurrentProcess->elfInfo->resolve)
 					{
 						psCurrentProcess->elfInfo->resolve = MmAllocateVirtualUserMemory();
-						Memory::Copy((void*)user_resolve_symbol, psCurrentProcess->elfInfo->resolve, 4096);
+						memcpy(psCurrentProcess->elfInfo->resolve, (void*)user_resolve_symbol, 4096);
 					}
 					*(elfInfo->got+1) = elfInfo->number;
 					*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo->resolve;
@@ -220,7 +220,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 						delete[] img;
 					return INVALID_IMAGE;
 				}
-				Memory::Copy((img + seg->offset), (void*)seg->virt_adr, seg->disk_size);
+				memcpy((void*)seg->virt_adr, (img + seg->offset), seg->disk_size);
 			}
 			else
 			{
@@ -245,7 +245,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 						return INVALID_IMAGE;
 					}
 				}
-				Memory::Copy((img + seg->offset), (void*)(base + seg->virt_adr), seg->disk_size);
+				memcpy((void*)(base + seg->virt_adr), (img + seg->offset), seg->disk_size);
 			}
 		}
 	}

@@ -7,8 +7,25 @@
 * Desktop Core Component
 ****************************************/
 
-#include <rtl.h>
+#include <kernel.h>
 using namespace Kernel;
+
+void *memcpy(void *s1, const void *s2, size_t n)
+{
+	unsigned char* d = (unsigned char*)s1;
+	unsigned char* s = (unsigned char*)s2;
+	for (unsigned i=0; i<n; i++)
+		d[i] = s[i];
+	return s1;
+}
+
+void *memset(void *s, int c, size_t n)
+{
+	unsigned char* b = (unsigned char*)s;
+	for (unsigned i=0; i<n; i++)
+		b[i] = (unsigned char)c;
+	return s;
+}
 
 bool Kernel::RtlConcatenateString(char* dest, const char* src, unsigned size)
 {

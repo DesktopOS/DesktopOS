@@ -13,18 +13,6 @@ using namespace Kernel::Memory;
 
 extern unsigned sbrk_top;
 
-void *memcpy(void *s1, const void *s2, size_t n)
-{
-	Copy((void*)s2, s1, n);
-	return s1;
-}
-
-void *memset(void *s, int c, size_t n)
-{
-	FillBuffer(s, c, n);
-	return s;
-}
-
 void* sbrk(int addr)
 {
 	if (addr < 0)

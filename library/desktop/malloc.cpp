@@ -1,30 +1,17 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2006 Andrew Harper
+* Copyright (C) 2003-2007 Andrew Harper
 * 
 * Fine-grained memory allocator
 * Desktop Core Library
 ****************************************/
 
 #include <desktop.h>
+#include <string.h>
 using namespace Desktop;
 
-void *memcpy(void *s1, const void *s2, size_t n);
-void *memset(void *s, int c, size_t n);
 void* sbrk(int addr);
-
-void *memcpy(void *s1, const void *s2, size_t n)
-{
-	Copy((void*)s2, s1, n);
-	return s1;
-}
-
-void *memset(void *s, int c, size_t n)
-{
-	FillBuffer(s, c, n);
-	return s;
-}
 
 void* sbrk(int addr)
 {

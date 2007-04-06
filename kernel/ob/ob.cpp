@@ -494,7 +494,7 @@ AttributeType Ob::GetNextAttribute(unsigned handle, char* name, void* buffer, un
 		*num = (unsigned)attrib->data;
 	}
 	else
-		Memory::Copy(attrib->data, buffer, (size < attrib->size ? size : attrib->size));
+		memcpy(buffer, attrib->data, (size < attrib->size ? size : attrib->size));
 	RtlCopyString(name, attrib->name, 256);
 	++((*hnd)->aIterator);
 	return attrib->type;

@@ -229,7 +229,7 @@ Status Process::Terminate()
 	for (mapping = mappings.begin(); mapping != mappings.end(); ++mapping)
 	{
 		Mapping* map = *mapping;
-		mappings.erase(*mapping);
+		mappings.erase(mapping);
 	}
 	
 	list<PTE*>::iterator pte;

@@ -39,11 +39,11 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned st
 	if (start % 512 != 0)
 		Panic("CACHE", start);
 	if (info->hasRead[start / 512])
-		Memory::Copy((void*)(info->buffer + start), buffer, 512);
+		memcpy(buffer, (void*)(info->buffer + start), 512);
 	else
 	{
 		IoReadNextDevice(ioreq, buffer, length, start);
-		Memory::Copy(buffer, (void*)(info->buffer + start), 512);
+		memcpy((void*)(info->buffer + start), buffer, 512);
 		info->hasRead[start / 512] = true;
 	}
 	return OK;

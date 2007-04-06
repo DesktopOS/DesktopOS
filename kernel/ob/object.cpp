@@ -147,7 +147,7 @@ AttributeType Object::GetAttribute(const char* name, void* buffer, unsigned size
 		*num = (unsigned)attrib->data;
 	}
 	else
-		Memory::Copy(attrib->data, buffer, (size < attrib->size ? size : attrib->size));
+		memcpy(buffer, attrib->data, (size < attrib->size ? size : attrib->size));
 	return attrib->type;
 }
 
@@ -208,7 +208,7 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 		else
 		{
 			attrib->data = Memory::Allocate(size);
-			Memory::Copy(buffer, attrib->data, attrib->size);
+			memcpy(attrib->data, buffer, attrib->size);
 		}
 	}
 }

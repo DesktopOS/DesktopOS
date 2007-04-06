@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2006 Andrew Harper
+* Copyright (C) 2003-2007 Andrew Harper
 * 
 * Runtime library
 * Desktop Core Library
@@ -9,6 +9,23 @@
 
 #include <desktop.h>
 using namespace Desktop;
+
+void *memcpy(void *s1, const void *s2, size_t n)
+{
+	unsigned char* d = (unsigned char*)s1;
+	unsigned char* s = (unsigned char*)s2;
+	for (unsigned i=0; i<n; i++)
+		d[i] = s[i];
+	return s1;
+}
+
+void *memset(void *s, int c, size_t n)
+{
+	unsigned char* b = (unsigned char*)s;
+	for (unsigned i=0; i<n; i++)
+		b[i] = (unsigned char)c;
+	return s;
+}
 
 bool Desktop::CompareString(char* str1, char* str2)
 {
@@ -46,14 +63,6 @@ bool Desktop::ConcatenateString(char* dest, const char* src, unsigned size)
 	} while (src[n++]);
 
 	return true;
-}
-
-void Desktop::Copy(void* src, void* dest, unsigned size)
-{
-	unsigned char* d = (unsigned char*)dest;
-	unsigned char* s = (unsigned char*)src;
-	for (unsigned i=0; i<size; i++)
-		d[i] = s[i];
 }
 
 bool Desktop::CopyString(char* dest, const char* src, unsigned size)
@@ -106,13 +115,6 @@ unsigned short Desktop::EndianFlip16(const void* number)
 	unsigned l = (unsigned char)*(numPtr);
 	unsigned newnum = (h<<8) + l;
 	return newnum;
-}
-
-void Desktop::FillBuffer(void* src, unsigned char c, unsigned size)
-{
-	unsigned char* b = (unsigned char*)src;
-	for (unsigned i=0; i<size; i++)
-		b[i] = c;
 }
 
 void Desktop::PadString(char* src, char* dest, unsigned padding)

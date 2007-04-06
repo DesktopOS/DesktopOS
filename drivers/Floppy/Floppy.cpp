@@ -240,7 +240,7 @@ bool ReadWrite(int block, char* buffer, bool read)
 	info->lock->Wait();
 	MotorOn();
 	if (!read && buffer)
-		Memory::Copy(buffer, info->dma, 512);
+		memcpy(info->dma, buffer, 512);
 	   
 	for (tries=0; tries<3; tries++)
 	{
@@ -298,7 +298,7 @@ bool ReadWrite(int block, char* buffer, bool read)
 	MotorOff();
 
 	if (read && buffer)
-		Memory::Copy(info->dma, buffer, 512);
+		memcpy(buffer, info->dma, 512);
 
 	info->lock->Release();
 	return (tries != 3);

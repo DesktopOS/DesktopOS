@@ -21,8 +21,8 @@ void* operator new(size_t size);
 void* operator new[](size_t size);
 void operator delete(void* p);
 void operator delete[](void* p);
-void *memcpy(void *s1, const void *s2, size_t n);
-void *memset(void *s, int c, size_t n);
+extern "C" void *memcpy(void *s1, const void *s2, size_t n);
+extern "C" void *memset(void *s, int c, size_t n);
 void* sbrk(int addr);
 
 namespace Kernel
@@ -80,8 +80,6 @@ namespace Kernel
 			void InitializePageTables();
 			void* Allocate(unsigned long size, bool align = false);
 			void Free(void*);
-			void Copy(const void* src, void* dest, unsigned size);
-			void FillBuffer(void* buffer, unsigned char c, unsigned size);
 			void* VirtualToPhysical(void* address);
 		}
 	}

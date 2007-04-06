@@ -60,7 +60,7 @@ void PageFault(unsigned error, unsigned address)
 				if (error & USERMODE)									//User-mode program caused the violation
 					Ps::Crash(Ps::GetCurrentProcess(), "Memory access violation (KP)", address);
 				else
-					Kernel::Panic("2Memory access violation (KP)", address);	//Kernel or driver caused violation
+					Kernel::Panic("Memory access violation (KP)", address);	//Kernel or driver caused violation
 			}
 		}
 		else if (error & USERMODE)										//User-mode accessed kernel memory
@@ -131,6 +131,9 @@ void PageFault(unsigned error, unsigned address)
 								Ps::Crash(Ps::GetCurrentProcess(), "Memory tables corrupted (PTE)");
 							unsigned* pte = (unsigned*)((*entry)->virtualAddress);
 							pte[(address%0x400000)/0x1000] |= (unsigned)MmAllocatePhysicalMemory() | PRESENT;
+							__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
+							for (unsigned* zero = (unsigned*)address; (unsigned)zero < address + 0x1000; zero++)
+								*zero = 0;
 							return;
 						}
 						else
@@ -440,21 +443,6 @@ void* Kernel::Memory::Allocate(unsigned long size, bool align)
 void Kernel::Memory::Free(void* ptr)
 {
 	free(ptr);
-}
-
-void Kernel::Memory::Copy(const void* src, void* dest, unsigned size)
-{
-	unsigned char* d = (unsigned char*)dest;
-	unsigned char* s = (unsigned char*)src;
-	for (unsigned i=0; i<size; i++)
-		d[i] = s[i];
-}
-
-void Kernel::Memory::FillBuffer(void* src, unsigned char c, unsigned size)
-{
-	unsigned char* b = (unsigned char*)src;
-	for (unsigned i=0; i<size; i++)
-		b[i] = c;
 }
 
 MemoryRange::MemoryRange(Flags flags, unsigned start, unsigned end, Mapping* map)

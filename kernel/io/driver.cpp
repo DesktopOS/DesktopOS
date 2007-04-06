@@ -108,7 +108,7 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 			}
 		}
 		else if(seg->type == 1)		// LOAD
-			Memory::Copy((img + seg->offset), (void*)(base + seg->virt_adr), seg->disk_size);
+			memcpy((void*)(base + seg->virt_adr), (img + seg->offset), seg->disk_size);
 	}
 
 	if (!start)
