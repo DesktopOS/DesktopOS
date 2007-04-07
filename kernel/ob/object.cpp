@@ -207,7 +207,7 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 			attrib->data = buffer;
 		else
 		{
-			attrib->data = Memory::Allocate(size);
+			attrib->data = malloc(size);
 			memcpy(attrib->data, buffer, attrib->size);
 		}
 	}

@@ -50,7 +50,7 @@ Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority pri
 	}
 
 	refs++;
-	kernelStack = (unsigned long)Memory::Allocate(8192, true) + 8192;
+	kernelStack = (unsigned long)memalign(0x1000, 0x2000) + 0x2000;
 	kernelStackTop = kernelStack;
 	state = SLEEP;
 	void (*StartThread)();
@@ -91,7 +91,7 @@ Status Thread::Delete()
 			return OBJECT_IN_USE;
 		else
 		{
-			Memory::Free((void*)(kernelStackTop - 8192));
+			free((void*)(kernelStackTop - 8192));
 			return OK;
 		}
 	}

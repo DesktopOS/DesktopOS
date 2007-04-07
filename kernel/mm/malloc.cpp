@@ -9,22 +9,6 @@
 
 #include <kernel.h>
 using namespace Kernel;
-using namespace Kernel::Memory;
-
-extern unsigned sbrk_top;
-
-void* sbrk(int addr)
-{
-	if (addr < 0)
-		return (void*)-1;
-	else if (addr == 0)
-		return (void*)sbrk_top;
-	else
-	{
-		sbrk_top = (unsigned)MmAllocateVirtualKernelMemory(0x400000) + 0x400000;
-		return (void*)(sbrk_top - 0x400000);
-	}
-}
 
 /*
   This is a version (aka dlmalloc) of malloc/free/realloc written by
@@ -469,10 +453,8 @@ DEFAULT_MMAP_THRESHOLD       default: 256K
 
 #define ABORT						MallocPanic()
 #define MALLOC_FAILURE_ACTION
-#define HAVE_MORECORE				1
-#define MORECORE_CONTIGUOUS			1
-#define MORECORE_CANNOT_TRIM		1
-#define HAVE_MMAP					0
+#define HAVE_MORECORE				0
+#define HAVE_MMAP					1
 #define HAVE_MREMAP					0
 #define MMAP_CLEARS					1
 #define NO_MALLINFO					1
@@ -1355,11 +1337,8 @@ int mspace_mallopt(int, int);
    is unlikely to be needed, but is supplied just in case.
 */
 #define MMAP_FLAGS           (MAP_PRIVATE)
-static int dev_zero_fd = -1; /* Cached file descriptor for /dev/zero. */
-#define CALL_MMAP(s) ((dev_zero_fd < 0) ? \
-           (dev_zero_fd = open("/dev/zero", O_RDWR), \
-            mmap(0, (s), MMAP_PROT, MMAP_FLAGS, dev_zero_fd, 0)) : \
-            mmap(0, (s), MMAP_PROT, MMAP_FLAGS, dev_zero_fd, 0))
+static int dev_zero_fd = 0; /* Cached file descriptor for /dev/zero. */
+#define CALL_MMAP(s) (mmap(0, (s), MMAP_PROT, MMAP_FLAGS, dev_zero_fd, 0))
 #endif /* MAP_ANONYMOUS */
 
 #define DIRECT_MMAP(s)       CALL_MMAP(s)
@@ -3472,7 +3451,7 @@ static void* sys_alloc(mstate m, size_t nb) {
             if (end != CMFAIL)
               asize += esize;
             else {            /* Can't use; try to release */
-              CALL_MORECORE(-asize);
+              //CALL_MORECORE(-asize);					ANDREW: commented line to remove warning
               br = CMFAIL;
             }
           }

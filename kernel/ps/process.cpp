@@ -109,9 +109,9 @@ Process::Process(const char* path, char** args, bool wait, Priority priority)
 		file->Read(imageContent, file->GetSize());
 		ElfHeader* elf = (ElfHeader*)imageContent;
 
-		unsigned pd = (unsigned)Memory::Allocate(4096, true);
+		unsigned pd = (unsigned)memalign(0x1000, 0x1000);
 		pageDirectory = (unsigned*)pd;
-		physPagedir = (unsigned*)Memory::VirtualToPhysical(pageDirectory);
+		physPagedir = (unsigned*)MmVirtualToPhysical(pageDirectory);
 		unsigned* systemPagedir = (unsigned*)0xC0110000;
 		for (int i=0; i<768; i++)
 			pageDirectory[i] = 0;
@@ -225,12 +225,12 @@ Status Process::Terminate()
 		delete *itr;
 	}
 
-	list<Mapping*>::iterator mapping;
+	/*list<Mapping*>::iterator mapping;
 	for (mapping = mappings.begin(); mapping != mappings.end(); ++mapping)
 	{
 		Mapping* map = *mapping;
 		mappings.erase(mapping);
-	}
+	}*/
 	
 	list<PTE*>::iterator pte;
 	for (pte = pageTables.begin(); pte != pageTables.end(); ++pte)

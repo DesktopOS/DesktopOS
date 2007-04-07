@@ -1,0 +1,29 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Alpha
+* Copyright (C) 2003-2007 Andrew Harper
+* 
+* Test suite
+* Desktop Core Application
+****************************************/
+
+#include <desktop.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <list>
+using namespace Desktop;
+using namespace std;
+
+int main(int argc, char* argv[])
+{
+	// std::list
+	list<int> a;
+	list<int> b;
+	
+	a.push_back(5);
+	a.push_back(10);
+	
+	b.push_back(3);
+	
+	//b = a;
+}

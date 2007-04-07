@@ -11,9 +11,8 @@
 #define STDLIB_H_1321834
 
 #include <wchar.h>
+#include <sys/types.h>
 
-typedef unsigned long size_t;
-typedef long ssize_t;
 #define NULL				0
 #define EXIT_FAILURE		1
 #define MB_CUR_MAX			2

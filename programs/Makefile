@@ -1,8 +1,8 @@
 cc_flags := -I../library/include
 link_flags := -L../library ../library/start.o
-headers := $(shell find ../library/include -name "*.h")
+headers := $(shell find ../library/include -name "*")
 depends := $(headers) Makefile ../Makefile ../library/start.o
-standard_targets := attachdevice eject fdisk Lights dir mount move time ver del view info kill set startdriver systeminfo uncache uptime
+standard_targets := attachdevice eject fdisk Lights dir mount move time ver del view info kill set startdriver systeminfo testsuite uncache uptime
 standard_dirs := $(addprefix $(store_programs)/,$(standard_targets))
 unix_targets := echo false pwd sleep true
 unix_dirs := $(addprefix $(store_programs)/,$(unix_targets))

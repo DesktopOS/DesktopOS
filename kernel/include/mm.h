@@ -13,17 +13,13 @@
 #include <const.h>
 #include <rtl.h>
 #include <ps.h>
+#include <stdc.h>
 
-typedef unsigned long size_t;
-typedef unsigned off_t;
 extern "C" void PageFault(unsigned error, unsigned);
 void* operator new(size_t size);
 void* operator new[](size_t size);
 void operator delete(void* p);
 void operator delete[](void* p);
-extern "C" void *memcpy(void *s1, const void *s2, size_t n);
-extern "C" void *memset(void *s, int c, size_t n);
-void* sbrk(int addr);
 
 namespace Kernel
 {
@@ -49,39 +45,14 @@ namespace Kernel
 		void* MmAllocateLowMemory(int size = 512);
 		int MmFreePhysicalMemory(void* address, unsigned size);
 		void* MmMapByHandle(unsigned handle, void* base, unsigned process);
-	}
-		
-	namespace Memory
-	{
-		extern "C" unsigned long read_cr0();
-		extern "C" void write_cr0(unsigned long);
-		extern "C" unsigned long* read_cr2();
-		extern "C" unsigned long* read_cr3();
-		extern "C" void write_cr3(unsigned long*);
-		extern "C" void load_segments();
-
-        enum PermissionLevel
-		{
-			Supervisor = 0,	User = 4
-		};
-
-		enum Access
-		{
-			ReadWrite = 2, ReadOnly = 0
-		};
-
-		enum IsPresent
-		{
-			Yes = 1, No = 0
-		};
-
-		extern "C"
-		{
-			void InitializePageTables();
-			void* Allocate(unsigned long size, bool align = false);
-			void Free(void*);
-			void* VirtualToPhysical(void* address);
-		}
+		void InitializePageTables();
+		void* MmVirtualToPhysical(void* address);
+		unsigned long read_cr0();
+		void write_cr0(unsigned long);
+		unsigned long* read_cr2();
+		unsigned long* read_cr3();
+		void write_cr3(unsigned long*);
+		void load_segments();
 	}
 }
 

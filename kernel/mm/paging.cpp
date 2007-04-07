@@ -12,13 +12,8 @@
 #include <list>
 using namespace Kernel;
 using namespace std;
-using namespace Kernel::Memory;
 
-extern "C" void* malloc(unsigned long n);
-extern "C" void* memalign(unsigned long a, unsigned long b);
-extern "C" void free(void* p);
 extern bool psHasFirstTaskRun;
-unsigned sbrk_top;
 unsigned* mmKernelPageDir = (unsigned*)0xC0110000;
 
 #define PRESENT			1
@@ -180,9 +175,8 @@ void PageFault(unsigned error, unsigned address)
  * Initializes the system page directory. Sets all entries to "not present"
  * except for the space at 0xC0000000, which is mapped to physical address 0.
  */
-void Kernel::Memory::InitializePageTables()
+void Kernel::InitializePageTables()
 {
-	sbrk_top = 0xC0400000;
 	unsigned* ptr = (unsigned*)0xC0110000;
 	for (int i=0; i<768; i++)
 		ptr[i] = 0;
@@ -322,10 +316,10 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, Flags flags, void* pref
 	{
 		if ((pageDir[(base + i)/0x400000] & PRESENT) == 0)			//If pagedir entry is null
 		{
-			void* pageTable = Memory::Allocate(4096, true);			//Allocate a new page table
-			pageDir[(base + i)/0x400000] = (unsigned)VirtualToPhysical(pageTable);
+			void* pageTable = memalign(0x1000, 0x1000);		//Allocate a new page table
+			pageDir[(base + i)/0x400000] = (unsigned)MmVirtualToPhysical(pageTable);
 			pageDir[(base + i)/0x400000] |= PRESENT | USERMODE | READ_WRITE;
-			process->pageTables.push_back(new PTE((void*)pageTable, VirtualToPhysical((void*)pageTable)));
+			process->pageTables.push_back(new PTE((void*)pageTable, MmVirtualToPhysical((void*)pageTable)));
 			pte = (unsigned*)pageTable;
 			for (int x=0; x<1024; x++)								//Clear the page table entries
 				pte[x] = 0;
@@ -401,7 +395,7 @@ void* Kernel::MmAllocateVirtualMemory(unsigned size, Flags flags, void* preferre
 	return MmAllocateVirtualUserMemory(size, flags, preferredBase, physicalBacking, p);
 }
 
-void* Kernel::Memory::VirtualToPhysical(void* address)
+void* Kernel::MmVirtualToPhysical(void* address)
 {
 	unsigned adr = (unsigned)address;
 	if (adr >= 0xC0000000)
@@ -430,19 +424,6 @@ void operator delete(void* p)
 void operator delete[](void* p)
 {
 	free(p);
-}
-
-void* Kernel::Memory::Allocate(unsigned long size, bool align)
-{
-	if (align)
-		return memalign(4096, size);
-	else
-		return malloc(size);
-}
-
-void Kernel::Memory::Free(void* ptr)
-{
-	free(ptr);
 }
 
 MemoryRange::MemoryRange(Flags flags, unsigned start, unsigned end, Mapping* map)

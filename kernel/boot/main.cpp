@@ -43,7 +43,7 @@ int main(Multiboot* info)
 	if (mmPhysicalMemory < 12)
 		Panic("Desktop requires at least 12MB of memory.");
 	MiInitializeFreePages();
-	Memory::InitializePageTables();
+	InitializePageTables();
 	KiDetectCPU();
 
 	// Set up the object manager, and create a few initial directories.

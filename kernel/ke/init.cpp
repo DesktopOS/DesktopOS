@@ -10,7 +10,6 @@
 #include <kernel.h>
 using namespace Kernel;
 using namespace Kernel::Ps;
-using namespace Kernel::Memory;
 
 extern unsigned char* psKernel;
 extern unsigned char* psKernelSymtab;

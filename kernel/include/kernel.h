@@ -21,5 +21,6 @@
 #include <const.h>
 #include <driver.h>
 #include <list>
+#include <stdc.h>
 
 #endif

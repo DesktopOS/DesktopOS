@@ -10,7 +10,7 @@ store_drivers := $(store)/Desktop/Drivers
 store_library := $(store)/Desktop/Libraries
 store_programs := $(store)/Desktop/Utilities
 standard_flags := -nostdlib -nostdinc -fno-exceptions -Wall -march=pentium-mmx -mtune=i686
-optimizations := -O2
+optimizations := -O3
 standard_c := -ffreestanding
 standard_cpp := -fno-rtti -fno-threadsafe-statics
 standard_ld := -L/usr/cross/lib/gcc/i386-elf/4.1.2/ -lgcc

@@ -10,16 +10,9 @@
 #include <desktop.h>
 using namespace Desktop;
 
-extern "C" void* malloc(unsigned long n);
-extern "C" void free(void* p);
-
 unsigned long param[8];
 unsigned long retval;
 
-void* Desktop::Allocate(unsigned size)
-{
-	return malloc(size);
-}
 
 Status Desktop::Delete(char* filename)
 {

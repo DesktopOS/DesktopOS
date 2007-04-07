@@ -10,7 +10,7 @@ posix_objects := $(patsubst %.cpp,%.o,$(posix_source))
 graphics_objects := $(patsubst %.cpp,%.o,$(graphics_source))
 cc_flags := -Iinclude -shared -fPIC
 link_flags := -L. -shared
-headers := $(shell find ../kernel/include -name "*.h")
+headers := $(shell find include -name "*")
 depends := $(headers) Makefile ../Makefile
 
 

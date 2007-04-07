@@ -12,6 +12,8 @@
 
 #include <const.h>
 #include <driver.h>
+#include <stdlib.h>
+#include <sys/mman.h>
 typedef unsigned long size_t;
 #define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%edx; int $80; mov %%eax, %0":"=m"(retval):"r"(a),"r"(param):"eax","edx");
 
@@ -202,7 +204,6 @@ namespace Desktop
 
 	extern "C"
 	{
-		void* Allocate(unsigned size);
 		void* AllocateVirtualMemory(unsigned size = 0x1000, Flags flags = 0, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
 		Status ChangeDirectory(char* path);
 		bool CompareString(char* str1, char* str2);

@@ -4,7 +4,7 @@ link_flags := -L../kernel -lKernel -shared
 objects := $(patsubst %.cpp,%.o,$(all_source))
 targets := $(subst .,,$(notdir $(shell find . -type d)))
 targets_dir := $(addprefix $(store_drivers)/,$(targets))
-headers := $(shell find ../kernel/include -name "*.h")
+headers := $(shell find ../kernel/include -name "*")
 depends := $(headers) Makefile ../Makefile
 
 

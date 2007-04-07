@@ -9,7 +9,6 @@
 
 #include <kernel.h>
 using namespace Kernel;
-using namespace Kernel::Memory;
 
 unsigned mmPhysicalPage[32768];
 unsigned mmFreePhysicalMemory;

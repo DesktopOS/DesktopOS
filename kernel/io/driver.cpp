@@ -52,7 +52,7 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 		driverSize = file->GetSize()+0x1000;
 	}
 
-	base = (unsigned)Memory::Allocate(driverSize, true);
+	base = (unsigned)memalign(0x1000, driverSize);
     type = DRIVER;
 	RtlCopyString(name, "/System/Drivers/", 1024);
 	RtlConcatenateString(name, driverName, 1024);
