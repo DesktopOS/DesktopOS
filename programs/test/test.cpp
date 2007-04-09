@@ -14,11 +14,6 @@ using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
-	Mapping* map = (Mapping*)Open("/System/Mappings/TestMap");
-	void* region = map->Map();
-	for (int i=0; i<10; i++)
-	{
-		Sleep (1000);
-		puts((char*)region);
-	}
+	Debug("",abs(32));
+	Debug("",isupper('a'));
 }

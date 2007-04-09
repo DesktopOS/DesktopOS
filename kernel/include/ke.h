@@ -83,7 +83,6 @@ extern "C"
 	void KiSetupPanic();
 	void KiPanicWrite(const char* message);
 	void KiPanicWriteCharacter(char character);
-	void MallocPanic();
 }
 
 namespace Kernel
@@ -144,11 +143,11 @@ namespace Kernel
 	};
 	
 	void Breakpoint();
-	void Debug(const char* message, unsigned num = 0);
+	void Debug(const char* message, unsigned num1 = 0, unsigned num2 = 0, unsigned num3 = 0, unsigned num4 = 0);
 	void IdleLoop();
 	void Reboot();
 	void GetRegisters(Registers*);
-	void Panic(const char* message, unsigned param = 0);
+	void Panic(const char* message, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 	void SystemInit();
 
 	extern "C"

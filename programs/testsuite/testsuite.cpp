@@ -10,12 +10,19 @@
 #include <desktop.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <list>
 using namespace Desktop;
 using namespace std;
 
 int main(int argc, char* argv[])
 {
+	printf("Kernel-mode test suite:\n");
+	new Driver("/Boot Disk/Desktop/Drivers/Test");
+	
+	printf("User-mode test suite:\n");
+	
+	printf("std::list... \n");
 	// std::list
 	list<int> a;
 	list<int> b;
@@ -26,4 +33,6 @@ int main(int argc, char* argv[])
 	b.push_back(3);
 	
 	//b = a;
+	
+	printf("Test-suite complete!");
 }

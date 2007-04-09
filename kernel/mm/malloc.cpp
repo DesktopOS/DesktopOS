@@ -451,7 +451,7 @@ DEFAULT_MMAP_THRESHOLD       default: 256K
 */
 
 
-#define ABORT						MallocPanic()
+#define ABORT						Panic("Malloc failed")
 #define MALLOC_FAILURE_ACTION
 #define HAVE_MORECORE				0
 #define HAVE_MMAP					1

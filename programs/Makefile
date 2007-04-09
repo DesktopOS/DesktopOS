@@ -27,7 +27,7 @@ endef
 
 .PHONY: all
 
-all: $(store_system)/System\ Loader $(store_system)/Command\ Shell $(standard_dirs) $(unix_dirs) $(store_programs)/test $(store_programs)/test2
+all: $(store_system)/System\ Loader $(store_system)/Command\ Shell $(standard_dirs) #$(unix_dirs) $(store_programs)/test $(store_programs)/test2
 
 $(store_system)/System\ Loader: System\ Loader/init.o ../library/libDesktop.so
 	$(LINK) $(link_flags) -lDesktop "System Loader/init.o" -o "$(store_system)/System Loader"

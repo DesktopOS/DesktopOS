@@ -3,45 +3,35 @@
 * Version 1.0 Alpha
 * Copyright (C) 2003-2007 Andrew Harper
 * 
-* FAT file system
+* Kernel-mode test suite
 * Desktop Core Component
 ****************************************/
 
 #include <kernel.h>
 using namespace Kernel;
 
-char listing[5][30] = { "Hello",
-						"there",
-						"Angela!",
-						"\01 \02 \01 \02 \01",
-						0 };
-
 
 DriverExport Status InitializeDriver(Driver* driver)
 {
-	for (unsigned* i=(unsigned*)0xC0000000; i<(unsigned*)0xC0100000; (char*)i++)
+	void* array[128];
+	
+	for (int a=0; a < 3; a++)
 	{
-		if (*i == 0x44494D50 || *i == 0x504D4944 || *i == 0x4D504449)
-			Panic("PMID", (unsigned)i);
-	}
-	Device* dev = new Device("/Test", driver);
-	dev->canHaveChildren = true;
-	dev->query = dev;
-	return OK;
-}
-
-DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* buffer, int length, unsigned start)
-{
-	if (type == QUERY_GET_NEXT_CHILD)
-	{
-		if (length < 4)
+		//Allocate physical memory
+		int n=0;
+		for (int i=0x1000; i<0x2000000; i *= 2)
 		{
-			Object* file = new Object();
-			file->SetName(listing[length]);
-			file->query = ioreq->device;
-			return file;
+			array[n++] = MmAllocatePhysicalMemory(i);
 		}
-		return 0;
+		
+		//Free physical memory
+		int i = 0x1000;
+		for (int x=0; x< n; x++)
+		{
+			MmFreePhysicalMemory(array[x], i);
+			i *= 2;
+		}
 	}
-	return 0;
+	
+	return OK;
 }

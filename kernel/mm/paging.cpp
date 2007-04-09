@@ -166,6 +166,11 @@ void PageFault(unsigned error, unsigned address)
 				}
 			}
 		}
+		for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
+		{
+			mem = *memitr;
+			Debug("mem", mem->start, mem->end, mem->flags);
+		}
 		Ps::Crash(Ps::GetCurrentProcess(), "Memory tables corrupted (range)", address);
 	}
 }
@@ -288,6 +293,13 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, Flags flags, void* pref
 	}
 	else
 	{
+		if (!base)
+		{
+			if (flags & LARGE_PAGES)
+				base = 0x400000;
+			else
+				base = 0x1000;
+		}
 		for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
 		{
 			mem = *memitr;
