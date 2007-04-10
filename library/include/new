@@ -1,0 +1,20 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Alpha
+* Copyright (C) 2003-2007 Andrew Harper
+* 
+* new and delete (Standard C++)
+* Desktop Core Library
+****************************************/
+
+#ifndef NEW_132400A
+#define NEW_132400A
+
+#include <stddef.h>
+
+void* operator new(size_t size);
+void* operator new[](size_t size);
+void operator delete(void* p);
+void operator delete[](void* p);
+
+#endif

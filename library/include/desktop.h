@@ -12,15 +12,11 @@
 
 #include <const.h>
 #include <driver.h>
+#include <new>
 #include <stdlib.h>
 #include <sys/mman.h>
 typedef unsigned long size_t;
 #define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%edx; int $80; mov %%eax, %0":"=m"(retval):"r"(a),"r"(param):"eax","edx");
-
-void* operator new(size_t size);
-void* operator new[](size_t size);
-void operator delete(void* p);
-void operator delete[](void* p);
 
 typedef unsigned long Handle, Size;
 

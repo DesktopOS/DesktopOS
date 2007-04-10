@@ -19,6 +19,19 @@ static char *olds;
 #define __ptr_t	char *
 __ptr_t __rawmemchr(const __ptr_t s, int c_in);
 
+int memcmp(const void *s1, const void *s2, size_t n)
+{
+	unsigned char* c1 = (unsigned char*)s1;
+	unsigned char* c2 = (unsigned char*)s2;
+	for (unsigned i=0; i<n; i++)
+	{
+		if (c1[i] > c2[i])
+			return 1;
+		else if (c1[i] < c2[i])
+			return -1;
+	}
+	return 0;
+}
 
 char* strcpy(char* s, const char* ct)
 {
