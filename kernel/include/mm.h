@@ -41,7 +41,7 @@ namespace Kernel
 		void* MmAllocateVirtualKernelMemory(unsigned size = 0x400000, Flags flags = NONE, void* preferredBase = (void*)0xC0000000, void* physicalBacking = 0);
 		void* MmAllocateVirtualMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, unsigned processId = 0);
 		void* MmAllocateVirtualUserMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
-		void* MmAllocatePhysicalMemory(unsigned size = 4096);
+		void* MmAllocatePhysicalMemory(unsigned size = 0x1000);
 		void* MmAllocateLowMemory(int size = 512);
 		int MmFreePhysicalMemory(void* address, unsigned size);
 		void* MmFreeVirtualKernelMemory(void* address, unsigned size);

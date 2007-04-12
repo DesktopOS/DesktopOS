@@ -41,7 +41,18 @@ void Kernel::MiInitializeFreePages()
 void* Kernel::MmAllocatePhysicalMemory(unsigned size)
 {
 	unsigned tester;
-	size = RtlAlign(size, 131072);
+	if (size <= 0x1000)
+		size = RtlAlign(size, 0x1000);
+	else if (size <= 0x2000)
+		size = RtlAlign(size, 0x2000);
+	else if (size <= 0x4000)
+		size = RtlAlign(size, 0x4000);
+	else if (size <= 0x8000)
+		size = RtlAlign(size, 0x8000);
+	else if (size <= 0x10000)
+		size = RtlAlign(size, 0x10000);
+	else
+		size = RtlAlign(size, 0x20000);
 	mmFreePhysicalMemory -= size;
 
 	if (size <= 131072)
@@ -156,7 +167,18 @@ void* Kernel::MmAllocatePhysicalMemory(unsigned size)
 int Kernel::MmFreePhysicalMemory(void* address, unsigned size)
 {
 	unsigned addr = (unsigned)address;
-	size = RtlAlign(size, 131072);
+	if (size <= 0x1000)
+		size = RtlAlign(size, 0x1000);
+	else if (size <= 0x2000)
+		size = RtlAlign(size, 0x2000);
+	else if (size <= 0x4000)
+		size = RtlAlign(size, 0x4000);
+	else if (size <= 0x8000)
+		size = RtlAlign(size, 0x8000);
+	else if (size <= 0x10000)
+		size = RtlAlign(size, 0x10000);
+	else
+		size = RtlAlign(size, 0x20000);
 	unsigned tester, align;
 	unsigned i = addr/131072;
 	mmFreePhysicalMemory += size;

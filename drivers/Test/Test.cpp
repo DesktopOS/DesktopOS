@@ -15,7 +15,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 {
 	void* array[128];
 	
-	for (int a=0; a < 3; a++)
+	for (int a=0; a < 20; a++)
 	{
 		//Allocate physical memory
 		int n=0;
