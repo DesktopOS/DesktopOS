@@ -161,7 +161,7 @@ void* Kernel::MmAllocatePhysicalMemory(unsigned size)
 		}
 	}
 	mmFreePhysicalMemory += size;
-	return 0;
+	Panic("Out of physical memory");
 }
 
 int Kernel::MmFreePhysicalMemory(void* address, unsigned size)
