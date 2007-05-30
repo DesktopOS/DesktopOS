@@ -162,6 +162,7 @@ void* Kernel::MmAllocatePhysicalMemory(unsigned size)
 	}
 	mmFreePhysicalMemory += size;
 	Panic("Out of physical memory");
+	return 0;
 }
 
 int Kernel::MmFreePhysicalMemory(void* address, unsigned size)
@@ -185,84 +186,80 @@ int Kernel::MmFreePhysicalMemory(void* address, unsigned size)
 
 	if (size <= 131072)
 	{
+		align = 0;
 		if (size % 131072 == 0)
 		{
 			mmPhysicalPage[i] = 0;
 		}
 		else if (size % 65536 == 0)
 		{
-			tester = 0xFFFF0000;
-			align = 131072;
-			for (int n=0; n<2; n++, align /= 2)
+			tester = 0xFFFF;
+			for (int n=0; n<2; n++, align += 0x10000)
 			{
-				if ((addr % align) == 0)
+				if ((addr % 0x20000) == align)
 				{
-					mmPhysicalPage[i] &= tester;
+					mmPhysicalPage[i] ^= tester;
 					return 0;
 				}
-				tester >>= 16;
+				tester <<= 16;
 			}
 		}
 		else if (size % 32768 == 0)
 		{
-			tester = 0xFF000000;
-			align = 131072;
-			for (int n=0; n<4; n++, align /= 2)
+			tester = 0xFF;
+			for (int n=0; n<4; n++, align += 0x8000)
 			{
-				if ((addr % align) == 0)
+				if ((addr % 0x20000) == align)
 				{
-					mmPhysicalPage[i] &= tester;
+					mmPhysicalPage[i] ^= tester;
 					return 0;
 				}
-				tester >>= 8;
+				tester <<= 8;
 			}
 		}
 		else if (size % 16384 == 0)
 		{
-			tester = 0xF0000000;
-			align = 131072;
-			for (int n=0; n<8; n++, align /= 2)
+			tester = 0xF;
+			for (int n=0; n<8; n++, align += 0x4000)
 			{
-				if ((addr % align) == 0)
+				if ((addr % 0x20000) == align)
 				{
-					mmPhysicalPage[i] &= tester;
+					mmPhysicalPage[i] ^= tester;
 					return 0;
 				}
-				tester >>= 4;
+				tester <<= 4;
 			}
 		}
 		else if (size % 8192 == 0)
 		{
-			tester = 12;
-			align = 131072;
-			for (int n=0; n<16; n++, align /= 2)
+			tester = 3;
+			for (int n=0; n<16; n++, align += 0x2000)
 			{
-				if ((addr % align) == 0)
+				if ((addr % 0x20000) == align)
 				{
-					mmPhysicalPage[i] &= tester;
+					mmPhysicalPage[i] ^= tester;
 					return 0;
 				}
-				tester >>= 2;
+				tester <<= 2;
 			}
 		}
 		else
 		{
-			tester = 8;
-			align = 131072;
-			for (int n=0; n<32; n++, align /= 2)
+			tester = 1;
+			for (int n=0; n<32; n++, align += 0x1000)
 			{
-				if ((addr % align) == 0)
+				if ((addr % 0x20000) == align)
 				{
-					mmPhysicalPage[i] &= tester;
+					mmPhysicalPage[i] ^= tester;
 					return 0;
 				}
-				tester >>= 1;
+				tester <<= 1;
 			}
 		}
 	}
 	else
 	{
-		for (unsigned i = addr/131072; i < size/131072; i++)
+		for (unsigned i = addr/131072; i < (addr + size)/131072; i++)
 		{
 			mmPhysicalPage[i] = 0;
 		}
