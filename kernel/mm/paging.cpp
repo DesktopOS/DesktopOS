@@ -108,14 +108,14 @@ void PageFault(unsigned error, unsigned address)
 				}
 				if ((error & PRESENT) == 0)								//Page not present
 				{
-					if (mem->flags & ALLOCATED)
+					/*if (mem->flags & ALLOCATED)
 					{
 						if (error & USERMODE)
 							Ps::Crash(Ps::GetCurrentProcess(), "Unknown access violation (PA)", address);
 						else
 							Kernel::Panic("Unknown access violation (PA)", address);
 					}
-					else
+					else*/
 					{
 						unsigned* pageDir = Ps::GetCurrentProcess()->pageDirectory;
 						if (pageDir[address/0x400000] & PRESENT)
@@ -189,6 +189,80 @@ void Kernel::InitializePageTables()
 	for (int i=769; i<1024; i++)
 		ptr[i] = 0;
 	__asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");
+}
+
+int Kernel::MmFreeVirtualMemory(void* address, unsigned size, Process* process)
+{
+	if (!size || !address)
+		return -1;
+	
+	unsigned largeSize = RtlAlign(size, 0x400000);
+	unsigned largeBase = (unsigned)address / 0x400000 * 0x400000;
+	unsigned largeBaseIndex = largeBase / 0x400000;
+	unsigned largeSizeIndex = largeSize / 0x400000;
+	
+	size = RtlAlign(size, 0x1000);
+	unsigned base = (unsigned)address / 0x1000 * 0x1000;
+	unsigned baseIndex = base / 0x1000;
+	unsigned sizeIndex = size / 0x1000;
+	
+	void* physBack = 0;
+	
+	// Kernel memory
+	if ((unsigned)address >= 0xC0000000)
+	{
+		// Clear master kernel page directory, and free physical pages
+		for (unsigned i=largeBaseIndex; i<(largeBaseIndex + largeSizeIndex); i++)
+		{
+			if (mmKernelPageDir[i] & LARGE)
+			{
+				physBack = (void*)(mmKernelPageDir[i] & 0xFFC00000);
+				if (physBack)
+				{
+					MmFreePhysicalMemory(physBack, 0x400000);
+				}
+				mmKernelPageDir[i] = 0;
+			}
+			else
+				Panic("Small kernel pages are unsupported", (unsigned)address, size);
+		}
+		
+		// Clear entries from process page directories
+		TreeIterator* procs = new TreeIterator(Ob::Open("/System/Processes"));
+		Process* proc;
+		procs->Reset();
+		while ((proc = (Process*)procs->GetNextChild()))
+		{
+			for (unsigned i=largeBaseIndex; i<(largeBaseIndex + largeSizeIndex); i++)
+			{
+				proc->pageDirectory[i] = 0;
+			}
+		}
+		return 0;
+	}
+	
+	// User memory
+	else
+	{
+		if (!process)
+			process = Ps::GetCurrentProcess();
+		
+		MemoryRange* mem;
+		list<MemoryRange*>::iterator memitr;
+		for (memitr = process->memoryMap.begin(); memitr != process->memoryMap.end(); ++memitr)
+		{
+			mem = *memitr;
+			if (mem->start <= base)
+			{
+				// Memory map region has been found
+				//if ((mem->flags & USED
+			}
+		}
+		
+		return -1;
+	}
+	
+	return -1;
 }
 
 void* Kernel::MmAllocateVirtualKernelMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking)

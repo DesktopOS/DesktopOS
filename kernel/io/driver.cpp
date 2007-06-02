@@ -62,7 +62,7 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 	if (create != OK)
 	{
 		Ps::SetError(create);
-		delete this;
+		//delete this;
 		return;
 	}
 

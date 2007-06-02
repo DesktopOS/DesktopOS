@@ -44,7 +44,7 @@ namespace Kernel
 		void* MmAllocatePhysicalMemory(unsigned size = 0x1000);
 		void* MmAllocateLowMemory(int size = 512);
 		int MmFreePhysicalMemory(void* address, unsigned size);
-		void* MmFreeVirtualKernelMemory(void* address, unsigned size);
+		int MmFreeVirtualMemory(void* address, unsigned size, Process* process = 0);
 		void* MmMapByHandle(unsigned handle, void* base, unsigned process);
 		void InitializePageTables();
 		void* MmVirtualToPhysical(void* address);
