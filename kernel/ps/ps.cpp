@@ -26,7 +26,7 @@ bool ObjectHandle::operator==(const unsigned& rhs)
 	return handle == rhs;
 }
 
-void Ps::Crash(Process* ps, char* message, unsigned param)
+void Kernel::PsCrash(Process* ps, const char* message, unsigned param)
 {
 	Device* console = (Device*)Ob::Open("/System/Devices/Console");
 	console->Control(CONSOLE_SET_COLOR, BrightWhite);

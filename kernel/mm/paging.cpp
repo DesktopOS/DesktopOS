@@ -53,7 +53,7 @@ void PageFault(unsigned error, unsigned address)
 			else
 			{
 				if (error & USERMODE)									//User-mode program caused the violation
-					Ps::Crash(Ps::GetCurrentProcess(), "Memory access violation (KP)", address);
+					PsCrash(Ps::GetCurrentProcess(), "Memory access violation (KP)", address);
 				else
 					Kernel::Panic("Memory access violation (KP)", address);	//Kernel or driver caused violation
 			}
@@ -63,13 +63,13 @@ void PageFault(unsigned error, unsigned address)
 			if (mmKernelPageDir[address/0x400000] & USERMODE)			//However, it should have been allowed
 			{
 				if (error & WRITE_VIOLATION)							//Wrote to a read-only page
-					Ps::Crash(Ps::GetCurrentProcess(), "Write access violation (KUW)", address);
+					PsCrash(Ps::GetCurrentProcess(), "Write access violation (KUW)", address);
 				else													//Unknown error
-					Ps::Crash(Ps::GetCurrentProcess(), "Unknown access violation (KU)", address);
+					PsCrash(Ps::GetCurrentProcess(), "Unknown access violation (KU)", address);
 			}
 			else														//Kernel-mode only page
 			{
-				Ps::Crash(Ps::GetCurrentProcess(), "Memory access violation (K)", address);
+				PsCrash(Ps::GetCurrentProcess(), "Memory access violation (K)", address);
 			}
 		}
 		else															//Kernel-mode violation
@@ -94,9 +94,9 @@ void PageFault(unsigned error, unsigned address)
 					if (error & USERMODE)
 					{
 						if (error & WRITE_VIOLATION)
-							Ps::Crash(Ps::GetCurrentProcess(), "Write access violation (U)", address);
+							PsCrash(Ps::GetCurrentProcess(), "Write access violation (U)", address);
 						else
-							Ps::Crash(Ps::GetCurrentProcess(), "Read access violation (U)", address);
+							PsCrash(Ps::GetCurrentProcess(), "Read access violation (U)", address);
 					}
 					else
 					{
@@ -111,7 +111,7 @@ void PageFault(unsigned error, unsigned address)
 					/*if (mem->flags & ALLOCATED)
 					{
 						if (error & USERMODE)
-							Ps::Crash(Ps::GetCurrentProcess(), "Unknown access violation (PA)", address);
+							PsCrash(Ps::GetCurrentProcess(), "Unknown access violation (PA)", address);
 						else
 							Kernel::Panic("Unknown access violation (PA)", address);
 					}
@@ -123,7 +123,7 @@ void PageFault(unsigned error, unsigned address)
 							unsigned* physicalPTE = (unsigned*)(pageDir[address/0x400000] & 0xFFFFF000);
 							list<PTE*>::iterator entry = ptrfind(Ps::GetCurrentProcess()->pageTables.begin(), Ps::GetCurrentProcess()->pageTables.end(), physicalPTE);
 							if (entry == Ps::GetCurrentProcess()->pageTables.end())
-								Ps::Crash(Ps::GetCurrentProcess(), "Memory tables corrupted (PTE)");
+								PsCrash(Ps::GetCurrentProcess(), "Memory tables corrupted (PTE)");
 							unsigned* pte = (unsigned*)((*entry)->virtualAddress);
 							pte[(address%0x400000)/0x1000] |= (unsigned)MmAllocatePhysicalMemory() | PRESENT;
 							Debug("AllocatePhysical: ", pte[(address%0x400000)/0x1000]);
@@ -137,9 +137,9 @@ void PageFault(unsigned error, unsigned address)
 							if (error & USERMODE)
 							{
 								if (error & WRITE_VIOLATION)
-									Ps::Crash(Ps::GetCurrentProcess(), "Write access violation (D)", address);
+									PsCrash(Ps::GetCurrentProcess(), "Write access violation (D)", address);
 								else
-									Ps::Crash(Ps::GetCurrentProcess(), "Read access violation (D)", address);
+									PsCrash(Ps::GetCurrentProcess(), "Read access violation (D)", address);
 							}
 							else
 							{
@@ -154,14 +154,14 @@ void PageFault(unsigned error, unsigned address)
 				else if (error & WRITE_VIOLATION)
 				{
 					if (error & USERMODE)
-						Ps::Crash(Ps::GetCurrentProcess(), "Write access violation", address);
+						PsCrash(Ps::GetCurrentProcess(), "Write access violation", address);
 					else
 						Kernel::Panic("Write access violation", address);
 				}
 				else
 				{
 					if (error & USERMODE)
-						Ps::Crash(Ps::GetCurrentProcess(), "Unknown access violation", address);
+						PsCrash(Ps::GetCurrentProcess(), "Unknown access violation", address);
 					else
 						Kernel::Panic("Unknown access violation", address);
 				}
@@ -172,7 +172,7 @@ void PageFault(unsigned error, unsigned address)
 			mem = *memitr;
 			Debug("mem", mem->start, mem->end, mem->flags);
 		}
-		Ps::Crash(Ps::GetCurrentProcess(), "Memory tables corrupted (range)", address);
+		PsCrash(Ps::GetCurrentProcess(), "Memory tables corrupted (range)", address);
 	}
 }
 
@@ -416,7 +416,7 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, Flags flags, void* pref
 			unsigned* physicalPTE = (unsigned*)(pageDir[(base + i)/0x400000] & 0xFFFFF000);
 			list<PTE*>::iterator entry = ptrfind(Ps::GetCurrentProcess()->pageTables.begin(), Ps::GetCurrentProcess()->pageTables.end(), physicalPTE);
 			if (entry == Ps::GetCurrentProcess()->pageTables.end())
-				Ps::Crash(Ps::GetCurrentProcess(), "Memory tables corrupted");
+				PsCrash(Ps::GetCurrentProcess(), "Memory tables corrupted");
 			pte = (unsigned*)((*entry)->virtualAddress);
 		}
 	
@@ -437,7 +437,7 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, Flags flags, void* pref
 			unsigned* physicalPTE = (unsigned*)(sharedDir[((unsigned)map->base + i)/0x400000] & 0xFFFFF000);
 			list<PTE*>::iterator entry = ptrfind(map->originalProcess->pageTables.begin(), map->originalProcess->pageTables.end(), physicalPTE);
 			if (entry == map->originalProcess->pageTables.end())
-				Ps::Crash(Ps::GetCurrentProcess(), "Memory tables corrupted (Shared PTE)");
+				PsCrash(Ps::GetCurrentProcess(), "Memory tables corrupted (Shared PTE)");
 			unsigned* mapPte = (unsigned*)((*entry)->virtualAddress);
 			pte[((base+i)%0x400000)/0x1000] |= (mapPte[(((unsigned)map->base + i)%0x400000)/0x1000] & 0xFFFFF000) | PRESENT | USERMODE;
 			flags |= ALLOCATED;

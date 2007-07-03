@@ -308,7 +308,6 @@ namespace Kernel
 			unsigned GetProcessingTime(unsigned handle);
 			void GetProcessName(unsigned handle, char* name);
 			void GetWorkingDirectory(unsigned handle, char* path);
-			Status LoadLibrary(char* name, ExecutableType type = LIBRARY);
 			void PulseEvent(unsigned);
 			void ResumeThread(unsigned handle);
 			void* ResolveSymbol(unsigned library, unsigned index);
@@ -325,7 +324,6 @@ namespace Kernel
 			void InitializeScheduler();
 			void Yield();
 			void Sleep(unsigned);
-			void Crash(Process*, char*, unsigned param=0);
 			unsigned GetCurrentThreadHandle();
 		}
 	}
@@ -333,6 +331,8 @@ namespace Kernel
 	extern "C"
 	{
 		void PsAddThreadWaitForObject(Object* obj);
+		void PsCrash(Process*, const char* message, unsigned param=0);
+		Status PsLoadLibrary(const char* name, Ps::ExecutableType type = Ps::LIBRARY);
 		void* PsResolveSymbolByName(char* name);
 	}
 }

@@ -99,7 +99,7 @@ void Ps::StartKernelThread()
 
 void Ps::StartUserThread()
 {
-	if (!psCurrentProcess->elfInfo && (LoadLibrary("", PROGRAM) == INVALID_IMAGE))
+	if (!psCurrentProcess->elfInfo && (PsLoadLibrary("", PROGRAM) == INVALID_IMAGE))
 		EndThread();
 
 	psCurrentThread->stack = (unsigned)MmAllocateVirtualUserMemory(8192) + 8180;

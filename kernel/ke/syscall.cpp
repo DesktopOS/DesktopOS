@@ -51,7 +51,7 @@ void* keSyscall[] = {
 		(void*)Ps::GetProcessingTime,
 		(void*)Ps::Yield,
 		(void*)Ps::GetThreadProcessingTime,
-		(void*)Ps::LoadLibrary,
+		(void*)PsLoadLibrary,
 		(void*)ObGetFullPath,
 		(void*)Ob::GetAttribute,						// 40
 		(void*)Ob::GetAttributeSize,

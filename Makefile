@@ -13,10 +13,10 @@ standard_flags := -nostdlib -nostdinc -fno-exceptions -Wall -march=pentium-mmx -
 optimizations := -O3
 standard_c := -ffreestanding
 standard_cpp := -fno-rtti -fno-threadsafe-statics
-standard_ld := -L/usr/cross/lib/gcc/i386-elf/4.1.2/ -lgcc
+standard_ld := -L/usr/cross/lib/gcc/i586-elf/4.2.0/ -lgcc
 standard_asm := -f elf
-CC := i386-elf-gcc $(standard_flags)
-LINK := i386-elf-ld $(standard_ld)
+CC := i586-elf-gcc $(standard_flags)
+LINK := i586-elf-ld $(standard_ld)
 ASM := nasm $(standard_asm)
 
 .PHONY:	floppy clean

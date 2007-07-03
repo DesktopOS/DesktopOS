@@ -187,7 +187,7 @@ Status Object::Read(char* output, int length, unsigned start)
 		return NOT_IMPLEMENTED;
 }
 
-void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned size)
+void Object::SetAttribute(const char* name, void* buffer, AttributeType type, unsigned size)
 {
 	list<Attribute*>::iterator itr = ptrfind(attributes.begin(), attributes.end(), name);
 	if (itr == attributes.end())

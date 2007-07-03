@@ -40,7 +40,7 @@ bool ElfInfo::operator==(const ElfInfo* rei)
 	return number == rei->number;
 }
 
-Status Ps::LoadLibrary(char* name, ExecutableType type)
+Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 {
 	unsigned offset;
 	Queue libs;
@@ -144,7 +144,7 @@ Status Ps::LoadLibrary(char* name, ExecutableType type)
 				RtlConcatenateString(loadPath, elfInfo->string + lib->value + 3, 1024);
 				delete lib;
 				loadPath[RtlStringLength(loadPath)-3] = 0;
-				if (LoadLibrary(loadPath) != OK)
+				if (PsLoadLibrary(loadPath) != OK)
 				{
 					delete[] loadPath;
 					if (type != PROGRAM)
@@ -292,7 +292,7 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 		ElfInfo elfComp(library);
 		list<ElfInfo*>::iterator itr = ptrfind(psCurrentProcess->elfInfo->library.begin(), psCurrentProcess->elfInfo->library.end(), &elfComp);
 		if (itr == psCurrentProcess->elfInfo->library.end())
-			Crash(psCurrentProcess, "Library not found", library);
+			PsCrash(psCurrentProcess, "Library not found", library);
 
 		elfInfo = *itr;
 	}
@@ -324,6 +324,6 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 		}
 	}
 	delete[] name;
-	Crash(psCurrentProcess, "Library function not found", index);
+	PsCrash(psCurrentProcess, "Library function not found", index);
 	return 0;
 }
