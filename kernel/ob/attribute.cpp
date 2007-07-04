@@ -11,7 +11,7 @@
 using namespace Kernel;
 using namespace Kernel::Ob;
 
-Attribute::Attribute(char* name, void* data, AttributeType type, unsigned size)
+Attribute::Attribute(const char* name, void* data, AttributeType type, unsigned size)
 {
 	unsigned length = RtlStringLength(name) + 1;
 	this->name = new char[length];

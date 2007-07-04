@@ -14,6 +14,4 @@ using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
-	Debug("",abs(32));
-	Debug("",isupper('a'));
 }

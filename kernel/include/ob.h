@@ -19,7 +19,7 @@ namespace Kernel
 	class Attribute
 	{
 	public:
-		Attribute(char* name, void* data, AttributeType type=STRING, unsigned size=0);
+		Attribute(const char* name, void* data, AttributeType type=STRING, unsigned size=0);
 		Attribute(char* name);
 		~Attribute();
 		bool operator==(const char* rcp);

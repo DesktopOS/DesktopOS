@@ -12,7 +12,7 @@
 using namespace Desktop;
 
 int main()
-{
+{ 
 	Version ver;
 	GetVersion(&ver);
 	SystemInfo info;
