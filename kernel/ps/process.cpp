@@ -61,7 +61,6 @@ Process::Process(const char* path, char** args, bool wait, Priority priority)
 	RtlCopyString(image, path, 1024);
 	RtlCopyString(name, "/System/Processes/", 1024);
 	
-	memoryMap.push_front(new MemoryRange(NONE, 0, 0xC0000000));
 	Object* dir = Ob::Open("/System/Processes/System", false);
 	if (!dir)
 	{

@@ -144,6 +144,16 @@ namespace std
 		{
 			return head->next->element;
 		}
+		
+		iterator insert(iterator position, const T& x)
+		{
+			ListNode* ptr = position.current;
+			ListNode* newx = new ListNode(x, ptr, ptr->prev);
+			ptr->prev->next = newx;
+			ptr->prev = newx;
+			listsize++;
+			return iterator(*newx);
+		}
 
 		void pop_back()
 		{
@@ -170,6 +180,7 @@ namespace std
 				listsize--;
 			}
 		}
+		
 
 		void push_back(const T& x)
 		{

@@ -126,7 +126,7 @@ void PageFault(unsigned error, unsigned address)
 								PsCrash(Ps::GetCurrentProcess(), "Memory tables corrupted (PTE)");
 							unsigned* pte = (unsigned*)((*entry)->virtualAddress);
 							pte[(address%0x400000)/0x1000] |= (unsigned)MmAllocatePhysicalMemory() | PRESENT;
-							Debug("AllocatePhysical: ", pte[(address%0x400000)/0x1000]);
+							//Debug("AllocatePhysical: ", pte[(address%0x400000)/0x1000]);
 							__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
 							for (unsigned* zero = (unsigned*)address; (unsigned)zero < address + 0x1000; zero++)
 								*zero = 0;
@@ -356,6 +356,8 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, Flags flags, void* pref
 	list<MemoryRange*>::iterator memitr;
 	if (base)
 	{
+		if (Ps::GetCurrentProcess()->memoryMap.empty())
+		
 		for (memitr = Ps::GetCurrentProcess()->memoryMap.begin(); memitr != Ps::GetCurrentProcess()->memoryMap.end(); ++memitr)
 		{
 			mem = *memitr;
@@ -429,7 +431,7 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, Flags flags, void* pref
 			}
 			else
 				pte[((base+i)%0x400000)/0x1000] = (unsigned)MmAllocatePhysicalMemory() | PRESENT | USERMODE;
-			Debug("AllocatePhysical: ", pte[((base+i)%0x400000)/0x1000]);
+			//Debug("AllocatePhysical: ", pte[((base+i)%0x400000)/0x1000]);
 			flags |= ALLOCATED;
 		}
 		else if (flags & SHARED)

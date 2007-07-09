@@ -389,6 +389,7 @@ outOfLoop:
 							DOStoFilename(fatName, buf2);
 							if (Runtime::CompareString(tempUpper, fatName))
 							{
+								
 								unsigned h2 = (unsigned char)*(buf+x+21);
 								unsigned h = (unsigned char)*(buf+x+20);
 								unsigned l2 = (unsigned char)*(buf+x+27);
@@ -520,6 +521,7 @@ outOfLoop:
 					{
 						if ((unsigned char)*(buf+x+11) & 16)
 						{
+							Debug("r82");
 							unsigned h2 = (unsigned char)*(buf+x+21);
 							unsigned h = (unsigned char)*(buf+x+20);
 							unsigned l2 = (unsigned char)*(buf+x+27);
@@ -528,9 +530,7 @@ outOfLoop:
 							currentCluster &= 0xFFFFFFF;
 
 							Object* dir = new Object();
-							if ((unsigned char)*(buf+x+12))
-								RtlToLowercase(buf2, buf2);
-							dir->SetName(buf2);
+							dir->SetName(fatName);
 							dir->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 							dir->query = device;
 							dir->persistent = false;
@@ -555,9 +555,7 @@ outOfLoop:
 						currentCluster &= 0xFFFFFFF;
 
 						Object* file = new Object();
-						if ((unsigned char)*(buf+x+12))
-							RtlToLowercase(buf2, buf2);
-						file->SetName(buf2);
+						file->SetName(fatName);
 						file->size = size;
 						file->canHaveChildren = false;
 						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
