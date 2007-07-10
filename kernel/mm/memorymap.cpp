@@ -10,25 +10,16 @@
 #include <kernel.h>
 #include <list>
 using namespace Kernel;
+using namespace std;
 
 // Caller MUST be holding the process' memory lock!
-void* MiAddMemoryRange(unsigned size, Flags flags, void* preferredBase, Mapping* sharedMapping, Process* process)
+void* Kernel::MiAddMemoryRange(unsigned size, Flags flags, void* preferredBase, Mapping* sharedMapping, Process* process)
 {
 	if (!size)
 		return 0;
 	flags = flags & (READ_ONLY | LARGE_PAGES | IMMEDIATE_ALLOCATION | COPY_ON_WRITE | SHARED);
 	unsigned base = (unsigned)preferredBase;
 	MemoryRange* mem;
-	if (flags & LARGE_PAGES)
-	{
-		size = RtlAlign(size, 0x400000);
-		base = base / 0x400000 * 0x400000;
-	}
-	else
-	{
-		size = RtlAlign(size, 0x1000);
-		base = base / 0x1000 * 0x1000;
-	}
 	if (!process)
 		process = Ps::GetCurrentProcess();
 	
@@ -75,7 +66,7 @@ void* MiAddMemoryRange(unsigned size, Flags flags, void* preferredBase, Mapping*
 				}
 				
 				// No merging required, so make a new range
-				process->memoryMap.insert(new MemoryRange(flags, base, base + size, sharedMapping));
+				process->memoryMap.insert(memitr, new MemoryRange(flags, base, base + size, sharedMapping));
 				return (void*)base;
 			}
 			else if (last->end > base)
@@ -84,7 +75,17 @@ void* MiAddMemoryRange(unsigned size, Flags flags, void* preferredBase, Mapping*
 		}
 		
 		if (last->end <= base && (base + size) <= 0xC0000000)
-			found = true;
+		{
+			// Merge with previous range if they match
+			if (last->end == base && last->flags == flags && last->map == sharedMapping)
+			{
+				last->end = base + size;
+				return (void*)base;
+			}
+			
+			process->memoryMap.push_back(new MemoryRange(flags, base, base+size, sharedMapping));
+			return (void*)base;
+		}
 	}
 	else
 	{
@@ -93,9 +94,31 @@ void* MiAddMemoryRange(unsigned size, Flags flags, void* preferredBase, Mapping*
 			mem = *memitr;
 			if ((mem->start - last->end) >= size)
 			{
-				found = true;
 				base = last->end;
-				break;
+				if (last->end == base && last->flags == flags && last->map == sharedMapping)
+				{
+					last->end = base + size;
+					
+					// Also merge with next memory range if necessary
+					if (mem->start == (base + size) && mem->flags == flags && mem->map == sharedMapping)
+					{
+						last->end = mem->end;
+						process->memoryMap.erase(memitr);
+					}
+					
+					return (void*)base;
+				}
+				
+				// If this range needs to be merged with the next...
+				else if (mem->start == (base + size) && mem->flags == flags && mem->map == sharedMapping)
+				{
+					mem->start = base;
+					return (void*)base;
+				}
+				
+				// No merging required, so make a new range
+				process->memoryMap.insert(memitr, new MemoryRange(flags, base, base + size, sharedMapping));
+				return (void*)base;
 			}
 			last->end = mem->end;
 		}
@@ -103,9 +126,133 @@ void* MiAddMemoryRange(unsigned size, Flags flags, void* preferredBase, Mapping*
 		if ((last->end + size) <= 0xC0000000)
 		{
 			base = last->end;
-			found = true;
+			if (last->end == base && last->flags == flags && last->map == sharedMapping)
+			{
+				last->end = base + size;
+				return (void*)base;
+			}
+			
+			process->memoryMap.push_back(new MemoryRange(flags, base, base+size, sharedMapping));
+			return (void*)base;
 		}
 	}
 	
 	return 0;
+}
+
+MemoryRange* Kernel::MiFindMemoryRange(void* address, Process* process)
+{
+	if (!process)
+		process = Ps::GetCurrentProcess();
+	
+	unsigned addr = (unsigned)address;	
+	MemoryRange* mem;
+	list<MemoryRange*>::iterator memitr;
+	for (memitr = process->memoryMap.begin(); memitr != process->memoryMap.end(); ++memitr)
+	{
+		mem = *memitr;
+		if (mem->start <= addr && mem->end > addr)
+			return mem;
+		
+		if (mem->start > addr)
+			return 0;
+	}
+	
+	return 0;	
+}
+
+bool Kernel::MiRemoveMemoryRange(unsigned size, void* address, Process* process)
+{
+	if (!process)
+		process = Ps::GetCurrentProcess();
+	
+	unsigned addr = (unsigned)address;	
+	MemoryRange* mem;
+	list<MemoryRange*>::iterator memitr;
+	for (memitr = process->memoryMap.begin(); memitr != process->memoryMap.end(); ++memitr)
+	{
+		mem = *memitr;
+		
+		// Address starts in this range, but not directly at the beginning
+		if (mem->start < addr && mem->end > addr)
+		{
+			// Fits entirely within the range, but doesn't reach the end
+			if (mem->end > (addr + size))
+			{
+				unsigned start = mem->start;
+				mem->start = addr + size;
+				process->memoryMap.insert(memitr, new MemoryRange(mem->flags, start, addr, mem->map));
+				return true;
+			}
+			
+			// Fits entirely within the range, and exactly meets the end
+			if (mem->end == (addr + size))
+			{
+				mem->end = addr;
+				return true;
+			}
+			
+			// The address region spans outside of the current range
+			unsigned end = mem->end;
+			mem->end = addr;
+			size -= (end - addr);
+			addr = end;
+		}
+		
+		// Address starts directly at beginning of range
+		else if (mem->start == addr)
+		{
+			// Fits entirely within the range, but doesn't reach the end
+			if (mem->end > (addr + size))
+			{
+				mem->start = addr + size;
+				return true;
+			}
+			
+			// Fits entirely within the range, and exactly meets the end
+			if (mem->end == (addr + size))
+			{
+				process->memoryMap.erase(memitr);
+				return true;
+			}
+			
+			// The address region spans outside of the current range
+			size -= (mem->end - addr);
+			addr = mem->end;
+			memitr = process->memoryMap.erase(memitr);
+			--memitr;
+		}
+		
+		// Address starts before beginning of range
+		else
+		{
+			// Memory region ends before this range starts
+			if ((addr + size) <= mem->start)
+				return true;
+			
+			// Memory region ends before the end of this memory range
+			if ((addr + size) < mem->end)
+			{
+				mem->start = addr + size;
+				return true;
+			}
+			
+			// Memory region ends directly at the end of the memory range
+			if ((addr + size) == mem->end)
+			{
+				process->memoryMap.erase(memitr);
+				return true;
+			}
+			
+			// Memory region runs beyond the end of the range
+			{
+				size -= (mem->end - addr);
+				addr = mem->end;
+				memitr = process->memoryMap.erase(memitr);
+				--memitr;
+			}
+		}
+	}
+	
+	return true;	
 }

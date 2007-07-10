@@ -16,7 +16,6 @@ char* mbr;
 
 int main(int argc, char* argv[])
 {
-	while (1);
 	c = (Device*)Open("/System/Devices/Console");	
 	if (argc < 2)
 	{

@@ -122,7 +122,8 @@ namespace Desktop
 		KE_GET_CURRENT_TIME = 58,
 		KE_GET_VERSION = 59,
 		KE_GET_SYSTEM_INFORMATION = 60,
-		MAPPING_MAP = 61
+		MAPPING_MAP = 61,
+		MM_FREE_VIRTUAL_MEMORY = 62
 	};
 
 	enum AttachPosition

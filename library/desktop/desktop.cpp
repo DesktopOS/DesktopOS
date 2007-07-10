@@ -94,6 +94,15 @@ void* Desktop::AllocateVirtualMemory(unsigned size, Flags flags, void* preferred
 	return (void*)retval;
 }
 
+int Desktop::FreeVirtualMemory(void* address, unsigned size, Process* process)
+{
+	param[0] = (unsigned)address;
+	param[1] = size;
+	param[2] = (process ? process->handle : 0);
+	SYSCALL(MM_FREE_VIRTUAL_MEMORY);
+	return retval;
+}
+
 void* operator new(size_t size)
 {
 	return malloc(size);

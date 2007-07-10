@@ -37,7 +37,10 @@ namespace Kernel
 
 	extern "C"
 	{
+		void* MiAddMemoryRange(unsigned size = 0x1000, Flags flags = 0, void* preferredBase = 0, Mapping* sharedMapping = 0, Process* process = 0);
+		MemoryRange* MiFindMemoryRange(void* address, Process* process = 0);
 		void MiInitializeFreePages();
+		bool MiRemoveMemoryRange(unsigned size, void* address, Process* process = 0);
 		void* MmAllocateVirtualKernelMemory(unsigned size = 0x400000, Flags flags = NONE, void* preferredBase = (void*)0xC0000000, void* physicalBacking = 0);
 		void* MmAllocateVirtualMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, unsigned processId = 0);
 		void* MmAllocateVirtualUserMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
@@ -45,6 +48,7 @@ namespace Kernel
 		void* MmAllocateLowMemory(int size = 512);
 		int MmFreePhysicalMemory(void* address, unsigned size);
 		int MmFreeVirtualMemory(void* address, unsigned size, Process* process = 0);
+		int MmFreeVirtualMemoryByHandle(void* address, unsigned size, unsigned processId);
 		void* MmMapByHandle(unsigned handle, void* base, unsigned process);
 		void InitializePageTables();
 		void* MmVirtualToPhysical(void* address);

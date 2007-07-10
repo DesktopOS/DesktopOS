@@ -101,7 +101,6 @@ void KiSetupPanic()
 
 void Kernel::Panic(const char* message, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
-	while (1);
 	unsigned* esp;
 		__asm__ __volatile__ ("mov %%esp, %0": "=r"(esp));
 	KiSetupPanic();

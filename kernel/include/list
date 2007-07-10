@@ -131,13 +131,15 @@ namespace std
 			return iterator(*head);
 		}
 
-		void erase(iterator position)
+		iterator erase(iterator position)
 		{
 			ListNode* ptr = position.current;
+			ListNode* pnext = ptr->next;
 			ptr->prev->next = ptr->next;
 			ptr->next->prev = ptr->prev;
 			delete ptr;
 			listsize--;
+			return iterator(*pnext);
 		}
 		
 		const T& front() const
@@ -180,7 +182,6 @@ namespace std
 				listsize--;
 			}
 		}
-		
 
 		void push_back(const T& x)
 		{

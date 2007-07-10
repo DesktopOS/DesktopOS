@@ -210,6 +210,7 @@ namespace Desktop
 		unsigned EndianFlip(const void* number);
 		unsigned EndianFlip24(const void* number);
 		unsigned short EndianFlip16(const void* number);
+		int FreeVirtualMemory(void* address, unsigned size = 0x1000, Process* process = 0);
 		void GetCurrentDirectory(char* path);
 		Process* GetCurrentProcess();
 		Thread* GetCurrentThread();
