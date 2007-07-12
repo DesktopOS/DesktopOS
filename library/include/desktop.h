@@ -202,7 +202,6 @@ namespace Desktop
 	{
 		void* AllocateVirtualMemory(unsigned size = 0x1000, Flags flags = 0, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
 		Status ChangeDirectory(char* path);
-		bool CompareString(char* str1, char* str2);
 		bool ConcatenateString(char* dest, const char* src, unsigned size);
 		bool CopyString(char* dest, const char* src, unsigned size);
 		void Debug(const char* message, unsigned num = 0);
@@ -223,7 +222,7 @@ namespace Desktop
 		Status LoadLibrary(char* name);
 		Status Mount(Object* image, const char* directory, const char* filesystem);
 		Object* Open(const char* path, bool wait=true);
-		void PadString(char* src, char* dest, unsigned padding);
+		void PadString(const char* src, char* dest, unsigned padding);
 		void* ResolveSymbol(char* name);
 		Status Shutdown();
 		void Sleep(unsigned time);

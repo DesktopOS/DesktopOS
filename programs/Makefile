@@ -34,7 +34,7 @@ $(store_system)/System\ Loader: System\ Loader/init.o ../library/libDesktop.so
 	cp "$(store_system)/System Loader" "$(disk_system)/System Loader"
 
 $(store_system)/Command\ Shell: Command\ Shell/cmdshell.o ../library/libDesktop.so
-	$(LINK) $(link_flags) -lDesktop "Command Shell/cmdshell.o" -o "$(store_system)/Command Shell"
+	$(LINK) $(link_flags) -lDesktop -lStandardC "Command Shell/cmdshell.o" -o "$(store_system)/Command Shell"
 	cp "$(store_system)/Command Shell" "$(disk_system)/Command Shell"
 
 $(store_programs)/test: test/test.o ../library/libDesktop.so ../library/libStandardC.so ../library/libPOSIX.so ../library/libGraphics.so

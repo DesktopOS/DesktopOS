@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <desktop.h>
+#include <string.h>
 using namespace Desktop;
 
 int main(int argc, char* argv[])
@@ -29,7 +30,7 @@ int main(int argc, char* argv[])
 			c->Write(argv[i]);
 			c->Write("'? ");
 			keyb->Read(buf, 1);
-			if (CompareString(buf, "Y") || CompareString(buf, "y"))
+			if (!strcmp(buf, "Y") || !strcmp(buf, "y"))
 			{
 				Status err = Delete(argv[i]);
 				if (err == DIRECTORY_NOT_EMPTY)

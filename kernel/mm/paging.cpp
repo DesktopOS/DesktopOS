@@ -225,14 +225,61 @@ int Kernel::MmFreeVirtualMemory(void* address, unsigned size, Process* process)
 	// User memory
 	else
 	{
-		if (!process)
+		/*if (!process)
 			process = Ps::GetCurrentProcess();
+		unsigned* pageDir = process->pageDirectory;
 		process->memoryLock->Wait();
 		
 		MiRemoveMemoryRange(size, address, process);
-	
+		for (unsigned i=0; i<size; i+=4096)
+		{
+			if (pageDir[(base + i)/0x400000] & PRESENT)
+			{
+				pageDir[(base + i)/0x400000] = (unsigned)MmVirtualToPhysical(pageTable);
+				pageDir[(base + i)/0x400000] |= PRESENT | USERMODE | READ_WRITE;
+				process->pageTables.push_back(new PTE((void*)pageTable, MmVirtualToPhysical((void*)pageTable)));
+				pte = (unsigned*)pageTable;
+				for (int x=0; x<1024; x++)								//Clear the page table entries
+					pte[x] = 0;
+			}
+			else
+			{
+				unsigned* physicalPTE = (unsigned*)(pageDir[(base + i)/0x400000] & 0xFFFFF000);
+				list<PTE*>::iterator entry = ptrfind(process->pageTables.begin(), process->pageTables.end(), physicalPTE);
+				if (entry == process->pageTables.end())
+					PsCrash(process, "Memory tables corrupted");
+				pte = (unsigned*)((*entry)->virtualAddress);
+			}
+
+			if (((flags & SHARED) == 0) && ((flags & IMMEDIATE_ALLOCATION) || physical))
+			{
+				if (physical)
+				{
+					pte[((base+i)%0x400000)/0x1000] = physical | PRESENT | USERMODE;
+					physical += 4096;
+				}
+				else
+					pte[((base+i)%0x400000)/0x1000] = (unsigned)MmAllocatePhysicalMemory() | PRESENT | USERMODE;
+				//Debug("AllocatePhysical: ", pte[((base+i)%0x400000)/0x1000]);
+				flags |= ALLOCATED;
+			}
+			else if (flags & SHARED)
+			{
+				unsigned* physicalPTE = (unsigned*)(sharedDir[((unsigned)map->base + i)/0x400000] & 0xFFFFF000);
+				list<PTE*>::iterator entry = ptrfind(map->originalProcess->pageTables.begin(), map->originalProcess->pageTables.end(), physicalPTE);
+				if (entry == map->originalProcess->pageTables.end())
+					PsCrash(process, "Memory tables corrupted (Shared PTE)");
+				unsigned* mapPte = (unsigned*)((*entry)->virtualAddress);
+				pte[((base+i)%0x400000)/0x1000] |= (mapPte[(((unsigned)map->base + i)%0x400000)/0x1000] & 0xFFFFF000) | PRESENT | USERMODE;
+				flags |= ALLOCATED;
+			}
+			else
+				pte[((base+i)%0x400000)/0x1000] = USERMODE;
+			if ((flags & READ_ONLY) == 0)
+				pte[((base+i)%0x400000)/0x1000] |= READ_WRITE;
+		}
 		
-		process->memoryLock->Release();
+		process->memoryLock->Release();*/
 		return -1;
 	}
 	

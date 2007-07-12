@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <desktop.h>
+#include <string.h>
 using namespace Desktop;
 
 int main()
@@ -34,13 +35,13 @@ int main()
 			if (err == NOT_A_DIRECTORY)
 				c->Write("Not a directory\n\n");
 		}
-		else if (CompareString("clear", buf))
+		else if (!strcmp("clear", buf))
 		{
 			c->Control(CONSOLE_SET_COLOR, White);
 			c->Control(CONSOLE_SET_BACKGROUND_COLOR, Black);
 			c->Control(CONSOLE_CLEAR_SCREEN);
 		}
-		else if (CompareString("exit", buf))
+		else if (!strcmp("exit", buf))
 			return 0;
 		else if (buf[0] != 0)
 		{

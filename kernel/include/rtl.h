@@ -76,7 +76,7 @@ namespace Kernel
 			void ToString(unsigned int number, char* buffer, int radix=10, int padding=0, bool prefix=true);
 			int ToInteger(char*);
 			bool CompareString(const char* str1, const char* str2);
-			void ToUppercase(char*, char*);
+			void ToUppercase(char* dest, const char* src);
 			unsigned Power(unsigned, unsigned);
 		}
 	}

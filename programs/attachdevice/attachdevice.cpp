@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <desktop.h>
+#include <string.h>
 using namespace Desktop;
 
 int main(int argc, char* argv[])
@@ -37,7 +38,7 @@ int main(int argc, char* argv[])
 		if (argc > 3)
 		{
 			ToUppercase(argv[3], argv[3]);
-			if (CompareString(argv[3], "BOTTOM"))
+			if (!strcmp(argv[3], "BOTTOM"))
 				position = ATTACH_BOTTOM;
 		}
 		Status ret = attachTo->Attach(filter, position);

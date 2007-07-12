@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <desktop.h>
+#include <string.h>
 using namespace Desktop;
 
 int main(int argc, char* argv[])
@@ -27,7 +28,7 @@ int main(int argc, char* argv[])
 	else
 	{
 		ToUppercase(buf, argv[argc-1]);
-		if (CompareString(buf, "TRUE") || CompareString(buf, "FALSE"))
+		if (!strcmp(buf, "TRUE") || !strcmp(buf, "FALSE"))
 		{
 			type = BOOLEAN;
 		}
@@ -60,7 +61,7 @@ int main(int argc, char* argv[])
 				{
 					if (type == BOOLEAN)
 					{
-						if (CompareString(buf, "TRUE"))
+						if (!strcmp(buf, "TRUE"))
 							obj->SetAttribute(attrib, (void*)true, BOOLEAN);
 						else
 							obj->SetAttribute(attrib, 0, BOOLEAN);

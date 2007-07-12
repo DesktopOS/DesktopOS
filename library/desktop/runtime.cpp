@@ -27,19 +27,6 @@ void *memset(void *s, int c, size_t n)
 	return s;
 }
 
-bool Desktop::CompareString(char* str1, char* str2)
-{
-	int i = 0;
-	while (str1[i])
-	{
-		if (str1[i] != str2[i++])
-			return false;
-	}
-	if (str2[i] != 0)
-		return false;
-	return true;
-}
-
 bool Desktop::ConcatenateString(char* dest, const char* src, unsigned size)
 {
 	if (!size)
@@ -117,7 +104,7 @@ unsigned short Desktop::EndianFlip16(const void* number)
 	return newnum;
 }
 
-void Desktop::PadString(char* src, char* dest, unsigned padding)
+void Desktop::PadString(const char* src, char* dest, unsigned padding)
 {
 	unsigned i;
 	bool zero = false;

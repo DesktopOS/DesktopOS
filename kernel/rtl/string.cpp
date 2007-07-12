@@ -109,7 +109,7 @@ int Kernel::RtlStringLength(const char* str)
 	return i - 1;
 }
 
-void Runtime::ToUppercase(char* dest, char* src)
+void Runtime::ToUppercase(char* dest, const char* src)
 {
 	int i = 0;
 	while (src[i])
