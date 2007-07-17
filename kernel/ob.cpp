@@ -401,11 +401,20 @@ Object* Ob::GetObjectFromHandle(unsigned handle)
 	return (*itr)->object;
 }
 
-void Ob::Close(unsigned handle)
+Status Ob::Close(unsigned handle)
 {
 	Object* o = GetObjectFromHandle(handle);
 	if (o)
-		o->Close();
+		return o->Close();
+	return INVALID_HANDLE;
+}
+
+Status Kernel::ObDeleteByHandle(unsigned handle)
+{
+	Object* o = GetObjectFromHandle(handle);
+	if (o)
+		return o->Delete();
+	return INVALID_HANDLE;
 }
 
 unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5)

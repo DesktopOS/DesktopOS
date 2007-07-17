@@ -14,4 +14,7 @@ using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
+	Object obj("/del");
+	obj.Delete();
+	obj.Close();
 }

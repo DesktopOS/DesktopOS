@@ -35,10 +35,18 @@ Object::~Object()
 	Close();
 }
 
-void Object::Close()
+Status Object::Close()
 {
 	param[0] = handle;
 	SYSCALL(OBJECT_CLOSE);
+	return (Status)retval;
+}
+
+Status Object::Delete()
+{
+	param[0] = handle;
+	SYSCALL(OBJECT_DELETE);
+	return (Status)retval;
 }
 
 AttributeType Object::GetAttribute(char* name, void* buffer)

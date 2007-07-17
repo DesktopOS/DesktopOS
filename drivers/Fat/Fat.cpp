@@ -338,7 +338,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		if (!cluster)
 			return 0;
 		
-		char* buf = new char[entry->size + info->BPB_SecPerClus*512];
+		/*char* buf = new char[entry->size + info->BPB_SecPerClus*512];
 		if (entry->size/(info->BPB_SecPerClus*512) == ((start + length)/(info->BPB_SecPerClus*512))
 		{
 			int o = info->BPB_SecPerClus*512;
@@ -351,7 +351,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 				
 				o += info->BPB_SecPerClus*512;
 			} while ((cluster = GetNextCluster(info, cluster)) < eof);
-		}
+		}*/
 
 		return 0;
 	}

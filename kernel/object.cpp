@@ -76,7 +76,7 @@ Status Object::Close()
 	if (refs > 0)
 		refs--;
 	if (!refs && (deleteInProgress || !persistent))
-		delete this;
+		return DoDelete();
 	return OK;
 }
 
@@ -126,10 +126,18 @@ Status Object::Delete()
 		return DIRECTORY_NOT_EMPTY;
 
 	deleteInProgress = true;
-	if (refs > 1)
-		return OBJECT_IN_USE;
-	else
-		return OK;
+	return OK;
+}
+
+Status Object::DoDelete()
+{
+	/*list<Attribute*>::iterator itr;
+	for (itr = attributes.begin(); itr != attributes.end(); ++itr)
+	{
+		delete *itr;
+	}
+	delete this;*/
+	return OK;
 }
 
 AttributeType Object::GetAttribute(const char* name, void* buffer, unsigned size)

@@ -64,6 +64,9 @@ namespace Kernel
 		bool deleteInProgress;
 		bool wait;
 		bool persistent;
+
+	protected:
+		virtual Status DoDelete();
 	};
 
 	class Link : public Object
@@ -98,6 +101,7 @@ namespace Kernel
 	extern "C"
 	{
 		Object* ObChangeDirectory(const char* path);
+		Status ObDeleteByHandle(unsigned handle);
 		bool ObGetFullPath(char* fullPath, const char* relativePath);
 		unsigned ObGetIDByHandle(unsigned handle);
 		unsigned ObGetNameByHandle(unsigned handle, char* buffer);
@@ -114,7 +118,7 @@ namespace Kernel
 	{
 		extern "C"
 		{
-			void Close(unsigned handle);
+			Status Close(unsigned handle);
 			unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5);
 			Status Delete(char* name);
 			AttributeType GetAttribute(unsigned handle, char* name, void* buffer, unsigned size);

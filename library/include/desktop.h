@@ -97,7 +97,8 @@ namespace Desktop
 		Object(unsigned);
 		~Object();
 
-		void Close();
+		Status Close();
+		Status Delete();
 		AttributeType GetAttribute(char* name, void* buffer);
 		unsigned GetAttributeSize(char* name);
 		unsigned GetID();
