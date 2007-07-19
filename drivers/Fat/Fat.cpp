@@ -415,7 +415,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 							currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
 							currentCluster &= 0xFFFFFFF;
 
-							Object* dir = new Object();
+							Object* dir = new Object(0, DIRECTORY | NOT_PERSISTENT);
 							if (lfn[0])
 								dir->SetName(lfn);
 							else
@@ -445,7 +445,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 						currentCluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
 						currentCluster &= 0xFFFFFFF;
 
-						Object* file = new Object();
+						Object* file = new Object(0, NOT_PERSISTENT);
 						if (lfn[0])
 							file->SetName(lfn);
 						else
@@ -456,10 +456,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 							file->SetName(fatName);
 						}
 						file->size = size;
-						file->canHaveChildren = false;
 						file->SetAttribute("$CLUSTER", (void*)currentCluster, INTEGER);
 						file->query = device;
-						file->persistent = false;
 						delete[] buf;
 						delete[] lfn;
 						return file;
@@ -508,12 +506,11 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 			return 0;	
 		}
 		
-		Object* file = new Object();
+		Object* file = new Object(0, NOT_PERSISTENT | DIRECTORY);
 		file->SetName(entry->name);
 		file->SetAttribute("$CLUSTER", (void*)entry->cluster, INTEGER);
 		file->SetAttribute("$DIRCLUSTER", (void*)entry->dirCluster, INTEGER);
 		file->query = device;
-		file->persistent = false;
 		
 		if (!entry->isDir)
 		{

@@ -21,7 +21,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	Device* ide = (Device*)Ob::Open("/System/Devices/Layered/Secondary IDE");
 	if (!ide)
 	{
-		new Driver("/Boot Disk/Desktop/Drivers/Ide");
+		new Driver("/Boot Disk/Desktop/Drivers/Ide", DONT_OPEN);
 		ide = (Device*)Ob::Open("/System/Devices/Layered/Secondary IDE");
 		if (!ide)
 			return Ps::GetError();

@@ -102,12 +102,12 @@ int main()
 			ConcatenateString(buf2, args[0], 1024);
 			Object* p;
 			if (!args[1])
-				p = new Process(buf2, 0, wait);
+				p = new Process(buf2, 0, 0, wait);
 			else
 			{
 				for (int y=0; y<x; y++)
 					args[y] = args[y+1];
-				p = new Process(buf2, args, wait);
+				p = new Process(buf2, 0, args, wait);
 			}
 			
 			if (GetError() != OK)

@@ -17,10 +17,14 @@ using namespace Kernel::Ob;
 extern Queue* psRunQueue[32];
 extern unsigned obNextId;
 
-Object::Object()
+Object::Object(const char* path, int flags)
 {
 	id = 0;
-	refs = 1;
+	if (flags & DONT_OPEN)
+		refs = 0;
+	else
+		refs = 1;
+
 	name[0] = 0;
 	query = 0;
 	size = -1;
@@ -31,30 +35,19 @@ Object::Object()
 	next = 0;
 	prev = 0;
 	wait = false;
-	persistent = true;
-	canHaveChildren = true;
-	deleteInProgress = false;
-	Ps::SetError(OK);
-}
 
-Object::Object(const char* path)
-{
-	id = 0;
-	refs = 1;
-	name[0] = 0;
-	query = 0;
-	size = -1;
-	type = OBJECT;
-	parent = 0;
-	child = 0;
-	sibling = 0;
-	next = 0;
-	prev = 0;
-	wait = false;
-	persistent = true;
-	canHaveChildren = true;
-	deleteInProgress = false;
+	if (flags & NOT_PERSISTENT)
+		persistent = false;
+	else
+		persistent = true;
 
+	if (flags & DIRECTORY)
+		canHaveChildren = true;
+	else
+		canHaveChildren = false;
+
+	deleteInProgress = false;
+	
 	if (path)
 	{
 		RtlCopyString(name, path, 1024);

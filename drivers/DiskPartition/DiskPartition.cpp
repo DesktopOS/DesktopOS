@@ -24,7 +24,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	Device* hdd = (Device*)Ob::Open("/System/Devices/Hard Disk");
 	if (!hdd)
 	{
-		new Driver("/Boot Disk/Desktop/Drivers/DiskDrive");
+		new Driver("/Boot Disk/Desktop/Drivers/DiskDrive", DONT_OPEN);
 		hdd = (Device*)Ob::Open("/System/Devices/Hard Disk");
 		if (!hdd)
 			return Ps::GetError();

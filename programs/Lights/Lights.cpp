@@ -46,10 +46,10 @@ void FastLights()
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
 	Device* k = (Device*)Open("/System/Devices/Keyboard");
-	Device* port = (Device*)Open("/System/Devices/Parallel Port");
+	Device* port = (Device*)Open("/System/Devices/Parallel Port", DONT_OPEN);
 	if (!port)
 	{
-		new Driver("/Boot Disk/Desktop/Drivers/ParallelPort");
+		new Driver("/Boot Disk/Desktop/Drivers/ParallelPort", DONT_OPEN);
 		port = (Device*)Open("/System/Devices/Parallel Port");
 	}
 	bool left = true, alt = false;

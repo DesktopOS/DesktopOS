@@ -48,14 +48,14 @@ int main(Multiboot* info)
 
 	// Set up the object manager, and create a few initial directories.
 	Ob::Initialize();
-	new Object("/System");
-	new Object("/System/Drivers");
-	new Object("/System/Events");
-	new Object("/System/Mappings");
-	new Object("/System/Timers");
-	new Object("/System/Processes");
-	new Object("/System/Devices");
-	new Object("/System/Devices/Layered");
+	new Object("/System", DONT_OPEN | DIRECTORY);
+	new Object("/System/Drivers", DONT_OPEN | DIRECTORY);
+	new Object("/System/Events", DONT_OPEN | DIRECTORY);
+	new Object("/System/Mappings", DONT_OPEN | DIRECTORY);
+	new Object("/System/Timers", DONT_OPEN | DIRECTORY);
+	new Object("/System/Processes", DONT_OPEN | DIRECTORY);
+	new Object("/System/Devices", DONT_OPEN | DIRECTORY);
+	new Object("/System/Devices/Layered", DONT_OPEN | DIRECTORY);
 
 	// Set the timer to fire once every 10 ms. This will be used for timers, as
 	// well as for multitasking.

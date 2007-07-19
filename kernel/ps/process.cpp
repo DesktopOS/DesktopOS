@@ -18,11 +18,11 @@ extern Object* obRoot;
 extern Queue* psRunQueue[32];
 extern unsigned obNextId;
 
-Process::Process(const char* path, char** args, bool wait, Priority priority)
-: Object()
+Process::Process(const char* path, int flags, char** args, bool wait, Priority priority)
+: Object(0, DIRECTORY | flags)
 {
 	type = PROCESS;
-	//persistent = false;
+	refs++;
 	threads = new TreeIterator(this);
 	memoryLock = new Mutex();
 	system = false;
@@ -131,10 +131,6 @@ Process::Process(const char* path, char** args, bool wait, Priority priority)
 
 Process::~Process()
 {
-	delete threads;
-	delete memoryLock;
-	delete elfInfo;
-	delete[] imageContent;
 }
 
 Status Process::Delete()

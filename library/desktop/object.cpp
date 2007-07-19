@@ -22,10 +22,11 @@ Object::Object(unsigned handle)
 	this->handle = handle;
 }
 
-Object::Object(const char* name)
+Object::Object(const char* name, int flags)
 {
 	param[0] = OBJECT;
 	param[1] = (unsigned)name;
+	param[2] = flags;
 	SYSCALL(OB_CREATE);
 	handle = retval;
 }

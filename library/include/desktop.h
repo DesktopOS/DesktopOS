@@ -93,7 +93,7 @@ namespace Desktop
 	{
 	public:
 		Object();
-		Object(const char* name);
+		Object(const char* name, int flags=0);
 		Object(unsigned);
 		~Object();
 
@@ -150,7 +150,7 @@ namespace Desktop
 	{
 	public:
 		Process(unsigned);
-		Process(const char* name, char** args = 0, bool wait=false, Priority priority = MEDIUM);
+		Process(const char* name, int flags = 0, char** args = 0, bool wait=false, Priority priority = MEDIUM);
 
 		int GetArguments(char* args[]);
 		unsigned GetMemoryUsage();
@@ -196,7 +196,7 @@ namespace Desktop
 	class Driver : public Object
 	{
 	public:
-		Driver(const char* name);
+		Driver(const char* name, int flags=0);
 	};
 
 	extern "C"

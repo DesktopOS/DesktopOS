@@ -17,15 +17,14 @@ char* psKernelStrtab;
 unsigned psKernelSize;
 extern bool keUsermode;
 
-Driver::Driver(const char* drvName, unsigned start, unsigned size)
-: Object()
+Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
+: Object(0, flags)
 {
 	if (keUsermode)
 		start = size = 0;
 	char* img;
 	unsigned base;
 	unsigned driverSize;
-	canHaveChildren = false;
 	char* driverName = new char[256];
 
 	if (start)
@@ -62,7 +61,7 @@ Driver::Driver(const char* drvName, unsigned start, unsigned size)
 	if (create != OK)
 	{
 		Ps::SetError(create);
-		//delete this;
+		delete this;
 		return;
 	}
 

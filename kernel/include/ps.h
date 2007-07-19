@@ -202,7 +202,7 @@ namespace Kernel
 	class Process : public Object
 	{
 	public:
-		Process(const char* name, char** args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
+		Process(const char* name, int flags=0, char** args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
 		~Process();
 
 		Status Delete();

@@ -37,7 +37,7 @@ Status Desktop::SetGraphicsMode(int w, int h)
 	fbdev = (Device*)Open("/System/Devices/Framebuffer");
 	if (!fbdev)
 	{
-		new Driver("/Boot Disk/Desktop/Drivers/VMWareGraphics");
+		new Driver("/Boot Disk/Desktop/Drivers/VMWareGraphics", DONT_OPEN);
 		fbdev = (Device*)Open("/System/Devices/Framebuffer");
 		if (!fbdev)
 			return DEVICE_ERROR;

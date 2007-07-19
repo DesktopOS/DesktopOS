@@ -19,14 +19,15 @@ Process::Process(unsigned handle)
 	type = PROCESS;
 }
 
-Process::Process(const char* name, char** args, bool wait, Priority priority)
+Process::Process(const char* name, int flags, char** args, bool wait, Priority priority)
 {
 	type = PROCESS;
 	param[0] = PROCESS;
 	param[1] = (unsigned)name;
-	param[2] = (unsigned)args;
-	param[3] = wait;
-	param[4] = priority;
+	param[2] = flags;
+	param[3] = (unsigned)args;
+	param[4] = wait;
+	param[5] = priority;
 	SYSCALL(OB_CREATE);
 	handle = retval;
 }

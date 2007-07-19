@@ -134,7 +134,7 @@ bool Ob::GetNextChild(unsigned handle, ObjectInfo* info)
 void Ob::Initialize()
 {
 	obNextId = 0;
-	obRoot = new Object("/");
+	obRoot = new Object("/", DIRECTORY);
 }
 
 /**
@@ -438,10 +438,10 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 		h = new ObjectHandle(new Timer((char*)param1, param2, param3));
 		break;
 	case PROCESS:
-		h = new ObjectHandle(new Process((char*)param1, (char**)param2, param3, (Ps::Priority)param4));
+		h = new ObjectHandle(new Process((char*)param1, param2, (char**)param3, param4, (Ps::Priority)param5));
 		break;
 	case DRIVER:
-		h = new ObjectHandle(new Driver((char*)param1, 0, 0));
+		h = new ObjectHandle(new Driver((char*)param1, param2, 0, 0));
 		break;
 	case EVENT:
 		h = new ObjectHandle(new Event((char*)param1, param2, param3));
@@ -458,7 +458,7 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 			break;
 		}
 	default:
-		h = new ObjectHandle(new Object((char*)(param1)));
+		h = new ObjectHandle(new Object((char*)(param1), param2));
 	}
 	Ps::GetCurrentProcess()->handles.push_front(h);
 	return h->handle;

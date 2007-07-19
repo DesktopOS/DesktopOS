@@ -26,6 +26,7 @@ int main(int argc, char* argv[])
 		{
 			Driver* driver = new Driver(argv[i]);
 			driver->GetName(buf);
+			driver->Close();
 			c->Write(buf);
 			c->Write(" loaded\n");
 		}

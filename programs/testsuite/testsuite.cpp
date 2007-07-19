@@ -18,7 +18,7 @@ using namespace std;
 int main(int argc, char* argv[])
 {
 	printf("Kernel-mode test suite:\n");
-	new Driver("/Boot Disk/Desktop/Drivers/Test");
+	new Driver("/Boot Disk/Desktop/Drivers/Test", DONT_OPEN);
 	
 	printf("User-mode test suite:\n");
 	

@@ -46,7 +46,7 @@ namespace Kernel
 	class Driver : public Object
 	{
 	public:
-		Driver(const char* name, unsigned start=0, unsigned size=0);
+		Driver(const char* name, int flags=0, unsigned start=0, unsigned size=0);
 
 		Status (*control)(void*, int, unsigned, unsigned, unsigned, unsigned);
 		Status (*mount)(void*, void*, const char*);

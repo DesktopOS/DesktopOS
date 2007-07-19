@@ -33,8 +33,7 @@ namespace Kernel
 	class Object : public Tree, public Item
 	{
 	public:
-		Object();
-		Object(const char* path);
+		Object(const char* path = 0, int flags = (OpenFlags)0);
 		virtual ~Object();
 
 		virtual Status Close();

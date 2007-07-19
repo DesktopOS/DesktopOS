@@ -64,6 +64,13 @@ namespace Kernel
 		SHARED = 256
 	};
 
+	enum OpenFlags
+	{
+		DONT_OPEN = 1,
+		NOT_PERSISTENT = 2,
+		DIRECTORY = 4
+	};
+
 	enum SysCall
 	{
 		DEBUG = 0,

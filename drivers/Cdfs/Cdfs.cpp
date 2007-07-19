@@ -105,14 +105,16 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 							memcpy(name, buf + x + 33, buf[x + 32]);
 							name[buf[x+32]] = 0;
 							StripIsoVersion(name);
-							Object* file = new Object();
+							int flags = NOT_PERSISTENT;
+							if ((buf[x+25] & 2) != 0)
+								flags |= DIRECTORY;
+							Object* file = new Object(0, flags);
 							file->SetName(name);
 							file->query = device;
 							file->persistent = false;
 							file->SetAttribute("$CLUSTER", (void*)*(unsigned long*)(buf + x + 2), INTEGER);
 							if ((buf[x+25] & 2) == 0)
 							{
-								file->canHaveChildren = false;
 								file->size = *(unsigned long*)(buf + x + 10);
 							}
 							else
@@ -204,14 +206,16 @@ outOfLoop:
 					if (Runtime::CompareString(name, temp))
 					{
 						currentSector = *(unsigned long*)(buf + x + 2);
-						Object* file = new Object();
+						int flags = NOT_PERSISTENT;
+						if ((buf[x+25] & 2) != 0)
+							flags |= DIRECTORY;
+						Object* file = new Object(0, flags);
 						file->SetName(name);
 						file->SetAttribute("$CLUSTER", (void*)currentSector, INTEGER);
 						file->query = device;
 						file->persistent = false;
 						if ((buf[x+25] & 2) == 0)
 						{
-							file->canHaveChildren = false;
 							file->size = *(unsigned long*)(buf + x + 10);
 						}
 						else

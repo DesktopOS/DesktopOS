@@ -44,7 +44,7 @@ void Kernel::SystemInit()
 
 	mod++;
 	for (unsigned i=1; i<keMultiboot->mods_count; i++, mod++)
-		new Driver(mod->name + 0xc0000000, mod->start + 0xc0000000, mod->end - mod->start);
+		new Driver(mod->name + 0xc0000000, DONT_OPEN, mod->start + 0xc0000000, mod->end - mod->start);
 
 	Object* console = Ob::Open("/System/Devices/Console");
 	console->Write("Desktop Operating System\n");
