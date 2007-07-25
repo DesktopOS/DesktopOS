@@ -177,11 +177,11 @@ unsigned Object::GetAttributeSize(char* name)
 	return (*itr)->size;
 }
 
-Status Object::Read(char* output, int length, unsigned start)
+Status Object::Read(char* buffer, fileoffset length, unsigned flags, fileoffset start)
 {
 	if (query)
 	{
-		query->Query(this, QUERY_READ, output, length, start);
+		query->Query(this, QUERY_READ, output, length, flags, start);
 		return OK;
 	}
 	else

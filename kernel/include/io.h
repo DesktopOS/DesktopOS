@@ -50,7 +50,7 @@ namespace Kernel
 
 		Status (*control)(void*, int, unsigned, unsigned, unsigned, unsigned);
 		Status (*mount)(void*, void*, const char*);
-		Status (*read)(void*, char* buffer, int length, unsigned start);
+		Status (*read)(void*, char* buffer, fileoffset length, unsigned flags, fileoffset start);
 		Object* (*query)(void*, void*, QueryType, char*, int, unsigned);
 		Status (*write)(void*, const char*, int start, int length);
 	};
@@ -62,7 +62,7 @@ namespace Kernel
 		Status Attach(Device* filter, AttachPosition position = ATTACH_TOP);
 		Status Control(int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 		Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, int length = -1, unsigned start = 0);
-		Status Read(char* buffer, int length, unsigned start = 0);
+		Status Read(char* buffer, fileoffset length, unsigned flags = 0, fileoffset start = 0);
 		Status Write(const char* text, int start=0, int length=-1);
 
 		Driver* driver;

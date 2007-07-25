@@ -1,0 +1,126 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Alpha
+* Copyright (C) 2003-2007 Andrew Harper
+* 
+* Tree (Desktop STL-like Class)
+* Desktop Core Component
+****************************************/
+
+#ifndef TREE_H_1324140
+#define TREE_H_1324140
+
+#include <list>
+
+typedef unsigned size_type;
+
+namespace Kernel
+{
+	template <class T>
+	class tree
+	{
+	public:
+		tree *parent;
+		T element;
+		int size;
+		std::list<tree*> children;
+		
+		class iterator
+		{
+		public:
+			iterator() : current(0) {};
+			iterator(const tree& t) : treeitr((tree*)&t) {};
+			~iterator() {};
+			
+			T& operator*() const
+			{
+				tree* node = *treeitr;
+				return node->element;
+			}
+
+			iterator& operator++()
+			{
+				++treeitr;
+				return *this;
+			}
+
+			iterator operator++(int)
+			{
+				iterator itr = *this;
+				++*this;
+				return itr;
+			}
+
+			iterator& operator--()
+			{
+				--treeitr;
+				return *this;
+			}
+
+			iterator operator--(int)
+			{
+				iterator itr = *this;
+				--*this;
+				return itr;
+			}
+
+			bool operator==(const iterator& ritr) const
+			{
+				return treeitr == ritr.treeitr;
+			}
+
+			bool operator!=(const iterator& ritr) const
+			{
+				return treeitr != ritr.treeitr;
+			}
+			
+			std::list<tree*>::iterator treeitr;
+		};
+
+
+		tree(const T& x)
+		{
+			element = x;
+		}
+
+		~tree()
+		{
+			clear();
+		}
+
+		const T& back() const
+		{
+			
+			return children.back().element;
+		}
+
+		iterator begin()
+		{
+			return iterator(children.begin());
+		}
+
+		bool empty() const
+		{
+			return children.empty();
+		}
+
+		iterator end()
+		{
+			return iterator(children.end());
+		}
+
+		const T& front() const
+		{
+			return children.front().element;
+		}
+		
+		iterator insert(const T& x)
+		{
+			tree* node = new tree(x);
+			children.push_back(node);
+			return iterator(x);
+		}
+	};
+}
+
+#endif

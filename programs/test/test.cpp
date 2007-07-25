@@ -8,13 +8,14 @@
 ****************************************/
 
 #include <desktop.h>
-#include <stdio.h>
-#include <stdlib.h>
+#include <graphics.h>
 using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
-	Object obj("/del");
-	obj.Delete();
-	obj.Close();
+	SetGraphicsMode(1024, 768);
+	Object* pic = Open("/Boot Disk/tulips.bmp");
+	char* bitmap = new char[pic->GetSize()];
+	pic->Read(bitmap, pic->GetSize());
+	DrawBitmap(bitmap, pic->GetSize(), 50, 50);
 }

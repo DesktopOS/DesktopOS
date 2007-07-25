@@ -1,4 +1,4 @@
-cc_flags := -I../library/include
+cc_flags := -I../library/include -I../library/include/StandardC++
 link_flags := -L../library ../library/start.o
 headers := $(shell find ../library/include -name "*")
 depends := $(headers) Makefile ../Makefile ../library/start.o

@@ -7,12 +7,12 @@
 * Desktop Core Component
 ****************************************/
 
-#include <ke.h>
-#include <io.h>
-using namespace Kernel;
+#include <private.h>
 
-void Kernel::IdleLoop()
+void Kernel::Private::Idle()
 {
 	while (true)
+	{
 		asm("hlt");
+	}
 }

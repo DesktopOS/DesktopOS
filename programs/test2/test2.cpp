@@ -15,11 +15,10 @@ using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
-	Mapping* map = new Mapping("/System/Mappings/TestMap");
-	void* region = map->Map();
-	for (int i=0; i<10; i++)
+	char c;
+	Device* k = (Device*)Open("/System/Devices/Keyboard");
+	while ((c = k->Control(KEYBOARD_GET_CHARACTER)))
 	{
-		ToString(i, (char*)region);
-		Sleep(1000);
+		printf("%d ", c);
 	}
 }

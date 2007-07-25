@@ -16,7 +16,7 @@ char* mbr;
 
 int main(int argc, char* argv[])
 {
-	c = (Device*)Open("/System/Devices/Console");	
+	c = (Device*)Open("/System/Devices/Console");
 	if (argc < 2)
 	{
 		c->Write("Usage: fdisk drive\n");

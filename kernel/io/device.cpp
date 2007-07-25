@@ -58,7 +58,7 @@ Object* Device::Query(void* object, QueryType type, char* buffer, int length, un
 	return 0;
 }
 
-Status Device::Read(char* buffer, int length, unsigned start)
+Status Device::Read(char* buffer, fileoffset length, unsigned flags, fileoffset start)
 {
 	IoRequest ioreq;
 	ioreq.currentDevice = stack.begin();
@@ -70,7 +70,7 @@ Status Device::Read(char* buffer, int length, unsigned start)
 		if (current->driver->read)
 		{
 			ioreq.device = current;
-			return current->driver->read(&ioreq, buffer, length, start);
+			return current->driver->read(&ioreq, buffer, length, flags, start);
 		}
 		++(ioreq.currentDevice);
 	}
