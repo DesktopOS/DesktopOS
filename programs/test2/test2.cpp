@@ -15,10 +15,5 @@ using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
-	char c;
-	Device* k = (Device*)Open("/System/Devices/Keyboard");
-	while ((c = k->Control(KEYBOARD_GET_CHARACTER)))
-	{
-		printf("%d ", c);
-	}
+	isalpha('a');
 }
