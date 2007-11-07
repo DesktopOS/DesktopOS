@@ -46,7 +46,7 @@ namespace Kernel
 		unsigned GetAttributeSize(char* name);
 		unsigned GetID();
 		unsigned GetName(char* name);
-		virtual Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer, fileoffset length, unsigned flags = 0, fileoffset start = 0);
+		virtual Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, fileoffset length = -1, unsigned flags = 0, fileoffset start = 0);
 		virtual Status Read(char* buffer, fileoffset length, unsigned flags = 0, fileoffset start = 0);
 		void SetAttribute(const char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(const char* name);
