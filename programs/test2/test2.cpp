@@ -15,5 +15,5 @@ using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
-	isalpha('a');
+	//isalpha('a');
 }

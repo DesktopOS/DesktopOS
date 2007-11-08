@@ -104,3 +104,11 @@ void KiDetectCPU()
 			keProcessorType = PROCESSOR_GENERIC_UNKNOWN;
 	}
 }
+
+void Kernel::IdleLoop()
+{
+	while (true)
+	{
+		asm("hlt");
+	}
+}

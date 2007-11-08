@@ -181,7 +181,7 @@ Status Object::Read(char* buffer, fileoffset length, unsigned flags, fileoffset 
 {
 	if (query)
 	{
-		query->Query(this, QUERY_READ, output, length, flags, start);
+		query->Query(this, QUERY_READ, buffer, length, flags, start);
 		return OK;
 	}
 	else
@@ -222,7 +222,7 @@ Status Object::SetName(const char* path)
 	return OK;
 }
 
-Object* Object::Query(void* path, QueryType type, char* buffer, int length, unsigned start)
+Object* Object::Query(void* path, QueryType type, char* buffer, fileoffset length, unsigned flags, fileoffset start)
 {
 	return 0;
 }

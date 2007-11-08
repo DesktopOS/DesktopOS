@@ -86,7 +86,7 @@ namespace Kernel
 	void IoDisableInterrupts();
 	void IoEnableInterrupts();
 	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, char* buffer, fileoffset length, unsigned flags, fileoffset start);
-	Status IoReadNextDevice(IoRequest* ioreq, char* buffer, int length, unsigned start);
+	Status IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start);
 	Status IoWriteNextDevice(IoRequest* ioreq, const char* text, int start=0, int length=-1);
 
 	namespace Io

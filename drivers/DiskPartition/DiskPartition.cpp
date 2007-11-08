@@ -68,11 +68,11 @@ DriverExport Status InitializeDriver(Driver* driver)
 	return OK;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start)
 {
 	PartInfo* info = (PartInfo*)(ioreq->device->extra);
-	IoReadNextDevice(ioreq, buffer, length, start);
-	info->hdd->Read(buffer, length, start + info->start * 512);
+	IoReadNextDevice(ioreq, buffer, length, flags, start);
+	info->hdd->Read(buffer, length, flags, start + info->start * 512);
 	return OK;
 }
 

@@ -34,7 +34,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	return OK;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start)
 {
 	if (start % 512 != 0)
 		Panic("CACHE", start);
@@ -42,7 +42,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned st
 		memcpy(buffer, (void*)(info->buffer + start), 512);
 	else
 	{
-		IoReadNextDevice(ioreq, buffer, length, start);
+		IoReadNextDevice(ioreq, buffer, length, flags, start);
 		memcpy((void*)(info->buffer + start), buffer, 512);
 		info->hasRead[start / 512] = true;
 	}

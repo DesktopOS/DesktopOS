@@ -49,9 +49,9 @@ DriverExport Status InitializeDriver(Driver* drv)
 	return OK;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, int length, unsigned start)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start)
 {
-	IoReadNextDevice(ioreq, buffer, length, start);
+	IoReadNextDevice(ioreq, buffer, length, flags, start);
 	if (start > 2000)
 		return OUT_OF_RANGE;
 	if (length <= -1 || (start + length > 2000))
