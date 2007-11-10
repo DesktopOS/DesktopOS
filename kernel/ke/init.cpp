@@ -77,8 +77,15 @@ void Kernel::SystemInit()
 	if ((keMultiboot->boot_device & 0xFF000000) == 0)
 	{
 		new Driver("/Boot Disk/Desktop/Drivers/Cache");
-		Device* cache = (Device*)Ob::Open("/System/Devices/Layered/Cache");
-		bootDisk->Attach(cache);
+		if (Ps::GetError() != OK)
+		{
+			console->Write("\nError loading Cache driver (/Boot Disk/Desktop/Drivers/Cache)\n");
+		}
+		else
+		{
+			Device* cache = (Device*)Ob::Open("/System/Devices/Layered/Cache");
+			bootDisk->Attach(cache);
+		}
 	}
 	ObChangeDirectory("/Boot Disk/Desktop");
 	console->Write(".");

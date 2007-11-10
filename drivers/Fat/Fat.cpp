@@ -476,6 +476,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		char* temp = new char[262];
 		int currentSector = info->FirstRootDirSecNum;
 		int currentCluster = SectorToCluster(info, currentSector);
+		Debug((char*)path, currentSector, currentCluster);
 		char* pth = (char*)path;
 		FileInfo* entry = new FileInfo;
 
@@ -517,6 +518,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 			file->size = entry->size;
 			file->canHaveChildren = false;
 		}
+		Debug("OPEN SUCCESS");
 		
 		delete[] temp;
 		delete entry;

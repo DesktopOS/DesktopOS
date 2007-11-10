@@ -31,6 +31,8 @@ DriverExport Status InitializeDriver(Driver* drv)
 	info = (CacheInfo*)(layer->extra);
 	for (int i=0; i<2847; i++)
 		info->hasRead[i] = false;
+	Object* c = Ob::Open("/System/Devices/Console");
+	c->Write("Cache loaded");
 	return OK;
 }
 
