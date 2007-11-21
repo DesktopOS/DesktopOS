@@ -167,6 +167,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 	do
 	{
 		currentSector = ClusterToSector(info, currentCluster);
+		Debug("SECTOR", currentSector, info->BPB_SecPerClus, info->BPB_ResvdSecCnt, info->FirstRootDirSecNum);
 		info->drive->Read(buf, info->BPB_SecPerClus * 512, currentSector * 512);
 
 		for (int x=0; x<512*info->BPB_SecPerClus; x+=32)
@@ -476,7 +477,6 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		char* temp = new char[262];
 		int currentSector = info->FirstRootDirSecNum;
 		int currentCluster = SectorToCluster(info, currentSector);
-		Debug((char*)path, currentSector, currentCluster);
 		char* pth = (char*)path;
 		FileInfo* entry = new FileInfo;
 
@@ -487,6 +487,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 				temp[t] = 0;
 				t = 0;
 				currentCluster = GetFileDirectoryInfo(info, currentCluster, temp);
+				Debug((char*)path, currentSector, currentCluster);
 				
 				if (!currentCluster)
 				{
