@@ -149,9 +149,9 @@ Status GetCharacter()
 	return (Status)key;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
-	IoReadNextDevice(ioreq, buffer, length, flags, start);
+	IoReadNextDevice(ioreq, buffer, length, start);
 	char key;
 	GenericItem* keyItem;
 	int i=0;

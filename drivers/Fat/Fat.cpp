@@ -10,7 +10,7 @@
 #include <kernel.h>
 using namespace Kernel;
 
-typedef struct
+struct FatInfo
 {
 	Object* drive;
 	int FatType;
@@ -32,16 +32,16 @@ typedef struct
 	unsigned FirstRootDirSecNum;
 	unsigned RootDirSectors;
 	unsigned TotSec;
-} FatInfo;
+};
 
-typedef struct
+struct FileInfo
 {
 	char name[262];
 	unsigned size;
 	int cluster;
 	int dirCluster;
 	bool isDir;
-} FileInfo;
+};
 
 int ClusterToSector(const FatInfo* info, int cluster);
 char* DOStoFilename(char* dest, const char* src, bool lowercase = false);
@@ -137,6 +137,8 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 		info->FirstRootDirSecNum = info->BPB_ResvdSecCnt + (info->BPB_NumFATs * info->BPB_FATSz16);
 	else
 		info->FirstRootDirSecNum = ClusterToSector(info, info->BPB_RootClus);
+	DbgPrintf("FatType %d, BPB_ResvdSecCnt %d, BPB_NumFATs %d, BPB_FATSz16 %d, FirstRootDirSecNum %d",
+			info->FatType, info->BPB_ResvdSecCnt, info->BPB_NumFATs, info->BPB_FATSz16, info->FirstRootDirSecNum);
 
 	dev->SetAttribute("$CLUSTER", (void*)SectorToCluster(info, info->FirstRootDirSecNum), INTEGER);
 	return OK;
@@ -148,7 +150,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 	char* tempUpper = new char[262];
 	int currentSector;
 	int currentCluster = N;
-	char* buf = new char[info->BPB_SecPerClus*512];
+	unsigned char* buf = new unsigned char[info->BPB_SecPerClus*512];
 	char* lfn = new char[262];
 	char* lfnUpper = new char[262];
 	lfn[0] = 0;
@@ -167,8 +169,9 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 	do
 	{
 		currentSector = ClusterToSector(info, currentCluster);
-		Debug("SECTOR", currentSector, info->BPB_SecPerClus, info->BPB_ResvdSecCnt, info->FirstRootDirSecNum);
-		info->drive->Read(buf, info->BPB_SecPerClus * 512, currentSector * 512);
+		DbgPrintf("GetFileDirectoryInfo currentCluster %d, currentSector %d", currentCluster, currentSector);
+		info->drive->Read((char*)buf, info->BPB_SecPerClus * 512, currentSector * 512);
+		DbgPrintf("GetFileDirectoryInfo buf '%s'", buf);
 
 		for (int x=0; x<512*info->BPB_SecPerClus; x+=32)
 		{
@@ -179,6 +182,10 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 				delete[] lfnUpper;
 				delete[] buf;
 				return 0;
+			}
+			if (buf[x] == 0xE5)
+			{
+				continue;
 			}
 			if ((unsigned char)*(buf+x+11) == 15)
 			{
@@ -198,13 +205,17 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 				lfn[lfnIdx++] = buf[x+30];
 				
 				if (buf[x] & 0x40)
+				{
 					lfn[lfnIdx] = 0;
+					DbgPrintf("GetFileDirectoryInfo lfn '%s'", lfn);
+				}
 			}
 			else if ((unsigned char)buf[x] != 0xe5 && buf[x+11] != 8)
 			{
 				if (lfn[0])
 				{
 					Runtime::ToUppercase(lfnUpper, lfn);
+					DbgPrintf("GetFileDirectoryInfo lfnUpper '%s', tempUpper '%s'", lfnUpper, tempUpper)
 					if (Runtime::CompareString(lfnUpper, tempUpper))
 					{
 						unsigned h2 = (unsigned char)*(buf+x+21);
@@ -285,7 +296,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 	return 0;
 }
 
-DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* buffer, fileoffset length, unsigned flags, fileoffset start)
+DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* buffer, fileoffset length, fileoffset start)
 {
 	Device* device = ioreq->device;
 	FatInfo* info = (FatInfo*)(ioreq->device->extra);
@@ -359,7 +370,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 	else if (type == QUERY_GET_NEXT_CHILD)
 	{
 		int currentCluster, currentSector;
-		char* buf = new char[info->BPB_SecPerClus*512];
+		unsigned char* buf = new unsigned char[info->BPB_SecPerClus*512];
 		char* lfn = new char[262];
 		lfn[0] = 0;
 		char buf2[13];
@@ -370,7 +381,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		do
 		{
 			currentSector = ClusterToSector(info, currentCluster);
-			info->drive->Read(buf, info->BPB_SecPerClus * 512, currentSector * 512);
+			info->drive->Read((char*)buf, info->BPB_SecPerClus * 512, currentSector * 512);
+			DbgPrintf("Next child sector 0x%x 0x%x 0x%x, current sector %d", buf[0], buf[1], buf[2], currentSector);
 
 			for (int x=0; x<512*info->BPB_SecPerClus; x+=32)
 			{
@@ -379,6 +391,10 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 					delete[] lfn;
 					delete[] buf;
 					return 0;
+				}
+				if (buf[x] == 0xE5)
+				{
+					continue;
 				}
 				if ((unsigned char)*(buf+x+11) == 15)
 				{
@@ -431,6 +447,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 							dir->persistent = false;
 							delete[] buf;
 							delete[] lfn;
+							DbgPrintf("Returning next child directory '%s'", dir->name);
 							return dir;
 						}
 
@@ -461,6 +478,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 						file->query = device;
 						delete[] buf;
 						delete[] lfn;
+						DbgPrintf("Returning next child file '%s'", file->name);
 						return file;
 					}
 
@@ -479,6 +497,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		int currentCluster = SectorToCluster(info, currentSector);
 		char* pth = (char*)path;
 		FileInfo* entry = new FileInfo;
+		DbgPrintf("Opening '%s', current cluster %d, current sector %d", pth, currentCluster, currentSector);
 
 		while ((ch = pth[i++]))
 		{
@@ -487,7 +506,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 				temp[t] = 0;
 				t = 0;
 				currentCluster = GetFileDirectoryInfo(info, currentCluster, temp);
-				Debug((char*)path, currentSector, currentCluster);
+				DbgPrintf("Opening path segment '%s', current cluster %d", temp, currentCluster);
 				
 				if (!currentCluster)
 				{
@@ -519,8 +538,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 			file->size = entry->size;
 			file->canHaveChildren = false;
 		}
-		Debug("OPEN SUCCESS");
 		
+		DbgPrintf("Successfully opened '%s'", entry->name);
 		delete[] temp;
 		delete entry;
 		return file;

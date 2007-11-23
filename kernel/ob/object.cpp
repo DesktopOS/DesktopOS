@@ -78,7 +78,7 @@ Status Object::Create()
 	if (!name[0])
 		return INVALID_NAME;
 	Object* dir;
-
+	
 	if (obNextId == 0 && Runtime::CompareString(name, "/"))
 	{
 		RtlCopyString(name, "/", 256);
@@ -177,11 +177,11 @@ unsigned Object::GetAttributeSize(char* name)
 	return (*itr)->size;
 }
 
-Status Object::Read(char* buffer, fileoffset length, unsigned flags, fileoffset start)
+Status Object::Read(char* buffer, fileoffset length, fileoffset start)
 {
 	if (query)
 	{
-		query->Query(this, QUERY_READ, buffer, length, flags, start);
+		query->Query(this, QUERY_READ, buffer, length, start);
 		return OK;
 	}
 	else
@@ -222,7 +222,7 @@ Status Object::SetName(const char* path)
 	return OK;
 }
 
-Object* Object::Query(void* path, QueryType type, char* buffer, fileoffset length, unsigned flags, fileoffset start)
+Object* Object::Query(void* path, QueryType type, char* buffer, fileoffset length, fileoffset start)
 {
 	return 0;
 }

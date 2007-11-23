@@ -46,8 +46,8 @@ namespace Kernel
 		unsigned GetAttributeSize(char* name);
 		unsigned GetID();
 		unsigned GetName(char* name);
-		virtual Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, fileoffset length = -1, unsigned flags = 0, fileoffset start = 0);
-		virtual Status Read(char* buffer, fileoffset length, unsigned flags = 0, fileoffset start = 0);
+		virtual Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, fileoffset length = -1, fileoffset start = 0);
+		virtual Status Read(char* buffer, fileoffset length, fileoffset start = 0);
 		void SetAttribute(const char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(const char* name);
 		virtual Status Wait();
@@ -108,7 +108,7 @@ namespace Kernel
 		unsigned ObGetNameByHandle(unsigned handle, char* buffer);
 		Status ObMount(Object* image, const char* directory, const char* filesystem);
 		Status ObMountByHandle(unsigned imageHandle, const char* directory, const char* filesystem);
-		Status ObReadByHandle(unsigned handle, char* buffer, int length, unsigned start);
+		Status ObReadByHandle(unsigned handle, char* buffer, fileoffset length, fileoffset start);
 		bool ObRemoveThreadWaitForObject(Object* obj, int maxToRemove = -1);
 		Status ObSetNameByHandle(unsigned handle, const char* buffer);
 		int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);

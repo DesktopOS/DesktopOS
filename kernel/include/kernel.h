@@ -10,7 +10,10 @@
 #ifndef KERNEL_H_131A37A
 #define KERNEL_H_131A37A
 
+#define KDEBUG
+
 #include <boot.h>
+#include <debug.h>
 #include <ex.h>
 #include <io.h>
 #include <mm.h>

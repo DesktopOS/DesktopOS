@@ -212,9 +212,9 @@ void Recalibrate()
 	MotorOff();
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
-	IoReadNextDevice(ioreq, buffer, length / 512, flags, start / 512);
+	IoReadNextDevice(ioreq, buffer, length / 512, start / 512);
 	if (ReadWrite(start / 512, buffer, true))
 		return OK;
 	return READ_ERROR;

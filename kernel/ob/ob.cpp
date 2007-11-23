@@ -364,7 +364,7 @@ Status Ob::Write(unsigned handle, char* text, int start, int length)
 	return INVALID_HANDLE;
 }
 
-Status Kernel::ObReadByHandle(unsigned handle, char* buffer, int length, unsigned start)
+Status Kernel::ObReadByHandle(unsigned handle, char* buffer, fileoffset length, fileoffset start)
 {
 	Object* o;
 	if ((o = GetObjectFromHandle(handle)))

@@ -31,12 +31,10 @@ DriverExport Status InitializeDriver(Driver* drv)
 	info = (CacheInfo*)(layer->extra);
 	for (int i=0; i<2847; i++)
 		info->hasRead[i] = false;
-	Object* c = Ob::Open("/System/Devices/Console");
-	c->Write("Cache loaded");
 	return OK;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
 	if (start % 512 != 0)
 		Panic("CACHE", start);
@@ -44,7 +42,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsi
 		memcpy(buffer, (void*)(info->buffer + start), 512);
 	else
 	{
-		IoReadNextDevice(ioreq, buffer, length, flags, start);
+		IoReadNextDevice(ioreq, buffer, length, start);
 		memcpy((void*)(info->buffer + start), buffer, 512);
 		info->hasRead[start / 512] = true;
 	}

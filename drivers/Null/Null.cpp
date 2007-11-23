@@ -20,9 +20,9 @@ DriverExport Status InitializeDriver(Driver* drv)
 		return OK;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start)
+DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
-	IoReadNextDevice(ioreq, buffer, length, flags, start);
+	IoReadNextDevice(ioreq, buffer, length, start);
 	buffer[0] = 0;
 	return OK;
 }

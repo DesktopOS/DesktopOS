@@ -34,6 +34,10 @@ int main(Multiboot* info)
 {
 	keMultiboot = info;
 	psCurrentProcess = 0;
+	
+#ifdef KDEBUG
+	kpDebugInit();
+#endif
 
 	// Get the amount of physical memory in the system from the bootloader,
 	// then set up the list of free physical and virtual pages.

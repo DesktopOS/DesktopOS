@@ -184,9 +184,9 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 			if (Runtime::CompareString("Mount", elfInfo->string + sym->name))
 				mount = (Status(*)(void*, void*, const char*))(base + sym->value);
 			if (Runtime::CompareString("Query", elfInfo->string + sym->name))
-				query = (Object*(*)(void*, void*, QueryType, char*, fileoffset, unsigned, fileoffset))(base + sym->value);
+				query = (Object*(*)(void*, void*, QueryType, char*, fileoffset, fileoffset))(base + sym->value);
 			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
-				read = (Status(*)(void*, char*, fileoffset, unsigned, fileoffset))(base + sym->value);
+				read = (Status(*)(void*, char*, fileoffset,  fileoffset))(base + sym->value);
 			if (Runtime::CompareString("Write", elfInfo->string + sym->name))
 				write = (Status(*)(void*, const char*, int, int))(base + sym->value);
 		}

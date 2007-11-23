@@ -50,8 +50,8 @@ namespace Kernel
 
 		Status (*control)(void*, int, unsigned, unsigned, unsigned, unsigned);
 		Status (*mount)(void*, void*, const char*);
-		Status (*read)(void*, char* buffer, fileoffset length, unsigned flags, fileoffset start);
-		Object* (*query)(void*, void*, QueryType, char*, fileoffset, unsigned, fileoffset);
+		Status (*read)(void*, char* buffer, fileoffset length, fileoffset start);
+		Object* (*query)(void*, void*, QueryType, char*, fileoffset, fileoffset);
 		Status (*write)(void*, const char*, int start, int length);
 	};
 
@@ -61,8 +61,8 @@ namespace Kernel
 		Device(const char* name, Driver* driver);
 		Status Attach(Device* filter, AttachPosition position = ATTACH_TOP);
 		Status Control(int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
-		Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, fileoffset length = -1, unsigned flags = 0, fileoffset start = 0);
-		Status Read(char* buffer, fileoffset length, unsigned flags = 0, fileoffset start = 0);
+		Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, fileoffset length = -1, fileoffset start = 0);
+		Status Read(char* buffer, fileoffset length, fileoffset start = 0);
 		Status Write(const char* text, int start=0, int length=-1);
 
 		Driver* driver;
@@ -85,8 +85,8 @@ namespace Kernel
 	Status IoControlNextDevice(IoRequest* ioreq, int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 	void IoDisableInterrupts();
 	void IoEnableInterrupts();
-	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, char* buffer, fileoffset length, unsigned flags, fileoffset start);
-	Status IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start);
+	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, char* buffer, fileoffset length, fileoffset start);
+	Status IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start);
 	Status IoWriteNextDevice(IoRequest* ioreq, const char* text, int start=0, int length=-1);
 
 	namespace Io

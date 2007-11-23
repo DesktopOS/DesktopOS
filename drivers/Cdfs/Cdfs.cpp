@@ -50,7 +50,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	return OK;
 }
 
-DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* buffer, fileoffset length, unsigned flags, fileoffset start)
+DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* buffer, fileoffset length, fileoffset start)
 {
 	Device* device = ioreq->device;
 	CdfsInfo* info = (CdfsInfo*)(ioreq->device->extra);
