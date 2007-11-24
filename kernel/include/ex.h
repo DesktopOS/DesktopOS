@@ -26,11 +26,11 @@ namespace Kernel
 		bool status;
 	};
 
-	class Mutex : public Object
+	class Semaphore : public Object
 	{
 	public:
-		Mutex();
-		Mutex(const char* name, bool wait = false);
+		Semaphore();
+		Semaphore(const char* name, bool wait = false);
 		Status Release();
 		Status Wait();
 
@@ -39,7 +39,7 @@ namespace Kernel
 
 	DriverExport
 	{
-		Status ExReleaseMutex(unsigned handle);
+		Status ExReleaseSemaphore(unsigned handle);
 	}
 }
 

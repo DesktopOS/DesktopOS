@@ -16,7 +16,6 @@ using namespace Kernel::Io;
 InterruptRequest request[256];
 InterruptTable table;
 unsigned keInterrupts[257];
-bool ioInterruptsDisabled;
 
 void Io::LoadInterruptTable()
 {
@@ -47,7 +46,6 @@ void Io::InitializeInterrupts()
 	IoWaitPort();
 	IoWritePort(0xA1, 0x01);
 	IoWaitPort();
-	ioInterruptsDisabled = true;
 
 	for (int i=0; i<257; i++)
 		keInterrupts[i] = (unsigned)defaultIsr;
@@ -65,18 +63,6 @@ void Io::AddInterrupt(int number, void(*handler)(), Ring ring)
 	request[number].selector = selector;
 	request[number].settings = settings;
 	request[number].high_offset = (offset >> 16);
-}
-
-void Kernel::IoEnableInterrupts()
-{
-	ioInterruptsDisabled = false;
-	__asm__ __volatile__ ("sti");
-}
-
-void Kernel::IoDisableInterrupts()
-{
-	ioInterruptsDisabled = true;
-	__asm__ __volatile__ ("cli");
 }
 
 void Io::RegisterInterrupt(int number, void (*handler)())

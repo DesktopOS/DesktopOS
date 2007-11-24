@@ -229,10 +229,11 @@ Object* Object::Query(void* path, QueryType type, char* buffer, fileoffset lengt
 
 Status Object::Wait()
 {
-	IoDisableInterrupts();
+	bool intr = IoGetInterruptStatus();
+	IoSetInterruptStatus(false);
 	if (wait)
 		PsAddThreadWaitForObject(this);
-	IoEnableInterrupts();
+	IoSetInterruptStatus(intr);
 	return OK;
 }
 

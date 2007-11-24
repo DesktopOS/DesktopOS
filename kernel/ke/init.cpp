@@ -21,6 +21,7 @@ unsigned keUptime;
 
 void Kernel::SystemInit()
 {
+	DbgPrintf("Entered SystemInit");
 	if (keMultiboot->mods_count < 3)
 		Panic("Some drivers required for Desktop to start have not loaded");
 

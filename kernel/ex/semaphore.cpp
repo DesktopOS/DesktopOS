@@ -3,26 +3,26 @@
 * Version 1.0 Alpha
 * Copyright (C) 2003-2007 Andrew Harper
 * 
-* Mutual Exclusion Lock
+* Semaphore Synchronization Object
 * Desktop Core Component
 ****************************************/
 
 #include <kernel.h>
 using namespace Kernel;
 
-Mutex::Mutex()
+Semaphore::Semaphore()
 : Object()
 {
-	type = MUTEX;
+	type = SEMAPHORE;
 	canHaveChildren = false;
 	this->wait = false;
 	signaled = 0;
 }
 
-Mutex::Mutex(const char* path, bool wait)
+Semaphore::Semaphore(const char* path, bool wait)
 : Object(path)
 {
-	type = MUTEX;
+	type = SEMAPHORE;
 	canHaveChildren = false;
 	this->wait = wait;
 	if (wait)
@@ -31,26 +31,30 @@ Mutex::Mutex(const char* path, bool wait)
 		signaled = 0;
 }
 
-Status Mutex::Wait()
+Status Semaphore::Wait()
 {
-	IoDisableInterrupts();
+	bool intr = IoGetInterruptStatus();
+	IoSetInterruptStatus(false);
 	if (!signaled)
 	{
 		wait = true;
 		signaled++;
-		IoEnableInterrupts();
+		IoSetInterruptStatus(intr);
 		return OK;
 	}
 	else
 	{
 		signaled++;
 		Object::Wait();
+		IoSetInterruptStatus(intr);
 		return OK;
 	}
 }
 
 Status Mutex::Release()
 {
+	bool intr = IoGetInterruptStatus();
+	IoSetInterruptStatus(false);
 	if (wait)
 	{
 		signaled--;
@@ -58,5 +62,6 @@ Status Mutex::Release()
 			wait = false;
 		ObRemoveThreadWaitForObject(this, 1);
 	}
+	IoSetInterruptStatus(intr);
 	return OK;
 }

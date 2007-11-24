@@ -130,11 +130,11 @@ namespace Desktop
 		void SetStatus(bool status);
 	};
 
-	class Mutex : public Object
+	class Semaphore : public Object
 	{
 	public:
-		Mutex(unsigned);
-		Mutex(const char* name = 0, bool wait = false);
+		Semaphore(unsigned);
+		Semaphore(const char* name = 0, bool wait = false);
 		Status Release();
 	};
 

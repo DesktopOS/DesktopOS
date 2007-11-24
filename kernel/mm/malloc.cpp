@@ -1422,19 +1422,17 @@ int MiLock(long*);
 int MiUnlock(long*);
 
 bool miEnable;
-extern bool ioInterruptsDisabled;
 
 int MiLock(long* l)
 {
-	miEnable = !ioInterruptsDisabled;
-	IoDisableInterrupts();
+	miEnable = IoGetInterruptStatus();
+	IoSetInterruptStatus(false);
 	return 0;
 }
 
 int MiUnlock(long* l)
 {
-	if (miEnable)
-		IoEnableInterrupts();
+	IoSetInterruptStatus(miEnable);
 	return 0;
 }
 

@@ -18,6 +18,8 @@ extern "C" void defaultIsr();
 
 extern "C"
 {
+	unsigned IoGetInterruptStatus();
+	unsigned IoSetInterruptStatus(unsigned enabled);
 	unsigned char IoReadPort(unsigned short port);
 	unsigned short IoReadPort16(unsigned short port);
 	unsigned IoReadPort32(unsigned port);
@@ -83,8 +85,6 @@ namespace Kernel
 
 	Status IoAttachDeviceByHandle(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
 	Status IoControlNextDevice(IoRequest* ioreq, int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
-	void IoDisableInterrupts();
-	void IoEnableInterrupts();
 	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, char* buffer, fileoffset length, fileoffset start);
 	Status IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start);
 	Status IoWriteNextDevice(IoRequest* ioreq, const char* text, int start=0, int length=-1);

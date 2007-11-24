@@ -10,10 +10,10 @@
 #include <kernel.h>
 using namespace Kernel;
 
-Status Kernel::ExReleaseMutex(unsigned handle)
+Status Kernel::ExReleaseSemaphore(unsigned handle)
 {
-	Mutex* m;
-	if ((m = (Mutex*)Ob::GetObjectFromHandle(handle)) && m->type == MUTEX)
-		return m->Release();
+	Semaphore* s;
+	if ((s = (Semaphore*)Ob::GetObjectFromHandle(handle)) && s->type == SEMAPHORE)
+		return s->Release();
 	return INVALID_HANDLE;
 }

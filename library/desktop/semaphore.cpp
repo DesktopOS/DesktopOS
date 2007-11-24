@@ -3,7 +3,7 @@
 * Version 1.0 Alpha
 * Copyright (C) 2003-2007 Andrew Harper
 * 
-* Mutex object
+* Semaphore synchronization object
 * Desktop Core Library
 ****************************************/
 
@@ -13,25 +13,25 @@ using namespace Desktop;
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Mutex::Mutex(unsigned handle)
+Semaphore::Semaphore(unsigned handle)
 : Object(handle)
 {
-	type = MUTEX;
+	type = SEMAPHORE;
 }
 
-Mutex::Mutex(const char* name, bool wait)
+Semaphore::Semaphore(const char* name, bool wait)
 {
-	type = MUTEX;
-	param[0] = MUTEX;
+	type = SEMAPHORE;
+	param[0] = SEMAPHORE;
 	param[1] = (unsigned)name;
 	param[2] = wait;
 	SYSCALL(OB_CREATE);
 	handle = retval;
 }
 
-Status Mutex::Release()
+Status Semaphore::Release()
 {
 	param[0] = handle;
-	SYSCALL(MUTEX_RELEASE);
+	SYSCALL(SEMAPHORE_RELEASE);
 	return (Status)retval;
 }

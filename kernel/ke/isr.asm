@@ -405,6 +405,7 @@ irq15:
 
 [extern SystemCall]
 isr80:
+ cli
  push ds
  push es
  push fs

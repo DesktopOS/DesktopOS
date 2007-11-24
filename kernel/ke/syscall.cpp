@@ -70,7 +70,7 @@ void* keSyscall[] = {
 		(void*)PsResolveSymbolByName,
 		(void*)ObSetNameByHandle,
 		(void*)ObGetIDByHandle,
-		(void*)ExReleaseMutex,
+		(void*)ExReleaseSemaphore,
 		(void*)KeGetCurrentTime,
 		(void*)KeGetVersion,
 		(void*)KeGetSystemInformation,					// 60

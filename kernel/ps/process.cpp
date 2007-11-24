@@ -178,7 +178,8 @@ bool Process::IsSystem()
 
 void Process::SetPriority(Priority priority)
 {
-	IoDisableInterrupts();
+	bool intr = IoGetInterruptStatus();
+	IoSetInterruptStatus(false);
 	unsigned oldPri = this->priority;
 	threads->Reset();
 	Thread* t;
@@ -193,12 +194,13 @@ void Process::SetPriority(Priority priority)
 		}
 	}
 	this->priority = priority;
-	IoEnableInterrupts();
+	IoSetInterruptStatus(intr);
 }
 
 Status Process::Terminate()
 {
-	IoDisableInterrupts();
+	bool intr = IoGetInterruptStatus();
+	IoSetInterruptStatus(false);
 	threads->Reset();
 	Thread* t;
 	ObRemoveThreadWaitForObject(this);
@@ -234,7 +236,7 @@ Status Process::Terminate()
 
 	if (GetCurrentProcess() == this)
 		Yield();
-	IoEnableInterrupts();
+	IoSetInterruptStatus(intr);
 	return OK;
 }
 
