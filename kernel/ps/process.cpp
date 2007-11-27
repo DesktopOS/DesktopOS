@@ -24,7 +24,7 @@ Process::Process(const char* path, int flags, char** args, bool wait, Priority p
 	type = PROCESS;
 	refs++;
 	threads = new TreeIterator(this);
-	memoryLock = new Mutex();
+	memoryLock = new Semaphore();
 	system = false;
 	elfInfo = 0;
 	memoryInUse = 0;

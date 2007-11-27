@@ -13,9 +13,9 @@ using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
-	SetGraphicsMode(1024, 768);
-	Object* pic = Open("/Boot Disk/tulips.bmp");
-	char* bitmap = new char[pic->GetSize()];
-	pic->Read(bitmap, pic->GetSize());
-	DrawBitmap(bitmap, pic->GetSize(), 50, 50);
+	char* args[] = {"/Boot Disk/hacker.txt", 0};
+	for (int i=0; i<100; i++)
+	{
+		new Process("/Boot Disk/Desktop/Utilities/view", 0, args, true);
+	}
 }

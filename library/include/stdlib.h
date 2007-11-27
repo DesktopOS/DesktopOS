@@ -47,7 +47,9 @@ extern "C" {
 	ldiv_t ldiv(long num, long denom);
 	void* malloc(size_t size);
 	int mbtowc(wchar_t *pwc, const char *s, size_t n);
+	int rand();
 	void* realloc(void* p, size_t size);
+	void srand(unsigned int seed);
 	long strtol(const char* s, char** endp, int base);
 
 #ifdef __cplusplus

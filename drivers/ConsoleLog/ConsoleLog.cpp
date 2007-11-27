@@ -1,0 +1,35 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Alpha
+* Copyright (C) 2003-2006 Andrew Harper
+* 
+* Console log driver
+* Desktop Core Driver
+****************************************/
+
+#include <kernel.h>
+using namespace Kernel;
+
+
+DriverExport Status InitializeDriver(Driver* drv)
+{
+	Device* dev = new Device("/System/Devices/Layered/ConsoleLog", drv);
+	if (!dev)
+		return Ps::GetError();
+	else
+		return OK;
+}
+
+DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+{
+	IoReadNextDevice(ioreq, buffer, length, start);
+	return OK;
+}
+
+DriverExport Status Write(IoRequest* ioreq, char* text, int start)
+{
+	//DbgPrintf("%s", text);
+	DbgPrintf("1234567890qwertyuiopasdfghjklzxcvbnm %s", text);
+	IoWriteNextDevice(ioreq, text, start);
+	return OK;
+}

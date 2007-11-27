@@ -30,7 +30,7 @@ namespace Kernel
 	{
 	public:
 		Semaphore();
-		Semaphore(const char* name, bool wait = false);
+		Semaphore(const char* name, bool wait = false, int signaled = 1);
 		Status Release();
 		Status Wait();
 

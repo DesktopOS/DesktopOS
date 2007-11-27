@@ -15,51 +15,48 @@ Semaphore::Semaphore()
 {
 	type = SEMAPHORE;
 	canHaveChildren = false;
-	this->wait = false;
-	signaled = 0;
+	wait = false;
+	signaled = 1;
 }
 
-Semaphore::Semaphore(const char* path, bool wait)
+Semaphore::Semaphore(const char* path, bool wait, int signaled)
 : Object(path)
 {
 	type = SEMAPHORE;
 	canHaveChildren = false;
-	this->wait = wait;
+	this->signaled = signaled;
 	if (wait)
-		signaled = 1;
-	else
-		signaled = 0;
+		Wait();
 }
 
 Status Semaphore::Wait()
 {
 	bool intr = IoGetInterruptStatus();
 	IoSetInterruptStatus(false);
-	if (!signaled)
+	signaled--;
+	if (signaled <= 0)
 	{
-		wait = true;
-		signaled++;
-		IoSetInterruptStatus(intr);
-		return OK;
+		this->wait = true;
 	}
-	else
+	if (signaled < 0)
 	{
-		signaled++;
 		Object::Wait();
-		IoSetInterruptStatus(intr);
-		return OK;
 	}
+	IoSetInterruptStatus(intr);
+	return OK;
 }
 
-Status Mutex::Release()
+Status Semaphore::Release()
 {
 	bool intr = IoGetInterruptStatus();
 	IoSetInterruptStatus(false);
-	if (wait)
+	signaled++;
+	if (signaled > 0)
 	{
-		signaled--;
-		if (!signaled)
-			wait = false;
+		this->wait = false;
+	}
+	if (signaled <= 0)
+	{
 		ObRemoveThreadWaitForObject(this, 1);
 	}
 	IoSetInterruptStatus(intr);

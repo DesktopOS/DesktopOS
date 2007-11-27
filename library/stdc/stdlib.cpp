@@ -14,6 +14,10 @@
 #include <desktop.h>
 using namespace Desktop;
 
+unsigned short __rand48_seed[3] = {0x330e, 0xabcd, 0x1234};
+unsigned short __rand48_mult[3] = {0xe66d, 0xdeec, 0x0005};
+unsigned short __rand48_add = 0x000b;
+
 void abort()
 {
 	GetCurrentProcess()->Terminate();
@@ -105,6 +109,35 @@ int mbtowc(wchar_t *pwc, const char *s, size_t n)
 		return 2;
 	else*/
 		return 0;
+}
+
+int rand()
+{
+	unsigned long accu;
+	unsigned short temp[2];
+	
+	accu = (unsigned long) __rand48_mult[0] * (unsigned long) __rand48_seed[0] + (unsigned long) __rand48_add;
+	temp[0] = (unsigned short) accu;     /* lower 16 bits */
+	accu >>= sizeof(unsigned short) * 8;
+	accu += (unsigned long) __rand48_mult[0] * (unsigned long) __rand48_seed[1] + (unsigned long) __rand48_mult[1] * (unsigned long) __rand48_seed[0];
+	temp[1] = (unsigned short) accu;     /* middle 16 bits */
+	accu >>= sizeof(unsigned short) * 8;
+	accu += __rand48_mult[0] * __rand48_seed[2] + __rand48_mult[1] * __rand48_seed[1] + __rand48_mult[2] * __rand48_seed[0];
+	__rand48_seed[0] = temp[0];
+	__rand48_seed[1] = temp[1];
+	__rand48_seed[2] = (unsigned short) accu;
+	return (int)((unsigned long) __rand48_seed[2] << 15) + ((unsigned long) __rand48_seed[1] >> 1);
+}
+
+void srand(unsigned int seed)
+{
+	__rand48_seed[0] = 0x330e;
+	__rand48_seed[1] = (unsigned short)seed;
+	__rand48_seed[2] = (unsigned short) ((unsigned long)seed >> 16);
+	__rand48_mult[0] = 0xe66d;
+	__rand48_mult[1] = 0xdeec;
+	__rand48_mult[2] = 0x0005;
+	__rand48_add = 0x000b;
 }
 
 long strtol(const char* s, char** endptr, int base)

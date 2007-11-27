@@ -17,7 +17,7 @@ typedef struct
 	volatile IdeControl inProgress;
 	short* externalBuffer;
 	unsigned current, total;
-	Mutex* lock;
+	Semaphore* lock;
 } IdeInfo;
 
 enum IdeFlags
@@ -49,7 +49,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	ideChannel1 = ide1;
 	info->basePort = 0x1f0;
 	info->inProgress = (IdeControl)0;
-	info->lock = new Mutex();
+	info->lock = new Semaphore();
 	Io::RegisterInterrupt(46, &InterruptChannel1);
 
 	Device* ide2 = new Device("/System/Devices/Layered/Secondary IDE", driver);
@@ -60,7 +60,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	ideChannel2 = ide2;
 	info->basePort = 0x170;
 	info->inProgress = (IdeControl)0;
-	info->lock = new Mutex();
+	info->lock = new Semaphore();
 	Io::RegisterInterrupt(47, &InterruptChannel2);
 	return OK;
 }

@@ -446,8 +446,8 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 	case EVENT:
 		h = new ObjectHandle(new Event((char*)param1, param2, param3));
 		break;
-	case MUTEX:
-		h = new ObjectHandle(new Mutex((char*)param1, param2));
+	case SEMAPHORE:
+		h = new ObjectHandle(new Semaphore((char*)param1, param2, param3));
 		break;
 	case MAPPING:
 		{

@@ -134,7 +134,7 @@ namespace Desktop
 	{
 	public:
 		Semaphore(unsigned);
-		Semaphore(const char* name = 0, bool wait = false);
+		Semaphore(const char* name = 0, bool wait = false, int signaled = 1);
 		Status Release();
 	};
 

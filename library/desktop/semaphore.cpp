@@ -19,12 +19,13 @@ Semaphore::Semaphore(unsigned handle)
 	type = SEMAPHORE;
 }
 
-Semaphore::Semaphore(const char* name, bool wait)
+Semaphore::Semaphore(const char* name, bool wait, int signaled)
 {
 	type = SEMAPHORE;
 	param[0] = SEMAPHORE;
 	param[1] = (unsigned)name;
 	param[2] = wait;
+	param[3] = signaled;
 	SYSCALL(OB_CREATE);
 	handle = retval;
 }

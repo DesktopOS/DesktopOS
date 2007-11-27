@@ -28,7 +28,7 @@ void Kernel::kpDebugInit()
 {
 	IoWritePort(PORT + 1, 0x00);    // Disable all interrupts
 	IoWritePort(PORT + 3, 0x80);    // Enable DLAB (set baud rate divisor)
-	IoWritePort(PORT + 0, 0x03);    // Set divisor to 3 (lo byte) 38400 baud
+	IoWritePort(PORT + 0, 0x01);    // Set divisor to 3 (lo byte) 38400 baud
 	IoWritePort(PORT + 1, 0x00);    //                  (hi byte)
 	IoWritePort(PORT + 3, 0x03);    // 8 bits, no parity, one stop bit
 	IoWritePort(PORT + 2, 0xC7);    // Enable FIFO, clear them, with 14-byte threshold
@@ -37,6 +37,8 @@ void Kernel::kpDebugInit()
 
 void Kernel::kpDebugPrintf(const char* filename, int line, const char* text, ...)
 {
+	bool intr = IoGetInterruptStatus();
+	IoSetInterruptStatus(false);
 	char s[256];
 	sprintf(s, "%s <%d>: ", filename, line);
 	for (int i=0; s[i] != 0; i++)
@@ -56,5 +58,6 @@ void Kernel::kpDebugPrintf(const char* filename, int line, const char* text, ...
 	
 	write_serial('\r');
 	write_serial('\n');
+	IoSetInterruptStatus(intr);
 }
 #endif

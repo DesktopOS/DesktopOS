@@ -74,8 +74,8 @@ Object* Desktop::Open(const char* path, bool wait)
 		return new Timer(handle);
 	case PROCESS:
 		return new Process(handle);
-	case MUTEX:
-		return new Mutex(handle);
+	case SEMAPHORE:
+		return new Semaphore(handle);
 	case MAPPING:
 		return new Mapping(handle);
 	default:

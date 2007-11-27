@@ -47,7 +47,7 @@ void Kernel::SystemInit()
 	for (unsigned i=1; i<keMultiboot->mods_count; i++, mod++)
 		new Driver(mod->name + 0xc0000000, DONT_OPEN, mod->start + 0xc0000000, mod->end - mod->start);
 
-	Object* console = Ob::Open("/System/Devices/Console");
+	Device* console = (Device*)Ob::Open("/System/Devices/Console");
 	console->Write("Desktop Operating System\n");
 	console->Write("Copyright (C) 2003-2007 Andrew Harper\n");
 	console->Write("Version 1.0 Alpha\n\n");
@@ -74,6 +74,16 @@ void Kernel::SystemInit()
 			Panic("Desktop could not recognize the filesystem on the boot drive");
 	}
 	console->Write(".");
+	
+#ifdef KDEBUGDISABLED
+	new Driver("/Boot Disk/Desktop/Drivers/ConsoleLog");
+	if (Ps::GetError() == OK)
+	{
+		Device* log = (Device*)Ob::Open("/System/Devices/Layered/ConsoleLog");
+		console->Attach(log);
+		console->Write("\nDebugging enabled, using COM1\n");
+	}
+#endif
 
 	if ((keMultiboot->boot_device & 0xFF000000) == 0)
 	{

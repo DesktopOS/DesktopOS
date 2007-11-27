@@ -223,7 +223,7 @@ namespace Kernel
 		Object* file;
 		std::list<ObjectHandle*> handles;
 		char* imageContent;
-		Mutex* memoryLock;
+		Semaphore* memoryLock;
 		std::list<MemoryRange*> memoryMap;
 		Process* parentProcess;
 		TreeIterator* threads;

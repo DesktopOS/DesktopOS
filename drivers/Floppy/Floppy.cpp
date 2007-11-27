@@ -39,7 +39,7 @@ typedef struct
 	int mtick, tmout;
 	unsigned char status[7];
 	unsigned char statsz, sr0, fdc_track;
-	Mutex* lock;
+	Semaphore* lock;
 } FloppyInfo;
 
 Driver* driver;
@@ -57,7 +57,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	Io::RegisterInterrupt(38, &FloppyDone);
 	info->dma = MmAllocateLowMemory(512);
 	info->motor = false;
-	info->lock = new Mutex();
+	info->lock = new Semaphore();
 	new Thread(&FloppyTimer);
 	Reset();
 	Send(0x10);
@@ -75,6 +75,7 @@ void FloppyTimer()
 	while (true)
 	{
 		Ps::Sleep(55);
+		info->lock->Wait();
 		if (info->tmout)
 			--(info->tmout);
 		if (info->mtick > 0)
@@ -84,6 +85,7 @@ void FloppyTimer()
 			IoWritePort(0x3f2, 0x0c);
 			info->motor = false;
 		}
+		info->lock->Release();
 	}
 }
 
