@@ -54,7 +54,7 @@ namespace Kernel
 		Status (*mount)(void*, void*, const char*);
 		Status (*read)(void*, char* buffer, fileoffset length, fileoffset start);
 		Object* (*query)(void*, void*, QueryType, char*, fileoffset, fileoffset);
-		Status (*write)(void*, const char*, int start, int length);
+		Status (*write)(void*, const char* buffer, fileoffset length, fileoffset start);
 	};
 
 	class Device : public Object
@@ -65,7 +65,7 @@ namespace Kernel
 		Status Control(int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 		Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, fileoffset length = -1, fileoffset start = 0);
 		Status Read(char* buffer, fileoffset length, fileoffset start = 0);
-		Status Write(const char* text, int start=0, int length=-1);
+		Status Write(const char* buffer, fileoffset length=-1, fileoffset start=0);
 
 		Driver* driver;
 		std::list<Device*> stack;
@@ -87,7 +87,7 @@ namespace Kernel
 	Status IoControlNextDevice(IoRequest* ioreq, int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
 	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, char* buffer, fileoffset length, fileoffset start);
 	Status IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start);
-	Status IoWriteNextDevice(IoRequest* ioreq, const char* text, int start=0, int length=-1);
+	Status IoWriteNextDevice(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start);
 
 	namespace Io
 	{

@@ -393,7 +393,7 @@ Status SetPixel(unsigned x, unsigned y, unsigned value)
 	return OK;
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int length)
+DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 	if (length <= 0)
 		return OUT_OF_RANGE;
@@ -403,8 +403,8 @@ DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int len
 	if ((unsigned)(length + start) > (fbHeight * fbWidth * 4))
 		length = fbHeight * fbWidth * 4 - start;
 
-	memcpy(fbBase + start, text, length);
-	IoWriteNextDevice(ioreq, text, start, length);
+	memcpy(fbBase + start, buffer, length);
+	IoWriteNextDevice(ioreq, buffer, length, start);
 	return OK;
 }
 

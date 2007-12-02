@@ -46,13 +46,13 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 	return OK;
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int length)
+DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 /*	HddInfo* info = (HddInfo*)(ioreq->device->extra);
 	if (length < 1)
 		length = 1;
 	IoControlNextDevice(ioreq, IDE_WRITE, info->drive, (unsigned)text, start, length);
 */
-	IoWriteNextDevice(ioreq, text, start / 512, length / 512);
+	IoWriteNextDevice(ioreq, buffer, length, start);
 	return OK;
 }

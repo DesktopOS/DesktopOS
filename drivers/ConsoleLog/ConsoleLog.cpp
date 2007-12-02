@@ -26,10 +26,10 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 	return OK;
 }
 
-DriverExport Status Write(IoRequest* ioreq, char* text, int start)
+DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 	//DbgPrintf("%s", text);
-	DbgPrintf("1234567890qwertyuiopasdfghjklzxcvbnm %s", text);
-	IoWriteNextDevice(ioreq, text, start);
+	DbgPrintf("1234567890qwertyuiopasdfghjklzxcvbnm %s", buffer);
+	IoWriteNextDevice(ioreq, buffer, length, start);
 	return OK;
 }

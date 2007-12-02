@@ -216,21 +216,40 @@ void Recalibrate()
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
-	IoReadNextDevice(ioreq, buffer, length / 512, start / 512);
-	if (ReadWrite(start / 512, buffer, true))
-		return OK;
-	return READ_ERROR;
+	if (length % 512)
+		return OUT_OF_RANGE;
+	IoReadNextDevice(ioreq, buffer, length, start);
+
+	int i = start / 512;
+	int bufoffset = 0;
+	for (int x=0; x < length/512; x++)
+	{
+		if (!ReadWrite(i++, buffer + bufoffset, true))
+		{
+			return READ_ERROR;
+		}
+		bufoffset += 512;
+	}
+	return OK;
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int length)
+DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
-	if (ReadWrite(start / 512, const_cast<char*>(text), false))
+	if (length % 512)
+		return OUT_OF_RANGE;
+	IoWriteNextDevice(ioreq, buffer, length, start);
+
+	int i = start / 512;
+	int bufoffset = 0;
+	for (int x=0; x < length/512; x++)
 	{
-		IoWriteNextDevice(ioreq, text, start / 512);
-		return OK;
+		if (!ReadWrite(i++, const_cast<char*>(buffer) + bufoffset, false))
+		{
+			return WRITE_ERROR;
+		}
+		bufoffset += 512;
 	}
-	IoWriteNextDevice(ioreq, text, start / 512);
-	return WRITE_ERROR;
+	return OK;
 }
 
 bool ReadWrite(int block, char* buffer, bool read)

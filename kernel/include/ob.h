@@ -51,7 +51,7 @@ namespace Kernel
 		void SetAttribute(const char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(const char* name);
 		virtual Status Wait();
-		virtual Status Write(const char* buffer, int start=0, int length=-1);
+		virtual Status Write(const char* buffer, fileoffset length=-1, fileoffset start=0);
 	
 		std::list<Attribute*> attributes;
 		void* extra;
@@ -138,7 +138,7 @@ namespace Kernel
 			Object* Search(const char* name, Object* dir = 0);
 			void SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 			Status Wait(unsigned);
-			Status Write(unsigned handle, char* text, int start, int length);
+			Status Write(unsigned handle, const char* text, fileoffset start, fileoffset length);
 		}
 	}
 }

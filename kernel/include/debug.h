@@ -27,7 +27,7 @@ namespace Kernel
 }
 
 #else
-#define DbgPrintf(x)
+#define DbgPrintf(...)
 #endif
 
 #endif

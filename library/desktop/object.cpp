@@ -136,22 +136,26 @@ ObjectType Object::GetType()
 	return type;
 }
 
-Status Object::Write(const char* text, int start, int length)
+Status Object::Write(const char* buffer, fileoffset length, fileoffset start)
 {
 	param[0] = handle;
-	param[1] = (unsigned)text;
-	param[2] = start;
-	param[3] = length;
+	param[1] = (unsigned)buffer;
+	param[2] = length & 0xFFFFFFFF;
+	param[3] = length >> 32;
+	param[4] = start & 0xFFFFFFFF;
+	param[5] = start >> 32;
 	SYSCALL(OBJECT_WRITE);
 	return (Status)retval;
 }
 
-Status Object::Read(char* buffer, int length, unsigned start)
+Status Object::Read(char* buffer, fileoffset length, fileoffset start)
 {
 	param[0] = handle;
 	param[1] = (unsigned)buffer;
-	param[2] = length;
-	param[3] = start;
+	param[2] = length & 0xFFFFFFFF;
+	param[3] = length >> 32;
+	param[4] = start & 0xFFFFFFFF;
+	param[5] = start >> 32;
 	SYSCALL(OBJECT_READ);
 	return (Status)retval;
 }

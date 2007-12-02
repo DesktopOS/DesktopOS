@@ -36,17 +36,38 @@ DriverExport Status InitializeDriver(Driver* drv)
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
-	if (start % 512 != 0)
-		Panic("CACHE", start);
-	if (info->hasRead[start / 512])
-		memcpy(buffer, (void*)(info->buffer + start), 512);
-	else
+	if (start % 512 != 0 || length % 512 != 0)
+		return IoReadNextDevice(ioreq, buffer, length, start);
+
+	int bufoffset = 0;
+	for (fileoffset i = start/512; i < start/512 + length/512; i++)
 	{
-		IoReadNextDevice(ioreq, buffer, length, start);
-		memcpy((void*)(info->buffer + start), buffer, 512);
-		info->hasRead[start / 512] = true;
+		if (info->hasRead[i])
+			memcpy(buffer + bufoffset, (void*)(info->buffer + start + bufoffset), 512);
+		else
+		{
+			IoReadNextDevice(ioreq, buffer + bufoffset, 512, start + bufoffset);
+			memcpy((void*)(info->buffer + start + bufoffset), buffer + bufoffset, 512);
+			info->hasRead[i] = true;
+		}
+		bufoffset += 512;
 	}
 	return OK;
+}
+
+DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+{
+	if (start % 512 != 0 || length % 512 != 0)
+		return IoWriteNextDevice(ioreq, buffer, length, start);
+
+	int bufoffset = 0;
+	for (fileoffset i = start/512; i < start/512 + length/512; i++)
+	{
+		info->hasRead[i] = true;
+			memcpy((void*)(info->buffer + start + bufoffset), buffer + bufoffset, 512);
+		bufoffset += 512;
+	}
+	return IoWriteNextDevice(ioreq, buffer, length, start);
 }
 
 Status Reset()

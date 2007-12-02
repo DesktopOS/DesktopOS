@@ -77,7 +77,7 @@ Status Device::Read(char* buffer, fileoffset length, fileoffset start)
 	return NOT_IMPLEMENTED;
 }
 
-Status Device::Write(const char* text, int start, int length)
+Status Device::Write(const char* buffer, fileoffset length, fileoffset start)
 {
 	IoRequest ioreq;
 	ioreq.currentDevice = stack.begin();
@@ -89,7 +89,7 @@ Status Device::Write(const char* text, int start, int length)
 		if (current->driver->write)
 		{
 			ioreq.device = current;
-			return current->driver->write(&ioreq, text, start, length);
+			return current->driver->write(&ioreq, buffer, length, start);
 		}
 		++(ioreq.currentDevice);
 	}
@@ -210,7 +210,7 @@ Object* Kernel::IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type
 	return 0;
 }
 
-Status Kernel::IoWriteNextDevice(IoRequest* ioreq, const char* text, int start, int length)
+Status Kernel::IoWriteNextDevice(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
 		Panic("Past end of device stack");
@@ -224,7 +224,7 @@ Status Kernel::IoWriteNextDevice(IoRequest* ioreq, const char* text, int start, 
 		if (current->driver->write)
 		{
 			ioreq->device = current;
-			Status ret = current->driver->write(ioreq, text, start, length);
+			Status ret = current->driver->write(ioreq, buffer, length, start);
 			ioreq->currentDevice = cDevice;
 			ioreq->device = *(ioreq->currentDevice);
 			return ret;

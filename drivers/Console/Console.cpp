@@ -155,19 +155,19 @@ Status SetColor(Color color)
 	return OK;
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int length)
+DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 	for (int i = 0; ; i++)
 	{
-		if (text[i])
-			WriteChar(text[i]);
+		if (buffer[i])
+			WriteChar(buffer[i]);
 		else
 		{
-			IoWriteNextDevice(ioreq, text, start);
+			IoWriteNextDevice(ioreq, buffer, length, start);
 			return OK;
 		}
 	}
-	IoWriteNextDevice(ioreq, text, start, length);
+	IoWriteNextDevice(ioreq, buffer, length, start);
 	return OK;
 }
 

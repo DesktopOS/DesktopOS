@@ -76,8 +76,8 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsi
 	return OK;
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* text, int start, int length)
+DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 	PartInfo* info = (PartInfo*)(ioreq->device->extra);
-	return IoWriteNextDevice(ioreq, text, start + info->start * 512, length);
+	return IoWriteNextDevice(ioreq, buffer, length, start + info->start * 512);
 }

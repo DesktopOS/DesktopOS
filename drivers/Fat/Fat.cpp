@@ -340,6 +340,9 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 	}
 	else if (type == QUERY_WRITE)
 	{
+		if (length <= 0)
+			return 0;
+
 		int dirCluster;
 		((Object*)path)->GetAttribute("$DIRCLUSTER", &dirCluster, 0);
 		if (!dirCluster)
@@ -349,22 +352,73 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		int cluster = GetFileDirectoryInfo(info, dirCluster, ((Object*)path)->name, entry);
 		if (!cluster)
 			return 0;
-		
-		/*char* buf = new char[entry->size + info->BPB_SecPerClus*512];
-		if (entry->size/(info->BPB_SecPerClus*512) == ((start + length)/(info->BPB_SecPerClus*512))
-		{
-			int o = info->BPB_SecPerClus*512;
-			do
-			{
-				if ((start + length) > )
-				if (start < o)
-				currentSector = ClusterToSector(info, cluster);
-				info->drive->Read(buf, info->BPB_SecPerClus * 512, currentSector * 512);
-				
-				o += info->BPB_SecPerClus*512;
-			} while ((cluster = GetNextCluster(info, cluster)) < eof);
-		}*/
 
+		fileoffset i = info->BPB_BytsPerSec * info->BPB_SecPerClus;
+		fileoffset secstart = -1;
+		int bufoffset = 0;
+		int sector;
+		char* tempbuf = new char[info->BPB_BytsPerSec * info->BPB_SecPerClus];
+		do
+		{
+			// We must allocate a new cluster
+			if (cluster >= eof)
+			{
+
+				delete[] tempbuf;
+				return 0;
+			}
+
+			// If the start of our write is beyond the current sector, go to the next sector
+			if (start >= i)
+			{
+				cluster = GetNextCluster(info, cluster);
+				continue;
+			}
+			
+			// If our current sector start position has not been set, set it now
+			if (secstart == -1)
+			{
+				unsigned temp = (unsigned)start;
+				secstart = temp % (info->BPB_BytsPerSec * info->BPB_SecPerClus);
+			}
+
+			sector = ClusterToSector(info, cluster);
+			
+			// If we are writing at least to the end of the sector
+			if (length >= info->BPB_BytsPerSec * info->BPB_SecPerClus)
+			{
+				// and starting at the beginning of the sector
+				if (secstart == 0)
+				{
+					info->drive->Write(buffer + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
+					bufoffset += info->BPB_BytsPerSec * info->BPB_SecPerClus;
+					length -= info->BPB_BytsPerSec * info->BPB_BytsPerSec;
+				}
+				else
+				{
+					info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
+					memcpy(tempbuf + secstart, buffer + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
+					bufoffset += info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart;
+					length -= info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart;
+					info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
+				}
+			}
+
+			// otherwise...
+			else
+			{
+				info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
+				memcpy(tempbuf + secstart, buffer + bufoffset, length - secstart);
+				bufoffset += length - secstart;
+				length = 0;
+				info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
+			}
+
+			secstart = 0;
+			cluster = GetNextCluster(info, cluster);
+		} while (length > 0);
+
+		delete[] tempbuf;
 		return 0;
 	}
 	else if (type == QUERY_GET_NEXT_CHILD)

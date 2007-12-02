@@ -188,7 +188,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
 				read = (Status(*)(void*, char*, fileoffset,  fileoffset))(base + sym->value);
 			if (Runtime::CompareString("Write", elfInfo->string + sym->name))
-				write = (Status(*)(void*, const char*, int, int))(base + sym->value);
+				write = (Status(*)(void*, const char*, fileoffset, fileoffset))(base + sym->value);
 		}
 	}
 	Ps::SetError(OK);

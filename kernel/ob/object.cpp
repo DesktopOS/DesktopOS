@@ -237,11 +237,11 @@ Status Object::Wait()
 	return OK;
 }
 
-Status Object::Write(const char* output, int start, int length)
+Status Object::Write(const char* buffer, fileoffset length, fileoffset start)
 {
 	if (query)
 	{
-		query->Query(this, QUERY_WRITE, const_cast<char*>(output), length, start);
+		query->Query(this, QUERY_WRITE, const_cast<char*>(buffer), length, start);
 		return OK;
 	}
 	else

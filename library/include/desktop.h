@@ -19,6 +19,7 @@ typedef unsigned long size_t;
 #define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%edx; int $80; mov %%eax, %0":"=m"(retval):"r"(a),"r"(param):"eax","edx");
 
 typedef unsigned long Handle, Size;
+typedef long long fileoffset;
 
 namespace Desktop
 {
@@ -107,13 +108,13 @@ namespace Desktop
 		bool GetNextChild(ObjectInfo* info);
 		int GetSize();
 		ObjectType GetType();
-		Status Read(char* buffer, int length, unsigned start = 0);
+		Status Read(char* buffer, fileoffset length, fileoffset start = 0);
 		void Reset();
 		void ResetAttributes();
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(const char* name);
 		Status Wait();
-		Status Write(const char* text, int start=0, int length=-1);
+		Status Write(const char* buffer, fileoffset length=-1, fileoffset start=0);
 		
 		Handle handle;
 		ObjectType type;
