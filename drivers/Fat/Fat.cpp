@@ -41,6 +41,7 @@ struct FileInfo
 	int cluster;
 	int dirCluster;
 	bool isDir;
+	int dirOffset;
 };
 
 int ClusterToSector(const FatInfo* info, int cluster);
@@ -48,6 +49,9 @@ char* DOStoFilename(char* dest, const char* src, bool lowercase = false);
 int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo* entry = 0);
 int GetNextCluster(const FatInfo* info, int cluster);
 int SectorToCluster(FatInfo* info, int sector);
+int GetFreeCluster(const FatInfo* info);
+unsigned short BigToLittleEndian12(int N);
+int AllocateNextCluster(const FatInfo* info, int N);
 
 
 DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
@@ -173,7 +177,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 		info->drive->Read((char*)buf, info->BPB_SecPerClus * 512, currentSector * 512);
 		DbgPrintf("GetFileDirectoryInfo buf '%s'", buf);
 
-		for (int x=0; x<512*info->BPB_SecPerClus; x+=32)
+		for (int x=0; x<info->BPB_BytsPerSec * info->BPB_SecPerClus; x+=32)
 		{
 			if (buf[x] == 0)
 			{
@@ -240,7 +244,8 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 								unsigned l2 = (unsigned char)*(buf+x+29);
 								unsigned l = (unsigned char)*(buf+x+28);
 								entry->size = (h2<<24) + (h<<16) + (l2<<8) + l;
-							}							
+							}
+							entry->dirOffset = x;
 						}
 						
 						delete[] tempUpper;
@@ -279,7 +284,8 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 							unsigned l2 = (unsigned char)*(buf+x+29);
 							unsigned l = (unsigned char)*(buf+x+28);
 							entry->size = (h2<<24) + (h<<16) + (l2<<8) + l;
-						}							
+						}
+						entry->dirOffset = x;
 					}
 					
 					delete[] tempUpper;
@@ -331,12 +337,42 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 			o += info->BPB_SecPerClus*512;
 		}
 		int n=0;
-		if (length == -1)
+		if (length == -1 || length > ((Object*)path)->GetSize())
 			length = ((Object*)path)->GetSize();
 		for (unsigned i=start; i<(start+length); i++)
 			buffer[n++] = tempbuf[i];
 		delete[] tempbuf;
 		return 0;
+	}
+	else if (type == QUERY_TRUNCATE)
+	{
+		int dirCluster;
+		((Object*)path)->GetAttribute("$DIRCLUSTER", &dirCluster, 0);
+		if (!dirCluster)
+			return 0;
+
+		FileInfo* entry = new FileInfo;
+		int cluster = GetFileDirectoryInfo(info, dirCluster, ((Object*)path)->name, entry);
+		if (!cluster || cluster >= eof)
+			return 0;
+
+		if (info->FatType == 12)
+		{
+			char* tempbuf = new char[info->BPB_BytsPerSec * info->BPB_SecPerClus * 2];
+			int sector = ClusterToSector(info, entry->dirCluster);
+			info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector);
+			unsigned short* bufptr = (unsigned short*)(tempbuf + entry->dirOffset + 20);
+			*bufptr = 0;
+			bufptr = (unsigned short*)(tempbuf + entry->dirOffset + 26);
+			*bufptr = 0xFFF;
+			int oldCluster = cluster;
+
+			do
+			{
+				cluster = GetNextCluster(info, cluster);
+				
+			} while (cluster = GetNextCluster(info, cluster));
+		}
 	}
 	else if (type == QUERY_WRITE)
 	{
@@ -357,15 +393,22 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		fileoffset secstart = -1;
 		int bufoffset = 0;
 		int sector;
+		int oldCluster = cluster;
+		fileoffset origLength = length;
 		char* tempbuf = new char[info->BPB_BytsPerSec * info->BPB_SecPerClus];
 		do
 		{
+			DbgPrintf("QUERY_WRITE oldCluster %d", oldCluster);
 			// We must allocate a new cluster
 			if (cluster >= eof)
 			{
-
-				delete[] tempbuf;
-				return 0;
+				cluster = AllocateNextCluster(info, oldCluster);
+				DbgPrintf("QUERY_WRITE AllocateNextCluster %d", cluster);
+				if (!cluster)
+				{
+					delete[] tempbuf;
+					return 0;
+				}
 			}
 
 			// If the start of our write is beyond the current sector, go to the next sector
@@ -391,15 +434,18 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 				if (secstart == 0)
 				{
 					info->drive->Write(buffer + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
-					bufoffset += info->BPB_BytsPerSec * info->BPB_SecPerClus;
-					length -= info->BPB_BytsPerSec * info->BPB_BytsPerSec;
+					bufoffset += (info->BPB_BytsPerSec * info->BPB_SecPerClus);
+					length -= info->BPB_BytsPerSec * info->BPB_SecPerClus;
+					DbgPrintf("QUERY_WRITE new length %lld", length);
 				}
 				else
 				{
 					info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
 					memcpy(tempbuf + secstart, buffer + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
-					bufoffset += info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart;
-					length -= info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart;
+					bufoffset += (info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
+					DbgPrintf("QUERY_WRITE length %lld", length);
+					length -= (info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
+					DbgPrintf("QUERY_WRITE new length %lld", length);
 					info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
 				}
 			}
@@ -415,8 +461,20 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 			}
 
 			secstart = 0;
+			oldCluster = cluster;
 			cluster = GetNextCluster(info, cluster);
+			DbgPrintf("QUERY_WRITE Upcoming cluster %d, length %lld", cluster, length);
 		} while (length > 0);
+		
+		if (start + origLength > entry->size)
+		{
+			sector = ClusterToSector(info, entry->dirCluster);
+			info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
+			unsigned* sizeptr = (unsigned*)(tempbuf + entry->dirOffset + 28);
+			*sizeptr = start + origLength;
+			((Object*)path)->size = start + origLength;
+			info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
+		}
 
 		delete[] tempbuf;
 		return 0;
@@ -639,6 +697,101 @@ char* DOStoFilename(char* dest, const char* src, bool lowercase)
 int SectorToCluster(FatInfo* info, int N)
 {
 	return ((N - info->FirstDataSector) / info->BPB_SecPerClus) + 2;
+}
+
+int AllocateNextCluster(const FatInfo* info, int N)
+{
+	if (info->FatType == 12)
+	{
+		int nextCluster = GetFreeCluster(info);
+		DbgPrintf("GetFreeCluster %d", nextCluster);
+		if (!nextCluster)
+			return 0;
+		char* buffer = new char[1024];
+
+		int FATOffset = N + (N / 2);
+		int ThisFATSecNum = info->BPB_ResvdSecCnt + (FATOffset / info->BPB_BytsPerSec);
+		int ThisFATEntOffset = FATOffset % info->BPB_BytsPerSec;
+		info->drive->Read(buffer, info->BPB_BytsPerSec * info->BPB_SecPerClus * 2, ThisFATSecNum * 512);
+		unsigned short FAT12ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
+		FAT12ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
+		unsigned short* bufptr = (unsigned short*)(buffer + ThisFATEntOffset);
+		if (N & 0x0001)
+		{
+			*bufptr = (BigToLittleEndian12(nextCluster) << 4) | ((unsigned short)*(buffer+ThisFATEntOffset) & 0xF);
+		}
+		else
+		{
+			*bufptr = BigToLittleEndian12(nextCluster) | ((unsigned short)*(buffer+ThisFATEntOffset) & 0xF000);
+		}
+
+		for (int i=0; i<info->BPB_NumFATs; i++)
+		{
+			info->drive->Write(buffer, info->BPB_BytsPerSec * info->BPB_SecPerClus * 2, (ThisFATSecNum + i * info->BPB_FATSz16) * info->BPB_BytsPerSec);
+		}
+		delete[] buffer;
+		return nextCluster;
+	}
+
+	return 0;
+}
+
+unsigned short BigToLittleEndian12(int N)
+{
+	/*unsigned char high = (N & 0xF00) >> 8;
+	unsigned short result = (N & 0xFF) << 4;
+	return result | high;*/
+	return (unsigned short)N;
+};
+
+int GetFreeCluster(const FatInfo* info)
+{
+	if (info->FatType == 12)
+	{
+		char* buffer = new char[info->BPB_BytsPerSec * 3];
+		int ThisFATSecNum = info->BPB_ResvdSecCnt;
+
+		do
+		{
+			info->drive->Read(buffer, info->BPB_BytsPerSec * 3, ThisFATSecNum * info->BPB_BytsPerSec);
+			for (int N=0; N<1024; N++)
+			{
+				int ThisFATEntOffset = N + (N / 2);
+				unsigned short FAT12ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
+				FAT12ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
+				if (N & 0x0001)
+					FAT12ClusEntryVal = FAT12ClusEntryVal >> 4;
+				else
+					FAT12ClusEntryVal = FAT12ClusEntryVal & 0x0FFF;
+
+				if (!FAT12ClusEntryVal)
+				{
+					unsigned short* bufptr = (unsigned short*)(buffer+ThisFATEntOffset);
+					if (N & 0x0001)
+					{
+						*bufptr |= 0xFFF0;
+					}
+					else
+					{
+						*bufptr |= 0xFFF;
+					}
+
+					for (int i=0; i<info->BPB_NumFATs; i++)
+					{
+						info->drive->Write(buffer, info->BPB_BytsPerSec * 3, (ThisFATSecNum + i * info->BPB_FATSz16) * info->BPB_BytsPerSec);
+					}
+
+					delete[] buffer;
+					return (ThisFATSecNum - info->BPB_ResvdSecCnt) * info->BPB_BytsPerSec + N;
+				}
+			}
+			ThisFATSecNum++;
+		} while (ThisFATSecNum - info->BPB_ResvdSecCnt < info->BPB_FATSz16);
+
+		delete[] buffer;
+	}
+
+	return 0;
 }
 
 int GetNextCluster(const FatInfo* info, int N)

@@ -27,7 +27,7 @@ floppy:
 	@make --directory=drivers -s
 	@make --directory=library -s
 	@make --directory=programs -s
-	@sync
+	hdiutil eject /Volumes/DESKTOPOS
 
 clean:
 	@find . -name "*.o" -exec rm {} \;

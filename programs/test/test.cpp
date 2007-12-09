@@ -18,5 +18,9 @@ void func(fileoffset test);
 int main(int argc, char* argv[])
 {
 	Object* file = Open("/Boot Disk/changed.txt");
-	file->Write(argv[1], strlen(argv[1]));
+	Object* input = Open("/Boot Disk/hacker.txt");
+	char* buf = new char[16384];
+	input->Read(buf, 16384, 0);
+	printf("New size: %d", input->GetSize());
+	file->Write(buf, input->GetSize(), 0);
 }
