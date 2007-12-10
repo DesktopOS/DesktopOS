@@ -61,7 +61,7 @@ Process::Process(const char* path, int flags, char** args, bool wait, Priority p
 	RtlCopyString(image, path, 1024);
 	RtlCopyString(name, "/System/Processes/", 1024);
 	
-	Object* dir = Ob::Open("/System/Processes/System", false);
+	Object* dir = Ob::Open("/System/Processes/System", DONT_WAIT);
 	if (!dir)
 	{
 		RtlConcatenateString(name, "System", 1024);

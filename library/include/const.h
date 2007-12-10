@@ -63,7 +63,9 @@ namespace Desktop
 	{
 		DONT_OPEN = 1,
 		NOT_PERSISTENT = 2,
-		DIRECTORY = 4
+		DIRECTORY = 4,
+		DONT_WAIT = 8,
+		OVERWRITE = 16
 	};
 
 	enum SysCall

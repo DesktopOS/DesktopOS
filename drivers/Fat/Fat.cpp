@@ -47,7 +47,7 @@ struct FileInfo
 int ClusterToSector(const FatInfo* info, int cluster);
 char* DOStoFilename(char* dest, const char* src, bool lowercase = false);
 int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo* entry = 0);
-int GetNextCluster(const FatInfo* info, int cluster);
+int GetNextCluster(const FatInfo* info, int cluster, bool setToEof = false);
 int SectorToCluster(FatInfo* info, int sector);
 int GetFreeCluster(const FatInfo* info);
 unsigned short BigToLittleEndian12(int N);
@@ -346,6 +346,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 	}
 	else if (type == QUERY_TRUNCATE)
 	{
+		DbgPrintf("QUERY_TRUNCATE");
 		int dirCluster;
 		((Object*)path)->GetAttribute("$DIRCLUSTER", &dirCluster, 0);
 		if (!dirCluster)
@@ -353,26 +354,33 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 
 		FileInfo* entry = new FileInfo;
 		int cluster = GetFileDirectoryInfo(info, dirCluster, ((Object*)path)->name, entry);
-		if (!cluster || cluster >= eof)
+		if (!cluster || cluster >= eof || length >= entry->size)
 			return 0;
 
 		if (info->FatType == 12)
 		{
-			char* tempbuf = new char[info->BPB_BytsPerSec * info->BPB_SecPerClus * 2];
+			char* tempbuf = new char[info->BPB_BytsPerSec * info->BPB_SecPerClus];
 			int sector = ClusterToSector(info, entry->dirCluster);
 			info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector);
 			unsigned short* bufptr = (unsigned short*)(tempbuf + entry->dirOffset + 20);
 			*bufptr = 0;
 			bufptr = (unsigned short*)(tempbuf + entry->dirOffset + 26);
+			DbgPrintf("QUERY_TRUNCATE loCluster %d", *bufptr);
 			*bufptr = 0xFFF;
-			int oldCluster = cluster;
-
-			do
+			unsigned* sizeptr = (unsigned*)(tempbuf + entry->dirCluster + 28);
+			DbgPrintf("QUERY_TRUNCATE size %d", *sizeptr);
+			*sizeptr = 0;
+			info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector);
+			
+			while (cluster < eof)
 			{
-				cluster = GetNextCluster(info, cluster);
-				
-			} while (cluster = GetNextCluster(info, cluster));
+				cluster = GetNextCluster(info, cluster, true);
+			}
+
+			delete[] tempbuf;
 		}
+
+		return 0;
 	}
 	else if (type == QUERY_WRITE)
 	{
@@ -794,7 +802,7 @@ int GetFreeCluster(const FatInfo* info)
 	return 0;
 }
 
-int GetNextCluster(const FatInfo* info, int N)
+int GetNextCluster(const FatInfo* info, int N, bool setToEof)
 {
 	if (info->FatType == 12)
 	{
@@ -803,14 +811,26 @@ int GetNextCluster(const FatInfo* info, int N)
 		int FATOffset = N + (N / 2);
 		int ThisFATSecNum = info->BPB_ResvdSecCnt + (FATOffset / info->BPB_BytsPerSec);
 		int ThisFATEntOffset = FATOffset % info->BPB_BytsPerSec;
-		info->drive->Read(buffer, 512, ThisFATSecNum * 512);
-		info->drive->Read((buffer+512), 512, (ThisFATSecNum+1) * 512);
+		info->drive->Read(buffer, info->BPB_BytsPerSec * info->BPB_SecPerClus * 2, ThisFATSecNum * info->BPB_BytsPerSec * info->BPB_SecPerClus);
 		unsigned short FAT12ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
 		FAT12ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
+		unsigned short* bufptr = (unsigned short*)(buffer+ThisFATEntOffset);
 		if (N & 0x0001)
+		{
 			FAT12ClusEntryVal = FAT12ClusEntryVal >> 4;
+			if (setToEof)
+				*bufptr |= 0xFFF0;
+		}
 		else
+		{
 			FAT12ClusEntryVal = FAT12ClusEntryVal & 0x0FFF;
+			if (setToEof)
+				*bufptr |= 0xFFF;
+		}
+		if (setToEof)
+		{
+			info->drive->Write(buffer, info->BPB_BytsPerSec * info->BPB_SecPerClus * 2, ThisFATSecNum * info->BPB_BytsPerSec * info->BPB_SecPerClus);
+		}
 		delete[] buffer;
 		return FAT12ClusEntryVal;
 	}

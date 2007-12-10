@@ -130,8 +130,8 @@ namespace Kernel
 			Object* GetObjectFromHandle(unsigned handle);
 			int GetSize(unsigned handle);
 			void Initialize();
-			Object* Open(const char*, bool wait=true);
-			unsigned OpenHandle(char*, int* type, bool wait=true);
+			Object* Open(const char*, int flags = 0);
+			unsigned OpenHandle(char*, int* type, int flags = 0);
 			Object* ParsePath(char* name, char* buffer, bool query = false);
 			void Reset(unsigned handle);
 			void ResetAttributes(unsigned handle);

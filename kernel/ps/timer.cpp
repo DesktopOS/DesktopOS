@@ -63,7 +63,7 @@ void Kernel::Ps::Sleep(unsigned time)
 	Runtime::ToString(GetCurrentThread()->GetID(), buf);
 	RtlConcatenateString(name, buf, 64);
 
-	if (!(timer = (Timer*)Ob::Open(name, false)))
+	if (!(timer = (Timer*)Ob::Open(name, DONT_WAIT)))
 		timer = new Timer(name, time, false);
 	else
 		timer->SetTime(time);

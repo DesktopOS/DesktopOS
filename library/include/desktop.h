@@ -223,7 +223,7 @@ namespace Desktop
 		unsigned GetVersion(Version* version);
 		Status LoadLibrary(char* name);
 		Status Mount(Object* image, const char* directory, const char* filesystem);
-		Object* Open(const char* path, bool wait=true);
+		Object* Open(const char* path, int flags = 0);
 		void PadString(const char* src, char* dest, unsigned padding);
 		void* ResolveSymbol(char* name);
 		Status Shutdown();

@@ -68,7 +68,9 @@ namespace Kernel
 	{
 		DONT_OPEN = 1,
 		NOT_PERSISTENT = 2,
-		DIRECTORY = 4
+		DIRECTORY = 4,
+		DONT_WAIT = 8,
+		OVERWRITE = 16
 	};
 
 	enum SysCall
@@ -150,7 +152,8 @@ namespace Kernel
 		QUERY_OPEN = 1,
 		QUERY_GET_NEXT_CHILD = 2,
 		QUERY_READ = 3,
-		QUERY_WRITE = 4
+		QUERY_WRITE = 4,
+		QUERY_TRUNCATE = 5
 	};
 
 	enum ObjectType
