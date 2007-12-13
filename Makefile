@@ -19,7 +19,7 @@ CC := i586-elf-gcc $(standard_flags)
 LINK := i586-elf-ld $(standard_ld)
 ASM := nasm $(standard_asm)
 
-.PHONY:	floppy clean
+.PHONY:	floppy clean copyall
 
 floppy:
 	@if [ ! -d $(volume) ]; then hdiutil attach DesktopOS.img; fi
@@ -27,7 +27,16 @@ floppy:
 	@make --directory=drivers -s
 	@make --directory=library -s
 	@make --directory=programs -s
-	hdiutil eject /Volumes/DESKTOPOS
+	@hdiutil eject /Volumes/DESKTOPOS
+
+copyall:
+	@if [ ! -d $(volume) ]; then hdiutil attach DesktopOS.img; fi
+	@make --directory=kernel -s
+	@make --directory=drivers -s
+	@make --directory=library -s
+	@make --directory=programs -s
+	@cp -R floppy/ /Volumes/DESKTOPOS
+	@hdiutil eject /Volumes/DESKTOPOS
 
 clean:
 	@find . -name "*.o" -exec rm {} \;

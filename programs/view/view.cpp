@@ -36,6 +36,10 @@ int main(int argc, char* argv[])
 					buffer = new char[513];
 					buffer[512] = 0;
 				}
+				else if (file->GetSize() == 0)
+				{
+					GetCurrentProcess()->Terminate();
+				}
 				else
 				{
 					size = file->GetSize();

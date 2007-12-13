@@ -47,8 +47,8 @@ struct FileInfo
 int ClusterToSector(const FatInfo* info, int cluster);
 char* DOStoFilename(char* dest, const char* src, bool lowercase = false);
 int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo* entry = 0);
-int GetNextCluster(const FatInfo* info, int cluster, bool setToEof = false);
-int SectorToCluster(FatInfo* info, int sector);
+int GetNextCluster(const FatInfo* info, int cluster, bool setToFree = false);
+int SectorToCluster(const FatInfo* info, int sector);
 int GetFreeCluster(const FatInfo* info);
 unsigned short BigToLittleEndian12(int N);
 int AllocateNextCluster(const FatInfo* info, int N);
@@ -152,9 +152,8 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 {
 	int lfnIdx;
 	char* tempUpper = new char[262];
-	int currentSector;
-	int currentCluster = N;
-	unsigned char* buf = new unsigned char[info->BPB_SecPerClus*512];
+	int i=0;
+	unsigned char* buf = new unsigned char[info->BPB_SecPerClus*info->BPB_BytsPerSec];
 	char* lfn = new char[262];
 	char* lfnUpper = new char[262];
 	lfn[0] = 0;
@@ -167,12 +166,24 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 		eof = 0xFFF8;
 	else
 		eof = 0xFF8;
+	int currentSector, currentCluster = 0;
+
+	if (N < 0 && info->FatType != 32)				// Root dir
+	{
+		currentSector = info->FirstRootDirSecNum;
+		currentCluster = SectorToCluster(info, currentSector);
+		DbgPrintf("GetFileDirectoryInfo currentSector %d, currentCluster %d, ClusterToSector %d", currentSector, currentCluster, ClusterToSector(info, currentCluster));
+	}
+	else
+	{
+		currentCluster = N;
+		currentSector = ClusterToSector(info, N);
+	}
 	
 	Runtime::ToUppercase(tempUpper, name);
 	
-	do
+	while (true)
 	{
-		currentSector = ClusterToSector(info, currentCluster);
 		DbgPrintf("GetFileDirectoryInfo currentCluster %d, currentSector %d", currentCluster, currentSector);
 		info->drive->Read((char*)buf, info->BPB_SecPerClus * 512, currentSector * 512);
 		DbgPrintf("GetFileDirectoryInfo buf '%s'", buf);
@@ -296,8 +307,38 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 				}
 			}
 		}
+
+		if (N < 0 && info->FatType != 32)
+		{
+			i++;
+			currentSector++;
+			currentCluster++;
+			if (i >= info->BPB_RootEntCnt)
+			{
+				delete[] tempUpper;
+				delete[] lfn;
+				delete[] lfnUpper;
+				delete[] buf;
+				return 0;
+			}
+		}
+		else
+		{
+			currentCluster = GetNextCluster(info, currentCluster);
+			if (currentCluster >= eof)
+			{
+				delete[] tempUpper;
+				delete[] lfn;
+				delete[] lfnUpper;
+				delete[] buf;
+				return 0;
+			}
+			else
+			{
+				currentSector = ClusterToSector(info, currentCluster);
+			}
+		}
 	}
-	while ((currentCluster = GetNextCluster(info, currentCluster)) < eof);
 	
 	return 0;
 }
@@ -319,10 +360,13 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 	{
 		if (((Object*)path)->canHaveChildren)
 		{
-			if (length != 0)
-				buffer[0] = 0;
-			return 0;
+			return (Object*)-1;
 		}
+		if (((Object*)path)->GetSize() == 0)
+		{
+			return (Object*)-1;
+		}
+
 		int clus;
 		((Object*)path)->GetAttribute("$CLUSTER", &clus, 0);
 		int sect = ClusterToSector(info, clus);
@@ -346,14 +390,16 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 	}
 	else if (type == QUERY_TRUNCATE)
 	{
-		DbgPrintf("QUERY_TRUNCATE");
+		DbgPrintf("QUERY_TRUNCATE %s", ((Object*)path)->name);
 		int dirCluster;
 		((Object*)path)->GetAttribute("$DIRCLUSTER", &dirCluster, 0);
+		DbgPrintf("QUERY_TRUNCATE %s, dirCluster %d", ((Object*)path)->name, dirCluster);
 		if (!dirCluster)
 			return 0;
 
 		FileInfo* entry = new FileInfo;
 		int cluster = GetFileDirectoryInfo(info, dirCluster, ((Object*)path)->name, entry);
+		DbgPrintf("QUERY_TRUNCATE cluster %d", cluster);
 		if (!cluster || cluster >= eof || length >= entry->size)
 			return 0;
 
@@ -361,16 +407,16 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		{
 			char* tempbuf = new char[info->BPB_BytsPerSec * info->BPB_SecPerClus];
 			int sector = ClusterToSector(info, entry->dirCluster);
-			info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector);
+			info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec * info->BPB_SecPerClus);
 			unsigned short* bufptr = (unsigned short*)(tempbuf + entry->dirOffset + 20);
 			*bufptr = 0;
 			bufptr = (unsigned short*)(tempbuf + entry->dirOffset + 26);
 			DbgPrintf("QUERY_TRUNCATE loCluster %d", *bufptr);
 			*bufptr = 0xFFF;
-			unsigned* sizeptr = (unsigned*)(tempbuf + entry->dirCluster + 28);
+			unsigned* sizeptr = (unsigned*)(tempbuf + entry->dirOffset + 28);
 			DbgPrintf("QUERY_TRUNCATE size %d", *sizeptr);
 			*sizeptr = 0;
-			info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector);
+			info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec * info->BPB_SecPerClus);
 			
 			while (cluster < eof)
 			{
@@ -702,7 +748,7 @@ char* DOStoFilename(char* dest, const char* src, bool lowercase)
 	return dest;
 }
 
-int SectorToCluster(FatInfo* info, int N)
+int SectorToCluster(const FatInfo* info, int N)
 {
 	return ((N - info->FirstDataSector) / info->BPB_SecPerClus) + 2;
 }
@@ -802,7 +848,7 @@ int GetFreeCluster(const FatInfo* info)
 	return 0;
 }
 
-int GetNextCluster(const FatInfo* info, int N, bool setToEof)
+int GetNextCluster(const FatInfo* info, int N, bool setToFree)
 {
 	if (info->FatType == 12)
 	{
@@ -818,16 +864,16 @@ int GetNextCluster(const FatInfo* info, int N, bool setToEof)
 		if (N & 0x0001)
 		{
 			FAT12ClusEntryVal = FAT12ClusEntryVal >> 4;
-			if (setToEof)
-				*bufptr |= 0xFFF0;
+			if (setToFree)
+				*bufptr &= 0xF;
 		}
 		else
 		{
 			FAT12ClusEntryVal = FAT12ClusEntryVal & 0x0FFF;
-			if (setToEof)
-				*bufptr |= 0xFFF;
+			if (setToFree)
+				*bufptr &= 0xF000;
 		}
-		if (setToEof)
+		if (setToFree)
 		{
 			info->drive->Write(buffer, info->BPB_BytsPerSec * info->BPB_SecPerClus * 2, ThisFATSecNum * info->BPB_BytsPerSec * info->BPB_SecPerClus);
 		}
