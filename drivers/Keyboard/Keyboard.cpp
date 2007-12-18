@@ -61,7 +61,7 @@ using namespace Kernel;
 #define	KBD_META_NUM	0x2000	/* NumLock is on */
 #define	KBD_META_SCRL	0x4000	/* ScrollLock is on */
 
-typedef struct
+struct KeyboardInfo
 {
 	Queue* queue;
 	bool caps;
@@ -70,7 +70,7 @@ typedef struct
 	bool scrl;
 	bool shift;
 	bool wait, echo;
-} KeyboardInfo;
+};
 
 Device* console;
 Device* dev;

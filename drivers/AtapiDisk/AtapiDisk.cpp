@@ -10,10 +10,10 @@
 #include <kernel.h>
 using namespace Kernel;
 
-typedef struct
+struct HddInfo
 {
 	int drive;
-} HddInfo;
+};
 
 
 DriverExport Status InitializeDriver(Driver* driver)

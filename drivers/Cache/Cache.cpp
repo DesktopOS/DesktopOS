@@ -12,11 +12,11 @@ using namespace Kernel;
 
 Status Reset();
 
-typedef struct
+struct CacheInfo
 {
 	char buffer[1457664];
 	bool hasRead[2847];
-} CacheInfo;
+};
 
 Device *layer;
 volatile CacheInfo* info;

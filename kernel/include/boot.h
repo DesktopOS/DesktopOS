@@ -10,17 +10,17 @@
 #ifndef BOOT_H_131A37A
 #define BOOT_H_131A37A
 
-typedef struct
+struct MultibootModule
 {
 	unsigned start;
 	unsigned end;
 	char* name;
 	unsigned reserved;
-} MultibootModule;
+};
 
 namespace Kernel
 {
-	typedef struct
+	struct Multiboot
 	{
 		unsigned flags;
 		unsigned mem_lower;
@@ -33,7 +33,7 @@ namespace Kernel
 		unsigned long long syms2;
 		unsigned mmap_length;
 		unsigned map_addr;
-	} Multiboot;
+	};
 	
 	extern "C" int main();
 }

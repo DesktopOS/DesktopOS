@@ -10,13 +10,13 @@
 #include <kernel.h>
 using namespace Kernel;
 
-typedef struct
+struct PartInfo
 {
 	Device* hdd;
 	PartitionType type;
 	unsigned start;
 	unsigned size;
-} PartInfo;
+};
 
 
 DriverExport Status InitializeDriver(Driver* driver)

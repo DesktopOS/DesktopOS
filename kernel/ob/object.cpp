@@ -181,8 +181,8 @@ Status Object::Read(char* buffer, fileoffset length, fileoffset start)
 {
 	if (query)
 	{
-		query->Query(this, QUERY_READ, buffer, length, start);
-		return OK;
+		Object* ret = query->Query(this, QUERY_READ, buffer, length, start);
+		return (Status)(int)ret;
 	}
 	else
 		return NOT_IMPLEMENTED;

@@ -56,66 +56,66 @@ int AllocateNextCluster(const FatInfo* info, int N);
 
 DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 {
+	if (!image)
+	{
+		return INVALID_OBJECT;
+	}
 	Device* dev = new Device(directory, driver);
-	if (!dev)
-		return Ps::GetError();
+	Status err = Ps::GetError()
+	if (err != OK)
+		return err;
+
 	dev->query = dev;
 	dev->canHaveChildren = true;
 	FatInfo* info = new FatInfo;
 	dev->extra = info;
 	info->drive = image;
 	char* bpb = new char[512];
-	image->Read(bpb, 512);
-	unsigned char s1, s2, s3, s4;
+	err = image->Read(bpb, 512);
+	if (err != OK)
+	{
+		return err;
+	}
+	unsigned short* shortPtr;
+	unsigned* intPtr;
 
-	s2 = bpb[18];
-	s1 = bpb[17];
-	info->BPB_RootEntCnt = (s2 << 8) + s1;
+	shortPtr = (unsigned short*)(bpb + 17);
+	info->BPB_RootEntCnt = *shortPtr;
 
-	s2 = bpb[12];
-	s1 = bpb[11];
-	info->BPB_BytsPerSec = (s2 << 8) + s1;
+	shortPtr = (unsigned short*)(bpb + 11);
+	info->BPB_BytsPerSec = *shortPtr;
 	if (info->BPB_BytsPerSec != 512 && info->BPB_BytsPerSec != 1024 && info->BPB_BytsPerSec != 2048 && info->BPB_BytsPerSec != 4096)
 		return INVALID_FILESYSTEM;
 	
 	info->RootDirSectors = ((info->BPB_RootEntCnt * 32) + (info->BPB_BytsPerSec - 1)) / info->BPB_BytsPerSec;
 
-	s2 = bpb[23];
-	s1 = bpb[22];
-	info->BPB_FATSz16 = (s2 << 8) + s1;
+	shortPtr = (unsigned short*)(bpb + 22);
+	info->BPB_FATSz16 = *shortPtr;
 
-	s4 = bpb[39];
-	s3 = bpb[38];
-	s2 = bpb[37];
-	s1 = bpb[36];
-	info->BPB_FATSz32 = (s4 << 24) + (s3 << 16) + (s2 << 8) + s1;
+	intPtr = (unsigned*)(bpb + 36);
+	info->BPB_FATSz32 = *intPtr;
 
 	if (info->BPB_FATSz16 != 0)
 		info->FATSz = info->BPB_FATSz16;
 	else
 		info->FATSz = info->BPB_FATSz32;
 
-	s2 = bpb[15];
-	s1 = bpb[14];
-	info->BPB_ResvdSecCnt = (s2 << 8) + s1;
+	shortPtr = (unsigned short*)(bpb + 14);
+	info->BPB_ResvdSecCnt = *shortPtr;
 	info->BPB_NumFATs = bpb[16];
 	info->FirstDataSector = info->BPB_ResvdSecCnt + (info->BPB_NumFATs * info->FATSz) + info->RootDirSectors;
 	info->BPB_SecPerClus = bpb[13];
 	if (bpb[13] != 1 && bpb[13] != 2 && bpb[13] != 4 && bpb[13] != 8 && bpb[13] != 16 && bpb[13] != 32 && bpb[13] != 64 && (unsigned char)bpb[13] != 128)
 		return INVALID_FILESYSTEM;
 
-	s2 = bpb[20];
-	s1 = bpb[19];
-	info->BPB_TotSec16 = (s2 << 8) + s1;
+	shortPtr = (unsigned short*)(bpb + 19);
+	info->BPB_TotSec16 = *shortPtr;
 	
 	if ((unsigned char)bpb[21] != 0xFF && ((unsigned char)bpb[21] < 0xF8 && (unsigned char)bpb[21] != 0xF0))
 		return INVALID_FILESYSTEM;
 
-	s4 = bpb[35];
-	s3 = bpb[34];
-	s2 = bpb[33];
-	s1 = bpb[32];
-	info->BPB_TotSec32 = (s4 << 24) + (s3 << 16) + (s2 << 8) + s1;
+	intPtr = (unsigned*)(bpb + 32);
+	info->BPB_TotSec32 = *intPtr;
 
 	if (info->BPB_TotSec16 != 0)
 		info->TotSec = info->BPB_TotSec16;
@@ -131,11 +131,8 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	else
 		info->FatType = 32;
 
-	s4 = bpb[47];
-	s3 = bpb[46];
-	s2 = bpb[45];
-	s1 = bpb[44];
-	info->BPB_RootClus = (s4 << 24) + (s3 << 16) + (s2 << 8) + s1;
+	intPtr = (unsigned*)(bpb + 44);
+	info->BPB_RootClus = *intPtr;
 
 	if (info->FatType != 32)
 		info->FirstRootDirSecNum = info->BPB_ResvdSecCnt + (info->BPB_NumFATs * info->BPB_FATSz16);
@@ -192,6 +189,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 		{
 			if (buf[x] == 0)
 			{
+				DbgPrintf("GetFileDirectoryInfo exiting after buf[%d] == 0", x);
 				delete[] tempUpper;
 				delete[] lfn;
 				delete[] lfnUpper;
@@ -200,6 +198,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 			}
 			if (buf[x] == 0xE5)
 			{
+				DbgPrintf("GetFileDirectoryInfo found 0xE5 at %d", x);
 				continue;
 			}
 			if ((unsigned char)*(buf+x+11) == 15)
@@ -271,6 +270,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 				for (int y=0; y<11; y++)
 					buf2[y] = buf[x+y];
 				DOStoFilename(fatName, buf2);
+				DbgPrintf("GetFileDirectoryInfo fatName '%s', tempUpper '%s'", fatName, tempUpper);
 				if (Runtime::CompareString(tempUpper, fatName))
 				{
 					unsigned h2 = (unsigned char)*(buf+x+21);
@@ -360,11 +360,11 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 	{
 		if (((Object*)path)->canHaveChildren)
 		{
-			return (Object*)-1;
+			return (Object*)NOT_A_FILE;
 		}
 		if (((Object*)path)->GetSize() == 0)
 		{
-			return (Object*)-1;
+			return (Object*)OK;
 		}
 
 		int clus;
@@ -386,7 +386,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		for (unsigned i=start; i<(start+length); i++)
 			buffer[n++] = tempbuf[i];
 		delete[] tempbuf;
-		return 0;
+		return (Object*)OK;
 	}
 	else if (type == QUERY_TRUNCATE)
 	{
@@ -688,6 +688,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		temp[t] = 0;
 		if (!GetFileDirectoryInfo(info, currentCluster, temp, entry))
 		{
+			DbgPrintf("QUERY_OPEN GetFileDirectoryInfo==0");
 			delete[] temp;
 			delete entry;
 			return 0;	

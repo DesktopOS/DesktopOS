@@ -55,7 +55,7 @@ Object* Device::Query(void* object, QueryType type, char* buffer, fileoffset len
 		}
 		++(ioreq.currentDevice);
 	}
-	return 0;
+	return (Object*)NOT_IMPLEMENTED;
 }
 
 Status Device::Read(char* buffer, fileoffset length, fileoffset start)
