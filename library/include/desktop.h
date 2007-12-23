@@ -151,7 +151,7 @@ namespace Desktop
 	{
 	public:
 		Process(unsigned);
-		Process(const char* name, int flags = 0, char** args = 0, bool wait=false, Priority priority = MEDIUM);
+		Process(const char* name, int flags = 0, char** args = 0, Priority priority = MEDIUM);
 
 		int GetArguments(char* args[]);
 		unsigned GetMemoryUsage();
@@ -176,7 +176,7 @@ namespace Desktop
 	{
 	public:
 		Thread(unsigned);
-		Thread(void(*address)(), bool wait = false, ThreadPriority priority = THREAD_MEDIUM, Process* process = 0);
+		Thread(void(*address)(), int flags = 0, ThreadPriority priority = THREAD_MEDIUM, Process* process = 0);
 		unsigned GetAbsolutePriority();
 		unsigned GetPriority();
 		unsigned GetProcessingTime();

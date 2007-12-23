@@ -38,7 +38,7 @@ void ListDirectory()
 	char buf[256];
 	GetCurrentDirectory(buf);
 
-	Object* dir = Open(buf, DONT_WAIT);
+	Object* dir = Open(buf);
 	printf("\nListing of files in '%s'\n\n", buf);
 	ObjectInfo info;
 	unsigned displaySize = 0;

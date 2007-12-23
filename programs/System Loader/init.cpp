@@ -18,7 +18,7 @@ int main()
 	new Driver("/Boot Disk/Desktop/Drivers/Keyboard", DONT_OPEN);
 	c->Write(".\n\n");
 
-	new Process("/Boot Disk/Desktop/System/Command Shell", 0, 0, true);
+	new Process("/Boot Disk/Desktop/System/Command Shell", WAIT, 0);
 	if (GetError() != OK)
 		c->Write("Could not load shell: 'Command Shell'");
 	else

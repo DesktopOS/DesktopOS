@@ -110,8 +110,11 @@ int main(Multiboot* info)
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.
 	Ps::InitializeScheduler();
+	DbgPrintf("Scheduler initialized");
 	Process* system = new Process("");
-	new Thread(&SystemInit, system);
+	DbgPrintf("System process created");
+	new Thread(&SystemInit, system, DONT_OPEN);
+	DbgPrintf("SystemInit thread created");
 	Io::AddInterrupt(32, &irq0, Ring0);
 
 	// Now that there are kernel threads running, our work here is done. Just

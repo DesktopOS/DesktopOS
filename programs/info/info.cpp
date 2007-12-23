@@ -27,7 +27,7 @@ int main(int argc, char* argv[])
 	{
 		for (int i=1; i<argc; i++)
 		{
-			Object* obj = Open(argv[i], DONT_WAIT);
+			Object* obj = Open(argv[i]);
 			if (!obj)
 				c->Write("File not found\n\n");
 			else

@@ -17,8 +17,8 @@ int main()
 	Object* k = Open("/System/Devices/Keyboard");
 	char* buf = new char[256];
 	char* buf2 = new char[1024];
-	bool quote, escape, wait;
-	int i, x, y;
+	bool quote, escape;
+	int i, x, y, wait = WAIT;
 	char** args = new char*[256];
 
 	while (true)
@@ -47,11 +47,11 @@ int main()
 		{
 			quote = false;
 			escape = false;
-			wait = true;
+			wait = WAIT;
 			CopyString(buf2, "/Boot Disk/Desktop/Utilities/", 1024);
 			i = 0, x = 0, y = 0;
 			if (buf[StringLength(buf)-1] == '&')
-				wait = false;
+				wait = 0;
 			char* arg1 = new char[256];
 			while (buf[i])
 			{
@@ -102,12 +102,12 @@ int main()
 			ConcatenateString(buf2, args[0], 1024);
 			Object* p;
 			if (!args[1])
-				p = new Process(buf2, 0, 0, wait);
+				p = new Process(buf2, wait, 0);
 			else
 			{
 				for (int y=0; y<x; y++)
 					args[y] = args[y+1];
-				p = new Process(buf2, 0, args, wait);
+				p = new Process(buf2, wait, args);
 			}
 			
 			if (GetError() != OK)

@@ -101,7 +101,7 @@ void Kernel::SystemInit()
 	ObChangeDirectory("/Boot Disk/Desktop");
 	console->Write(".");
 
-	new Process("/Boot Disk/Desktop/System/System Loader");
+	new Process("/Boot Disk/Desktop/System/System Loader", WAIT);
 	if (Ps::GetError() != OK)
 		console->Write("\n\nCould not load 'System Loader'. System halted.");
 }

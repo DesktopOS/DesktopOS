@@ -61,7 +61,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 		return INVALID_OBJECT;
 	}
 	Device* dev = new Device(directory, driver);
-	Status err = Ps::GetError()
+	Status err = Ps::GetError();
 	if (err != OK)
 		return err;
 
@@ -278,6 +278,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 					unsigned l2 = (unsigned char)*(buf+x+27);
 					unsigned l = (unsigned char)*(buf+x+26);
 					unsigned cluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
+					DbgPrintf("GetFileDirectoryInfo cluster %d", cluster);
 					cluster &= 0xFFFFFFF;
 					
 					if (entry)

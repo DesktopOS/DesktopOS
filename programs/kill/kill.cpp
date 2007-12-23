@@ -27,7 +27,7 @@ int main(int argc, char* argv[])
 			char path[256];
 			CopyString(path, "/System/Processes/", 1024);
 			ConcatenateString(path, argv[i], 1024);
-			Process* obj = (Process*)Open(path, DONT_WAIT);
+			Process* obj = (Process*)Open(path);
 			if (!obj)
 				c->Write("Invalid process specified\n\n");
 			else if (obj->GetType() != PROCESS)

@@ -172,7 +172,7 @@ Object* Ob::ParsePath(char* name, char* buffer, bool query)
 	else
 	{
 		if (Ps::GetCurrentProcess())
-			current = Open(Ps::GetCurrentProcess()->currentDir, DONT_WAIT);
+			current = Open(Ps::GetCurrentProcess()->currentDir);
 		else
 			current = obRoot;
 		i = 0;
@@ -263,7 +263,7 @@ Object* Ob::Open(const char* pth, int flags)
 			//if (obj->deleteInProgress)
 			//	return 0;
 			obj->refs++;
-			if (!(flags & DONT_WAIT))
+			if (flags & WAIT)
 				obj->Wait();
 			delete[] buf;
 			delete[] path;
@@ -276,7 +276,7 @@ Object* Ob::Open(const char* pth, int flags)
 			obj->refs++;
 		//if (obj->deleteInProgress)
 		//	return 0;
-		if (obj && !(flags & DONT_WAIT))
+		if (obj && (flags & WAIT))
 			obj->Wait();
 		if (flags & OVERWRITE)
 			obj->query->Query(obj, QUERY_TRUNCATE, 0, 0, 0);
@@ -301,7 +301,7 @@ Object* Kernel::ObChangeDirectory(const char* path)
 	else
 		newPath = const_cast<char*>(path);
 
-	Object* obj = Open(newPath, DONT_WAIT);
+	Object* obj = Open(newPath);
 	if (obj)
 	{
 		if (!obj->canHaveChildren)
@@ -327,7 +327,7 @@ Object* Kernel::ObChangeDirectory(const char* path)
 
 Status Ob::Delete(char* name)
 {
-	Object* obj = Open(name, DONT_WAIT);
+	Object* obj = Open(name);
 	if (!obj)
 		return NOT_FOUND;
 	Status err = obj->Delete();
@@ -440,7 +440,7 @@ unsigned Ob::Create(int type, unsigned param1, unsigned param2, unsigned param3,
 		h = new ObjectHandle(new Timer((char*)param1, param2, param3));
 		break;
 	case PROCESS:
-		h = new ObjectHandle(new Process((char*)param1, param2, (char**)param3, param4, (Ps::Priority)param5));
+		h = new ObjectHandle(new Process((char*)param1, param2, (char**)param3, (Ps::Priority)param4));
 		break;
 	case DRIVER:
 		h = new ObjectHandle(new Driver((char*)param1, param2, 0, 0));

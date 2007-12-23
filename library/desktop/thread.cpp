@@ -19,7 +19,7 @@ Thread::Thread(unsigned handle)
 	type = THREAD;
 }
 
-Thread::Thread(void (*address)(), bool wait, ThreadPriority priority, Process* process)
+Thread::Thread(void (*address)(), int flags, ThreadPriority priority, Process* process)
 {
 	type = THREAD;
 	param[0] = THREAD;
@@ -28,7 +28,7 @@ Thread::Thread(void (*address)(), bool wait, ThreadPriority priority, Process* p
 		param[2] = process->handle;
 	else
 		param[2] = 0;
-	param[3] = wait;
+	param[3] = flags;
 	param[4] = priority;
 	param[5] = (unsigned)address;
 	SYSCALL(OB_CREATE);

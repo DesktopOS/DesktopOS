@@ -50,7 +50,7 @@ int main(int argc, char* argv[])
 			{
 				attrib[0] = 0;
 				attrib++;
-				obj = Open(argv[i], DONT_WAIT);
+				obj = Open(argv[i]);
 				if (!obj)
 				{
 					c->Write("File not found: ");

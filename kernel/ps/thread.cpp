@@ -18,12 +18,12 @@ extern Queue* psRunQueue[32];
 extern bool psHasFirstTaskRun;
 extern unsigned obNextId;
 
-Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority priority, void (*userAddress)())
-: Object()
+Thread::Thread(void (*address)(), Process* ps, int flags, Ps::ThreadPriority priority, void (*userAddress)())
+: Object(0, NOT_PERSISTENT | flags)
 {
+	DbgPrintf("Creating thread starting at 0x%X, owner '%s'", (unsigned)address, ps->name);
 	type = THREAD;
 	start = address;
-	canHaveChildren = false;
 	this->userAddress = userAddress;
 	kernelStack = 0;
 	kernelStackTop = 8192;
@@ -75,6 +75,11 @@ Thread::Thread(void (*address)(), Process* ps, bool wait, Ps::ThreadPriority pri
 						"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(StartThread) :"eax","ebx");
 	psRunQueue[GetAbsolutePriority()]->Enqueue(this);
 	Ps::SetError(OK);
+
+	if (flags & WAIT)
+	{
+		Wait();
+	}
 }
 
 Thread::~Thread()
@@ -150,10 +155,16 @@ void Thread::Terminate()
 {
 	ObRemoveThreadWaitForObject(this);
 	state = TERMINATE;
-	refs--;
 	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
 	if (Ps::GetCurrentThread() == this)
+	{
+		Close();
 		Ps::Yield();
+	}
+	else
+	{
+		Close();
+	}
 }
 
 void Ps::TerminateThread(unsigned handle)

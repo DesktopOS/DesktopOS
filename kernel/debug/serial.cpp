@@ -33,6 +33,7 @@ void Kernel::kpDebugInit()
 	IoWritePort(PORT + 3, 0x03);    // 8 bits, no parity, one stop bit
 	IoWritePort(PORT + 2, 0xC7);    // Enable FIFO, clear them, with 14-byte threshold
 	IoWritePort(PORT + 4, 0x0B);    // IRQs enabled, RTS/DSR set
+	DbgPrintf("Kernel serial debugging initialized");
 }
 
 void Kernel::kpDebugPrintf(const char* filename, int line, const char* text, ...)

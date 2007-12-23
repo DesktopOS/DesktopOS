@@ -155,7 +155,7 @@ void Ps::Yield()
 void Kernel::PsAddThreadWaitForObject(Object* obj)
 {
 	Thread* thread = Ps::GetCurrentThread();
-	thread->state = Ps::WAIT;
+	thread->state = Ps::THREAD_WAIT;
 	thread->objectWaits.push_back(obj);
 	psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);
 	Ps::Yield();
@@ -176,7 +176,7 @@ bool Kernel::ObRemoveThreadWaitForObject(Object* obj, int maxToRemove)
 		threads.SetParent(p);
 		while ((t = (Thread*)threads.GetNextChild()))
 		{
-			if (t->state == WAIT)
+			if (t->state == THREAD_WAIT)
 			{
 				for (list<Object*>::iterator itr = t->objectWaits.begin(); itr != t->objectWaits.end(); ++itr)
 				{
@@ -238,7 +238,7 @@ int Kernel::ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll, int 
 		Runtime::ToString(thread->GetID(), buf);
 		RtlConcatenateString(name, buf, 64);
 
-		if (!(timer = (Timer*)Ob::Open(name, DONT_WAIT)))
+		if (!(timer = (Timer*)Ob::Open(name)))
 			timer = new Timer(name, timeout, false);
 		else
 			timer->SetTime(timeout);
@@ -246,7 +246,7 @@ int Kernel::ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll, int 
 		thread->timeout = timer;
 	}
 
-	thread->state = Ps::WAIT;
+	thread->state = Ps::THREAD_WAIT;
 	psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);
 	Ps::Yield();
 	thread->waitAll = true;

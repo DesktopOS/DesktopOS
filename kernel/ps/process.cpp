@@ -18,9 +18,10 @@ extern Object* obRoot;
 extern Queue* psRunQueue[32];
 extern unsigned obNextId;
 
-Process::Process(const char* path, int flags, char** args, bool wait, Priority priority)
-: Object(0, DIRECTORY | flags)
+Process::Process(const char* path, int flags, char** args, Priority priority)
+: Object(0, DIRECTORY | NOT_PERSISTENT | flags)
 {
+	DbgPrintf("Creating new process");
 	type = PROCESS;
 	refs++;
 	threads = new TreeIterator(this);
@@ -61,10 +62,11 @@ Process::Process(const char* path, int flags, char** args, bool wait, Priority p
 	RtlCopyString(image, path, 1024);
 	RtlCopyString(name, "/System/Processes/", 1024);
 	
-	Object* dir = Ob::Open("/System/Processes/System", DONT_WAIT);
+	Object* dir = Ob::Open("/System/Processes/System");
 	if (!dir)
 	{
 		RtlConcatenateString(name, "System", 1024);
+		DbgPrintf("Preparing to Create()");
 		Status create = Create();
 		if (create != OK)
 		{
@@ -79,7 +81,7 @@ Process::Process(const char* path, int flags, char** args, bool wait, Priority p
 		memoryInUse = 0x800000;
 		system = true;
 		RtlCopyString(currentDir, "/", 1024);
-		new Thread(&IdleLoop, this, false, THREAD_IDLE);
+		new Thread(&IdleLoop, this, DONT_OPEN, THREAD_IDLE);
 	}
 	else
 	{
@@ -116,7 +118,7 @@ Process::Process(const char* path, int flags, char** args, bool wait, Priority p
 			pageDirectory[i] = 0;
 		for (int i=768; i<1024; i++)
 			pageDirectory[i] = systemPagedir[i];
-		new Thread(elf->entry, this);
+		new Thread(elf->entry, this, DONT_OPEN);
 	}
 
 	if (Ps::GetError() != OK)
@@ -125,7 +127,7 @@ Process::Process(const char* path, int flags, char** args, bool wait, Priority p
 		return;
 	}
 
-	if (wait)
+	if (flags & WAIT)
 		Wait();
 }
 
@@ -206,11 +208,7 @@ Status Process::Terminate()
 	ObRemoveThreadWaitForObject(this);
 	while ((t = (Thread*)threads->GetNextChild()))
 	{
-		ObRemoveThreadWaitForObject(t);
-		t->state = TERMINATE;
-		psRunQueue[t->GetAbsolutePriority()]->FindAndDequeue(t);
-		t->Delete();
-		//delete t;
+		t->Terminate();
 	}
 	
 	//Delete();
@@ -235,7 +233,14 @@ Status Process::Terminate()
 	}
 
 	if (GetCurrentProcess() == this)
+	{
+		Close();
 		Yield();
+	}
+	else
+	{
+		Close();
+	}
 	IoSetInterruptStatus(intr);
 	return OK;
 }

@@ -28,8 +28,8 @@ int main(int argc, char* argv[])
 				c->Write("File not found\n\n");
 			else
 			{
-				char* buffer;
-				int size;
+				char* buffer = 0;
+				int size = 0;
 				if (file->GetSize() == -1)
 				{
 					size = 512;

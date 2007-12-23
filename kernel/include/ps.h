@@ -37,7 +37,7 @@ namespace Kernel
 	{
 		enum State
 		{
-			TERMINATE, SLEEP, WAIT, RUN, SUSPEND
+			TERMINATE, SLEEP, THREAD_WAIT, RUN, SUSPEND
 		};
 
 		enum ExecutableType
@@ -202,7 +202,7 @@ namespace Kernel
 	class Process : public Object
 	{
 	public:
-		Process(const char* name, int flags=0, char** args=0, bool wait=false, Ps::Priority priority = Ps::MEDIUM);
+		Process(const char* name, int flags=0, char** args=0, Ps::Priority priority = Ps::MEDIUM);
 		~Process();
 
 		Status Delete();
@@ -261,7 +261,7 @@ namespace Kernel
 	class Thread : public Object
 	{
 	public:
-		Thread(void(*address)(), Process* ps=0, bool wait=false, Ps::ThreadPriority priority = Ps::THREAD_MEDIUM, void (*userAddress)() = 0);
+		Thread(void(*address)(), Process* ps=0, int flags = 0, Ps::ThreadPriority priority = Ps::THREAD_MEDIUM, void (*userAddress)() = 0);
 		~Thread();
 
 		Status Delete();
