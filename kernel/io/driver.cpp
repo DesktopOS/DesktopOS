@@ -110,7 +110,11 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 			}
 		}
 		else if(seg->type == 1)		// LOAD
+		{
+			DbgPrintf("Driver() loading '%s', segment vaddr 0x%X, offset 0x%X, disk size 0x%X, base+vaddr 0x%X", drvName, seg->virt_adr, seg->offset,
+				seg->disk_size, base + seg->virt_adr);
 			memcpy((void*)(base + seg->virt_adr), (img + seg->offset), seg->disk_size);
+		}
 	}
 
 	if (!start)

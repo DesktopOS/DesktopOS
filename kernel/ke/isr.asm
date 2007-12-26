@@ -93,95 +93,61 @@ isr:
 isr0:
  pushall
  call isr_divide_error
- mov    eax, 0x20
- out    0x20, al
  popall
 
 isr1:
  pushall
  call isr_debug_exceptions
- mov    eax, 0x20
- out    0x20, al
  popall
  
 isr3:
  pushall
  call isr_breakpoint
- 
- mov    eax, 0x20
- out    0x20, al
  popall
  
 isr4:
  pushall
  call isr_overflow
- 
- mov    eax, 0x20
- out    0x20, al
  popall
  
 isr5:
  pushall
  call isr_bounds_check
- 
- mov    eax, 0x20
- out    0x20, al
  popall
  
 isr6:
  pushall
  call isr_invalid_opcode
- 
- mov    eax, 0x20
- out    0x20, al
  popall
  
 isr7:
  pushall
  call isr_coprocessor_not_available
- 
- mov    eax, 0x20
- out    0x20, al
  popall
  
 isr8:
  pushall
  call isr_double_fault
- 
- mov    eax, 0x20
- out    0x20, al
  popall
 
 isr9:
  pushall
  call isr_coprocessor_segment_overrun
- 
- mov    eax, 0x20
- out    0x20, al
  popall
  
 isr10:
  pushall
  call isr_invalid_tss
- 
- mov    eax, 0x20
- out    0x20, al
  popall
  
 isr11:
  pushall
  call isr_segment_not_present
- 
- mov    eax, 0x20
- out    0x20, al
  popall
  
 isr12:
  pushall
  call isr_stack_exception
- 
- mov    eax, 0x20
- out    0x20, al
  popall
  
 isr13:
@@ -239,9 +205,6 @@ isr14:
 isr16:
  pushall
  call isr_coprocessor_error
- 
- mov    eax, 0x20
- out    0x20, al
  popall
 
 irq0:
@@ -260,7 +223,6 @@ irq1:
  
  mov    eax, 0x20
  out    0x20, al
- out    0xa0, al
  popall
  
 irq2:
@@ -270,7 +232,6 @@ irq2:
  
  mov    eax, 0x20
  out    0x20, al
- out    0xa0, al
  popall
  
 irq3:
@@ -280,7 +241,6 @@ irq3:
  
  mov    eax, 0x20
  out    0x20, al
- out    0xa0, al
  popall
  
 irq4:
@@ -290,7 +250,6 @@ irq4:
  
  mov    eax, 0x20
  out    0x20, al
- out    0xa0, al
  popall
  
 irq5:
@@ -300,7 +259,6 @@ irq5:
  
  mov    eax, 0x20
  out    0x20, al
- out    0xa0, al
  popall
 
 irq6:
@@ -310,7 +268,6 @@ irq6:
  
  mov    eax, 0x20
  out    0x20, al
- out    0xa0, al
  popall
  
 irq7:
@@ -320,7 +277,6 @@ irq7:
  
  mov    eax, 0x20
  out    0x20, al
- out    0xa0, al
  popall
  
 irq8:

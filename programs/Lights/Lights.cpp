@@ -17,9 +17,10 @@ void WigWag();
 
 int main(int argc, char* argv[])
 {
-	Thread *l, *nl = 0, *sl = 0;
-	if (argc == 1)
+	Thread *l = 0, *nl = 0, *sl = 0;
+	if (argc == 3)
 	{
+
 		Device* c = (Device*)Open("/System/Devices/Console");
 		c->Control(CONSOLE_CLEAR_SCREEN);
 		c->Control(CONSOLE_SET_BACKGROUND_COLOR, Grey);
@@ -28,8 +29,14 @@ int main(int argc, char* argv[])
 		nl = new Thread(&FastLights);
 		sl = new Thread(&SlowLights);
 	}
-	else
+	else if (argc == 2)
+	{
 		l = new Thread(&Lights);
+	}
+	else
+	{
+		GetCurrentProcess()->Terminate();
+	}
 	Device* k = (Device*)Open("/System/Devices/Keyboard");
 	k->Control(KEYBOARD_GET_CHARACTER);
 	if (argc == 1)

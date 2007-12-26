@@ -36,7 +36,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
-	if (start % 512 != 0 || length % 512 != 0)
+	if (((start % 512) != 0) || ((length % 512) != 0))
 		return IoReadNextDevice(ioreq, buffer, length, start);
 
 	int bufoffset = 0;
@@ -57,7 +57,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 
 DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
-	if (start % 512 != 0 || length % 512 != 0)
+	if (((start % 512) != 0) || ((length % 512) != 0))
 		return IoWriteNextDevice(ioreq, buffer, length, start);
 
 	int bufoffset = 0;
