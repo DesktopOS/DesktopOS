@@ -274,6 +274,12 @@ Object* Ob::Open(const char* pth, int flags)
 	{
 		if ((obj = dir->Query(buf)))
 			obj->refs++;
+		else
+		{
+			delete[] buf;
+			delete[] path;
+			return 0;
+		}
 		//if (obj->deleteInProgress)
 		//	return 0;
 		if (obj && (flags & WAIT))

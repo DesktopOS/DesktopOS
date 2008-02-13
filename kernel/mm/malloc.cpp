@@ -528,7 +528,7 @@ DEFAULT_MMAP_THRESHOLD       default: 256K
 #define ABORT  abort()
 #endif  /* ABORT */
 #ifndef ABORT_ON_ASSERT_FAILURE
-#define ABORT_ON_ASSERT_FAILURE 1
+#define ABORT_ON_ASSERT_FAILURE 0
 #endif  /* ABORT_ON_ASSERT_FAILURE */
 #ifndef PROCEED_ON_ERROR
 #define PROCEED_ON_ERROR 0
@@ -1189,7 +1189,7 @@ int mspace_mallopt(int, int);
 #ifndef LACKS_STDLIB_H
 #include <stdlib.h>      /* for abort() */
 #endif /* LACKS_STDLIB_H */
-#ifdef DEBUG
+#ifdef KDEBUG
 #if ABORT_ON_ASSERT_FAILURE
 #define assert(x) if(!(x)) ABORT
 #else /* ABORT_ON_ASSERT_FAILURE */

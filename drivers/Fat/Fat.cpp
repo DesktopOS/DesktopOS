@@ -194,7 +194,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 				delete[] lfn;
 				delete[] lfnUpper;
 				delete[] buf;
-				return 0;
+				return -1;
 			}
 			if (buf[x] == 0xE5)
 			{
@@ -320,7 +320,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 				delete[] lfn;
 				delete[] lfnUpper;
 				delete[] buf;
-				return 0;
+				return -1;
 			}
 		}
 		else
@@ -332,7 +332,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 				delete[] lfn;
 				delete[] lfnUpper;
 				delete[] buf;
-				return 0;
+				return -1;
 			}
 			else
 			{
@@ -341,7 +341,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 		}
 	}
 	
-	return 0;
+	return -1;
 }
 
 DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* buffer, fileoffset length, fileoffset start)
@@ -401,7 +401,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		FileInfo* entry = new FileInfo;
 		int cluster = GetFileDirectoryInfo(info, dirCluster, ((Object*)path)->name, entry);
 		DbgPrintf("QUERY_TRUNCATE cluster %d", cluster);
-		if (!cluster || cluster >= eof || length >= entry->size)
+		if (cluster == -1 || cluster == 0 || cluster >= eof || length >= entry->size)
 			return 0;
 
 		if (info->FatType == 12)
@@ -441,7 +441,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 
 		FileInfo* entry = new FileInfo;
 		int cluster = GetFileDirectoryInfo(info, dirCluster, ((Object*)path)->name, entry);
-		if (!cluster)
+		if (cluster == -1)
 			return 0;
 
 		fileoffset i = info->BPB_BytsPerSec * info->BPB_SecPerClus;
@@ -675,7 +675,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 				currentCluster = GetFileDirectoryInfo(info, currentCluster, temp);
 				DbgPrintf("Opening path segment '%s', current cluster %d", temp, currentCluster);
 				
-				if (!currentCluster)
+				if (currentCluster == -1)
 				{
 					delete[] temp;
 					delete entry;
@@ -687,9 +687,9 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		}
 
 		temp[t] = 0;
-		if (!GetFileDirectoryInfo(info, currentCluster, temp, entry))
+		if (GetFileDirectoryInfo(info, currentCluster, temp, entry) == -1)
 		{
-			DbgPrintf("QUERY_OPEN GetFileDirectoryInfo==0");
+			DbgPrintf("QUERY_OPEN GetFileDirectoryInfo==-1");
 			delete[] temp;
 			delete entry;
 			return 0;	

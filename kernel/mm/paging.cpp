@@ -181,7 +181,7 @@ int Kernel::MmFreeVirtualMemory(void* address, unsigned size, Process* process)
 	unsigned largeSizeIndex = largeSize / 0x400000;
 	
 	size = RtlAlign(size, 0x1000);
-	unsigned base = (unsigned)address / 0x1000 * 0x1000;
+	//unsigned base = (unsigned)address / 0x1000 * 0x1000;
 	//unsigned baseIndex = base / 0x1000;
 	//unsigned sizeIndex = size / 0x1000;
 	
@@ -289,7 +289,11 @@ int Kernel::MmFreeVirtualMemory(void* address, unsigned size, Process* process)
 void* Kernel::MmAllocateVirtualKernelMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking)
 {
 	if (!size)
+	{
+		DbgPrintf("MmAllocateVirtualKernelMemory size==0");
 		return 0;
+	}
+	
 	unsigned base = (unsigned)preferredBase;
 	unsigned physical = (unsigned)physicalBacking & 0xFFC00000;
 	if (flags & SMALL_PAGES)
@@ -345,6 +349,7 @@ void* Kernel::MmAllocateVirtualKernelMemory(unsigned size, Flags flags, void* pr
 		}
 	}
 	//TODO: small pages
+	DbgPrintf("MmAllocateVirtualKernelMemory unable to find page");
 	return 0;
 }
 

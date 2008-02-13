@@ -12,6 +12,7 @@
 
 #define KDEBUG
 
+#include <assert.h>
 #include <boot.h>
 #include <debug.h>
 #include <ex.h>
