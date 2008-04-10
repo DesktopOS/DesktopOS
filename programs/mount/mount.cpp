@@ -36,7 +36,7 @@ int main(int argc, char* argv[])
 			c->Write(argv[3]);
 			c->Write(" file system\n\n");
 		}
-		else if (ret != OK)
+		else if (ret != STATUS_OK)
 			c->Write("Unknown error\n\n");
 	}
 }

@@ -47,7 +47,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	info->rootLength = *(unsigned long*)(pvd + 0xa6);
 	dev->SetAttribute("$CLUSTER", (void*)info->rootSector, INTEGER);
 	dev->SetAttribute("$LENGTH", (void*)info->rootLength, INTEGER);
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* buffer, fileoffset length, fileoffset start)

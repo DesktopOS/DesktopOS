@@ -107,7 +107,7 @@ Status Device::Attach(Device* filter, AttachPosition position)
 		stack.push_back(filter);
 	else
 		stack.push_front(filter);
-	return OK;
+	return STATUS_OK;
 }
 
 Status Kernel::IoAttachDeviceByHandle(unsigned attachToHandle, unsigned filterHandle, AttachPosition position)
@@ -123,7 +123,7 @@ Status Kernel::IoAttachDeviceByHandle(unsigned attachToHandle, unsigned filterHa
 		attachTo->stack.push_back(filter);
 	else
 		attachTo->stack.push_front(filter);
-	return OK;
+	return STATUS_OK;
 }
 
 Status Io::Control(unsigned handle, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)

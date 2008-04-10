@@ -53,11 +53,11 @@ Object::Object(const char* path, int flags)
 		RtlCopyString(name, path, 1024);
 		Status create = Create();
 		Ps::SetError(create);
-		if (create != OK)
+		if (create != STATUS_OK)
 			delete this;
 	}
 	else
-		Ps::SetError(OK);
+		Ps::SetError(STATUS_OK);
 }
 
 Object::~Object()
@@ -70,7 +70,7 @@ Status Object::Close()
 		refs--;
 	if (!refs && (deleteInProgress || !persistent))
 		return DoDelete();
-	return OK;
+	return STATUS_OK;
 }
 
 Status Object::Create()
@@ -83,7 +83,7 @@ Status Object::Create()
 	{
 		RtlCopyString(name, "/", 256);
 		id = obNextId++;
-		return OK;
+		return STATUS_OK;
 	}
 	else
 	{
@@ -101,7 +101,7 @@ Status Object::Create()
 				RtlCopyString(name, buf, 1024);
 				id = obNextId++;
 				delete[] buf;
-				return OK;
+				return STATUS_OK;
 			}
 			else
 			{
@@ -119,7 +119,7 @@ Status Object::Delete()
 		return DIRECTORY_NOT_EMPTY;
 
 	deleteInProgress = true;
-	return OK;
+	return STATUS_OK;
 }
 
 Status Object::DoDelete()
@@ -130,7 +130,7 @@ Status Object::DoDelete()
 		delete *itr;
 	}
 	delete this;*/
-	return OK;
+	return STATUS_OK;
 }
 
 AttributeType Object::GetAttribute(const char* name, void* buffer, unsigned size)
@@ -219,7 +219,7 @@ Status Object::SetName(const char* path)
 	if (parent && Search(path, (Object*)parent))
 		return DUPLICATE_NAME;
 	RtlCopyString(name, path, 256);
-	return OK;
+	return STATUS_OK;
 }
 
 Object* Object::Query(void* path, QueryType type, char* buffer, fileoffset length, fileoffset start)
@@ -234,7 +234,7 @@ Status Object::Wait()
 	if (wait)
 		PsAddThreadWaitForObject(this);
 	IoSetInterruptStatus(intr);
-	return OK;
+	return STATUS_OK;
 }
 
 Status Object::Write(const char* buffer, fileoffset length, fileoffset start)
@@ -242,7 +242,7 @@ Status Object::Write(const char* buffer, fileoffset length, fileoffset start)
 	if (query)
 	{
 		query->Query(this, QUERY_WRITE, const_cast<char*>(buffer), length, start);
-		return OK;
+		return STATUS_OK;
 	}
 	else
 		return NOT_IMPLEMENTED;

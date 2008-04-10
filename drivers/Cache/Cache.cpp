@@ -31,7 +31,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	info = (CacheInfo*)(layer->extra);
 	for (int i=0; i<2847; i++)
 		info->hasRead[i] = false;
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
@@ -52,7 +52,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 		}
 		bufoffset += 512;
 	}
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
@@ -74,7 +74,7 @@ Status Reset()
 {
 	for (int i=0; i<2847; i++)
 		info->hasRead[i] = false;
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)

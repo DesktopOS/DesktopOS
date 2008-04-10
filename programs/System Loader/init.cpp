@@ -19,7 +19,7 @@ int main()
 	c->Write(".\n\n");
 
 	new Process("/Boot Disk/Desktop/System/Command Shell", WAIT, 0);
-	if (GetError() != OK)
+	if (GetError() != STATUS_OK)
 		c->Write("Could not load shell: 'Command Shell'");
 	else
 	{

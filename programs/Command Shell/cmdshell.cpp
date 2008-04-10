@@ -110,7 +110,7 @@ int main()
 				p = new Process(buf2, wait, args);
 			}
 			
-			if (GetError() != OK)
+			if (GetError() != STATUS_OK)
 				c->Write("The specified program could not be found.\n\n");
 			else
 				p->Close();

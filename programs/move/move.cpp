@@ -33,7 +33,7 @@ int main(int argc, char* argv[])
 					c->Write(argv[argc-1]);
 					c->Write(" already exists\n\n");
 				}
-				else if (ret != OK)
+				else if (ret != STATUS_OK)
 					c->Write("Unknown error\n\n");
 			}
 		}

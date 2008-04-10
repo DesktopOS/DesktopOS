@@ -16,7 +16,7 @@ namespace Kernel
 {
 	enum Status
 	{
-		OK = 1,
+		STATUS_OK = 0,
 		WAIT_FOR_OBJECT = 2,
 		DIRECTORY_NOT_EMPTY = 3,
 		NOT_FOUND = 4,

@@ -65,19 +65,19 @@ void Kernel::SystemInit()
 		Panic("Could not open boot drive", keMultiboot->boot_device);
 	if ((keMultiboot->boot_device & 0xFF000000) > 0x80000000)
 	{
-		if (ObMount(bootDisk, "/Boot Disk", "Cdfs") != OK)
+		if (ObMount(bootDisk, "/Boot Disk", "Cdfs") != STATUS_OK)
 			Panic("Desktop could not recognize the filesystem on the boot drive");
 	}
 	else
 	{
-		if (ObMount(bootDisk, "/Boot Disk", "Fat") != OK)
+		if (ObMount(bootDisk, "/Boot Disk", "Fat") != STATUS_OK)
 			Panic("Desktop could not recognize the filesystem on the boot drive");
 	}
 	console->Write(".");
 	
 #ifdef KDEBUGDISABLED
 	new Driver("/Boot Disk/Desktop/Drivers/ConsoleLog");
-	if (Ps::GetError() == OK)
+	if (Ps::GetError() == STATUS_OK)
 	{
 		Device* log = (Device*)Ob::Open("/System/Devices/Layered/ConsoleLog");
 		console->Attach(log);
@@ -88,7 +88,7 @@ void Kernel::SystemInit()
 	if ((keMultiboot->boot_device & 0xFF000000) == 0)
 	{
 		new Driver("/Boot Disk/Desktop/Drivers/Cache");
-		if (Ps::GetError() != OK)
+		if (Ps::GetError() != STATUS_OK)
 		{
 			console->Write("\nError loading Cache driver (/Boot Disk/Desktop/Drivers/Cache)\n");
 		}
@@ -102,7 +102,7 @@ void Kernel::SystemInit()
 	console->Write(".");
 
 	new Process("/Boot Disk/Desktop/System/System Loader", WAIT);
-	if (Ps::GetError() != OK)
+	if (Ps::GetError() != STATUS_OK)
 		console->Write("\n\nCould not load 'System Loader'. System halted.");
 }
 

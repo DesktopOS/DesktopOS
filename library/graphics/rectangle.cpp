@@ -34,7 +34,7 @@ Status Desktop::DrawRectangle(int x0, int y0, int x1, int y1, int color, int fil
 		}
 	}
 
-	return OK;
+	return STATUS_OK;
 }
 
 Status Desktop::FillRectangle(int x0, int y0, int x1, int y1, int color)
@@ -45,5 +45,5 @@ Status Desktop::FillRectangle(int x0, int y0, int x1, int y1, int color)
 			PLOT(x, y, color);
 	}
 	
-	return OK;
+	return STATUS_OK;
 }

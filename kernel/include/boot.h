@@ -35,7 +35,7 @@ namespace Kernel
 		unsigned map_addr;
 	};
 	
-	extern "C" int main();
+	extern "C" void startup(Multiboot* info);
 }
 
 #endif

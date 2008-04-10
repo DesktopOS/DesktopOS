@@ -84,5 +84,5 @@ DriverExport Status InitializeDriver(Driver* driver)
 	}
 	con->Write("DONE\n");
 	
-	return OK;
+	return STATUS_OK;
 }

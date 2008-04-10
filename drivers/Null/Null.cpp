@@ -17,18 +17,18 @@ DriverExport Status InitializeDriver(Driver* drv)
 	if (!nullDevice)
 		return Ps::GetError();
 	else
-		return OK;
+		return STATUS_OK;
 }
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
 	IoReadNextDevice(ioreq, buffer, length, start);
 	buffer[0] = 0;
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 	IoWriteNextDevice(ioreq, buffer, length, start);
-	return OK;
+	return STATUS_OK;
 }

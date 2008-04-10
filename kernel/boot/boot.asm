@@ -1,6 +1,6 @@
 [BITS 32]
 [global start]
-[extern main]
+[extern startup]
 [extern _main]
 [extern tss]
 
@@ -56,7 +56,7 @@ starthigh:
   add ebx, 0xC0000000
   push ebx
   call _main
-  call main
+  call startup
 
 MULTIBOOT_PAGE_ALIGN   equ 1<<0
 MULTIBOOT_MEMORY_INFO  equ 1<<1

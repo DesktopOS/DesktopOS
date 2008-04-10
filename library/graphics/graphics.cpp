@@ -21,7 +21,7 @@ Status Desktop::DrawPixel(int x, int y, int color)
 	if (fb)
 	{
 		fb[y * width + x] = color;
-		return OK;
+		return STATUS_OK;
 	}
 	else
 		return DEVICE_ERROR;

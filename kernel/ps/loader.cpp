@@ -61,7 +61,7 @@ Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 		ObGetFullPath(loadPath, name);
 		list<ElfInfo*>::iterator itr = ptrfind(psCurrentProcess->elfInfo->library.begin(), psCurrentProcess->elfInfo->library.end(), loadPath);
 		if (itr != psCurrentProcess->elfInfo->library.end())
-			return OK;
+			return STATUS_OK;
 
 		elfInfo = new ElfInfo();
 		elfInfo->name = new char[RtlStringLength(loadPath) + 1];
@@ -144,7 +144,7 @@ Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 				RtlConcatenateString(loadPath, elfInfo->string + lib->value + 3, 1024);
 				delete lib;
 				loadPath[RtlStringLength(loadPath)-3] = 0;
-				if (PsLoadLibrary(loadPath) != OK)
+				if (PsLoadLibrary(loadPath) != STATUS_OK)
 				{
 					delete[] loadPath;
 					if (type != PROGRAM)
@@ -254,7 +254,7 @@ Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 	delete[] loadPath;
 	if (type != PROGRAM)
 		delete[] img;
-	return OK;
+	return STATUS_OK;
 }
 
 void* Kernel::PsResolveSymbolByName(char* name)

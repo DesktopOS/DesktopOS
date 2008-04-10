@@ -61,7 +61,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 	//Debug(driverName, base);
 	delete[] driverName;
 	Status create = Create();
-	if (create != OK)
+	if (create != STATUS_OK)
 	{
 		Ps::SetError(create);
 		delete this;
@@ -177,7 +177,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 			{
 				Status (*init)(Driver*) = (Status(*)(Driver*))(base + sym->value);
 				Status ret = init(this);
-				if (ret != OK)
+				if (ret != STATUS_OK)
 				{
 					Ps::SetError(ret);
 					return;
@@ -195,6 +195,6 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 				write = (Status(*)(void*, const char*, fileoffset, fileoffset))(base + sym->value);
 		}
 	}
-	Ps::SetError(OK);
+	Ps::SetError(STATUS_OK);
 	delete elfInfo;
 }

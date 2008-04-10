@@ -46,7 +46,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	info->defaultBackColor = (Color)(Black << 4);
 	console->size = 2000;
 	ClearScreen();
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
@@ -59,7 +59,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 	unsigned short* ptr = info->frameBuffer + start;
 	for (int i = 0; i < length; i++)
 		buffer[i] = ptr[i] & 0xFF;
-	return OK;
+	return STATUS_OK;
 }
 
 void SetCursorPosition(unsigned short x, unsigned short y)
@@ -146,13 +146,13 @@ void ClearScreen()
 Status SetBackgroundColor(Color backColor)
 {
 	info->defaultBackColor = (Color)(backColor << 4);
-	return OK;
+	return STATUS_OK;
 }
 
 Status SetColor(Color color)
 {
 	info->defaultColor = color;
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
@@ -164,11 +164,11 @@ DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset lengt
 		else
 		{
 			IoWriteNextDevice(ioreq, buffer, length, start);
-			return OK;
+			return STATUS_OK;
 		}
 	}
 	IoWriteNextDevice(ioreq, buffer, length, start);
-	return OK;
+	return STATUS_OK;
 }
 
 Status WriteAtPosition(char* text, int x, int y)
@@ -197,18 +197,18 @@ Status WriteAtPosition(char* text, int x, int y)
 				y++;
 			}
 			if (y > 24)
-				return OK;
+				return STATUS_OK;
 			pChar = info->frameBuffer + (y * 80 + x);
 		}
 		else
-			return OK;
+			return STATUS_OK;
 	}
 }
 
 Status HandleControlCharacters(bool handle)
 {
 	info->handleControl = handle;
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
@@ -224,10 +224,10 @@ DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigne
 		return WriteAtPosition((char*)param1, (int)param2, (int)param3);
 	case CONSOLE_CLEAR_SCREEN:
 		ClearScreen();
-		return OK;
+		return STATUS_OK;
 	case CONSOLE_WRITE_CHARACTER:
 		WriteChar(param1);
-		return OK;
+		return STATUS_OK;
 	case CONSOLE_HANDLE_CONTROL_CHARACTERS:
 		return HandleControlCharacters(param1);
 	default:

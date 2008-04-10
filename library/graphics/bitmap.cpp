@@ -69,5 +69,5 @@ Status Desktop::DrawBitmap(const char* bitmap, unsigned size, int x, int y)
 	else
 		return INVALID_IMAGE;
 
-	return OK;
+	return STATUS_OK;
 }

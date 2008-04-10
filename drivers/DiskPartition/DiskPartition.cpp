@@ -65,7 +65,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 		}
 		partNum++;
 	}
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start)
@@ -73,7 +73,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsi
 	PartInfo* info = (PartInfo*)(ioreq->device->extra);
 	IoReadNextDevice(ioreq, buffer, length, start);
 	info->hdd->Read(buffer, length, start + info->start * 512);
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)

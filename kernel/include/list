@@ -1,209 +1,79 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2007 Andrew Harper
-* 
-* Doubly Linked List (C++ Standard Library)
-* Desktop Core Component
-****************************************/
+// <list> -*- C++ -*-
 
-#ifndef LIST_H_132183B
-#define LIST_H_132183B
+// Copyright (C) 2001, 2002, 2003, 2004, 2005, 2006, 2007
+// Free Software Foundation, Inc.
+//
+// This file is part of the GNU ISO C++ Library.  This library is free
+// software; you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the
+// Free Software Foundation; either version 2, or (at your option)
+// any later version.
 
-typedef unsigned size_type;
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
 
-namespace std
-{
-	template <class T>
-	class list
-	{
-	private:
-		struct ListNode
-		{
-			T element;
-			ListNode *next, *prev;
+// You should have received a copy of the GNU General Public License
+// along with this library; see the file COPYING.  If not, write to
+// the Free Software Foundation, 51 Franklin Street, Fifth Floor,
+// Boston, MA 02110-1301, USA.
 
-			ListNode() : next(0), prev(0) {}
-			ListNode(const T& x, ListNode* n = 0, ListNode* p = 0) : next(n), prev(p) {element = x;}
-		};
+// As a special exception, you may use this file as part of a free software
+// library without restriction.  Specifically, if other files instantiate
+// templates or use macros or inline functions from this file, or you compile
+// this file and link it with other files to produce an executable, this
+// file does not by itself cause the resulting executable to be covered by
+// the GNU General Public License.  This exception does not however
+// invalidate any other reasons why the executable file might be covered by
+// the GNU General Public License.
 
+/*
+ *
+ * Copyright (c) 1994
+ * Hewlett-Packard Company
+ *
+ * Permission to use, copy, modify, distribute and sell this software
+ * and its documentation for any purpose is hereby granted without fee,
+ * provided that the above copyright notice appear in all copies and
+ * that both that copyright notice and this permission notice appear
+ * in supporting documentation.  Hewlett-Packard Company makes no
+ * representations about the suitability of this software for any
+ * purpose.  It is provided "as is" without express or implied warranty.
+ *
+ *
+ * Copyright (c) 1996,1997
+ * Silicon Graphics Computer Systems, Inc.
+ *
+ * Permission to use, copy, modify, distribute and sell this software
+ * and its documentation for any purpose is hereby granted without fee,
+ * provided that the above copyright notice appear in all copies and
+ * that both that copyright notice and this permission notice appear
+ * in supporting documentation.  Silicon Graphics makes no
+ * representations about the suitability of this software for any
+ * purpose.  It is provided "as is" without express or implied warranty.
+ */
 
-		ListNode* head;
-		size_type listsize;
-	public:
-		class iterator
-		{
-		public:
-			iterator() : current(0) {};
-			iterator(const ListNode& l) : current((ListNode*)&l) {};
-			~iterator() {};
+/** @file include/list
+ *  This is a Standard C++ Library header.
+ */
 
-			T& operator*() const
-			{
-				return current->element;
-			}
+#ifndef _GLIBCXX_LIST
+#define _GLIBCXX_LIST 1
 
-			iterator& operator++()
-			{
-				current = current->next;
-				return *this;
-			}
+#pragma GCC system_header
 
-			iterator operator++(int)
-			{
-				iterator itr = *this;
-				++*this;
-				return itr;
-			}
+#include <bits/stl_algobase.h>
+#include <bits/allocator.h>
+#include <bits/stl_list.h>
 
-			iterator& operator--()
-			{
-				current = current->prev;
-				return *this;
-			}
-
-			iterator operator--(int)
-			{
-				iterator itr = *this;
-				--*this;
-				return itr;
-			}
-
-			bool operator==(const iterator& ritr) const
-			{
-				return current == ritr.current;
-			}
-
-			bool operator!=(const iterator& ritr) const
-			{
-				return current != ritr.current;
-			}
-		//private:
-			ListNode* current;
-		};
-
-
-		list()
-		{
-			head = new ListNode;
-			head->next = head;
-			head->prev = head;
-			listsize = 0;
-		}
-
-		~list()
-		{
-			clear();
-			delete head;
-		}
-
-		const T& back() const
-		{
-			return head->prev->element;
-		}
-
-		iterator begin()
-		{
-			return iterator(*(head->next));
-		}
-
-		void clear()
-		{
-			ListNode *ptr, *next;
-
-			for (ptr = head->next; ptr != head; ptr = next)
-			{
-				next = ptr->next;
-				delete ptr;
-			}
-			head->next = head;
-			head->prev = head;
-			listsize = 0;
-		}
-
-		bool empty() const
-		{
-			return listsize == 0;
-		}
-
-		iterator end()
-		{
-			return iterator(*head);
-		}
-
-		iterator erase(iterator position)
-		{
-			ListNode* ptr = position.current;
-			ListNode* pnext = ptr->next;
-			ptr->prev->next = ptr->next;
-			ptr->next->prev = ptr->prev;
-			delete ptr;
-			listsize--;
-			return iterator(*pnext);
-		}
-		
-		const T& front() const
-		{
-			return head->next->element;
-		}
-		
-		iterator insert(iterator position, const T& x)
-		{
-			ListNode* ptr = position.current;
-			ListNode* newx = new ListNode(x, ptr, ptr->prev);
-			ptr->prev->next = newx;
-			ptr->prev = newx;
-			listsize++;
-			return iterator(*newx);
-		}
-
-		void pop_back()
-		{
-			if (listsize)
-			{
-				ListNode* ptr = head->prev;
-				head->prev = ptr->prev;
-				if (head->prev)
-					head->prev->next = head;
-				delete ptr;
-				listsize--;
-			}
-		}
-
-		void pop_front()
-		{
-			if (listsize)
-			{
-				ListNode* ptr = head->next;
-				head->next = ptr->next;
-				if (head->next)
-					head->next->prev = head;
-				delete ptr;
-				listsize--;
-			}
-		}
-
-		void push_back(const T& x)
-		{
-			ListNode* ptr = head->prev;
-			head->prev = new ListNode(x, head, ptr);
-			ptr->next = head->prev;
-			listsize++;
-		}
-
-		void push_front(const T& x)
-		{
-			ListNode* ptr = head->next;
-			head->next = new ListNode(x, ptr, head);
-			ptr->prev = head->next;
-			listsize++;
-		}
-
-		size_type size() const
-		{
-			return listsize;
-		}
-	};
-}
-
+#ifndef _GLIBCXX_EXPORT_TEMPLATE
+# include <bits/list.tcc>
 #endif
+
+#ifdef _GLIBCXX_DEBUG
+# include <debug/list>
+#endif
+
+#endif /* _GLIBCXX_LIST */
+

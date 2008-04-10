@@ -13,7 +13,7 @@ standard_flags := -nostdlib -nostdinc -fno-exceptions -Wall -march=pentium-mmx -
 optimizations := -O3
 standard_c := -ffreestanding
 standard_cpp := -fno-rtti -fno-threadsafe-statics
-standard_ld := -L/usr/cross/lib/gcc/i586-elf/4.2.2 -lgcc -lsupc++
+standard_ld := -L/usr/cross/i586-elf/lib/ -lgcc
 standard_asm := -f elf
 CC := i586-elf-gcc $(standard_flags)
 LINK := i586-elf-ld $(standard_ld)

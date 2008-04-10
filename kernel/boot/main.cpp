@@ -30,7 +30,7 @@ void KiDetectCPU();
  * in an idle loop until the scheduler switches to the system initialization
  * thread.
  */
-int main(Multiboot* info)
+extern "C" void startup(Multiboot* info)
 {
 	keMultiboot = info;
 	psCurrentProcess = 0;

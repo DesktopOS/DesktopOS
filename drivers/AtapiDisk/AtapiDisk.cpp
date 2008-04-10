@@ -35,7 +35,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	HddInfo* info = new HddInfo;
 	drv->extra = info;
 	info->drive = 0;
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
@@ -43,7 +43,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 	HddInfo* info = (HddInfo*)(ioreq->device->extra);
 	IoReadNextDevice(ioreq, buffer, length, start);
 	IoControlNextDevice(ioreq, ATAPI_READ, info->drive, (unsigned)buffer, length / 2048, start / 2048);
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
@@ -54,7 +54,7 @@ DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset lengt
 	IoControlNextDevice(ioreq, IDE_WRITE, info->drive, (unsigned)text, start, length);
 */
 	IoWriteNextDevice(ioreq, buffer, length, start);
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)

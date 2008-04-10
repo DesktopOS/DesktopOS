@@ -349,7 +349,7 @@ Status VmwSetVideoMode(ULONG Width, ULONG Height)
 	  fbHeight = Height;
 	  //fbBase = MmAllocateVirtualKernelMemory(0x400000, ALLOW_USERMODE, (void*)0xC0000000, (void*)VmwFramebuffer);
 
-      return OK;
+      return STATUS_OK;
    }
    else
    {
@@ -366,7 +366,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	fbWidth = 0;
 	fbHeight = 0;
 	fbBase = 0;
-	return OK;
+	return STATUS_OK;
 }
 
 Status FillScreen(unsigned value)
@@ -374,7 +374,7 @@ Status FillScreen(unsigned value)
 	unsigned* fb = fbBase;
 	for (unsigned i=0; i<(unsigned)(fbWidth*fbHeight); i++)
 		fb[i] = value;
-	return OK;
+	return STATUS_OK;
 }
 
 Status GetMemoryAddress()
@@ -390,7 +390,7 @@ Status SetPixel(unsigned x, unsigned y, unsigned value)
 		return DEVICE_ERROR;
 	unsigned* fb = fbBase + y * fbWidth + x;
 	*fb = value;
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
@@ -405,7 +405,7 @@ DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset lengt
 
 	memcpy(fbBase + start, buffer, length);
 	IoWriteNextDevice(ioreq, buffer, length, start);
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)

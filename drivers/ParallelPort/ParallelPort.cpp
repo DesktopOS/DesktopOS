@@ -22,7 +22,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	IoReadPort(0x379);
 	IoWritePort(0x37a, 0);
 	IoReadPort(0x379);
-	return OK;
+	return STATUS_OK;
 }
 
 Status ReadBits()
@@ -33,7 +33,7 @@ Status ReadBits()
 Status WriteBits(unsigned bits)
 {
 	IoWritePort(0x378, bits);
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)

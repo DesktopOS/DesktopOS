@@ -150,7 +150,7 @@ Status Ps::GetError()
 	if (psHasFirstTaskRun)
 		return GetCurrentThread()->error;
 	else
-		return OK;
+		return STATUS_OK;
 }
 
 void Ps::GetProcessName(unsigned handle, char* name)

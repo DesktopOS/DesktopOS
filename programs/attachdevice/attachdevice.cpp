@@ -44,7 +44,7 @@ int main(int argc, char* argv[])
 		Status ret = attachTo->Attach(filter, position);
 		if (ret == INCORRECT_TYPE)
 			c->Write("The device being attached to and/or the filter device are not devices\n\n");
-		else if (ret != OK)
+		else if (ret != STATUS_OK)
 			c->Write("Unknown error\n\n");
 		else
 		{

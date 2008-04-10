@@ -62,7 +62,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	}
 	Device* dev = new Device(directory, driver);
 	Status err = Ps::GetError();
-	if (err != OK)
+	if (err != STATUS_OK)
 		return err;
 
 	dev->query = dev;
@@ -72,7 +72,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	info->drive = image;
 	char* bpb = new char[512];
 	err = image->Read(bpb, 512);
-	if (err != OK)
+	if (err != STATUS_OK)
 	{
 		return err;
 	}
@@ -142,7 +142,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 			info->FatType, info->BPB_ResvdSecCnt, info->BPB_NumFATs, info->BPB_FATSz16, info->FirstRootDirSecNum);
 
 	dev->SetAttribute("$CLUSTER", (void*)SectorToCluster(info, info->FirstRootDirSecNum), INTEGER);
-	return OK;
+	return STATUS_OK;
 }
 
 int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo* entry)
@@ -365,7 +365,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		}
 		if (((Object*)path)->GetSize() == 0)
 		{
-			return (Object*)OK;
+			return (Object*)STATUS_OK;
 		}
 
 		int clus;
@@ -387,7 +387,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		for (unsigned i=start; i<(start+length); i++)
 			buffer[n++] = tempbuf[i];
 		delete[] tempbuf;
-		return (Object*)OK;
+		return (Object*)STATUS_OK;
 	}
 	else if (type == QUERY_TRUNCATE)
 	{

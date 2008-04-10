@@ -46,7 +46,7 @@ int main(int argc, char* argv[])
 					buffer = new char[file->GetSize()+1];
 					buffer[file->GetSize()] = 0;
 				}
-				if (file->Read(buffer, size) != OK)
+				if (file->Read(buffer, size) != STATUS_OK)
 					c->Write("Only files may be viewed\n\n");
 				else
 				{

@@ -108,7 +108,7 @@ int fputc(int c, FILE *stream)
 	char buf[2];
 	buf[0] = c;
 	buf[1] = 0;
-	if (((Object*)(stream->object))->Write(buf) == OK)
+	if (((Object*)(stream->object))->Write(buf) == STATUS_OK)
 		return 0;
 	else
 		return EOF;
@@ -122,7 +122,7 @@ int fputs(const char* s, FILE* stream)
 		stdout = fopen("/System/Devices/Console", "w");
 		stream = stdout;
 	}
-	if (((Object*)(stream->object))->Write(s) == OK)
+	if (((Object*)(stream->object))->Write(s) == STATUS_OK)
 		return 0;
 	else
 		return EOF;

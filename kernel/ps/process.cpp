@@ -68,7 +68,7 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 		RtlConcatenateString(name, "System", 1024);
 		DbgPrintf("Preparing to Create()");
 		Status create = Create();
-		if (create != OK)
+		if (create != STATUS_OK)
 		{
 			Ps::SetError(create);
 			delete this;
@@ -90,7 +90,7 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 		Runtime::ToString(id, num);
 		RtlConcatenateString(name, num, 1024);
 		Status create = Create();
-		if (create != OK)
+		if (create != STATUS_OK)
 		{
 			Ps::SetError(create);
 			delete this;
@@ -121,7 +121,7 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 		new Thread(elf->entry, this, DONT_OPEN);
 	}
 
-	if (Ps::GetError() != OK)
+	if (Ps::GetError() != STATUS_OK)
 	{
 		delete this;
 		return;
@@ -138,8 +138,8 @@ Process::~Process()
 Status Process::Delete()
 {
 	Status err = Object::Delete();
-	if (err == OK)
-		return OK;
+	if (err == STATUS_OK)
+		return STATUS_OK;
 	else
 		return err;
 }
@@ -242,7 +242,7 @@ Status Process::Terminate()
 		Close();
 	}
 	IoSetInterruptStatus(intr);
-	return OK;
+	return STATUS_OK;
 }
 
 unsigned Process::GetMemoryUsage()

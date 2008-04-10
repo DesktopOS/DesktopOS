@@ -43,7 +43,7 @@ Status Semaphore::Wait()
 		Object::Wait();
 	}
 	IoSetInterruptStatus(intr);
-	return OK;
+	return STATUS_OK;
 }
 
 Status Semaphore::Release()
@@ -60,5 +60,5 @@ Status Semaphore::Release()
 		ObRemoveThreadWaitForObject(this, 1);
 	}
 	IoSetInterruptStatus(intr);
-	return OK;
+	return STATUS_OK;
 }

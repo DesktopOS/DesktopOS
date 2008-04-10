@@ -17,13 +17,13 @@ DriverExport Status InitializeDriver(Driver* drv)
 	if (!dev)
 		return Ps::GetError();
 	else
-		return OK;
+		return STATUS_OK;
 }
 
 DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
 	IoReadNextDevice(ioreq, buffer, length, start);
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
@@ -31,5 +31,5 @@ DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset lengt
 	//DbgPrintf("%s", text);
 	DbgPrintf("1234567890qwertyuiopasdfghjklzxcvbnm %s", buffer);
 	IoWriteNextDevice(ioreq, buffer, length, start);
-	return OK;
+	return STATUS_OK;
 }

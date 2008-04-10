@@ -42,7 +42,7 @@ Thread::Thread(void (*address)(), Process* ps, int flags, Ps::ThreadPriority pri
 	Runtime::ToString(id, num);
 	RtlConcatenateString(name, num, 1024);
 	Status create = Create();
-	if (create != OK)
+	if (create != STATUS_OK)
 	{
 		Ps::SetError(create);
 		delete this;
@@ -74,7 +74,7 @@ Thread::Thread(void (*address)(), Process* ps, int flags, Ps::ThreadPriority pri
 						"mov %%eax, %%esp\n"
 						"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(StartThread) :"eax","ebx");
 	psRunQueue[GetAbsolutePriority()]->Enqueue(this);
-	Ps::SetError(OK);
+	Ps::SetError(STATUS_OK);
 
 	if (flags & WAIT)
 	{
@@ -90,14 +90,14 @@ Thread::~Thread()
 Status Thread::Delete()
 {
 	Status err = Object::Delete();
-	if (err == OK)
+	if (err == STATUS_OK)
 	{
 		if (state != TERMINATE)
 			return OBJECT_IN_USE;
 		else
 		{
 			free((void*)(kernelStackTop - 8192));
-			return OK;
+			return STATUS_OK;
 		}
 	}
 	else
@@ -141,14 +141,14 @@ Status Thread::Suspend()
 {
 	state = SUSPEND;
 	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
-	return OK;
+	return STATUS_OK;
 }
 
 Status Thread::Resume()
 {
 	state = SLEEP;
 	psRunQueue[GetAbsolutePriority()]->Enqueue(this);
-	return OK;
+	return STATUS_OK;
 }
 
 void Thread::Terminate()

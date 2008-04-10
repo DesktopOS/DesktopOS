@@ -122,7 +122,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 
 	Io::RegisterInterrupt(33, &KeyboardInterruptHandler);
 	SetLights(info->num, info->caps, info->scrl);
-	return OK;
+	return STATUS_OK;
 }
 
 void KeyboardInterruptHandler()
@@ -168,7 +168,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 		if (!info->wait)
 		{
 			buffer[0] = key;
-			return OK;
+			return STATUS_OK;
 		}
 		if (key > 31 && key < 127)
 		{
@@ -181,7 +181,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 			buffer[i] = 0;
 			if (info->echo)
 				console->Write("\n");
-			return OK;
+			return STATUS_OK;
 		}
 		if (key == 8)
 		{
@@ -354,20 +354,20 @@ Status GetLights(bool* num, bool* caps, bool* scrl)
 	*num = info->num;
 	*caps = info->caps;
 	*scrl = info->scrl;
-	return OK;
+	return STATUS_OK;
 }
 
 Status SetLights(bool num, bool caps, bool scrl)
 {
 	WritePort(0x60, 0xED);
 	WritePort(0x60, scrl | (num * 2) | (caps * 4));
-	return OK;
+	return STATUS_OK;
 }
 
 Status WaitForEnter(bool wait)
 {
 	info->wait = wait;
-	return OK;
+	return STATUS_OK;
 }
 
 Status EchoInput(bool echo)
@@ -375,7 +375,7 @@ Status EchoInput(bool echo)
 	if (!console)
 		return NOT_FOUND;
 	info->echo = echo;
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)

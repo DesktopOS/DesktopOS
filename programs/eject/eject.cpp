@@ -18,7 +18,7 @@ int main(int argc, char* argv[])
 		Device* drive = (Device*)Open("/System/Devices/CD-ROM");
 		if (drive)
 		{
-			if (drive->Control(ATAPI_EJECT) != OK)
+			if (drive->Control(ATAPI_EJECT) != STATUS_OK)
 				c->Write("Could not eject drive\n\n");
 		}
 		else
@@ -31,7 +31,7 @@ int main(int argc, char* argv[])
 			Device* drive = (Device*)Open(argv[i]);
 			if (drive)
 			{
-				if (drive->Control(ATAPI_EJECT) != OK)
+				if (drive->Control(ATAPI_EJECT) != STATUS_OK)
 					c->Write("Could not eject drive\n\n");
 			}
 			else

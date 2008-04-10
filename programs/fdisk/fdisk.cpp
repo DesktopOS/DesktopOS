@@ -32,7 +32,7 @@ int main(int argc, char* argv[])
 		}
 
 		mbr = new char[512];
-		if (drive->Read(mbr, 512) != OK)
+		if (drive->Read(mbr, 512) != STATUS_OK)
 		{
 			c->Write("Unknown error\n\n");
 			return 0;

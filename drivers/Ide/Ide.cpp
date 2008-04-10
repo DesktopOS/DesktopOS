@@ -62,7 +62,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	info->inProgress = (IdeControl)0;
 	info->lock = new Semaphore();
 	Io::RegisterInterrupt(47, &InterruptChannel2);
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
@@ -128,7 +128,7 @@ Status AtapiEject(Device* device, unsigned drive)
 
 	IoSetInterruptStatus(intr);
 	info->lock->Release();
-	return OK;
+	return STATUS_OK;
 }
 
 Status AtapiRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector)
@@ -166,7 +166,7 @@ Status AtapiRead(Device* device, unsigned drive, char* buffer, int number, unsig
 
 	IoSetInterruptStatus(intr);
 	info->lock->Release();
-	return OK;
+	return STATUS_OK;
 }
 
 void CheckBusy(Device* device)
@@ -252,7 +252,7 @@ Status IdeRead(Device* device, unsigned drive, char* buffer, int number, unsigne
 	IoSetInterruptStatus(intr);
 	info->lock->Release();
 
-	return OK;
+	return STATUS_OK;
 }
 
 Status Identify(Device* device, DriveInformation* driveInfo, unsigned drive)
@@ -297,5 +297,5 @@ Status Identify(Device* device, DriveInformation* driveInfo, unsigned drive)
 	
 	IoSetInterruptStatus(intr);
 	info->lock->Release();
-	return OK;
+	return STATUS_OK;
 }

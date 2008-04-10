@@ -62,7 +62,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	Reset();
 	Send(0x10);
 	Get();
-	return OK;
+	return STATUS_OK;
 }
 
 void FloppyDone()
@@ -231,7 +231,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 		}
 		bufoffset += 512;
 	}
-	return OK;
+	return STATUS_OK;
 }
 
 DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
@@ -250,7 +250,7 @@ DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset lengt
 		}
 		bufoffset += 512;
 	}
-	return OK;
+	return STATUS_OK;
 }
 
 bool ReadWrite(int block, char* buffer, bool read)

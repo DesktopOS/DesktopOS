@@ -60,5 +60,5 @@ Status Desktop::DrawLine(int x0, int y0, int x1, int y1, int color)
 		}
 	}
 
-	return OK;
+	return STATUS_OK;
 }
