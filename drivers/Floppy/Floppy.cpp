@@ -67,7 +67,6 @@ DriverExport Status InitializeDriver(Driver* drv)
 
 void FloppyDone()
 {
-	DbgPrintf("Floppy done");
 	info->ioDone = true;
 }
 

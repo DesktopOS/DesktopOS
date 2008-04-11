@@ -38,8 +38,8 @@ $(store_system)/Command\ Shell: Command\ Shell/cmdshell.o ../library/libDesktop.
 	cp "$(store_system)/Command Shell" "$(disk_system)/Command Shell"
 
 $(store_programs)/test: test/test.o
-	#$(LINK) $(link_flags) -lDesktop -lstdc test/test.o -o $(store_programs)/test
-	#cp $(store_programs)/test $(disk_programs)/test
+	$(LINK) $(link_flags) -lDesktop -lstdc test/test.o -o $(store_programs)/test
+	cp $(store_programs)/test $(disk_programs)/test
 	
 $(store_programs)/test2: test2/test2.o ../library/libDesktop.so ../library/libStandardC.so ../library/libPOSIX.so ../library/libGraphics.so
 	$(LINK) $(link_flags) -lDesktop -lStandardC -lPOSIX -lGraphics test2/test2.o -o $(store_programs)/test2

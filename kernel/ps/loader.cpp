@@ -271,8 +271,9 @@ void* Kernel::PsResolveSymbolByName(char* name)
 			sym = (ElfSymbol*)i;
 			if (sym->info >> 4 == 1)
 			{
-				if (Runtime::CompareString(name, lib->string + sym->name))
+				if (Runtime::CompareString(name, lib->string + sym->name)) {
 					return (void*)(lib->base + sym->value);
+				}
 			}
 		}
 	}
@@ -315,7 +316,7 @@ void* Ps::ResolveSymbol(unsigned library, unsigned index)
 			{
 				if (Runtime::CompareString(name, lib->string + sym->name))
 				{
-					//Debug(name, lib->base);
+					DbgPrintf("Loader %s %x", name, sym->value);
 					*(elfInfo->got + index/8 + 3) = lib->base + sym->value;
 					delete[] name;
 					return (void*)(lib->base + sym->value);

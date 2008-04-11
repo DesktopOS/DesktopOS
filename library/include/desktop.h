@@ -200,8 +200,8 @@ namespace Desktop
 		Driver(const char* name, int flags=0);
 	};
 
-	extern "C"
-	{
+	//extern "C"
+	//{
 		void* AllocateVirtualMemory(unsigned size = 0x1000, Flags flags = 0, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
 		Status ChangeDirectory(char* path);
 		bool ConcatenateString(char* dest, const char* src, unsigned size);
@@ -237,7 +237,7 @@ namespace Desktop
 		char* ToUppercase(char* dest, const char* src);
 		int WaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
 		void Yield();
-	}
+	//}
 }
 
 #endif
