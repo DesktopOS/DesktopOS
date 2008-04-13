@@ -118,6 +118,10 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 			pageDirectory[i] = 0;
 		for (int i=768; i<1024; i++)
 			pageDirectory[i] = systemPagedir[i];
+		handles.push_front(new ObjectHandle(Ob::Open("/System/Devices/Keyboard"), 0));
+		handles.push_front(new ObjectHandle(Ob::Open("/System/Devices/Console"), 1));
+		handles.push_front(new ObjectHandle(Ob::Open("/System/Devices/Console"), 2));
+		
 		new Thread(elf->entry, this, DONT_OPEN);
 	}
 

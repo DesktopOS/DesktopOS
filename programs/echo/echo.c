@@ -76,7 +76,7 @@ main(int argc, char *argv[])
 		}
 
 		if (wc != '\\') {
-			(void) putwchar(wc);
+			//(void) putwchar(wc);
 			continue;
 		}
 

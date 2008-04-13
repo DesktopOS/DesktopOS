@@ -1,11 +1,11 @@
 desktop_source := $(shell find desktop -name "*.cpp")
-stdc_source := $(shell find stdc -name "*.cpp")
+stdc_source := $(shell find /usr/src/desktop -name "*.o")
 posix_source := $(shell find posix -name "*.cpp")
 graphics_source := $(shell find graphics -name "*.cpp")
 all_source := $(desktop_source) $(stdc_source) $(posix_source) $(graphics_source)
 objects := $(patsubst %.cpp,%.o,$(all_source))
 desktop_objects := $(patsubst %.cpp,%.o,$(desktop_source))
-stdc_objects := $(patsubst %.cpp,%.o,$(stdc_source))
+#stdc_objects := $(patsubst %.cpp,%.o,$(stdc_source))
 posix_objects := $(patsubst %.cpp,%.o,$(posix_source))
 graphics_objects := $(patsubst %.cpp,%.o,$(graphics_source))
 cc_flags := -Iinclude -Iinclude/StandardC++ -shared -fPIC
@@ -23,8 +23,10 @@ libDesktop.so: $(desktop_objects)
 	cp $@ $(store_library)/Desktop
 	cp $@ $(disk_library)/Desktop
 
-libStandardC.so: $(stdc_objects) libDesktop.so
+libStandardC.so: $(stdc_source) libDesktop.so
 	$(LINK) $(link_flags) -lDesktop $^ -o $@
+	cp $@ dbgStandardC.so
+	i586-elf-strip $@
 	cp $@ $(store_library)/StandardC
 	cp $@ $(disk_library)/StandardC
 

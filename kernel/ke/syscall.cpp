@@ -81,6 +81,7 @@ void* keSyscall[] = {
 
 unsigned SystemCall(int call, unsigned* param)
 {
+	DbgPrintf("Syscall %d", call);
 	unsigned ret;
 	keUsermode = true;
 	for (int i=7; i>=0; i--)

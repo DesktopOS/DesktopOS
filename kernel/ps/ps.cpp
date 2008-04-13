@@ -21,6 +21,13 @@ ObjectHandle::ObjectHandle(Object* object)
 	iterator = 0;
 }
 
+ObjectHandle::ObjectHandle(Object* object, int handle)
+{
+	this->handle = handle;
+	this->object = object;
+	iterator = 0;
+}
+
 bool ObjectHandle::operator==(const unsigned& rhs)
 {
 	return handle == rhs;

@@ -182,6 +182,7 @@ namespace Kernel
 	{
 	public:
 		ObjectHandle(Object*);
+		ObjectHandle(Object* object, int handle);
 		bool operator==(const unsigned& rhs);
 
 		std::list<Attribute*>::iterator aIterator;
