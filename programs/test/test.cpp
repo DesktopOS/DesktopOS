@@ -18,6 +18,9 @@ void func(fileoffset test);
 
 int main(int argc, char* argv[])
 {
-	exit(0);
-	puts("test");
+	if (isupper('a')) {
+		exit(0);
+	} else {
+		putchar('t');
+	}
 }

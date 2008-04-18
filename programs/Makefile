@@ -30,7 +30,7 @@ endef
 all: $(store_system)/System\ Loader $(store_system)/Command\ Shell $(standard_dirs) $(store_programs)/test $(store_programs)/test2
 
 $(store_system)/System\ Loader: System\ Loader/init.o ../library/libDesktop.so
-	$(LINK) $(link_flags) -lDesktop "System Loader/init.o" -o "$(store_system)/System Loader"
+	$(LINK) $(link_flags) -lDesktop -lStandardC "System Loader/init.o" -o "$(store_system)/System Loader"
 	cp "$(store_system)/System Loader" "$(disk_system)/System Loader"
 
 $(store_system)/Command\ Shell: Command\ Shell/cmdshell.o ../library/libDesktop.so

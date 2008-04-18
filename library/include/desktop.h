@@ -228,7 +228,6 @@ namespace Desktop
 		void* ResolveSymbol(char* name);
 		Status Shutdown();
 		void Sleep(unsigned time);
-		void Startup(int (*main)(int argc, char* argv[]));
 		unsigned StringLength(char* str);
 		char* SubString(const char* str, char c);
 		void ThreadStartup(void (*main)());

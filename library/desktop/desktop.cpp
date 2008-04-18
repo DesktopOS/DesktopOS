@@ -191,14 +191,6 @@ Status Desktop::Shutdown()
 	return (Status)retval;
 }
 
-void Desktop::Startup(int (*main)(int argc, char* argv[]))
-{
-	char** args = new char*[256];
-	int num = GetCurrentProcess()->GetArguments(args);
-	main(num, args);
-	GetCurrentProcess()->Terminate();
-}
-
 void Desktop::ThreadStartup(void (*main)())
 {
 	main();

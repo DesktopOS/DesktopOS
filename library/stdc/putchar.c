@@ -80,6 +80,7 @@ _DEFUN(_putchar_r, (ptr, c),
        struct _reent *ptr _AND
        int c)
 {
+	while (1);
   _REENT_SMALL_CHECK_INIT (ptr);
   return _putc_r (ptr, c, _stdout_r (ptr));
 }
@@ -90,7 +91,10 @@ int
 _DEFUN(putchar, (c),
        int c)
 {
+	while (1);
+	int *ptr = 0xdeadbeef; *ptr = 1;
   _REENT_SMALL_CHECK_INIT (_REENT);
+  
   return _putc_r (_REENT, c, _stdout_r (_REENT));
 }
 
