@@ -72,7 +72,7 @@ _DEFUN(_fflush_r, (ptr, fp),
 {
   register unsigned char *p;
   register int n, t;
-
+  
 #ifdef _REENT_SMALL
   /* For REENT_SMALL platforms, it is possible we are being
      called for the first time on a std stream.  This std

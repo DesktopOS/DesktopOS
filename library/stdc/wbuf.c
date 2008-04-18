@@ -70,7 +70,7 @@ _DEFUN(__swbuf_r, (ptr, c, fp),
    * guarantees that putc() will always call wbuf() by setting _w
    * to 0, so we need not do anything else.
    */
-
+   
   n = fp->_p - fp->_bf._base;
   if (n >= fp->_bf._size)
     {

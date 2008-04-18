@@ -18,9 +18,10 @@ void func(fileoffset test);
 
 int main(int argc, char* argv[])
 {
-	if (isupper('a')) {
-		exit(0);
-	} else {
-		putchar('t');
-	}
+	puts("Hello world!\n");
+	puts("Hello world!\n");
+	puts("Hello world!\n");
+	puts("Hello world!\n");
+	printf("Hello world! %s\n", "tes");
+	
 }
