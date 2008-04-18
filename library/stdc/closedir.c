@@ -73,5 +73,4 @@ _DEFUN(closedir, (dirp),
 #endif
 	return rc;
 }
-
 #endif /* ! HAVE_OPENDIR */

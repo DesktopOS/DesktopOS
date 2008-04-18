@@ -144,7 +144,7 @@ _DEFUN(__sfvwrite_r, (ptr, fp, uio),
 		  if (fp->_flags & __SOPT)
 		    {
 		      /* asnprintf leaves original buffer alone.  */
-		      str = (unsigned char *)_malloc_r (ptr, newsize);
+		      str = (unsigned char *)malloc (newsize);
 		      if (!str)
 			{
 			  ptr->_errno = ENOMEM;
@@ -155,12 +155,12 @@ _DEFUN(__sfvwrite_r, (ptr, fp, uio),
 		    }
 		  else
 		    {
-		      str = (unsigned char *)_realloc_r (ptr, fp->_bf._base,
+		      str = (unsigned char *)realloc (fp->_bf._base,
 							 newsize);
 		      if (!str)
 			{
 			  /* Free buffer which is no longer used.  */
-			  _free_r (ptr, fp->_bf._base);
+		    	  free (fp->_bf._base);
 			  /* Ensure correct errno, even if free changed it.  */
 			  ptr->_errno = ENOMEM;
 			  goto err;

@@ -15,7 +15,8 @@
 #endif
 #endif
 
-#ifndef REENTRANT_SYSCALLS_PROVIDED
+//#ifndef REENTRANT_SYSCALLS_PROVIDED
+#ifdef ZERO_DEFINE
 
 /* We use the errno variable used by the system dependent layer.  */
 #undef errno

@@ -38,7 +38,7 @@ _DEFUN (cleanup_glue, (ptr, glue),
   if (glue->_next)
     cleanup_glue (ptr, glue->_next);
 
-  _free_r (ptr, glue);
+  free (glue);
 }
 
 void
@@ -63,28 +63,28 @@ _DEFUN (_reclaim_reent, (ptr),
 		{
 		  thisone = nextone;
 		  nextone = nextone->_next;
-		  _free_r (ptr, thisone);
+		  free (thisone);
 		}
 	    }    
 
-	  _free_r (ptr, _REENT_MP_FREELIST(ptr));
+	  free (_REENT_MP_FREELIST(ptr));
 	}
       if (_REENT_MP_RESULT(ptr))
-	_free_r (ptr, _REENT_MP_RESULT(ptr));
+    	  free (_REENT_MP_RESULT(ptr));
 
 #ifdef _REENT_SMALL
       if (ptr->_emergency)
-	_free_r (ptr, ptr->_emergency);
+    	  free (ptr->_emergency);
       if (ptr->_mp)
-	_free_r (ptr, ptr->_mp);
+    	  free (ptr->_mp);
       if (ptr->_r48)
-	_free_r (ptr, ptr->_r48);
+    	  free (ptr->_r48);
       if (ptr->_localtime_buf)
-	_free_r (ptr, ptr->_localtime_buf);
+    	  free (ptr->_localtime_buf);
       if (ptr->_asctime_buf)
-	_free_r (ptr, ptr->_asctime_buf);
+    	  free (ptr->_asctime_buf);
       if (ptr->_atexit->_on_exit_args_ptr)
-	_free_r (ptr, ptr->_atexit->_on_exit_args_ptr);
+    	  free (ptr->_atexit->_on_exit_args_ptr);
 #else
       /* atexit stuff */
       if ((ptr->_atexit) && (ptr->_atexit != &ptr->_atexit0))
@@ -94,13 +94,13 @@ _DEFUN (_reclaim_reent, (ptr),
 	    {
 	      q = p;
 	      p = p->_next;
-	      _free_r (ptr, q);
+	      free (q);
 	    }
 	}
 #endif
 
       if (ptr->_cvtbuf)
-	_free_r (ptr, ptr->_cvtbuf);
+    	  free (ptr->_cvtbuf);
 
       if (ptr->__sdidinit)
 	{

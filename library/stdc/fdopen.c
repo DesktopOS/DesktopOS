@@ -62,6 +62,7 @@ PORTABILITY
 #include <errno.h>
 #include "local.h"
 #include <_syslist.h>
+#undef HAVE_FCNTL
 
 FILE *
 _DEFUN(_fdopen_r, (ptr, fd, mode),

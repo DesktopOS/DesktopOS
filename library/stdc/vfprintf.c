@@ -924,7 +924,7 @@ reswitch:	switch (ch) {
 				if (prec >= BUF)
 				  {
 				    if ((malloc_buf =
-					 (char *)_malloc_r (data, prec + 1))
+					 (char *)malloc (prec + 1))
 					== NULL)
 				      {
 					fp->_flags |= __SERR;
@@ -1084,7 +1084,7 @@ reswitch:	switch (ch) {
 
 				if (size >= BUF) {
 					if ((malloc_buf =
-					     (char *)_malloc_r (data, size + 1))
+					     (char *)malloc (size + 1))
 					    == NULL) {
 						fp->_flags |= __SERR;
 						goto error;
@@ -1321,7 +1321,7 @@ number:			if ((dprec = prec) >= 0)
 		FLUSH ();	/* copy out the I/O vectors */
 
                 if (malloc_buf != NULL) {
-			_free_r (data, malloc_buf);
+                	free (malloc_buf);
 			malloc_buf = NULL;
 		}
 	}
@@ -1329,7 +1329,7 @@ done:
 	FLUSH ();
 error:
 	if (malloc_buf != NULL)
-		_free_r (data, malloc_buf);
+		free (malloc_buf);
 	_funlockfile (fp);
 	return (__sferror (fp) ? EOF : ret);
 	/* NOTREACHED */

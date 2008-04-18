@@ -190,7 +190,7 @@ _DEFUN(fccloser, (ptr, cookie),
       if ((result = c->closefn (c->cookie)) < 0 && errno)
 	ptr->_errno = errno;
     }
-  _free_r (ptr, c);
+  free (c);
   return result;
 }
 
@@ -216,7 +216,7 @@ _DEFUN(_fopencookie_r, (ptr, cookie, mode, functions),
     }
   if ((fp = __sfp (ptr)) == NULL)
     return NULL;
-  if ((c = (fccookie *) _malloc_r (ptr, sizeof *c)) == NULL)
+  if ((c = (fccookie *) malloc (sizeof *c)) == NULL)
     {
       __sfp_lock_acquire ();
       fp->_flags = 0;		/* release */

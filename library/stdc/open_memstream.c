@@ -103,7 +103,7 @@ _DEFUN(memwriter, (ptr, cookie, buf, n),
       size_t newsize = c->max * 3 / 2;
       if (newsize < c->pos + n + 1)
 	newsize = c->pos + n + 1;
-      cbuf = _realloc_r (ptr, cbuf, newsize);
+      cbuf = realloc (cbuf, newsize);
       if (! cbuf)
 	return EOF; /* errno already set to ENOMEM */
       *c->pbuf = cbuf;
@@ -237,10 +237,10 @@ _DEFUN(memcloser, (ptr, cookie),
   char *buf;
 
   /* Be nice and try to reduce any unused memory.  */
-  buf = _realloc_r (ptr, *c->pbuf, *c->psize + 1);
+  buf = realloc (*c->pbuf, *c->psize + 1);
   if (buf)
     *c->pbuf = buf;
-  _free_r (ptr, c->storage);
+  free (c->storage);
   return 0;
 }
 
@@ -263,7 +263,7 @@ _DEFUN(_open_memstream_r, (ptr, buf, size),
     }
   if ((fp = __sfp (ptr)) == NULL)
     return NULL;
-  if ((c = (memstream *) _malloc_r (ptr, sizeof *c)) == NULL)
+  if ((c = (memstream *) malloc (sizeof *c)) == NULL)
     {
       __sfp_lock_acquire ();
       fp->_flags = 0;		/* release */
@@ -283,7 +283,7 @@ _DEFUN(_open_memstream_r, (ptr, buf, size),
   else if (c->max > 64 * 1024)
     c->max = 64 * 1024;
   *size = 0;
-  *buf = _malloc_r (ptr, c->max);
+  *buf = malloc (c->max);
   if (!*buf)
     {
       __sfp_lock_acquire ();
@@ -292,7 +292,7 @@ _DEFUN(_open_memstream_r, (ptr, buf, size),
       __lock_close_recursive (fp->_lock);
 #endif
       __sfp_lock_release ();
-      _free_r (ptr, c);
+      free (c);
       return NULL;
     }
   **buf = '\0';

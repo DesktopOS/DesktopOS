@@ -81,6 +81,7 @@ Supporting OS subroutines required: <<close>>, <<fstat>>, <<isatty>>,
 #include <stdlib.h>
 #include <sys/lock.h>
 #include "local.h"
+#undef HAVE_FCNTL
 
 /*
  * Re-direct an existing, open (probably) file to some other file.
@@ -188,7 +189,7 @@ _DEFUN(_freopen_r, (ptr, file, mode, fp),
    */
 
   if (fp->_flags & __SMBF)
-    _free_r (ptr, (char *) fp->_bf._base);
+	  free ((char *) fp->_bf._base);
   fp->_w = 0;
   fp->_r = 0;
   fp->_p = NULL;

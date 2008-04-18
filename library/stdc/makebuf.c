@@ -92,7 +92,7 @@ _DEFUN(__smakebuf_r, (ptr, fp),
       else
 	fp->_flags |= __SNPT;
     }
-  if ((p = _malloc_r (ptr, size)) == NULL)
+  if ((p = malloc (size)) == NULL)
     {
       if (!(fp->_flags & __SSTR))
 	{

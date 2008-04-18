@@ -28,7 +28,7 @@ _DEFUN(_vdprintf_r, (ptr, fd, format, ap),
     return -1;
   n = _write_r (ptr, fd, p, n);
   if (p != buf)
-    _free_r (ptr, p);
+	  free (p);
   return n;
 }
 

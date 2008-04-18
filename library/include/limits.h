@@ -16,7 +16,7 @@
 
 /* if do not have #include_next support, then we
    have to define the limits here. */
-# if !defined __GNUC__ || __GNUC__ < 2
+//# if !defined __GNUC__ || __GNUC__ < 2
 
 #  ifndef _LIMITS_H
 #   define _LIMITS_H	1
@@ -121,7 +121,7 @@
 #   endif
 
 #  endif /* _LIMITS_H  */
-# endif	 /* GCC 2.  */
+//# endif	 /* GCC 2.  */
 
 #endif	 /* !_LIBC_LIMITS_H_ */
 

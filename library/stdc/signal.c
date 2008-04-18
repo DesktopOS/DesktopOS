@@ -107,7 +107,7 @@ _DEFUN (_init_signal_r, (ptr),
 
   if (ptr->_sig_func == NULL)
     {
-      ptr->_sig_func = (_sig_func_ptr *)_malloc_r (ptr, sizeof (_sig_func_ptr) * NSIG);
+      ptr->_sig_func = (_sig_func_ptr *)malloc (sizeof (_sig_func_ptr) * NSIG);
       if (ptr->_sig_func == NULL)
 	return -1;
 

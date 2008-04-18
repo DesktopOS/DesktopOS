@@ -83,7 +83,7 @@ _DEFUN(__sfmoreglue, (d, n),
   struct _glue *g;
   FILE *p;
 
-  g = (struct _glue *) _malloc_r (d, sizeof (*g) + n * sizeof (FILE));
+  g = (struct _glue *) malloc (sizeof (*g) + n * sizeof (FILE));
   if (g == NULL)
     return NULL;
   p = (FILE *) (g + 1);

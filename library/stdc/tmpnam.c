@@ -179,7 +179,7 @@ _DEFUN(_tempnam_r, (p, dir, pfx),
   /* two 8 digit numbers + . / */
   length = strlen (dir) + strlen (prefix) + (4 * sizeof (int)) + 2 + 1;
 
-  filename = _malloc_r (p, length);
+  filename = malloc (length);
   if (filename)
     {
       if (! worker (p, filename, dir, prefix,

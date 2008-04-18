@@ -3,7 +3,7 @@
 #ifndef __SYSLIST_H
 #define __SYSLIST_H
 
-#ifdef MISSING_SYSCALL_NAMES
+#ifdef TODOMISSING_SYSCALL_NAMES
 #define _close close
 #define _execve execve
 #define _fcntl fcntl

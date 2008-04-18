@@ -261,7 +261,7 @@ _DEFUN(fmemcloser, (ptr, cookie),
        void *cookie)
 {
   fmemcookie *c = (fmemcookie *) cookie;
-  _free_r (ptr, c->storage);
+  free (c->storage);
   return 0;
 }
 
@@ -288,7 +288,7 @@ _DEFUN(_fmemopen_r, (ptr, buf, size, mode),
     }
   if ((fp = __sfp (ptr)) == NULL)
     return NULL;
-  if ((c = (fmemcookie *) _malloc_r (ptr, sizeof *c + (buf ? 0 : size)))
+  if ((c = (fmemcookie *) malloc (sizeof *c + (buf ? 0 : size)))
       == NULL)
     {
       __sfp_lock_acquire ();
