@@ -42,7 +42,7 @@ $(store_programs)/test: test/test.o
 	cp $(store_programs)/test $(disk_programs)/test
 	
 $(store_programs)/test2: test2/test2.o ../library/libDesktop.so ../library/libStandardC.so ../library/libPOSIX.so ../library/libGraphics.so
-	$(LINK) $(link_flags) -lDesktop -lStandardC -lPOSIX -lGraphics test2/test2.o -o $(store_programs)/test2
+	$(LINK) $(link_flags) -lDesktop -lStandardC test2/test2.o -o $(store_programs)/test2
 	cp $(store_programs)/test2 $(disk_programs)/test2
 
 $(eval $(foreach target,$(standard_targets),$(standard_make_target)))

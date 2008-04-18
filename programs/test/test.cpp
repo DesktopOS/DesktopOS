@@ -22,6 +22,16 @@ int main(int argc, char* argv[])
 	puts("Hello world!\n");
 	puts("Hello world!\n");
 	puts("Hello world!\n");
-	printf("Hello world! %s\n", "tes");
+	
+	char str[256];
+	srand(42);
+	ToString(rand(), str);
+	puts(str);
+	ToString(rand(), str);
+	puts(str);
+	puts("OK\n");
+	
+	sprintf(str, "Hello world! %d\n", 24);
+	puts(str);
 	
 }

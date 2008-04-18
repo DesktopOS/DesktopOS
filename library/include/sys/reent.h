@@ -9,6 +9,7 @@
 extern "C" {
 #endif
 #define _SYS_REENT_H_
+#define REENTRANT_SYSCALLS_PROVIDED
 
 #include <_ansi.h>
 #include <sys/_types.h>
