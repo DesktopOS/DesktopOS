@@ -142,7 +142,7 @@ _DEFUN (_mstats_r, (ptr, s),
 	char *s)
 {
   _REENT_SMALL_CHECK_INIT(ptr);
-  fiprintf (_stderr_r (ptr), "Memory allocation statistics %s\n", s);
+  fprintf (_stderr_r (ptr), "Memory allocation statistics %s\n", s);
   _malloc_stats_r (ptr);
 }
 

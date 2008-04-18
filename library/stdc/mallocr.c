@@ -3505,7 +3505,7 @@ void malloc_stats(RONEARG) RDECL
 #ifdef INTERNAL_NEWLIB
   _REENT_SMALL_CHECK_INIT(reent_ptr);
   fp = _stderr_r(reent_ptr);
-#define fprintf fiprintf
+/*#define fprintf fiprintf*/
 #else
   fp = stderr;
 #endif

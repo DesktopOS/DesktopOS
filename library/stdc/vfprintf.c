@@ -114,6 +114,7 @@ static char *rcsid = "$Id: vfprintf.c,v 1.43 2002/08/13 02:40:06 fitzsim Exp $";
  */
 #include <newlib.h>
 
+#undef INTEGER_ONLY
 #ifdef INTEGER_ONLY
 # define VFPRINTF vfiprintf
 # define _VFPRINTF_R _vfiprintf_r
