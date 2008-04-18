@@ -117,6 +117,7 @@ Supporting OS subroutines required:
 #include <errno.h>
 #include "local.h"
 
+#undef INTEGER_ONLY
 #ifdef INTEGER_ONLY
 #define VFSCANF vfiscanf
 #define _VFSCANF_R _vfiscanf_r

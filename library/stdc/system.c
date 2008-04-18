@@ -162,7 +162,7 @@ do_system (ptr, s)
   argv[2] = (char *) s;
   argv[3] = NULL;
 
-  if ((pid = vfork ()) == 0)
+  if ((pid = fork ()) == 0)
     {
       /* ??? It's not clear what's the right path to take (pun intended :-).
 	 There won't be an "sh" in any fixed location so we need each user
