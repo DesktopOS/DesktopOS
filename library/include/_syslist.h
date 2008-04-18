@@ -3,7 +3,8 @@
 #ifndef __SYSLIST_H
 #define __SYSLIST_H
 
-#ifdef TODOMISSING_SYSCALL_NAMES
+#undef MISSING_SYSCALL_NAMES
+#ifdef MISSING_SYSCALL_NAMES
 #define _close close
 #define _execve execve
 #define _fcntl fcntl
@@ -24,6 +25,7 @@
 #define _write write
 #endif /* MISSING_SYSCALL_NAMES */
 
+#define HAVE_OPENDIR
 #if defined MISSING_SYSCALL_NAMES || !defined HAVE_OPENDIR
 /* If the system call interface is missing opendir, readdir, and
    closedir, there is an implementation of these functions in

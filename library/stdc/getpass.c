@@ -96,7 +96,7 @@ getpass (prompt)
       term.c_lflag |= ECHO;
       tcsetattr (fileno (fp), TCSAFLUSH, &term);
     }
-  (void) sigsetmask (omask);
+  /*(void) sigsetmask (omask);*/
   if (fp != stdin)
     (void) fclose (fp);
   return buf;

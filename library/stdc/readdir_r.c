@@ -1,3 +1,4 @@
+#define HAVE_OPENDIR
 #ifndef HAVE_OPENDIR
 
 /*
