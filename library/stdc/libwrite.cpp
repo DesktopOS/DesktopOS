@@ -11,6 +11,7 @@
 
 extern "C" int _write_r(struct _reent *rptr, int file, char *ptr, int len)
 {
+	//Desktop::Debug("write", len);
 	Desktop::Object obj(file);
 	Desktop::Status ret = obj.Write(ptr, len);
 	if (ret == Desktop::INVALID_HANDLE) {

@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2007 Andrew Harper
+* Copyright (C) 2003-2008 Andrew Harper
 * 
 * Console driver
 * Desktop Core Driver
@@ -157,6 +157,7 @@ Status SetColor(Color color)
 
 DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
+	DbgPrintf("Write '%s', length: %lld, start: %lld", buffer, length, start);
 	for (int i = 0; ; i++)
 	{
 		if (buffer[i])
