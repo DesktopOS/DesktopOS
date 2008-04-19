@@ -6,16 +6,18 @@
 #include <_ansi.h>
 #include <_syslist.h>
 #include <errno.h>
-#undef errno
-extern int errno;
-#include "warning.h"
+#include <desktop.h>
+#include <sys/reent.h>
 
-int
-_DEFUN (_close, (fildes),
-        int fildes)
+extern "C" int _close_r(struct _reent *rptr, int fildes)
 {
-  errno = ENOSYS;
-  return -1;
+	Desktop::Object obj(fildes);
+	Desktop::Status ret = obj.Close();
+	if (ret == Desktop::INVALID_HANDLE) {
+		rptr->_errno = EBADF;
+		return -1;
+	}
+	else {
+		return 0;
+	}
 }
-
-stub_warning (_close)

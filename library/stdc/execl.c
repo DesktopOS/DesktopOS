@@ -45,5 +45,5 @@ _DEFUN(execl, (path, arg0, va_alist),
   while (argv[i++] != NULL);
   va_end (args);
 
-  return _execve (path, (char * _CONST  *) argv, *p_environ);
+  return execve (path, (char * _CONST  *) argv, *p_environ);
 }

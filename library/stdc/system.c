@@ -132,7 +132,7 @@ do_system (ptr, s)
 
   if ((pid = _fork_r (ptr)) == 0)
     {
-      _execve ("/bin/sh", argv, *p_environ);
+      execve ("/bin/sh", argv, *p_environ);
       exit (100);
     }
   else if (pid == -1)
@@ -172,7 +172,7 @@ do_system (ptr, s)
       char *sh = getenv ("SH_PATH");
       if (sh == NULL)
 	sh = "/bin/sh";
-      _execve (sh, argv, environ);
+      execve (sh, argv, environ);
       exit (100);
     }
   else if (pid == -1)

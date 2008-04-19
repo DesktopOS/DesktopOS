@@ -6,11 +6,10 @@
 #include <_ansi.h>
 #include <_syslist.h>
 #include <errno.h>
-#undef errno
-extern int errno;
+#include <sys/reent.h>
 #include <desktop.h>
 
-extern "C" int _getpid()
+extern "C" int _getpid_r(struct _reent *rptr)
 {
 	return Desktop::GetCurrentProcess()->GetID();
 }

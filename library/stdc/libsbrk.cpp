@@ -2,11 +2,12 @@
 
 #include "config.h"
 #include <_syslist.h>
+#include <sys/reent.h>
+#include <desktop.h>
 
-void *
-_sbrk (incr)
-     int incr;
+extern "C" void *_sbrk_r(struct _reent *rptr, int incr)
 { 
+	Desktop::Debug("sbrk", incr);
    extern char   end; /* Set by linker.  */
    static char * heap_end; 
    char *        prev_heap_end; 
