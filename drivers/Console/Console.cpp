@@ -157,8 +157,10 @@ Status SetColor(Color color)
 
 DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
-	DbgPrintf("Write '%s', length: %lld, start: %lld", buffer, length, start);
-	for (int i = 0; ; i++)
+	if (length == -1) {
+		length = LONG_LONG_MAX;
+	}
+	for (fileoffset i = 0; i < length; i++)
 	{
 		if (buffer[i])
 			WriteChar(buffer[i]);

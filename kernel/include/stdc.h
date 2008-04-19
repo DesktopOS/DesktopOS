@@ -163,6 +163,8 @@ div_ll_X_l_rem(long long divs, long div, long *rem)
 }
 #endif
 
+#define LONG_LONG_MAX 9223372036854775807LL
+
 
 #define PROT_READ	1
 #define PROT_WRITE	2

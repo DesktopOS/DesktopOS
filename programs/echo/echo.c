@@ -34,6 +34,8 @@
 #include <string.h>
 #include <locale.h>
 
+#define putwchar(x)	putchar(x)
+
 int
 main(int argc, char *argv[])
 {
@@ -76,7 +78,7 @@ main(int argc, char *argv[])
 		}
 
 		if (wc != '\\') {
-			//(void) putwchar(wc);
+			(void) putwchar(wc);
 			continue;
 		}
 

@@ -35,6 +35,8 @@
 #include	<limits.h>
 #include	<stdlib.h>
 
+#define sleep(x)	0	/* TODO: remove when nanosleep is implemented */
+
 static void catch_sig(int sig);
 
 int
@@ -50,17 +52,16 @@ main(int argc, char **argv)
 #if !defined(TEXT_DOMAIN)	/* Should be defined by cc -D */
 #define	TEXT_DOMAIN "SYS_TEST"	/* Use this only if it weren't */
 #endif
-	(void) textdomain(TEXT_DOMAIN);
 	while ((c = getopt(argc, argv, "")) != -1)
 		switch (c) {
 		case '?':
-		(void) fprintf(stderr, gettext("usage: sleep time\n"));
+		(void) fprintf(stderr, "usage: sleep time\n");
 		(void) exit(2);
 		}
 	argc -= optind-1;
 	argv += optind-1;
 	if (argc < 2) {
-		(void) fprintf(stderr, gettext("usage: sleep time\n"));
+		(void) fprintf(stderr, "usage: sleep time\n");
 		(void) exit(2);
 	}
 
@@ -74,7 +75,7 @@ main(int argc, char **argv)
 	while ((c = *s++)) {
 		if (c < '0' || c > '9') {
 			(void) fprintf(stderr,
-				gettext("sleep: bad character in argument\n"));
+				"sleep: bad character in argument\n");
 			(void) exit(2);
 		}
 		n = n*10 + c - '0';

@@ -9,6 +9,8 @@
 #  define MB_LEN_MAX    1
 # endif
 
+#define PATH_MAX	1023
+
 /* Maximum number of positional arguments, if _WANT_IO_POS_ARGS.  */
 # ifndef NL_ARGMAX
 #  define NL_ARGMAX 32

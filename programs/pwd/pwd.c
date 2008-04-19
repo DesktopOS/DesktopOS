@@ -55,9 +55,8 @@ main()
 #if !defined(TEXT_DOMAIN)	/* Should be defined by cc -D */
 #define	TEXT_DOMAIN "SYS_TEST"	/* Use this only if it weren't */
 #endif
-	(void) textdomain(TEXT_DOMAIN);
 	(void) fprintf(stderr,
-		gettext("pwd: cannot determine current directory!\n"));
+		"pwd: cannot determine current directory!\n");
 	exit(2);
 	return 2;
 }
