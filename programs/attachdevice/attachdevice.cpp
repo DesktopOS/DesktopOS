@@ -9,15 +9,15 @@
 
 #include <desktop.h>
 #include <string.h>
+#include <stdio.h>
 using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
-	Object* c = Open("/System/Devices/Console");	
 	if (argc < 3)
 	{
-		c->Write("Usage: attachdevice attachTo filterDevice [position]\n");
-		c->Write("Attachs a device to another device. 'filterDevice' will intercept requests heading to 'attachTo'. You can attach either to the top or bottom of the device.\n\n");
+		puts("Usage: attachdevice attachTo filterDevice [position]");
+		puts("Attachs a device to another device. 'filterDevice' will intercept requests heading to 'attachTo'. You can attach either to the top or bottom of the device.\n");
 	}
 	else
 	{
@@ -26,12 +26,12 @@ int main(int argc, char* argv[])
 		Device* filter = (Device*)Open(argv[2]);
 		if (!attachTo)
 		{
-			c->Write("Could not find device to attach\n\n");
+			puts("Could not find device to attach\n");
 			return 0;
 		}
 		if (!filter)
 		{
-			c->Write("Could not find filter device\n\n");
+			puts("Could not find filter device\n");
 			return 0;
 		}
 		AttachPosition position = ATTACH_TOP;
@@ -43,21 +43,18 @@ int main(int argc, char* argv[])
 		}
 		Status ret = attachTo->Attach(filter, position);
 		if (ret == INCORRECT_TYPE)
-			c->Write("The device being attached to and/or the filter device are not devices\n\n");
+			puts("The device being attached to and/or the filter device are not devices\n");
 		else if (ret != STATUS_OK)
-			c->Write("Unknown error\n\n");
+			puts("Unknown error\n");
 		else
 		{
 			filter->GetName(buf);
-			c->Write(buf);
-			c->Write(" attached to ");
-			if (position == ATTACH_TOP)
-				c->Write("top of ");
-			else
-				c->Write("bottom of ");
+			printf("%s attached to ", buf);
 			attachTo->GetName(buf);
-			c->Write(buf);
-			c->Write("\n\n");
+			if (position == ATTACH_TOP)
+				printf("top of %s\n\n", buf);
+			else
+				printf("bottom of %s\n\n", buf);
 		}
 	}
 }

@@ -199,6 +199,10 @@ namespace Desktop
 	public:
 		Driver(const char* name, int flags=0);
 	};
+	
+	extern Object* input;
+	extern Object* output;
+	extern Object* error;
 
 	extern "C"
 	{

@@ -1,37 +1,19 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2008 Andrew Harper
-* 
-* Test program
-* Desktop Core Application
-****************************************/
-
-#include <desktop.h>
+/* scanf example */
 #include <stdio.h>
-#include <graphics.h>
-#include <string.h>
-#include <ctype.h>
-using namespace Desktop;
 
-void func(fileoffset test);
-
-int main(int argc, char* argv[])
+int main ()
 {
-	puts("Hello world!\n");
-	puts("Hello world!\n");
-	puts("Hello world!\n");
-	puts("Hello world!\n");
-	
-	char str[256];
-	srand(42);
-	ToString(rand(), str);
-	puts(str);
-	ToString(rand(), str);
-	puts(str);
-	puts("OK\n");
-	
-	sprintf(str, "Hello world! %d\n", 24);
-	puts(str);
-	
+  char str [80];
+  int i;
+
+  printf ("Enter your family name: ");
+  scanf ("%s",str);  
+  printf ("Enter your age: ");
+  scanf ("%d",&i);
+  printf ("Mr. %s , %d years old.\n",str,i);
+  printf ("Enter a hexadecimal number: ");
+  scanf ("%x",&i);
+  printf ("You have entered %#x (%d).\n",i,i);
+  
+  return 0;
 }
