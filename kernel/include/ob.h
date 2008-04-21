@@ -47,11 +47,11 @@ namespace Kernel
 		unsigned GetID();
 		unsigned GetName(char* name);
 		virtual Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, fileoffset length = -1, fileoffset start = 0);
-		virtual Status Read(char* buffer, fileoffset length, fileoffset start = 0);
+		virtual fileoffset Read(char* buffer, fileoffset length, fileoffset start = 0);
 		void SetAttribute(const char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(const char* name);
 		virtual Status Wait();
-		virtual Status Write(const char* buffer, fileoffset length=-1, fileoffset start=0);
+		virtual fileoffset Write(const char* buffer, fileoffset length=-1, fileoffset start=0);
 	
 		std::list<Attribute*> attributes;
 		void* extra;
@@ -74,6 +74,7 @@ namespace Kernel
 	{
 	public:
 		File(Object* object, int mode, int flags);
+		~File();
 		Status Close();
 		Status Delete();
 		int GetID();

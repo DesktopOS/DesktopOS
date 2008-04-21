@@ -13,7 +13,7 @@ using namespace Kernel;
 Status Kernel::ExReleaseSemaphore(unsigned handle)
 {
 	Semaphore* s;
-	if ((s = (Semaphore*)Ob::GetObjectFromHandle(handle)) && s->type == SEMAPHORE)
+	if ((s = (Semaphore*)GetObjectFromHandle(handle)) && s->type == SEMAPHORE)
 		return s->Release();
 	return INVALID_HANDLE;
 }

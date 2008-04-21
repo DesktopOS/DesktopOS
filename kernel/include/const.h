@@ -14,6 +14,7 @@ typedef int Flags;
 
 #define FAILURE(x)	((x) < 0)
 #define SUCCESS(x)	((x) >= 0)
+#define RETURN_FAILURE(x)	((x) < 0 ? return (x) : {})
 
 namespace Kernel
 {

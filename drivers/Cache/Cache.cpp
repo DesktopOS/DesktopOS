@@ -34,9 +34,13 @@ DriverExport Status InitializeDriver(Driver* drv)
 	return STATUS_OK;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
-	if (((start % 512) != 0) || ((length % 512) != 0))
+	if (!buffer || start < 0 || length < 0) {
+		return STATUS_INVALID_PARAMETER;
+	}
+	
+	if (((start % 512) != 0) || ((length % 512) != 0) || (start/512 + length/512) >= 2847)
 		return IoReadNextDevice(ioreq, buffer, length, start);
 
 	int bufoffset = 0;
@@ -46,18 +50,26 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 			memcpy(buffer + bufoffset, (void*)(info->buffer + start + bufoffset), 512);
 		else
 		{
-			IoReadNextDevice(ioreq, buffer + bufoffset, 512, start + bufoffset);
+			fileoffset ret = IoReadNextDevice(ioreq, buffer + bufoffset, 512, start + bufoffset);
+			if (FAILURE(ret)) {
+				buffer[0] = 0;
+				return ret;
+			}
 			memcpy((void*)(info->buffer + start + bufoffset), buffer + bufoffset, 512);
 			info->hasRead[i] = true;
 		}
 		bufoffset += 512;
 	}
-	return STATUS_OK;
+	return length;
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
-	if (((start % 512) != 0) || ((length % 512) != 0))
+	if (!buffer || start < 0 || length < 0) {
+		return STATUS_INVALID_PARAMETER;
+	}
+	
+	if (((start % 512) != 0) || ((length % 512) != 0) || (start/512 + length/512) >= 2847)
 		return IoWriteNextDevice(ioreq, buffer, length, start);
 
 	int bufoffset = 0;
@@ -77,17 +89,17 @@ Status Reset()
 	return STATUS_OK;
 }
 
-DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+DriverExport int Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
-	Status ret = IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
-	if (ret == NOT_IMPLEMENTED)
+	Status ret = IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
+	if (ret == STATUS_NOT_IMPLEMENTED)
 	{
 		switch (code)
 		{
 		case CACHE_RESET:
 			return Reset();
 		default:
-			return NOT_IMPLEMENTED;
+			return STATUS_NOT_IMPLEMENTED;
 		}
 	}
 	return ret;

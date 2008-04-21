@@ -38,26 +38,29 @@ DriverExport Status InitializeDriver(Driver* driver)
 	return STATUS_OK;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
 	HddInfo* info = (HddInfo*)(ioreq->device->extra);
-	IoReadNextDevice(ioreq, buffer, length, start);
-	IoControlNextDevice(ioreq, ATAPI_READ, info->drive, (unsigned)buffer, length / 2048, start / 2048);
-	return STATUS_OK;
+	fileoffset lengthRead = IoReadNextDevice(ioreq, buffer, length, start);
+	RETURN_FAILURE(lengthRead));
+	
+	fileoffset lengthRead2;
+	RETURN_FAILURE(IoControlNextDevice(ioreq, ATAPI_READ, info->drive, (int)buffer, length / 2048, start / 2048, &lengthRead2));
+	
+	return MAX(lengthRead, lengthRead2);
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 /*	HddInfo* info = (HddInfo*)(ioreq->device->extra);
 	if (length < 1)
 		length = 1;
 	IoControlNextDevice(ioreq, IDE_WRITE, info->drive, (unsigned)text, start, length);
 */
-	IoWriteNextDevice(ioreq, buffer, length, start);
-	return STATUS_OK;
+	return IoWriteNextDevice(ioreq, buffer, length, start);
 }
 
-DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+DriverExport int Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
-	return IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
+	return IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
 }

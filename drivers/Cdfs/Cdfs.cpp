@@ -35,7 +35,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	
 	char* pvd = new char[2048];
 	unsigned long* lpvd = (unsigned long*)pvd;
-	image->Read(pvd, 2048, 0x8000);
+	RETURN_FAILURE(image->Read(pvd, 2048, 0x8000));
 	if (pvd[1] != 'C' || pvd[2] != 'D' || pvd[3] != '0' || pvd[4] != '0' || pvd[5] != '1')
 		return INVALID_FILESYSTEM;
 
@@ -70,7 +70,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		
 		for (unsigned i = 0; i < size; i += info->blockSize)
 		{
-			info->drive->Read(tempbuf + i, info->blockSize, i + sector * info->blockSize);
+			RETURN_FAILURE(info->drive->Read(tempbuf + i, info->blockSize, i + sector * info->blockSize))
 		}
 		
 		int n=0;
@@ -156,7 +156,7 @@ outOfLoop:
 				temp[t] = 0;
 				for (unsigned z=0; z<currentLength; z += info->blockSize)
 				{
-					info->drive->Read(buf, info->blockSize, currentSector * info->blockSize);
+					RETURN_FAILURE(info->drive->Read(buf, info->blockSize, currentSector * info->blockSize));
 					unsigned x = 0;
 					while (x < 2048)
 					{

@@ -237,7 +237,7 @@ Object* Ob::Search(const char* name, Object* dir)
 	return 0;
 }
 
-Object* Kernel::OpenReference(const char* pth, int flags)
+Object* JKernel::OpenReference(const char* pth, int flags)
 {
 	if (pth[0] == '/' && !pth[1])
 		return obRoot;

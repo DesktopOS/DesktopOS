@@ -8,6 +8,11 @@ File::File(Object* object, int mode, int flags)
 	position = 0;
 }
 
+File::~File()
+{
+	object->Close();
+}
+
 Status File::Close()
 {
 	return object->Close();

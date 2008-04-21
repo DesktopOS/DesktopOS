@@ -51,7 +51,7 @@ extern "C" void startup(Multiboot* info)
 	KiDetectCPU();
 
 	// Set up the object manager, and create a few initial directories.
-	Ob::Initialize();
+	Initialize();
 	new Object("/System", DONT_OPEN | DIRECTORY);
 	new Object("/System/Drivers", DONT_OPEN | DIRECTORY);
 	new Object("/System/Events", DONT_OPEN | DIRECTORY);
