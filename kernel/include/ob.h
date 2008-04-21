@@ -69,6 +69,25 @@ namespace Kernel
 	protected:
 		virtual Status DoDelete();
 	};
+	
+	class File
+	{
+	public:
+		File(Object* object, int mode, int flags);
+		Status Close();
+		Status Delete();
+		int GetID();
+		char* GetName(char* name);
+		fileoffset Read(char* buffer, fileoffset length);
+		Status Rename(const char* name);
+		fileoffset Seek(fileoffset position, int mode);
+		Status Wait();
+		fileoffset Write(const char* buffer, fileoffset length=-1);
+		
+		int mode;
+		Object* object;
+		fileoffset position;
+	};
 
 	class Link : public Object
 	{
@@ -99,48 +118,40 @@ namespace Kernel
 		bool isDirectory;
 	} ObjectInfo;
 
-	extern "C"
-	{
-		Object* ObChangeDirectory(const char* path);
-		Status ObDeleteByHandle(unsigned handle);
-		bool ObGetFullPath(char* fullPath, const char* relativePath);
-		unsigned ObGetIDByHandle(unsigned handle);
-		unsigned ObGetNameByHandle(unsigned handle, char* buffer);
-		Status ObMount(Object* image, const char* directory, const char* filesystem);
-		Status ObMountByHandle(unsigned imageHandle, const char* directory, const char* filesystem);
-		Status ObReadByHandle(unsigned handle, char* buffer, fileoffset length, fileoffset start);
-		bool ObRemoveThreadWaitForObject(Object* obj, int maxToRemove = -1);
-		Status ObSetNameByHandle(unsigned handle, const char* buffer);
-		int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
-		int ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll = false, int timeout = -1);
-	}
+	Object* ObChangeDirectory(const char* path);
+	Status ObDeleteByHandle(unsigned handle);
+	bool ObGetFullPath(char* fullPath, const char* relativePath);
+	unsigned ObGetIDByHandle(unsigned handle);
+	unsigned ObGetNameByHandle(unsigned handle, char* buffer);
+	Status ObMount(Object* image, const char* directory, const char* filesystem);
+	Status ObMountByHandle(unsigned imageHandle, const char* directory, const char* filesystem);
+	Status ObReadByHandle(unsigned handle, char* buffer, fileoffset length, fileoffset start);
+	bool ObRemoveThreadWaitForObject(Object* obj, int maxToRemove = -1);
+	Status ObSetNameByHandle(unsigned handle, const char* buffer);
+	int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
+	int ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll = false, int timeout = -1);
 	
-	namespace Ob
-	{
-		extern "C"
-		{
-			Status Close(unsigned handle);
-			unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5);
-			Status Delete(char* name);
-			AttributeType GetAttribute(unsigned handle, char* name, void* buffer, unsigned size);
-			unsigned GetAttributeSize(unsigned handle, char* name);
-			void GetCurrentDirectory(char* path);
-			AttributeType GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size);
-			bool GetNextChild(unsigned handle, ObjectInfo* info);
-			Object* GetObjectFromHandle(unsigned handle);
-			int GetSize(unsigned handle);
-			void Initialize();
-			Object* Open(const char*, int flags = 0);
-			unsigned OpenHandle(char*, int* type, int flags = 0);
-			Object* ParsePath(char* name, char* buffer, bool query = false);
-			void Reset(unsigned handle);
-			void ResetAttributes(unsigned handle);
-			Object* Search(const char* name, Object* dir = 0);
-			void SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
-			Status Wait(unsigned);
-			Status Write(unsigned handle, const char* text, fileoffset start, fileoffset length);
-		}
-	}
+	Status Close(unsigned handle);
+	unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5);
+	Status Delete(char* name);
+	AttributeType GetAttribute(unsigned handle, char* name, void* buffer, unsigned size);
+	unsigned GetAttributeSize(unsigned handle, char* name);
+	void GetCurrentDirectory(char* path);
+	AttributeType GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size);
+	bool GetNextChild(unsigned handle, ObjectInfo* info);
+	Object* GetObjectFromHandle(unsigned handle);
+	int GetSize(unsigned handle);
+	void Initialize();
+	File* Open(const char* name, int mode, int flags = 0);
+	Object* OpenReference(const char* name, int flags = 0);
+	unsigned OpenHandle(char*, int* type, int flags = 0);
+	Object* ParsePath(char* name, char* buffer, bool query = false);
+	void Reset(unsigned handle);
+	void ResetAttributes(unsigned handle);
+	Object* Search(const char* name, Object* dir = 0);
+	void SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
+	Status Wait(unsigned);
+	Status Write(unsigned handle, const char* text, fileoffset start, fileoffset length);
 }
 
 #endif

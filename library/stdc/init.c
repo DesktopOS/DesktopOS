@@ -12,8 +12,7 @@
 
 /* Handle ELF .{pre_init,init,fini}_array sections.  */
 #include <sys/types.h>
-
-#undef HAVE_INITFINI_ARRAY
+/* TODO: init and fini support */
 #ifdef HAVE_INITFINI_ARRAY
 
 /* These magic symbols are provided by the linker.  */

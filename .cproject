@@ -25,13 +25,15 @@
 <option id="org.eclipse.cdt.build.core.settings.holder.undef.incpaths.420831879" name="Undefined Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.undef.incpaths" valueType="undefIncludePath">
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/backward"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0"/>
+<listOptionValue builtIn="false" value="/usr/local/include"/>
 <listOptionValue builtIn="false" value="/usr/lib/gcc/i686-apple-darwin9/4.0.1/include"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/i686-apple-darwin9"/>
 <listOptionValue builtIn="false" value="/usr/include"/>
 </option>
 <option id="org.eclipse.cdt.build.core.settings.holder.incpaths.185629415" name="Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.incpaths" valueType="includePath">
-<listOptionValue builtIn="false" value="&quot;${workspace_loc:/Desktop OS/kernel/include}&quot;"/>
-<listOptionValue builtIn="false" value="&quot;${workspace_loc:/Desktop OS/library/include}&quot;"/>
+<listOptionValue builtIn="false" value="&quot;${workspace_loc:/DesktopOS/library/include}&quot;"/>
+<listOptionValue builtIn="false" value="&quot;${workspace_loc:/DesktopOS/kernel/include}&quot;"/>
+<listOptionValue builtIn="false" value="&quot;${workspace_loc:/DesktopOS/library/stdc}&quot;"/>
 </option>
 <inputType id="org.eclipse.cdt.build.core.settings.holder.inType.419479604" languageId="org.eclipse.cdt.core.g++" languageName="GNU C++" sourceContentType="org.eclipse.cdt.core.cxxSource,org.eclipse.cdt.core.cxxHeader" superClass="org.eclipse.cdt.build.core.settings.holder.inType"/>
 </tool>
@@ -39,13 +41,15 @@
 <option id="org.eclipse.cdt.build.core.settings.holder.undef.incpaths.1955050448" name="Undefined Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.undef.incpaths" valueType="undefIncludePath">
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/backward"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0"/>
+<listOptionValue builtIn="false" value="/usr/local/include"/>
 <listOptionValue builtIn="false" value="/usr/lib/gcc/i686-apple-darwin9/4.0.1/include"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/i686-apple-darwin9"/>
 <listOptionValue builtIn="false" value="/usr/include"/>
 </option>
 <option id="org.eclipse.cdt.build.core.settings.holder.incpaths.1792093327" name="Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.incpaths" valueType="includePath">
-<listOptionValue builtIn="false" value="&quot;${workspace_loc:/Desktop OS/kernel/include}&quot;"/>
-<listOptionValue builtIn="false" value="&quot;${workspace_loc:/Desktop OS/library/include}&quot;"/>
+<listOptionValue builtIn="false" value="&quot;${workspace_loc:/DesktopOS/library/include}&quot;"/>
+<listOptionValue builtIn="false" value="&quot;${workspace_loc:/DesktopOS/kernel/include}&quot;"/>
+<listOptionValue builtIn="false" value="&quot;${workspace_loc:/DesktopOS/library/stdc}&quot;"/>
 </option>
 <inputType id="org.eclipse.cdt.build.core.settings.holder.inType.2085734450" languageId="org.eclipse.cdt.core.gcc" languageName="GNU C" sourceContentType="org.eclipse.cdt.core.cSource,org.eclipse.cdt.core.cHeader" superClass="org.eclipse.cdt.build.core.settings.holder.inType"/>
 </tool>
@@ -53,13 +57,15 @@
 <option id="org.eclipse.cdt.build.core.settings.holder.undef.incpaths.856258272" name="Undefined Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.undef.incpaths" valueType="undefIncludePath">
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/backward"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0"/>
+<listOptionValue builtIn="false" value="/usr/local/include"/>
 <listOptionValue builtIn="false" value="/usr/lib/gcc/i686-apple-darwin9/4.0.1/include"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/i686-apple-darwin9"/>
 <listOptionValue builtIn="false" value="/usr/include"/>
 </option>
 <option id="org.eclipse.cdt.build.core.settings.holder.incpaths.264536329" name="Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.incpaths" valueType="includePath">
-<listOptionValue builtIn="false" value="&quot;${workspace_loc:/Desktop OS/kernel/include}&quot;"/>
-<listOptionValue builtIn="false" value="&quot;${workspace_loc:/Desktop OS/library/include}&quot;"/>
+<listOptionValue builtIn="false" value="&quot;${workspace_loc:/DesktopOS/library/include}&quot;"/>
+<listOptionValue builtIn="false" value="&quot;${workspace_loc:/DesktopOS/kernel/include}&quot;"/>
+<listOptionValue builtIn="false" value="&quot;${workspace_loc:/DesktopOS/library/stdc}&quot;"/>
 </option>
 <inputType id="org.eclipse.cdt.build.core.settings.holder.inType.1681008142" languageId="org.eclipse.cdt.core.assembly" languageName="Assembly" sourceContentType="org.eclipse.cdt.core.asmSource" superClass="org.eclipse.cdt.build.core.settings.holder.inType"/>
 </tool>

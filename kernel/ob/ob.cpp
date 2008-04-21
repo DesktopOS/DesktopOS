@@ -237,7 +237,7 @@ Object* Ob::Search(const char* name, Object* dir)
 	return 0;
 }
 
-Object* Ob::Open(const char* pth, int flags)
+Object* Kernel::OpenReference(const char* pth, int flags)
 {
 	if (pth[0] == '/' && !pth[1])
 		return obRoot;
@@ -250,7 +250,7 @@ Object* Ob::Open(const char* pth, int flags)
 	{
 		delete[] buf;
 		delete[] path;
-		Ps::SetError(NOT_FOUND);
+		Ps::SetError(STATUS_NOT_FOUND);
 		return 0;
 	}
 	if (path[0] == '/' && !path[1])
@@ -278,6 +278,7 @@ Object* Ob::Open(const char* pth, int flags)
 		{
 			delete[] buf;
 			delete[] path;
+			SetError(STATUS_NOT_FOUND);
 			return 0;
 		}
 		//if (obj->deleteInProgress)
@@ -290,7 +291,7 @@ Object* Ob::Open(const char* pth, int flags)
 		delete[] path;
 		return obj;
 	}
-	Ps::SetError(NOT_FOUND);
+	SetError(NOT_FOUND);
 	delete[] buf;
 	delete[] path;
 	return 0;

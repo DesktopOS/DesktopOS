@@ -12,17 +12,21 @@
 
 typedef int Flags;
 
+#define FAILURE(x)	((x) < 0)
+#define SUCCESS(x)	((x) >= 0)
+
 namespace Kernel
 {
 	enum Status
 	{
 		STATUS_OK = 0,
+		STATUS_NOT_FOUND = -1,
 		WAIT_FOR_OBJECT = 2,
 		DIRECTORY_NOT_EMPTY = 3,
-		NOT_FOUND = 4,
+		STATUS_INVALID_PARAMETER = -4,
 		INVALID_IMAGE = 5,
 		OUT_OF_MEMORY = 6,
-		NOT_IMPLEMENTED = 7,
+		STATUS_NOT_IMPLEMENTED = -7,
 		INVALID_HANDLE = 8,
 		OBJECT_IN_USE = 9,
 		READ_ERROR = 10,
@@ -64,6 +68,19 @@ namespace Kernel
 		ALLOCATED = 64,
 		COPY_ON_WRITE = 128,
 		SHARED = 256
+	};
+	
+	enum FileFlags
+	{
+		FILE_READ = 1,
+		FILE_WRITE = 2
+	};
+	
+	enum SeekFlags
+	{
+		SEEK_CURRENT = 1,
+		SEEK_BEGINNING = 2,
+		SEEK_END = 3
 	};
 
 	enum OpenFlags
