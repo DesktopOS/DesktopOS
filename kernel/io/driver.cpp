@@ -9,7 +9,6 @@
 
 #include <kernel.h>
 using namespace Kernel;
-using namespace Kernel::Ps;
 
 unsigned char* psKernel;
 unsigned char* psKernelSymtab;
@@ -42,10 +41,10 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 	}
 	else
 	{
-		Object* file = Ob::Open(drvName);
+		Object* file = Open(drvName);
 		if (!file)
 		{
-			Ps::SetError(NOT_FOUND);
+			SetError(STATUS_NOT_FOUND);
 			return;
 		}
 		img = new char[file->GetSize()];
@@ -58,12 +57,11 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
     type = DRIVER;
 	RtlCopyString(name, "/System/Drivers/", 1024);
 	RtlConcatenateString(name, driverName, 1024);
-	//Debug(driverName, base);
 	delete[] driverName;
 	Status create = Create();
 	if (create != STATUS_OK)
 	{
-		Ps::SetError(create);
+		SetError(create);
 		delete this;
 		return;
 	}
@@ -179,22 +177,22 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 				Status ret = init(this);
 				if (ret != STATUS_OK)
 				{
-					Ps::SetError(ret);
+					SetError(ret);
 					return;
 				}
 			}
 			if (Runtime::CompareString("Control", elfInfo->string + sym->name))
-				control = (Status(*)(void*, int, unsigned, unsigned, unsigned, unsigned))(base + sym->value);
+				control = (int(*)(void*, int, int, int, int, int, int))(base + sym->value);
 			if (Runtime::CompareString("Mount", elfInfo->string + sym->name))
 				mount = (Status(*)(void*, void*, const char*))(base + sym->value);
 			if (Runtime::CompareString("Query", elfInfo->string + sym->name))
-				query = (Object*(*)(void*, void*, QueryType, char*, fileoffset, fileoffset))(base + sym->value);
+				query = (fileoffset(*)(void*, void*, QueryType, void*, fileoffset, fileoffset))(base + sym->value);
 			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
-				read = (Status(*)(void*, char*, fileoffset,  fileoffset))(base + sym->value);
+				read = (fileoffset(*)(void*, char*, fileoffset,  fileoffset))(base + sym->value);
 			if (Runtime::CompareString("Write", elfInfo->string + sym->name))
-				write = (Status(*)(void*, const char*, fileoffset, fileoffset))(base + sym->value);
+				write = (fileoffset(*)(void*, const char*, fileoffset, fileoffset))(base + sym->value);
 		}
 	}
-	Ps::SetError(STATUS_OK);
+	SetError(STATUS_OK);
 	delete elfInfo;
 }

@@ -9,7 +9,6 @@
 
 #include <kernel.h>
 using namespace Kernel;
-using namespace Kernel::Ob;
 
 Link::Link(char* name, char* path)
 : Object(name)

@@ -109,7 +109,7 @@ extern "C" void startup(Multiboot* info)
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.
-	Ps::InitializeScheduler();
+	InitializeScheduler();
 	DbgPrintf("Scheduler initialized");
 	Process* system = new Process("");
 	DbgPrintf("System process created");

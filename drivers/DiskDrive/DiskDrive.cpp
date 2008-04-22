@@ -18,17 +18,17 @@ typedef struct
 
 DriverExport Status InitializeDriver(Driver* driver)
 {
-	Device* ide = (Device*)Ob::Open("/System/Devices/Layered/Primary IDE");
+	Device* ide = (Device*)Open("/System/Devices/Layered/Primary IDE");
 	if (!ide)
 	{
 		new Driver("/Boot Disk/Desktop/Drivers/Ide", DONT_OPEN);
-		ide = (Device*)Ob::Open("/System/Devices/Layered/Primary IDE");
+		ide = (Device*)Open("/System/Devices/Layered/Primary IDE");
 		if (!ide)
-			return Ps::GetError();
+			return GetError();
 	}
 	Device* hdd = new Device("/System/Devices/Hard Disk", driver);
 	if (!hdd)
-		return Ps::GetError();
+		return GetError();
 	hdd->Attach(ide, ATTACH_BOTTOM);
 	hdd->canHaveChildren = true;
 	
@@ -38,21 +38,19 @@ DriverExport Status InitializeDriver(Driver* driver)
 	return STATUS_OK;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
 	HddInfo* info = (HddInfo*)(ioreq->device->extra);
-	IoReadNextDevice(ioreq, buffer, length / 512, start / 512);
-	IoControlNextDevice(ioreq, IDE_READ, info->drive, (unsigned)buffer, length / 512, start / 512);
-	return STATUS_OK;
+	RETURN_FAILURE(IoReadNextDevice(ioreq, buffer, length / 512, start / 512));
+	return IoControlNextDevice(ioreq, IDE_READ, info->drive, (int)buffer, length / 512, start / 512);
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 /*	HddInfo* info = (HddInfo*)(ioreq->device->extra);
 	if (length < 1)
 		length = 1;
 	IoControlNextDevice(ioreq, IDE_WRITE, info->drive, (unsigned)text, start, length);
 */
-	IoWriteNextDevice(ioreq, buffer, length, start);
-	return STATUS_OK;
+	return IoWriteNextDevice(ioreq, buffer, length, start);
 }

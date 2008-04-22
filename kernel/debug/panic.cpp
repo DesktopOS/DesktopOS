@@ -20,7 +20,7 @@ void Kernel::Debug(const char* message, unsigned num1, unsigned num2, unsigned n
 {
 	if (!psHasFirstTaskRun)
 		return;
-	File* c = Open("/System/Devices/Console", FILE_WRITE);
+	Object* c = Open("/System/Devices/Console");
 	if (FAILURE(c))
 		return;
 	c->Write(message);

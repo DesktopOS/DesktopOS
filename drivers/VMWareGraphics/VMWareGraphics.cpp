@@ -362,7 +362,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 {
 	Device* port = new Device("/System/Devices/Framebuffer", drv);
 	if (!port)
-		return Ps::GetError();
+		return GetError();
 	fbWidth = 0;
 	fbHeight = 0;
 	fbBase = 0;
@@ -393,7 +393,7 @@ Status SetPixel(unsigned x, unsigned y, unsigned value)
 	return STATUS_OK;
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 	if (length <= 0)
 		return OUT_OF_RANGE;
@@ -405,12 +405,12 @@ DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset lengt
 
 	memcpy(fbBase + start, buffer, length);
 	IoWriteNextDevice(ioreq, buffer, length, start);
-	return STATUS_OK;
+	return length;
 }
 
-DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+DriverExport int Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
-	IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
+	IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
 	switch (code)
 	{
 	case VIDEO_FILL_SCREEN:
@@ -422,6 +422,6 @@ DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigne
 	case VIDEO_SET_PIXEL:
 		return SetPixel(param1, param2, param3);
 	default:
-		return NOT_IMPLEMENTED;
+		return STATUS_NOT_IMPLEMENTED;
 	}
 }

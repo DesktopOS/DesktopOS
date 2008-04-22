@@ -13,7 +13,6 @@
 #include <dtl.h>
 using namespace Kernel;
 using namespace std;
-using namespace Kernel::Ps;
 
 extern Process* psCurrentProcess;
 unsigned psNextElf;
@@ -76,7 +75,7 @@ Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 		img = psCurrentProcess->imageContent;
 	else
 	{
-		Object* file = Ob::Open(name);
+		Object* file = Open(name);
 		img = new char[file->GetSize()];
 		file->Read(img, file->GetSize());
 	}
@@ -280,7 +279,7 @@ void* Kernel::PsResolveSymbolByName(char* name)
 	return 0;
 }
 
-void* Ps::ResolveSymbol(unsigned library, unsigned index)
+void* Kernel::ResolveSymbol(unsigned library, unsigned index)
 {
 	//Debug("lib", library);
 	//Debug("idx", index);

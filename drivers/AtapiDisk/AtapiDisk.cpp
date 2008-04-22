@@ -18,17 +18,17 @@ struct HddInfo
 
 DriverExport Status InitializeDriver(Driver* driver)
 {
-	Device* ide = (Device*)Ob::Open("/System/Devices/Layered/Secondary IDE");
+	Device* ide = (Device*)Open("/System/Devices/Layered/Secondary IDE");
 	if (!ide)
 	{
 		new Driver("/Boot Disk/Desktop/Drivers/Ide", DONT_OPEN);
-		ide = (Device*)Ob::Open("/System/Devices/Layered/Secondary IDE");
+		ide = (Device*)Open("/System/Devices/Layered/Secondary IDE");
 		if (!ide)
-			return Ps::GetError();
+			return GetError();
 	}
 	Device* drv = new Device("/System/Devices/CD-ROM", driver);
 	if (!drv)
-		return Ps::GetError();
+		return GetError();
 	drv->Attach(ide, ATTACH_BOTTOM);
 	drv->canHaveChildren = true;
 	
@@ -42,10 +42,12 @@ DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, 
 {
 	HddInfo* info = (HddInfo*)(ioreq->device->extra);
 	fileoffset lengthRead = IoReadNextDevice(ioreq, buffer, length, start);
-	RETURN_FAILURE(lengthRead));
+	if (FAILURE(lengthRead)) {
+		return lengthRead;
+	}
 	
 	fileoffset lengthRead2;
-	RETURN_FAILURE(IoControlNextDevice(ioreq, ATAPI_READ, info->drive, (int)buffer, length / 2048, start / 2048, &lengthRead2));
+	RETURN_FAILURE(IoControlNextDevice(ioreq, ATAPI_READ, info->drive, (int)buffer, length / 2048, start / 2048, (int)&lengthRead2));
 	
 	return MAX(lengthRead, lengthRead2);
 }

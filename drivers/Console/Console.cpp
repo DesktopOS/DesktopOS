@@ -35,7 +35,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	driver = drv;
 	Device* console = new Device("/System/Devices/Console", driver);
 	if (!console)
-		return Ps::GetError();
+		return GetError();
 	console->extra = new ConsoleInfo;
 	info = (ConsoleInfo*)(console->extra);
 	info->x = 0;
@@ -49,17 +49,29 @@ DriverExport Status InitializeDriver(Driver* drv)
 	return STATUS_OK;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
-	IoReadNextDevice(ioreq, buffer, length, start);
-	if (start > 2000)
-		return OUT_OF_RANGE;
-	if (length <= -1 || (start + length > 2000))
-		length = 2000;
-	unsigned short* ptr = info->frameBuffer + start;
-	for (int i = 0; i < length; i++)
+	if (!ioreq || !buffer || length < 0 || start < 0)
+		return STATUS_INVALID_PARAMETER;
+	
+	fileoffset lengthRead = IoReadNextDevice(ioreq, buffer, length, start);
+	if (FAILURE(lengthRead)) {
+		return lengthRead;
+	}
+	
+	if (start >= 2000) {
+		buffer[0] = 0;
+		return 0;
+	}
+	
+	if ((start + length) >= 2000) {
+		length = 2000 - start;
+	}
+	
+	unsigned short* ptr = info->frameBuffer;
+	for (fileoffset i = start; i < length; i++)
 		buffer[i] = ptr[i] & 0xFF;
-	return STATUS_OK;
+	return MAX(length, lengthRead);
 }
 
 void SetCursorPosition(unsigned short x, unsigned short y)
@@ -155,23 +167,40 @@ Status SetColor(Color color)
 	return STATUS_OK;
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
-	if (length == -1) {
-		length = LONG_LONG_MAX;
+	if (!ioreq || !buffer || length < -1 || start < 0)
+		return STATUS_INVALID_PARAMETER;
+	
+	if (start >= 2000) {
+		return 0;
 	}
-	for (fileoffset i = 0; i < length; i++)
+	
+	bool checkNull = false;
+	if (length == -1) {
+		checkNull = true;
+		length = LONG_LONG_MAX;
+	} else if ((start + length) >= 2000) {
+		length = 2000 - start;
+	}
+	
+	fileoffset i;
+	for (i = start; i < length; i++)
 	{
-		if (buffer[i])
+		if (!checkNull || buffer[i]) {
 			WriteChar(buffer[i]);
-		else
-		{
-			IoWriteNextDevice(ioreq, buffer, length, start);
-			return STATUS_OK;
+		} else {
+			goto WriteNext;
 		}
 	}
-	IoWriteNextDevice(ioreq, buffer, length, start);
-	return STATUS_OK;
+	
+WriteNext:
+	fileoffset ret = IoWriteNextDevice(ioreq, buffer, length, start);
+	if (FAILURE(ret)) {
+		return ret;
+	} else {
+		return MAX(ret, (i - start));
+	}
 }
 
 Status WriteAtPosition(char* text, int x, int y)
@@ -214,9 +243,9 @@ Status HandleControlCharacters(bool handle)
 	return STATUS_OK;
 }
 
-DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+DriverExport int Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
-	IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
+	IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
 	switch (code)
 	{
 	case CONSOLE_SET_COLOR:
@@ -234,6 +263,6 @@ DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigne
 	case CONSOLE_HANDLE_CONTROL_CHARACTERS:
 		return HandleControlCharacters(param1);
 	default:
-		return NOT_IMPLEMENTED;
+		return STATUS_NOT_IMPLEMENTED;
 	}
 }

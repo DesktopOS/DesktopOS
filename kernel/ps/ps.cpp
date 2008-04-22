@@ -9,7 +9,6 @@
 
 #include <kernel.h>
 using namespace Kernel;
-using namespace Kernel::Ps;
 
 unsigned psNextHandle;
 extern bool psHasFirstTaskRun;
@@ -35,7 +34,7 @@ bool ObjectHandle::operator==(const unsigned& rhs)
 
 void Kernel::PsCrash(Process* ps, const char* message, unsigned param)
 {
-	Device* console = (Device*)Ob::Open("/System/Devices/Console");
+	Device* console = (Device*)Open("/System/Devices/Console");
 	console->Control(CONSOLE_SET_COLOR, BrightWhite);
 	console->Control(CONSOLE_SET_BACKGROUND_COLOR, Red);
 	console->Write("\n****************************************\n");
@@ -57,74 +56,74 @@ void Kernel::PsCrash(Process* ps, const char* message, unsigned param)
 	ps->Terminate();
 }
 
-unsigned Ps::GetAbsoluteThreadPriority(unsigned handle)
+unsigned Kernel::GetAbsoluteThreadPriority(unsigned handle)
 {
 	Thread* t;
-	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
 		return t->GetAbsolutePriority();
 	return 0;
 }
 
-bool Ps::GetEventStatus(unsigned handle)
+bool Kernel::GetEventStatus(unsigned handle)
 {
 	Event* e;
-	if ((e = (Event*)Ob::GetObjectFromHandle(handle)) && e->type == EVENT)
+	if ((e = (Event*)GetObjectFromHandle(handle)) && e->type == EVENT)
 		return e->GetStatus();
 	return false;
 }
 
-unsigned Ps::GetMemoryUsage(unsigned handle)
+unsigned Kernel::GetMemoryUsage(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 		return p->GetMemoryUsage();
 	return 0;
 }
 
-unsigned Ps::GetThreadPriority(unsigned handle)
+unsigned Kernel::GetThreadPriority(unsigned handle)
 {
 	Thread* t;
-	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
 		return t->GetPriority();
 	return 0;
 }
 
-unsigned Ps::GetThreadProcessingTime(unsigned handle)
+unsigned Kernel::GetThreadProcessingTime(unsigned handle)
 {
 	Thread* t;
-	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
 		return t->GetProcessingTime();
 	return 0;
 }
 
-unsigned Ps::GetPriority(unsigned handle)
+unsigned Kernel::GetPriority(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 		return p->GetPriority();
 	return 0;
 }
 
-unsigned Ps::GetProcessingTime(unsigned handle)
+unsigned Kernel::GetProcessingTime(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 		return p->GetProcessingTime();
 	return 0;
 }
 
-Status Ps::TerminateProcess(unsigned handle)
+Status Kernel::TerminateProcess(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 		return p->Terminate();
 	return INVALID_HANDLE;
 }
 
-int Ps::GetArguments(unsigned handle, char* args[])
+int Kernel::GetArguments(unsigned handle, char* args[])
 {
 	Process* p;
-	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 	{
 		char** arg = 0;
 		int num = p->GetArguments(arg);
@@ -145,14 +144,14 @@ int Ps::GetArguments(unsigned handle, char* args[])
 	return INVALID_HANDLE;
 }
 
-unsigned Ps::GetCurrentProcessHandle()
+unsigned Kernel::GetCurrentProcessHandle()
 {
 	ObjectHandle* h = new ObjectHandle(GetCurrentProcess());
 	GetCurrentProcess()->handles.push_front(h);
 	return h->handle;
 }
 
-Status Ps::GetError()
+Status Kernel::GetError()
 {
 	if (psHasFirstTaskRun)
 		return GetCurrentThread()->error;
@@ -160,30 +159,30 @@ Status Ps::GetError()
 		return STATUS_OK;
 }
 
-void Ps::GetProcessName(unsigned handle, char* name)
+void Kernel::GetProcessName(unsigned handle, char* name)
 {
 	Process* p;
-	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 	{
 		p->GetProcessName(name);
 		return;
 	}
 }
 
-void Ps::GetWorkingDirectory(unsigned handle, char* name)
+void Kernel::GetWorkingDirectory(unsigned handle, char* name)
 {
 	Process* p;
-	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 	{
 		p->GetWorkingDirectory(name);
 		return;
 	}
 }
 
-unsigned Ps::GetParentProcess(unsigned handle)
+unsigned Kernel::GetParentProcess(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 	{
 		ObjectHandle* h = new ObjectHandle(p->GetParentProcess());
 		GetCurrentProcess()->handles.push_front(h);
@@ -192,50 +191,50 @@ unsigned Ps::GetParentProcess(unsigned handle)
 	return 0;
 }
 
-void Ps::PulseEvent(unsigned handle)
+void Kernel::PulseEvent(unsigned handle)
 {
 	Event* e;
-	if ((e = (Event*)Ob::GetObjectFromHandle(handle)) && e->type == EVENT)
+	if ((e = (Event*)GetObjectFromHandle(handle)) && e->type == EVENT)
 		e->Pulse();
 }
 
-void Ps::ResumeThread(unsigned handle)
+void Kernel::ResumeThread(unsigned handle)
 {
 	Thread* t;
-	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
 		t->Resume();
 }
 
-void Ps::SetError(Status status)
+void Kernel::SetError(Status status)
 {
 	if (psHasFirstTaskRun)
 		GetCurrentThread()->error = status;
 }
 
-void Ps::SetEventStatus(unsigned handle, bool status)
+void Kernel::SetEventStatus(unsigned handle, bool status)
 {
 	Event* e;
-	if ((e = (Event*)Ob::GetObjectFromHandle(handle)) && e->type == EVENT)
+	if ((e = (Event*)GetObjectFromHandle(handle)) && e->type == EVENT)
 		e->SetStatus(status);
 }
 
-void Ps::SetThreadPriority(unsigned handle, ThreadPriority priority)
+void Kernel::SetThreadPriority(unsigned handle, ThreadPriority priority)
 {
 	Thread* t;
-	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
 		t->SetPriority(priority);
 }
 
-void Ps::SetPriority(unsigned handle, Priority priority)
+void Kernel::SetPriority(unsigned handle, Priority priority)
 {
 	Process* p;
-	if ((p = (Process*)Ob::GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 		p->SetPriority(priority);
 }
 
-void Ps::SuspendThread(unsigned handle)
+void Kernel::SuspendThread(unsigned handle)
 {
 	Thread* t;
-	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
 		t->Suspend();
 }

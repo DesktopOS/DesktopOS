@@ -25,7 +25,7 @@ Mapping::Mapping(const char* name, Object* file, unsigned size, Flags flags)
 void* Mapping::Map(void* base, Process* process)
 {
 	if (!process)
-		process = Ps::GetCurrentProcess();
+		process = GetCurrentProcess();
 	if (this->base)
 	{
 		void* newbase = MmAllocateVirtualUserMemory(size, flags | SHARED, base, this, process);
@@ -48,10 +48,10 @@ void* Mapping::Map(void* base, Process* process)
 
 void* Kernel::MmMapByHandle(unsigned handle, void* base, unsigned process)
 {
-	Mapping* m = (Mapping*)Ob::GetObjectFromHandle(handle);
+	Mapping* m = (Mapping*)GetObjectFromHandle(handle);
 	if (!m || m->type != MAPPING)
 		return 0;
-	Process* p = (Process*)Ob::GetObjectFromHandle(process);
+	Process* p = (Process*)GetObjectFromHandle(process);
 	if (!p || p->type != PROCESS)
 		p = 0;
 	return m->Map(base, p);

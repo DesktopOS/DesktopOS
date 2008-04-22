@@ -46,7 +46,7 @@ namespace Kernel
 		unsigned GetAttributeSize(char* name);
 		unsigned GetID();
 		unsigned GetName(char* name);
-		virtual Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, fileoffset length = -1, fileoffset start = 0);
+		virtual fileoffset Query(void* object, QueryType type=QUERY_OPEN, void* buffer = 0, fileoffset length = -1, fileoffset start = 0);
 		virtual fileoffset Read(char* buffer, fileoffset length, fileoffset start = 0);
 		void SetAttribute(const char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(const char* name);
@@ -84,7 +84,8 @@ namespace Kernel
 		fileoffset Seek(fileoffset position, int mode);
 		Status Wait();
 		fileoffset Write(const char* buffer, fileoffset length=-1);
-		
+	
+	private:
 		int mode;
 		Object* object;
 		fileoffset position;
@@ -126,7 +127,7 @@ namespace Kernel
 	unsigned ObGetNameByHandle(unsigned handle, char* buffer);
 	Status ObMount(Object* image, const char* directory, const char* filesystem);
 	Status ObMountByHandle(unsigned imageHandle, const char* directory, const char* filesystem);
-	Status ObReadByHandle(unsigned handle, char* buffer, fileoffset length, fileoffset start);
+	fileoffset ObReadByHandle(unsigned handle, char* buffer, fileoffset length, fileoffset start);
 	bool ObRemoveThreadWaitForObject(Object* obj, int maxToRemove = -1);
 	Status ObSetNameByHandle(unsigned handle, const char* buffer);
 	int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
@@ -143,8 +144,8 @@ namespace Kernel
 	Object* GetObjectFromHandle(unsigned handle);
 	int GetSize(unsigned handle);
 	void Initialize();
-	File* Open(const char* name, int mode, int flags = 0);
-	Object* OpenReference(const char* name, int flags = 0);
+	Object* Open(const char* name, int flags = 0);
+	File* OpenFile(const char* name, int mode, int flags = 0);
 	unsigned OpenHandle(char*, int* type, int flags = 0);
 	Object* ParsePath(char* name, char* buffer, bool query = false);
 	void Reset(unsigned handle);
@@ -152,7 +153,7 @@ namespace Kernel
 	Object* Search(const char* name, Object* dir = 0);
 	void SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 	Status Wait(unsigned);
-	Status Write(unsigned handle, const char* text, fileoffset start, fileoffset length);
+	fileoffset Write(unsigned handle, const char* text, fileoffset start, fileoffset length);
 }
 
 #endif

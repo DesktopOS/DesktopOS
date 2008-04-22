@@ -29,7 +29,7 @@ Device *ideChannel1, *ideChannel2;
 
 void AsciiCopy(char* dest, const unsigned short* src, int size);
 Status AtapiEject(Device* device, unsigned drive);
-Status AtapiRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector);
+Status AtapiRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector, fileoffset* lengthOut);
 void CheckBusy(Device* device);
 void GenericInterrupt(Device* device);
 Status Identify(Device* device, DriveInformation* driveInfo, unsigned drive);
@@ -43,7 +43,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 {
 	Device* ide1 = new Device("/System/Devices/Layered/Primary IDE", driver);
 	if (!ide1)
-		return Ps::GetError();
+		return GetError();
 	IdeInfo* info = new IdeInfo;
 	ide1->extra = info;
 	ideChannel1 = ide1;
@@ -54,7 +54,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 
 	Device* ide2 = new Device("/System/Devices/Layered/Secondary IDE", driver);
 	if (!ide2)
-		return Ps::GetError();
+		return GetError();
 	info = new IdeInfo;
 	ide2->extra = info;
 	ideChannel2 = ide2;
@@ -65,14 +65,14 @@ DriverExport Status InitializeDriver(Driver* driver)
 	return STATUS_OK;
 }
 
-DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+DriverExport int Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
 	switch (code)
 	{
 	case ATAPI_EJECT:
 		return AtapiEject(ioreq->device, param1);
 	case ATAPI_READ:
-		return AtapiRead(ioreq->device, param1, (char*)param2, param3, param4);
+		return AtapiRead(ioreq->device, param1, (char*)param2, param3, param4, (fileoffset*)param5);
 	case IDE_IDENTIFY:
 		return Identify(ioreq->device, (DriveInformation*)param1, param2);
 	case IDE_READ:
@@ -131,7 +131,7 @@ Status AtapiEject(Device* device, unsigned drive)
 	return STATUS_OK;
 }
 
-Status AtapiRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector)
+Status AtapiRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector, fileoffset* lengthOut)
 {
 	IdePacket(device, drive);
 	bool intr = IoGetInterruptStatus();
@@ -166,6 +166,7 @@ Status AtapiRead(Device* device, unsigned drive, char* buffer, int number, unsig
 
 	IoSetInterruptStatus(intr);
 	info->lock->Release();
+	*lengthOut = number * 1024;
 	return STATUS_OK;
 }
 

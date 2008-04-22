@@ -21,13 +21,13 @@ struct PartInfo
 
 DriverExport Status InitializeDriver(Driver* driver)
 {
-	Device* hdd = (Device*)Ob::Open("/System/Devices/Hard Disk");
+	Device* hdd = (Device*)Open("/System/Devices/Hard Disk");
 	if (!hdd)
 	{
 		new Driver("/Boot Disk/Desktop/Drivers/DiskDrive", DONT_OPEN);
-		hdd = (Device*)Ob::Open("/System/Devices/Hard Disk");
+		hdd = (Device*)Open("/System/Devices/Hard Disk");
 		if (!hdd)
-			return Ps::GetError();
+			return GetError();
 	}
 
 	PartInfo* info;
@@ -45,7 +45,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 			partName[36] = partNum;
 			part = new Device(partName, driver);
 			if (!part)
-				return Ps::GetError();
+				return GetError();
 			info = new PartInfo;
 			part->extra = info;
 
@@ -68,15 +68,14 @@ DriverExport Status InitializeDriver(Driver* driver)
 	return STATUS_OK;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start)
+DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, unsigned flags, fileoffset start)
 {
 	PartInfo* info = (PartInfo*)(ioreq->device->extra);
-	IoReadNextDevice(ioreq, buffer, length, start);
-	info->hdd->Read(buffer, length, start + info->start * 512);
-	return STATUS_OK;
+	RETURN_FAILURE(IoReadNextDevice(ioreq, buffer, length, start));
+	return info->hdd->Read(buffer, length, start + info->start * 512);
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 	PartInfo* info = (PartInfo*)(ioreq->device->extra);
 	return IoWriteNextDevice(ioreq, buffer, length, start + info->start * 512);

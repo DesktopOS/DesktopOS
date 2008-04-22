@@ -9,7 +9,6 @@
 
 #include <kernel.h>
 using namespace Kernel;
-using namespace Kernel::Ps;
 
 extern unsigned char* psKernel;
 extern unsigned char* psKernelSymtab;
@@ -47,7 +46,7 @@ void Kernel::SystemInit()
 	for (unsigned i=1; i<keMultiboot->mods_count; i++, mod++)
 		new Driver(mod->name + 0xc0000000, DONT_OPEN, mod->start + 0xc0000000, mod->end - mod->start);
 
-	Device* console = (Device*)Ob::Open("/System/Devices/Console");
+	Device* console = (Device*)Open("/System/Devices/Console");
 	console->Write("Desktop Operating System\n");
 	console->Write("Copyright (C) 2003-2008 Andrew Harper\n");
 	console->Write("Version 1.0 Alpha\n\n");
@@ -55,11 +54,11 @@ void Kernel::SystemInit()
 
 	Device* bootDisk = 0;
 	if ((keMultiboot->boot_device & 0xFF000000) == 0x80000000)
-		bootDisk = (Device*)Ob::Open("/System/Devices/Hard Disk/Partition 1");
+		bootDisk = (Device*)Open("/System/Devices/Hard Disk/Partition 1");
 	else if ((keMultiboot->boot_device & 0xFF000000) > 0x80000000)
-		bootDisk = (Device*)Ob::Open("/System/Devices/CD-ROM");
+		bootDisk = (Device*)Open("/System/Devices/CD-ROM");
 	else
-		bootDisk = (Device*)Ob::Open("/System/Devices/Floppy");
+		bootDisk = (Device*)Open("/System/Devices/Floppy");
 
 	if (!bootDisk)
 		Panic("Could not open boot drive", keMultiboot->boot_device);
@@ -77,9 +76,9 @@ void Kernel::SystemInit()
 	
 #ifdef KDEBUGDISABLED
 	new Driver("/Boot Disk/Desktop/Drivers/ConsoleLog");
-	if (Ps::GetError() == STATUS_OK)
+	if (GetError() == STATUS_OK)
 	{
-		Device* log = (Device*)Ob::Open("/System/Devices/Layered/ConsoleLog");
+		Device* log = (Device*)Open("/System/Devices/Layered/ConsoleLog");
 		console->Attach(log);
 		console->Write("\nDebugging enabled, using COM1\n");
 	}
@@ -88,13 +87,13 @@ void Kernel::SystemInit()
 	if ((keMultiboot->boot_device & 0xFF000000) == 0)
 	{
 		new Driver("/Boot Disk/Desktop/Drivers/Cache");
-		if (Ps::GetError() != STATUS_OK)
+		if (GetError() != STATUS_OK)
 		{
 			console->Write("\nError loading Cache driver (/Boot Disk/Desktop/Drivers/Cache)\n");
 		}
 		else
 		{
-			Device* cache = (Device*)Ob::Open("/System/Devices/Layered/Cache");
+			Device* cache = (Device*)Open("/System/Devices/Layered/Cache");
 			bootDisk->Attach(cache);
 		}
 	}
@@ -102,7 +101,7 @@ void Kernel::SystemInit()
 	console->Write(".");
 
 	new Process("/Boot Disk/Desktop/System/System Loader", WAIT);
-	if (Ps::GetError() != STATUS_OK)
+	if (GetError() != STATUS_OK)
 		console->Write("\n\nCould not load 'System Loader'. System halted.");
 }
 

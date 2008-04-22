@@ -26,7 +26,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 {
 	Device* dev = new Device(directory, driver);
 	if (!dev)
-		return Ps::GetError();
+		return GetError();
 	dev->query = dev;
 	dev->canHaveChildren = true;
 	CdfsInfo* info = new CdfsInfo;
@@ -35,7 +35,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	
 	char* pvd = new char[2048];
 	unsigned long* lpvd = (unsigned long*)pvd;
-	RETURN_FAILURE(image->Read(pvd, 2048, 0x8000));
+	RETURN_FAILURE_STATUS((Status)image->Read(pvd, 2048, 0x8000));
 	if (pvd[1] != 'C' || pvd[2] != 'D' || pvd[3] != '0' || pvd[4] != '0' || pvd[5] != '1')
 		return INVALID_FILESYSTEM;
 
@@ -50,19 +50,21 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	return STATUS_OK;
 }
 
-DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void* buffer, fileoffset length, fileoffset start)
 {
 	Device* device = ioreq->device;
 	CdfsInfo* info = (CdfsInfo*)(ioreq->device->extra);
 
 	if (type == QUERY_READ)
 	{
-		if (((Object*)path)->canHaveChildren)
-		{
-			if (length != 0)
-				buffer[0] = 0;
-			return 0;
+		if (!buffer) {
+			return STATUS_INVALID_PARAMETER;
 		}
+		
+		if (((Object*)path)->canHaveChildren) {
+			return STATUS_NOT_IMPLEMENTED;
+		}
+		
 		int sector;
 		((Object*)path)->GetAttribute("$CLUSTER", &sector, 0);
 		unsigned size = ((Object*)path)->GetSize();
@@ -74,15 +76,18 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		}
 		
 		int n=0;
-		if (length == -1)
-			length = ((Object*)path)->GetSize();
-		for (unsigned i=start; i<(start+length); i++)
-			buffer[n++] = tempbuf[i];
+		char* buf = (char*)buffer;
+		for (fileoffset i=start; i<(start+length); i++)
+			buf[n++] = tempbuf[i];
 		delete[] tempbuf;
-		return 0;
+		return length;
 	}
 	else if (type == QUERY_GET_NEXT_CHILD)
 	{
+		if (!buffer) {
+			return STATUS_INVALID_PARAMETER;
+		}
+		
 		char* buf = new char[info->blockSize];
 		unsigned currentSector, currentLength;
 		((Object*)path)->GetAttribute("$CLUSTER", &currentSector, 0);
@@ -121,7 +126,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 								file->SetAttribute("$LENGTH", (void*)*(unsigned long*)(buf + x + 10), INTEGER);
 							delete[] name;
 							delete[] buf;
-							return file;
+							*(Object**)buffer = file;
+							return STATUS_OK;
 						}
 						idx++;
 					}
@@ -133,10 +139,14 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 			currentSector++;
 		}
 		delete[] buf;
-		return 0;
+		return STATUS_END_OF_FILE;
 	}
 	else if (type == QUERY_OPEN)
 	{
+		if (!buffer) {
+			return STATUS_INVALID_PARAMETER;
+		}
+				
 		char* buf = new char[info->blockSize];
 		char* temp = new char[262];
 		char* pth = new char[262];
@@ -185,7 +195,7 @@ outOfLoop:
 				delete[] pth;
 				delete[] name;
 				delete[] nameUpper;
-				return 0;
+				return STATUS_NOT_FOUND;
 			}
 			else
 				temp[t++] = ch;
@@ -225,7 +235,8 @@ outOfLoop:
 						delete[] pth;
 						delete[] name;
 						delete[] nameUpper;
-						return file;
+						*(Object**)buffer = file;
+						return STATUS_OK;
 					}
 					x += (buf[x] & 0xFF);
 				}
@@ -239,9 +250,9 @@ outOfLoop:
 		delete[] pth;
 		delete[] name;
 		delete[] nameUpper;
-		return 0;
+		return STATUS_NOT_FOUND;
 	}
-	return 0;
+	return STATUS_NOT_IMPLEMENTED;
 }
 
 void StripIsoVersion(char* name)

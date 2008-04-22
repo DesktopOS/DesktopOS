@@ -10,7 +10,6 @@
 #include <ps.h>
 #include <io.h>
 using namespace Kernel;
-using namespace Kernel::Ps;
 
 Timer::Timer(const char* name, unsigned time, bool wait)
 : Object(name)
@@ -44,7 +43,7 @@ void Timer::DecrementTimeRemaining()
 unsigned Timer::GetTimeRemainingFromHandle(unsigned handle)
 {
 	Timer* t;
-	if ((t = (Timer*)Ob::GetObjectFromHandle(handle)) && t->type == TIMER)
+	if ((t = (Timer*)GetObjectFromHandle(handle)) && t->type == TIMER)
 		return t->GetTimeRemaining();
 	return 0;
 }
@@ -54,7 +53,7 @@ unsigned Timer::GetTimeRemaining()
 	return time * 10;
 }
 
-void Kernel::Ps::Sleep(unsigned time)
+void Kernel::Sleep(unsigned time)
 {
 	char name[64];
 	char buf[32];
@@ -63,7 +62,7 @@ void Kernel::Ps::Sleep(unsigned time)
 	Runtime::ToString(GetCurrentThread()->GetID(), buf);
 	RtlConcatenateString(name, buf, 64);
 
-	if (!(timer = (Timer*)Ob::Open(name)))
+	if (!(timer = (Timer*)Open(name)))
 		timer = new Timer(name, time, false);
 	else
 		timer->SetTime(time);

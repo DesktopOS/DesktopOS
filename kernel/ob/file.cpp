@@ -77,7 +77,7 @@ Status File::Wait()
 	return object->Wait();
 }
 
-fileoffset Write(const char* buffer, fileoffset length=-1)
+fileoffset File::Write(const char* buffer, fileoffset length)
 {
 	if (!(mode & FILE_WRITE)) {
 		return STATUS_ACCESS_DENIED;

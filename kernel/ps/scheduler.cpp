@@ -12,7 +12,6 @@
 #include <list>
 using namespace Kernel;
 using namespace std;
-using namespace Kernel::Ps;
 
 int psNumTasks, psNextId, psQuantum;
 bool psHasFirstTaskRun;
@@ -26,7 +25,7 @@ extern unsigned keUptime;
 
 unsigned TimerHandler(unsigned stack)
 {
-	static TreeIterator* timers = new TreeIterator(Ob::Open("/System/Timers"));
+	static TreeIterator* timers = new TreeIterator(Open("/System/Timers"));
 	Timer* timer;
 	
 	if (psHasFirstTaskRun)
@@ -76,7 +75,7 @@ unsigned ScheduleThread(unsigned stack)
 	return 0;
 }
 
-void Ps::InitializeScheduler()
+void Kernel::InitializeScheduler()
 {
 	psHasFirstTaskRun = false;
 	psQuantum = 1;
@@ -91,13 +90,13 @@ void Ps::InitializeScheduler()
 	keUptime = 0;
 }
 
-void Ps::StartKernelThread()
+void Kernel::StartKernelThread()
 {
 	psCurrentThread->start();
 	EndThread();
 }
 
-void Ps::StartUserThread()
+void Kernel::StartUserThread()
 {
 	if (!psCurrentProcess->elfInfo && (PsLoadLibrary("", PROGRAM) == INVALID_IMAGE))
 		EndThread();
@@ -125,28 +124,28 @@ void Ps::StartUserThread()
 							: :"r"(psCurrentThread->userAddress ? psCurrentThread->stack-8 : psCurrentThread->stack),"r"(psCurrentThread->start));
 }
 
-int Ps::EndThread()
+int Kernel::EndThread()
 {
 	psCurrentThread->Terminate();
 	return 0;
 }
 
-Thread* Ps::GetCurrentThread()
+Thread* Kernel::GetCurrentThread()
 {
 	return psCurrentThread;
 }
 
-Process* Ps::GetCurrentProcess()
+Process* Kernel::GetCurrentProcess()
 {
 	return psCurrentProcess;
 }
 
-unsigned Ps::GetThreadCount()
+unsigned Kernel::GetThreadCount()
 {
 	return psNumTasks;
 }
 
-void Ps::Yield()
+void Kernel::Yield()
 {
 	psQuantum = 2;
 	__asm__ __volatile__ ("int $81");
@@ -154,16 +153,16 @@ void Ps::Yield()
 
 void Kernel::PsAddThreadWaitForObject(Object* obj)
 {
-	Thread* thread = Ps::GetCurrentThread();
-	thread->state = Ps::THREAD_WAIT;
+	Thread* thread = GetCurrentThread();
+	thread->state = THREAD_WAIT;
 	thread->objectWaits.push_back(obj);
 	psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);
-	Ps::Yield();
+	Yield();
 }
 
 bool Kernel::ObRemoveThreadWaitForObject(Object* obj, int maxToRemove)
 {
-	TreeIterator processes(Ob::Open("/System/Processes"));
+	TreeIterator processes(Open("/System/Processes"));
 	TreeIterator threads(0);
 	Process* p;
 	Thread* t;
@@ -205,7 +204,7 @@ bool Kernel::ObRemoveThreadWaitForObject(Object* obj, int maxToRemove)
 
 int Kernel::ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll, int timeout)
 {
-	Thread* thread = Ps::GetCurrentThread();
+	Thread* thread = GetCurrentThread();
 	if (timeout == 0)
 	{
 		for (int i=0; i<num; i++)
@@ -238,7 +237,7 @@ int Kernel::ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll, int 
 		Runtime::ToString(thread->GetID(), buf);
 		RtlConcatenateString(name, buf, 64);
 
-		if (!(timer = (Timer*)Ob::Open(name)))
+		if (!(timer = (Timer*)Open(name)))
 			timer = new Timer(name, timeout, false);
 		else
 			timer->SetTime(timeout);
@@ -246,9 +245,9 @@ int Kernel::ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll, int 
 		thread->timeout = timer;
 	}
 
-	thread->state = Ps::THREAD_WAIT;
+	thread->state = THREAD_WAIT;
 	psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);
-	Ps::Yield();
+	Yield();
 	thread->waitAll = true;
 	thread->timeout = 0;
 	if (timeout != -1 && thread->waited == timer)

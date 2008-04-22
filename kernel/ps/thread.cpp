@@ -12,13 +12,12 @@
 #include <list>
 using namespace Kernel;
 using namespace std;
-using namespace Kernel::Ps;
 
 extern Queue* psRunQueue[32];
 extern bool psHasFirstTaskRun;
 extern unsigned obNextId;
 
-Thread::Thread(void (*address)(), Process* ps, int flags, Ps::ThreadPriority priority, void (*userAddress)())
+Thread::Thread(void (*address)(), Process* ps, int flags, ThreadPriority priority, void (*userAddress)())
 : Object(0, NOT_PERSISTENT | flags)
 {
 	DbgPrintf("Creating thread starting at 0x%X, owner '%s'", (unsigned)address, ps->name);
@@ -44,7 +43,7 @@ Thread::Thread(void (*address)(), Process* ps, int flags, Ps::ThreadPriority pri
 	Status create = Create();
 	if (create != STATUS_OK)
 	{
-		Ps::SetError(create);
+		SetError(create);
 		delete this;
 		return;
 	}
@@ -55,9 +54,9 @@ Thread::Thread(void (*address)(), Process* ps, int flags, Ps::ThreadPriority pri
 	state = SLEEP;
 	void (*StartThread)();
 	if (((Process*)parent)->IsSystem())
-		StartThread = Ps::StartKernelThread;
+		StartThread = StartKernelThread;
 	else
-		StartThread = Ps::StartUserThread;
+		StartThread = StartUserThread;
 	__asm__ __volatile__ ("mov %%esp, %%eax\n"
 						  "mov %%ebp, %%ebx\n"
 						"mov %1, %%esp\n"
@@ -74,7 +73,7 @@ Thread::Thread(void (*address)(), Process* ps, int flags, Ps::ThreadPriority pri
 						"mov %%eax, %%esp\n"
 						"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(StartThread) :"eax","ebx");
 	psRunQueue[GetAbsolutePriority()]->Enqueue(this);
-	Ps::SetError(STATUS_OK);
+	SetError(STATUS_OK);
 
 	if (flags & WAIT)
 	{
@@ -156,10 +155,10 @@ void Thread::Terminate()
 	ObRemoveThreadWaitForObject(this);
 	state = TERMINATE;
 	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
-	if (Ps::GetCurrentThread() == this)
+	if (GetCurrentThread() == this)
 	{
 		Close();
-		Ps::Yield();
+		Yield();
 	}
 	else
 	{
@@ -167,14 +166,14 @@ void Thread::Terminate()
 	}
 }
 
-void Ps::TerminateThread(unsigned handle)
+void Kernel::TerminateThread(unsigned handle)
 {
 	Thread* t;
-	if ((t = (Thread*)Ob::GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
 		t->Terminate();
 }
 
-unsigned Ps::GetCurrentThreadHandle()
+unsigned Kernel::GetCurrentThreadHandle()
 {
 	ObjectHandle* h = new ObjectHandle(GetCurrentThread());
 	GetCurrentProcess()->handles.push_front(h);

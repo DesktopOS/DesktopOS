@@ -50,7 +50,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	driver = drv;
 	Device* flp = new Device("/System/Devices/Floppy", driver);
 	if (!flp)
-		return Ps::GetError();
+		return GetError();
 	flp->extra = new FloppyInfo;
 	info = (FloppyInfo*)(flp->extra);
 
@@ -74,7 +74,7 @@ void FloppyTimer()
 {
 	while (true)
 	{
-		Ps::Sleep(55);
+		Sleep(55);
 		info->lock->Wait();
 		if (info->tmout)
 			--(info->tmout);
@@ -179,7 +179,7 @@ bool Seek(int track)
 	Send(track);
 	if (!Wait(true))
 		return false;
-	Ps::Sleep(15);
+	Sleep(15);
 	MotorOff();
 	   
 	if ((info->sr0 != 0x20) || (info->fdc_track != track))
@@ -194,7 +194,7 @@ void MotorOn()
 	{
 		info->mtick = -1;
 		IoWritePort(0x3f2, 0x1c);
-		Ps::Sleep(500);
+		Sleep(500);
 		info->motor = true;
 	}
 }
@@ -214,10 +214,10 @@ void Recalibrate()
 	MotorOff();
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
 	if (length % 512)
-		return OUT_OF_RANGE;
+		return STATUS_INVALID_PARAMETER;
 	IoReadNextDevice(ioreq, buffer, length, start);
 
 	int i = start / 512;
@@ -226,17 +226,17 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 	{
 		if (!ReadWrite(i++, buffer + bufoffset, true))
 		{
-			return READ_ERROR;
+			return STATUS_READ_ERROR;
 		}
 		bufoffset += 512;
 	}
-	return STATUS_OK;
+	return length;
 }
 
-DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
 	if (length % 512)
-		return OUT_OF_RANGE;
+		return STATUS_INVALID_PARAMETER;
 	IoWriteNextDevice(ioreq, buffer, length, start);
 
 	int i = start / 512;
@@ -245,11 +245,11 @@ DriverExport Status Write(IoRequest* ioreq, const char* buffer, fileoffset lengt
 	{
 		if (!ReadWrite(i++, const_cast<char*>(buffer) + bufoffset, false))
 		{
-			return WRITE_ERROR;
+			return STATUS_WRITE_ERROR;
 		}
 		bufoffset += 512;
 	}
-	return STATUS_OK;
+	return length;
 }
 
 bool ReadWrite(int block, char* buffer, bool read)

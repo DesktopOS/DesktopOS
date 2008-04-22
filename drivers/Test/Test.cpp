@@ -14,7 +14,7 @@ using namespace Kernel;
 DriverExport Status InitializeDriver(Driver* driver)
 {
 	void* array[128];
-	Object* con = Ob::Open("/System/Devices/Console");
+	Object* con = Open("/System/Devices/Console");
 	
 	con->Write("Physical memory test... ");
 	for (int a=0; a < 20; a++)

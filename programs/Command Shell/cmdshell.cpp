@@ -30,7 +30,7 @@ int main()
 		if (buf[0] == 'c' && buf[1] == 'd' && buf[2] == ' ')
 		{
 			Status err = ChangeDirectory(buf+3);
-			if (err == NOT_FOUND)
+			if (err == STATUS_NOT_FOUND)
 				c->Write("The specified directory could not be found.\n\n");
 			if (err == NOT_A_DIRECTORY)
 				c->Write("Not a directory\n\n");

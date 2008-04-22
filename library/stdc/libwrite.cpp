@@ -18,7 +18,7 @@ extern "C" int _write_r(struct _reent *rptr, int file, char *ptr, int len)
 		rptr->_errno = EBADF;
 		return -1;
 	}
-	else if (ret == Desktop::NOT_IMPLEMENTED) {
+	else if (ret == Desktop::STATUS_NOT_IMPLEMENTED) {
 		rptr->_errno = ENXIO;
 		return -1;
 	}

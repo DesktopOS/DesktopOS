@@ -12,7 +12,6 @@
 #include <list>
 using namespace Kernel;
 using namespace std;
-using namespace Kernel::Ob;
 
 extern Queue* psRunQueue[32];
 extern unsigned obNextId;
@@ -52,12 +51,12 @@ Object::Object(const char* path, int flags)
 	{
 		RtlCopyString(name, path, 1024);
 		Status create = Create();
-		Ps::SetError(create);
+		SetError(create);
 		if (create != STATUS_OK)
 			delete this;
 	}
 	else
-		Ps::SetError(STATUS_OK);
+		SetError(STATUS_OK);
 }
 
 Object::~Object()
@@ -110,7 +109,7 @@ Status Object::Create()
 			}
 		}
 	}
-	return NOT_FOUND;
+	return STATUS_NOT_FOUND;
 }
 
 Status Object::Delete()
@@ -177,15 +176,13 @@ unsigned Object::GetAttributeSize(char* name)
 	return (*itr)->size;
 }
 
-Status Object::Read(char* buffer, fileoffset length, fileoffset start)
+fileoffset Object::Read(char* buffer, fileoffset length, fileoffset start)
 {
-	if (query)
-	{
-		Object* ret = query->Query(this, QUERY_READ, buffer, length, start);
-		return (Status)(int)ret;
+	if (query) {
+		return (fileoffset)query->Query(this, QUERY_READ, buffer, length, start);
+	} else {
+		return STATUS_NOT_IMPLEMENTED;
 	}
-	else
-		return NOT_IMPLEMENTED;
 }
 
 void Object::SetAttribute(const char* name, void* buffer, AttributeType type, unsigned size)
@@ -222,9 +219,9 @@ Status Object::SetName(const char* path)
 	return STATUS_OK;
 }
 
-Object* Object::Query(void* path, QueryType type, char* buffer, fileoffset length, fileoffset start)
+fileoffset Object::Query(void* path, QueryType type, void* buffer, fileoffset length, fileoffset start)
 {
-	return 0;
+	return STATUS_NOT_IMPLEMENTED;
 }
 
 Status Object::Wait()
@@ -237,13 +234,12 @@ Status Object::Wait()
 	return STATUS_OK;
 }
 
-Status Object::Write(const char* buffer, fileoffset length, fileoffset start)
+fileoffset Object::Write(const char* buffer, fileoffset length, fileoffset start)
 {
-	if (query)
-	{
-		query->Query(this, QUERY_WRITE, const_cast<char*>(buffer), length, start);
-		return STATUS_OK;
+	if (query) {
+		return (fileoffset)query->Query(this, QUERY_WRITE, const_cast<char*>(buffer), length, start);
 	}
-	else
-		return NOT_IMPLEMENTED;
+	else {
+		return STATUS_NOT_IMPLEMENTED;
+	}
 }

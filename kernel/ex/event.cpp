@@ -9,7 +9,6 @@
 
 #include <kernel.h>
 using namespace Kernel;
-using namespace Kernel::Ps;
 
 Event::Event(const char* path, bool wait, bool status)
 : Object(path)

@@ -12,7 +12,7 @@
 extern "C" int _unlink_r(struct _reent *rptr, char *name)
 {
 	Desktop::Status ret = Desktop::Delete(name);
-	if (ret == Desktop::NOT_FOUND) {
+	if (ret == Desktop::STATUS_NOT_FOUND) {
 		rptr->_errno = ENOENT;
 		return -1;
 	}

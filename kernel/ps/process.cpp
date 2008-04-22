@@ -12,7 +12,6 @@
 #include <list>
 using namespace Kernel;
 using namespace std;
-using namespace Kernel::Ps;
 
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
@@ -62,7 +61,7 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 	RtlCopyString(image, path, 1024);
 	RtlCopyString(name, "/System/Processes/", 1024);
 	
-	Object* dir = Ob::Open("/System/Processes/System");
+	Object* dir = Open("/System/Processes/System");
 	if (!dir)
 	{
 		RtlConcatenateString(name, "System", 1024);
@@ -70,7 +69,7 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 		Status create = Create();
 		if (create != STATUS_OK)
 		{
-			Ps::SetError(create);
+			SetError(create);
 			delete this;
 			return;
 		}
@@ -92,14 +91,14 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 		Status create = Create();
 		if (create != STATUS_OK)
 		{
-			Ps::SetError(create);
+			SetError(create);
 			delete this;
 			return;
 		}
-		file = Ob::Open(image);
+		file = Open(image);
 		if (!file)
 		{
-			Ps::SetError(NOT_FOUND);
+			SetError(STATUS_NOT_FOUND);
 			delete this;
 			return;
 		}
@@ -118,14 +117,14 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 			pageDirectory[i] = 0;
 		for (int i=768; i<1024; i++)
 			pageDirectory[i] = systemPagedir[i];
-		handles.push_front(new ObjectHandle(Ob::Open("/System/Devices/Keyboard"), 0));
-		handles.push_front(new ObjectHandle(Ob::Open("/System/Devices/Console"), 1));
-		handles.push_front(new ObjectHandle(Ob::Open("/System/Devices/Console"), 2));
+		handles.push_front(new ObjectHandle(Open("/System/Devices/Keyboard"), 0));
+		handles.push_front(new ObjectHandle(Open("/System/Devices/Console"), 1));
+		handles.push_front(new ObjectHandle(Open("/System/Devices/Console"), 2));
 		
 		new Thread(elf->entry, this, DONT_OPEN);
 	}
 
-	if (Ps::GetError() != STATUS_OK)
+	if (GetError() != STATUS_OK)
 	{
 		delete this;
 		return;

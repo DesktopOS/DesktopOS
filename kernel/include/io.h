@@ -50,11 +50,11 @@ namespace Kernel
 	public:
 		Driver(const char* name, int flags=0, unsigned start=0, unsigned size=0);
 
-		Status (*control)(void*, int, unsigned, unsigned, unsigned, unsigned);
+		int (*control)(void*, int, int, int, int, int, int);
 		Status (*mount)(void*, void*, const char*);
-		Status (*read)(void*, char* buffer, fileoffset length, fileoffset start);
-		Object* (*query)(void*, void*, QueryType, char*, fileoffset, fileoffset);
-		Status (*write)(void*, const char* buffer, fileoffset length, fileoffset start);
+		fileoffset (*read)(void*, char* buffer, fileoffset length, fileoffset start);
+		fileoffset (*query)(void*, void*, QueryType, void*, fileoffset, fileoffset);
+		fileoffset (*write)(void*, const char* buffer, fileoffset length, fileoffset start);
 	};
 
 	class Device : public Object
@@ -62,8 +62,8 @@ namespace Kernel
 	public:
 		Device(const char* name, Driver* driver);
 		Status Attach(Device* filter, AttachPosition position = ATTACH_TOP);
-		Status Control(int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
-		Object* Query(void* object, QueryType type=QUERY_OPEN, char* buffer = 0, fileoffset length = -1, fileoffset start = 0);
+		int Control(int code, int param1 = 0, int param2 = 0, int param3 = 0, int param4 = 0, int param5 = 0);
+		fileoffset Query(void* object, QueryType type=QUERY_OPEN, void* buffer = 0, fileoffset length = -1, fileoffset start = 0);
 		fileoffset Read(char* buffer, fileoffset length, fileoffset start = 0);
 		fileoffset Write(const char* buffer, fileoffset length=-1, fileoffset start=0);
 
@@ -84,8 +84,8 @@ namespace Kernel
 	};
 
 	Status IoAttachDeviceByHandle(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
-	int IoControlNextDevice(IoRequest* ioreq, int code, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
-	Object* IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, char* buffer, fileoffset length, fileoffset start);
+	int IoControlNextDevice(IoRequest* ioreq, int code, int param1 = 0, int param2 = 0, int param3 = 0, int param4 = 0, int param5 = 0);
+	fileoffset IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, void* buffer, fileoffset length, fileoffset start);
 	fileoffset IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start);
 	fileoffset IoWriteNextDevice(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start);
 
@@ -94,7 +94,7 @@ namespace Kernel
 		extern "C"
 		{
 			void AddInterrupt(int number, void (*handler)(), Ring ring);
-			Status Control(unsigned, int, unsigned, unsigned, unsigned, unsigned);
+			int Control(unsigned, int, int, int, int, int, int);
 			void LoadInterruptTable();
 			void InitializeInterrupts();
 			void RegisterInterrupt(int number, void (*handler)());

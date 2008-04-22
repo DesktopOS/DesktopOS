@@ -91,11 +91,11 @@ Status EchoInput(bool echo);
 
 DriverExport Status InitializeDriver(Driver* driver)
 {
-	console = (Device*)Ob::Open("/System/Devices/Console");
+	console = (Device*)Open("/System/Devices/Console");
 	drv = driver;
 	dev = new Device("/System/Devices/Keyboard", drv);
 	if (!dev)
-		return Ps::GetError();
+		return GetError();
 	dev->extra = new KeyboardInfo;
 	info = (KeyboardInfo*)(dev->extra);
 
@@ -149,7 +149,7 @@ Status GetCharacter()
 	return (Status)key;
 }
 
-DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
 	IoReadNextDevice(ioreq, buffer, length, start);
 	char key;
@@ -168,7 +168,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 		if (!info->wait)
 		{
 			buffer[0] = key;
-			return STATUS_OK;
+			return 1;
 		}
 		if (key > 31 && key < 127)
 		{
@@ -181,7 +181,7 @@ DriverExport Status Read(IoRequest* ioreq, char* buffer, fileoffset length, file
 			buffer[i] = 0;
 			if (info->echo)
 				console->Write("\n");
-			return STATUS_OK;
+			return i+1;
 		}
 		if (key == 8)
 		{
@@ -373,14 +373,14 @@ Status WaitForEnter(bool wait)
 Status EchoInput(bool echo)
 {
 	if (!console)
-		return NOT_FOUND;
+		return STATUS_NOT_FOUND;
 	info->echo = echo;
 	return STATUS_OK;
 }
 
-DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+DriverExport int Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
-	IoControlNextDevice(ioreq, code, param1, param2, param3, param4);
+	IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
 	switch (code)
 	{
 	case KEYBOARD_GET_CHARACTER:
@@ -394,6 +394,6 @@ DriverExport Status Control(IoRequest* ioreq, int code, unsigned param1, unsigne
 	case KEYBOARD_WAIT_FOR_ENTER:
 		return WaitForEnter(param1);
 	default:
-		return NOT_IMPLEMENTED;
+		return STATUS_NOT_IMPLEMENTED;
 	}
 }

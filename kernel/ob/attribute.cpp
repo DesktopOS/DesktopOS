@@ -9,7 +9,6 @@
 
 #include <kernel.h>
 using namespace Kernel;
-using namespace Kernel::Ob;
 
 Attribute::Attribute(const char* name, void* data, AttributeType type, unsigned size)
 {

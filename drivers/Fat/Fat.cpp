@@ -56,12 +56,11 @@ int AllocateNextCluster(const FatInfo* info, int N);
 
 DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 {
-	if (!image)
-	{
-		return INVALID_OBJECT;
+	if (!image) {
+		return STATUS_INVALID_PARAMETER;
 	}
 	Device* dev = new Device(directory, driver);
-	Status err = Ps::GetError();
+	Status err = GetError();
 	if (err != STATUS_OK)
 		return err;
 
@@ -71,11 +70,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	dev->extra = info;
 	info->drive = image;
 	char* bpb = new char[512];
-	err = image->Read(bpb, 512);
-	if (err != STATUS_OK)
-	{
-		return err;
-	}
+	RETURN_FAILURE_STATUS((Status)image->Read(bpb, 512));
 	unsigned short* shortPtr;
 	unsigned* intPtr;
 
@@ -344,7 +339,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 	return -1;
 }
 
-DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void* buffer, fileoffset length, fileoffset start)
 {
 	Device* device = ioreq->device;
 	FatInfo* info = (FatInfo*)(ioreq->device->extra);
@@ -359,13 +354,13 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 
 	if (type == QUERY_READ)
 	{
+		if (!buffer) {
+			return STATUS_INVALID_PARAMETER;
+		}
+		
 		if (((Object*)path)->canHaveChildren)
 		{
-			return (Object*)NOT_A_FILE;
-		}
-		if (((Object*)path)->GetSize() == 0)
-		{
-			return (Object*)STATUS_OK;
+			return STATUS_NOT_IMPLEMENTED;
 		}
 
 		int clus;
@@ -384,10 +379,11 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		int n=0;
 		if (length == -1 || length > ((Object*)path)->GetSize())
 			length = ((Object*)path)->GetSize();
+		char* buf = (char*)buffer;
 		for (unsigned i=start; i<(start+length); i++)
-			buffer[n++] = tempbuf[i];
+			buf[n++] = tempbuf[i];
 		delete[] tempbuf;
-		return (Object*)STATUS_OK;
+		return length;
 	}
 	else if (type == QUERY_TRUNCATE)
 	{
@@ -402,7 +398,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		int cluster = GetFileDirectoryInfo(info, dirCluster, ((Object*)path)->name, entry);
 		DbgPrintf("QUERY_TRUNCATE cluster %d", cluster);
 		if (cluster == -1 || cluster == 0 || cluster >= eof || length >= entry->size)
-			return 0;
+			return STATUS_OK;
 
 		if (info->FatType == 12)
 		{
@@ -427,22 +423,27 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 			delete[] tempbuf;
 		}
 
-		return 0;
+		return STATUS_OK;
 	}
 	else if (type == QUERY_WRITE)
 	{
-		if (length <= 0)
-			return 0;
+		if (!buffer) {
+			return STATUS_INVALID_PARAMETER;
+		}
+		char* buf = (char*)buffer;
+		
+		if (length < -1)
+			return STATUS_INVALID_PARAMETER;
 
 		int dirCluster;
 		((Object*)path)->GetAttribute("$DIRCLUSTER", &dirCluster, 0);
 		if (!dirCluster)
-			return 0;
+			return STATUS_INVALID_OBJECT;
 
 		FileInfo* entry = new FileInfo;
 		int cluster = GetFileDirectoryInfo(info, dirCluster, ((Object*)path)->name, entry);
 		if (cluster == -1)
-			return 0;
+			return STATUS_INVALID_OBJECT;
 
 		fileoffset i = info->BPB_BytsPerSec * info->BPB_SecPerClus;
 		fileoffset secstart = -1;
@@ -462,7 +463,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 				if (!cluster)
 				{
 					delete[] tempbuf;
-					return 0;
+					return STATUS_WRITE_ERROR;
 				}
 			}
 
@@ -488,7 +489,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 				// and starting at the beginning of the sector
 				if (secstart == 0)
 				{
-					info->drive->Write(buffer + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
+					info->drive->Write(buf + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
 					bufoffset += (info->BPB_BytsPerSec * info->BPB_SecPerClus);
 					length -= info->BPB_BytsPerSec * info->BPB_SecPerClus;
 					DbgPrintf("QUERY_WRITE new length %lld", length);
@@ -496,7 +497,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 				else
 				{
 					info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
-					memcpy(tempbuf + secstart, buffer + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
+					memcpy(tempbuf + secstart, buf + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
 					bufoffset += (info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
 					DbgPrintf("QUERY_WRITE length %lld", length);
 					length -= (info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
@@ -509,7 +510,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 			else
 			{
 				info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
-				memcpy(tempbuf + secstart, buffer + bufoffset, length - secstart);
+				memcpy(tempbuf + secstart, buf + bufoffset, length - secstart);
 				bufoffset += length - secstart;
 				length = 0;
 				info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
@@ -532,10 +533,14 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		}
 
 		delete[] tempbuf;
-		return 0;
+		return origLength;
 	}
 	else if (type == QUERY_GET_NEXT_CHILD)
 	{
+		if (!buffer) {
+			return STATUS_INVALID_PARAMETER;
+		}
+		
 		int currentCluster, currentSector;
 		unsigned char* buf = new unsigned char[info->BPB_SecPerClus*512];
 		char* lfn = new char[262];
@@ -557,7 +562,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 				{
 					delete[] lfn;
 					delete[] buf;
-					return 0;
+					return STATUS_END_OF_FILE;
 				}
 				if (buf[x] == 0xE5)
 				{
@@ -615,7 +620,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 							delete[] buf;
 							delete[] lfn;
 							DbgPrintf("Returning next child directory '%s'", dir->name);
-							return dir;
+							*(Object**)buffer = dir;
+							return STATUS_OK;
 						}
 
 						unsigned h2 = (unsigned char)*(buf+x+31);
@@ -646,7 +652,8 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 						delete[] buf;
 						delete[] lfn;
 						DbgPrintf("Returning next child file '%s'", file->name);
-						return file;
+						*(Object**)buffer = file;
+						return STATUS_OK;
 					}
 
 					idx++;
@@ -657,6 +664,10 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 	}
 	else if (type == QUERY_OPEN)
 	{
+		if (!buffer) {
+			return STATUS_INVALID_PARAMETER;
+		}
+		
 		char ch;
 		int i = 0, t = 0;
 		char* temp = new char[262];
@@ -679,7 +690,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 				{
 					delete[] temp;
 					delete entry;
-					return 0;
+					return STATUS_NOT_FOUND;
 				}
 			}
 			else
@@ -692,7 +703,7 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 			DbgPrintf("QUERY_OPEN GetFileDirectoryInfo==-1");
 			delete[] temp;
 			delete entry;
-			return 0;	
+			return STATUS_NOT_FOUND;	
 		}
 		
 		Object* file = new Object(0, NOT_PERSISTENT | DIRECTORY);
@@ -710,10 +721,11 @@ DriverExport Object* Query(IoRequest* ioreq, void* path, QueryType type, char* b
 		DbgPrintf("Successfully opened '%s'", entry->name);
 		delete[] temp;
 		delete entry;
-		return file;
+		*(Object**)buffer = file;
+		return STATUS_OK;
 	}
 	
-	return 0;
+	return STATUS_NOT_IMPLEMENTED;
 }
 
 

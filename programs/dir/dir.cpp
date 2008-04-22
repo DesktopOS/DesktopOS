@@ -20,7 +20,7 @@ int main(int argc, char* argv[])
 		for (int i=1; i<argc; i++)
 		{
 			Status ret = ChangeDirectory(argv[i]);
-			if (ret == NOT_FOUND)
+			if (ret == STATUS_NOT_FOUND)
 				puts("Directory not found\n\n");
 			else if (ret == NOT_A_DIRECTORY)
 				puts("Not a directory\n\n");

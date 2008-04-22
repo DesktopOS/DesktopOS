@@ -12,24 +12,29 @@
 
 typedef int Flags;
 
-#define SUCCESS(x)	(x >= 0 ? true : false)
-#define FAILURE(x)	(x < 0 ? true : false)
+#define FAILURE(x)			((x) < 0)
+#define SUCCESS(x)			((x) >= 0)
+#define RETURN_FAILURE(x)	{int ret = (x); if (ret < 0) return ret;}
+#define MIN(x,y)			((x) < (y) ? (x) : (y))
+#define MAX(x,y)			((x) > (y) ? (x) : (y))
 
 namespace Desktop
 {
 	enum Status
 	{
+		STATUS_END_OF_DATA = 1,
 		STATUS_OK = 0,
+		STATUS_NOT_FOUND = -1,
 		WAIT_FOR_OBJECT = 2,
 		DIRECTORY_NOT_EMPTY = 3,
-		NOT_FOUND = 4,
+		STATUS_INVALID_PARAMETER = -4,
 		INVALID_IMAGE = 5,
 		OUT_OF_MEMORY = 6,
-		NOT_IMPLEMENTED = 7,
+		STATUS_NOT_IMPLEMENTED = -7,
 		INVALID_HANDLE = 8,
 		OBJECT_IN_USE = 9,
-		READ_ERROR = 10,
-		WRITE_ERROR = 11,
+		STATUS_READ_ERROR = -10,
+		STATUS_WRITE_ERROR = -11,
 		OUT_OF_RANGE = 12,
 		NOT_A_DIRECTORY = 13,
 		NOT_A_FILESYSTEM = 14,
@@ -40,6 +45,9 @@ namespace Desktop
 		DUPLICATE_NAME = 19,
 		DEVICE_ERROR = 20,
 		INVALID_FILESYSTEM = 21,
+		STATUS_INVALID_OBJECT = -22,
+		NOT_A_FILE = 22,
+		STATUS_ACCESS_DENIED = -23,
 		WAIT_TIMED_OUT = -1,
 		NO_WAITS = -2
 	};
