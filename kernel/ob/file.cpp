@@ -1,26 +1,51 @@
 #include <ob.h>
+#include <ps.h>
 using namespace Kernel;
 
-File::File(Object* object, int mode, int flags)
+extern unsigned obNextId;
+
+File::File(Object* object, int mode, int flags, int handle)
 {
 	this->object = object;
 	this->mode = mode;
 	position = 0;
+	directoryIterator = 0;
+	if (handle == -1) {
+		this->handle = obNextId++;
+	} else {
+		this->handle = handle;
+	}
 }
 
 File::~File()
 {
-	object->Close();
+	Close();
+}
+
+bool File::operator==(const int& rhs)
+{
+	return handle == rhs;
 }
 
 Status File::Close()
 {
+	//TODO: delete handle
 	return object->Close();
 }
 
 Status File::Delete()
 {
 	return object->Delete();
+}
+
+ObjectIterator* File::GetDirectoryIterator()
+{
+	return directoryIterator;
+}
+
+int File::GetHandle()
+{
+	return handle;
 }
 
 int File::GetID()
@@ -34,13 +59,22 @@ char* File::GetName(char* name)
 	return name;
 }
 
-fileoffset File::Read(char* buffer, fileoffset length)
+Object* File::GetObject()
+{
+	return object;
+}
+
+fileoffset File::Read(char* buffer, fileoffset length, fileoffset start)
 {
 	if (!(mode & FILE_READ)) {
 		return STATUS_ACCESS_DENIED;
 	}
 	
-	fileoffset lengthRead = object->Read(buffer, length, position);
+	if (start == -1) {
+		start = position;
+	}
+	
+	fileoffset lengthRead = object->Read(buffer, length, start);
 	if (FAILURE(lengthRead)) {
 		return lengthRead;
 	} else {
@@ -60,7 +94,7 @@ fileoffset File::Seek(fileoffset position, int mode)
 		this->position += position;
 	} else if (mode == SEEK_BEGINNING) {
 		this->position = position;
-	} else if (mode == SEEK_END) {
+	} else if (mode == SEEK_ENDING) {
 		this->position = object->GetSize() + position;
 	} else {
 		return STATUS_INVALID_PARAMETER;
@@ -72,22 +106,48 @@ fileoffset File::Seek(fileoffset position, int mode)
 	return this->position;
 }
 
+ObjectIterator* File::SetDirectoryIterator(ObjectIterator* itr)
+{
+	directoryIterator = itr;
+	return itr;
+}
+
 Status File::Wait()
 {
 	return object->Wait();
 }
 
-fileoffset File::Write(const char* buffer, fileoffset length)
+fileoffset File::Write(const char* buffer, fileoffset length, fileoffset start)
 {
 	if (!(mode & FILE_WRITE)) {
 		return STATUS_ACCESS_DENIED;
 	}
 	
-	fileoffset lengthWritten = object->Write(buffer, length, position);
+	if (start == -1) {
+		start = position;
+	}
+	
+	fileoffset lengthWritten = object->Write(buffer, length, start);
 	if (FAILURE(lengthWritten)) {
 		return lengthWritten;
 	} else {
 		position += lengthWritten;
 		return lengthWritten;
 	}
+}
+
+int Kernel::ObCreateFileFromObject(Object* object)
+{
+	File* newFile = new File(object);
+	GetCurrentProcess()->handles.push_front(newFile);
+	return newFile->GetHandle();
+}
+
+fileoffset Kernel::SysSeek(int handle, fileoffset position, int mode)
+{
+	File* o;
+	if ((o = GetFileFromHandle(handle)))
+		return o->Seek(position, mode);
+	else
+		return STATUS_INVALID_HANDLE;
 }

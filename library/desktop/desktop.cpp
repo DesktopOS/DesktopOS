@@ -49,13 +49,13 @@ Status Desktop::Mount(Object* image, const char* directory, const char* filesyst
 	return (Status)retval;
 }
 
-Object* Desktop::Open(const char* path, int flags)
+Object* Desktop::Open(const char* path, int mode, int flags)
 {
-	int type;
-	unsigned handle;
+	int handle, type;
 	param[0] = (unsigned)path;
-	param[1] = (unsigned)&type;
-	param[2] = (unsigned)flags;		
+	param[1] = mode;
+	param[2] = (unsigned)flags;	
+	param[3] = (unsigned)&type;	
 	SYSCALL(OB_OPEN);
 	handle = retval;
 

@@ -108,13 +108,14 @@ namespace Desktop
 		bool GetNextChild(ObjectInfo* info);
 		int GetSize();
 		ObjectType GetType();
-		Status Read(char* buffer, fileoffset length, fileoffset start = 0);
+		fileoffset Read(char* buffer, fileoffset length, fileoffset start = -1);
 		void Reset();
 		void ResetAttributes();
+		fileoffset Seek(fileoffset position, int mode);
 		void SetAttribute(char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(const char* name);
 		Status Wait();
-		Status Write(const char* buffer, fileoffset length=-1, fileoffset start=0);
+		fileoffset Write(const char* buffer, fileoffset length=-1, fileoffset start = -1);
 		
 		Handle handle;
 		ObjectType type;
@@ -227,7 +228,7 @@ namespace Desktop
 		unsigned GetVersion(Version* version);
 		Status LoadLibrary(char* name);
 		Status Mount(Object* image, const char* directory, const char* filesystem);
-		Object* Open(const char* path, int flags = 0);
+		Object* Open(const char* path, int mode = 0xFFFFFFFF, int flags = 0);
 		void PadString(const char* src, char* dest, unsigned padding);
 		void* ResolveSymbol(char* name);
 		Status Shutdown();

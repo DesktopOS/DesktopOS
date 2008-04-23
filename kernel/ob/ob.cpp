@@ -107,13 +107,13 @@ bool Kernel::ObGetFullPath(char* fullPath, const char* relativePath)
 
 bool Kernel::GetNextChild(unsigned handle, ObjectInfo* info)
 {
-	list<ObjectHandle*>::iterator itr = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
+	list<File*>::iterator itr = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
 	if (itr == GetCurrentProcess()->handles.end())
 		return false;
 	
-	if ((*itr)->iterator == 0)
-		(*itr)->iterator = new ObjectIterator((*itr)->object);
-	Object* ob = (*itr)->iterator->GetNextChild();
+	if ((*itr)->GetDirectoryIterator() == 0)
+		(*itr)->SetDirectoryIterator(new ObjectIterator((*itr)->GetObject()));
+	Object* ob = (*itr)->GetDirectoryIterator()->GetNextChild();
 	if (ob == 0)
 		return false;
 	RtlCopyString(info->name, ob->name, 256);
@@ -146,14 +146,14 @@ void Kernel::Initialize()
 
 void Kernel::Reset(unsigned handle)
 {
-	list<ObjectHandle*>::iterator itr = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
+	list<File*>::iterator itr = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
 	if (itr == GetCurrentProcess()->handles.end())
 		return;
 
-	if ((*itr)->iterator == 0)
-		(*itr)->iterator = new ObjectIterator((*itr)->object);
+	if ((*itr)->GetDirectoryIterator() == 0)
+		(*itr)->SetDirectoryIterator(new ObjectIterator((*itr)->GetObject()));
 	else
-		(*itr)->iterator->Reset();
+		(*itr)->GetDirectoryIterator()->Reset();
 }
 
 Object* Kernel::ParsePath(char* name, char* buffer, bool query)
@@ -271,7 +271,7 @@ Object* Kernel::Open(const char* pth, int flags)
 	}
 	if ((dir = ParsePath(path, buf, true)))
 	{
-		if (SUCCESS(dir->Query(buf, QUERY_OPEN, obj)))
+		if (SUCCESS(dir->Query(buf, QUERY_OPEN, &obj)))
 			obj->refs++;
 		else
 		{
@@ -364,21 +364,21 @@ void Kernel::SetAttribute(unsigned handle, char* name, void* buffer, AttributeTy
 		o->SetAttribute(name, buffer, type, size);
 }
 
-fileoffset Kernel::Write(unsigned handle, const char* buffer, fileoffset length, fileoffset start)
+fileoffset Kernel::SysWrite(int handle, const char* buffer, fileoffset length, fileoffset start)
 {
-	Object* o;
-	if ((o = GetObjectFromHandle(handle)))
+	File* o;
+	if ((o = GetFileFromHandle(handle)))
 		return o->Write(buffer, length, start);
-	return INVALID_HANDLE;
+	return STATUS_INVALID_HANDLE;
 }
 
-fileoffset Kernel::ObReadByHandle(unsigned handle, char* buffer, fileoffset length, fileoffset start)
+fileoffset Kernel::SysRead(int handle, char* buffer, fileoffset length, fileoffset start)
 {
-	Object* o;
-	if ((o = GetObjectFromHandle(handle)))
+	File* o;
+	if ((o = GetFileFromHandle(handle)))
 		return o->Read(buffer, length, start);
 	else
-		return INVALID_HANDLE;
+		return STATUS_INVALID_HANDLE;
 }
 
 int Kernel::GetSize(unsigned handle)
@@ -389,24 +389,22 @@ int Kernel::GetSize(unsigned handle)
 	return -2;
 }
 
-unsigned Kernel::OpenHandle(char* path, int* type, int flags)
-{
-	Object* o = Open(path, flags);
-	if (!o)
-		return 0;
-	ObjectHandle* h = new ObjectHandle(o);
-	GetCurrentProcess()->handles.push_front(h);
-	*type = o->type;
-	return h->handle;
-}
-
 Object* Kernel::GetObjectFromHandle(unsigned handle)
 {
-	list<ObjectHandle*>::iterator itr = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
+	list<File*>::iterator itr = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
 	if (itr == GetCurrentProcess()->handles.end())
 		return 0;
 
-	return (*itr)->object;
+	return (*itr)->GetObject();
+}
+
+File* Kernel::GetFileFromHandle(unsigned handle)
+{
+	list<File*>::iterator itr = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
+	if (itr == GetCurrentProcess()->handles.end())
+		return 0;
+
+	return (*itr);
 }
 
 Status Kernel::Close(unsigned handle)
@@ -414,7 +412,7 @@ Status Kernel::Close(unsigned handle)
 	Object* o = GetObjectFromHandle(handle);
 	if (o)
 		return o->Close();
-	return INVALID_HANDLE;
+	return STATUS_INVALID_HANDLE;
 }
 
 Status Kernel::ObDeleteByHandle(unsigned handle)
@@ -422,12 +420,12 @@ Status Kernel::ObDeleteByHandle(unsigned handle)
 	Object* o = GetObjectFromHandle(handle);
 	if (o)
 		return o->Delete();
-	return INVALID_HANDLE;
+	return STATUS_INVALID_HANDLE;
 }
 
 unsigned Kernel::Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5)
 {
-	ObjectHandle* h;
+	File* h;
 	switch (type)
 	{
 	case THREAD:
@@ -439,37 +437,37 @@ unsigned Kernel::Create(int type, unsigned param1, unsigned param2, unsigned par
 				if ((p = (Process*)GetObjectFromHandle(param2)) && p->type == PROCESS)
 					parent = p;
 			}
-			h = new ObjectHandle(new Thread((void(*)())param1, parent, param3, (ThreadPriority)param4, (void(*)())param5));
+			h = new File(new Thread((void(*)())param1, parent, param3, (ThreadPriority)param4, (void(*)())param5));
 			break;
 		}
 	case TIMER:
-		h = new ObjectHandle(new Timer((char*)param1, param2, param3));
+		h = new File(new Timer((char*)param1, param2, param3));
 		break;
 	case PROCESS:
-		h = new ObjectHandle(new Process((char*)param1, param2, (char**)param3, (Priority)param4));
+		h = new File(new Process((char*)param1, param2, (char**)param3, (Priority)param4));
 		break;
 	case DRIVER:
-		h = new ObjectHandle(new Driver((char*)param1, param2, 0, 0));
+		h = new File(new Driver((char*)param1, param2, 0, 0));
 		break;
 	case EVENT:
-		h = new ObjectHandle(new Event((char*)param1, param2, param3));
+		h = new File(new Event((char*)param1, param2, param3));
 		break;
 	case SEMAPHORE:
-		h = new ObjectHandle(new Semaphore((char*)param1, param2, param3));
+		h = new File(new Semaphore((char*)param1, param2, param3));
 		break;
 	case MAPPING:
 		{
 			Object* o = (Object*)GetObjectFromHandle(param2);
 			if (!o)
 				o = 0;
-			h = new ObjectHandle(new Mapping((const char*)param1, o, param3, param4));
+			h = new File(new Mapping((const char*)param1, o, param3, param4));
 			break;
 		}
 	default:
-		h = new ObjectHandle(new Object((char*)(param1), param2));
+		h = new File(new Object((char*)(param1), param2));
 	}
 	GetCurrentProcess()->handles.push_front(h);
-	return h->handle;
+	return h->GetHandle();
 }
 
 void Kernel::GetCurrentDirectory(char* path)
@@ -495,14 +493,14 @@ unsigned Kernel::ObGetIDByHandle(unsigned handle)
 
 AttributeType Kernel::GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size)
 {
-	list<ObjectHandle*>::iterator hnd = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
+	list<File*>::iterator hnd = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
 	if (hnd == GetCurrentProcess()->handles.end())
 		return ATTR_NOT_FOUND;
 
-	if ((*hnd)->aIterator == (*hnd)->object->attributes.end())
+	if ((*hnd)->attributeIterator == (*hnd)->GetObject()->attributes.end())
 		return ATTR_NOT_FOUND;
 
-	Attribute* attrib = *((*hnd)->aIterator);
+	Attribute* attrib = *((*hnd)->attributeIterator);
 	if (attrib->type == STRING)
 		RtlCopyString((char*)buffer, (char*)attrib->data, size);
 	else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
@@ -513,24 +511,24 @@ AttributeType Kernel::GetNextAttribute(unsigned handle, char* name, void* buffer
 	else
 		memcpy(buffer, attrib->data, (size < attrib->size ? size : attrib->size));
 	RtlCopyString(name, attrib->name, 256);
-	++((*hnd)->aIterator);
+	++((*hnd)->attributeIterator);
 	return attrib->type;
 }
 
 void Kernel::ResetAttributes(unsigned handle)
 {
-	list<ObjectHandle*>::iterator hnd = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
+	list<File*>::iterator hnd = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
 	if (hnd == GetCurrentProcess()->handles.end())
 		return;
 
-	(*hnd)->aIterator = (*hnd)->object->attributes.begin();
+	(*hnd)->attributeIterator = (*hnd)->GetObject()->attributes.begin();
 }
 
 Status Kernel::ObSetNameByHandle(unsigned handle, const char* buffer)
 {
 	Object* o = GetObjectFromHandle(handle);
 	if (!o)
-		return INVALID_HANDLE;
+		return STATUS_INVALID_HANDLE;
 	return o->SetName(buffer);
 }
 

@@ -175,19 +175,6 @@ namespace Kernel
 		unsigned short trace, bitmap;
 	} TSS;
 
-	class ObjectHandle
-	{
-	public:
-		ObjectHandle(Object*);
-		ObjectHandle(Object* object, int handle);
-		bool operator==(const unsigned& rhs);
-
-		std::list<Attribute*>::iterator aIterator;
-		ObjectIterator* iterator;
-		Object* object;
-		unsigned handle;
-	};
-
 	class PTE
 	{
 	public:
@@ -219,7 +206,7 @@ namespace Kernel
 		char** args;
 		ElfInfo* elfInfo;
 		Object* file;
-		std::list<ObjectHandle*> handles;
+		std::list<File*> handles;
 		char* imageContent;
 		Semaphore* memoryLock;
 		std::list<MemoryRange*> memoryMap;

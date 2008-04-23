@@ -45,6 +45,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	info->defaultColor = White;
 	info->defaultBackColor = (Color)(Black << 4);
 	console->size = 2000;
+	console->SetAttribute("$NotSeekable", (void*)true, BOOLEAN);
 	ClearScreen();
 	return STATUS_OK;
 }
@@ -169,23 +170,19 @@ Status SetColor(Color color)
 
 DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
-	if (!ioreq || !buffer || length < -1 || start < 0)
+	DbgPrintf("Console write length %lld, start %lld", length, start);
+	if (!ioreq || !buffer || length < -1) {
 		return STATUS_INVALID_PARAMETER;
-	
-	if (start >= 2000) {
-		return 0;
 	}
 	
 	bool checkNull = false;
 	if (length == -1) {
 		checkNull = true;
 		length = LONG_LONG_MAX;
-	} else if ((start + length) >= 2000) {
-		length = 2000 - start;
 	}
 	
 	fileoffset i;
-	for (i = start; i < length; i++)
+	for (i = 0; i < length; i++)
 	{
 		if (!checkNull || buffer[i]) {
 			WriteChar(buffer[i]);
@@ -199,7 +196,7 @@ WriteNext:
 	if (FAILURE(ret)) {
 		return ret;
 	} else {
-		return MAX(ret, (i - start));
+		return MAX(ret, length);
 	}
 }
 

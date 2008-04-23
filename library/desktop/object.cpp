@@ -105,6 +105,16 @@ void Object::ResetAttributes()
 	SYSCALL(OBJECT_RESET_ATTRIBUTES);
 }
 
+fileoffset Object::Seek(fileoffset position, int mode)
+{
+	param[0] = handle;
+	param[1] = position & 0xFFFFFFFF;
+	param[2] = position >> 32;
+	param[3] = mode;
+	SYSCALL(FILE_SEEK);
+	return retval;
+}
+
 void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned size)
 {
 	param[0] = handle;
@@ -136,7 +146,7 @@ ObjectType Object::GetType()
 	return type;
 }
 
-Status Object::Write(const char* buffer, fileoffset length, fileoffset start)
+fileoffset Object::Write(const char* buffer, fileoffset length, fileoffset start)
 {
 	param[0] = handle;
 	param[1] = (unsigned)buffer;
@@ -145,10 +155,10 @@ Status Object::Write(const char* buffer, fileoffset length, fileoffset start)
 	param[4] = start & 0xFFFFFFFF;
 	param[5] = start >> 32;
 	SYSCALL(OBJECT_WRITE);
-	return (Status)retval;
+	return retval;
 }
 
-Status Object::Read(char* buffer, fileoffset length, fileoffset start)
+fileoffset Object::Read(char* buffer, fileoffset length, fileoffset start)
 {
 	param[0] = handle;
 	param[1] = (unsigned)buffer;
@@ -157,7 +167,7 @@ Status Object::Read(char* buffer, fileoffset length, fileoffset start)
 	param[4] = start & 0xFFFFFFFF;
 	param[5] = start >> 32;
 	SYSCALL(OBJECT_READ);
-	return (Status)retval;
+	return retval;
 }
 
 void Object::Reset()

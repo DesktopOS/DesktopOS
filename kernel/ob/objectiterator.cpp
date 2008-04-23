@@ -26,7 +26,7 @@ Object* ObjectIterator::GetNextChild(bool loop)
 
 	if (parent->query)
 	{
-		if (SUCCESS(parent->query->Query(parent, QUERY_GET_NEXT_CHILD, ret, index, 0))) {
+		if (SUCCESS(parent->query->Query(parent, QUERY_GET_NEXT_CHILD, &ret, index, 0))) {
 			index++;
 		}
 	}

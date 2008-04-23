@@ -11,4 +11,5 @@ _DEFUN (_exit, (rc),
 	int rc)
 {
 	Desktop::GetCurrentProcess()->Terminate();
+	while (1);
 }

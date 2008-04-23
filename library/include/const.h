@@ -15,14 +15,16 @@ typedef int Flags;
 #define FAILURE(x)			((x) < 0)
 #define SUCCESS(x)			((x) >= 0)
 #define RETURN_FAILURE(x)	{int ret = (x); if (ret < 0) return ret;}
+#define RETURN_FAILURE_STATUS(x)	{Status ret = (x); if (ret < 0) return ret;}
 #define MIN(x,y)			((x) < (y) ? (x) : (y))
 #define MAX(x,y)			((x) > (y) ? (x) : (y))
+
 
 namespace Desktop
 {
 	enum Status
 	{
-		STATUS_END_OF_DATA = 1,
+		STATUS_END_OF_FILE = 1,
 		STATUS_OK = 0,
 		STATUS_NOT_FOUND = -1,
 		WAIT_FOR_OBJECT = 2,
@@ -31,7 +33,7 @@ namespace Desktop
 		INVALID_IMAGE = 5,
 		OUT_OF_MEMORY = 6,
 		STATUS_NOT_IMPLEMENTED = -7,
-		INVALID_HANDLE = 8,
+		STATUS_INVALID_HANDLE = -8,
 		OBJECT_IN_USE = 9,
 		STATUS_READ_ERROR = -10,
 		STATUS_WRITE_ERROR = -11,
@@ -48,6 +50,7 @@ namespace Desktop
 		STATUS_INVALID_OBJECT = -22,
 		NOT_A_FILE = 22,
 		STATUS_ACCESS_DENIED = -23,
+		STATUS_ALREADY_EXISTS = -24,
 		WAIT_TIMED_OUT = -1,
 		NO_WAITS = -2
 	};
@@ -144,7 +147,8 @@ namespace Desktop
 		KE_GET_SYSTEM_INFORMATION = 60,
 		MAPPING_MAP = 61,
 		MM_FREE_VIRTUAL_MEMORY = 62,
-		OBJECT_DELETE = 63
+		OBJECT_DELETE = 63,
+		FILE_SEEK = 64
 	};
 
 	enum AttachPosition
@@ -201,6 +205,18 @@ namespace Desktop
 		CONSOLE_WRITE_CHARACTER = 5,
 		CONSOLE_HANDLE_CONTROL_CHARACTERS = 6
 	};
+	
+	enum FileModes
+	{
+		FILE_READ = 1,
+		FILE_WRITE = 2
+	};
+	
+	enum FileFlags
+	{
+		FILE_CREATE_ONLY = 1,
+		FILE_OPEN_ONLY = 2
+	};
 
 	enum KeyboardControl
 	{
@@ -223,6 +239,13 @@ namespace Desktop
 		VIDEO_SET_PIXEL = 2,
 		VIDEO_FILL_SCREEN = 3,
 		VIDEO_GET_FRAMEBUFFER_ADDRESS = 4
+	};
+	
+	enum SeekFlags
+	{
+		SEEK_CURRENT = 1,
+		SEEK_BEGINNING = 2,
+		SEEK_ENDING = 3
 	};
 
 	enum ThreadPriority

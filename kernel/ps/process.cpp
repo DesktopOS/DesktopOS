@@ -117,9 +117,9 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 			pageDirectory[i] = 0;
 		for (int i=768; i<1024; i++)
 			pageDirectory[i] = systemPagedir[i];
-		handles.push_front(new ObjectHandle(Open("/System/Devices/Keyboard"), 0));
-		handles.push_front(new ObjectHandle(Open("/System/Devices/Console"), 1));
-		handles.push_front(new ObjectHandle(Open("/System/Devices/Console"), 2));
+		handles.push_front(new File(Open("/System/Devices/Keyboard"), FILE_READ, 0, 0));
+		handles.push_front(new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 1));
+		handles.push_front(new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 2));
 		
 		new Thread(elf->entry, this, DONT_OPEN);
 	}
@@ -216,10 +216,10 @@ Status Process::Terminate()
 	
 	//Delete();
 	
-	list<ObjectHandle*>::iterator itr;
+	list<File*>::iterator itr;
 	for (itr = handles.begin(); itr != handles.end(); ++itr)
 	{
-		(*itr)->object->Close();
+		(*itr)->Close();
 		delete *itr;
 	}
 

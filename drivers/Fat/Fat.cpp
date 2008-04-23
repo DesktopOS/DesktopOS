@@ -664,6 +664,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 	}
 	else if (type == QUERY_OPEN)
 	{
+		DbgPrintf("QUERY_OPEN");
 		if (!buffer) {
 			return STATUS_INVALID_PARAMETER;
 		}

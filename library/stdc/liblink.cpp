@@ -17,7 +17,7 @@ extern "C" int _link_r(struct _reent *rptr, char *existing, char *newpath)
 		return -1;
 	}
 	Desktop::Status ret = file->SetName(newpath);
-	if (ret == Desktop::INVALID_HANDLE) {
+	if (ret == Desktop::STATUS_INVALID_HANDLE) {
 		rptr->_errno = ENOENT;
 		return -1;
 	}

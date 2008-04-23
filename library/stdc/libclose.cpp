@@ -13,7 +13,7 @@ extern "C" int _close_r(struct _reent *rptr, int fildes)
 {
 	Desktop::Object obj(fildes);
 	Desktop::Status ret = obj.Close();
-	if (ret == Desktop::INVALID_HANDLE) {
+	if (ret == Desktop::STATUS_INVALID_HANDLE) {
 		rptr->_errno = EBADF;
 		return -1;
 	}

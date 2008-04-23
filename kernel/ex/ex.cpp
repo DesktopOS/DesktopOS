@@ -15,5 +15,5 @@ Status Kernel::ExReleaseSemaphore(unsigned handle)
 	Semaphore* s;
 	if ((s = (Semaphore*)GetObjectFromHandle(handle)) && s->type == SEMAPHORE)
 		return s->Release();
-	return INVALID_HANDLE;
+	return STATUS_INVALID_HANDLE;
 }

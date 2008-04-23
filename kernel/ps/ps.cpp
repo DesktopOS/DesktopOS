@@ -13,24 +13,6 @@ using namespace Kernel;
 unsigned psNextHandle;
 extern bool psHasFirstTaskRun;
 
-ObjectHandle::ObjectHandle(Object* object)
-{
-	handle = psNextHandle++;
-	this->object = object;
-	iterator = 0;
-}
-
-ObjectHandle::ObjectHandle(Object* object, int handle)
-{
-	this->handle = handle;
-	this->object = object;
-	iterator = 0;
-}
-
-bool ObjectHandle::operator==(const unsigned& rhs)
-{
-	return handle == rhs;
-}
 
 void Kernel::PsCrash(Process* ps, const char* message, unsigned param)
 {
@@ -117,7 +99,7 @@ Status Kernel::TerminateProcess(unsigned handle)
 	Process* p;
 	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 		return p->Terminate();
-	return INVALID_HANDLE;
+	return STATUS_INVALID_HANDLE;
 }
 
 int Kernel::GetArguments(unsigned handle, char* args[])
@@ -141,14 +123,12 @@ int Kernel::GetArguments(unsigned handle, char* args[])
 		args[++i] = 0;
 		return num;
 	}
-	return INVALID_HANDLE;
+	return STATUS_INVALID_HANDLE;
 }
 
 unsigned Kernel::GetCurrentProcessHandle()
 {
-	ObjectHandle* h = new ObjectHandle(GetCurrentProcess());
-	GetCurrentProcess()->handles.push_front(h);
-	return h->handle;
+	return ObCreateFileFromObject(GetCurrentProcess());
 }
 
 Status Kernel::GetError()
@@ -184,9 +164,7 @@ unsigned Kernel::GetParentProcess(unsigned handle)
 	Process* p;
 	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 	{
-		ObjectHandle* h = new ObjectHandle(p->GetParentProcess());
-		GetCurrentProcess()->handles.push_front(h);
-		return h->handle;
+		return ObCreateFileFromObject(p->GetParentProcess());
 	}
 	return 0;
 }

@@ -2,13 +2,13 @@
  * Stub version of kill.
  */
 
+#include <desktop.h>
 #include "config.h"
 #include <_ansi.h>
 #include <_syslist.h>
 #include <errno.h>
 #include <sys/reent.h>
 #include <stdio.h>
-#include <desktop.h>
 
 extern "C" int _kill_r(struct _reent *rptr, int pid, int sig)
 {

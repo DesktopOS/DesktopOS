@@ -14,15 +14,15 @@ bool keUsermode;
 
 void* keSyscall[] = {
 		(void*)Debug,									// 0
-		(void*)OpenHandle,
+		(void*)SysOpenFile,
 		(void*)MmAllocateVirtualMemory,
-		(void*)Write,
+		(void*)SysWrite,
 		(void*)Sleep,
 		(void*)TerminateThread,
 		(void*)GetCurrentThreadHandle,
 		(void*)Io::Control,
 		(void*)Create,
-		(void*)ObReadByHandle,
+		(void*)SysRead,
 		(void*)GetCurrentDirectory,					// 10
 		(void*)ObChangeDirectory,
 		(void*)ObGetNameByHandle,
@@ -76,7 +76,8 @@ void* keSyscall[] = {
 		(void*)KeGetSystemInformation,					// 60
 		(void*)MmMapByHandle,
 		(void*)MmFreeVirtualMemoryByHandle,
-		(void*)ObDeleteByHandle
+		(void*)ObDeleteByHandle,
+		(void*)SysSeek
 };
 
 unsigned SystemCall(int call, unsigned* param)

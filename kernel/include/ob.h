@@ -70,35 +70,6 @@ namespace Kernel
 		virtual Status DoDelete();
 	};
 	
-	class File
-	{
-	public:
-		File(Object* object, int mode, int flags);
-		~File();
-		Status Close();
-		Status Delete();
-		int GetID();
-		char* GetName(char* name);
-		fileoffset Read(char* buffer, fileoffset length);
-		Status Rename(const char* name);
-		fileoffset Seek(fileoffset position, int mode);
-		Status Wait();
-		fileoffset Write(const char* buffer, fileoffset length=-1);
-	
-	private:
-		int mode;
-		Object* object;
-		fileoffset position;
-	};
-
-	class Link : public Object
-	{
-	public:
-		Link(char* name, char* link);
-
-		char link[256];
-	};
-	
 	class ObjectIterator
 	{
 		public:
@@ -111,6 +82,44 @@ namespace Kernel
 			Object* parent;
 			unsigned index;
 	};
+	
+	class File
+	{
+	public:
+		File(Object* object, int mode = 0xFFFFFFFF, int flags = 0, int handle=-1);
+		~File();
+		bool operator==(const int& rhs);
+		
+		Status Close();
+		Status Delete();
+		ObjectIterator* GetDirectoryIterator();
+		int GetHandle();
+		int GetID();
+		char* GetName(char* name);
+		Object* GetObject();
+		fileoffset Read(char* buffer, fileoffset length, fileoffset start = -1);
+		Status Rename(const char* name);
+		fileoffset Seek(fileoffset position, int mode);
+		ObjectIterator* SetDirectoryIterator(ObjectIterator* itr);
+		Status Wait();
+		fileoffset Write(const char* buffer, fileoffset length=-1, fileoffset start=-1);
+		
+		std::list<Attribute*>::iterator attributeIterator;
+	
+	private:
+		ObjectIterator* directoryIterator;
+		int handle, mode;
+		Object* object;
+		fileoffset position;
+	};
+
+	class Link : public Object
+	{
+	public:
+		Link(char* name, char* link);
+
+		char link[256];
+	};
 
 	typedef struct
 	{
@@ -121,13 +130,14 @@ namespace Kernel
 	} ObjectInfo;
 
 	Object* ObChangeDirectory(const char* path);
+	int ObCreateFileFromObject(Object* object);
 	Status ObDeleteByHandle(unsigned handle);
 	bool ObGetFullPath(char* fullPath, const char* relativePath);
 	unsigned ObGetIDByHandle(unsigned handle);
 	unsigned ObGetNameByHandle(unsigned handle, char* buffer);
 	Status ObMount(Object* image, const char* directory, const char* filesystem);
 	Status ObMountByHandle(unsigned imageHandle, const char* directory, const char* filesystem);
-	fileoffset ObReadByHandle(unsigned handle, char* buffer, fileoffset length, fileoffset start);
+	fileoffset SysRead(int handle, char* buffer, fileoffset length, fileoffset start);
 	bool ObRemoveThreadWaitForObject(Object* obj, int maxToRemove = -1);
 	Status ObSetNameByHandle(unsigned handle, const char* buffer);
 	int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
@@ -139,6 +149,7 @@ namespace Kernel
 	AttributeType GetAttribute(unsigned handle, char* name, void* buffer, unsigned size);
 	unsigned GetAttributeSize(unsigned handle, char* name);
 	void GetCurrentDirectory(char* path);
+	File* GetFileFromHandle(unsigned handle);
 	AttributeType GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size);
 	bool GetNextChild(unsigned handle, ObjectInfo* info);
 	Object* GetObjectFromHandle(unsigned handle);
@@ -146,14 +157,15 @@ namespace Kernel
 	void Initialize();
 	Object* Open(const char* name, int flags = 0);
 	File* OpenFile(const char* name, int mode, int flags = 0);
-	unsigned OpenHandle(char*, int* type, int flags = 0);
+	int SysOpenFile(const char* name, int mode, int flags, int* type);
 	Object* ParsePath(char* name, char* buffer, bool query = false);
 	void Reset(unsigned handle);
 	void ResetAttributes(unsigned handle);
 	Object* Search(const char* name, Object* dir = 0);
 	void SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 	Status Wait(unsigned);
-	fileoffset Write(unsigned handle, const char* text, fileoffset start, fileoffset length);
+	fileoffset SysSeek(int handle, fileoffset position, int mode);
+	fileoffset SysWrite(int handle, const char* text, fileoffset start, fileoffset length);
 }
 
 #endif

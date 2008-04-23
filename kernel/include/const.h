@@ -12,12 +12,13 @@
 
 typedef int Flags;
 
-#define FAILURE(x)			((x) < 0)
-#define SUCCESS(x)			((x) >= 0)
-#define RETURN_FAILURE(x)	{int ret = (x); if (ret < 0) return ret;}
+#define FAILURE(x)					((x) < 0)
+#define SUCCESS(x)					((x) >= 0)
+#define SET_RETURN(x)				{SetError((x)); return 0;}
+#define RETURN_FAILURE(x)			{int ret = (x); if (ret < 0) return ret;}
 #define RETURN_FAILURE_STATUS(x)	{Status ret = (x); if (ret < 0) return ret;}
-#define MIN(x,y)			((x) < (y) ? (x) : (y))
-#define MAX(x,y)			((x) > (y) ? (x) : (y))
+#define MIN(x,y)					((x) < (y) ? (x) : (y))
+#define MAX(x,y)					((x) > (y) ? (x) : (y))
 
 
 namespace Kernel
@@ -33,7 +34,7 @@ namespace Kernel
 		INVALID_IMAGE = 5,
 		OUT_OF_MEMORY = 6,
 		STATUS_NOT_IMPLEMENTED = -7,
-		INVALID_HANDLE = 8,
+		STATUS_INVALID_HANDLE = -8,
 		OBJECT_IN_USE = 9,
 		STATUS_READ_ERROR = -10,
 		STATUS_WRITE_ERROR = -11,
@@ -50,6 +51,7 @@ namespace Kernel
 		STATUS_INVALID_OBJECT = -22,
 		NOT_A_FILE = 22,
 		STATUS_ACCESS_DENIED = -23,
+		STATUS_ALREADY_EXISTS = -24,
 		WAIT_TIMED_OUT = -1,
 		NO_WAITS = -2
 	};
@@ -77,17 +79,23 @@ namespace Kernel
 		SHARED = 256
 	};
 	
-	enum FileFlags
+	enum FileModes
 	{
 		FILE_READ = 1,
 		FILE_WRITE = 2
+	};
+	
+	enum FileFlags
+	{
+		FILE_CREATE_ONLY = 1,
+		FILE_OPEN_ONLY = 2
 	};
 	
 	enum SeekFlags
 	{
 		SEEK_CURRENT = 1,
 		SEEK_BEGINNING = 2,
-		SEEK_END = 3
+		SEEK_ENDING = 3
 	};
 
 	enum OpenFlags
@@ -164,7 +172,8 @@ namespace Kernel
 		KE_GET_SYSTEM_INFORMATION = 60,
 		MAPPING_MAP = 61,
 		MM_FREE_VIRTUAL_MEMORY = 62,
-		OBJECT_DELETE = 63
+		OBJECT_DELETE = 63,
+		FILE_SEEK = 64
 	};
 
 	enum AttachPosition

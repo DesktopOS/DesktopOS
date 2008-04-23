@@ -175,7 +175,5 @@ void Kernel::TerminateThread(unsigned handle)
 
 unsigned Kernel::GetCurrentThreadHandle()
 {
-	ObjectHandle* h = new ObjectHandle(GetCurrentThread());
-	GetCurrentProcess()->handles.push_front(h);
-	return h->handle;
+	return ObCreateFileFromObject(GetCurrentThread());
 }
