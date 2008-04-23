@@ -41,15 +41,12 @@ DriverExport Status InitializeDriver(Driver* driver)
 DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
 	HddInfo* info = (HddInfo*)(ioreq->device->extra);
-	fileoffset lengthRead = IoReadNextDevice(ioreq, buffer, length, start);
-	if (FAILURE(lengthRead)) {
-		return lengthRead;
-	}
+	RETURN_FAILURE(IoReadNextDevice(ioreq, buffer, length, start));
 	
-	fileoffset lengthRead2;
-	RETURN_FAILURE(IoControlNextDevice(ioreq, ATAPI_READ, info->drive, (int)buffer, length / 2048, start / 2048, (int)&lengthRead2));
+	fileoffset lengthRead;
+	RETURN_FAILURE(IoControlNextDevice(ioreq, ATAPI_READ, info->drive, (int)buffer, length / 2048, start / 2048, (int)&lengthRead));
 	
-	return MAX(lengthRead, lengthRead2);
+	return lengthRead;
 }
 
 DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)

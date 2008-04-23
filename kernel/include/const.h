@@ -173,7 +173,8 @@ namespace Kernel
 		MAPPING_MAP = 61,
 		MM_FREE_VIRTUAL_MEMORY = 62,
 		OBJECT_DELETE = 63,
-		FILE_SEEK = 64
+		FILE_SEEK = 64,
+		PS_SET_ERROR = 65
 	};
 
 	enum AttachPosition

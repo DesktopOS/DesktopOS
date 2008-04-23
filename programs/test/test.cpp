@@ -15,4 +15,14 @@ int main ()
 	putchar(c);
 	obj->Read(&c, 1);
 	putchar(c);
+	
+	obj->Seek(0, SEEK_BEGINNING);
+	obj->Read(&c, 1);
+		putchar(c);
+		obj->Read(&c, 1);
+		putchar(c);
+		obj->Read(&c, 1);
+		putchar(c);
+		obj->Read(&c, 1);
+		putchar(c);
 }

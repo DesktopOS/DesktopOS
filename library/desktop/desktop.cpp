@@ -59,8 +59,10 @@ Object* Desktop::Open(const char* path, int mode, int flags)
 	SYSCALL(OB_OPEN);
 	handle = retval;
 
-	if (!handle)
+	if (FAILURE(handle)) {
+		SetError((Status)handle);
 		return 0;
+	}
 
 	switch (type)
 	{
@@ -183,6 +185,13 @@ void* Desktop::ResolveSymbol(char* name)
 	param[0] = (unsigned)name;
 	SYSCALL(PS_RESOLVE_SYMBOL_BY_NAME);
 	return (void*)retval;
+}
+
+Status Desktop::SetError(Status error)
+{
+	param[0] = error;
+	SYSCALL(PS_SET_ERROR);
+	return (Status)retval;
 }
 
 Status Desktop::Shutdown()

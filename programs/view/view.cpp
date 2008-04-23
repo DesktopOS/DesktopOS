@@ -22,12 +22,13 @@ int main(int argc, char* argv[])
 	{
 		for (int i=1; i<argc; i++)
 		{
-			Object* file = Open(argv[i]);
+			Object* file = Open(argv[i], FILE_READ, FILE_OPEN_ONLY);
 			if (!file) {
-				if (GetError() == STATUS_NOT_FOUND) {
+				Status error = GetError();
+				if (error == STATUS_NOT_FOUND) {
 					puts("File not found\n");
 				} else {
-					puts("Unknown error\n");
+					printf("Unknown error: code %d\n\n", error);
 				}
 			}
 			else

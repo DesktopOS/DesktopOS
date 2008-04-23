@@ -58,9 +58,9 @@ void
 _DEFUN (exit, (code),
 	int code)
 {
-//  __call_exitprocs (code, NULL);
+  __call_exitprocs (code, NULL);
 
-//  if (_GLOBAL_REENT->__cleanup)
-//    (*_GLOBAL_REENT->__cleanup) (_GLOBAL_REENT);
+  if (_GLOBAL_REENT->__cleanup)
+    (*_GLOBAL_REENT->__cleanup) (_GLOBAL_REENT);
   _exit (code);
 }

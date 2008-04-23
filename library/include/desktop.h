@@ -231,6 +231,7 @@ namespace Desktop
 		Object* Open(const char* path, int mode = 0xFFFFFFFF, int flags = 0);
 		void PadString(const char* src, char* dest, unsigned padding);
 		void* ResolveSymbol(char* name);
+		Status SetError(Status error);
 		Status Shutdown();
 		void Sleep(unsigned time);
 		unsigned StringLength(char* str);

@@ -77,7 +77,8 @@ void* keSyscall[] = {
 		(void*)MmMapByHandle,
 		(void*)MmFreeVirtualMemoryByHandle,
 		(void*)ObDeleteByHandle,
-		(void*)SysSeek
+		(void*)SysSeek,
+		(void*)SetError
 };
 
 unsigned SystemCall(int call, unsigned* param)

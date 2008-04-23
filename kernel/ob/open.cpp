@@ -7,11 +7,16 @@ File* Kernel::OpenFile(const char* name, int mode, int flags)
 	Object* object = Open(name);
 	if (object) {
 		if (flags & FILE_CREATE_ONLY) {
-			SET_RETURN(STATUS_NOT_FOUND);
+			SET_RETURN(STATUS_ALREADY_EXISTS);
 		}
 	} else {
 		if (flags & FILE_OPEN_ONLY) {
-			SET_RETURN(STATUS_ALREADY_EXISTS);
+			SET_RETURN(STATUS_NOT_FOUND);
+		}
+		
+		object = new Object(name);
+		if (!object) {
+			return 0;
 		}
 	}
 	

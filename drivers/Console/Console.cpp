@@ -55,10 +55,7 @@ DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, 
 	if (!ioreq || !buffer || length < 0 || start < 0)
 		return STATUS_INVALID_PARAMETER;
 	
-	fileoffset lengthRead = IoReadNextDevice(ioreq, buffer, length, start);
-	if (FAILURE(lengthRead)) {
-		return lengthRead;
-	}
+	IoReadNextDevice(ioreq, buffer, length, start);
 	
 	if (start >= 2000) {
 		buffer[0] = 0;
@@ -72,7 +69,7 @@ DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, 
 	unsigned short* ptr = info->frameBuffer;
 	for (fileoffset i = start; i < length; i++)
 		buffer[i] = ptr[i] & 0xFF;
-	return MAX(length, lengthRead);
+	return length;
 }
 
 void SetCursorPosition(unsigned short x, unsigned short y)
@@ -192,12 +189,8 @@ DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset l
 	}
 	
 WriteNext:
-	fileoffset ret = IoWriteNextDevice(ioreq, buffer, length, start);
-	if (FAILURE(ret)) {
-		return ret;
-	} else {
-		return MAX(ret, length);
-	}
+	IoWriteNextDevice(ioreq, buffer, length, start);
+	return length;
 }
 
 Status WriteAtPosition(char* text, int x, int y)

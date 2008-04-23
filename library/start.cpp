@@ -26,7 +26,5 @@ extern "C" int _start()
 	error = new Object(2);
 	char** args = new char*[256];
 	int num = GetCurrentProcess()->GetArguments(args);
-	main(num, args);
-	GetCurrentProcess()->Terminate();
-	return 0;
+	exit(main(num, args));
 }

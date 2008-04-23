@@ -27,7 +27,6 @@ floppy:
 	@make --directory=drivers -s
 	@make --directory=library -s
 	@make --directory=programs -s
-	#@find /Volumes/DESKTOPOS -name ".*" -exec rm -rf {} \;
 	@hdiutil eject /Volumes/DESKTOPOS
 
 copyall:
