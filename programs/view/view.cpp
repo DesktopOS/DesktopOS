@@ -8,24 +8,28 @@
 ****************************************/
 
 #include <desktop.h>
+#include <stdio.h>
 using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
-	Object* c = Open("/System/Devices/Console");
-	
 	if (argc < 2)
 	{
-		c->Write("Usage: view filename\n");
-		c->Write("Displays the contents of one or more files, specified by 'filename'.\n\n");
+		puts("Usage: view filename");
+		puts("Displays the contents of one or more files, specified by 'filename'.\n");
 	}
 	else
 	{
 		for (int i=1; i<argc; i++)
 		{
 			Object* file = Open(argv[i]);
-			if (!file)
-				c->Write("File not found\n\n");
+			if (!file) {
+				if (GetError() == STATUS_NOT_FOUND) {
+					puts("File not found\n");
+				} else {
+					puts("Unknown error\n");
+				}
+			}
 			else
 			{
 				char* buffer = 0;
@@ -46,12 +50,11 @@ int main(int argc, char* argv[])
 					buffer = new char[file->GetSize()+1];
 					buffer[file->GetSize()] = 0;
 				}
-				if (file->Read(buffer, size) != STATUS_OK)
-					c->Write("Only files may be viewed\n\n");
+				if (FAILURE(file->Read(buffer, size)))
+					puts("Only files may be viewed\n");
 				else
 				{
-					c->Write(buffer);
-					c->Write("\n");
+					puts(buffer);
 				}
 				file->Close();
 			}
