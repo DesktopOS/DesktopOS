@@ -50,7 +50,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	info->basePort = 0x1f0;
 	info->inProgress = (IdeControl)0;
 	info->lock = new Semaphore();
-	Io::RegisterInterrupt(46, &InterruptChannel1);
+	IoRegisterInterrupt(46, &InterruptChannel1);
 
 	Device* ide2 = new Device("/System/Devices/Layered/Secondary IDE", driver);
 	if (!ide2)
@@ -61,7 +61,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	info->basePort = 0x170;
 	info->inProgress = (IdeControl)0;
 	info->lock = new Semaphore();
-	Io::RegisterInterrupt(47, &InterruptChannel2);
+	IoRegisterInterrupt(47, &InterruptChannel2);
 	return STATUS_OK;
 }
 

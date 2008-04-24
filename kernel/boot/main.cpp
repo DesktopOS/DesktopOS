@@ -69,42 +69,42 @@ extern "C" void startup(Multiboot* info)
 
 	// First, some interrupt handlers will be added. Then, we will load the
 	// Interrupt Descriptor Table and enable interrupts.
-	Io::InitializeInterrupts();
-	Io::AddInterrupt(0, &isr0, Ring0);
-	Io::AddInterrupt(1, &isr1, Ring0);
-	Io::AddInterrupt(3, &isr3, Ring0);
-	Io::AddInterrupt(4, &isr4, Ring0);
-	Io::AddInterrupt(5, &isr5, Ring0);
-	Io::AddInterrupt(6, &isr6, Ring0);
-	Io::AddInterrupt(7, &isr7, Ring0);
-	Io::AddInterrupt(8, &isr8, Ring0);
-	Io::AddInterrupt(9, &isr9, Ring0);
-	Io::AddInterrupt(10, &isr10, Ring0);
-	Io::AddInterrupt(11, &isr11, Ring0);
-	Io::AddInterrupt(12, &isr12, Ring0);
-	Io::AddInterrupt(13, &isr13, Ring0);
-	Io::AddInterrupt(14, &isr14, Ring0);
-	Io::AddInterrupt(16, &isr16, Ring0);
+	PrvInitializeInterrupts();
+	IoAddInterrupt(0, &isr0, Ring0);
+	IoAddInterrupt(1, &isr1, Ring0);
+	IoAddInterrupt(3, &isr3, Ring0);
+	IoAddInterrupt(4, &isr4, Ring0);
+	IoAddInterrupt(5, &isr5, Ring0);
+	IoAddInterrupt(6, &isr6, Ring0);
+	IoAddInterrupt(7, &isr7, Ring0);
+	IoAddInterrupt(8, &isr8, Ring0);
+	IoAddInterrupt(9, &isr9, Ring0);
+	IoAddInterrupt(10, &isr10, Ring0);
+	IoAddInterrupt(11, &isr11, Ring0);
+	IoAddInterrupt(12, &isr12, Ring0);
+	IoAddInterrupt(13, &isr13, Ring0);
+	IoAddInterrupt(14, &isr14, Ring0);
+	IoAddInterrupt(16, &isr16, Ring0);
 
-	Io::AddInterrupt(33, &irq1, Ring0);
-	Io::AddInterrupt(34, &irq2, Ring0);
-	Io::AddInterrupt(35, &irq3, Ring0);
-	Io::AddInterrupt(36, &irq4, Ring0);
-	Io::AddInterrupt(37, &irq5, Ring0);
-	Io::AddInterrupt(38, &irq6, Ring0);
-	Io::AddInterrupt(39, &irq7, Ring0);
-	Io::AddInterrupt(40, &irq8, Ring0);
-	Io::AddInterrupt(41, &irq9, Ring0);
-	Io::AddInterrupt(42, &irq10, Ring0);
-	Io::AddInterrupt(43, &irq11, Ring0);
-	Io::AddInterrupt(44, &irq12, Ring0);
-	Io::AddInterrupt(45, &irq13, Ring0);
-	Io::AddInterrupt(46, &irq14, Ring0);
-	Io::AddInterrupt(47, &irq15, Ring0);
+	IoAddInterrupt(33, &irq1, Ring0);
+	IoAddInterrupt(34, &irq2, Ring0);
+	IoAddInterrupt(35, &irq3, Ring0);
+	IoAddInterrupt(36, &irq4, Ring0);
+	IoAddInterrupt(37, &irq5, Ring0);
+	IoAddInterrupt(38, &irq6, Ring0);
+	IoAddInterrupt(39, &irq7, Ring0);
+	IoAddInterrupt(40, &irq8, Ring0);
+	IoAddInterrupt(41, &irq9, Ring0);
+	IoAddInterrupt(42, &irq10, Ring0);
+	IoAddInterrupt(43, &irq11, Ring0);
+	IoAddInterrupt(44, &irq12, Ring0);
+	IoAddInterrupt(45, &irq13, Ring0);
+	IoAddInterrupt(46, &irq14, Ring0);
+	IoAddInterrupt(47, &irq15, Ring0);
 
-	Io::AddInterrupt(80, &isr80, Ring3);
-	Io::AddInterrupt(81, &isr81, Ring0);
-	Io::LoadInterruptTable();
+	IoAddInterrupt(80, &isr80, Ring3);
+	IoAddInterrupt(81, &isr81, Ring0);
+	PrvLoadInterruptTable();
 	IoSetInterruptStatus(true);
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
@@ -115,7 +115,7 @@ extern "C" void startup(Multiboot* info)
 	DbgPrintf("System process created");
 	new Thread(&SystemInit, system, DONT_OPEN);
 	DbgPrintf("SystemInit thread created");
-	Io::AddInterrupt(32, &irq0, Ring0);
+	IoAddInterrupt(32, &irq0, Ring0);
 
 	// Now that there are kernel threads running, our work here is done. Just
 	// loop until the timer interrupt fires for the first time.

@@ -54,7 +54,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	flp->extra = new FloppyInfo;
 	info = (FloppyInfo*)(flp->extra);
 
-	Io::RegisterInterrupt(38, &FloppyDone);
+	IoRegisterInterrupt(38, &FloppyDone);
 	info->dma = MmAllocateLowMemory(512);
 	info->motor = false;
 	info->lock = new Semaphore();

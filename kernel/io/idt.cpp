@@ -11,23 +11,22 @@
 #include <ob.h>
 #include <io.h>
 using namespace Kernel;
-using namespace Kernel::Io;
 
 InterruptRequest request[256];
 InterruptTable table;
 unsigned keInterrupts[257];
 
-void Io::LoadInterruptTable()
+void Kernel::PrvLoadInterruptTable()
 {
 	table.limit = 0x7FF;
 	table.base = request;
 	asm volatile("lidt (%%eax) ": :"a" (&table));
 }
 
-void Io::InitializeInterrupts()
+void Kernel::PrvInitializeInterrupts()
 {
 	for (int i = 0; i < 256; i++)
-		AddInterrupt(i, &isr, Ring0);
+		IoAddInterrupt(i, &isr, Ring0);
 
 	IoWritePort(0x20, 0x11);
 	IoWaitPort();
@@ -51,7 +50,7 @@ void Io::InitializeInterrupts()
 		keInterrupts[i] = (unsigned)defaultIsr;
 }
 
-void Io::AddInterrupt(int number, void(*handler)(), Ring ring)
+void Kernel::IoAddInterrupt(int number, void(*handler)(), Ring ring)
 {
 	unsigned short selector = 0x08;
 	unsigned short settings = ring;
@@ -65,24 +64,7 @@ void Io::AddInterrupt(int number, void(*handler)(), Ring ring)
 	request[number].high_offset = (offset >> 16);
 }
 
-void Io::RegisterInterrupt(int number, void (*handler)())
+void Kernel::IoRegisterInterrupt(int number, void (*handler)())
 {
 	keInterrupts[number] = (unsigned)handler;
 }
-
-/*unsigned char IoReadPort(unsigned short port)
-{
-	unsigned char _v;
-	__asm__ __volatile__ ("inb %%dx,%%al":"=a" (_v):"d" (port));
-	return _v;
-}
-
-void IoWritePort(unsigned short port, unsigned char val)
-{
-	__asm__ __volatile__ ("outb %%al, %%dx" :: "a" (val), "d" (port));
-}
-
-void IoWaitPort()
-{
-	__asm__ ("jmp 1f\n 1:\tjmp 1f\n 1:");
-}*/

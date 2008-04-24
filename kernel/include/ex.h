@@ -37,10 +37,7 @@ namespace Kernel
 		int signaled;
 	};
 
-	DriverExport
-	{
-		Status ExReleaseSemaphore(unsigned handle);
-	}
+	Status ExReleaseSemaphore(unsigned handle);
 }
 
 #endif

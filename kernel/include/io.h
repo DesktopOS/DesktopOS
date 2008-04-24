@@ -83,23 +83,16 @@ namespace Kernel
 		Ring0 = 0x8E00, Ring3 = 0xEE00, NotPresent = 0xE00
 	};
 
-	Status IoAttachDeviceByHandle(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
+	void IoAddInterrupt(int number, void (*handler)(), Ring ring);
 	int IoControlNextDevice(IoRequest* ioreq, int code, int param1 = 0, int param2 = 0, int param3 = 0, int param4 = 0, int param5 = 0);
 	fileoffset IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, void* buffer, fileoffset length, fileoffset start);
 	fileoffset IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start);
+	void IoRegisterInterrupt(int number, void (*handler)());
 	fileoffset IoWriteNextDevice(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start);
-
-	namespace Io
-	{
-		extern "C"
-		{
-			void AddInterrupt(int number, void (*handler)(), Ring ring);
-			int Control(unsigned, int, int, int, int, int, int);
-			void LoadInterruptTable();
-			void InitializeInterrupts();
-			void RegisterInterrupt(int number, void (*handler)());
-		}
-	}
+	void PrvInitializeInterrupts();
+	void PrvLoadInterruptTable();
+	Status SysAttachDevice(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
+	int SysControlDevice(int handle, int code, int param1, int param2, int param3, int param4, int param5);
 }
 
 #endif

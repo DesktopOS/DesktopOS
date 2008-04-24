@@ -120,7 +120,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	if (WritePortAndWait(0xF4) != 0)
 		return DEVICE_ERROR;
 
-	Io::RegisterInterrupt(33, &KeyboardInterruptHandler);
+	IoRegisterInterrupt(33, &KeyboardInterruptHandler);
 	SetLights(info->num, info->caps, info->scrl);
 	return STATUS_OK;
 }

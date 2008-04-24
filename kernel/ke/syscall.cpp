@@ -20,7 +20,7 @@ void* keSyscall[] = {
 		(void*)Sleep,
 		(void*)TerminateThread,
 		(void*)GetCurrentThreadHandle,
-		(void*)Io::Control,
+		(void*)SysControlDevice,
 		(void*)Create,
 		(void*)SysRead,
 		(void*)GetCurrentDirectory,					// 10
@@ -65,7 +65,7 @@ void* keSyscall[] = {
 		(void*)Wait,
 		(void*)KeGetUptime,								// 50
 		(void*)ObWaitForMultipleObjectsByHandle,
-		(void*)IoAttachDeviceByHandle,
+		(void*)SysAttachDevice,
 		(void*)ObMountByHandle,
 		(void*)PsResolveSymbolByName,
 		(void*)ObSetNameByHandle,

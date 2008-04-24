@@ -110,7 +110,7 @@ Status Device::Attach(Device* filter, AttachPosition position)
 	return STATUS_OK;
 }
 
-Status Kernel::IoAttachDeviceByHandle(unsigned attachToHandle, unsigned filterHandle, AttachPosition position)
+Status Kernel::SysAttachDevice(unsigned attachToHandle, unsigned filterHandle, AttachPosition position)
 {
 	Device* attachTo = (Device*)GetObjectFromHandle(attachToHandle);
 	Device* filter = (Device*)GetObjectFromHandle(filterHandle);
@@ -126,7 +126,7 @@ Status Kernel::IoAttachDeviceByHandle(unsigned attachToHandle, unsigned filterHa
 	return STATUS_OK;
 }
 
-int Io::Control(unsigned handle, int code, int param1, int param2, int param3, int param4, int param5)
+int Kernel::SysControlDevice(int handle, int code, int param1, int param2, int param3, int param4, int param5)
 {
 	Device* device;
 	if ((device = (Device*)GetObjectFromHandle(handle)) && device->type == DEVICE)
