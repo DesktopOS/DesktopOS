@@ -13,7 +13,6 @@
 #include <const.h>
 #include <rtl.h>
 #include <ps.h>
-#include <stdc.h>
 
 extern "C" void PageFault(unsigned error, unsigned);
 void* operator new(size_t size);

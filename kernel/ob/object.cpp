@@ -8,7 +8,6 @@
 ****************************************/
 
 #include <kernel.h>
-#include <dtl.h>
 #include <list>
 using namespace Kernel;
 using namespace std;

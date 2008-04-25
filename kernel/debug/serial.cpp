@@ -8,6 +8,7 @@
  ****************************************/
 
 #include <kernel.h>
+#include <stdarg.h>
 
 #ifdef KDEBUG
 using namespace Kernel;

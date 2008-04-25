@@ -1,6 +1,6 @@
 asm_source := $(shell find . -name "*.asm")
-c_source := $(shell find . -name "*.c")
-cpp_source := $(shell find . -name "*.cpp")
+c_source := $(shell find . -name "*.c" -not -path "*stl*")
+cpp_source := $(shell find . -name "*.cpp" -not -path "*stl*")
 all_source := $(asm_source) $(c_source) $(cpp_source)
 headers := $(shell find include -name "*")
 objects := $(patsubst %.cpp,%.o,$(all_source))

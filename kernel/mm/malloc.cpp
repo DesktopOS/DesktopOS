@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <kernel.h>
+#include <sys/mman.h>
 using namespace Kernel;
 
 /*

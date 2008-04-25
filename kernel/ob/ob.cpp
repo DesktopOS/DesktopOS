@@ -8,8 +8,6 @@
 ****************************************/
 
 #include <kernel.h>
-#include <algorithm>
-#include <dtl.h>
 #include <list>
 using namespace Kernel;
 using namespace std;
@@ -105,15 +103,16 @@ bool Kernel::ObGetFullPath(char* fullPath, const char* relativePath)
 	return true;
 }
 
-bool Kernel::GetNextChild(unsigned handle, ObjectInfo* info)
+bool Kernel::GetNextChild(int handle, ObjectInfo* info)
 {
-	list<File*>::iterator itr = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
-	if (itr == GetCurrentProcess()->handles.end())
+	if (!GetCurrentProcess()->handles.count(handle)) {
 		return false;
+	}
+	File* file = GetCurrentProcess()->handles[handle];
 	
-	if ((*itr)->GetDirectoryIterator() == 0)
-		(*itr)->SetDirectoryIterator(new ObjectIterator((*itr)->GetObject()));
-	Object* ob = (*itr)->GetDirectoryIterator()->GetNextChild();
+	if (file->GetDirectoryIterator() == 0)
+		file->SetDirectoryIterator(new ObjectIterator(file->GetObject()));
+	Object* ob = file->GetDirectoryIterator()->GetNextChild();
 	if (ob == 0)
 		return false;
 	RtlCopyString(info->name, ob->name, 256);
@@ -144,16 +143,17 @@ void Kernel::Initialize()
  *  - handle: Handle of the parent object
  */
 
-void Kernel::Reset(unsigned handle)
+void Kernel::Reset(int handle)
 {
-	list<File*>::iterator itr = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
-	if (itr == GetCurrentProcess()->handles.end())
+	if (!GetCurrentProcess()->handles.count(handle)) {
 		return;
-
-	if ((*itr)->GetDirectoryIterator() == 0)
-		(*itr)->SetDirectoryIterator(new ObjectIterator((*itr)->GetObject()));
+	}
+	File* file = GetCurrentProcess()->handles[handle];
+	
+	if (file->GetDirectoryIterator() == 0)
+		file->SetDirectoryIterator(new ObjectIterator(file->GetObject()));
 	else
-		(*itr)->GetDirectoryIterator()->Reset();
+		file->GetDirectoryIterator()->Reset();
 }
 
 Object* Kernel::ParsePath(char* name, char* buffer, bool query)
@@ -389,22 +389,22 @@ int Kernel::GetSize(unsigned handle)
 	return -2;
 }
 
-Object* Kernel::GetObjectFromHandle(unsigned handle)
+Object* Kernel::GetObjectFromHandle(int handle)
 {
-	list<File*>::iterator itr = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
-	if (itr == GetCurrentProcess()->handles.end())
+	if (!GetCurrentProcess()->handles.count(handle)) {
 		return 0;
+	}
 
-	return (*itr)->GetObject();
+	return GetCurrentProcess()->handles[handle]->GetObject();
 }
 
-File* Kernel::GetFileFromHandle(unsigned handle)
+File* Kernel::GetFileFromHandle(int handle)
 {
-	list<File*>::iterator itr = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
-	if (itr == GetCurrentProcess()->handles.end())
+	if (!GetCurrentProcess()->handles.count(handle)) {
 		return 0;
+	}
 
-	return (*itr);
+	return GetCurrentProcess()->handles[handle];
 }
 
 Status Kernel::Close(unsigned handle)
@@ -466,7 +466,7 @@ unsigned Kernel::Create(int type, unsigned param1, unsigned param2, unsigned par
 	default:
 		h = new File(new Object((char*)(param1), param2));
 	}
-	GetCurrentProcess()->handles.push_front(h);
+	GetCurrentProcess()->handles[h->GetHandle()] = h;
 	return h->GetHandle();
 }
 
@@ -493,14 +493,15 @@ unsigned Kernel::ObGetIDByHandle(unsigned handle)
 
 AttributeType Kernel::GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size)
 {
-	list<File*>::iterator hnd = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
-	if (hnd == GetCurrentProcess()->handles.end())
+	if (!GetCurrentProcess()->handles.count(handle)) {
+		return ATTR_NOT_FOUND;
+	}
+	File* file = GetCurrentProcess()->handles[handle];
+
+	if (file->attributeIterator == file->GetObject()->attributes.end())
 		return ATTR_NOT_FOUND;
 
-	if ((*hnd)->attributeIterator == (*hnd)->GetObject()->attributes.end())
-		return ATTR_NOT_FOUND;
-
-	Attribute* attrib = *((*hnd)->attributeIterator);
+	Attribute* attrib = *(file->attributeIterator);
 	if (attrib->type == STRING)
 		RtlCopyString((char*)buffer, (char*)attrib->data, size);
 	else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
@@ -511,17 +512,18 @@ AttributeType Kernel::GetNextAttribute(unsigned handle, char* name, void* buffer
 	else
 		memcpy(buffer, attrib->data, (size < attrib->size ? size : attrib->size));
 	RtlCopyString(name, attrib->name, 256);
-	++((*hnd)->attributeIterator);
+	++(file->attributeIterator);
 	return attrib->type;
 }
 
 void Kernel::ResetAttributes(unsigned handle)
 {
-	list<File*>::iterator hnd = ptrfind(GetCurrentProcess()->handles.begin(), GetCurrentProcess()->handles.end(), handle);
-	if (hnd == GetCurrentProcess()->handles.end())
+	if (!GetCurrentProcess()->handles.count(handle)) {
 		return;
+	}
+	File* file = GetCurrentProcess()->handles[handle];
 
-	(*hnd)->attributeIterator = (*hnd)->GetObject()->attributes.begin();
+	file->attributeIterator = file->GetObject()->attributes.begin();
 }
 
 Status Kernel::ObSetNameByHandle(unsigned handle, const char* buffer)

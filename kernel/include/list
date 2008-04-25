@@ -1,209 +1,55 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2008 Andrew Harper
-* 
-* Doubly Linked List (C++ Standard Library)
-* Desktop Core Component
-****************************************/
+/*
+ *
+ * Copyright (c) 1994
+ * Hewlett-Packard Company
+ *
+ * Copyright (c) 1996,1997
+ * Silicon Graphics Computer Systems, Inc.
+ *
+ * Copyright (c) 1997
+ * Moscow Center for SPARC Technology
+ *
+ * Copyright (c) 1999
+ * Boris Fomitchev
+ *
+ * This material is provided "as is", with absolutely no warranty expressed
+ * or implied. Any use is at your own risk.
+ *
+ * Permission to use or copy this software for any purpose is hereby granted
+ * without fee, provided the above notices are retained on all copies.
+ * Permission to modify the code and to distribute modified code is granted,
+ * provided the above notices are retained, and a notice that the code was
+ * modified is included with the above copyright notice.
+ *
+ */
 
-#ifndef LIST_H_132183B
-#define LIST_H_132183B
+#ifndef _STLP_LIST
+#define _STLP_LIST
 
-typedef unsigned size_type;
-
-namespace std
-{
-	template <class T>
-	class list
-	{
-	private:
-		struct ListNode
-		{
-			T element;
-			ListNode *next, *prev;
-
-			ListNode() : next(0), prev(0) {}
-			ListNode(const T& x, ListNode* n = 0, ListNode* p = 0) : next(n), prev(p) {element = x;}
-		};
-
-
-		ListNode* head;
-		size_type listsize;
-	public:
-		class iterator
-		{
-		public:
-			iterator() : current(0) {};
-			iterator(const ListNode& l) : current((ListNode*)&l) {};
-			~iterator() {};
-
-			T& operator*() const
-			{
-				return current->element;
-			}
-
-			iterator& operator++()
-			{
-				current = current->next;
-				return *this;
-			}
-
-			iterator operator++(int)
-			{
-				iterator itr = *this;
-				++*this;
-				return itr;
-			}
-
-			iterator& operator--()
-			{
-				current = current->prev;
-				return *this;
-			}
-
-			iterator operator--(int)
-			{
-				iterator itr = *this;
-				--*this;
-				return itr;
-			}
-
-			bool operator==(const iterator& ritr) const
-			{
-				return current == ritr.current;
-			}
-
-			bool operator!=(const iterator& ritr) const
-			{
-				return current != ritr.current;
-			}
-		//private:
-			ListNode* current;
-		};
-
-
-		list()
-		{
-			head = new ListNode;
-			head->next = head;
-			head->prev = head;
-			listsize = 0;
-		}
-
-		~list()
-		{
-			clear();
-			delete head;
-		}
-
-		const T& back() const
-		{
-			return head->prev->element;
-		}
-
-		iterator begin()
-		{
-			return iterator(*(head->next));
-		}
-
-		void clear()
-		{
-			ListNode *ptr, *next;
-
-			for (ptr = head->next; ptr != head; ptr = next)
-			{
-				next = ptr->next;
-				delete ptr;
-			}
-			head->next = head;
-			head->prev = head;
-			listsize = 0;
-		}
-
-		bool empty() const
-		{
-			return listsize == 0;
-		}
-
-		iterator end()
-		{
-			return iterator(*head);
-		}
-
-		iterator erase(iterator position)
-		{
-			ListNode* ptr = position.current;
-			ListNode* pnext = ptr->next;
-			ptr->prev->next = ptr->next;
-			ptr->next->prev = ptr->prev;
-			delete ptr;
-			listsize--;
-			return iterator(*pnext);
-		}
-		
-		const T& front() const
-		{
-			return head->next->element;
-		}
-		
-		iterator insert(iterator position, const T& x)
-		{
-			ListNode* ptr = position.current;
-			ListNode* newx = new ListNode(x, ptr, ptr->prev);
-			ptr->prev->next = newx;
-			ptr->prev = newx;
-			listsize++;
-			return iterator(*newx);
-		}
-
-		void pop_back()
-		{
-			if (listsize)
-			{
-				ListNode* ptr = head->prev;
-				head->prev = ptr->prev;
-				if (head->prev)
-					head->prev->next = head;
-				delete ptr;
-				listsize--;
-			}
-		}
-
-		void pop_front()
-		{
-			if (listsize)
-			{
-				ListNode* ptr = head->next;
-				head->next = ptr->next;
-				if (head->next)
-					head->next->prev = head;
-				delete ptr;
-				listsize--;
-			}
-		}
-
-		void push_back(const T& x)
-		{
-			ListNode* ptr = head->prev;
-			head->prev = new ListNode(x, head, ptr);
-			ptr->next = head->prev;
-			listsize++;
-		}
-
-		void push_front(const T& x)
-		{
-			ListNode* ptr = head->next;
-			head->next = new ListNode(x, ptr, head);
-			ptr->prev = head->next;
-			listsize++;
-		}
-
-		size_type size() const
-		{
-			return listsize;
-		}
-	};
-}
-
+#ifndef _STLP_OUTERMOST_HEADER_ID
+#  define _STLP_OUTERMOST_HEADER_ID 0x40
+#  include <stl/_prolog.h>
 #endif
+
+#ifdef _STLP_PRAGMA_ONCE
+#  pragma once
+#endif
+
+#ifndef _STLP_INTERNAL_LIST_H
+#  include <stl/_list.h>
+#endif
+
+#if defined (_STLP_IMPORT_VENDOR_STD)
+#  include _STLP_NATIVE_HEADER(list)
+#endif
+
+#if (_STLP_OUTERMOST_HEADER_ID == 0x40)
+#  include <stl/_epilog.h>
+#  undef _STLP_OUTERMOST_HEADER_ID
+#endif
+
+#endif /* _STLP_LIST */
+
+// Local Variables:
+// mode:C++
+// End:

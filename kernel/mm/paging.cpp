@@ -8,8 +8,8 @@
 ****************************************/
 
 #include <kernel.h>
-#include <dtl.h>
 #include <list>
+#include <malloc.h>
 using namespace Kernel;
 using namespace std;
 
@@ -107,12 +107,11 @@ void PageFault(unsigned error, unsigned address)
 			if (pageDir[address/0x400000] & PRESENT)
 			{
 				unsigned* physicalPTE = (unsigned*)(pageDir[address/0x400000] & 0xFFFFF000);
-				list<PTE*>::iterator entry = ptrfind(GetCurrentProcess()->pageTables.begin(), GetCurrentProcess()->pageTables.end(), physicalPTE);
+				list<PTE>::iterator entry = find(GetCurrentProcess()->pageTables.begin(), GetCurrentProcess()->pageTables.end(), physicalPTE);
 				if (entry == GetCurrentProcess()->pageTables.end())
 					PsCrash(GetCurrentProcess(), "Memory tables corrupted (PTE)");
-				unsigned* pte = (unsigned*)((*entry)->virtualAddress);
+				unsigned* pte = (unsigned*)((*entry).virtualAddress);
 				pte[(address%0x400000)/0x1000] |= (unsigned)MmAllocatePhysicalMemory() | PRESENT;
-				//Debug("AllocatePhysical: ", pte[(address%0x400000)/0x1000]);
 				__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
 				for (unsigned* zero = (unsigned*)address; (unsigned)zero < address + 0x1000; zero++)
 					*zero = 0;
@@ -395,7 +394,7 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, Flags flags, void* pref
 			void* pageTable = memalign(0x1000, 0x1000);		//Allocate a new page table
 			pageDir[(base + i)/0x400000] = (unsigned)MmVirtualToPhysical(pageTable);
 			pageDir[(base + i)/0x400000] |= PRESENT | USERMODE | READ_WRITE;
-			process->pageTables.push_back(new PTE((void*)pageTable, MmVirtualToPhysical((void*)pageTable)));
+			process->pageTables.push_back(PTE((void*)pageTable, MmVirtualToPhysical((void*)pageTable)));
 			pte = (unsigned*)pageTable;
 			for (int x=0; x<1024; x++)								//Clear the page table entries
 				pte[x] = 0;
@@ -403,10 +402,10 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, Flags flags, void* pref
 		else
 		{
 			unsigned* physicalPTE = (unsigned*)(pageDir[(base + i)/0x400000] & 0xFFFFF000);
-			list<PTE*>::iterator entry = ptrfind(process->pageTables.begin(), process->pageTables.end(), physicalPTE);
+			list<PTE>::iterator entry = find(process->pageTables.begin(), process->pageTables.end(), physicalPTE);
 			if (entry == process->pageTables.end())
 				PsCrash(process, "Memory tables corrupted");
-			pte = (unsigned*)((*entry)->virtualAddress);
+			pte = (unsigned*)((*entry).virtualAddress);
 		}
 	
 		if (((flags & SHARED) == 0) && ((flags & IMMEDIATE_ALLOCATION) || physical))
@@ -424,10 +423,10 @@ void* Kernel::MmAllocateVirtualUserMemory(unsigned size, Flags flags, void* pref
 		else if (flags & SHARED)
 		{
 			unsigned* physicalPTE = (unsigned*)(sharedDir[((unsigned)map->base + i)/0x400000] & 0xFFFFF000);
-			list<PTE*>::iterator entry = ptrfind(map->originalProcess->pageTables.begin(), map->originalProcess->pageTables.end(), physicalPTE);
+			list<PTE>::iterator entry = find(map->originalProcess->pageTables.begin(), map->originalProcess->pageTables.end(), physicalPTE);
 			if (entry == map->originalProcess->pageTables.end())
 				PsCrash(process, "Memory tables corrupted (Shared PTE)");
-			unsigned* mapPte = (unsigned*)((*entry)->virtualAddress);
+			unsigned* mapPte = (unsigned*)((*entry).virtualAddress);
 			pte[((base+i)%0x400000)/0x1000] |= (mapPte[(((unsigned)map->base + i)%0x400000)/0x1000] & 0xFFFFF000) | PRESENT | USERMODE;
 			flags |= ALLOCATED;
 		}

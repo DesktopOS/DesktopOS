@@ -14,6 +14,7 @@
 #include <rtl.h>
 #include <ob.h>
 #include <list>
+#include <map>
 
 extern "C" void user_resolve_symbol();
 extern "C" unsigned TimerHandler(unsigned);
@@ -206,7 +207,7 @@ namespace Kernel
 		char** args;
 		ElfInfo* elfInfo;
 		Object* file;
-		std::list<File*> handles;
+		std::map<int, File*> handles;
 		char* imageContent;
 		Semaphore* memoryLock;
 		std::list<MemoryRange*> memoryMap;
@@ -214,7 +215,7 @@ namespace Kernel
 		TreeIterator* threads;
 		unsigned* pageDirectory;
 		unsigned* physPagedir;
-		std::list<PTE*> pageTables;
+		std::list<PTE> pageTables;
 		std::list<Mapping*> mappings;
 		Priority priority;
 		char* rel;

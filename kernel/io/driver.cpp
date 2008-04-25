@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <kernel.h>
+#include <malloc.h>
 using namespace Kernel;
 
 unsigned char* psKernel;

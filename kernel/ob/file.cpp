@@ -139,7 +139,7 @@ fileoffset File::Write(const char* buffer, fileoffset length, fileoffset start)
 int Kernel::ObCreateFileFromObject(Object* object)
 {
 	File* newFile = new File(object);
-	GetCurrentProcess()->handles.push_front(newFile);
+	GetCurrentProcess()->handles[newFile->GetHandle()] = newFile;
 	return newFile->GetHandle();
 }
 
