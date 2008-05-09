@@ -12,7 +12,6 @@
 
 #include <const.h>
 #include <rtl.h>
-#include <ps.h>
 
 extern "C" void PageFault(unsigned error, unsigned);
 void* operator new(size_t size);
@@ -22,6 +21,9 @@ void operator delete[](void* p);
 
 namespace Kernel
 {
+	class Process;
+	class MemoryRange;
+	
 	class Mapping : public Object
 	{
 	public:
@@ -32,6 +34,12 @@ namespace Kernel
 		Flags flags;
 		void* base;
 		Process* originalProcess;
+	};
+	
+	class MiVoidCompare
+	{
+	public:
+		bool operator() (void* const p1, void* const p2) const;
 	};
 
 	extern "C"

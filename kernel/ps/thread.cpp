@@ -8,8 +8,8 @@
 ****************************************/
 
 #include <kernel.h>
-#include <algorithm>
 #include <list>
+#include <malloc.h>
 using namespace Kernel;
 using namespace std;
 

@@ -45,7 +45,9 @@ DriverExport Status InitializeDriver(Driver* drv)
 	info->defaultColor = White;
 	info->defaultBackColor = (Color)(Black << 4);
 	console->size = 2000;
+	DbgPrintf("Console created");
 	console->SetAttribute("$NotSeekable", (void*)true, BOOLEAN);
+	DbgPrintf("Console attribute set");
 	ClearScreen();
 	return STATUS_OK;
 }

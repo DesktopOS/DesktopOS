@@ -8,9 +8,7 @@
 ****************************************/
 
 #include <kernel.h>
-#include <algorithm>
-#include <list>
-#include <dtl.h>
+#include <vector>
 using namespace Kernel;
 using namespace std;
 
@@ -22,6 +20,8 @@ ElfInfo::ElfInfo()
 {
 	relocation = 0;
 	relocationSize = 0;
+	resolve = 0;
+	number = 0;
 }
 
 ElfInfo::ElfInfo(unsigned num)
@@ -31,42 +31,41 @@ ElfInfo::ElfInfo(unsigned num)
 
 bool ElfInfo::operator==(const char* rhs)
 {
-	return Runtime::CompareString(name, rhs);
+	return !strcmp(name, rhs);
 }
 
-bool ElfInfo::operator==(const ElfInfo* rei)
+bool ElfInfo::operator==(const ElfInfo& rei)
 {
-	return number == rei->number;
+	return number == rei.number;
+}
+
+bool ElfInfo::operator== (unsigned rhs)
+{
+	return number == rhs;
 }
 
 Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 {
+	DbgPrintf("Loading '%s'", name);
 	unsigned offset;
 	Queue libs;
 	GenericItem* lib;
 	void* load;
 	char* loadPath = new char[1024];
 
-	ElfInfo* elfInfo;
-	if (type == PROGRAM)
-	{
-		psCurrentProcess->elfInfo = new ElfInfo();
-		elfInfo = psCurrentProcess->elfInfo;
-		elfInfo->resolve = 0;
-		elfInfo->number = 0;
-	}
-	else
-	{
+	ElfInfo* elfInfo = &psCurrentProcess->elfInfo;
+	if (type == LIBRARY) {
 		ObGetFullPath(loadPath, name);
-		list<ElfInfo*>::iterator itr = ptrfind(psCurrentProcess->elfInfo->library.begin(), psCurrentProcess->elfInfo->library.end(), loadPath);
-		if (itr != psCurrentProcess->elfInfo->library.end())
+		vector<ElfInfo>::iterator itr = find(psCurrentProcess->library.begin(), psCurrentProcess->library.end(), loadPath);
+		if (itr != psCurrentProcess->library.end())
 			return STATUS_OK;
 
-		elfInfo = new ElfInfo();
+		ElfInfo newElf;
+		psCurrentProcess->library.push_back(newElf);
+		elfInfo = &psCurrentProcess->library.back();
 		elfInfo->name = new char[RtlStringLength(loadPath) + 1];
 		RtlCopyString(elfInfo->name, loadPath, RtlStringLength(loadPath)+1);
 		elfInfo->number = psNextElf++;
-		psCurrentProcess->elfInfo->library.push_back(elfInfo);
 	}
 	unsigned base = 0;
 
@@ -115,13 +114,13 @@ Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 				if (dyn->type == 3) // PLTGOT
 				{	
 					elfInfo->got = (unsigned*)(dyn->ptr + base);
-					if (!psCurrentProcess->elfInfo->resolve)
+					if (!psCurrentProcess->elfInfo.resolve)
 					{
-						psCurrentProcess->elfInfo->resolve = MmAllocateVirtualUserMemory();
-						memcpy(psCurrentProcess->elfInfo->resolve, (void*)user_resolve_symbol, 4096);
+						psCurrentProcess->elfInfo.resolve = MmAllocateVirtualUserMemory();
+						memcpy(psCurrentProcess->elfInfo.resolve, (void*)user_resolve_symbol, 4096);
 					}
 					*(elfInfo->got+1) = elfInfo->number;
-					*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo->resolve;
+					*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo.resolve;
 				}
 				if (dyn->type == 5)	// STRTAB
 					elfInfo->string = (char*)dyn->ptr + base;
@@ -164,11 +163,11 @@ Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
 					unsigned* gotEntry = (unsigned*)(rel->offset + base);
 
-					for (char* i = psCurrentProcess->elfInfo->relocation; i < psCurrentProcess->elfInfo->relocation + psCurrentProcess->elfInfo->relocationSize; i += 8)
+					for (char* i = psCurrentProcess->elfInfo.relocation; i < psCurrentProcess->elfInfo.relocation + psCurrentProcess->elfInfo.relocationSize; i += 8)
 					{
 						psRel = (ElfRelocation*)i;
-						psSym = (ElfSymbol*)(psCurrentProcess->elfInfo->symbol + ((psRel->info >> 8) * 16));
-						if (Runtime::CompareString(elfInfo->string + sym->name, psCurrentProcess->elfInfo->string + psSym->name))
+						psSym = (ElfSymbol*)(psCurrentProcess->elfInfo.symbol + ((psRel->info >> 8) * 16));
+						if (Runtime::CompareString(elfInfo->string + sym->name, psCurrentProcess->elfInfo.string + psSym->name))
 						{
 							if (sym->value)
 							{
@@ -253,18 +252,20 @@ Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 	delete[] loadPath;
 	if (type != PROGRAM)
 		delete[] img;
+	DbgPrintf("Successfully loaded '%s'", name);
 	return STATUS_OK;
 }
 
 void* Kernel::PsResolveSymbolByName(char* name)
 {
+	DbgPrintf("ResolveSymbolByName '%s'", name);
 	ElfInfo* lib;
 	ElfSymbol* sym;
-	list<ElfInfo*>::iterator itr;
+	vector<ElfInfo>::iterator itr;
 
-	for (itr = psCurrentProcess->elfInfo->library.begin(); itr != psCurrentProcess->elfInfo->library.end(); ++itr)
+	for (itr = psCurrentProcess->library.begin(); itr != psCurrentProcess->library.end(); ++itr)
 	{
-		lib = *itr;
+		lib = &*itr;
 		for (char* i=lib->symbol; i<lib->string; i += 16)
 		{
 			sym = (ElfSymbol*)i;
@@ -281,23 +282,20 @@ void* Kernel::PsResolveSymbolByName(char* name)
 
 void* Kernel::ResolveSymbol(unsigned library, unsigned index)
 {
-	//Debug("lib", library);
-	//Debug("idx", index);
+	DbgPrintf("ResolveSymbol library %u, index %u", library, index);
 	ElfInfo* lib;
 	ElfInfo* elfInfo;
-	list<ElfInfo*>::iterator itr;
+	vector<ElfInfo>::iterator itr;
 	if (library)
 	{
-
-		ElfInfo elfComp(library);
-		list<ElfInfo*>::iterator itr = ptrfind(psCurrentProcess->elfInfo->library.begin(), psCurrentProcess->elfInfo->library.end(), &elfComp);
-		if (itr == psCurrentProcess->elfInfo->library.end())
+		vector<ElfInfo>::iterator itr = find(psCurrentProcess->library.begin(), psCurrentProcess->library.end(), library);
+		if (itr == psCurrentProcess->library.end())
 			PsCrash(psCurrentProcess, "Library not found", library);
 
-		elfInfo = *itr;
+		elfInfo = &*itr;
 	}
 	else
-		elfInfo = psCurrentProcess->elfInfo;
+		elfInfo = &psCurrentProcess->elfInfo;
 
 	ElfRelocation* rel = (ElfRelocation*)(elfInfo->jumpRelocation + index/8 * 8);
 	ElfSymbol* sym = (ElfSymbol*)(elfInfo->symbol + (rel->info >> 8) * 16);
@@ -305,9 +303,9 @@ void* Kernel::ResolveSymbol(unsigned library, unsigned index)
 	char* name = new char[length];
 	RtlCopyString(name, elfInfo->string + sym->name, length);
 
-	for (itr = psCurrentProcess->elfInfo->library.begin(); itr != psCurrentProcess->elfInfo->library.end(); ++itr)
+	for (itr = psCurrentProcess->library.begin(); itr != psCurrentProcess->library.end(); ++itr)
 	{
-		lib = *itr;
+		lib = &*itr;
 		for (char* i=lib->symbol; i<lib->string; i += 16)
 		{
 			sym = (ElfSymbol*)i;

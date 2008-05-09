@@ -36,12 +36,16 @@ Attribute::Attribute(const char* name, void* data, AttributeType type, unsigned 
 	this->type = type;
 }
 
-Attribute::Attribute(char* name)
+Attribute::Attribute(const char* name)
 {
 	unsigned length = RtlStringLength(name) + 1;
 	this->name = new char[length];
 	RtlCopyString(this->name, name, length);
 	type = INTEGER;
+}
+
+Attribute::Attribute()
+{
 }
 
 /*Attribute::Attribute(const Attribute& ra)
@@ -66,16 +70,29 @@ Attribute::Attribute(char* name)
 	{
 		this->data = data;
 	}
-}*/
+}
 
 Attribute::~Attribute()
 {
 	delete[] name;
 	if (type == STRING || type == DATA)
 		delete[] (char*)data;
-}
+}*/
 
 bool Attribute::operator==(const char* rcp)
 {
-	return Runtime::CompareString(name, rcp);
+	DbgPrintf("operator==char* = %d", !strcmp(name, rcp));
+	return !strcmp(name, rcp);
+}
+
+bool Attribute::operator== (const Attribute& rhs)
+{
+	DbgPrintf("operator==");
+	return !strcmp(name, rhs.name);
+}
+
+bool Attribute::operator< (const Attribute& rhs)
+{
+	DbgPrintf("operator<");
+	return strcmp(name, rhs.name) < 0;
 }

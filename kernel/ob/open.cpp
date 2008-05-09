@@ -21,7 +21,7 @@ File* Kernel::OpenFile(const char* name, int mode, int flags)
 	}
 	
 	File* newFile = new File(object, mode, flags);
-	GetCurrentProcess()->handles.push_front(newFile);
+	GetCurrentProcess()->handles[newFile->GetHandle()] = newFile;
 	return newFile;
 }
 

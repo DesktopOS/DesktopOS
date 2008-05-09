@@ -1,7 +1,7 @@
 cc_flags := -I../library/include -I../library/include/StandardC++
 link_flags := -L../library ../library/start.o
 headers := $(shell find ../library/include -name "*")
-depends := $(headers) Makefile ../Makefile ../library/start.o
+depends := $(headers) Makefile ../Makefile
 standard_targets := attachdevice echo eject false fdisk Lights dir mount move pwd sleep time true ver del view info kill set startdriver systeminfo testsuite uncache uptime
 standard_dirs := $(addprefix $(store_programs)/,$(standard_targets))
 

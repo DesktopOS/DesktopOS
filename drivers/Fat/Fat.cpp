@@ -709,7 +709,9 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		
 		Object* file = new Object(0, NOT_PERSISTENT | DIRECTORY);
 		file->SetName(entry->name);
+		DbgPrintf("Preparing to set $CLUSTER");
 		file->SetAttribute("$CLUSTER", (void*)entry->cluster, INTEGER);
+		DbgPrintf("Preparing to set $DIRCLUSTER");
 		file->SetAttribute("$DIRCLUSTER", (void*)entry->dirCluster, INTEGER);
 		file->query = device;
 		

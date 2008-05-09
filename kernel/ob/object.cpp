@@ -133,21 +133,22 @@ Status Object::DoDelete()
 
 AttributeType Object::GetAttribute(const char* name, void* buffer, unsigned size)
 {
-	list<Attribute*>::iterator itr = ptrfind(attributes.begin(), attributes.end(), name);
-	if (itr == attributes.end())
+	std::vector<Attribute>::iterator itr = find(attributes.begin(), attributes.end(), name);
+	if (itr == attributes.end()) {
 		return ATTR_NOT_FOUND;
+	}
 		
-	Attribute* attrib = *itr;
-	if (attrib->type == STRING)
-		RtlCopyString((char*)buffer, (char*)attrib->data, size);
-	else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
+	Attribute& attrib = *itr;
+	if (attrib.type == STRING)
+		RtlCopyString((char*)buffer, (char*)attrib.data, size);
+	else if (attrib.type == INTEGER || attrib.type == BOOLEAN)
 	{
 		unsigned* num = (unsigned*)buffer;
-		*num = (unsigned)attrib->data;
+		*num = (unsigned)attrib.data;
 	}
 	else
-		memcpy(buffer, attrib->data, (size < attrib->size ? size : attrib->size));
-	return attrib->type;
+		memcpy(buffer, attrib.data, (size < attrib.size ? size : attrib.size));
+	return attrib.type;
 }
 
 unsigned Object::GetID()
@@ -168,11 +169,12 @@ int Object::GetSize()
 
 unsigned Object::GetAttributeSize(char* name)
 {
-	list<Attribute*>::iterator itr = ptrfind(attributes.begin(), attributes.end(), name);
-	if (itr == attributes.end())
+	std::vector<Attribute>::iterator itr = find(attributes.begin(), attributes.end(), name);
+	if (itr == attributes.end()) {
 		return ATTR_NOT_FOUND;
-
-	return (*itr)->size;
+	}
+	
+	return itr->size;
 }
 
 fileoffset Object::Read(char* buffer, fileoffset length, fileoffset start)
@@ -186,27 +188,26 @@ fileoffset Object::Read(char* buffer, fileoffset length, fileoffset start)
 
 void Object::SetAttribute(const char* name, void* buffer, AttributeType type, unsigned size)
 {
-	list<Attribute*>::iterator itr = ptrfind(attributes.begin(), attributes.end(), name);
-	if (itr == attributes.end())
-		attributes.push_back(new Attribute(name, buffer, type, size));
+	std::vector<Attribute>::iterator itr = find(attributes.begin(), attributes.end(), name);
+	if (itr == attributes.end()) {
+		itr = attributes.insert(attributes.end(), Attribute(name));
+	}
+	
+	Attribute& attrib = *itr;
+	attrib.type = type;
+	attrib.size = size;
+	if (attrib.type == STRING)
+	{
+		unsigned length = RtlStringLength((char*)buffer) + 1;
+		attrib.data = new char[length];
+		RtlCopyString((char*)attrib.data, (char*)buffer, length);
+	}
+	else if (attrib.type == INTEGER || attrib.type == BOOLEAN)
+		attrib.data = buffer;
 	else
 	{
-		Attribute* attrib = *itr;
-		attrib->type = type;
-		attrib->size = size;
-		if (attrib->type == STRING)
-		{
-			unsigned length = RtlStringLength((char*)buffer) + 1;
-			attrib->data = new char[length];
-			RtlCopyString((char*)attrib->data, (char*)buffer, length);
-		}
-		else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
-			attrib->data = buffer;
-		else
-		{
-			attrib->data = malloc(size);
-			memcpy(attrib->data, buffer, attrib->size);
-		}
+		attrib.data = malloc(size);
+		memcpy(attrib.data, buffer, attrib.size);
 	}
 }
 

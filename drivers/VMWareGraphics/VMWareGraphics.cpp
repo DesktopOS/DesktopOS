@@ -22,7 +22,6 @@ using namespace Kernel;
 #define PVOID				void*
 #define TRUE				1
 #define FALSE				0
-#define NULL				0
 #define READ_PORT_ULONG		IoReadPort32
 
 #define PCI_CONFIG_ADDRESS 0xcf8

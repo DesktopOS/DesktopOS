@@ -1,4 +1,8 @@
 #include <kernel.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <ctype.h>
+#include <div64.h>
 using namespace Kernel;
 
 static char * number(char * buf, char * end, unsigned long long num, int base, int size, int precision, int type);

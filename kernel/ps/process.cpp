@@ -8,8 +8,8 @@
 ****************************************/
 
 #include <kernel.h>
-#include <algorithm>
 #include <list>
+#include <malloc.h>
 using namespace Kernel;
 using namespace std;
 
@@ -26,7 +26,6 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 	threads = new TreeIterator(this);
 	memoryLock = new Semaphore();
 	system = false;
-	elfInfo = 0;
 	memoryInUse = 0;
 	imageContent = 0;
 	this->priority = priority;
@@ -117,9 +116,9 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 			pageDirectory[i] = 0;
 		for (int i=768; i<1024; i++)
 			pageDirectory[i] = systemPagedir[i];
-		handles.push_front(new File(Open("/System/Devices/Keyboard"), FILE_READ, 0, 0));
-		handles.push_front(new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 1));
-		handles.push_front(new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 2));
+		handles[0] = new File(Open("/System/Devices/Keyboard"), FILE_READ, 0, 0);
+		handles[1] = new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 1);
+		handles[2] = new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 2);
 		
 		new Thread(elf->entry, this, DONT_OPEN);
 	}
@@ -216,23 +215,10 @@ Status Process::Terminate()
 	
 	//Delete();
 	
-	list<File*>::iterator itr;
+	map<int, File*>::iterator itr;
 	for (itr = handles.begin(); itr != handles.end(); ++itr)
 	{
-		(*itr)->Close();
-		delete *itr;
-	}
-
-	/*list<Mapping*>::iterator mapping;
-	for (mapping = mappings.begin(); mapping != mappings.end(); ++mapping)
-	{
-		Mapping* map = *mapping;
-		mappings.erase(mapping);
-	}*/
-	
-	list<PTE*>::iterator pte;
-	for (pte = pageTables.begin(); pte != pageTables.end(); ++pte)
-	{
+		itr->second->Close();
 	}
 
 	if (GetCurrentProcess() == this)

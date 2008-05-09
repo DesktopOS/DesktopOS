@@ -13,8 +13,10 @@
 #include <ex.h>
 #include <rtl.h>
 #include <ob.h>
+#include <mm.h>
 #include <list>
 #include <map>
+#include <vector>
 
 extern "C" void user_resolve_symbol();
 extern "C" unsigned TimerHandler(unsigned);
@@ -94,12 +96,12 @@ namespace Kernel
 		ElfInfo();
 		ElfInfo(unsigned num);
 		bool operator==(const char* rhs);
-		bool operator==(const ElfInfo* rei);
+		bool operator==(const ElfInfo& rei);
+		bool operator== (unsigned rhs);
 
 		unsigned base;
 		unsigned* got;
 		char* jumpRelocation;
-		std::list<ElfInfo*> library;
 		char* name;
 		unsigned number;
 		unsigned pltRelocationSize;
@@ -176,15 +178,6 @@ namespace Kernel
 		unsigned short trace, bitmap;
 	} TSS;
 
-	class PTE
-	{
-	public:
-		PTE(void* virtualAddr, void* physicalAddr);
-		bool operator==(const void* rhs);
-		void* virtualAddress;
-		void* physicalAddress;
-	};
-
 	class Process : public Object
 	{
 	public:
@@ -205,17 +198,18 @@ namespace Kernel
 		Status Terminate();
 
 		char** args;
-		ElfInfo* elfInfo;
+		ElfInfo elfInfo;
 		Object* file;
 		std::map<int, File*> handles;
 		char* imageContent;
+		std::vector<ElfInfo> library;
 		Semaphore* memoryLock;
 		std::list<MemoryRange*> memoryMap;
 		Process* parentProcess;
 		TreeIterator* threads;
 		unsigned* pageDirectory;
 		unsigned* physPagedir;
-		std::list<PTE> pageTables;
+		std::map<void*,void*,MiVoidCompare> pageTables;
 		std::list<Mapping*> mappings;
 		Priority priority;
 		char* rel;

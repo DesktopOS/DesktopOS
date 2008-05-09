@@ -13,6 +13,8 @@
 #include <rtl.h>
 #include <const.h>
 #include <list>
+#include <map>
+#include <vector>
 
 typedef long long fileoffset;
 
@@ -22,9 +24,12 @@ namespace Kernel
 	{
 	public:
 		Attribute(const char* name, void* data, AttributeType type=STRING, unsigned size=0);
-		Attribute(char* name);
-		~Attribute();
+		Attribute(const char* name);
+		Attribute();
+		//~Attribute();
 		bool operator==(const char* rcp);
+		bool operator== (const Attribute& rhs);
+		bool operator< (const Attribute& rhs);
 	
 		char* name;
 		void* data;
@@ -53,7 +58,7 @@ namespace Kernel
 		virtual Status Wait();
 		virtual fileoffset Write(const char* buffer, fileoffset length=-1, fileoffset start=0);
 	
-		std::list<Attribute*> attributes;
+		std::vector<Attribute> attributes;
 		void* extra;
 		unsigned id;
 		char name[1024];
@@ -104,7 +109,7 @@ namespace Kernel
 		Status Wait();
 		fileoffset Write(const char* buffer, fileoffset length=-1, fileoffset start=-1);
 		
-		std::list<Attribute*>::iterator attributeIterator;
+		std::vector<Attribute>::iterator attributeIterator;
 	
 	private:
 		ObjectIterator* directoryIterator;

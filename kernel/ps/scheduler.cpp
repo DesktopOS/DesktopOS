@@ -8,7 +8,7 @@
 ****************************************/
 
 #include <kernel.h>
-#include <algorithm>
+
 #include <list>
 using namespace Kernel;
 using namespace std;
@@ -98,9 +98,10 @@ void Kernel::StartKernelThread()
 
 void Kernel::StartUserThread()
 {
-	if (!psCurrentProcess->elfInfo && (PsLoadLibrary("", PROGRAM) == INVALID_IMAGE))
+	if (PsLoadLibrary("", PROGRAM) == INVALID_IMAGE)
 		EndThread();
 
+	DbgPrintf("Allocating stack");
 	psCurrentThread->stack = (unsigned)MmAllocateVirtualUserMemory(8192) + 8180;
 	if (psCurrentThread->stack == 8192)
 		EndThread();
@@ -110,6 +111,7 @@ void Kernel::StartUserThread()
 		unsigned* ptr = (unsigned*)(psCurrentThread->stack - 4);
 		*ptr = (unsigned)psCurrentThread->userAddress;
 	}
+	DbgPrintf("Preparing to jump to usermode");
 	__asm__ __volatile__ ("push $0x23\n"
 							"push %0\n"
 							"pushf\n"

@@ -47,12 +47,15 @@
 #  include <stl/_algobase.h>
 #endif
 
+//#include <ke.h>
+//void Kernel::Panic(const char* message, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
+
 #ifndef __THROW_BAD_ALLOC
 #  if !defined(_STLP_USE_EXCEPTIONS)
 #    ifndef _STLP_INTERNAL_CSTDIO
 #      include <stl/_cstdio.h>
 #    endif
-#    define __THROW_BAD_ALLOC puts("out of memory\n"); exit(1)
+#    define __THROW_BAD_ALLOC //TODO: Kernel::Panic("Out of memory")
 #  else
 #    define __THROW_BAD_ALLOC throw _STLP_STD::bad_alloc()
 #  endif

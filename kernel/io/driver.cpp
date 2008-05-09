@@ -195,5 +195,6 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 		}
 	}
 	SetError(STATUS_OK);
+	DbgPrintf("Driver '%s' initialized.", drvName);
 	delete elfInfo;
 }

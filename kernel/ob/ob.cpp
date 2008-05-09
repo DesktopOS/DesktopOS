@@ -500,20 +500,20 @@ AttributeType Kernel::GetNextAttribute(unsigned handle, char* name, void* buffer
 
 	if (file->attributeIterator == file->GetObject()->attributes.end())
 		return ATTR_NOT_FOUND;
-
-	Attribute* attrib = *(file->attributeIterator);
-	if (attrib->type == STRING)
-		RtlCopyString((char*)buffer, (char*)attrib->data, size);
-	else if (attrib->type == INTEGER || attrib->type == BOOLEAN)
+	Attribute& attrib = *(file->attributeIterator);
+	
+	if (attrib.type == STRING)
+		RtlCopyString((char*)buffer, (char*)attrib.data, size);
+	else if (attrib.type == INTEGER || attrib.type == BOOLEAN)
 	{
 		unsigned* num = (unsigned*)buffer;
-		*num = (unsigned)attrib->data;
+		*num = (unsigned)attrib.data;
 	}
 	else
-		memcpy(buffer, attrib->data, (size < attrib->size ? size : attrib->size));
-	RtlCopyString(name, attrib->name, 256);
+		memcpy(buffer, attrib.data, (size < attrib.size ? size : attrib.size));
+	RtlCopyString(name, attrib.name, 256);
 	++(file->attributeIterator);
-	return attrib->type;
+	return attrib.type;
 }
 
 void Kernel::ResetAttributes(unsigned handle)
