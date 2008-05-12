@@ -159,7 +159,7 @@ namespace Kernel
 	bool GetNextChild(int handle, ObjectInfo* info);
 	Object* GetObjectFromHandle(int handle);
 	int GetSize(unsigned handle);
-	void Initialize();
+	void PrvInitializeObjectManager();
 	Object* Open(const char* name, int flags = 0);
 	File* OpenFile(const char* name, int mode, int flags = 0);
 	int SysOpenFile(const char* name, int mode, int flags, int* type);

@@ -129,7 +129,7 @@ bool Kernel::GetNextChild(int handle, ObjectInfo* info)
  * internal use only.
  */
 
-void Kernel::Initialize()
+void Kernel::PrvInitializeObjectManager()
 {
 	obNextId = 0;
 	obRoot = new Object("/", DIRECTORY);
