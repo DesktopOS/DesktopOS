@@ -2,11 +2,11 @@ asm_source := $(shell find . -name "*.asm")
 c_source := $(shell find . -name "*.c" -not -path "*stl*")
 cpp_source := $(shell find . -name "*.cpp" -not -path "*stl*")
 all_source := $(asm_source) $(c_source) $(cpp_source)
-headers := $(shell find include -name "*")
+headers := $(shell find ../kernel-include -name "*")
 objects := $(patsubst %.cpp,%.o,$(all_source))
 objects := $(patsubst %.c,%.o,$(objects))
 objects := $(patsubst %.asm,%.o,$(objects))
-include_dir := -Iinclude
+include_dir := -I../kernel-include
 depends := $(headers) Makefile ../Makefile
 
 

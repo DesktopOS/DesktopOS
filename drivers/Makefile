@@ -1,10 +1,10 @@
 all_source := $(shell find . -name "*.cpp")
-cc_flags := -I../kernel/include -shared -fPIC
+cc_flags := -I../kernel-include -shared -fPIC
 link_flags := -L../kernel -lKernel -shared
 objects := $(patsubst %.cpp,%.o,$(all_source))
 targets := $(subst .,,$(notdir $(shell find . -type d -not -path "*.svn*")))
 targets_dir := $(addprefix $(store_drivers)/,$(targets))
-headers := $(shell find ../kernel/include -name "*")
+headers := $(shell find ../kernel-include -name "*")
 depends := $(headers) Makefile ../Makefile
 
 
