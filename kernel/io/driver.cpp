@@ -129,7 +129,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 			sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
 			unsigned* gotEntry = (unsigned*)(rel->offset + base);
 			*gotEntry = sym->value + base;
-			DbgPrintf("%ux - offset: %ux", sym->value, rel->offset);
+			DbgPrintf("sym->value 0x%X, rel->offset 0x%X", sym->value, rel->offset);
 		}
 	}
 
@@ -146,7 +146,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 			if (sym->value)
 			{
 				*gotEntry = sym->value + base;
-				DbgPrintf("%ux - offset: %ux", sym->value, rel->offset);
+				DbgPrintf("sym->value 0x%X, rel->offset 0x%X", sym->value, rel->offset);
 			}
 			else
 			{
@@ -158,7 +158,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 						if (Runtime::CompareString(elfInfo->string + sym->name, psKernelStrtab + kSym->name))
 						{
 							*gotEntry = kSym->value;
-							DbgPrintf("%s offset: %ux", elfInfo->string + sym->name, kSym->value);
+							DbgPrintf("kSym->value 0x%X, name '%s'", kSym->value, elfInfo->string + sym->name);
 							break;
 						}
 					}
@@ -180,7 +180,6 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 			if (Runtime::CompareString("InitializeDriver", elfInfo->string + sym->name))
 			{
 				Status (*init)(Driver*) = (Status(*)(Driver*))(base + sym->value);
-				Breakpoint();
 				Status ret = init(this);
 				if (ret != STATUS_OK)
 				{
