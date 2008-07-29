@@ -33,7 +33,9 @@ ConsoleInfo* info;
 DriverExport Status InitializeDriver(Driver* drv)
 {
 	driver = drv;
+	Panic("Test");
 	Device* console = new Device("/System/Devices/Console", driver);
+	while (1);
 	if (!console)
 		return GetError();
 	console->extra = new ConsoleInfo;

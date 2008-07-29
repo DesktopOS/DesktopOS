@@ -14,10 +14,6 @@
 #include <rtl.h>
 
 extern "C" void PageFault(unsigned error, unsigned);
-void* operator new(size_t size);
-void* operator new[](size_t size);
-void operator delete(void* p);
-void operator delete[](void* p);
 
 namespace Kernel
 {

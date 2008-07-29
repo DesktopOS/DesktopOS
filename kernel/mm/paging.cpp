@@ -487,7 +487,7 @@ void* Kernel::MmVirtualToPhysical(void* address)
 	return 0;
 }
 
-void* operator new(size_t size)
+/*void* operator new(size_t size)
 {
    return malloc(size);
 }
@@ -505,7 +505,7 @@ void operator delete(void* p)
 void operator delete[](void* p)
 {
 	free(p);
-}
+}*/
 
 MemoryRange::MemoryRange(Flags flags, unsigned start, unsigned end, Mapping* map)
 {

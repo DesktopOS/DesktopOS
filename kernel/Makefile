@@ -15,17 +15,17 @@ depends := $(headers) Makefile ../Makefile
 floppy: $(store_system)/Kernel libKernel.so
 
 $(store_system)/Kernel: $(objects)
-	$(LINK) -Tlink.ld $^ -o $@
+	$(LINK) -Tlink.ld $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.2.3/libgcc.a -o $@
 	cp $@ $(disk_system)/Kernel
 
 libKernel.so: $(objects)
-	$(LINK) -shared $^ -o $@
+	$(LINK) -shared $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.2.3/libgcc.a -o $@
 
 %.o: %.asm Makefile ../Makefile
 	$(ASM) $< -o $@
 
 %.o: %.c $(depends)
-	$(CC) $(standard_c) $(include_dir) -O1 -c $< -o $@
+	$(CC) $(include_dir) -O1 -c $< -o $@
 
 %.o: %.cpp $(depends)
-	$(CC) $(standard_cpp) $(include_dir) -O1 -c $< -o $@
+	$(CPP) $(include_dir) -O1 -c $< -o $@

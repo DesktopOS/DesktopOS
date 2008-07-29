@@ -38,7 +38,7 @@ $(store_programs)/test2: test2/test2.o ../library/libDesktop.so ../library/libSt
 $(eval $(foreach target,$(standard_targets),$(standard_make_target)))
 
 %.o: %.cpp $(depends)
-	$(CC) $(standard_cpp) $(cc_flags) $(optimizations) -c "$<" -o "$@"
+	$(CPP) $(cc_flags) $(optimizations) -c "$<" -o "$@"
 
 %.o: %.c $(depends)
-	$(CC) $(standard_c) $(cc_flags) $(optimizations) -c "$<" -o "$@"
+	$(CC) $(cc_flags) $(optimizations) -c "$<" -o "$@"

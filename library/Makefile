@@ -35,10 +35,10 @@ libGraphics.so: $(graphics_objects) libDesktop.so libStandardC.so
 	cp $@ $(disk_library)/Graphics
 
 start.o: start.cpp
-	$(CC) $(standard_cpp) -Iinclude -c $< -o $@
+	$(CPP) -Iinclude -c $< -o $@
 
 %.o: %.cpp $(depends)
-	$(CC) $(standard_cpp) $(cc_flags) $(optimizations) -c $< -o $@
+	$(CPP) $(cc_flags) $(optimizations) -c $< -o $@
 	
 %.o: %.c $(depends)
-	$(CC) $(standard_c) $(cc_flags) $(optimizations) -c $< -o $@
+	$(CC) $(cc_flags) $(optimizations) -c $< -o $@

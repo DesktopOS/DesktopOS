@@ -2,7 +2,7 @@ all_source := $(shell find . -name "*.cpp")
 cc_flags := -I../kernel-include -shared -fPIC
 link_flags := -L../kernel -lKernel -shared
 objects := $(patsubst %.cpp,%.o,$(all_source))
-targets := $(subst .,,$(notdir $(shell find . -type d -not -path "*.svn*")))
+targets := $(subst .,,$(notdir $(shell find . -type d)))
 targets_dir := $(addprefix $(store_drivers)/,$(targets))
 headers := $(shell find ../kernel-include -name "*")
 depends := $(headers) Makefile ../Makefile
@@ -23,4 +23,4 @@ all: $(targets_dir)
 $(eval $(foreach target,$(targets),$(make_target)))
 
 %.o: %.cpp $(depends)
-	$(CC) $(standard_cpp) $(cc_flags) $(optimizations) -c $< -o $@
+	$(CPP) -fno-threadsafe-statics -fno-rtti $(cc_flags) $(optimizations) -c $< -o $@

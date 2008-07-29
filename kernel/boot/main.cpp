@@ -14,6 +14,13 @@ extern unsigned mmPhysicalMemory;
 extern Process* psCurrentProcess;
 extern Multiboot* keMultiboot;
 
+class T1
+{
+public:
+	virtual void hello() {};
+};
+class T2 : public T1 {};
+
 void KiDetectCPU();
 
 /**
@@ -60,6 +67,11 @@ extern "C" void startup(Multiboot* info)
 	new Object("/System/Processes", DONT_OPEN | DIRECTORY);
 	new Object("/System/Devices", DONT_OPEN | DIRECTORY);
 	new Object("/System/Devices/Layered", DONT_OPEN | DIRECTORY);
+	
+	/*T1* p = new T1();
+	T2* t2 = dynamic_cast<T2*>(p);
+	if (t2)
+		Panic("Is a T2!");*/
 
 	// Set the timer to fire once every 10 ms. This will be used for timers, as
 	// well as for multitasking.

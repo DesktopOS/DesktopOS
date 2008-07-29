@@ -12,10 +12,11 @@ store_programs := $(store)/Desktop/Utilities
 standard_flags := -nostdlib -nostdinc -fno-exceptions -Wall -march=pentium-mmx -mtune=i686
 optimizations := -O3
 standard_c := -ffreestanding
-standard_cpp := -fno-rtti -fno-threadsafe-statics
-standard_ld := -L/usr/cross/lib/gcc/i586-elf/4.2.3 -lgcc
+standard_cpp := 
+standard_ld :=
 standard_asm := -f elf
-CC := i586-elf-gcc $(standard_flags)
+CC := i586-elf-gcc $(standard_flags) $(standard_c)
+CPP := i586-elf-g++ $(standard_flags) $(standard_cpp)
 LINK := i586-elf-ld $(standard_ld)
 ASM := nasm $(standard_asm)
 

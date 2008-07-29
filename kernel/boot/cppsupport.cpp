@@ -1,4 +1,4 @@
-void _main()
+extern "C" void _main()
 {
 	//Walk and call the constructors in the ctor_list
     
