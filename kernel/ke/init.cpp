@@ -26,20 +26,26 @@ void Kernel::SystemInit()
 
 	MultibootModule* mod = (MultibootModule*)(keMultiboot->mods_addr + 0xc0000000);
 	psKernel = (unsigned char*)(mod->start + 0xc0000000);
+	DbgPrintf("mod->start 0x%X, mod->end 0x%X", mod->start+0xc0000000, mod->end+0xc0000000);
 	ElfHeader* elf = (ElfHeader*)psKernel;
 	ElfSection* sec;
-	sec = (ElfSection*)(psKernel + elf->shtab_offset + elf->shtab_ent_size * 6);
+	sec = (ElfSection*)(psKernel + elf->shtab_offset + elf->shtab_ent_size * elf->shstrtab_index);
 	unsigned strtab = (unsigned)(psKernel + sec->offset);
 	for (int i = 0; i < elf->num_shs; i++)
     {
+		DbgPrintf("ELF section %d", i);
         sec = (ElfSection*)(psKernel + elf->shtab_offset + elf->shtab_ent_size * i);
 		if (Runtime::CompareString(".symtab", (char*)(strtab + sec->name)))
 		{
+			DbgPrintf(".symtab sec->offset 0x%X, sec->size 0x%X", sec->offset, sec->size);
 			psKernelSymtab = sec->offset + psKernel;
 			psKernelSize = sec->size;
 		}
 		if (Runtime::CompareString(".strtab", (char*)(strtab + sec->name)))
+		{
 			psKernelStrtab = (char*)(sec->offset + psKernel);
+			DbgPrintf(".symtab sec->offset 0x%X, sec->size 0x%X", sec->offset, sec->size);
+		}
 	}
 
 	mod++;

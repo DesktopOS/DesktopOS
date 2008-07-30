@@ -14,11 +14,11 @@ depends := $(headers) Makefile ../Makefile
 
 floppy: $(store_system)/Kernel libKernel.so
 
-$(store_system)/Kernel: $(objects)
+$(store_system)/Kernel: $(objects) link.ld
 	$(LINK) -Tlink.ld $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.2.3/libgcc.a -o $@
 	cp $@ $(disk_system)/Kernel
 
-libKernel.so: $(objects)
+libKernel.so: $(objects) link.ld
 	$(LINK) -shared $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.2.3/libgcc.a -o $@
 
 %.o: %.asm Makefile ../Makefile

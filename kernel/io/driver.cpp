@@ -150,6 +150,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 			}
 			else
 			{
+				bool found = false;
 				for (unsigned char* i=psKernelSymtab; i<psKernelSymtab + psKernelSize; i += 16)
 				{
 					kSym = (ElfSymbol*)i;
@@ -159,10 +160,13 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 						{
 							*gotEntry = kSym->value;
 							DbgPrintf("kSym->value 0x%X, name '%s'", kSym->value, elfInfo->string + sym->name);
+							found = true;
 							break;
 						}
 					}
 				}
+				if (!found)
+					Panic("Could not resolve symbol while loading driver");
 			}
 		}
 	}

@@ -3,7 +3,7 @@ extern "C" void _main()
 	//Walk and call the constructors in the ctor_list
     
     //the ctor list is defined in the linker script
-    extern void (*__CTOR_LIST__)() ;
+    /*extern void (*__CTOR_LIST__)() ;
     
     //hold current constructor in list
     void (**constructor)() = &__CTOR_LIST__ ;
@@ -19,5 +19,5 @@ extern "C" void _main()
         (*constructor)() ;
         total-- ;
         constructor++ ;
-    }
+    }*/
 }
