@@ -9,6 +9,7 @@
 
 #include <kernel.h>
 #include <vector>
+#include <deque>
 using namespace Kernel;
 using namespace std;
 
@@ -48,13 +49,13 @@ Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 {
 	DbgPrintf("Loading '%s'", name);
 	unsigned offset;
-	Queue libs;
-	GenericItem* lib;
+	std::deque<unsigned> libs;
 	void* load;
 	char* loadPath = new char[1024];
 
 	ElfInfo* elfInfo = &psCurrentProcess->elfInfo;
-	if (type == LIBRARY) {
+	if (type == LIBRARY)
+	{
 		ObGetFullPath(loadPath, name);
 		vector<ElfInfo>::iterator itr = find(psCurrentProcess->library.begin(), psCurrentProcess->library.end(), loadPath);
 		if (itr != psCurrentProcess->library.end())
@@ -108,7 +109,7 @@ Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 				if (dyn->type == 0) // NULL
 					break;
 				if (dyn->type == 1)	// NEEDED
-					libs.Enqueue(new GenericItem(dyn->ptr));
+					libs.push_back(dyn->ptr);
 				if (dyn->type == 2) // PLTRELSZ
 					elfInfo->pltRelocationSize = (unsigned)dyn->ptr;
 				if (dyn->type == 3) // PLTGOT
@@ -135,20 +136,18 @@ Status Kernel::PsLoadLibrary(const char* name, ExecutableType type)
 				offset += 8;
 			}
 
-			while (!libs.IsEmpty())
+			while (!libs.empty())
 			{
-				lib = (GenericItem*)libs.Dequeue();
+				unsigned lib = libs.front();
+				libs.pop_front();
 				RtlCopyString(loadPath, "/Boot Disk/Desktop/Libraries/", 1024);
-				RtlConcatenateString(loadPath, elfInfo->string + lib->value + 3, 1024);
-				delete lib;
+				RtlConcatenateString(loadPath, elfInfo->string + lib + 3, 1024);
 				loadPath[RtlStringLength(loadPath)-3] = 0;
 				if (PsLoadLibrary(loadPath) != STATUS_OK)
 				{
 					delete[] loadPath;
 					if (type != PROGRAM)
 						delete[] img;
-					while (!libs.IsEmpty())
-						delete (GenericItem*)libs.Dequeue();
 					return INVALID_IMAGE;
 				}
 			}
@@ -309,7 +308,7 @@ void* Kernel::ResolveSymbol(unsigned library, unsigned index)
 		for (char* i=lib->symbol; i<lib->string; i += 16)
 		{
 			sym = (ElfSymbol*)i;
-			if (sym->info >> 4 == 1)
+			if ((sym->info >> 4 == 1) || (sym->info >> 4 == 2))
 			{
 				if (Runtime::CompareString(name, lib->string + sym->name))
 				{

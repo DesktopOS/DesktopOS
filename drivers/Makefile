@@ -23,4 +23,4 @@ all: $(targets_dir)
 $(eval $(foreach target,$(targets),$(make_target)))
 
 %.o: %.cpp $(depends)
-	$(CPP) -fno-threadsafe-statics -fno-rtti $(cc_flags) $(optimizations) -c $< -o $@
+	$(CPP) $(cc_flags) $(optimizations) -c $< -o $@

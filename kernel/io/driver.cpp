@@ -123,13 +123,46 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 	{
 		ElfRelocation* rel;
 		ElfSymbol* sym;
+		ElfSymbol* kSym;
 		for (char* i = elfInfo->relocation; i < elfInfo->relocation + elfInfo->relocationSize; i += 8)
 		{
 			rel = (ElfRelocation*)i;
 			sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
 			unsigned* gotEntry = (unsigned*)(rel->offset + base);
-			*gotEntry = sym->value + base;
-			DbgPrintf("sym->value 0x%X, rel->offset 0x%X", sym->value, rel->offset);
+			if (sym->value)
+			{
+				if ((rel->info & 0xFF) == 1)
+				{
+					unsigned* ro = (unsigned*)(rel->offset + base);
+					DbgPrintf("DYNREL (R_386_32) sym->value 0x%X, rel->offset 0x%X, rel->info 0x%X, addend 0x%X", sym->value, rel->offset, rel->info, *ro);
+					*gotEntry += sym->value + base;
+				}
+				else if ((rel->info & 0xFF) == 6)
+				{
+					DbgPrintf("DYNREL (R_386_GLOB_DAT) sym->value 0x%X, rel->offset 0x%X, rel->info 0x%X", sym->value, rel->offset, rel->info);
+					*gotEntry = sym->value + base;
+				}
+			}
+			else
+			{
+				bool found = false;
+				for (unsigned char* i=psKernelSymtab; i<psKernelSymtab + psKernelSize; i += 16)
+				{
+					kSym = (ElfSymbol*)i;
+					if ((kSym->info >> 4 == 1) || (kSym->info >> 4 == 2))
+					{
+						if (!strcmp(elfInfo->string + sym->name, psKernelStrtab + kSym->name))
+						{
+							*gotEntry = kSym->value;
+							DbgPrintf("kSym->value 0x%X, name '%s'", kSym->value, elfInfo->string + sym->name);
+							found = true;
+							break;
+						}
+					}
+				}
+				if (!found)
+					Panic("Could not resolve symbol while loading driver");
+			}
 		}
 	}
 
@@ -146,7 +179,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 			if (sym->value)
 			{
 				*gotEntry = sym->value + base;
-				DbgPrintf("sym->value 0x%X, rel->offset 0x%X", sym->value, rel->offset);
+				DbgPrintf("JMPREL sym->value 0x%X, rel->offset 0x%X", sym->value, rel->offset);
 			}
 			else
 			{
@@ -154,7 +187,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 				for (unsigned char* i=psKernelSymtab; i<psKernelSymtab + psKernelSize; i += 16)
 				{
 					kSym = (ElfSymbol*)i;
-					if (kSym->info >> 4 == 1)
+					if ((kSym->info >> 4 == 1) || (kSym->info >> 4 == 2))
 					{
 						if (Runtime::CompareString(elfInfo->string + sym->name, psKernelStrtab + kSym->name))
 						{
