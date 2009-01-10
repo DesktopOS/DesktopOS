@@ -2,24 +2,22 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2008 Andrew Harper
-* 
+*
 * Kernel boot loader
 * Desktop Core Component
 ****************************************/
 
+#include <boot.h>
+#include <debug.h>
+#include <io.h>
 #include <kernel.h>
+#include <memory.h>
+#include <process.h>
 using namespace Kernel;
 
 extern unsigned mmPhysicalMemory;
 extern Process* psCurrentProcess;
 extern Multiboot* keMultiboot;
-
-class T1
-{
-public:
-	virtual void hello() {};
-};
-class T2 : public T1 {};
 
 void KiDetectCPU();
 
@@ -41,7 +39,7 @@ extern "C" void startup(Multiboot* info)
 {
 	keMultiboot = info;
 	psCurrentProcess = 0;
-	
+
 #ifdef KDEBUG
 	kpDebugInit();
 #endif
@@ -67,13 +65,6 @@ extern "C" void startup(Multiboot* info)
 	new Object("/System/Processes", DONT_OPEN | DIRECTORY);
 	new Object("/System/Devices", DONT_OPEN | DIRECTORY);
 	new Object("/System/Devices/Layered", DONT_OPEN | DIRECTORY);
-	
-	T1* p = new T1();
-		//typeid(p);
-		//while (1);
-		T2* t2 = dynamic_cast<T2*>(p);
-		if (t2)
-			Panic("Is a T2!");
 
 	// Set the timer to fire once every 10 ms. This will be used for timers, as
 	// well as for multitasking.
@@ -119,7 +110,7 @@ extern "C" void startup(Multiboot* info)
 	IoAddInterrupt(80, &isr80, Ring3);
 	IoAddInterrupt(81, &isr81, Ring0);
 	PrvLoadInterruptTable();
-	IoSetInterruptStatus(true);
+	SetInterruptStatus(true);
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.

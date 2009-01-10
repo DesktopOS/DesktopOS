@@ -1,16 +1,12 @@
 export
-volume := /Volumes/DESKTOPOS
-disk_system := $(volume)/Desktop/System
-disk_library := $(volume)/Desktop/Libraries
-disk_drivers := $(volume)/Desktop/Drivers
-disk_programs := $(volume)/Desktop/Utilities
 store := $(CURDIR)/floppy
 store_system := $(store)/Desktop/System
 store_drivers := $(store)/Desktop/Drivers
 store_library := $(store)/Desktop/Libraries
 store_programs := $(store)/Desktop/Utilities
-standard_flags := -nostdlib -nostdinc -fno-exceptions -Wall -march=pentium-mmx -mtune=i686
+standard_flags := -nostdlib -nostdinc -Wall -march=pentium-mmx -mtune=i686
 optimizations := -O3
+kernel_include := -I../kernel-include/stlport -I../kernel-include -I../kernel-include/include -I../kernel-include/include_next
 standard_c := -ffreestanding
 standard_cpp := 
 standard_ld :=
@@ -20,24 +16,22 @@ CPP := i586-elf-g++ $(standard_flags) $(standard_cpp)
 LINK := i586-elf-ld $(standard_ld)
 ASM := nasm $(standard_asm)
 
-.PHONY:	floppy clean copyall
+.PHONY: floppy build clean
 
 floppy:
-	@if [ ! -d $(volume) ]; then hdiutil attach DesktopOS.img; fi
 	@make --directory=kernel -s
 	@make --directory=drivers -s
 	@make --directory=library -s
 	@make --directory=programs -s
-	@hdiutil eject /Volumes/DESKTOPOS
-
-copyall:
-	@if [ ! -d $(volume) ]; then hdiutil attach DesktopOS.img; fi
-	@make --directory=kernel -s
-	@make --directory=drivers -s
-	@make --directory=library -s
-	@make --directory=programs -s
+	@if [ ! -d $(volume) ]; then cp -f "Grub Floppy.img" DesktopOS.img; hdiutil attach DesktopOS.img; fi
 	@cp -R floppy/ /Volumes/DESKTOPOS
 	@hdiutil eject /Volumes/DESKTOPOS
+
+build:
+	@make --directory=kernel -s
+	@make --directory=drivers -s
+	@make --directory=library -s
+	@make --directory=programs -s
 
 clean:
 	@find . -name "*.o" -exec rm {} \;

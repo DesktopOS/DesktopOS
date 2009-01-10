@@ -1,0 +1,7 @@
+*.o
+*.so
+*.a
+DesktopOS.img
+.gitignore
+Grub Floppy.img
+

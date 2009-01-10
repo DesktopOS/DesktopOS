@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2008 Andrew Harper
-* 
+*
 * Input/output subsystem
 * Desktop Core Component
 ****************************************/
@@ -10,40 +10,29 @@
 #ifndef IO_H_131A37A
 #define IO_H_131A37A
 
-#include <ob.h>
-#include <rtl.h>
 #include <list>
-
-extern "C" void defaultIsr();
-
-extern "C"
-{
-	unsigned IoGetInterruptStatus();
-	unsigned IoSetInterruptStatus(unsigned enabled);
-	unsigned char IoReadPort(unsigned short port);
-	unsigned short IoReadPort16(unsigned short port);
-	unsigned IoReadPort32(unsigned port);
-	void IoWritePort(unsigned short port, unsigned char val);
-	void IoWritePort16(unsigned short port, unsigned short val);
-	void IoWritePort32(unsigned port, unsigned val);
-	void IoWaitPort();
-}
+#include <object.h>
 
 namespace Kernel
 {
-	typedef struct
+	enum Ring
+	{
+		Ring0 = 0x8E00, Ring3 = 0xEE00, NotPresent = 0xE00
+	};
+
+	struct InterruptRequest
 	{
 		unsigned short low_offset;
 		unsigned short selector;
 		unsigned short settings;
 		unsigned short high_offset;
-	} __attribute__ ((packed)) InterruptRequest;
+	} __attribute__ ((packed));
 
-	typedef struct
+	struct InterruptTable
 	{
 		unsigned short limit;
 		InterruptRequest *base;
-	} __attribute__ ((packed)) InterruptTable;
+	} __attribute__ ((packed));
 
 	class Driver : public Object
 	{
@@ -71,16 +60,11 @@ namespace Kernel
 		std::list<Device*> stack;
 	};
 
-	typedef struct
+	struct IoRequest
 	{
 		Device* device;
 		Device* mainDevice;
 		std::list<Device*>::iterator currentDevice;
-	} IoRequest;
-
-	enum Ring
-	{
-		Ring0 = 0x8E00, Ring3 = 0xEE00, NotPresent = 0xE00
 	};
 
 	void IoAddInterrupt(int number, void (*handler)(), Ring ring);
@@ -93,6 +77,20 @@ namespace Kernel
 	void PrvLoadInterruptTable();
 	Status SysAttachDevice(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
 	int SysControlDevice(int handle, int code, int param1, int param2, int param3, int param4, int param5);
+
+	extern "C"
+	{
+		void defaultIsr();
+		unsigned GetInterruptStatus();
+		unsigned char IoReadPort(unsigned short port);
+		unsigned short IoReadPort16(unsigned short port);
+		unsigned IoReadPort32(unsigned port);
+		void IoWritePort(unsigned short port, unsigned char val);
+		void IoWritePort16(unsigned short port, unsigned short val);
+		void IoWritePort32(unsigned port, unsigned val);
+		void IoWaitPort();
+		unsigned SetInterruptStatus(unsigned enabled);
+	}
 }
 
 #endif

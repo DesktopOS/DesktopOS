@@ -21,18 +21,15 @@ all: start.o libDesktop.so libStandardC.so libGraphics.so
 libDesktop.so: $(desktop_objects)
 	$(LINK) $(link_flags) $^ -o $@
 	cp $@ $(store_library)/Desktop
-	cp $@ $(disk_library)/Desktop
 
 libStandardC.so: $(stdc_objects) libDesktop.so
 	$(LINK) $(link_flags) -lDesktop $^ /usr/cross/libgcc/_divdi3.o /usr/cross/libgcc/_moddi3.o /usr/cross/libgcc/_udivdi3.o /usr/cross/libgcc/_umoddi3.o -o $@
 	i586-elf-strip $@
 	cp $@ $(store_library)/StandardC
-	cp $@ $(disk_library)/StandardC
 
 libGraphics.so: $(graphics_objects) libDesktop.so libStandardC.so
 	$(LINK) $(link_flags) -lDesktop -lStandardC $^ -o $@
 	cp $@ $(store_library)/Graphics
-	cp $@ $(disk_library)/Graphics
 
 start.o: start.cpp
 	$(CPP) -Iinclude -c $< -o $@

@@ -2,12 +2,13 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2008 Andrew Harper
-* 
+*
 * Device driver manager
 * Desktop Core Component
 ****************************************/
 
-#include <kernel.h>
+#include <debug.h>
+#include <io.h>
 using namespace Kernel;
 using namespace std;
 
@@ -25,7 +26,7 @@ int Device::Control(int code, int param1, int param2, int param3, int param4, in
 	IoRequest ioreq;
 	ioreq.currentDevice = stack.begin();
 	ioreq.mainDevice = this;
-	
+
 	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
 	{
 		Device* current = *(ioreq.currentDevice);
@@ -44,7 +45,7 @@ fileoffset Device::Query(void* object, QueryType type, void* buffer, fileoffset 
 	IoRequest ioreq;
 	ioreq.currentDevice = stack.begin();
 	ioreq.mainDevice = this;
-	
+
 	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
 	{
 		Device* current = *(ioreq.currentDevice);
@@ -63,7 +64,7 @@ fileoffset Device::Read(char* buffer, fileoffset length, fileoffset start)
 	IoRequest ioreq;
 	ioreq.currentDevice = stack.begin();
 	ioreq.mainDevice = this;
-	
+
 	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
 	{
 		Device* current = *(ioreq.currentDevice);
@@ -82,7 +83,7 @@ fileoffset Device::Write(const char* buffer, fileoffset length, fileoffset start
 	IoRequest ioreq;
 	ioreq.currentDevice = stack.begin();
 	ioreq.mainDevice = this;
-	
+
 	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
 	{
 		Device* current = *(ioreq.currentDevice);
@@ -139,10 +140,10 @@ int Kernel::IoControlNextDevice(IoRequest* ioreq, int code, int param1, int para
 {
 	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
 		Panic("Past end of device stack");
-	
+
 	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
-	
+
 	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
 	{
 		Device* current = *(ioreq->currentDevice);
@@ -164,10 +165,10 @@ fileoffset Kernel::IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset l
 {
 	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
 		Panic("Past end of device stack");
-	
+
 	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
-	
+
 	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
 	{
 		Device* current = *(ioreq->currentDevice);
@@ -189,10 +190,10 @@ fileoffset Kernel::IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType t
 {
 	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
 		Panic("Past end of device stack");
-	
+
 	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
-	
+
 	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
 	{
 		Device* current = *(ioreq->currentDevice);
@@ -214,10 +215,10 @@ fileoffset Kernel::IoWriteNextDevice(IoRequest* ioreq, const char* buffer, fileo
 {
 	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
 		Panic("Past end of device stack");
-	
+
 	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
-	
+
 	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
 	{
 		Device* current = *(ioreq->currentDevice);

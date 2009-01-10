@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2008 Andrew Harper
-* 
+*
 * Kernel constants
 * Desktop Core Component
 ****************************************/
@@ -11,6 +11,7 @@
 #define CONST_H_131F182
 
 typedef int Flags;
+typedef long long handle;
 
 #define FAILURE(x)					((x) < 0)
 #define SUCCESS(x)					((x) >= 0)
@@ -55,10 +56,11 @@ namespace Kernel
 		WAIT_TIMED_OUT = -1,
 		NO_WAITS = -2
 	};
-	
+
 	enum AttributeType
 	{
-		ATTR_NOT_FOUND = 0,
+		ATTRIBUTE_BUFFER_OVERFLOW = -2,
+		ATTRIBUTE_NOT_FOUND = -1,
 		INTEGER = 1,
 		STRING = 2,
 		DATA = 3,
@@ -78,19 +80,19 @@ namespace Kernel
 		COPY_ON_WRITE = 128,
 		SHARED = 256
 	};
-	
+
 	enum FileModes
 	{
 		FILE_READ = 1,
 		FILE_WRITE = 2
 	};
-	
+
 	enum FileFlags
 	{
 		FILE_CREATE_ONLY = 1,
 		FILE_OPEN_ONLY = 2
 	};
-	
+
 	enum SeekFlags
 	{
 		SEEK_CURRENT = 1,
@@ -182,7 +184,7 @@ namespace Kernel
 		ATTACH_TOP = 1,
 		ATTACH_BOTTOM = 2
 	};
-	
+
 	enum QueryType
 	{
 		QUERY_OPEN = 1,

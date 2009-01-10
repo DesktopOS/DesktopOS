@@ -7,7 +7,7 @@
  *
  */
 
-#include "string.h"
+#include <string.h>
 
 size_t strlen(const char* s)
 {
@@ -15,7 +15,7 @@ size_t strlen(const char* s)
 	while (s[i]) {
 		i++;
 	}
-	
+
 	return i;
 }
 
@@ -37,11 +37,19 @@ char* strcpy(char* dst0, const char* src0)
 	return s;
 }
 
+size_t strnlen(const char *s, size_t maxlen)
+{
+	size_t i = 0;
+	while (s[i] && i < maxlen)
+		i++;
+	return i;
+}
+
 void *memmove(void *dst_void, const void *src_void, size_t length)
 {
 	char *dst = (char*)dst_void;
 	  const char *src = (const char*)src_void;
-	
+
 	  if (src < dst && dst < src + length)
 	    {
 	      /* Have to copy backwards */
@@ -59,6 +67,6 @@ void *memmove(void *dst_void, const void *src_void, size_t length)
 		  *dst++ = *src++;
 		}
 	    }
-	
+
 	  return dst_void;
 }

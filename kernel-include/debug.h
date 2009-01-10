@@ -10,6 +10,12 @@
 #ifndef DEBUG_H_13242D3
 #define DEBUG_H_13242D3
 
+namespace Kernel
+{
+	void Breakpoint(); 
+	void Panic(const char* message, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0);
+}
+
 #ifdef KDEBUG
 
 #define DbgPrintf(...)	kpDebugPrintf(__FILE__, __LINE__, __VA_ARGS__);

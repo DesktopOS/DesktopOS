@@ -2,14 +2,13 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2008 Andrew Harper
-* 
+*
 * Interrupt Descriptor Table
 * Desktop Core Component
 ****************************************/
 
-#include <ke.h>
-#include <ob.h>
 #include <io.h>
+#include <kernel.h>
 using namespace Kernel;
 
 InterruptRequest request[256];

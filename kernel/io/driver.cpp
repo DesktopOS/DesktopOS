@@ -2,13 +2,16 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2008 Andrew Harper
-* 
+*
 * Device driver manager
 * Desktop Core Component
 ****************************************/
 
-#include <kernel.h>
+#include <debug.h>
+#include <io.h>
 #include <malloc.h>
+#include <process.h>
+#include <runtime.h>
 using namespace Kernel;
 
 unsigned char* psKernel;
@@ -31,11 +34,11 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 	{
 		img = (char*)start;
 		driverSize = size + 0x1000;
-		for (int i=RtlStringLength(drvName)-1; i>=0; i--)
+		for (int i=StringLength(drvName)-1; i>=0; i--)
 		{
 			if (drvName[i] == '/')
 			{
-				RtlCopyString(driverName, drvName+i+1, 256);
+				CopyString(driverName, drvName+i+1, 256);
 				break;
 			}
 		}
@@ -56,8 +59,8 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 
 	base = (unsigned)memalign(0x1000, driverSize);
     type = DRIVER;
-	RtlCopyString(name, "/System/Drivers/", 1024);
-	RtlConcatenateString(name, driverName, 1024);
+	CopyString(name, "/System/Drivers/", 1024);
+	ConcatenateString(name, driverName, 1024);
 	delete[] driverName;
 	Status create = Create();
 	if (create != STATUS_OK)
@@ -189,7 +192,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 					kSym = (ElfSymbol*)i;
 					if ((kSym->info >> 4 == 1) || (kSym->info >> 4 == 2))
 					{
-						if (Runtime::CompareString(elfInfo->string + sym->name, psKernelStrtab + kSym->name))
+						if (CompareString(elfInfo->string + sym->name, psKernelStrtab + kSym->name))
 						{
 							*gotEntry = kSym->value;
 							DbgPrintf("kSym->value 0x%X, name '%s'", kSym->value, elfInfo->string + sym->name);
@@ -214,7 +217,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 		sym = (ElfSymbol*)i;
 		if (sym->info >> 4 == 1)
 		{
-			if (Runtime::CompareString("InitializeDriver", elfInfo->string + sym->name))
+			if (CompareString("InitializeDriver", elfInfo->string + sym->name))
 			{
 				Status (*init)(Driver*) = (Status(*)(Driver*))(base + sym->value);
 				Status ret = init(this);
@@ -224,15 +227,15 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 					return;
 				}
 			}
-			if (Runtime::CompareString("Control", elfInfo->string + sym->name))
+			if (CompareString("Control", elfInfo->string + sym->name))
 				control = (int(*)(void*, int, int, int, int, int, int))(base + sym->value);
-			if (Runtime::CompareString("Mount", elfInfo->string + sym->name))
+			if (CompareString("Mount", elfInfo->string + sym->name))
 				mount = (Status(*)(void*, void*, const char*))(base + sym->value);
-			if (Runtime::CompareString("Query", elfInfo->string + sym->name))
+			if (CompareString("Query", elfInfo->string + sym->name))
 				query = (fileoffset(*)(void*, void*, QueryType, void*, fileoffset, fileoffset))(base + sym->value);
-			if (Runtime::CompareString("Read", elfInfo->string + sym->name))
+			if (CompareString("Read", elfInfo->string + sym->name))
 				read = (fileoffset(*)(void*, char*, fileoffset,  fileoffset))(base + sym->value);
-			if (Runtime::CompareString("Write", elfInfo->string + sym->name))
+			if (CompareString("Write", elfInfo->string + sym->name))
 				write = (fileoffset(*)(void*, const char*, fileoffset, fileoffset))(base + sym->value);
 		}
 	}

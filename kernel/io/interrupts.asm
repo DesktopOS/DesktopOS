@@ -1,14 +1,14 @@
 [BITS 32]
-[global IoGetInterruptStatus]
-[global IoSetInterruptStatus]
+[global GetInterruptStatus]
+[global SetInterruptStatus]
 
-IoGetInterruptStatus:
+GetInterruptStatus:
 	pushfd
 	pop eax
 	and eax, 200h
 	ret
 
-IoSetInterruptStatus:
+SetInterruptStatus:
 	mov eax, [esp+4]
 	cmp eax, 0
 	je _interrupts1
@@ -17,4 +17,4 @@ IoSetInterruptStatus:
 _interrupts1:
 	cli
 	ret
-	
+

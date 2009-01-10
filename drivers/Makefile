@@ -11,7 +11,6 @@ depends := $(headers) Makefile ../Makefile
 define make_target
 $(store_drivers)/$(target): $(target)/$(target).o ../kernel/libKernel.so
 	$(LINK) $(link_flags) $(target)/$(target).o -o $(store_drivers)/$(target)
-	cp $(store_drivers)/$(target) $(disk_drivers)/$(target)
 
 
 endef
