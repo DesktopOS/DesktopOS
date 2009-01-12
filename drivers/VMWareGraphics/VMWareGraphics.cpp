@@ -2,12 +2,14 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2008 Andrew Harper
-* 
+*
 * Console driver
 * Desktop Core Driver
 ****************************************/
 
 #include <kernel.h>
+#include <io.h>
+#include <process.h>
 using namespace Kernel;
 
 #define WRITE_PORT_ULONG	IoWritePort32
@@ -304,7 +306,7 @@ Status VmwSetVideoMode(ULONG Width, ULONG Height)
       VmwSvgaIndex = dev.Bases[0].Address + SVGA_INDEX_PORT;
       VmwSvgaValue = dev.Bases[0].Address + SVGA_VALUE_PORT;
 
-      
+
       VmwSvgaOut(SVGA_REG_ID, SVGA_ID_2);
       if (VmwSvgaIn(SVGA_REG_ID) !=  SVGA_ID_2)
       {

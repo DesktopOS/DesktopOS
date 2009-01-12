@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2008 Andrew Harper
-* 
+*
 * System call
 * Desktop Core Library
 ****************************************/
@@ -54,8 +54,8 @@ Object* Desktop::Open(const char* path, int mode, int flags)
 	int handle, type;
 	param[0] = (unsigned)path;
 	param[1] = mode;
-	param[2] = (unsigned)flags;	
-	param[3] = (unsigned)&type;	
+	param[2] = (unsigned)flags;
+	param[3] = (unsigned)&type;
 	SYSCALL(OB_OPEN);
 	handle = retval;
 
@@ -105,22 +105,22 @@ int Desktop::FreeVirtualMemory(void* address, unsigned size, Process* process)
 	return retval;
 }
 
-void* operator new(size_t size)
+void* operator new(std::size_t size) throw (std::bad_alloc)
 {
 	return malloc(size);
 }
 
-void* operator new[](size_t size)
+void* operator new[](std::size_t size) throw (std::bad_alloc)
 {
 	return malloc(size);
 }
 
-void operator delete(void* p)
+void operator delete(void* p) throw()
 {
 	free(p);
 }
 
-void operator delete[](void* p)
+void operator delete[](void* p) throw()
 {
 	free(p);
 }

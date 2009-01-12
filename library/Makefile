@@ -23,7 +23,7 @@ libDesktop.so: $(desktop_objects)
 	cp $@ $(store_library)/Desktop
 
 libStandardC.so: $(stdc_objects) libDesktop.so
-	$(LINK) $(link_flags) -lDesktop $^ /usr/cross/libgcc/_divdi3.o /usr/cross/libgcc/_moddi3.o /usr/cross/libgcc/_udivdi3.o /usr/cross/libgcc/_umoddi3.o -o $@
+	$(LINK) $(link_flags) -lDesktop $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.3.2/libgcc.a -o $@
 	i586-elf-strip $@
 	cp $@ $(store_library)/StandardC
 

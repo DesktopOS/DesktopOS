@@ -2,12 +2,15 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * Keyboard driver
 * Desktop Core Component
 ****************************************/
 
 #include <kernel.h>
+#include <io.h>
+#include <object.h>
+#include <process.h>
 using namespace Kernel;
 
 #define	RAW3_LEFT_CTRL		0x11
@@ -107,7 +110,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	info->shift = false;
 	info->wait = true;
 	info->echo = (console ? true : false);
-	
+
 	while (ReadPort() != -1);
 	if (WritePortAndWait(0xF5) != 0)
 		return DEVICE_ERROR;
@@ -139,8 +142,8 @@ void KeyboardInterruptHandler()
 Status GetCharacter()
 {
 	if (info->queue->IsEmpty())
-		PsAddThreadWaitForObject(dev);
-	
+		AddThreadWaitForObject(dev);
+
 	char key;
 	GenericItem* keyItem;
 	keyItem = (GenericItem*)info->queue->Dequeue();
@@ -159,7 +162,7 @@ DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, 
 	while (true)
 	{
 		if (info->queue->IsEmpty())
-			PsAddThreadWaitForObject(dev);
+			AddThreadWaitForObject(dev);
 		keyItem = (GenericItem*)info->queue->Dequeue();
 		if (!keyItem)
 			continue;

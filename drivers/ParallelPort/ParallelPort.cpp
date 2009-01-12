@@ -2,12 +2,14 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * Console driver
 * Desktop Core Driver
 ****************************************/
 
 #include <kernel.h>
+#include <io.h>
+#include <process.h>
 using namespace Kernel;
 
 Status ReadBits();
