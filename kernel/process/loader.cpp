@@ -1,0 +1,329 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Alpha
+* Copyright (C) 2003-2008 Andrew Harper
+*
+* Executable loader
+* Desktop Core Component
+****************************************/
+
+#include <debug.h>
+#include <deque>
+#include <memory.h>
+#include <process.h>
+#include <runtime.h>
+#include <vector>
+using namespace Kernel;
+using namespace std;
+
+extern Process* psCurrentProcess;
+unsigned psNextElf;
+
+
+ElfInfo::ElfInfo()
+{
+	relocation = 0;
+	relocationSize = 0;
+	resolve = 0;
+	number = 0;
+}
+
+ElfInfo::ElfInfo(unsigned num)
+{
+	number = num;
+}
+
+bool ElfInfo::operator==(const char* rhs)
+{
+	return !strcmp(name, rhs);
+}
+
+bool ElfInfo::operator==(const ElfInfo& rei)
+{
+	return number == rei.number;
+}
+
+bool ElfInfo::operator== (unsigned rhs)
+{
+	return number == rhs;
+}
+
+Status Kernel::LoadLibrary(const char* name, ExecutableType type)
+{
+	DbgPrintf("Loading '%s'", name);
+	unsigned offset;
+	std::deque<unsigned> libs;
+	void* load;
+	char* loadPath = new char[1024];
+
+	ElfInfo* elfInfo = &psCurrentProcess->elfInfo;
+	if (type == LIBRARY)
+	{
+		ObGetFullPath(loadPath, name);
+		vector<ElfInfo>::iterator itr = find(psCurrentProcess->library.begin(), psCurrentProcess->library.end(), loadPath);
+		if (itr != psCurrentProcess->library.end())
+			return STATUS_OK;
+
+		ElfInfo newElf;
+		psCurrentProcess->library.push_back(newElf);
+		elfInfo = &psCurrentProcess->library.back();
+		elfInfo->name = new char[StringLength(loadPath) + 1];
+		CopyString(elfInfo->name, loadPath, StringLength(loadPath)+1);
+		elfInfo->number = psNextElf++;
+	}
+	unsigned base = 0;
+
+    char* img;
+	if (type == PROGRAM)
+		img = psCurrentProcess->imageContent;
+	else
+	{
+		Object* file = Open(name);
+		img = new char[file->GetSize()];
+		file->Read(img, file->GetSize());
+	}
+
+    ElfHeader* elf = (ElfHeader*)img;
+	ElfSegment* seg;
+	ElfDynamic* dyn;
+	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
+	{
+		delete[] loadPath;
+		if (type != PROGRAM)
+			delete[] img;
+		return INVALID_IMAGE;
+	}
+	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || ((elf->file_type == 2 && type != PROGRAM) || (elf->file_type == 3 && type != LIBRARY) || elf->file_type < 2 || elf->file_type > 3) || elf->machine != 3 || elf->ver_2 != 1)
+	{
+		delete[] loadPath;
+		if (type != PROGRAM)
+			delete[] img;
+		return INVALID_IMAGE;
+	}
+
+    for (int i = 0; i < elf->num_phs; i++)
+    {
+        seg = (ElfSegment*)(img + elf->phtab_offset + elf->phtab_ent_size * i);
+        if (seg->type == 2)			// DYNAMIC
+		{
+			offset = seg->offset;
+			while ((dyn = (ElfDynamic*)(img + offset)))
+			{
+				if (dyn->type == 0) // NULL
+					break;
+				if (dyn->type == 1)	// NEEDED
+					libs.push_back(dyn->ptr);
+				if (dyn->type == 2) // PLTRELSZ
+					elfInfo->pltRelocationSize = (unsigned)dyn->ptr;
+				if (dyn->type == 3) // PLTGOT
+				{
+					elfInfo->got = (unsigned*)(dyn->ptr + base);
+					if (!psCurrentProcess->elfInfo.resolve)
+					{
+						psCurrentProcess->elfInfo.resolve = AllocateVirtualUserMemory();
+						memcpy(psCurrentProcess->elfInfo.resolve, (void*)user_resolve_symbol, 4096);
+					}
+					*(elfInfo->got+1) = elfInfo->number;
+					*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo.resolve;
+				}
+				if (dyn->type == 5)	// STRTAB
+					elfInfo->string = (char*)dyn->ptr + base;
+				if (dyn->type == 6) // SYMTAB
+					elfInfo->symbol = (char*)dyn->ptr + base;
+				if (dyn->type == 17) // REL
+					elfInfo->relocation = (char*)dyn->ptr + base;
+				if (dyn->type == 18) // RELSZ
+					elfInfo->relocationSize = (unsigned)dyn->ptr;
+				if (dyn->type == 23) // JMPREL
+					elfInfo->jumpRelocation = (char*)dyn->ptr + base;
+				offset += 8;
+			}
+
+			while (!libs.empty())
+			{
+				unsigned lib = libs.front();
+				libs.pop_front();
+				CopyString(loadPath, "/Boot Disk/Desktop/Libraries/", 1024);
+				ConcatenateString(loadPath, elfInfo->string + lib + 3, 1024);
+				loadPath[StringLength(loadPath)-3] = 0;
+				if (LoadLibrary(loadPath) != STATUS_OK)
+				{
+					delete[] loadPath;
+					if (type != PROGRAM)
+						delete[] img;
+					return INVALID_IMAGE;
+				}
+			}
+
+			if (elfInfo->relocation && type == LIBRARY)
+			{
+				ElfRelocation *rel, *psRel;
+				ElfSymbol *sym, *psSym;
+				for (char* i = elfInfo->relocation; i < elfInfo->relocation + elfInfo->relocationSize; i += 8)
+				{
+					rel = (ElfRelocation*)i;
+					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
+					unsigned* gotEntry = (unsigned*)(rel->offset + base);
+
+					for (char* i = psCurrentProcess->elfInfo.relocation; i < psCurrentProcess->elfInfo.relocation + psCurrentProcess->elfInfo.relocationSize; i += 8)
+					{
+						psRel = (ElfRelocation*)i;
+						psSym = (ElfSymbol*)(psCurrentProcess->elfInfo.symbol + ((psRel->info >> 8) * 16));
+						if (CompareString(elfInfo->string + sym->name, psCurrentProcess->elfInfo.string + psSym->name))
+						{
+							if (sym->value)
+							{
+								unsigned* oldval = (unsigned*)(sym->value + base);
+								unsigned* newval = (unsigned*)psRel->offset;
+								*newval = *oldval;
+							}
+							*gotEntry = psRel->offset;
+							break;
+						}
+					}
+					if (!*gotEntry)
+					{
+						if (sym->value)
+						{
+							*gotEntry = sym->value + base;
+						}
+						else
+						{
+							*gotEntry = (unsigned)ResolveSymbolByName(elfInfo->string + sym->name);
+						}
+					}
+				}
+			}
+
+			if (elfInfo->jumpRelocation && type == LIBRARY)
+			{
+				ElfRelocation* rel;
+				ElfSymbol* sym;
+				for (char* i = elfInfo->jumpRelocation; i < elfInfo->jumpRelocation + elfInfo->pltRelocationSize; i += 8)
+				{
+					rel = (ElfRelocation*)i;
+					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
+					unsigned* gotEntry = (unsigned*)(rel->offset + base);
+					*gotEntry = (sym->value ? sym->value : *gotEntry) + base;
+				}
+			}
+		}
+		else if(seg->type == 1)		// LOAD
+		{
+			if (type == PROGRAM)
+			{
+				load = AllocateVirtualUserMemory(seg->mem_size, NONE, (void*)seg->virt_adr);
+				if (!load)
+				{
+					delete[] loadPath;
+					if (type != PROGRAM)
+						delete[] img;
+					return INVALID_IMAGE;
+				}
+				memcpy((void*)seg->virt_adr, (img + seg->offset), seg->disk_size);
+			}
+			else
+			{
+				if (base)
+				{
+					if (!AllocateVirtualUserMemory(seg->mem_size, NONE, (void*)(seg->virt_adr + base)))
+					{
+						delete[] loadPath;
+						if (type != PROGRAM)
+							delete[] img;
+						return INVALID_IMAGE;
+					}
+				}
+				else
+				{
+					base = (unsigned)AllocateVirtualUserMemory(seg->mem_size);
+					if (!base)
+					{
+						delete[] loadPath;
+						if (type != PROGRAM)
+							delete[] img;
+						return INVALID_IMAGE;
+					}
+				}
+				memcpy((void*)(base + seg->virt_adr), (img + seg->offset), seg->disk_size);
+			}
+		}
+	}
+
+	elfInfo->base = base;
+	delete[] loadPath;
+	if (type != PROGRAM)
+		delete[] img;
+	DbgPrintf("Successfully loaded '%s'", name);
+	return STATUS_OK;
+}
+
+void* Kernel::ResolveSymbolByName(char* name)
+{
+	DbgPrintf("ResolveSymbolByName '%s'", name);
+	ElfInfo* lib;
+	ElfSymbol* sym;
+	vector<ElfInfo>::iterator itr;
+
+	for (itr = psCurrentProcess->library.begin(); itr != psCurrentProcess->library.end(); ++itr)
+	{
+		lib = &*itr;
+		for (char* i=lib->symbol; i<lib->string; i += 16)
+		{
+			sym = (ElfSymbol*)i;
+			if (sym->info >> 4 == 1)
+			{
+				if (CompareString(name, lib->string + sym->name)) {
+					return (void*)(lib->base + sym->value);
+				}
+			}
+		}
+	}
+	return 0;
+}
+
+void* Kernel::ResolveSymbol(unsigned library, unsigned index)
+{
+	DbgPrintf("ResolveSymbol library %u, index %u", library, index);
+	ElfInfo* lib;
+	ElfInfo* elfInfo;
+	vector<ElfInfo>::iterator itr;
+	if (library)
+	{
+		vector<ElfInfo>::iterator itr = find(psCurrentProcess->library.begin(), psCurrentProcess->library.end(), library);
+		if (itr == psCurrentProcess->library.end())
+			CrashProcess(psCurrentProcess, "Library not found", library);
+
+		elfInfo = &*itr;
+	}
+	else
+		elfInfo = &psCurrentProcess->elfInfo;
+
+	ElfRelocation* rel = (ElfRelocation*)(elfInfo->jumpRelocation + index/8 * 8);
+	ElfSymbol* sym = (ElfSymbol*)(elfInfo->symbol + (rel->info >> 8) * 16);
+	unsigned length = StringLength(elfInfo->string + sym->name) + 1;
+	char* name = new char[length];
+	CopyString(name, elfInfo->string + sym->name, length);
+
+	for (itr = psCurrentProcess->library.begin(); itr != psCurrentProcess->library.end(); ++itr)
+	{
+		lib = &*itr;
+		for (char* i=lib->symbol; i<lib->string; i += 16)
+		{
+			sym = (ElfSymbol*)i;
+			if ((sym->info >> 4 == 1) || (sym->info >> 4 == 2))
+			{
+				if (CompareString(name, lib->string + sym->name))
+				{
+					DbgPrintf("Loader %s %x", name, sym->value);
+					*(elfInfo->got + index/8 + 3) = lib->base + sym->value;
+					delete[] name;
+					return (void*)(lib->base + sym->value);
+				}
+			}
+		}
+	}
+	delete[] name;
+	CrashProcess(psCurrentProcess, "Library function not found", index);
+	return 0;
+}
