@@ -24,12 +24,15 @@
 <tool id="org.eclipse.cdt.build.core.settings.holder.libs.218189614" name="holder for library settings" superClass="org.eclipse.cdt.build.core.settings.holder.libs"/>
 <tool id="org.eclipse.cdt.build.core.settings.holder.1561778795" name="GNU C++" superClass="org.eclipse.cdt.build.core.settings.holder">
 <option id="org.eclipse.cdt.build.core.settings.holder.undef.incpaths.420831879" name="Undefined Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.undef.incpaths" valueType="undefIncludePath">
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include/include"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/backward"/>
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0"/>
 <listOptionValue builtIn="false" value="/usr/local/include"/>
-<listOptionValue builtIn="false" value="/DesktopOS/kernel/include"/>
 <listOptionValue builtIn="false" value="/usr/lib/gcc/i686-apple-darwin9/4.0.1/include"/>
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include/include_next"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/i686-apple-darwin9"/>
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include/stlport"/>
 <listOptionValue builtIn="false" value="/usr/include"/>
 </option>
 <option id="org.eclipse.cdt.build.core.settings.holder.incpaths.185629415" name="Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.incpaths" valueType="includePath">
@@ -41,12 +44,15 @@
 </tool>
 <tool id="org.eclipse.cdt.build.core.settings.holder.946237835" name="GNU C" superClass="org.eclipse.cdt.build.core.settings.holder">
 <option id="org.eclipse.cdt.build.core.settings.holder.undef.incpaths.1955050448" name="Undefined Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.undef.incpaths" valueType="undefIncludePath">
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include/include"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/backward"/>
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0"/>
 <listOptionValue builtIn="false" value="/usr/local/include"/>
-<listOptionValue builtIn="false" value="/DesktopOS/kernel/include"/>
 <listOptionValue builtIn="false" value="/usr/lib/gcc/i686-apple-darwin9/4.0.1/include"/>
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include/include_next"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/i686-apple-darwin9"/>
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include/stlport"/>
 <listOptionValue builtIn="false" value="/usr/include"/>
 </option>
 <option id="org.eclipse.cdt.build.core.settings.holder.incpaths.1792093327" name="Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.incpaths" valueType="includePath">
@@ -58,12 +64,15 @@
 </tool>
 <tool id="org.eclipse.cdt.build.core.settings.holder.733633191" name="Assembly" superClass="org.eclipse.cdt.build.core.settings.holder">
 <option id="org.eclipse.cdt.build.core.settings.holder.undef.incpaths.856258272" name="Undefined Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.undef.incpaths" valueType="undefIncludePath">
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include/include"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/backward"/>
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0"/>
 <listOptionValue builtIn="false" value="/usr/local/include"/>
-<listOptionValue builtIn="false" value="/DesktopOS/kernel/include"/>
 <listOptionValue builtIn="false" value="/usr/lib/gcc/i686-apple-darwin9/4.0.1/include"/>
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include/include_next"/>
 <listOptionValue builtIn="false" value="/usr/include/c++/4.0.0/i686-apple-darwin9"/>
+<listOptionValue builtIn="false" value="/Users/Andrew/DesktopOS/kernel-include/stlport"/>
 <listOptionValue builtIn="false" value="/usr/include"/>
 </option>
 <option id="org.eclipse.cdt.build.core.settings.holder.incpaths.264536329" name="Include Paths" superClass="org.eclipse.cdt.build.core.settings.holder.incpaths" valueType="includePath">
@@ -93,6 +102,8 @@
 </storageModule>
 <storageModule moduleId="org.eclipse.cdt.core.language.mapping"/>
 
+
+<storageModule moduleId="org.eclipse.cdt.internal.ui.text.commentOwnerProjectMappings"/>
 <storageModule moduleId="scannerConfiguration">
 <autodiscovery enabled="true" problemReportingEnabled="true" selectedProfileId="org.eclipse.cdt.make.core.GCCStandardMakePerProjectProfile"/>
 <profile id="org.eclipse.cdt.make.core.GCCStandardMakePerProjectProfile">

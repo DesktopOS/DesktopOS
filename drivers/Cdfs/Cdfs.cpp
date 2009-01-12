@@ -2,12 +2,17 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * FAT file system
 * Desktop Core Component
 ****************************************/
 
+#include <const.h>
+#include <io.h>
 #include <kernel.h>
+#include <object.h>
+#include <process.h>
+#include <runtime.h>
 using namespace Kernel;
 
 typedef struct
@@ -32,7 +37,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	CdfsInfo* info = new CdfsInfo;
 	dev->extra = info;
 	info->drive = image;
-	
+
 	char* pvd = new char[2048];
 	unsigned long* lpvd = (unsigned long*)pvd;
 	RETURN_FAILURE_STATUS((Status)image->Read(pvd, 2048, 0x8000));
@@ -60,21 +65,21 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		if (!buffer) {
 			return STATUS_INVALID_PARAMETER;
 		}
-		
+
 		if (((Object*)path)->canHaveChildren) {
 			return STATUS_NOT_IMPLEMENTED;
 		}
-		
+
 		int sector;
 		((Object*)path)->GetAttribute("$CLUSTER", &sector, 0);
 		unsigned size = ((Object*)path)->GetSize();
 		char* tempbuf = new char[((Object*)path)->GetSize()+info->blockSize];
-		
+
 		for (unsigned i = 0; i < size; i += info->blockSize)
 		{
 			RETURN_FAILURE(info->drive->Read(tempbuf + i, info->blockSize, i + sector * info->blockSize))
 		}
-		
+
 		int n=0;
 		char* buf = (char*)buffer;
 		for (fileoffset i=start; i<(start+length); i++)
@@ -87,7 +92,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		if (!buffer) {
 			return STATUS_INVALID_PARAMETER;
 		}
-		
+
 		char* buf = new char[info->blockSize];
 		unsigned currentSector, currentLength;
 		((Object*)path)->GetAttribute("$CLUSTER", &currentSector, 0);
@@ -146,7 +151,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		if (!buffer) {
 			return STATUS_INVALID_PARAMETER;
 		}
-				
+
 		char* buf = new char[info->blockSize];
 		char* temp = new char[262];
 		char* pth = new char[262];
@@ -156,7 +161,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		int i=0, t=0;
 		unsigned currentSector = info->rootSector;
 		unsigned currentLength = info->rootLength;
-		Runtime::ToUppercase(pth, (char*)path);
+		ToUppercase(pth, (char*)path);
 
 outOfLoop:
 		while ((ch = pth[i++]))
@@ -175,7 +180,7 @@ outOfLoop:
 							memcpy(name, buf + x + 33, buf[x + 32]);
 							name[buf[x+32]] = 0;
 							StripIsoVersion(name);
-							if (Runtime::CompareString(name, temp))
+							if (CompareString(name, temp))
 							{
 								currentSector = *(unsigned long*)(buf + x + 2);
 								currentLength = *(unsigned long*)(buf + x + 10);
@@ -213,7 +218,7 @@ outOfLoop:
 					memcpy(name, buf + x + 33, buf[x + 32]);
 					name[buf[x+32]] = 0;
 					StripIsoVersion(name);
-					if (Runtime::CompareString(name, temp))
+					if (CompareString(name, temp))
 					{
 						currentSector = *(unsigned long*)(buf + x + 2);
 						int flags = NOT_PERSISTENT;
@@ -257,7 +262,7 @@ outOfLoop:
 
 void StripIsoVersion(char* name)
 {
-	unsigned len = RtlStringLength(name);
+	unsigned len = StringLength(name);
 	if (name[len-3] == '.' && name[len-2] == ';' && name[len-1] == '1')
 		name[len-3] = 0;
 	if (name[len-2] == ';' && name[len-1] == '1')

@@ -1,5 +1,5 @@
 all_source := $(shell find . -name "*.cpp")
-cc_flags := -I../kernel-include -shared -fPIC
+cc_flags := -shared -fPIC
 link_flags := -L../kernel -lKernel -shared
 objects := $(patsubst %.cpp,%.o,$(all_source))
 targets := $(subst .,,$(notdir $(shell find . -type d)))
@@ -22,4 +22,4 @@ all: $(targets_dir)
 $(eval $(foreach target,$(targets),$(make_target)))
 
 %.o: %.cpp $(depends)
-	$(CPP) $(cc_flags) $(optimizations) -c $< -o $@
+	$(CPP) $(kernel_include) $(cc_flags) $(optimizations) -c $< -o $@

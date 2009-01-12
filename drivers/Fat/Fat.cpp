@@ -2,12 +2,16 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * FAT file system
 * Desktop Core Component
 ****************************************/
 
+#include <debug.h>
 #include <kernel.h>
+#include <io.h>
+#include <process.h>
+#include <runtime.h>
 using namespace Kernel;
 
 struct FatInfo
@@ -81,7 +85,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 	info->BPB_BytsPerSec = *shortPtr;
 	if (info->BPB_BytsPerSec != 512 && info->BPB_BytsPerSec != 1024 && info->BPB_BytsPerSec != 2048 && info->BPB_BytsPerSec != 4096)
 		return INVALID_FILESYSTEM;
-	
+
 	info->RootDirSectors = ((info->BPB_RootEntCnt * 32) + (info->BPB_BytsPerSec - 1)) / info->BPB_BytsPerSec;
 
 	shortPtr = (unsigned short*)(bpb + 22);
@@ -105,7 +109,7 @@ DriverExport Status Mount(Driver* driver, Object* image, const char* directory)
 
 	shortPtr = (unsigned short*)(bpb + 19);
 	info->BPB_TotSec16 = *shortPtr;
-	
+
 	if ((unsigned char)bpb[21] != 0xFF && ((unsigned char)bpb[21] < 0xF8 && (unsigned char)bpb[21] != 0xF0))
 		return INVALID_FILESYSTEM;
 
@@ -171,9 +175,9 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 		currentCluster = N;
 		currentSector = ClusterToSector(info, N);
 	}
-	
-	Runtime::ToUppercase(tempUpper, name);
-	
+
+	ToUppercase(tempUpper, name);
+
 	while (true)
 	{
 		DbgPrintf("GetFileDirectoryInfo currentCluster %d, currentSector %d", currentCluster, currentSector);
@@ -212,7 +216,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 				lfn[lfnIdx++] = buf[x+24];
 				lfn[lfnIdx++] = buf[x+28];
 				lfn[lfnIdx++] = buf[x+30];
-				
+
 				if (buf[x] & 0x40)
 				{
 					lfn[lfnIdx] = 0;
@@ -223,9 +227,9 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 			{
 				if (lfn[0])
 				{
-					Runtime::ToUppercase(lfnUpper, lfn);
+					ToUppercase(lfnUpper, lfn);
 					DbgPrintf("GetFileDirectoryInfo lfnUpper '%s', tempUpper '%s'", lfnUpper, tempUpper)
-					if (Runtime::CompareString(lfnUpper, tempUpper))
+					if (CompareString(lfnUpper, tempUpper))
 					{
 						unsigned h2 = (unsigned char)*(buf+x+21);
 						unsigned h = (unsigned char)*(buf+x+20);
@@ -233,12 +237,12 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 						unsigned l = (unsigned char)*(buf+x+26);
 						unsigned cluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
 						cluster &= 0xFFFFFFF;
-						
+
 						if (entry)
 						{
 							entry->cluster = cluster;
 							entry->dirCluster = currentCluster;
-							RtlCopyString(entry->name, lfn, 262);
+							CopyString(entry->name, lfn, 262);
 							if ((unsigned char)*(buf+x+11) & 16)
 								entry->isDir = true;
 							else
@@ -252,7 +256,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 							}
 							entry->dirOffset = x;
 						}
-						
+
 						delete[] tempUpper;
 						delete[] lfn;
 						delete[] lfnUpper;
@@ -261,12 +265,12 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 					}
 					lfn[0] = 0;
 				}
-				
+
 				for (int y=0; y<11; y++)
 					buf2[y] = buf[x+y];
 				DOStoFilename(fatName, buf2);
 				DbgPrintf("GetFileDirectoryInfo fatName '%s', tempUpper '%s'", fatName, tempUpper);
-				if (Runtime::CompareString(tempUpper, fatName))
+				if (CompareString(tempUpper, fatName))
 				{
 					unsigned h2 = (unsigned char)*(buf+x+21);
 					unsigned h = (unsigned char)*(buf+x+20);
@@ -275,12 +279,12 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 					unsigned cluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
 					DbgPrintf("GetFileDirectoryInfo cluster %d", cluster);
 					cluster &= 0xFFFFFFF;
-					
+
 					if (entry)
 					{
 						entry->cluster = cluster;
 						entry->dirCluster = currentCluster;
-						RtlCopyString(entry->name, fatName, 262);
+						CopyString(entry->name, fatName, 262);
 						if ((unsigned char)*(buf+x+11) & 16)
 							entry->isDir = true;
 						else
@@ -294,7 +298,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 						}
 						entry->dirOffset = x;
 					}
-					
+
 					delete[] tempUpper;
 					delete[] lfn;
 					delete[] lfnUpper;
@@ -335,7 +339,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 			}
 		}
 	}
-	
+
 	return -1;
 }
 
@@ -343,7 +347,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 {
 	Device* device = ioreq->device;
 	FatInfo* info = (FatInfo*)(ioreq->device->extra);
-	
+
 	int eof;
 	if (info->FatType == 32)
 		eof = 0xFFFFFF8;
@@ -357,7 +361,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		if (!buffer) {
 			return STATUS_INVALID_PARAMETER;
 		}
-		
+
 		if (((Object*)path)->canHaveChildren)
 		{
 			return STATUS_NOT_IMPLEMENTED;
@@ -367,7 +371,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		((Object*)path)->GetAttribute("$CLUSTER", &clus, 0);
 		int sect = ClusterToSector(info, clus);
 		char* tempbuf = new char[((Object*)path)->GetSize()+info->BPB_SecPerClus*512];
-		
+
 		info->drive->Read(tempbuf, info->BPB_SecPerClus * 512, sect * 512);
 		int o = info->BPB_SecPerClus*512;
 		while ((clus = GetNextCluster(info, clus)) < eof)
@@ -414,7 +418,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 			DbgPrintf("QUERY_TRUNCATE size %d", *sizeptr);
 			*sizeptr = 0;
 			info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec * info->BPB_SecPerClus);
-			
+
 			while (cluster < eof)
 			{
 				cluster = GetNextCluster(info, cluster, true);
@@ -431,7 +435,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 			return STATUS_INVALID_PARAMETER;
 		}
 		char* buf = (char*)buffer;
-		
+
 		if (length < -1)
 			return STATUS_INVALID_PARAMETER;
 
@@ -473,7 +477,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 				cluster = GetNextCluster(info, cluster);
 				continue;
 			}
-			
+
 			// If our current sector start position has not been set, set it now
 			if (secstart == -1)
 			{
@@ -482,7 +486,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 			}
 
 			sector = ClusterToSector(info, cluster);
-			
+
 			// If we are writing at least to the end of the sector
 			if (length >= info->BPB_BytsPerSec * info->BPB_SecPerClus)
 			{
@@ -521,7 +525,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 			cluster = GetNextCluster(info, cluster);
 			DbgPrintf("QUERY_WRITE Upcoming cluster %d, length %lld", cluster, length);
 		} while (length > 0);
-		
+
 		if (start + origLength > entry->size)
 		{
 			sector = ClusterToSector(info, entry->dirCluster);
@@ -540,7 +544,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		if (!buffer) {
 			return STATUS_INVALID_PARAMETER;
 		}
-		
+
 		int currentCluster, currentSector;
 		unsigned char* buf = new unsigned char[info->BPB_SecPerClus*512];
 		char* lfn = new char[262];
@@ -586,7 +590,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 						lfn[lfnIdx++] = buf[x+24];
 						lfn[lfnIdx++] = buf[x+28];
 						lfn[lfnIdx++] = buf[x+30];
-						
+
 						if (buf[x] & 0x40)
 							lfn[lfnIdx] = 0;
 					}
@@ -668,7 +672,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		if (!buffer) {
 			return STATUS_INVALID_PARAMETER;
 		}
-		
+
 		char ch;
 		int i = 0, t = 0;
 		char* temp = new char[262];
@@ -686,7 +690,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 				t = 0;
 				currentCluster = GetFileDirectoryInfo(info, currentCluster, temp);
 				DbgPrintf("Opening path segment '%s', current cluster %d", temp, currentCluster);
-				
+
 				if (currentCluster == -1)
 				{
 					delete[] temp;
@@ -704,9 +708,9 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 			DbgPrintf("QUERY_OPEN GetFileDirectoryInfo==-1");
 			delete[] temp;
 			delete entry;
-			return STATUS_NOT_FOUND;	
+			return STATUS_NOT_FOUND;
 		}
-		
+
 		Object* file = new Object(0, NOT_PERSISTENT | DIRECTORY);
 		file->SetName(entry->name);
 		DbgPrintf("Preparing to set $CLUSTER");
@@ -714,20 +718,20 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		DbgPrintf("Preparing to set $DIRCLUSTER");
 		file->SetAttribute("$DIRCLUSTER", (void*)entry->dirCluster, INTEGER);
 		file->query = device;
-		
+
 		if (!entry->isDir)
 		{
 			file->size = entry->size;
 			file->canHaveChildren = false;
 		}
-		
+
 		DbgPrintf("Successfully opened '%s'", entry->name);
 		delete[] temp;
 		delete entry;
 		*(Object**)buffer = file;
 		return STATUS_OK;
 	}
-	
+
 	return STATUS_NOT_IMPLEMENTED;
 }
 
@@ -761,7 +765,7 @@ char* DOStoFilename(char* dest, const char* src, bool lowercase)
 	}
 	dest[n] = 0;
 	if (lowercase)
-		RtlToLowercase(dest, dest);
+		ToLowercase(dest, dest);
 	return dest;
 }
 

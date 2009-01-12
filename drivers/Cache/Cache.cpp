@@ -2,12 +2,15 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * Null driver
 * Desktop Core Driver
 ****************************************/
 
+#include <const.h>
+#include <io.h>
 #include <kernel.h>
+#include <process.h>
 using namespace Kernel;
 
 Status Reset();
@@ -39,7 +42,7 @@ DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, 
 	if (!buffer || start < 0 || length < 0) {
 		return STATUS_INVALID_PARAMETER;
 	}
-	
+
 	if (((start % 512) != 0) || ((length % 512) != 0) || (start/512 + length/512) >= 2847)
 		return IoReadNextDevice(ioreq, buffer, length, start);
 
@@ -68,7 +71,7 @@ DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset l
 	if (!buffer || start < 0 || length < -1) {
 		return STATUS_INVALID_PARAMETER;
 	}
-	
+
 	if (((start % 512) != 0) || ((length % 512) != 0) || (start/512 + length/512) >= 2847)
 		return IoWriteNextDevice(ioreq, buffer, length, start);
 

@@ -2,12 +2,15 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * IDE controller driver
 * Desktop Core Driver
 ****************************************/
 
+#include <driver.h>
 #include <kernel.h>
+#include <io.h>
+#include <process.h>
 using namespace Kernel;
 
 typedef struct
@@ -295,7 +298,7 @@ Status Identify(Device* device, DriveInformation* driveInfo, unsigned drive)
 		driveInfo->hardDrive = false;
 		driveInfo->removable = true;
 	}
-	
+
 	IoSetInterruptStatus(intr);
 	info->lock->Release();
 	return STATUS_OK;

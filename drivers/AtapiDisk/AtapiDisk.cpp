@@ -2,12 +2,16 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * ATAPI disk driver
 * Desktop Core Driver
 ****************************************/
 
+#include <const.h>
+#include <driver.h>
+#include <io.h>
 #include <kernel.h>
+#include <process.h>
 using namespace Kernel;
 
 struct HddInfo
@@ -31,7 +35,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 		return GetError();
 	drv->Attach(ide, ATTACH_BOTTOM);
 	drv->canHaveChildren = true;
-	
+
 	HddInfo* info = new HddInfo;
 	drv->extra = info;
 	info->drive = 0;
@@ -42,10 +46,10 @@ DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, 
 {
 	HddInfo* info = (HddInfo*)(ioreq->device->extra);
 	RETURN_FAILURE(IoReadNextDevice(ioreq, buffer, length, start));
-	
+
 	fileoffset lengthRead;
 	RETURN_FAILURE(IoControlNextDevice(ioreq, ATAPI_READ, info->drive, (int)buffer, length / 2048, start / 2048, (int)&lengthRead));
-	
+
 	return lengthRead;
 }
 

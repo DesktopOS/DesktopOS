@@ -2,13 +2,15 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2008 Andrew Harper
-* 
+*
 * Console driver
 * Desktop Core Driver
 ****************************************/
 
+#include <debug.h>
 #include <kernel.h>
-//#include <typeinfo>
+#include <io.h>
+#include <process.h>
 using namespace Kernel;
 
 void SetCursorPosition(unsigned short x, unsigned short y);
@@ -46,7 +48,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	T2* t2 = dynamic_cast<T2*>(p);
 	if (t2)
 		Panic("Is a T2!");*/
-	
+
 	driver = drv;
 	Device* console = new Device("/System/Devices/Console", driver);
 	if (!console)
@@ -71,18 +73,18 @@ DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, 
 {
 	if (!ioreq || !buffer || length < 0 || start < 0)
 		return STATUS_INVALID_PARAMETER;
-	
+
 	IoReadNextDevice(ioreq, buffer, length, start);
-	
+
 	if (start >= 2000) {
 		buffer[0] = 0;
 		return 0;
 	}
-	
+
 	if ((start + length) >= 2000) {
 		length = 2000 - start;
 	}
-	
+
 	unsigned short* ptr = info->frameBuffer;
 	for (fileoffset i = start; i < length; i++)
 		buffer[i] = ptr[i] & 0xFF;
@@ -102,7 +104,7 @@ void SetCursorPosition(unsigned short x, unsigned short y)
 void WriteChar(char chr)
 {
 	unsigned short* pChar;
-	
+
 	pChar = info->frameBuffer + (info->y * 80 + info->x);
 	if (info->handleControl)
 	{
@@ -188,13 +190,13 @@ DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset l
 	if (!ioreq || !buffer || length < -1) {
 		return STATUS_INVALID_PARAMETER;
 	}
-	
+
 	bool checkNull = false;
 	if (length == -1) {
 		checkNull = true;
 		length = LONG_LONG_MAX;
 	}
-	
+
 	fileoffset i;
 	for (i = 0; i < length; i++)
 	{
@@ -204,7 +206,7 @@ DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset l
 			goto WriteNext;
 		}
 	}
-	
+
 WriteNext:
 	IoWriteNextDevice(ioreq, buffer, length, start);
 	return length;

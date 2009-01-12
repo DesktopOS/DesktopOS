@@ -2,12 +2,16 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * IDE controller driver
 * Desktop Core Driver
 ****************************************/
 
+#include <const.h>
+#include <driver.h>
 #include <kernel.h>
+#include <io.h>
+#include <process.h>
 using namespace Kernel;
 
 typedef struct
@@ -31,7 +35,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 		return GetError();
 	hdd->Attach(ide, ATTACH_BOTTOM);
 	hdd->canHaveChildren = true;
-	
+
 	HddInfo* info = new HddInfo;
 	hdd->extra = info;
 	info->drive = 0;

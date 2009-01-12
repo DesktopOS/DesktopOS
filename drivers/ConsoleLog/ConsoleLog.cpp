@@ -2,12 +2,16 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * Console log driver
 * Desktop Core Driver
 ****************************************/
 
+#include <const.h>
+#include <debug.h>
 #include <kernel.h>
+#include <io.h>
+#include <process.h>
 using namespace Kernel;
 
 

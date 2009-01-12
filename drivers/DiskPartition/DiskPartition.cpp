@@ -2,12 +2,15 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * IDE controller driver
 * Desktop Core Driver
 ****************************************/
 
+#include <driver.h>
 #include <kernel.h>
+#include <io.h>
+#include <process.h>
 using namespace Kernel;
 
 struct PartInfo
@@ -32,7 +35,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 
 	PartInfo* info;
 	Device* part;
-	
+
 	char partNum = '1';
 	char bootsect[512];
 	char partName[] = "/System/Devices/Hard Disk/Partition x";

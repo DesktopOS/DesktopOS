@@ -10,6 +10,8 @@
 #ifndef KE_H_131F181
 #define KE_H_131F181
 
+#define DriverExport	extern "C"
+
 namespace Kernel
 {
 	enum BetaStatus
