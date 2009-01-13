@@ -3,4 +3,5 @@
 *.a
 DesktopOS.img
 .gitignore
-
+.DS_Store
+.Trashes

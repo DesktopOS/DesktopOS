@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2008 Andrew Harper
+* Copyright (C) 2003-2009 Andrew Harper
 * 
 * Display version information
 * Desktop Core Application
@@ -23,5 +23,5 @@ int main()
 		puts(" Alpha");
 	else if (ver.betaStatus < VERSION_FINAL)
 		puts(" Beta");
-	puts("Copyright (C)2003-2008 Andrew Harper\n");
+	puts("Copyright (C)2003-2009 Andrew Harper\n");
 }

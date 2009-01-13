@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2008 Andrew Harper
+* Copyright (C) 2003-2009 Andrew Harper
 *
 * System initialization thread
 * Desktop Core Component
@@ -59,7 +59,7 @@ void Kernel::SystemInit()
 
 	Device* console = (Device*)Open("/System/Devices/Console");
 	console->Write("Desktop Operating System\n");
-	console->Write("Copyright (C) 2003-2008 Andrew Harper\n");
+	console->Write("Copyright (C) 2003-2009 Andrew Harper\n");
 	console->Write("Version 1.0 Alpha\n\n");
 	console->Write("Loading...");
 

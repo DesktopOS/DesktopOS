@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2008 Andrew Harper
+* Copyright (C) 2003-2009 Andrew Harper
 * 
 * Detect CPU type
 * Desktop Core Component
