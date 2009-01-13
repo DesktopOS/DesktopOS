@@ -7,6 +7,7 @@ store_programs := $(store)/Desktop/Utilities
 standard_flags := -nostdlib -nostdinc -Wall -march=pentium-mmx -mtune=i686
 optimizations := -O3
 kernel_include := -I../kernel-include/stlport -I../kernel-include -I../kernel-include/include -I../kernel-include/include_next
+user_include := -I../user-include/stlport -I../user-include -I../user-include/include -I../user-include/include_next
 standard_c := -ffreestanding
 standard_cpp := 
 standard_ld :=
@@ -15,6 +16,7 @@ CC := i586-elf-gcc $(standard_flags) $(standard_c)
 CPP := i586-elf-g++ $(standard_flags) $(standard_cpp)
 LINK := i586-elf-ld $(standard_ld)
 ASM := nasm $(standard_asm)
+STRIP := i586-elf-strip
 
 .PHONY: floppy build clean
 
@@ -23,7 +25,8 @@ floppy:
 	@make --directory=drivers -s
 	@make --directory=library -s
 	@make --directory=programs -s
-	@if [ ! -d $(volume) ]; then cp -f "Grub Floppy.img" DesktopOS.img; hdiutil attach DesktopOS.img; fi
+	@cp -f "Grub Floppy.img" DesktopOS.img
+	@hdiutil attach DesktopOS.img
 	@cp -R floppy/ /Volumes/DESKTOPOS
 	@hdiutil eject /Volumes/DESKTOPOS
 

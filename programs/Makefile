@@ -1,4 +1,4 @@
-cc_flags := -I../library/include -I../library/include/StandardC++
+cc_flags := 
 link_flags := -L../library ../library/start.o
 headers := $(shell find ../library/include -name "*")
 depends := $(headers) Makefile ../Makefile
@@ -34,7 +34,7 @@ $(store_programs)/test2: test2/test2.o ../library/libDesktop.so ../library/libSt
 $(eval $(foreach target,$(standard_targets),$(standard_make_target)))
 
 %.o: %.cpp $(depends)
-	$(CPP) $(cc_flags) $(optimizations) -c "$<" -o "$@"
+	$(CPP) $(user_include) $(cc_flags) $(optimizations) -c "$<" -o "$@"
 
 %.o: %.c $(depends)
-	$(CC) $(cc_flags) $(optimizations) -c "$<" -o "$@"
+	$(CC) $(user_include) $(cc_flags) $(optimizations) -c "$<" -o "$@"
