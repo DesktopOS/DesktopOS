@@ -2,13 +2,16 @@
  * Desktop Operating System
  * Version 1.0 Alpha
  * Copyright (C) 2003-2009 Andrew Harper
- * 
+ *
  * Serial debugging
  * Desktop Core Component
  ****************************************/
 
+#include <debug.h>
 #include <kernel.h>
+#include <io.h>
 #include <stdarg.h>
+#include <stdio.h>
 
 #ifdef KDEBUG
 using namespace Kernel;
@@ -21,7 +24,7 @@ int is_transmit_empty() {
 
 void write_serial(char a) {
 	while (is_transmit_empty() == 0);
-	
+
 	IoWritePort(PORT,a);
 }
 
@@ -39,27 +42,27 @@ void Kernel::kpDebugInit()
 
 void Kernel::kpDebugPrintf(const char* filename, int line, const char* text, ...)
 {
-	bool intr = IoGetInterruptStatus();
-	IoSetInterruptStatus(false);
+	bool intr = GetInterruptStatus();
+	SetInterruptStatus(false);
 	char s[256];
 	sprintf(s, "%s <%d>: ", filename, line);
 	for (int i=0; s[i] != 0; i++)
 	{
 		write_serial(s[i]);
 	}
-	
+
 	va_list args;
 	va_start(args, text);
 	vsprintf(s, text, args);
 	va_end(args);
-	
+
 	for (int i=0; s[i] != 0; i++)
 	{
 		write_serial(s[i]);
-	}	
-	
+	}
+
 	write_serial('\r');
 	write_serial('\n');
-	IoSetInterruptStatus(intr);
+	SetInterruptStatus(intr);
 }
 #endif

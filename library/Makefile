@@ -9,14 +9,14 @@ stdc_objects := $(patsubst %.c,%.o,$(stdc_objects))
 graphics_objects := $(patsubst %.cpp,%.o,$(graphics_source))
 cc_flags := -Istdc -shared -fPIC
 link_flags := -L. -shared
-headers := $(shell find include -name "*")
+headers := $(shell find ../user-include -name "*")
 headers := $(headers) $(shell find stdc -name "*.h")
 depends := $(headers) Makefile ../Makefile
 
 
 .PHONY: all
 
-all: start.o libDesktop.so libStandardC.so libGraphics.so
+all: crt/crti.o crt/crtn.o crt/crt0.o libDesktop.so libStandardC.so libGraphics.so
 
 libDesktop.so: $(desktop_objects)
 	$(LINK) $(link_flags) $^ -o $@
@@ -32,8 +32,26 @@ libGraphics.so: $(graphics_objects) libDesktop.so libStandardC.so
 	$(LINK) $(link_flags) -lDesktop -lStandardC $^ -o $@
 	$(STRIP) $@
 	cp $@ $(store_library)/Graphics
+	
+crt/initfini.s: crt/initfini.c $(depends)
+	i586-elf-gcc -g0 -fPIC -fno-unit-at-a-time -fno-inline-functions -nostdlib -nostdinc -Wall -march=pentium-mmx -mtune=i686 $(kernel_include) -O1 -S $< -o $@
 
-start.o: start.cpp
+crt/defs.h: crt/initfini.s
+	sed -n -e '/@TESTS_BEGIN/,/@TESTS_END/p' $< | awk -f crt/defs.awk > $@
+
+crt/crti.S: crt/initfini.s crt/defs.h
+	sed -n -e '1,/@HEADER_ENDS/p' -e '/@_.*_PROLOG_BEGINS/,/@_.*_PROLOG_ENDS/p' -e '/@TRAILER_BEGINS/,$$p' $< > $@
+	
+crt/crtn.S: crt/initfini.s crt/defs.h
+	sed -n -e '1,/@HEADER_ENDS/p' -e '/@_.*_EPILOG_BEGINS/,/@_.*_EPILOG_ENDS/p' -e '/@TRAILER_BEGINS/,$$p' $< > $@
+
+crt/crti.o: crt/crti.S
+	i586-elf-gcc -ffreestanding -c $< -o $@
+	
+crt/crtn.o: crt/crtn.S
+	i586-elf-gcc -ffreestanding -c $< -o $@
+
+crt/crt0.o: crt/start.cpp
 	$(CPP) $(user_include) -c $< -o $@
 
 %.o: %.cpp $(depends)

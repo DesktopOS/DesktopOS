@@ -22,6 +22,8 @@ namespace Kernel
 		VERSION_FINAL = 10000
 	};
 
+	class Exception {};
+
 	enum ProcessorType
 	{
 		ARCHITECTURE_INTEL_I386 = 386,

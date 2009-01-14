@@ -9,6 +9,7 @@
 
 #include <io.h>
 #include <list>
+#include <kernel.h>
 #include <memory.h>
 #include <object.h>
 #include <process.h>

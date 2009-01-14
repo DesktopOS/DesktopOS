@@ -108,7 +108,17 @@ void Kernel::SystemInit()
 			bootDisk->Attach(cache);
 		}
 	}
-	ObChangeDirectory("/Boot Disk/Desktop");
+
+	//while (1);
+	try
+	{
+		ObChangeDirectory("/Boot Disk/Desktop");
+	}
+	catch (...)
+	{
+		Panic("TEST");
+		console->Write("exception!");
+	}
 	console->Write(".");
 
 	new Process("/Boot Disk/Desktop/System/System Loader", WAIT);

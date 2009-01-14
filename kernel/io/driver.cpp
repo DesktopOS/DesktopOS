@@ -202,7 +202,10 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 					}
 				}
 				if (!found)
+				{
+					DbgPrintf("Could not resolve symbol: %s", elfInfo->string + sym->name);
 					Panic("Could not resolve symbol while loading driver");
+				}
 			}
 		}
 	}

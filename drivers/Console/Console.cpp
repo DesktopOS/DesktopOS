@@ -11,6 +11,7 @@
 #include <kernel.h>
 #include <io.h>
 #include <process.h>
+#include <typeinfo>
 using namespace Kernel;
 
 void SetCursorPosition(unsigned short x, unsigned short y);
@@ -32,23 +33,8 @@ typedef struct
 Driver* driver;
 ConsoleInfo* info;
 
-class T1
-{
-public:
-	virtual void hello() {};
-};
-class T2 : public T1 {};
-
-
 DriverExport Status InitializeDriver(Driver* drv)
 {
-	/*T1* p = new T1();
-	//typeid(p);
-	//while (1);
-	T2* t2 = dynamic_cast<T2*>(p);
-	if (t2)
-		Panic("Is a T2!");*/
-
 	driver = drv;
 	Device* console = new Device("/System/Devices/Console", driver);
 	if (!console)

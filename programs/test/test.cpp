@@ -1,68 +1,32 @@
-/*#include <desktop.h>
 #include <stdio.h>
-#include <tree.h>
-#include <string>*/
-//using namespace Desktop;
 
-/*class Test
+class Exception {};
+class Ex2 {};
+
+class Glob
 {
-	std::string str;
 public:
-	Test() {}
-	~Test() {printf("deleting\n");}
-	explicit Test(std::string s) : str(s) {}
-
-	void set(std::string s) { str = s; }
-	std::string get() const { return str; }
-};
-
-class TestPtr
-{
-	Test* ptr;
-	std::string name;
-public:
-	TestPtr(Test* t) : ptr(t) {}
-	TestPtr(const char* c) : ptr(0), name(c) {}
-	Test* operator->() const { return ptr; }
-	Test& operator*() const { return *ptr; }
-
-	std::string getName() const
+	Glob()
 	{
-		if (ptr)
-		{
-			return ptr->get();
-		}
-		else
-		{
-			return name;
-		}
+		printf("Glob instantiated\n");
 	}
 };
 
-bool operator<(const TestPtr& a, const TestPtr& b)
+Glob g;
+
+void failure()
 {
-	return (a.getName()) < (b.getName());
+	throw Exception();
 }
-*/
+
 int main()
 {
-	/*tcl::tree<TestPtr> tree(new Test("root"));
-	typedef tcl::tree<TestPtr>::iterator TreeItr;
-	TreeItr itr = tree.insert(new Test("xylophone"));
-	tree.insert(new Test("apple"));
-	tree.insert(new Test("banana"));
-	itr.node()->insert(new Test("piano"));
-	itr.node()->insert(new Test("organ"));
-	itr.node()->insert(new Test("pear"));
-
-	for (tcl::tree<TestPtr>::pre_order_iterator i = tree.pre_order_begin(); i != tree.pre_order_end(); ++i)
+	try
 	{
-		printf("%s\n", (*i)->get().c_str());
+		failure();
 	}
-
-	TreeItr i = itr.node()->find("piano");
-	if (i != itr.node()->end())
+	catch (Exception e)
 	{
-		printf("Found it! - %s\n", (*i)->get().c_str());
-	}*/
+		printf("Caught exception");
+	}
 }
