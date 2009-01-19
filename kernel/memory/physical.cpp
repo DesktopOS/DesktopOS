@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <debug.h>
+#include <exceptions.h>
 #include <memory.h>
 #include <runtime.h>
 using namespace Kernel;
@@ -163,8 +164,7 @@ void* Kernel::AllocatePhysicalMemory(unsigned size)
 		}
 	}
 	mmFreePhysicalMemory += size;
-	Panic("Out of physical memory");
-	return 0;
+	throw OutOfMemoryException();
 }
 
 int Kernel::FreePhysicalMemory(void* address, unsigned size)

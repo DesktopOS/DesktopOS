@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <debug.h>
+#include <exceptions.h>
 #include <malloc.h>
 #include <map>
 #include <memory.h>
@@ -358,13 +359,13 @@ void* Kernel::AllocateVirtualKernelMemory(unsigned size, Flags flags, void* pref
 	}
 	//TODO: small pages
 	DbgPrintf("MmAllocateVirtualKernelMemory unable to find page");
-	return 0;
+	throw OutOfMemoryException();
 }
 
 void* Kernel::AllocateVirtualUserMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking, Process* process)
 {
 	if (!size)
-		return 0;
+		throw InvalidParameterException();
 	flags = flags & (READ_ONLY | LARGE_PAGES | IMMEDIATE_ALLOCATION | COPY_ON_WRITE | SHARED);
 	unsigned base = (unsigned)preferredBase;
 	unsigned physical = (unsigned)physicalBacking & 0xFFFFF000;
@@ -489,26 +490,6 @@ void* Kernel::VirtualToPhysical(void* address)
 	}
 	return 0;
 }
-
-/*void* operator new(size_t size)
-{
-   return malloc(size);
-}
-
-void* operator new[](size_t size)
-{
-   return malloc(size);
-}
-
-void operator delete(void* p)
-{
-	free(p);
-}
-
-void operator delete[](void* p)
-{
-	free(p);
-}*/
 
 MemoryRange::MemoryRange(Flags flags, unsigned start, unsigned end, Mapping* map)
 {

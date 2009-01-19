@@ -15,6 +15,13 @@
 
 namespace Kernel
 {
+	class InvalidParameterException : public std::exception
+	{
+	public:
+		InvalidParameterException() {}
+		virtual ~InvalidParameterException() throw();
+	};
+
 	class NotADirectoryException : public std::exception
 	{
 	public:
@@ -27,6 +34,13 @@ namespace Kernel
 	public:
 		NotFoundException() {}
 		virtual ~NotFoundException() throw();
+	};
+
+	class OutOfMemoryException : public std::exception
+	{
+	public:
+		OutOfMemoryException() {}
+		virtual ~OutOfMemoryException() throw();
 	};
 }
 

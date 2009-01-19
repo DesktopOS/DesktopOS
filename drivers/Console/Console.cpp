@@ -58,8 +58,8 @@ DriverExport Status InitializeDriver(Driver* drv)
 
 DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
-	if (!ioreq || !buffer || length < 0 || start < 0)
-		return STATUS_INVALID_PARAMETER;
+	if (!ioreq || !buffer || length <= 0 || start < 0)
+		throw InvalidParameterException();
 
 	IoReadNextDevice(ioreq, buffer, length, start);
 
@@ -175,7 +175,7 @@ DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset l
 {
 	DbgPrintf("Console write length %lld, start %lld", length, start);
 	if (!ioreq || !buffer || length < -1) {
-		return STATUS_INVALID_PARAMETER;
+		throw InvalidParameterException();
 	}
 
 	bool checkNull = false;
