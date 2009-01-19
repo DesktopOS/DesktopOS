@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2009 Andrew Harper
-* 
+*
 * Desktop Standard Library
 * Desktop Core Library
 ****************************************/
@@ -23,6 +23,8 @@ typedef long long fileoffset;
 
 namespace Desktop
 {
+	class Exception {};
+
 	enum Access
 	{
 		ReadWrite = 2, ReadOnly = 0
@@ -116,7 +118,7 @@ namespace Desktop
 		Status SetName(const char* name);
 		Status Wait();
 		fileoffset Write(const char* buffer, fileoffset length=-1, fileoffset start = -1);
-		
+
 		Handle handle;
 		ObjectType type;
 	};
@@ -200,7 +202,7 @@ namespace Desktop
 	public:
 		Driver(const char* name, int flags=0);
 	};
-	
+
 	extern Object* input;
 	extern Object* output;
 	extern Object* error;

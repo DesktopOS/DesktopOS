@@ -1,7 +1,5 @@
+#include <desktop.h>
 #include <stdio.h>
-
-class Exception {};
-class Ex2 {};
 
 class Glob
 {
@@ -14,18 +12,13 @@ public:
 
 Glob g;
 
-void failure()
-{
-	throw Exception();
-}
-
 int main()
 {
 	try
 	{
-		failure();
+		Desktop::GetCurrentTime(0);
 	}
-	catch (Exception e)
+	catch (Desktop::Exception e)
 	{
 		printf("Caught exception");
 	}

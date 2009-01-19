@@ -8,7 +8,8 @@ stdc_objects := $(patsubst %.cpp,%.o,$(stdc_source))
 stdc_objects := $(patsubst %.c,%.o,$(stdc_objects))
 graphics_objects := $(patsubst %.cpp,%.o,$(graphics_source))
 cc_flags := -Istdc -shared -fPIC
-link_flags := -L. -shared
+link_flags := -L. -shared ../library/crt/crti.o /usr/src/build-gcc/i586-elf/libgcc/crtbegin.o
+link_end := /usr/src/build-gcc/i586-elf/libgcc/crtend.o ../library/crt/crtn.o
 headers := $(shell find ../user-include -name "*")
 headers := $(headers) $(shell find stdc -name "*.h")
 depends := $(headers) Makefile ../Makefile
@@ -19,17 +20,17 @@ depends := $(headers) Makefile ../Makefile
 all: crt/crti.o crt/crtn.o crt/crt0.o libDesktop.so libStandardC.so libGraphics.so
 
 libDesktop.so: $(desktop_objects)
-	$(LINK) $(link_flags) $^ -o $@
+	$(LINK) $(link_flags) $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.3.2/libgcc.a $(link_end) -o $@
 	$(STRIP) $@
 	cp $@ $(store_library)/Desktop
 
 libStandardC.so: $(stdc_objects) libDesktop.so
-	$(LINK) $(link_flags) -lDesktop $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.3.2/libgcc.a -o $@
+	$(LINK) $(link_flags) -lDesktop $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.3.2/libgcc.a $(link_end) -o $@
 	$(STRIP) $@
 	cp $@ $(store_library)/StandardC
 
 libGraphics.so: $(graphics_objects) libDesktop.so libStandardC.so
-	$(LINK) $(link_flags) -lDesktop -lStandardC $^ -o $@
+	$(LINK) $(link_flags) -lDesktop -lStandardC $^ $(link_end) -o $@
 	$(STRIP) $@
 	cp $@ $(store_library)/Graphics
 	

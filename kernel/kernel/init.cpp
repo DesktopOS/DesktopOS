@@ -9,6 +9,7 @@
 
 #include <boot.h>
 #include <debug.h>
+#include <exception>
 #include <io.h>
 #include <kernel.h>
 #include <process.h>
@@ -109,16 +110,7 @@ void Kernel::SystemInit()
 		}
 	}
 
-	//while (1);
-	try
-	{
-		ObChangeDirectory("/Boot Disk/Desktop");
-	}
-	catch (...)
-	{
-		Panic("TEST");
-		console->Write("exception!");
-	}
+	ObChangeDirectory("/Boot Disk/Desktop");
 	console->Write(".");
 
 	new Process("/Boot Disk/Desktop/System/System Loader", WAIT);

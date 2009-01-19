@@ -7,6 +7,7 @@
 * Desktop Core Component
 ****************************************/
 
+#include <exceptions.h>
 #include <io.h>
 #include <list>
 #include <kernel.h>
@@ -317,10 +318,9 @@ Object* Kernel::ObChangeDirectory(const char* path)
 	{
 		if (!obj->canHaveChildren)
 		{
-			SetError(NOT_A_DIRECTORY);
 			if (newPath != path)
 				delete[] newPath;
-			return 0;
+			throw NotADirectoryException();
 		}
 		ObGetFullPath(GetCurrentProcess()->currentDir, newPath);
 		if (newPath != path)
@@ -329,10 +329,9 @@ Object* Kernel::ObChangeDirectory(const char* path)
 	}
 	else
 	{
-		SetError(STATUS_NOT_FOUND);
 		if (newPath != path)
 			delete[] newPath;
-		return 0;
+		throw NotFoundException();
 	}
 }
 
@@ -340,7 +339,7 @@ Status Kernel::Delete(char* name)
 {
 	Object* obj = Open(name);
 	if (!obj)
-		return STATUS_NOT_FOUND;
+		throw NotFoundException();
 	Status err = obj->Delete();
 	obj->Close();
 	return err;

@@ -8,7 +8,9 @@
 ****************************************/
 
 #include <debug.h>
+#include <exceptions.h>
 #include <io.h>
+#include <kernel.h>
 #include <malloc.h>
 #include <process.h>
 #include <runtime.h>
@@ -103,7 +105,10 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 				if (dyn->type == 6) // SYMTAB
 					elfInfo->symbol = (char*)dyn->ptr + base;
 				if (dyn->type == 17) // REL
+				{
 					elfInfo->relocation = (char*)dyn->ptr + base;
+					DbgPrintf("Relocation base: 0x%x", dyn->ptr);
+				}
 				if (dyn->type == 18) // RELSZ
 					elfInfo->relocationSize = (unsigned)dyn->ptr;
 				if (dyn->type == 23) // JMPREL
@@ -132,21 +137,16 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 			rel = (ElfRelocation*)i;
 			sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
 			unsigned* gotEntry = (unsigned*)(rel->offset + base);
-			if (sym->value)
+			DbgPrintf("ElfRelocation info=0x%x, offset=0x%x", rel->info, rel->offset);
+			DbgPrintf("ElfSymbol: %s, sym.name=0x%x, sym.value=0x%x, sym.index=0x%x, sym.info=0x%x",
+										elfInfo->string + sym->name, sym->name, sym->value, sym->index, sym->info);
+			int type = rel->info & 0xFF;
+
+			if (sym->value && sym->value < 0xc0000000)
 			{
-				if ((rel->info & 0xFF) == 1)
-				{
-					unsigned* ro = (unsigned*)(rel->offset + base);
-					DbgPrintf("DYNREL (R_386_32) sym->value 0x%X, rel->offset 0x%X, rel->info 0x%X, addend 0x%X", sym->value, rel->offset, rel->info, *ro);
-					*gotEntry += sym->value + base;
-				}
-				else if ((rel->info & 0xFF) == 6)
-				{
-					DbgPrintf("DYNREL (R_386_GLOB_DAT) sym->value 0x%X, rel->offset 0x%X, rel->info 0x%X", sym->value, rel->offset, rel->info);
-					*gotEntry = sym->value + base;
-				}
+				sym->value += base;
 			}
-			else
+			else if (sym->name)
 			{
 				bool found = false;
 				for (unsigned char* i=psKernelSymtab; i<psKernelSymtab + psKernelSize; i += 16)
@@ -156,7 +156,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 					{
 						if (!strcmp(elfInfo->string + sym->name, psKernelStrtab + kSym->name))
 						{
-							*gotEntry = kSym->value;
+							sym->value = kSym->value;
 							DbgPrintf("kSym->value 0x%X, name '%s'", kSym->value, elfInfo->string + sym->name);
 							found = true;
 							break;
@@ -164,7 +164,31 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 					}
 				}
 				if (!found)
+				{
+					DbgPrintf("Could not resolve symbol: %s, sym.name=0x%x, sym.value=0x%x, sym.index=0x%x, sym.info=0x%x",
+							elfInfo->string + sym->name, sym->name, sym->value, sym->index, sym->info);
 					Panic("Could not resolve symbol while loading driver");
+				}
+			}
+
+			switch (type)
+			{
+			case 1:		// R_386_32
+			case 6:		// R_386_GLOB_DAT
+				DbgPrintf("R_386_32 or R_386_GLOB_DAT *gotEntry=0x%x, sym->value 0x%X, rel->offset 0x%X, rel->info 0x%X", *gotEntry, sym->value, rel->offset, rel->info);
+				*gotEntry += sym->value;
+				break;
+			case 2:		// R_386_PC32
+				DbgPrintf("R_386_PC32 *gotEntry=0x%x, sym->value 0x%X, rel->offset 0x%X, rel->info 0x%X, gotEntry 0x%X", *gotEntry, sym->value, rel->offset, rel->info, gotEntry);
+				*gotEntry = *gotEntry + sym->value - (unsigned)gotEntry;
+				DbgPrintf("R_386_PC32 result: 0x%x", *gotEntry);
+				break;
+			case 8:		// R_386_RELATIVE
+				DbgPrintf("R_386_RELATIVE: *gotEntry=0x%x, gotEntry=0x%x", *gotEntry, gotEntry);
+				*gotEntry += base;
+				break;
+			default:
+				Panic("Unhandled relocation type while loading driver", type, rel->offset);
 			}
 		}
 	}
@@ -220,6 +244,12 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 		sym = (ElfSymbol*)i;
 		if (sym->info >> 4 == 1)
 		{
+			if (CompareString("_init", elfInfo->string + sym->name))
+			{
+				void (*_init)() = (void(*)())(base + sym->value);
+				DbgPrintf("Calling _init: 0x%x", _init);
+				_init();
+			}
 			if (CompareString("InitializeDriver", elfInfo->string + sym->name))
 			{
 				Status (*init)(Driver*) = (Status(*)(Driver*))(base + sym->value);

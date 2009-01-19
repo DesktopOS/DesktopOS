@@ -13,11 +13,11 @@ depends := $(headers) Makefile ../Makefile link.ld
 
 floppy: $(store_system)/Kernel libKernel.so
 
-$(store_system)/Kernel: crt/crti.o /usr/src/build-gcc/i586-elf/libgcc/crtbegin.o $(objects) /usr/src/build-gcc/i586-elf/libgcc/crtend.o crt/crtn.o
-	$(LINK) -Tlink.ld $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.3.2/libgcc.a -o $@
+$(store_system)/Kernel: crt/crti.o /usr/src/build-gcc/i586-elf/libgcc/crtbegin.o $(objects)
+	$(LINK) -Tlink.ld $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.3.2/libgcc.a /usr/src/build-gcc/i586-elf/libgcc/crtend.o crt/crtn.o -o $@
 
-libKernel.so: crt/crti.o /usr/src/build-gcc/i586-elf/libgcc/crtbegin.o $(objects) /usr/src/build-gcc/i586-elf/libgcc/crtend.o crt/crtn.o
-	$(LINK) -Tlink.ld -shared $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.3.2/libgcc.a -o $@
+libKernel.so: crt/crti.o /usr/src/build-gcc/i586-elf/libgcc/crtbegin.o $(objects)
+	$(LINK) -Tlink.ld -shared $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.3.2/libgcc.a /usr/src/build-gcc/i586-elf/libgcc/crtend.o crt/crtn.o -o $@
 
 crt/initfini.s: crt/initfini.c $(depends)
 	i586-elf-gcc -g0 -fPIC -fno-unit-at-a-time -fno-inline-functions -nostdlib -nostdinc -Wall -march=pentium-mmx -mtune=i686 $(kernel_include) -O1 -S $< -o $@

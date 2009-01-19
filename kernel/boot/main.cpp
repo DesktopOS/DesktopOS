@@ -9,6 +9,7 @@
 
 #include <boot.h>
 #include <debug.h>
+#include <exception>
 #include <io.h>
 #include <kernel.h>
 #include <memory.h>
@@ -111,6 +112,8 @@ extern "C" void startup(Multiboot* info)
 	IoAddInterrupt(81, &isr81, Ring0);
 	PrvLoadInterruptTable();
 	SetInterruptStatus(true);
+
+	std::set_terminate(&abort);
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.

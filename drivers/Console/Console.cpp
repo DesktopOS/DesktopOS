@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <debug.h>
+#include <exceptions.h>
 #include <kernel.h>
 #include <io.h>
 #include <process.h>
