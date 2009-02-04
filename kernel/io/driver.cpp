@@ -22,6 +22,11 @@ char* psKernelStrtab;
 unsigned psKernelSize;
 extern bool keUsermode;
 
+Driver* Kernel::CreateDriver(const std::string& name, int flags, void* start, unsigned size)
+{
+	return new Driver(name.c_str(), flags, (unsigned)start, size);
+}
+
 Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 : Object(0, flags)
 {

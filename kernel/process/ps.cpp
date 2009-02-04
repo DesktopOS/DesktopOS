@@ -7,6 +7,7 @@
 * Desktop Core Component
 ****************************************/
 
+#include <exceptions.h>
 #include <io.h>
 #include <memory.h>
 #include <object.h>
@@ -16,6 +17,7 @@ using namespace Kernel;
 
 unsigned psNextHandle;
 extern bool psHasFirstTaskRun;
+Process* psSystemProcess;
 
 
 void Kernel::CrashProcess(Process* ps, const char* message, unsigned param)
@@ -40,6 +42,18 @@ void Kernel::CrashProcess(Process* ps, const char* message, unsigned param)
 	console->Control(CONSOLE_SET_COLOR, White);
 	console->Control(CONSOLE_SET_BACKGROUND_COLOR, Black);
 	ps->Terminate();
+}
+
+Process* Kernel::CreateProcess(const std::string& name, int flags, const char** args, Priority priority)
+{
+	return new Process(name.c_str(), flags, args, priority);
+}
+
+Thread* Kernel::CreateThread(void(*address)(), int flags, Process* ps, ThreadPriority priority, void (*userAddress)())
+{
+	if (!ps)
+		ps = GetCurrentProcess();
+	return new Thread(address, ps, flags, priority, userAddress);
 }
 
 unsigned Kernel::GetAbsoluteThreadPriority(unsigned handle)
@@ -96,6 +110,11 @@ unsigned Kernel::GetProcessingTime(unsigned handle)
 	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
 		return p->GetProcessingTime();
 	return 0;
+}
+
+Process* Kernel::GetSystemProcess()
+{
+	return psSystemProcess;
 }
 
 Status Kernel::TerminateProcess(unsigned handle)

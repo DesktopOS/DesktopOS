@@ -1,6 +1,14 @@
 #include <exceptions.h>
 using namespace Kernel;
 
+AlreadyExistsException::~AlreadyExistsException() throw()
+{
+}
+
+IncorrectTypeException::~IncorrectTypeException() throw ()
+{
+}
+
 InvalidParameterException::~InvalidParameterException() throw()
 {
 }

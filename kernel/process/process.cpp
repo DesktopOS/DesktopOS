@@ -21,8 +21,9 @@ using namespace std;
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
 extern unsigned obNextId;
+extern Process* psSystemProcess;
 
-Process::Process(const char* path, int flags, char** args, Priority priority)
+Process::Process(const char* path, int flags, const char** args, Priority priority)
 : Object(0, DIRECTORY | NOT_PERSISTENT | flags)
 {
 	DbgPrintf("Creating new process");
@@ -84,7 +85,8 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 		memoryInUse = 0x800000;
 		system = true;
 		CopyString(currentDir, "/", 1024);
-		new Thread(&IdleLoop, this, DONT_OPEN, THREAD_IDLE);
+		psSystemProcess = this;
+		CreateThread(&IdleLoop, DONT_OPEN, this, THREAD_IDLE);
 	}
 	else
 	{
@@ -125,7 +127,7 @@ Process::Process(const char* path, int flags, char** args, Priority priority)
 		handles[1] = new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 1);
 		handles[2] = new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 2);
 
-		new Thread(elf->entry, this, DONT_OPEN);
+		CreateThread(elf->entry, DONT_OPEN, this);
 	}
 
 	if (GetError() != STATUS_OK)

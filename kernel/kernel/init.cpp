@@ -56,7 +56,7 @@ void Kernel::SystemInit()
 
 	mod++;
 	for (unsigned i=1; i<keMultiboot->mods_count; i++, mod++)
-		new Driver(mod->name + 0xc0000000, DONT_OPEN, mod->start + 0xc0000000, mod->end - mod->start);
+		CreateDriver(mod->name + 0xc0000000, DONT_OPEN,(void*)(mod->start + 0xc0000000), mod->end - mod->start);
 
 	Device* console = (Device*)Open("/System/Devices/Console");
 	console->Write("Desktop Operating System\n");
@@ -87,7 +87,7 @@ void Kernel::SystemInit()
 	console->Write(".");
 
 #ifdef KDEBUGDISABLED
-	new Driver("/Boot Disk/Desktop/Drivers/ConsoleLog");
+	CreateDriver("/Boot Disk/Desktop/Drivers/ConsoleLog");
 	if (GetError() == STATUS_OK)
 	{
 		Device* log = (Device*)Open("/System/Devices/Layered/ConsoleLog");
@@ -98,7 +98,7 @@ void Kernel::SystemInit()
 
 	if ((keMultiboot->boot_device & 0xFF000000) == 0)
 	{
-		new Driver("/Boot Disk/Desktop/Drivers/Cache");
+		CreateDriver("/Boot Disk/Desktop/Drivers/Cache");
 		if (GetError() != STATUS_OK)
 		{
 			console->Write("\nError loading Cache driver (/Boot Disk/Desktop/Drivers/Cache)\n");
@@ -113,7 +113,7 @@ void Kernel::SystemInit()
 	ObChangeDirectory("/Boot Disk/Desktop");
 	console->Write(".");
 
-	new Process("/Boot Disk/Desktop/System/System Loader", WAIT);
+	CreateProcess("/Boot Disk/Desktop/System/System Loader", WAIT);
 	if (GetError() != STATUS_OK)
 		console->Write("\n\nCould not load 'System Loader'. System halted.");
 }

@@ -15,6 +15,20 @@
 
 namespace Kernel
 {
+	class AlreadyExistsException : public std::exception
+	{
+	public:
+		AlreadyExistsException() {}
+		virtual ~AlreadyExistsException() throw();
+	};
+
+	class IncorrectTypeException : public std::exception
+	{
+	public:
+		IncorrectTypeException() {}
+		virtual ~IncorrectTypeException() throw();
+	};
+
 	class InvalidParameterException : public std::exception
 	{
 	public:

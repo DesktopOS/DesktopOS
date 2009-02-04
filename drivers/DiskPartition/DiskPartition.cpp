@@ -27,7 +27,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	Device* hdd = (Device*)Open("/System/Devices/Hard Disk");
 	if (!hdd)
 	{
-		new Driver("/Boot Disk/Desktop/Drivers/DiskDrive", DONT_OPEN);
+		CreateDriver("/Boot Disk/Desktop/Drivers/DiskDrive", DONT_OPEN);
 		hdd = (Device*)Open("/System/Devices/Hard Disk");
 		if (!hdd)
 			return GetError();

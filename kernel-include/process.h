@@ -86,7 +86,7 @@ namespace Kernel
 	class Process : public Object
 	{
 	public:
-		Process(const char* name, int flags=0, char** args=0, Priority priority = MEDIUM);
+		Process(const char* name, int flags=0, const char** args=0, Priority priority = MEDIUM);
 		~Process();
 
 		Status Delete();
@@ -175,6 +175,8 @@ namespace Kernel
 
 	void AddThreadWaitForObject(Object* obj);
 	void CrashProcess(Process*, const char* message, unsigned param=0);
+	Process* CreateProcess(const std::string& name, int flags=0, const char** args=0, Priority priority=MEDIUM);
+	Thread* CreateThread(void(*address)(), int flags=0, Process* ps=0, ThreadPriority priority=THREAD_MEDIUM, void (*userAddress)()=0);
 	int EndThread();
 	Process* GetCurrentProcess();
 	unsigned GetCurrentProcessHandle();
@@ -191,6 +193,7 @@ namespace Kernel
 	unsigned GetPriority(unsigned handle);
 	unsigned GetProcessingTime(unsigned handle);
 	void GetProcessName(unsigned handle, char* name);
+	Process* GetSystemProcess();
 	void GetWorkingDirectory(unsigned handle, char* path);
 	void InitializeScheduler();
 	Status LoadLibrary(const char* name, ExecutableType type = LIBRARY);

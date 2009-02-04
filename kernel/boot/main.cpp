@@ -58,14 +58,14 @@ extern "C" void startup(Multiboot* info)
 
 	// Set up the object manager, and create a few initial directories.
 	PrvInitializeObjectManager();
-	new Object("/System", DONT_OPEN | DIRECTORY);
-	new Object("/System/Drivers", DONT_OPEN | DIRECTORY);
-	new Object("/System/Events", DONT_OPEN | DIRECTORY);
-	new Object("/System/Mappings", DONT_OPEN | DIRECTORY);
-	new Object("/System/Timers", DONT_OPEN | DIRECTORY);
-	new Object("/System/Processes", DONT_OPEN | DIRECTORY);
-	new Object("/System/Devices", DONT_OPEN | DIRECTORY);
-	new Object("/System/Devices/Layered", DONT_OPEN | DIRECTORY);
+	CreateObject("/System", DONT_OPEN | DIRECTORY, CREATE_ONLY);
+	CreateObject("/System/Drivers", DONT_OPEN | DIRECTORY, CREATE_ONLY);
+	CreateObject("/System/Events", DONT_OPEN | DIRECTORY, CREATE_ONLY);
+	CreateObject("/System/Mappings", DONT_OPEN | DIRECTORY, CREATE_ONLY);
+	CreateObject("/System/Timers", DONT_OPEN | DIRECTORY, CREATE_ONLY);
+	CreateObject("/System/Processes", DONT_OPEN | DIRECTORY, CREATE_ONLY);
+	CreateObject("/System/Devices", DONT_OPEN | DIRECTORY, CREATE_ONLY);
+	CreateObject("/System/Devices/Layered", DONT_OPEN | DIRECTORY, CREATE_ONLY);
 
 	// Set the timer to fire once every 10 ms. This will be used for timers, as
 	// well as for multitasking.

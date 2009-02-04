@@ -242,66 +242,6 @@ Object* Kernel::Search(const char* name, Object* dir)
 	return 0;
 }
 
-Object* Kernel::Open(const char* pth, int flags)
-{
-	if (pth[0] == '/' && !pth[1])
-		return obRoot;
-
-	char* buf = new char[1024];
-	char* path = new char[1024];
-	Object *dir, *obj = 0;
-
-	if (!ObGetFullPath(path, pth))
-	{
-		delete[] buf;
-		delete[] path;
-		SetError(STATUS_NOT_FOUND);
-		return 0;
-	}
-	if (path[0] == '/' && !path[1])
-		return obRoot;
-
-	if ((dir = ParsePath(path, buf)))
-	{
-		if ((obj = Search(buf, dir)))
-		{
-			//if (obj->deleteInProgress)
-			//	return 0;
-			obj->refs++;
-			if (flags & WAIT)
-				obj->Wait();
-			delete[] buf;
-			delete[] path;
-			return obj;
-		}
-	}
-	if ((dir = ParsePath(path, buf, true)))
-	{
-		if (SUCCESS(dir->Query(buf, QUERY_OPEN, &obj)))
-			obj->refs++;
-		else
-		{
-			delete[] buf;
-			delete[] path;
-			SetError(STATUS_NOT_FOUND);
-			return 0;
-		}
-		//if (obj->deleteInProgress)
-		//	return 0;
-		if (obj && (flags & WAIT))
-			obj->Wait();
-		if (flags & OVERWRITE)
-			obj->query->Query(obj, QUERY_TRUNCATE, 0, 0, 0);
-		delete[] buf;
-		delete[] path;
-		return obj;
-	}
-	SetError(STATUS_NOT_FOUND);
-	delete[] buf;
-	delete[] path;
-	return 0;
-}
-
 Object* Kernel::ObChangeDirectory(const char* path)
 {
 	char* newPath;
@@ -448,7 +388,7 @@ unsigned Kernel::Create(int type, unsigned param1, unsigned param2, unsigned par
 		h = new File(new Timer((char*)param1, param2, param3));
 		break;
 	case PROCESS:
-		h = new File(new Process((char*)param1, param2, (char**)param3, (Priority)param4));
+		h = new File(new Process((char*)param1, param2, (const char**)param3, (Priority)param4));
 		break;
 	case DRIVER:
 		h = new File(new Driver((char*)param1, param2, 0, 0));

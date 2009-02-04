@@ -61,7 +61,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	info->dma = AllocateLowMemory(512);
 	info->motor = false;
 	info->lock = new Semaphore();
-	new Thread(&FloppyTimer);
+	CreateThread(&FloppyTimer, 0, GetSystemProcess());
 	Reset();
 	Send(0x10);
 	Get();

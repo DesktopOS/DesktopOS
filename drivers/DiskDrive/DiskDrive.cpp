@@ -25,7 +25,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	Device* ide = (Device*)Open("/System/Devices/Layered/Primary IDE");
 	if (!ide)
 	{
-		new Driver("/Boot Disk/Desktop/Drivers/Ide", DONT_OPEN);
+		CreateDriver("/Boot Disk/Desktop/Drivers/Ide", DONT_OPEN);
 		ide = (Device*)Open("/System/Devices/Layered/Primary IDE");
 		if (!ide)
 			return GetError();

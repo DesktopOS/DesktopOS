@@ -67,6 +67,7 @@ namespace Kernel
 		std::list<Device*>::iterator currentDevice;
 	};
 
+	Driver* CreateDriver(const std::string& name, int flags=0, void* start=0, unsigned size=0);
 	void IoAddInterrupt(int number, void (*handler)(), Ring ring);
 	int IoControlNextDevice(IoRequest* ioreq, int code, int param1 = 0, int param2 = 0, int param3 = 0, int param4 = 0, int param5 = 0);
 	fileoffset IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, void* buffer, fileoffset length, fileoffset start);
