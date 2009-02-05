@@ -7,8 +7,44 @@
 * Desktop Core Component
 ****************************************/
 
+#include <exceptions.h>
 #include <sync.h>
 using namespace Kernel;
+
+Event* Kernel::CreateEvent(const std::string& name, int flags, CreateObjectMode createMode, bool status)
+{
+	Object* uncasted = Open(name.c_str());
+	if (createMode == OPEN_OR_CREATE)
+	{
+		if (uncasted)
+		{
+			if (Event* object = dynamic_cast<Event*>(uncasted))
+				return object;
+			throw IncorrectTypeException();
+		}
+		return new Event(name.c_str(), (flags & WAIT ? true : false), status);
+	}
+	else if (createMode == CREATE_ONLY)
+	{
+		if (uncasted)
+			throw AlreadyExistsException();
+		return new Event(name.c_str(), (flags & WAIT ? true : false), status);
+	}
+	else if (createMode == OPEN_ONLY)
+	{
+		if (uncasted)
+		{
+			if (Event* object = dynamic_cast<Event*>(uncasted))
+				return object;
+			throw IncorrectTypeException();
+		}
+		throw NotFoundException();
+	}
+	else
+	{
+		throw InvalidParameterException();
+	}
+}
 
 Event::Event(const char* path, bool wait, bool status)
 : Object(path)

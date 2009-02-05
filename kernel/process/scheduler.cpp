@@ -241,7 +241,7 @@ int Kernel::ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll, int 
 		ConcatenateString(name, buf, 64);
 
 		if (!(timer = (Timer*)Open(name)))
-			timer = new Timer(name, timeout, false);
+			timer = CreateTimer(name, 0, CREATE_ONLY, timeout);
 		else
 			timer->SetTime(timeout);
 		thread->objectWaits.push_back(timer);

@@ -7,10 +7,47 @@
 * Desktop Core Component
 ****************************************/
 
+#include <exceptions.h>
 #include <io.h>
 #include <process.h>
 #include <runtime.h>
 using namespace Kernel;
+
+
+Timer* Kernel::CreateTimer(const std::string& name, int flags, CreateObjectMode createMode, unsigned time)
+{
+	Object* uncasted = Open(name.c_str());
+	if (createMode == OPEN_OR_CREATE)
+	{
+		if (uncasted)
+		{
+			if (Timer* object = dynamic_cast<Timer*>(uncasted))
+				return object;
+			throw IncorrectTypeException();
+		}
+		return new Timer(name.c_str(), time, (flags & WAIT ? true : false));
+	}
+	else if (createMode == CREATE_ONLY)
+	{
+		if (uncasted)
+			throw AlreadyExistsException();
+		return new Timer(name.c_str(), time, (flags & WAIT ? true : false));
+	}
+	else if (createMode == OPEN_ONLY)
+	{
+		if (uncasted)
+		{
+			if (Timer* object = dynamic_cast<Timer*>(uncasted))
+				return object;
+			throw IncorrectTypeException();
+		}
+		throw NotFoundException();
+	}
+	else
+	{
+		throw InvalidParameterException();
+	}
+}
 
 Timer::Timer(const char* name, unsigned time, bool wait)
 : Object(name)
@@ -64,7 +101,7 @@ void Kernel::Sleep(unsigned time)
 	ConcatenateString(name, buf, 64);
 
 	if (!(timer = (Timer*)Open(name)))
-		timer = new Timer(name, time, false);
+		timer = CreateTimer(name, 0, CREATE_ONLY, time);
 	else
 		timer->SetTime(time);
 	timer->Wait();

@@ -51,8 +51,6 @@ Process* Kernel::CreateProcess(const std::string& name, int flags, const char** 
 
 Thread* Kernel::CreateThread(void(*address)(), int flags, Process* ps, ThreadPriority priority, void (*userAddress)())
 {
-	if (!ps)
-		ps = GetCurrentProcess();
 	return new Thread(address, ps, flags, priority, userAddress);
 }
 

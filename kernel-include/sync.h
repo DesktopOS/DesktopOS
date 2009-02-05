@@ -36,6 +36,7 @@ namespace Kernel
 		int signaled;
 	};
 
+	Event* CreateEvent(const std::string& name, int flags=0, CreateObjectMode createMode=OPEN_OR_CREATE, bool status=false);
 	Status ReleaseSemaphore(unsigned handle);
 }
 
