@@ -16,6 +16,15 @@ using namespace Kernel;
 
 Timer* Kernel::CreateTimer(const std::string& name, int flags, CreateObjectMode createMode, unsigned time)
 {
+	if (name == "")
+	{
+		if (createMode == OPEN_ONLY)
+			throw NotFoundException();
+		if (createMode != CREATE_ONLY && createMode != OPEN_OR_CREATE)
+			throw InvalidParameterException();
+		return new Timer(0, time, (flags & WAIT ? true : false));
+	}
+
 	Object* uncasted = Open(name.c_str());
 	if (createMode == OPEN_OR_CREATE)
 	{

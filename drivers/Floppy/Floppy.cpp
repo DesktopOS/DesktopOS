@@ -60,7 +60,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 	IoRegisterInterrupt(38, &FloppyDone);
 	info->dma = AllocateLowMemory(512);
 	info->motor = false;
-	info->lock = new Semaphore();
+	info->lock = CreateSemaphore();
 	CreateThread(&FloppyTimer, 0, GetSystemProcess());
 	Reset();
 	Send(0x10);

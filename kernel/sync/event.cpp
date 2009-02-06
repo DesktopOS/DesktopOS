@@ -13,6 +13,15 @@ using namespace Kernel;
 
 Event* Kernel::CreateEvent(const std::string& name, int flags, CreateObjectMode createMode, bool status)
 {
+	if (name == "")
+	{
+		if (createMode == OPEN_ONLY)
+			throw NotFoundException();
+		if (createMode != CREATE_ONLY && createMode != OPEN_OR_CREATE)
+			throw InvalidParameterException();
+		return new Event(0, (flags & WAIT ? true : false), status);
+	}
+
 	Object* uncasted = Open(name.c_str());
 	if (createMode == OPEN_OR_CREATE)
 	{

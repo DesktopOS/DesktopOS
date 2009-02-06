@@ -12,6 +12,50 @@
 #include <runtime.h>
 using namespace Kernel;
 
+Mapping* Kernel::CreateMapping(const std::string& name, int flags, CreateObjectMode createMode, Object* file, fileoffset size)
+{
+	if (name == "")
+	{
+		if (createMode == OPEN_ONLY)
+			throw NotFoundException();
+		if (createMode != CREATE_ONLY && createMode != OPEN_OR_CREATE)
+			throw InvalidParameterException();
+		return new Mapping(0, file, (unsigned)size, flags);
+	}
+
+	Object* uncasted = Open(name.c_str());
+	if (createMode == OPEN_OR_CREATE)
+	{
+		if (uncasted)
+		{
+			if (Mapping* object = dynamic_cast<Mapping*>(uncasted))
+				return object;
+			throw IncorrectTypeException();
+		}
+		return new Mapping(0, file, (unsigned)size, flags);
+	}
+	else if (createMode == CREATE_ONLY)
+	{
+		if (uncasted)
+			throw AlreadyExistsException();
+		return new Mapping(0, file, (unsigned)size, flags);
+	}
+	else if (createMode == OPEN_ONLY)
+	{
+		if (uncasted)
+		{
+			if (Mapping* object = dynamic_cast<Mapping*>(uncasted))
+				return object;
+			throw IncorrectTypeException();
+		}
+		throw NotFoundException();
+	}
+	else
+	{
+		throw InvalidParameterException();
+	}
+}
+
 Mapping::Mapping(const char* name, Object* file, unsigned size, Flags flags)
 : Object(name)
 {

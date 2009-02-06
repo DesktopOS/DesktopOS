@@ -177,7 +177,7 @@ namespace Kernel
 	void CrashProcess(Process*, const char* message, unsigned param=0);
 	Process* CreateProcess(const std::string& name, int flags=0, const char** args=0, Priority priority=MEDIUM);
 	Thread* CreateThread(void(*address)(), int flags=0, Process* ps=0, ThreadPriority priority=THREAD_MEDIUM, void (*userAddress)()=0);
-	Timer* CreateTimer(const std::string& name, int flags=0, CreateObjectMode createMode=CREATE_ONLY, unsigned time=0);
+	Timer* CreateTimer(const std::string& name="", int flags=0, CreateObjectMode createMode=CREATE_ONLY, unsigned time=0);
 	int EndThread();
 	Process* GetCurrentProcess();
 	unsigned GetCurrentProcessHandle();

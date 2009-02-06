@@ -8,6 +8,15 @@ extern Object *obRoot;
 
 Object* Kernel::CreateObject(const std::string& name, int flags, CreateObjectMode createMode)
 {
+	if (name == "")
+	{
+		if (createMode == OPEN_ONLY)
+			throw NotFoundException();
+		if (createMode != CREATE_ONLY && createMode != OPEN_OR_CREATE)
+			throw InvalidParameterException();
+		return new Object(0, flags);
+	}
+
 	Object* object = Open(name.c_str());
 	if (createMode == OPEN_OR_CREATE)
 	{

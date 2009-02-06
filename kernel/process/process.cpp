@@ -30,7 +30,7 @@ Process::Process(const char* path, int flags, const char** args, Priority priori
 	type = PROCESS;
 	refs++;
 	threads = new TreeIterator(this);
-	memoryLock = new Semaphore();
+	memoryLock = CreateSemaphore();
 	system = false;
 	memoryInUse = 0;
 	imageContent = 0;

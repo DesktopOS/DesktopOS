@@ -157,7 +157,7 @@ namespace Kernel
 
 	Status Close(unsigned handle);
 	unsigned Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5);
-	Object* CreateObject(const std::string& name, int flags=0, CreateObjectMode createMode=CREATE_ONLY);
+	Object* CreateObject(const std::string& name="", int flags=0, CreateObjectMode createMode=CREATE_ONLY);
 	Status Delete(char* name);
 	AttributeType GetAttribute(unsigned handle, char* name, void* buffer, unsigned size);
 	unsigned GetAttributeSize(unsigned handle, char* name);

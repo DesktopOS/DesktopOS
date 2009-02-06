@@ -11,6 +11,50 @@
 #include <sync.h>
 using namespace Kernel;
 
+Semaphore* Kernel::CreateSemaphore(const std::string& name, int flags, CreateObjectMode createMode, int signaled)
+{
+	if (name == "")
+	{
+		if (createMode == OPEN_ONLY)
+			throw NotFoundException();
+		if (createMode != CREATE_ONLY && createMode != OPEN_OR_CREATE)
+			throw InvalidParameterException();
+		return new Semaphore(0, (flags & WAIT ? true : false), signaled);
+	}
+
+	Object* uncasted = Open(name.c_str());
+	if (createMode == OPEN_OR_CREATE)
+	{
+		if (uncasted)
+		{
+			if (Semaphore* object = dynamic_cast<Semaphore*>(uncasted))
+				return object;
+			throw IncorrectTypeException();
+		}
+		return new Semaphore(name.c_str(), (flags & WAIT ? true : false), signaled);
+	}
+	else if (createMode == CREATE_ONLY)
+	{
+		if (uncasted)
+			throw AlreadyExistsException();
+		return new Semaphore(name.c_str(), (flags & WAIT ? true : false), signaled);
+	}
+	else if (createMode == OPEN_ONLY)
+	{
+		if (uncasted)
+		{
+			if (Semaphore* object = dynamic_cast<Semaphore*>(uncasted))
+				return object;
+			throw IncorrectTypeException();
+		}
+		throw NotFoundException();
+	}
+	else
+	{
+		throw InvalidParameterException();
+	}
+}
+
 Semaphore::Semaphore()
 : Object()
 {

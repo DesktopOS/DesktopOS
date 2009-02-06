@@ -35,6 +35,7 @@ namespace Kernel
 		bool operator() (void* const p1, void* const p2) const;
 	};
 
+	Mapping* CreateMapping(const std::string& name="", int flags=0, CreateObjectMode createMode=CREATE_ONLY, Object* file=0, fileoffset size=0);
 	void* MiAddMemoryRange(unsigned size = 0x1000, Flags flags = 0, void* preferredBase = 0, Mapping* sharedMapping = 0, Process* process = 0);
 	MemoryRange* MiFindMemoryRange(void* address, Process* process = 0);
 	void MiInitializeFreePages();

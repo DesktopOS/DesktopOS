@@ -10,6 +10,7 @@
 #ifndef EX_H_13218A1
 #define EX_H_13218A1
 
+#include <exceptions.h>
 #include <object.h>
 
 namespace Kernel
@@ -36,7 +37,8 @@ namespace Kernel
 		int signaled;
 	};
 
-	Event* CreateEvent(const std::string& name, int flags=0, CreateObjectMode createMode=OPEN_OR_CREATE, bool status=false);
+	Event* CreateEvent(const std::string& name="", int flags=0, CreateObjectMode createMode=CREATE_ONLY, bool status=false);
+	Semaphore* CreateSemaphore(const std::string& name="", int flags=0, CreateObjectMode createMode=CREATE_ONLY, int signaled=1);
 	Status ReleaseSemaphore(unsigned handle);
 }
 
