@@ -414,7 +414,7 @@ void* Kernel::AllocateVirtualUserMemory(unsigned size, Flags flags, void* prefer
 			unsigned* physicalPTE = (unsigned*)(pageDir[(base + i)/0x400000] & 0xFFFFF000);
 			std::map<void*,void*,MiVoidCompare>::iterator entry = process->pageTables.find(physicalPTE);
 			if (entry == process->pageTables.end())
-				CrashProcess(process, "Memory tables corrupted");
+				Panic("Memory tables corrupted");
 			pte = (unsigned*)entry->second;
 		}
 
@@ -435,7 +435,7 @@ void* Kernel::AllocateVirtualUserMemory(unsigned size, Flags flags, void* prefer
 			unsigned* physicalPTE = (unsigned*)(sharedDir[((unsigned)map->base + i)/0x400000] & 0xFFFFF000);
 			std::map<void*,void*,MiVoidCompare>::iterator entry = map->originalProcess->pageTables.find(physicalPTE);
 			if (entry == map->originalProcess->pageTables.end())
-				CrashProcess(process, "Memory tables corrupted (Shared PTE)");
+				Panic("Memory tables corrupted (Shared PTE)");
 			unsigned* mapPte = (unsigned*)entry->second;
 			pte[((base+i)%0x400000)/0x1000] |= (mapPte[(((unsigned)map->base + i)%0x400000)/0x1000] & 0xFFFFF000) | PRESENT | USERMODE;
 			flags |= ALLOCATED;
@@ -460,14 +460,6 @@ void* Kernel::AllocateVirtualUserMemory(unsigned size, Flags flags, void* prefer
 	process->memoryInUse += size;
 	process->memoryLock->Release();
 	return (void*)base;
-}
-
-void* Kernel::AllocateVirtualMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking, unsigned processId)
-{
-	Process* p = 0;
-	if (!(processId && (p = (Process*)GetObjectFromHandle(processId)) && p->type == PROCESS))
-		p = 0;
-	return AllocateVirtualUserMemory(size, flags, preferredBase, physicalBacking, p);
 }
 
 int Kernel::FreeVirtualMemoryByHandle(void* address, unsigned size, unsigned processId)

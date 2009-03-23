@@ -41,7 +41,6 @@ namespace Kernel
 	void MiInitializeFreePages();
 	bool MiRemoveMemoryRange(unsigned size, void* address, Process* process = 0);
 	void* AllocateVirtualKernelMemory(unsigned size = 0x400000, Flags flags = NONE, void* preferredBase = (void*)0xC0000000, void* physicalBacking = 0);
-	void* AllocateVirtualMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, unsigned processId = 0);
 	void* AllocateVirtualUserMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
 	void* AllocatePhysicalMemory(unsigned size = 0x1000);
 	void* AllocateLowMemory(int size = 512);

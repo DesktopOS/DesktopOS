@@ -94,7 +94,7 @@ Status Object::Create()
 			if (!dir->canHaveChildren)
 			{
 				delete[] buf;
-				return NOT_A_DIRECTORY;
+				return STATUS_NOT_A_DIRECTORY;
 			}
 			if (!Search(buf, dir))
 			{

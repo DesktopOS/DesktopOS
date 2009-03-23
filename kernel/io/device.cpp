@@ -102,7 +102,7 @@ Status Device::Attach(Device* filter, AttachPosition position)
 	if (!filter)
 		return INVALID_OBJECT_POINTER;
 	if (filter->type != DEVICE)
-		return INCORRECT_TYPE;
+		return STATUS_INCORRECT_TYPE;
 
 	if (position == ATTACH_BOTTOM)
 		stack.push_back(filter);
@@ -118,7 +118,7 @@ Status Kernel::SysAttachDevice(unsigned attachToHandle, unsigned filterHandle, A
 	if (!attachTo || !filter)
 		return STATUS_INVALID_HANDLE;
 	if (attachTo->type != DEVICE || filter->type != DEVICE)
-		return INCORRECT_TYPE;
+		return STATUS_INCORRECT_TYPE;
 
 	if (position == ATTACH_BOTTOM)
 		attachTo->stack.push_back(filter);

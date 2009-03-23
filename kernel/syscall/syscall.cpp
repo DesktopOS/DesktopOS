@@ -13,6 +13,7 @@
 #include <memory.h>
 #include <object.h>
 #include <process.h>
+#include <syscall.h>
 using namespace Kernel;
 
 bool keUsermode;
@@ -20,7 +21,7 @@ bool keUsermode;
 void* keSyscall[] = {
 		(void*)Debug,									// 0
 		(void*)SysOpenFile,
-		(void*)AllocateVirtualMemory,
+		(void*)SysAllocateVirtualMemory,
 		(void*)SysWrite,
 		(void*)Sleep,
 		(void*)TerminateThread,
@@ -29,7 +30,7 @@ void* keSyscall[] = {
 		(void*)Create,
 		(void*)SysRead,
 		(void*)GetCurrentDirectory,					// 10
-		(void*)ObChangeDirectory,
+		(void*)SysChangeDirectory,
 		(void*)ObGetNameByHandle,
 		(void*)Reboot,
 		(void*)TerminateProcess,

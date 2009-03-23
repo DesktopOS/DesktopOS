@@ -10,6 +10,7 @@
 #ifndef RTL_H_131F133
 #define RTL_H_131F133
 
+#include <const.h>
 #include <string>
 
 namespace Kernel
@@ -77,6 +78,7 @@ namespace Kernel
 		Item* last;
 	};
 
+	Status ExceptionToStatus(std::exception* e);
 	std::string FilenameFromPath(const std::string& path);
 	void ToString(unsigned int number, char* buffer, int radix=10, int padding=0, bool prefix=true);
 	int ToInteger(char*);

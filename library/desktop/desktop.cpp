@@ -87,13 +87,15 @@ Object* Desktop::Open(const char* path, int mode, int flags)
 
 void* Desktop::AllocateVirtualMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking, Process* process)
 {
+	void* address;
 	param[0] = size;
 	param[1] = flags;
 	param[2] = (unsigned)preferredBase;
 	param[3] = (unsigned)physicalBacking;
 	param[4] = (process ? process->handle : 0);
+	param[5] = (unsigned)&address;
 	SYSCALL(MM_ALLOCATE_VIRTUAL_MEMORY);
-	return (void*)retval;
+	return address;
 }
 
 int Desktop::FreeVirtualMemory(void* address, unsigned size, Process* process)
@@ -179,9 +181,7 @@ Status Desktop::ChangeDirectory(char* path)
 {
 	param[0] = (unsigned)path;
 	SYSCALL(OB_CHANGE_DIRECTORY);
-	if (!retval)
-		return GetError();
-	return STATUS_OK;
+	return (Status)retval;
 }
 
 void* Desktop::ResolveSymbol(char* name)
