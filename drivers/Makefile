@@ -10,8 +10,11 @@ depends := $(headers) Makefile ../Makefile
 
 
 define make_target
-$(store_drivers)/$(target): $(target)/$(target).o ../kernel/libKernel.so
+$(store_drivers)/$(target): $(target)/$(target).o
 	$(LINK) $(link_flags) $(target)/$(target).o $(link_end) -o $(store_drivers)/$(target)
+	$(OBJCOPY) --only-keep-debug $(store_drivers)/$(target) ../symbols/$(target).dbg
+	$(OBJCOPY) --strip-debug $(store_drivers)/$(target)
+	$(OBJCOPY) --add-gnu-debuglink=../symbols/$(target).dbg $(store_drivers)/$(target)
 
 
 endef

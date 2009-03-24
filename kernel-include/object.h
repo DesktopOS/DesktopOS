@@ -149,7 +149,6 @@ namespace Kernel
 	unsigned ObGetNameByHandle(unsigned handle, char* buffer);
 	Status ObMount(Object* image, const char* directory, const char* filesystem);
 	Status ObMountByHandle(unsigned imageHandle, const char* directory, const char* filesystem);
-	fileoffset SysRead(int handle, char* buffer, fileoffset length, fileoffset start);
 	bool ObRemoveThreadWaitForObject(Object* obj, int maxToRemove = -1);
 	Status ObSetNameByHandle(unsigned handle, const char* buffer);
 	int ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll = false, int timeout = -1);
@@ -178,7 +177,6 @@ namespace Kernel
 	void SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 	Status Wait(unsigned);
 	fileoffset SysSeek(int handle, fileoffset position, int mode);
-	fileoffset SysWrite(int handle, const char* text, fileoffset start, fileoffset length);
 }
 
 #endif

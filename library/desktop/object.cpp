@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2009 Andrew Harper
-* 
+*
 * System call
 * Desktop Core Library
 ****************************************/
@@ -148,26 +148,32 @@ ObjectType Object::GetType()
 
 fileoffset Object::Write(const char* buffer, fileoffset length, fileoffset start)
 {
+	fileoffset ret = 0;
 	param[0] = handle;
 	param[1] = (unsigned)buffer;
 	param[2] = length & 0xFFFFFFFF;
 	param[3] = length >> 32;
 	param[4] = start & 0xFFFFFFFF;
 	param[5] = start >> 32;
+	param[6] = reinterpret_cast<unsigned>(&ret) & 0xFFFFFFFF;
+	param[7] = reinterpret_cast<unsigned>(&ret) >> 32;
 	SYSCALL(OBJECT_WRITE);
-	return retval;
+	return ret;
 }
 
 fileoffset Object::Read(char* buffer, fileoffset length, fileoffset start)
 {
+	fileoffset ret = 0;
 	param[0] = handle;
 	param[1] = (unsigned)buffer;
 	param[2] = length & 0xFFFFFFFF;
 	param[3] = length >> 32;
 	param[4] = start & 0xFFFFFFFF;
 	param[5] = start >> 32;
+	param[6] = reinterpret_cast<unsigned>(&ret) & 0xFFFFFFFF;
+	param[7] = reinterpret_cast<unsigned>(&ret) >> 32;
 	SYSCALL(OBJECT_READ);
-	return retval;
+	return ret;
 }
 
 void Object::Reset()

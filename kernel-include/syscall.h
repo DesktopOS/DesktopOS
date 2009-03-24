@@ -27,6 +27,8 @@ namespace Kernel
 
 	Status SysAllocateVirtualMemory(unsigned size, int flags, void* preferredBase, void* physicalBacking, unsigned process, void** address);
 	Status SysChangeDirectory(const char* path);
+	Status SysRead(int handle, char* buffer, fileoffset length, fileoffset start, fileoffset* retval);
+	Status SysWrite(int handle, const char* text, fileoffset start, fileoffset length, fileoffset* retval);
 }
 
 #endif

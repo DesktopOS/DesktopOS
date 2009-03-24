@@ -15,6 +15,9 @@ floppy: $(store_system)/Kernel libKernel.so
 
 $(store_system)/Kernel: crt/crti.o /usr/src/build-gcc/i586-elf/libgcc/crtbegin.o $(objects)
 	$(LINK) -Tlink.ld $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.3.2/libgcc.a /usr/src/build-gcc/i586-elf/libgcc/crtend.o crt/crtn.o -o $@
+	$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
+	$(OBJCOPY) --strip-debug $@
+	$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@ 
 
 libKernel.so: crt/crti.o /usr/src/build-gcc/i586-elf/libgcc/crtbegin.o $(objects)
 	$(LINK) -Tlink.ld -shared $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.3.2/libgcc.a /usr/src/build-gcc/i586-elf/libgcc/crtend.o crt/crtn.o -o $@

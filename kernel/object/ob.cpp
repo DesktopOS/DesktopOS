@@ -308,23 +308,6 @@ void Kernel::SetAttribute(unsigned handle, char* name, void* buffer, AttributeTy
 		o->SetAttribute(name, buffer, type, size);
 }
 
-fileoffset Kernel::SysWrite(int handle, const char* buffer, fileoffset length, fileoffset start)
-{
-	File* o;
-	if ((o = GetFileFromHandle(handle)))
-		return o->Write(buffer, length, start);
-	return STATUS_INVALID_HANDLE;
-}
-
-fileoffset Kernel::SysRead(int handle, char* buffer, fileoffset length, fileoffset start)
-{
-	File* o;
-	if ((o = GetFileFromHandle(handle)))
-		return o->Read(buffer, length, start);
-	else
-		return STATUS_INVALID_HANDLE;
-}
-
 int Kernel::GetSize(unsigned handle)
 {
 	Object* o;

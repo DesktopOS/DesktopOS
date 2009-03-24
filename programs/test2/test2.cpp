@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2009 Andrew Harper
-* 
+*
 * Test program
 * Desktop Core Application
 ****************************************/
@@ -108,9 +108,10 @@ void Rider::run ()
 
 int main(int argc, char* argv[])
 {
+	while (1);
 	coordinate = new Coordinator(atoi(argv[1]));
 	int riders = atoi(argv[2]);
-	
+
 	for (int i=0; i<riders; i++)
 		new Thread(&riderStart);
 
