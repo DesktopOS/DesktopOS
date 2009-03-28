@@ -22,14 +22,14 @@ OBJCOPY := i586-elf-objcopy
 .PHONY: floppy build clean
 
 floppy:
-	@make --directory=kernel
-	@make --directory=drivers
-	@make --directory=library
-	@make --directory=programs
-	cp -f "Grub Floppy.img" DesktopOS.img
-	hdiutil attach DesktopOS.img
-	cp -R floppy/ /Volumes/DESKTOPOS
-	hdiutil eject /Volumes/DESKTOPOS
+	@make --directory=kernel -s
+	@make --directory=drivers -s
+	@make --directory=library -s
+	@make --directory=programs -s
+	@cp -f "Grub Floppy.img" DesktopOS.img
+	@hdiutil attach DesktopOS.img
+	@cp -R floppy/ /Volumes/DESKTOPOS
+	@hdiutil eject /Volumes/DESKTOPOS
 
 build:
 	@make --directory=kernel -s

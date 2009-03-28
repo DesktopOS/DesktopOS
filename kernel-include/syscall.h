@@ -11,15 +11,19 @@
 #define SYSCALL_H_1328DCD
 
 #include <const.h>
+#include <debug.h>
 
 #define SYSCALL_CATCH	catch (std::exception& e) \
 						{ \
+							Kernel::Panic("An exception has occurred. This would normally be converted to a status code and handled in user mode. However, the user mode status to exception conversion code is not in place.", (unsigned)ExceptionToStatus(&e)); \
 							return ExceptionToStatus(&e); \
-						} \
-						catch (...) \
-						{ \
-							return STATUS_UNKNOWN; \
 						}
+
+#define SYSCALL_CONVERT_HANDLE(x,y,z)	Kernel::Object* _syscall_obj = GetObjectFromHandle(x); \
+										y z = dynamic_cast<y>(_syscall_obj); \
+										if (!z) \
+											throw IncorrectTypeException();
+
 
 namespace Kernel
 {
@@ -27,8 +31,11 @@ namespace Kernel
 
 	Status SysAllocateVirtualMemory(unsigned size, int flags, void* preferredBase, void* physicalBacking, unsigned process, void** address);
 	Status SysChangeDirectory(const char* path);
-	Status SysRead(int handle, char* buffer, fileoffset length, fileoffset start, fileoffset* retval);
-	Status SysWrite(int handle, const char* text, fileoffset start, fileoffset length, fileoffset* retval);
+	Status SysGetCurrentThreadHandle(unsigned* handle);
+	Status SysRead(unsigned handle, char* buffer, fileoffset length, fileoffset start, fileoffset* retval);
+	Status SysSleep(unsigned time);
+	Status SysTerminateThread(unsigned handle);
+	Status SysWrite(unsigned handle, const char* text, fileoffset start, fileoffset length, fileoffset* retval);
 }
 
 #endif

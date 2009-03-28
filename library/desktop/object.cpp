@@ -155,8 +155,7 @@ fileoffset Object::Write(const char* buffer, fileoffset length, fileoffset start
 	param[3] = length >> 32;
 	param[4] = start & 0xFFFFFFFF;
 	param[5] = start >> 32;
-	param[6] = reinterpret_cast<unsigned>(&ret) & 0xFFFFFFFF;
-	param[7] = reinterpret_cast<unsigned>(&ret) >> 32;
+	param[6] = reinterpret_cast<unsigned>(&ret);
 	SYSCALL(OBJECT_WRITE);
 	return ret;
 }
@@ -170,8 +169,7 @@ fileoffset Object::Read(char* buffer, fileoffset length, fileoffset start)
 	param[3] = length >> 32;
 	param[4] = start & 0xFFFFFFFF;
 	param[5] = start >> 32;
-	param[6] = reinterpret_cast<unsigned>(&ret) & 0xFFFFFFFF;
-	param[7] = reinterpret_cast<unsigned>(&ret) >> 32;
+	param[6] = reinterpret_cast<unsigned>(&ret);
 	SYSCALL(OBJECT_READ);
 	return ret;
 }

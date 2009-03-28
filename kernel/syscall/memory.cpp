@@ -14,6 +14,7 @@ Status Kernel::SysAllocateVirtualMemory(unsigned size, int flags, void* preferre
 			p = 0;
 		}
 		*address = AllocateVirtualUserMemory(size, flags, preferredBase, physicalBacking, (Process*)p);
+		return STATUS_OK;
 	}
 	SYSCALL_CATCH
 }

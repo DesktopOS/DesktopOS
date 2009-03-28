@@ -167,15 +167,3 @@ void Thread::Terminate()
 		Close();
 	}
 }
-
-void Kernel::TerminateThread(unsigned handle)
-{
-	Thread* t;
-	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
-		t->Terminate();
-}
-
-unsigned Kernel::GetCurrentThreadHandle()
-{
-	return ObCreateFileFromObject(GetCurrentThread());
-}

@@ -12,7 +12,7 @@ Status Kernel::SysChangeDirectory(const char* path)
 	SYSCALL_CATCH
 }
 
-Status Kernel::SysRead(int handle, char* buffer, fileoffset length, fileoffset start, fileoffset* retval)
+Status Kernel::SysRead(unsigned handle, char* buffer, fileoffset length, fileoffset start, fileoffset* retval)
 {
 	try
 	{
@@ -23,7 +23,7 @@ Status Kernel::SysRead(int handle, char* buffer, fileoffset length, fileoffset s
 	SYSCALL_CATCH
 }
 
-Status Kernel::SysWrite(int handle, const char* buffer, fileoffset length, fileoffset start, fileoffset* retval)
+Status Kernel::SysWrite(unsigned handle, const char* buffer, fileoffset length, fileoffset start, fileoffset* retval)
 {
 	try
 	{
