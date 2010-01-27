@@ -84,11 +84,7 @@ defaultIsr:
 
 [global isr]
 isr:
- pushall
- mov    eax, 0x20
- out    0x20, al
- out    0xa0, al
- popall
+ iret
 
 isr0:
  pushall
@@ -285,8 +281,8 @@ irq8:
  call [eax]
  
  mov    eax, 0x20
- out    0x20, al
  out    0xa0, al
+ out    0x20, al
  popall
  
 irq9:
@@ -295,8 +291,8 @@ irq9:
  call [eax]
  
  mov    eax, 0x20
- out    0x20, al
  out    0xa0, al
+ out    0x20, al
  popall
  
 irq10:
@@ -305,8 +301,8 @@ irq10:
  call [eax]
  
  mov    eax, 0x20
- out    0x20, al
  out    0xa0, al
+ out    0x20, al
  popall
  
 irq11:
@@ -315,8 +311,8 @@ irq11:
  call [eax]
  
  mov    eax, 0x20
- out    0x20, al
  out    0xa0, al
+ out    0x20, al
  popall
  
 irq12:
@@ -325,8 +321,8 @@ irq12:
  call [eax]
  
  mov    eax, 0x20
- out    0x20, al
  out    0xa0, al
+ out    0x20, al
  popall
  
 irq13:
@@ -335,8 +331,8 @@ irq13:
  call [eax]
  
  mov    eax, 0x20
- out    0x20, al
  out    0xa0, al
+ out    0x20, al
  popall
  
 irq14:
@@ -345,8 +341,8 @@ irq14:
  call [eax]
  
  mov    eax, 0x20
- out    0x20, al
  out    0xa0, al
+ out    0x20, al
  popall
  
 irq15:
@@ -355,13 +351,12 @@ irq15:
  call [eax]
  
  mov    eax, 0x20
- out    0x20, al
  out    0xa0, al
+ out    0x20, al
  popall
 
 [extern SystemCall]
 isr80:
- cli
  push ds
  push es
  push fs
@@ -378,9 +373,7 @@ isr80:
  mov es, cx
  mov fs, cx
  mov gs, cx
- sti
  call SystemCall
- cli
  add esp, 8
  pop ecx
  pop ebx
@@ -392,11 +385,3 @@ isr80:
  pop es
  pop ds
  iret
-
-isr81:
- pushall
- push esp
- call ScheduleThread
- mov esp, eax
- popall
- 

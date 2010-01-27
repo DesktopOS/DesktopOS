@@ -29,6 +29,8 @@ namespace Kernel
 		STATUS_END_OF_FILE = 1,
 		STATUS_OK = 0,
 		STATUS_NOT_FOUND = -1,
+		STATUS_INVALID_FORMAT = -2,
+		STATUS_UNRESOLVED_SYMBOL = -3,
 		WAIT_FOR_OBJECT = 2,
 		DIRECTORY_NOT_EMPTY = 3,
 		STATUS_INVALID_PARAMETER = -4,
@@ -58,6 +60,13 @@ namespace Kernel
 		NO_WAITS = -2
 	};
 
+	enum CreateObjectMode
+	{
+		OPEN_ONLY = 1,
+		CREATE_ONLY = 2,
+		OPEN_OR_CREATE = 3
+	};
+
 	enum AttributeType
 	{
 		ATTRIBUTE_BUFFER_OVERFLOW = -2,
@@ -80,6 +89,13 @@ namespace Kernel
 		ALLOCATED = 64,
 		COPY_ON_WRITE = 128,
 		SHARED = 256
+	};
+
+	enum PermissionFlags
+	{
+		READ = 1,
+		WRITE = 2,
+		EXECUTE = 4
 	};
 
 	enum FileModes
@@ -120,7 +136,7 @@ namespace Kernel
 		THREAD_TERMINATE = 5,
 		PS_GET_CURRENT_THREAD = 6,
 		DEVICE_CONTROL = 7,
-		OB_CREATE = 8,
+		CREATE_PROCESS = 8,
 		OBJECT_READ = 9,
 		OB_GET_CURRENT_DIRECTORY = 10,
 		OB_CHANGE_DIRECTORY = 11,
@@ -177,7 +193,11 @@ namespace Kernel
 		MM_FREE_VIRTUAL_MEMORY = 62,
 		OBJECT_DELETE = 63,
 		FILE_SEEK = 64,
-		PS_SET_ERROR = 65
+		PS_SET_ERROR = 65,
+		CREATE_DRIVER = 66,
+		CREATE_OBJECT = 67,
+		CREATE_THREAD = 68,
+		CREATE_SEMAPHORE = 69
 	};
 
 	enum AttachPosition

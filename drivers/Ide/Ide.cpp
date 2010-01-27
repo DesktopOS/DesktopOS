@@ -109,27 +109,30 @@ void AsciiCopy(char* dest, const unsigned short* src, int size)
 Status AtapiEject(Device* device, unsigned drive)
 {
 	IdePacket(device, drive);
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
-	IdeInfo* info = (IdeInfo*)(device->extra);
-	info->inProgress = ATAPI_EJECT;
+	IdeInfo* info;
 
-	IoWritePort16(info->basePort, 0x001b);
-	IoReadPort(0x376);
-	IoWritePort16(info->basePort, 0);
-	IoReadPort(0x376);
-	IoWritePort16(info->basePort, 0x0002);
-	IoReadPort(0x376);
-	IoWritePort16(info->basePort, 0);
-	IoReadPort(0x376);
-	IoWritePort16(info->basePort, 0);
-	IoReadPort(0x376);
-	IoWritePort16(info->basePort, 0);
-	IoReadPort(0x376);
-	AddThreadWaitForObject(device);
-	IoReadPort(0x376);
+	{
+		DisabledInterruptsRegion dir;
 
-	SetInterruptStatus(intr);
+		info = (IdeInfo*)(device->extra);
+		info->inProgress = ATAPI_EJECT;
+
+		IoWritePort16(info->basePort, 0x001b);
+		IoReadPort(0x376);
+		IoWritePort16(info->basePort, 0);
+		IoReadPort(0x376);
+		IoWritePort16(info->basePort, 0x0002);
+		IoReadPort(0x376);
+		IoWritePort16(info->basePort, 0);
+		IoReadPort(0x376);
+		IoWritePort16(info->basePort, 0);
+		IoReadPort(0x376);
+		IoWritePort16(info->basePort, 0);
+		IoReadPort(0x376);
+		AddThreadWaitForObject(device);
+		IoReadPort(0x376);
+	}
+
 	info->lock->Release();
 	return STATUS_OK;
 }
@@ -137,37 +140,39 @@ Status AtapiEject(Device* device, unsigned drive)
 Status AtapiRead(Device* device, unsigned drive, char* buffer, int number, unsigned sector, fileoffset* lengthOut)
 {
 	IdePacket(device, drive);
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
-	IdeInfo* info = (IdeInfo*)(device->extra);
-	info->inProgress = ATAPI_READ;
-	short* externalBuffer = (short*)buffer;
-	info->current = 0;
-	info->total = number;
-	unsigned short lbaMSB = (sector>>24 & 0xFF) + (sector>>8 & 0xFF00);
-	unsigned short lbaLSB = (sector>>8 & 0xFF) + (sector<<8 & 0xFF00);
-	unsigned short tranMSB = (number & 0xFF00);
-	unsigned short tranLSB = number & 0xFF;
+	IdeInfo* info;
 
-	IoWritePort16(info->basePort, 0x0028);
-	IoReadPort(0x376);
-	IoWritePort16(info->basePort, lbaMSB);
-	IoReadPort(0x376);
-	IoWritePort16(info->basePort, lbaLSB);
-	IoReadPort(0x376);
-	IoWritePort16(info->basePort, tranMSB);
-	IoReadPort(0x376);
-	IoWritePort16(info->basePort, tranLSB);
-	IoReadPort(0x376);
-	IoWritePort16(info->basePort, 0);
-	IoReadPort(0x376);
-	AddThreadWaitForObject(device);
-	IoReadPort(0x376);
+	{
+			DisabledInterruptsRegion dir;
+			info = (IdeInfo*)(device->extra);
+			info->inProgress = ATAPI_READ;
+			short* externalBuffer = (short*)buffer;
+			info->current = 0;
+			info->total = number;
+			unsigned short lbaMSB = (sector>>24 & 0xFF) + (sector>>8 & 0xFF00);
+			unsigned short lbaLSB = (sector>>8 & 0xFF) + (sector<<8 & 0xFF00);
+			unsigned short tranMSB = (number & 0xFF00);
+			unsigned short tranLSB = number & 0xFF;
 
-	for (int i=0; i<1024*number; i++)
-		externalBuffer[i] = info->buffer[i];
+			IoWritePort16(info->basePort, 0x0028);
+			IoReadPort(0x376);
+			IoWritePort16(info->basePort, lbaMSB);
+			IoReadPort(0x376);
+			IoWritePort16(info->basePort, lbaLSB);
+			IoReadPort(0x376);
+			IoWritePort16(info->basePort, tranMSB);
+			IoReadPort(0x376);
+			IoWritePort16(info->basePort, tranLSB);
+			IoReadPort(0x376);
+			IoWritePort16(info->basePort, 0);
+			IoReadPort(0x376);
+			AddThreadWaitForObject(device);
+			IoReadPort(0x376);
 
-	SetInterruptStatus(intr);
+			for (int i=0; i<1024*number; i++)
+				externalBuffer[i] = info->buffer[i];
+	}
+
 	info->lock->Release();
 	*lengthOut = number * 1024;
 	return STATUS_OK;
@@ -212,18 +217,19 @@ bool IdePacket(Device* device, unsigned drive)
 	info->inProgress = (IdeControl)0xA0;
 
 	info->lock->Wait();
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
-	IoWritePort(info->basePort + 1, 0);
-	IoWritePort(info->basePort + 2, 0);
-	IoWritePort(info->basePort + 3, 0);
-	IoWritePort(info->basePort + 4, 0xFF);
-	IoWritePort(info->basePort + 5, 0xFF);
-	IoWritePort(info->basePort + 6, drive ? 0x10 : 0);
-	IoWritePort(info->basePort + 7, 0xA0);
-	while ((IoReadPort(info->basePort + 7) & 0x88) != 0x8);
 
-	SetInterruptStatus(intr);
+	{
+		DisabledInterruptsRegion dir;
+		IoWritePort(info->basePort + 1, 0);
+		IoWritePort(info->basePort + 2, 0);
+		IoWritePort(info->basePort + 3, 0);
+		IoWritePort(info->basePort + 4, 0xFF);
+		IoWritePort(info->basePort + 5, 0xFF);
+		IoWritePort(info->basePort + 6, drive ? 0x10 : 0);
+		IoWritePort(info->basePort + 7, 0xA0);
+		while ((IoReadPort(info->basePort + 7) & 0x88) != 0x8);
+	}
+
 	return true;
 }
 
@@ -241,21 +247,21 @@ Status IdeRead(Device* device, unsigned drive, char* buffer, int number, unsigne
 	unsigned char lba4 = (sector>>24 & 0xFF);
 
 	info->lock->Wait();
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
-	IoWritePort(info->basePort + 2, number);
-	IoWritePort(info->basePort + 3, lba1);
-	IoWritePort(info->basePort + 4, lba2);
-	IoWritePort(info->basePort + 5, lba3);
-	IoWritePort(info->basePort + 6, 0x40 + (drive ? 0x10 : 0) + lba4);
-	IoWritePort(info->basePort + 7, 0x20);
-	AddThreadWaitForObject(device);
+	{
+		DisabledInterruptsRegion dir;
+		IoWritePort(info->basePort + 2, number);
+		IoWritePort(info->basePort + 3, lba1);
+		IoWritePort(info->basePort + 4, lba2);
+		IoWritePort(info->basePort + 5, lba3);
+		IoWritePort(info->basePort + 6, 0x40 + (drive ? 0x10 : 0) + lba4);
+		IoWritePort(info->basePort + 7, 0x20);
+		AddThreadWaitForObject(device);
 
-	for (int i=0; i<256*number; i++)
-		externalBuffer[i] = info->buffer[i];
-	SetInterruptStatus(intr);
+		for (int i=0; i<256*number; i++)
+			externalBuffer[i] = info->buffer[i];
+	}
+
 	info->lock->Release();
-
 	return STATUS_OK;
 }
 
@@ -267,39 +273,40 @@ Status Identify(Device* device, DriveInformation* driveInfo, unsigned drive)
 	IoWritePort(info->basePort + 6, 0xA0 + (drive ? 0x10 : 0));
 
 	info->lock->Wait();
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
-	if (device == ideChannel1)
+
 	{
-		IoWritePort(info->basePort + 7, 0xEC);
-		AddThreadWaitForObject(device);
+		DisabledInterruptsRegion dir;
+		if (device == ideChannel1)
+		{
+			IoWritePort(info->basePort + 7, 0xEC);
+			AddThreadWaitForObject(device);
 
-		AsciiCopy(driveInfo->serial, info->buffer + 10, 10);
-		AsciiCopy(driveInfo->firmware, info->buffer + 23, 4);
-		AsciiCopy(driveInfo->model, info->buffer + 27, 20);
+			AsciiCopy(driveInfo->serial, info->buffer + 10, 10);
+			AsciiCopy(driveInfo->firmware, info->buffer + 23, 4);
+			AsciiCopy(driveInfo->model, info->buffer + 27, 20);
 
-		driveInfo->cylinders = info->buffer[54];
-		driveInfo->heads = info->buffer[55];
-		driveInfo->sectors = info->buffer[56];
-		driveInfo->bytesPerSector = 512;
-		driveInfo->size = info->buffer[1] * info->buffer[3] * info->buffer[6] / 2;
-		driveInfo->hardDrive = info->buffer[0] & 0x40;
-		driveInfo->removable = info->buffer[0] & 0x80;
+			driveInfo->cylinders = info->buffer[54];
+			driveInfo->heads = info->buffer[55];
+			driveInfo->sectors = info->buffer[56];
+			driveInfo->bytesPerSector = 512;
+			driveInfo->size = info->buffer[1] * info->buffer[3] * info->buffer[6] / 2;
+			driveInfo->hardDrive = info->buffer[0] & 0x40;
+			driveInfo->removable = info->buffer[0] & 0x80;
+		}
+		else
+		{
+			IoWritePort(info->basePort + 7, 0xA1);
+			AddThreadWaitForObject(device);
+
+			AsciiCopy(driveInfo->serial, info->buffer + 10, 10);
+			AsciiCopy(driveInfo->firmware, info->buffer + 23, 4);
+			AsciiCopy(driveInfo->model, info->buffer + 27, 20);
+
+			driveInfo->hardDrive = false;
+			driveInfo->removable = true;
+		}
 	}
-	else
-	{
-		IoWritePort(info->basePort + 7, 0xA1);
-		AddThreadWaitForObject(device);
 
-		AsciiCopy(driveInfo->serial, info->buffer + 10, 10);
-		AsciiCopy(driveInfo->firmware, info->buffer + 23, 4);
-		AsciiCopy(driveInfo->model, info->buffer + 27, 20);
-
-		driveInfo->hardDrive = false;
-		driveInfo->removable = true;
-	}
-
-	SetInterruptStatus(intr);
 	info->lock->Release();
 	return STATUS_OK;
 }

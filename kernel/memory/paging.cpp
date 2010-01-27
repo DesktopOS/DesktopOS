@@ -7,18 +7,22 @@
 * Desktop Core Component
 ****************************************/
 
+#include <algorithm>
 #include <debug.h>
 #include <exceptions.h>
+#include <kernel.h>
 #include <malloc.h>
 #include <map>
 #include <memory.h>
 #include <process.h>
 #include <runtime.h>
 using namespace Kernel;
+using namespace Kernel::Private;
 using namespace std;
 
 extern bool psHasFirstTaskRun;
 unsigned* mmKernelPageDir = (unsigned*)0xC0110000;
+unsigned mmPhysicalToVirtualPT[1024];
 
 #define PRESENT			1
 #define READ_WRITE		2
@@ -26,6 +30,7 @@ unsigned* mmKernelPageDir = (unsigned*)0xC0110000;
 #define USERMODE		4
 #define LARGE			128
 #define GLOBAL			256
+#define FULL			512
 
 
 bool MiVoidCompare::operator() (void* const p1, void* const p2) const
@@ -171,11 +176,25 @@ void Kernel::PageFault(unsigned error, unsigned address)
  */
 void Kernel::InitializePageTables()
 {
-	unsigned* ptr = (unsigned*)0xC0110000;
-	for (int i=0; i<768; i++)
-		ptr[i] = 0;
-	for (int i=769; i<1024; i++)
-		ptr[i] = 0;
+	//
+	// Clear out the entries for all pages except for the 4 MB page at 0xC0000000,
+	// which is the kernel base, and 0xFFC00000, which is the memory area for
+	// mapped physical pages.
+	//
+	DbgPrintf("Initializing page tables");
+	for (int i = 0; i < 1024; i++)
+	{
+		if (i != 768)
+		{
+			mmKernelPageDir[i] = 0;
+		}
+		mmPhysicalToVirtualPT[i] = 0;
+	}
+
+	mmKernelPageDir[1023] = reinterpret_cast<unsigned>(&mmPhysicalToVirtualPT) - 0xC0000000;
+	mmKernelPageDir[1023] |= PRESENT | READ_WRITE | GLOBAL | FULL;
+
+	// Flush the TLB.
 	__asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");
 }
 
@@ -295,74 +314,285 @@ int Kernel::FreeVirtualMemory(void* address, unsigned size, Process* process)
 	return -1;
 }
 
-void* Kernel::AllocateVirtualKernelMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking)
+unsigned Kernel::PrvSmallVirtualKernelPageHelper(unsigned base, unsigned size, bool doAllocation, int permissions, int flags)
 {
-	if (!size)
+	unsigned firstPDE = base / 0x400000;
+	unsigned lastPDE = (base + size - 1) / 0x400000;
+	lastPDE = min<int>(lastPDE, 1022);
+
+	// Do some initial shallow checking to see if we find a full PDE.
+	if (!doAllocation)
 	{
-		DbgPrintf("MmAllocateVirtualKernelMemory size==0");
-		return 0;
+		for (unsigned i = firstPDE; i <= lastPDE; i++)
+		{
+			if (mmKernelPageDir[i] & FULL)
+			{
+				return (i + 1) * 0x400000;
+			}
+		}
 	}
 
-	unsigned base = (unsigned)preferredBase;
-	unsigned physical = (unsigned)physicalBacking & 0xFFC00000;
-	if (flags & SMALL_PAGES)
+	for (unsigned i = firstPDE; i <= lastPDE; i++)
 	{
-		size = Align(size, 0x1000);
-		base = base / 0x1000 * 0x1000;
+		// If the entire 4 MB set is free, no need to do further checking on it.
+		if (!doAllocation && !(mmKernelPageDir[i] & PRESENT))
+		{
+			continue;
+		}
+
+		// Allocate the page table (if needed), and map it.
+		unsigned* pt;
+		if (!(mmKernelPageDir[i] & PRESENT))
+		{
+			void* physical = AllocatePhysicalMemory(0x1000);
+			mmKernelPageDir[i] = reinterpret_cast<unsigned>(physical);
+			mmKernelPageDir[i] |= PRESENT | READ_WRITE;
+			pt = static_cast<unsigned*>(MapPhysicalMemory(reinterpret_cast<void*>(mmKernelPageDir[i] & 0xFFFFF000)));
+			for (unsigned n = 0; n < 1024; n++)
+			{
+				pt[n] = 0;
+			}
+		}
+		else
+		{
+			pt = static_cast<unsigned*>(MapPhysicalMemory(reinterpret_cast<void*>(mmKernelPageDir[i] & 0xFFFFF000)));
+		}
+
+		//
+		// If this is the first PDE, make sure the base is starting at the
+		// correct place within the page table.
+		//
+		unsigned n = 0;
+		if (i == firstPDE)
+		{
+			n = base % 0x400000 / 0x1000;
+		}
+
+		//
+		// If this is the last PDE, make sure the PTEs are only checked up to
+		// the correct point.
+		//
+		unsigned limit = 1023;
+		if (i == lastPDE)
+		{
+			limit = (base + size - 1) % 0x400000 / 0x1000;
+		}
+
+		// Check each PTE to see whether or not the page is present.
+		for (; n <= limit; n++)
+		{
+			if (doAllocation)
+			{
+				pt[n] = reinterpret_cast<unsigned>(AllocatePhysicalMemory(0x1000));
+				pt[n] |= PRESENT;
+
+				if ((permissions & WRITE))
+				{
+					pt[n] |= READ_WRITE;
+				}
+
+				if (flags & ALLOCATE_ALLOW_USERMODE)
+				{
+					pt[n] |= USERMODE;
+				}
+
+				if (flags & ALLOCATE_GLOBAL_CACHE)
+				{
+					pt[n] |= GLOBAL;
+				}
+			}
+			else
+			{
+				if (pt[n] & PRESENT)
+				{
+					UnmapPhysicalMemory(pt);
+					return i * 0x400000 + (n + 1) * 0x1000;
+				}
+			}
+		}
+
+		if (doAllocation)
+		{
+			bool full = true;
+			for (int n = 0; n < 1024; n++)
+			{
+				if (!(pt[n] & PRESENT))
+				{
+					full = false;
+					break;
+				}
+			}
+
+			if (full)
+			{
+				mmKernelPageDir[i] |= FULL;
+			}
+		}
+
+		UnmapPhysicalMemory(pt);
+	}
+
+	return 0;
+}
+
+void* Kernel::AllocateKernelVirtualMemory(unsigned size, int permissions, int flags, void* preferredBase)
+{
+	unsigned base = reinterpret_cast<unsigned>(preferredBase);
+	if (!size || (base && (base < 0xC0000000)))
+	{
+		throw InvalidParameterException();
+	}
+
+	// Round base down to appropriate boundary, and size up to a page boundary.
+	if (flags & ALLOCATE_LARGE_PAGES)
+	{
+		base &= 0xFFC00000;
+		size = AlignToBoundaryUp(size, 0x400000, 0x400000);
 	}
 	else
 	{
-		size = Align(size, 0x400000);
-		base = base / 0x400000 * 0x400000;
+		base &= 0xFFFFF000;
+		size = AlignToBoundaryUp(size, 0x1000, 0x1000);
 	}
 
-	if (base < 0xC0000000)
-		base = 0xC0000000;
-	unsigned* processPageDir = mmKernelPageDir;
-	if (GetCurrentProcess() && !GetCurrentProcess()->IsSystem())
-		processPageDir = GetCurrentProcess()->pageDirectory;
+	DisabledInterruptsRegion dir;
 
-	if ((flags & SMALL_PAGES) == 0)
+	// If a base is specified, then see if that memory range is free.
+	if (base)
 	{
-		for (unsigned i=base/0x400000; i<1024; i++)
+		if (flags & ALLOCATE_LARGE_PAGES)
 		{
-			if ((mmKernelPageDir[i] & PRESENT) == 0)
+			// Loop through each PDE for the allocation range to see if any are already allocated.
+			for (unsigned i = base / 0x400000; i < (base + size) / 0x400000; i++)
 			{
-				unsigned start = i;
-				for (; i < start + size / 0x400000; i++)
+				if (mmKernelPageDir[i] & PRESENT)
 				{
-					if (mmKernelPageDir[i] & PRESENT)
-						break;
+					goto akvmFailed;
 				}
-				if (i != start)
-				{
-					for (i = start; i < start + size / 0x400000; i++)
-					{
-						if (physical)
-						{
-							processPageDir[i] = mmKernelPageDir[i] = physical;
-							physical += 0x400000;
-						}
-						else
-							processPageDir[i] = mmKernelPageDir[i] = (unsigned)AllocatePhysicalMemory(0x400000);
-						processPageDir[i] = mmKernelPageDir[i] |= PRESENT | LARGE | GLOBAL;
+			}
 
-						if ((flags & READ_ONLY) == 0)
-							processPageDir[i] = mmKernelPageDir[i] |= READ_WRITE;
-						if (flags & ALLOW_USERMODE)
-							processPageDir[i] = mmKernelPageDir[i] |= USERMODE;
+			// If this point was reached, then the entire memory range is available.
+			for (unsigned i = base / 0x400000; i < (base + size) / 0x400000; i++)
+			{
+				mmKernelPageDir[i] = (unsigned)AllocatePhysicalMemory(0x400000);
+				mmKernelPageDir[i] |= PRESENT | LARGE | FULL;
+
+				if ((permissions & WRITE))
+				{
+					mmKernelPageDir[i] |= READ_WRITE;
+				}
+
+				if (flags & ALLOCATE_ALLOW_USERMODE)
+				{
+					mmKernelPageDir[i] |= USERMODE;
+				}
+
+				if (flags & ALLOCATE_GLOBAL_CACHE)
+				{
+					mmKernelPageDir[i] |= GLOBAL;
+				}
+			}
+		}
+		else
+		{
+			// Small pages were requested.
+			if (PrvSmallVirtualKernelPageHelper(base, size, false, permissions, flags))
+			{
+				goto akvmFailed;
+			}
+
+			// The memory range is available, so allocate it this time.
+			PrvSmallVirtualKernelPageHelper(base, size, true, permissions, flags);
+		}
+
+		// Success, so return the base address.
+		return reinterpret_cast<void*>(base);
+
+		//
+		// If the requested memory range was not available and the memory was required to be based
+		// at that location, then fail.
+		//
+akvmFailed:
+		if (!(flags & ALLOCATE_SUGGESTED_BASE))
+		{
+			throw OutOfMemoryException();
+		}
+	}
+
+	// Non-based large page allocation.
+	if (flags & ALLOCATE_LARGE_PAGES)
+	{
+		//
+		// Loop through PDEs looking for a free range that can hold what we're
+		// trying to allocate.
+		//
+		unsigned sizeRemaining = size;
+		for (unsigned i = 769; i < 1024; i++)
+		{
+			if (mmKernelPageDir[i] & PRESENT)
+			{
+				// Reset the counter and proceed to the next PDE.
+				sizeRemaining = size;
+				continue;
+			}
+			else
+			{
+				sizeRemaining -= size;
+				if (!sizeRemaining)
+				{
+					//
+					// We found our range, so backtrack to the first PDE of the range
+					// and start looping.
+					//
+					for (unsigned n = i - (size - 1) / 0x400000; n <= i; n++)
+					{
+						mmKernelPageDir[n] = (unsigned)AllocatePhysicalMemory(0x400000);
+						mmKernelPageDir[n] |= PRESENT | LARGE | FULL;
+
+						if ((permissions & WRITE))
+						{
+							mmKernelPageDir[n] |= READ_WRITE;
+						}
+
+						if (flags & ALLOCATE_ALLOW_USERMODE)
+						{
+							mmKernelPageDir[n] |= USERMODE;
+						}
+
+						if (flags & ALLOCATE_GLOBAL_CACHE)
+						{
+							mmKernelPageDir[n] |= GLOBAL;
+						}
 					}
-					return (void*)(start * 0x400000);
+
+					// The memory was successfully allocated, so return the base address.
+					return reinterpret_cast<void*>(i * 0x400000);
 				}
 			}
 		}
 	}
-	//TODO: small pages
-	DbgPrintf("MmAllocateVirtualKernelMemory unable to find page");
+	else
+	{
+		for (unsigned i = 0xC0400000; i <= (0xFFC00000 - size); )
+		{
+			unsigned base = PrvSmallVirtualKernelPageHelper(i, size, false, permissions, flags);
+			if (!base)
+			{
+				PrvSmallVirtualKernelPageHelper(i, size, true, permissions, flags);
+				return reinterpret_cast<void*>(i);
+			}
+			i = base;
+		}
+	}
+
+	//
+	// If this point was reached, there was no available range large enough
+	// to service this allocation request.
+	//
 	throw OutOfMemoryException();
 }
 
-void* Kernel::AllocateVirtualUserMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking, Process* process)
+void* Kernel::AllocateUserVirtualMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking, Process* process)
 {
 	if (!size)
 		throw InvalidParameterException();
@@ -470,6 +700,47 @@ int Kernel::FreeVirtualMemoryByHandle(void* address, unsigned size, unsigned pro
 	if ((unsigned)address >= 0xC0000000)
 		CrashProcess(GetCurrentProcess(), "Illegal system memory access", (unsigned)address);
 	return FreeVirtualMemory(address, size, p);
+}
+
+void Kernel::Private::InvalidateTLBPage(void* virtualAddress)
+{
+	__asm__ __volatile__ ("invlpg (%%eax)" : : "a" (virtualAddress));
+}
+
+void Kernel::Private::InvalidateUserTLB()
+{
+	__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
+}
+
+void* Kernel::MapPhysicalMemory(void* physicalAddress)
+{
+	DisabledInterruptsRegion dir;
+	for (int i = 0; i < 1024; i++)
+	{
+		if (!(mmPhysicalToVirtualPT[i] & PRESENT))
+		{
+			mmPhysicalToVirtualPT[i] = reinterpret_cast<unsigned>(physicalAddress);
+			mmPhysicalToVirtualPT[i] |= PRESENT | READ_WRITE | GLOBAL;
+			void* address = reinterpret_cast<void*>(0xFFC00000 + i * 0x1000);
+			InvalidateTLBPage(address);
+			return address;
+		}
+	}
+
+	throw OutOfMemoryException();
+}
+
+void Kernel::UnmapPhysicalMemory(void* virtualAddress)
+{
+	DisabledInterruptsRegion dir;
+	unsigned address = reinterpret_cast<unsigned>(virtualAddress);
+	if (address < 0xFFC00000)
+	{
+		throw InvalidParameterException();
+	}
+
+	mmPhysicalToVirtualPT[(address - 0xFFC00000) / 0x1000] = 0;
+	InvalidateTLBPage(virtualAddress);
 }
 
 void* Kernel::VirtualToPhysical(void* address)

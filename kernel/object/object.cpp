@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <io.h>
+#include <kernel.h>
 #include <list>
 #include <object.h>
 #include <process.h>
@@ -229,11 +230,11 @@ fileoffset Object::Query(void* path, QueryType type, void* buffer, fileoffset le
 
 Status Object::Wait()
 {
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
+	DisabledInterruptsRegion dir;
 	if (wait)
+	{
 		AddThreadWaitForObject(this);
-	SetInterruptStatus(intr);
+	}
 	return STATUS_OK;
 }
 

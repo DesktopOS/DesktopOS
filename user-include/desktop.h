@@ -14,6 +14,7 @@
 #include <driver.h>
 #include <new>
 #include <stdlib.h>
+#include <string>
 #include <sys/mman.h>
 typedef unsigned long size_t;
 #define SYSCALL(a) __asm__ __volatile__ ("mov %1, %%eax; mov %2, %%edx; int $80; mov %%eax, %0":"=m"(retval):"r"(a),"r"(param):"eax","edx");
@@ -95,11 +96,10 @@ namespace Desktop
 	class Object
 	{
 	public:
-		Object();
-		Object(const char* name, int flags=0);
 		Object(unsigned);
+		Object(const Object& rhs);
 		~Object();
-
+		
 		Status Close();
 		Status Delete();
 		AttributeType GetAttribute(char* name, void* buffer);
@@ -118,17 +118,29 @@ namespace Desktop
 		Status SetName(const char* name);
 		Status Wait();
 		fileoffset Write(const char* buffer, fileoffset length=-1, fileoffset start = -1);
-
+		
 		Handle handle;
+		
+	protected:
+		class Reference
+		{
+		public:
+			void AddRef() { refcount++; }
+			int Release() { return --refcount; }
+		private:
+			int refcount;
+		};
+		
+		Reference* reference;
 		ObjectType type;
 	};
 
 	class Event : public Object
 	{
 	public:
-		Event(unsigned);
-		Event(const char* name, bool wait=false, bool status=false);
-
+		Event(unsigned handle = 0);
+		Event(const Event& rhs);
+		
 		bool GetStatus();
 		void Pulse();
 		void SetStatus(bool status);
@@ -137,25 +149,27 @@ namespace Desktop
 	class Semaphore : public Object
 	{
 	public:
-		Semaphore(unsigned);
-		Semaphore(const char* name = 0, bool wait = false, int signaled = 1);
+		Semaphore(unsigned handle = 0);
+		Semaphore(const Semaphore& rhs);
+		
 		Status Release();
 	};
 
 	class Timer : public Object
 	{
 	public:
-		Timer(unsigned);
-		Timer(const char*, unsigned, bool wait=true);
+		Timer(unsigned handle = 0);
+		Timer(const Timer& rhs);
+		
 		unsigned GetTimeRemaining();
 	};
 
 	class Process : public Object
 	{
 	public:
-		Process(unsigned);
-		Process(const char* name, int flags = 0, char** args = 0, Priority priority = MEDIUM);
-
+		Process(unsigned handle = 0);
+		Process(const Process& rhs);
+		
 		int GetArguments(char* args[]);
 		unsigned GetMemoryUsage();
 		Process* GetParentProcess();
@@ -170,16 +184,18 @@ namespace Desktop
 	class Mapping : public Object
 	{
 	public:
-		Mapping(unsigned);
-		Mapping(const char* name=0, Object* file=0, unsigned size=4096, Flags flags=0);
+		Mapping(unsigned handle = 0);
+		Mapping(const Mapping& rhs);
+		
 		void* Map(void* base=0, Process* process=0);
 	};
 
 	class Thread : public Object
 	{
 	public:
-		Thread(unsigned);
-		Thread(void(*address)(), int flags = 0, ThreadPriority priority = THREAD_MEDIUM, Process* process = 0);
+		Thread(unsigned handle = 0);
+		Thread(const Thread& rhs);
+		
 		unsigned GetAbsolutePriority();
 		unsigned GetPriority();
 		unsigned GetProcessingTime();
@@ -192,15 +208,18 @@ namespace Desktop
 	class Device : public Object
 	{
 	public:
-		Device(unsigned);
+		Device(unsigned handle = 0);
+		Device(const Device& rhs);
+		
 		Status Attach(Device* filter, AttachPosition position = ATTACH_TOP);
-		Status Control(int, unsigned param1=0, unsigned param2=0, unsigned param3=0, unsigned param4=0);
+		int Control(int, unsigned param1=0, unsigned param2=0, unsigned param3=0, unsigned param4=0);
 	};
 
 	class Driver : public Object
 	{
 	public:
-		Driver(const char* name, int flags=0);
+		Driver(unsigned handle = 0);
+		Driver(const Driver& rhs);
 	};
 
 	extern Object* input;
@@ -213,6 +232,11 @@ namespace Desktop
 		Status ChangeDirectory(char* path);
 		bool ConcatenateString(char* dest, const char* src, unsigned size);
 		bool CopyString(char* dest, const char* src, unsigned size);
+		Driver CreateDriver(const std::string& name, int flags = 0);
+		Object CreateObject(const std::string& name, int flags = 0, CreateObjectMode createMode = CREATE_ONLY);
+		Process CreateProcess(const std::string& name, int flags = 0, char** args = 0, Priority priority = MEDIUM);
+		Semaphore CreateSemaphore(const std::string& name, int flags = 0, CreateObjectMode createMode = CREATE_ONLY, int signaled = 0);
+		Thread CreateThread(void(*address)(), int flags = 0, Process ps = 0, ThreadPriority priority = THREAD_MEDIUM);
 		void Debug(const char* message, unsigned num = 0);
 		Status Delete(char* filename);
 		unsigned EndianFlip(const void* number);

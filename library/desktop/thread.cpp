@@ -13,26 +13,27 @@ using namespace Desktop;
 extern unsigned long param[8];
 extern unsigned long retval;
 
+Thread Desktop::CreateThread(void(*address)(), int flags, Process ps, ThreadPriority priority)
+{
+	unsigned handle;
+	param[0] = reinterpret_cast<unsigned>(address);
+	param[1] = flags;
+	param[2] = ps.handle;
+	param[3] = priority;
+	param[4] = reinterpret_cast<unsigned>(&handle);
+	SYSCALL(CREATE_THREAD);
+	return Thread(handle);
+}
+
 Thread::Thread(unsigned handle)
 : Object(handle)
 {
 	type = THREAD;
 }
 
-Thread::Thread(void (*address)(), int flags, ThreadPriority priority, Process* process)
+Thread::Thread(const Thread& rhs)
+: Object(rhs)
 {
-	type = THREAD;
-	param[0] = THREAD;
-	param[1] = (unsigned)&ThreadStartup;
-	if (process)
-		param[2] = process->handle;
-	else
-		param[2] = 0;
-	param[3] = flags;
-	param[4] = priority;
-	param[5] = (unsigned)address;
-	SYSCALL(OB_CREATE);
-	handle = retval;
 }
 
 unsigned Thread::GetAbsolutePriority()

@@ -15,25 +15,6 @@
 
 namespace Kernel
 {
-	enum Ring
-	{
-		Ring0 = 0x8E00, Ring3 = 0xEE00, NotPresent = 0xE00
-	};
-
-	struct InterruptRequest
-	{
-		unsigned short low_offset;
-		unsigned short selector;
-		unsigned short settings;
-		unsigned short high_offset;
-	} __attribute__ ((packed));
-
-	struct InterruptTable
-	{
-		unsigned short limit;
-		InterruptRequest *base;
-	} __attribute__ ((packed));
-
 	class Driver : public Object
 	{
 	public:
@@ -68,7 +49,6 @@ namespace Kernel
 	};
 
 	Driver* CreateDriver(const std::string& name, int flags=0, void* start=0, unsigned size=0);
-	void IoAddInterrupt(int number, void (*handler)(), Ring ring);
 	int IoControlNextDevice(IoRequest* ioreq, int code, int param1 = 0, int param2 = 0, int param3 = 0, int param4 = 0, int param5 = 0);
 	fileoffset IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, void* buffer, fileoffset length, fileoffset start);
 	fileoffset IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start);
@@ -77,12 +57,10 @@ namespace Kernel
 	void PrvInitializeInterrupts();
 	void PrvLoadInterruptTable();
 	Status SysAttachDevice(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
-	int SysControlDevice(int handle, int code, int param1, int param2, int param3, int param4, int param5);
 
 	extern "C"
 	{
 		void defaultIsr();
-		unsigned GetInterruptStatus();
 		unsigned char IoReadPort(unsigned short port);
 		unsigned short IoReadPort16(unsigned short port);
 		unsigned IoReadPort32(unsigned port);
@@ -90,7 +68,6 @@ namespace Kernel
 		void IoWritePort16(unsigned short port, unsigned short val);
 		void IoWritePort32(unsigned port, unsigned val);
 		void IoWaitPort();
-		unsigned SetInterruptStatus(unsigned enabled);
 	}
 }
 

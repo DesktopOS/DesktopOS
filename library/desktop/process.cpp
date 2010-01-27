@@ -13,22 +13,27 @@ using namespace Desktop;
 extern unsigned long param[8];
 extern unsigned long retval;
 
+Process Desktop::CreateProcess(const std::string& name, int flags , char** args , Priority priority)
+{
+	unsigned handle;
+	param[0] = reinterpret_cast<unsigned>(name.c_str());
+	param[1] = flags;
+	param[2] = reinterpret_cast<unsigned>(args);
+	param[3] = priority;
+	param[4] = reinterpret_cast<unsigned>(&handle);
+	SYSCALL(CREATE_PROCESS);
+	return Process(handle);
+}
+
 Process::Process(unsigned handle)
 : Object(handle)
 {
 	type = PROCESS;
 }
 
-Process::Process(const char* name, int flags, char** args, Priority priority)
+Process::Process(const Process& rhs)
+: Object(rhs)
 {
-	type = PROCESS;
-	param[0] = PROCESS;
-	param[1] = (unsigned)name;
-	param[2] = flags;
-	param[3] = (unsigned)args;
-	param[4] = priority;
-	SYSCALL(OB_CREATE);
-	handle = retval;
 }
 
 unsigned Process::GetMemoryUsage()

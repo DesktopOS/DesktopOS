@@ -38,9 +38,9 @@ Coordinator::Coordinator(int max)
 	out = 0;
 	buffer = new int[max];
 	BUFFER_SIZE = max;
-	mutex = new Semaphore(0, false, 1);
-	empty = new Semaphore(0, false, max);
-	full = new Semaphore(0, false, 0);
+	mutex = CreateSemaphore(0, false, CREATE_ONLY, 1);
+	empty = CreateSemaphore(0, false, CREATE_ONLY, max);
+	full = CreateSemaphore(0, false, CREATE_ONLY, 0);
 
 	for (int i=1; i<=max; i++)
 	{
@@ -50,28 +50,28 @@ Coordinator::Coordinator(int max)
 
 int Coordinator::getInLine()
 {
-	full->Wait();
-	mutex->Wait();
+	full.Wait();
+	mutex.Wait();
 
 	int car = buffer[out];
 	out = (out + 1) % BUFFER_SIZE;
 
-	mutex->Release();
-	empty->Release();
+	mutex.Release();
+	empty.Release();
 
 	return car;
 }
 
 void Coordinator::returnCar(int car)
 {
-	empty->Wait();
-	mutex->Wait();
+	empty.Wait();
+	mutex.Wait();
 
 	buffer[in] = car;
 	in = (in + 1) % BUFFER_SIZE;
 
-	mutex->Release();
-	full->Release();
+	mutex.Release();
+	full.Release();
 }
 
 
@@ -113,7 +113,7 @@ int main(int argc, char* argv[])
 	int riders = atoi(argv[2]);
 
 	for (int i=0; i<riders; i++)
-		new Thread(&riderStart);
+		CreateThread(&riderStart);
 
 	Sleep(atoi(argv[3]) * 1000);
 	GetCurrentProcess()->Terminate();

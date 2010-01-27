@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2009 Andrew Harper
-* 
+*
 * User initialization
 * Desktop Core Application
 ****************************************/
@@ -14,11 +14,14 @@ int main()
 {
 	Object* c = Open("/System/Devices/Console");
 	c->Write(".");
-	new Driver("/Boot Disk/Desktop/Drivers/Null", DONT_OPEN);
-	new Driver("/Boot Disk/Desktop/Drivers/Keyboard", DONT_OPEN);
+	std::string str("/TEST");
+	c->Write("Created str");
+	CreateDriver(str);//"/Boot Disk/Desktop/Drivers/Null");
+	c->Write("CreateDriver");
+	CreateDriver("/Boot Disk/Desktop/Drivers/Keyboard");
 	c->Write(".\n\n");
 
-	new Process("/Boot Disk/Desktop/System/Command Shell", WAIT, 0);
+	CreateProcess("/Boot Disk/Desktop/System/Command Shell", WAIT);
 	if (GetError() != STATUS_OK)
 		c->Write("Could not load shell: 'Command Shell'");
 	else

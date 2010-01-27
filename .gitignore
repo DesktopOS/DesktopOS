@@ -2,7 +2,7 @@
 *.so
 *.a
 DesktopOS.img
-.gitignore
+DesktopCD.iso
 .DS_Store
 .Trashes
 symbols

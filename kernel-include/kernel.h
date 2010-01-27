@@ -10,7 +10,8 @@
 #ifndef KE_H_131F181
 #define KE_H_131F181
 
-#define DriverExport	extern "C"
+#define DriverExport extern "C"
+#include <runtime.h>
 
 namespace Kernel
 {
@@ -22,7 +23,25 @@ namespace Kernel
 		VERSION_FINAL = 10000
 	};
 
+	class DisabledInterruptsRegion : private Uncopyable
+	{
+	public:
+		DisabledInterruptsRegion();
+		~DisabledInterruptsRegion();
+	};
+
 	class Exception {};
+
+	enum InitializationState
+	{
+		PHASE_0_PROTECTED,
+		PHASE_1_MEMORY,
+		PHASE_2_OBJECT,
+		PHASE_3_INTERRUPT,
+		PHASE_4_SCHEDULER,
+		PHASE_5_DRIVERS,
+		PHASE_6_COMPLETE
+	};
 
 	enum ProcessorType
 	{
@@ -74,6 +93,7 @@ namespace Kernel
 	void Debug(const char* message, unsigned num1 = 0, unsigned num2 = 0, unsigned num3 = 0, unsigned num4 = 0);
 	void Reboot();
 	void GetCurrentTime(Time* time);
+	bool GetInterruptStatus();
 	void GetRegisters(Registers*);
 	void GetSystemInformation(SystemInfo* info);
 	unsigned GetUptime();
@@ -87,6 +107,8 @@ namespace Kernel
 	 */
 	extern "C"
 	{
+		void DisableInterrupts();
+		bool EnableInterrupts();
 		void isr();
 		void isr0();
 		void isr1();

@@ -47,7 +47,7 @@ _fini:
 	
 /*@_fini_PROLOG_ENDS*/
 /*@TRAILER_BEGINS*/
-	.ident	"GCC: (GNU) 4.3.2"
+	.ident	"GCC: (GNU) 4.4.2"
 	.section	.text.__i686.get_pc_thunk.bx,"axG",@progbits,__i686.get_pc_thunk.bx,comdat
 .globl __i686.get_pc_thunk.bx
 	.hidden	__i686.get_pc_thunk.bx

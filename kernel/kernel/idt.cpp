@@ -9,11 +9,13 @@
 
 #include <io.h>
 #include <kernel.h>
+#include <kernel_p.h>
 using namespace Kernel;
+using namespace Kernel::Private;
 
 InterruptRequest request[256];
 InterruptTable table;
-unsigned keInterrupts[257];
+unsigned keInterrupts[256];
 
 void Kernel::PrvLoadInterruptTable()
 {
@@ -25,8 +27,11 @@ void Kernel::PrvLoadInterruptTable()
 void Kernel::PrvInitializeInterrupts()
 {
 	for (int i = 0; i < 256; i++)
-		IoAddInterrupt(i, &isr, Ring0);
+	{
+		SetInterruptHandler(i, &isr, GateType::KernelTrap);
+	}
 
+	// Initialize PICs
 	IoWritePort(0x20, 0x11);
 	IoWaitPort();
 	IoWritePort(0xA0, 0x11);
@@ -39,26 +44,26 @@ void Kernel::PrvInitializeInterrupts()
 	IoWaitPort();
 	IoWritePort(0xA1, 0x2);
 	IoWaitPort();
-
 	IoWritePort(0x21, 0x01);
 	IoWaitPort();
 	IoWritePort(0xA1, 0x01);
 	IoWaitPort();
 
-	for (int i=0; i<257; i++)
+	for (int i=0; i<256; i++)
 		keInterrupts[i] = (unsigned)defaultIsr;
 }
 
-void Kernel::IoAddInterrupt(int number, void(*handler)(), Ring ring)
+void Kernel::Private::SetInterruptHandler(int number, void(*handler)(), GateType::Enum gateType)
 {
 	unsigned short selector = 0x08;
-	unsigned short settings = ring;
-	unsigned int offset = (unsigned int)handler;
+	unsigned short settings = gateType;
+	unsigned offset = (unsigned)handler;
 
 	asm volatile("movw %%cs,%0" :"=g"(selector));
 
 	request[number].low_offset = (offset & 0xFFFF);
 	request[number].selector = selector;
+	request[number].reserved = 0;
 	request[number].settings = settings;
 	request[number].high_offset = (offset >> 16);
 }

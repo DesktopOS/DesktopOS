@@ -17,6 +17,14 @@ namespace Kernel
 	class Process;
 	class MemoryRange;
 
+	enum AllocationFlags
+	{
+		ALLOCATE_ALLOW_USERMODE = 1,
+		ALLOCATE_GLOBAL_CACHE = 2,
+		ALLOCATE_LARGE_PAGES = 4,
+		ALLOCATE_SUGGESTED_BASE = 8
+	};
+
 	class Mapping : public Object
 	{
 	public:
@@ -27,6 +35,16 @@ namespace Kernel
 		Flags flags;
 		void* base;
 		Process* originalProcess;
+	};
+
+	class MemoryRange
+	{
+	public:
+		MemoryRange(Flags flags, unsigned start, unsigned end, Mapping* map=0);
+		Flags flags;
+		Mapping* map;
+		unsigned start;
+		unsigned end;
 	};
 
 	class MiVoidCompare
@@ -40,15 +58,18 @@ namespace Kernel
 	MemoryRange* MiFindMemoryRange(void* address, Process* process = 0);
 	void MiInitializeFreePages();
 	bool MiRemoveMemoryRange(unsigned size, void* address, Process* process = 0);
-	void* AllocateVirtualKernelMemory(unsigned size = 0x400000, Flags flags = NONE, void* preferredBase = (void*)0xC0000000, void* physicalBacking = 0);
-	void* AllocateVirtualUserMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
+	void* AllocateKernelVirtualMemory(unsigned size, int permissions, int flags = 0, void* preferredBase = 0);
+	void* AllocateUserVirtualMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
 	void* AllocatePhysicalMemory(unsigned size = 0x1000);
 	void* AllocateLowMemory(int size = 512);
-	int FreePhysicalMemory(void* address, unsigned size);
+	void FreePhysicalMemory(void* address, unsigned size);
 	int FreeVirtualMemory(void* address, unsigned size, Process* process = 0);
 	int FreeVirtualMemoryByHandle(void* address, unsigned size, unsigned processId);
 	void* MapByHandle(unsigned handle, void* base, unsigned process);
+	void* MapPhysicalMemory(void* physicalAddress);
 	void InitializePageTables();
+	unsigned PrvSmallVirtualKernelPageHelper(unsigned base, unsigned size, bool doAllocation, int permissions, int flags);
+	void UnmapPhysicalMemory(void* virtualAddress);
 	void* VirtualToPhysical(void* address);
 	unsigned long read_cr0();
 	void write_cr0(unsigned long);
@@ -58,6 +79,12 @@ namespace Kernel
 	void load_segments();
 
 	extern "C" void PageFault(unsigned error, unsigned);
+
+	namespace Private
+	{
+		void InvalidateTLBPage(void* virtualAddress);
+		void InvalidateUserTLB();
+	}
 }
 
 #endif

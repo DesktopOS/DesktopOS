@@ -102,18 +102,16 @@ int main()
 			ConcatenateString(buf2, args[0], 1024);
 			Object* p;
 			if (!args[1])
-				p = new Process(buf2, wait, 0);
+				CreateProcess(buf2, wait);
 			else
 			{
 				for (int y=0; y<x; y++)
 					args[y] = args[y+1];
-				p = new Process(buf2, wait, args);
+				CreateProcess(buf2, wait, args);
 			}
 			
 			if (GetError() != STATUS_OK)
 				c->Write("The specified program could not be found.\n\n");
-			else
-				p->Close();
 			delete[] arg1;
 		}
 	}

@@ -1429,14 +1429,13 @@ bool miEnable;
 
 int MiLock(long* l)
 {
-	miEnable = GetInterruptStatus();
-	SetInterruptStatus(false);
+	DisableInterrupts();
 	return 0;
 }
 
 int MiUnlock(long* l)
 {
-	SetInterruptStatus(miEnable);
+	EnableInterrupts();
 	return 0;
 }
 

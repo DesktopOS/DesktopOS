@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <io.h>
+#include <kernel.h>
 #include <sync.h>
 using namespace Kernel;
 
@@ -76,8 +77,7 @@ Semaphore::Semaphore(const char* path, bool wait, int signaled)
 
 Status Semaphore::Wait()
 {
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
+	DisableInterrupts();
 	signaled--;
 	if (signaled <= 0)
 	{
@@ -85,16 +85,16 @@ Status Semaphore::Wait()
 	}
 	if (signaled < 0)
 	{
+		EnableInterrupts();
 		Object::Wait();
 	}
-	SetInterruptStatus(intr);
+	EnableInterrupts();
 	return STATUS_OK;
 }
 
 Status Semaphore::Release()
 {
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
+	DisabledInterruptsRegion dir;
 	signaled++;
 	if (signaled > 0)
 	{
@@ -104,6 +104,5 @@ Status Semaphore::Release()
 	{
 		ObRemoveThreadWaitForObject(this, 1);
 	}
-	SetInterruptStatus(intr);
 	return STATUS_OK;
 }

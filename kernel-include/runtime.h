@@ -78,6 +78,17 @@ namespace Kernel
 		Item* last;
 	};
 
+	class Uncopyable
+	{
+	protected:
+		Uncopyable() {}
+		~Uncopyable() {}
+
+	private:
+		Uncopyable(const Uncopyable&);
+		Uncopyable& operator=(const Uncopyable&);
+	};
+
 	Status ExceptionToStatus(std::exception* e);
 	std::string FilenameFromPath(const std::string& path);
 	void ToString(unsigned int number, char* buffer, int radix=10, int padding=0, bool prefix=true);
@@ -86,6 +97,8 @@ namespace Kernel
 	void ToUppercase(char* dest, const char* src);
 	unsigned Power(unsigned, unsigned);
 	unsigned Align(unsigned number, unsigned boundary);
+	unsigned AlignToBoundaryDown(unsigned number, unsigned low = 0x1000, unsigned high = 0x400000);
+	unsigned AlignToBoundaryUp(unsigned number, unsigned low = 0x1000, unsigned high = 0x400000);
 	unsigned BCDtoInteger(unsigned bcd);
 	bool ConcatenateString(char* dest, const char* src, unsigned size);
 	bool CopyString(char* dest, const char* src, unsigned size);

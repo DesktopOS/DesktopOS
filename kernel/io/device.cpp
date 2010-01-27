@@ -127,15 +127,6 @@ Status Kernel::SysAttachDevice(unsigned attachToHandle, unsigned filterHandle, A
 	return STATUS_OK;
 }
 
-int Kernel::SysControlDevice(int handle, int code, int param1, int param2, int param3, int param4, int param5)
-{
-	Device* device;
-	if ((device = (Device*)GetObjectFromHandle(handle)) && device->type == DEVICE)
-		return device->Control(code, param1, param2, param3, param4, param5);
-	else
-		return STATUS_INVALID_HANDLE;
-}
-
 int Kernel::IoControlNextDevice(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
 	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())

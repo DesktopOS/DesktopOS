@@ -8,7 +8,7 @@
 ****************************************/
 
 #include <debug.h>
-#include <deque>
+#include <exceptions.h>
 #include <memory.h>
 #include <process.h>
 #include <runtime.h>
@@ -16,26 +16,22 @@
 using namespace Kernel;
 using namespace std;
 
+unsigned char* psKernel;
+unsigned char* psKernelSymtab;
+char* psKernelStrtab;
+unsigned psKernelSize;
 extern Process* psCurrentProcess;
 unsigned psNextElf;
 
-
 ElfInfo::ElfInfo()
+: base(0), entry(0), got(0), image(0), jumpRelocation(0), number(0), pltRelocationSize(0),
+  relocation(0), relocationSize(0), resolve(0), string(0), symbol(0)
 {
-	relocation = 0;
-	relocationSize = 0;
-	resolve = 0;
-	number = 0;
 }
 
-ElfInfo::ElfInfo(unsigned num)
+bool ElfInfo::operator==(const std::string& rhs)
 {
-	number = num;
-}
-
-bool ElfInfo::operator==(const char* rhs)
-{
-	return !strcmp(name, rhs);
+	return name == rhs;
 }
 
 bool ElfInfo::operator==(const ElfInfo& rei)
@@ -48,114 +44,285 @@ bool ElfInfo::operator== (unsigned rhs)
 	return number == rhs;
 }
 
-Status Kernel::LoadLibrary(const char* name, ExecutableType type)
+void Kernel::LoadLibrary(const std::string& name, int flags)
 {
-	DbgPrintf("Loading '%s'", name);
-	unsigned offset;
-	std::deque<unsigned> libs;
-	void* load;
-	char* loadPath = new char[1024];
+	DbgPrintf("Loading library '%s'", name.c_str());
 
-	ElfInfo* elfInfo = &psCurrentProcess->elfInfo;
-	if (type == LIBRARY)
+	Process* currentProcess = GetCurrentProcess();
+	vector<ElfInfo>::iterator itr = find(currentProcess->library.begin(), psCurrentProcess->library.end(), name);
+	if (itr != psCurrentProcess->library.end())
 	{
-		ObGetFullPath(loadPath, name);
-		vector<ElfInfo>::iterator itr = find(psCurrentProcess->library.begin(), psCurrentProcess->library.end(), loadPath);
-		if (itr != psCurrentProcess->library.end())
-			return STATUS_OK;
-
-		ElfInfo newElf;
-		psCurrentProcess->library.push_back(newElf);
-		elfInfo = &psCurrentProcess->library.back();
-		elfInfo->name = new char[StringLength(loadPath) + 1];
-		CopyString(elfInfo->name, loadPath, StringLength(loadPath)+1);
-		elfInfo->number = psNextElf++;
-	}
-	unsigned base = 0;
-
-    char* img;
-	if (type == PROGRAM)
-		img = psCurrentProcess->imageContent;
-	else
-	{
-		Object* file = Open(name);
-		img = new char[file->GetSize()];
-		file->Read(img, file->GetSize());
+		return;
 	}
 
-    ElfHeader* elf = (ElfHeader*)img;
-	ElfSegment* seg;
-	ElfDynamic* dyn;
+	Object* file = Open(name.c_str());
+	fileoffset size = file->GetSize();
+	char* image = new char[size];
+	file->Read(image, size);
+	file->Close();
+
+	ElfHeader* elf = (ElfHeader*)image;
 	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
 	{
-		delete[] loadPath;
-		if (type != PROGRAM)
-			delete[] img;
-		return INVALID_IMAGE;
-	}
-	if (elf->bitness != 1 || elf->endian != 1 || elf->ver_1 != 1 || ((elf->file_type == 2 && type != PROGRAM) || (elf->file_type == 3 && type != LIBRARY) || elf->file_type < 2 || elf->file_type > 3) || elf->machine != 3 || elf->ver_2 != 1)
-	{
-		delete[] loadPath;
-		if (type != PROGRAM)
-			delete[] img;
-		return INVALID_IMAGE;
+		delete[] image;
+		throw new InvalidFormatException();
 	}
 
-    for (int i = 0; i < elf->num_phs; i++)
+	if ((elf->bitness != 1) 										// 32-bit
+		|| (elf->endian != 1) 										// Little endian
+		|| (elf->ver_1 != 1)										// ELF version 1
+		|| (elf->file_type != 3)									// Library
+		|| (elf->machine != 3)										// i386
+		|| (elf->ver_2 != 1))										// ELF version 1
+	{
+		delete[] image;
+		throw new InvalidFormatException();
+	}
+
+	ElfInfo elfInfo;
+	elfInfo.name = name;
+	elfInfo.image = image;
+	elfInfo.type = ElfInfo::LIBRARY;
+	elfInfo.number = psNextElf++;
+	currentProcess->library.push_back(elfInfo);
+
+	ParseElf(&currentProcess->library.back(), flags);
+	delete[] image;
+}
+
+void Kernel::LoadExecutable(const std::string& name)
+{
+	DbgPrintf("Loading executable '%s'", name.c_str());
+
+	Process* currentProcess = GetCurrentProcess();
+	Object* file = Open(name.c_str());
+	fileoffset size = file->GetSize();
+	char* image = new char[size];
+	file->Read(image, size);
+	file->Close();
+
+	ElfHeader* elf = (ElfHeader*)image;
+	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
+	{
+		delete[] image;
+		throw new InvalidFormatException();
+	}
+
+	if ((elf->bitness != 1) 										// 32-bit
+		|| (elf->endian != 1) 										// Little endian
+		|| (elf->ver_1 != 1)										// ELF version 1
+		|| (elf->file_type != 2)									// Executable
+		|| (elf->machine != 3)										// i386
+		|| (elf->ver_2 != 1))										// ELF version 1
+	{
+		delete[] image;
+		throw new InvalidFormatException();
+	}
+
+	ElfInfo elfInfo;
+	elfInfo.name = name;
+	elfInfo.image = image;
+	elfInfo.type = ElfInfo::EXECUTABLE;
+	elfInfo.entry = elf->entry;
+	currentProcess->elfInfo = elfInfo;
+
+	ParseElf(&currentProcess->elfInfo);
+	delete[] image;
+}
+
+void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
+{
+	DbgPrintf("ParseElf called for '%s'", elfInfo->name.c_str())
+	char* img = elfInfo->image;
+	ElfHeader* elf = (ElfHeader*)img;
+	ElfDynamic* dyn;
+	unsigned& base = elfInfo->base;
+
+	if (!(flags & LOADER_IMMEDIATE_RESOLVE))
+	{
+		flags |= LOADER_DELAYED_RESOLVE;
+	}
+
+	//
+	// For each ELF segment...
+	//
+	for (int i = 0; i < elf->num_phs; i++)
     {
-        seg = (ElfSegment*)(img + elf->phtab_offset + elf->phtab_ent_size * i);
-        if (seg->type == 2)			// DYNAMIC
+        ElfSegment* seg = (ElfSegment*)(img + elf->phtab_offset + elf->phtab_ent_size * i);
+
+        //
+        // This is a DYNAMIC segment.
+        //
+        if (seg->type == 2)
 		{
-			offset = seg->offset;
+			unsigned offset = seg->offset;
 			while ((dyn = (ElfDynamic*)(img + offset)))
 			{
-				if (dyn->type == 0) // NULL
+				//
+				// NULL segment indicates end of segments.
+				//
+				if (dyn->type == 0)
+				{
 					break;
-				if (dyn->type == 1)	// NEEDED
-					libs.push_back(dyn->ptr);
-				if (dyn->type == 2) // PLTRELSZ
+				}
+
+				//
+				// NEEDED indicates the name of a library that should be loaded. Drivers can't load
+				// other libraries.
+				//
+				else if ((dyn->type == 1) && (elfInfo->type != ElfInfo::DRIVER))
+				{
+					LoadLibrary((char*)dyn->ptr);
+				}
+
+				//
+				// PLTRELSZ
+				//
+				else if (dyn->type == 2)
+				{
 					elfInfo->pltRelocationSize = (unsigned)dyn->ptr;
-				if (dyn->type == 3) // PLTGOT
+				}
+
+				//
+				// PLTGOT
+				//
+				else if (dyn->type == 3)
 				{
 					elfInfo->got = (unsigned*)(dyn->ptr + base);
-					if (!psCurrentProcess->elfInfo.resolve)
+
+					//
+					// If doing delayed symbol resolution, copy the user-mode resolution code into
+					// the process address space.
+					//
+					if (flags & LOADER_DELAYED_RESOLVE)
 					{
-						psCurrentProcess->elfInfo.resolve = AllocateVirtualUserMemory();
-						memcpy(psCurrentProcess->elfInfo.resolve, (void*)user_resolve_symbol, 4096);
+						if (!psCurrentProcess->elfInfo.resolve)
+						{
+							psCurrentProcess->elfInfo.resolve = AllocateUserVirtualMemory();
+							memcpy(psCurrentProcess->elfInfo.resolve, (void*)user_resolve_symbol, 4096);
+						}
+						*(elfInfo->got+1) = elfInfo->number;
+						*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo.resolve;
 					}
-					*(elfInfo->got+1) = elfInfo->number;
-					*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo.resolve;
 				}
-				if (dyn->type == 5)	// STRTAB
+
+				//
+				// STRTAB - contains all strings.
+				//
+				else if (dyn->type == 5)
+				{
 					elfInfo->string = (char*)dyn->ptr + base;
-				if (dyn->type == 6) // SYMTAB
+				}
+
+				//
+				// SYMTAB - contains symbol names.
+				//
+				else if (dyn->type == 6)
+				{
 					elfInfo->symbol = (char*)dyn->ptr + base;
-				if (dyn->type == 17) // REL
+				}
+
+				//
+				// REL
+				//
+				else if (dyn->type == 17)
+				{
 					elfInfo->relocation = (char*)dyn->ptr + base;
-				if (dyn->type == 18) // RELSZ
+				}
+
+				//
+				// RELSZ
+				//
+				else if (dyn->type == 18)
+				{
 					elfInfo->relocationSize = (unsigned)dyn->ptr;
-				if (dyn->type == 23) // JMPREL
+				}
+
+				//
+				// JMPREL
+				//
+				else if (dyn->type == 23)
+				{
 					elfInfo->jumpRelocation = (char*)dyn->ptr + base;
+				}
+
+				//
+				// Other types get ignored.
+				//
+				else
+				{
+					DbgPrintf("Unknown dynamic segment type: %u", dyn->type);
+				}
 				offset += 8;
 			}
 
-			while (!libs.empty())
+			if (elfInfo->relocation && (elfInfo->type == ElfInfo::DRIVER))
 			{
-				unsigned lib = libs.front();
-				libs.pop_front();
-				CopyString(loadPath, "/Boot Disk/Desktop/Libraries/", 1024);
-				ConcatenateString(loadPath, elfInfo->string + lib + 3, 1024);
-				loadPath[StringLength(loadPath)-3] = 0;
-				if (LoadLibrary(loadPath) != STATUS_OK)
+				ElfRelocation* rel;
+				ElfSymbol* sym;
+				ElfSymbol* kSym;
+				for (char* i = elfInfo->relocation; i < elfInfo->relocation + elfInfo->relocationSize; i += 8)
 				{
-					delete[] loadPath;
-					if (type != PROGRAM)
-						delete[] img;
-					return INVALID_IMAGE;
+					rel = (ElfRelocation*)i;
+					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
+					unsigned* gotEntry = (unsigned*)(rel->offset + base);
+					DbgPrintf("ElfRelocation info=0x%x, offset=0x%x", rel->info, rel->offset);
+					DbgPrintf("ElfSymbol: %s, sym.name=0x%x, sym.value=0x%x, sym.index=0x%x, sym.info=0x%x",
+												elfInfo->string + sym->name, sym->name, sym->value, sym->index, sym->info);
+					int type = rel->info & 0xFF;
+
+					if (sym->value && (sym->value < 0xc0000000))
+					{
+						sym->value += base;
+					}
+					else if (sym->name)
+					{
+						bool found = false;
+						for (unsigned char* i=psKernelSymtab; i<psKernelSymtab + psKernelSize; i += 16)
+						{
+							kSym = (ElfSymbol*)i;
+							if ((kSym->info >> 4 == 1) || (kSym->info >> 4 == 2))
+							{
+								if (!strcmp(elfInfo->string + sym->name, psKernelStrtab + kSym->name))
+								{
+									sym->value = kSym->value;
+									DbgPrintf("kSym->value 0x%X, name '%s'", kSym->value, elfInfo->string + sym->name);
+									found = true;
+									break;
+								}
+							}
+						}
+						if (!found)
+						{
+							DbgPrintf("Could not resolve symbol: %s, sym.name=0x%x, sym.value=0x%x, sym.index=0x%x, sym.info=0x%x",
+									elfInfo->string + sym->name, sym->name, sym->value, sym->index, sym->info);
+							throw new UnresolvedSymbolException();
+						}
+					}
+
+					switch (type)
+					{
+					case 1:		// R_386_32
+					case 6:		// R_386_GLOB_DAT
+						DbgPrintf("R_386_32 or R_386_GLOB_DAT *gotEntry=0x%x, sym->value 0x%X, rel->offset 0x%X, rel->info 0x%X", *gotEntry, sym->value, rel->offset, rel->info);
+						*gotEntry += sym->value;
+						break;
+					case 2:		// R_386_PC32
+						DbgPrintf("R_386_PC32 *gotEntry=0x%x, sym->value 0x%X, rel->offset 0x%X, rel->info 0x%X, gotEntry 0x%X", *gotEntry, sym->value, rel->offset, rel->info, gotEntry);
+						*gotEntry = *gotEntry + sym->value - (unsigned)gotEntry;
+						DbgPrintf("R_386_PC32 result: 0x%x", *gotEntry);
+						break;
+					case 8:		// R_386_RELATIVE
+						DbgPrintf("R_386_RELATIVE: *gotEntry=0x%x, gotEntry=0x%x", *gotEntry, gotEntry);
+						*gotEntry += base;
+						break;
+					default:
+						Panic("Unhandled relocation type while loading driver", type, rel->offset);
+					}
 				}
 			}
 
-			if (elfInfo->relocation && type == LIBRARY)
+			if (elfInfo->relocation && (elfInfo->type == ElfInfo::LIBRARY))
 			{
 				ElfRelocation *rel, *psRel;
 				ElfSymbol *sym, *psSym;
@@ -195,7 +362,48 @@ Status Kernel::LoadLibrary(const char* name, ExecutableType type)
 				}
 			}
 
-			if (elfInfo->jumpRelocation && type == LIBRARY)
+			if (elfInfo->jumpRelocation && (elfInfo->type == ElfInfo::DRIVER))
+			{
+				ElfRelocation* rel;
+				ElfSymbol* sym;
+				ElfSymbol* kSym;
+				for (char* i = elfInfo->jumpRelocation; i < elfInfo->jumpRelocation + elfInfo->pltRelocationSize; i += 8)
+				{
+					rel = (ElfRelocation*)i;
+					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
+					unsigned* gotEntry = (unsigned*)(rel->offset + base);
+					if (sym->value)
+					{
+						*gotEntry = sym->value + base;
+						DbgPrintf("JMPREL sym->value 0x%X, rel->offset 0x%X", sym->value, rel->offset);
+					}
+					else
+					{
+						bool found = false;
+						for (unsigned char* i=psKernelSymtab; i<psKernelSymtab + psKernelSize; i += 16)
+						{
+							kSym = (ElfSymbol*)i;
+							if ((kSym->info >> 4 == 1) || (kSym->info >> 4 == 2))
+							{
+								if (CompareString(elfInfo->string + sym->name, psKernelStrtab + kSym->name))
+								{
+									*gotEntry = kSym->value;
+									DbgPrintf("kSym->value 0x%X, name '%s'", kSym->value, elfInfo->string + sym->name);
+									found = true;
+									break;
+								}
+							}
+						}
+						if (!found)
+						{
+							DbgPrintf("Could not resolve symbol: %s", elfInfo->string + sym->name);
+							throw new UnresolvedSymbolException();
+						}
+					}
+				}
+			}
+
+			if (elfInfo->jumpRelocation && (elfInfo->type == ElfInfo::LIBRARY))
 			{
 				ElfRelocation* rel;
 				ElfSymbol* sym;
@@ -208,54 +416,51 @@ Status Kernel::LoadLibrary(const char* name, ExecutableType type)
 				}
 			}
 		}
-		else if(seg->type == 1)		// LOAD
+
+        //
+        // LOAD segment.
+        //
+		else if(seg->type == 1)
 		{
-			if (type == PROGRAM)
+			//
+			// Copy into memory at the base address specified by the executable.
+			//
+			if (elfInfo->type == ElfInfo::EXECUTABLE)
 			{
-				load = AllocateVirtualUserMemory(seg->mem_size, NONE, (void*)seg->virt_adr);
-				if (!load)
-				{
-					delete[] loadPath;
-					if (type != PROGRAM)
-						delete[] img;
-					return INVALID_IMAGE;
-				}
+				AllocateUserVirtualMemory(seg->mem_size, NONE, (void*)seg->virt_adr);
 				memcpy((void*)seg->virt_adr, (img + seg->offset), seg->disk_size);
+			}
+			else if (elfInfo->type == ElfInfo::DRIVER)
+			{
+				if (base)
+				{
+					DbgPrintf("Allocating segment of size 0x%x at address 0x%x", seg->mem_size, seg->virt_adr + base);
+					AllocateKernelVirtualMemory(seg->mem_size,
+												READ | WRITE | EXECUTE,
+												ALLOCATE_GLOBAL_CACHE,
+												reinterpret_cast<void*>(seg->virt_adr + base));
+				}
+				else
+				{
+					DbgPrintf("Allocating segment of size 0x%x", seg->mem_size);
+					base = (unsigned)AllocateKernelVirtualMemory(seg->mem_size, READ | WRITE | EXECUTE, ALLOCATE_GLOBAL_CACHE);
+				}
+				memcpy((void*)(base + seg->virt_adr), (img + seg->offset), seg->disk_size);
 			}
 			else
 			{
 				if (base)
 				{
-					if (!AllocateVirtualUserMemory(seg->mem_size, NONE, (void*)(seg->virt_adr + base)))
-					{
-						delete[] loadPath;
-						if (type != PROGRAM)
-							delete[] img;
-						return INVALID_IMAGE;
-					}
+					AllocateUserVirtualMemory(seg->mem_size, NONE, (void*)(seg->virt_adr + base));
 				}
 				else
 				{
-					base = (unsigned)AllocateVirtualUserMemory(seg->mem_size);
-					if (!base)
-					{
-						delete[] loadPath;
-						if (type != PROGRAM)
-							delete[] img;
-						return INVALID_IMAGE;
-					}
+					base = (unsigned)AllocateUserVirtualMemory(seg->mem_size);
 				}
 				memcpy((void*)(base + seg->virt_adr), (img + seg->offset), seg->disk_size);
 			}
 		}
 	}
-
-	elfInfo->base = base;
-	delete[] loadPath;
-	if (type != PROGRAM)
-		delete[] img;
-	DbgPrintf("Successfully loaded '%s'", name);
-	return STATUS_OK;
 }
 
 void* Kernel::ResolveSymbolByName(char* name)

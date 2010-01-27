@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2009 Andrew Harper
-* 
+*
 * Kernel constants
 * Desktop Core Component
 ****************************************/
@@ -54,7 +54,7 @@ namespace Desktop
 		WAIT_TIMED_OUT = -1,
 		NO_WAITS = -2
 	};
-	
+
 	enum MemoryFlags
 	{
 		NONE = 0,
@@ -63,7 +63,7 @@ namespace Desktop
 		IMMEDIATE_ALLOCATION = 16,
 		COPY_ON_WRITE = 128
 	};
-	
+
 	enum AttributeType
 	{
 		ATTR_NOT_FOUND = 0,
@@ -75,7 +75,6 @@ namespace Desktop
 
 	enum OpenFlags
 	{
-		DONT_OPEN = 1,
 		NOT_PERSISTENT = 2,
 		DIRECTORY = 4,
 		WAIT = 8,
@@ -92,7 +91,7 @@ namespace Desktop
 		THREAD_TERMINATE = 5,
 		PS_GET_CURRENT_THREAD = 6,
 		DEVICE_CONTROL = 7,
-		OB_CREATE = 8,
+		CREATE_PROCESS = 8,
 		OBJECT_READ = 9,
 		OB_GET_CURRENT_DIRECTORY = 10,
 		OB_CHANGE_DIRECTORY = 11,
@@ -149,7 +148,18 @@ namespace Desktop
 		MM_FREE_VIRTUAL_MEMORY = 62,
 		OBJECT_DELETE = 63,
 		FILE_SEEK = 64,
-		PS_SET_ERROR = 65
+		PS_SET_ERROR = 65,
+		CREATE_DRIVER = 66,
+		CREATE_OBJECT = 67,
+		CREATE_THREAD = 68,
+		CREATE_SEMAPHORE = 69
+	};
+	
+	enum CreateObjectMode
+	{
+		OPEN_ONLY = 1,
+		CREATE_ONLY = 2,
+		OPEN_OR_CREATE = 3
 	};
 
 	enum AttachPosition
@@ -206,13 +216,13 @@ namespace Desktop
 		CONSOLE_WRITE_CHARACTER = 5,
 		CONSOLE_HANDLE_CONTROL_CHARACTERS = 6
 	};
-	
+
 	enum FileModes
 	{
 		FILE_READ = 1,
 		FILE_WRITE = 2
 	};
-	
+
 	enum FileFlags
 	{
 		FILE_CREATE_ONLY = 1,
@@ -241,7 +251,7 @@ namespace Desktop
 		VIDEO_FILL_SCREEN = 3,
 		VIDEO_GET_FRAMEBUFFER_ADDRESS = 4
 	};
-	
+
 	enum SeekFlags
 	{
 		SEEK_CURRENT = 1,

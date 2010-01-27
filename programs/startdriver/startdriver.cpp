@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * Load driver
 * Desktop Core Application
 ****************************************/
@@ -14,7 +14,7 @@ int main(int argc, char* argv[])
 {
 	Object* c = Open("/System/Devices/Console");
 	char buf[256];
-	
+
 	if (argc < 2)
 	{
 		c->Write("Usage: startdriver filename\n");
@@ -24,9 +24,8 @@ int main(int argc, char* argv[])
 	{
 		for (int i=1; i<argc; i++)
 		{
-			Driver* driver = new Driver(argv[i]);
-			driver->GetName(buf);
-			driver->Close();
+			Driver driver = CreateDriver(argv[i]);
+			driver.GetName(buf);
 			c->Write(buf);
 			c->Write(" loaded\n");
 		}

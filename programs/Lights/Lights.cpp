@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
-* 
+*
 * Commandline Shell
 * Desktop Core Application
 ****************************************/
@@ -17,7 +17,7 @@ void WigWag();
 
 int main(int argc, char* argv[])
 {
-	Thread *l = 0, *nl = 0, *sl = 0;
+	Thread l, nl, sl;
 	if (argc == 3)
 	{
 
@@ -25,13 +25,13 @@ int main(int argc, char* argv[])
 		c->Control(CONSOLE_CLEAR_SCREEN);
 		c->Control(CONSOLE_SET_BACKGROUND_COLOR, Grey);
 		c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"                    ", 30, 18);
-		l = new Thread(&WigWag);
-		nl = new Thread(&FastLights);
-		sl = new Thread(&SlowLights);
+		l = CreateThread(&WigWag);
+		nl = CreateThread(&FastLights);
+		sl = CreateThread(&SlowLights);
 	}
 	else if (argc == 2)
 	{
-		l = new Thread(&Lights);
+		l = CreateThread(&Lights);
 	}
 	else
 	{
@@ -41,22 +41,22 @@ int main(int argc, char* argv[])
 	k->Control(KEYBOARD_GET_CHARACTER);
 	if (argc == 1)
 	{
-		l->Terminate();
-		nl->Terminate();
-		sl->Terminate();
+		l.Terminate();
+		nl.Terminate();
+		sl.Terminate();
 	}
 	else
-		l->Terminate();
+		l.Terminate();
 }
 
 void FastLights()
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
 	Device* k = (Device*)Open("/System/Devices/Keyboard");
-	Device* port = (Device*)Open("/System/Devices/Parallel Port", DONT_OPEN);
+	Device* port = (Device*)Open("/System/Devices/Parallel Port");
 	if (!port)
 	{
-		new Driver("/Boot Disk/Desktop/Drivers/ParallelPort", DONT_OPEN);
+		CreateDriver("/Boot Disk/Desktop/Drivers/ParallelPort");
 		port = (Device*)Open("/System/Devices/Parallel Port");
 	}
 	bool left = true, alt = false;
@@ -174,7 +174,7 @@ void Lights()
 	Device* port = (Device*)Open("/System/Devices/Parallel Port");
 	if (!port)
 	{
-		new Driver("/Boot Disk/Desktop/Drivers/ParallelPort");
+		CreateDriver("/Boot Disk/Desktop/Drivers/ParallelPort");
 		port = (Device*)Open("/System/Devices/Parallel Port");
 	}
 	bool left = true, alt = false;

@@ -13,7 +13,12 @@ using namespace Kernel;
 
 void *mmap(void *addr, size_t len, int prot, int flags, int fildes, off_t off)
 {
-	return AllocateVirtualKernelMemory(len, 0, addr);
+	if (len)
+	{
+		return AllocateKernelVirtualMemory(len, READ | WRITE | EXECUTE, ALLOCATE_LARGE_PAGES, addr);
+	}
+
+	return 0;
 }
 
 int munmap(void *addr, size_t len)

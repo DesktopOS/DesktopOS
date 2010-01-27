@@ -3,12 +3,13 @@
 * Version 1.0 Alpha
 * Copyright (C) 2003-2009 Andrew Harper
 *
-* Physical memory routines
+* Physical memory allocation/deallocation
 * Desktop Core Component
 ****************************************/
 
 #include <debug.h>
 #include <exceptions.h>
+#include <kernel.h>
 #include <memory.h>
 #include <runtime.h>
 using namespace Kernel;
@@ -32,6 +33,7 @@ void* Kernel::AllocateLowMemory(int size)
  */
 void Kernel::MiInitializeFreePages()
 {
+	DbgPrintf("Initializing free page list");
 	for (int i=0; i<32; i++)			// First 4 megabytes of memory are used/reserved
 		mmPhysicalPage[i] = 0xFFFFFFFF;
 	for (int i=32; i<32768; i++)		// Remaining memory is free
@@ -40,231 +42,212 @@ void Kernel::MiInitializeFreePages()
 	mmFreePhysicalMemory = (mmPhysicalMemory - 4) * 0x100000;
 }
 
-
+///
+/// \brief Allocate a chunk of physical memory, properly aligned.
+/// \param size - amount of memory to allocate.
+/// \return base address of the allocated memory.
+/// \throw OutOfMemoryException if there are no properly aligned blocks of
+///		   sufficient length to fulfill the request.
+///
 void* Kernel::AllocatePhysicalMemory(unsigned size)
 {
-	unsigned tester;
-	if (size <= 0x1000)
-		size = Align(size, 0x1000);
-	else if (size <= 0x2000)
-		size = Align(size, 0x2000);
-	else if (size <= 0x4000)
-		size = Align(size, 0x4000);
-	else if (size <= 0x8000)
-		size = Align(size, 0x8000);
-	else if (size <= 0x10000)
-		size = Align(size, 0x10000);
-	else
-		size = Align(size, 0x20000);
-	mmFreePhysicalMemory -= size;
-
-	if (size <= 131072)
+	size = AlignToBoundaryUp(size);
+	if (!size)
 	{
-		for (unsigned i = 0; i < mmPhysicalMemory * 8; i++)
-		{
-			if (mmPhysicalPage[i] != 0xFFFFFFFF)
-			{
-				if (size > 65536)
-				{
-					if (mmPhysicalPage[i] == 0)
-					{
-						mmPhysicalPage[i] = 0xFFFFFFFF;
-						return (void*)(i * 131072);
-					}
-				}
-				else if (size > 32768)
-				{
-					if ((mmPhysicalPage[i] & 0xFFFF) == 0)
-					{
-						mmPhysicalPage[i] |= 0xFFFF;
-						return (void*)(i * 131072);
-					}
-					if ((mmPhysicalPage[i] & 0xFFFF0000) == 0)
-					{
-						mmPhysicalPage[i] |= 0xFFFF0000;
-						return (void*)(i * 131072 + 65536);
-					}
-				}
-				else if (size > 16384)
-				{
-					tester = 0xFF;
-					for (int n=0; n<4; n++)
-					{
-						if ((mmPhysicalPage[i] & tester) == 0)
-						{
-							mmPhysicalPage[i] |= tester;
-							return (void*)(i * 131072 + n * 32768);
-						}
-						tester <<= 8;
-					}
-				}
-				else if (size > 8192)
-				{
-					tester = 0xF;
-					for (int n=0; n<8; n++)
-					{
-						if ((mmPhysicalPage[i] & tester) == 0)
-						{
-							mmPhysicalPage[i] |= tester;
-							return (void*)(i * 131072 + n * 16384);
-						}
-						tester <<= 4;
-					}
-				}
-				else if (size > 4096)
-				{
-					tester = 3;
-					for (int n=0; n<16; n++)
-					{
-						if ((mmPhysicalPage[i] & tester) == 0)
-						{
-							mmPhysicalPage[i] |= tester;
-							return (void*)(i * 131072 + n * 8192);
-						}
-						tester <<= 2;
-					}
-				}
-				else
-				{
-					tester = 1;
-					for (int n=0; n<32; n++)
-					{
-						if ((mmPhysicalPage[i] & tester) == 0)
-						{
-							mmPhysicalPage[i] |= tester;
-							return (void*)(i * 131072 + n * 4096);
-						}
-						tester <<= 1;
-					}
-				}
-			}
-		}
+		throw InvalidParameterException();
 	}
-	else
+
+	//
+	// Disable interrupts throughout, so that there is no chance of the same
+	// address being given out twice.
+	//
+	DisabledInterruptsRegion dir;
+
+	//
+	// Easy check that lets us avoid checking the memory bitmap if we know there is
+	// not enough free memory.
+	//
+	if (mmFreePhysicalMemory < size)
 	{
-		for (unsigned i = 0; i < mmPhysicalMemory * 8; i+=size/131072)
-		{
-			if (mmPhysicalPage[i] == 0)
-			{
-				unsigned start = i;
-				for (; i < start + size / 131072; i++)
-				{
-					if (mmPhysicalPage[i] != 0)
-						break;
-				}
-				if (i != start)
-				{
-					for (i = start; i < start + size / 131072; i++)
-					{
-						mmPhysicalPage[i] |= 0xFFFFFFFF;
-					}
-					return (void*)(start * 131072);
-				}
-			}
-		}
+		throw OutOfMemoryException();
 	}
-	mmFreePhysicalMemory += size;
-	throw OutOfMemoryException();
-}
 
-int Kernel::FreePhysicalMemory(void* address, unsigned size)
-{
-	unsigned addr = (unsigned)address;
-	if (size <= 0x1000)
-		size = Align(size, 0x1000);
-	else if (size <= 0x2000)
-		size = Align(size, 0x2000);
-	else if (size <= 0x4000)
-		size = Align(size, 0x4000);
-	else if (size <= 0x8000)
-		size = Align(size, 0x8000);
-	else if (size <= 0x10000)
-		size = Align(size, 0x10000);
-	else
-		size = Align(size, 0x20000);
-	unsigned tester, align;
-	unsigned i = addr/131072;
-	mmFreePhysicalMemory += size;
+	//
+	// For sizes larger than 128 KB, we want to skip the appropriate number of
+	// sections to maintain alignment, up to a 4 MB alignment limit.
+	//
+	unsigned skip = (size - 1) / 0x20000;
+	skip = MAX(skip, 0x1F);
 
-	if (size <= 131072)
+	//
+	// Determine the number of sections that each array location will need to be
+	// split into for searching.
+	//
+	unsigned sections = size % 0x20000;
+	if (sections == 0)
 	{
-		align = 0;
-		if (size % 131072 == 0)
+		sections = 0x20000;
+	}
+	sections = 0x20000 / sections;
+
+	//
+	// Skip the first 4 MB, because they are always reserved. Only search into the
+	// upper bound of physical memory. Skip the appropriate number of pages
+	// in-between for alignment.
+	//
+	for (unsigned i = 32; i < (mmPhysicalMemory * 0x100000 / 0x20000); i += skip + 1)
+	{
+		// Skip fully allocated 128 KB blocks.
+		if (mmPhysicalPage[i] == 0xFFFFFFFF)
 		{
-			mmPhysicalPage[i] = 0;
+			continue;
 		}
-		else if (size % 65536 == 0)
+
+		// If sections > 1, we are searching within subsets of the array location.
+		if (sections > 1)
 		{
-			tester = 0xFFFF;
-			for (int n=0; n<2; n++, align += 0x10000)
+			//
+			// Create an initial mask to check, which covers 1/sections portion of
+			// the array location.
+			//
+			unsigned mask = 1;
+			switch (sections)
 			{
-				if ((addr % 0x20000) == align)
-				{
-					mmPhysicalPage[i] ^= tester;
-					return 0;
-				}
-				tester <<= 16;
+			case 16:
+				mask = 3;
+				break;
+			case 8:
+				mask = 0xF;
+				break;
+			case 4:
+				mask = 0xFF;
+				break;
+			case 2:
+				mask = 0xFFFF;
+				break;
 			}
-		}
-		else if (size % 32768 == 0)
-		{
-			tester = 0xFF;
-			for (int n=0; n<4; n++, align += 0x8000)
+
+			//
+			// Search through the subsections and apply the current mask. If the memory
+			// is free, then allocate it. Otherwise, shift the mask and continue looking.
+			//
+			for (unsigned n = 0; n < sections; n += 32 / sections)
 			{
-				if ((addr % 0x20000) == align)
+				if ((mmPhysicalPage[i] & mask) == 0)
 				{
-					mmPhysicalPage[i] ^= tester;
-					return 0;
+					mmPhysicalPage[i] |= mask;
+					mmFreePhysicalMemory -= size;
+					return reinterpret_cast<void*>(i * 0x20000 + n * 0x1000);
 				}
-				tester <<= 8;
-			}
-		}
-		else if (size % 16384 == 0)
-		{
-			tester = 0xF;
-			for (int n=0; n<8; n++, align += 0x4000)
-			{
-				if ((addr % 0x20000) == align)
-				{
-					mmPhysicalPage[i] ^= tester;
-					return 0;
-				}
-				tester <<= 4;
-			}
-		}
-		else if (size % 8192 == 0)
-		{
-			tester = 3;
-			for (int n=0; n<16; n++, align += 0x2000)
-			{
-				if ((addr % 0x20000) == align)
-				{
-					mmPhysicalPage[i] ^= tester;
-					return 0;
-				}
-				tester <<= 2;
+
+				mask <<= 32 / sections;
 			}
 		}
 		else
 		{
-			tester = 1;
-			for (int n=0; n<32; n++, align += 0x1000)
+			// Search ahead the correct number of blocks to see if all are free.
+			for (unsigned n = i; n < (i + size / 0x20000); n++)
 			{
-				if ((addr % 0x20000) == align)
+				//
+				// We've extended beyond the amount of physical memory in the
+				// system, so abort.
+				//
+				if (n >= (mmPhysicalMemory * 0x100000 / 0x20000))
 				{
-					mmPhysicalPage[i] ^= tester;
-					return 0;
+					throw OutOfMemoryException();
 				}
-				tester <<= 1;
+
+				// One of the blocks is taken, so try the main loop again.
+				if (mmPhysicalPage[n] != 0)
+				{
+					goto tryAgain;
+				}
+			}
+
+			// Mark the blocks as taken, and return the memory address.
+			for (unsigned n = i; n < (i + size / 0x20000); n++)
+			{
+				mmPhysicalPage[n] = 0xFFFFFFFF;
+			}
+
+			mmFreePhysicalMemory -= size;
+			return reinterpret_cast<void*>(i * 0x20000);
+		}
+tryAgain:;
+	}
+
+	//
+	// The loop is complete, and there were no blocks large enough to satisfy the
+	// request.
+	//
+	throw OutOfMemoryException();
+}
+
+///
+/// \brief Free a block of physical memory.
+/// \param address - start address of the memory to be freed.
+/// \param size - amount of memory to free.
+///
+void Kernel::FreePhysicalMemory(void* address, unsigned size)
+{
+	// Get the memory addresses aligned to the proper boundaries.
+	unsigned addr = AlignToBoundaryUp(reinterpret_cast<unsigned>(address), 0x1000, 0x1000);
+	size = AlignToBoundaryDown(size - (reinterpret_cast<unsigned>(address) - addr),
+				0x1000,
+				0x1000);
+	if (size == 0)
+	{
+		return;
+	}
+
+	// Prepare for searching the physical memory bitmap, with interrupts disabled.
+	unsigned start = addr;
+	bool upperBoundBelowLimit = false;
+	DisabledInterruptsRegion dir;
+
+	// Make sure each 128 KB element that needs to be included is checked.
+	for (unsigned i = addr / 0x20000; i <= (addr + size) / 0x20000; i++)
+	{
+		//
+		// Set the boolean to true if we will not be reaching the end of this
+		// particular element.
+		//
+		if (((start % 0x20000) + size) < 0x20000)
+		{
+			upperBoundBelowLimit = true;
+		}
+
+		//
+		// If the start is beyond the beginning of the element, and the end is
+		// before the end of the element, then take each of the bits, and clear
+		// them from the element.
+		//
+		if ((start % 0x20000) && upperBoundBelowLimit)
+		{
+			for (unsigned n = (start % 0x20000) / 0x1000; n <= ((start + size) % 0x20000) / 0x1000; n++)
+			{
+				mmPhysicalPage[i] &= ~(1 << n);
 			}
 		}
-	}
-	else
-	{
-		for (unsigned i = addr/131072; i < (addr + size)/131072; i++)
+		// If start is beyond beginning, but end actually reaches the end...
+		else if (start % 0x20000)
+		{
+			mmPhysicalPage[i] &= (1 << (start % 0x20000)) - 1;
+		}
+		// The opposite case.
+		else if (upperBoundBelowLimit)
+		{
+			mmPhysicalPage[i] &= 0xFFFFFFFF << ((addr + size) % 0x20000);
+		}
+		// Finally, an easy one: an element that we want to totally clear.
+		else
 		{
 			mmPhysicalPage[i] = 0;
 		}
+
+		// Increase start, making sure it goes to the next 0x20000 boundary.
+		start += 0x20000 - (start % 0x20000);
 	}
-	return -1;
+
+	mmFreePhysicalMemory += size;
 }

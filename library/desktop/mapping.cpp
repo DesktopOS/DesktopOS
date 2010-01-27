@@ -19,16 +19,9 @@ Mapping::Mapping(unsigned handle)
 	type = MAPPING;
 }
 
-Mapping::Mapping(const char* name, Object* file, unsigned size, Flags flags)
+Mapping::Mapping(const Mapping& rhs)
+: Object(rhs)
 {
-	type = MAPPING;
-	param[0] = MAPPING;
-	param[1] = (unsigned)name;
-	param[2] = (unsigned)file;
-	param[3] = size;
-	param[4] = flags;
-	SYSCALL(OB_CREATE);
-	handle = retval;
 }
 
 void* Mapping::Map(void* base, Process* process)

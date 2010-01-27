@@ -111,9 +111,6 @@ Process::Process(const char* path, int flags, const char** args, Priority priori
 		parentProcess = GetCurrentProcess();
 		CopyString(currentDir, parentProcess->currentDir, 1024);
 		file->GetName(processName);
-		imageContent = new char[file->GetSize()];
-		file->Read(imageContent, file->GetSize());
-		ElfHeader* elf = (ElfHeader*)imageContent;
 
 		unsigned pd = (unsigned)memalign(0x1000, 0x1000);
 		pageDirectory = (unsigned*)pd;
@@ -127,7 +124,7 @@ Process::Process(const char* path, int flags, const char** args, Priority priori
 		handles[1] = new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 1);
 		handles[2] = new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 2);
 
-		CreateThread(elf->entry, DONT_OPEN, this);
+		CreateThread(0, DONT_OPEN, this);
 	}
 
 	if (GetError() != STATUS_OK)
@@ -189,8 +186,7 @@ bool Process::IsSystem()
 
 void Process::SetPriority(Priority priority)
 {
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
+	DisabledInterruptsRegion dir;
 	unsigned oldPri = this->priority;
 	threads->Reset();
 	Thread* t;
@@ -205,13 +201,11 @@ void Process::SetPriority(Priority priority)
 		}
 	}
 	this->priority = priority;
-	SetInterruptStatus(intr);
 }
 
 Status Process::Terminate()
 {
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
+	DisabledInterruptsRegion dir;
 	threads->Reset();
 	Thread* t;
 	ObRemoveThreadWaitForObject(this);
@@ -237,7 +231,6 @@ Status Process::Terminate()
 	{
 		Close();
 	}
-	SetInterruptStatus(intr);
 	return STATUS_OK;
 }
 

@@ -19,15 +19,9 @@ Timer::Timer(unsigned handle)
 	type = TIMER;
 }
 
-Timer::Timer(const char* name, unsigned time, bool wait)
+Timer::Timer(const Timer& rhs)
+: Object(rhs)
 {
-	type = TIMER;
-	param[0] = TIMER;
-	param[1] = (unsigned)name;
-	param[2] = time;
-	param[3] = wait;
-	SYSCALL(OB_CREATE);
-	handle = retval;
 }
 
 unsigned Timer::GetTimeRemaining()

@@ -74,12 +74,12 @@ void* Mapping::Map(void* base, Process* process)
 		process = GetCurrentProcess();
 	if (this->base)
 	{
-		void* newbase = AllocateVirtualUserMemory(size, flags | SHARED, base, this, process);
+		void* newbase = AllocateUserVirtualMemory(size, flags | SHARED, base, this, process);
 		return newbase;
 	}
 	else
 	{
-		this->base = AllocateVirtualUserMemory(size, flags | IMMEDIATE_ALLOCATION, base, 0, process);
+		this->base = AllocateUserVirtualMemory(size, flags | IMMEDIATE_ALLOCATION, base, 0, process);
 		if (this->base)
 		{
 			originalProcess = process;

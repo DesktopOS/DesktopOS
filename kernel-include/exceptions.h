@@ -29,6 +29,13 @@ namespace Kernel
 		virtual ~IncorrectTypeException() throw();
 	};
 
+	class InvalidFormatException : public std::exception
+	{
+	public:
+		InvalidFormatException() {}
+		virtual ~InvalidFormatException() throw();
+	};
+
 	class InvalidParameterException : public std::exception
 	{
 	public:
@@ -55,6 +62,13 @@ namespace Kernel
 	public:
 		OutOfMemoryException() {}
 		virtual ~OutOfMemoryException() throw();
+	};
+
+	class UnresolvedSymbolException : public std::exception
+	{
+	public:
+		UnresolvedSymbolException() {}
+		virtual ~UnresolvedSymbolException() throw ();
 	};
 }
 

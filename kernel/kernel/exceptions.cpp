@@ -9,6 +9,10 @@ IncorrectTypeException::~IncorrectTypeException() throw ()
 {
 }
 
+InvalidFormatException::~InvalidFormatException() throw()
+{
+}
+
 InvalidParameterException::~InvalidParameterException() throw()
 {
 }
@@ -22,5 +26,9 @@ NotFoundException::~NotFoundException() throw()
 }
 
 OutOfMemoryException::~OutOfMemoryException() throw ()
+{
+}
+
+UnresolvedSymbolException::~UnresolvedSymbolException() throw ()
 {
 }

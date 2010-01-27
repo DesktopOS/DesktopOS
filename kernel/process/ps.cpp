@@ -9,6 +9,7 @@
 
 #include <exceptions.h>
 #include <io.h>
+#include <kernel.h>
 #include <memory.h>
 #include <object.h>
 #include <process.h>
@@ -22,22 +23,35 @@ Process* psSystemProcess;
 
 void Kernel::CrashProcess(Process* ps, const char* message, unsigned param)
 {
+	unsigned* esp;
+	__asm__ __volatile__ ("mov %%esp, %0": "=r"(esp));
+	char buf[32];
 	Device* console = (Device*)Open("/System/Devices/Console");
+	
 	console->Control(CONSOLE_SET_COLOR, BrightWhite);
 	console->Control(CONSOLE_SET_BACKGROUND_COLOR, Red);
 	console->Write("\n****************************************\n");
 	console->Write("**  Exception in process ");
 	console->Write(ps->processName);
-	console->Write("\n**  ----------------------------------\n** ");
+	console->Write("\n");
 	console->Write(message);
+	
 	if (param)
 	{
-		char buf[32];
 		ToString(param, buf, 16);
 		console->Write(" (");
 		console->Write(buf);
 		console->Write(")");
 	}
+	
+	console->Write("\n\nStack backtrace:\n-----------------");
+	for (int i=0; i<16; i++)
+	{
+		ToString(esp[i], buf, 16, 8);
+		console->Write("\n ");
+		console->Write(buf);
+	}
+	
 	console->Write("\n****************************************\n\n\n");
 	console->Control(CONSOLE_SET_COLOR, White);
 	console->Control(CONSOLE_SET_BACKGROUND_COLOR, Black);
@@ -131,7 +145,7 @@ int Kernel::GetArguments(unsigned handle, char* args[])
 		char** arg = 0;
 		int num = p->GetArguments(arg);
 		arg = p->args;
-		char* buf = (char*)AllocateVirtualUserMemory();
+		char* buf = (char*)AllocateUserVirtualMemory();
 
 		int x = 0;
 		int i = 0;

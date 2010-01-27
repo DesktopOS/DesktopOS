@@ -19,15 +19,9 @@ Event::Event(unsigned handle)
 	type = EVENT;
 }
 
-Event::Event(const char* name, bool wait, bool status)
+Event::Event(const Event& rhs)
+: Object(rhs)
 {
-	type = EVENT;
-	param[0] = EVENT;
-	param[1] = (unsigned)name;
-	param[2] = wait;
-	param[3] = status;
-	SYSCALL(OB_CREATE);
-	handle = retval;
 }
 
 bool Event::GetStatus()

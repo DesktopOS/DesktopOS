@@ -41,7 +41,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	con->Write("DONE\n");
 
 	con->Write("Virtual memory test... ");
-	for (int a=0; a < 20; a++)
+	/*for (int a=0; a < 20; a++)
 	{
 		//Allocate physical memory
 		int n=0;
@@ -62,7 +62,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 			//Debug("Free", (unsigned)array[x], i);
 			i += 0x400000;
 		}
-	}
+	}*/
 	con->Write("DONE\n");
 
 	con->Write("Malloc test... ");

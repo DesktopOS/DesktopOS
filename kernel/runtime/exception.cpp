@@ -12,6 +12,10 @@ Status Kernel::ExceptionToStatus(std::exception* e)
 	{
 		return STATUS_INCORRECT_TYPE;
 	}
+	if (dynamic_cast<InvalidFormatException*>(e))
+	{
+		return STATUS_INVALID_FORMAT;
+	}
 	if (dynamic_cast<InvalidParameterException*>(e))
 	{
 		return STATUS_INVALID_PARAMETER;
@@ -27,6 +31,10 @@ Status Kernel::ExceptionToStatus(std::exception* e)
 	if (dynamic_cast<OutOfMemoryException*>(e))
 	{
 		return STATUS_OUT_OF_MEMORY;
+	}
+	if (dynamic_cast<UnresolvedSymbolException*>(e))
+	{
+		return STATUS_UNRESOLVED_SYMBOL;
 	}
 	return STATUS_UNKNOWN;
 }

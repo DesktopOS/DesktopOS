@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2009 Andrew Harper
-* 
+*
 * Driver object
 * Desktop Core Library
 ****************************************/
@@ -13,12 +13,23 @@ using namespace Desktop;
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Driver::Driver(const char* name, int flags)
+Driver::Driver(unsigned handle)
+: Object(handle)
 {
 	type = DRIVER;
-	param[0] = DRIVER;
-	param[1] = (unsigned)name;
-	param[2] = flags;
-	SYSCALL(OB_CREATE);
-	handle = retval;
+}
+
+Driver::Driver(const Driver& rhs)
+: Object(rhs)
+{
+}
+
+Driver Desktop::CreateDriver(const std::string& name, int flags)
+{
+	unsigned handle;
+	param[0] = reinterpret_cast<unsigned>(name.c_str());
+	param[1] = flags;
+	param[2] = reinterpret_cast<unsigned>(&handle);
+	SYSCALL(CREATE_DRIVER);
+	return Driver(handle);
 }

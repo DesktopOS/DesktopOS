@@ -2,13 +2,15 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2009 Andrew Harper
-* 
+*
 * ELF Structures
 * Desktop Core Component
 ****************************************/
 
 #ifndef _ELF_H_KERNEL
 #define _ELF_H_KERNEL
+
+#include <string>
 
 namespace Kernel
 {
@@ -39,13 +41,13 @@ namespace Kernel
 		unsigned short num_shs;
 		unsigned short shstrtab_index;
 	};
-	
+
 	struct ElfRelocation
 	{
 		unsigned offset;
 		unsigned info;
 	};
-	
+
 	struct ElfSection
 	{
 		unsigned name;
@@ -59,7 +61,7 @@ namespace Kernel
 		unsigned addralign;
 		unsigned entsize;
 	};
-	
+
 	struct ElfSegment
 	{
 		unsigned type;
@@ -71,7 +73,7 @@ namespace Kernel
 		unsigned flags;
 		unsigned align;
 	};
-	
+
 	struct ElfSymbol
 	{
 		unsigned name;
@@ -86,15 +88,23 @@ namespace Kernel
 	{
 	public:
 		ElfInfo();
-		ElfInfo(unsigned num);
-		bool operator==(const char* rhs);
+		bool operator==(const std::string& rhs);
 		bool operator==(const ElfInfo& rei);
 		bool operator== (unsigned rhs);
 
+		enum Type
+		{
+			EXECUTABLE = 0,
+			LIBRARY = 1,
+			DRIVER = 2
+		};
+
 		unsigned base;
+		void (*entry)();
 		unsigned* got;
+		char* image;
 		char* jumpRelocation;
-		char* name;
+		std::string name;
 		unsigned number;
 		unsigned pltRelocationSize;
 		char* relocation;
@@ -102,7 +112,11 @@ namespace Kernel
 		void* resolve;
 		char* string;
 		char* symbol;
+		Type type;
 	};
+
+	void LoadExecutable(const std::string& name);
+	void ParseElf(ElfInfo* elfInfo, int flags=0);
 }
 
 #endif

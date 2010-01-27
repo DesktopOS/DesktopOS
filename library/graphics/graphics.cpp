@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2009 Andrew Harper
-* 
+*
 * System call
 * Desktop Core Library
 ****************************************/
@@ -37,7 +37,7 @@ Status Desktop::SetGraphicsMode(int w, int h)
 	fbdev = (Device*)Open("/System/Devices/Framebuffer");
 	if (!fbdev)
 	{
-		new Driver("/Boot Disk/Desktop/Drivers/VMWareGraphics", DONT_OPEN);
+		CreateDriver("/Boot Disk/Desktop/Drivers/VMWareGraphics");
 		fbdev = (Device*)Open("/System/Devices/Framebuffer");
 		if (!fbdev)
 			return DEVICE_ERROR;
@@ -47,5 +47,5 @@ Status Desktop::SetGraphicsMode(int w, int h)
 	fb = (unsigned*)fbdev->Control(VIDEO_GET_FRAMEBUFFER_ADDRESS);
 	width = w;
 	height = h;
-	return fbdev->Control(VIDEO_FILL_SCREEN, 0);
+	return static_cast<Status>(fbdev->Control(VIDEO_FILL_SCREEN, 0));
 }

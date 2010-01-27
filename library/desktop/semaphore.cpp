@@ -13,21 +13,27 @@ using namespace Desktop;
 extern unsigned long param[8];
 extern unsigned long retval;
 
+Semaphore Desktop::CreateSemaphore(const std::string& name, int flags, CreateObjectMode createMode, int signaled)
+{
+	unsigned handle;
+	param[0] = reinterpret_cast<unsigned>(name.c_str());
+	param[1] = flags;
+	param[2] = createMode;
+	param[3] = signaled;
+	param[4] = reinterpret_cast<unsigned>(&handle);
+	SYSCALL(CREATE_SEMAPHORE);
+	return Semaphore(handle);
+}
+
 Semaphore::Semaphore(unsigned handle)
 : Object(handle)
 {
 	type = SEMAPHORE;
 }
 
-Semaphore::Semaphore(const char* name, bool wait, int signaled)
+Semaphore::Semaphore(const Semaphore& rhs)
+: Object(rhs)
 {
-	type = SEMAPHORE;
-	param[0] = SEMAPHORE;
-	param[1] = (unsigned)name;
-	param[2] = wait;
-	param[3] = signaled;
-	SYSCALL(OB_CREATE);
-	handle = retval;
 }
 
 Status Semaphore::Release()

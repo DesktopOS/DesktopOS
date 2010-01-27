@@ -7,6 +7,7 @@
 * Desktop Core Driver
 ****************************************/
 
+#include <debug.h>
 #include <kernel.h>
 #include <io.h>
 #include <memory.h>
@@ -61,7 +62,9 @@ DriverExport Status InitializeDriver(Driver* drv)
 	info->dma = AllocateLowMemory(512);
 	info->motor = false;
 	info->lock = CreateSemaphore();
+	DbgPrintf("Creating floppy timer thread");
 	CreateThread(&FloppyTimer, 0, GetSystemProcess());
+	DbgPrintf("Calling floppy reset");
 	Reset();
 	Send(0x10);
 	Get();
@@ -70,6 +73,7 @@ DriverExport Status InitializeDriver(Driver* drv)
 
 void FloppyDone()
 {
+	DbgPrintf("FloppyDone");
 	info->ioDone = true;
 }
 
@@ -77,6 +81,7 @@ void FloppyTimer()
 {
 	while (true)
 	{
+		DbgPrintf("FloppyTimer tick");
 		Sleep(55);
 		info->lock->Wait();
 		if (info->tmout)
@@ -349,8 +354,7 @@ void DMAtransfer(int channel, long physaddr, int length, bool read)
 	offset = physaddr & 0xffff;
 	length -= 1;
 
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
+	DisabledInterruptsRegion dir;
 	IoWritePort(0x0a, channel | 4);
 	IoWritePort(0x0c, 0);
 	IoWritePort(0x0b, (read ? 0x48 : 0x44) + channel);
@@ -360,5 +364,4 @@ void DMAtransfer(int channel, long physaddr, int length, bool read)
 	IoWritePort(dmainfo[channel].length, length & 0xff);
 	IoWritePort(dmainfo[channel].length, length >> 8);
 	IoWritePort(0x0a, channel);
-	SetInterruptStatus(intr);
 }

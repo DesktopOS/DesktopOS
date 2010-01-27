@@ -2,7 +2,7 @@
 * Desktop Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2009 Andrew Harper
-* 
+*
 * Test suite
 * Desktop Core Application
 ****************************************/
@@ -18,21 +18,21 @@ using namespace std;
 int main(int argc, char* argv[])
 {
 	printf("Kernel-mode test suite:\n");
-	new Driver("/Boot Disk/Desktop/Drivers/Test", DONT_OPEN);
-	
+	CreateDriver("/Boot Disk/Desktop/Drivers/Test");
+
 	printf("User-mode test suite:\n");
-	
+
 	printf("std::list... \n");
 	// std::list
 	list<int> a;
 	list<int> b;
-	
+
 	a.push_back(5);
 	a.push_back(10);
-	
+
 	b.push_back(3);
-	
+
 	//b = a;
-	
+
 	printf("Test-suite complete!");
 }

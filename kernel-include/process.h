@@ -29,6 +29,12 @@ namespace Kernel
 		PROGRAM = 1
 	};
 
+	enum LoaderFlags
+	{
+		LOADER_DELAYED_RESOLVE = 0,
+		LOADER_IMMEDIATE_RESOLVE = 1
+	};
+
 	enum Priority
 	{
 		IDLE = 0, VERY_LOW = 2, LOW = 4, LOW_MEDIUM = 6, MEDIUM = 8, MEDIUM_HIGH = 10, HIGH = 12, VERY_HIGH = 14, HIGHEST = 16, CRITICAL_LOWEST = 17, CRITICAL_1 = 18, CRITICAL_2 = 19, CRITICAL_3 = 20, CRITICAL_4 = 21, CRITICAL_5 = 22, CRITICAL_6 = 23, CRITICAL_MEDIUM = 24, CRITICAL_7 = 25, CRITICAL_8 = 26, CRITICAL_9 = 27, CRITICAL_10 = 28, CRITICAL_11 = 29, CRITICAL_12 = 30, CRITICAL_HIGHEST = 31
@@ -71,16 +77,6 @@ namespace Kernel
 		unsigned short gs, __gsh;
 		unsigned short ldt, __ldth;
 		unsigned short trace, bitmap;
-	};
-
-	class MemoryRange
-	{
-	public:
-		MemoryRange(Flags flags, unsigned start, unsigned end, Mapping* map=0);
-		Flags flags;
-		Mapping* map;
-		unsigned start;
-		unsigned end;
 	};
 
 	class Process : public Object
@@ -197,7 +193,7 @@ namespace Kernel
 	Process* GetSystemProcess();
 	void GetWorkingDirectory(unsigned handle, char* path);
 	void InitializeScheduler();
-	Status LoadLibrary(const char* name, ExecutableType type = LIBRARY);
+	void LoadLibrary(const std::string& name, int flags=0);
 	void PulseEvent(unsigned);
 	void ResumeThread(unsigned handle);
 	void* ResolveSymbol(unsigned library, unsigned index);

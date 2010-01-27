@@ -99,11 +99,14 @@ void Kernel::StartKernelThread()
 
 void Kernel::StartUserThread()
 {
-	if (LoadLibrary("", PROGRAM) == INVALID_IMAGE)
-		EndThread();
+	if (!psCurrentThread->start)
+	{
+		LoadExecutable(psCurrentProcess->args[0]);
+		psCurrentThread->start = psCurrentProcess->elfInfo.entry;
+	}
 
 	DbgPrintf("Allocating stack");
-	psCurrentThread->stack = (unsigned)AllocateVirtualUserMemory(8192) + 8180;
+	psCurrentThread->stack = (unsigned)AllocateUserVirtualMemory(8192) + 8180;
 	if (psCurrentThread->stack == 8192)
 		EndThread();
 	tss->esp0 = psCurrentThread->kernelStack;

@@ -12,13 +12,17 @@
 #include <exception>
 #include <io.h>
 #include <kernel.h>
+#include <kernel_p.h>
 #include <memory.h>
 #include <process.h>
 using namespace Kernel;
+using namespace Kernel::Private;
 
 extern unsigned mmPhysicalMemory;
 extern Process* psCurrentProcess;
+extern InitializationState keInitState;
 extern Multiboot* keMultiboot;
+int KeInterruptDisableCount;
 
 void KiDetectCPU();
 
@@ -38,8 +42,10 @@ void KiDetectCPU();
  */
 extern "C" void startup(Multiboot* info)
 {
+	keInitState = PHASE_0_PROTECTED;
 	keMultiboot = info;
 	psCurrentProcess = 0;
+	KeInterruptDisableCount = 1;
 
 #ifdef KDEBUG
 	kpDebugInit();
@@ -51,9 +57,10 @@ extern "C" void startup(Multiboot* info)
 	mmPhysicalMemory /= 1024;
 	mmPhysicalMemory += 4;
 	if (mmPhysicalMemory < 12)
-		Panic("Desktop requires at least 12MB of memory.");
+		Panic("Desktop requires at least 12 MB of memory");
 	MiInitializeFreePages();
 	InitializePageTables();
+	keInitState = PHASE_1_MEMORY;
 	KiDetectCPU();
 
 	// Set up the object manager, and create a few initial directories.
@@ -67,6 +74,8 @@ extern "C" void startup(Multiboot* info)
 	CreateObject("/System/Devices", DONT_OPEN | DIRECTORY, CREATE_ONLY);
 	CreateObject("/System/Devices/Layered", DONT_OPEN | DIRECTORY, CREATE_ONLY);
 
+	keInitState = PHASE_2_OBJECT;
+
 	// Set the timer to fire once every 10 ms. This will be used for timers, as
 	// well as for multitasking.
 	IoWritePort(0x43, 0x36);
@@ -76,44 +85,45 @@ extern "C" void startup(Multiboot* info)
 	// First, some interrupt handlers will be added. Then, we will load the
 	// Interrupt Descriptor Table and enable interrupts.
 	PrvInitializeInterrupts();
-	IoAddInterrupt(0, &isr0, Ring0);
-	IoAddInterrupt(1, &isr1, Ring0);
-	IoAddInterrupt(3, &isr3, Ring0);
-	IoAddInterrupt(4, &isr4, Ring0);
-	IoAddInterrupt(5, &isr5, Ring0);
-	IoAddInterrupt(6, &isr6, Ring0);
-	IoAddInterrupt(7, &isr7, Ring0);
-	IoAddInterrupt(8, &isr8, Ring0);
-	IoAddInterrupt(9, &isr9, Ring0);
-	IoAddInterrupt(10, &isr10, Ring0);
-	IoAddInterrupt(11, &isr11, Ring0);
-	IoAddInterrupt(12, &isr12, Ring0);
-	IoAddInterrupt(13, &isr13, Ring0);
-	IoAddInterrupt(14, &isr14, Ring0);
-	IoAddInterrupt(16, &isr16, Ring0);
+	SetInterruptHandler(0, &isr0, GateType::KernelInterrupt);
+	SetInterruptHandler(1, &isr1, GateType::KernelInterrupt);
+	SetInterruptHandler(3, &isr3, GateType::KernelTrap);
+	SetInterruptHandler(4, &isr4, GateType::KernelTrap);
+	SetInterruptHandler(5, &isr5, GateType::KernelInterrupt);
+	SetInterruptHandler(6, &isr6, GateType::KernelInterrupt);
+	SetInterruptHandler(7, &isr7, GateType::KernelInterrupt);
+	SetInterruptHandler(8, &isr8, GateType::KernelInterrupt);
+	SetInterruptHandler(9, &isr9, GateType::KernelInterrupt);
+	SetInterruptHandler(10, &isr10, GateType::KernelInterrupt);
+	SetInterruptHandler(11, &isr11, GateType::KernelInterrupt);
+	SetInterruptHandler(12, &isr12, GateType::KernelInterrupt);
+	SetInterruptHandler(13, &isr13, GateType::KernelInterrupt);
+	SetInterruptHandler(14, &isr14, GateType::KernelTrap);
+	SetInterruptHandler(16, &isr16, GateType::KernelInterrupt);
 
-	IoAddInterrupt(33, &irq1, Ring0);
-	IoAddInterrupt(34, &irq2, Ring0);
-	IoAddInterrupt(35, &irq3, Ring0);
-	IoAddInterrupt(36, &irq4, Ring0);
-	IoAddInterrupt(37, &irq5, Ring0);
-	IoAddInterrupt(38, &irq6, Ring0);
-	IoAddInterrupt(39, &irq7, Ring0);
-	IoAddInterrupt(40, &irq8, Ring0);
-	IoAddInterrupt(41, &irq9, Ring0);
-	IoAddInterrupt(42, &irq10, Ring0);
-	IoAddInterrupt(43, &irq11, Ring0);
-	IoAddInterrupt(44, &irq12, Ring0);
-	IoAddInterrupt(45, &irq13, Ring0);
-	IoAddInterrupt(46, &irq14, Ring0);
-	IoAddInterrupt(47, &irq15, Ring0);
+	SetInterruptHandler(33, &irq1, GateType::KernelInterrupt);
+	SetInterruptHandler(34, &irq2, GateType::KernelInterrupt);
+	SetInterruptHandler(35, &irq3, GateType::KernelInterrupt);
+	SetInterruptHandler(36, &irq4, GateType::KernelInterrupt);
+	SetInterruptHandler(37, &irq5, GateType::KernelInterrupt);
+	SetInterruptHandler(38, &irq6, GateType::KernelInterrupt);
+	SetInterruptHandler(39, &irq7, GateType::KernelInterrupt);
+	SetInterruptHandler(40, &irq8, GateType::KernelInterrupt);
+	SetInterruptHandler(41, &irq9, GateType::KernelInterrupt);
+	SetInterruptHandler(42, &irq10, GateType::KernelInterrupt);
+	SetInterruptHandler(43, &irq11, GateType::KernelInterrupt);
+	SetInterruptHandler(44, &irq12, GateType::KernelInterrupt);
+	SetInterruptHandler(45, &irq13, GateType::KernelInterrupt);
+	SetInterruptHandler(46, &irq14, GateType::KernelInterrupt);
+	SetInterruptHandler(47, &irq15, GateType::KernelInterrupt);
 
-	IoAddInterrupt(80, &isr80, Ring3);
-	IoAddInterrupt(81, &isr81, Ring0);
+	SetInterruptHandler(80, &isr80, GateType::UserTrap);
 	PrvLoadInterruptTable();
-	SetInterruptStatus(true);
+	EnableInterrupts();
 
 	std::set_terminate(&abort);
+
+	keInitState = PHASE_3_INTERRUPT;
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.
@@ -123,7 +133,7 @@ extern "C" void startup(Multiboot* info)
 	DbgPrintf("System process created");
 	new Thread(&SystemInit, system, DONT_OPEN);
 	DbgPrintf("SystemInit thread created");
-	IoAddInterrupt(32, &irq0, Ring0);
+	SetInterruptHandler(32, &irq0, GateType::KernelInterrupt);
 
 	// Now that there are kernel threads running, our work here is done. Just
 	// loop until the timer interrupt fires for the first time.

@@ -42,27 +42,29 @@ void Kernel::kpDebugInit()
 
 void Kernel::kpDebugPrintf(const char* filename, int line, const char* text, ...)
 {
-	bool intr = GetInterruptStatus();
-	SetInterruptStatus(false);
 	char s[256];
 	sprintf(s, "%s <%d>: ", filename, line);
-	for (int i=0; s[i] != 0; i++)
+
 	{
-		write_serial(s[i]);
+		DisabledInterruptsRegion dir;
+
+		for (int i=0; s[i] != 0; i++)
+		{
+			write_serial(s[i]);
+		}
+
+		va_list args;
+		va_start(args, text);
+		vsprintf(s, text, args);
+		va_end(args);
+
+		for (int i=0; s[i] != 0; i++)
+		{
+			write_serial(s[i]);
+		}
+
+		write_serial('\r');
+		write_serial('\n');
 	}
-
-	va_list args;
-	va_start(args, text);
-	vsprintf(s, text, args);
-	va_end(args);
-
-	for (int i=0; s[i] != 0; i++)
-	{
-		write_serial(s[i]);
-	}
-
-	write_serial('\r');
-	write_serial('\n');
-	SetInterruptStatus(intr);
 }
 #endif

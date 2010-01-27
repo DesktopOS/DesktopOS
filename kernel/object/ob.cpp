@@ -350,53 +350,6 @@ Status Kernel::ObDeleteByHandle(unsigned handle)
 	return STATUS_INVALID_HANDLE;
 }
 
-unsigned Kernel::Create(int type, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5)
-{
-	File* h;
-	switch (type)
-	{
-	case THREAD:
-		{
-			Process* parent = GetCurrentProcess();
-			if (param2)
-			{
-				Process* p;
-				if ((p = (Process*)GetObjectFromHandle(param2)) && p->type == PROCESS)
-					parent = p;
-			}
-			h = new File(new Thread((void(*)())param1, parent, param3, (ThreadPriority)param4, (void(*)())param5));
-			break;
-		}
-	case TIMER:
-		h = new File(new Timer((char*)param1, param2, param3));
-		break;
-	case PROCESS:
-		h = new File(new Process((char*)param1, param2, (const char**)param3, (Priority)param4));
-		break;
-	case DRIVER:
-		h = new File(new Driver((char*)param1, param2, 0, 0));
-		break;
-	case EVENT:
-		h = new File(new Event((char*)param1, param2, param3));
-		break;
-	case SEMAPHORE:
-		h = new File(new Semaphore((char*)param1, param2, param3));
-		break;
-	case MAPPING:
-		{
-			Object* o = (Object*)GetObjectFromHandle(param2);
-			if (!o)
-				o = 0;
-			h = new File(new Mapping((const char*)param1, o, param3, param4));
-			break;
-		}
-	default:
-		h = new File(new Object((char*)(param1), param2));
-	}
-	GetCurrentProcess()->handles[h->GetHandle()] = h;
-	return h->GetHandle();
-}
-
 void Kernel::GetCurrentDirectory(char* path)
 {
 	GetCurrentProcess()->GetWorkingDirectory(path);

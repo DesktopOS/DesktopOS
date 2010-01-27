@@ -27,9 +27,9 @@ void* keSyscall[] = {
 		(void*)SysTerminateThread,
 		(void*)SysGetCurrentThreadHandle,
 		(void*)SysControlDevice,
-		(void*)Create,
+		(void*)SysCreateProcess,
 		(void*)SysRead,
-		(void*)GetCurrentDirectory,					// 10
+		(void*)SysGetCurrentDirectory,					// 10
 		(void*)SysChangeDirectory,
 		(void*)ObGetNameByHandle,
 		(void*)Reboot,
@@ -39,7 +39,7 @@ void* keSyscall[] = {
 		(void*)GetWorkingDirectory,
 		(void*)GetParentProcess,
 		(void*)GetNextChild,
-		(void*)Reset,								// 20
+		(void*)Reset,									// 20
 		(void*)Timer::GetTimeRemainingFromHandle,
 		(void*)Delete,
 		(void*)GetProcessName,
@@ -49,7 +49,7 @@ void* keSyscall[] = {
 		(void*)Close,
 		(void*)GetPriority,
 		(void*)SetPriority,
-		(void*)SetThreadPriority,					// 30
+		(void*)SetThreadPriority,						// 30
 		(void*)GetThreadPriority,
 		(void*)SuspendThread,
 		(void*)ResumeThread,
@@ -59,7 +59,7 @@ void* keSyscall[] = {
 		(void*)GetThreadProcessingTime,
 		(void*)LoadLibrary,
 		(void*)ObGetFullPath,
-		(void*)GetAttribute,						// 40
+		(void*)GetAttribute,							// 40
 		(void*)GetAttributeSize,
 		(void*)SetAttribute,
 		(void*)GetNextAttribute,
@@ -84,7 +84,11 @@ void* keSyscall[] = {
 		(void*)FreeVirtualMemoryByHandle,
 		(void*)ObDeleteByHandle,
 		(void*)SysSeek,
-		(void*)SetError
+		(void*)SetError,
+		(void*)SysCreateDriver,
+		(void*)SysCreateObject,
+		(void*)SysCreateThread,
+		(void*)SysCreateSemaphore
 };
 
 unsigned Kernel::SystemCall(int call, unsigned* param)

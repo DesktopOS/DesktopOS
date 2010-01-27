@@ -13,27 +13,38 @@ using namespace Desktop;
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Object::Object()
+Object Desktop::CreateObject(const std::string& name, int flags, CreateObjectMode createMode)
 {
+	unsigned handle;
+	param[0] = reinterpret_cast<unsigned>(name.c_str());
+	param[1] = flags;
+	param[2] = createMode;
+	param[3] = reinterpret_cast<unsigned>(&handle);
+	SYSCALL(CREATE_OBJECT);
+	return Object(handle);
 }
 
-Object::Object(unsigned handle)
+Object::Object(unsigned h)
+: handle(h)
 {
-	this->handle = handle;
+	reference = new Reference();
+	reference->AddRef();
 }
 
-Object::Object(const char* name, int flags)
+Object::Object(const Object& rhs)
+: handle(rhs.handle), type(rhs.type)
 {
-	param[0] = OBJECT;
-	param[1] = (unsigned)name;
-	param[2] = flags;
-	SYSCALL(OB_CREATE);
-	handle = retval;
+	reference->AddRef();
 }
 
 Object::~Object()
 {
-	Close();
+	if (reference->Release() <= 0)
+	{
+		delete reference;
+		if (handle)
+			Close();
+	}
 }
 
 Status Object::Close()
