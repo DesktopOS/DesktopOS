@@ -42,8 +42,7 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 		Object* file = Open(drvName);
 		if (!file)
 		{
-			throw new NotFoundException();
-			return;
+			throw NotFoundException();
 		}
 		img = new char[file->GetSize()];
 		file->Read(img, file->GetSize());

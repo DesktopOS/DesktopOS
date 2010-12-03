@@ -73,7 +73,6 @@ DriverExport Status InitializeDriver(Driver* drv)
 
 void FloppyDone()
 {
-	DbgPrintf("FloppyDone");
 	info->ioDone = true;
 }
 
@@ -81,7 +80,6 @@ void FloppyTimer()
 {
 	while (true)
 	{
-		DbgPrintf("FloppyTimer tick");
 		Sleep(55);
 		info->lock->Wait();
 		if (info->tmout)

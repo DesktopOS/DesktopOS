@@ -27,11 +27,9 @@ floppy:
 	@make --directory=library -s
 	@make --directory=programs -s
 	@cp -f "Grub Floppy.img" DesktopOS.img
-	#@hdiutil attach DesktopOS.img
 	@sudo mount -o loop DesktopOS.img /mnt/Floppy 
 	@sudo cp -R floppy/* /mnt/Floppy
 	@sudo umount /mnt/Floppy
-	#@hdiutil eject /Volumes/DESKTOPOS
 
 build:
 	@make --directory=kernel -s

@@ -385,3 +385,11 @@ isr80:
  pop es
  pop ds
  iret
+
+[extern ScheduleThread]
+isr81:
+ pushall
+ push esp
+ call ScheduleThread
+ mov esp, eax
+ popall

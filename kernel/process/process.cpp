@@ -205,7 +205,7 @@ void Process::SetPriority(Priority priority)
 
 Status Process::Terminate()
 {
-	DisabledInterruptsRegion dir;
+	//DisabledInterruptsRegion dir;
 	threads->Reset();
 	Thread* t;
 	ObRemoveThreadWaitForObject(this);

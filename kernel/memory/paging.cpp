@@ -20,9 +20,10 @@ using namespace Kernel;
 using namespace Kernel::Private;
 using namespace std;
 
+
 extern bool psHasFirstTaskRun;
 unsigned* mmKernelPageDir = (unsigned*)0xC0110000;
-unsigned mmPhysicalToVirtualPT[1024];
+unsigned* mmPhysicalToVirtualPT = (unsigned*)0xC010F000;
 
 #define PRESENT			1
 #define READ_WRITE		2
@@ -191,7 +192,7 @@ void Kernel::InitializePageTables()
 		mmPhysicalToVirtualPT[i] = 0;
 	}
 
-	mmKernelPageDir[1023] = reinterpret_cast<unsigned>(&mmPhysicalToVirtualPT) - 0xC0000000;
+	mmKernelPageDir[1023] = reinterpret_cast<unsigned>(mmPhysicalToVirtualPT) - 0xC0000000;
 	mmKernelPageDir[1023] |= PRESENT | READ_WRITE | GLOBAL | FULL;
 
 	// Flush the TLB.
@@ -332,6 +333,12 @@ unsigned Kernel::PrvSmallVirtualKernelPageHelper(unsigned base, unsigned size, b
 		}
 	}
 
+	unsigned* processPageDir = mmKernelPageDir;
+	if (GetCurrentProcess() && !GetCurrentProcess()->IsSystem())
+	{
+		processPageDir = GetCurrentProcess()->pageDirectory;
+	}
+
 	for (unsigned i = firstPDE; i <= lastPDE; i++)
 	{
 		// If the entire 4 MB set is free, no need to do further checking on it.
@@ -345,13 +352,13 @@ unsigned Kernel::PrvSmallVirtualKernelPageHelper(unsigned base, unsigned size, b
 		if (!(mmKernelPageDir[i] & PRESENT))
 		{
 			void* physical = AllocatePhysicalMemory(0x1000);
-			mmKernelPageDir[i] = reinterpret_cast<unsigned>(physical);
-			mmKernelPageDir[i] |= PRESENT | READ_WRITE;
-			pt = static_cast<unsigned*>(MapPhysicalMemory(reinterpret_cast<void*>(mmKernelPageDir[i] & 0xFFFFF000)));
+			pt = static_cast<unsigned*>(MapPhysicalMemory(physical));
 			for (unsigned n = 0; n < 1024; n++)
 			{
 				pt[n] = 0;
 			}
+			processPageDir[i] = mmKernelPageDir[i] = reinterpret_cast<unsigned>(physical);
+			processPageDir[i] = mmKernelPageDir[i] |= PRESENT | READ_WRITE;
 		}
 		else
 		{
@@ -425,7 +432,7 @@ unsigned Kernel::PrvSmallVirtualKernelPageHelper(unsigned base, unsigned size, b
 
 			if (full)
 			{
-				mmKernelPageDir[i] |= FULL;
+				processPageDir[i] = mmKernelPageDir[i] |= FULL;
 			}
 		}
 
@@ -455,6 +462,12 @@ void* Kernel::AllocateKernelVirtualMemory(unsigned size, int permissions, int fl
 		size = AlignToBoundaryUp(size, 0x1000, 0x1000);
 	}
 
+	unsigned* processPageDir = mmKernelPageDir;
+	if (GetCurrentProcess() && !GetCurrentProcess()->IsSystem())
+	{
+		processPageDir = GetCurrentProcess()->pageDirectory;
+	}
+
 	DisabledInterruptsRegion dir;
 
 	// If a base is specified, then see if that memory range is free.
@@ -474,22 +487,22 @@ void* Kernel::AllocateKernelVirtualMemory(unsigned size, int permissions, int fl
 			// If this point was reached, then the entire memory range is available.
 			for (unsigned i = base / 0x400000; i < (base + size) / 0x400000; i++)
 			{
-				mmKernelPageDir[i] = (unsigned)AllocatePhysicalMemory(0x400000);
-				mmKernelPageDir[i] |= PRESENT | LARGE | FULL;
+				processPageDir[i] = mmKernelPageDir[i] = (unsigned)AllocatePhysicalMemory(0x400000);
+				processPageDir[i] = mmKernelPageDir[i] |= PRESENT | LARGE | FULL;
 
 				if ((permissions & WRITE))
 				{
-					mmKernelPageDir[i] |= READ_WRITE;
+					processPageDir[i] = mmKernelPageDir[i] |= READ_WRITE;
 				}
 
 				if (flags & ALLOCATE_ALLOW_USERMODE)
 				{
-					mmKernelPageDir[i] |= USERMODE;
+					processPageDir[i] = mmKernelPageDir[i] |= USERMODE;
 				}
 
 				if (flags & ALLOCATE_GLOBAL_CACHE)
 				{
-					mmKernelPageDir[i] |= GLOBAL;
+					processPageDir[i] = mmKernelPageDir[i] |= GLOBAL;
 				}
 			}
 		}
@@ -546,22 +559,22 @@ akvmFailed:
 					//
 					for (unsigned n = i - (size - 1) / 0x400000; n <= i; n++)
 					{
-						mmKernelPageDir[n] = (unsigned)AllocatePhysicalMemory(0x400000);
-						mmKernelPageDir[n] |= PRESENT | LARGE | FULL;
+						processPageDir[i] = mmKernelPageDir[n] = (unsigned)AllocatePhysicalMemory(0x400000);
+						processPageDir[i] = mmKernelPageDir[n] |= PRESENT | LARGE | FULL;
 
 						if ((permissions & WRITE))
 						{
-							mmKernelPageDir[n] |= READ_WRITE;
+							processPageDir[i] = mmKernelPageDir[n] |= READ_WRITE;
 						}
 
 						if (flags & ALLOCATE_ALLOW_USERMODE)
 						{
-							mmKernelPageDir[n] |= USERMODE;
+							processPageDir[i] = mmKernelPageDir[n] |= USERMODE;
 						}
 
 						if (flags & ALLOCATE_GLOBAL_CACHE)
 						{
-							mmKernelPageDir[n] |= GLOBAL;
+							processPageDir[i] = mmKernelPageDir[n] |= GLOBAL;
 						}
 					}
 
@@ -704,7 +717,8 @@ int Kernel::FreeVirtualMemoryByHandle(void* address, unsigned size, unsigned pro
 
 void Kernel::Private::InvalidateTLBPage(void* virtualAddress)
 {
-	__asm__ __volatile__ ("invlpg (%%eax)" : : "a" (virtualAddress));
+	//__asm__ __volatile__ ("invlpg (%%eax)" : : "a" (virtualAddress));
+	__asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");
 }
 
 void Kernel::Private::InvalidateUserTLB()

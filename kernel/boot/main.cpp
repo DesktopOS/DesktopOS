@@ -26,6 +26,24 @@ int KeInterruptDisableCount;
 
 void KiDetectCPU();
 
+void unexpected_hndl()
+{
+		try
+		{
+			throw;
+		}
+		catch (std::exception& e)
+		{
+			Kernel::Panic("Unex caught std exception");
+		}
+		catch (...)
+		{
+			Kernel::Panic("Unex caught ... exception");
+		}
+		Kernel::Panic("Unex An unhandled and unexpected exception has occurred.");
+		while (true);
+}
+
 /**
  * Main startup code for Desktop OS. Initializes the memory manager, object
  * manager, interrupts, and scheduler. In addition, it creates the console and
@@ -101,6 +119,7 @@ extern "C" void startup(Multiboot* info)
 	SetInterruptHandler(14, &isr14, GateType::KernelTrap);
 	SetInterruptHandler(16, &isr16, GateType::KernelInterrupt);
 
+	SetInterruptHandler(32, &irq0, GateType::KernelInterrupt);
 	SetInterruptHandler(33, &irq1, GateType::KernelInterrupt);
 	SetInterruptHandler(34, &irq2, GateType::KernelInterrupt);
 	SetInterruptHandler(35, &irq3, GateType::KernelInterrupt);
@@ -118,11 +137,10 @@ extern "C" void startup(Multiboot* info)
 	SetInterruptHandler(47, &irq15, GateType::KernelInterrupt);
 
 	SetInterruptHandler(80, &isr80, GateType::UserTrap);
-	PrvLoadInterruptTable();
-	EnableInterrupts();
+	SetInterruptHandler(81, &isr81, GateType::KernelTrap);
 
+	std::set_unexpected(&unexpected_hndl);
 	std::set_terminate(&abort);
-
 	keInitState = PHASE_3_INTERRUPT;
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
@@ -133,7 +151,11 @@ extern "C" void startup(Multiboot* info)
 	DbgPrintf("System process created");
 	new Thread(&SystemInit, system, DONT_OPEN);
 	DbgPrintf("SystemInit thread created");
-	SetInterruptHandler(32, &irq0, GateType::KernelInterrupt);
+
+	DbgPrintf("IF status=%d", GetInterruptStatus());
+	PrvLoadInterruptTable();
+	EnableInterrupts();
+	DbgPrintf("(2) IF status=%d", GetInterruptStatus());
 
 	// Now that there are kernel threads running, our work here is done. Just
 	// loop until the timer interrupt fires for the first time.

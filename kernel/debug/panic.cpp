@@ -17,42 +17,6 @@ unsigned short* keFrameBuffer;
 int keX, keY;
 extern bool psHasFirstTaskRun;
 
-void KiPanicWriteCharacter(char);
-
-void Kernel::Debug(const char* message, unsigned num1, unsigned num2, unsigned num3, unsigned num4)
-{
-	if (!psHasFirstTaskRun)
-		return;
-	Object* c = Open("/System/Devices/Console");
-	if (FAILURE(c))
-		return;
-	c->Write(message);
-	c->Write("  ");
-	char buf[32];
-	ToString(num1, buf, 16);
-	c->Write(buf);
-	c->Write(", ");
-	ToString(num2, buf, 16);
-	c->Write(buf);
-	c->Write(", ");
-	ToString(num3, buf, 16);
-	c->Write(buf);
-	c->Write(", ");
-	ToString(num4, buf, 16);
-	c->Write(buf);
-	c->Write("\n");
-}
-
-void KiPanicWrite(const char* message)
-{
-	for (unsigned i = 0; ; i++)
-	{
-		if (message[i])
-			KiPanicWriteCharacter(message[i]);
-		else
-			return;
-	}
-}
 
 void KiPanicWriteCharacter(char chr)
 {
@@ -92,6 +56,17 @@ void KiPanicWriteCharacter(char chr)
 	}
 }
 
+void KiPanicWrite(const char* message)
+{
+	for (unsigned i = 0; ; i++)
+	{
+		if (message[i])
+			KiPanicWriteCharacter(message[i]);
+		else
+			return;
+	}
+}
+
 void KiSetupPanic()
 {
 	__asm__ ("cli");
@@ -104,6 +79,7 @@ void KiSetupPanic()
 
 void Kernel::Panic(const char* message, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
+	DbgPrintf("%s (%u, %u, %u, %u)", message, param1, param2, param3, param4);
 	unsigned* esp;
 	__asm__ __volatile__ ("mov %%esp, %0": "=r"(esp));
 	KiSetupPanic();

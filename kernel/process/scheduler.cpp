@@ -9,6 +9,7 @@
 
 #include <debug.h>
 #include <list>
+#include <kernel.h>
 #include <memory.h>
 #include <process.h>
 using namespace Kernel;
@@ -23,6 +24,7 @@ extern unsigned psNextElf;
 Queue* psRunQueue[32];
 TSS* tss;
 extern unsigned keUptime;
+extern int KeInterruptDisableCount;
 
 unsigned Kernel::TimerHandler(unsigned stack)
 {
@@ -42,11 +44,18 @@ unsigned Kernel::TimerHandler(unsigned stack)
 
 	if (psHasFirstTaskRun && (psCurrentThread->state == SLEEP || psCurrentThread->state == RUN) && --psQuantum > 0)
 		return stack;
+
+	__asm__ __volatile__("sti");
 	return ScheduleThread(stack);
 }
 
 unsigned Kernel::ScheduleThread(unsigned stack)
 {
+	if (!GetInterruptStatus())
+	{
+		Panic("Interrupts disabled during thread scheduling", KeInterruptDisableCount);
+	}
+
 	Thread* thread;
 	if (psHasFirstTaskRun)
 		psCurrentThread->kernelStack = stack;
@@ -153,8 +162,7 @@ unsigned Kernel::GetThreadCount()
 
 void Kernel::Yield()
 {
-	psQuantum = 2;
-	__asm__ __volatile__ ("int $81");
+	__asm__ __volatile__("int $81");
 }
 
 void Kernel::AddThreadWaitForObject(Object* obj)

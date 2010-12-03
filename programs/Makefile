@@ -35,7 +35,7 @@ $(store_system)/Command\ Shell: Command\ Shell/cmdshell.o
 	$(OBJCOPY) --add-gnu-debuglink="../symbols/Command Shell.dbg" "$@" 
 
 $(store_programs)/test: test/test.o
-	$(LINK) $(link_flags) /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.4.2/libgcc.a -lDesktop -lStandardC test/test.o $(link_end) -o $(store_programs)/test
+	$(LINK) $(link_flags) /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.5.1/libgcc.a -lDesktop -lStandardC test/test.o $(link_end) -o $(store_programs)/test
 	$(OBJCOPY) --only-keep-debug $@ ../symbols/test.dbg
 	$(OBJCOPY) --strip-debug $@
 	$(OBJCOPY) --add-gnu-debuglink=../symbols/test.dbg $@ 

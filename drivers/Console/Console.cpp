@@ -173,7 +173,6 @@ Status SetColor(Color color)
 
 DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
-	DbgPrintf("Console write length %lld, start %lld", length, start);
 	if (!ioreq || !buffer || length < -1) {
 		throw InvalidParameterException();
 	}

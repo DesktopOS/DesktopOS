@@ -13,7 +13,6 @@
 #include <runtime.h>
 using namespace Kernel;
 
-
 Timer* Kernel::CreateTimer(const std::string& name, int flags, CreateObjectMode createMode, unsigned time)
 {
 	if (name == "")

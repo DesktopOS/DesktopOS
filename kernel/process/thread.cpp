@@ -63,7 +63,7 @@ Thread::Thread(void (*address)(), Process* ps, int flags, ThreadPriority priorit
 						  "mov %%ebp, %%ebx\n"
 						"mov %1, %%esp\n"
 						"mov %%esp, %%ebp\n"
-						"pushf\n"
+						"push $0x200200\n"			// Flags: ID IF
 						"push $0x8\n"
 						"push %2\n"
 						"pusha\n"

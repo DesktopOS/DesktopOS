@@ -1,2 +1,4 @@
-target remote 192.168.1.56:8832
+target remote localhost:8832
 file symbols/Kernel.dbg
+directory $cdir;$cwd;kernel
+set output-radix 16

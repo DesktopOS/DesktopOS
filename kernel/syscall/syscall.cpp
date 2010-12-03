@@ -19,7 +19,7 @@ using namespace Kernel;
 bool keUsermode;
 
 void* keSyscall[] = {
-		(void*)Debug,									// 0
+		(void*)Panic,									// 0
 		(void*)SysOpenFile,
 		(void*)SysAllocateVirtualMemory,
 		(void*)SysWrite,

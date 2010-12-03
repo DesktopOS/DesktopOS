@@ -83,18 +83,15 @@ Attribute::~Attribute()
 
 bool Attribute::operator==(const char* rcp)
 {
-	DbgPrintf("operator==char* = %d", !strcmp(name, rcp));
 	return !strcmp(name, rcp);
 }
 
 bool Attribute::operator== (const Attribute& rhs)
 {
-	DbgPrintf("operator==");
 	return !strcmp(name, rhs.name);
 }
 
 bool Attribute::operator< (const Attribute& rhs)
 {
-	DbgPrintf("operator<");
 	return strcmp(name, rhs.name) < 0;
 }

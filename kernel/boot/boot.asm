@@ -25,6 +25,7 @@ start:
   lgdt [eax]
 
   mov dword [eax], 0x183
+  mov dword [eax+4], 0
   mov dword [eax+3072], 0x183
 
   mov eax, 16

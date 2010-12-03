@@ -20,14 +20,14 @@ depends := $(headers) Makefile ../Makefile
 all: crt/crti.o crt/crtn.o crt/crt0.o libDesktop.so libStandardC.so libGraphics.so
 
 libDesktop.so: $(desktop_objects)
-	$(LINK) $(link_flags) $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.4.2/libgcc.a $(link_end) -o $@
+	$(LINK) $(link_flags) $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.5.1/libgcc.a $(link_end) -o $@
 	$(OBJCOPY) --only-keep-debug $@ ../symbols/Desktop.dbg
 	$(OBJCOPY) --strip-debug $@
 	$(OBJCOPY) --add-gnu-debuglink=../symbols/Desktop.dbg $@ 
 	cp $@ $(store_library)/Desktop
 
 libStandardC.so: $(stdc_objects) libDesktop.so
-	$(LINK) $(link_flags) -lDesktop $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.4.2/libgcc.a $(link_end) -o $@
+	$(LINK) $(link_flags) -lDesktop $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.5.1/libgcc.a $(link_end) -o $@
 	$(OBJCOPY) --only-keep-debug $@ ../symbols/StandardC.dbg
 	$(OBJCOPY) --strip-debug $@
 	$(OBJCOPY) --add-gnu-debuglink=../symbols/StandardC.dbg $@ 

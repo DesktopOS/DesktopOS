@@ -24,6 +24,10 @@ InitializationState keInitState;
 Multiboot* keMultiboot;
 unsigned keUptime;
 
+void test()
+{
+	throw InvalidParameterException();
+}
 
 void Kernel::SystemInit()
 {

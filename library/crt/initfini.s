@@ -16,9 +16,9 @@ dummy:
 	subl	$8, %esp
 	movl	8(%ebp), %eax
 	testl	%eax, %eax
-	je	.L3
+	je	.L1
 	call	*%eax
-.L3:
+.L1:
 	leave
 	ret
 	.size	dummy, .-dummy
@@ -36,23 +36,23 @@ _init:
 	pushl	%ebp
 	movl	%esp, %ebp
 /APP
-/ 85 "crt/initfini.c" 1
+/  85 "crt/initfini.c" 1
 	ALIGN
-/ 0 "" 2
-/ 86 "crt/initfini.c" 1
+/  0 "" 2
+/  86 "crt/initfini.c" 1
 	END_INIT
-/ 0 "" 2
-/ 88 "crt/initfini.c" 1
+/  0 "" 2
+/  88 "crt/initfini.c" 1
 	
 /*@_init_PROLOG_ENDS*/
-/ 0 "" 2
-/ 89 "crt/initfini.c" 1
+/  0 "" 2
+/  89 "crt/initfini.c" 1
 	
 /*@_init_EPILOG_BEGINS*/
-/ 0 "" 2
-/ 90 "crt/initfini.c" 1
+/  0 "" 2
+/  90 "crt/initfini.c" 1
 	.section .init
-/ 0 "" 2
+/  0 "" 2
 /NO_APP
 	popl	%ebp
 	ret
@@ -76,26 +76,26 @@ _fini:
 	call	__i686.get_pc_thunk.bx
 	addl	$_GLOBAL_OFFSET_TABLE_, %ebx
 /APP
-/ 105 "crt/initfini.c" 1
+/  105 "crt/initfini.c" 1
 	ALIGN
-/ 0 "" 2
-/ 106 "crt/initfini.c" 1
+/  0 "" 2
+/  106 "crt/initfini.c" 1
 	END_FINI
-/ 0 "" 2
-/ 107 "crt/initfini.c" 1
+/  0 "" 2
+/  107 "crt/initfini.c" 1
 	
 /*@_fini_PROLOG_ENDS*/
-/ 0 "" 2
+/  0 "" 2
 /NO_APP
 	call	i_am_not_a_leaf@PLT
 /APP
-/ 118 "crt/initfini.c" 1
+/  118 "crt/initfini.c" 1
 	
 /*@_fini_EPILOG_BEGINS*/
-/ 0 "" 2
-/ 119 "crt/initfini.c" 1
+/  0 "" 2
+/  119 "crt/initfini.c" 1
 	.section .fini
-/ 0 "" 2
+/  0 "" 2
 /NO_APP
 	addl	$4, %esp
 	popl	%ebx
@@ -108,7 +108,6 @@ _fini:
 /*@_fini_EPILOG_ENDS*/
 	
 /*@TRAILER_BEGINS*/
-	.ident	"GCC: (GNU) 4.4.2"
 	.section	.text.__i686.get_pc_thunk.bx,"axG",@progbits,__i686.get_pc_thunk.bx,comdat
 .globl __i686.get_pc_thunk.bx
 	.hidden	__i686.get_pc_thunk.bx
@@ -116,3 +115,5 @@ _fini:
 __i686.get_pc_thunk.bx:
 	movl	(%esp), %ebx
 	ret
+/NO_APP
+	.ident	"GCC: (GNU) 4.5.1"

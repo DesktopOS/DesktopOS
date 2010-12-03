@@ -8,16 +8,15 @@
 ****************************************/
 
 #include <desktop.h>
+#include <exception>
 using namespace Desktop;
 
 int main()
 {
 	Object* c = Open("/System/Devices/Console");
 	c->Write(".");
-	std::string str("/TEST");
-	c->Write("Created str");
-	CreateDriver(str);//"/Boot Disk/Desktop/Drivers/Null");
-	c->Write("CreateDriver");
+	CreateDriver("/Boot Disk/Desktop/Drivers/Null");
+	c->Write(".");
 	CreateDriver("/Boot Disk/Desktop/Drivers/Keyboard");
 	c->Write(".\n\n");
 

@@ -31,8 +31,8 @@ namespace Kernel
 
 	enum LoaderFlags
 	{
-		LOADER_DELAYED_RESOLVE = 0,
-		LOADER_IMMEDIATE_RESOLVE = 1
+		LOADER_DELAYED_RESOLVE = 1,
+		LOADER_IMMEDIATE_RESOLVE = 2
 	};
 
 	enum Priority

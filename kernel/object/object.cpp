@@ -230,7 +230,7 @@ fileoffset Object::Query(void* path, QueryType type, void* buffer, fileoffset le
 
 Status Object::Wait()
 {
-	DisabledInterruptsRegion dir;
+	//DisabledInterruptsRegion dir;
 	if (wait)
 	{
 		AddThreadWaitForObject(this);

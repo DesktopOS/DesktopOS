@@ -55,6 +55,7 @@ namespace Kernel
 	public:
 		NotFoundException() {}
 		virtual ~NotFoundException() throw();
+		const char* what() const throw() { return "A file or other object was not found"; }
 	};
 
 	class OutOfMemoryException : public std::exception

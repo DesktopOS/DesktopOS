@@ -1,6 +1,7 @@
 #!/bin/bash
 
 # Create directories and set permissions
+sudo mkdir /mnt/Floppy
 cd /usr
 sudo mkdir cross
 sudo chown andrew cross
@@ -16,6 +17,7 @@ export TARGET=i586-elf
 sudo apt-get install texinfo
 sudo apt-get install libgmp3-dev
 sudo apt-get install libmpfr-dev
+sudo apt-get install libmpc-dev
 sudo apt-get install nasm
 
 # Build binutils

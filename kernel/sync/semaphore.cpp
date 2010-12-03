@@ -77,29 +77,29 @@ Semaphore::Semaphore(const char* path, bool wait, int signaled)
 
 Status Semaphore::Wait()
 {
-	DisableInterrupts();
-	signaled--;
-	if (signaled <= 0)
+	//DisabledInterruptsRegion dir;
+
+	if (--signaled <= 0)
 	{
 		this->wait = true;
 	}
+
 	if (signaled < 0)
 	{
-		EnableInterrupts();
 		Object::Wait();
 	}
-	EnableInterrupts();
 	return STATUS_OK;
 }
 
 Status Semaphore::Release()
 {
-	DisabledInterruptsRegion dir;
-	signaled++;
-	if (signaled > 0)
+	//DisabledInterruptsRegion dir;
+
+	if (++signaled > 0)
 	{
 		this->wait = false;
 	}
+
 	if (signaled <= 0)
 	{
 		ObRemoveThreadWaitForObject(this, 1);

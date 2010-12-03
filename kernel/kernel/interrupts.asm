@@ -8,6 +8,7 @@ GetInterruptStatus:
 	pushfd
 	pop eax
 	and eax, 200h
+	shr eax, 9
 	ret
 
 DisableInterrupts:

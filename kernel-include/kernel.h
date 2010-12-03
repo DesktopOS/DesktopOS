@@ -93,7 +93,6 @@ namespace Kernel
 	void Debug(const char* message, unsigned num1 = 0, unsigned num2 = 0, unsigned num3 = 0, unsigned num4 = 0);
 	void Reboot();
 	void GetCurrentTime(Time* time);
-	bool GetInterruptStatus();
 	void GetRegisters(Registers*);
 	void GetSystemInformation(SystemInfo* info);
 	unsigned GetUptime();
@@ -109,6 +108,7 @@ namespace Kernel
 	{
 		void DisableInterrupts();
 		bool EnableInterrupts();
+		bool GetInterruptStatus();
 		void isr();
 		void isr0();
 		void isr1();

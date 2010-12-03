@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <debug.h>
+#include <deque>
 #include <exceptions.h>
 #include <memory.h>
 #include <process.h>
@@ -65,7 +66,7 @@ void Kernel::LoadLibrary(const std::string& name, int flags)
 	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
 	{
 		delete[] image;
-		throw new InvalidFormatException();
+		throw InvalidFormatException();
 	}
 
 	if ((elf->bitness != 1) 										// 32-bit
@@ -76,7 +77,7 @@ void Kernel::LoadLibrary(const std::string& name, int flags)
 		|| (elf->ver_2 != 1))										// ELF version 1
 	{
 		delete[] image;
-		throw new InvalidFormatException();
+		throw InvalidFormatException();
 	}
 
 	ElfInfo elfInfo;
@@ -105,7 +106,7 @@ void Kernel::LoadExecutable(const std::string& name)
 	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
 	{
 		delete[] image;
-		throw new InvalidFormatException();
+		throw InvalidFormatException();
 	}
 
 	if ((elf->bitness != 1) 										// 32-bit
@@ -116,7 +117,7 @@ void Kernel::LoadExecutable(const std::string& name)
 		|| (elf->ver_2 != 1))										// ELF version 1
 	{
 		delete[] image;
-		throw new InvalidFormatException();
+		throw InvalidFormatException();
 	}
 
 	ElfInfo elfInfo;
@@ -137,6 +138,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 	ElfHeader* elf = (ElfHeader*)img;
 	ElfDynamic* dyn;
 	unsigned& base = elfInfo->base;
+	std::deque<unsigned> libs;
 
 	if (!(flags & LOADER_IMMEDIATE_RESOLVE))
 	{
@@ -172,7 +174,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 				//
 				else if ((dyn->type == 1) && (elfInfo->type != ElfInfo::DRIVER))
 				{
-					LoadLibrary((char*)dyn->ptr);
+					libs.push_back(dyn->ptr);
 				}
 
 				//
@@ -256,6 +258,15 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 				offset += 8;
 			}
 
+			while (!libs.empty())
+			{
+				unsigned lib = libs.front();
+				libs.pop_front();
+				std::string loadPath("/Boot Disk/Desktop/Libraries/");
+				loadPath.append(elfInfo->string + lib + 3, strlen(elfInfo->string + lib + 3) - 3);
+				LoadLibrary(loadPath);
+			}
+
 			if (elfInfo->relocation && (elfInfo->type == ElfInfo::DRIVER))
 			{
 				ElfRelocation* rel;
@@ -296,7 +307,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 						{
 							DbgPrintf("Could not resolve symbol: %s, sym.name=0x%x, sym.value=0x%x, sym.index=0x%x, sym.info=0x%x",
 									elfInfo->string + sym->name, sym->name, sym->value, sym->index, sym->info);
-							throw new UnresolvedSymbolException();
+							throw UnresolvedSymbolException();
 						}
 					}
 
@@ -397,7 +408,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 						if (!found)
 						{
 							DbgPrintf("Could not resolve symbol: %s", elfInfo->string + sym->name);
-							throw new UnresolvedSymbolException();
+							throw UnresolvedSymbolException();
 						}
 					}
 				}

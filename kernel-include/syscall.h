@@ -17,7 +17,7 @@
 
 #define SYSCALL_CATCH	catch (std::exception& e) \
 						{ \
-							Kernel::Panic("An exception has occurred. This would normally be converted to a status code and handled in user mode. However, the user mode status to exception conversion code is not in place.", (unsigned)ExceptionToStatus(&e)); \
+							Kernel::Panic(e.what(), (unsigned)ExceptionToStatus(&e), 0x12345678); \
 							return Kernel::ExceptionToStatus(&e); \
 						}
 
