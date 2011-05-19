@@ -32,10 +32,11 @@ floppy:
 	@sudo umount /mnt/Floppy
 
 build:
-	@make --directory=kernel -s
-	@make --directory=drivers -s
-	@make --directory=library -s
-	@make --directory=programs -s
+	@make --directory=kernel
+	@make --directory=drivers
+	@make --directory=library
+	@make --directory=programs
 
 clean:
 	@find . -name "*.o" -exec rm {} \;
+	@find . -name "*.so" -exec rm {} \;

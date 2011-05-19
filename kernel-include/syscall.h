@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * System call support
 * Desktop Core Component
@@ -17,7 +17,7 @@
 
 #define SYSCALL_CATCH	catch (std::exception& e) \
 						{ \
-							Kernel::Panic(e.what(), (unsigned)ExceptionToStatus(&e), 0x12345678); \
+							/*Kernel::Panic(e.what(), (unsigned)ExceptionToStatus(&e), 0x12345678);*/ \
 							return Kernel::ExceptionToStatus(&e); \
 						}
 

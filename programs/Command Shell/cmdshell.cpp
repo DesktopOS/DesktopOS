@@ -1,9 +1,9 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 * 
-* Commandline Shell
+* Command-line Shell
 * Desktop Core Application
 ****************************************/
 
@@ -15,6 +15,7 @@ int main()
 {
 	Device* c = (Device*)Open("/System/Devices/Console");
 	Object* k = Open("/System/Devices/Keyboard");
+
 	char* buf = new char[256];
 	char* buf2 = new char[1024];
 	bool quote, escape;
@@ -100,13 +101,17 @@ int main()
 			args[x] = 0;
 
 			ConcatenateString(buf2, args[0], 1024);
-			Object* p;
+
 			if (!args[1])
+			{
 				CreateProcess(buf2, wait);
+			}
 			else
 			{
 				for (int y=0; y<x; y++)
+				{
 					args[y] = args[y+1];
+				}
 				CreateProcess(buf2, wait, args);
 			}
 			

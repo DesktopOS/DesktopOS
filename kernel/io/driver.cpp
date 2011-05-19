@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Device driver manager
 * Desktop Core Component
@@ -12,46 +12,44 @@
 #include <io.h>
 #include <kernel.h>
 #include <malloc.h>
+#include <memory>
 #include <process.h>
 #include <runtime.h>
 #include <string>
 #include <support/elf.h>
 using namespace Kernel;
-using namespace std;
 
 extern bool keUsermode;
 extern Process* psSystemProcess;
 
-Driver* Kernel::CreateDriver(const std::string& name, int flags, void* start, unsigned size)
+Driver* Kernel::CreateDriver(const std::string& name, int flags, void* address, unsigned size)
 {
-	return new Driver(name.c_str(), flags, (unsigned)start, size);
+	return new Driver(name, flags, address, size);
 }
 
-Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
-: Object(0, flags)
+Driver::Driver(const std::string& name, int flags, void* address, unsigned size)
+: Object(nullptr, flags), control(nullptr), mount(nullptr), read(nullptr),
+  query(nullptr), write(nullptr)
 {
-	char* img;
-	string driverName;
+	char*		image;
+	std::string	driverName;
 
-	if (start)
+	if (address)
 	{
-		img = (char*)start;
+		image = reinterpret_cast<char*>(address);
 	}
 	else
 	{
-		Object* file = Open(drvName);
-		if (!file)
-		{
-			throw NotFoundException();
-		}
-		img = new char[file->GetSize()];
-		file->Read(img, file->GetSize());
+		Object* file = Open(name.c_str());
+		image = new char[file->GetSize()];
+		file->Read(image, file->GetSize());
 	}
-	driverName = FilenameFromPath(drvName);
+	driverName = FilenameFromPath(name);
 
 	type = DRIVER;
-	CopyString(name, "/System/Drivers/", 1024);
-	ConcatenateString(name, driverName.c_str(), 1024);
+
+	CopyString(this->name, "/System/Drivers/", 1024);
+	ConcatenateString(this->name, driverName.c_str(), 1024);
 
 	Status create = Create();
 	if (create != STATUS_OK)
@@ -62,19 +60,13 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 	}
 
 	ElfInfo ei;
-	ei.name = name;
-	ei.image = img;
+	ei.name = this->name;
+	ei.image = image;
 	ei.type = ElfInfo::DRIVER;
 	psSystemProcess->library.push_back(ei);
 	ElfInfo* elfInfo = &psSystemProcess->library.back();
 
 	ParseElf(elfInfo, LOADER_IMMEDIATE_RESOLVE);
-
-	control = 0;
-	mount = 0;
-	query = 0;
-	read = 0;
-	write = 0;
 
 	unsigned base = elfInfo->base;
 	for (char* i=elfInfo->symbol; i<elfInfo->string; i += 16)
@@ -110,6 +102,4 @@ Driver::Driver(const char* drvName, int flags, unsigned start, unsigned size)
 				write = (fileoffset(*)(void*, const char*, fileoffset, fileoffset))(base + sym->value);
 		}
 	}
-	SetError(STATUS_OK);
-	DbgPrintf("Driver '%s' initialized.", drvName);
 }

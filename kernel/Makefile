@@ -14,13 +14,13 @@ depends := $(headers) Makefile ../Makefile link.ld
 floppy: crt/crtn.o $(store_system)/Kernel libKernel.so
 
 $(store_system)/Kernel: crt/crti.o /usr/src/build-gcc/i586-elf/libgcc/crtbegin.o $(objects)
-	$(LINK) -Tlink.ld $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.5.1/libgcc.a /usr/src/build-gcc/i586-elf/libgcc/crtend.o crt/crtn.o -o $@
+	$(LINK) -Tlink.ld $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.5.2/libgcc.a /usr/src/build-gcc/i586-elf/libgcc/crtend.o crt/crtn.o -o $@
 	$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
 	$(OBJCOPY) --strip-debug $@
 	$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@ 
 
 libKernel.so: crt/crti.o /usr/src/build-gcc/i586-elf/libgcc/crtbegin.o $(objects)
-	$(LINK) -Tlink.ld -shared $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.5.1/libgcc.a /usr/src/build-gcc/i586-elf/libgcc/crtend.o crt/crtn.o -o $@
+	$(LINK) -Tlink.ld -shared $^ /usr/cross/i586-elf/lib/libsupc++.a /usr/cross/lib/gcc/i586-elf/4.5.2/libgcc.a /usr/src/build-gcc/i586-elf/libgcc/crtend.o crt/crtn.o -o $@
 
 crt/initfini.s: crt/initfini.c $(depends)
 	i586-elf-gcc -g0 -fPIC -fno-unit-at-a-time -fno-inline-functions -nostdlib -nostdinc -Wall -march=pentium-mmx -mtune=i686 $(kernel_include) -O1 -S $< -o $@

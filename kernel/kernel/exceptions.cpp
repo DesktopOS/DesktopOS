@@ -1,7 +1,15 @@
 #include <exceptions.h>
 using namespace Kernel;
 
+AccessViolationException::~AccessViolationException() throw()
+{
+}
+
 AlreadyExistsException::~AlreadyExistsException() throw()
+{
+}
+
+DivideByZeroException::~DivideByZeroException() throw()
 {
 }
 

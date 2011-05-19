@@ -1,18 +1,19 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Interrupt Service Request Handler
 * Desktop Core Component
 ****************************************/
 
 #include <debug.h>
+#include <exceptions.h>
 using namespace Kernel;
 
 extern "C" void isr_divide_error()
 {
-	Panic("Divide by zero");
+	throw DivideByZeroException();
 }
 
 extern "C" void isr_debug_exceptions()

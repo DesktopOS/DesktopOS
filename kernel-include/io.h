@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Input/output subsystem
 * Desktop Core Component
@@ -10,15 +10,17 @@
 #ifndef IO_H_131A37A
 #define IO_H_131A37A
 
+#include <const.h>
 #include <list>
 #include <object.h>
+#include <string>
 
 namespace Kernel
 {
 	class Driver : public Object
 	{
 	public:
-		Driver(const char* name, int flags=0, unsigned start=0, unsigned size=0);
+		Driver(const std::string& name, int flags = 0, void* address = nullptr, unsigned size = 0);
 
 		int (*control)(void*, int, int, int, int, int, int);
 		Status (*mount)(void*, void*, const char*);
@@ -46,6 +48,16 @@ namespace Kernel
 		Device* device;
 		Device* mainDevice;
 		std::list<Device*>::iterator currentDevice;
+	};
+
+	struct LoadedDriver
+	{
+		LoadedDriver()
+			: address(0)
+		{}
+
+		char	name[32];
+		void*	address;
 	};
 
 	Driver* CreateDriver(const std::string& name, int flags=0, void* start=0, unsigned size=0);

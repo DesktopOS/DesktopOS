@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Kernel support functions
 * Desktop Core Component
@@ -29,8 +29,6 @@ namespace Kernel
 		DisabledInterruptsRegion();
 		~DisabledInterruptsRegion();
 	};
-
-	class Exception {};
 
 	enum InitializationState
 	{
@@ -99,6 +97,7 @@ namespace Kernel
 	unsigned GetVersion(Version* version);
 	void IdleLoop();
 	void SystemInit();
+	void TerminateHandler();
 
 	/**
 	 * External function declarations for interrupt service routines. These are

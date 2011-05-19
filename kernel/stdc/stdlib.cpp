@@ -2,6 +2,6 @@
 
 void abort()
 {
-	Kernel::Panic("An unhandled and unexpected exception has occurred.");
+	Kernel::Panic("Execution has been aborted");
 	while (true);
 }

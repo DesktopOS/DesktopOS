@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Physical memory allocation/deallocation
 * Desktop Core Component
@@ -51,6 +51,7 @@ void Kernel::MiInitializeFreePages()
 ///
 void* Kernel::AllocatePhysicalMemory(unsigned size)
 {
+	DbgPrintf("AllocatePhysicalMemory called; size=0x%x, mmFreePhysicalMemory=0x%x", size, mmFreePhysicalMemory);
 	size = AlignToBoundaryUp(size);
 	if (!size)
 	{
@@ -77,7 +78,6 @@ void* Kernel::AllocatePhysicalMemory(unsigned size)
 	// sections to maintain alignment, up to a 4 MB alignment limit.
 	//
 	unsigned skip = (size - 1) / 0x20000;
-	skip = MAX(skip, 0x1F);
 
 	//
 	// Determine the number of sections that each array location will need to be
@@ -171,6 +171,7 @@ void* Kernel::AllocatePhysicalMemory(unsigned size)
 			}
 
 			mmFreePhysicalMemory -= size;
+			DbgPrintf("Returning physical memory of size 0x%x at base 0x%x", size, i * 0x20000);
 			return reinterpret_cast<void*>(i * 0x20000);
 		}
 tryAgain:;
@@ -190,6 +191,8 @@ tryAgain:;
 ///
 void Kernel::FreePhysicalMemory(void* address, unsigned size)
 {
+	DbgPrintf("Freeing physical memory of size 0x%x at address 0x%x", size, address);
+
 	// Get the memory addresses aligned to the proper boundaries.
 	unsigned addr = AlignToBoundaryUp(reinterpret_cast<unsigned>(address), 0x1000, 0x1000);
 	size = AlignToBoundaryDown(size - (reinterpret_cast<unsigned>(address) - addr),

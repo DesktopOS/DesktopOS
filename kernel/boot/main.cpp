@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Kernel boot loader
 * Desktop Core Component
@@ -25,24 +25,6 @@ extern Multiboot* keMultiboot;
 int KeInterruptDisableCount;
 
 void KiDetectCPU();
-
-void unexpected_hndl()
-{
-		try
-		{
-			throw;
-		}
-		catch (std::exception& e)
-		{
-			Kernel::Panic("Unex caught std exception");
-		}
-		catch (...)
-		{
-			Kernel::Panic("Unex caught ... exception");
-		}
-		Kernel::Panic("Unex An unhandled and unexpected exception has occurred.");
-		while (true);
-}
 
 /**
  * Main startup code for Desktop OS. Initializes the memory manager, object
@@ -80,6 +62,8 @@ extern "C" void startup(Multiboot* info)
 	InitializePageTables();
 	keInitState = PHASE_1_MEMORY;
 	KiDetectCPU();
+
+	std::set_terminate(&TerminateHandler);
 
 	// Set up the object manager, and create a few initial directories.
 	PrvInitializeObjectManager();
@@ -139,8 +123,6 @@ extern "C" void startup(Multiboot* info)
 	SetInterruptHandler(80, &isr80, GateType::UserTrap);
 	SetInterruptHandler(81, &isr81, GateType::KernelTrap);
 
-	std::set_unexpected(&unexpected_hndl);
-	std::set_terminate(&abort);
 	keInitState = PHASE_3_INTERRUPT;
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer

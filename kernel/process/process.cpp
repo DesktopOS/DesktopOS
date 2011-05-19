@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Process object
 * Desktop Core Component
@@ -104,7 +104,7 @@ Process::Process(const char* path, int flags, const char** args, Priority priori
 		file = Open(image);
 		if (!file)
 		{
-			SetError(STATUS_NOT_FOUND);
+			throw NotFoundException();
 			delete this;
 			return;
 		}

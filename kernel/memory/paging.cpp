@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Virtual memory routines
 * Desktop Core Component
@@ -55,69 +55,61 @@ bool MiVoidCompare::operator() (void* const p1, void* const p2) const
  */
 void Kernel::PageFault(unsigned error, unsigned address)
 {
-	if (address >= 0xC0000000)											//Kernel-mode page
+	// The address is in kernel-mode range.
+	if (address >= 0xC0000000)
 	{
-		if ((error & PRESENT) == 0)										//Page not present
+		if (!(error & PRESENT))
 		{
-			//Page is present in global kernel page directory
+			// Page is present in global kernel page directory
 			if (Kernel::GetCurrentProcess() && (mmKernelPageDir[address/0x400000] & PRESENT))
 			{
+				// Copy entry to current process's page directory.
 				unsigned* curPd = Kernel::GetCurrentProcess()->pageDirectory;
-				curPd[address/0x400000] = mmKernelPageDir[address/0x400000];		//Copy entry to current process's page directory
+				curPd[address/0x400000] = mmKernelPageDir[address/0x400000];
 				return;
 			}
 			else
 			{
-				if (error & USERMODE)									//User-mode program caused the violation
-					CrashProcess(GetCurrentProcess(), "Memory access violation (KP)", address);
+				if (error & USERMODE)
+				{
+					// User-mode program caused the violation.
+					CrashProcess(GetCurrentProcess(), "Access violation", address);
+				}
 				else
-					Kernel::Panic("Memory access violation (KP)", address);	//Kernel or driver caused violation
+				{
+					// Kernel or driver caused violation.
+					throw AccessViolationException();
+				}
 			}
 		}
-		else if (error & USERMODE)										//User-mode accessed kernel memory
+		else if (error & USERMODE)
 		{
-			if (mmKernelPageDir[address/0x400000] & USERMODE)			//However, it should have been allowed
-			{
-				if (error & WRITE_VIOLATION)							//Wrote to a read-only page
-					CrashProcess(GetCurrentProcess(), "Write access violation (KUW)", address);
-				else													//Unknown error
-					CrashProcess(GetCurrentProcess(), "Unknown access violation (KU)", address);
-			}
-			else														//Kernel-mode only page
-			{
-				CrashProcess(GetCurrentProcess(), "Memory access violation (K)", address);
-			}
+			// User-mode program caused the violation.
+			CrashProcess(GetCurrentProcess(), "Access violation", address);
 		}
-		else															//Kernel-mode violation
+		else
 		{
-			if (error & WRITE_VIOLATION)
-				Kernel::Panic("Write access violation (KW)", address);
-			else
-				Kernel::Panic("Unknown access violation (K)", address);
+			// Kernel or driver caused violation.
+			throw AccessViolationException();
 		}
 	}
-	else																//User-mode memory range
+	else
 	{
+		// The access is happening in the user-mode portion of address space.
 		MemoryRange* mem = MiFindMemoryRange((void*)address);
 		if (!mem)
 		{
 			if (error & USERMODE)
 			{
-				if (error & WRITE_VIOLATION)
-					CrashProcess(GetCurrentProcess(), "Write access violation (U)", address);
-				else
-					CrashProcess(GetCurrentProcess(), "Read access violation (U)", address);
+				CrashProcess(GetCurrentProcess(), "Access violation", address);
 			}
 			else
 			{
-				if (error & WRITE_VIOLATION)
-					Kernel::Panic("Write access violation (U)", address);
-				else
-					Kernel::Panic("Read access violation (U)", address);
+				throw AccessViolationException();
 			}
 		}
 
-		if ((error & PRESENT) == 0)								//Page not present
+		if (!(error & PRESENT))
 		{
 			unsigned* pageDir = GetCurrentProcess()->pageDirectory;
 			if (pageDir[address/0x400000] & PRESENT)
@@ -137,36 +129,27 @@ void Kernel::PageFault(unsigned error, unsigned address)
 			{
 				if (error & USERMODE)
 				{
-					if (error & WRITE_VIOLATION)
-						CrashProcess(GetCurrentProcess(), "Write access violation (D)", address);
-					else
-						CrashProcess(GetCurrentProcess(), "Read access violation (D)", address);
+					CrashProcess(GetCurrentProcess(), "Access violation", address);
 				}
 				else
 				{
-					if (error & WRITE_VIOLATION)
-						Kernel::Panic("Write access violation (D)", address);
-					else
-						Kernel::Panic("Read access violation (D)", address);
+					throw AccessViolationException();
 				}
 			}
-		}
-		else if (error & WRITE_VIOLATION)
-		{
-			if (error & USERMODE)
-				CrashProcess(GetCurrentProcess(), "Write access violation", address);
-			else
-				Kernel::Panic("Write access violation", address);
 		}
 		else
 		{
 			if (error & USERMODE)
-				CrashProcess(GetCurrentProcess(), "Unknown access violation", address);
+			{
+				CrashProcess(GetCurrentProcess(), "Access violation", address);
+			}
 			else
-				Kernel::Panic("Unknown access violation", address);
+			{
+				throw AccessViolationException();
+			}
 		}
 
-		CrashProcess(GetCurrentProcess(), "Memory tables corrupted (range)", address);
+		Kernel::Panic("Memory tables corrupted", address);
 	}
 }
 
@@ -607,6 +590,7 @@ akvmFailed:
 
 void* Kernel::AllocateUserVirtualMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking, Process* process)
 {
+	DbgPrintf("AllocateUserVirtualMemory called; size=0x%x, flags=0x%x, base=0x%x", size, flags, preferredBase);
 	if (!size)
 		throw InvalidParameterException();
 	flags = flags & (READ_ONLY | LARGE_PAGES | IMMEDIATE_ALLOCATION | COPY_ON_WRITE | SHARED);
@@ -702,6 +686,7 @@ void* Kernel::AllocateUserVirtualMemory(unsigned size, Flags flags, void* prefer
 
 	process->memoryInUse += size;
 	process->memoryLock->Release();
+	DbgPrintf("Returning user memory of size 0x%x at base 0x%x", size, base);
 	return (void*)base;
 }
 

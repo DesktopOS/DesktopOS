@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * System initialization thread
 * Desktop Core Component
@@ -23,11 +23,6 @@ extern unsigned psKernelSize;
 InitializationState keInitState;
 Multiboot* keMultiboot;
 unsigned keUptime;
-
-void test()
-{
-	throw InvalidParameterException();
-}
 
 void Kernel::SystemInit()
 {
@@ -71,7 +66,7 @@ void Kernel::SystemInit()
 
 	Device* console = (Device*)Open("/System/Devices/Console");
 	console->Write("Desktop Operating System\n");
-	console->Write("Copyright (C) 2003-2009 Andrew Harper\n");
+	console->Write("Copyright (C) 2003-2011 Andrew Harper\n");
 	console->Write("Version 1.0 Alpha\n\n");
 	console->Write("Loading...");
 
@@ -129,6 +124,24 @@ void Kernel::SystemInit()
 	CreateProcess("/Boot Disk/Desktop/System/System Loader", WAIT);
 	if (GetError() != STATUS_OK)
 		console->Write("\n\nCould not load 'System Loader'. System halted.");
+}
+
+void Kernel::TerminateHandler()
+{
+	static int tried_throw = 0;
+	try
+	{
+		if (!tried_throw++)
+		{
+			throw;
+		}
+	}
+	catch (std::exception& e)
+	{
+		Panic(e.what());
+	}
+
+	Panic("An unexpected exception has occurred");
 }
 
 unsigned Kernel::GetUptime()

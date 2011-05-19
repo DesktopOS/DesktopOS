@@ -116,4 +116,4 @@ __i686.get_pc_thunk.bx:
 	movl	(%esp), %ebx
 	ret
 /NO_APP
-	.ident	"GCC: (GNU) 4.5.1"
+	.ident	"GCC: (GNU) 4.5.2"

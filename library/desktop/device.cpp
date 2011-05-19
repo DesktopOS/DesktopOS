@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Device object
 * Desktop Core Library
@@ -32,7 +32,7 @@ Status Device::Attach(Device* filter, AttachPosition position)
 	return (Status)retval;
 }
 
-int Device::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+int Device::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5)
 {
 	int ret;
 	param[0] = handle;
@@ -41,7 +41,8 @@ int Device::Control(int code, unsigned param1, unsigned param2, unsigned param3,
 	param[3] = param2;
 	param[4] = param3;
 	param[5] = param4;
-	param[6] = reinterpret_cast<unsigned>(&ret);
+	param[6] = param5;
+	param[7] = reinterpret_cast<unsigned>(&ret);
 	SYSCALL(DEVICE_CONTROL);
 	return ret;
 }

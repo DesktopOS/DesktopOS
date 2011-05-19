@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 * 
 * Runtime library
 * Desktop Core Library
@@ -25,6 +25,13 @@ void *memset(void *s, int c, size_t n)
 	for (unsigned i=0; i<n; i++)
 		b[i] = (unsigned char)c;
 	return s;
+}
+
+size_t strlen (const char* str)
+{
+	unsigned i = 0;
+	while (str[i++] != 0);
+	return i - 1;
 }
 
 bool Desktop::ConcatenateString(char* dest, const char* src, unsigned size)

@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * System call
 * Desktop Core Library
@@ -107,26 +107,6 @@ int Desktop::FreeVirtualMemory(void* address, unsigned size, Process* process)
 	return retval;
 }
 
-void* operator new(std::size_t size) throw (std::bad_alloc)
-{
-	return malloc(size);
-}
-
-void* operator new[](std::size_t size) throw (std::bad_alloc)
-{
-	return malloc(size);
-}
-
-void operator delete(void* p) throw()
-{
-	free(p);
-}
-
-void operator delete[](void* p) throw()
-{
-	free(p);
-}
-
 Status Desktop::LoadLibrary(char* name)
 {
 	param[0] = (unsigned)name;
@@ -151,7 +131,6 @@ extern "C" void _init();
 
 void Desktop::GetCurrentTime(Time* time)
 {
-	_init();
 	throw Exception();
 	param[0] = (unsigned)time;
 	SYSCALL(KE_GET_CURRENT_TIME);

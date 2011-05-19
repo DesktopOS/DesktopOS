@@ -168,7 +168,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 	{
 		currentSector = info->FirstRootDirSecNum;
 		currentCluster = SectorToCluster(info, currentSector);
-		DbgPrintf("GetFileDirectoryInfo currentSector %d, currentCluster %d, ClusterToSector %d", currentSector, currentCluster, ClusterToSector(info, currentCluster));
+		//DbgPrintf("GetFileDirectoryInfo currentSector %d, currentCluster %d, ClusterToSector %d", currentSector, currentCluster, ClusterToSector(info, currentCluster));
 	}
 	else
 	{
@@ -180,15 +180,15 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 
 	while (true)
 	{
-		DbgPrintf("GetFileDirectoryInfo currentCluster %d, currentSector %d", currentCluster, currentSector);
+		//DbgPrintf("GetFileDirectoryInfo currentCluster %d, currentSector %d", currentCluster, currentSector);
 		info->drive->Read((char*)buf, info->BPB_SecPerClus * 512, currentSector * 512);
-		DbgPrintf("GetFileDirectoryInfo buf '%s'", buf);
+		//DbgPrintf("GetFileDirectoryInfo buf '%s'", buf);
 
 		for (int x=0; x<info->BPB_BytsPerSec * info->BPB_SecPerClus; x+=32)
 		{
 			if (buf[x] == 0)
 			{
-				DbgPrintf("GetFileDirectoryInfo exiting after buf[%d] == 0", x);
+				//DbgPrintf("GetFileDirectoryInfo exiting after buf[%d] == 0", x);
 				delete[] tempUpper;
 				delete[] lfn;
 				delete[] lfnUpper;
@@ -197,7 +197,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 			}
 			if (buf[x] == 0xE5)
 			{
-				DbgPrintf("GetFileDirectoryInfo found 0xE5 at %d", x);
+				//DbgPrintf("GetFileDirectoryInfo found 0xE5 at %d", x);
 				continue;
 			}
 			if ((unsigned char)*(buf+x+11) == 15)
@@ -220,7 +220,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 				if (buf[x] & 0x40)
 				{
 					lfn[lfnIdx] = 0;
-					DbgPrintf("GetFileDirectoryInfo lfn '%s'", lfn);
+					//DbgPrintf("GetFileDirectoryInfo lfn '%s'", lfn);
 				}
 			}
 			else if ((unsigned char)buf[x] != 0xe5 && buf[x+11] != 8)
@@ -228,7 +228,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 				if (lfn[0])
 				{
 					ToUppercase(lfnUpper, lfn);
-					DbgPrintf("GetFileDirectoryInfo lfnUpper '%s', tempUpper '%s'", lfnUpper, tempUpper)
+					//DbgPrintf("GetFileDirectoryInfo lfnUpper '%s', tempUpper '%s'", lfnUpper, tempUpper)
 					if (CompareString(lfnUpper, tempUpper))
 					{
 						unsigned h2 = (unsigned char)*(buf+x+21);
@@ -269,7 +269,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 				for (int y=0; y<11; y++)
 					buf2[y] = buf[x+y];
 				DOStoFilename(fatName, buf2);
-				DbgPrintf("GetFileDirectoryInfo fatName '%s', tempUpper '%s'", fatName, tempUpper);
+				//DbgPrintf("GetFileDirectoryInfo fatName '%s', tempUpper '%s'", fatName, tempUpper);
 				if (CompareString(tempUpper, fatName))
 				{
 					unsigned h2 = (unsigned char)*(buf+x+21);
@@ -277,7 +277,7 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
 					unsigned l2 = (unsigned char)*(buf+x+27);
 					unsigned l = (unsigned char)*(buf+x+26);
 					unsigned cluster = (h2 << 24) + (h << 16) + (l2 << 8) + l;
-					DbgPrintf("GetFileDirectoryInfo cluster %d", cluster);
+					//DbgPrintf("GetFileDirectoryInfo cluster %d", cluster);
 					cluster &= 0xFFFFFFF;
 
 					if (entry)
@@ -391,16 +391,16 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 	}
 	else if (type == QUERY_TRUNCATE)
 	{
-		DbgPrintf("QUERY_TRUNCATE %s", ((Object*)path)->name);
+		//DbgPrintf("QUERY_TRUNCATE %s", ((Object*)path)->name);
 		int dirCluster;
 		((Object*)path)->GetAttribute("$DIRCLUSTER", &dirCluster, 0);
-		DbgPrintf("QUERY_TRUNCATE %s, dirCluster %d", ((Object*)path)->name, dirCluster);
+		//DbgPrintf("QUERY_TRUNCATE %s, dirCluster %d", ((Object*)path)->name, dirCluster);
 		if (!dirCluster)
 			return 0;
 
 		FileInfo* entry = new FileInfo;
 		int cluster = GetFileDirectoryInfo(info, dirCluster, ((Object*)path)->name, entry);
-		DbgPrintf("QUERY_TRUNCATE cluster %d", cluster);
+		//DbgPrintf("QUERY_TRUNCATE cluster %d", cluster);
 		if (cluster == -1 || cluster == 0 || cluster >= eof || length >= entry->size)
 			return STATUS_OK;
 
@@ -412,10 +412,10 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 			unsigned short* bufptr = (unsigned short*)(tempbuf + entry->dirOffset + 20);
 			*bufptr = 0;
 			bufptr = (unsigned short*)(tempbuf + entry->dirOffset + 26);
-			DbgPrintf("QUERY_TRUNCATE loCluster %d", *bufptr);
+			//DbgPrintf("QUERY_TRUNCATE loCluster %d", *bufptr);
 			*bufptr = 0xFFF;
 			unsigned* sizeptr = (unsigned*)(tempbuf + entry->dirOffset + 28);
-			DbgPrintf("QUERY_TRUNCATE size %d", *sizeptr);
+			//DbgPrintf("QUERY_TRUNCATE size %d", *sizeptr);
 			*sizeptr = 0;
 			info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec * info->BPB_SecPerClus);
 
@@ -458,12 +458,12 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		char* tempbuf = new char[info->BPB_BytsPerSec * info->BPB_SecPerClus];
 		do
 		{
-			DbgPrintf("QUERY_WRITE oldCluster %d", oldCluster);
+			//DbgPrintf("QUERY_WRITE oldCluster %d", oldCluster);
 			// We must allocate a new cluster
 			if (cluster >= eof)
 			{
 				cluster = AllocateNextCluster(info, oldCluster);
-				DbgPrintf("QUERY_WRITE AllocateNextCluster %d", cluster);
+				//DbgPrintf("QUERY_WRITE AllocateNextCluster %d", cluster);
 				if (!cluster)
 				{
 					delete[] tempbuf;
@@ -496,16 +496,16 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 					info->drive->Write(buf + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
 					bufoffset += (info->BPB_BytsPerSec * info->BPB_SecPerClus);
 					length -= info->BPB_BytsPerSec * info->BPB_SecPerClus;
-					DbgPrintf("QUERY_WRITE new length %lld", length);
+					//DbgPrintf("QUERY_WRITE new length %lld", length);
 				}
 				else
 				{
 					info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
 					memcpy(tempbuf + secstart, buf + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
 					bufoffset += (info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
-					DbgPrintf("QUERY_WRITE length %lld", length);
+					//DbgPrintf("QUERY_WRITE length %lld", length);
 					length -= (info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
-					DbgPrintf("QUERY_WRITE new length %lld", length);
+					//DbgPrintf("QUERY_WRITE new length %lld", length);
 					info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
 				}
 			}
@@ -523,7 +523,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 			secstart = 0;
 			oldCluster = cluster;
 			cluster = GetNextCluster(info, cluster);
-			DbgPrintf("QUERY_WRITE Upcoming cluster %d, length %lld", cluster, length);
+			//DbgPrintf("QUERY_WRITE Upcoming cluster %d, length %lld", cluster, length);
 		} while (length > 0);
 
 		if (start + origLength > entry->size)
@@ -558,7 +558,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		{
 			currentSector = ClusterToSector(info, currentCluster);
 			info->drive->Read((char*)buf, info->BPB_SecPerClus * 512, currentSector * 512);
-			DbgPrintf("Next child sector 0x%x 0x%x 0x%x, current sector %d", buf[0], buf[1], buf[2], currentSector);
+			//DbgPrintf("Next child sector 0x%x 0x%x 0x%x, current sector %d", buf[0], buf[1], buf[2], currentSector);
 
 			for (int x=0; x<512*info->BPB_SecPerClus; x+=32)
 			{
@@ -623,7 +623,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 							dir->persistent = false;
 							delete[] buf;
 							delete[] lfn;
-							DbgPrintf("Returning next child directory '%s'", dir->name);
+							//DbgPrintf("Returning next child directory '%s'", dir->name);
 							*(Object**)buffer = dir;
 							return STATUS_OK;
 						}
@@ -655,7 +655,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 						file->query = device;
 						delete[] buf;
 						delete[] lfn;
-						DbgPrintf("Returning next child file '%s'", file->name);
+						//DbgPrintf("Returning next child file '%s'", file->name);
 						*(Object**)buffer = file;
 						return STATUS_OK;
 					}
@@ -668,7 +668,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 	}
 	else if (type == QUERY_OPEN)
 	{
-		DbgPrintf("QUERY_OPEN");
+		//DbgPrintf("QUERY_OPEN");
 		if (!buffer) {
 			return STATUS_INVALID_PARAMETER;
 		}
@@ -689,7 +689,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 				temp[t] = 0;
 				t = 0;
 				currentCluster = GetFileDirectoryInfo(info, currentCluster, temp);
-				DbgPrintf("Opening path segment '%s', current cluster %d", temp, currentCluster);
+				//DbgPrintf("Opening path segment '%s', current cluster %d", temp, currentCluster);
 
 				if (currentCluster == -1)
 				{
@@ -705,7 +705,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 		temp[t] = 0;
 		if (GetFileDirectoryInfo(info, currentCluster, temp, entry) == -1)
 		{
-			DbgPrintf("QUERY_OPEN GetFileDirectoryInfo==-1");
+			//DbgPrintf("QUERY_OPEN GetFileDirectoryInfo==-1");
 			delete[] temp;
 			delete entry;
 			return STATUS_NOT_FOUND;
@@ -713,9 +713,9 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 
 		Object* file = new Object(0, NOT_PERSISTENT | DIRECTORY);
 		file->SetName(entry->name);
-		DbgPrintf("Preparing to set $CLUSTER");
+		//DbgPrintf("Preparing to set $CLUSTER");
 		file->SetAttribute("$CLUSTER", (void*)entry->cluster, INTEGER);
-		DbgPrintf("Preparing to set $DIRCLUSTER");
+		//DbgPrintf("Preparing to set $DIRCLUSTER");
 		file->SetAttribute("$DIRCLUSTER", (void*)entry->dirCluster, INTEGER);
 		file->query = device;
 
@@ -725,7 +725,7 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
 			file->canHaveChildren = false;
 		}
 
-		DbgPrintf("Successfully opened '%s'", entry->name);
+		//DbgPrintf("Successfully opened '%s'", entry->name);
 		delete[] temp;
 		delete entry;
 		*(Object**)buffer = file;
@@ -779,7 +779,7 @@ int AllocateNextCluster(const FatInfo* info, int N)
 	if (info->FatType == 12)
 	{
 		int nextCluster = GetFreeCluster(info);
-		DbgPrintf("GetFreeCluster %d", nextCluster);
+		//DbgPrintf("GetFreeCluster %d", nextCluster);
 		if (!nextCluster)
 			return 0;
 		char* buffer = new char[1024];

@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Desktop Standard Library
 * Desktop Core Library
@@ -212,7 +212,7 @@ namespace Desktop
 		Device(const Device& rhs);
 		
 		Status Attach(Device* filter, AttachPosition position = ATTACH_TOP);
-		int Control(int, unsigned param1=0, unsigned param2=0, unsigned param3=0, unsigned param4=0);
+		int Control(int, unsigned param1=0, unsigned param2=0, unsigned param3=0, unsigned param4=0, unsigned param5=0);
 	};
 
 	class Driver : public Object

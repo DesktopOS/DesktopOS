@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Kernel constants
 * Desktop Core Component
@@ -20,7 +20,7 @@ typedef long long handle;
 #define RETURN_FAILURE_STATUS(x)	{Status ret = (x); if (ret < 0) return ret;}
 #define MIN(x,y)					((x) < (y) ? (x) : (y))
 #define MAX(x,y)					((x) > (y) ? (x) : (y))
-
+#define nullptr						0
 
 namespace Kernel
 {

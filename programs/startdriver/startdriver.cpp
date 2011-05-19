@@ -8,27 +8,25 @@
 ****************************************/
 
 #include <desktop.h>
+#include <stdio.h>
 using namespace Desktop;
 
 int main(int argc, char* argv[])
 {
-	Object* c = Open("/System/Devices/Console");
-	char buf[256];
-
 	if (argc < 2)
 	{
-		c->Write("Usage: startdriver filename\n");
-		c->Write("Loads a driver, specified by 'filename'. You can specify multiple drivers to load.\n\n");
+		puts("Usage: startdriver filename");
+		puts("Loads a driver, specified by 'filename'. You can specify multiple drivers to load.\n");
 	}
 	else
 	{
-		for (int i=1; i<argc; i++)
+		for (int i = 1; i < argc; i++)
 		{
+			char buf[256];
 			Driver driver = CreateDriver(argv[i]);
 			driver.GetName(buf);
-			c->Write(buf);
-			c->Write(" loaded\n");
+			printf("%s loaded\n", buf);
 		}
-		c->Write("\n");
+		puts("");
 	}
 }

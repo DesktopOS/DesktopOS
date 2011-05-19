@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Exceptions
 * Desktop Core Component
@@ -15,11 +15,28 @@
 
 namespace Kernel
 {
+	class AccessViolationException : public std::exception
+	{
+	public:
+		AccessViolationException() {}
+		virtual ~AccessViolationException() throw();
+		const char* what() const throw() { return "An invalid memory access was attempted"; }
+	};
+
 	class AlreadyExistsException : public std::exception
 	{
 	public:
 		AlreadyExistsException() {}
 		virtual ~AlreadyExistsException() throw();
+		const char* what() const throw() { return "The specified object already exists"; }
+	};
+
+	class DivideByZeroException : public std::exception
+	{
+	public:
+		DivideByZeroException() {}
+		virtual ~DivideByZeroException() throw();
+		const char* what() const throw() { return "Division by zero"; }
 	};
 
 	class IncorrectTypeException : public std::exception
@@ -27,6 +44,7 @@ namespace Kernel
 	public:
 		IncorrectTypeException() {}
 		virtual ~IncorrectTypeException() throw();
+		const char* what() const throw() { return "The supplied type was incorrect"; }
 	};
 
 	class InvalidFormatException : public std::exception
@@ -34,6 +52,7 @@ namespace Kernel
 	public:
 		InvalidFormatException() {}
 		virtual ~InvalidFormatException() throw();
+		const char* what() const throw() { return "The format is invalid"; }
 	};
 
 	class InvalidParameterException : public std::exception
@@ -41,6 +60,7 @@ namespace Kernel
 	public:
 		InvalidParameterException() {}
 		virtual ~InvalidParameterException() throw();
+		const char* what() const throw() { return "One or more parameters was invalid"; }
 	};
 
 	class NotADirectoryException : public std::exception
@@ -48,6 +68,7 @@ namespace Kernel
 	public:
 		NotADirectoryException() {}
 		virtual ~NotADirectoryException() throw();
+		const char* what() const throw() { return "The specified object is not a directory"; }
 	};
 
 	class NotFoundException : public std::exception
@@ -55,7 +76,7 @@ namespace Kernel
 	public:
 		NotFoundException() {}
 		virtual ~NotFoundException() throw();
-		const char* what() const throw() { return "A file or other object was not found"; }
+		const char* what() const throw() { return "The specified object was not found"; }
 	};
 
 	class OutOfMemoryException : public std::exception
@@ -63,6 +84,7 @@ namespace Kernel
 	public:
 		OutOfMemoryException() {}
 		virtual ~OutOfMemoryException() throw();
+		const char* what() const throw() { return "There was no memory available to satisfy the request"; }
 	};
 
 	class UnresolvedSymbolException : public std::exception
@@ -70,6 +92,7 @@ namespace Kernel
 	public:
 		UnresolvedSymbolException() {}
 		virtual ~UnresolvedSymbolException() throw ();
+		const char* what() const throw() { return "The referenced symbol was not found"; }
 	};
 }
 

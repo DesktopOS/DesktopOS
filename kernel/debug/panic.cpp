@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2009 Andrew Harper
+* Copyright (C) 2003-2011 Andrew Harper
 *
 * Kernel panic
 * Desktop Core Component
@@ -17,6 +17,7 @@ unsigned short* keFrameBuffer;
 int keX, keY;
 extern bool psHasFirstTaskRun;
 
+LoadedDriver ioLoadedDrivers[10];
 
 void KiPanicWriteCharacter(char chr)
 {
@@ -69,7 +70,6 @@ void KiPanicWrite(const char* message)
 
 void KiSetupPanic()
 {
-	__asm__ ("cli");
 	keFrameBuffer = (unsigned short*)0xc00b8000;
 	keX = 0;
 	keY = 0;
@@ -79,6 +79,9 @@ void KiSetupPanic()
 
 void Kernel::Panic(const char* message, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
 {
+	__asm__ ("cli");
+	DisableInterrupts();
+
 	DbgPrintf("%s (%u, %u, %u, %u)", message, param1, param2, param3, param4);
 	unsigned* esp;
 	__asm__ __volatile__ ("mov %%esp, %0": "=r"(esp));
@@ -87,7 +90,7 @@ void Kernel::Panic(const char* message, unsigned param1, unsigned param2, unsign
 	KiPanicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all programs have been stopped.\n\n   ");
 	KiPanicWrite(message);
 	char buf[32];
-	ToString(param1, buf, 16, 8);
+	/*ToString(param1, buf, 16, 8);
 	KiPanicWrite("\n   Error code: ");
 	KiPanicWrite(buf);
 	ToString(param2, buf, 16, 8);
@@ -98,12 +101,12 @@ void Kernel::Panic(const char* message, unsigned param1, unsigned param2, unsign
 	KiPanicWrite(buf);
 	ToString(param4, buf, 16, 8);
 	KiPanicWrite(", ");
-	KiPanicWrite(buf);
+	KiPanicWrite(buf);*/
 
 	Registers reg;
 	GetRegisters(&reg);
 
-	KiPanicWrite("\n\n\nRegisters:\n eax: ");
+	KiPanicWrite("\n\nRegisters:\n eax: ");
 	ToString(reg.eax, buf, 16, 8);
 	KiPanicWrite(buf);
 	KiPanicWrite("      ebx: ");
@@ -129,7 +132,7 @@ void Kernel::Panic(const char* message, unsigned param1, unsigned param2, unsign
 	ToString(reg.ebp, buf, 16, 8);
 	KiPanicWrite(buf);
 
-	KiPanicWrite("\n eip: ");
+	/*KiPanicWrite("\n eip: ");
 	ToString(0, buf, 16, 8);
 	KiPanicWrite(buf);
 	KiPanicWrite("      cr0: ");
@@ -168,10 +171,28 @@ void Kernel::Panic(const char* message, unsigned param1, unsigned param2, unsign
 		ToString(esp[i], buf, 16, 8);
 		KiPanicWrite("\n ");
 		KiPanicWrite(buf);
+	}*/
+
+	KiPanicWrite("\n\nLoaded drivers:");
+	for (int i = 0; i < 10; i++)
+	{
+		if (ioLoadedDrivers[i].address)
+		{
+			KiPanicWrite("\n");
+			KiPanicWrite(ioLoadedDrivers[i].name);
+			KiPanicWrite("   .text = ");
+			ToString(reinterpret_cast<unsigned>(ioLoadedDrivers[i].address), buf, 16);
+			KiPanicWrite(buf);
+		}
 	}
 
 	KiPanicWrite("\n\n Desktop Operating System, Version 1.0.0 Alpha\n");
-	KiPanicWrite(" Copyright (C) 2003-2009 Andrew Harper. All rights reserved.");
+	KiPanicWrite(" Copyright (C) 2003-2011 Andrew Harper. All rights reserved.");
+
 	while (true)
+	{
+#ifndef KDEBUG
 		__asm__ __volatile__ ("hlt");
+#endif
+	}
 }
