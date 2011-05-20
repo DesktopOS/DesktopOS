@@ -58,7 +58,6 @@ Event* Kernel::CreateEvent(const std::string& name, int flags, CreateObjectMode 
 Event::Event(const char* path, bool wait, bool status)
 : Object(path)
 {
-	type = EVENT;
 	canHaveChildren = false;
 	this->status = status;
 	if (!status)

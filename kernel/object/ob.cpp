@@ -26,27 +26,27 @@ extern bool psHasFirstTaskRun;
 
 Status Kernel::ObMount(Object* image, const char* directory, const char* filesystem)
 {
-	char* buf = new char[1024];
-	CopyString(buf, "/System/Drivers/", 1024);
-	ConcatenateString(buf, filesystem, 1024);
-	Driver* fs = (Driver*)Open(buf);
-	delete[] buf;
-	if (!fs)
-		return STATUS_NOT_FOUND;
-	if (fs->type != DRIVER)
-		return NOT_A_FILESYSTEM;
-	if (fs->mount)
-		return fs->mount(fs, image, directory);
-	else
-		return NOT_A_FILESYSTEM;
+    char* buf = new char[1024];
+    CopyString(buf, "/System/Drivers/", 1024);
+    ConcatenateString(buf, filesystem, 1024);
+    Driver* fs = (Driver*)Open(buf);
+    delete[] buf;
+    if (!fs)
+        return STATUS_NOT_FOUND;
+    if (!dynamic_cast<Driver*>(fs))
+        return NOT_A_FILESYSTEM;
+    if (fs->mount)
+        return fs->mount(fs, image, directory);
+    else
+        return NOT_A_FILESYSTEM;
 }
 
 Status Kernel::ObMountByHandle(unsigned objectHandle, const char* directory, const char* filesystem)
 {
-	Object* image = GetObjectFromHandle(objectHandle);
-	if (!image)
-		return STATUS_NOT_FOUND;
-	return ObMount(image, directory, filesystem);
+    Object* image = GetObjectFromHandle(objectHandle);
+    if (!image)
+        return STATUS_NOT_FOUND;
+    return ObMount(image, directory, filesystem);
 }
 
 /**
@@ -60,73 +60,74 @@ Status Kernel::ObMountByHandle(unsigned objectHandle, const char* directory, con
 
 bool Kernel::ObGetFullPath(char* fullPath, const char* relativePath)
 {
-	if (relativePath[0] != '/' && psHasFirstTaskRun)
-	{
-		CopyString(fullPath, GetCurrentProcess()->currentDir, 1024);
-		if (fullPath[0] != '/' || fullPath[1] != 0)
-			ConcatenateString(fullPath, "/", 1024);
-		ConcatenateString(fullPath, relativePath, 1024);
-	}
-	else
-		CopyString(fullPath, relativePath, 1024);
+    if (relativePath[0] != '/' && psHasFirstTaskRun)
+    {
+        CopyString(fullPath, GetCurrentProcess()->currentDir, 1024);
+        if (fullPath[0] != '/' || fullPath[1] != 0)
+            ConcatenateString(fullPath, "/", 1024);
+        ConcatenateString(fullPath, relativePath, 1024);
+    }
+    else
+        CopyString(fullPath, relativePath, 1024);
 
-	int last = -1;
-	for (int i=0; fullPath[i]; i++)
-	{
-		if (fullPath[i] == '/')
-		{
-			if (StringLength(fullPath) >= i + 3 && fullPath[i+1] == '.' && fullPath[i+2] == '.' && (fullPath[i+3] == '/' || !fullPath[i+3]))
-			{
-				if (last < 0)
-					return false;
-				CopyString(fullPath + last, fullPath + i + 3, 1024);
-				i = last - 1;
-				last = -1;
-				for (int x = i - 1; x >= 0; x--)
-				{
-					if (fullPath[x] == '/')
-					{
-						last = x;
-						break;
-					}
-				}
-			}
-			else if (fullPath[i+1] == '.' && (fullPath[i+2] == '/' || !fullPath[i+2]))
-			{
-				CopyString(fullPath + i, fullPath + i + 2, 1024);
-				i--;
-			}
-			else
-				last = i;
-		}
-	}
+    int last = -1;
+    for (int i=0; fullPath[i]; i++)
+    {
+        if (fullPath[i] == '/')
+        {
+            if (StringLength(fullPath) >= i + 3 && fullPath[i+1] == '.' && fullPath[i+2] == '.' && (fullPath[i+3] == '/' || !fullPath[i+3]))
+            {
+                if (last < 0)
+                    return false;
+                CopyString(fullPath + last, fullPath + i + 3, 1024);
+                i = last - 1;
+                last = -1;
+                for (int x = i - 1; x >= 0; x--)
+                {
+                    if (fullPath[x] == '/')
+                    {
+                        last = x;
+                        break;
+                    }
+                }
+            }
+            else if (fullPath[i+1] == '.' && (fullPath[i+2] == '/' || !fullPath[i+2]))
+            {
+                CopyString(fullPath + i, fullPath + i + 2, 1024);
+                i--;
+            }
+            else
+                last = i;
+        }
+    }
 
-	if (!fullPath[0])
-	{
-		fullPath[0] = '/';
-		fullPath[1] = 0;
-	}
-	return true;
+    if (!fullPath[0])
+    {
+        fullPath[0] = '/';
+        fullPath[1] = 0;
+    }
+    return true;
 }
 
 bool Kernel::GetNextChild(int handle, ObjectInfo* info)
 {
-	if (!GetCurrentProcess()->handles.count(handle)) {
-		return false;
-	}
-	File* file = GetCurrentProcess()->handles[handle];
+    if (!GetCurrentProcess()->handles.count(handle)) {
+        return false;
+    }
+    File* file = GetCurrentProcess()->handles[handle];
 
-	if (file->GetDirectoryIterator() == 0)
-		file->SetDirectoryIterator(new ObjectIterator(file->GetObject()));
-	Object* ob = file->GetDirectoryIterator()->GetNextChild();
-	if (ob == 0)
-		return false;
-	CopyString(info->name, ob->name, 256);
-	info->type = ob->type;
-	info->size = ob->size;
-	info->isDirectory = ob->canHaveChildren;
-	ob->Close();
-	return true;
+    if (file->GetDirectoryIterator() == 0)
+        file->SetDirectoryIterator(new ObjectIterator(file->GetObject()));
+    Object* ob = file->GetDirectoryIterator()->GetNextChild();
+    if (ob == 0)
+        return false;
+    CopyString(info->name, ob->name, 256);
+
+    info->type = ob->GetType();
+    info->size = ob->size;
+    info->isDirectory = ob->canHaveChildren;
+    ob->Close();
+    return true;
 }
 
 
@@ -137,8 +138,8 @@ bool Kernel::GetNextChild(int handle, ObjectInfo* info)
 
 void Kernel::PrvInitializeObjectManager()
 {
-	obNextId = 0;
-	obRoot = new Object("/", DIRECTORY);
+    obNextId = 0;
+    obRoot = new Object("/", DIRECTORY);
 }
 
 /**
@@ -151,281 +152,281 @@ void Kernel::PrvInitializeObjectManager()
 
 void Kernel::Reset(int handle)
 {
-	if (!GetCurrentProcess()->handles.count(handle)) {
-		return;
-	}
-	File* file = GetCurrentProcess()->handles[handle];
+    if (!GetCurrentProcess()->handles.count(handle)) {
+        return;
+    }
+    File* file = GetCurrentProcess()->handles[handle];
 
-	if (file->GetDirectoryIterator() == 0)
-		file->SetDirectoryIterator(new ObjectIterator(file->GetObject()));
-	else
-		file->GetDirectoryIterator()->Reset();
+    if (file->GetDirectoryIterator() == 0)
+        file->SetDirectoryIterator(new ObjectIterator(file->GetObject()));
+    else
+        file->GetDirectoryIterator()->Reset();
 }
 
 Object* Kernel::ParsePath(char* name, char* buffer, bool query)
 {
-	Object *current, *obj;
-	char ch;
-	char* temp = new char[256];
-	int i, t = 0;
+    Object *current, *obj;
+    char ch;
+    char* temp = new char[256];
+    int i, t = 0;
 
-	if (name[0] == '/')
-	{
-		current = obRoot;
-		i = 1;
-	}
-	else
-	{
-		if (GetCurrentProcess())
-			current = Open(GetCurrentProcess()->currentDir);
-		else
-			current = obRoot;
-		i = 0;
-	}
+    if (name[0] == '/')
+    {
+        current = obRoot;
+        i = 1;
+    }
+    else
+    {
+        if (GetCurrentProcess())
+            current = Open(GetCurrentProcess()->currentDir);
+        else
+            current = obRoot;
+        i = 0;
+    }
 
-	while ((ch = name[i++]))
-	{
-		if (ch == '/')
-		{
-			temp[t] = 0;
-			if ((obj = Search(temp, current)))
-			{
-				current = obj;
-				temp[0] = 0;
-				t = 0;
-			}
-			else
-			{
-				if (query)
-				{
-					CopyString(buffer, temp, 1024);
-					ConcatenateString(buffer, (name+i-1), 1024);
-					delete[] temp;
-					return current;
-				}
-				delete[] temp;
-				return 0;
-			}
-		}
-		else
-		{
-			temp[t++] = ch;
-		}
-	}
-	temp[t] = 0;
+    while ((ch = name[i++]))
+    {
+        if (ch == '/')
+        {
+            temp[t] = 0;
+            if ((obj = Search(temp, current)))
+            {
+                current = obj;
+                temp[0] = 0;
+                t = 0;
+            }
+            else
+            {
+                if (query)
+                {
+                    CopyString(buffer, temp, 1024);
+                    ConcatenateString(buffer, (name+i-1), 1024);
+                    delete[] temp;
+                    return current;
+                }
+                delete[] temp;
+                return 0;
+            }
+        }
+        else
+        {
+            temp[t++] = ch;
+        }
+    }
+    temp[t] = 0;
 
-	CopyString(buffer, temp, 1024);
-	delete[] temp;
-	return current;
+    CopyString(buffer, temp, 1024);
+    delete[] temp;
+    return current;
 }
 
 Object* Kernel::Search(const char* name, Object* dir)
 {
-	Object* obj;
-	if (!dir)
-	{
-		if (GetCurrentProcess())
-			dir = Open(GetCurrentProcess()->currentDir, false);
-		else
-			dir = obRoot;
-	}
-	TreeIterator* d = new TreeIterator(dir);
-	while ((obj = (Object*)d->GetNextChild()))
-	{
-		if (CompareString(obj->name, name))
-		{
-			delete d;
-			return obj;
-		}
-	}
-	delete d;
-	return 0;
+    Object* obj;
+    if (!dir)
+    {
+        if (GetCurrentProcess())
+            dir = Open(GetCurrentProcess()->currentDir, false);
+        else
+            dir = obRoot;
+    }
+    TreeIterator* d = new TreeIterator(dir);
+    while ((obj = (Object*)d->GetNextChild()))
+    {
+        if (CompareString(obj->name, name))
+        {
+            delete d;
+            return obj;
+        }
+    }
+    delete d;
+    return 0;
 }
 
 Object* Kernel::ObChangeDirectory(const char* path)
 {
-	char* newPath;
-	if ((StringLength(path) > 1) && (path[StringLength(path)-1] == '/'))
-	{
-		newPath = new char[StringLength(path) + 1];
-		CopyString(newPath, path, StringLength(path));
-	}
-	else
-		newPath = const_cast<char*>(path);
+    char* newPath;
+    if ((StringLength(path) > 1) && (path[StringLength(path)-1] == '/'))
+    {
+        newPath = new char[StringLength(path) + 1];
+        CopyString(newPath, path, StringLength(path));
+    }
+    else
+        newPath = const_cast<char*>(path);
 
-	Object* obj = Open(newPath);
-	if (obj)
-	{
-		if (!obj->canHaveChildren)
-		{
-			if (newPath != path)
-				delete[] newPath;
-			throw NotADirectoryException();
-		}
-		ObGetFullPath(GetCurrentProcess()->currentDir, newPath);
-		if (newPath != path)
-			delete[] newPath;
-		return obj;
-	}
-	else
-	{
-		if (newPath != path)
-			delete[] newPath;
-		throw NotFoundException();
-	}
+    Object* obj = Open(newPath);
+    if (obj)
+    {
+        if (!obj->canHaveChildren)
+        {
+            if (newPath != path)
+                delete[] newPath;
+            throw NotADirectoryException();
+        }
+        ObGetFullPath(GetCurrentProcess()->currentDir, newPath);
+        if (newPath != path)
+            delete[] newPath;
+        return obj;
+    }
+    else
+    {
+        if (newPath != path)
+            delete[] newPath;
+        throw NotFoundException();
+    }
 }
 
 Status Kernel::Delete(char* name)
 {
-	Object* obj = Open(name);
-	if (!obj)
-		throw NotFoundException();
-	Status err = obj->Delete();
-	obj->Close();
-	return err;
+    Object* obj = Open(name);
+    if (!obj)
+        throw NotFoundException();
+    Status err = obj->Delete();
+    obj->Close();
+    return err;
 }
 
 AttributeType Kernel::GetAttribute(unsigned handle, char* name, void* buffer, unsigned size)
 {
-	Object* o;
-	if ((o = GetObjectFromHandle(handle)))
-		return o->GetAttribute(name, buffer, size);
-	return ATTRIBUTE_NOT_FOUND;
+    Object* o;
+    if ((o = GetObjectFromHandle(handle)))
+        return o->GetAttribute(name, buffer, size);
+    return ATTRIBUTE_NOT_FOUND;
 }
 
 unsigned Kernel::GetAttributeSize(unsigned handle, char* name)
 {
-	Object* o;
-	if ((o = GetObjectFromHandle(handle)))
-		return o->GetAttributeSize(name);
-	return 0;
+    Object* o;
+    if ((o = GetObjectFromHandle(handle)))
+        return o->GetAttributeSize(name);
+    return 0;
 }
 
 void Kernel::SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type, unsigned size)
 {
-	Object* o;
-	if ((o = GetObjectFromHandle(handle)))
-		o->SetAttribute(name, buffer, type, size);
+    Object* o;
+    if ((o = GetObjectFromHandle(handle)))
+        o->SetAttribute(name, buffer, type, size);
 }
 
 int Kernel::GetSize(unsigned handle)
 {
-	Object* o;
-	if ((o = GetObjectFromHandle(handle)))
-		return o->GetSize();
-	return -2;
+    Object* o;
+    if ((o = GetObjectFromHandle(handle)))
+        return o->GetSize();
+    return -2;
 }
 
 Object* Kernel::GetObjectFromHandle(int handle)
 {
-	if (!GetCurrentProcess()->handles.count(handle)) {
-		return 0;
-	}
+    if (!GetCurrentProcess()->handles.count(handle)) {
+        return 0;
+    }
 
-	return GetCurrentProcess()->handles[handle]->GetObject();
+    return GetCurrentProcess()->handles[handle]->GetObject();
 }
 
 File* Kernel::GetFileFromHandle(int handle)
 {
-	if (!GetCurrentProcess()->handles.count(handle)) {
-		return 0;
-	}
+    if (!GetCurrentProcess()->handles.count(handle)) {
+        return 0;
+    }
 
-	return GetCurrentProcess()->handles[handle];
+    return GetCurrentProcess()->handles[handle];
 }
 
 Status Kernel::Close(unsigned handle)
 {
-	Object* o = GetObjectFromHandle(handle);
-	if (o)
-		return o->Close();
-	return STATUS_INVALID_HANDLE;
+    Object* o = GetObjectFromHandle(handle);
+    if (o)
+        return o->Close();
+    return STATUS_INVALID_HANDLE;
 }
 
 Status Kernel::ObDeleteByHandle(unsigned handle)
 {
-	Object* o = GetObjectFromHandle(handle);
-	if (o)
-		return o->Delete();
-	return STATUS_INVALID_HANDLE;
+    Object* o = GetObjectFromHandle(handle);
+    if (o)
+        return o->Delete();
+    return STATUS_INVALID_HANDLE;
 }
 
 void Kernel::GetCurrentDirectory(char* path)
 {
-	GetCurrentProcess()->GetWorkingDirectory(path);
+    GetCurrentProcess()->GetWorkingDirectory(path);
 }
 
 unsigned Kernel::ObGetNameByHandle(unsigned handle, char* buffer)
 {
-	Object* o = GetObjectFromHandle(handle);
-	if (!o)
-		return 0;
-	return o->GetName(buffer);
+    Object* o = GetObjectFromHandle(handle);
+    if (!o)
+        return 0;
+    return o->GetName(buffer);
 }
 
 unsigned Kernel::ObGetIDByHandle(unsigned handle)
 {
-	Object* o = GetObjectFromHandle(handle);
-	if (!o)
-		return 0;
-	return o->GetID();
+    Object* o = GetObjectFromHandle(handle);
+    if (!o)
+        return 0;
+    return o->GetID();
 }
 
 AttributeType Kernel::GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size)
 {
-	if (!GetCurrentProcess()->handles.count(handle)) {
-		return ATTRIBUTE_NOT_FOUND;
-	}
-	File* file = GetCurrentProcess()->handles[handle];
+    if (!GetCurrentProcess()->handles.count(handle)) {
+        return ATTRIBUTE_NOT_FOUND;
+    }
+    File* file = GetCurrentProcess()->handles[handle];
 
-	if (file->attributeIterator == file->GetObject()->attributes.end())
-		return ATTRIBUTE_NOT_FOUND;
-	Attribute& attrib = *(file->attributeIterator);
+    if (file->attributeIterator == file->GetObject()->attributes.end())
+        return ATTRIBUTE_NOT_FOUND;
+    Attribute& attrib = *(file->attributeIterator);
 
-	if (attrib.type == STRING)
-		CopyString((char*)buffer, (char*)attrib.data, size);
-	else if (attrib.type == INTEGER || attrib.type == BOOLEAN)
-	{
-		unsigned* num = (unsigned*)buffer;
-		*num = (unsigned)attrib.data;
-	}
-	else
-		memcpy(buffer, attrib.data, (size < attrib.size ? size : attrib.size));
-	CopyString(name, attrib.name, 256);
-	++(file->attributeIterator);
-	return attrib.type;
+    if (attrib.type == STRING)
+        CopyString((char*)buffer, (char*)attrib.data, size);
+    else if (attrib.type == INTEGER || attrib.type == BOOLEAN)
+    {
+        unsigned* num = (unsigned*)buffer;
+        *num = (unsigned)attrib.data;
+    }
+    else
+        memcpy(buffer, attrib.data, (size < attrib.size ? size : attrib.size));
+    CopyString(name, attrib.name, 256);
+    ++(file->attributeIterator);
+    return attrib.type;
 }
 
 void Kernel::ResetAttributes(unsigned handle)
 {
-	if (!GetCurrentProcess()->handles.count(handle)) {
-		return;
-	}
-	File* file = GetCurrentProcess()->handles[handle];
+    if (!GetCurrentProcess()->handles.count(handle)) {
+        return;
+    }
+    File* file = GetCurrentProcess()->handles[handle];
 
-	file->attributeIterator = file->GetObject()->attributes.begin();
+    file->attributeIterator = file->GetObject()->attributes.begin();
 }
 
 Status Kernel::ObSetNameByHandle(unsigned handle, const char* buffer)
 {
-	Object* o = GetObjectFromHandle(handle);
-	if (!o)
-		return STATUS_INVALID_HANDLE;
-	return o->SetName(buffer);
+    Object* o = GetObjectFromHandle(handle);
+    if (!o)
+        return STATUS_INVALID_HANDLE;
+    return o->SetName(buffer);
 }
 
 Status Kernel::Wait(unsigned handle)
 {
-	Object* o = GetObjectFromHandle(handle);
-	if (o)
-		return o->Wait();
-	return STATUS_NOT_FOUND;
+    Object* o = GetObjectFromHandle(handle);
+    if (o)
+        return o->Wait();
+    return STATUS_NOT_FOUND;
 }
 
 int Kernel::ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll, int timeout)
 {
-	Object* objects[num];
-	for (int i=0; i<num; i++)
-		objects[i] = GetObjectFromHandle(objs[i]);
-	return ObWaitForMultipleObjects(num, objects, waitAll, timeout);
+    Object* objects[num];
+    for (int i=0; i<num; i++)
+        objects[i] = GetObjectFromHandle(objs[i]);
+    return ObWaitForMultipleObjects(num, objects, waitAll, timeout);
 }

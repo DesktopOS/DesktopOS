@@ -13,6 +13,5 @@ using namespace Kernel;
 Link::Link(char* name, char* path)
 : Object(name)
 {
-	type = LINK;
 	//Runtime::CopyString(link, path);
 }

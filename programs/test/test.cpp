@@ -16,10 +16,10 @@ int main()
 {
 	try
 	{
-		//Desktop::GetCurrentTime(0);
+		Desktop::GetCurrentTime(0);
 	}
 	catch (Desktop::Exception& e)
 	{
-		//printf("Caught exception");
+		printf("Caught exception");
 	}
 }

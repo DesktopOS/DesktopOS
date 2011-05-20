@@ -125,13 +125,13 @@ File* Kernel::OpenFile(const char* name, int mode, int flags)
 	return newFile;
 }
 
-int Kernel::SysOpenFile(const char* name, int mode, int flags, int* type)
+int Kernel::SysOpenFile(const char* name, int mode, int flags, Object::Type* type)
 {
 	File* file = OpenFile(name, mode, flags);
 	if (!file) {
 		return GetError();
 	}
 
-	*type = file->GetObject()->type;
+	*type = file->GetObject()->GetType();
 	return file->GetHandle();
 }

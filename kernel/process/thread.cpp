@@ -23,7 +23,6 @@ Thread::Thread(void (*address)(), Process* ps, int flags, ThreadPriority priorit
 : Object(0, NOT_PERSISTENT | flags)
 {
 	DbgPrintf("Creating thread starting at 0x%X, owner '%s'", (unsigned)address, ps->name);
-	type = THREAD;
 	start = address;
 	this->userAddress = userAddress;
 	kernelStack = 0;

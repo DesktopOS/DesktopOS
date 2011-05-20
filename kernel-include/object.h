@@ -40,6 +40,20 @@ namespace Kernel
 	class Object : public Tree, public Item
 	{
 	public:
+        enum Type
+	    {
+		    OBJECT = 1,
+		    DEVICE = 2,
+		    THREAD = 3,
+		    TIMER = 4,
+		    PROCESS = 5,
+		    DRIVER = 6,
+		    LINK = 7,
+		    EVENT = 8,
+		    SEMAPHORE = 9,
+		    MAPPING = 10
+	    };
+
 		Object(const char* path = 0, int flags = (OpenFlags)0);
 		virtual ~Object();
 
@@ -51,6 +65,7 @@ namespace Kernel
 		unsigned GetAttributeSize(char* name);
 		unsigned GetID();
 		unsigned GetName(char* name);
+        Type GetType();
 		virtual fileoffset Query(void* object, QueryType type=QUERY_OPEN, void* buffer = 0, fileoffset length = -1, fileoffset start = 0);
 		virtual fileoffset Read(char* buffer, fileoffset length, fileoffset start = 0);
 		void SetAttribute(const char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
@@ -65,7 +80,6 @@ namespace Kernel
 		Object* query;
 		int refs;
 		int size;
-		ObjectType type;
 		bool canHaveChildren;
 		bool deleteInProgress;
 		bool wait;
@@ -129,7 +143,7 @@ namespace Kernel
 	typedef struct
 	{
 		char name[256];
-		ObjectType type;
+		Object::Type type;
 		int size;
 		bool isDirectory;
 	} ObjectInfo;
@@ -161,7 +175,7 @@ namespace Kernel
 	void PrvInitializeObjectManager();
 	Object* Open(const char* name, int flags = 0);
 	File* OpenFile(const char* name, int mode, int flags = 0);
-	int SysOpenFile(const char* name, int mode, int flags, int* type);
+	int SysOpenFile(const char* name, int mode, int flags, Object::Type* type);
 	Object* ParsePath(char* name, char* buffer, bool query = false);
 	void Reset(int handle);
 	void ResetAttributes(unsigned handle);

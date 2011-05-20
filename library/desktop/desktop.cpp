@@ -127,8 +127,6 @@ void Desktop::GetCurrentDirectory(char* path)
 	SYSCALL(OB_GET_CURRENT_DIRECTORY);
 }
 
-extern "C" void _init();
-
 void Desktop::GetCurrentTime(Time* time)
 {
 	throw Exception();

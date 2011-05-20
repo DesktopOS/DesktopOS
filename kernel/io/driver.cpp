@@ -46,8 +46,6 @@ Driver::Driver(const std::string& name, int flags, void* address, unsigned size)
 	}
 	driverName = FilenameFromPath(name);
 
-	type = DRIVER;
-
 	CopyString(this->name, "/System/Drivers/", 1024);
 	ConcatenateString(this->name, driverName.c_str(), 1024);
 

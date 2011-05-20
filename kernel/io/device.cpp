@@ -15,7 +15,6 @@ using namespace std;
 Device::Device(const char* name, Driver* driver)
 : Object(name)
 {
-	type = DEVICE;
 	canHaveChildren = false;
 	this->driver = driver;
 	stack.push_front(this);
@@ -101,7 +100,7 @@ Status Device::Attach(Device* filter, AttachPosition position)
 {
 	if (!filter)
 		return INVALID_OBJECT_POINTER;
-	if (filter->type != DEVICE)
+	if (!dynamic_cast<Device*>(filter))
 		return STATUS_INCORRECT_TYPE;
 
 	if (position == ATTACH_BOTTOM)
@@ -117,7 +116,7 @@ Status Kernel::SysAttachDevice(unsigned attachToHandle, unsigned filterHandle, A
 	Device* filter = (Device*)GetObjectFromHandle(filterHandle);
 	if (!attachTo || !filter)
 		return STATUS_INVALID_HANDLE;
-	if (attachTo->type != DEVICE || filter->type != DEVICE)
+	if (!dynamic_cast<Device*>(attachTo) || !dynamic_cast<Device*>(filter))
 		return STATUS_INCORRECT_TYPE;
 
 	if (position == ATTACH_BOTTOM)

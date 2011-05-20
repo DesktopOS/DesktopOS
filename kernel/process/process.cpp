@@ -27,7 +27,6 @@ Process::Process(const char* path, int flags, const char** args, Priority priori
 : Object(0, DIRECTORY | NOT_PERSISTENT | flags)
 {
 	DbgPrintf("Creating new process");
-	type = PROCESS;
 	refs++;
 	threads = new TreeIterator(this);
 	memoryLock = CreateSemaphore();

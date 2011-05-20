@@ -30,7 +30,6 @@ Object::Object(const char* path, int flags)
 	name[0] = 0;
 	query = 0;
 	size = -1;
-	type = OBJECT;
 	parent = 0;
 	child = 0;
 	sibling = 0;
@@ -169,6 +168,50 @@ unsigned Object::GetName(char* name)
 int Object::GetSize()
 {
 	return size;
+}
+
+Object::Type Object::GetType()
+{
+    if (dynamic_cast<Device*>(this))
+    {
+        return DEVICE;
+    }
+    else if (dynamic_cast<Driver*>(this))
+    {
+        return DRIVER;
+    }
+    else if (dynamic_cast<Event*>(this))
+    {
+        return EVENT;
+    }
+    else if (dynamic_cast<Link*>(this))
+    {
+        return LINK;
+    }
+    else if (dynamic_cast<Mapping*>(this))
+    {
+        return MAPPING;
+    }
+    else if (dynamic_cast<Process*>(this))
+    {
+        return PROCESS;
+    }
+    else if (dynamic_cast<Semaphore*>(this))
+    {
+        return SEMAPHORE;
+    }
+    else if (dynamic_cast<Thread*>(this))
+    {
+        return THREAD;
+    }
+    else if (dynamic_cast<Timer*>(this))
+    {
+        return TIMER;
+    }
+    else
+    {
+        return OBJECT;
+    }
 }
 
 unsigned Object::GetAttributeSize(char* name)

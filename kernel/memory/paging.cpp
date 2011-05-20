@@ -693,7 +693,7 @@ void* Kernel::AllocateUserVirtualMemory(unsigned size, Flags flags, void* prefer
 int Kernel::FreeVirtualMemoryByHandle(void* address, unsigned size, unsigned processId)
 {
 	Process* p = 0;
-	if (!(processId && (p = (Process*)GetObjectFromHandle(processId)) && p->type == PROCESS))
+	if (!(processId && (p = (Process*)GetObjectFromHandle(processId)) && dynamic_cast<Process*>(p)))
 		p = 0;
 	if ((unsigned)address >= 0xC0000000)
 		CrashProcess(GetCurrentProcess(), "Illegal system memory access", (unsigned)address);

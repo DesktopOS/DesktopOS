@@ -215,20 +215,6 @@ namespace Kernel
 		QUERY_TRUNCATE = 5
 	};
 
-	enum ObjectType
-	{
-		OBJECT = 1,
-		DEVICE = 2,
-		THREAD = 3,
-		TIMER = 4,
-		PROCESS = 5,
-		DRIVER = 6,
-		LINK = 7,
-		EVENT = 8,
-		SEMAPHORE = 9,
-		MAPPING = 10
-	};
-
 	enum Color
 	{
 		Black = 0,

@@ -71,7 +71,7 @@ Thread* Kernel::CreateThread(void(*address)(), int flags, Process* ps, ThreadPri
 unsigned Kernel::GetAbsoluteThreadPriority(unsigned handle)
 {
 	Thread* t;
-	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
 		return t->GetAbsolutePriority();
 	return 0;
 }
@@ -79,7 +79,7 @@ unsigned Kernel::GetAbsoluteThreadPriority(unsigned handle)
 bool Kernel::GetEventStatus(unsigned handle)
 {
 	Event* e;
-	if ((e = (Event*)GetObjectFromHandle(handle)) && e->type == EVENT)
+	if ((e = (Event*)GetObjectFromHandle(handle)) && dynamic_cast<Event*>(e))
 		return e->GetStatus();
 	return false;
 }
@@ -87,7 +87,7 @@ bool Kernel::GetEventStatus(unsigned handle)
 unsigned Kernel::GetMemoryUsage(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 		return p->GetMemoryUsage();
 	return 0;
 }
@@ -95,7 +95,7 @@ unsigned Kernel::GetMemoryUsage(unsigned handle)
 unsigned Kernel::GetThreadPriority(unsigned handle)
 {
 	Thread* t;
-	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
 		return t->GetPriority();
 	return 0;
 }
@@ -103,7 +103,7 @@ unsigned Kernel::GetThreadPriority(unsigned handle)
 unsigned Kernel::GetThreadProcessingTime(unsigned handle)
 {
 	Thread* t;
-	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
 		return t->GetProcessingTime();
 	return 0;
 }
@@ -111,7 +111,7 @@ unsigned Kernel::GetThreadProcessingTime(unsigned handle)
 unsigned Kernel::GetPriority(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 		return p->GetPriority();
 	return 0;
 }
@@ -119,7 +119,7 @@ unsigned Kernel::GetPriority(unsigned handle)
 unsigned Kernel::GetProcessingTime(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 		return p->GetProcessingTime();
 	return 0;
 }
@@ -132,7 +132,7 @@ Process* Kernel::GetSystemProcess()
 Status Kernel::TerminateProcess(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 		return p->Terminate();
 	return STATUS_INVALID_HANDLE;
 }
@@ -140,7 +140,7 @@ Status Kernel::TerminateProcess(unsigned handle)
 int Kernel::GetArguments(unsigned handle, char* args[])
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 	{
 		char** arg = 0;
 		int num = p->GetArguments(arg);
@@ -177,7 +177,7 @@ Status Kernel::GetError()
 void Kernel::GetProcessName(unsigned handle, char* name)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 	{
 		p->GetProcessName(name);
 		return;
@@ -187,7 +187,7 @@ void Kernel::GetProcessName(unsigned handle, char* name)
 void Kernel::GetWorkingDirectory(unsigned handle, char* name)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 	{
 		p->GetWorkingDirectory(name);
 		return;
@@ -197,7 +197,7 @@ void Kernel::GetWorkingDirectory(unsigned handle, char* name)
 unsigned Kernel::GetParentProcess(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 	{
 		return ObCreateFileFromObject(p->GetParentProcess());
 	}
@@ -207,14 +207,14 @@ unsigned Kernel::GetParentProcess(unsigned handle)
 void Kernel::PulseEvent(unsigned handle)
 {
 	Event* e;
-	if ((e = (Event*)GetObjectFromHandle(handle)) && e->type == EVENT)
+	if ((e = (Event*)GetObjectFromHandle(handle)) && dynamic_cast<Event*>(e))
 		e->Pulse();
 }
 
 void Kernel::ResumeThread(unsigned handle)
 {
 	Thread* t;
-	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
 		t->Resume();
 }
 
@@ -227,27 +227,27 @@ void Kernel::SetError(Status status)
 void Kernel::SetEventStatus(unsigned handle, bool status)
 {
 	Event* e;
-	if ((e = (Event*)GetObjectFromHandle(handle)) && e->type == EVENT)
+	if ((e = (Event*)GetObjectFromHandle(handle)) && dynamic_cast<Event*>(e))
 		e->SetStatus(status);
 }
 
 void Kernel::SetThreadPriority(unsigned handle, ThreadPriority priority)
 {
 	Thread* t;
-	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
 		t->SetPriority(priority);
 }
 
 void Kernel::SetPriority(unsigned handle, Priority priority)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && p->type == PROCESS)
+	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 		p->SetPriority(priority);
 }
 
 void Kernel::SuspendThread(unsigned handle)
 {
 	Thread* t;
-	if ((t = (Thread*)GetObjectFromHandle(handle)) && t->type == THREAD)
+	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
 		t->Suspend();
 }

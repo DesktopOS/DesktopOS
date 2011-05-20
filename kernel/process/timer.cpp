@@ -60,7 +60,6 @@ Timer* Kernel::CreateTimer(const std::string& name, int flags, CreateObjectMode 
 Timer::Timer(const char* name, unsigned time, bool wait)
 : Object(name)
 {
-	type = TIMER;
 	canHaveChildren = false;
 	this->time = time / 10;
 	if (time)
@@ -89,7 +88,7 @@ void Timer::DecrementTimeRemaining()
 unsigned Timer::GetTimeRemainingFromHandle(unsigned handle)
 {
 	Timer* t;
-	if ((t = (Timer*)GetObjectFromHandle(handle)) && t->type == TIMER)
+	if ((t = (Timer*)GetObjectFromHandle(handle)) && dynamic_cast<Timer*>(t))
 		return t->GetTimeRemaining();
 	return 0;
 }

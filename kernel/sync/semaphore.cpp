@@ -59,7 +59,6 @@ Semaphore* Kernel::CreateSemaphore(const std::string& name, int flags, CreateObj
 Semaphore::Semaphore()
 : Object()
 {
-	type = SEMAPHORE;
 	canHaveChildren = false;
 	wait = false;
 	signaled = 1;
@@ -68,7 +67,6 @@ Semaphore::Semaphore()
 Semaphore::Semaphore(const char* path, bool wait, int signaled)
 : Object(path)
 {
-	type = SEMAPHORE;
 	canHaveChildren = false;
 	this->signaled = signaled;
 	if (wait)

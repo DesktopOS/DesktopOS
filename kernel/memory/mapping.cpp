@@ -59,7 +59,6 @@ Mapping* Kernel::CreateMapping(const std::string& name, int flags, CreateObjectM
 Mapping::Mapping(const char* name, Object* file, unsigned size, Flags flags)
 : Object(name)
 {
-	type = MAPPING;
 	canHaveChildren = false;
 	this->flags = flags & (READ_ONLY | LARGE_PAGES | IMMEDIATE_ALLOCATION | COPY_ON_WRITE);
 	this->file = file;
@@ -95,10 +94,10 @@ void* Mapping::Map(void* base, Process* process)
 void* Kernel::MapByHandle(unsigned handle, void* base, unsigned process)
 {
 	Mapping* m = (Mapping*)GetObjectFromHandle(handle);
-	if (!m || m->type != MAPPING)
+	if (!m || !dynamic_cast<Mapping*>(m))
 		return 0;
 	Process* p = (Process*)GetObjectFromHandle(process);
-	if (!p || p->type != PROCESS)
+	if (!p || !dynamic_cast<Process*>(p))
 		p = 0;
 	return m->Map(base, p);
 }
