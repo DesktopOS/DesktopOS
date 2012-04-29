@@ -17,7 +17,7 @@
 
 namespace Kernel
 {
-	class Driver : public Object
+    class Driver : public Object
 	{
 	public:
 		Driver(const std::string& name, int flags = 0, void* address = nullptr, unsigned size = 0);
@@ -32,18 +32,19 @@ namespace Kernel
 	class Device : public Object
 	{
 	public:
-		Device(const char* name, Driver* driver);
+		Device(const std::string& name, unsigned flags, Driver* driver);
+
 		Status Attach(Device* filter, AttachPosition position = ATTACH_TOP);
 		int Control(int code, int param1 = 0, int param2 = 0, int param3 = 0, int param4 = 0, int param5 = 0);
-		fileoffset Query(void* object, QueryType type=QUERY_OPEN, void* buffer = 0, fileoffset length = -1, fileoffset start = 0);
+		fileoffset Query(void* object, QueryType type, void* buffer, fileoffset length, fileoffset start);
 		fileoffset Read(char* buffer, fileoffset length, fileoffset start = 0);
 		fileoffset Write(const char* buffer, fileoffset length=-1, fileoffset start=0);
 
-		Driver* driver;
-		std::list<Device*> stack;
+        std::list<Device*> m_stack;
+		Driver* m_driver;
 	};
 
-	struct IoRequest
+    struct IoRequest
 	{
 		Device* device;
 		Device* mainDevice;

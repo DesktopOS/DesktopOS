@@ -12,17 +12,17 @@ using namespace Kernel;
 
 ObjectIterator::ObjectIterator(Object* node)
 {
-	parent = node;
+	/*parent = node;
 	index = 0;
 	if (node && !node->query)
 		current = (Object*)node->GetChild();
 	else
-		current = 0;
+		current = 0;*/
 }
 
 Object* ObjectIterator::GetNextChild(bool loop)
 {
-	Object* ret = current;
+	/*Object* ret = current;
 
 	if (parent->query)
 	{
@@ -38,19 +38,19 @@ Object* ObjectIterator::GetNextChild(bool loop)
 			current = (Object*)current->GetSibling();
 	}
 
-	return ret;
+	return ret;*/
 }
 
 void ObjectIterator::Reset()
 {
-	current = (Object*)parent->GetChild();
-	index = 0;
+	/*current = (Object*)parent->GetChild();
+	index = 0;*/
 }
 
 void ObjectIterator::SetParent(Object* node)
 {
-	parent = node;
-	current = (Object*)node->GetChild();
+	/*parent = node;
+	current = (Object*)node->GetChild();*/
 }
 
 /*bool ObjectIterator::operator==(const ObjectIterator& roi)

@@ -12,7 +12,7 @@
 #include <runtime.h>
 using namespace Kernel;
 
-Mapping* Kernel::CreateMapping(const std::string& name, int flags, CreateObjectMode createMode, Object* file, fileoffset size)
+/*Mapping* Kernel::CreateMapping(const std::string& name, int flags, CreateObjectMode createMode, Object* file, fileoffset size)
 {
 	if (name == "")
 	{
@@ -90,14 +90,14 @@ void* Mapping::Map(void* base, Process* process)
 	}
 	return 0;
 }
-
+*/
 void* Kernel::MapByHandle(unsigned handle, void* base, unsigned process)
 {
-	Mapping* m = (Mapping*)GetObjectFromHandle(handle);
+	/*Mapping* m = (Mapping*)GetObjectFromHandle(handle);
 	if (!m || !dynamic_cast<Mapping*>(m))
 		return 0;
 	Process* p = (Process*)GetObjectFromHandle(process);
 	if (!p || !dynamic_cast<Process*>(p))
 		p = 0;
-	return m->Map(base, p);
+	return m->Map(base, p);*/
 }

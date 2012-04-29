@@ -8,6 +8,7 @@
 ****************************************/
 
 #include <boot.h>
+#include <const.h>
 #include <debug.h>
 #include <exception>
 #include <io.h>
@@ -57,7 +58,10 @@ extern "C" void startup(Multiboot* info)
 	mmPhysicalMemory /= 1024;
 	mmPhysicalMemory += 4;
 	if (mmPhysicalMemory < 12)
+    {
 		Panic("Desktop requires at least 12 MB of memory");
+    }
+
 	MiInitializeFreePages();
 	InitializePageTables();
 	keInitState = PHASE_1_MEMORY;
@@ -66,15 +70,15 @@ extern "C" void startup(Multiboot* info)
 	std::set_terminate(&TerminateHandler);
 
 	// Set up the object manager, and create a few initial directories.
-	PrvInitializeObjectManager();
-	CreateObject("/System", DONT_OPEN | DIRECTORY, CREATE_ONLY);
-	CreateObject("/System/Drivers", DONT_OPEN | DIRECTORY, CREATE_ONLY);
-	CreateObject("/System/Events", DONT_OPEN | DIRECTORY, CREATE_ONLY);
-	CreateObject("/System/Mappings", DONT_OPEN | DIRECTORY, CREATE_ONLY);
-	CreateObject("/System/Timers", DONT_OPEN | DIRECTORY, CREATE_ONLY);
-	CreateObject("/System/Processes", DONT_OPEN | DIRECTORY, CREATE_ONLY);
-	CreateObject("/System/Devices", DONT_OPEN | DIRECTORY, CREATE_ONLY);
-	CreateObject("/System/Devices/Layered", DONT_OPEN | DIRECTORY, CREATE_ONLY);
+	ObjectManager::Initialize();
+    CreateObject("/System", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+	CreateObject("/System/Drivers", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+	CreateObject("/System/Events", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+	CreateObject("/System/Mappings", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+	CreateObject("/System/Timers", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+	CreateObject("/System/Processes", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+	CreateObject("/System/Devices", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+	CreateObject("/System/Devices/Layered", CreateFlags::Directory, CreateObjectMode::CreateOnly);
 
 	keInitState = PHASE_2_OBJECT;
 
@@ -129,9 +133,9 @@ extern "C" void startup(Multiboot* info)
 	// interrupt so that task switching can occur.
 	InitializeScheduler();
 	DbgPrintf("Scheduler initialized");
-	Process* system = new Process("");
+	Process* system = CreateProcess("");
 	DbgPrintf("System process created");
-	new Thread(&SystemInit, system, DONT_OPEN);
+    new Thread(&SystemInit, system);
 	DbgPrintf("SystemInit thread created");
 
 	DbgPrintf("IF status=%d", GetInterruptStatus());

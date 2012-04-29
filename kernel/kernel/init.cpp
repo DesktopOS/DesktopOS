@@ -60,34 +60,37 @@ void Kernel::SystemInit()
 
 	mod++;
 	for (unsigned i=1; i<keMultiboot->mods_count; i++, mod++)
-		CreateDriver(mod->name + 0xc0000000, DONT_OPEN,(void*)(mod->start + 0xc0000000), mod->end - mod->start);
+		CreateDriver(mod->name + 0xc0000000, 0,(void*)(mod->start + 0xc0000000), mod->end - mod->start);
 
 	keInitState = PHASE_5_DRIVERS;
 
-	Device* console = (Device*)Open("/System/Devices/Console");
+	ObjectRAII console = Open("/System/Devices/Console");
 	console->Write("Desktop Operating System\n");
-	console->Write("Copyright (C) 2003-2011 Andrew Harper\n");
+	console->Write("Copyright (C) 2003-2012 Andrew Harper\n");
 	console->Write("Version 1.0 Alpha\n\n");
 	console->Write("Loading...");
 
-	Device* bootDisk = 0;
+	ObjectRAII bootDisk;
 	if ((keMultiboot->boot_device & 0xFF000000) == 0x80000000)
-		bootDisk = (Device*)Open("/System/Devices/Hard Disk/Partition 1");
+		bootDisk = Open("/System/Devices/Hard Disk/Partition 1");
 	else if ((keMultiboot->boot_device & 0xFF000000) > 0x80000000)
-		bootDisk = (Device*)Open("/System/Devices/CD-ROM");
+		bootDisk = Open("/System/Devices/CD-ROM");
 	else
-		bootDisk = (Device*)Open("/System/Devices/Floppy");
+		bootDisk = Open("/System/Devices/Floppy");
 
 	if (!bootDisk)
-		Panic("Could not open boot drive", keMultiboot->boot_device);
+    {
+		Panic("Could not open boot drive", reinterpret_cast<void*>(keMultiboot->boot_device));
+    }
+
 	if ((keMultiboot->boot_device & 0xFF000000) > 0x80000000)
 	{
-		if (ObMount(bootDisk, "/Boot Disk", "Cdfs") != STATUS_OK)
+		if (ObMount(bootDisk.get(), "/Boot Disk", "Cdfs") != STATUS_OK)
 			Panic("Desktop could not recognize the filesystem on the boot drive");
 	}
 	else
 	{
-		if (ObMount(bootDisk, "/Boot Disk", "Fat") != STATUS_OK)
+		if (ObMount(bootDisk.get(), "/Boot Disk", "Fat") != STATUS_OK)
 			Panic("Desktop could not recognize the filesystem on the boot drive");
 	}
 	console->Write(".");
@@ -111,8 +114,8 @@ void Kernel::SystemInit()
 		}
 		else
 		{
-			Device* cache = (Device*)Open("/System/Devices/Layered/Cache");
-			bootDisk->Attach(cache);
+			ObjectRAII cache = Open("/System/Devices/Layered/Cache");
+			static_cast<Device*>(bootDisk.get())->Attach(static_cast<Device*>(cache.get()));
 		}
 	}
 
@@ -121,7 +124,7 @@ void Kernel::SystemInit()
 
 	keInitState = PHASE_6_COMPLETE;
 
-	CreateProcess("/Boot Disk/Desktop/System/System Loader", WAIT);
+	CreateProcess("/Boot Disk/Desktop/System/System Loader");
 	if (GetError() != STATUS_OK)
 		console->Write("\n\nCould not load 'System Loader'. System halted.");
 }

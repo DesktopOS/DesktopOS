@@ -18,24 +18,29 @@
 using namespace Kernel;
 using namespace std;
 
+extern InitializationState  keInitState;
 extern Object* obRoot;
 extern Queue* psRunQueue[32];
 extern unsigned obNextId;
 extern Process* psSystemProcess;
 
-Process::Process(const char* path, int flags, const char** args, Priority priority)
-: Object(0, DIRECTORY | NOT_PERSISTENT | flags)
+Process::Process(const std::string& path, unsigned flags, std::vector<std::string>& args, ProcessPriority::Enum priority)
+    : Object(CreateFlags::Directory | CreateFlags::NotPersistent)
 {
-	DbgPrintf("Creating new process");
-	refs++;
-	threads = new TreeIterator(this);
+    if (keInitState < PHASE_4_SCHEDULER)
+    {
+        // The System process has not yet been created. Create it now.
+    }
+
+	Reference();
+	//threads = new TreeIterator(this);
 	memoryLock = CreateSemaphore();
 	system = false;
 	memoryInUse = 0;
 	imageContent = 0;
 	this->priority = priority;
 	time = 0;
-	unsigned length = StringLength(path) + 1;
+	/*unsigned length = StringLength(path) + 1;
 	char* arg0 = new char[length];
 	CopyString(arg0, path, length);
 	if (args != 0)
@@ -133,7 +138,7 @@ Process::Process(const char* path, int flags, const char** args, Priority priori
 	}
 
 	if (flags & WAIT)
-		Wait();
+		Wait();*/
 }
 
 Process::~Process()
@@ -142,11 +147,11 @@ Process::~Process()
 
 Status Process::Delete()
 {
-	Status err = Object::Delete();
+	/*Status err = Object::Delete();
 	if (err == STATUS_OK)
 		return STATUS_OK;
 	else
-		return err;
+		return err;*/
 }
 
 int Process::GetArguments(char* arg[])
@@ -183,10 +188,10 @@ bool Process::IsSystem()
 	return system;
 }
 
-void Process::SetPriority(Priority priority)
+void Process::SetPriority(ProcessPriority::Enum priority)
 {
 	DisabledInterruptsRegion dir;
-	unsigned oldPri = this->priority;
+	/*unsigned oldPri = this->priority;
 	threads->Reset();
 	Thread* t;
 	while ((t = (Thread*)threads->GetNextChild()))
@@ -198,7 +203,7 @@ void Process::SetPriority(Priority priority)
 			this->priority = priority;
 			psRunQueue[t->GetAbsolutePriority()]->Enqueue(t);
 		}
-	}
+	}*/
 	this->priority = priority;
 }
 

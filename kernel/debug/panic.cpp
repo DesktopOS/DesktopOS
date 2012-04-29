@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+* Copyright (C) 2003-2012 Andrew Harper
 *
 * Kernel panic
 * Desktop Core Component
@@ -11,6 +11,7 @@
 #include <io.h>
 #include <kernel.h>
 #include <runtime.h>
+#include <unwind.h>
 using namespace Kernel;
 
 unsigned short* keFrameBuffer;
@@ -77,7 +78,22 @@ void KiSetupPanic()
 		keFrameBuffer[i] = ' ' | 0x4000;
 }
 
-void Kernel::Panic(const char* message, unsigned param1, unsigned param2, unsigned param3, unsigned param4)
+_Unwind_Reason_Code PanicBacktraceCallback(_Unwind_Context* context, void* arg)
+{
+    int* framesRemaining = reinterpret_cast<int*>(arg);
+
+    if (--*framesRemaining >= 0)
+    { 
+        char buf[32];
+        ToString((unsigned)_Unwind_GetIP(context), buf, 16, 8);
+        KiPanicWrite("\n");
+	    KiPanicWrite(buf);
+    }
+
+    return _URC_NO_REASON; 
+}
+
+void Kernel::Panic(const char* message, void* param1, void* param2, void* param3, void* param4)
 {
 	__asm__ ("cli");
 	DisableInterrupts();
@@ -103,7 +119,7 @@ void Kernel::Panic(const char* message, unsigned param1, unsigned param2, unsign
 	KiPanicWrite(", ");
 	KiPanicWrite(buf);*/
 
-	Registers reg;
+	/*Registers reg;
 	GetRegisters(&reg);
 
 	KiPanicWrite("\n\nRegisters:\n eax: ");
@@ -130,7 +146,11 @@ void Kernel::Panic(const char* message, unsigned param1, unsigned param2, unsign
 	KiPanicWrite(buf);
 	KiPanicWrite("      ebp: ");
 	ToString(reg.ebp, buf, 16, 8);
-	KiPanicWrite(buf);
+	KiPanicWrite(buf);*/
+
+    KiPanicWrite("\n\nBacktrace:");
+    int maxFrames = 4;
+    _Unwind_Backtrace(PanicBacktraceCallback, &maxFrames); 
 
 	/*KiPanicWrite("\n eip: ");
 	ToString(0, buf, 16, 8);
@@ -186,8 +206,8 @@ void Kernel::Panic(const char* message, unsigned param1, unsigned param2, unsign
 		}
 	}
 
-	KiPanicWrite("\n\n Desktop Operating System, Version 1.0.0 Alpha\n");
-	KiPanicWrite(" Copyright (C) 2003-2011 Andrew Harper. All rights reserved.");
+	KiPanicWrite("\n\n Desktop Operating System, Version 1.0 Alpha\n");
+	KiPanicWrite(" Copyright (C) 2003-2012 Andrew Harper. All rights reserved.");
 
 	while (true)
 	{

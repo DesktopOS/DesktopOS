@@ -13,9 +13,9 @@
 #include <runtime.h>
 using namespace Kernel;
 
-Timer* Kernel::CreateTimer(const std::string& name, int flags, CreateObjectMode createMode, unsigned time)
+Timer* Kernel::CreateTimer(const std::string& name, int flags, CreateObjectMode::Enum createMode, unsigned time)
 {
-	if (name == "")
+	/*if (name == "")
 	{
 		if (createMode == OPEN_ONLY)
 			throw NotFoundException();
@@ -54,35 +54,35 @@ Timer* Kernel::CreateTimer(const std::string& name, int flags, CreateObjectMode 
 	else
 	{
 		throw InvalidParameterException();
-	}
+	}*/
 }
 
 Timer::Timer(const char* name, unsigned time, bool wait)
-: Object(name)
+: Object(0)
 {
-	canHaveChildren = false;
+	/*canHaveChildren = false;
 	this->time = time / 10;
 	if (time)
 		this->wait = true;
 	if (wait)
-		Wait();
+		Wait();*/
 }
 
 Status Timer::Create()
 {
-	Object::Create();
+	//Object::Create();
 	return WAIT_FOR_OBJECT;
 }
 
 void Timer::DecrementTimeRemaining()
 {
-	if (time > 0)
+	/*if (time > 0)
 		time--;
 	if (!time)
 	{
 		wait = false;
 		ObRemoveThreadWaitForObject(this);
-	}
+	}*/
 }
 
 unsigned Timer::GetTimeRemainingFromHandle(unsigned handle)
@@ -100,7 +100,7 @@ unsigned Timer::GetTimeRemaining()
 
 void Kernel::Sleep(unsigned time)
 {
-	char name[64];
+	/*char name[64];
 	char buf[32];
 	Timer* timer;
 	CopyString(name, "/System/Timers/Thread ", 64);
@@ -111,12 +111,12 @@ void Kernel::Sleep(unsigned time)
 		timer = CreateTimer(name, 0, CREATE_ONLY, time);
 	else
 		timer->SetTime(time);
-	timer->Wait();
+	timer->Wait();*/
 }
 
 void Timer::SetTime(unsigned time)
 {
-	this->time = time / 10;
+	/*this->time = time / 10;
 	if (time)
-		wait = true;
+		wait = true;*/
 }

@@ -30,6 +30,25 @@ namespace Kernel
 		~DisabledInterruptsRegion();
 	};
 
+    class Lock
+    {
+    public:
+        class Token
+        {
+        public:
+            Token();
+
+        private:
+            unsigned memory;
+        };
+
+        Lock(Token& token);
+        ~Lock();
+
+    private:
+        Token* m_token;
+    };
+
 	enum InitializationState
 	{
 		PHASE_0_PROTECTED,

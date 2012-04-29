@@ -1,110 +1,95 @@
+/****************************************
+* Desktop Operating System
+* Version 1.0 Alpha
+* Copyright (C) 2003-2012 Andrew Harper
+*
+* Object open and create
+* Desktop Core Component
+****************************************/
 #include <exceptions.h>
 #include <object.h>
 #include <process.h>
 using namespace Kernel;
 
-extern Object *obRoot;
 
-
-Object* Kernel::CreateObject(const std::string& name, int flags, CreateObjectMode createMode)
+///
+/// \brief Create or open an existing object.
+///
+/// Responsible for enforcing CreateObjectMode options, instantiatig objects,
+/// and placing them into the object namespace.
+///
+/// \param path         : Full path to object to open or create.
+/// \param flags        : Flags to pass to the object constructor.
+/// \param createMode   : Whether the object should be created and/or opened.
+///
+/// \return RAII wrapper around the object.
+///
+ObjectRAII Kernel::CreateObject(const std::string& path, int flags, CreateObjectMode::Enum createMode)
 {
-	if (name == "")
+	if (path.empty())
 	{
-		if (createMode == OPEN_ONLY)
-			throw NotFoundException();
-		if (createMode != CREATE_ONLY && createMode != OPEN_OR_CREATE)
+		if ((createMode != CreateObjectMode::CreateOnly) &&
+            (createMode != CreateObjectMode::OpenOrCreate))
+		{
 			throw InvalidParameterException();
-		return new Object(0, flags);
+		}
+
+        return MAKE_OBJECT_RAII(new Object(flags));
 	}
 
-	Object* object = Open(name.c_str());
-	if (createMode == OPEN_OR_CREATE)
-	{
-		if (object)
-			return object;
-		return new Object(name.c_str(), flags);
-	}
-	else if (createMode == CREATE_ONLY)
-	{
-		if (object)
-			throw AlreadyExistsException();
-		return new Object(name.c_str(), flags);
-	}
-	else if (createMode == OPEN_ONLY)
-	{
-		if (object)
-			return object;
-		throw NotFoundException();
-	}
-	else
-	{
-		throw InvalidParameterException();
-	}
+    {
+        Lock lock(ObjectManager::GlobalLock);
+        bool alreadyExists, isDirectory;
+        auto token = ObjectManager::ValidatePath(path, &alreadyExists, &isDirectory);
+
+        if (alreadyExists)
+        {
+            if (createMode == CreateObjectMode::CreateOnly)
+            {
+                throw AlreadyExistsException();
+            }
+            else
+            {
+                return ObjectManager::OpenFromValidationToken(token);
+            }
+        }
+        else
+        {
+            if (createMode == CreateObjectMode::OpenOnly)
+            {
+                throw NotFoundException();
+            }
+            else if (!isDirectory)
+            {
+                throw NotADirectoryException();
+            }
+            else
+            {
+                Object* newObject = new Object(flags);
+                ObjectManager::Add(path, newObject, token);
+                return MAKE_OBJECT_RAII(newObject);
+            }
+        }
+    }
 }
 
-Object* Kernel::Open(const char* pth, int flags)
+ObjectRAII Kernel::Open(const std::string& path)
 {
-	if (pth[0] == '/' && !pth[1])
-		return obRoot;
+	Lock lock(ObjectManager::GlobalLock);
+    bool alreadyExists, isDirectory;
+    auto token = ObjectManager::ValidatePath(path, &alreadyExists, &isDirectory);
 
-	char* buf = new char[1024];
-	char* path = new char[1024];
-	Object *dir, *obj = 0;
-
-	if (!ObGetFullPath(path, pth))
-	{
-		delete[] buf;
-		delete[] path;
-		SetError(STATUS_NOT_FOUND);
-		return 0;
-	}
-	if (path[0] == '/' && !path[1])
-		return obRoot;
-
-	if ((dir = ParsePath(path, buf)))
-	{
-		if ((obj = Search(buf, dir)))
-		{
-			//if (obj->deleteInProgress)
-			//	return 0;
-			obj->refs++;
-			if (flags & WAIT)
-				obj->Wait();
-			delete[] buf;
-			delete[] path;
-			return obj;
-		}
-	}
-	if ((dir = ParsePath(path, buf, true)))
-	{
-		if (SUCCESS(dir->Query(buf, QUERY_OPEN, &obj)))
-			obj->refs++;
-		else
-		{
-			delete[] buf;
-			delete[] path;
-			SetError(STATUS_NOT_FOUND);
-			return 0;
-		}
-		//if (obj->deleteInProgress)
-		//	return 0;
-		if (obj && (flags & WAIT))
-			obj->Wait();
-		if (flags & OVERWRITE)
-			obj->query->Query(obj, QUERY_TRUNCATE, 0, 0, 0);
-		delete[] buf;
-		delete[] path;
-		return obj;
-	}
-	SetError(STATUS_NOT_FOUND);
-	delete[] buf;
-	delete[] path;
-	return 0;
+    if (!alreadyExists)
+    {
+        throw NotFoundException();
+    }
+    
+    return ObjectManager::OpenFromValidationToken(token);
 }
 
 File* Kernel::OpenFile(const char* name, int mode, int flags)
 {
-	Object* object = Open(name);
+	/*Object* object = Open(name);
 	if (object) {
 		if (flags & FILE_CREATE_ONLY) {
 			SET_RETURN(STATUS_ALREADY_EXISTS);
@@ -122,16 +107,16 @@ File* Kernel::OpenFile(const char* name, int mode, int flags)
 
 	File* newFile = new File(object, mode, flags);
 	GetCurrentProcess()->handles[newFile->GetHandle()] = newFile;
-	return newFile;
+	return newFile;*/
 }
 
-int Kernel::SysOpenFile(const char* name, int mode, int flags, Object::Type* type)
+int Kernel::SysOpenFile(const char* name, int mode, int flags, ObjectType::Enum* type)
 {
-	File* file = OpenFile(name, mode, flags);
+	/*File* file = OpenFile(name, mode, flags);
 	if (!file) {
 		return GetError();
 	}
 
 	*type = file->GetObject()->GetType();
-	return file->GetHandle();
+	return file->GetHandle();*/
 }

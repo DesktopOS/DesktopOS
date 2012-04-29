@@ -16,7 +16,7 @@
 #include <process.h>
 #include <runtime.h>
 #include <string>
-#include <support/elf.h>
+#include <elf.h>
 using namespace Kernel;
 
 extern bool keUsermode;
@@ -27,9 +27,9 @@ Driver* Kernel::CreateDriver(const std::string& name, int flags, void* address, 
 	return new Driver(name, flags, address, size);
 }
 
-Driver::Driver(const std::string& name, int flags, void* address, unsigned size)
-: Object(nullptr, flags), control(nullptr), mount(nullptr), read(nullptr),
-  query(nullptr), write(nullptr)
+Driver::Driver(const std::string& path, int flags, void* address, unsigned size)
+    : Object(flags), control(nullptr), mount(nullptr), read(nullptr),
+      query(nullptr), write(nullptr)
 {
 	char*		image;
 	std::string	driverName;
@@ -40,13 +40,15 @@ Driver::Driver(const std::string& name, int flags, void* address, unsigned size)
 	}
 	else
 	{
-		Object* file = Open(name.c_str());
+		ObjectRAII file = Open(path);
 		image = new char[file->GetSize()];
 		file->Read(image, file->GetSize());
 	}
-	driverName = FilenameFromPath(name);
 
-	CopyString(this->name, "/System/Drivers/", 1024);
+	driverName = FilenameFromPath(path);
+
+
+	/*CopyString(this->name, "/System/Drivers/", 1024);
 	ConcatenateString(this->name, driverName.c_str(), 1024);
 
 	Status create = Create();
@@ -75,7 +77,6 @@ Driver::Driver(const std::string& name, int flags, void* address, unsigned size)
 			if (CompareString("_init", elfInfo->string + sym->name))
 			{
 				void (*_init)() = (void(*)())(base + sym->value);
-				DbgPrintf("Calling _init: 0x%x", _init);
 				_init();
 			}
 			if (CompareString("InitializeDriver", elfInfo->string + sym->name))
@@ -99,5 +100,5 @@ Driver::Driver(const std::string& name, int flags, void* address, unsigned size)
 			if (CompareString("Write", elfInfo->string + sym->name))
 				write = (fileoffset(*)(void*, const char*, fileoffset, fileoffset))(base + sym->value);
 		}
-	}
+	}*/
 }

@@ -37,8 +37,16 @@ namespace Kernel
 		int signaled;
 	};
 
-	Event* CreateEvent(const std::string& name="", int flags=0, CreateObjectMode createMode=CREATE_ONLY, bool status=false);
-	Semaphore* CreateSemaphore(const std::string& name="", int flags=0, CreateObjectMode createMode=CREATE_ONLY, int signaled=1);
+	Event* CreateEvent(const std::string& name = "",
+                       int flags = 0,
+                       CreateObjectMode::Enum createMode = CreateObjectMode::CreateOnly,
+                       bool status = false);
+
+	Semaphore* CreateSemaphore(const std::string& name = "",
+                               int flags = 0,
+                               CreateObjectMode::Enum createMode = CreateObjectMode::CreateOnly,
+                               int signaled = 1);
+
 	Status ReleaseSemaphore(unsigned handle);
 }
 

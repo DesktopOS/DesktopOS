@@ -2,7 +2,7 @@
 #include <syscall.h>
 using namespace Kernel;
 
-Status Kernel::SysCreateSemaphore(const char* name, int flags, CreateObjectMode createMode, int signaled, unsigned* handle)
+Status Kernel::SysCreateSemaphore(const char* name, int flags, CreateObjectMode::Enum createMode, int signaled, unsigned* handle)
 {
 	try
 	{

@@ -9,9 +9,10 @@
 
 #include <object.h>
 using namespace Kernel;
-
+/*
 Link::Link(char* name, char* path)
 : Object(name)
 {
 	//Runtime::CopyString(link, path);
 }
+*/

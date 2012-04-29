@@ -51,7 +51,6 @@ void Kernel::MiInitializeFreePages()
 ///
 void* Kernel::AllocatePhysicalMemory(unsigned size)
 {
-	DbgPrintf("AllocatePhysicalMemory called; size=0x%x, mmFreePhysicalMemory=0x%x", size, mmFreePhysicalMemory);
 	size = AlignToBoundaryUp(size);
 	if (!size)
 	{
@@ -171,7 +170,6 @@ void* Kernel::AllocatePhysicalMemory(unsigned size)
 			}
 
 			mmFreePhysicalMemory -= size;
-			DbgPrintf("Returning physical memory of size 0x%x at base 0x%x", size, i * 0x20000);
 			return reinterpret_cast<void*>(i * 0x20000);
 		}
 tryAgain:;

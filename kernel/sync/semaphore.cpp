@@ -12,9 +12,9 @@
 #include <sync.h>
 using namespace Kernel;
 
-Semaphore* Kernel::CreateSemaphore(const std::string& name, int flags, CreateObjectMode createMode, int signaled)
+Semaphore* Kernel::CreateSemaphore(const std::string& name, int flags, CreateObjectMode::Enum createMode, int signaled)
 {
-	if (name == "")
+	/*if (name == "")
 	{
 		if (createMode == OPEN_ONLY)
 			throw NotFoundException();
@@ -53,31 +53,31 @@ Semaphore* Kernel::CreateSemaphore(const std::string& name, int flags, CreateObj
 	else
 	{
 		throw InvalidParameterException();
-	}
+	}*/
 }
 
 Semaphore::Semaphore()
-: Object()
+: Object(0)
 {
-	canHaveChildren = false;
+	/*canHaveChildren = false;
 	wait = false;
-	signaled = 1;
+	signaled = 1;*/
 }
 
 Semaphore::Semaphore(const char* path, bool wait, int signaled)
-: Object(path)
+: Object(0)
 {
-	canHaveChildren = false;
+	/*canHaveChildren = false;
 	this->signaled = signaled;
 	if (wait)
-		Wait();
+		Wait();*/
 }
 
 Status Semaphore::Wait()
 {
 	//DisabledInterruptsRegion dir;
 
-	if (--signaled <= 0)
+	/*if (--signaled <= 0)
 	{
 		this->wait = true;
 	}
@@ -85,7 +85,7 @@ Status Semaphore::Wait()
 	if (signaled < 0)
 	{
 		Object::Wait();
-	}
+	}*/
 	return STATUS_OK;
 }
 
@@ -93,7 +93,7 @@ Status Semaphore::Release()
 {
 	//DisabledInterruptsRegion dir;
 
-	if (++signaled > 0)
+	/*if (++signaled > 0)
 	{
 		this->wait = false;
 	}
@@ -101,6 +101,6 @@ Status Semaphore::Release()
 	if (signaled <= 0)
 	{
 		ObRemoveThreadWaitForObject(this, 1);
-	}
+	}*/
 	return STATUS_OK;
 }

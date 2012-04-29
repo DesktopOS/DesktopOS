@@ -1,7 +1,5 @@
 #include <stdio.h>
 
-struct _reent *_impure_ptr;
-
 extern "C" size_t fwrite(const void *ptr, size_t size, size_t nitems, FILE *stream)
 {
 	return 0;

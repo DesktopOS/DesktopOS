@@ -28,7 +28,7 @@ extern int KeInterruptDisableCount;
 
 unsigned Kernel::TimerHandler(unsigned stack)
 {
-	static TreeIterator* timers = new TreeIterator(Open("/System/Timers"));
+	/*static TreeIterator* timers = new TreeIterator(Open("/System/Timers"));
 	Timer* timer;
 
 	if (psHasFirstTaskRun)
@@ -45,7 +45,7 @@ unsigned Kernel::TimerHandler(unsigned stack)
 	if (psHasFirstTaskRun && (psCurrentThread->state == SLEEP || psCurrentThread->state == RUN) && --psQuantum > 0)
 		return stack;
 
-	__asm__ __volatile__("sti");
+	__asm__ __volatile__("sti");*/
 	return ScheduleThread(stack);
 }
 
@@ -53,7 +53,7 @@ unsigned Kernel::ScheduleThread(unsigned stack)
 {
 	if (!GetInterruptStatus())
 	{
-		Panic("Interrupts disabled during thread scheduling", KeInterruptDisableCount);
+		Panic("Interrupts disabled during thread scheduling", (void*)KeInterruptDisableCount);
 	}
 
 	Thread* thread;
@@ -67,7 +67,7 @@ unsigned Kernel::ScheduleThread(unsigned stack)
 		if (!psRunQueue[i]->IsEmpty())
 		{
 			thread = (Thread*)psRunQueue[i]->Dequeue();
-			psCurrentThread = thread;
+			/*psCurrentThread = thread;
 			if (psCurrentProcess && (psCurrentProcess != (Process*)thread->parent))
 			{
 				psCurrentProcess = (Process*)thread->parent;
@@ -77,7 +77,7 @@ unsigned Kernel::ScheduleThread(unsigned stack)
 				psCurrentProcess = (Process*)thread->parent;
 			thread->state = RUN;
 				tss->esp0 = thread->kernelStackTop;
-			psRunQueue[i]->Enqueue(thread);
+			psRunQueue[i]->Enqueue(thread);*/
 			return thread->kernelStack;
 		}
 	}
@@ -167,16 +167,16 @@ void Kernel::Yield()
 
 void Kernel::AddThreadWaitForObject(Object* obj)
 {
-	Thread* thread = GetCurrentThread();
+	/*Thread* thread = GetCurrentThread();
 	thread->state = THREAD_WAIT;
 	thread->objectWaits.push_back(obj);
-	psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);
+	psRunQueue[thread->GetAbsolutePriority()]->FindAndDequeue(thread);*/
 	Yield();
 }
 
 bool Kernel::ObRemoveThreadWaitForObject(Object* obj, int maxToRemove)
 {
-	TreeIterator processes(Open("/System/Processes"));
+	/*TreeIterator processes(Open("/System/Processes"));
 	TreeIterator threads(0);
 	Process* p;
 	Thread* t;
@@ -213,12 +213,12 @@ bool Kernel::ObRemoveThreadWaitForObject(Object* obj, int maxToRemove)
 			}
 		}
 	}
-	return (removed > 0);
+	return (removed > 0);*/
 }
 
 int Kernel::ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll, int timeout)
 {
-	Thread* thread = GetCurrentThread();
+	/*Thread* thread = GetCurrentThread();
 	if (timeout == 0)
 	{
 		for (int i=0; i<num; i++)
@@ -271,5 +271,5 @@ int Kernel::ObWaitForMultipleObjects(int num, Object* objs[], bool waitAll, int 
 		if (objs[i] == thread->waited)
 			return i;
 	}
-	return NO_WAITS;
+	return NO_WAITS;*/
 }

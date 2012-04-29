@@ -149,7 +149,7 @@ void Kernel::PageFault(unsigned error, unsigned address)
 			}
 		}
 
-		Kernel::Panic("Memory tables corrupted", address);
+		Kernel::Panic("Memory tables corrupted", reinterpret_cast<void*>(address));
 	}
 }
 
@@ -215,11 +215,11 @@ int Kernel::FreeVirtualMemory(void* address, unsigned size, Process* process)
 				mmKernelPageDir[i] = 0;
 			}
 			else
-				Panic("Small kernel pages are unsupported", (unsigned)address, size);
+				Panic("Small kernel pages are unsupported", address, reinterpret_cast<void*>(size));
 		}
 
 		// Clear entries from process page directories
-		TreeIterator* procs = new TreeIterator(Open("/System/Processes"));
+		/*TreeIterator* procs = new TreeIterator(Open("/System/Processes"));
 		Process* proc;
 		procs->Reset();
 		while ((proc = (Process*)procs->GetNextChild()))
@@ -230,7 +230,7 @@ int Kernel::FreeVirtualMemory(void* address, unsigned size, Process* process)
 				proc->pageDirectory[i] = 0;
 			}
 			proc->memoryLock->Release();
-		}
+		}*/
 		return 0;
 	}
 

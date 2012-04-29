@@ -11,9 +11,9 @@
 #include <sync.h>
 using namespace Kernel;
 
-Event* Kernel::CreateEvent(const std::string& name, int flags, CreateObjectMode createMode, bool status)
+Event* Kernel::CreateEvent(const std::string& name, int flags, CreateObjectMode::Enum createMode, bool status)
 {
-	if (name == "")
+	/*if (name == "")
 	{
 		if (createMode == OPEN_ONLY)
 			throw NotFoundException();
@@ -52,18 +52,18 @@ Event* Kernel::CreateEvent(const std::string& name, int flags, CreateObjectMode 
 	else
 	{
 		throw InvalidParameterException();
-	}
+	}*/
 }
 
 Event::Event(const char* path, bool wait, bool status)
-: Object(path)
+: Object(0)
 {
-	canHaveChildren = false;
+	/*canHaveChildren = false;
 	this->status = status;
 	if (!status)
 		this->wait = true;
 	if (wait)
-		Wait();
+		Wait();*/
 }
 
 bool Event::GetStatus()
@@ -79,12 +79,12 @@ void Event::Pulse()
 
 void Event::SetStatus(bool status)
 {
-	this->status = status;
+	/*this->status = status;
 	if (status)
 	{
 		wait = false;
 		ObRemoveThreadWaitForObject(this);
 	}
 	else
-		wait = true;
+		wait = true;*/
 }

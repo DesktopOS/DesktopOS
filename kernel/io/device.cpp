@@ -1,7 +1,7 @@
 /****************************************
 * Desktop Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+* Copyright (C) 2003-2012 Andrew Harper
 *
 * Device driver manager
 * Desktop Core Component
@@ -12,27 +12,33 @@
 using namespace Kernel;
 using namespace std;
 
-Device::Device(const char* name, Driver* driver)
-: Object(name)
+///
+/// \brief Initialize the device object.
+///
+/// \param name     : name of the object (not path).
+/// \param flags    : object initialization flags.
+/// \param driver   : driver used by the device.
+///
+Device::Device(const std::string& name, unsigned flags, Driver* driver)
+    : Object(flags | CreateFlags::Directory), m_driver(driver)
 {
-	canHaveChildren = false;
-	this->driver = driver;
-	stack.push_front(this);
+    driver->Reference();
+	m_stack.push_front(this);
 }
 
 int Device::Control(int code, int param1, int param2, int param3, int param4, int param5)
 {
 	IoRequest ioreq;
-	ioreq.currentDevice = stack.begin();
+	ioreq.currentDevice = m_stack.begin();
 	ioreq.mainDevice = this;
 
-	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
+	while (ioreq.currentDevice != ioreq.mainDevice->m_stack.end())
 	{
 		Device* current = *(ioreq.currentDevice);
-		if (current->driver->control)
+		if (current->m_driver->control)
 		{
 			ioreq.device = current;
-			return current->driver->control(&ioreq, code, param1, param2, param3, param4, param5);
+			return current->m_driver->control(&ioreq, code, param1, param2, param3, param4, param5);
 		}
 		++(ioreq.currentDevice);
 	}
@@ -42,16 +48,16 @@ int Device::Control(int code, int param1, int param2, int param3, int param4, in
 fileoffset Device::Query(void* object, QueryType type, void* buffer, fileoffset length, fileoffset start)
 {
 	IoRequest ioreq;
-	ioreq.currentDevice = stack.begin();
+	ioreq.currentDevice = m_stack.begin();
 	ioreq.mainDevice = this;
 
-	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
+	while (ioreq.currentDevice != ioreq.mainDevice->m_stack.end())
 	{
 		Device* current = *(ioreq.currentDevice);
-		if (current->driver->query)
+		if (current->m_driver->query)
 		{
 			ioreq.device = current;
-			return current->driver->query(&ioreq, object, type, buffer, length, start);
+			return current->m_driver->query(&ioreq, object, type, buffer, length, start);
 		}
 		++(ioreq.currentDevice);
 	}
@@ -61,16 +67,16 @@ fileoffset Device::Query(void* object, QueryType type, void* buffer, fileoffset 
 fileoffset Device::Read(char* buffer, fileoffset length, fileoffset start)
 {
 	IoRequest ioreq;
-	ioreq.currentDevice = stack.begin();
+	ioreq.currentDevice = m_stack.begin();
 	ioreq.mainDevice = this;
 
-	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
+	while (ioreq.currentDevice != ioreq.mainDevice->m_stack.end())
 	{
 		Device* current = *(ioreq.currentDevice);
-		if (current->driver->read)
+		if (current->m_driver->read)
 		{
 			ioreq.device = current;
-			return current->driver->read(&ioreq, buffer, length, start);
+			return current->m_driver->read(&ioreq, buffer, length, start);
 		}
 		++(ioreq.currentDevice);
 	}
@@ -80,16 +86,16 @@ fileoffset Device::Read(char* buffer, fileoffset length, fileoffset start)
 fileoffset Device::Write(const char* buffer, fileoffset length, fileoffset start)
 {
 	IoRequest ioreq;
-	ioreq.currentDevice = stack.begin();
+	ioreq.currentDevice = m_stack.begin();
 	ioreq.mainDevice = this;
 
-	while (ioreq.currentDevice != ioreq.mainDevice->stack.end())
+	while (ioreq.currentDevice != ioreq.mainDevice->m_stack.end())
 	{
 		Device* current = *(ioreq.currentDevice);
-		if (current->driver->write)
+		if (current->m_driver->write)
 		{
 			ioreq.device = current;
-			return current->driver->write(&ioreq, buffer, length, start);
+			return current->m_driver->write(&ioreq, buffer, length, start);
 		}
 		++(ioreq.currentDevice);
 	}
@@ -104,9 +110,9 @@ Status Device::Attach(Device* filter, AttachPosition position)
 		return STATUS_INCORRECT_TYPE;
 
 	if (position == ATTACH_BOTTOM)
-		stack.push_back(filter);
+		m_stack.push_back(filter);
 	else
-		stack.push_front(filter);
+		m_stack.push_front(filter);
 	return STATUS_OK;
 }
 
@@ -119,28 +125,24 @@ Status Kernel::SysAttachDevice(unsigned attachToHandle, unsigned filterHandle, A
 	if (!dynamic_cast<Device*>(attachTo) || !dynamic_cast<Device*>(filter))
 		return STATUS_INCORRECT_TYPE;
 
-	if (position == ATTACH_BOTTOM)
-		attachTo->stack.push_back(filter);
-	else
-		attachTo->stack.push_front(filter);
-	return STATUS_OK;
+	return attachTo->Attach(filter, position);
 }
 
 int Kernel::IoControlNextDevice(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
-	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
+	if (ioreq->currentDevice == ioreq->mainDevice->m_stack.end())
 		Panic("Past end of device stack");
 
 	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
 
-	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
+	while (ioreq->currentDevice != ioreq->mainDevice->m_stack.end())
 	{
 		Device* current = *(ioreq->currentDevice);
-		if (current->driver->control)
+		if (current->m_driver->control)
 		{
 			ioreq->device = current;
-			int ret = current->driver->control(ioreq, code, param1, param2, param3, param4, param5);
+			int ret = current->m_driver->control(ioreq, code, param1, param2, param3, param4, param5);
 			ioreq->currentDevice = cDevice;
 			ioreq->device = *(ioreq->currentDevice);
 			return ret;
@@ -153,19 +155,19 @@ int Kernel::IoControlNextDevice(IoRequest* ioreq, int code, int param1, int para
 
 fileoffset Kernel::IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
 {
-	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
+	if (ioreq->currentDevice == ioreq->mainDevice->m_stack.end())
 		Panic("Past end of device stack");
 
 	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
 
-	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
+	while (ioreq->currentDevice != ioreq->mainDevice->m_stack.end())
 	{
 		Device* current = *(ioreq->currentDevice);
-		if (current->driver->read)
+		if (current->m_driver->read)
 		{
 			ioreq->device = current;
-			fileoffset ret = current->driver->read(ioreq, buffer, length, start);
+			fileoffset ret = current->m_driver->read(ioreq, buffer, length, start);
 			ioreq->currentDevice = cDevice;
 			ioreq->device = *(ioreq->currentDevice);
 			return ret;
@@ -178,19 +180,19 @@ fileoffset Kernel::IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset l
 
 fileoffset Kernel::IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, void* buffer, fileoffset length, fileoffset start)
 {
-	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
+	if (ioreq->currentDevice == ioreq->mainDevice->m_stack.end())
 		Panic("Past end of device stack");
 
 	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
 
-	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
+	while (ioreq->currentDevice != ioreq->mainDevice->m_stack.end())
 	{
 		Device* current = *(ioreq->currentDevice);
-		if (current->driver->query)
+		if (current->m_driver->query)
 		{
 			ioreq->device = current;
-			fileoffset ret = current->driver->query(ioreq, object, type, buffer, length, start);
+			fileoffset ret = current->m_driver->query(ioreq, object, type, buffer, length, start);
 			ioreq->currentDevice = cDevice;
 			ioreq->device = *(ioreq->currentDevice);
 			return ret;
@@ -203,19 +205,19 @@ fileoffset Kernel::IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType t
 
 fileoffset Kernel::IoWriteNextDevice(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
 {
-	if (ioreq->currentDevice == ioreq->mainDevice->stack.end())
+	if (ioreq->currentDevice == ioreq->mainDevice->m_stack.end())
 		Panic("Past end of device stack");
 
 	list<Device*>::iterator cDevice = ioreq->currentDevice;
 	++(ioreq->currentDevice);
 
-	while (ioreq->currentDevice != ioreq->mainDevice->stack.end())
+	while (ioreq->currentDevice != ioreq->mainDevice->m_stack.end())
 	{
 		Device* current = *(ioreq->currentDevice);
-		if (current->driver->write)
+		if (current->m_driver->write)
 		{
 			ioreq->device = current;
-			fileoffset ret = current->driver->write(ioreq, buffer, length, start);
+			fileoffset ret = current->m_driver->write(ioreq, buffer, length, start);
 			ioreq->currentDevice = cDevice;
 			ioreq->device = *(ioreq->currentDevice);
 			return ret;

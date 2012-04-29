@@ -20,7 +20,6 @@ typedef long long handle;
 #define RETURN_FAILURE_STATUS(x)	{Status ret = (x); if (ret < 0) return ret;}
 #define MIN(x,y)					((x) < (y) ? (x) : (y))
 #define MAX(x,y)					((x) > (y) ? (x) : (y))
-#define nullptr						0
 
 namespace Kernel
 {
@@ -60,12 +59,12 @@ namespace Kernel
 		NO_WAITS = -2
 	};
 
-	enum CreateObjectMode
+    namespace CreateObjectMode { enum Enum
 	{
-		OPEN_ONLY = 1,
-		CREATE_ONLY = 2,
-		OPEN_OR_CREATE = 3
-	};
+		OpenOnly = 1,
+		CreateOnly = 2,
+		OpenOrCreate = 3
+    };}
 
 	enum AttributeType
 	{
@@ -117,14 +116,11 @@ namespace Kernel
 		SEEK_ENDING = 3
 	};
 
-	enum OpenFlags
+	namespace CreateFlags { enum Enum
 	{
-		DONT_OPEN = 1,
-		NOT_PERSISTENT = 2,
-		DIRECTORY = 4,
-		WAIT = 8,
-		OVERWRITE = 16
-	};
+		NotPersistent = 1,
+		Directory = 2
+    };}
 
 	enum SysCall
 	{
@@ -205,6 +201,36 @@ namespace Kernel
 		ATTACH_TOP = 1,
 		ATTACH_BOTTOM = 2
 	};
+
+    namespace ObjectType { enum Enum
+	{
+		Object = 1,
+		Device = 2,
+		Thread = 3,
+		Timer = 4,
+		Process = 5,
+		Driver = 6,
+		Link = 7,
+		Event = 8,
+		Semaphore = 9,
+		Mapping = 10
+    };}
+
+    namespace ProcessPriority { enum Enum
+	{
+		Idle = 0,
+        VeryLow = 2,
+        Low = 4,
+        LowMedium = 6,
+        Medium = 8,
+        MediumHigh = 10,
+        High = 12,
+        VeryHigh = 14,
+        Highest = 16,
+        CriticalLowest = 17,
+        CriticalMedium = 24,
+        CriticalHighest = 31
+    };}
 
 	enum QueryType
 	{

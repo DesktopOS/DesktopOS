@@ -9,6 +9,7 @@
 
 #include <debug.h>
 #include <deque>
+#include <exception>
 #include <exceptions.h>
 #include <io.h>
 #include <memory.h>
@@ -49,8 +50,6 @@ bool ElfInfo::operator== (unsigned rhs)
 
 void Kernel::LoadLibrary(const std::string& name, int flags)
 {
-	//DbgPrintf("Loading library '%s'", name.c_str());
-
 	Process* currentProcess = GetCurrentProcess();
 	vector<ElfInfo>::iterator itr = find(currentProcess->library.begin(), psCurrentProcess->library.end(), name);
 	if (itr != psCurrentProcess->library.end())
@@ -58,11 +57,10 @@ void Kernel::LoadLibrary(const std::string& name, int flags)
 		return;
 	}
 
-	Object* file = Open(name.c_str());
+	ObjectRAII file = Open(name);
 	fileoffset size = file->GetSize();
 	char* image = new char[size];
 	file->Read(image, size);
-	file->Close();
 
 	ElfHeader* elf = (ElfHeader*)image;
 	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
@@ -87,7 +85,7 @@ void Kernel::LoadLibrary(const std::string& name, int flags)
 	elfInfo.image = image;
 	elfInfo.type = ElfInfo::LIBRARY;
 	elfInfo.number = psNextElf++;
-	currentProcess->library.push_back(elfInfo);
+	//currentProcess->library.push_back(elfInfo);
 
 	ParseElf(&currentProcess->library.back(), flags);
 	delete[] image;
@@ -98,11 +96,10 @@ void Kernel::LoadExecutable(const std::string& name)
 	DbgPrintf("Loading executable '%s'", name.c_str());
 
 	Process* currentProcess = GetCurrentProcess();
-	Object* file = Open(name.c_str());
+	ObjectRAII file = Open(name);
 	fileoffset size = file->GetSize();
 	char* image = new char[size];
 	file->Read(image, size);
-	file->Close();
 
 	ElfHeader* elf = (ElfHeader*)image;
 	if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
@@ -332,7 +329,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 						*gotEntry += base;
 						break;
 					default:
-						Panic("Unhandled relocation type while loading driver", type, rel->offset);
+						Panic("Unhandled relocation type while loading driver", (void*)type, (void*)rel->offset);
 					}
 				}
 			}
@@ -457,11 +454,11 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 				else
 				{
 					base = (unsigned)AllocateKernelVirtualMemory(seg->mem_size, READ | WRITE | EXECUTE, ALLOCATE_GLOBAL_CACHE);
-					DbgPrintf("Driver '%s' loaded; .text = 0x%x", elfInfo->name.c_str(), base + elf->entry);
+					DbgPrintf("Driver '%s' loaded; .text = 0x%x", elfInfo->name.c_str(), base + (unsigned)elf->entry);
 					if (currentLoadedDriver++ < 10)
 					{
 						CopyString(ioLoadedDrivers[currentLoadedDriver].name, elfInfo->name.c_str(), 32);
-						ioLoadedDrivers[currentLoadedDriver].address = reinterpret_cast<void*>(base + elf->entry);
+						ioLoadedDrivers[currentLoadedDriver].address = reinterpret_cast<void*>(base + (unsigned)elf->entry);
 					}
 				}
 				memcpy((void*)(base + seg->virt_adr), (img + seg->offset), seg->disk_size);
@@ -475,7 +472,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 				else
 				{
 					base = (unsigned)AllocateUserVirtualMemory(seg->mem_size);
-					DbgPrintf("Library '%s' loaded; .text = 0x%x", elfInfo->name.c_str(), base + elf->entry);
+					DbgPrintf("Library '%s' loaded; .text = 0x%x", elfInfo->name.c_str(), base + (unsigned)elf->entry);
 				}
 				memcpy((void*)(base + seg->virt_adr), (img + seg->offset), seg->disk_size);
 			}
@@ -509,7 +506,6 @@ void* Kernel::ResolveSymbolByName(char* name)
 
 void* Kernel::ResolveSymbol(unsigned library, unsigned index)
 {
-	DbgPrintf("ResolveSymbol library %u, index %u", library, index);
 	ElfInfo* lib;
 	ElfInfo* elfInfo;
 	vector<ElfInfo>::iterator itr;
@@ -540,7 +536,6 @@ void* Kernel::ResolveSymbol(unsigned library, unsigned index)
 			{
 				if (CompareString(name, lib->string + sym->name))
 				{
-					DbgPrintf("Loader %s %x", name, sym->value);
 					*(elfInfo->got + index/8 + 3) = lib->base + sym->value;
 					delete[] name;
 					return (void*)(lib->base + sym->value);

@@ -13,7 +13,7 @@
 #include <const.h>
 #include <memory.h>
 #include <runtime.h>
-#include <support/elf.h>
+#include <elf.h>
 #include <sync.h>
 #include <list>
 #include <map>
@@ -33,11 +33,6 @@ namespace Kernel
 	{
 		LOADER_DELAYED_RESOLVE = 1,
 		LOADER_IMMEDIATE_RESOLVE = 2
-	};
-
-	enum Priority
-	{
-		IDLE = 0, VERY_LOW = 2, LOW = 4, LOW_MEDIUM = 6, MEDIUM = 8, MEDIUM_HIGH = 10, HIGH = 12, VERY_HIGH = 14, HIGHEST = 16, CRITICAL_LOWEST = 17, CRITICAL_1 = 18, CRITICAL_2 = 19, CRITICAL_3 = 20, CRITICAL_4 = 21, CRITICAL_5 = 22, CRITICAL_6 = 23, CRITICAL_MEDIUM = 24, CRITICAL_7 = 25, CRITICAL_8 = 26, CRITICAL_9 = 27, CRITICAL_10 = 28, CRITICAL_11 = 29, CRITICAL_12 = 30, CRITICAL_HIGHEST = 31
 	};
 
 	enum State
@@ -82,7 +77,10 @@ namespace Kernel
 	class Process : public Object
 	{
 	public:
-		Process(const char* name, int flags=0, const char** args=0, Priority priority = MEDIUM);
+        Process(const std::string& name,
+                unsigned flags,
+                std::vector<std::string>& args,
+                ProcessPriority::Enum priority);
 		~Process();
 
 		Status Delete();
@@ -95,7 +93,7 @@ namespace Kernel
 		Status GetStatus();
 		void GetWorkingDirectory(char* path);
 		bool IsSystem();
-		void SetPriority(Priority priority);
+		void SetPriority(ProcessPriority::Enum priority);
 		Status Terminate();
 
 		char** args;
@@ -112,7 +110,7 @@ namespace Kernel
 		unsigned* physPagedir;
 		std::map<void*,void*,MiVoidCompare> pageTables;
 		std::list<Mapping*> mappings;
-		Priority priority;
+		ProcessPriority::Enum priority;
 		char* rel;
 		unsigned relTotalSize;
 		unsigned relEntrySize;
@@ -171,9 +169,19 @@ namespace Kernel
 
 	void AddThreadWaitForObject(Object* obj);
 	void CrashProcess(Process*, const char* message, unsigned param=0);
-	Process* CreateProcess(const std::string& name, int flags=0, const char** args=0, Priority priority=MEDIUM);
+
+	Process* CreateProcess(const std::string& name,
+                           int flags = 0,
+                           std::vector<std::string> args = std::vector<std::string>(),
+                           ProcessPriority::Enum priority = ProcessPriority::Medium);
+
 	Thread* CreateThread(void(*address)(), int flags=0, Process* ps=0, ThreadPriority priority=THREAD_MEDIUM, void (*userAddress)()=0);
-	Timer* CreateTimer(const std::string& name="", int flags=0, CreateObjectMode createMode=CREATE_ONLY, unsigned time=0);
+
+	Timer* CreateTimer(const std::string& name = "",
+                       int flags = 0,
+                       CreateObjectMode::Enum createMode = CreateObjectMode::CreateOnly,
+                       unsigned time = 0);
+
 	int EndThread();
 	Process* GetCurrentProcess();
 	unsigned GetCurrentProcessHandle();
@@ -201,7 +209,7 @@ namespace Kernel
 	void SetError(Status status);
 	void SetEventStatus(unsigned handle, bool status);
 	void SetThreadPriority(unsigned handle, ThreadPriority priority);
-	void SetPriority(unsigned handle, Priority priority);
+	void SetPriority(unsigned handle, ProcessPriority::Enum priority);
 	void Sleep(unsigned);
 	void StartKernelThread();
 	void StartUserThread();

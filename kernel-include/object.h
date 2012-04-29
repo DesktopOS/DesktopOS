@@ -12,11 +12,13 @@
 
 #include <runtime.h>
 #include <const.h>
+#include <kernel.h>
 #include <list>
 #include <map>
 #include <vector>
 
 typedef long long fileoffset;
+#define MAKE_OBJECT_RAII(x) std::shared_ptr<Object>(x, std::mem_fun(&Object::Close));
 
 namespace Kernel
 {
@@ -37,43 +39,45 @@ namespace Kernel
 		AttributeType type;
 	};
 
-	class Object : public Tree, public Item
+	class Object : private Uncopyable
 	{
 	public:
-        enum Type
-	    {
-		    OBJECT = 1,
-		    DEVICE = 2,
-		    THREAD = 3,
-		    TIMER = 4,
-		    PROCESS = 5,
-		    DRIVER = 6,
-		    LINK = 7,
-		    EVENT = 8,
-		    SEMAPHORE = 9,
-		    MAPPING = 10
-	    };
-
-		Object(const char* path = 0, int flags = (OpenFlags)0);
+        Object(int flags);
 		virtual ~Object();
 
-		virtual Status Close();
-		virtual Status Create();
-		virtual Status Delete();
-		AttributeType GetAttribute(const char* name, void* buffer, unsigned size);
-		int GetSize();
+        void Close();
+        void Delete();
+        std::string GetName();
+        virtual fileoffset GetSize();
+        ObjectType::Enum GetType();
+        bool IsDirectory();
+        virtual fileoffset Query(void* path, QueryType type, void* buffer, fileoffset length, fileoffset start);
+		virtual fileoffset Read(char* buffer, fileoffset length, fileoffset start = 0);
+        void Reference();
+        virtual fileoffset Write(const char* buffer, fileoffset length = -1, fileoffset start = 0);
+
+		/*AttributeType GetAttribute(const char* name, void* buffer, unsigned size);
+		
 		unsigned GetAttributeSize(char* name);
 		unsigned GetID();
-		unsigned GetName(char* name);
-        Type GetType();
-		virtual fileoffset Query(void* object, QueryType type=QUERY_OPEN, void* buffer = 0, fileoffset length = -1, fileoffset start = 0);
-		virtual fileoffset Read(char* buffer, fileoffset length, fileoffset start = 0);
 		void SetAttribute(const char* name, void* buffer, AttributeType type=STRING, unsigned size=0);
 		Status SetName(const char* name);
-		virtual Status Wait();
-		virtual fileoffset Write(const char* buffer, fileoffset length=-1, fileoffset start=0);
+		virtual Status Wait();*/
 
-		std::vector<Attribute> attributes;
+	private:
+        unsigned m_flags;
+        std::string m_name;
+        Object* m_queryHandler;
+        unsigned m_refCount;
+
+        enum Flags
+        {
+            DeletionInProgress,
+            Directory,
+            Temporary
+        };
+
+		/*std::vector<Attribute> attributes;
 		void* extra;
 		unsigned id;
 		char name[1024];
@@ -83,11 +87,42 @@ namespace Kernel
 		bool canHaveChildren;
 		bool deleteInProgress;
 		bool wait;
-		bool persistent;
-
-	protected:
-		virtual Status DoDelete();
+		bool persistent;*/
 	};
+
+    typedef std::shared_ptr<Object> ObjectRAII;
+
+    class ObjectManager
+	{
+	public:
+        typedef void* ValidationToken;
+        
+        static void Add(const std::string& path, Object* object, ValidationToken token);
+		static void Initialize();
+        static ObjectRAII OpenFromValidationToken(ValidationToken token);
+
+        static ValidationToken ValidatePath(
+            const std::string& path,
+            bool* alreadyExists,
+            bool* isDirectory);
+
+        static Lock::Token GlobalLock;
+
+    private:
+        class ObjectContainer
+        {
+            friend class ObjectManager;
+
+        public:
+            ObjectContainer(Object* object);
+
+        private:
+            Object* m_object;
+            std::map<std::string, ObjectContainer*> m_containerMap;
+        };
+
+        static ObjectContainer* m_root;
+    };
 
 	class ObjectIterator
 	{
@@ -143,7 +178,7 @@ namespace Kernel
 	typedef struct
 	{
 		char name[256];
-		Object::Type type;
+		ObjectType::Enum type;
 		int size;
 		bool isDirectory;
 	} ObjectInfo;
@@ -162,7 +197,11 @@ namespace Kernel
 	int ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll = false, int timeout = -1);
 
 	Status Close(unsigned handle);
-	Object* CreateObject(const std::string& name="", int flags=0, CreateObjectMode createMode=CREATE_ONLY);
+
+    ObjectRAII CreateObject(const std::string& name = "",
+                            int flags = 0,
+                            CreateObjectMode::Enum createMode = CreateObjectMode::CreateOnly);
+
 	Status Delete(char* name);
 	AttributeType GetAttribute(unsigned handle, char* name, void* buffer, unsigned size);
 	unsigned GetAttributeSize(unsigned handle, char* name);
@@ -172,10 +211,9 @@ namespace Kernel
 	bool GetNextChild(int handle, ObjectInfo* info);
 	Object* GetObjectFromHandle(int handle);
 	int GetSize(unsigned handle);
-	void PrvInitializeObjectManager();
-	Object* Open(const char* name, int flags = 0);
+	ObjectRAII Open(const std::string& path);
 	File* OpenFile(const char* name, int mode, int flags = 0);
-	int SysOpenFile(const char* name, int mode, int flags, Object::Type* type);
+	int SysOpenFile(const char* name, int mode, int flags, ObjectType::Enum* type);
 	Object* ParsePath(char* name, char* buffer, bool query = false);
 	void Reset(int handle);
 	void ResetAttributes(unsigned handle);

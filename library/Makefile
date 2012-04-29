@@ -22,14 +22,14 @@ depends := $(headers) Makefile ../Makefile
 all: crt/crti.o crt/crtn.o crt/crt0.o libDesktop.so libStandardC.so libGraphics.so
 
 libDesktop.so: $(desktop_objects)
-	$(LINK) $(link_flags) $^ /usr/cross/lib/gcc/i586-elf/4.5.2/libgcc.a /usr/cross/i586-elf/lib/libiberty.a $(link_end) -o $@
+	$(LINK) $(link_flags) $^ /usr/cross/lib/gcc/i586-elf/4.6.2/libgcc.a /usr/cross/i586-elf/lib/libiberty.a $(link_end) -o $@
 	$(OBJCOPY) --only-keep-debug $@ ../symbols/Desktop.dbg
 	$(OBJCOPY) --strip-debug $@
 	$(OBJCOPY) --add-gnu-debuglink=../symbols/Desktop.dbg $@ 
 	cp $@ $(store_library)/Desktop
 
 libStandardC.so: $(stdc_objects) libDesktop.so
-	$(LINK) $(link_flags) -lDesktop $^ /usr/cross/lib/gcc/i586-elf/4.5.2/libgcc.a $(link_end) -o $@
+	$(LINK) $(link_flags) -lDesktop $^ /usr/cross/lib/gcc/i586-elf/4.6.2/libgcc.a $(link_end) -o $@
 	$(OBJCOPY) --only-keep-debug $@ ../symbols/StandardC.dbg
 	$(OBJCOPY) --strip-debug $@
 	$(OBJCOPY) --add-gnu-debuglink=../symbols/StandardC.dbg $@ 
@@ -67,7 +67,7 @@ crt/crt0.o: crt/start.cpp
 	$(CPP) $(user_include) $(cc_flags) $(optimizations) -c $< -o $@
 
 %.o: %.cc $(depends)
-	/usr/src/build-gcc/./gcc/xgcc -shared -shared-libgcc -I/usr/src/gcc-4.5.2/libstdc++-v3/libsupc++ -B/usr/src/build-gcc/./gcc -nostdinc++ -L/usr/src/build-gcc/i586-elf/libstdc++-v3/src -L/usr/src/build-gcc/i586-elf/libstdc++-v3/src/.libs -B/usr/cross/i586-elf/bin/ -B/usr/cross/i586-elf/lib/ -isystem /usr/cross/i586-elf/include -isystem /usr/cross/i586-elf/sys-include -I/usr/src/gcc-4.5.2/libstdc++-v3/../gcc -I/usr/src/build-gcc/i586-elf/libstdc++-v3/include/i586-elf -I/usr/src/build-gcc/i586-elf/libstdc++-v3/include -I/usr/src/gcc-4.5.2/libstdc++-v3/libsupc++ -fno-implicit-templates -Wall -Wextra -Wwrite-strings -Wcast-qual -fdiagnostics-show-location=once -ffunction-sections -fdata-sections -g -O2 -fPIC -DPIC -c $< -o $@
+	/usr/src/build-gcc/./gcc/xgcc -shared -shared-libgcc -I/usr/src/gcc-4.6.2/libstdc++-v3/libsupc++ -B/usr/src/build-gcc/./gcc -nostdinc++ -L/usr/src/build-gcc/i586-elf/libstdc++-v3/src -L/usr/src/build-gcc/i586-elf/libstdc++-v3/src/.libs -B/usr/cross/i586-elf/bin/ -B/usr/cross/i586-elf/lib/ -isystem /usr/cross/i586-elf/include -isystem /usr/cross/i586-elf/sys-include -I/usr/src/gcc-4.6.2/libstdc++-v3/../gcc -I/usr/src/build-gcc/i586-elf/libstdc++-v3/include/i586-elf -I/usr/src/build-gcc/i586-elf/libstdc++-v3/include -I/usr/src/gcc-4.6.2/libstdc++-v3/libsupc++ -fno-implicit-templates -Wall -Wextra -Wwrite-strings -Wcast-qual -fdiagnostics-show-location=once -ffunction-sections -fdata-sections -g -O2 -fPIC -DPIC -c $< -o $@
 	
 %.o: %.c $(depends)
 	$(CC) $(user_include) $(cc_flags) $(optimizations) -c $< -o $@

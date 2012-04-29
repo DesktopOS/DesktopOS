@@ -6,7 +6,7 @@ extern unsigned obNextId;
 
 File::File(Object* object, int mode, int flags, int handle)
 {
-	this->object = object;
+	/*this->object = object;
 	this->mode = mode;
 	position = 0;
 	directoryIterator = 0;
@@ -14,59 +14,59 @@ File::File(Object* object, int mode, int flags, int handle)
 		this->handle = obNextId++;
 	} else {
 		this->handle = handle;
-	}
+	}*/
 }
 
 File::~File()
 {
-	Close();
+	//Close();
 }
 
 bool File::operator==(const int& rhs)
 {
-	return handle == rhs;
+	//return handle == rhs;
 }
 
 Status File::Close()
 {
 	//TODO: delete handle
-	return object->Close();
+	//return object->Close();
 }
 
 Status File::Delete()
 {
-	return object->Delete();
+	//return object->Delete();
 }
 
 ObjectIterator* File::GetDirectoryIterator()
 {
-	return directoryIterator;
+	//return directoryIterator;
 }
 
 int File::GetHandle()
 {
-	return handle;
+	//return handle;
 }
 
 int File::GetID()
 {
-	return object->GetID();
+	//return object->GetID();
 }
 
 char* File::GetName(char* name)
 {
-	object->GetName(name);
-	return name;
+	/*object->GetName(name);
+	return name;*/
 }
 
 Object* File::GetObject()
 {
-	return object;
+	//return object;
 }
 
 fileoffset File::Read(char* buffer, fileoffset length, fileoffset start)
 {
-	if (!(mode & FILE_READ)) {
+	/*if (!(mode & FILE_READ)) {
 		return STATUS_ACCESS_DENIED;
 	}
 
@@ -80,17 +80,17 @@ fileoffset File::Read(char* buffer, fileoffset length, fileoffset start)
 	} else {
 		position += lengthRead;
 		return lengthRead;
-	}
+	}*/
 }
 
 Status File::Rename(const char* name)
 {
-	return object->SetName(name);
+	//return object->SetName(name);
 }
 
 fileoffset File::Seek(fileoffset position, int mode)
 {
-	if (mode == SEEK_CURRENT) {
+	/*if (mode == SEEK_CURRENT) {
 		this->position += position;
 	} else if (mode == SEEK_BEGINNING) {
 		this->position = position;
@@ -103,23 +103,23 @@ fileoffset File::Seek(fileoffset position, int mode)
 	if (this->position < 0) {
 		this->position = 0;
 	}
-	return this->position;
+	return this->position;*/
 }
 
 ObjectIterator* File::SetDirectoryIterator(ObjectIterator* itr)
 {
-	directoryIterator = itr;
-	return itr;
+	/*directoryIterator = itr;
+	return itr;*/
 }
 
 Status File::Wait()
 {
-	return object->Wait();
+	//return object->Wait();
 }
 
 fileoffset File::Write(const char* buffer, fileoffset length, fileoffset start)
 {
-	if (!(mode & FILE_WRITE)) {
+	/*if (!(mode & FILE_WRITE)) {
 		return STATUS_ACCESS_DENIED;
 	}
 
@@ -133,21 +133,21 @@ fileoffset File::Write(const char* buffer, fileoffset length, fileoffset start)
 	} else {
 		position += lengthWritten;
 		return lengthWritten;
-	}
+	}*/
 }
 
 int Kernel::ObCreateFileFromObject(Object* object)
 {
-	File* newFile = new File(object);
+	/*File* newFile = new File(object);
 	GetCurrentProcess()->handles[newFile->GetHandle()] = newFile;
-	return newFile->GetHandle();
+	return newFile->GetHandle();*/
 }
 
 fileoffset Kernel::SysSeek(int handle, fileoffset position, int mode)
 {
-	File* o;
+	/*File* o;
 	if ((o = GetFileFromHandle(handle)))
 		return o->Seek(position, mode);
 	else
-		return STATUS_INVALID_HANDLE;
+		return STATUS_INVALID_HANDLE;*/
 }

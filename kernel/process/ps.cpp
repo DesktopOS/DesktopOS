@@ -23,44 +23,31 @@ Process* psSystemProcess;
 
 void Kernel::CrashProcess(Process* ps, const char* message, unsigned param)
 {
-	unsigned* esp;
-	__asm__ __volatile__ ("mov %%esp, %0": "=r"(esp));
-	char buf[32];
-	Device* console = (Device*)Open("/System/Devices/Console");
+	Device* console = (Device*)Open("/System/Devices/Console").get();
 	
 	console->Control(CONSOLE_SET_COLOR, BrightWhite);
-	console->Control(CONSOLE_SET_BACKGROUND_COLOR, Red);
 	console->Write("\n****************************************\n");
-	console->Write("**  Exception in process ");
+	console->Write("Exception in process ");
 	console->Write(ps->processName);
 	console->Write("\n");
 	console->Write(message);
 	
 	if (param)
 	{
-		ToString(param, buf, 16);
+		/*ToString(param, buf, 16);
 		console->Write(" (");
 		console->Write(buf);
-		console->Write(")");
+		console->Write(")");*/
 	}
 	
-	console->Write("\n\nStack backtrace:\n-----------------");
-	for (int i=0; i<16; i++)
-	{
-		ToString(esp[i], buf, 16, 8);
-		console->Write("\n ");
-		console->Write(buf);
-	}
-	
-	console->Write("\n****************************************\n\n\n");
+	console->Write("\n****************************************\n\n");
 	console->Control(CONSOLE_SET_COLOR, White);
-	console->Control(CONSOLE_SET_BACKGROUND_COLOR, Black);
 	ps->Terminate();
 }
 
-Process* Kernel::CreateProcess(const std::string& name, int flags, const char** args, Priority priority)
+Process* Kernel::CreateProcess(const std::string& name, int flags, std::vector<std::string> args, ProcessPriority::Enum priority)
 {
-	return new Process(name.c_str(), flags, args, priority);
+	return new Process(name, flags, args, priority);
 }
 
 Thread* Kernel::CreateThread(void(*address)(), int flags, Process* ps, ThreadPriority priority, void (*userAddress)())
@@ -238,7 +225,7 @@ void Kernel::SetThreadPriority(unsigned handle, ThreadPriority priority)
 		t->SetPriority(priority);
 }
 
-void Kernel::SetPriority(unsigned handle, Priority priority)
+void Kernel::SetPriority(unsigned handle, ProcessPriority::Enum priority)
 {
 	Process* p;
 	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))

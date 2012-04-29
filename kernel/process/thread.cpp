@@ -20,9 +20,9 @@ extern bool psHasFirstTaskRun;
 extern unsigned obNextId;
 
 Thread::Thread(void (*address)(), Process* ps, int flags, ThreadPriority priority, void (*userAddress)())
-: Object(0, NOT_PERSISTENT | flags)
+: Object(CreateFlags::NotPersistent)
 {
-	DbgPrintf("Creating thread starting at 0x%X, owner '%s'", (unsigned)address, ps->name);
+	/*DbgPrintf("Creating thread starting at 0x%X, owner '%s'", (unsigned)address, ps->name);
 	start = address;
 	this->userAddress = userAddress;
 	kernelStack = 0;
@@ -79,7 +79,7 @@ Thread::Thread(void (*address)(), Process* ps, int flags, ThreadPriority priorit
 	if (flags & WAIT)
 	{
 		Wait();
-	}
+	}*/
 }
 
 Thread::~Thread()
@@ -89,7 +89,7 @@ Thread::~Thread()
 
 Status Thread::Delete()
 {
-	Status err = Object::Delete();
+	/*Status err = Object::Delete();
 	if (err == STATUS_OK)
 	{
 		if (state != TERMINATE)
@@ -101,18 +101,18 @@ Status Thread::Delete()
 		}
 	}
 	else
-		return err;
+		return err;*/
 }
 
 unsigned Thread::GetAbsolutePriority()
 {
-	int pri = ((Process*)parent)->priority;
+	/*int pri = ((Process*)parent)->priority;
 	pri += priority;
 	if (pri < 0)
 		pri = 0;
 	if (pri > 31)
 		pri = 31;
-	return (unsigned)pri;
+	return (unsigned)pri;*/
 }
 
 unsigned Thread::GetPriority()
@@ -127,33 +127,33 @@ unsigned Thread::GetProcessingTime()
 
 void Thread::SetPriority(ThreadPriority priority)
 {
-	if (state == SLEEP || state == RUN)
+	/*if (state == SLEEP || state == RUN)
 	{
 		psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
 		this->priority = priority;
 		psRunQueue[GetAbsolutePriority()]->Enqueue(this);
 	}
 	else
-		this->priority = priority;
+		this->priority = priority;*/
 }
 
 Status Thread::Suspend()
 {
-	state = SUSPEND;
-	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
+	/*state = SUSPEND;
+	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);*/
 	return STATUS_OK;
 }
 
 Status Thread::Resume()
 {
-	state = SLEEP;
-	psRunQueue[GetAbsolutePriority()]->Enqueue(this);
+	/*state = SLEEP;
+	psRunQueue[GetAbsolutePriority()]->Enqueue(this);*/
 	return STATUS_OK;
 }
 
 void Thread::Terminate()
 {
-	ObRemoveThreadWaitForObject(this);
+	/*ObRemoveThreadWaitForObject(this);
 	state = TERMINATE;
 	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
 	if (GetCurrentThread() == this)
@@ -164,5 +164,5 @@ void Thread::Terminate()
 	else
 	{
 		Close();
-	}
+	}*/
 }

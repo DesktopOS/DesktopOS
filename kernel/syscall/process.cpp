@@ -2,13 +2,13 @@
 #include <syscall.h>
 using namespace Kernel;
 
-Status Kernel::SysCreateProcess(const char* name, int flags, const char** args, Priority priority, unsigned* handle)
+Status Kernel::SysCreateProcess(const char* name, int flags, const char** args, ProcessPriority::Enum priority, unsigned* handle)
 {
 	try
 	{
-		File* h = new File(CreateProcess(name, flags, args, priority));
+		/*File* h = new File(CreateProcess(name, flags, args, priority));
 		GetCurrentProcess()->handles[h->GetHandle()] = h;
-		*handle = h->GetHandle();
+		*handle = h->GetHandle();*/
 		return STATUS_OK;
 	}
 	SYSCALL_CATCH

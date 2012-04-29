@@ -57,13 +57,13 @@ Status Kernel::SysChangeDirectory(const char* path)
 	SYSCALL_CATCH
 }*/
 
-Status Kernel::SysCreateObject(const char* name, int flags, CreateObjectMode createMode, unsigned* handle)
+Status Kernel::SysCreateObject(const char* name, int flags, CreateObjectMode::Enum createMode, unsigned* handle)
 {
 	try
 	{
-		File* h = new File(CreateObject(name, flags, createMode));
+		/*File* h = new File(CreateObject(name, flags, createMode));
 		GetCurrentProcess()->handles[h->GetHandle()] = h;
-		*handle = h->GetHandle();
+		*handle = h->GetHandle();*/
 		return STATUS_OK;
 	}
 	SYSCALL_CATCH
