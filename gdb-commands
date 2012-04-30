@@ -1,4 +1,4 @@
 target remote localhost:8832
 file symbols/Kernel.dbg
-directory $cdir;$cwd;kernel;drivers;library;programs
+directory $cdir;$cwd;kernel;drivers;library;programs;kernel-include/std
 set output-radix 16

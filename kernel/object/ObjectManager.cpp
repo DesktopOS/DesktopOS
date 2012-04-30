@@ -98,7 +98,7 @@ ObjectManager::ValidationToken ObjectManager::ValidatePath(
             throw InvalidParameterException();
         }
 
-        std::string component = path.substr(position + 1, nextPosition - position - 1);
+        std::string component = path.substr(position, nextPosition - position);
         if (!container->m_containerMap.count(component))
         {
             /// \todo Support extended namespaces.

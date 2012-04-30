@@ -18,12 +18,12 @@ floppy: $(store_system)/Kernel libKernel.so
 
 $(store_system)/Kernel: $(objects)
 	$(LINK) -Tlink.ld /usr/lib32/crti.o $(libgcc_path)/crtbegin.o $^ $(libgcc_path)/crtend.o /usr/lib32/crtn.o -o $@
-	$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
-	$(OBJCOPY) --strip-debug $@
-	$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@ 
+	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
+	@$(OBJCOPY) --strip-debug $@
+	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@
 
 libKernel.so: $(objects)
-	$(LINK) -shared -Tlink.ld /usr/lib32/crti.o $(libgcc_path)/crtbegin.o $^ $(libgcc_path)/crtend.o /usr/lib32/crtn.o -o $@
+	@$(LINK) -shared -Tlink.ld /usr/lib32/crti.o $(libgcc_path)/crtbegin.o $^ $(libgcc_path)/crtend.o /usr/lib32/crtn.o -o $@
 
 crt/crti.o: crt/crti.S
 	gcc -m32 -ffreestanding -c $< -o $@

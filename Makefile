@@ -6,7 +6,7 @@ store_library := $(store)/Desktop/Libraries
 store_programs := $(store)/Desktop/Utilities
 libgcc_path := /usr/lib/gcc/x86_64-linux-gnu/4.6/32
 crt_path := /usr/lib32
-standard_flags := -nostdlibinc -m32 -march=pentium2 -mtune=nocona -ccc-host-triple i386-pc-elf -ffreestanding -O2
+standard_flags := -nostdlibinc -m32 -march=pentium2 -mtune=nocona -ccc-host-triple i386-pc-elf -ffreestanding -O0 -g -fexceptions
 optimizations := -O2
 kernel_include := -I../kernel-include -I../kernel-include/std -I../kernel-include/include_next
 user_include := -I../user-include/stlport -I../user-include -I../user-include/include -I../user-include/include_next
@@ -29,10 +29,10 @@ hd:
 #	@make --directory=drivers -s
 #	@make --directory=library -s
 #	@make --directory=programs -s
-	@sudo vmware-mount /mnt/hgfs/VM/DesktopOS.vmdk 1 /mnt/DesktopHD/
+	@sudo vmware-mount /mnt/hgfs/VM/DesktopOS.vmdk 1 /mnt/DesktopHD/ 2>/dev/null
 	@sudo cp -R binaries/* /mnt/DesktopHD/
-	-sudo vmware-mount -x
-	sudo vmware-mount -x
+	@-sudo vmware-mount -x 2>/dev/null
+	@sudo vmware-mount -x 2>/dev/null
 
 grubhd:
 	sudo mv /mnt/hgfs/VM/DesktopOS-flat.vmdk ~/

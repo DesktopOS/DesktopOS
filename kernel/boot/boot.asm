@@ -3,8 +3,11 @@
 [extern startup]
 [extern _init]
 [extern tss]
+[extern __bss_start]
+[extern _end]
 
 start:
+  ;; Create Global Descriptor Table
   mov eax, 0x100000
   mov dword [eax], 0
   mov dword [eax+4], 0
@@ -56,6 +59,16 @@ starthigh:
   ltr ax
   add ebx, 0xC0000000
   push ebx
+
+  ;; Initialize the BSS section
+  mov edi, __bss_start
+  mov ecx, _end
+  sub ecx, edi
+  shr ecx, 2
+  xor eax, eax
+  cld
+  rep stosd
+
   call _init
   call startup
 

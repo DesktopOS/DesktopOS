@@ -72,7 +72,7 @@ extern "C" void startup(Multiboot* info)
 	// Set up the object manager, and create a few initial directories.
 	ObjectManager::Initialize();
     CreateObject("/System", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-	CreateObject("/System/Drivers", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+    CreateObject("/System/Drivers", CreateFlags::Directory, CreateObjectMode::CreateOnly);
 	CreateObject("/System/Events", CreateFlags::Directory, CreateObjectMode::CreateOnly);
 	CreateObject("/System/Mappings", CreateFlags::Directory, CreateObjectMode::CreateOnly);
 	CreateObject("/System/Timers", CreateFlags::Directory, CreateObjectMode::CreateOnly);
