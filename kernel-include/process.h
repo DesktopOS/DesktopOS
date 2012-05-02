@@ -19,6 +19,8 @@
 #include <map>
 #include <vector>
 
+#define MAKE_PROCESS_RAII(x) std::shared_ptr<Process>(x, std::mem_fun(&Process::Close));
+
 namespace Kernel
 {
 	class Mapping;
@@ -78,51 +80,56 @@ namespace Kernel
 	{
 	public:
         Process(const std::string& name,
-                unsigned flags,
-                std::vector<std::string>& args,
-                ProcessPriority::Enum priority);
+                int flags,
+                std::vector<std::string>& args);
 		~Process();
 
-		Status Delete();
-		int GetArguments(char* arg[]);
-		unsigned GetMemoryUsage();
-		unsigned GetProcessingTime();
-		Process* GetParentProcess();
-		unsigned GetPriority();
-		void GetProcessName(char*);
-		Status GetStatus();
-		void GetWorkingDirectory(char* path);
-		bool IsSystem();
-		void SetPriority(ProcessPriority::Enum priority);
-		Status Terminate();
+        struct Counters
+        {
+            Counters();
 
-		char** args;
-		ElfInfo elfInfo;
-		Object* file;
-		std::map<int, File*> handles;
-		char* imageContent;
-		std::vector<ElfInfo> library;
-		Semaphore* memoryLock;
-		std::list<MemoryRange*> memoryMap;
-		Process* parentProcess;
-		TreeIterator* threads;
-		unsigned* pageDirectory;
-		unsigned* physPagedir;
-		std::map<void*,void*,MiVoidCompare> pageTables;
-		std::list<Mapping*> mappings;
-		ProcessPriority::Enum priority;
-		char* rel;
-		unsigned relTotalSize;
-		unsigned relEntrySize;
-		char* strtab;
-		char* sym;
-		unsigned time;
-		char image[1024];
-		char processName[256];
-		bool system;
-		char currentDir[1024];
-		unsigned memoryInUse;
+            bytes Reserved;
+        };
+
+        enum class Counter
+        {
+            Reserved
+        };
+
+        enum class PageDirectoryType
+        {
+            Physical,
+            Virtual
+        };
+
+        Counters GetCounters();
+        unsigned GetId();
+        unsigned* GetPageDirectory(PageDirectoryType type = PageDirectoryType::Virtual);
+        void IncrementCounter(Counter type, bytes value);
+        bool IsSystem();
+
+    private:
+        void Load(const std::string& path);
+
+        std::vector<std::string> m_args;
+        Counters m_counters;
+        unsigned m_id;
+        Lock::Token m_counterLock;
+        unsigned* m_physicalPageDir;
+        ProcessPriority::Enum m_priority;
+        unsigned* m_virtualPageDir;
 	};
+
+    typedef std::shared_ptr<Process> ProcessRAII;
+
+    class ProcessManager
+	{
+	public:
+        static Lock::Token GlobalLock;
+        static handle NextId;
+        static unsigned* SystemPageDir;
+        static Process* SystemProcess;
+    };
 
 	class Thread : public Object
 	{
@@ -170,10 +177,9 @@ namespace Kernel
 	void AddThreadWaitForObject(Object* obj);
 	void CrashProcess(Process*, const char* message, unsigned param=0);
 
-	Process* CreateProcess(const std::string& name,
-                           int flags = 0,
-                           std::vector<std::string> args = std::vector<std::string>(),
-                           ProcessPriority::Enum priority = ProcessPriority::Medium);
+    ProcessRAII CreateProcess(const std::string& name,
+                              int flags = 0,
+                              std::vector<std::string> args = std::vector<std::string>());
 
 	Thread* CreateThread(void(*address)(), int flags=0, Process* ps=0, ThreadPriority priority=THREAD_MEDIUM, void (*userAddress)()=0);
 

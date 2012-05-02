@@ -51,11 +51,11 @@ bool ElfInfo::operator== (unsigned rhs)
 void Kernel::LoadLibrary(const std::string& name, int flags)
 {
 	Process* currentProcess = GetCurrentProcess();
-	vector<ElfInfo>::iterator itr = find(currentProcess->library.begin(), psCurrentProcess->library.end(), name);
+	/*vector<ElfInfo>::iterator itr = find(currentProcess->library.begin(), psCurrentProcess->library.end(), name);
 	if (itr != psCurrentProcess->library.end())
 	{
 		return;
-	}
+	}*/
 
 	ObjectRAII file = Open(name);
 	fileoffset size = file->GetSize();
@@ -87,7 +87,7 @@ void Kernel::LoadLibrary(const std::string& name, int flags)
 	elfInfo.number = psNextElf++;
 	//currentProcess->library.push_back(elfInfo);
 
-	ParseElf(&currentProcess->library.back(), flags);
+	//ParseElf(&currentProcess->library.back(), flags);
 	delete[] image;
 }
 
@@ -124,9 +124,9 @@ void Kernel::LoadExecutable(const std::string& name)
 	elfInfo.image = image;
 	elfInfo.type = ElfInfo::EXECUTABLE;
 	elfInfo.entry = elf->entry;
-	currentProcess->elfInfo = elfInfo;
+	/*currentProcess->elfInfo = elfInfo;
 
-	ParseElf(&currentProcess->elfInfo);
+	ParseElf(&currentProcess->elfInfo);*/
 	delete[] image;
 }
 
@@ -199,13 +199,13 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 					//
 					if (flags & LOADER_DELAYED_RESOLVE)
 					{
-						if (!psCurrentProcess->elfInfo.resolve)
+						/*if (!psCurrentProcess->elfInfo.resolve)
 						{
 							psCurrentProcess->elfInfo.resolve = AllocateUserVirtualMemory();
 							memcpy(psCurrentProcess->elfInfo.resolve, (void*)user_resolve_symbol, 4096);
-						}
+						}*/
 						*(elfInfo->got+1) = elfInfo->number;
-						*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo.resolve;
+						//*(elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo.resolve;
 					}
 				}
 
@@ -264,7 +264,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 				unsigned lib = libs.front();
 				libs.pop_front();
 				std::string loadPath("/Boot Disk/Desktop/Libraries/");
-				loadPath.append(elfInfo->string + lib + 3, strlen(elfInfo->string + lib + 3) - 3);
+				//loadPath.append(elfInfo->string + lib + 3, strlen(elfInfo->string + lib + 3) - 3);
 				LoadLibrary(loadPath);
 			}
 
@@ -295,7 +295,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 							kSym = (ElfSymbol*)i;
 							if ((kSym->info >> 4 == 1) || (kSym->info >> 4 == 2))
 							{
-								if (!strcmp(elfInfo->string + sym->name, psKernelStrtab + kSym->name))
+								//if (!strcmp(elfInfo->string + sym->name, psKernelStrtab + kSym->name))
 								{
 									sym->value = kSym->value;
 									DbgPrintf("kSym->value 0x%X, name '%s'", kSym->value, elfInfo->string + sym->name);
@@ -344,7 +344,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 					sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
 					unsigned* gotEntry = (unsigned*)(rel->offset + base);
 
-					for (char* i = psCurrentProcess->elfInfo.relocation; i < psCurrentProcess->elfInfo.relocation + psCurrentProcess->elfInfo.relocationSize; i += 8)
+					/*for (char* i = psCurrentProcess->elfInfo.relocation; i < psCurrentProcess->elfInfo.relocation + psCurrentProcess->elfInfo.relocationSize; i += 8)
 					{
 						psRel = (ElfRelocation*)i;
 						psSym = (ElfSymbol*)(psCurrentProcess->elfInfo.symbol + ((psRel->info >> 8) * 16));
@@ -359,7 +359,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 							*gotEntry = psRel->offset;
 							break;
 						}
-					}
+					}*/
 					if (!*gotEntry)
 					{
 						if (sym->value)
@@ -487,7 +487,7 @@ void* Kernel::ResolveSymbolByName(char* name)
 	ElfSymbol* sym;
 	vector<ElfInfo>::iterator itr;
 
-	for (itr = psCurrentProcess->library.begin(); itr != psCurrentProcess->library.end(); ++itr)
+	/*for (itr = psCurrentProcess->library.begin(); itr != psCurrentProcess->library.end(); ++itr)
 	{
 		lib = &*itr;
 		for (char* i=lib->symbol; i<lib->string; i += 16)
@@ -500,7 +500,7 @@ void* Kernel::ResolveSymbolByName(char* name)
 				}
 			}
 		}
-	}
+	}*/
 	return 0;
 }
 
@@ -511,13 +511,13 @@ void* Kernel::ResolveSymbol(unsigned library, unsigned index)
 	vector<ElfInfo>::iterator itr;
 	if (library)
 	{
-		vector<ElfInfo>::iterator itr = find(psCurrentProcess->library.begin(), psCurrentProcess->library.end(), library);
+		/*vector<ElfInfo>::iterator itr = find(psCurrentProcess->library.begin(), psCurrentProcess->library.end(), library);
 		if (itr == psCurrentProcess->library.end())
-			CrashProcess(psCurrentProcess, "Library not found", library);
+			CrashProcess(psCurrentProcess, "Library not found", library);*/
 
 		elfInfo = &*itr;
 	}
-	else
+	/*else
 		elfInfo = &psCurrentProcess->elfInfo;
 
 	ElfRelocation* rel = (ElfRelocation*)(elfInfo->jumpRelocation + index/8 * 8);
@@ -542,8 +542,8 @@ void* Kernel::ResolveSymbol(unsigned library, unsigned index)
 				}
 			}
 		}
-	}
-	delete[] name;
+	}*/
+	//delete[] name;
 	CrashProcess(psCurrentProcess, "Library function not found", index);
 	return 0;
 }

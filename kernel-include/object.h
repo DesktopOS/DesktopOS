@@ -65,17 +65,17 @@ namespace Kernel
 		virtual Status Wait();*/
 
 	private:
-        unsigned m_flags;
+        enum Flags
+        {
+            DeletionInProgress = 1,
+            Directory = 2,
+            Temporary = 4
+        };
+
+        int m_flags;
         std::string m_name;
         Object* m_queryHandler;
         unsigned m_refCount;
-
-        enum Flags
-        {
-            DeletionInProgress,
-            Directory,
-            Temporary
-        };
 
 		/*std::vector<Attribute> attributes;
 		void* extra;

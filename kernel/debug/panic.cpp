@@ -14,10 +14,11 @@
 #include <unwind.h>
 using namespace Kernel;
 
+#define MAX_FRAMES  6
+
 unsigned short* keFrameBuffer;
 int keX, keY;
 extern bool psHasFirstTaskRun;
-
 LoadedDriver ioLoadedDrivers[10];
 
 void KiPanicWriteCharacter(char chr)
@@ -83,11 +84,15 @@ _Unwind_Reason_Code PanicBacktraceCallback(_Unwind_Context* context, void* arg)
     int* framesRemaining = reinterpret_cast<int*>(arg);
 
     if (--*framesRemaining >= 0)
-    { 
+    {
         char buf[32];
         ToString((unsigned)_Unwind_GetIP(context), buf, 16, 8);
-        KiPanicWrite("\n");
-	    KiPanicWrite(buf);
+
+        if (*framesRemaining == (MAX_FRAMES - 1))
+        {
+            KiPanicWrite("\n");
+	        KiPanicWrite(buf);
+        }
     }
 
     return _URC_NO_REASON; 
@@ -149,7 +154,7 @@ void Kernel::Panic(const char* message, void* param1, void* param2, void* param3
 	KiPanicWrite(buf);*/
 
     KiPanicWrite("\n\nBacktrace:");
-    int maxFrames = 4;
+    int maxFrames = MAX_FRAMES;
     _Unwind_Backtrace(PanicBacktraceCallback, &maxFrames); 
 
 	/*KiPanicWrite("\n eip: ");
@@ -183,15 +188,7 @@ void Kernel::Panic(const char* message, void* param1, void* param2, void* param3
 	KiPanicWrite(buf);
 	KiPanicWrite("           ss: ");
 	ToString(reg.ss, buf, 16, 4);
-	KiPanicWrite(buf);
-
-	KiPanicWrite("\n\nStack backtrace:");
-	for (int i=0; i<6; i++)
-	{
-		ToString(esp[i], buf, 16, 8);
-		KiPanicWrite("\n ");
-		KiPanicWrite(buf);
-	}*/
+	KiPanicWrite(buf);*/
 
 	KiPanicWrite("\n\nLoaded drivers:");
 	for (int i = 0; i < 10; i++)

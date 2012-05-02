@@ -1,249 +1,142 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Process object
-* Desktop Core Component
-****************************************/
-
-#include <debug.h>
-#include <io.h>
-#include <kernel.h>
-#include <list>
+*   Process object
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <malloc.h>
-#include <memory.h>
 #include <process.h>
-#include <runtime.h>
 using namespace Kernel;
-using namespace std;
 
-extern InitializationState  keInitState;
-extern Object* obRoot;
-extern Queue* psRunQueue[32];
-extern unsigned obNextId;
-extern Process* psSystemProcess;
+Lock::Token ProcessManager::GlobalLock;
+handle ProcessManager::NextId = 0;
+unsigned* ProcessManager::SystemPageDir = reinterpret_cast<unsigned*>(0xC0110000);
+Process* ProcessManager::SystemProcess = nullptr;
 
-Process::Process(const std::string& path, unsigned flags, std::vector<std::string>& args, ProcessPriority::Enum priority)
-    : Object(CreateFlags::Directory | CreateFlags::NotPersistent)
+
+///
+/// \brief Initialize the process.
+///
+/// Initializes the page directory and process ID, and initiates loading the executable.
+///
+/// \param path         : Full path to executable to launch.
+/// \param flags        : Process creation flags.
+/// \param args         : Arguments to the process.
+///
+Process::Process(const std::string& path, int flags, std::vector<std::string>& args)
+    : Object(CreateFlags::Directory | CreateFlags::NotPersistent), m_args(args),
+    m_priority(ProcessPriority::Medium)
 {
-    if (keInitState < PHASE_4_SCHEDULER)
     {
-        // The System process has not yet been created. Create it now.
+        Lock lock(ProcessManager::GlobalLock);
+        m_id = ProcessManager::NextId++;
     }
 
-	Reference();
-	//threads = new TreeIterator(this);
-	memoryLock = CreateSemaphore();
-	system = false;
-	memoryInUse = 0;
-	imageContent = 0;
-	this->priority = priority;
-	time = 0;
-	/*unsigned length = StringLength(path) + 1;
-	char* arg0 = new char[length];
-	CopyString(arg0, path, length);
-	if (args != 0)
-	{
-		this->args = new char*[256];
-		this->args[0] = arg0;
-		int x = 0;
-		char* arg1;
-		while (args[x])
-		{
-			length = StringLength(args[x]) + 1;
-			arg1 = new char[length];
-			CopyString(arg1, args[x], length);
-			this->args[x+1] = arg1;
-			x++;
-		}
-		this->args[x+1] = 0;
-	}
-	else
-	{
-		char** arg = new char*[2];
-		arg[0] = arg0;
-		arg[1] = 0;
-		this->args = arg;
-	}
-	this->wait = true;
-	CopyString(image, path, 1024);
-	CopyString(name, "/System/Processes/", 1024);
+    if (m_id)
+    {
+        m_virtualPageDir = reinterpret_cast<unsigned*>(memalign(0x1000, 0x1000));
+        for (int i = 0; i < 768; i++)
+        {
+			m_virtualPageDir[i] = 0;
+        }
+        for (int i = 768; i < 1024; i++)
+        {
+            m_virtualPageDir[i] = ProcessManager::SystemPageDir[i];
+        }
 
-	Object* dir = Open("/System/Processes/System");
-	if (!dir)
-	{
-		ConcatenateString(name, "System", 1024);
-		DbgPrintf("Preparing to Create()");
-		Status create = Create();
-		if (create != STATUS_OK)
-		{
-			SetError(create);
-			delete this;
-			return;
-		}
-		CopyString(processName, "System", 1024);
-		pageDirectory = (unsigned*)0xC0110000;
-		physPagedir = (unsigned*)0x110000;
-		parentProcess = 0;
-		memoryInUse = 0x800000;
-		system = true;
-		CopyString(currentDir, "/", 1024);
-		psSystemProcess = this;
-		CreateThread(&IdleLoop, DONT_OPEN, this, THREAD_IDLE);
-	}
-	else
-	{
-		char num[32];
-		id = obNextId++;
-		ToString(id, num);
-		ConcatenateString(name, num, 1024);
-		Status create = Create();
-		if (create != STATUS_OK)
-		{
-			SetError(create);
-			delete this;
-			return;
-		}
-		file = Open(image);
-		if (!file)
-		{
-			throw NotFoundException();
-			delete this;
-			return;
-		}
-		parentProcess = GetCurrentProcess();
-		CopyString(currentDir, parentProcess->currentDir, 1024);
-		file->GetName(processName);
-
-		unsigned pd = (unsigned)memalign(0x1000, 0x1000);
-		pageDirectory = (unsigned*)pd;
-		physPagedir = (unsigned*)VirtualToPhysical(pageDirectory);
-		unsigned* systemPagedir = (unsigned*)0xC0110000;
-		for (int i=0; i<768; i++)
-			pageDirectory[i] = 0;
-		for (int i=768; i<1024; i++)
-			pageDirectory[i] = systemPagedir[i];
-		handles[0] = new File(Open("/System/Devices/Keyboard"), FILE_READ, 0, 0);
-		handles[1] = new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 1);
-		handles[2] = new File(Open("/System/Devices/Console"), FILE_WRITE, 0, 2);
-
-		CreateThread(0, DONT_OPEN, this);
-	}
-
-	if (GetError() != STATUS_OK)
-	{
-		delete this;
-		return;
-	}
-
-	if (flags & WAIT)
-		Wait();*/
+        Load(path);
+    }
+    else
+    {
+        m_virtualPageDir = reinterpret_cast<unsigned*>(ProcessManager::SystemPageDir);
+        ProcessManager::SystemProcess = this;
+        Reference();
+    }
 }
 
+///
+/// \brief Process destructor.
+///
+/// Frees the page directory.
+///
 Process::~Process()
 {
+    if (m_id)
+    {
+        free(m_virtualPageDir);
+    }
 }
 
-Status Process::Delete()
+///
+/// \brief Get the ID of the process.
+///
+/// \return Process ID.
+///
+handle Process::GetId()
 {
-	/*Status err = Object::Delete();
-	if (err == STATUS_OK)
-		return STATUS_OK;
-	else
-		return err;*/
+    return m_id;
 }
 
-int Process::GetArguments(char* arg[])
+///
+/// \brief Get a pointer to the process page directory.
+///
+/// \param type : Specifies whether to return the physical or virtual address.
+///
+/// \return Pointer to page directory.
+///
+unsigned* Process::GetPageDirectory(PageDirectoryType type)
 {
-	int i = 0;
-	while (args[i])
-		i++;
-	arg = args;
-	return i;
+    if (type == PageDirectoryType::Physical)
+    {
+        return m_physicalPageDir;
+    }
+    else
+    {
+        return m_virtualPageDir;
+    }
 }
 
-Process* Process::GetParentProcess()
+///
+/// \brief Increment a process counter.
+///
+/// \param type     : Type of counter to increment.
+/// \param value    : Value by which to increment the counter.
+///
+void Process::IncrementCounter(Counter type, bytes value)
 {
-	return parentProcess;
+    Lock lock(m_counterLock);
+
+    switch (type)
+    {
+    case Counter::Reserved:
+        m_counters.Reserved += value;
+        break;
+    default:
+        throw InvalidParameterException();
+    }
 }
 
-unsigned Process::GetPriority()
-{
-	return (unsigned)priority;
-}
-
-unsigned Process::GetProcessingTime()
-{
-	return time * 10;
-}
-
-void Process::GetProcessName(char* name)
-{
-	CopyString(name, processName, 256);
-}
-
+///
+/// \brief Determine whether the process is the system process.
+///
+/// \return true if the process is the system process, false if not.
+///
 bool Process::IsSystem()
 {
-	return system;
+	return !m_id;
 }
 
-void Process::SetPriority(ProcessPriority::Enum priority)
+void Process::Load(const std::string& path)
 {
-	DisabledInterruptsRegion dir;
-	/*unsigned oldPri = this->priority;
-	threads->Reset();
-	Thread* t;
-	while ((t = (Thread*)threads->GetNextChild()))
-	{
-		if (t->state == RUN || t->state == SLEEP)
-		{
-			this->priority = (Priority)oldPri;
-			psRunQueue[t->GetAbsolutePriority()]->FindAndDequeue(t);
-			this->priority = priority;
-			psRunQueue[t->GetAbsolutePriority()]->Enqueue(t);
-		}
-	}*/
-	this->priority = priority;
+    /// \todo Implement.
+    throw NotImplementedException();
 }
 
-Status Process::Terminate()
+///
+/// \brief Initialize the process counters.
+///
+Process::Counters::Counters()
+    : Reserved(0)
 {
-	//DisabledInterruptsRegion dir;
-	threads->Reset();
-	Thread* t;
-	ObRemoveThreadWaitForObject(this);
-	while ((t = (Thread*)threads->GetNextChild()))
-	{
-		t->Terminate();
-	}
-
-	//Delete();
-
-	map<int, File*>::iterator itr;
-	for (itr = handles.begin(); itr != handles.end(); ++itr)
-	{
-		itr->second->Close();
-	}
-
-	if (GetCurrentProcess() == this)
-	{
-		Close();
-		Yield();
-	}
-	else
-	{
-		Close();
-	}
-	return STATUS_OK;
-}
-
-unsigned Process::GetMemoryUsage()
-{
-	return memoryInUse;
-}
-
-void Process::GetWorkingDirectory(char* path)
-{
-	CopyString(path, currentDir, 1024);
 }

@@ -33,6 +33,10 @@ NotFoundException::~NotFoundException() throw()
 {
 }
 
+NotImplementedException::~NotImplementedException() throw()
+{
+}
+
 OutOfMemoryException::~OutOfMemoryException() throw ()
 {
 }

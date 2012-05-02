@@ -1,3 +1,10 @@
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Object methods
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <object.h>
 #include <process.h>
 #include <syscall.h>
@@ -73,7 +80,7 @@ Status Kernel::SysGetCurrentDirectory(char* path)
 {
 	try
 	{
-		GetCurrentProcess()->GetWorkingDirectory(path);
+		//GetCurrentProcess()->GetWorkingDirectory(path);
 		return STATUS_OK;
 	}
 	SYSCALL_CATCH

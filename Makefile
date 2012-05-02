@@ -4,10 +4,7 @@ store_system := $(store)/Desktop/System
 store_drivers := $(store)/Desktop/Drivers
 store_library := $(store)/Desktop/Libraries
 store_programs := $(store)/Desktop/Utilities
-libgcc_path := /usr/lib/gcc/x86_64-linux-gnu/4.6/32
-crt_path := /usr/lib32
 standard_flags := -nostdlibinc -m32 -march=pentium2 -mtune=nocona -ccc-host-triple i386-pc-elf -ffreestanding -O0 -g -fexceptions
-optimizations := -O2
 kernel_include := -I../kernel-include -I../kernel-include/std -I../kernel-include/include_next
 user_include := -I../user-include/stlport -I../user-include -I../user-include/include -I../user-include/include_next
 standard_c := 
@@ -16,10 +13,8 @@ standard_ld := -z max-page-size=0x1000
 standard_asm := -f elf
 CC := clang $(standard_flags) $(standard_c)
 CPP := clang $(standard_flags) $(standard_cpp)
-GCC := gcc -nostdlib -nostdinc -m32 -march=pentium2 -mtune=nocona -ffreestanding -O2
 LINK := ld $(standard_ld)
 ASM := nasm $(standard_asm)
-STRIP := strip
 OBJCOPY := objcopy
 
 .PHONY: hd grubhd floppy build clean

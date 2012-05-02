@@ -11,7 +11,8 @@
 #define CONST_H_131F182
 
 typedef int Flags;
-typedef long long handle;
+typedef unsigned handle;
+typedef unsigned bytes;
 
 #define FAILURE(x)					((x) < 0)
 #define SUCCESS(x)					((x) >= 0)

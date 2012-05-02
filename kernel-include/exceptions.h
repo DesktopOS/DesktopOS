@@ -79,6 +79,14 @@ namespace Kernel
 		const char* what() const throw() { return "The specified object was not found"; }
 	};
 
+    class NotImplementedException : public std::exception
+	{
+	public:
+		NotImplementedException() {}
+		virtual ~NotImplementedException() throw();
+		const char* what() const throw() { return "The specified operation is not implemented"; }
+	};
+
 	class OutOfMemoryException : public std::exception
 	{
 	public:

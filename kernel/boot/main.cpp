@@ -133,9 +133,9 @@ extern "C" void startup(Multiboot* info)
 	// interrupt so that task switching can occur.
 	InitializeScheduler();
 	DbgPrintf("Scheduler initialized");
-	Process* system = CreateProcess("");
+	ProcessRAII systemProcess = CreateProcess("");
 	DbgPrintf("System process created");
-    new Thread(&SystemInit, system);
+    //new Thread(&SystemInit, systemProcess);
 	DbgPrintf("SystemInit thread created");
 
 	DbgPrintf("IF status=%d", GetInterruptStatus());

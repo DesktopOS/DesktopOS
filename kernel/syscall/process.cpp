@@ -20,7 +20,7 @@ Status Kernel::SysCreateThread(void(*address)(), int flags, unsigned ps, ThreadP
 	{
 		Process* p = GetCurrentProcess();
 		File* h = new File(CreateThread(address, flags, p, priority, userAddress));
-		GetCurrentProcess()->handles[h->GetHandle()] = h;
+		//GetCurrentProcess()->handles[h->GetHandle()] = h;
 		*handle = h->GetHandle();
 		return STATUS_OK;
 	}

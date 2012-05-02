@@ -60,7 +60,7 @@ bool Kernel::ObGetFullPath(char* fullPath, const char* relativePath)
 {
     if (relativePath[0] != '/' && psHasFirstTaskRun)
     {
-        CopyString(fullPath, GetCurrentProcess()->currentDir, 1024);
+        //CopyString(fullPath, GetCurrentProcess()->currentDir, 1024);
         if (fullPath[0] != '/' || fullPath[1] != 0)
             ConcatenateString(fullPath, "/", 1024);
         ConcatenateString(fullPath, relativePath, 1024);
@@ -109,7 +109,7 @@ bool Kernel::ObGetFullPath(char* fullPath, const char* relativePath)
 
 bool Kernel::GetNextChild(int handle, ObjectInfo* info)
 {
-    if (!GetCurrentProcess()->handles.count(handle)) {
+    /*if (!GetCurrentProcess()->handles.count(handle)) {
         return false;
     }
     File* file = GetCurrentProcess()->handles[handle];
@@ -117,7 +117,7 @@ bool Kernel::GetNextChild(int handle, ObjectInfo* info)
     if (file->GetDirectoryIterator() == 0)
         file->SetDirectoryIterator(new ObjectIterator(file->GetObject()));
     Object* ob = file->GetDirectoryIterator()->GetNextChild();
-    if (ob == 0)
+    if (ob == 0)*/
         return false;
     /*CopyString(info->name, ob->name, 256);
 
@@ -138,7 +138,7 @@ bool Kernel::GetNextChild(int handle, ObjectInfo* info)
 
 void Kernel::Reset(int handle)
 {
-    if (!GetCurrentProcess()->handles.count(handle)) {
+    /*if (!GetCurrentProcess()->handles.count(handle)) {
         return;
     }
     File* file = GetCurrentProcess()->handles[handle];
@@ -146,7 +146,7 @@ void Kernel::Reset(int handle)
     if (file->GetDirectoryIterator() == 0)
         file->SetDirectoryIterator(new ObjectIterator(file->GetObject()));
     else
-        file->GetDirectoryIterator()->Reset();
+        file->GetDirectoryIterator()->Reset();*/
 }
 
 Object* Kernel::ParsePath(char* name, char* buffer, bool query)
@@ -305,20 +305,20 @@ int Kernel::GetSize(unsigned handle)
 
 Object* Kernel::GetObjectFromHandle(int handle)
 {
-    if (!GetCurrentProcess()->handles.count(handle)) {
+    /*if (!GetCurrentProcess()->handles.count(handle)) {
         return 0;
     }
 
-    return GetCurrentProcess()->handles[handle]->GetObject();
+    return GetCurrentProcess()->handles[handle]->GetObject();*/
 }
 
 File* Kernel::GetFileFromHandle(int handle)
 {
-    if (!GetCurrentProcess()->handles.count(handle)) {
+    /*if (!GetCurrentProcess()->handles.count(handle)) {
         return 0;
     }
 
-    return GetCurrentProcess()->handles[handle];
+    return GetCurrentProcess()->handles[handle];*/
 }
 
 Status Kernel::Close(unsigned handle)
@@ -339,7 +339,7 @@ Status Kernel::ObDeleteByHandle(unsigned handle)
 
 void Kernel::GetCurrentDirectory(char* path)
 {
-    GetCurrentProcess()->GetWorkingDirectory(path);
+    //GetCurrentProcess()->GetWorkingDirectory(path);
 }
 
 unsigned Kernel::ObGetNameByHandle(unsigned handle, char* buffer)

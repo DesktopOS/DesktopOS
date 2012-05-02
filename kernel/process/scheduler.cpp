@@ -110,8 +110,8 @@ void Kernel::StartUserThread()
 {
 	if (!psCurrentThread->start)
 	{
-		LoadExecutable(psCurrentProcess->args[0]);
-		psCurrentThread->start = psCurrentProcess->elfInfo.entry;
+		/*LoadExecutable(psCurrentProcess->args[0]);
+		psCurrentThread->start = psCurrentProcess->elfInfo.entry;*/
 	}
 
 	DbgPrintf("Allocating stack");

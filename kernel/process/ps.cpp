@@ -18,7 +18,7 @@ using namespace Kernel;
 
 unsigned psNextHandle;
 extern bool psHasFirstTaskRun;
-Process* psSystemProcess;
+Process* psSystemProcess = nullptr;
 
 
 void Kernel::CrashProcess(Process* ps, const char* message, unsigned param)
@@ -28,7 +28,7 @@ void Kernel::CrashProcess(Process* ps, const char* message, unsigned param)
 	console->Control(CONSOLE_SET_COLOR, BrightWhite);
 	console->Write("\n****************************************\n");
 	console->Write("Exception in process ");
-	console->Write(ps->processName);
+	//console->Write(ps->processName);
 	console->Write("\n");
 	console->Write(message);
 	
@@ -42,12 +42,7 @@ void Kernel::CrashProcess(Process* ps, const char* message, unsigned param)
 	
 	console->Write("\n****************************************\n\n");
 	console->Control(CONSOLE_SET_COLOR, White);
-	ps->Terminate();
-}
-
-Process* Kernel::CreateProcess(const std::string& name, int flags, std::vector<std::string> args, ProcessPriority::Enum priority)
-{
-	return new Process(name, flags, args, priority);
+	//ps->Terminate();
 }
 
 Thread* Kernel::CreateThread(void(*address)(), int flags, Process* ps, ThreadPriority priority, void (*userAddress)())
@@ -74,8 +69,8 @@ bool Kernel::GetEventStatus(unsigned handle)
 unsigned Kernel::GetMemoryUsage(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
-		return p->GetMemoryUsage();
+	/*if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
+		return p->GetMemoryUsage();*/
 	return 0;
 }
 
@@ -98,16 +93,16 @@ unsigned Kernel::GetThreadProcessingTime(unsigned handle)
 unsigned Kernel::GetPriority(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
-		return p->GetPriority();
+	/*if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
+		return p->GetPriority();*/
 	return 0;
 }
 
 unsigned Kernel::GetProcessingTime(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
-		return p->GetProcessingTime();
+	/*if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
+		return p->GetProcessingTime();*/
 	return 0;
 }
 
@@ -119,8 +114,8 @@ Process* Kernel::GetSystemProcess()
 Status Kernel::TerminateProcess(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
-		return p->Terminate();
+	/*if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
+		return p->Terminate();*/
 	return STATUS_INVALID_HANDLE;
 }
 
@@ -130,20 +125,20 @@ int Kernel::GetArguments(unsigned handle, char* args[])
 	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 	{
 		char** arg = 0;
-		int num = p->GetArguments(arg);
-		arg = p->args;
+		//int num = p->GetArguments(arg);
+		//arg = p->args;
 		char* buf = (char*)AllocateUserVirtualMemory();
 
 		int x = 0;
 		int i = 0;
-		for (i=0; i<num; i++)
+		/*for (i=0; i<num; i++)
 		{
 			CopyString(buf + x, arg[i], 4096-x);
 			args[i] = buf + x;
 			x += StringLength(arg[i]) + 1;
-		}
+		}*/
 		args[++i] = 0;
-		return num;
+		//return num;
 	}
 	return STATUS_INVALID_HANDLE;
 }
@@ -166,7 +161,7 @@ void Kernel::GetProcessName(unsigned handle, char* name)
 	Process* p;
 	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 	{
-		p->GetProcessName(name);
+		//p->GetProcessName(name);
 		return;
 	}
 }
@@ -176,7 +171,7 @@ void Kernel::GetWorkingDirectory(unsigned handle, char* name)
 	Process* p;
 	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 	{
-		p->GetWorkingDirectory(name);
+		//p->GetWorkingDirectory(name);
 		return;
 	}
 }
@@ -184,10 +179,10 @@ void Kernel::GetWorkingDirectory(unsigned handle, char* name)
 unsigned Kernel::GetParentProcess(unsigned handle)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
+	/*if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
 	{
 		return ObCreateFileFromObject(p->GetParentProcess());
-	}
+	}*/
 	return 0;
 }
 
@@ -228,8 +223,8 @@ void Kernel::SetThreadPriority(unsigned handle, ThreadPriority priority)
 void Kernel::SetPriority(unsigned handle, ProcessPriority::Enum priority)
 {
 	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
-		p->SetPriority(priority);
+	/*if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
+		p->SetPriority(priority);*/
 }
 
 void Kernel::SuspendThread(unsigned handle)

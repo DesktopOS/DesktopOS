@@ -25,7 +25,7 @@ void* Kernel::MiAddMemoryRange(unsigned size, Flags flags, void* preferredBase, 
 		process = GetCurrentProcess();
 
 	list<MemoryRange*>::iterator memitr;
-	if (process->memoryMap.empty())
+	/*if (process->memoryMap.empty())
 	{
 		if (!base && (flags & LARGE_PAGES))
 			base = 0x400000;
@@ -136,7 +136,7 @@ void* Kernel::MiAddMemoryRange(unsigned size, Flags flags, void* preferredBase, 
 			process->memoryMap.push_back(new MemoryRange(flags, base, base+size, sharedMapping));
 			return (void*)base;
 		}
-	}
+	}*/
 
 	return 0;
 }
@@ -149,7 +149,7 @@ MemoryRange* Kernel::MiFindMemoryRange(void* address, Process* process)
 	unsigned addr = (unsigned)address;
 	MemoryRange* mem;
 	list<MemoryRange*>::iterator memitr;
-	for (memitr = process->memoryMap.begin(); memitr != process->memoryMap.end(); ++memitr)
+	/*for (memitr = process->memoryMap.begin(); memitr != process->memoryMap.end(); ++memitr)
 	{
 		mem = *memitr;
 		if (mem->start <= addr && mem->end > addr)
@@ -157,7 +157,7 @@ MemoryRange* Kernel::MiFindMemoryRange(void* address, Process* process)
 
 		if (mem->start > addr)
 			return 0;
-	}
+	}*/
 
 	return 0;
 }
@@ -170,7 +170,7 @@ bool Kernel::MiRemoveMemoryRange(unsigned size, void* address, Process* process)
 	unsigned addr = (unsigned)address;
 	MemoryRange* mem;
 	list<MemoryRange*>::iterator memitr;
-	for (memitr = process->memoryMap.begin(); memitr != process->memoryMap.end(); ++memitr)
+	/*for (memitr = process->memoryMap.begin(); memitr != process->memoryMap.end(); ++memitr)
 	{
 		mem = *memitr;
 
@@ -253,7 +253,7 @@ bool Kernel::MiRemoveMemoryRange(unsigned size, void* address, Process* process)
 				--memitr;
 			}
 		}
-	}
+	}*/
 
 	return true;
 }

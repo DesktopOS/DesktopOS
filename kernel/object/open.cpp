@@ -1,11 +1,10 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2012 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Object open and create
-* Desktop Core Component
-****************************************/
+*   Object opening and creation
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <exceptions.h>
 #include <object.h>
 #include <process.h>
@@ -15,7 +14,7 @@ using namespace Kernel;
 ///
 /// \brief Create or open an existing object.
 ///
-/// Responsible for enforcing CreateObjectMode options, instantiatig objects,
+/// Responsible for enforcing CreateObjectMode options, instantiating objects,
 /// and placing them into the object namespace.
 ///
 /// \param path         : Full path to object to open or create.
@@ -24,9 +23,12 @@ using namespace Kernel;
 ///
 /// \return RAII wrapper around the object.
 ///
-ObjectRAII Kernel::CreateObject(const std::string& path, int flags, CreateObjectMode::Enum createMode)
+ObjectRAII Kernel::CreateObject(
+    const std::string& path,
+    int flags,
+    CreateObjectMode::Enum createMode)
 {
-	if (path.empty())
+    if (path.empty())
 	{
 		if ((createMode != CreateObjectMode::CreateOnly) &&
             (createMode != CreateObjectMode::OpenOrCreate))
