@@ -10,7 +10,9 @@
 using namespace Kernel;
 
 Lock::Token ProcessManager::GlobalLock;
-handle ProcessManager::NextId = 0;
+Process* ProcessManager::CurrentProcess = nullptr;
+handle ProcessManager::NextProcessId = 0;
+handle ProcessManager::NextThreadId = 0;
 unsigned* ProcessManager::SystemPageDir = reinterpret_cast<unsigned*>(0xC0110000);
 Process* ProcessManager::SystemProcess = nullptr;
 
@@ -26,13 +28,14 @@ Process* ProcessManager::SystemProcess = nullptr;
 ///
 Process::Process(const std::string& path, int flags, std::vector<std::string>& args)
     : Object(CreateFlags::Directory | CreateFlags::NotPersistent), m_args(args),
-    m_priority(ProcessPriority::Medium)
+    m_priority(Priority::Normal)
 {
     {
         Lock lock(ProcessManager::GlobalLock);
-        m_id = ProcessManager::NextId++;
+        m_id = ProcessManager::NextProcessId++;
     }
 
+    /// \todo Split into arch-specific.
     if (m_id)
     {
         m_virtualPageDir = reinterpret_cast<unsigned*>(memalign(0x1000, 0x1000));
@@ -50,9 +53,12 @@ Process::Process(const std::string& path, int flags, std::vector<std::string>& a
     else
     {
         m_virtualPageDir = reinterpret_cast<unsigned*>(ProcessManager::SystemPageDir);
+        ProcessManager::CurrentProcess = this;
         ProcessManager::SystemProcess = this;
         Reference();
     }
+
+    m_physicalPageDir = reinterpret_cast<unsigned*>(VirtualToPhysical(m_virtualPageDir));
 }
 
 ///
@@ -87,6 +93,7 @@ handle Process::GetId()
 ///
 unsigned* Process::GetPageDirectory(PageDirectoryType type)
 {
+    /// \todo Consider arch-specific.
     if (type == PageDirectoryType::Physical)
     {
         return m_physicalPageDir;
@@ -98,12 +105,22 @@ unsigned* Process::GetPageDirectory(PageDirectoryType type)
 }
 
 ///
+/// \brief Get process priority.
+///
+/// \return Process priority.
+///
+Process::Priority Process::GetPriority()
+{
+    return m_priority;
+}
+
+///
 /// \brief Increment a process counter.
 ///
 /// \param type     : Type of counter to increment.
 /// \param value    : Value by which to increment the counter.
 ///
-void Process::IncrementCounter(Counter type, bytes value)
+void Process::IncrementCounter(Counter type, size_t value)
 {
     Lock lock(m_counterLock);
 
@@ -127,9 +144,27 @@ bool Process::IsSystem()
 	return !m_id;
 }
 
+///
+/// \brief Load the process executable.
+///
+/// \param path : Path to executable.
+///
 void Process::Load(const std::string& path)
 {
     /// \todo Implement.
+    throw NotImplementedException();
+}
+
+///
+/// \brief Set process priority.
+///
+/// \param priority : New process priority.
+///
+void Process::SetPriority(Priority priority)
+{
+    m_priority = priority;
+
+    /// \todo Reschedule threads.
     throw NotImplementedException();
 }
 

@@ -45,17 +45,12 @@ void Kernel::CrashProcess(Process* ps, const char* message, unsigned param)
 	//ps->Terminate();
 }
 
-Thread* Kernel::CreateThread(void(*address)(), int flags, Process* ps, ThreadPriority priority, void (*userAddress)())
-{
-	return new Thread(address, ps, flags, priority, userAddress);
-}
-
 unsigned Kernel::GetAbsoluteThreadPriority(unsigned handle)
 {
-	Thread* t;
+	/*Thread* t;
 	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
 		return t->GetAbsolutePriority();
-	return 0;
+	return 0;*/
 }
 
 bool Kernel::GetEventStatus(unsigned handle)
@@ -76,18 +71,18 @@ unsigned Kernel::GetMemoryUsage(unsigned handle)
 
 unsigned Kernel::GetThreadPriority(unsigned handle)
 {
-	Thread* t;
+	/*Thread* t;
 	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
 		return t->GetPriority();
-	return 0;
+	return 0;*/
 }
 
 unsigned Kernel::GetThreadProcessingTime(unsigned handle)
 {
-	Thread* t;
+	/*Thread* t;
 	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
 		return t->GetProcessingTime();
-	return 0;
+	return 0;*/
 }
 
 unsigned Kernel::GetPriority(unsigned handle)
@@ -145,15 +140,7 @@ int Kernel::GetArguments(unsigned handle, char* args[])
 
 unsigned Kernel::GetCurrentProcessHandle()
 {
-	return ObCreateFileFromObject(GetCurrentProcess());
-}
-
-Status Kernel::GetError()
-{
-	if (psHasFirstTaskRun)
-		return GetCurrentThread()->error;
-	else
-		return STATUS_OK;
+	return ObCreateFileFromObject(ProcessManager::CurrentProcess);
 }
 
 void Kernel::GetProcessName(unsigned handle, char* name)
@@ -195,15 +182,15 @@ void Kernel::PulseEvent(unsigned handle)
 
 void Kernel::ResumeThread(unsigned handle)
 {
-	Thread* t;
+	/*Thread* t;
 	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
-		t->Resume();
+		t->Resume();*/
 }
 
 void Kernel::SetError(Status status)
 {
-	if (psHasFirstTaskRun)
-		GetCurrentThread()->error = status;
+	/*if (psHasFirstTaskRun)
+		GetCurrentThread()->error = status;*/
 }
 
 void Kernel::SetEventStatus(unsigned handle, bool status)
@@ -215,21 +202,14 @@ void Kernel::SetEventStatus(unsigned handle, bool status)
 
 void Kernel::SetThreadPriority(unsigned handle, ThreadPriority priority)
 {
-	Thread* t;
+	/*Thread* t;
 	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
-		t->SetPriority(priority);
-}
-
-void Kernel::SetPriority(unsigned handle, ProcessPriority::Enum priority)
-{
-	Process* p;
-	/*if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
-		p->SetPriority(priority);*/
+		t->SetPriority(priority);*/
 }
 
 void Kernel::SuspendThread(unsigned handle)
 {
-	Thread* t;
+	/*Thread* t;
 	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
-		t->Suspend();
+		t->Suspend();*/
 }

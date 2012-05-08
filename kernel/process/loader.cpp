@@ -23,7 +23,6 @@ unsigned char* psKernel;
 unsigned char* psKernelSymtab;
 char* psKernelStrtab;
 unsigned psKernelSize;
-extern Process* psCurrentProcess;
 unsigned psNextElf;
 extern LoadedDriver ioLoadedDrivers[];
 
@@ -50,7 +49,7 @@ bool ElfInfo::operator== (unsigned rhs)
 
 void Kernel::LoadLibrary(const std::string& name, int flags)
 {
-	Process* currentProcess = GetCurrentProcess();
+	Process* currentProcess = ProcessManager::CurrentProcess;
 	/*vector<ElfInfo>::iterator itr = find(currentProcess->library.begin(), psCurrentProcess->library.end(), name);
 	if (itr != psCurrentProcess->library.end())
 	{
@@ -95,7 +94,7 @@ void Kernel::LoadExecutable(const std::string& name)
 {
 	DbgPrintf("Loading executable '%s'", name.c_str());
 
-	Process* currentProcess = GetCurrentProcess();
+	Process* currentProcess = ProcessManager::CurrentProcess;
 	ObjectRAII file = Open(name);
 	fileoffset size = file->GetSize();
 	char* image = new char[size];
@@ -544,6 +543,6 @@ void* Kernel::ResolveSymbol(unsigned library, unsigned index)
 		}
 	}*/
 	//delete[] name;
-	CrashProcess(psCurrentProcess, "Library function not found", index);
+    CrashProcess(ProcessManager::CurrentProcess, "Library function not found", index);
 	return 0;
 }

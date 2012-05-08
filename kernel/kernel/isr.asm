@@ -48,8 +48,7 @@
 [extern isr_general_protection_exception]
 [extern PageFault]
 [extern isr_coprocessor_error]
-[extern ScheduleThread]
-[extern TimerHandler]
+[extern _ZN6Kernel9Scheduler14ScheduleThreadEPc]
 [extern isr_syscall]
 [extern keInterrupts]
 
@@ -203,10 +202,11 @@ isr16:
  call isr_coprocessor_error
  popall
 
+[extern _ZN6Kernel9Scheduler12TimerHandlerEPc]
 irq0:
  pushall
  push esp
- call TimerHandler
+ call _ZN6Kernel9Scheduler12TimerHandlerEPc
  mov esp, eax
  mov    eax, 0x20
  out    0x20, al
@@ -386,10 +386,10 @@ isr80:
  pop ds
  iret
 
-[extern ScheduleThread]
+[extern _ZN6Kernel9Scheduler14ScheduleThreadEPc]
 isr81:
  pushall
  push esp
- call ScheduleThread
+ call _ZN6Kernel9Scheduler14ScheduleThreadEPc
  mov esp, eax
  popall

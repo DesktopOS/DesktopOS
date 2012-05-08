@@ -4,13 +4,15 @@ store_system := $(store)/Desktop/System
 store_drivers := $(store)/Desktop/Drivers
 store_library := $(store)/Desktop/Libraries
 store_programs := $(store)/Desktop/Utilities
-standard_flags := -nostdlibinc -m32 -march=pentium2 -mtune=nocona -ccc-host-triple i386-pc-elf -ffreestanding -O0 -g -fexceptions
+amd64_flags := -march=nocona -mtune=generic
+x86_flags := -m32 -march=i686 -mtune=generic
+standard_flags := -nostdlibinc -m32 -march=i686 -mtune=generic -ccc-host-triple i386-pc-elf -ffreestanding -O0 -g -fexceptions
 kernel_include := -I../kernel-include -I../kernel-include/std -I../kernel-include/include_next
 user_include := -I../user-include/stlport -I../user-include -I../user-include/include -I../user-include/include_next
 standard_c := 
 standard_cpp := -std=gnu++0x -Wall
 standard_ld := -z max-page-size=0x1000
-standard_asm := -f elf
+standard_asm := -f elf -gdwarf
 CC := clang $(standard_flags) $(standard_c)
 CPP := clang $(standard_flags) $(standard_cpp)
 LINK := ld $(standard_ld)

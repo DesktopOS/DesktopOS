@@ -1,4 +1,4 @@
-[BITS 32]
+[BITS 64]
 [global start]
 [extern startup]
 [extern _init]
@@ -72,14 +72,16 @@ starthigh:
   call _init
   call startup
 
-MULTIBOOT_PAGE_ALIGN   equ 1<<0
-MULTIBOOT_MEMORY_INFO  equ 1<<1
-
-MULTIBOOT_HEADER_MAGIC equ 0x1BADB002
+MULTIBOOT2_HEADER_MAGIC     equ 0xE85250D6
+MULTIBOOT_ARCHITECTURE_I386 equ 0
 MULTIBOOT_HEADER_FLAGS equ MULTIBOOT_PAGE_ALIGN | MULTIBOOT_MEMORY_INFO
 CHECKSUM equ -(MULTIBOOT_HEADER_MAGIC + MULTIBOOT_HEADER_FLAGS)
 
-align 4
-dd MULTIBOOT_HEADER_MAGIC
-dd MULTIBOOT_HEADER_FLAGS
-dd CHECKSUM
+align 8
+multiboot_header_begin:
+  dd MULTIBOOT2_HEADER_MAGIC
+  dd MULTIBOOT_ARCHITECTURE_I386
+  dd multiboot_header_end - multiboot_header_begin
+  dd -(MULTIBOOT2_HEADER_MAGIC + MULTIBOOT_ARCHITECTURE_I386 + (multiboot_header_end - multiboot_header_begin)
+  dd
+multiboot_header_end:

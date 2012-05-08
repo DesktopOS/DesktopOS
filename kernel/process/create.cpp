@@ -1,11 +1,10 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Object open and create
-* Desktop Core Component
-****************************************/
+*   Process and thread creation
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <exceptions.h>
 #include <object.h>
 #include <process.h>
@@ -30,7 +29,8 @@ ProcessRAII Kernel::CreateProcess(
     int flags,
     std::vector<std::string> args)
 {
-    if (path.empty() && psSystemProcess)
+    // Only the initial system process may have an empty path.
+    if (path.empty() && ProcessManager::SystemProcess)
 	{
 		throw InvalidParameterException();
     }
@@ -50,5 +50,52 @@ ProcessRAII Kernel::CreateProcess(
 
         ObjectManager::Add(fullPath, newProcess, token);
         return MAKE_PROCESS_RAII(newProcess);
+    }
+}
+
+///
+/// \brief Create a thread.
+///
+/// Responsible for instantiating the thread object and placing it into the
+/// object namespace.
+///
+/// \param address      : Address of starting function.
+/// \param flags        : Flags to use during thread creation.
+///
+/// \return RAII wrapper around the thread.
+///
+ThreadRAII Kernel::CreateThread(ThreadFunction address, int flags)
+{
+    if (!address)
+	{
+		throw InvalidParameterException();
+    }
+
+    std::string path("/System/Processes/");
+    Process* process = ProcessManager::CurrentProcess;
+    if (process)
+    {
+        path.append(std::to_string(process->GetId()));
+    }
+    else
+    {
+        path.append("0");
+    }
+
+    path.append("/");
+    Thread* newThread = new Thread(address, flags);
+    path.append(std::to_string(newThread->GetId()));
+
+    {
+        Lock lock(ObjectManager::GlobalLock);
+        bool alreadyExists, isDirectory;
+        auto token = ObjectManager::ValidatePath(path, &alreadyExists, &isDirectory);
+        if (alreadyExists || !isDirectory)
+        {
+            throw OutOfMemoryException();
+        }
+
+        ObjectManager::Add(path, newThread, token);
+        return MAKE_THREAD_RAII(newThread);
     }
 }

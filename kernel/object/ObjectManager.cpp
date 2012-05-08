@@ -1,11 +1,10 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2012 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Object tree
-* Desktop Core Component
-****************************************/
+*   Object manager
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <object.h>
 #include <sync.h>
 using namespace Kernel;
@@ -93,7 +92,7 @@ ObjectManager::ValidationToken ObjectManager::ValidatePath(
         {
             break;
         }
-        else if ((nextPosition - position) == 1)
+        else if ((nextPosition - position) == 0)
         {
             throw InvalidParameterException();
         }

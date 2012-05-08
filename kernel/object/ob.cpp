@@ -18,9 +18,6 @@
 using namespace Kernel;
 using namespace std;
 
-extern Queue* psRunQueue[32];
-extern bool psHasFirstTaskRun;
-
 
 Status Kernel::ObMount(Object* image, const char* directory, const char* filesystem)
 {
@@ -58,7 +55,7 @@ Status Kernel::ObMountByHandle(unsigned objectHandle, const char* directory, con
 
 bool Kernel::ObGetFullPath(char* fullPath, const char* relativePath)
 {
-    if (relativePath[0] != '/' && psHasFirstTaskRun)
+    if (relativePath[0] != '/')
     {
         //CopyString(fullPath, GetCurrentProcess()->currentDir, 1024);
         if (fullPath[0] != '/' || fullPath[1] != 0)

@@ -101,9 +101,6 @@ _Unwind_Reason_Code PanicBacktraceCallback(_Unwind_Context* context, void* arg)
 void Kernel::Panic(const char* message, void* param1, void* param2, void* param3, void* param4)
 {
 	__asm__ ("cli");
-	DisableInterrupts();
-
-	DbgPrintf("%s (%u, %u, %u, %u)", message, param1, param2, param3, param4);
 	unsigned* esp;
 	__asm__ __volatile__ ("mov %%esp, %0": "=r"(esp));
 	KiSetupPanic();
@@ -153,9 +150,9 @@ void Kernel::Panic(const char* message, void* param1, void* param2, void* param3
 	ToString(reg.ebp, buf, 16, 8);
 	KiPanicWrite(buf);*/
 
-    KiPanicWrite("\n\nBacktrace:");
+    /*KiPanicWrite("\n\nBacktrace:");
     int maxFrames = MAX_FRAMES;
-    _Unwind_Backtrace(PanicBacktraceCallback, &maxFrames); 
+    _Unwind_Backtrace(PanicBacktraceCallback, &maxFrames); */
 
 	/*KiPanicWrite("\n eip: ");
 	ToString(0, buf, 16, 8);
@@ -190,7 +187,7 @@ void Kernel::Panic(const char* message, void* param1, void* param2, void* param3
 	ToString(reg.ss, buf, 16, 4);
 	KiPanicWrite(buf);*/
 
-	KiPanicWrite("\n\nLoaded drivers:");
+	/*KiPanicWrite("\n\nLoaded drivers:");
 	for (int i = 0; i < 10; i++)
 	{
 		if (ioLoadedDrivers[i].address)
@@ -201,15 +198,13 @@ void Kernel::Panic(const char* message, void* param1, void* param2, void* param3
 			ToString(reinterpret_cast<unsigned>(ioLoadedDrivers[i].address), buf, 16);
 			KiPanicWrite(buf);
 		}
-	}
+	}*/
 
 	KiPanicWrite("\n\n Desktop Operating System, Version 1.0 Alpha\n");
 	KiPanicWrite(" Copyright (C) 2003-2012 Andrew Harper. All rights reserved.");
 
 	while (true)
 	{
-#ifndef KDEBUG
 		__asm__ __volatile__ ("hlt");
-#endif
 	}
 }

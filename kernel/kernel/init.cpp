@@ -108,15 +108,8 @@ void Kernel::SystemInit()
 	if ((keMultiboot->boot_device & 0xFF000000) == 0)
 	{
 		CreateDriver("/Boot Disk/Desktop/Drivers/Cache");
-		if (GetError() != STATUS_OK)
-		{
-			console->Write("\nError loading Cache driver (/Boot Disk/Desktop/Drivers/Cache)\n");
-		}
-		else
-		{
-			ObjectRAII cache = Open("/System/Devices/Layered/Cache");
+		ObjectRAII cache = Open("/System/Devices/Layered/Cache");
 			static_cast<Device*>(bootDisk.get())->Attach(static_cast<Device*>(cache.get()));
-		}
 	}
 
 	ObChangeDirectory("/Boot Disk/Desktop");
@@ -125,8 +118,6 @@ void Kernel::SystemInit()
 	keInitState = PHASE_6_COMPLETE;
 
 	CreateProcess("/Boot Disk/Desktop/System/System Loader");
-	if (GetError() != STATUS_OK)
-		console->Write("\n\nCould not load 'System Loader'. System halted.");
 }
 
 void Kernel::TerminateHandler()

@@ -1,168 +1,169 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Thread
-* Desktop Core Component
-****************************************/
-
-#include <debug.h>
-#include <list>
+*   Thread object
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <malloc.h>
 #include <process.h>
-#include <runtime.h>
 using namespace Kernel;
-using namespace std;
 
-extern Queue* psRunQueue[32];
-extern bool psHasFirstTaskRun;
-extern unsigned obNextId;
+Thread* ProcessManager::CurrentThread = nullptr;
 
-Thread::Thread(void (*address)(), Process* ps, int flags, ThreadPriority priority, void (*userAddress)())
-: Object(CreateFlags::NotPersistent)
+
+///
+/// \brief Initialize the thread.
+///
+/// Initializes the thread.
+///
+/// \param address  : Start address of the thread.
+/// \param flags    : Thread creation flags.
+///
+Thread::Thread(ThreadFunction address, int flags)
+    : Object(CreateFlags::NotPersistent), m_priority(Priority::Normal),
+    m_process(ProcessManager::CurrentProcess), m_status(Status::Ready), m_threadFunction(address),
+    m_userStackBase(nullptr), m_userStackPointer(nullptr)
 {
-	/*DbgPrintf("Creating thread starting at 0x%X, owner '%s'", (unsigned)address, ps->name);
-	start = address;
-	this->userAddress = userAddress;
-	kernelStack = 0;
-	kernelStackTop = 8192;
-	stack = 0;
-	this->priority = priority;
-	time = 0;
-	waitAll = true;
-	timeout = 0;
-	CopyString(name, "/System/Processes/", 1024);
-	if (!ps)
-		ps = GetCurrentProcess();
-	ConcatenateString(name, ps->name, 1024);
-	ConcatenateString(name, "/", 1024);
-	char num[32];
-	id = obNextId++;
-	ToString(id, num);
-	ConcatenateString(name, num, 1024);
-	Status create = Create();
-	if (create != STATUS_OK)
-	{
-		SetError(create);
-		delete this;
-		return;
-	}
+    // The process reference is released when the thread is destructed.
+    m_process->Reference();
 
-	refs++;
-	kernelStack = (unsigned long)memalign(0x1000, 0x2000) + 0x2000;
-	kernelStackTop = kernelStack;
-	state = SLEEP;
-	void (*StartThread)();
-	if (((Process*)parent)->IsSystem())
-		StartThread = StartKernelThread;
-	else
-		StartThread = StartUserThread;
-	__asm__ __volatile__ ("mov %%esp, %%eax\n"
-						  "mov %%ebp, %%ebx\n"
-						"mov %1, %%esp\n"
-						"mov %%esp, %%ebp\n"
-						"push $0x200200\n"			// Flags: ID IF
-						"push $0x8\n"
-						"push %2\n"
-						"pusha\n"
-						"push $0x10\n"
-						"push $0x10\n"
-						"push $0x10\n"
-						"push $0x10\n"
-						"mov %%esp, %0\n"
-						"mov %%eax, %%esp\n"
-						"mov %%ebx, %%ebp": "=r"(kernelStack):"r"(kernelStack),"r"(StartThread) :"eax","ebx");
-	psRunQueue[GetAbsolutePriority()]->Enqueue(this);
-	SetError(STATUS_OK);
+    {
+        Lock lock(ProcessManager::GlobalLock);
+        m_id = ProcessManager::NextThreadId++;
+    }
 
-	if (flags & WAIT)
-	{
-		Wait();
-	}*/
+    m_kernelStackBase = reinterpret_cast<char*>(memalign(0x1000, 0x2000));
+    m_kernelStackPointer = m_kernelStackBase + 0x2000;
+    PrepareKernelStack();
+
+    {
+        Lock lock(Scheduler::GlobalLock);
+
+        //
+        // A reference to the thread must be retained until termination, at
+        // which time it will be released.
+        //
+        Reference();
+        Scheduler::RunQueue[GetAbsolutePriority()]->push_front(this);
+    }
 }
 
+///
+/// \brief Thread destructor.
+///
 Thread::~Thread()
 {
-	//Memory::Free((void*)(kernelStackTop - 8192));
+    free(m_kernelStackBase);
+    free(m_userStackBase);
 }
 
-Status Thread::Delete()
+///
+/// \brief Get the combined process and thread priority.
+///
+/// \return Priority, where 0 is the lowest and 18 is the highest.
+///
+int Thread::GetAbsolutePriority()
 {
-	/*Status err = Object::Delete();
-	if (err == STATUS_OK)
-	{
-		if (state != TERMINATE)
-			return OBJECT_IN_USE;
-		else
-		{
-			free((void*)(kernelStackTop - 8192));
-			return STATUS_OK;
-		}
-	}
-	else
-		return err;*/
+    int priority = static_cast<int>(m_process->GetPriority()) + static_cast<int>(m_priority);
+    priority = std::max(priority, 0);
+    priority = std::min(priority, 18);
+    return priority;
 }
 
-unsigned Thread::GetAbsolutePriority()
+///
+/// \brief Get the ID of the thread.
+///
+/// \return Thread ID.
+///
+handle Thread::GetId()
 {
-	/*int pri = ((Process*)parent)->priority;
-	pri += priority;
-	if (pri < 0)
-		pri = 0;
-	if (pri > 31)
-		pri = 31;
-	return (unsigned)pri;*/
+    return m_id;
 }
 
-unsigned Thread::GetPriority()
+///
+/// \brief Get the priority of the thread.
+///
+/// \return Thread priority, not combined with process priority.
+///
+Thread::Priority Thread::GetPriority()
 {
-	return priority;
+    return m_priority;
 }
 
-unsigned Thread::GetProcessingTime()
+///
+/// \brief Get the thread's process.
+///
+/// \return RAII wrapper around the process.
+///
+ProcessRAII Thread::GetProcess()
 {
-	return time * 10;
+    return m_process;
 }
 
-void Thread::SetPriority(ThreadPriority priority)
+///
+/// \brief Get the thread's execution status.
+///
+/// \return Thread execution status.
+///
+Thread::Status Thread::GetStatus()
 {
-	/*if (state == SLEEP || state == RUN)
-	{
-		psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
-		this->priority = priority;
-		psRunQueue[GetAbsolutePriority()]->Enqueue(this);
-	}
-	else
-		this->priority = priority;*/
+    return m_status;
 }
 
-Status Thread::Suspend()
+///
+/// \brief Initial function for kernel threads.
+///
+/// Calls the thread function and terminates the thread upon the thread
+/// function's return.
+///
+void Thread::KernelThreadStart()
 {
-	/*state = SUSPEND;
-	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);*/
-	return STATUS_OK;
+    ProcessManager::CurrentThread->m_threadFunction();
+    ProcessManager::CurrentThread->Terminate();
 }
 
-Status Thread::Resume()
+///
+/// \brief Remove thread from the run queues.
+///
+void Thread::RemoveFromRunQueue()
 {
-	/*state = SLEEP;
-	psRunQueue[GetAbsolutePriority()]->Enqueue(this);*/
-	return STATUS_OK;
+    Lock lock(Scheduler::GlobalLock);
+    if ((m_status == Status::Ready) || (m_status == Status::Running))
+    {
+        auto queue = Scheduler::RunQueue[GetAbsolutePriority()];
+        auto iterator = std::find(queue->begin(), queue->end(), this);
+        if (iterator != queue->end())
+        {
+            queue->erase(iterator);
+        }
+    }
 }
 
+///
+/// \brief Set thread priority.
+///
+/// Sets the thread priority and moves the thread to a new run queue if needed.
+///
+/// \param priority : New thread priority.
+///
+void Thread::SetPriority(Priority priority)
+{
+    RemoveFromRunQueue();
+    m_priority = priority;
+
+    if ((m_status == Status::Ready) || (m_status == Status::Running))
+    {
+        Scheduler::RunQueue[GetAbsolutePriority()]->push_front(this);
+    }
+}
+
+///
+/// \brief Terminate the thread.
+///
 void Thread::Terminate()
 {
-	/*ObRemoveThreadWaitForObject(this);
-	state = TERMINATE;
-	psRunQueue[GetAbsolutePriority()]->FindAndDequeue(this);
-	if (GetCurrentThread() == this)
-	{
-		Close();
-		Yield();
-	}
-	else
-	{
-		Close();
-	}*/
+    RemoveFromRunQueue();
+    m_status = Status::Terminated;
+    Close();
 }

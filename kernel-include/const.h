@@ -12,7 +12,6 @@
 
 typedef int Flags;
 typedef unsigned handle;
-typedef unsigned bytes;
 
 #define FAILURE(x)					((x) < 0)
 #define SUCCESS(x)					((x) >= 0)
@@ -215,22 +214,6 @@ namespace Kernel
 		Event = 8,
 		Semaphore = 9,
 		Mapping = 10
-    };}
-
-    namespace ProcessPriority { enum Enum
-	{
-		Idle = 0,
-        VeryLow = 2,
-        Low = 4,
-        LowMedium = 6,
-        Medium = 8,
-        MediumHigh = 10,
-        High = 12,
-        VeryHigh = 14,
-        Highest = 16,
-        CriticalLowest = 17,
-        CriticalMedium = 24,
-        CriticalHighest = 31
     };}
 
 	enum QueryType

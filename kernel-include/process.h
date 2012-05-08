@@ -11,6 +11,7 @@
 #define PS_H_131F17E
 
 #include <const.h>
+#include <deque>
 #include <memory.h>
 #include <runtime.h>
 #include <elf.h>
@@ -20,6 +21,8 @@
 #include <vector>
 
 #define MAKE_PROCESS_RAII(x) std::shared_ptr<Process>(x, std::mem_fun(&Process::Close));
+#define MAKE_THREAD_RAII(x) std::shared_ptr<Thread>(x, std::mem_fun(&Thread::Close));
+typedef void (*ThreadFunction)();
 
 namespace Kernel
 {
@@ -37,11 +40,6 @@ namespace Kernel
 		LOADER_IMMEDIATE_RESOLVE = 2
 	};
 
-	enum State
-	{
-		TERMINATE, SLEEP, THREAD_WAIT, RUN, SUSPEND
-	};
-
 	enum ThreadPriority
 	{
 		THREAD_IDLE = -31,
@@ -52,29 +50,8 @@ namespace Kernel
 		THREAD_HIGH = 4
 	};
 
-	struct TSS
-	{
-		unsigned short backlink, __blh;
-		unsigned esp0;
-		unsigned short ss0, __ss0h;
-		unsigned esp1;
-		unsigned short ss1, __ss1h;
-		unsigned esp2;
-		unsigned short ss2, __ss2h;
-		unsigned cr3;
-		unsigned eip;
-		unsigned eflags;
-		unsigned eax, ecx, edx, ebx;
-		unsigned esp, ebp, esi, edi;
-		unsigned short es, __esh;
-		unsigned short cs, __csh;
-		unsigned short ss, __ssh;
-		unsigned short ds, __dsh;
-		unsigned short fs, __fsh;
-		unsigned short gs, __gsh;
-		unsigned short ldt, __ldth;
-		unsigned short trace, bitmap;
-	};
+    class Process;
+    typedef std::shared_ptr<Process> ProcessRAII;
 
 	class Process : public Object
 	{
@@ -88,7 +65,7 @@ namespace Kernel
         {
             Counters();
 
-            bytes Reserved;
+            size_t Reserved;
         };
 
         enum class Counter
@@ -102,64 +79,124 @@ namespace Kernel
             Virtual
         };
 
+        enum class Priority
+	    {
+		    Idle = 0,
+            Lowest = 3,
+            Low = 6,
+            Normal = 9,
+            High = 12,
+            Highest = 15,
+            Critical = 18
+        };
+
         Counters GetCounters();
-        unsigned GetId();
+        handle GetId();
         unsigned* GetPageDirectory(PageDirectoryType type = PageDirectoryType::Virtual);
-        void IncrementCounter(Counter type, bytes value);
+        Priority GetPriority();
+        void IncrementCounter(Counter type, size_t value);
         bool IsSystem();
+        void SetPriority(Priority priority);
 
     private:
         void Load(const std::string& path);
 
         std::vector<std::string> m_args;
         Counters m_counters;
-        unsigned m_id;
+        static Process* m_currentProcess;
+        handle m_id;
         Lock::Token m_counterLock;
         unsigned* m_physicalPageDir;
-        ProcessPriority::Enum m_priority;
+        Priority m_priority;
         unsigned* m_virtualPageDir;
 	};
 
-    typedef std::shared_ptr<Process> ProcessRAII;
+    class Thread : public Object
+	{
+        friend class Scheduler;
+
+	public:
+		Thread(ThreadFunction address, int flags = 0);
+		~Thread();
+
+        enum class Priority
+	    {
+		    Idle = -18,
+            Lowest = -2,
+            Low = -1,
+            Normal = 0,
+            High = 1,
+            Highest = 2,
+            Critical = 18
+        };
+
+        enum class Status
+	    {
+            Ready,
+            Running,
+            Suspended,
+            Terminated,
+            Waiting
+	    };
+
+        int GetAbsolutePriority();
+        handle GetId();
+        Priority GetPriority();
+        ProcessRAII GetProcess();
+        Status GetStatus();
+        void SetPriority(Priority priority);
+
+    private:
+        static void KernelThreadStart();
+        void PrepareKernelStack();
+        void RemoveFromRunQueue();
+        void Terminate();
+        static void UserThreadStart();
+
+        handle m_id;
+        char* m_kernelStackBase;
+        char* m_kernelStackPointer;
+        Priority m_priority;
+        ProcessRAII m_process;
+        Status m_status;
+        ThreadFunction m_threadFunction;
+        char* m_userStackBase;
+        char* m_userStackPointer;
+	};
+
+    typedef std::shared_ptr<Thread> ThreadRAII;
 
     class ProcessManager
 	{
-	public:
+    public:
+        static Process* CurrentProcess;
+        static Thread* CurrentThread;
         static Lock::Token GlobalLock;
-        static handle NextId;
+        static handle NextProcessId;
+        static handle NextThreadId;
         static unsigned* SystemPageDir;
         static Process* SystemProcess;
     };
 
-	class Thread : public Object
-	{
-	public:
-		Thread(void(*address)(), Process* ps=0, int flags = 0, ThreadPriority priority = THREAD_MEDIUM, void (*userAddress)() = 0);
-		~Thread();
+    class Scheduler
+    {
+        friend class Thread;
 
-		Status Delete();
-		unsigned GetAbsolutePriority();
-		unsigned GetPriority();
-		unsigned GetProcessingTime();
-		void SetPriority(ThreadPriority priority);
-		Status Suspend();
-		Status Resume();
-		void Terminate();
+    public:
+        static void IdleThread();
+        static void Initialize();
+        static void Yield();
 
-		Status error;
-		unsigned kernelStack;
-		unsigned kernelStackTop;
-		unsigned stack;
-		void (*start)();
-		ThreadPriority priority;
-		State state;
-		std::list<Object*> objectWaits;
-		unsigned time;
-		void (*userAddress)();
-		bool waitAll;
-		Object* timeout;
-		Object* waited;
-	};
+    private:
+        static char* ScheduleThread(char* stack);
+        static void SwitchProcess();
+        static void SwitchThread();
+        static char* TimerHandler(char* stack);
+
+        static Lock::Token GlobalLock;
+        static int RemainingQuantum;
+        static std::deque<Thread*>* RunQueue[19];
+    };
 
 	class Timer : public Object
 	{
@@ -181,7 +218,7 @@ namespace Kernel
                               int flags = 0,
                               std::vector<std::string> args = std::vector<std::string>());
 
-	Thread* CreateThread(void(*address)(), int flags=0, Process* ps=0, ThreadPriority priority=THREAD_MEDIUM, void (*userAddress)()=0);
+	ThreadRAII CreateThread(ThreadFunction address, int flags = 0);
 
 	Timer* CreateTimer(const std::string& name = "",
                        int flags = 0,
@@ -189,14 +226,12 @@ namespace Kernel
                        unsigned time = 0);
 
 	int EndThread();
-	Process* GetCurrentProcess();
 	unsigned GetCurrentProcessHandle();
 	Thread* GetCurrentThread();
 	unsigned GetAbsoluteThreadPriority(unsigned handle);
 	int GetArguments(unsigned handle, char* args[]);
 	unsigned GetCurrentThreadHandle();
 	unsigned GetParentProcess(unsigned handle);
-	Status GetError();
 	bool GetEventStatus(unsigned handle);
 	unsigned GetMemoryUsage(unsigned handle);
 	unsigned GetThreadPriority(unsigned handle);
@@ -206,7 +241,6 @@ namespace Kernel
 	void GetProcessName(unsigned handle, char* name);
 	Process* GetSystemProcess();
 	void GetWorkingDirectory(unsigned handle, char* path);
-	void InitializeScheduler();
 	void LoadLibrary(const std::string& name, int flags=0);
 	void PulseEvent(unsigned);
 	void ResumeThread(unsigned handle);
@@ -215,7 +249,6 @@ namespace Kernel
 	void SetError(Status status);
 	void SetEventStatus(unsigned handle, bool status);
 	void SetThreadPriority(unsigned handle, ThreadPriority priority);
-	void SetPriority(unsigned handle, ProcessPriority::Enum priority);
 	void Sleep(unsigned);
 	void StartKernelThread();
 	void StartUserThread();
@@ -223,14 +256,6 @@ namespace Kernel
 	Status TerminateProcess(unsigned handle);
 	void TerminateThread(unsigned handle);
 	unsigned GetThreadCount();
-	void Yield();
-
-	extern "C"
-	{
-		void user_resolve_symbol();
-		unsigned TimerHandler(unsigned);
-		unsigned ScheduleThread(unsigned);
-	}
 }
 
 #endif

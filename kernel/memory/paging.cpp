@@ -61,10 +61,10 @@ void Kernel::PageFault(unsigned error, unsigned address)
 		if (!(error & PRESENT))
 		{
 			// Page is present in global kernel page directory
-			if (Kernel::GetCurrentProcess() && (mmKernelPageDir[address/0x400000] & PRESENT))
+			if (ProcessManager::CurrentProcess && (mmKernelPageDir[address/0x400000] & PRESENT))
 			{
 				// Copy entry to current process's page directory.
-				unsigned* curPd = Kernel::GetCurrentProcess()->GetPageDirectory();
+				unsigned* curPd = ProcessManager::CurrentProcess->GetPageDirectory();
 				curPd[address/0x400000] = mmKernelPageDir[address/0x400000];
 				return;
 			}
@@ -73,7 +73,7 @@ void Kernel::PageFault(unsigned error, unsigned address)
 				if (error & USERMODE)
 				{
 					// User-mode program caused the violation.
-					CrashProcess(GetCurrentProcess(), "Access violation", address);
+					CrashProcess(ProcessManager::CurrentProcess, "Access violation", address);
 				}
 				else
 				{
@@ -85,7 +85,7 @@ void Kernel::PageFault(unsigned error, unsigned address)
 		else if (error & USERMODE)
 		{
 			// User-mode program caused the violation.
-			CrashProcess(GetCurrentProcess(), "Access violation", address);
+			CrashProcess(ProcessManager::CurrentProcess, "Access violation", address);
 		}
 		else
 		{
@@ -101,7 +101,7 @@ void Kernel::PageFault(unsigned error, unsigned address)
 		{
 			if (error & USERMODE)
 			{
-				CrashProcess(GetCurrentProcess(), "Access violation", address);
+				CrashProcess(ProcessManager::CurrentProcess, "Access violation", address);
 			}
 			else
 			{
@@ -111,7 +111,7 @@ void Kernel::PageFault(unsigned error, unsigned address)
 
 		if (!(error & PRESENT))
 		{
-			unsigned* pageDir = GetCurrentProcess()->GetPageDirectory();
+			unsigned* pageDir = ProcessManager::CurrentProcess->GetPageDirectory();
 			if (pageDir[address/0x400000] & PRESENT)
 			{
 				unsigned* physicalPTE = (unsigned*)(pageDir[address/0x400000] & 0xFFFFF000);
@@ -129,7 +129,7 @@ void Kernel::PageFault(unsigned error, unsigned address)
 			{
 				if (error & USERMODE)
 				{
-					CrashProcess(GetCurrentProcess(), "Access violation", address);
+					CrashProcess(ProcessManager::CurrentProcess, "Access violation", address);
 				}
 				else
 				{
@@ -141,7 +141,7 @@ void Kernel::PageFault(unsigned error, unsigned address)
 		{
 			if (error & USERMODE)
 			{
-				CrashProcess(GetCurrentProcess(), "Access violation", address);
+				CrashProcess(ProcessManager::CurrentProcess, "Access violation", address);
 			}
 			else
 			{
@@ -317,9 +317,9 @@ unsigned Kernel::PrvSmallVirtualKernelPageHelper(unsigned base, unsigned size, b
 	}
 
 	unsigned* processPageDir = mmKernelPageDir;
-	if (GetCurrentProcess() && !GetCurrentProcess()->IsSystem())
+	if (ProcessManager::CurrentProcess && !ProcessManager::CurrentProcess->IsSystem())
 	{
-		processPageDir = GetCurrentProcess()->GetPageDirectory();
+		processPageDir = ProcessManager::CurrentProcess->GetPageDirectory();
 	}
 
 	for (unsigned i = firstPDE; i <= lastPDE; i++)
@@ -446,9 +446,9 @@ void* Kernel::AllocateKernelVirtualMemory(unsigned size, int permissions, int fl
 	}
 
 	unsigned* processPageDir = mmKernelPageDir;
-	if (GetCurrentProcess() && !GetCurrentProcess()->IsSystem())
+	if (ProcessManager::CurrentProcess && !ProcessManager::CurrentProcess->IsSystem())
 	{
-		processPageDir = GetCurrentProcess()->GetPageDirectory();
+		processPageDir = ProcessManager::CurrentProcess->GetPageDirectory();
 	}
 
 	DisabledInterruptsRegion dir;
@@ -607,7 +607,7 @@ void* Kernel::AllocateUserVirtualMemory(unsigned size, Flags flags, void* prefer
 		base = base / 0x1000 * 0x1000;
 	}
 	if (!process)
-		process = GetCurrentProcess();
+		process = ProcessManager::CurrentProcess;
 	unsigned* pageDir = process->GetPageDirectory();
 	//process->memoryLock->Wait();
 	//TODO: large pages
@@ -673,7 +673,7 @@ void* Kernel::AllocateUserVirtualMemory(unsigned size, Flags flags, void* prefer
 			pte[((base+i)%0x400000)/0x1000] |= READ_WRITE;
 	}
 
-	if (GetCurrentProcess() == process)
+	if (ProcessManager::CurrentProcess == process)
 	{
 		__asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
 		if ((flags & SHARED) == 0)
@@ -695,7 +695,7 @@ int Kernel::FreeVirtualMemoryByHandle(void* address, unsigned size, unsigned pro
 	if (!(processId && (p = (Process*)GetObjectFromHandle(processId)) && dynamic_cast<Process*>(p)))
 		p = 0;
 	if ((unsigned)address >= 0xC0000000)
-		CrashProcess(GetCurrentProcess(), "Illegal system memory access", (unsigned)address);
+		CrashProcess(ProcessManager::CurrentProcess, "Illegal system memory access", (unsigned)address);
 	return FreeVirtualMemory(address, size, p);
 }
 

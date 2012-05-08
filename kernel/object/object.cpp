@@ -1,12 +1,10 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2012 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Object
-* Desktop Core Component
-****************************************/
-
+*   Object methods
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <debug.h>
 #include <io.h>
 #include <kernel.h>

@@ -6,7 +6,7 @@
 * Kernel boot loader
 * Desktop Core Component
 ****************************************/
-
+#include <arch.h>
 #include <boot.h>
 #include <const.h>
 #include <debug.h>
@@ -45,7 +45,6 @@ extern "C" void startup(Multiboot* info)
 {
 	keInitState = PHASE_0_PROTECTED;
 	keMultiboot = info;
-	psCurrentProcess = 0;
 	KeInterruptDisableCount = 1;
 
 #ifdef KDEBUG
@@ -131,12 +130,11 @@ extern "C" void startup(Multiboot* info)
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.
-	InitializeScheduler();
-	DbgPrintf("Scheduler initialized");
-	ProcessRAII systemProcess = CreateProcess("");
-	DbgPrintf("System process created");
-    //new Thread(&SystemInit, systemProcess);
-	DbgPrintf("SystemInit thread created");
+    ArchSpecific::Initialize();
+	Scheduler::Initialize();
+	CreateProcess("");
+    CreateThread(Scheduler::IdleThread)->SetPriority(Thread::Priority::Idle);
+    CreateThread(SystemInit);
 
 	DbgPrintf("IF status=%d", GetInterruptStatus());
 	PrvLoadInterruptTable();

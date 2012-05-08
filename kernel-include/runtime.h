@@ -13,6 +13,8 @@
 #include <const.h>
 #include <string>
 
+#define COUNTOF(x)  (sizeof(x) / sizeof(x[0]))
+
 namespace Kernel
 {
 	class CompareVoidPtr
@@ -62,20 +64,6 @@ namespace Kernel
 	private:
 		Tree* current;
 		Tree* parent;
-	};
-
-	class Queue
-	{
-	public:
-		Queue();
-		void Enqueue(Item*);
-		Item* Dequeue();
-		void QueueFront(Item*);
-		void FindAndDequeue(Item*);
-		bool IsEmpty();
-	private:
-		Item* head;
-		Item* last;
 	};
 
 	class Uncopyable
