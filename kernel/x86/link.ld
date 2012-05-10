@@ -48,6 +48,7 @@ SECTIONS
   .plt            : { *(.plt) *(.iplt) }
   .text           :
   {
+    *(.multiboot)
     *(.text.unlikely .text.*_unlikely)
     *(.text.exit .text.exit.*)
     *(.text.startup .text.startup.*)

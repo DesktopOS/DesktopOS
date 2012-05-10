@@ -17,7 +17,7 @@ void Kernel::GetSystemInformation(SystemInfo* info)
 {
 	info->architecture = ARCHITECTURE_INTEL_I386;
 	info->processor = keProcessorType;
-	info->totalMemory = mmPhysicalMemory;
+	//info->totalMemory = Memory::Total;
 }
 
 unsigned Kernel::GetVersion(Version* version)

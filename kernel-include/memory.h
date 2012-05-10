@@ -17,6 +17,12 @@ namespace Kernel
 	class Process;
 	class MemoryRange;
 
+    class Memory
+    {
+    public:
+        static size_t Total;
+    };
+
 	enum AllocationFlags
 	{
 		ALLOCATE_ALLOW_USERMODE = 1,

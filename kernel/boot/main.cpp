@@ -19,10 +19,8 @@
 using namespace Kernel;
 using namespace Kernel::Private;
 
-extern unsigned mmPhysicalMemory;
 extern Process* psCurrentProcess;
 extern InitializationState keInitState;
-extern Multiboot* keMultiboot;
 int KeInterruptDisableCount;
 
 void KiDetectCPU();
@@ -41,25 +39,24 @@ void KiDetectCPU();
  * in an idle loop until the scheduler switches to the system initialization
  * thread.
  */
-extern "C" void startup(Multiboot* info)
+extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
 {
-	keInitState = PHASE_0_PROTECTED;
-	keMultiboot = info;
+    if (magic != 0x36d76289)
+    {
+        Panic("Desktop must be loaded by a Multiboot2-compliant boot loader");
+    }
+
+    Boot::ParseMultibootInfo(multiboot);
+    if (Memory::Total < (16 * 1024 * 1024))
+    {
+		Panic("Desktop requires at least 16 MB of memory");
+    }
+
 	KeInterruptDisableCount = 1;
 
 #ifdef KDEBUG
 	kpDebugInit();
 #endif
-
-	// Get the amount of physical memory in the system from the bootloader,
-	// then set up the list of free physical and virtual pages.
-	mmPhysicalMemory = info->mem_upper & 0xFFFFF000;
-	mmPhysicalMemory /= 1024;
-	mmPhysicalMemory += 4;
-	if (mmPhysicalMemory < 12)
-    {
-		Panic("Desktop requires at least 12 MB of memory");
-    }
 
 	MiInitializeFreePages();
 	InitializePageTables();

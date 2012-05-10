@@ -14,9 +14,9 @@
 #include <runtime.h>
 using namespace Kernel;
 
+size_t Memory::Total = 0;
 unsigned mmPhysicalPage[32768];
 unsigned mmFreePhysicalMemory;
-unsigned mmPhysicalMemory;
 void* mmLowMemoryLocation;
 
 
@@ -39,7 +39,7 @@ void Kernel::MiInitializeFreePages()
 	for (int i=32; i<32768; i++)		// Remaining memory is free
 		mmPhysicalPage[i] = 0;
 	mmLowMemoryLocation = (void*)0xc0000600;
-	mmFreePhysicalMemory = (mmPhysicalMemory - 4) * 0x100000;
+    mmFreePhysicalMemory = Memory::Total - (4096 * 1024);
 }
 
 ///
@@ -94,7 +94,7 @@ void* Kernel::AllocatePhysicalMemory(unsigned size)
 	// upper bound of physical memory. Skip the appropriate number of pages
 	// in-between for alignment.
 	//
-	for (unsigned i = 32; i < (mmPhysicalMemory * 0x100000 / 0x20000); i += skip + 1)
+    for (unsigned i = 32; i < (Memory::Total / 0x20000); i += skip + 1)
 	{
 		// Skip fully allocated 128 KB blocks.
 		if (mmPhysicalPage[i] == 0xFFFFFFFF)
@@ -151,7 +151,7 @@ void* Kernel::AllocatePhysicalMemory(unsigned size)
 				// We've extended beyond the amount of physical memory in the
 				// system, so abort.
 				//
-				if (n >= (mmPhysicalMemory * 0x100000 / 0x20000))
+				if (n >= (Memory::Total / 0x20000))
 				{
 					throw OutOfMemoryException();
 				}

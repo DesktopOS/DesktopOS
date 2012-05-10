@@ -21,13 +21,12 @@ extern unsigned char* psKernelSymtab;
 extern char* psKernelStrtab;
 extern unsigned psKernelSize;
 InitializationState keInitState;
-Multiboot* keMultiboot;
 unsigned keUptime;
 
 void Kernel::SystemInit()
 {
-	DbgPrintf("Entered SystemInit");
-	if (keMultiboot->mods_count < 3)
+	Panic("SystemInit");
+	/*if (keMultiboot->mods_count < 3)
 	{
 		Panic("Some drivers required for Desktop to start have not loaded");
 	}
@@ -117,7 +116,7 @@ void Kernel::SystemInit()
 
 	keInitState = PHASE_6_COMPLETE;
 
-	CreateProcess("/Boot Disk/Desktop/System/System Loader");
+	CreateProcess("/Boot Disk/Desktop/System/System Loader");*/
 }
 
 void Kernel::TerminateHandler()

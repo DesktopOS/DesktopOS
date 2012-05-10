@@ -37,7 +37,6 @@ namespace Kernel { namespace Private
 		};
 	}
 
-    void InitializeArch();
 	void SetInterruptHandler(int number, void(*handler)(), GateType::Enum gateType);
 } }
 
