@@ -39,6 +39,10 @@ void KiDetectCPU();
  */
 extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
 {
+#ifdef KDEBUG
+    kpDebugInit();
+#endif
+
     if (magic != 0x36d76289)
     {
         Panic("Desktop must be loaded by a Multiboot2-compliant boot loader");
@@ -47,54 +51,50 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
     Boot::ParseMultibootInfo(multiboot);
     if (Memory::GetTotal() < (16 * 1024 * 1024))
     {
-		Panic("Desktop requires at least 16 MB of memory");
+        Panic("Desktop requires at least 16 MB of memory");
     }
 
-	KeInterruptDisableCount = 1;
+    KeInterruptDisableCount = 1;
 
-#ifdef KDEBUG
-	kpDebugInit();
-#endif
-    
     ArchSpecific::Initialize();
     Memory::InitializePhysical();
-	KiDetectCPU();
+    KiDetectCPU();
 
-	std::set_terminate(&TerminateHandler);
+    std::set_terminate(&TerminateHandler);
 
-	// Set up the object manager, and create a few initial directories.
-	ObjectManager::Initialize();
+    // Set up the object manager, and create a few initial directories.
+    ObjectManager::Initialize();
     CreateObject("/System", CreateFlags::Directory, CreateObjectMode::CreateOnly);
     CreateObject("/System/Drivers", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-	CreateObject("/System/Events", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-	CreateObject("/System/Mappings", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-	CreateObject("/System/Timers", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-	CreateObject("/System/Processes", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-	CreateObject("/System/Devices", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-	CreateObject("/System/Devices/Layered", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+    CreateObject("/System/Events", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+    CreateObject("/System/Mappings", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+    CreateObject("/System/Timers", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+    CreateObject("/System/Processes", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+    CreateObject("/System/Devices", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+    CreateObject("/System/Devices/Layered", CreateFlags::Directory, CreateObjectMode::CreateOnly);
 
-	keInitState = PHASE_2_OBJECT;
+    keInitState = PHASE_2_OBJECT;
 
-	// Set the timer to fire once every 10 ms. This will be used for timers, as
-	// well as for multitasking.
-	IoWritePort(0x43, 0x36);
-	IoWritePort(0x40, 11931 & 0xFF);
-	IoWritePort(0x40, 11931 >> 8);
+    // Set the timer to fire once every 10 ms. This will be used for timers, as
+    // well as for multitasking.
+    IoWritePort(0x43, 0x36);
+    IoWritePort(0x40, 11931 & 0xFF);
+    IoWritePort(0x40, 11931 >> 8);
 
-	// First, some interrupt handlers will be added. Then, we will load the
-	// Interrupt Descriptor Table and enable interrupts.
+    // First, some interrupt handlers will be added. Then, we will load the
+    // Interrupt Descriptor Table and enable interrupts.
     Interrupts::Initialize();
 
-	// Initialize the scheduler, and add an idle thread. Then, enable the timer
-	// interrupt so that task switching can occur.
-	Scheduler::Initialize();
-	CreateProcess("");
+    // Initialize the scheduler, and add an idle thread. Then, enable the timer
+    // interrupt so that task switching can occur.
+    Scheduler::Initialize();
+    CreateProcess("");
     CreateThread(Scheduler::IdleThread)->SetPriority(Thread::Priority::Idle);
     CreateThread(SystemInit);
 
-	EnableInterrupts();
+    EnableInterrupts();
 
-	// Now that there are kernel threads running, our work here is done. Just
-	// loop until the timer interrupt fires for the first time.
-	while (true);
+    // Now that there are kernel threads running, our work here is done. Just
+    // loop until the timer interrupt fires for the first time.
+    while (true);
 }

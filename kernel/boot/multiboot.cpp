@@ -5,8 +5,11 @@
 *   Multiboot2 support
 *   Desktop Kernel Core Component
 **********************************************************/
+#include <arch.h>
 #include <boot.h>
+#include <debug.h>
 #include <memory.h>
+#include <process.h>
 using namespace Kernel;
 
 
@@ -65,11 +68,37 @@ void Boot::ParseMultibootInfo(multiboot_tag* tag)
         switch (tag->type)
         {
         case MULTIBOOT_TAG_TYPE_BASIC_MEMINFO:
-            auto meminfo = reinterpret_cast<multiboot_tag_basic_meminfo*>(tag);
+            {
+                auto meminfo = reinterpret_cast<multiboot_tag_basic_meminfo*>(tag);
 
-            // The meminfo structure reports sizes in KB.
-            Memory::m_totalPhysical = (meminfo->mem_lower + meminfo->mem_upper) * 1024;
-            break;
+                // The meminfo structure reports sizes in KB.
+                Memory::m_totalPhysical = (meminfo->mem_lower + meminfo->mem_upper) * 1024;
+                break;
+            }
+
+        case MULTIBOOT_TAG_TYPE_ELF_SECTIONS:
+            {
+                auto sections = reinterpret_cast<multiboot_tag_elf_sections*>(tag);
+                for (multiboot_uint32_t i = 0; i < sections->num; i++)
+                {
+                    auto section = reinterpret_cast<ElfSection*>(sections->sections + sections->entsize * i);
+                    DbgPrintf("Section %u: addr=%x, offset=%x, flags=%x, info=%x, type=%x", i, section->addr, section->offset, section->flags, section->info, section->type);
+                    if (section->type == ElfSection::Type::SHT_SYMTAB)
+                    {
+                        Loader::m_kernelSymtab = reinterpret_cast<ElfSymbol*>(
+                            reinterpret_cast<char*>(ArchSpecific::GetBaseKernelAddressSpace()) +
+                            section->offset);
+
+                        Loader::m_kernelSymtabSize = section->size;
+                    }
+                    else if ((section->type == ElfSection::Type::SHT_STRTAB) && (i != sections->shndx))
+                    {
+                        Loader::m_kernelStrtab = reinterpret_cast<char*>(
+                            ArchSpecific::GetBaseKernelAddressSpace()) + section->offset;
+                    }
+                }
+                break;
+            }
         }
     }
 }

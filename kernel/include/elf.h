@@ -50,8 +50,14 @@ namespace Kernel
 
 	struct ElfSection
 	{
+        enum class Type : unsigned
+        {
+            SHT_SYMTAB = 2,
+            SHT_STRTAB = 3
+        };
+
 		unsigned name;
-		unsigned type;
+		Type type;
 		unsigned flags;
 		unsigned addr;
 		unsigned offset;

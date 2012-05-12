@@ -31,20 +31,20 @@ void Thread::PrepareKernelStack()
     }
 
     __asm__ __volatile__ ("mov %%esp, %%eax\n"
-						  "mov %%ebp, %%ebx\n"
-						  "mov %1, %%esp\n"
-						  "mov %%esp, %%ebp\n"
-						  "push $0x200200\n"    // Flags: ID IF
-						  "push $0x8\n"
-						  "push %2\n"
-						  "pusha\n"
-						  "push $0x10\n"
-						  "push $0x10\n"
-						  "push $0x10\n"
-						  "push $0x10\n"
-						  "mov %%esp, %0\n"
-						  "mov %%eax, %%esp\n"
-						  "mov %%ebx, %%ebp": "=r"(m_kernelStackPointer):"r"(m_kernelStackPointer),"r"(start) :"eax","ebx");
+                          "mov %%ebp, %%ebx\n"
+                          "mov %1, %%esp\n"
+                          "mov %%esp, %%ebp\n"
+                          "push $0x200200\n"    // Flags: ID IF
+                          "push $0x8\n"
+                          "push %2\n"
+                          "pusha\n"
+                          "push $0x10\n"
+                          "push $0x10\n"
+                          "push $0x10\n"
+                          "push $0x10\n"
+                          "mov %%esp, %0\n"
+                          "mov %%eax, %%esp\n"
+                          "mov %%ebx, %%ebp": "=r"(m_kernelStackPointer):"r"(m_kernelStackPointer),"r"(start) :"eax","ebx");
 }
 
 ///
@@ -67,10 +67,10 @@ void Thread::UserThreadStart()
     }
 
     thread->m_userStackPointer = thread->m_userStackBase + 8180;
-	ThreadFunction* function = reinterpret_cast<ThreadFunction*>(thread->m_userStackPointer - 4);
-	*function = thread->m_threadFunction;
+    ThreadFunction* function = reinterpret_cast<ThreadFunction*>(thread->m_userStackPointer - 4);
+    *function = thread->m_threadFunction;
 
-	__asm__ __volatile__ ("push $0x23\n"
+    __asm__ __volatile__ ("push $0x23\n"
                           "push %0\n"
                           "pushf\n"
                           "push $0x1B\n"

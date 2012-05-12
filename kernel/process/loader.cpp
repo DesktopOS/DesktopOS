@@ -26,6 +26,10 @@ unsigned psKernelSize;
 unsigned psNextElf;
 extern LoadedDriver ioLoadedDrivers[];
 
+char* Loader::m_kernelStrtab = nullptr;
+ElfSymbol* Loader::m_kernelSymtab = nullptr;
+size_t Loader::m_kernelSymtabSize = 0;
+
 ElfInfo::ElfInfo()
 : base(0), entry(0), got(0), image(0), jumpRelocation(0), number(0), pltRelocationSize(0),
   relocation(0), relocationSize(0), resolve(0), string(0), symbol(0)

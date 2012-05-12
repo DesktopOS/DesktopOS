@@ -50,5 +50,5 @@ void Scheduler::SwitchThread()
 ///
 void Scheduler::Yield()
 {
-	__asm__ __volatile__("int $81");
+    __asm__ __volatile__("int $81");
 }

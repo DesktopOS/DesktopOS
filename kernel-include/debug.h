@@ -15,7 +15,7 @@
 namespace Kernel
 {
 	void Breakpoint();
-	void Panic(const char* message, void* param1 = 0, void* param2 = 0, void* param3 = 0, void* param4 = 0);
+	void Panic(const char* message, void* param1 = 0, void* param2 = 0, void* param3 = 0, void* param4 = 0) __attribute__((noreturn));
 }
 
 #ifdef KDEBUG

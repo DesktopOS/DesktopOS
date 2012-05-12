@@ -34,6 +34,16 @@ namespace Kernel
 		PROGRAM = 1
 	};
 
+    class Loader
+    {
+        friend class Boot;
+
+    private:
+        static char* m_kernelStrtab;
+        static ElfSymbol* m_kernelSymtab;
+        static size_t m_kernelSymtabSize;
+    };
+
 	enum LoaderFlags
 	{
 		LOADER_DELAYED_RESOLVE = 1,

@@ -54,27 +54,27 @@
 
 %macro pushall 0
 
-	pusha
-	push gs
-	push fs
-	push es
-	push ds
-	mov ecx, 16
-	mov ds, cx
-	mov es, cx
-	mov fs, cx
-	mov gs, cx
-	
+    pusha
+    push gs
+    push fs
+    push es
+    push ds
+    mov ecx, 16
+    mov ds, cx
+    mov es, cx
+    mov fs, cx
+    mov gs, cx
+    
 %endmacro
 
 %macro popall 0
 
-	pop ds
-	pop es
-	pop fs
-	pop gs
-	popa
-	iret
+    pop ds
+    pop es
+    pop fs
+    pop gs
+    popa
+    iret
 
 %endmacro
 
@@ -142,56 +142,56 @@ isr12:
  popall
  
 isr13:
-	xchg [esp],eax
-	push ecx
-	push ebx
-	push edx
-	push ds
-	push es
-	push fs
-	mov ecx, 16
-	mov ds, cx
-	mov es, cx
-	mov fs, cx
-	mov gs, cx
-	push eax
-	call isr_general_protection_exception
-	add esp,8
-	pop fs
-	pop es
-	pop ds
-	pop edx
-	pop ecx
-	pop ebx
-	pop eax
-	iret
+    xchg [esp],eax
+    push ecx
+    push ebx
+    push edx
+    push ds
+    push es
+    push fs
+    mov ecx, 16
+    mov ds, cx
+    mov es, cx
+    mov fs, cx
+    mov gs, cx
+    push eax
+    call isr_general_protection_exception
+    add esp,8
+    pop fs
+    pop es
+    pop ds
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    iret
  
 isr14:
-	xchg [esp],eax
-	push ecx
-	push ebx
-	push edx
-	push ds
-	push es
-	push fs
-	mov ecx, 16
-	mov ds, cx
-	mov es, cx
-	mov fs, cx
-	mov gs, cx
-	mov edx,cr2
-	push edx
-	push eax
-	call PageFault
-	add esp,8
-	pop fs
-	pop es
-	pop ds
-	pop edx
-	pop ecx
-	pop ebx
-	pop eax
-	iret
+    xchg [esp],eax
+    push ecx
+    push ebx
+    push edx
+    push ds
+    push es
+    push fs
+    mov ecx, 16
+    mov ds, cx
+    mov es, cx
+    mov fs, cx
+    mov gs, cx
+    mov edx,cr2
+    push edx
+    push eax
+    call PageFault
+    add esp,8
+    pop fs
+    pop es
+    pop ds
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    iret
  
 isr16:
  pushall
