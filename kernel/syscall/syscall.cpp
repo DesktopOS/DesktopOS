@@ -96,11 +96,11 @@ unsigned Kernel::SystemCall(int call, unsigned* param)
 	DbgPrintf("Syscall %d", call);
 	unsigned ret;
 	keUsermode = true;
-	for (int i=7; i>=0; i--)
+	/*for (int i=7; i>=0; i--)
 		__asm__ __volatile__ ("push %0": :"r"(param[i]));
 	__asm__ __volatile__ ("call *%1\n"
 						  "mov %%eax, %0\n"
-						  "add $32, %%esp": "=r"(ret) : "m"(keSyscall[call]));
+						  "add $32, %%esp": "=r"(ret) : "m"(keSyscall[call]));*/
 	keUsermode = false;
 	return ret;
 }

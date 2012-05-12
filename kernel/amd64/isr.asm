@@ -1,4 +1,4 @@
-[BITS 32]
+[bits 64]
 [global isr0]
 [global isr1]
 [global isr3]
@@ -54,27 +54,27 @@
 
 %macro pushall 0
 
-	pusha
-	push gs
-	push fs
-	push es
-	push ds
+	;pusha
+	;push gs
+	;push fs
+	;push es
+	;push ds
 	mov ecx, 16
-	mov ds, cx
-	mov es, cx
-	mov fs, cx
-	mov gs, cx
+	;mov ds, cx
+	;mov es, cx
+	;mov fs, cx
+	;mov gs, cx
 	
 %endmacro
 
 %macro popall 0
 
-	pop ds
-	pop es
-	pop fs
-	pop gs
-	popa
-	iret
+	;pop ds
+	;pop es
+	;pop fs
+	;pop gs
+	;popa
+	iretq
 
 %endmacro
 
@@ -87,126 +87,126 @@ isr:
 
 isr0:
  pushall
- call isr_divide_error
+ ;call isr_divide_error
  popall
 
 isr1:
  pushall
- call isr_debug_exceptions
+ ;call isr_debug_exceptions
  popall
  
 isr3:
  pushall
- call isr_breakpoint
+ ;call isr_breakpoint
  popall
  
 isr4:
  pushall
- call isr_overflow
+ ;call isr_overflow
  popall
  
 isr5:
  pushall
- call isr_bounds_check
+ ;call isr_bounds_check
  popall
  
 isr6:
  pushall
- call isr_invalid_opcode
+ ;call isr_invalid_opcode
  popall
  
 isr7:
  pushall
- call isr_coprocessor_not_available
+ ;call isr_coprocessor_not_available
  popall
  
 isr8:
  pushall
- call isr_double_fault
+ ;call isr_double_fault
  popall
 
 isr9:
  pushall
- call isr_coprocessor_segment_overrun
+ ;call isr_coprocessor_segment_overrun
  popall
  
 isr10:
  pushall
- call isr_invalid_tss
+ ;call isr_invalid_tss
  popall
  
 isr11:
  pushall
- call isr_segment_not_present
+ ;call isr_segment_not_present
  popall
  
 isr12:
  pushall
- call isr_stack_exception
+ ;call isr_stack_exception
  popall
  
 isr13:
 	xchg [esp],eax
-	push ecx
-	push ebx
-	push edx
-	push ds
-	push es
-	push fs
+	;push ecx
+	;push ebx
+	;push edx
+	;push ds
+	;push es
+	;push fs
 	mov ecx, 16
-	mov ds, cx
-	mov es, cx
-	mov fs, cx
-	mov gs, cx
-	push eax
-	call isr_general_protection_exception
-	add esp,8
-	pop fs
-	pop es
-	pop ds
-	pop edx
-	pop ecx
-	pop ebx
-	pop eax
-	iret
+	;mov ds, cx
+	;mov es, cx
+	;mov fs, cx
+	;mov gs, cx
+	;push eax
+	;call isr_general_protection_exception
+	;add esp,8
+	;pop fs
+	;pop es
+	;pop ds
+	;pop edx
+	;pop ecx
+	;pop ebx
+	;pop eax
+	iretq
  
 isr14:
 	xchg [esp],eax
-	push ecx
-	push ebx
-	push edx
-	push ds
-	push es
-	push fs
+	;push ecx
+	;push ebx
+	;push edx
+	;push ds
+	;push es
+	;push fs
 	mov ecx, 16
-	mov ds, cx
-	mov es, cx
-	mov fs, cx
-	mov gs, cx
-	mov edx,cr2
-	push edx
-	push eax
-	call PageFault
-	add esp,8
-	pop fs
-	pop es
-	pop ds
-	pop edx
-	pop ecx
-	pop ebx
-	pop eax
-	iret
+	;mov ds, cx
+	;mov es, cx
+	;mov fs, cx
+	;mov gs, cx
+	;mov edx,cr2
+	;push edx
+	;push eax
+	;call PageFault
+	;add esp,8
+	;pop fs
+	;pop es
+	;pop ds
+	;pop edx
+	;pop ecx
+	;pop ebx
+	;pop eax
+	iretq
  
 isr16:
  pushall
- call isr_coprocessor_error
+ ;call isr_coprocessor_error
  popall
 
 [extern _ZN6Kernel9Scheduler12TimerHandlerEPc]
 irq0:
  pushall
- push esp
- call _ZN6Kernel9Scheduler12TimerHandlerEPc
+ ;push esp
+ ;call _ZN6Kernel9Scheduler12TimerHandlerEPc
  mov esp, eax
  mov    eax, 0x20
  out    0x20, al
@@ -214,7 +214,7 @@ irq0:
 
 irq1:
  pushall
- mov	eax, keInterrupts + 132
+ ;mov	eax, keInterrupts + 132
  call [eax]
  
  mov    eax, 0x20
@@ -223,7 +223,7 @@ irq1:
  
 irq2:
  pushall
- mov	eax, keInterrupts + 136
+ ;mov	eax, keInterrupts + 136
  call [eax]
  
  mov    eax, 0x20
@@ -232,7 +232,7 @@ irq2:
  
 irq3:
  pushall
- mov	eax, keInterrupts + 140
+ ;mov	eax, keInterrupts + 140
  call [eax]
  
  mov    eax, 0x20
@@ -241,7 +241,7 @@ irq3:
  
 irq4:
  pushall
- mov	eax, keInterrupts + 144
+ ;mov	eax, keInterrupts + 144
  call [eax]
  
  mov    eax, 0x20
@@ -250,7 +250,7 @@ irq4:
  
 irq5:
  pushall
- mov	eax, keInterrupts + 148
+ ;mov	eax, keInterrupts + 148
  call [eax]
  
  mov    eax, 0x20
@@ -259,7 +259,7 @@ irq5:
 
 irq6:
  pushall
- mov	eax, keInterrupts + 152
+ ;mov	eax, keInterrupts + 152
  call [eax]
  
  mov    eax, 0x20
@@ -268,7 +268,7 @@ irq6:
  
 irq7:
  pushall
- mov	eax, keInterrupts + 156
+ ;mov	eax, keInterrupts + 156
  call [eax]
  
  mov    eax, 0x20
@@ -277,7 +277,7 @@ irq7:
  
 irq8:
  pushall
- mov	eax, keInterrupts + 160
+ ;mov	eax, keInterrupts + 160
  call [eax]
  
  mov    eax, 0x20
@@ -287,7 +287,7 @@ irq8:
  
 irq9:
  pushall
- mov	eax, keInterrupts + 164
+ ;mov	eax, keInterrupts + 164
  call [eax]
  
  mov    eax, 0x20
@@ -297,7 +297,7 @@ irq9:
  
 irq10:
  pushall
- mov	eax, keInterrupts + 168
+ ;mov	eax, keInterrupts + 168
  call [eax]
  
  mov    eax, 0x20
@@ -307,7 +307,7 @@ irq10:
  
 irq11:
  pushall
- mov	eax, keInterrupts + 172
+ ;mov	eax, keInterrupts + 172
  call [eax]
  
  mov    eax, 0x20
@@ -317,7 +317,7 @@ irq11:
  
 irq12:
  pushall
- mov	eax, keInterrupts + 176
+ ;mov	eax, keInterrupts + 176
  call [eax]
  
  mov    eax, 0x20
@@ -327,7 +327,7 @@ irq12:
  
 irq13:
  pushall
- mov	eax, keInterrupts + 180
+ ;mov	eax, keInterrupts + 180
  call [eax]
  
  mov    eax, 0x20
@@ -337,7 +337,7 @@ irq13:
  
 irq14:
  pushall
- mov	eax, keInterrupts + 184
+ ;mov	eax, keInterrupts + 184
  call [eax]
  
  mov    eax, 0x20
@@ -347,7 +347,7 @@ irq14:
  
 irq15:
  pushall
- mov	eax, keInterrupts + 188
+ ;mov	eax, keInterrupts + 188
  call [eax]
  
  mov    eax, 0x20
@@ -357,39 +357,39 @@ irq15:
 
 [extern SystemCall]
 isr80:
- push ds
- push es
- push fs
- push gs
- push edi
- push esi
- push ebp
- push ebx
- push ecx
- push edx
- push eax
+ ;push ds
+ ;push es
+ ;push fs
+ ;push gs
+ ;push edi
+ ;push esi
+ ;push ebp
+ ;push ebx
+ ;push ecx
+ ;push edx
+ ;push eax
  mov ecx, 16
- mov ds, cx
- mov es, cx
- mov fs, cx
- mov gs, cx
- call SystemCall
- add esp, 8
- pop ecx
- pop ebx
- pop ebp
- pop esi
- pop edi
- pop gs
- pop fs
- pop es
- pop ds
- iret
+ ;mov ds, cx
+ ;mov es, cx
+ ;mov fs, cx
+ ;mov gs, cx
+ ;call SystemCall
+ ;add esp, 8
+ ;pop ecx
+ ;pop ebx
+ ;pop ebp
+ ;pop esi
+ ;pop edi
+ ;pop gs
+ ;pop fs
+ ;pop es
+ ;pop ds
+ iretq
 
 [extern _ZN6Kernel9Scheduler14ScheduleThreadEPc]
 isr81:
  pushall
- push esp
- call _ZN6Kernel9Scheduler14ScheduleThreadEPc
+ ;push esp
+ ;call _ZN6Kernel9Scheduler14ScheduleThreadEPc
  mov esp, eax
  popall

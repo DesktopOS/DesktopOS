@@ -19,7 +19,7 @@ void* Kernel::MiAddMemoryRange(unsigned size, Flags flags, void* preferredBase, 
 	if (!size)
 		return 0;
 	flags = flags & (READ_ONLY | LARGE_PAGES | IMMEDIATE_ALLOCATION | COPY_ON_WRITE | SHARED);
-	unsigned base = (unsigned)preferredBase;
+	unsigned base = 0;//(unsigned)preferredBase;
 	MemoryRange* mem;
 	if (!process)
 		process = ProcessManager::CurrentProcess;
@@ -146,7 +146,7 @@ MemoryRange* Kernel::MiFindMemoryRange(void* address, Process* process)
 	if (!process)
 		process = ProcessManager::CurrentProcess;
 
-	unsigned addr = (unsigned)address;
+	unsigned addr = 0;//(unsigned)address;
 	MemoryRange* mem;
 	list<MemoryRange*>::iterator memitr;
 	/*for (memitr = process->memoryMap.begin(); memitr != process->memoryMap.end(); ++memitr)
@@ -167,7 +167,7 @@ bool Kernel::MiRemoveMemoryRange(unsigned size, void* address, Process* process)
 	if (!process)
 		process = ProcessManager::CurrentProcess;
 
-	unsigned addr = (unsigned)address;
+	unsigned addr = 0;//(unsigned)address;
 	MemoryRange* mem;
 	list<MemoryRange*>::iterator memitr;
 	/*for (memitr = process->memoryMap.begin(); memitr != process->memoryMap.end(); ++memitr)

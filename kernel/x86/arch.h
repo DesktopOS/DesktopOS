@@ -6,35 +6,82 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #pragma once
+#include <process.h>
 
-struct TSS
+namespace Kernel
 {
-	unsigned short backlink, __blh;
-	unsigned esp0;
-	unsigned short ss0, __ss0h;
-	unsigned esp1;
-	unsigned short ss1, __ss1h;
-	unsigned esp2;
-	unsigned short ss2, __ss2h;
-	unsigned cr3;
-	unsigned eip;
-	unsigned eflags;
-	unsigned eax, ecx, edx, ebx;
-	unsigned esp, ebp, esi, edi;
-	unsigned short es, __esh;
-	unsigned short cs, __csh;
-	unsigned short ss, __ssh;
-	unsigned short ds, __dsh;
-	unsigned short fs, __fsh;
-	unsigned short gs, __gsh;
-	unsigned short ldt, __ldth;
-	unsigned short trace, bitmap;
-};
+    class ArchSpecific
+    {
+        friend class Interrupts;
+        friend class Memory;
+        friend class Scheduler;
 
-class ArchSpecific
-{
-public:
-    static void Initialize();
+    public:
+        static void Initialize();
 
-    static TSS* tss;
-};
+    private:
+        struct InterruptRequest
+	    {
+		    unsigned short low_offset;
+		    unsigned short selector;
+		    unsigned char reserved;
+		    unsigned char settings;
+		    unsigned short high_offset;
+	    } __attribute__ ((packed));
+
+        enum class InterruptType
+        {
+            KernelInterrupt = 0x8F, //0x8E,
+			KernelTrap = 0x8F,
+			UserTrap = 0xEF
+        };
+
+        struct IdtRegister
+        {
+            unsigned short limit;
+		    InterruptRequest* base;
+	    } __attribute__ ((packed));
+
+        enum PdeFlags
+        {
+            Present = 1,
+            ReadWrite = 2,
+            UserMode = 4,
+            Large = 128,
+            Global = 256,
+            Full = 512
+        };
+
+        struct TSS
+        {
+	        unsigned short backlink, __blh;
+	        unsigned esp0;
+	        unsigned short ss0, __ss0h;
+	        unsigned esp1;
+	        unsigned short ss1, __ss1h;
+	        unsigned esp2;
+	        unsigned short ss2, __ss2h;
+	        unsigned cr3;
+	        unsigned eip;
+	        unsigned eflags;
+	        unsigned eax, ecx, edx, ebx;
+	        unsigned esp, ebp, esi, edi;
+	        unsigned short es, __esh;
+	        unsigned short cs, __csh;
+	        unsigned short ss, __ssh;
+	        unsigned short ds, __dsh;
+	        unsigned short fs, __fsh;
+	        unsigned short gs, __gsh;
+	        unsigned short ldt, __ldth;
+	        unsigned short trace, bitmap;
+        };
+
+        static void SetInterruptHandler(int number, ThreadFunction isr, InterruptType type);
+
+        static ThreadFunction m_interruptHandlers[256];
+        static InterruptRequest m_idt[256];
+        static unsigned* m_kernelPageDir;
+        static unsigned* m_physicalToVirtualPT;
+        static TSS* m_tss;
+    };
+}

@@ -30,6 +30,12 @@ namespace Kernel
 		~DisabledInterruptsRegion();
 	};
 
+    class Interrupts
+    {
+    public:
+        static void Initialize();
+    };
+
     class Lock
     {
     public:

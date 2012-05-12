@@ -320,7 +320,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 						break;
 					case 2:		// R_386_PC32
 						//DbgPrintf("R_386_PC32 *gotEntry=0x%x, sym->value 0x%X, rel->offset 0x%X, rel->info 0x%X, gotEntry 0x%X", *gotEntry, sym->value, rel->offset, rel->info, gotEntry);
-						*gotEntry = *gotEntry + sym->value - (unsigned)gotEntry;
+						//*gotEntry = *gotEntry + sym->value - (unsigned)gotEntry;
 						//DbgPrintf("R_386_PC32 result: 0x%x", *gotEntry);
 						break;
 					case 8:		// R_386_RELATIVE
@@ -367,7 +367,7 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 						}
 						else
 						{
-							*gotEntry = (unsigned)ResolveSymbolByName(elfInfo->string + sym->name);
+							//*gotEntry = (unsigned)ResolveSymbolByName(elfInfo->string + sym->name);
 						}
 					}
 				}
@@ -445,19 +445,19 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 			{
 				if (base)
 				{
-					AllocateKernelVirtualMemory(seg->mem_size,
-												READ | WRITE | EXECUTE,
-												ALLOCATE_GLOBAL_CACHE,
+					Memory::AllocateKernelVirtual(seg->mem_size,
+                        Memory::Permissions::Read | Memory::Permissions::Write | Memory::Permissions::Execute,
+                        Memory::KernelVirtualFlags::GlobalCache,
 												reinterpret_cast<void*>(seg->virt_adr + base));
 				}
 				else
 				{
-					base = (unsigned)AllocateKernelVirtualMemory(seg->mem_size, READ | WRITE | EXECUTE, ALLOCATE_GLOBAL_CACHE);
-					DbgPrintf("Driver '%s' loaded; .text = 0x%x", elfInfo->name.c_str(), base + (unsigned)elf->entry);
+					//base = (unsigned)AllocateKernelVirtualMemory(seg->mem_size, READ | WRITE | EXECUTE, ALLOCATE_GLOBAL_CACHE);
+					//DbgPrintf("Driver '%s' loaded; .text = 0x%x", elfInfo->name.c_str(), base + (unsigned)elf->entry);
 					if (currentLoadedDriver++ < 10)
 					{
 						CopyString(ioLoadedDrivers[currentLoadedDriver].name, elfInfo->name.c_str(), 32);
-						ioLoadedDrivers[currentLoadedDriver].address = reinterpret_cast<void*>(base + (unsigned)elf->entry);
+						//ioLoadedDrivers[currentLoadedDriver].address = reinterpret_cast<void*>(base + (unsigned)elf->entry);
 					}
 				}
 				memcpy((void*)(base + seg->virt_adr), (img + seg->offset), seg->disk_size);
@@ -470,8 +470,8 @@ void Kernel::ParseElf(ElfInfo* elfInfo, int flags)
 				}
 				else
 				{
-					base = (unsigned)AllocateUserVirtualMemory(seg->mem_size);
-					DbgPrintf("Library '%s' loaded; .text = 0x%x", elfInfo->name.c_str(), base + (unsigned)elf->entry);
+					//base = (unsigned)AllocateUserVirtualMemory(seg->mem_size);
+					//DbgPrintf("Library '%s' loaded; .text = 0x%x", elfInfo->name.c_str(), base + (unsigned)elf->entry);
 				}
 				memcpy((void*)(base + seg->virt_adr), (img + seg->offset), seg->disk_size);
 			}

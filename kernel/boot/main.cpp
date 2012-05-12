@@ -1,11 +1,10 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Kernel boot loader
-* Desktop Core Component
-****************************************/
+*   Kernel initialization
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <arch.h>
 #include <boot.h>
 #include <const.h>
@@ -13,7 +12,6 @@
 #include <exception>
 #include <io.h>
 #include <kernel.h>
-#include <kernel_p.h>
 #include <memory.h>
 #include <process.h>
 using namespace Kernel;
@@ -47,7 +45,7 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
     }
 
     Boot::ParseMultibootInfo(multiboot);
-    if (Memory::Total < (16 * 1024 * 1024))
+    if (Memory::GetTotal() < (16 * 1024 * 1024))
     {
 		Panic("Desktop requires at least 16 MB of memory");
     }
@@ -57,10 +55,9 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
 #ifdef KDEBUG
 	kpDebugInit();
 #endif
-
-	MiInitializeFreePages();
-	InitializePageTables();
-	keInitState = PHASE_1_MEMORY;
+    
+    ArchSpecific::Initialize();
+    Memory::InitializePhysical();
 	KiDetectCPU();
 
 	std::set_terminate(&TerminateHandler);
@@ -86,57 +83,16 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
 
 	// First, some interrupt handlers will be added. Then, we will load the
 	// Interrupt Descriptor Table and enable interrupts.
-	PrvInitializeInterrupts();
-	SetInterruptHandler(0, &isr0, GateType::KernelInterrupt);
-	SetInterruptHandler(1, &isr1, GateType::KernelInterrupt);
-	SetInterruptHandler(3, &isr3, GateType::KernelTrap);
-	SetInterruptHandler(4, &isr4, GateType::KernelTrap);
-	SetInterruptHandler(5, &isr5, GateType::KernelInterrupt);
-	SetInterruptHandler(6, &isr6, GateType::KernelInterrupt);
-	SetInterruptHandler(7, &isr7, GateType::KernelInterrupt);
-	SetInterruptHandler(8, &isr8, GateType::KernelInterrupt);
-	SetInterruptHandler(9, &isr9, GateType::KernelInterrupt);
-	SetInterruptHandler(10, &isr10, GateType::KernelInterrupt);
-	SetInterruptHandler(11, &isr11, GateType::KernelInterrupt);
-	SetInterruptHandler(12, &isr12, GateType::KernelInterrupt);
-	SetInterruptHandler(13, &isr13, GateType::KernelInterrupt);
-	SetInterruptHandler(14, &isr14, GateType::KernelTrap);
-	SetInterruptHandler(16, &isr16, GateType::KernelInterrupt);
-
-	SetInterruptHandler(32, &irq0, GateType::KernelInterrupt);
-	SetInterruptHandler(33, &irq1, GateType::KernelInterrupt);
-	SetInterruptHandler(34, &irq2, GateType::KernelInterrupt);
-	SetInterruptHandler(35, &irq3, GateType::KernelInterrupt);
-	SetInterruptHandler(36, &irq4, GateType::KernelInterrupt);
-	SetInterruptHandler(37, &irq5, GateType::KernelInterrupt);
-	SetInterruptHandler(38, &irq6, GateType::KernelInterrupt);
-	SetInterruptHandler(39, &irq7, GateType::KernelInterrupt);
-	SetInterruptHandler(40, &irq8, GateType::KernelInterrupt);
-	SetInterruptHandler(41, &irq9, GateType::KernelInterrupt);
-	SetInterruptHandler(42, &irq10, GateType::KernelInterrupt);
-	SetInterruptHandler(43, &irq11, GateType::KernelInterrupt);
-	SetInterruptHandler(44, &irq12, GateType::KernelInterrupt);
-	SetInterruptHandler(45, &irq13, GateType::KernelInterrupt);
-	SetInterruptHandler(46, &irq14, GateType::KernelInterrupt);
-	SetInterruptHandler(47, &irq15, GateType::KernelInterrupt);
-
-	SetInterruptHandler(80, &isr80, GateType::UserTrap);
-	SetInterruptHandler(81, &isr81, GateType::KernelTrap);
-
-	keInitState = PHASE_3_INTERRUPT;
+    Interrupts::Initialize();
 
 	// Initialize the scheduler, and add an idle thread. Then, enable the timer
 	// interrupt so that task switching can occur.
-    ArchSpecific::Initialize();
 	Scheduler::Initialize();
 	CreateProcess("");
     CreateThread(Scheduler::IdleThread)->SetPriority(Thread::Priority::Idle);
     CreateThread(SystemInit);
 
-	DbgPrintf("IF status=%d", GetInterruptStatus());
-	PrvLoadInterruptTable();
 	EnableInterrupts();
-	DbgPrintf("(2) IF status=%d", GetInterruptStatus());
 
 	// Now that there are kernel threads running, our work here is done. Just
 	// loop until the timer interrupt fires for the first time.

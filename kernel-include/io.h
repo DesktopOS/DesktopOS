@@ -67,8 +67,6 @@ namespace Kernel
 	fileoffset IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start);
 	void IoRegisterInterrupt(int number, void (*handler)());
 	fileoffset IoWriteNextDevice(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start);
-	void PrvInitializeInterrupts();
-	void PrvLoadInterruptTable();
 	Status SysAttachDevice(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
 
 	extern "C"

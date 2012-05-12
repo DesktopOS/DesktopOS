@@ -101,8 +101,6 @@ _Unwind_Reason_Code PanicBacktraceCallback(_Unwind_Context* context, void* arg)
 void Kernel::Panic(const char* message, void* param1, void* param2, void* param3, void* param4)
 {
 	__asm__ ("cli");
-	unsigned* esp;
-	__asm__ __volatile__ ("mov %%esp, %0": "=r"(esp));
 	KiSetupPanic();
 
 	KiPanicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all programs have been stopped.\n\n   ");

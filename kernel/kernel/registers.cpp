@@ -12,7 +12,7 @@ using namespace Kernel;
 
 void Kernel::GetRegisters(Registers* reg)
 {
-	__asm__ __volatile__ ("movl %%eax,%0": "=r"(reg->eax));
+	/*__asm__ __volatile__ ("movl %%eax,%0": "=r"(reg->eax));
 	__asm__ __volatile__ ("movl %%ebx,%0": "=r"(reg->ebx));
 	__asm__ __volatile__ ("movl %%ecx,%0": "=r"(reg->ecx));
 	__asm__ __volatile__ ("movl %%edx,%0": "=r"(reg->edx));
@@ -28,5 +28,5 @@ void Kernel::GetRegisters(Registers* reg)
 	__asm__ __volatile__ ("movw %%es,%0": "=r"(reg->es));
 	__asm__ __volatile__ ("movw %%fs,%0": "=r"(reg->fs));
 	__asm__ __volatile__ ("movw %%gs,%0": "=r"(reg->gs));
-	__asm__ __volatile__ ("movw %%ss,%0": "=r"(reg->ss));
+	__asm__ __volatile__ ("movw %%ss,%0": "=r"(reg->ss));*/
 }

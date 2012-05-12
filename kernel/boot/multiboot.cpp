@@ -37,7 +37,7 @@ MultibootHeader multibootHeader __attribute__((section(".multiboot"), aligned(MU
     MULTIBOOT2_HEADER_MAGIC,
     MULTIBOOT_ARCHITECTURE_I386,
     sizeof(MultibootHeader),
-    -(MULTIBOOT2_HEADER_MAGIC + MULTIBOOT_ARCHITECTURE_I386 + sizeof(MultibootHeader)), // Checksum
+    -static_cast<multiboot_uint32_t>(MULTIBOOT2_HEADER_MAGIC + MULTIBOOT_ARCHITECTURE_I386 + sizeof(MultibootHeader)), // Checksum
 
     // Information request
     MULTIBOOT_HEADER_TAG_INFORMATION_REQUEST,
@@ -68,7 +68,7 @@ void Boot::ParseMultibootInfo(multiboot_tag* tag)
             auto meminfo = reinterpret_cast<multiboot_tag_basic_meminfo*>(tag);
 
             // The meminfo structure reports sizes in KB.
-            Memory::Total = (meminfo->mem_lower + meminfo->mem_upper) * 1024;
+            Memory::m_totalPhysical = (meminfo->mem_lower + meminfo->mem_upper) * 1024;
             break;
         }
     }

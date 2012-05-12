@@ -1,12 +1,10 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Physical memory allocation/deallocation
-* Desktop Core Component
-****************************************/
-
+*   Physical memory routines
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <debug.h>
 #include <exceptions.h>
 #include <kernel.h>
@@ -14,43 +12,70 @@
 #include <runtime.h>
 using namespace Kernel;
 
-size_t Memory::Total = 0;
-unsigned mmPhysicalPage[32768];
-unsigned mmFreePhysicalMemory;
-void* mmLowMemoryLocation;
+size_t Memory::m_freePhysical = 0;
+void* Memory::m_lowPhysicalAddress = nullptr;
+Lock::Token Memory::m_physicalLock;
+unsigned Memory::m_physicalPage[32768] = {};
+size_t Memory::m_totalPhysical = 0;
 
 
-void* Kernel::AllocateLowMemory(int size)
+///
+/// \brief Get free physical memory.
+///
+/// \return Free physical memory, in bytes.
+///
+size_t Memory::GetFree()
 {
-	void* ret = mmLowMemoryLocation;
-	mmLowMemoryLocation = (void*)((unsigned)mmLowMemoryLocation + size);
-	return ret;
-}
-
-/**
- * Initializes the free physical page lists. Gets amount of physical memory
- * from mmPhysicalMemory.
- */
-void Kernel::MiInitializeFreePages()
-{
-	DbgPrintf("Initializing free page list");
-	for (int i=0; i<32; i++)			// First 4 megabytes of memory are used/reserved
-		mmPhysicalPage[i] = 0xFFFFFFFF;
-	for (int i=32; i<32768; i++)		// Remaining memory is free
-		mmPhysicalPage[i] = 0;
-	mmLowMemoryLocation = (void*)0xc0000600;
-    mmFreePhysicalMemory = Memory::Total - (4096 * 1024);
+    return m_freePhysical;
 }
 
 ///
-/// \brief Allocate a chunk of physical memory, properly aligned.
-/// \param size - amount of memory to allocate.
-/// \return base address of the allocated memory.
-/// \throw OutOfMemoryException if there are no properly aligned blocks of
-///		   sufficient length to fulfill the request.
+/// \brief Get total physical memory.
 ///
-void* Kernel::AllocatePhysicalMemory(unsigned size)
+/// \return Total physical memory, in bytes.
+///
+size_t Memory::GetTotal()
 {
+    return m_totalPhysical;
+}
+
+///
+/// \brief Initialize physical memory structures.
+///
+void Memory::InitializePhysical()
+{
+    // First 4 megabytes of memory are used/reserved.
+    for (int i = 0; i < 32; i++)
+    {
+        m_physicalPage[i] = 0xFFFFFFFF;
+    }
+
+    m_freePhysical = m_totalPhysical - (4096 * 1024);
+}
+
+///
+/// \brief Allocate physical memory.
+///
+/// The memory returned by this function is page-aligned, unless the LowAddress
+/// flag is passed in.
+///
+/// \param size     : Amount of memory to allocate.
+/// \param flags    : Optionally specify that the memory comes from low address
+///                   space.
+///
+/// \return Base address of the allocated memory.
+///
+void* Memory::AllocatePhysical(size_t size, int flags)
+{
+    Lock lock(m_physicalLock);
+
+    if (flags & PhysicalFlags::LowAddress)
+    {
+        void* address = m_lowPhysicalAddress;
+        m_lowPhysicalAddress = reinterpret_cast<void*>(reinterpret_cast<char*>(m_lowPhysicalAddress) + size);
+        return address;
+    }
+
 	size = AlignToBoundaryUp(size);
 	if (!size)
 	{
@@ -58,16 +83,10 @@ void* Kernel::AllocatePhysicalMemory(unsigned size)
 	}
 
 	//
-	// Disable interrupts throughout, so that there is no chance of the same
-	// address being given out twice.
-	//
-	DisabledInterruptsRegion dir;
-
-	//
 	// Easy check that lets us avoid checking the memory bitmap if we know there is
 	// not enough free memory.
 	//
-	if (mmFreePhysicalMemory < size)
+	if (m_freePhysical < size)
 	{
 		throw OutOfMemoryException();
 	}
@@ -76,13 +95,13 @@ void* Kernel::AllocatePhysicalMemory(unsigned size)
 	// For sizes larger than 128 KB, we want to skip the appropriate number of
 	// sections to maintain alignment, up to a 4 MB alignment limit.
 	//
-	unsigned skip = (size - 1) / 0x20000;
+	size_t skip = (size - 1) / 0x20000;
 
 	//
 	// Determine the number of sections that each array location will need to be
 	// split into for searching.
 	//
-	unsigned sections = size % 0x20000;
+	size_t sections = size % 0x20000;
 	if (sections == 0)
 	{
 		sections = 0x20000;
@@ -94,10 +113,10 @@ void* Kernel::AllocatePhysicalMemory(unsigned size)
 	// upper bound of physical memory. Skip the appropriate number of pages
 	// in-between for alignment.
 	//
-    for (unsigned i = 32; i < (Memory::Total / 0x20000); i += skip + 1)
+    for (size_t i = 32; i < (m_totalPhysical / 0x20000); i += skip + 1)
 	{
 		// Skip fully allocated 128 KB blocks.
-		if (mmPhysicalPage[i] == 0xFFFFFFFF)
+		if (m_physicalPage[i] == 0xFFFFFFFF)
 		{
 			continue;
 		}
@@ -130,12 +149,12 @@ void* Kernel::AllocatePhysicalMemory(unsigned size)
 			// Search through the subsections and apply the current mask. If the memory
 			// is free, then allocate it. Otherwise, shift the mask and continue looking.
 			//
-			for (unsigned n = 0; n < sections; n += 32 / sections)
+			for (size_t n = 0; n < sections; n += 32 / sections)
 			{
-				if ((mmPhysicalPage[i] & mask) == 0)
+				if ((m_physicalPage[i] & mask) == 0)
 				{
-					mmPhysicalPage[i] |= mask;
-					mmFreePhysicalMemory -= size;
+					m_physicalPage[i] |= mask;
+					m_freePhysical -= size;
 					return reinterpret_cast<void*>(i * 0x20000 + n * 0x1000);
 				}
 
@@ -145,31 +164,31 @@ void* Kernel::AllocatePhysicalMemory(unsigned size)
 		else
 		{
 			// Search ahead the correct number of blocks to see if all are free.
-			for (unsigned n = i; n < (i + size / 0x20000); n++)
+			for (size_t n = i; n < (i + size / 0x20000); n++)
 			{
 				//
 				// We've extended beyond the amount of physical memory in the
 				// system, so abort.
 				//
-				if (n >= (Memory::Total / 0x20000))
+				if (n >= (m_totalPhysical / 0x20000))
 				{
 					throw OutOfMemoryException();
 				}
 
 				// One of the blocks is taken, so try the main loop again.
-				if (mmPhysicalPage[n] != 0)
+				if (m_physicalPage[n] != 0)
 				{
 					goto tryAgain;
 				}
 			}
 
 			// Mark the blocks as taken, and return the memory address.
-			for (unsigned n = i; n < (i + size / 0x20000); n++)
+			for (size_t n = i; n < (i + size / 0x20000); n++)
 			{
-				mmPhysicalPage[n] = 0xFFFFFFFF;
+				m_physicalPage[n] = 0xFFFFFFFF;
 			}
 
-			mmFreePhysicalMemory -= size;
+			m_freePhysical -= size;
 			return reinterpret_cast<void*>(i * 0x20000);
 		}
 tryAgain:;
@@ -192,7 +211,7 @@ void Kernel::FreePhysicalMemory(void* address, unsigned size)
 	DbgPrintf("Freeing physical memory of size 0x%x at address 0x%x", size, address);
 
 	// Get the memory addresses aligned to the proper boundaries.
-	unsigned addr = AlignToBoundaryUp(reinterpret_cast<unsigned>(address), 0x1000, 0x1000);
+	/*unsigned addr = AlignToBoundaryUp(reinterpret_cast<unsigned>(address), 0x1000, 0x1000);
 	size = AlignToBoundaryDown(size - (reinterpret_cast<unsigned>(address) - addr),
 				0x1000,
 				0x1000);
@@ -250,5 +269,5 @@ void Kernel::FreePhysicalMemory(void* address, unsigned size)
 		start += 0x20000 - (start % 0x20000);
 	}
 
-	mmFreePhysicalMemory += size;
+	mmFreePhysicalMemory += size;*/
 }

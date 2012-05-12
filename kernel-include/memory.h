@@ -17,20 +17,6 @@ namespace Kernel
 	class Process;
 	class MemoryRange;
 
-    class Memory
-    {
-    public:
-        static size_t Total;
-    };
-
-	enum AllocationFlags
-	{
-		ALLOCATE_ALLOW_USERMODE = 1,
-		ALLOCATE_GLOBAL_CACHE = 2,
-		ALLOCATE_LARGE_PAGES = 4,
-		ALLOCATE_SUGGESTED_BASE = 8
-	};
-
 	class Mapping : public Object
 	{
 	public:
@@ -41,6 +27,52 @@ namespace Kernel
 		void* base;
 		Process* originalProcess;
 	};
+
+    class Memory
+    {
+        friend class ArchSpecific;
+        friend class Boot;
+
+    public:
+        enum Permissions
+        {
+            Read,
+            Write,
+            Execute
+        };
+
+        enum KernelVirtualFlags
+        {
+            AllowUserMode = 1,
+            LargePages = 2,
+            GlobalCache = 4,
+            SmallPages = 8,
+            SuggestedBase = 16
+        };
+
+        enum PhysicalFlags
+        {
+            LowAddress = 1
+        };
+
+        static void* AllocateKernelVirtual(size_t size,
+                                           int permissions,
+                                           int flags = 0,
+                                           void* base = nullptr);
+
+        static void* AllocatePhysical(size_t size, int flags = 0);
+        static size_t GetFree();
+        static size_t GetTotal();
+        static void InitializePhysical();
+
+    private:
+        static size_t m_freePhysical;
+        static Lock::Token m_kernelVirtualLock;
+        static void* m_lowPhysicalAddress;
+        static Lock::Token m_physicalLock;
+        static unsigned m_physicalPage[32768];
+        static size_t m_totalPhysical;
+    };
 
 	class MemoryRange
 	{
@@ -66,18 +98,13 @@ namespace Kernel
 
 	void* MiAddMemoryRange(unsigned size = 0x1000, Flags flags = 0, void* preferredBase = 0, Mapping* sharedMapping = 0, Process* process = 0);
 	MemoryRange* MiFindMemoryRange(void* address, Process* process = 0);
-	void MiInitializeFreePages();
 	bool MiRemoveMemoryRange(unsigned size, void* address, Process* process = 0);
-	void* AllocateKernelVirtualMemory(unsigned size, int permissions, int flags = 0, void* preferredBase = 0);
 	void* AllocateUserVirtualMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
-	void* AllocatePhysicalMemory(unsigned size = 0x1000);
-	void* AllocateLowMemory(int size = 512);
 	void FreePhysicalMemory(void* address, unsigned size);
 	int FreeVirtualMemory(void* address, unsigned size, Process* process = 0);
 	int FreeVirtualMemoryByHandle(void* address, unsigned size, unsigned processId);
 	void* MapByHandle(unsigned handle, void* base, unsigned process);
 	void* MapPhysicalMemory(void* physicalAddress);
-	void InitializePageTables();
 	unsigned PrvSmallVirtualKernelPageHelper(unsigned base, unsigned size, bool doAllocation, int permissions, int flags);
 	void UnmapPhysicalMemory(void* virtualAddress);
 	void* VirtualToPhysical(void* address);

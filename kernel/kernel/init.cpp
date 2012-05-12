@@ -25,7 +25,6 @@ unsigned keUptime;
 
 void Kernel::SystemInit()
 {
-	Panic("SystemInit");
 	/*if (keMultiboot->mods_count < 3)
 	{
 		Panic("Some drivers required for Desktop to start have not loaded");
@@ -62,13 +61,13 @@ void Kernel::SystemInit()
 		CreateDriver(mod->name + 0xc0000000, 0,(void*)(mod->start + 0xc0000000), mod->end - mod->start);
 
 	keInitState = PHASE_5_DRIVERS;
-
+    */
 	ObjectRAII console = Open("/System/Devices/Console");
 	console->Write("Desktop Operating System\n");
 	console->Write("Copyright (C) 2003-2012 Andrew Harper\n");
 	console->Write("Version 1.0 Alpha\n\n");
 	console->Write("Loading...");
-
+    /*
 	ObjectRAII bootDisk;
 	if ((keMultiboot->boot_device & 0xFF000000) == 0x80000000)
 		bootDisk = Open("/System/Devices/Hard Disk/Partition 1");

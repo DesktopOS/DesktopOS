@@ -59,7 +59,7 @@ unsigned Kernel::AlignToBoundaryDown(unsigned number, unsigned low, unsigned hig
 	return 0;
 }
 
-unsigned Kernel::AlignToBoundaryUp(unsigned number, unsigned low, unsigned high)
+size_t Kernel::AlignToBoundaryUp(size_t number, size_t low, size_t high)
 {
 	if (number == 0)
 	{

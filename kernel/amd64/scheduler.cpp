@@ -1,0 +1,54 @@
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Scheduler architecture-specific support (x86)
+*   Desktop Kernel Core Component
+**********************************************************/
+#include <arch.h>
+#include <process.h>
+using namespace Kernel;
+
+
+///
+/// \brief System idle thread.
+///
+/// Executes when no other threads are ready. Places the CPU into a low power
+/// state until the next interrupt occurs.
+///
+void Scheduler::IdleThread()
+{
+    while (true)
+    {
+        asm("hlt");
+    }
+}
+
+///
+/// \brief Perform architecture-specific process switching work.
+///
+/// Switches to the new process's page directory.
+///
+void Scheduler::SwitchProcess()
+{
+    __asm__ __volatile__ ("mov %0,%%cr3": :"r"(ProcessManager::CurrentProcess->GetPageDirectory(Process::PageDirectoryType::Physical)));
+}
+
+///
+/// \brief Perform architecture-specific thread switching work.
+///
+/// Set esp0 field in TSS to new thread's stack pointer, to be used when
+/// switching from ring 3 to ring 0.
+///
+void Scheduler::SwitchThread()
+{
+    ArchSpecific::tss->rsp0 = ProcessManager::CurrentThread->m_kernelStackPointer;
+}
+
+///
+/// \brief Yield execution to a new thread.
+///
+void Scheduler::Yield()
+{
+	__asm__ __volatile__("int $81");
+}

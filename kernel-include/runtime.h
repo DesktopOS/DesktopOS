@@ -86,7 +86,7 @@ namespace Kernel
 	unsigned Power(unsigned, unsigned);
 	unsigned Align(unsigned number, unsigned boundary);
 	unsigned AlignToBoundaryDown(unsigned number, unsigned low = 0x1000, unsigned high = 0x400000);
-	unsigned AlignToBoundaryUp(unsigned number, unsigned low = 0x1000, unsigned high = 0x400000);
+	size_t AlignToBoundaryUp(size_t number, size_t low = 0x1000, size_t high = 0x400000);
 	unsigned BCDtoInteger(unsigned bcd);
 	bool ConcatenateString(char* dest, const char* src, unsigned size);
 	bool CopyString(char* dest, const char* src, unsigned size);
