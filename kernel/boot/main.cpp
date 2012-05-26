@@ -17,6 +17,7 @@
 using namespace Kernel;
 using namespace Kernel::Private;
 
+void* Boot::m_initialStack[1024] = { reinterpret_cast<void*>(0x90909090) };
 extern Process* psCurrentProcess;
 extern InitializationState keInitState;
 int KeInterruptDisableCount;
@@ -39,6 +40,8 @@ void KiDetectCPU();
  */
 extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
 {
+    KeInterruptDisableCount = 1;
+
 #ifdef KDEBUG
     kpDebugInit();
 #endif
@@ -53,8 +56,6 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
     {
         Panic("Desktop requires at least 16 MB of memory");
     }
-
-    KeInterruptDisableCount = 1;
 
     ArchSpecific::Initialize();
     Memory::InitializePhysical();

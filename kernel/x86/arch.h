@@ -21,6 +21,12 @@ namespace Kernel
         static void Initialize();
 
     private:
+        struct GdtRegister
+        {
+            const unsigned short limit;
+            const unsigned* base;
+        } __attribute__ ((packed));
+
         struct InterruptRequest
         {
             unsigned short low_offset;
@@ -79,10 +85,12 @@ namespace Kernel
 
         static void SetInterruptHandler(int number, ThreadFunction isr, InterruptType type);
 
+        static unsigned m_gdt[12] __attribute__((aligned(8)));
+        static GdtRegister m_gdtr;
         static ThreadFunction m_interruptHandlers[256];
         static InterruptRequest m_idt[256];
-        static unsigned* m_kernelPageDir;
-        static unsigned* m_physicalToVirtualPT;
-        static TSS* m_tss;
+        static unsigned m_kernelPageDir[1024] __attribute__((aligned(0x1000)));
+        static unsigned m_physicalToVirtualPT[1024] __attribute__((aligned(0x1000)));
+        static TSS m_tss;
     };
 }

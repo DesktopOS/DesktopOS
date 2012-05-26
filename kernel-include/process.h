@@ -1,15 +1,11 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Process Management
-* Desktop Core Component
-****************************************/
-
-#ifndef PS_H_131F17E
-#define PS_H_131F17E
-
+*   Process management
+*   Desktop Kernel Core Component
+**********************************************************/
+#pragma once
 #include <const.h>
 #include <deque>
 #include <memory.h>
@@ -267,5 +263,3 @@ namespace Kernel
 	void TerminateThread(unsigned handle);
 	unsigned GetThreadCount();
 }
-
-#endif

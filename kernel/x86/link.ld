@@ -2,8 +2,8 @@ OUTPUT_FORMAT("elf32-i386", "elf32-i386",
 	      "elf32-i386")
 OUTPUT_ARCH(i386)
 ENTRY(start)
-physical_load_addr = 0x00112000;
-virtual_load_addr = 0xC0112000;
+physical_load_addr = 0x00100000;
+virtual_load_addr = 0xC0100000;
 
 SECTIONS
 {

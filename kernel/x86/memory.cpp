@@ -9,8 +9,28 @@
 #include <memory.h>
 using namespace Kernel;
 
-unsigned* ArchSpecific::m_kernelPageDir = reinterpret_cast<unsigned*>(0xC0110000);
-unsigned* ArchSpecific::m_physicalToVirtualPT = reinterpret_cast<unsigned*>(0xC010F000);
+unsigned ArchSpecific::m_gdt[12] = {
+    0,
+    0,
+    0xFFFF,
+    0xCF9A00,
+    0xFFFF,
+    0xCF9200,
+    0xFFFF,
+    0xCFFA00,
+    0xFFFF,
+    0xCFF200,
+    0x68,
+    0xC0808900
+};
+
+ArchSpecific::GdtRegister ArchSpecific::m_gdtr = {
+    0xFFFF,
+    ArchSpecific::m_gdt
+};
+
+unsigned ArchSpecific::m_kernelPageDir[1024] = { 0x90909090 };
+unsigned ArchSpecific::m_physicalToVirtualPT[1024] = {};
 
 
 void* ArchSpecific::GetBaseKernelAddressSpace()
@@ -25,25 +45,21 @@ void* ArchSpecific::GetBaseKernelAddressSpace()
 ///
 void ArchSpecific::Initialize()
 {
-    m_tss->ss0 = 0x10;
+    m_tss.ss0 = 0x10;
     Memory::m_lowPhysicalAddress = reinterpret_cast<void*>(0xc0000600);
 
     //
-    // Clear out the entries for all pages except for the 4 MB page at 0xC0000000,
-    // which is the kernel base, and 0xFFC00000, which is the memory area for
-    // mapped physical pages.
+    // Clear the bottom page entry, which was used during the transition to
+    // paging mode.
     //
-    for (int i = 0; i < 1024; i++)
-    {
-        if (i != 768)
-        {
-            m_kernelPageDir[i] = 0;
-        }
+    m_kernelPageDir[0] = 0;
 
-        m_physicalToVirtualPT[i] = 0;
-    }
-
-    m_kernelPageDir[1023] = reinterpret_cast<unsigned>(m_physicalToVirtualPT) - 0xC0000000;
+    //
+    // The top page maps a page table that in turn is used for temporarily
+    // mapping arbitrary physical pages.
+    //
+    m_kernelPageDir[1023] = reinterpret_cast<unsigned>(reinterpret_cast<char*>(
+                            &m_physicalToVirtualPT) - 0xC0000000);
     m_kernelPageDir[1023] |= PdeFlags::Present | PdeFlags::ReadWrite |
                              PdeFlags::Global | PdeFlags::Full;
 

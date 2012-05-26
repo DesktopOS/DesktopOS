@@ -9,7 +9,7 @@
 #include <process.h>
 using namespace Kernel;
 
-auto ArchSpecific::m_tss = reinterpret_cast<ArchSpecific::TSS*>(0xC0111000);
+ArchSpecific::TSS ArchSpecific::m_tss = {};
 
 ///
 /// \brief Initialize the kernel stack for the current thread.

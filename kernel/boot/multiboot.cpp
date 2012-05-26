@@ -13,28 +13,7 @@
 using namespace Kernel;
 
 
-struct MultibootHeader
-{
-    multiboot_uint32_t magic;
-    multiboot_uint32_t architecture;
-    multiboot_uint32_t header_size;
-    multiboot_uint32_t checksum;
-    
-    multiboot_uint16_t information_request_type;
-    multiboot_uint16_t information_request_flags;
-    multiboot_uint32_t information_request_size;
-    multiboot_uint32_t information_request_module;
-    multiboot_uint32_t information_request_meminfo;
-    multiboot_uint32_t information_request_bootdev;
-    multiboot_uint32_t information_request_memory;
-    multiboot_uint32_t information_request_elf;
-
-    multiboot_uint16_t end_type;
-    multiboot_uint16_t end_flags;
-    multiboot_uint32_t end_size;
-};
-
-MultibootHeader multibootHeader __attribute__((section(".multiboot"), aligned(MULTIBOOT_HEADER_ALIGN))) =
+Boot::MultibootHeader Boot::m_multibootHeader =
 {
     // Header
     MULTIBOOT2_HEADER_MAGIC,
@@ -59,8 +38,17 @@ MultibootHeader multibootHeader __attribute__((section(".multiboot"), aligned(MU
 };
 
 
+///
+/// \brief Parse Multiboot2 structures.
+///
+/// Set up memory information, kernel ELF information, and module information
+/// based on the tag structures passed in by the Multiboot2 loader.
+///
+/// \param tag  : Beginning of Multiboot2 tag structures.
+///
 void Boot::ParseMultibootInfo(multiboot_tag* tag)
 {
+    // The first tag-sized structure is simply a header, which we can skip.
     for (tag = tag + 1;
          tag->type != MULTIBOOT_TAG_TYPE_END;
          tag = reinterpret_cast<multiboot_tag*>(reinterpret_cast<char*>(tag) + ((tag->size + 7) & ~7)))
@@ -79,12 +67,21 @@ void Boot::ParseMultibootInfo(multiboot_tag* tag)
         case MULTIBOOT_TAG_TYPE_ELF_SECTIONS:
             {
                 auto sections = reinterpret_cast<multiboot_tag_elf_sections*>(tag);
+
+                // Iterate through all sections to find .strtab and .symtab.
                 for (multiboot_uint32_t i = 0; i < sections->num; i++)
                 {
                     auto section = reinterpret_cast<ElfSection*>(sections->sections + sections->entsize * i);
                     DbgPrintf("Section %u: addr=%x, offset=%x, flags=%x, info=%x, type=%x", i, section->addr, section->offset, section->flags, section->info, section->type);
+
                     if (section->type == ElfSection::Type::SHT_SYMTAB)
                     {
+                        //
+                        // .symtab is the only section of type SHT_SYMTAB in the kernel.
+                        //
+                        // This section offset is given as a physical address offset instead of
+                        // virtual, so convert it to a virtual address.
+                        //
                         Loader::m_kernelSymtab = reinterpret_cast<ElfSymbol*>(
                             reinterpret_cast<char*>(ArchSpecific::GetBaseKernelAddressSpace()) +
                             section->offset);
@@ -93,10 +90,27 @@ void Boot::ParseMultibootInfo(multiboot_tag* tag)
                     }
                     else if ((section->type == ElfSection::Type::SHT_STRTAB) && (i != sections->shndx))
                     {
+                        //
+                        // There are two sections of type SHT_STRTAB: .shstrtab and .strtab.
+                        // .shstrtab contains section names, which we are not interested in. shndx
+                        // contains the index of this section, so by elimination we know that the
+                        // SHT_STRTAB section with an index other than shndx is .strtab.
+                        //
+                        // This section offset is given as a physical address offset instead of
+                        // virtual, so convert it to a virtual address.
+                        //
                         Loader::m_kernelStrtab = reinterpret_cast<char*>(
                             ArchSpecific::GetBaseKernelAddressSpace()) + section->offset;
                     }
                 }
+                break;
+            }
+
+        case MULTIBOOT_TAG_TYPE_MODULE:
+            {
+                auto module = reinterpret_cast<multiboot_tag_module*>(tag);
+
+                DbgPrintf("Module: mod_start=%x, mod_end=%x", module->mod_start, module->mod_end);
                 break;
             }
         }

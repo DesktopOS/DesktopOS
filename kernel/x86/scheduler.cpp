@@ -42,7 +42,7 @@ void Scheduler::SwitchProcess()
 ///
 void Scheduler::SwitchThread()
 {
-    ArchSpecific::m_tss->esp0 = reinterpret_cast<unsigned>(ProcessManager::CurrentThread->m_kernelStackPointer);
+    ArchSpecific::m_tss.esp0 = reinterpret_cast<unsigned>(ProcessManager::CurrentThread->m_kernelStackPointer);
 }
 
 ///
