@@ -14,8 +14,11 @@ namespace Kernel
     {
     public:
         static void ParseMultibootInfo(multiboot_tag* tag);
+        static void SystemInit();
 
     private:
+        static void LoadBootDrivers();
+
         struct MultibootHeader
         {
             multiboot_uint32_t magic;
@@ -41,5 +44,7 @@ namespace Kernel
 
         static MultibootHeader m_multibootHeader
             __attribute__((section(".multiboot"), aligned(MULTIBOOT_HEADER_ALIGN)));
+
+        static multiboot_tag* m_multibootInfo;
     };
 }

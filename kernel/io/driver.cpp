@@ -1,12 +1,10 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Device driver manager
-* Desktop Core Component
-****************************************/
-
+*   Driver manager
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <debug.h>
 #include <exceptions.h>
 #include <io.h>
@@ -19,86 +17,96 @@
 #include <elf.h>
 using namespace Kernel;
 
+
 extern bool keUsermode;
 extern Process* psSystemProcess;
 
-Driver* Kernel::CreateDriver(const std::string& name, int flags, void* address, unsigned size)
+DriverRAII Kernel::CreateDriver(const std::string& path, int flags, void* address)
 {
-	return new Driver(name, flags, address, size);
+    if (path.empty())
+    {
+        throw InvalidParameterException();
+    }
+
+    Driver* newDriver = new Driver(path, flags, address);
+    std::string fullPath("/System/Drivers/");
+    fullPath.append(FilenameFromPath(path));
+
+    {
+        Lock lock(ObjectManager::GlobalLock);
+        bool alreadyExists, isDirectory;
+        auto token = ObjectManager::ValidatePath(fullPath, &alreadyExists, &isDirectory);
+        if (alreadyExists || !isDirectory)
+        {
+            throw AlreadyExistsException();
+        }
+
+        ObjectManager::Add(fullPath, newDriver, token);
+        return MAKE_DRIVER_RAII(newDriver);
+    }
 }
 
-Driver::Driver(const std::string& path, int flags, void* address, unsigned size)
-    : Object(flags), control(nullptr), mount(nullptr), read(nullptr),
-      query(nullptr), write(nullptr)
+Driver::Driver(const std::string& path, int flags, void* address)
+    : Object(CreateFlags::NotPersistent), m_control(nullptr), m_mount(nullptr), m_read(nullptr),
+      m_query(nullptr), m_write(nullptr)
 {
-	char*		image;
-	std::string	driverName;
+    char* image;
 
-	if (address)
-	{
-		image = reinterpret_cast<char*>(address);
-	}
-	else
-	{
-		ObjectRAII file = Open(path);
-		image = new char[file->GetSize()];
-		file->Read(image, file->GetSize());
-	}
+    if (address)
+    {
+        image = reinterpret_cast<char*>(address);
+    }
+    else
+    {
+        ObjectRAII file = Open(path);
+        image = new char[file->GetSize()];
+        file->Read(image, file->GetSize());
+    }
 
-	driverName = FilenameFromPath(path);
+    std::string driverName = FilenameFromPath(path);
 
+    ElfInfo elfInfo;
+    elfInfo.name = driverName;
+    elfInfo.image = image;
+    elfInfo.type = ElfInfo::Type::Driver;
 
-	/*CopyString(this->name, "/System/Drivers/", 1024);
-	ConcatenateString(this->name, driverName.c_str(), 1024);
+    Loader::ParseElf(&elfInfo);
 
-	Status create = Create();
-	if (create != STATUS_OK)
-	{
-		SetError(create);
-		delete this;
-		return;
-	}
+    InitFunction initFunction = nullptr;
+    InitializeDriverFunction initializeDriverFunction = nullptr;
+    for (char* i = elfInfo.symbol; i < elfInfo.string; i += 16)
+    {
+        ElfSymbol* sym = (ElfSymbol*)i;
+        if (sym->info >> 4 == 1)
+        {
+            if (CompareString("_init", elfInfo.string + sym->name))
+            {
+                initFunction = reinterpret_cast<InitFunction>(elfInfo.base + sym->value);
+            }
+            else if (CompareString("InitializeDriver", elfInfo.string + sym->name))
+            {
+                initializeDriverFunction = reinterpret_cast<InitializeDriverFunction>(elfInfo.base + sym->value);
+            }
+            if (CompareString("AddDevice", elfInfo.string + sym->name))
+                m_addDevice = (void*(*)(Device*))(elfInfo.base + sym->value);
+            if (CompareString("Control", elfInfo.string + sym->name))
+                m_control = (int(*)(void*, int, int, int, int, int, int))(elfInfo.base + sym->value);
+            if (CompareString("Mount", elfInfo.string + sym->name))
+                m_mount = (Status(*)(void*, void*, const char*))(elfInfo.base + sym->value);
+            if (CompareString("Query", elfInfo.string + sym->name))
+                m_query = (fileoffset(*)(void*, void*, QueryType, void*, fileoffset, fileoffset))(elfInfo.base + sym->value);
+            if (CompareString("Read", elfInfo.string + sym->name))
+                m_read = (fileoffset(*)(IoRequest*, char*, fileoffset,  fileoffset))(elfInfo.base + sym->value);
+            if (CompareString("Write", elfInfo.string + sym->name))
+                m_write = (fileoffset(*)(IoRequest*, const char*, fileoffset, fileoffset))(elfInfo.base + sym->value);
+        }
+    }
 
-	ElfInfo ei;
-	ei.name = this->name;
-	ei.image = image;
-	ei.type = ElfInfo::DRIVER;
-	psSystemProcess->library.push_back(ei);
-	ElfInfo* elfInfo = &psSystemProcess->library.back();
+    if (!initFunction || !initializeDriverFunction)
+    {
+        throw UnresolvedSymbolException();
+    }
 
-	ParseElf(elfInfo, LOADER_IMMEDIATE_RESOLVE);
-
-	unsigned base = elfInfo->base;
-	for (char* i=elfInfo->symbol; i<elfInfo->string; i += 16)
-	{
-		ElfSymbol* sym = (ElfSymbol*)i;
-		if (sym->info >> 4 == 1)
-		{
-			if (CompareString("_init", elfInfo->string + sym->name))
-			{
-				void (*_init)() = (void(*)())(base + sym->value);
-				_init();
-			}
-			if (CompareString("InitializeDriver", elfInfo->string + sym->name))
-			{
-				Status (*init)(Driver*) = (Status(*)(Driver*))(base + sym->value);
-				Status ret = init(this);
-				if (ret != STATUS_OK)
-				{
-					SetError(ret);
-					return;
-				}
-			}
-			if (CompareString("Control", elfInfo->string + sym->name))
-				control = (int(*)(void*, int, int, int, int, int, int))(base + sym->value);
-			if (CompareString("Mount", elfInfo->string + sym->name))
-				mount = (Status(*)(void*, void*, const char*))(base + sym->value);
-			if (CompareString("Query", elfInfo->string + sym->name))
-				query = (fileoffset(*)(void*, void*, QueryType, void*, fileoffset, fileoffset))(base + sym->value);
-			if (CompareString("Read", elfInfo->string + sym->name))
-				read = (fileoffset(*)(void*, char*, fileoffset,  fileoffset))(base + sym->value);
-			if (CompareString("Write", elfInfo->string + sym->name))
-				write = (fileoffset(*)(void*, const char*, fileoffset, fileoffset))(base + sym->value);
-		}
-	}*/
+    initFunction();
+    initializeDriverFunction(this);
 }

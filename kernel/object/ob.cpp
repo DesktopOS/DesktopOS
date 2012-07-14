@@ -30,8 +30,8 @@ Status Kernel::ObMount(Object* image, const char* directory, const char* filesys
         return STATUS_NOT_FOUND;
     if (!dynamic_cast<Driver*>(fs))
         return NOT_A_FILESYSTEM;
-    if (fs->mount)
-        return fs->mount(fs, image, directory);
+    /*if (fs->mount)
+        return fs->mount(fs, image, directory);*/
     else
         return NOT_A_FILESYSTEM;
 }

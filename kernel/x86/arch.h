@@ -14,6 +14,7 @@ namespace Kernel
     {
         friend class Interrupts;
         friend class Memory;
+        friend class Process;
         friend class Scheduler;
 
     public:
@@ -51,12 +52,12 @@ namespace Kernel
 
         enum PdeFlags
         {
-            Present = 1,
-            ReadWrite = 2,
-            UserMode = 4,
-            Large = 128,
-            Global = 256,
-            Full = 512
+            Present = 0x1,
+            ReadWrite = 0x2,
+            UserMode = 0x4,
+            Large = 0x80,
+            Global = 0x100,
+            Full = 0x200
         };
 
         struct TSS
@@ -83,7 +84,15 @@ namespace Kernel
             unsigned short trace, bitmap;
         };
 
+        static void InvalidateTLBPage(void* address);
+        static void InvalidateTLBUser();
         static void SetInterruptHandler(int number, ThreadFunction isr, InterruptType type);
+
+        static unsigned SmallKernelPageAllocationHelper(unsigned base,
+                                                        unsigned size,
+                                                        bool doAllocation,
+                                                        int permissions,
+                                                        int flags);
 
         static unsigned m_gdt[12] __attribute__((aligned(8)));
         static GdtRegister m_gdtr;

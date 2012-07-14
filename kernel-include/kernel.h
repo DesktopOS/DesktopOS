@@ -8,7 +8,7 @@
 #pragma once
 #include <runtime.h>
 
-#define DriverExport extern "C"
+#define KernelExport    __attribute__((visibility("default")))
 
 namespace Kernel
 {
@@ -118,7 +118,6 @@ namespace Kernel
     unsigned GetUptime();
     unsigned GetVersion(Version* version);
     void IdleLoop();
-    void SystemInit();
     void TerminateHandler();
 
     /**

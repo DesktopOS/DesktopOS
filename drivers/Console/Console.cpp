@@ -1,263 +1,246 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Console driver
-* Desktop Core Driver
-****************************************/
-
+*   Console driver
+*   Desktop Core Driver
+**********************************************************/
 #include <debug.h>
+#include <driver.h>
 #include <exceptions.h>
-#include <kernel.h>
 #include <io.h>
-#include <process.h>
-#include <typeinfo>
+#include "Console.h"
+using namespace Drivers;
 using namespace Kernel;
 
-void SetCursorPosition(unsigned short x, unsigned short y);
-void WriteChar(char chr);
-void ClearScreen();
-Status SetBackgroundColor(Color backColor);
-Status SetColor(Color color);
-Status WriteAtPosition(char* text, int x, int y);
-Status HandleControlCharacters(bool handle);
+//--- Driver support ---//
+#define DriverDefaultClass  Console
+DriverDefaultAddDevice;
+DriverDefaultControl;
+DriverDefaultRead;
+DriverDefaultWrite;
+//----------------------//
 
-typedef struct
+
+Console::Console()
+    : m_defaultBackColor(static_cast<Color>(static_cast<unsigned>(Color::Black) << 4)),
+    m_defaultColor(Color::White), m_frameBuffer(reinterpret_cast<unsigned short*>(0xc00b8000)),
+    m_handleControl(true), m_x(0), m_y(0)
 {
-	int x, y;
-	unsigned short* frameBuffer;
-	Color defaultColor, defaultBackColor;
-	bool handleControl;
-} ConsoleInfo;
-
-Driver* driver;
-ConsoleInfo* info;
-
-DriverExport Status InitializeDriver(Driver* drv)
-{
-	driver = drv;
-	Device* console = new Device("/System/Devices/Console", driver);
-	if (!console)
-		return GetError();
-	console->extra = new ConsoleInfo;
-	info = (ConsoleInfo*)(console->extra);
-	info->x = 0;
-	info->y = 0;
-	info->handleControl = true;
-	info->frameBuffer = (unsigned short*)0xC00B8000;
-	info->defaultColor = White;
-	info->defaultBackColor = (Color)(Black << 4);
-	console->size = 2000;
-	DbgPrintf("Console created");
-	console->SetAttribute("$NotSeekable", (void*)true, BOOLEAN);
-	DbgPrintf("Console attribute set");
-	ClearScreen();
-	return STATUS_OK;
+    ClearScreen();
 }
 
-DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+void Drivers::InitializeDriver(Driver* driver)
 {
-	if (!ioreq || !buffer || length <= 0 || start < 0)
-		throw InvalidParameterException();
-
-	IoReadNextDevice(ioreq, buffer, length, start);
-
-	if (start >= 2000) {
-		buffer[0] = 0;
-		return 0;
-	}
-
-	if ((start + length) >= 2000) {
-		length = 2000 - start;
-	}
-
-	unsigned short* ptr = info->frameBuffer;
-	for (fileoffset i = start; i < length; i++)
-		buffer[i] = ptr[i] & 0xFF;
-	return length;
+    Device::Create("/System/Devices/Console", driver);
 }
 
-void SetCursorPosition(unsigned short x, unsigned short y)
+fileoffset Console::Read(IoRequest* request, char* buffer, fileoffset length, fileoffset start)
 {
-	unsigned short pos = y * 80 + x;
+    IoReadNextDevice(request, buffer, length, start);
 
-	IoWritePort(0x03D4, 0xF);
-	IoWritePort(0x03D5, (unsigned char)(pos & 0xFF));
-	IoWritePort(0x03D4, 0xE);
-	IoWritePort(0x03D5, (unsigned char)(pos>>8 & 0xFF));
+    if (start >= 2000)
+    {
+        buffer[0] = 0;
+        return 0;
+    }
+
+    if ((start + length) >= 2000)
+    {
+        length = 2000 - start;
+    }
+
+    for (fileoffset i = start; i < length; i++)
+    {
+        buffer[i] = m_frameBuffer[i] & 0xFF;
+    }
+
+    return length;
 }
 
-void WriteChar(char chr)
+void Console::SetCursorPosition(unsigned short x, unsigned short y)
 {
-	unsigned short* pChar;
+    unsigned short pos = y * 80 + x;
 
-	pChar = info->frameBuffer + (info->y * 80 + info->x);
-	if (info->handleControl)
-	{
-		switch (chr)
-		{
-			case '\n':
-				info->x = 0;
-				info->y++;
-				break;
-			case '\r':
-				info->x = 0;
-				break;
-			case 8:
-				if (info->x == 0)
-				{
-					if (info->y > 0)
-					{
-						info->y--;
-						info->x = 79;
-						*(pChar-1) = ((unsigned char)' ' | info->defaultColor | info->defaultBackColor);
-					}
-				}
-				else
-				{
-					info->x--;
-					*(pChar-1) = ((unsigned char)' ' | info->defaultColor | info->defaultBackColor);
-				}
-				break;
-			default:
-				info->x++;
-				*pChar = ((unsigned char)chr | info->defaultColor | info->defaultBackColor);
-		}
-	}
-	else
-	{
-		info->x++;
-		*pChar = ((unsigned char)chr | info->defaultColor | info->defaultBackColor);
-	}
-
-	if (info->x > 79)
-	{
-		info->x = 0;
-		info->y++;
-	}
-	if (info->y > 24)
-	{
-		info->y = 24;
-		for (int i=0; i<1920; i++)
-			info->frameBuffer[i] = info->frameBuffer[i+80];
-		for (int i=1920; i<2000; i++)
-			info->frameBuffer[i] = ' ';
-	}
-	SetCursorPosition(info->x, info->y);
+    IoWritePort(0x03D4, 0xF);
+    IoWritePort(0x03D5, (unsigned char)(pos & 0xFF));
+    IoWritePort(0x03D4, 0xE);
+    IoWritePort(0x03D5, (unsigned char)(pos >> 8 & 0xFF));
 }
 
-void ClearScreen()
+void Console::WriteChar(char chr)
 {
-	SetBackgroundColor(Black);
-	SetColor(White);
-	unsigned short filler = (info->defaultBackColor | (unsigned short)' ');
-	for (int i = 0; i < 2000; i++)
-		info->frameBuffer[i] = filler;
-	info->x = 0;
-	info->y = 0;
-	SetCursorPosition(0, 0);
+    unsigned short* pChar;
+
+    pChar = m_frameBuffer + (m_y * 80 + m_x);
+    if (m_handleControl)
+    {
+        switch (chr)
+        {
+            case '\n':
+                m_x = 0;
+                m_y++;
+                break;
+            case '\r':
+                m_x = 0;
+                break;
+            case 8:
+                if (m_x == 0)
+                {
+                    if (m_y > 0)
+                    {
+                        m_y--;
+                        m_x = 79;
+                        *(pChar-1) = ((unsigned char)' ' | static_cast<unsigned>(m_defaultColor) | static_cast<unsigned>(m_defaultBackColor));
+                    }
+                }
+                else
+                {
+                    m_x--;
+                    *(pChar-1) = ((unsigned char)' ' | static_cast<unsigned>(m_defaultColor) | static_cast<unsigned>(m_defaultBackColor));
+                }
+                break;
+            default:
+                m_x++;
+                *pChar = ((unsigned char)chr | static_cast<unsigned>(m_defaultColor) | static_cast<unsigned>(m_defaultBackColor));
+        }
+    }
+    else
+    {
+        m_x++;
+        *pChar = ((unsigned char)chr | static_cast<unsigned>(m_defaultColor) | static_cast<unsigned>(m_defaultBackColor));
+    }
+
+    if (m_x > 79)
+    {
+        m_x = 0;
+        m_y++;
+    }
+    if (m_y > 24)
+    {
+        m_y = 24;
+        for (int i=0; i<1920; i++)
+            m_frameBuffer[i] = m_frameBuffer[i+80];
+        for (int i=1920; i<2000; i++)
+            m_frameBuffer[i] = ' ';
+    }
+    SetCursorPosition(m_x, m_y);
 }
 
-Status SetBackgroundColor(Color backColor)
+void Console::ClearScreen()
 {
-	info->defaultBackColor = (Color)(backColor << 4);
-	return STATUS_OK;
+    SetBackgroundColor(Color::Black);
+    SetColor(Color::White);
+    unsigned short filler = (static_cast<unsigned>(m_defaultBackColor) | (unsigned short)' ');
+    for (int i = 0; i < 2000; i++)
+        m_frameBuffer[i] = filler;
+    m_x = 0;
+    m_y = 0;
+    SetCursorPosition(0, 0);
 }
 
-Status SetColor(Color color)
+void Console::SetBackgroundColor(Color backColor)
 {
-	info->defaultColor = color;
-	return STATUS_OK;
+    m_defaultBackColor = (Color)(static_cast<unsigned>(backColor) << 4);
 }
 
-DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+void Console::SetColor(Color color)
 {
-	if (!ioreq || !buffer || length < -1) {
-		throw InvalidParameterException();
-	}
+    m_defaultColor = color;
+}
 
-	bool checkNull = false;
-	if (length == -1) {
-		checkNull = true;
-		length = LONG_LONG_MAX;
-	}
+DriverExport fileoffset Console::Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+{
+    if (!ioreq || !buffer || length < -1) {
+        throw InvalidParameterException();
+    }
 
-	fileoffset i;
-	for (i = 0; i < length; i++)
-	{
-		if (!checkNull || buffer[i]) {
-			WriteChar(buffer[i]);
-		} else {
-			goto WriteNext;
-		}
-	}
+    bool checkNull = false;
+    if (length == -1) {
+        checkNull = true;
+        length = LONG_LONG_MAX;
+    }
+
+    fileoffset i;
+    for (i = 0; i < length; i++)
+    {
+        if (!checkNull || buffer[i]) {
+            WriteChar(buffer[i]);
+        } else {
+            goto WriteNext;
+        }
+    }
 
 WriteNext:
-	IoWriteNextDevice(ioreq, buffer, length, start);
-	return length;
+    IoWriteNextDevice(ioreq, buffer, length, start);
+    return length;
 }
 
-Status WriteAtPosition(char* text, int x, int y)
+void Console::WriteAtPosition(char* text, int x, int y)
 {
-	unsigned short* pChar = info->frameBuffer + (y * 80 + x);
-	for (int i = 0; ; i++)
-	{
-		if (text[i])
-		{
-			switch (text[i])
-			{
-				case '\n':
-					x = 0;
-					y++;
-					break;
-				case '\r':
-					x = 0;
-					break;
-				default:
-					x++;
-					*pChar = ((unsigned char)text[i] | info->defaultColor | info->defaultBackColor);
-			}
-			if (x > 79)
-			{
-				x = 0;
-				y++;
-			}
-			if (y > 24)
-				return STATUS_OK;
-			pChar = info->frameBuffer + (y * 80 + x);
-		}
-		else
-			return STATUS_OK;
-	}
+    unsigned short* pChar = m_frameBuffer + (y * 80 + x);
+    for (int i = 0; ; i++)
+    {
+        if (text[i])
+        {
+            switch (text[i])
+            {
+                case '\n':
+                    x = 0;
+                    y++;
+                    break;
+                case '\r':
+                    x = 0;
+                    break;
+                default:
+                    x++;
+                    *pChar = ((unsigned char)text[i] | static_cast<unsigned>(m_defaultColor) | static_cast<unsigned>(m_defaultBackColor));
+            }
+            if (x > 79)
+            {
+                x = 0;
+                y++;
+            }
+            if (y > 24)
+                return;
+            pChar = m_frameBuffer + (y * 80 + x);
+        }
+        else
+            return;
+    }
 }
 
-Status HandleControlCharacters(bool handle)
+void Console::HandleControlCharacters(bool handle)
 {
-	info->handleControl = handle;
-	return STATUS_OK;
+    m_handleControl = handle;
 }
 
-DriverExport int Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
+DriverExport int Console::Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
-	IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
-	switch (code)
-	{
-	case CONSOLE_SET_COLOR:
-		return SetColor((Color)param1);
-	case CONSOLE_SET_BACKGROUND_COLOR:
-		return SetBackgroundColor((Color)param1);
-	case CONSOLE_WRITE_AT_POSITION:
-		return WriteAtPosition((char*)param1, (int)param2, (int)param3);
-	case CONSOLE_CLEAR_SCREEN:
-		ClearScreen();
-		return STATUS_OK;
-	case CONSOLE_WRITE_CHARACTER:
-		WriteChar(param1);
-		return STATUS_OK;
-	case CONSOLE_HANDLE_CONTROL_CHARACTERS:
-		return HandleControlCharacters(param1);
-	default:
-		return STATUS_NOT_IMPLEMENTED;
-	}
+    IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
+    switch (code)
+    {
+    case CONSOLE_SET_COLOR:
+        SetColor((Color)param1);
+        break;
+    case CONSOLE_SET_BACKGROUND_COLOR:
+        SetBackgroundColor((Color)param1);
+        break;
+    case CONSOLE_WRITE_AT_POSITION:
+        WriteAtPosition((char*)param1, (int)param2, (int)param3);
+        break;
+    case CONSOLE_CLEAR_SCREEN:
+        ClearScreen();
+        break;
+    case CONSOLE_WRITE_CHARACTER:
+        WriteChar(param1);
+        break;
+    case CONSOLE_HANDLE_CONTROL_CHARACTERS:
+        HandleControlCharacters(param1);
+        break;
+    default:
+        throw NotImplementedException();
+    }
+
+    return 0;
 }

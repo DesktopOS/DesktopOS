@@ -5,7 +5,6 @@
 *   Process object
 *   Desktop Kernel Core Component
 **********************************************************/
-#include <malloc.h>
 #include <process.h>
 using namespace Kernel;
 
@@ -13,7 +12,6 @@ Lock::Token ProcessManager::GlobalLock;
 Process* ProcessManager::CurrentProcess = nullptr;
 handle ProcessManager::NextProcessId = 0;
 handle ProcessManager::NextThreadId = 0;
-unsigned* ProcessManager::SystemPageDir = reinterpret_cast<unsigned*>(0xC0110000);
 Process* ProcessManager::SystemProcess = nullptr;
 
 
@@ -35,30 +33,19 @@ Process::Process(const std::string& path, int flags, std::vector<std::string>& a
         m_id = ProcessManager::NextProcessId++;
     }
 
-    /// \todo Split into arch-specific.
+    InitializePageDirectory();
+    m_physicalPageDir = reinterpret_cast<unsigned*>(Memory::VirtualToPhysical(m_virtualPageDir));
+
     if (m_id)
     {
-        m_virtualPageDir = reinterpret_cast<unsigned*>(memalign(0x1000, 0x1000));
-        for (int i = 0; i < 768; i++)
-        {
-			m_virtualPageDir[i] = 0;
-        }
-        for (int i = 768; i < 1024; i++)
-        {
-            m_virtualPageDir[i] = ProcessManager::SystemPageDir[i];
-        }
-
         Load(path);
     }
     else
     {
-        m_virtualPageDir = reinterpret_cast<unsigned*>(ProcessManager::SystemPageDir);
         ProcessManager::CurrentProcess = this;
         ProcessManager::SystemProcess = this;
         Reference();
     }
-
-    m_physicalPageDir = reinterpret_cast<unsigned*>(VirtualToPhysical(m_virtualPageDir));
 }
 
 ///

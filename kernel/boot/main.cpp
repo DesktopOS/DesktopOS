@@ -15,7 +15,6 @@
 #include <memory.h>
 #include <process.h>
 using namespace Kernel;
-using namespace Kernel::Private;
 
 void* Boot::m_initialStack[1024] = { reinterpret_cast<void*>(0x90909090) };
 extern Process* psCurrentProcess;
@@ -74,8 +73,6 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
     CreateObject("/System/Devices", CreateFlags::Directory, CreateObjectMode::CreateOnly);
     CreateObject("/System/Devices/Layered", CreateFlags::Directory, CreateObjectMode::CreateOnly);
 
-    keInitState = PHASE_2_OBJECT;
-
     // Set the timer to fire once every 10 ms. This will be used for timers, as
     // well as for multitasking.
     IoWritePort(0x43, 0x36);
@@ -91,7 +88,7 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
     Scheduler::Initialize();
     CreateProcess("");
     CreateThread(Scheduler::IdleThread)->SetPriority(Thread::Priority::Idle);
-    CreateThread(SystemInit);
+    CreateThread(Boot::SystemInit);
 
     EnableInterrupts();
 

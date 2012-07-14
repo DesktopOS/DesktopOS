@@ -18,9 +18,9 @@ Status Kernel::SysCreateDriver(const char* name, int flags, unsigned* handle)
 {
 	try
 	{
-		File* h = new File(CreateDriver(name, flags));
+		/*File* h = new File(CreateDriver(name, flags));
 		//GetCurrentProcess()->handles[h->GetHandle()] = h;
-		*handle = h->GetHandle();
+		*handle = h->GetHandle();*/
 		return STATUS_OK;
 	}
 	SYSCALL_CATCH

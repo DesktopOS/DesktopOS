@@ -1,12 +1,10 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* System initialization thread
-* Desktop Core Component
-****************************************/
-
+*   System initialization thread
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <boot.h>
 #include <debug.h>
 #include <exception>
@@ -16,21 +14,14 @@
 #include <runtime.h>
 using namespace Kernel;
 
-extern unsigned char* psKernel;
-extern unsigned char* psKernelSymtab;
-extern char* psKernelStrtab;
-extern unsigned psKernelSize;
-InitializationState keInitState;
 unsigned keUptime;
 
-void Kernel::SystemInit()
+void Boot::SystemInit()
 {
-    /*
-    for (unsigned i=1; i<keMultiboot->mods_count; i++, mod++)
-        CreateDriver(mod->name + 0xc0000000, 0,(void*)(mod->start + 0xc0000000), mod->end - mod->start);
+    DbgPrintf("SystemInit thread started");
+    // Load and initialize the drivers listed in the Multiboot structure.
+    LoadBootDrivers();
 
-    keInitState = PHASE_5_DRIVERS;
-    */
     ObjectRAII console = Open("/System/Devices/Console");
     console->Write("Desktop Operating System\n");
     console->Write("Copyright (C) 2003-2012 Andrew Harper\n");

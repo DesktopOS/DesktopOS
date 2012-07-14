@@ -24,27 +24,18 @@ namespace Kernel
 {
 	class Mapping;
 
-	enum ExecutableType
-	{
-		LIBRARY = 0,
-		PROGRAM = 1
-	};
-
     class Loader
     {
         friend class Boot;
+
+    public:
+        static void ParseElf(ElfInfo* elfInfo);
 
     private:
         static char* m_kernelStrtab;
         static ElfSymbol* m_kernelSymtab;
         static size_t m_kernelSymtabSize;
     };
-
-	enum LoaderFlags
-	{
-		LOADER_DELAYED_RESOLVE = 1,
-		LOADER_IMMEDIATE_RESOLVE = 2
-	};
 
 	enum ThreadPriority
 	{
@@ -106,6 +97,7 @@ namespace Kernel
 
     private:
         void Load(const std::string& path);
+        void InitializePageDirectory();
 
         std::vector<std::string> m_args;
         Counters m_counters;
@@ -180,7 +172,6 @@ namespace Kernel
         static Lock::Token GlobalLock;
         static handle NextProcessId;
         static handle NextThreadId;
-        static unsigned* SystemPageDir;
         static Process* SystemProcess;
     };
 

@@ -5,6 +5,7 @@
 *   Memory architecture-specific support (x86)
 *   Desktop Kernel Core Component
 **********************************************************/
+#include <algorithm>
 #include <arch.h>
 #include <memory.h>
 using namespace Kernel;
@@ -66,6 +67,145 @@ void ArchSpecific::Initialize()
     // Flush the TLB.
     __asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");
 }
+
+void ArchSpecific::InvalidateTLBPage(void* address)
+{
+    //__asm__ __volatile__ ("invlpg (%%eax)" : : "a" (address));
+    __asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");
+}
+
+void ArchSpecific::InvalidateTLBUser()
+{
+    __asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
+}
+
+unsigned ArchSpecific::SmallKernelPageAllocationHelper(unsigned base, unsigned size, bool doAllocation, int permissions, int flags)
+{
+    unsigned firstPDE = base / 0x400000;
+    unsigned lastPDE = (base + size - 1) / 0x400000;
+    lastPDE = std::min<int>(lastPDE, 1022);
+
+    // Do some initial shallow checking to see if we find a full PDE.
+    if (!doAllocation)
+    {
+        for (unsigned i = firstPDE; i <= lastPDE; i++)
+        {
+            if (m_kernelPageDir[i] & PdeFlags::Full)
+            {
+                return (i + 1) * 0x400000;
+            }
+        }
+    }
+
+    unsigned* processPageDir = m_kernelPageDir;
+    if (ProcessManager::CurrentProcess && !ProcessManager::CurrentProcess->IsSystem())
+    {
+        processPageDir = ProcessManager::CurrentProcess->GetPageDirectory();
+    }
+
+    for (unsigned i = firstPDE; i <= lastPDE; i++)
+    {
+        // If the entire 4 MB set is free, no need to do further checking on it.
+        if (!doAllocation && !(m_kernelPageDir[i] & PdeFlags::Present))
+        {
+            continue;
+        }
+
+        // Allocate the page table (if needed), and map it.
+        unsigned* pt;
+        if (!(m_kernelPageDir[i] & PdeFlags::Present))
+        {
+            void* physical = Memory::AllocatePhysical(0x1000);
+            pt = static_cast<unsigned*>(Memory::MapPhysical(physical));
+            for (unsigned n = 0; n < 1024; n++)
+            {
+                pt[n] = 0;
+            }
+            processPageDir[i] = m_kernelPageDir[i] = reinterpret_cast<unsigned>(physical);
+            processPageDir[i] = m_kernelPageDir[i] |= PdeFlags::Present | PdeFlags::ReadWrite;
+        }
+        else
+        {
+            pt = static_cast<unsigned*>(Memory::MapPhysical(reinterpret_cast<void*>(m_kernelPageDir[i] & 0xFFFFF000)));
+        }
+
+        //
+        // If this is the first PDE, make sure the base is starting at the
+        // correct place within the page table.
+        //
+        unsigned n = 0;
+        if (i == firstPDE)
+        {
+            n = base % 0x400000 / 0x1000;
+        }
+
+        //
+        // If this is the last PDE, make sure the PTEs are only checked up to
+        // the correct point.
+        //
+        unsigned limit = 1023;
+        if (i == lastPDE)
+        {
+            limit = (base + size - 1) % 0x400000 / 0x1000;
+        }
+
+        // Check each PTE to see whether or not the page is present.
+        for (; n <= limit; n++)
+        {
+            if (doAllocation)
+            {
+                pt[n] = reinterpret_cast<unsigned>(Memory::AllocatePhysical(0x1000));
+                pt[n] |= PdeFlags::Present;
+
+                if ((permissions & Memory::Permissions::Write))
+                {
+                    pt[n] |= PdeFlags::ReadWrite;
+                }
+
+                if (flags & Memory::KernelVirtualFlags::AllowUserMode)
+                {
+                    pt[n] |= PdeFlags::UserMode;
+                }
+
+                if (flags & Memory::KernelVirtualFlags::GlobalCache)
+                {
+                    pt[n] |= PdeFlags::Global;
+                }
+            }
+            else
+            {
+                if (pt[n] & PdeFlags::Present)
+                {
+                    Memory::UnmapPhysical(pt);
+                    return i * 0x400000 + (n + 1) * 0x1000;
+                }
+            }
+        }
+
+        if (doAllocation)
+        {
+            bool full = true;
+            for (int n = 0; n < 1024; n++)
+            {
+                if (!(pt[n] & PdeFlags::Present))
+                {
+                    full = false;
+                    break;
+                }
+            }
+
+            if (full)
+            {
+                processPageDir[i] = m_kernelPageDir[i] |= PdeFlags::Full;
+            }
+        }
+
+        Memory::UnmapPhysical(pt);
+    }
+
+    return 0;
+}
+
 
 void* Memory::AllocateKernelVirtual(size_t size, int permissions, int flags, void* base)
 {
@@ -142,13 +282,21 @@ void* Memory::AllocateKernelVirtual(size_t size, int permissions, int flags, voi
         else
         {
             // Small pages were requested.
-            if (PrvSmallVirtualKernelPageHelper(baseAddress, size, false, permissions, flags))
+            if (ArchSpecific::SmallKernelPageAllocationHelper(baseAddress,
+                                                              size,
+                                                              false,
+                                                              permissions,
+                                                              flags))
             {
                 goto akvmFailed;
             }
 
             // The memory range is available, so allocate it this time.
-            PrvSmallVirtualKernelPageHelper(baseAddress, size, true, permissions, flags);
+            ArchSpecific::SmallKernelPageAllocationHelper(baseAddress,
+                                                          size,
+                                                          true,
+                                                          permissions,
+                                                          flags);
         }
 
         // Success, so return the base address.
@@ -229,12 +377,17 @@ akvmFailed:
     {
         for (unsigned i = 0xC0400000; i <= (0xFFC00000 - size); )
         {
-            unsigned base = PrvSmallVirtualKernelPageHelper(i, size, false, permissions, flags);
+            unsigned base = ArchSpecific::SmallKernelPageAllocationHelper(i,
+                                                                          size,
+                                                                          false,
+                                                                          permissions,
+                                                                          flags);
             if (!base)
             {
-                PrvSmallVirtualKernelPageHelper(i, size, true, permissions, flags);
+                ArchSpecific::SmallKernelPageAllocationHelper(i, size, true, permissions, flags);
                 return reinterpret_cast<void*>(i);
             }
+
             i = base;
         }
     }
@@ -244,4 +397,62 @@ akvmFailed:
     // to service this allocation request.
     //
     throw OutOfMemoryException();
+}
+
+void* Memory::MapPhysical(void* physicalAddress)
+{
+    Lock lock(m_kernelVirtualLock);
+
+    for (int i = 0; i < 1024; i++)
+    {
+        if (!(ArchSpecific::m_physicalToVirtualPT[i] & ArchSpecific::PdeFlags::Present))
+        {
+            ArchSpecific::m_physicalToVirtualPT[i] = reinterpret_cast<unsigned>(physicalAddress);
+            ArchSpecific::m_physicalToVirtualPT[i] |= ArchSpecific::PdeFlags::Present | ArchSpecific::PdeFlags::ReadWrite | ArchSpecific::PdeFlags::Global;
+            void* address = reinterpret_cast<void*>(0xFFC00000 + i * 0x1000);
+            ArchSpecific::InvalidateTLBPage(address);
+            return address;
+        }
+    }
+
+    throw OutOfMemoryException();
+}
+
+void Memory::UnmapPhysical(void* address)
+{
+    Lock lock(m_kernelVirtualLock);
+
+    unsigned intAddress = reinterpret_cast<unsigned>(address);
+    if (intAddress < 0xFFC00000)
+    {
+        throw InvalidParameterException();
+    }
+
+    ArchSpecific::m_physicalToVirtualPT[(intAddress - 0xFFC00000) / 0x1000] = 0;
+    ArchSpecific::InvalidateTLBPage(address);
+}
+
+void* Memory::VirtualToPhysical(void* address)
+{
+    Lock lock(m_kernelVirtualLock);
+
+    auto intAddress = reinterpret_cast<unsigned>(address);
+    if (intAddress >= 0xC0000000)
+    {
+        if ((ArchSpecific::m_kernelPageDir[intAddress / 0x400000] & ArchSpecific::PdeFlags::Present) &&
+            (ArchSpecific::m_kernelPageDir[intAddress / 0x400000] & ArchSpecific::PdeFlags::Large))
+        {
+            return reinterpret_cast<void*>(
+                (ArchSpecific::m_kernelPageDir[intAddress / 0x400000] & 0xFFFFF000) +
+                intAddress % 0x400000);
+        }
+        else
+        {
+            throw NotImplementedException();
+        }
+    }
+    else
+    {
+        throw NotImplementedException();
+    }
 }

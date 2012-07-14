@@ -101,6 +101,6 @@ char* Scheduler::TimerHandler(char* stack)
     }
     else
     {
-        return ProcessManager::CurrentThread->m_kernelStackPointer;
+        return stack;
     }
 }

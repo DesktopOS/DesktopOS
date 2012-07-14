@@ -5,7 +5,7 @@ store_drivers := $(store)/Desktop/Drivers
 store_library := $(store)/Desktop/Libraries
 store_programs := $(store)/Desktop/Utilities
 #standard_flags := -nostdlibinc -mcmodel=kernel -mno-red-zone -march=nocona -mtune=generic -ccc-host-triple x86_64-pc-elf -ffreestanding -O0 -g -fexceptions
-standard_flags := -nostdlibinc -m32 -march=i686 -mtune=generic -ccc-host-triple i386-pc-elf -ffreestanding -O0 -g -fexceptions
+standard_flags := -nostdlibinc -m32 -march=i686 -mtune=generic -ccc-host-triple i386-pc-elf -ffreestanding -O0 -g -fexceptions -fvisibility=hidden
 kernel_include := -I../kernel-include -I../kernel-include/std -I../kernel-include/include_next
 user_include := -I../user-include/stlport -I../user-include -I../user-include/include -I../user-include/include_next
 standard_c := 
@@ -23,7 +23,7 @@ OBJCOPY := objcopy
 
 hd:
 	@make --directory=kernel
-#	@make --directory=drivers -s
+	@make --directory=drivers
 #	@make --directory=library -s
 #	@make --directory=programs -s
 	@sudo vmware-mount /mnt/hgfs/VM/DesktopOS.vmdk 1 /mnt/DesktopHD/ 2>/dev/null

@@ -166,4 +166,5 @@ void Thread::Terminate()
     RemoveFromRunQueue();
     m_status = Status::Terminated;
     Close();
+    Scheduler::Yield();
 }

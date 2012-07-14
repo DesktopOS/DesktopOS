@@ -8,6 +8,7 @@
 #include <arch.h>
 #include <boot.h>
 #include <debug.h>
+#include <io.h>
 #include <memory.h>
 #include <process.h>
 using namespace Kernel;
@@ -37,6 +38,27 @@ Boot::MultibootHeader Boot::m_multibootHeader =
     8                                           // Size
 };
 
+multiboot_tag* Boot::m_multibootInfo = nullptr;
+
+
+///
+void Boot::LoadBootDrivers()
+{
+    // The first tag-sized structure is simply a header, which we can skip.
+    for (multiboot_tag* tag = m_multibootInfo + 1;
+         tag->type != MULTIBOOT_TAG_TYPE_END;
+         tag = reinterpret_cast<multiboot_tag*>(reinterpret_cast<char*>(tag) + ((tag->size + 7) & ~7)))
+    {
+        if (tag->type == MULTIBOOT_TAG_TYPE_MODULE)
+        {
+            auto module = reinterpret_cast<multiboot_tag_module*>(tag);
+
+            CreateDriver(module->cmdline,
+                         0,
+                         reinterpret_cast<void*>(reinterpret_cast<char*>(ArchSpecific::GetBaseKernelAddressSpace()) + module->mod_start));
+        }
+    }
+}
 
 ///
 /// \brief Parse Multiboot2 structures.
@@ -48,6 +70,8 @@ Boot::MultibootHeader Boot::m_multibootHeader =
 ///
 void Boot::ParseMultibootInfo(multiboot_tag* tag)
 {
+    m_multibootInfo = tag;
+
     // The first tag-sized structure is simply a header, which we can skip.
     for (tag = tag + 1;
          tag->type != MULTIBOOT_TAG_TYPE_END;
@@ -72,7 +96,6 @@ void Boot::ParseMultibootInfo(multiboot_tag* tag)
                 for (multiboot_uint32_t i = 0; i < sections->num; i++)
                 {
                     auto section = reinterpret_cast<ElfSection*>(sections->sections + sections->entsize * i);
-                    DbgPrintf("Section %u: addr=%x, offset=%x, flags=%x, info=%x, type=%x", i, section->addr, section->offset, section->flags, section->info, section->type);
 
                     if (section->type == ElfSection::Type::SHT_SYMTAB)
                     {
@@ -84,7 +107,7 @@ void Boot::ParseMultibootInfo(multiboot_tag* tag)
                         //
                         Loader::m_kernelSymtab = reinterpret_cast<ElfSymbol*>(
                             reinterpret_cast<char*>(ArchSpecific::GetBaseKernelAddressSpace()) +
-                            section->offset);
+                            section->addr);
 
                         Loader::m_kernelSymtabSize = section->size;
                     }
@@ -100,17 +123,9 @@ void Boot::ParseMultibootInfo(multiboot_tag* tag)
                         // virtual, so convert it to a virtual address.
                         //
                         Loader::m_kernelStrtab = reinterpret_cast<char*>(
-                            ArchSpecific::GetBaseKernelAddressSpace()) + section->offset;
+                            ArchSpecific::GetBaseKernelAddressSpace()) + section->addr;
                     }
                 }
-                break;
-            }
-
-        case MULTIBOOT_TAG_TYPE_MODULE:
-            {
-                auto module = reinterpret_cast<multiboot_tag_module*>(tag);
-
-                DbgPrintf("Module: mod_start=%x, mod_end=%x", module->mod_start, module->mod_end);
                 break;
             }
         }
