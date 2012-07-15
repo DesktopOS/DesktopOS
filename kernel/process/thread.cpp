@@ -21,8 +21,8 @@ Thread* ProcessManager::CurrentThread = nullptr;
 /// \param flags    : Thread creation flags.
 ///
 Thread::Thread(ThreadFunction address, int flags)
-    : Object(CreateFlags::NotPersistent), m_priority(Priority::Normal),
-    m_process(ProcessManager::CurrentProcess), m_status(Status::Ready), m_threadFunction(address),
+    : Object(CreateObjectFlags::NotPersistent), m_priority(Priority::Normal),
+    m_process(ProcessManager::CurrentProcess), m_state(State::Ready), m_threadFunction(address),
     m_userStackBase(nullptr), m_userStackPointer(nullptr)
 {
     // The process reference is released when the thread is destructed.
@@ -106,9 +106,9 @@ ProcessRAII Thread::GetProcess()
 ///
 /// \return Thread execution status.
 ///
-Thread::Status Thread::GetStatus()
+Thread::State Thread::GetState()
 {
-    return m_status;
+    return m_state;
 }
 
 ///
@@ -129,7 +129,7 @@ void Thread::KernelThreadStart()
 void Thread::RemoveFromRunQueue()
 {
     Lock lock(Scheduler::GlobalLock);
-    if ((m_status == Status::Ready) || (m_status == Status::Running))
+    if ((m_state == State::Ready) || (m_state == State::Running))
     {
         auto queue = Scheduler::RunQueue[GetAbsolutePriority()];
         auto iterator = std::find(queue->begin(), queue->end(), this);
@@ -152,7 +152,7 @@ void Thread::SetPriority(Priority priority)
     RemoveFromRunQueue();
     m_priority = priority;
 
-    if ((m_status == Status::Ready) || (m_status == Status::Running))
+    if ((m_state == State::Ready) || (m_state == State::Running))
     {
         Scheduler::RunQueue[GetAbsolutePriority()]->push_front(this);
     }
@@ -164,7 +164,7 @@ void Thread::SetPriority(Priority priority)
 void Thread::Terminate()
 {
     RemoveFromRunQueue();
-    m_status = Status::Terminated;
+    m_state = State::Terminated;
     Close();
     Scheduler::Yield();
 }

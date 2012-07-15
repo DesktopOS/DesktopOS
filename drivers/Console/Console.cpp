@@ -5,11 +5,10 @@
 *   Console driver
 *   Desktop Core Driver
 **********************************************************/
-#include <debug.h>
 #include <driver.h>
 #include <exceptions.h>
 #include <io.h>
-#include "Console.h"
+#include <console.h>
 using namespace Drivers;
 using namespace Kernel;
 
@@ -35,9 +34,9 @@ void Drivers::InitializeDriver(Driver* driver)
     Device::Create("/System/Devices/Console", driver);
 }
 
-fileoffset Console::Read(IoRequest* request, char* buffer, fileoffset length, fileoffset start)
+long long Console::Read(IoRequest* request, char* buffer, long long length, long long start)
 {
-    IoReadNextDevice(request, buffer, length, start);
+    //IoReadNextDevice(request, buffer, length, start);
 
     if (start >= 2000)
     {
@@ -50,7 +49,7 @@ fileoffset Console::Read(IoRequest* request, char* buffer, fileoffset length, fi
         length = 2000 - start;
     }
 
-    for (fileoffset i = start; i < length; i++)
+    for (long long i = start; i < length; i++)
     {
         buffer[i] = m_frameBuffer[i] & 0xFF;
     }
@@ -149,7 +148,7 @@ void Console::SetColor(Color color)
     m_defaultColor = color;
 }
 
-DriverExport fileoffset Console::Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+DriverExport long long Console::Write(IoRequest* ioreq, const char* buffer, long long length, long long start)
 {
     if (!ioreq || !buffer || length < -1) {
         throw InvalidParameterException();
@@ -161,8 +160,7 @@ DriverExport fileoffset Console::Write(IoRequest* ioreq, const char* buffer, fil
         length = LONG_LONG_MAX;
     }
 
-    fileoffset i;
-    for (i = 0; i < length; i++)
+    for (long long i = 0; i < length; i++)
     {
         if (!checkNull || buffer[i]) {
             WriteChar(buffer[i]);
@@ -172,7 +170,7 @@ DriverExport fileoffset Console::Write(IoRequest* ioreq, const char* buffer, fil
     }
 
 WriteNext:
-    IoWriteNextDevice(ioreq, buffer, length, start);
+    //IoWriteNextDevice(ioreq, buffer, length, start);
     return length;
 }
 
@@ -215,32 +213,35 @@ void Console::HandleControlCharacters(bool handle)
     m_handleControl = handle;
 }
 
-DriverExport int Console::Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
+DriverExport void* Console::Control(IoRequest* ioreq,
+                                    unsigned operation,
+                                    long long value,
+                                    void* buffer)
 {
-    IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
-    switch (code)
+    switch (operation)
     {
-    case CONSOLE_SET_COLOR:
-        SetColor((Color)param1);
+    case Operation::SetColor:
+        SetColor(static_cast<Color>(value));
         break;
-    case CONSOLE_SET_BACKGROUND_COLOR:
-        SetBackgroundColor((Color)param1);
+    case Operation::SetBackgroundColor:
+        SetBackgroundColor(static_cast<Color>(value));
         break;
-    case CONSOLE_WRITE_AT_POSITION:
-        WriteAtPosition((char*)param1, (int)param2, (int)param3);
+    case Operation::WriteAtPosition:
+        //WriteAtPosition((char*)param1, (int)param2, (int)param3);
+        throw NotImplementedException();
         break;
-    case CONSOLE_CLEAR_SCREEN:
+    case Operation::ClearScreen:
         ClearScreen();
         break;
-    case CONSOLE_WRITE_CHARACTER:
-        WriteChar(param1);
+    case Operation::WriteCharacter:
+        WriteChar(value);
         break;
-    case CONSOLE_HANDLE_CONTROL_CHARACTERS:
-        HandleControlCharacters(param1);
+    case Operation::HandleControlCharacters:
+        HandleControlCharacters(value);
         break;
     default:
         throw NotImplementedException();
     }
 
-    return 0;
+    return nullptr;
 }

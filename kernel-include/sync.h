@@ -1,53 +1,43 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Synchronization functions and events
-* Desktop Core Component
-****************************************/
-
-#ifndef EX_H_13218A1
-#define EX_H_13218A1
-
+*   Synchronization
+*   Desktop Kernel Core Component
+**********************************************************/
+#pragma once
 #include <exceptions.h>
 #include <object.h>
 
 namespace Kernel
 {
-	class Event : public Object
-	{
-	public:
-		Event(const char* name, bool wait = false, bool status = 0);
-		bool GetStatus();
-		void Pulse();
-		void SetStatus(bool status);
+    class Event : public Object
+    {
+    public:
+        Event(const char* name, bool wait = false, bool status = 0);
+        bool GetStatus();
+        void Pulse();
+        void SetStatus(bool status);
 
-		bool status;
-	};
+        bool status;
+    };
 
-	class Semaphore : public Object
-	{
-	public:
-		Semaphore();
-		Semaphore(const char* name, bool wait = false, int signaled = 1);
-		Status Release();
-		Status Wait();
+    class Semaphore : public Object
+    {
+    public:
+        Semaphore();
+        Semaphore(const char* name, bool wait = false, int signaled = 1);
 
-		int signaled;
-	};
+        int signaled;
+    };
 
-	Event* CreateEvent(const std::string& name = "",
+    Event* CreateEvent(const std::string& name = "",
                        int flags = 0,
-                       CreateObjectMode::Enum createMode = CreateObjectMode::CreateOnly,
+                       CreateObjectMode createMode = CreateObjectMode::CreateOnly,
                        bool status = false);
 
-	Semaphore* CreateSemaphore(const std::string& name = "",
+    Semaphore* CreateSemaphore(const std::string& name = "",
                                int flags = 0,
-                               CreateObjectMode::Enum createMode = CreateObjectMode::CreateOnly,
+                               CreateObjectMode createMode = CreateObjectMode::CreateOnly,
                                int signaled = 1);
-
-	Status ReleaseSemaphore(unsigned handle);
 }
-
-#endif

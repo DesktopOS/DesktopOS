@@ -13,7 +13,7 @@
 #include <runtime.h>
 using namespace Kernel;
 
-Timer* Kernel::CreateTimer(const std::string& name, int flags, CreateObjectMode::Enum createMode, unsigned time)
+Timer* Kernel::CreateTimer(const std::string& name, int flags, CreateObjectMode createMode, unsigned time)
 {
 	/*if (name == "")
 	{
@@ -66,12 +66,6 @@ Timer::Timer(const char* name, unsigned time, bool wait)
 		this->wait = true;
 	if (wait)
 		Wait();*/
-}
-
-Status Timer::Create()
-{
-	//Object::Create();
-	return WAIT_FOR_OBJECT;
 }
 
 void Timer::DecrementTimeRemaining()

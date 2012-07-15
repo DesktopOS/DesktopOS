@@ -73,32 +73,14 @@ namespace Kernel
         static size_t m_totalPhysical;
     };
 
-    class MemoryRange
-    {
-    public:
-        MemoryRange(Flags flags, unsigned start, unsigned end, Mapping* map=0);
-        Flags flags;
-        Mapping* map;
-        unsigned start;
-        unsigned end;
-    };
-
     class MiVoidCompare
     {
     public:
         bool operator() (void* const p1, void* const p2) const;
     };
 
-    Mapping* CreateMapping(const std::string& name = "",
-                           int flags = 0,
-                           CreateObjectMode::Enum createMode = CreateObjectMode::CreateOnly,
-                           Object* file = nullptr,
-                           fileoffset size = 0);
-
-    void* MiAddMemoryRange(unsigned size = 0x1000, Flags flags = 0, void* preferredBase = 0, Mapping* sharedMapping = 0, Process* process = 0);
     MemoryRange* MiFindMemoryRange(void* address, Process* process = 0);
     bool MiRemoveMemoryRange(unsigned size, void* address, Process* process = 0);
-    void* AllocateUserVirtualMemory(unsigned size = 0x1000, Flags flags = NONE, void* preferredBase = 0, void* physicalBacking = 0, Process* process = 0);
     void FreePhysicalMemory(void* address, unsigned size);
     int FreeVirtualMemory(void* address, unsigned size, Process* process = 0);
     int FreeVirtualMemoryByHandle(void* address, unsigned size, unsigned processId);

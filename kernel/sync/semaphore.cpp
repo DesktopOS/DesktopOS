@@ -12,7 +12,7 @@
 #include <sync.h>
 using namespace Kernel;
 
-Semaphore* Kernel::CreateSemaphore(const std::string& name, int flags, CreateObjectMode::Enum createMode, int signaled)
+Semaphore* Kernel::CreateSemaphore(const std::string& name, int flags, CreateObjectMode createMode, int signaled)
 {
 	/*if (name == "")
 	{
@@ -71,36 +71,4 @@ Semaphore::Semaphore(const char* path, bool wait, int signaled)
 	this->signaled = signaled;
 	if (wait)
 		Wait();*/
-}
-
-Status Semaphore::Wait()
-{
-	//DisabledInterruptsRegion dir;
-
-	/*if (--signaled <= 0)
-	{
-		this->wait = true;
-	}
-
-	if (signaled < 0)
-	{
-		Object::Wait();
-	}*/
-	return STATUS_OK;
-}
-
-Status Semaphore::Release()
-{
-	//DisabledInterruptsRegion dir;
-
-	/*if (++signaled > 0)
-	{
-		this->wait = false;
-	}
-
-	if (signaled <= 0)
-	{
-		ObRemoveThreadWaitForObject(this, 1);
-	}*/
-	return STATUS_OK;
 }

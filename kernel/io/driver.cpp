@@ -47,8 +47,8 @@ DriverRAII Kernel::CreateDriver(const std::string& path, int flags, void* addres
 }
 
 Driver::Driver(const std::string& path, int flags, void* address)
-    : Object(CreateFlags::NotPersistent), m_control(nullptr), m_mount(nullptr), m_read(nullptr),
-      m_query(nullptr), m_write(nullptr)
+    : Object(CreateObjectFlags::NotPersistent), m_control(nullptr), m_query(nullptr),
+    m_read(nullptr), m_write(nullptr)
 {
     char* image;
 
@@ -72,7 +72,7 @@ Driver::Driver(const std::string& path, int flags, void* address)
 
     Loader::ParseElf(&elfInfo);
 
-    InitFunction initFunction = nullptr;
+    _InitFunction _initFunction = nullptr;
     InitializeDriverFunction initializeDriverFunction = nullptr;
     for (char* i = elfInfo.symbol; i < elfInfo.string; i += 16)
     {
@@ -81,32 +81,30 @@ Driver::Driver(const std::string& path, int flags, void* address)
         {
             if (CompareString("_init", elfInfo.string + sym->name))
             {
-                initFunction = reinterpret_cast<InitFunction>(elfInfo.base + sym->value);
+                _initFunction = reinterpret_cast<_InitFunction>(elfInfo.base + sym->value);
             }
             else if (CompareString("InitializeDriver", elfInfo.string + sym->name))
             {
                 initializeDriverFunction = reinterpret_cast<InitializeDriverFunction>(elfInfo.base + sym->value);
             }
             if (CompareString("AddDevice", elfInfo.string + sym->name))
-                m_addDevice = (void*(*)(Device*))(elfInfo.base + sym->value);
+                m_addDevice = reinterpret_cast<AddDeviceFunction>(elfInfo.base + sym->value);
             if (CompareString("Control", elfInfo.string + sym->name))
-                m_control = (int(*)(void*, int, int, int, int, int, int))(elfInfo.base + sym->value);
-            if (CompareString("Mount", elfInfo.string + sym->name))
-                m_mount = (Status(*)(void*, void*, const char*))(elfInfo.base + sym->value);
+                m_control = reinterpret_cast<ControlFunction>(elfInfo.base + sym->value);
             if (CompareString("Query", elfInfo.string + sym->name))
-                m_query = (fileoffset(*)(void*, void*, QueryType, void*, fileoffset, fileoffset))(elfInfo.base + sym->value);
+                m_query = reinterpret_cast<QueryFunction>(elfInfo.base + sym->value);
             if (CompareString("Read", elfInfo.string + sym->name))
-                m_read = (fileoffset(*)(IoRequest*, char*, fileoffset,  fileoffset))(elfInfo.base + sym->value);
+                m_read = reinterpret_cast<ReadFunction>(elfInfo.base + sym->value);
             if (CompareString("Write", elfInfo.string + sym->name))
-                m_write = (fileoffset(*)(IoRequest*, const char*, fileoffset, fileoffset))(elfInfo.base + sym->value);
+                m_write = reinterpret_cast<WriteFunction>(elfInfo.base + sym->value);
         }
     }
 
-    if (!initFunction || !initializeDriverFunction)
+    if (!_initFunction || !initializeDriverFunction)
     {
         throw UnresolvedSymbolException();
     }
 
-    initFunction();
+    _initFunction();
     initializeDriverFunction(this);
 }

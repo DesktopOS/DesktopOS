@@ -25,7 +25,7 @@ Process* ProcessManager::SystemProcess = nullptr;
 /// \param args         : Arguments to the process.
 ///
 Process::Process(const std::string& path, int flags, std::vector<std::string>& args)
-    : Object(CreateFlags::Directory | CreateFlags::NotPersistent), m_args(args),
+    : Object(CreateObjectFlags::Directory | CreateObjectFlags::NotPersistent), m_args(args),
     m_priority(Priority::Normal)
 {
     {

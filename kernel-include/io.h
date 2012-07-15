@@ -6,7 +6,6 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #pragma once
-#include <const.h>
 #include <kernel.h>
 #include <list>
 #include <object.h>
@@ -35,15 +34,19 @@ namespace Kernel
         Driver(const std::string& name, int flags = 0, void* address = nullptr);
 
     private:
-        typedef void (*InitFunction)();
+        typedef void (*_InitFunction)();
+        typedef void* (*AddDeviceFunction)(Device*);
+        typedef void* (*ControlFunction)(IoRequest*, unsigned, long long, void*);
         typedef void (*InitializeDriverFunction)(Driver*);
+        typedef long long (*QueryFunction)(IoRequest*, void*, QueryType, void*, long long, long long);
+        typedef long long (*ReadFunction)(IoRequest*, char*, long long, long long);
+        typedef long long (*WriteFunction)(IoRequest*, const char*, long long, long long);
 
-        void* (*m_addDevice)(Device*);
-        int (*m_control)(void*, int, int, int, int, int, int);
-        Status (*m_mount)(void*, void*, const char*);
-        fileoffset (*m_read)(IoRequest*, char*, fileoffset, fileoffset);
-        fileoffset (*m_write)(IoRequest*, const char*, fileoffset, fileoffset);
-        fileoffset (*m_query)(void*, void*, QueryType, void*, fileoffset, fileoffset);
+        AddDeviceFunction m_addDevice;
+        ControlFunction m_control;
+        QueryFunction m_query;
+        ReadFunction m_read;
+        WriteFunction m_write;
     } KernelExport;
 
     typedef std::shared_ptr<Device> DeviceRAII;
@@ -54,12 +57,11 @@ namespace Kernel
     public:
         Device(Driver* driver, int flags);
 
-        Status Attach(Device* filter, AttachPosition position = ATTACH_TOP);
-        int Control(int code, int param1 = 0, int param2 = 0, int param3 = 0, int param4 = 0, int param5 = 0);
+        void* Control(unsigned code, long long value = 0, void* buffer = nullptr);
         static DeviceRAII Create(const std::string& path, Driver* driver, int flags = 0);
-        fileoffset Query(void* object, QueryType type, void* buffer, fileoffset length, fileoffset start);
-        fileoffset Read(char* buffer, fileoffset length, fileoffset start = 0);
-        fileoffset Write(const char* buffer, fileoffset length=-1, fileoffset start=0);
+        long long Query(void* object, QueryType type, void* buffer, long long length, long long start);
+        long long Read(char* buffer, long long length, long long start = 0);
+        long long Write(const char* buffer, long long length = -1, long long start = 0);
 
         void* m_context;
         Driver* m_driver;
@@ -77,12 +79,9 @@ namespace Kernel
     };
 
     DriverRAII CreateDriver(const std::string& name, int flags = 0, void* start = nullptr);
-    int IoControlNextDevice(IoRequest* ioreq, int code, int param1 = 0, int param2 = 0, int param3 = 0, int param4 = 0, int param5 = 0);
-    fileoffset IoQueryNextDevice(IoRequest* ioreq, void* object, QueryType type, void* buffer, fileoffset length, fileoffset start);
-    fileoffset IoReadNextDevice(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start);
+    long long IoReadNextDevice(IoRequest* ioreq, char* buffer, long long length, long long start);
     void IoRegisterInterrupt(int number, void (*handler)());
-    fileoffset IoWriteNextDevice(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start);
-    Status SysAttachDevice(unsigned attachTo, unsigned filter, AttachPosition position = ATTACH_TOP);
+    long long IoWriteNextDevice(IoRequest* ioreq, const char* buffer, long long length, long long start);
 
     extern "C"
     {

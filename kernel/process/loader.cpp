@@ -70,7 +70,7 @@ void Kernel::LoadLibrary(const std::string& name, int flags)
     }*/
 
     ObjectRAII file = Open(name);
-    fileoffset size = file->GetSize();
+    long long size = file->GetSize();
     char* image = new char[size];
     file->Read(image, size);
 
@@ -109,7 +109,7 @@ void Kernel::LoadExecutable(const std::string& name)
 
     Process* currentProcess = ProcessManager::CurrentProcess;
     ObjectRAII file = Open(name);
-    fileoffset size = file->GetSize();
+    long long size = file->GetSize();
     char* image = new char[size];
     file->Read(image, size);
 

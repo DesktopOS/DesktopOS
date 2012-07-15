@@ -10,18 +10,18 @@ all_objects := libgcc_eh/crti.o libgcc_eh/crtbegin.o $(objects) libgcc_eh/crtend
 depends := $(headers) Makefile ../Makefile x86/link.ld
 
 
-.PHONY: floppy clean
+.PHONY: build clean
 
-floppy: $(store_system)/Kernel libKernel.so libgcc_eh/crtiS.o libgcc_eh/crtbeginS.o libgcc_eh/crtendS.o
+build: $(store_system)/Kernel libKernel.so libgcc_eh/crtiS.o libgcc_eh/crtbeginS.o libgcc_eh/crtendS.o
 
 $(store_system)/Kernel: $(all_objects)
-	$(LINK) -Tx86/link.ld $^ -o $@
+	$(LINK) -z max-page-size=0x1000 -Tx86/link.ld $^ -o $@
 	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
 	@$(OBJCOPY) --strip-debug $@
 	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@
 
 libKernel.so: $(all_objects)
-	@$(LINK) -Tx86/link.ld -shared $^ -o $@
+	@$(LINK) -z max-page-size=0x1000 -Tx86/link.ld -shared $^ -o $@
 
 %.o: %.asm Makefile ../Makefile
 	$(ASM) $< -o $@

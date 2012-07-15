@@ -57,7 +57,7 @@ char* Scheduler::ScheduleThread(char* stack)
 
         if (ProcessManager::CurrentThread)
         {
-            ProcessManager::CurrentThread->m_status = Thread::Status::Ready;
+            ProcessManager::CurrentThread->m_state = Thread::State::Ready;
         }
 
         Process* oldProcess = ProcessManager::CurrentProcess;
@@ -72,7 +72,7 @@ char* Scheduler::ScheduleThread(char* stack)
         }
 
         SwitchThread();
-        ProcessManager::CurrentThread->m_status = Thread::Status::Running;
+        ProcessManager::CurrentThread->m_state = Thread::State::Running;
         RunQueue[i]->push_back(ProcessManager::CurrentThread);
 
         return ProcessManager::CurrentThread->m_kernelStackPointer;

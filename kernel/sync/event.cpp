@@ -11,7 +11,7 @@
 #include <sync.h>
 using namespace Kernel;
 
-Event* Kernel::CreateEvent(const std::string& name, int flags, CreateObjectMode::Enum createMode, bool status)
+Event* Kernel::CreateEvent(const std::string& name, int flags, CreateObjectMode createMode, bool status)
 {
 	/*if (name == "")
 	{

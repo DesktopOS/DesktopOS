@@ -10,17 +10,7 @@ Status Kernel::SysCreateThread(void(*address)(), int flags, unsigned ps, ThreadP
 		/*File* h = new File(CreateThread(address, flags, p, priority, userAddress));
 		//ProcessManager::CurrentProcess->handles[h->GetHandle()] = h;
 		*handle = h->GetHandle();*/
-		return STATUS_OK;
-	}
-	SYSCALL_CATCH
-}
-
-Status Kernel::SysGetCurrentThreadHandle(unsigned* handle)
-{
-	try
-	{
-        *handle = ObCreateFileFromObject(ProcessManager::CurrentThread);
-		return STATUS_OK;
+		return Status::Success;
 	}
 	SYSCALL_CATCH
 }
@@ -30,7 +20,7 @@ Status Kernel::SysSleep(unsigned time)
 	try
 	{
 		Sleep(time);
-		return STATUS_OK;
+		return Status::Success;
 	}
 	SYSCALL_CATCH
 }
@@ -41,7 +31,7 @@ Status Kernel::SysTerminateThread(unsigned handle)
 	{
 		SYSCALL_CONVERT_HANDLE(handle, Thread*, t);
 		//t->Terminate();
-		return STATUS_OK;
+		return Status::Success;
 	}
 	SYSCALL_CATCH
 }

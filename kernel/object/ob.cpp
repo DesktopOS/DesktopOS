@@ -19,31 +19,6 @@ using namespace Kernel;
 using namespace std;
 
 
-Status Kernel::ObMount(Object* image, const char* directory, const char* filesystem)
-{
-    char* buf = new char[1024];
-    CopyString(buf, "/System/Drivers/", 1024);
-    ConcatenateString(buf, filesystem, 1024);
-    Driver* fs = (Driver*)Open(buf).get();
-    delete[] buf;
-    if (!fs)
-        return STATUS_NOT_FOUND;
-    if (!dynamic_cast<Driver*>(fs))
-        return NOT_A_FILESYSTEM;
-    /*if (fs->mount)
-        return fs->mount(fs, image, directory);*/
-    else
-        return NOT_A_FILESYSTEM;
-}
-
-Status Kernel::ObMountByHandle(unsigned objectHandle, const char* directory, const char* filesystem)
-{
-    Object* image = GetObjectFromHandle(objectHandle);
-    if (!image)
-        return STATUS_NOT_FOUND;
-    return ObMount(image, directory, filesystem);
-}
-
 /**
  * Returns full path, given a relative path.
  *
@@ -101,27 +76,6 @@ bool Kernel::ObGetFullPath(char* fullPath, const char* relativePath)
         fullPath[0] = '/';
         fullPath[1] = 0;
     }
-    return true;
-}
-
-bool Kernel::GetNextChild(int handle, ObjectInfo* info)
-{
-    /*if (!GetCurrentProcess()->handles.count(handle)) {
-        return false;
-    }
-    File* file = GetCurrentProcess()->handles[handle];
-
-    if (file->GetDirectoryIterator() == 0)
-        file->SetDirectoryIterator(new ObjectIterator(file->GetObject()));
-    Object* ob = file->GetDirectoryIterator()->GetNextChild();
-    if (ob == 0)*/
-        return false;
-    /*CopyString(info->name, ob->name, 256);
-
-    info->type = ob->GetType();
-    info->size = ob->size;
-    info->isDirectory = ob->canHaveChildren;
-    ob->Close();*/
     return true;
 }
 
@@ -259,37 +213,12 @@ Object* Kernel::ObChangeDirectory(const char* path)
     }*/
 }
 
-Status Kernel::Delete(char* name)
-{
-    /*Object* obj = Open(name);
-    if (!obj)
-        throw NotFoundException();
-    Status err = obj->Delete();
-    obj->Close();
-    return err;*/
-}
-
-AttributeType Kernel::GetAttribute(unsigned handle, char* name, void* buffer, unsigned size)
-{
-    /*Object* o;
-    if ((o = GetObjectFromHandle(handle)))
-        return o->GetAttribute(name, buffer, size);*/
-    return ATTRIBUTE_NOT_FOUND;
-}
-
 unsigned Kernel::GetAttributeSize(unsigned handle, char* name)
 {
     /*Object* o;
     if ((o = GetObjectFromHandle(handle)))
         return o->GetAttributeSize(name);*/
     return 0;
-}
-
-void Kernel::SetAttribute(unsigned handle, char* name, void* buffer, AttributeType type, unsigned size)
-{
-    /*Object* o;
-    if ((o = GetObjectFromHandle(handle)))
-        o->SetAttribute(name, buffer, type, size);*/
 }
 
 int Kernel::GetSize(unsigned handle)
@@ -307,31 +236,6 @@ Object* Kernel::GetObjectFromHandle(int handle)
     }
 
     return GetCurrentProcess()->handles[handle]->GetObject();*/
-}
-
-File* Kernel::GetFileFromHandle(int handle)
-{
-    /*if (!GetCurrentProcess()->handles.count(handle)) {
-        return 0;
-    }
-
-    return GetCurrentProcess()->handles[handle];*/
-}
-
-Status Kernel::Close(unsigned handle)
-{
-    /*Object* o = GetObjectFromHandle(handle);
-    if (o)
-        return o->Close();*/
-    return STATUS_INVALID_HANDLE;
-}
-
-Status Kernel::ObDeleteByHandle(unsigned handle)
-{
-    /*Object* o = GetObjectFromHandle(handle);
-    if (o)
-        return o->Delete();*/
-    return STATUS_INVALID_HANDLE;
 }
 
 void Kernel::GetCurrentDirectory(char* path)
@@ -355,31 +259,6 @@ unsigned Kernel::ObGetIDByHandle(unsigned handle)
     return o->GetID();*/
 }
 
-AttributeType Kernel::GetNextAttribute(unsigned handle, char* name, void* buffer, unsigned size)
-{
-    /*if (!GetCurrentProcess()->handles.count(handle)) {
-        return ATTRIBUTE_NOT_FOUND;
-    }
-    File* file = GetCurrentProcess()->handles[handle];
-
-    if (file->attributeIterator == file->GetObject()->attributes.end())
-        return ATTRIBUTE_NOT_FOUND;
-    Attribute& attrib = *(file->attributeIterator);
-
-    if (attrib.type == STRING)
-        CopyString((char*)buffer, (char*)attrib.data, size);
-    else if (attrib.type == INTEGER || attrib.type == BOOLEAN)
-    {
-        unsigned* num = (unsigned*)buffer;
-        *num = (unsigned)attrib.data;
-    }
-    else
-        memcpy(buffer, attrib.data, (size < attrib.size ? size : attrib.size));
-    CopyString(name, attrib.name, 256);
-    ++(file->attributeIterator);
-    return attrib.type;*/
-}
-
 void Kernel::ResetAttributes(unsigned handle)
 {
     /*if (!GetCurrentProcess()->handles.count(handle)) {
@@ -388,22 +267,6 @@ void Kernel::ResetAttributes(unsigned handle)
     File* file = GetCurrentProcess()->handles[handle];
 
     file->attributeIterator = file->GetObject()->attributes.begin();*/
-}
-
-Status Kernel::ObSetNameByHandle(unsigned handle, const char* buffer)
-{
-    /*Object* o = GetObjectFromHandle(handle);
-    if (!o)
-        return STATUS_INVALID_HANDLE;
-    return o->SetName(buffer);*/
-}
-
-Status Kernel::Wait(unsigned handle)
-{
-    /*Object* o = GetObjectFromHandle(handle);
-    if (o)
-        return o->Wait();
-    return STATUS_NOT_FOUND;*/
 }
 
 int Kernel::ObWaitForMultipleObjectsByHandle(int num, unsigned objs[], bool waitAll, int timeout)

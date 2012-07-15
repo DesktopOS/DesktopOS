@@ -38,7 +38,7 @@ void ObjectManager::Add(const std::string& path, Object* object, ValidationToken
 ///
 void ObjectManager::Initialize()
 {
-    m_root = new ObjectContainer(new Object(CreateFlags::Directory));
+    m_root = new ObjectContainer(new Object(CreateObjectFlags::Directory));
 }
 
 ///

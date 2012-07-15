@@ -15,7 +15,7 @@ Status Kernel::SysChangeDirectory(const char* path)
 	try
 	{
 		ObChangeDirectory(path);
-		return STATUS_OK;
+		return Status::Success;
 	}
 	SYSCALL_CATCH
 }
@@ -64,14 +64,14 @@ Status Kernel::SysChangeDirectory(const char* path)
 	SYSCALL_CATCH
 }*/
 
-Status Kernel::SysCreateObject(const char* name, int flags, CreateObjectMode::Enum createMode, unsigned* handle)
+Status Kernel::SysCreateObject(const char* name, int flags, CreateObjectMode createMode, unsigned* handle)
 {
 	try
 	{
 		/*File* h = new File(CreateObject(name, flags, createMode));
 		GetCurrentProcess()->handles[h->GetHandle()] = h;
 		*handle = h->GetHandle();*/
-		return STATUS_OK;
+		return Status::Success;
 	}
 	SYSCALL_CATCH
 }
@@ -81,29 +81,7 @@ Status Kernel::SysGetCurrentDirectory(char* path)
 	try
 	{
 		//GetCurrentProcess()->GetWorkingDirectory(path);
-		return STATUS_OK;
-	}
-	SYSCALL_CATCH
-}
-
-Status Kernel::SysRead(unsigned handle, char* buffer, fileoffset length, fileoffset start, fileoffset* retval)
-{
-	try
-	{
-		File* o = GetFileFromHandle(handle);
-		*retval = o->Read(buffer, length, start);
-		return STATUS_OK;
-	}
-	SYSCALL_CATCH
-}
-
-Status Kernel::SysWrite(unsigned handle, const char* buffer, fileoffset length, fileoffset start, fileoffset* retval)
-{
-	try
-	{
-		File* o = GetFileFromHandle(handle);
-		*retval = o->Write(buffer, length, start);
-		return STATUS_OK;
+		return Status::Success;
 	}
 	SYSCALL_CATCH
 }

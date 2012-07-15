@@ -23,12 +23,12 @@ using namespace std;
 Object::Object(int flags = 0)
     : m_flags(0), m_queryHandler(nullptr), m_refCount(1)
 {
-    if (flags & CreateFlags::NotPersistent)
+    if (flags & CreateObjectFlags::NotPersistent)
     {
         m_flags = Flags::Temporary;
     }
 
-	if (flags & CreateFlags::Directory)
+	if (flags & CreateObjectFlags::Directory)
     {
         m_flags = Flags::Directory;
     }
@@ -93,7 +93,7 @@ std::string Object::GetName()
 ///
 /// \return -1 to represent an object that does not support size.
 ///
-fileoffset Object::GetSize()
+long long Object::GetSize()
 {
 	return -1;
 }
@@ -103,7 +103,7 @@ fileoffset Object::GetSize()
 ///
 /// \return Object::Type enumeration representing the object type.
 ///
-ObjectType::Enum Object::GetType()
+ObjectType Object::GetType()
 {
     if (dynamic_cast<Device*>(this))
     {
@@ -116,10 +116,6 @@ ObjectType::Enum Object::GetType()
     else if (dynamic_cast<Event*>(this))
     {
         return ObjectType::Event;
-    }
-    else if (dynamic_cast<Link*>(this))
-    {
-        return ObjectType::Link;
     }
     else if (dynamic_cast<Mapping*>(this))
     {
@@ -167,11 +163,11 @@ bool Object::IsDirectory()
 ///     the result of the Query function if this object has a registered query
 ///     handler.
 ///
-fileoffset Object::Read(char* buffer, fileoffset length, fileoffset start)
+long long Object::Read(char* buffer, long long length, long long start)
 {
     if (m_queryHandler)
     {
-		return m_queryHandler->Query(this, QUERY_READ, buffer, length, start);
+		return m_queryHandler->Query(this, QueryType::Read, buffer, length, start);
     }
     else
     {
@@ -196,12 +192,11 @@ void Object::Reference()
 /// \return -1 to represent an object that does not support the query
 ///     interface.
 ///
-fileoffset Object::Query(
-    void* path,
-    QueryType type,
-    void* buffer,
-    fileoffset length,
-    fileoffset start)
+long long Object::Query(void* path,
+                        QueryType type,
+                        void* buffer,
+                        long long length,
+                        long long start)
 {
 	return -1;
 }
@@ -216,11 +211,11 @@ fileoffset Object::Query(
 ///     the result of the Query function if this object has a registered query
 ///     handler.
 ///
-fileoffset Object::Write(const char* buffer, fileoffset length, fileoffset start)
+long long Object::Write(const char* buffer, long long length, long long start)
 {
 	if (m_queryHandler)
     {
-		return m_queryHandler->Query(this, QUERY_WRITE, const_cast<char*>(buffer), length, start);
+		return m_queryHandler->Query(this, QueryType::Write, const_cast<char*>(buffer), length, start);
 	}
 	else
     {

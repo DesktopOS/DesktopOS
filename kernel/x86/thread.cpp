@@ -59,7 +59,8 @@ void Thread::UserThreadStart()
 
     try
     {
-        thread->m_userStackBase = reinterpret_cast<char*>(AllocateUserVirtualMemory(8192));
+        throw NotImplementedException();
+        //thread->m_userStackBase = reinterpret_cast<char*>(AllocateUserVirtualMemory(8192));
     }
     catch (OutOfMemoryException& e)
     {

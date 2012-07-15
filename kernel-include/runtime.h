@@ -1,15 +1,11 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Runtime library
-* Desktop Core Component
-****************************************/
-
-#ifndef RTL_H_131F133
-#define RTL_H_131F133
-
+*   Runtime library
+*   Desktop Kernel Core Component
+**********************************************************/
+#pragma once
 #include <const.h>
 #include <string>
 
@@ -17,81 +13,81 @@
 
 namespace Kernel
 {
-	class CompareVoidPtr
-	{
-	public:
-		bool operator() (void* const p1, void* const p2) const;
-	};
+    using Desktop::Status;
 
-	class Item
-	{
-	public:
-		Item* next;
-		Item* prev;
-	};
+    class CompareVoidPtr
+    {
+    public:
+        bool operator() (void* const p1, void* const p2) const;
+    };
 
-	class GenericItem : public Item
-	{
-	public:
-		GenericItem(unsigned value);
-		unsigned value;
-	};
+    class Item
+    {
+    public:
+        Item* next;
+        Item* prev;
+    };
 
-	class Tree
-	{
-	public:
-		Tree();
-		~Tree();
-		void AddChild(Tree*);
-		void SetSibling(Tree*);
-		Tree* GetSibling();
-		void SetParent(Tree*);
-		Tree* GetChild();
-		Tree* GetParent();
+    class GenericItem : public Item
+    {
+    public:
+        GenericItem(unsigned value);
+        unsigned value;
+    };
 
-		Tree* parent;
-		Tree* child;
-		Tree* sibling;
-	};
+    class Tree
+    {
+    public:
+        Tree();
+        ~Tree();
+        void AddChild(Tree*);
+        void SetSibling(Tree*);
+        Tree* GetSibling();
+        void SetParent(Tree*);
+        Tree* GetChild();
+        Tree* GetParent();
 
-	class TreeIterator
-	{
-	public:
-		TreeIterator(Tree*);
-		void Reset();
-		Tree* GetNextChild(bool loop = false);
-		void SetParent(Tree*);
-	private:
-		Tree* current;
-		Tree* parent;
-	};
+        Tree* parent;
+        Tree* child;
+        Tree* sibling;
+    };
 
-	class Uncopyable
-	{
-	protected:
-		Uncopyable() {}
-		~Uncopyable() {}
+    class TreeIterator
+    {
+    public:
+        TreeIterator(Tree*);
+        void Reset();
+        Tree* GetNextChild(bool loop = false);
+        void SetParent(Tree*);
+    private:
+        Tree* current;
+        Tree* parent;
+    };
 
-	private:
-		Uncopyable(const Uncopyable&);
-		Uncopyable& operator=(const Uncopyable&);
-	};
+    class Uncopyable
+    {
+    protected:
+        Uncopyable() {}
+        ~Uncopyable() {}
 
-	Status ExceptionToStatus(std::exception* e);
-	std::string FilenameFromPath(const std::string& path);
-	void ToString(unsigned int number, char* buffer, int radix=10, int padding=0, bool prefix=true);
-	int ToInteger(char*);
-	bool CompareString(const char* str1, const char* str2);
-	void ToUppercase(char* dest, const char* src);
-	unsigned Power(unsigned, unsigned);
-	unsigned Align(unsigned number, unsigned boundary);
-	unsigned AlignToBoundaryDown(unsigned number, unsigned low = 0x1000, unsigned high = 0x400000);
-	size_t AlignToBoundaryUp(size_t number, size_t low = 0x1000, size_t high = 0x400000);
-	unsigned BCDtoInteger(unsigned bcd);
-	bool ConcatenateString(char* dest, const char* src, unsigned size);
-	bool CopyString(char* dest, const char* src, unsigned size);
-	int StringLength(const char* str);
-	char* ToLowercase(char* dest, const char* src);
+    private:
+        Uncopyable(const Uncopyable&);
+        Uncopyable& operator=(const Uncopyable&);
+    };
+
+    Status ExceptionToStatus(std::exception* e);
+    std::string FilenameFromPath(const std::string& path);
+    void ToString(unsigned int number, char* buffer, int radix=10, int padding=0, bool prefix=true);
+    int ToInteger(char*);
+    bool CompareString(const char* str1, const char* str2);
+    void ToUppercase(char* dest, const char* src);
+    unsigned Power(unsigned, unsigned);
+    unsigned Align(unsigned number, unsigned boundary);
+    unsigned AlignToBoundaryDown(unsigned number, unsigned low = 0x1000, unsigned high = 0x400000);
+    size_t AlignToBoundaryUp(size_t number, size_t low = 0x1000, size_t high = 0x400000);
+    unsigned BCDtoInteger(unsigned bcd);
+    bool ConcatenateString(char* dest, const char* src, unsigned size);
+    bool CopyString(char* dest, const char* src, unsigned size);
+    int StringLength(const char* str);
+    char* ToLowercase(char* dest, const char* src);
 }
-
-#endif

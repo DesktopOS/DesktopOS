@@ -25,7 +25,6 @@ void Kernel::CrashProcess(Process* ps, const char* message, unsigned param)
 {
 	Device* console = (Device*)Open("/System/Devices/Console").get();
 	
-	console->Control(CONSOLE_SET_COLOR, BrightWhite);
 	console->Write("\n****************************************\n");
 	console->Write("Exception in process ");
 	//console->Write(ps->processName);
@@ -41,7 +40,6 @@ void Kernel::CrashProcess(Process* ps, const char* message, unsigned param)
 	}
 	
 	console->Write("\n****************************************\n\n");
-	console->Control(CONSOLE_SET_COLOR, White);
 	//ps->Terminate();
 }
 
@@ -106,43 +104,6 @@ Process* Kernel::GetSystemProcess()
 	return psSystemProcess;
 }
 
-Status Kernel::TerminateProcess(unsigned handle)
-{
-	Process* p;
-	/*if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
-		return p->Terminate();*/
-	return STATUS_INVALID_HANDLE;
-}
-
-int Kernel::GetArguments(unsigned handle, char* args[])
-{
-	Process* p;
-	if ((p = (Process*)GetObjectFromHandle(handle)) && dynamic_cast<Process*>(p))
-	{
-		char** arg = 0;
-		//int num = p->GetArguments(arg);
-		//arg = p->args;
-		char* buf = (char*)AllocateUserVirtualMemory();
-
-		int x = 0;
-		int i = 0;
-		/*for (i=0; i<num; i++)
-		{
-			CopyString(buf + x, arg[i], 4096-x);
-			args[i] = buf + x;
-			x += StringLength(arg[i]) + 1;
-		}*/
-		args[++i] = 0;
-		//return num;
-	}
-	return STATUS_INVALID_HANDLE;
-}
-
-unsigned Kernel::GetCurrentProcessHandle()
-{
-	return ObCreateFileFromObject(ProcessManager::CurrentProcess);
-}
-
 void Kernel::GetProcessName(unsigned handle, char* name)
 {
 	Process* p;
@@ -185,12 +146,6 @@ void Kernel::ResumeThread(unsigned handle)
 	/*Thread* t;
 	if ((t = (Thread*)GetObjectFromHandle(handle)) && dynamic_cast<Thread*>(t))
 		t->Resume();*/
-}
-
-void Kernel::SetError(Status status)
-{
-	/*if (psHasFirstTaskRun)
-		GetCurrentThread()->error = status;*/
 }
 
 void Kernel::SetEventStatus(unsigned handle, bool status)

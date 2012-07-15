@@ -6,35 +6,36 @@ Status Kernel::ExceptionToStatus(std::exception* e)
 {
 	if (dynamic_cast<AlreadyExistsException*>(e))
 	{
-		return STATUS_ALREADY_EXISTS;
+		return Status::AlreadyExists;
 	}
 	if (dynamic_cast<IncorrectTypeException*>(e))
 	{
-		return STATUS_INCORRECT_TYPE;
+		return Status::IncorrectType;
 	}
 	if (dynamic_cast<InvalidFormatException*>(e))
 	{
-		return STATUS_INVALID_FORMAT;
+		return Status::InvalidFormat;
 	}
 	if (dynamic_cast<InvalidParameterException*>(e))
 	{
-		return STATUS_INVALID_PARAMETER;
+		return Status::InvalidParameter;
 	}
 	if (dynamic_cast<NotADirectoryException*>(e))
 	{
-		return STATUS_NOT_A_DIRECTORY;
+		return Status::NotADirectory;
 	}
 	if (dynamic_cast<NotFoundException*>(e))
 	{
-		return STATUS_NOT_FOUND;
+		return Status::NotFound;
 	}
 	if (dynamic_cast<OutOfMemoryException*>(e))
 	{
-		return STATUS_OUT_OF_MEMORY;
+		return Status::OutOfMemory;
 	}
 	if (dynamic_cast<UnresolvedSymbolException*>(e))
 	{
-		return STATUS_UNRESOLVED_SYMBOL;
+		return Status::UnresolvedSymbol;
 	}
-	return STATUS_UNKNOWN;
+
+    return Status::Unexpected;
 }

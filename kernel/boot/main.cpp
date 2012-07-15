@@ -64,14 +64,18 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
 
     // Set up the object manager, and create a few initial directories.
     ObjectManager::Initialize();
-    CreateObject("/System", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-    CreateObject("/System/Drivers", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-    CreateObject("/System/Events", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-    CreateObject("/System/Mappings", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-    CreateObject("/System/Timers", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-    CreateObject("/System/Processes", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-    CreateObject("/System/Devices", CreateFlags::Directory, CreateObjectMode::CreateOnly);
-    CreateObject("/System/Devices/Layered", CreateFlags::Directory, CreateObjectMode::CreateOnly);
+    Object::Create("/System", CreateObjectFlags::Directory, CreateObjectMode::CreateOnly);
+    Object::Create("/System/Drivers", CreateObjectFlags::Directory, CreateObjectMode::CreateOnly);
+    Object::Create("/System/Events", CreateObjectFlags::Directory, CreateObjectMode::CreateOnly);
+    Object::Create("/System/Mappings", CreateObjectFlags::Directory, CreateObjectMode::CreateOnly);
+    Object::Create("/System/Timers", CreateObjectFlags::Directory, CreateObjectMode::CreateOnly);
+    Object::Create("/System/Processes",
+                   CreateObjectFlags::Directory,
+                   CreateObjectMode::CreateOnly);
+    Object::Create("/System/Devices", CreateObjectFlags::Directory, CreateObjectMode::CreateOnly);
+    Object::Create("/System/Devices/Layered",
+                   CreateObjectFlags::Directory,
+                   CreateObjectMode::CreateOnly);
 
     // Set the timer to fire once every 10 ms. This will be used for timers, as
     // well as for multitasking.

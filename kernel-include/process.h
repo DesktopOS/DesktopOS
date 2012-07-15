@@ -22,7 +22,7 @@ typedef void (*ThreadFunction)();
 
 namespace Kernel
 {
-	class Mapping;
+    class Mapping;
 
     class Loader
     {
@@ -37,26 +37,26 @@ namespace Kernel
         static size_t m_kernelSymtabSize;
     };
 
-	enum ThreadPriority
-	{
-		THREAD_IDLE = -31,
-		THREAD_LOW = -4,
-		THREAD_LOW_MEDIUM = -2,
-		THREAD_MEDIUM = 0,
-		THREAD_MEDIUM_HIGH = 2,
-		THREAD_HIGH = 4
-	};
+    enum ThreadPriority
+    {
+        THREAD_IDLE = -31,
+        THREAD_LOW = -4,
+        THREAD_LOW_MEDIUM = -2,
+        THREAD_MEDIUM = 0,
+        THREAD_MEDIUM_HIGH = 2,
+        THREAD_HIGH = 4
+    };
 
     class Process;
     typedef std::shared_ptr<Process> ProcessRAII;
 
-	class Process : public Object
-	{
-	public:
+    class Process : public Object
+    {
+    public:
         Process(const std::string& name,
                 int flags,
                 std::vector<std::string>& args);
-		~Process();
+        ~Process();
 
         struct Counters
         {
@@ -77,8 +77,8 @@ namespace Kernel
         };
 
         enum class Priority
-	    {
-		    Idle = 0,
+        {
+            Idle = 0,
             Lowest = 3,
             Low = 6,
             Normal = 9,
@@ -107,19 +107,19 @@ namespace Kernel
         unsigned* m_physicalPageDir;
         Priority m_priority;
         unsigned* m_virtualPageDir;
-	};
+    };
 
     class Thread : public Object
-	{
+    {
         friend class Scheduler;
 
-	public:
-		Thread(ThreadFunction address, int flags = 0);
-		~Thread();
+    public:
+        Thread(ThreadFunction address, int flags = 0);
+        ~Thread();
 
         enum class Priority
-	    {
-		    Idle = -18,
+        {
+            Idle = -18,
             Lowest = -2,
             Low = -1,
             Normal = 0,
@@ -128,20 +128,20 @@ namespace Kernel
             Critical = 18
         };
 
-        enum class Status
-	    {
+        enum class State
+        {
             Ready,
             Running,
             Suspended,
             Terminated,
             Waiting
-	    };
+        };
 
         int GetAbsolutePriority();
         handle GetId();
         Priority GetPriority();
         ProcessRAII GetProcess();
-        Status GetStatus();
+        State GetState();
         void SetPriority(Priority priority);
 
     private:
@@ -156,16 +156,16 @@ namespace Kernel
         char* m_kernelStackPointer;
         Priority m_priority;
         ProcessRAII m_process;
-        Status m_status;
+        State m_state;
         ThreadFunction m_threadFunction;
         char* m_userStackBase;
         char* m_userStackPointer;
-	};
+    };
 
     typedef std::shared_ptr<Thread> ThreadRAII;
 
     class ProcessManager
-	{
+    {
     public:
         static Process* CurrentProcess;
         static Thread* CurrentThread;
@@ -195,62 +195,60 @@ namespace Kernel
         static std::deque<Thread*>* RunQueue[19];
     };
 
-	class Timer : public Object
-	{
-	public:
-		Timer(const char*, unsigned, bool wait=true);
-		Status Create();
-		void DecrementTimeRemaining();
-		static unsigned GetTimeRemainingFromHandle(unsigned handle);
-		unsigned GetTimeRemaining();
-		void SetTime(unsigned);
-	private:
-		unsigned time;
-	};
+    class Timer : public Object
+    {
+    public:
+        Timer(const char*, unsigned, bool wait=true);
+        Status Create();
+        void DecrementTimeRemaining();
+        static unsigned GetTimeRemainingFromHandle(unsigned handle);
+        unsigned GetTimeRemaining();
+        void SetTime(unsigned);
+    private:
+        unsigned time;
+    };
 
-	void AddThreadWaitForObject(Object* obj);
-	void CrashProcess(Process*, const char* message, unsigned param=0);
+    void AddThreadWaitForObject(Object* obj);
+    void CrashProcess(Process*, const char* message, unsigned param=0);
 
     ProcessRAII CreateProcess(const std::string& name,
                               int flags = 0,
                               std::vector<std::string> args = std::vector<std::string>());
 
-	ThreadRAII CreateThread(ThreadFunction address, int flags = 0);
+    ThreadRAII CreateThread(ThreadFunction address, int flags = 0);
 
-	Timer* CreateTimer(const std::string& name = "",
+    Timer* CreateTimer(const std::string& name = "",
                        int flags = 0,
-                       CreateObjectMode::Enum createMode = CreateObjectMode::CreateOnly,
+                       CreateObjectMode createMode = CreateObjectMode::CreateOnly,
                        unsigned time = 0);
 
-	int EndThread();
-	unsigned GetCurrentProcessHandle();
-	Thread* GetCurrentThread();
-	unsigned GetAbsoluteThreadPriority(unsigned handle);
-	int GetArguments(unsigned handle, char* args[]);
-	unsigned GetCurrentThreadHandle();
-	unsigned GetParentProcess(unsigned handle);
-	bool GetEventStatus(unsigned handle);
-	unsigned GetMemoryUsage(unsigned handle);
-	unsigned GetThreadPriority(unsigned handle);
-	unsigned GetThreadProcessingTime(unsigned handle);
-	unsigned GetPriority(unsigned handle);
-	unsigned GetProcessingTime(unsigned handle);
-	void GetProcessName(unsigned handle, char* name);
-	Process* GetSystemProcess();
-	void GetWorkingDirectory(unsigned handle, char* path);
-	void LoadLibrary(const std::string& name, int flags=0);
-	void PulseEvent(unsigned);
-	void ResumeThread(unsigned handle);
-	void* ResolveSymbol(unsigned library, unsigned index);
-	void* ResolveSymbolByName(char* name);
-	void SetError(Status status);
-	void SetEventStatus(unsigned handle, bool status);
-	void SetThreadPriority(unsigned handle, ThreadPriority priority);
-	void Sleep(unsigned);
-	void StartKernelThread();
-	void StartUserThread();
-	void SuspendThread(unsigned handle);
-	Status TerminateProcess(unsigned handle);
-	void TerminateThread(unsigned handle);
-	unsigned GetThreadCount();
+    int EndThread();
+    unsigned GetCurrentProcessHandle();
+    Thread* GetCurrentThread();
+    unsigned GetAbsoluteThreadPriority(unsigned handle);
+    int GetArguments(unsigned handle, char* args[]);
+    unsigned GetCurrentThreadHandle();
+    unsigned GetParentProcess(unsigned handle);
+    bool GetEventStatus(unsigned handle);
+    unsigned GetMemoryUsage(unsigned handle);
+    unsigned GetThreadPriority(unsigned handle);
+    unsigned GetThreadProcessingTime(unsigned handle);
+    unsigned GetPriority(unsigned handle);
+    unsigned GetProcessingTime(unsigned handle);
+    void GetProcessName(unsigned handle, char* name);
+    Process* GetSystemProcess();
+    void GetWorkingDirectory(unsigned handle, char* path);
+    void LoadLibrary(const std::string& name, int flags=0);
+    void PulseEvent(unsigned);
+    void ResumeThread(unsigned handle);
+    void* ResolveSymbol(unsigned library, unsigned index);
+    void* ResolveSymbolByName(char* name);
+    void SetEventStatus(unsigned handle, bool status);
+    void SetThreadPriority(unsigned handle, ThreadPriority priority);
+    void Sleep(unsigned);
+    void StartKernelThread();
+    void StartUserThread();
+    void SuspendThread(unsigned handle);
+    void TerminateThread(unsigned handle);
+    unsigned GetThreadCount();
 }
