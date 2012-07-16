@@ -5,7 +5,6 @@
 *   Object methods
 *   Desktop Kernel Core Component
 **********************************************************/
-#include <debug.h>
 #include <io.h>
 #include <kernel.h>
 #include <list>

@@ -6,7 +6,6 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #include <algorithm>
-#include <debug.h>
 #include <exceptions.h>
 #include <kernel.h>
 #include <malloc.h>

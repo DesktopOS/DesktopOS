@@ -11,7 +11,6 @@
 #define SYSCALL_H_1328DCD
 
 #include <const.h>
-#include <debug.h>
 #include <exceptions.h>
 #include <process.h>
 

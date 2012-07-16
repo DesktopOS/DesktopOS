@@ -5,7 +5,6 @@
 *   Device manager
 *   Desktop Kernel Core Component
 **********************************************************/
-#include <debug.h>
 #include <exceptions.h>
 #include <io.h>
 using namespace Kernel;
@@ -33,19 +32,21 @@ Device::Device(Driver* driver, int flags)
 void* Device::Control(unsigned operation, long long value, void* buffer)
 {
     IoRequest ioreq;
-    ioreq.currentDevice = m_stack.begin();
-    ioreq.mainDevice = this;
+    ioreq.DeviceIterator = m_stack.begin();
+    ioreq.PrimaryDevice = this;
 
-    while (ioreq.currentDevice != ioreq.mainDevice->m_stack.end())
+    while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
-        Device* current = *(ioreq.currentDevice);
+        Device* current = *ioreq.DeviceIterator;
+
         if (current->m_driver->m_control)
         {
-            ioreq.device = current;
+            ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
             return current->m_driver->m_control(&ioreq, operation, value, buffer);
         }
-        ++(ioreq.currentDevice);
+
+        ++ioreq.DeviceIterator;
     }
 
     throw NotImplementedException();
@@ -81,19 +82,20 @@ DeviceRAII Device::Create(const std::string& path, Driver* driver, int flags)
 long long Device::Query(void* object, QueryType type, void* buffer, long long length, long long start)
 {
     IoRequest ioreq;
-    ioreq.currentDevice = m_stack.begin();
-    ioreq.mainDevice = this;
+    ioreq.DeviceIterator = m_stack.begin();
+    ioreq.PrimaryDevice = this;
 
-    while (ioreq.currentDevice != ioreq.mainDevice->m_stack.end())
+    while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
-        Device* current = *(ioreq.currentDevice);
+        Device* current = *ioreq.DeviceIterator;
         if (current->m_driver->m_query)
         {
-            ioreq.device = current;
+            ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
             return current->m_driver->m_query(&ioreq, object, type, buffer, length, start);
         }
-        ++(ioreq.currentDevice);
+
+        ++ioreq.DeviceIterator;
     }
 
     throw NotImplementedException();
@@ -102,19 +104,21 @@ long long Device::Query(void* object, QueryType type, void* buffer, long long le
 long long Device::Read(char* buffer, long long length, long long start)
 {
     IoRequest ioreq;
-    ioreq.currentDevice = m_stack.begin();
-    ioreq.mainDevice = this;
+    ioreq.DeviceIterator = m_stack.begin();
+    ioreq.PrimaryDevice = this;
 
-    while (ioreq.currentDevice != ioreq.mainDevice->m_stack.end())
+    while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
-        Device* current = *(ioreq.currentDevice);
+        Device* current = *ioreq.DeviceIterator;
+
         if (current->m_driver->m_read)
         {
-            ioreq.device = current;
+            ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
             return current->m_driver->m_read(&ioreq, buffer, length, start);
         }
-        ++(ioreq.currentDevice);
+
+        ++ioreq.DeviceIterator;
     }
 
     throw NotImplementedException();
@@ -123,19 +127,21 @@ long long Device::Read(char* buffer, long long length, long long start)
 long long Device::Write(const char* buffer, long long length, long long start)
 {
     IoRequest ioreq;
-    ioreq.currentDevice = m_stack.begin();
-    ioreq.mainDevice = this;
+    ioreq.DeviceIterator = m_stack.begin();
+    ioreq.PrimaryDevice = this;
 
-    while (ioreq.currentDevice != ioreq.mainDevice->m_stack.end())
+    while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
-        Device* current = *(ioreq.currentDevice);
+        Device* current = *ioreq.DeviceIterator;
+
         if (current->m_driver->m_write)
         {
-            ioreq.device = current;
+            ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
             return current->m_driver->m_write(&ioreq, buffer, length, start);
         }
-        ++(ioreq.currentDevice);
+
+        ++ioreq.DeviceIterator;
     }
 
     throw NotImplementedException();

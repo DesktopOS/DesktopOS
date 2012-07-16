@@ -7,7 +7,6 @@
 **********************************************************/
 #include <arch.h>
 #include <boot.h>
-#include <debug.h>
 #include <io.h>
 #include <memory.h>
 #include <process.h>
@@ -53,9 +52,9 @@ void Boot::LoadBootDrivers()
         {
             auto module = reinterpret_cast<multiboot_tag_module*>(tag);
 
-            CreateDriver(module->cmdline,
-                         0,
-                         reinterpret_cast<void*>(reinterpret_cast<char*>(ArchSpecific::GetBaseKernelAddressSpace()) + module->mod_start));
+            Driver::Create(module->cmdline,
+                           0,
+                           reinterpret_cast<void*>(reinterpret_cast<char*>(ArchSpecific::GetBaseKernelAddressSpace()) + module->mod_start));
         }
     }
 }
@@ -126,6 +125,7 @@ void Boot::ParseMultibootInfo(multiboot_tag* tag)
                             ArchSpecific::GetBaseKernelAddressSpace()) + section->addr;
                     }
                 }
+
                 break;
             }
         }

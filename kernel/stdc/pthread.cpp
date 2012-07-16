@@ -1,4 +1,4 @@
-#include <debug.h>
+#include <kernel.h>
 #include <pthread.h>
 
 void* threadDataTable[512];

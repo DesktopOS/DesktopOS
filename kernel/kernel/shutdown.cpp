@@ -13,5 +13,5 @@ using namespace Kernel;
 
 void Kernel::Reboot()
 {
-	IoWritePort(0x64, 0xFE);
+	Port::Write8(0x64, 0xFE);
 }

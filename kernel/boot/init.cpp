@@ -6,7 +6,6 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #include <boot.h>
-#include <debug.h>
 #include <exception>
 #include <io.h>
 #include <kernel.h>

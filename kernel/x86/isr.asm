@@ -32,7 +32,7 @@
 [global irq15]
 [global isr80]
 [global isr81]
-[global defaultIsr]
+[global _ZN6Kernel10Interrupts10DefaultIsrEv]
 [extern isr_divide_error]
 [extern isr_debug_exceptions]
 [extern isr_breakpoint]
@@ -78,7 +78,7 @@
 
 %endmacro
 
-defaultIsr:
+_ZN6Kernel10Interrupts10DefaultIsrEv:
  ret
 
 isr0:

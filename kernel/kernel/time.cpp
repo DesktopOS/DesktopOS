@@ -16,23 +16,23 @@ long long keCurrentTime;
 void Kernel::GetCurrentTime(Time* time)
 {
 	unsigned char second, minute, hour, day, month, year, century;
-	IoWritePort(0x70, 10);
-	while (IoReadPort(0x71) == 0x80);
+	Port::Write8(0x70, 10);
+	while (Port::Read8(0x71) == 0x80);
 
-	IoWritePort(0x70, 0);
-	second = IoReadPort(0x71);
-	IoWritePort(0x70, 2);
-	minute = IoReadPort(0x71);
-	IoWritePort(0x70, 4);
-	hour = IoReadPort(0x71);
-	IoWritePort(0x70, 7);
-	day = IoReadPort(0x71);
-	IoWritePort(0x70, 8);
-	month = IoReadPort(0x71);
-	IoWritePort(0x70, 9);
-	year = IoReadPort(0x71);
-	IoWritePort(0x70, 50);
-	century = IoReadPort(0x71);
+	Port::Write8(0x70, 0);
+	second = Port::Read8(0x71);
+	Port::Write8(0x70, 2);
+	minute = Port::Read8(0x71);
+	Port::Write8(0x70, 4);
+	hour = Port::Read8(0x71);
+	Port::Write8(0x70, 7);
+	day = Port::Read8(0x71);
+	Port::Write8(0x70, 8);
+	month = Port::Read8(0x71);
+	Port::Write8(0x70, 9);
+	year = Port::Read8(0x71);
+	Port::Write8(0x70, 50);
+	century = Port::Read8(0x71);
 
 	time->second = (unsigned char)BCDtoInteger(second);
 	time->minute = (unsigned char)BCDtoInteger(minute);

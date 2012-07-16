@@ -16,31 +16,31 @@ ThreadFunction ArchSpecific::m_interruptHandlers[256] = {};
 void Interrupts::Initialize()
 {
     // Initialize PICs
-    IoWritePort(0x20, 0x11);
-    IoWaitPort();
-    IoWritePort(0xA0, 0x11);
-    IoWaitPort();
-    IoWritePort(0x21, 0x20);
-    IoWaitPort();
-    IoWritePort(0xA1, 0x28);
-    IoWaitPort();
-    IoWritePort(0x21, 0x4);
-    IoWaitPort();
-    IoWritePort(0xA1, 0x2);
-    IoWaitPort();
-    IoWritePort(0x21, 0x01);
-    IoWaitPort();
-    IoWritePort(0xA1, 0x01);
-    IoWaitPort();
+    Port::Write8(0x20, 0x11);
+    Port::Wait();
+    Port::Write8(0xA0, 0x11);
+    Port::Wait();
+    Port::Write8(0x21, 0x20);
+    Port::Wait();
+    Port::Write8(0xA1, 0x28);
+    Port::Wait();
+    Port::Write8(0x21, 0x4);
+    Port::Wait();
+    Port::Write8(0xA1, 0x2);
+    Port::Wait();
+    Port::Write8(0x21, 0x01);
+    Port::Wait();
+    Port::Write8(0xA1, 0x01);
+    Port::Wait();
 
     for (int i = 0; i < 256; i++)
     {
-        ArchSpecific::m_interruptHandlers[i] = defaultIsr;
+        ArchSpecific::m_interruptHandlers[i] = &DefaultIsr;
     }
 
     for (int i = 17; i < 256; i++)
     {
-        ArchSpecific::SetInterruptHandler(i, defaultIsr, ArchSpecific::InterruptType::KernelTrap);
+        ArchSpecific::SetInterruptHandler(i, &DefaultIsr, ArchSpecific::InterruptType::KernelTrap);
     }
 
     ArchSpecific::SetInterruptHandler(0, &isr0, ArchSpecific::InterruptType::KernelInterrupt);

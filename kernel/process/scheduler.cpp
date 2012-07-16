@@ -6,7 +6,6 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #include <arch.h>
-#include <debug.h>
 #include <process.h>
 using namespace Kernel;
 

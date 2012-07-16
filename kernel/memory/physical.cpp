@@ -5,7 +5,6 @@
 *   Physical memory routines
 *   Desktop Kernel Core Component
 **********************************************************/
-#include <debug.h>
 #include <exceptions.h>
 #include <kernel.h>
 #include <memory.h>

@@ -9,6 +9,8 @@
 #include <runtime.h>
 
 #define KernelExport    __attribute__((visibility("default")))
+#define PackedStruct    __attribute__((packed))
+#define KDEBUG
 
 namespace Kernel
 {
@@ -31,6 +33,9 @@ namespace Kernel
     {
     public:
         static void Initialize();
+
+    private:
+        static void DefaultIsr();
     };
 
     class Lock
@@ -110,7 +115,14 @@ namespace Kernel
         BetaStatus betaStatus;
     };
 
-    void Debug(const char* message, unsigned num1 = 0, unsigned num2 = 0, unsigned num3 = 0, unsigned num4 = 0);
+    void Breakpoint();
+
+#ifdef KDEBUG
+    #define DbgPrintf(...)	kpDebugPrintf(__FILE__, __LINE__, __VA_ARGS__);
+#else
+    #define DbgPrintf(...)
+#endif
+
     void Reboot();
     void GetCurrentTime(Time* time);
     void GetRegisters(Registers*);
@@ -118,6 +130,9 @@ namespace Kernel
     unsigned GetUptime();
     unsigned GetVersion(Version* version);
     void IdleLoop();
+    void kpDebugInit();
+    void kpDebugPrintf(const char* filename, int line, const char* message, ...);
+    void Panic(const char* message, void* param1 = 0, void* param2 = 0, void* param3 = 0, void* param4 = 0) __attribute__((noreturn));
     void TerminateHandler();
 
     /**

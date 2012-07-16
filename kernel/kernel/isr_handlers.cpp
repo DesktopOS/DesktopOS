@@ -7,8 +7,8 @@
 * Desktop Core Component
 ****************************************/
 
-#include <debug.h>
 #include <exceptions.h>
+#include <kernel.h>
 using namespace Kernel;
 
 extern "C" void isr_divide_error()

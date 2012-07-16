@@ -204,10 +204,10 @@ void Console::SetCursorPosition(unsigned short x, unsigned short y)
 
     unsigned short position = y * 80 + x;
 
-    IoWritePort(0x03D4, 0xF);
-    IoWritePort(0x03D5, static_cast<unsigned char>(position & 0xFF));
-    IoWritePort(0x03D4, 0xE);
-    IoWritePort(0x03D5, static_cast<unsigned char>((position >> 8) & 0xFF));
+    Port::Write8(0x03D4, 0xF);
+    Port::Write8(0x03D5, static_cast<unsigned char>(position & 0xFF));
+    Port::Write8(0x03D4, 0xE);
+    Port::Write8(0x03D5, static_cast<unsigned char>((position >> 8) & 0xFF));
 }
 
 ///

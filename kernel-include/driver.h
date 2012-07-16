@@ -8,7 +8,7 @@
 #pragma once
 #include <io.h>
 
-#define DriverExport    __attribute__((visibility("default"))) extern "C"
+#define DriverExport            __attribute__((visibility("default"))) extern "C"
 
 #define DriverDefaultAddDevice  void* Drivers::AddDevice(Kernel::Device* device) \
                                 { \

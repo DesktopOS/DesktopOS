@@ -17,13 +17,17 @@
 namespace Kernel
 {
     class Device;
+    class Driver;
+
+    typedef std::shared_ptr<Device> DeviceRAII;
+    typedef std::shared_ptr<Driver> DriverRAII;
 
     struct IoRequest
     {
         void* Context;
-        std::list<Device*>::iterator currentDevice;
-        Device* device;
-        Device* mainDevice;
+        Device* CurrentDevice;
+        std::list<Device*>::iterator DeviceIterator;
+        Device* PrimaryDevice;
     };
 
     class Driver : public Object
@@ -32,6 +36,8 @@ namespace Kernel
 
     public:
         Driver(const std::string& name, int flags = 0, void* address = nullptr);
+
+        static DriverRAII Create(const std::string& name, int flags = 0, void* start = nullptr);
 
     private:
         typedef void (*_InitFunction)();
@@ -47,10 +53,7 @@ namespace Kernel
         QueryFunction m_query;
         ReadFunction m_read;
         WriteFunction m_write;
-    } KernelExport;
-
-    typedef std::shared_ptr<Device> DeviceRAII;
-    typedef std::shared_ptr<Driver> DriverRAII;
+    };
 
     class Device : public Object
     {
@@ -68,30 +71,15 @@ namespace Kernel
         std::list<Device*> m_stack;
     };
 
-    struct LoadedDriver
+    class Port
     {
-        LoadedDriver()
-            : address(0)
-        {}
-
-        char	name[32];
-        void*	address;
+    public:
+        static unsigned char Read8(unsigned short port);
+        static unsigned short Read16(unsigned short port);
+        static unsigned Read32(unsigned port);
+        static void Wait();
+        static void Write8(unsigned short port, unsigned char val);
+        static void Write16(unsigned short port, unsigned short val);
+        static void Write32(unsigned port, unsigned val);
     };
-
-    DriverRAII CreateDriver(const std::string& name, int flags = 0, void* start = nullptr);
-    long long IoReadNextDevice(IoRequest* ioreq, char* buffer, long long length, long long start);
-    void IoRegisterInterrupt(int number, void (*handler)());
-    long long IoWriteNextDevice(IoRequest* ioreq, const char* buffer, long long length, long long start);
-
-    extern "C"
-    {
-        void defaultIsr();
-        unsigned char IoReadPort(unsigned short port);
-        unsigned short IoReadPort16(unsigned short port);
-        unsigned IoReadPort32(unsigned port);
-        void IoWritePort(unsigned short port, unsigned char val);
-        void IoWritePort16(unsigned short port, unsigned short val);
-        void IoWritePort32(unsigned port, unsigned val);
-        void IoWaitPort();
-    }
 }

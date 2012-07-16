@@ -1,4 +1,4 @@
-#include <debug.h>
+#include <kernel.h>
 #include <stdlib.h>
 
 extern "C"

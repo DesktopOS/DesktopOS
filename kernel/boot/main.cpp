@@ -8,7 +8,6 @@
 #include <arch.h>
 #include <boot.h>
 #include <const.h>
-#include <debug.h>
 #include <exception>
 #include <io.h>
 #include <kernel.h>
@@ -79,9 +78,9 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
 
     // Set the timer to fire once every 10 ms. This will be used for timers, as
     // well as for multitasking.
-    IoWritePort(0x43, 0x36);
-    IoWritePort(0x40, 11931 & 0xFF);
-    IoWritePort(0x40, 11931 >> 8);
+    Port::Write8(0x43, 0x36);
+    Port::Write8(0x40, 11931 & 0xFF);
+    Port::Write8(0x40, 11931 >> 8);
 
     // First, some interrupt handlers will be added. Then, we will load the
     // Interrupt Descriptor Table and enable interrupts.

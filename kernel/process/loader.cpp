@@ -7,7 +7,6 @@
 * Desktop Core Component
 ****************************************/
 #include <cstddef>
-#include <debug.h>
 #include <deque>
 #include <exception>
 #include <exceptions.h>
@@ -23,7 +22,6 @@ unsigned char* psKernel;
 char* psKernelStrtab;
 unsigned psKernelSize;
 unsigned psNextElf;
-extern LoadedDriver ioLoadedDrivers[];
 
 char* Loader::m_kernelStrtab = nullptr;
 ElfSymbol* Loader::m_kernelSymtab = nullptr;
@@ -100,45 +98,6 @@ void Kernel::LoadLibrary(const std::string& name, int flags)
     //currentProcess->library.push_back(elfInfo);
 
     //ParseElf(&currentProcess->library.back(), flags);
-    delete[] image;
-}
-
-void Kernel::LoadExecutable(const std::string& name)
-{
-    DbgPrintf("Loading executable '%s'", name.c_str());
-
-    Process* currentProcess = ProcessManager::CurrentProcess;
-    ObjectRAII file = Open(name);
-    long long size = file->GetSize();
-    char* image = new char[size];
-    file->Read(image, size);
-
-    ElfHeader* elf = (ElfHeader*)image;
-    if (elf->magic[0] != 0x7F || elf->magic[1] != 'E' || elf->magic[2] != 'L' || elf->magic[3] != 'F')
-    {
-        delete[] image;
-        throw InvalidFormatException();
-    }
-
-    if ((elf->bitness != 1) 										// 32-bit
-        || (elf->endian != 1) 										// Little endian
-        || (elf->ver_1 != 1)										// ELF version 1
-        || (elf->file_type != 2)									// Executable
-        || (elf->machine != 3)										// i386
-        || (elf->ver_2 != 1))										// ELF version 1
-    {
-        delete[] image;
-        throw InvalidFormatException();
-    }
-
-    ElfInfo elfInfo;
-    elfInfo.name = name;
-    elfInfo.image = image;
-    elfInfo.type = ElfInfo::Type::Program;
-    elfInfo.entry = elf->entry;
-    /*currentProcess->elfInfo = elfInfo;
-
-    ParseElf(&currentProcess->elfInfo);*/
     delete[] image;
 }
 

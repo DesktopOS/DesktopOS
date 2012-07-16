@@ -5,7 +5,6 @@
 *   Driver manager
 *   Desktop Kernel Core Component
 **********************************************************/
-#include <debug.h>
 #include <exceptions.h>
 #include <io.h>
 #include <kernel.h>
@@ -21,7 +20,7 @@ using namespace Kernel;
 extern bool keUsermode;
 extern Process* psSystemProcess;
 
-DriverRAII Kernel::CreateDriver(const std::string& path, int flags, void* address)
+DriverRAII Driver::Create(const std::string& path, int flags, void* address)
 {
     if (path.empty())
     {
