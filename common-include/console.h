@@ -42,6 +42,13 @@ namespace Drivers
             WriteCharacter
         };
 
+        struct WriteAtPositionContext
+        {
+            const char* text;
+            int x;
+            int y;
+        };
+
         Console();
 
         void* AddDevice(Kernel::Device* device);
@@ -67,7 +74,7 @@ namespace Drivers
         void ClearScreen();
         void SetBackgroundColor(Color backColor);
         void SetColor(Color color);
-        void WriteAtPosition(char* text, int x, int y);
+        void WriteAtPosition(const char* text, int x, int y);
         void HandleControlCharacters(bool handle);
 
         Color m_defaultBackColor;

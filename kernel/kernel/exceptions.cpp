@@ -37,6 +37,10 @@ NotImplementedException::~NotImplementedException() throw()
 {
 }
 
+OutOfBoundsException::~OutOfBoundsException() throw ()
+{
+}
+
 OutOfMemoryException::~OutOfMemoryException() throw ()
 {
 }

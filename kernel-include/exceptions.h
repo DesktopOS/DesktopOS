@@ -87,6 +87,14 @@ namespace Kernel
 		const char* what() const throw() { return "The specified operation is not implemented"; }
 	};
 
+    class OutOfBoundsException : public std::exception
+	{
+	public:
+		OutOfBoundsException() {}
+		virtual ~OutOfBoundsException() throw();
+		const char* what() const throw() { return "The request was out of bounds"; }
+	};
+
 	class OutOfMemoryException : public std::exception
 	{
 	public:

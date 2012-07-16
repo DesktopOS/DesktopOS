@@ -28,6 +28,10 @@ Status Kernel::ExceptionToStatus(std::exception* e)
 	{
 		return Status::NotFound;
 	}
+    if (dynamic_cast<OutOfBoundsException*>(e))
+	{
+		return Status::OutOfBounds;
+	}
 	if (dynamic_cast<OutOfMemoryException*>(e))
 	{
 		return Status::OutOfMemory;

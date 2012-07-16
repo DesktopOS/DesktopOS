@@ -48,6 +48,7 @@ namespace Desktop
         NotADirectory,
         NotFound,
         NotImplemented,
+        OutOfBounds,
         OutOfMemory,
         Unexpected,
         UnresolvedSymbol
