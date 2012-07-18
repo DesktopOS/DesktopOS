@@ -11,6 +11,7 @@
 #include <object.h>
 #include <process.h>
 #include <runtime.h>
+#include <sync.h>
 using namespace Kernel;
 using namespace std;
 

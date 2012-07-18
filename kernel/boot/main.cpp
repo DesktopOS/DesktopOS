@@ -80,9 +80,9 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
 
     // Initialize the scheduler, and add an idle thread.
     Scheduler::Initialize();
-    CreateProcess("");
-    CreateThread(Scheduler::IdleThread)->SetPriority(Thread::Priority::Idle);
-    CreateThread(Boot::SystemInit);
+    Process::Create("");
+    Thread::Create(&Scheduler::IdleThread)->SetPriority(Thread::Priority::Idle);
+    Thread::Create(&Boot::SystemInit);
 
     // Enable interrupts so task switching can occur.
     Interrupts::Enable();

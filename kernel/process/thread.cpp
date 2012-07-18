@@ -5,6 +5,7 @@
 *   Thread object
 *   Desktop Kernel Core Component
 **********************************************************/
+#include <exceptions.h>
 #include <malloc.h>
 #include <process.h>
 using namespace Kernel;
@@ -56,6 +57,53 @@ Thread::~Thread()
 {
     free(m_kernelStackBase);
     free(m_userStackBase);
+}
+
+///
+/// \brief Create a thread.
+///
+/// Responsible for instantiating the thread object and placing it into the
+/// object namespace.
+///
+/// \param address      : Address of starting function.
+/// \param flags        : Flags to use during thread creation.
+///
+/// \return RAII wrapper around the thread.
+///
+ThreadRAII Thread::Create(ThreadFunction address, int flags)
+{
+    if (!address)
+	{
+		throw InvalidParameterException();
+    }
+
+    std::string path("/System/Processes/");
+    Process* process = ProcessManager::CurrentProcess;
+    if (process)
+    {
+        path.append(std::to_string(process->GetId()));
+    }
+    else
+    {
+        path.append("0");
+    }
+
+    path.append("/");
+    Thread* newThread = new Thread(address, flags);
+    path.append(std::to_string(newThread->GetId()));
+
+    {
+        Lock lock(ObjectManager::GlobalLock);
+        bool alreadyExists, isDirectory;
+        auto token = ObjectManager::ValidatePath(path, &alreadyExists, &isDirectory);
+        if (alreadyExists || !isDirectory)
+        {
+            throw OutOfMemoryException();
+        }
+
+        ObjectManager::Add(path, newThread, token);
+        return MAKE_THREAD_RAII(newThread);
+    }
 }
 
 ///

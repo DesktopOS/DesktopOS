@@ -6,6 +6,7 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #pragma once
+#include <kernel.h>
 #include <string>
 
 namespace Kernel

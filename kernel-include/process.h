@@ -8,21 +8,22 @@
 #pragma once
 #include <const.h>
 #include <deque>
-#include <memory.h>
-#include <runtime.h>
 #include <elf.h>
-#include <sync.h>
-#include <list>
-#include <map>
+#include <object.h>
 #include <vector>
 
 #define MAKE_PROCESS_RAII(x) std::shared_ptr<Process>(x, std::mem_fun(&Process::Close));
 #define MAKE_THREAD_RAII(x) std::shared_ptr<Thread>(x, std::mem_fun(&Thread::Close));
-typedef void (*ThreadFunction)();
 
 namespace Kernel
 {
-    class Mapping;
+    class Process;
+    class Thread;
+    class Timer;
+    typedef std::shared_ptr<Process> ProcessRAII;
+    typedef std::shared_ptr<Thread> ThreadRAII;
+    typedef std::shared_ptr<Timer> TimerRAII;
+    typedef void (*ThreadFunction)();
 
     class Loader
     {
@@ -36,9 +37,6 @@ namespace Kernel
         static ElfSymbol* m_kernelSymtab;
         static size_t m_kernelSymtabSize;
     };
-
-    class Process;
-    typedef std::shared_ptr<Process> ProcessRAII;
 
     class Process : public Object
     {
@@ -77,6 +75,9 @@ namespace Kernel
             Critical = 18
         };
 
+        static ProcessRAII Create(const std::string& name,
+                                  int flags = 0,
+                                  std::vector<std::string> args = std::vector<std::string>());
         Counters GetCounters();
         handle GetId();
         unsigned* GetPageDirectory(PageDirectoryType type = PageDirectoryType::Virtual);
@@ -127,6 +128,7 @@ namespace Kernel
             Waiting
         };
 
+        static ThreadRAII Create(ThreadFunction address, int flags = 0);
         int GetAbsolutePriority();
         handle GetId();
         Priority GetPriority();
@@ -151,8 +153,6 @@ namespace Kernel
         char* m_userStackBase;
         char* m_userStackPointer;
     };
-
-    typedef std::shared_ptr<Thread> ThreadRAII;
 
     class ProcessManager
     {
@@ -189,27 +189,17 @@ namespace Kernel
     class Timer : public Object
     {
     public:
-        Timer(const char*, unsigned, bool wait=true);
-        Status Create();
-        void DecrementTimeRemaining();
-        static unsigned GetTimeRemainingFromHandle(unsigned handle);
-        unsigned GetTimeRemaining();
-        void SetTime(unsigned);
+        Timer(int flags);
+
+        static TimerRAII Create(const std::string& name = "",
+                                int flags = 0,
+                                CreateObjectMode createMode = CreateObjectMode::CreateOnly);
+
+        long long GetRemainingTime();
+        void SetTime(long long milliseconds);
+
     private:
-        unsigned time;
+
+        long long m_time;
     };
-
-    void AddThreadWaitForObject(Object* obj);
-    void CrashProcess(Process*, const char* message, unsigned param=0);
-
-    ProcessRAII CreateProcess(const std::string& name,
-                              int flags = 0,
-                              std::vector<std::string> args = std::vector<std::string>());
-
-    ThreadRAII CreateThread(ThreadFunction address, int flags = 0);
-
-    Timer* CreateTimer(const std::string& name = "",
-                       int flags = 0,
-                       CreateObjectMode createMode = CreateObjectMode::CreateOnly,
-                       unsigned time = 0);
 }

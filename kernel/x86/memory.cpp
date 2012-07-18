@@ -7,6 +7,7 @@
 **********************************************************/
 #include <algorithm>
 #include <arch.h>
+#include <exceptions.h>
 #include <memory.h>
 using namespace Kernel;
 
