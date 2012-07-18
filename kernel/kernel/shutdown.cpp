@@ -11,7 +11,7 @@
 #include <kernel.h>
 using namespace Kernel;
 
-void Kernel::Reboot()
+void Power::Reboot()
 {
 	Port::Write8(0x64, 0xFE);
 }

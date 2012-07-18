@@ -11,11 +11,11 @@ namespace Desktop
 {
     typedef unsigned handle;
 
-    namespace CreateObjectFlags { enum Enum
+    enum CreateObjectFlags
     {
         NotPersistent = 1,
         Directory = 2
-    };}
+    };
 
     enum class CreateObjectMode
     {

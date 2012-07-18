@@ -7,7 +7,6 @@
 * Desktop Core Component
 ****************************************/
 #include <kernel.h>
-#include <sync.h>
 using namespace Kernel;
 
 Lock::Lock(Token& token)
@@ -15,14 +14,14 @@ Lock::Lock(Token& token)
 {
     /// \todo Implement scheduler support to wait for lock instead of disabling
     ///       interrupts throughout.
-    DisableInterrupts();
+    Interrupts::Disable();
 }
 
 Lock::~Lock()
 {
     /// \todo Implement scheduler support to wait for lock instead of disabling
     ///       interrupts throughout.
-    EnableInterrupts();
+    Interrupts::Enable();
 }
 
 

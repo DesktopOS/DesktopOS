@@ -35,49 +35,53 @@ void Interrupts::Initialize()
 
     for (int i = 0; i < 256; i++)
     {
-        ArchSpecific::m_interruptHandlers[i] = &DefaultIsr;
+        ArchSpecific::m_interruptHandlers[i] = &ArchSpecific::InterruptHandlers::DefaultIsr;
     }
 
     for (int i = 17; i < 256; i++)
     {
-        ArchSpecific::SetInterruptHandler(i, &DefaultIsr, ArchSpecific::InterruptType::KernelTrap);
+        ArchSpecific::SetInterruptHandler(i, &ArchSpecific::InterruptHandlers::DefaultIsr, ArchSpecific::InterruptType::KernelTrap);
     }
 
-    ArchSpecific::SetInterruptHandler(0, &isr0, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(1, &isr1, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(3, &isr3, ArchSpecific::InterruptType::KernelTrap);
-    ArchSpecific::SetInterruptHandler(4, &isr4, ArchSpecific::InterruptType::KernelTrap);
-    ArchSpecific::SetInterruptHandler(5, &isr5, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(6, &isr6, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(7, &isr7, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(8, &isr8, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(9, &isr9, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(10, &isr10, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(11, &isr11, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(12, &isr12, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(13, &isr13, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(14, &isr14, ArchSpecific::InterruptType::KernelTrap);
-    ArchSpecific::SetInterruptHandler(16, &isr16, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(0, &ArchSpecific::InterruptHandlers::Isr0, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(1, &ArchSpecific::InterruptHandlers::Isr1, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(2, &ArchSpecific::InterruptHandlers::Isr2, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(3, &ArchSpecific::InterruptHandlers::Isr3, ArchSpecific::InterruptType::KernelTrap);
+    ArchSpecific::SetInterruptHandler(4, &ArchSpecific::InterruptHandlers::Isr4, ArchSpecific::InterruptType::KernelTrap);
+    ArchSpecific::SetInterruptHandler(5, &ArchSpecific::InterruptHandlers::Isr5, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(6, &ArchSpecific::InterruptHandlers::Isr6, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(7, &ArchSpecific::InterruptHandlers::Isr7, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(8, &ArchSpecific::InterruptHandlers::Isr8, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(9, &ArchSpecific::InterruptHandlers::Isr9, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(10, &ArchSpecific::InterruptHandlers::Isr10, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(11, &ArchSpecific::InterruptHandlers::Isr11, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(12, &ArchSpecific::InterruptHandlers::Isr12, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(13, &ArchSpecific::InterruptHandlers::Isr13, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(14, &ArchSpecific::InterruptHandlers::Isr14, ArchSpecific::InterruptType::KernelTrap);
+    ArchSpecific::SetInterruptHandler(16, &ArchSpecific::InterruptHandlers::Isr16, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(17, &ArchSpecific::InterruptHandlers::Isr17, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(18, &ArchSpecific::InterruptHandlers::Isr18, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(19, &ArchSpecific::InterruptHandlers::Isr19, ArchSpecific::InterruptType::KernelInterrupt);
 
-    ArchSpecific::SetInterruptHandler(32, &irq0, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(33, &irq1, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(34, &irq2, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(35, &irq3, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(36, &irq4, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(37, &irq5, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(38, &irq6, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(39, &irq7, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(40, &irq8, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(41, &irq9, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(42, &irq10, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(43, &irq11, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(44, &irq12, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(45, &irq13, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(46, &irq14, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(47, &irq15, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(32, &ArchSpecific::InterruptHandlers::Irq0, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(33, &ArchSpecific::InterruptHandlers::Irq1, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(34, &ArchSpecific::InterruptHandlers::Irq2, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(35, &ArchSpecific::InterruptHandlers::Irq3, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(36, &ArchSpecific::InterruptHandlers::Irq4, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(37, &ArchSpecific::InterruptHandlers::Irq5, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(38, &ArchSpecific::InterruptHandlers::Irq6, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(39, &ArchSpecific::InterruptHandlers::Irq7, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(40, &ArchSpecific::InterruptHandlers::Irq8, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(41, &ArchSpecific::InterruptHandlers::Irq9, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(42, &ArchSpecific::InterruptHandlers::Irq10, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(43, &ArchSpecific::InterruptHandlers::Irq11, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(44, &ArchSpecific::InterruptHandlers::Irq12, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(45, &ArchSpecific::InterruptHandlers::Irq13, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(46, &ArchSpecific::InterruptHandlers::Irq14, ArchSpecific::InterruptType::KernelInterrupt);
+    ArchSpecific::SetInterruptHandler(47, &ArchSpecific::InterruptHandlers::Irq15, ArchSpecific::InterruptType::KernelInterrupt);
 
-    ArchSpecific::SetInterruptHandler(80, &isr80, ArchSpecific::InterruptType::UserTrap);
-    ArchSpecific::SetInterruptHandler(81, &isr81, ArchSpecific::InterruptType::KernelTrap);
+    ArchSpecific::SetInterruptHandler(80, &ArchSpecific::InterruptHandlers::Isr80, ArchSpecific::InterruptType::UserTrap);
+    ArchSpecific::SetInterruptHandler(81, &ArchSpecific::InterruptHandlers::Isr81, ArchSpecific::InterruptType::KernelTrap);
 
     ArchSpecific::IdtRegister idtRegister;
     idtRegister.limit = 0x7FF;

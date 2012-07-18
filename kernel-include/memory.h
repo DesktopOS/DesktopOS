@@ -6,23 +6,11 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #pragma once
-#include <object.h>
+#include <kernel.h>
 
 namespace Kernel
 {
     class Process;
-    class MemoryRange;
-
-    class Mapping : public Object
-    {
-    public:
-        Mapping(const char* name = 0, Object* file = 0, unsigned size = 4096, int flags = 0);
-        void* Map(void* base=0, Process* process=0);
-
-        Object* file;
-        void* base;
-        Process* originalProcess;
-    };
 
     class Memory
     {
@@ -32,9 +20,9 @@ namespace Kernel
     public:
         enum Permissions
         {
-            Read,
-            Write,
-            Execute
+            Read = 1,
+            Write = 2,
+            Execute = 4
         };
 
         enum KernelVirtualFlags
@@ -43,7 +31,7 @@ namespace Kernel
             LargePages = 2,
             GlobalCache = 4,
             SmallPages = 8,
-            SuggestedBase = 16
+            SuggestedBase = 0x10
         };
 
         enum PhysicalFlags
@@ -72,25 +60,4 @@ namespace Kernel
         static unsigned m_physicalPage[32768];
         static size_t m_totalPhysical;
     };
-
-    class MiVoidCompare
-    {
-    public:
-        bool operator() (void* const p1, void* const p2) const;
-    };
-
-    MemoryRange* MiFindMemoryRange(void* address, Process* process = 0);
-    bool MiRemoveMemoryRange(unsigned size, void* address, Process* process = 0);
-    void FreePhysicalMemory(void* address, unsigned size);
-    int FreeVirtualMemory(void* address, unsigned size, Process* process = 0);
-    int FreeVirtualMemoryByHandle(void* address, unsigned size, unsigned processId);
-    void* MapByHandle(unsigned handle, void* base, unsigned process);
-    unsigned long read_cr0();
-    void write_cr0(unsigned long);
-    unsigned long* read_cr2();
-    unsigned long* read_cr3();
-    void write_cr3(unsigned long*);
-    void load_segments();
-
-    extern "C" void PageFault(unsigned error, unsigned);
 }

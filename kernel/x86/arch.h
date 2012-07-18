@@ -28,6 +28,82 @@ namespace Kernel
             const unsigned* base;
         } __attribute__ ((packed));
 
+        class InterruptHandlers
+        {
+            friend class Interrupts;
+
+        private:
+            static void DefaultIsr();
+            static void Irq0();
+            static void Irq1();
+            static void Irq2();
+            static void Irq3();
+            static void Irq4();
+            static void Irq5();
+            static void Irq6();
+            static void Irq7();
+            static void Irq8();
+            static void Irq9();
+            static void Irq10();
+            static void Irq11();
+            static void Irq12();
+            static void Irq13();
+            static void Irq14();
+            static void Irq15();
+            static void Isr0();
+            static void Isr1();
+            static void Isr2();
+            static void Isr3();
+            static void Isr4();
+            static void Isr5();
+            static void Isr6();
+            static void Isr7();
+            static void Isr8();
+            static void Isr9();
+            static void Isr10();
+            static void Isr11();
+            static void Isr12();
+            static void Isr13();
+            static void Isr14();
+            static void Isr16();
+            static void Isr17();
+            static void Isr18();
+            static void Isr19();
+            static void Isr80();
+            static void Isr81();
+
+            void isr_divide_error();
+            void isr_debug_exceptions();
+            void isr_breakpoint();
+            void isr_overflow();
+            void isr_bounds_check();
+            void isr_invalid_opcode();
+            void isr_coprocessor_not_available();
+            void isr_double_fault();
+            void isr_coprocessor_segment_overrun();
+            void isr_invalid_tss();
+            void isr_segment_not_present();
+            void isr_stack_exception();
+            void isr_general_protection_exception(unsigned);
+            void isr_coprocessor_error();
+            void isr_keyboard();
+            void isr_irq2();
+            void isr_com2();
+            void isr_com1();
+            void isr_lpt2();
+            void isr_floppy_disk_drive();
+            void isr_lpt1();
+            void isr_cmos_real_time_clock();
+            void isr_irq9();
+            void isr_irq10();
+            void isr_irq11();
+            void isr_mouse();
+            void isr_numeric_coprocessor();
+            void isr_hard_disk_drive();
+            void isr_irq15();
+            void isr_syscall();
+        };
+
         struct InterruptRequest
         {
             unsigned short low_offset;

@@ -91,7 +91,8 @@ char* Scheduler::ScheduleThread(char* stack)
 ///
 char* Scheduler::TimerHandler(char* stack)
 {
-    EnableInterrupts();
+    /// \todo Check on Interrupt counter imbalance.
+    Interrupts::Enable();
     Lock lock(GlobalLock);
 
     if (--RemainingQuantum <= 0)

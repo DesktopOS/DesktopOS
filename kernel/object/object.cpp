@@ -116,10 +116,6 @@ ObjectType Object::GetType()
     {
         return ObjectType::Event;
     }
-    else if (dynamic_cast<Mapping*>(this))
-    {
-        return ObjectType::Mapping;
-    }
     else if (dynamic_cast<Process*>(this))
     {
         return ObjectType::Process;

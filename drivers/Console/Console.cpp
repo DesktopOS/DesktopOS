@@ -5,6 +5,7 @@
 *   Console driver
 *   Desktop Core Driver
 **********************************************************/
+#include <cstdint>
 #include <driver.h>
 #include <exceptions.h>
 #include <io.h>
@@ -233,7 +234,7 @@ long long Console::Write(IoRequest* request, const char* buffer, long long lengt
     if (length == -1)
     {
         checkNull = true;
-        length = LONG_LONG_MAX;
+        length = INT64_MAX;
     }
 
     long long i;

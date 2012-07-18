@@ -34,7 +34,6 @@ namespace Kernel
 	Status SysCreateDriver(const char* name, int flags, unsigned* handle);
 	Status SysCreateObject(const char* name, int flags, CreateObjectMode createMode, unsigned* handle);
 	Status SysCreateSemaphore(const char* name, int flags, CreateObjectMode createMode, int signaled, unsigned* handle);
-	Status SysCreateThread(void(*address)(), int flags, unsigned ps, ThreadPriority priority, void (*userAddress)(), unsigned* handle);
 	Status SysControlDevice(unsigned handle, int code, int param1, int param2, int param3, int param4, int param5, int* ret);
 	Status SysGetCurrentDirectory(char* path);
 	Status SysGetCurrentThreadHandle(unsigned* handle);

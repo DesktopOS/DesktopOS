@@ -37,16 +37,6 @@ namespace Kernel
         static size_t m_kernelSymtabSize;
     };
 
-    enum ThreadPriority
-    {
-        THREAD_IDLE = -31,
-        THREAD_LOW = -4,
-        THREAD_LOW_MEDIUM = -2,
-        THREAD_MEDIUM = 0,
-        THREAD_MEDIUM_HIGH = 2,
-        THREAD_HIGH = 4
-    };
-
     class Process;
     typedef std::shared_ptr<Process> ProcessRAII;
 
@@ -185,6 +175,7 @@ namespace Kernel
         static void Yield();
 
     private:
+        static void IdleLoop();
         static char* ScheduleThread(char* stack);
         static void SwitchProcess();
         static void SwitchThread();
@@ -221,34 +212,4 @@ namespace Kernel
                        int flags = 0,
                        CreateObjectMode createMode = CreateObjectMode::CreateOnly,
                        unsigned time = 0);
-
-    int EndThread();
-    unsigned GetCurrentProcessHandle();
-    Thread* GetCurrentThread();
-    unsigned GetAbsoluteThreadPriority(unsigned handle);
-    int GetArguments(unsigned handle, char* args[]);
-    unsigned GetCurrentThreadHandle();
-    unsigned GetParentProcess(unsigned handle);
-    bool GetEventStatus(unsigned handle);
-    unsigned GetMemoryUsage(unsigned handle);
-    unsigned GetThreadPriority(unsigned handle);
-    unsigned GetThreadProcessingTime(unsigned handle);
-    unsigned GetPriority(unsigned handle);
-    unsigned GetProcessingTime(unsigned handle);
-    void GetProcessName(unsigned handle, char* name);
-    Process* GetSystemProcess();
-    void GetWorkingDirectory(unsigned handle, char* path);
-    void LoadLibrary(const std::string& name, int flags=0);
-    void PulseEvent(unsigned);
-    void ResumeThread(unsigned handle);
-    void* ResolveSymbol(unsigned library, unsigned index);
-    void* ResolveSymbolByName(char* name);
-    void SetEventStatus(unsigned handle, bool status);
-    void SetThreadPriority(unsigned handle, ThreadPriority priority);
-    void Sleep(unsigned);
-    void StartKernelThread();
-    void StartUserThread();
-    void SuspendThread(unsigned handle);
-    void TerminateThread(unsigned handle);
-    unsigned GetThreadCount();
 }

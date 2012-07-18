@@ -16,11 +16,8 @@
 using namespace Kernel;
 
 void* Boot::m_initialStack[1024] = { reinterpret_cast<void*>(0x90909090) };
-extern Process* psCurrentProcess;
-extern InitializationState keInitState;
-int KeInterruptDisableCount;
+int KeInterruptDisableCount = 1;
 
-void KiDetectCPU();
 
 /**
  * Main startup code for Desktop OS. Initializes the memory manager, object
@@ -38,11 +35,7 @@ void KiDetectCPU();
  */
 extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
 {
-    KeInterruptDisableCount = 1;
-
-#ifdef KDEBUG
-    kpDebugInit();
-#endif
+    DebugInit();
 
     if (magic != 0x36d76289)
     {
@@ -57,7 +50,6 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
 
     ArchSpecific::Initialize();
     Memory::InitializePhysical();
-    KiDetectCPU();
 
     std::set_terminate(&TerminateHandler);
 
@@ -86,14 +78,14 @@ extern "C" void startup(unsigned magic, multiboot_tag* multiboot)
     // Interrupt Descriptor Table and enable interrupts.
     Interrupts::Initialize();
 
-    // Initialize the scheduler, and add an idle thread. Then, enable the timer
-    // interrupt so that task switching can occur.
+    // Initialize the scheduler, and add an idle thread.
     Scheduler::Initialize();
     CreateProcess("");
     CreateThread(Scheduler::IdleThread)->SetPriority(Thread::Priority::Idle);
     CreateThread(Boot::SystemInit);
 
-    EnableInterrupts();
+    // Enable interrupts so task switching can occur.
+    Interrupts::Enable();
 
     // Now that there are kernel threads running, our work here is done. Just
     // loop until the timer interrupt fires for the first time.

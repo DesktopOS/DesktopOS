@@ -1428,13 +1428,13 @@ bool miEnable;
 
 int MiLock(long* l)
 {
-	DisableInterrupts();
+    Interrupts::Disable();
 	return 0;
 }
 
 int MiUnlock(long* l)
 {
-	EnableInterrupts();
+	Interrupts::Enable();
 	return 0;
 }
 

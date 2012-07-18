@@ -14,7 +14,6 @@ Status Kernel::SysChangeDirectory(const char* path)
 {
 	try
 	{
-		ObChangeDirectory(path);
 		return Status::Success;
 	}
 	SYSCALL_CATCH

@@ -12,10 +12,10 @@ using namespace Kernel;
 
 DisabledInterruptsRegion::DisabledInterruptsRegion()
 {
-	DisableInterrupts();
+	Interrupts::Disable();
 }
 
 DisabledInterruptsRegion::~DisabledInterruptsRegion()
 {
-	EnableInterrupts();
+	Interrupts::Enable();
 }

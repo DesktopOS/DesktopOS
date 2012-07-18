@@ -89,5 +89,6 @@ namespace Kernel
     bool ConcatenateString(char* dest, const char* src, unsigned size);
     bool CopyString(char* dest, const char* src, unsigned size);
     int StringLength(const char* str);
+    void TerminateHandler();
     char* ToLowercase(char* dest, const char* src);
 }

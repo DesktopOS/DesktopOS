@@ -12,7 +12,6 @@
 #include <stdarg.h>
 #include <stdio.h>
 
-#ifdef KDEBUG
 using namespace Kernel;
 
 #define PORT 0x3f8   /* COM1 */
@@ -27,8 +26,9 @@ void write_serial(char a) {
 	Port::Write8(PORT,a);
 }
 
-void Kernel::kpDebugInit()
+void Kernel::DebugInit()
 {
+#ifdef KDEBUG
 	Port::Write8(PORT + 1, 0x00);    // Disable all interrupts
 	Port::Write8(PORT + 3, 0x80);    // Enable DLAB (set baud rate divisor)
 	Port::Write8(PORT + 0, 0x01);    // Set divisor to 3 (lo byte) 38400 baud
@@ -37,10 +37,12 @@ void Kernel::kpDebugInit()
 	Port::Write8(PORT + 2, 0xC7);    // Enable FIFO, clear them, with 14-byte threshold
 	Port::Write8(PORT + 4, 0x0B);    // IRQs enabled, RTS/DSR set
 	DbgPrintf("Kernel serial debugging initialized");
+#endif
 }
 
-void Kernel::kpDebugPrintf(const char* filename, int line, const char* text, ...)
+void Kernel::DebugPrintf(const char* filename, int line, const char* text, ...)
 {
+#ifdef KDEBUG
 	char s[256];
 	sprintf(s, "%s <%d>: ", filename, line);
 
@@ -65,5 +67,5 @@ void Kernel::kpDebugPrintf(const char* filename, int line, const char* text, ...
 		write_serial('\r');
 		write_serial('\n');
 	}
-}
 #endif
+}

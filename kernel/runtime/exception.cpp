@@ -1,4 +1,5 @@
 #include <exceptions.h>
+#include <kernel.h>
 #include <runtime.h>
 using namespace Kernel;
 
@@ -42,4 +43,22 @@ Status Kernel::ExceptionToStatus(std::exception* e)
 	}
 
     return Status::Unexpected;
+}
+
+void Kernel::TerminateHandler()
+{
+    static int tried_throw = 0;
+    try
+    {
+        if (!tried_throw++)
+        {
+            throw;
+        }
+    }
+    catch (std::exception& e)
+    {
+        Panic(e.what());
+    }
+
+    Panic("An unexpected exception has occurred");
 }

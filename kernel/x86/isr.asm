@@ -1,38 +1,47 @@
 [BITS 32]
-[global isr0]
-[global isr1]
-[global isr3]
-[global isr4]
-[global isr5]
-[global isr6]
-[global isr7]
-[global isr8]
-[global isr9]
-[global isr10]
-[global isr11]
-[global isr12]
-[global isr13]
-[global isr14]
-[global isr16]
-[global irq0]
-[global irq1]
-[global irq2]
-[global irq3]
-[global irq4]
-[global irq5]
-[global irq6]
-[global irq7]
-[global irq8]
-[global irq9]
-[global irq10]
-[global irq11]
-[global irq12]
-[global irq13]
-[global irq14]
-[global irq15]
-[global isr80]
-[global isr81]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers10DefaultIsrEv]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq0Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq1Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq2Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq3Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq4Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq5Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq6Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq7Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq8Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq9Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq10Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq11Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq12Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq13Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq14Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq15Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Isr0Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Isr1Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Isr2Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Isr3Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Isr4Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Isr5Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Isr6Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Isr7Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Isr8Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers4Isr9Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr10Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr11Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr12Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr13Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr14Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr16Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr17Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr18Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr19Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr80Ev]
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr81Ev]
 [global _ZN6Kernel10Interrupts10DefaultIsrEv]
+
+[extern _ZN6Kernel9Scheduler14ScheduleThreadEPc]
+[extern _ZN6Kernel12ArchSpecific19m_interruptHandlersE]
+
 [extern isr_divide_error]
 [extern isr_debug_exceptions]
 [extern isr_breakpoint]
@@ -48,9 +57,8 @@
 [extern isr_general_protection_exception]
 [extern PageFault]
 [extern isr_coprocessor_error]
-[extern _ZN6Kernel9Scheduler14ScheduleThreadEPc]
 [extern isr_syscall]
-[extern _ZN6Kernel12ArchSpecific19m_interruptHandlersE]
+
 
 %macro pushall 0
 
@@ -78,70 +86,75 @@
 
 %endmacro
 
-_ZN6Kernel10Interrupts10DefaultIsrEv:
+_ZN6Kernel12ArchSpecific17InterruptHandlers10DefaultIsrEv:
  ret
 
-isr0:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Isr0Ev:
  pushall
  call isr_divide_error
  popall
 
-isr1:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Isr1Ev:
  pushall
  call isr_debug_exceptions
  popall
+
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Isr2Ev:
+ pushall
+ ;call isr_nmi
+ popall
  
-isr3:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Isr3Ev:
  pushall
  call isr_breakpoint
  popall
  
-isr4:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Isr4Ev:
  pushall
  call isr_overflow
  popall
  
-isr5:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Isr5Ev:
  pushall
  call isr_bounds_check
  popall
  
-isr6:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Isr6Ev:
  pushall
  call isr_invalid_opcode
  popall
  
-isr7:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Isr7Ev:
  pushall
  call isr_coprocessor_not_available
  popall
  
-isr8:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Isr8Ev:
  pushall
  call isr_double_fault
  popall
 
-isr9:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Isr9Ev:
  pushall
  call isr_coprocessor_segment_overrun
  popall
  
-isr10:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Isr10Ev:
  pushall
  call isr_invalid_tss
  popall
  
-isr11:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Isr11Ev:
  pushall
  call isr_segment_not_present
  popall
  
-isr12:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Isr12Ev:
  pushall
  call isr_stack_exception
  popall
  
-isr13:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Isr13Ev:
     xchg [esp],eax
     push ecx
     push ebx
@@ -166,7 +179,7 @@ isr13:
     pop eax
     iret
  
-isr14:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Isr14Ev:
     xchg [esp],eax
     push ecx
     push ebx
@@ -182,7 +195,7 @@ isr14:
     mov edx,cr2
     push edx
     push eax
-    call PageFault
+    ;call PageFault
     add esp,8
     pop fs
     pop es
@@ -193,13 +206,28 @@ isr14:
     pop eax
     iret
  
-isr16:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Isr16Ev:
  pushall
  call isr_coprocessor_error
  popall
 
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Isr17Ev:
+ pushall
+ call isr_invalid_tss
+ popall
+
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Isr18Ev:
+ pushall
+ call isr_invalid_tss
+ popall
+
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Isr19Ev:
+ pushall
+ call isr_invalid_tss
+ popall
+
 [extern _ZN6Kernel9Scheduler12TimerHandlerEPc]
-irq0:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Irq0Ev:
  pushall
  push esp
  call _ZN6Kernel9Scheduler12TimerHandlerEPc
@@ -208,7 +236,7 @@ irq0:
  out    0x20, al
  popall
 
-irq1:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Irq1Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 132
  call [eax]
@@ -217,7 +245,7 @@ irq1:
  out    0x20, al
  popall
  
-irq2:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Irq2Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 136
  call [eax]
@@ -226,7 +254,7 @@ irq2:
  out    0x20, al
  popall
  
-irq3:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Irq3Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 140
  call [eax]
@@ -235,7 +263,7 @@ irq3:
  out    0x20, al
  popall
  
-irq4:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Irq4Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 144
  call [eax]
@@ -244,7 +272,7 @@ irq4:
  out    0x20, al
  popall
  
-irq5:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Irq5Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 148
  call [eax]
@@ -253,7 +281,7 @@ irq5:
  out    0x20, al
  popall
 
-irq6:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Irq6Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 152
  call [eax]
@@ -262,7 +290,7 @@ irq6:
  out    0x20, al
  popall
  
-irq7:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Irq7Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 156
  call [eax]
@@ -271,7 +299,7 @@ irq7:
  out    0x20, al
  popall
  
-irq8:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Irq8Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 160
  call [eax]
@@ -281,7 +309,7 @@ irq8:
  out    0x20, al
  popall
  
-irq9:
+_ZN6Kernel12ArchSpecific17InterruptHandlers4Irq9Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 164
  call [eax]
@@ -291,7 +319,7 @@ irq9:
  out    0x20, al
  popall
  
-irq10:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Irq10Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 168
  call [eax]
@@ -301,7 +329,7 @@ irq10:
  out    0x20, al
  popall
  
-irq11:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Irq11Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 172
  call [eax]
@@ -311,7 +339,7 @@ irq11:
  out    0x20, al
  popall
  
-irq12:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Irq12Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 176
  call [eax]
@@ -321,7 +349,7 @@ irq12:
  out    0x20, al
  popall
  
-irq13:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Irq13Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 180
  call [eax]
@@ -331,7 +359,7 @@ irq13:
  out    0x20, al
  popall
  
-irq14:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Irq14Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 184
  call [eax]
@@ -341,7 +369,7 @@ irq14:
  out    0x20, al
  popall
  
-irq15:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Irq15Ev:
  pushall
  mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 188
  call [eax]
@@ -352,7 +380,7 @@ irq15:
  popall
 
 [extern SystemCall]
-isr80:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Isr80Ev:
  push ds
  push es
  push fs
@@ -369,7 +397,7 @@ isr80:
  mov es, cx
  mov fs, cx
  mov gs, cx
- call SystemCall
+ ;call SystemCall
  add esp, 8
  pop ecx
  pop ebx
@@ -383,7 +411,7 @@ isr80:
  iret
 
 [extern _ZN6Kernel9Scheduler14ScheduleThreadEPc]
-isr81:
+_ZN6Kernel12ArchSpecific17InterruptHandlers5Isr81Ev:
  pushall
  push esp
  call _ZN6Kernel9Scheduler14ScheduleThreadEPc

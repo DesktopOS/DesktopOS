@@ -19,6 +19,10 @@ unsigned short* keFrameBuffer;
 int keX, keY;
 extern bool psHasFirstTaskRun;
 
+void Kernel::Breakpoint()
+{
+}
+
 void KiPanicWriteCharacter(char chr)
 {
 	unsigned short* pChar;
