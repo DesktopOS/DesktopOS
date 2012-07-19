@@ -3,6 +3,13 @@
 #include <runtime.h>
 using namespace Kernel;
 
+///
+/// \brief Empty function to be used for setting breakpoints.
+///
+void Kernel::Breakpoint()
+{
+}
+
 Status Kernel::ExceptionToStatus(std::exception* e)
 {
 	if (dynamic_cast<AlreadyExistsException*>(e))

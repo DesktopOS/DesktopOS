@@ -208,7 +208,7 @@ void Loader::ParseElf(ElfInfo* elfInfo)
                         *gotEntry += reinterpret_cast<ptrdiff_t>(elfInfo->base);
                         break;
                     default:
-                        Panic("Unhandled relocation type while loading driver", (void*)type, (void*)relocation->offset);
+                        DbgPrintf("Unhandled relocation type '%d' while loading driver '%ws'", type, elfInfo->name.c_str());
                     }
                 }
             }

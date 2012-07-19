@@ -61,7 +61,7 @@ void Object::Close()
     }
     else
     {
-        Panic("Object closed when there are no outstanding references", this);
+        Panic("Object closed when there are no outstanding references");
     }
 }
 
@@ -120,10 +120,6 @@ ObjectType Object::GetType()
     else if (dynamic_cast<Process*>(this))
     {
         return ObjectType::Process;
-    }
-    else if (dynamic_cast<Semaphore*>(this))
-    {
-        return ObjectType::Semaphore;
     }
     else if (dynamic_cast<Thread*>(this))
     {

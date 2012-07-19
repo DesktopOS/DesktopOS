@@ -41,6 +41,8 @@ multiboot_tag* Boot::m_multibootInfo = nullptr;
 
 
 ///
+/// \brief Initialize boot-critical drivers specified by the Multiboot loader.
+///
 void Boot::LoadBootDrivers()
 {
     // The first tag-sized structure is simply a header, which we can skip.
@@ -62,17 +64,13 @@ void Boot::LoadBootDrivers()
 ///
 /// \brief Parse Multiboot2 structures.
 ///
-/// Set up memory information, kernel ELF information, and module information
-/// based on the tag structures passed in by the Multiboot2 loader.
+/// Set up memory information and kernel ELF information based on the tag
+/// structures passed in by the Multiboot2 loader.
 ///
-/// \param tag  : Beginning of Multiboot2 tag structures.
-///
-void Boot::ParseMultibootInfo(multiboot_tag* tag)
+void Boot::ParseMultibootInfo()
 {
-    m_multibootInfo = tag;
-
     // The first tag-sized structure is simply a header, which we can skip.
-    for (tag = tag + 1;
+    for (auto tag = m_multibootInfo + 1;
          tag->type != MULTIBOOT_TAG_TYPE_END;
          tag = reinterpret_cast<multiboot_tag*>(reinterpret_cast<char*>(tag) + ((tag->size + 7) & ~7)))
     {

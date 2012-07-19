@@ -73,7 +73,7 @@ extern "C" void isr_stack_exception()
 
 extern "C" void isr_general_protection_exception(unsigned error)
 {
-	Panic("General protection exception", reinterpret_cast<void*>(error));
+	Panic("General protection exception");
 }
 
 extern "C" void isr_coprocessor_error()

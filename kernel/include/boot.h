@@ -12,12 +12,11 @@ namespace Kernel
 {
     class Boot
     {
-    public:
-        static void ParseMultibootInfo(multiboot_tag* tag);
-        static void SystemInit();
-
     private:
         static void LoadBootDrivers();
+        static void ParseMultibootInfo();
+        static void Startup(unsigned magic, multiboot_tag* tag);
+        static void SystemInit();
 
         struct MultibootHeader
         {

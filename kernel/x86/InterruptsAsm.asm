@@ -2,7 +2,7 @@
 [global GetInterruptStatus]
 [global _ZN6Kernel10Interrupts7DisableEv]
 [global _ZN6Kernel10Interrupts6EnableEv]
-[extern KeInterruptDisableCount]
+[extern _ZN6Kernel10Interrupts14m_disableCountE]
 
 GetInterruptStatus:
 	pushfd
@@ -13,15 +13,15 @@ GetInterruptStatus:
 
 _ZN6Kernel10Interrupts7DisableEv:
 	cli
-	inc dword [KeInterruptDisableCount]
+	inc dword [_ZN6Kernel10Interrupts14m_disableCountE]
 	ret
 
 _ZN6Kernel10Interrupts6EnableEv:
-	dec dword [KeInterruptDisableCount]
-	cmp dword [KeInterruptDisableCount], 0
+	dec dword [_ZN6Kernel10Interrupts14m_disableCountE]
+	cmp dword [_ZN6Kernel10Interrupts14m_disableCountE], 0
 	jg _EnableInterrupts1
 	mov eax, 1
-    mov dword [KeInterruptDisableCount], 0
+    mov dword [_ZN6Kernel10Interrupts14m_disableCountE], 0
 	sti
 	ret
 _EnableInterrupts1:

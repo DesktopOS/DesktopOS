@@ -78,23 +78,23 @@ Driver::Driver(const std::string& path, int flags, void* address)
         ElfSymbol* sym = (ElfSymbol*)i;
         if (sym->info >> 4 == 1)
         {
-            if (CompareString("_init", elfInfo.string + sym->name))
+            if (!strcmp("_init", elfInfo.string + sym->name))
             {
                 _initFunction = reinterpret_cast<_InitFunction>(elfInfo.base + sym->value);
             }
-            else if (CompareString("InitializeDriver", elfInfo.string + sym->name))
+            else if (!strcmp("InitializeDriver", elfInfo.string + sym->name))
             {
                 initializeDriverFunction = reinterpret_cast<InitializeDriverFunction>(elfInfo.base + sym->value);
             }
-            if (CompareString("AddDevice", elfInfo.string + sym->name))
+            if (!strcmp("AddDevice", elfInfo.string + sym->name))
                 m_addDevice = reinterpret_cast<AddDeviceFunction>(elfInfo.base + sym->value);
-            if (CompareString("Control", elfInfo.string + sym->name))
+            if (!strcmp("Control", elfInfo.string + sym->name))
                 m_control = reinterpret_cast<ControlFunction>(elfInfo.base + sym->value);
-            if (CompareString("Query", elfInfo.string + sym->name))
+            if (!strcmp("Query", elfInfo.string + sym->name))
                 m_query = reinterpret_cast<QueryFunction>(elfInfo.base + sym->value);
-            if (CompareString("Read", elfInfo.string + sym->name))
+            if (!strcmp("Read", elfInfo.string + sym->name))
                 m_read = reinterpret_cast<ReadFunction>(elfInfo.base + sym->value);
-            if (CompareString("Write", elfInfo.string + sym->name))
+            if (!strcmp("Write", elfInfo.string + sym->name))
                 m_write = reinterpret_cast<WriteFunction>(elfInfo.base + sym->value);
         }
     }

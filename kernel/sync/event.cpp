@@ -11,51 +11,12 @@
 #include <sync.h>
 using namespace Kernel;
 
-Event* Kernel::CreateEvent(const std::string& name, int flags, CreateObjectMode createMode, bool status)
+EventRAII Event::Create(const std::string& name, int flags, CreateObjectMode createMode)
 {
-	/*if (name == "")
-	{
-		if (createMode == OPEN_ONLY)
-			throw NotFoundException();
-		if (createMode != CREATE_ONLY && createMode != OPEN_OR_CREATE)
-			throw InvalidParameterException();
-		return new Event(0, (flags & WAIT ? true : false), status);
-	}
 
-	Object* uncasted = Open(name.c_str());
-	if (createMode == OPEN_OR_CREATE)
-	{
-		if (uncasted)
-		{
-			if (Event* object = dynamic_cast<Event*>(uncasted))
-				return object;
-			throw IncorrectTypeException();
-		}
-		return new Event(name.c_str(), (flags & WAIT ? true : false), status);
-	}
-	else if (createMode == CREATE_ONLY)
-	{
-		if (uncasted)
-			throw AlreadyExistsException();
-		return new Event(name.c_str(), (flags & WAIT ? true : false), status);
-	}
-	else if (createMode == OPEN_ONLY)
-	{
-		if (uncasted)
-		{
-			if (Event* object = dynamic_cast<Event*>(uncasted))
-				return object;
-			throw IncorrectTypeException();
-		}
-		throw NotFoundException();
-	}
-	else
-	{
-		throw InvalidParameterException();
-	}*/
 }
 
-Event::Event(const char* path, bool wait, bool status)
+Event::Event(int flags)
 : Object(0)
 {
 	/*canHaveChildren = false;
@@ -68,7 +29,7 @@ Event::Event(const char* path, bool wait, bool status)
 
 bool Event::GetStatus()
 {
-	return status;
+	return m_status;
 }
 
 void Event::Pulse()

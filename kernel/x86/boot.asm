@@ -8,7 +8,7 @@
 [extern __bss_start]
 [extern _end]
 [extern _init]
-[extern startup]
+[extern _ZN6Kernel4Boot7StartupEjP13multiboot_tag]
 
 start:
     ;; Store Multiboot magic number in edx for later use.
@@ -90,4 +90,4 @@ starthigh:
     call _init
 
     ;; Call C++ startup function.
-    call startup
+    call _ZN6Kernel4Boot7StartupEjP13multiboot_tag

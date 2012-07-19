@@ -67,7 +67,7 @@ int strcmp(const char *s1, const char *s2)
   return (*(unsigned char *) s1) - (*(unsigned char *) s2);
 }
 
-bool Kernel::ConcatenateString(char* dest, const char* src, unsigned size)
+bool Kernel::ConcatenateString(char* dest, size_t size, const char* src)
 {
 	if (!size)
 		return false;
@@ -92,7 +92,7 @@ bool Kernel::ConcatenateString(char* dest, const char* src, unsigned size)
 	return true;
 }
 
-bool Kernel::CopyString(char* dest, const char* src, unsigned size)
+bool Kernel::CopyString(char* dest, size_t size, const char* src)
 {
 	if (!size)
 		return false;
@@ -112,54 +112,4 @@ bool Kernel::CopyString(char* dest, const char* src, unsigned size)
 	} while (src[i++]);
 
 	return true;
-}
-
-char* Kernel::ToLowercase(char* dest, const char* src)
-{
-	int i = 0;
-	while (src[i])
-	{
-		if (src[i] >= 'A' && src[i] <= 'Z')
-			dest[i] = src[i] + 32;
-		else
-			dest[i] = src[i];
-		i++;
-	}
-	dest[i] = 0;
-	return dest;
-}
-
-bool Kernel::CompareString(const char* str1, const char* str2)
-{
-	int i = 0;
-	while (str1[i])
-	{
-		if (str1[i] != str2[i])
-			return false;
-		i++;
-	}
-	if (str2[i] != 0)
-		return false;
-	return true;
-}
-
-int Kernel::StringLength(const char* str)
-{
-	unsigned i = 0;
-	while (str[i++] != 0);
-	return i - 1;
-}
-
-void Kernel::ToUppercase(char* dest, const char* src)
-{
-	int i = 0;
-	while (src[i])
-	{
-		if (src[i] >= 'a' && src[i] <= 'z')
-			dest[i] = src[i] - 32;
-		else
-			dest[i] = src[i];
-		i++;
-	}
-	dest[i] = 0;
 }

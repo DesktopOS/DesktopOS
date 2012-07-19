@@ -29,6 +29,9 @@ namespace Kernel
         static bool Enable();
         static bool GetStatus();
         static void Initialize();
+
+    private:
+        static int m_disableCount;
     };
 
     class Lock : private Uncopyable
@@ -66,5 +69,6 @@ namespace Kernel
 
     void DebugInit();
     void DebugPrintf(const char* filename, int line, const char* message, ...);
-    void Panic(const char* message, void* param1 = 0, void* param2 = 0, void* param3 = 0, void* param4 = 0) NoReturn;
+    void Panic(const char* message) NoReturn;
+    void SerialWrite(char c);
 }

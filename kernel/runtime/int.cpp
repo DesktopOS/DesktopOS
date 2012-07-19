@@ -10,7 +10,7 @@
 #include <runtime.h>
 using namespace Kernel;
 
-unsigned Kernel::BCDtoInteger(unsigned bcd)
+unsigned Kernel::BcdToInteger(unsigned bcd)
 {
 	unsigned ret = 0;
 	ret += (bcd & 0xF);

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <arch.h>
 #include <exceptions.h>
+#include <io.h>
 #include <memory.h>
 using namespace Kernel;
 
@@ -67,6 +68,14 @@ void ArchSpecific::Initialize()
 
     // Flush the TLB.
     __asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");
+
+    //
+    // Set the timer to fire once every 10 ms. This will be used for timer
+    // rundowns as well as task switching.
+    //
+    Port::Write8(0x43, 0x36);
+    Port::Write8(0x40, 11931 & 0xFF);
+    Port::Write8(0x40, 11931 >> 8);
 }
 
 void ArchSpecific::InvalidateTLBPage(void* address)

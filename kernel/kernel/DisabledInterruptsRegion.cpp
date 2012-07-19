@@ -10,6 +10,9 @@
 #include <kernel.h>
 using namespace Kernel;
 
+int Interrupts::m_disableCount = 1;
+
+
 DisabledInterruptsRegion::DisabledInterruptsRegion()
 {
 	Interrupts::Disable();

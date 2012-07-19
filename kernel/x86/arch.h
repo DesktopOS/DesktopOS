@@ -16,6 +16,7 @@ namespace Kernel
         friend class Memory;
         friend class Process;
         friend class Scheduler;
+        friend void Panic(const char*);
 
     public:
         static void* GetBaseKernelAddressSpace();
@@ -162,6 +163,8 @@ namespace Kernel
 
         static void InvalidateTLBPage(void* address);
         static void InvalidateTLBUser();
+        static void PanicWrite(const char* message);
+        static void PanicWriteChar(char c);
         static void SetInterruptHandler(int number, ThreadFunction isr, InterruptType type);
 
         static unsigned SmallKernelPageAllocationHelper(unsigned base,
@@ -175,6 +178,9 @@ namespace Kernel
         static ThreadFunction m_interruptHandlers[256];
         static InterruptRequest m_idt[256];
         static unsigned m_kernelPageDir[1024] __attribute__((aligned(0x1000)));
+        static unsigned short* m_panicFramebuffer;
+        static int m_panicX;
+        static int m_panicY;
         static unsigned m_physicalToVirtualPT[1024] __attribute__((aligned(0x1000)));
         static TSS m_tss;
     };

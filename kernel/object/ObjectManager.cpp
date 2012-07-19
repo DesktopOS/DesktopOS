@@ -5,6 +5,7 @@
 *   Object manager
 *   Desktop Kernel Core Component
 **********************************************************/
+#include <exceptions.h>
 #include <object.h>
 #include <sync.h>
 using namespace Kernel;
