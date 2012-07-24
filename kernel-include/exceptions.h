@@ -50,6 +50,14 @@ namespace Kernel
         const char* what() const throw() { return "The format is invalid"; }
     };
 
+    class InvalidOperationException : public std::exception
+    {
+    public:
+        InvalidOperationException() {}
+        virtual ~InvalidOperationException() throw();
+        const char* what() const throw() { return "An invalid operation was attempted"; }
+    };
+
     class InvalidParameterException : public std::exception
     {
     public:

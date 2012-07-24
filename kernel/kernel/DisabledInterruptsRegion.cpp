@@ -1,24 +1,28 @@
-/******************************************************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* RAII object for disabling interrupts in a region.
-* Desktop Core Component
-******************************************************************************/
-
+*   DisabledInterruptsRegion RAII class.
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <kernel.h>
 using namespace Kernel;
 
 int Interrupts::m_disableCount = 1;
 
 
+///
+/// \brief Disable interrupts.
+///
 DisabledInterruptsRegion::DisabledInterruptsRegion()
 {
-	Interrupts::Disable();
+    Interrupts::Disable();
 }
 
+///
+/// \brief Enable interrupts.
+///
 DisabledInterruptsRegion::~DisabledInterruptsRegion()
 {
-	Interrupts::Enable();
+    Interrupts::Enable();
 }

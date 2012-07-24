@@ -48,7 +48,8 @@ void Boot::LoadBootDrivers()
     // The first tag-sized structure is simply a header, which we can skip.
     for (multiboot_tag* tag = m_multibootInfo + 1;
          tag->type != MULTIBOOT_TAG_TYPE_END;
-         tag = reinterpret_cast<multiboot_tag*>(reinterpret_cast<char*>(tag) + ((tag->size + 7) & ~7)))
+         tag = reinterpret_cast<multiboot_tag*>(
+            reinterpret_cast<char*>(tag) + ((tag->size + 7) & ~7)))
     {
         if (tag->type == MULTIBOOT_TAG_TYPE_MODULE)
         {
@@ -56,7 +57,8 @@ void Boot::LoadBootDrivers()
 
             Driver::Create(module->cmdline,
                            0,
-                           reinterpret_cast<void*>(reinterpret_cast<char*>(ArchSpecific::GetBaseKernelAddressSpace()) + module->mod_start));
+                           reinterpret_cast<void*>(reinterpret_cast<char*>(
+                            ArchSpecific::GetBaseKernelAddressSpace()) + module->mod_start));
         }
     }
 }

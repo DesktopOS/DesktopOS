@@ -44,7 +44,6 @@ void Interrupts::Initialize()
     }
 
     ArchSpecific::SetInterruptHandler(0, &ArchSpecific::InterruptHandlers::Isr0, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(1, &ArchSpecific::InterruptHandlers::Isr1, ArchSpecific::InterruptType::KernelInterrupt);
     ArchSpecific::SetInterruptHandler(2, &ArchSpecific::InterruptHandlers::Isr2, ArchSpecific::InterruptType::KernelInterrupt);
     ArchSpecific::SetInterruptHandler(3, &ArchSpecific::InterruptHandlers::Isr3, ArchSpecific::InterruptType::KernelTrap);
     ArchSpecific::SetInterruptHandler(4, &ArchSpecific::InterruptHandlers::Isr4, ArchSpecific::InterruptType::KernelTrap);
@@ -52,7 +51,6 @@ void Interrupts::Initialize()
     ArchSpecific::SetInterruptHandler(6, &ArchSpecific::InterruptHandlers::Isr6, ArchSpecific::InterruptType::KernelInterrupt);
     ArchSpecific::SetInterruptHandler(7, &ArchSpecific::InterruptHandlers::Isr7, ArchSpecific::InterruptType::KernelInterrupt);
     ArchSpecific::SetInterruptHandler(8, &ArchSpecific::InterruptHandlers::Isr8, ArchSpecific::InterruptType::KernelInterrupt);
-    ArchSpecific::SetInterruptHandler(9, &ArchSpecific::InterruptHandlers::Isr9, ArchSpecific::InterruptType::KernelInterrupt);
     ArchSpecific::SetInterruptHandler(10, &ArchSpecific::InterruptHandlers::Isr10, ArchSpecific::InterruptType::KernelInterrupt);
     ArchSpecific::SetInterruptHandler(11, &ArchSpecific::InterruptHandlers::Isr11, ArchSpecific::InterruptType::KernelInterrupt);
     ArchSpecific::SetInterruptHandler(12, &ArchSpecific::InterruptHandlers::Isr12, ArchSpecific::InterruptType::KernelInterrupt);
@@ -87,6 +85,10 @@ void Interrupts::Initialize()
     idtRegister.limit = 0x7FF;
     idtRegister.base = ArchSpecific::m_idt;
     asm volatile("lidt (%%eax) ": :"a" (&idtRegister));
+}
+
+void ArchSpecific::InterruptHandlers::FloatingPointException()
+{
 }
 
 void ArchSpecific::SetInterruptHandler(int number, ThreadFunction isr, InterruptType type)

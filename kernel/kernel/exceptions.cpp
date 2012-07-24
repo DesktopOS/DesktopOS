@@ -1,5 +1,13 @@
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Exceptions
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <exceptions.h>
 using namespace Kernel;
+
 
 AccessViolationException::~AccessViolationException() throw()
 {
@@ -18,6 +26,10 @@ IncorrectTypeException::~IncorrectTypeException() throw ()
 }
 
 InvalidFormatException::~InvalidFormatException() throw()
+{
+}
+
+InvalidOperationException::~InvalidOperationException() throw()
 {
 }
 

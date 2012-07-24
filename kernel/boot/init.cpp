@@ -10,6 +10,13 @@
 using namespace Kernel;
 
 
+///
+/// \brief System initialization thread.
+///
+/// First thread that runs after scheduling is enabled. Responsible for loading
+/// drivers, printing text to the console, and handing off control to the
+/// usermode System Init process.
+///
 void Boot::SystemInit()
 {
     DbgPrintf("SystemInit thread started");

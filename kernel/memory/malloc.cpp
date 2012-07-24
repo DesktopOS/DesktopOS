@@ -1,12 +1,10 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Fine-grained memory allocator
-* Desktop Core Library
-****************************************/
-
+*   Kernel heap allocator
+*   Desktop Kernel Core Component
+**********************************************************/
 #include <io.h>
 #include <kernel.h>
 #include <string.h>
@@ -1429,13 +1427,13 @@ bool miEnable;
 int MiLock(long* l)
 {
     Interrupts::Disable();
-	return 0;
+    return 0;
 }
 
 int MiUnlock(long* l)
 {
-	Interrupts::Enable();
-	return 0;
+    Interrupts::Enable();
+    return 0;
 }
 
 #ifndef WIN32
@@ -3628,7 +3626,7 @@ static int sys_trim(mstate m, size_t pad) {
               sp->size >= extra &&
               !has_segment_link(m, sp)) { /* can't shrink if pinned */
             size_t newsize = sp->size - extra;
-			newsize = newsize + 0;
+            newsize = newsize + 0;
             /* Prefer mremap, fall back to munmap */
             if ((CALL_MREMAP(sp->base, sp->size, newsize, 0) != MFAIL) ||
                 (CALL_MUNMAP(sp->base + newsize, extra) == 0)) {

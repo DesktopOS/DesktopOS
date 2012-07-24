@@ -5,21 +5,34 @@
 *   Driver manager
 *   Desktop Kernel Core Component
 **********************************************************/
+#include <elf.h>
 #include <exceptions.h>
 #include <io.h>
+
+
 #include <kernel.h>
 #include <malloc.h>
 #include <memory>
 #include <process.h>
 #include <runtime.h>
 #include <string>
-#include <elf.h>
+
 using namespace Kernel;
 
 
-extern bool keUsermode;
-extern Process* psSystemProcess;
-
+///
+/// \brief Load and initialize a driver.
+///
+/// \param path     : Path to driver binary.
+/// \param flags    : Object initialization flags.
+/// \param address  : Address of already-loaded driver (for boot drivers).
+///
+/// \throw AlreadyExistsException       : A driver by the same name has already
+///                                       been loaded.
+/// \throw InvalidParameterException    : The path is empty.
+///
+/// \return RAII object representing the driver.
+///
 DriverRAII Driver::Create(const std::string& path, int flags, void* address)
 {
     if (path.empty())
@@ -45,57 +58,83 @@ DriverRAII Driver::Create(const std::string& path, int flags, void* address)
     }
 }
 
+///
+/// \brief Initialize a driver object.
+///
+/// \param path     : Path to driver binary.
+/// \param flags    : Object initialization flags.
+/// \param address  : Address of already-loaded driver (for boot drivers).
+///
+/// \throw UnresolvedSymbolException    : The driver does not export the _init
+///                                       or InitializeDriver functions.
+///
 Driver::Driver(const std::string& path, int flags, void* address)
     : Object(CreateObjectFlags::NotPersistent), m_control(nullptr), m_query(nullptr),
     m_read(nullptr), m_write(nullptr)
 {
+    std::shared_ptr<char> fileContents;
     char* image;
 
     if (address)
     {
+        // If address is specified, the driver has already been loaded into memory.
         image = reinterpret_cast<char*>(address);
     }
     else
     {
-        ObjectRAII file = Open(path);
-        image = new char[file->GetSize()];
+        auto file = Open(path);
+        fileContents.reset(new char[file->GetSize()]);
+        image = fileContents.get();
         file->Read(image, file->GetSize());
     }
 
-    std::string driverName = FilenameFromPath(path);
-
+    // Set up driver information for use by ParseElf.
     ElfInfo elfInfo;
-    elfInfo.name = driverName;
+    elfInfo.name = FilenameFromPath(path);
     elfInfo.image = image;
     elfInfo.type = ElfInfo::Type::Driver;
 
+    // Load the driver and perform dynamic linking.
     Loader::ParseElf(&elfInfo);
 
+    // Find known DriverExport functions.
     _InitFunction _initFunction = nullptr;
     InitializeDriverFunction initializeDriverFunction = nullptr;
-    for (char* i = elfInfo.symbol; i < elfInfo.string; i += 16)
+    for (auto symbol = reinterpret_cast<ElfSymbol*>(elfInfo.symbol);
+         reinterpret_cast<char*>(symbol) < elfInfo.string;
+         symbol++)
     {
-        ElfSymbol* sym = (ElfSymbol*)i;
-        if (sym->info >> 4 == 1)
+        if (symbol->GetBinding() == ElfSymbol::BindingType::STB_GLOBAL)
         {
-            if (!strcmp("_init", elfInfo.string + sym->name))
+            if (!strcmp("_init", elfInfo.string + symbol->name))
             {
-                _initFunction = reinterpret_cast<_InitFunction>(elfInfo.base + sym->value);
+                _initFunction = reinterpret_cast<_InitFunction>(elfInfo.base + symbol->value);
             }
-            else if (!strcmp("InitializeDriver", elfInfo.string + sym->name))
+            else if (!strcmp("AddDevice", elfInfo.string + symbol->name))
             {
-                initializeDriverFunction = reinterpret_cast<InitializeDriverFunction>(elfInfo.base + sym->value);
+                m_addDevice = reinterpret_cast<AddDeviceFunction>(elfInfo.base + symbol->value);
             }
-            if (!strcmp("AddDevice", elfInfo.string + sym->name))
-                m_addDevice = reinterpret_cast<AddDeviceFunction>(elfInfo.base + sym->value);
-            if (!strcmp("Control", elfInfo.string + sym->name))
-                m_control = reinterpret_cast<ControlFunction>(elfInfo.base + sym->value);
-            if (!strcmp("Query", elfInfo.string + sym->name))
-                m_query = reinterpret_cast<QueryFunction>(elfInfo.base + sym->value);
-            if (!strcmp("Read", elfInfo.string + sym->name))
-                m_read = reinterpret_cast<ReadFunction>(elfInfo.base + sym->value);
-            if (!strcmp("Write", elfInfo.string + sym->name))
-                m_write = reinterpret_cast<WriteFunction>(elfInfo.base + sym->value);
+            else if (!strcmp("Control", elfInfo.string + symbol->name))
+            {
+                m_control = reinterpret_cast<ControlFunction>(elfInfo.base + symbol->value);
+            }
+            else if (!strcmp("InitializeDriver", elfInfo.string + symbol->name))
+            {
+                initializeDriverFunction = reinterpret_cast<InitializeDriverFunction>(
+                    elfInfo.base + symbol->value);
+            }
+            else if (!strcmp("Query", elfInfo.string + symbol->name))
+            {
+                m_query = reinterpret_cast<QueryFunction>(elfInfo.base + symbol->value);
+            }
+            else if (!strcmp("Read", elfInfo.string + symbol->name))
+            {
+                m_read = reinterpret_cast<ReadFunction>(elfInfo.base + symbol->value);
+            }
+            else if (!strcmp("Write", elfInfo.string + symbol->name))
+            {
+                m_write = reinterpret_cast<WriteFunction>(elfInfo.base + symbol->value);
+            }
         }
     }
 
@@ -104,6 +143,11 @@ Driver::Driver(const std::string& path, int flags, void* address)
         throw UnresolvedSymbolException();
     }
 
+    //
+    // Call _init, which will call global constructors and initialize
+    // exceptions. Then call InitializeDriver, which allows the driver to
+    // perform initialization tasks.
+    //
     _initFunction();
     initializeDriverFunction(this);
 }

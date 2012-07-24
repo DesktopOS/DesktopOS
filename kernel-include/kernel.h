@@ -22,6 +22,15 @@ namespace Kernel
         ~DisabledInterruptsRegion();
     };
 
+    class ExceptionHandlers
+    {
+    private:
+        void Breakpoint();
+        void DivideByZero();
+        void Fatal();
+        void InvalidOperation();
+    };
+
     class Interrupts
     {
     public:
@@ -51,12 +60,6 @@ namespace Kernel
 
     private:
         Token* m_token;
-    };
-
-    class Power
-    {
-    public:
-        static void Reboot();
     };
 
     void Breakpoint();

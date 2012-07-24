@@ -11,11 +11,10 @@ using namespace Kernel;
 
 
 ///
-/// \brief Initialize the device object.
+/// \brief Initialize a device object.
 ///
-/// \param name     : name of the object (not path).
-/// \param flags    : object initialization flags.
-/// \param driver   : driver used by the device.
+/// \param driver   : Driver used by the device.
+/// \param flags    : Object initialization flags.
 ///
 Device::Device(Driver* driver, int flags)
     : Object(flags), m_context(nullptr), m_driver(driver)
@@ -23,18 +22,32 @@ Device::Device(Driver* driver, int flags)
     driver->Reference();
     m_stack.push_front(this);
     
+    // If the driver provides an AddDevice routine, call it.
     if (driver->m_addDevice)
     {
         m_context = driver->m_addDevice(this);
     }
 }
 
+///
+/// \brief Device control interface.
+///
+/// \param operation    : Driver-specific operation to perform.
+/// \param value        : Driver-specific value.
+/// \param buffer       : Driver-specific buffer.
+///
+/// \throw NotImplementedException  : No driver on the device stack handles
+///                                   this request.
+///
+/// \return Driver-specific return value.
+///
 void* Device::Control(unsigned operation, long long value, void* buffer)
 {
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
     ioreq.PrimaryDevice = this;
 
+    // Search the device stack for a driver that handles this request.
     while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
         Device* current = *ioreq.DeviceIterator;
@@ -52,6 +65,22 @@ void* Device::Control(unsigned operation, long long value, void* buffer)
     throw NotImplementedException();
 }
 
+///
+/// \brief Create a device object.
+///
+/// \param path     : Path for new device object.
+/// \param driver   : Driver to use for the device.
+/// \param flags    : Object initialization flags.
+///
+/// \throw AlreadyExistsException       : An object with the same name already
+///                                       exists.
+/// \throw InvalidParameterException    : The path is empty or the driver was
+///                                       not specified.
+/// \throw NotADirectoryException       : The parent specified for the device
+///                                       is not a directory.
+///
+/// \return RAII object representing the device.
+///
 DeviceRAII Device::Create(const std::string& path, Driver* driver, int flags)
 {
     if (path.empty() || !driver)
@@ -79,12 +108,27 @@ DeviceRAII Device::Create(const std::string& path, Driver* driver, int flags)
     }
 }
 
+///
+/// \brief Send a query request.
+///
+/// \param object   : Object on which to operate.
+/// \param type     : Operation to perform.
+/// \param buffer   : Operation-specific data.
+/// \param length   : Number of bytes to read or write.
+/// \param start    : Offset at which to begin reading or writing.
+///
+/// \throw NotImplementedException  : No driver on the device stack handles
+///                                   this request.
+///
+/// \return Operation-specific value.
+///
 long long Device::Query(void* object, QueryType type, void* buffer, long long length, long long start)
 {
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
     ioreq.PrimaryDevice = this;
 
+    // Search the device stack for a driver that handles this request.
     while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
         Device* current = *ioreq.DeviceIterator;
@@ -101,12 +145,25 @@ long long Device::Query(void* object, QueryType type, void* buffer, long long le
     throw NotImplementedException();
 }
 
+///
+/// \brief Read data from the device.
+///
+/// \param buffer   : Buffer to store data.
+/// \param length   : Maximum number of bytes to read.
+/// \param start    : Offset from which to begin reading.
+///
+/// \throw NotImplementedException  : No driver on the device stack handles
+///                                   this request.
+///
+/// \return Number of bytes read.
+///
 long long Device::Read(char* buffer, long long length, long long start)
 {
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
     ioreq.PrimaryDevice = this;
 
+    // Search the device stack for a driver that handles this request.
     while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
         Device* current = *ioreq.DeviceIterator;
@@ -124,12 +181,25 @@ long long Device::Read(char* buffer, long long length, long long start)
     throw NotImplementedException();
 }
 
+///
+/// \brief Write data to the device.
+///
+/// \param buffer   : Data to write.
+/// \param length   : Number of bytes to write.
+/// \param start    : Offset at which to begin writing.
+///
+/// \throw NotImplementedException  : No driver on the device stack handles
+///                                   this request.
+///
+/// \return Number of bytes written.
+///
 long long Device::Write(const char* buffer, long long length, long long start)
 {
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
     ioreq.PrimaryDevice = this;
 
+    // Search the device stack for a driver that handles this request.
     while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
         Device* current = *ioreq.DeviceIterator;
