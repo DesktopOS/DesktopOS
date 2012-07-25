@@ -11,6 +11,13 @@ using namespace Kernel;
 
 
 ///
+/// \brief Empty function to be used for setting breakpoints.
+///
+void Kernel::Breakpoint()
+{
+}
+
+///
 /// \brief Write message to serial port.
 ///
 /// Called by DbgPrintf macro. Not intended to be called explicitly.

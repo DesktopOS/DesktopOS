@@ -31,13 +31,14 @@ void Scheduler::IdleThread()
 ///
 void Scheduler::SwitchProcess()
 {
-    __asm__ __volatile__ ("mov %0,%%cr3": :"r"(ProcessManager::CurrentProcess->GetPageDirectory(Process::PageDirectoryType::Physical)));
+    __asm__ __volatile__ ("mov %0,%%cr3": :"r"(ProcessManager::CurrentProcess->GetPageDirectory(
+        Process::PageDirectoryType::Physical)));
 }
 
 ///
 /// \brief Perform architecture-specific thread switching work.
 ///
-/// Set esp0 field in TSS to new thread's stack pointer, to be used when
+/// Sets esp0 field in TSS to new thread's stack pointer, to be used when
 /// switching from ring 3 to ring 0.
 ///
 void Scheduler::SwitchThread()

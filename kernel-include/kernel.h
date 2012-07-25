@@ -8,6 +8,7 @@
 #pragma once
 #include <runtime.h>
 
+#define AlignStruct(x)  __attribute__((aligned(x)))
 #define KernelExport    __attribute__((visibility("default")))
 #define NoReturn        __attribute__((noreturn))
 #define PackedStruct    __attribute__((packed))

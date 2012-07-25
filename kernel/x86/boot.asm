@@ -1,15 +1,10 @@
 [BITS 32]
+
 [global start]
 [extern _ZN6Kernel12ArchSpecific5m_gdtE]
 [extern _ZN6Kernel12ArchSpecific5m_tssE]
 [extern _ZN6Kernel12ArchSpecific6m_gdtrE]
 [extern _ZN6Kernel12ArchSpecific15m_kernelPageDirE]
-[extern _ZN6Kernel4Boot14m_initialStackE]
-[extern __bss_start]
-[extern _end]
-[extern _init]
-[extern _ZN6Kernel4Boot7StartupEjP13multiboot_tag]
-
 start:
     ;; Store Multiboot magic number in edx for later use.
     mov edx, eax
@@ -56,6 +51,11 @@ start:
     mov cr0, eax
     jmp 0x8:starthigh
 
+[extern _ZN6Kernel4Boot14m_initialStackE]
+[extern __bss_start]
+[extern _end]
+[extern _init]
+[extern _ZN6Kernel4Boot7StartupEjP13multiboot_tag]
 starthigh:
     ;; Reload the GDTR now that paging is enabled and the
     ;; GDT is in a different virtual location.

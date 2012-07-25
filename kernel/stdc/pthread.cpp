@@ -4,57 +4,65 @@
 void* threadDataTable[512];
 int freeEntry = 0;
 
+
 int pthread_cond_broadcast(pthread_cond_t*)
 {
-	return 0;
+    /// \todo Implement.
+    return 0;
 }
 
 int pthread_cond_wait(pthread_cond_t*, pthread_mutex_t*)
 {
-	return 0;
+    /// \todo Implement.
+    return 0;
 }
 
 int pthread_key_create(pthread_key_t* key, void (*)(void*))
 {
-	if (freeEntry >= 512)
+    /// \todo Better implementation.
+    if (freeEntry >= 512)
     {
         Kernel::Panic("threadDataTable exhausted");
     }
  
-	*key = freeEntry;
-	freeEntry++;
-	return 0;
+    *key = freeEntry;
+    freeEntry++;
+    return 0;
 }
 
 void* pthread_getspecific(pthread_key_t key)
 {
-	return threadDataTable[key];
+    return threadDataTable[key];
 }
 
 int pthread_mutex_lock(pthread_mutex_t* mutex)
 {
-	*mutex = 1;
-	return 0;
+    /// \todo Better implementation.
+    *mutex = 1;
+    return 0;
 }
 
 int pthread_mutex_unlock(pthread_mutex_t* mutex)
 {
-	*mutex = 0;
-	return 0;
+    /// \todo Better implementation.
+    *mutex = 0;
+    return 0;
 }
 
 int pthread_once(pthread_once_t* control, void (*init)(void))
 {
-	if (control->init_executed == 0)
+    /// \todo Better implementation.
+    if (control->init_executed == 0)
     {
-		(*init)();
-		control->init_executed = 1;
-	}
-	return 0;
+        (*init)();
+        control->init_executed = 1;
+    }
+    return 0;
 }
 
 int pthread_setspecific(pthread_key_t key, const void* data)
 {
-	threadDataTable[key] = (void*)data;
-	return 0;
+    /// \todo Better implementation.
+    threadDataTable[key] = (void*)data;
+    return 0;
 }

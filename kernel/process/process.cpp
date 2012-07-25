@@ -69,9 +69,13 @@ Process::~Process()
 /// Responsible for instantiating the process object and placing it into the
 /// object namespace.
 ///
-/// \param path         : Full path to executable to launch.
-/// \param flags        : Flags to pass to the process constructor.
-/// \param args         : Arguments to the process.
+/// \param path     : Full path to executable to launch.
+/// \param flags    : Flags to pass to the process constructor.
+/// \param args     : Arguments to the process.
+///
+/// \throw InvalidParameterException    : The path is empty.
+/// \throw OutOfMemoryException         : The process could not be placed into
+///                                       the object namespace.
 ///
 /// \return RAII wrapper around the process.
 ///
@@ -81,8 +85,8 @@ ProcessRAII Process::Create(const std::string& path,
 {
     // Only the initial system process may have an empty path.
     if (path.empty() && ProcessManager::SystemProcess)
-	{
-		throw InvalidParameterException();
+    {
+        throw InvalidParameterException();
     }
 
     Process* newProcess = new Process(path, flags, args);
@@ -122,7 +126,6 @@ handle Process::GetId()
 ///
 unsigned* Process::GetPageDirectory(PageDirectoryType type)
 {
-    /// \todo Consider arch-specific.
     if (type == PageDirectoryType::Physical)
     {
         return m_physicalPageDir;
@@ -149,6 +152,8 @@ Process::Priority Process::GetPriority()
 /// \param type     : Type of counter to increment.
 /// \param value    : Value by which to increment the counter.
 ///
+/// \throw InvalidParameterException    : The counter type is invalid.
+///
 void Process::IncrementCounter(Counter type, size_t value)
 {
     Lock lock(m_counterLock);
@@ -170,13 +175,15 @@ void Process::IncrementCounter(Counter type, size_t value)
 ///
 bool Process::IsSystem()
 {
-	return !m_id;
+    return !m_id;
 }
 
 ///
 /// \brief Load the process executable.
 ///
 /// \param path : Path to executable.
+///
+/// \throw NotImplementedException  : Always thrown.
 ///
 void Process::Load(const std::string& path)
 {
@@ -188,6 +195,8 @@ void Process::Load(const std::string& path)
 /// \brief Set process priority.
 ///
 /// \param priority : New process priority.
+///
+/// \throw NotImplementedException  : Always thrown.
 ///
 void Process::SetPriority(Priority priority)
 {

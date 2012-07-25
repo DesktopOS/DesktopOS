@@ -19,9 +19,9 @@ std::deque<Thread*>* Scheduler::RunQueue[19];
 ///
 void Scheduler::Initialize()
 {
-	for (int i = 0; i < COUNTOF(RunQueue); i++)
+    for (int i = 0; i < COUNTOF(RunQueue); i++)
     {
-		RunQueue[i] = new std::deque<Thread*>();
+        RunQueue[i] = new std::deque<Thread*>();
     }
 }
 
@@ -47,8 +47,8 @@ char* Scheduler::ScheduleThread(char* stack)
 
     RemainingQuantum = 2;
 
-	for (int i = COUNTOF(RunQueue) - 1; i >= 0; i--)
-	{
+    for (int i = COUNTOF(RunQueue) - 1; i >= 0; i--)
+    {
         if (RunQueue[i]->empty())
         {
             continue;
@@ -75,9 +75,9 @@ char* Scheduler::ScheduleThread(char* stack)
         RunQueue[i]->push_back(ProcessManager::CurrentThread);
 
         return ProcessManager::CurrentThread->m_kernelStackPointer;
-	}
+    }
 
-	Panic("System idle thread missing");
+    Panic("System idle thread missing");
 }
 
 ///

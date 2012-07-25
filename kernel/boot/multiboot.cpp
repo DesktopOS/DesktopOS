@@ -58,7 +58,7 @@ void Boot::LoadBootDrivers()
             Driver::Create(module->cmdline,
                            0,
                            reinterpret_cast<void*>(reinterpret_cast<char*>(
-                            ArchSpecific::GetBaseKernelAddressSpace()) + module->mod_start));
+                            Memory::GetBaseKernelAddressSpace()) + module->mod_start));
         }
     }
 }
@@ -105,7 +105,7 @@ void Boot::ParseMultibootInfo()
                         // virtual, so convert it to a virtual address.
                         //
                         Loader::m_kernelSymtab = reinterpret_cast<ElfSymbol*>(
-                            reinterpret_cast<char*>(ArchSpecific::GetBaseKernelAddressSpace()) +
+                            reinterpret_cast<char*>(Memory::GetBaseKernelAddressSpace()) +
                             section->addr);
 
                         Loader::m_kernelSymtabSize = section->size;
@@ -122,7 +122,7 @@ void Boot::ParseMultibootInfo()
                         // virtual, so convert it to a virtual address.
                         //
                         Loader::m_kernelStrtab = reinterpret_cast<char*>(
-                            ArchSpecific::GetBaseKernelAddressSpace()) + section->addr;
+                            Memory::GetBaseKernelAddressSpace()) + section->addr;
                     }
                 }
 

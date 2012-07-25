@@ -12,11 +12,13 @@ using namespace Kernel;
 
 ArchSpecific::TSS ArchSpecific::m_tss = {};
 
+
 ///
 /// \brief Initialize the kernel stack for the current thread.
 ///
-/// Set up stack structures that will be popped while returning from the timer
-/// or yield interrupts and transfer control to the appropriate start function.
+/// Sets up stack structures that will be popped while returning from the timer
+/// or yield interrupts and transfers control to the appropriate start
+/// function.
 ///
 void Thread::PrepareKernelStack()
 {
@@ -45,7 +47,8 @@ void Thread::PrepareKernelStack()
                           "push $0x10\n"
                           "mov %%esp, %0\n"
                           "mov %%eax, %%esp\n"
-                          "mov %%ebx, %%ebp": "=r"(m_kernelStackPointer):"r"(m_kernelStackPointer),"r"(start) :"eax","ebx");
+                          "mov %%ebx, %%ebp": "=r"(m_kernelStackPointer):
+                          "r"(m_kernelStackPointer),"r"(start) :"eax","ebx");
 }
 
 ///
@@ -54,14 +57,16 @@ void Thread::PrepareKernelStack()
 /// Sets up stack structures that will place the thread into ring 3 and
 /// transfer control to the thread function upon invoking iret.
 ///
+/// \throw NotImplementedException  : Always thrown.
+///
 void Thread::UserThreadStart()
 {
     Thread* thread = ProcessManager::CurrentThread;
 
     try
     {
+        /// \todo Implement.
         throw NotImplementedException();
-        //thread->m_userStackBase = reinterpret_cast<char*>(AllocateUserVirtualMemory(8192));
     }
     catch (OutOfMemoryException& e)
     {

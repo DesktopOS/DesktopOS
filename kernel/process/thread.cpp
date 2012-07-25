@@ -16,8 +16,6 @@ Thread* ProcessManager::CurrentThread = nullptr;
 ///
 /// \brief Initialize the thread.
 ///
-/// Initializes the thread.
-///
 /// \param address  : Start address of the thread.
 /// \param flags    : Thread creation flags.
 ///
@@ -68,13 +66,17 @@ Thread::~Thread()
 /// \param address      : Address of starting function.
 /// \param flags        : Flags to use during thread creation.
 ///
+/// \throw InvalidParameterException    : A null address was specified.
+/// \throw OutOfMemoryException         : The thread object could not be placed
+///                                       into the object namespace.
+///
 /// \return RAII wrapper around the thread.
 ///
 ThreadRAII Thread::Create(ThreadFunction address, int flags)
 {
     if (!address)
-	{
-		throw InvalidParameterException();
+    {
+        throw InvalidParameterException();
     }
 
     std::string path("/System/Processes/");
@@ -202,6 +204,7 @@ void Thread::SetPriority(Priority priority)
 
     if ((m_state == State::Ready) || (m_state == State::Running))
     {
+        Lock lock(Scheduler::GlobalLock);
         Scheduler::RunQueue[GetAbsolutePriority()]->push_front(this);
     }
 }
@@ -214,5 +217,7 @@ void Thread::Terminate()
     RemoveFromRunQueue();
     m_state = State::Terminated;
     Close();
+    
+    // Schedule a new thread.
     Scheduler::Yield();
 }

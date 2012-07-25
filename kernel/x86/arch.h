@@ -6,6 +6,7 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #pragma once
+#include <kernel.h>
 #include <process.h>
 
 namespace Kernel
@@ -19,7 +20,6 @@ namespace Kernel
         friend void Panic(const char*);
 
     public:
-        static void* GetBaseKernelAddressSpace();
         static void Initialize();
 
     private:
@@ -27,7 +27,7 @@ namespace Kernel
         {
             const unsigned short limit;
             const unsigned* base;
-        } __attribute__ ((packed));
+        } PackedStruct;
 
         class InterruptHandlers
         {
@@ -80,7 +80,7 @@ namespace Kernel
             unsigned char reserved;
             unsigned char settings;
             unsigned short high_offset;
-        } __attribute__ ((packed));
+        } PackedStruct;
 
         enum class InterruptType
         {
@@ -93,7 +93,7 @@ namespace Kernel
         {
             unsigned short limit;
             InterruptRequest* base;
-        } __attribute__ ((packed));
+        } PackedStruct;
 
         enum PdeFlags
         {
@@ -129,8 +129,8 @@ namespace Kernel
             unsigned short trace, bitmap;
         };
 
-        static void InvalidateTLBPage(void* address);
-        static void InvalidateTLBUser();
+        static void InvalidateTLB();
+        static void InvalidateTLB(void* address);
         static void PanicWrite(const char* message);
         static void PanicWriteChar(char c);
         static void SetInterruptHandler(int number, ThreadFunction isr, InterruptType type);
@@ -141,15 +141,15 @@ namespace Kernel
                                                         int permissions,
                                                         int flags);
 
-        static unsigned m_gdt[12] __attribute__((aligned(8)));
+        static unsigned m_gdt[12] AlignStruct(8);
         static GdtRegister m_gdtr;
         static ThreadFunction m_interruptHandlers[256];
         static InterruptRequest m_idt[256];
-        static unsigned m_kernelPageDir[1024] __attribute__((aligned(0x1000)));
+        static unsigned m_kernelPageDir[1024] AlignStruct(0x1000);
         static unsigned short* m_panicFramebuffer;
         static int m_panicX;
         static int m_panicY;
-        static unsigned m_physicalToVirtualPT[1024] __attribute__((aligned(0x1000)));
+        static unsigned m_physicalToVirtualPT[1024] AlignStruct(0x1000);
         static TSS m_tss;
     };
 }

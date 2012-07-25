@@ -45,6 +45,7 @@ namespace Kernel
                                            void* base = nullptr);
 
         static void* AllocatePhysical(size_t size, int flags = 0);
+        static void* GetBaseKernelAddressSpace();
         static size_t GetFree();
         static size_t GetTotal();
         static void InitializePhysical();

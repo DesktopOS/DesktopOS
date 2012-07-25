@@ -1,63 +1,58 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Executable loader
-* Desktop Core Component
-****************************************/
-#include <cstddef>
-#include <deque>
-#include <exception>
+*   Executable loader
+*   Desktop Kernel Core Component
+**********************************************************/
+#include <elf.h>
 #include <exceptions.h>
-#include <io.h>
 #include <memory.h>
 #include <process.h>
-#include <runtime.h>
-#include <vector>
 using namespace Kernel;
-using namespace std;
-
-unsigned char* psKernel;
-char* psKernelStrtab;
-unsigned psKernelSize;
-unsigned psNextElf;
 
 char* Loader::m_kernelStrtab = nullptr;
 ElfSymbol* Loader::m_kernelSymtab = nullptr;
 size_t Loader::m_kernelSymtabSize = 0;
 
+
+///
+/// \brief Initialize ElfInfo structure.
+///
 ElfInfo::ElfInfo()
-: base(0), entry(0), got(0), image(0), jumpRelocation(0), number(0), pltRelocationSize(0),
-  relocation(0), relocationSize(0), resolve(0), string(0), symbol(0)
+    : base(nullptr), entry(nullptr), got(nullptr), image(nullptr), jumpRelocation(nullptr),
+    number(0), pltRelocationSize(0), relocation(nullptr), relocationSize(0), string(nullptr),
+    symbol(nullptr), type(Type::Library)
 {
 }
 
-bool ElfInfo::operator==(const std::string& rhs)
-{
-    return name == rhs;
-}
-
-bool ElfInfo::operator==(const ElfInfo& rei)
-{
-    return number == rei.number;
-}
-
-bool ElfInfo::operator== (unsigned rhs)
-{
-    return number == rhs;
-}
-
+///
+/// \brief Retrieve ElfRelocation type.
+///
+/// \return ElfRelocation type.
+///
 ElfRelocation::Type ElfRelocation::GetType()
 {
     return static_cast<ElfRelocation::Type>(info & 0xFF);
 }
 
+///
+/// \brief Retrieve ElfSymbol binding type.
+///
+/// \return Binding type.
+///
 ElfSymbol::BindingType ElfSymbol::GetBinding()
 {
     return static_cast<ElfSymbol::BindingType>(info >> 4);
 }
 
+///
+/// \brief Parse an executable and perform dynamic linking.
+///
+/// \param elfInfo  : Information about the executable.
+///
+/// \throw UnresolvedSymbolException    : A symbol could not be resolved.
+///
 void Loader::ParseElf(ElfInfo* elfInfo)
 {
     ElfHeader* header = reinterpret_cast<ElfHeader*>(elfInfo->image);
@@ -72,21 +67,12 @@ void Loader::ParseElf(ElfInfo* elfInfo)
         {
             ElfDynamic* dynamic;
             unsigned offset = segment->offset;
-            while (dynamic = reinterpret_cast<ElfDynamic*>(elfInfo->image + offset))
+            while ((dynamic = reinterpret_cast<ElfDynamic*>(elfInfo->image + offset)))
             {
-                // DT_NULL entry indicates end of dynamic segment.
                 if (dynamic->type == ElfDynamic::Type::DT_NULL)
                 {
+                    // DT_NULL entry indicates end of dynamic segment.
                     break;
-                }
-                //
-                // DT_NEEDED indicates the name of a library that should be loaded. Drivers can't
-                // load other libraries.
-                //
-                else if ((dynamic->type == ElfDynamic::Type::DT_NEEDED) &&
-                         (elfInfo->type != ElfInfo::Type::Driver))
-                {
-                    //libs.push_back(dyn->ptr);
                 }
                 else if (dynamic->type == ElfDynamic::Type::DT_PLTRELSZ)
                 {
@@ -95,30 +81,15 @@ void Loader::ParseElf(ElfInfo* elfInfo)
                 else if (dynamic->type == ElfDynamic::Type::DT_PLTGOT)
                 {
                     elfInfo->got = reinterpret_cast<unsigned*>(elfInfo->base + dynamic->ptr);
-
-                    //
-                    // If doing delayed symbol resolution, copy the user-mode resolution code into
-                    // the process address space.
-                    //
-                    /*if (flags & LOADER_DELAYED_RESOLVE)
-                    {
-                        if (!psCurrentProcess->elfInfo.resolve)
-                        {
-                            psCurrentProcess->elfInfo.resolve = AllocateUserVirtualMemory();
-                            memcpy(psCurrentProcess->elfInfo.resolve, (void*)user_resolve_symbol, 4096);
-                        }
-                        (elfInfo->got+1) = elfInfo->number;
-                        (elfInfo->got+2) = (unsigned)psCurrentProcess->elfInfo.resolve;
-                    }*/
                 }
-                // STRTAB contains all strings.
                 else if (dynamic->type == ElfDynamic::Type::DT_STRTAB)
                 {
+                    // STRTAB contains all strings.
                     elfInfo->string = elfInfo->image + dynamic->ptr;
                 }
-                // SYMTAB - contains symbol names.
                 else if (dynamic->type == ElfDynamic::Type::DT_SYMTAB)
                 {
+                    // SYMTAB - contains symbol names.
                     elfInfo->symbol = elfInfo->image + dynamic->ptr;
                 }
                 else if (dynamic->type == ElfDynamic::Type::DT_REL)
@@ -135,20 +106,10 @@ void Loader::ParseElf(ElfInfo* elfInfo)
                     elfInfo->jumpRelocation = reinterpret_cast<ElfRelocation*>(
                         elfInfo->base + dynamic->ptr);
                 }
-
                 // Other types are ignored.
 
                 offset += 8;
             }
-
-            /*while (!libs.empty())
-            {
-                unsigned lib = libs.front();
-                libs.pop_front();
-                std::string loadPath("/Boot Disk/Desktop/Libraries/");
-                loadPath.append(elfInfo->string + lib + 3, strlen(elfInfo->string + lib + 3) - 3);
-                LoadLibrary(loadPath);
-            }*/
           
             if (elfInfo->relocation && (elfInfo->type == ElfInfo::Type::Driver))
             {
@@ -161,7 +122,8 @@ void Loader::ParseElf(ElfInfo* elfInfo)
 
                     unsigned* gotEntry = reinterpret_cast<unsigned*>(elfInfo->base + relocation->offset);
 
-                    if (symbol->value && (symbol->value < 0xc0000000))
+                    if (symbol->value && (reinterpret_cast<void*>(symbol->value)
+                        < Memory::GetBaseKernelAddressSpace()))
                     {
                         symbol->value += reinterpret_cast<unsigned>(elfInfo->base);
                     }
@@ -172,8 +134,6 @@ void Loader::ParseElf(ElfInfo* elfInfo)
                              kernelSymbol < (m_kernelSymtab + m_kernelSymtabSize / sizeof(ElfSymbol));
                              kernelSymbol++)
                         {
-                            //DbgPrintf("Symbol '%s', binding=%u", m_kernelStrtab + kernelSymbol->name, kernelSymbol->GetBinding());
-
                             if ((kernelSymbol->GetBinding() == ElfSymbol::BindingType::STB_GLOBAL) ||
                                 (kernelSymbol->GetBinding() == ElfSymbol::BindingType::STB_WEAK))
                             {
@@ -212,46 +172,6 @@ void Loader::ParseElf(ElfInfo* elfInfo)
                     }
                 }
             }
-
-            /*if (elfInfo->relocation && (elfInfo->type == ElfInfo::LIBRARY))
-            {
-                ElfRelocation *rel, *psRel;
-                ElfSymbol *sym, *psSym;
-                for (char* i = elfInfo->relocation; i < elfInfo->relocation + elfInfo->relocationSize; i += 8)
-                {
-                    rel = (ElfRelocation*)i;
-                    sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
-                    unsigned* gotEntry = (unsigned*)(rel->offset + base);
-
-                    for (char* i = psCurrentProcess->elfInfo.relocation; i < psCurrentProcess->elfInfo.relocation + psCurrentProcess->elfInfo.relocationSize; i += 8)
-                    {
-                        psRel = (ElfRelocation*)i;
-                        psSym = (ElfSymbol*)(psCurrentProcess->elfInfo.symbol + ((psRel->info >> 8) * 16));
-                        if (CompareString(elfInfo->string + sym->name, psCurrentProcess->elfInfo.string + psSym->name))
-                        {
-                            if (sym->value)
-                            {
-                                unsigned* oldval = (unsigned*)(sym->value + base);
-                                unsigned* newval = (unsigned*)psRel->offset;
-                                *newval = *oldval;
-                            }
-                            *gotEntry = psRel->offset;
-                            break;
-                        }
-                    }
-                    if (!*gotEntry)
-                    {
-                        if (sym->value)
-                        {
-                            *gotEntry = sym->value + base;
-                        }
-                        else
-                        {
-                            //*gotEntry = (unsigned)ResolveSymbolByName(elfInfo->string + sym->name);
-                        }
-                    }
-                }
-            }*/
 
             if (elfInfo->jumpRelocation && (elfInfo->type == ElfInfo::Type::Driver))
             {
@@ -292,31 +212,11 @@ void Loader::ParseElf(ElfInfo* elfInfo)
                     }
                 }
             }
-
-            /*if (elfInfo->jumpRelocation && (elfInfo->type == ElfInfo::LIBRARY))
-            {
-                ElfRelocation* rel;
-                ElfSymbol* sym;
-                for (char* i = elfInfo->jumpRelocation; i < elfInfo->jumpRelocation + elfInfo->pltRelocationSize; i += 8)
-                {
-                    rel = (ElfRelocation*)i;
-                    sym = (ElfSymbol*)(elfInfo->symbol + ((rel->info >> 8) * 16));
-                    unsigned* gotEntry = (unsigned*)(rel->offset + base);
-                    *gotEntry = (sym->value ? sym->value : *gotEntry) + base;
-                }
-            }*/
         }
         else if(segment->type == ElfSegment::Type::PT_LOAD)
         {
-            //
             // Copy into memory at the base address specified by the executable.
-            //
-            /*if (elfInfo->type == ElfInfo::EXECUTABLE)
-            {
-                AllocateUserVirtualMemory(seg->mem_size, NONE, (void*)seg->virt_adr);
-                memcpy((void*)seg->virt_adr, (img + seg->offset), seg->disk_size);
-            }
-            else*/ if (elfInfo->type == ElfInfo::Type::Driver)
+            if (elfInfo->type == ElfInfo::Type::Driver)
             {
                 if (elfInfo->base)
                 {
@@ -332,28 +232,10 @@ void Loader::ParseElf(ElfInfo* elfInfo)
                         Memory::KernelVirtualFlags::GlobalCache));
                     
                     DbgPrintf("Driver '%s' loaded; .text = 0x%x", elfInfo->name.c_str(), elfInfo->base + (unsigned)header->entry);
-                    /*if (currentLoadedDriver++ < 10)
-                    {
-                        CopyString(ioLoadedDrivers[currentLoadedDriver].name, elfInfo->name.c_str(), 32);
-                        //ioLoadedDrivers[currentLoadedDriver].address = reinterpret_cast<void*>(base + (unsigned)elf->entry);
-                    }*/
                 }
 
                 memcpy((void*)(elfInfo->base + segment->virt_adr), (elfInfo->image + segment->offset), segment->disk_size);
             }
-            /*else
-            {
-                if (base)
-                {
-                    AllocateUserVirtualMemory(seg->mem_size, NONE, (void*)(seg->virt_adr + base));
-                }
-                else
-                {
-                    //base = (unsigned)AllocateUserVirtualMemory(seg->mem_size);
-                    //DbgPrintf("Library '%s' loaded; .text = 0x%x", elfInfo->name.c_str(), base + (unsigned)elf->entry);
-                }
-                memcpy((void*)(base + seg->virt_adr), (img + seg->offset), seg->disk_size);
-            }*/
         }
     }
 }

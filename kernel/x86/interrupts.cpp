@@ -6,6 +6,7 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #include <arch.h>
+#include <exceptions.h>
 #include <io.h>
 #include <kernel.h>
 using namespace Kernel;
@@ -13,6 +14,12 @@ using namespace Kernel;
 ArchSpecific::InterruptRequest ArchSpecific::m_idt[256] = {};
 ThreadFunction ArchSpecific::m_interruptHandlers[256] = {};
 
+
+///
+/// \brief Initialize interrupt handling.
+///
+/// Sets up ISRs, IRQ handlers, PICs, and the IDT.
+///
 void Interrupts::Initialize()
 {
     // Initialize PICs
@@ -87,10 +94,24 @@ void Interrupts::Initialize()
     asm volatile("lidt (%%eax) ": :"a" (&idtRegister));
 }
 
+///
+/// \brief Floating point exception handler.
+///
+/// \throw InvalidOperationException    : Always thrown.
+///
 void ArchSpecific::InterruptHandlers::FloatingPointException()
 {
+    /// \todo Improve support.
+    throw InvalidOperationException();
 }
 
+///
+/// \brief Set up an interrupt handler.
+///
+/// \param number   : Interrupt number to handle.
+/// \param isr      : Routine to service the interrupt.
+/// \param type     : Type of interrupt to handle.
+///
 void ArchSpecific::SetInterruptHandler(int number, ThreadFunction isr, InterruptType type)
 {
     unsigned short selector = 0x08;

@@ -166,7 +166,6 @@ namespace Kernel
         unsigned pltRelocationSize;
         ElfRelocation* relocation;
         unsigned relocationSize;
-        void* resolve;
         char* string;
         char* symbol;
         Type type;

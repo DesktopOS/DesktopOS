@@ -1,9 +1,6 @@
-#include <kernel.h>
-using namespace Kernel;
-
-int isdigit(int c)
+extern "C" int isdigit(int c)
 {
-	if (c >= '0' && c <= '9')
-		return 1;
-	return 0;
+    if (c >= '0' && c <= '9')
+        return 1;
+    return 0;
 }

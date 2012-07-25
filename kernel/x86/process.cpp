@@ -11,6 +11,9 @@
 using namespace Kernel;
 
 
+///
+/// \brief Initialize system page directory.
+///
 void Process::InitializePageDirectory()
 {
     if (m_id)
@@ -18,7 +21,7 @@ void Process::InitializePageDirectory()
         m_virtualPageDir = reinterpret_cast<unsigned*>(memalign(0x1000, 0x1000));
         for (int i = 0; i < 768; i++)
         {
-			m_virtualPageDir[i] = 0;
+            m_virtualPageDir[i] = 0;
         }
         for (int i = 768; i < 1024; i++)
         {
