@@ -84,7 +84,7 @@ namespace Kernel
 
         enum class InterruptType
         {
-            KernelInterrupt = 0x8F, //0x8E,
+            KernelInterrupt = 0x8E,
             KernelTrap = 0x8F,
             UserTrap = 0xEF
         };

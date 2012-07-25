@@ -2,25 +2,22 @@
 *   Desktop Operating System
 *   Copyright (C) Andrew Harper
 *
-*   Object methods
+*   Object class
 *   Desktop Kernel Core Component
 **********************************************************/
+#include <exceptions.h>
 #include <io.h>
-#include <kernel.h>
-#include <list>
 #include <object.h>
 #include <process.h>
-#include <runtime.h>
 #include <sync.h>
 using namespace Kernel;
-using namespace std;
 
 ///
 /// \brief Initialize the object.
 ///
-/// \param flags    : object initialization flags.
+/// \param flags    : Object initialization flags.
 ///
-Object::Object(int flags = 0)
+Object::Object(int flags)
     : m_flags(0), m_queryHandler(nullptr), m_refCount(1)
 {
     if (flags & CreateObjectFlags::NotPersistent)
@@ -28,7 +25,7 @@ Object::Object(int flags = 0)
         m_flags = Flags::Temporary;
     }
 
-	if (flags & CreateObjectFlags::Directory)
+    if (flags & CreateObjectFlags::Directory)
     {
         m_flags = Flags::Directory;
     }
@@ -66,6 +63,74 @@ void Object::Close()
 }
 
 ///
+/// \brief Create or open an existing object.
+///
+/// Responsible for enforcing CreateObjectMode options, instantiating objects,
+/// and placing them into the object namespace.
+///
+/// \param path         : Full path to object to open or create.
+/// \param flags        : Flags to pass to the object constructor.
+/// \param createMode   : Whether the object should be created and/or opened.
+///
+/// \throw AlreadyExistsException       : An object with the same name already
+///                                       exists.
+/// \throw InvalidParameterException    : The createMode is not valid.
+/// \throw NotADirectoryException       : The parent specified for the object
+///                                       is not a directory.
+/// \throw NotFoundException            : The object was not found.
+///
+/// \return RAII wrapper around the object.
+///
+ObjectRAII Object::Create(const std::string& path, int flags, CreateObjectMode createMode)
+{
+    if (path.empty())
+	{
+		if ((createMode != CreateObjectMode::CreateOnly) &&
+            (createMode != CreateObjectMode::OpenOrCreate))
+		{
+			throw InvalidParameterException();
+		}
+
+        return MAKE_OBJECT_RAII(new Object(flags));
+	}
+
+    {
+        Lock lock(ObjectManager::GlobalLock);
+        bool alreadyExists, isDirectory;
+        auto token = ObjectManager::ValidatePath(path, &alreadyExists, &isDirectory);
+
+        if (alreadyExists)
+        {
+            if (createMode == CreateObjectMode::CreateOnly)
+            {
+                throw AlreadyExistsException();
+            }
+            else
+            {
+                return ObjectManager::OpenFromValidationToken(token);
+            }
+        }
+        else
+        {
+            if (createMode == CreateObjectMode::OpenOnly)
+            {
+                throw NotFoundException();
+            }
+            else if (!isDirectory)
+            {
+                throw NotADirectoryException();
+            }
+            else
+            {
+                Object* newObject = new Object(flags);
+                ObjectManager::Add(path, newObject, token);
+                return MAKE_OBJECT_RAII(newObject);
+            }
+        }
+    }
+}
+
+///
 /// \brief Initiate a deletion of the object.
 ///
 /// The object is not actually deleted until all outstanding references to it
@@ -73,16 +138,17 @@ void Object::Close()
 ///
 void Object::Delete()
 {
-	m_flags |= Flags::DeletionInProgress;
+    m_flags |= Flags::DeletionInProgress;
 }
 
 ///
 /// \brief Get the name of the object.
 ///
 /// \return Name of object.
+///
 std::string Object::GetName()
 {
-	return m_name;
+    return m_name;
 }
 
 ///
@@ -95,13 +161,13 @@ std::string Object::GetName()
 ///
 long long Object::GetSize()
 {
-	return -1;
+    return -1;
 }
 
 ///
 /// \brief Get the type of an object.
 ///
-/// \return Object::Type enumeration representing the object type.
+/// \return ObjectType enumeration representing the object type.
 ///
 ObjectType Object::GetType()
 {
@@ -159,11 +225,11 @@ long long Object::Read(char* buffer, long long length, long long start)
 {
     if (m_queryHandler)
     {
-		return m_queryHandler->Query(this, QueryType::Read, buffer, length, start);
+        return m_queryHandler->Query(this, QueryType::Read, buffer, length, start);
     }
     else
     {
-	    return -1;
+        return -1;
     }
 }
 
@@ -190,7 +256,7 @@ long long Object::Query(void* path,
                         long long length,
                         long long start)
 {
-	return -1;
+    return -1;
 }
 
 ///
@@ -205,12 +271,12 @@ long long Object::Query(void* path,
 ///
 long long Object::Write(const char* buffer, long long length, long long start)
 {
-	if (m_queryHandler)
+    if (m_queryHandler)
     {
-		return m_queryHandler->Query(this, QueryType::Write, const_cast<char*>(buffer), length, start);
-	}
-	else
+        return m_queryHandler->Query(this, QueryType::Write, const_cast<char*>(buffer), length, start);
+    }
+    else
     {
-		return -1;
-	}
+        return -1;
+    }
 }
