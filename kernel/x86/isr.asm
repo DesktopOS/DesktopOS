@@ -259,7 +259,7 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr13Ev:
     popall
  
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr14Ev] 
-[extern _ZN6Kernel6Memory9PageFaultEv]
+[extern _ZN6Kernel6Memory9PageFaultEjPv]
 _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr14Ev:
     xchg [esp],eax
     push ecx
@@ -276,7 +276,7 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr14Ev:
     mov edx,cr2
     push edx
     push eax
-    call _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr14Ev
+    call _ZN6Kernel6Memory9PageFaultEjPv
     add esp,8
     pop fs
     pop es

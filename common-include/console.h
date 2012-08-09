@@ -51,8 +51,6 @@ namespace Drivers
 
         Console();
 
-        void* AddDevice(Kernel::Device* device);
-
         void* Control(Kernel::IoRequest* request,
                       unsigned operation,
                       long long value,
@@ -79,7 +77,6 @@ namespace Drivers
 
         Color m_defaultBackColor;
         Color m_defaultColor;
-        Kernel::Driver* m_driver;
         unsigned short* m_frameBuffer;
         bool m_handleControl;
         int m_x;

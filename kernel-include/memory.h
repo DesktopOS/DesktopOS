@@ -50,6 +50,7 @@ namespace Kernel
         static size_t GetTotal();
         static void InitializePhysical();
         static void* MapPhysical(void* physicalAddress);
+        static void PageFault(unsigned error, void* address);
         static void UnmapPhysical(void* address);
         static void* VirtualToPhysical(void* address);
 

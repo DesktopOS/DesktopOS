@@ -483,6 +483,18 @@ void* Memory::MapPhysical(void* physicalAddress)
 }
 
 ///
+/// \brief Page fault handler.
+///
+/// \param error    : Action that caused the fault.
+/// \param address  : Faulting address.
+///
+void Memory::PageFault(unsigned error, void* address)
+{
+    /// \todo Implement.
+    Panic("Page fault");
+}
+
+///
 /// \brief Unmap a previously mapped physical page.
 ///
 /// \param address  : Virtual address returned by MapPhysical.

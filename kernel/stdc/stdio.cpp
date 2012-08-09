@@ -4,8 +4,8 @@
 #include <ctype.h>
 #include <div64.h>
 
-static char * number(char * buf, char * end, unsigned long long num, int base, int size, int precision, int type);
-static int skip_atoi(const char **s);
+char * number(char * buf, char * end, unsigned long long num, int base, int size, int precision, int type);
+int skip_atoi(const char **s);
 
 #define LEFT	1
 #define PLUS	2
@@ -17,7 +17,7 @@ static int skip_atoi(const char **s);
 #define PAGE_SIZE	4096
 
 
-static char * number(char * buf, char * end, unsigned long long num, int base, int size, int precision, int type)
+char * number(char * buf, char * end, unsigned long long num, int base, int size, int precision, int type)
 {
     char c,sign,tmp[66];
     const char *digits;
@@ -110,7 +110,7 @@ static char * number(char * buf, char * end, unsigned long long num, int base, i
     return buf;
 }
 
-static int skip_atoi(const char **s)
+int skip_atoi(const char **s)
 {
     int i=0;
 

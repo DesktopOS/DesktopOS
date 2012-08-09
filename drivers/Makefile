@@ -1,6 +1,6 @@
 all_source := $(shell find . -name "*.cpp")
 objects := $(patsubst %.cpp,%.o,$(all_source))
-targets := $(subst .,,$(notdir $(shell find . -type d -name Console)))
+targets := $(subst .,,$(notdir $(shell find . -type d -name Console -or -name Ide)))
 targets_dir := $(addprefix $(store_drivers)/,$(targets))
 headers := $(shell find ../kernel-include -name "*")
 depends := $(headers) Makefile ../Makefile
