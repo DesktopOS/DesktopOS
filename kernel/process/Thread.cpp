@@ -37,7 +37,7 @@ Thread::Thread(ThreadFunction address, int flags)
     PrepareKernelStack();
 
     {
-        Lock lock(Scheduler::GlobalLock);
+        Lock lock(Scheduler::m_lock);
 
         //
         // A reference to the thread must be retained until termination, at
@@ -55,6 +55,35 @@ Thread::~Thread()
 {
     free(m_kernelStackBase);
     free(m_userStackBase);
+
+    // Close references to any objects on which the thread was waiting.
+    bool waiting = false;
+    for (auto it = m_waitObjects.begin(); it != m_waitObjects.end(); ++it)
+    {
+        waiting = true;
+        (*it)->Close();
+    }
+
+    // Remove this thread from the global wait multimap.
+    if (waiting)
+    {
+        Lock lock(Scheduler::m_lock);
+        for (auto it = Scheduler::Waits->begin(); it != Scheduler::Waits->end();)
+        {
+            if ((*it).second == this)
+            {
+                //
+                // erase invalidates only the iterator(s) pointing to the now-
+                // erased value.
+                //
+                Scheduler::Waits->erase(it++);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
 }
 
 ///
@@ -105,6 +134,26 @@ ThreadRAII Thread::Create(ThreadFunction address, int flags)
 
         ObjectManager::Add(path, newThread, token);
         return MAKE_THREAD_RAII(newThread);
+    }
+}
+
+///
+/// \brief Cease waiting for the specified object.
+///
+/// Places the thread back into the run queue if there are no other objects
+/// being waited upon.
+///
+/// \param object   : Object for which the wait should be stopped.
+///
+void Thread::EndWait(Object* object)
+{
+    Lock lock(Scheduler::m_lock);
+
+    m_waitObjects.erase(object);
+    if (m_waitObjects.empty())
+    {
+        m_state = State::Ready;
+        Scheduler::RunQueue[GetAbsolutePriority()]->push_front(this);
     }
 }
 
@@ -178,7 +227,7 @@ void Thread::KernelThreadStart()
 ///
 void Thread::RemoveFromRunQueue()
 {
-    Lock lock(Scheduler::GlobalLock);
+    Lock lock(Scheduler::m_lock);
     if ((m_state == State::Ready) || (m_state == State::Running))
     {
         auto queue = Scheduler::RunQueue[GetAbsolutePriority()];
@@ -204,9 +253,29 @@ void Thread::SetPriority(Priority priority)
 
     if ((m_state == State::Ready) || (m_state == State::Running))
     {
-        Lock lock(Scheduler::GlobalLock);
+        Lock lock(Scheduler::m_lock);
         Scheduler::RunQueue[GetAbsolutePriority()]->push_front(this);
     }
+}
+
+///
+/// \brief Put thread into wait state.
+///
+/// \param object   : Object on which to wait.
+///
+void Thread::StartWait(ObjectRAII object)
+{
+    {
+        Lock lock(Scheduler::m_lock);
+
+        Scheduler::Waits->insert(std::make_pair(object.get(), this));
+        m_waitObjects.insert(object.get());
+
+        RemoveFromRunQueue();
+        m_state = State::Waiting;
+    }
+
+    Scheduler::Yield();
 }
 
 ///
@@ -214,9 +283,13 @@ void Thread::SetPriority(Priority priority)
 ///
 void Thread::Terminate()
 {
-    RemoveFromRunQueue();
-    m_state = State::Terminated;
-    Close();
+    {
+        Lock lock(Scheduler::m_lock);
+
+        RemoveFromRunQueue();
+        m_state = State::Terminated;
+        Close();
+    }
     
     // Schedule a new thread.
     Scheduler::Yield();

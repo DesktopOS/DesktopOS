@@ -18,7 +18,7 @@ using namespace Kernel;
 /// \param flags    : Object initialization flags.
 ///
 Object::Object(int flags)
-    : m_flags(0), m_queryHandler(nullptr), m_refCount(1)
+    : m_blockCount(0), m_flags(0), m_queryHandler(nullptr), m_refCount(1)
 {
     if (flags & CreateObjectFlags::NotPersistent)
     {
@@ -39,6 +39,14 @@ Object::~Object()
 }
 
 ///
+/// \brief Put the object into a blocked/non-signalled state.
+///
+void Object::Block()
+{
+    AtomicIncrement(m_blockCount);
+}
+
+///
 /// \brief Close a reference to the object.
 ///
 /// If the reference count reaches zero and there is either a deletion in
@@ -50,7 +58,7 @@ void Object::Close()
 {
     if (m_refCount)
     {
-        if ((--m_refCount == 0) &&
+        if ((AtomicDecrement(m_refCount) == 0) &&
             ((m_flags & Flags::DeletionInProgress) || (m_flags & Flags::Temporary)))
         {
             /// \todo Remove object from object tree.
@@ -234,14 +242,6 @@ long long Object::Read(char* buffer, long long length, long long start)
 }
 
 ///
-/// \brief Increment the reference count of the object.
-///
-void Object::Reference()
-{
-    m_refCount++;
-}
-
-///
 /// \brief Handle a redirected operation.
 ///
 /// This function should be overridden by any derived objects that can handle
@@ -257,6 +257,38 @@ long long Object::Query(void* path,
                         long long start)
 {
     return -1;
+}
+
+///
+/// \brief Increment the reference count of the object.
+///
+void Object::Reference()
+{
+    AtomicIncrement(m_refCount);
+}
+
+///
+/// \brief Signal the object, potentially releasing threads from a wait state.
+///
+void Object::Signal()
+{
+    if (AtomicDecrement(m_refCount) <= 0)
+    {
+        Reference();
+        Scheduler::WakeThreads(MAKE_OBJECT_RAII(this));
+    }
+}
+
+///
+/// \brief Wait for the object to become signalled/unblocked.
+///
+void Object::Wait()
+{
+    if (m_blockCount > 0)
+    {
+        Reference();
+        ProcessManager::CurrentThread->StartWait(MAKE_OBJECT_RAII(this));
+    }
 }
 
 ///

@@ -6,8 +6,20 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #include <kernel.h>
+#include <process.h>
 using namespace Kernel;
 
+
+///
+/// \brief Acquire lock.
+///
+/// \param count    : Lock count.
+///
+Lock::Lock(int& count)
+    : m_count(&count), m_token(nullptr)
+{
+    AtomicIncrement(count);
+}
 
 ///
 /// \brief Acquire lock.
@@ -33,7 +45,19 @@ Lock::~Lock()
     /// \todo Implement scheduler support to wait for lock instead of disabling
     ///       interrupts throughout.
     ///
-    Interrupts::Enable();
+    if (m_token)
+    {
+        Interrupts::Enable();
+    }
+    else
+    {
+        AtomicDecrement(*m_count);
+
+        if (Scheduler::m_missedSwitch)
+        {
+            Scheduler::Yield();
+        }
+    }
 }
 
 

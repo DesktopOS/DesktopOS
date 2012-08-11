@@ -10,7 +10,7 @@
 #include <kernel.h>
 #include <map>
 
-#define MAKE_OBJECT_RAII(x) std::shared_ptr<Object>(x, std::mem_fun(&Object::Close));
+#define MAKE_OBJECT_RAII(x) std::shared_ptr<Object>(x, std::mem_fun(&Object::Close))
 
 namespace Kernel
 {
@@ -48,7 +48,14 @@ namespace Kernel
         virtual long long Query(void* path, QueryType type, void* buffer, long long length, long long start);
         virtual long long Read(char* buffer, long long length, long long start = 0);
         void Reference();
+        void Wait();
         virtual long long Write(const char* buffer, long long length = -1, long long start = 0);
+
+    protected:
+        void Block();
+        void Signal();
+
+        int m_blockCount;
 
     private:
         enum Flags

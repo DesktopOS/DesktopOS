@@ -8,7 +8,7 @@
 #pragma once
 #include <object.h>
 
-#define MAKE_EVENT_RAII(x) std::shared_ptr<Event>(x, std::mem_fun(&Event::Close));
+#define MAKE_EVENT_RAII(x) std::shared_ptr<Event>(x, std::mem_fun(&Event::Close))
 
 namespace Kernel
 {
@@ -24,10 +24,6 @@ namespace Kernel
                                 int flags = 0,
                                 CreateObjectMode createMode = CreateObjectMode::CreateOnly);
         bool GetStatus();
-        void Pulse();
-        void SetStatus(bool status);
-
-    private:
-        bool m_status;
+        void SetStatus(bool signalled);
     };
 }

@@ -51,5 +51,10 @@ void Scheduler::SwitchThread()
 ///
 void Scheduler::Yield()
 {
+    if (m_lock > 0)
+    {
+        Panic("Attempted to yield execution while in scheduler lock");
+    }
+
     __asm__ __volatile__("int $81");
 }

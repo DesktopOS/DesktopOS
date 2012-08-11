@@ -9,11 +9,13 @@
 #include <const.h>
 #include <deque>
 #include <elf.h>
+#include <kernel.h>
 #include <object.h>
+#include <set>
 #include <vector>
 
-#define MAKE_PROCESS_RAII(x) std::shared_ptr<Process>(x, std::mem_fun(&Process::Close));
-#define MAKE_THREAD_RAII(x) std::shared_ptr<Thread>(x, std::mem_fun(&Thread::Close));
+#define MAKE_PROCESS_RAII(x) std::shared_ptr<Process>(x, std::mem_fun(&Process::Close))
+#define MAKE_THREAD_RAII(x) std::shared_ptr<Thread>(x, std::mem_fun(&Thread::Close))
 
 namespace Kernel
 {
@@ -23,7 +25,6 @@ namespace Kernel
     typedef std::shared_ptr<Process> ProcessRAII;
     typedef std::shared_ptr<Thread> ThreadRAII;
     typedef std::shared_ptr<Timer> TimerRAII;
-    typedef void (*ThreadFunction)();
 
     class Loader
     {
@@ -102,6 +103,7 @@ namespace Kernel
 
     class Thread : public Object
     {
+        friend class Object;
         friend class Scheduler;
 
     public:
@@ -137,9 +139,11 @@ namespace Kernel
         void SetPriority(Priority priority);
 
     private:
+        void EndWait(Object* object);
         static void KernelThreadStart();
         void PrepareKernelStack();
         void RemoveFromRunQueue();
+        void StartWait(ObjectRAII object);
         void Terminate();
         static void UserThreadStart();
 
@@ -152,6 +156,7 @@ namespace Kernel
         ThreadFunction m_threadFunction;
         char* m_userStackBase;
         char* m_userStackPointer;
+        std::set<Object*> m_waitObjects;
     };
 
     class ProcessManager
@@ -167,6 +172,8 @@ namespace Kernel
 
     class Scheduler
     {
+        friend class Lock;
+        friend class Object;
         friend class Thread;
 
     public:
@@ -180,10 +187,13 @@ namespace Kernel
         static void SwitchProcess();
         static void SwitchThread();
         static char* TimerHandler(char* stack);
+        static void WakeThreads(ObjectRAII object);
 
-        static Lock::Token GlobalLock;
+        static int m_lock;
+        static bool m_missedSwitch;
         static int RemainingQuantum;
         static std::deque<Thread*>* RunQueue[19];
+        static std::multimap<Object*, Thread*>* Waits;
     };
 
     class Timer : public Object

@@ -9,9 +9,11 @@
 #include <process.h>
 using namespace Kernel;
 
-Lock::Token Scheduler::GlobalLock;
+int Scheduler::m_lock = 0;
+bool Scheduler::m_missedSwitch = false;
 int Scheduler::RemainingQuantum = 1;
 std::deque<Thread*>* Scheduler::RunQueue[19];
+std::multimap<Object*, Thread*>* Scheduler::Waits;
 
 
 ///
@@ -23,6 +25,8 @@ void Scheduler::Initialize()
     {
         RunQueue[i] = new std::deque<Thread*>();
     }
+
+    Waits = new std::multimap<Object*, Thread*>();
 }
 
 ///
@@ -39,7 +43,18 @@ void Scheduler::Initialize()
 /// 
 char* Scheduler::ScheduleThread(char* stack)
 {
-    Lock lock(GlobalLock);
+    Interrupts::Disable();
+    if (m_lock > 0)
+    {
+        m_missedSwitch = true;
+        Interrupts::Enable();
+        return stack;
+    }
+
+    Lock lock(m_lock);
+    Interrupts::Enable();
+    m_missedSwitch = false;
+
     if (ProcessManager::CurrentThread)
     {
         ProcessManager::CurrentThread->m_kernelStackPointer = stack;
@@ -91,9 +106,7 @@ char* Scheduler::ScheduleThread(char* stack)
 ///
 char* Scheduler::TimerHandler(char* stack)
 {
-    Lock lock(GlobalLock);
-
-    if (--RemainingQuantum <= 0)
+    if (AtomicDecrement(RemainingQuantum) <= 0)
     {
         return ScheduleThread(stack);
     }
@@ -101,4 +114,22 @@ char* Scheduler::TimerHandler(char* stack)
     {
         return stack;
     }
+}
+
+///
+/// \brief Wake any threads that were waiting on the specified object.
+///
+/// \param object   : Object being signalled.
+///
+void Scheduler::WakeThreads(ObjectRAII object)
+{
+    Lock lock(Scheduler::m_lock);
+    auto threads = Waits->equal_range(object.get());
+
+    for (auto it = threads.first; it != threads.second; ++it)
+    {
+        (*it).second->EndWait((*it).first);
+    }
+
+    Waits->erase(threads.first, threads.second);
 }

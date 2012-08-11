@@ -12,7 +12,7 @@
 
 #define DriverDefaultAddDevice  void* Drivers::AddDevice(Kernel::Device* device) \
                                 { \
-                                    return reinterpret_cast<void*>(new DriverDefaultClass()); \
+                                    return reinterpret_cast<void*>(new DriverDefaultClass(device)); \
                                 }
 #define DriverDefaultControl    void* Drivers::Control(Kernel::IoRequest* request, unsigned operation, long long value, void* buffer) \
                                 { \

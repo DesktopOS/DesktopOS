@@ -16,6 +16,8 @@
 
 namespace Kernel
 {
+    typedef void (*ThreadFunction)();
+
     class DisabledInterruptsRegion : private Uncopyable
     {
     public:
@@ -39,6 +41,7 @@ namespace Kernel
         static bool Enable();
         static bool GetStatus();
         static void Initialize();
+        static void Register(int number, ThreadFunction handler);
 
     private:
         static int m_disableCount;
@@ -56,13 +59,19 @@ namespace Kernel
             unsigned memory;
         };
 
+        Lock(int& count);
         Lock(Token& token);
         ~Lock();
 
     private:
+        int* m_count;
         Token* m_token;
     };
 
+    int AtomicDecrement(int& var);
+    unsigned AtomicDecrement(unsigned& var);
+    int AtomicIncrement(int& var);
+    unsigned AtomicIncrement(unsigned& var);
     void Breakpoint();
 
 #ifdef KDEBUG
