@@ -10,6 +10,18 @@ using namespace Kernel;
 
 
 ///
+/// \brief Atomically set variable to true only if it was previously false.
+///
+/// \param var  : Reference to variable to be set.
+///
+/// \return true if the variable was set, false if not.
+///
+bool Kernel::AtomicAcquire(bool& var)
+{
+    return __sync_bool_compare_and_swap(&var, false, true);
+}
+
+///
 /// \brief Atomically decrement a variable.
 ///
 /// \param var  : Reference to variable to be decremented.

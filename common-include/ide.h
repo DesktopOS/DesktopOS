@@ -44,6 +44,7 @@ namespace Drivers
         Kernel::EventRAII m_busy;
         Operation m_currentOperation;
         Kernel::Device* m_device;
+        Kernel::Lock::Token m_lock;
         static int m_numControllers;
         unsigned short m_port;
         static Ide* m_primaryController;

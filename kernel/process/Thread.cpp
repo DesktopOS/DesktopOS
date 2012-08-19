@@ -55,35 +55,6 @@ Thread::~Thread()
 {
     free(m_kernelStackBase);
     free(m_userStackBase);
-
-    // Close references to any objects on which the thread was waiting.
-    bool waiting = false;
-    for (auto it = m_waitObjects.begin(); it != m_waitObjects.end(); ++it)
-    {
-        waiting = true;
-        (*it)->Close();
-    }
-
-    // Remove this thread from the global wait multimap.
-    if (waiting)
-    {
-        Lock lock(Scheduler::m_lock);
-        for (auto it = Scheduler::Waits->begin(); it != Scheduler::Waits->end();)
-        {
-            if ((*it).second == this)
-            {
-                //
-                // erase invalidates only the iterator(s) pointing to the now-
-                // erased value.
-                //
-                Scheduler::Waits->erase(it++);
-            }
-            else
-            {
-                ++it;
-            }
-        }
-    }
 }
 
 ///
@@ -288,6 +259,36 @@ void Thread::Terminate()
 
         RemoveFromRunQueue();
         m_state = State::Terminated;
+
+        // Close references to any objects on which the thread was waiting.
+        bool waiting = false;
+        for (auto it = m_waitObjects.begin(); it != m_waitObjects.end(); ++it)
+        {
+            waiting = true;
+            (*it)->Close();
+        }
+
+        // Remove this thread from the global wait multimap.
+        if (waiting)
+        {
+            Lock lock(Scheduler::m_lock);
+            for (auto it = Scheduler::Waits->begin(); it != Scheduler::Waits->end();)
+            {
+                if ((*it).second == this)
+                {
+                    //
+                    // erase invalidates only the iterator(s) pointing to the now-
+                    // erased value.
+                    //
+                    Scheduler::Waits->erase(it++);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+        }
+
         Close();
     }
     

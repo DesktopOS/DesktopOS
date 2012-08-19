@@ -71,7 +71,11 @@ EventRAII Event::Create(const std::string& path, int flags, CreateObjectMode cre
             {
                 auto object = std::dynamic_pointer_cast<Event>(
                     ObjectManager::OpenFromValidationToken(token));
-                if (!object)
+                if (object)
+                {
+                    return object;
+                }
+                else
                 {
                     throw IncorrectTypeException();
                 }

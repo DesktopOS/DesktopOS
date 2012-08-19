@@ -119,17 +119,19 @@ char* Scheduler::TimerHandler(char* stack)
 ///
 /// \brief Wake any threads that were waiting on the specified object.
 ///
-/// \param object   : Object being signalled.
+/// \param object       : Object being signalled.
+/// \param numThreads   : Maximum number of threads to wake, -1 for all.
 ///
-void Scheduler::WakeThreads(ObjectRAII object)
+void Scheduler::WakeThreads(ObjectRAII object, unsigned numThreads)
 {
     Lock lock(Scheduler::m_lock);
     auto threads = Waits->equal_range(object.get());
 
-    for (auto it = threads.first; it != threads.second; ++it)
+    auto it = threads.first;
+    for (unsigned awakened = 0; awakened < numThreads, it != threads.second; ++it, ++numThreads)
     {
         (*it).second->EndWait((*it).first);
     }
 
-    Waits->erase(threads.first, threads.second);
+    Waits->erase(threads.first, it);
 }

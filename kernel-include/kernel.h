@@ -16,6 +16,11 @@
 
 namespace Kernel
 {
+    class Mutex;
+    class Thread;
+    typedef std::shared_ptr<Mutex> MutexRAII;
+    typedef std::shared_ptr<Thread> ThreadRAII;
+
     typedef void (*ThreadFunction)();
 
     class DisabledInterruptsRegion : private Uncopyable
@@ -52,11 +57,16 @@ namespace Kernel
     public:
         class Token
         {
+            friend class Lock;
+
         public:
             Token();
+            ~Token();
 
         private:
-            unsigned memory;
+            int m_count;
+            MutexRAII m_mutex;
+            Thread* m_owner;
         };
 
         Lock(int& count);
@@ -68,6 +78,7 @@ namespace Kernel
         Token* m_token;
     };
 
+    bool AtomicAcquire(bool& var);
     int AtomicDecrement(int& var);
     unsigned AtomicDecrement(unsigned& var);
     int AtomicIncrement(int& var);

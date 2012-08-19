@@ -14,6 +14,13 @@ _ZN6Kernel4Port6Write8Eth:
     out dx, al
     retn
 
+[global _ZN6Kernel4Port7Write16Ett]
+_ZN6Kernel4Port7Write16Ett:
+    mov edx, [esp+4]
+    mov eax, [esp+8]
+    out dx, ax
+    retn
+
 [global _ZN6Kernel4Port4WaitEv]
 _ZN6Kernel4Port4WaitEv:
     jmp IoWait1

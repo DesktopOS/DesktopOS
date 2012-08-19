@@ -20,10 +20,8 @@
 namespace Kernel
 {
     class Process;
-    class Thread;
     class Timer;
     typedef std::shared_ptr<Process> ProcessRAII;
-    typedef std::shared_ptr<Thread> ThreadRAII;
     typedef std::shared_ptr<Timer> TimerRAII;
 
     class Loader
@@ -173,7 +171,9 @@ namespace Kernel
     class Scheduler
     {
         friend class Lock;
+        friend class Mutex;
         friend class Object;
+        friend class Semaphore;
         friend class Thread;
 
     public:
@@ -187,7 +187,7 @@ namespace Kernel
         static void SwitchProcess();
         static void SwitchThread();
         static char* TimerHandler(char* stack);
-        static void WakeThreads(ObjectRAII object);
+        static void WakeThreads(ObjectRAII object, unsigned numThreads = -1);
 
         static int m_lock;
         static bool m_missedSwitch;

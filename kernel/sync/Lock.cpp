@@ -7,6 +7,7 @@
 **********************************************************/
 #include <kernel.h>
 #include <process.h>
+#include <sync.h>
 using namespace Kernel;
 
 
@@ -29,11 +30,51 @@ Lock::Lock(int& count)
 Lock::Lock(Token& token)
     : m_token(&token)
 {
-    ///
-    /// \todo Implement scheduler support to wait for lock instead of disabling
-    ///       interrupts throughout.
-    ///
-    Interrupts::Disable();
+    bool wait = false;
+
+    //
+    // Interrupts must be disabled in this region to prevent another caller
+    // from creating a semaphore at the same time as this caller.
+    //
+    {
+        DisabledInterruptsRegion dir;
+        if (m_token->m_mutex)
+        {
+            wait = true;
+        }
+        else if (m_token->m_owner == ProcessManager::CurrentThread)
+        {
+            // The lock is owned by this thread, and no mutex exists.
+            m_token->m_count++;
+        }
+        else if (m_token->m_owner)
+        {
+            //
+            // The lock has been acquired by a different thread, and the lock
+            // has never been under contention.
+            //
+            m_token->m_mutex = Mutex::Create();
+            m_token->m_owner->Reference();
+            m_token->m_mutex->SetOwner(MAKE_THREAD_RAII(m_token->m_owner), m_token->m_count);
+            wait = true;
+        }
+        else
+        {
+            //
+            // There is no lock owner, and the lock has never been under
+            // contention.
+            //
+            ProcessManager::CurrentThread->Reference();
+            m_token->m_owner = ProcessManager::CurrentThread;
+            m_token->m_count = 1;
+        }
+    }
+
+    // If there is a mutex, acquire it.
+    if (wait)
+    {
+        m_token->m_mutex->Wait();
+    }
 }
 
 ///
@@ -41,13 +82,29 @@ Lock::Lock(Token& token)
 ///
 Lock::~Lock()
 {
-    ///
-    /// \todo Implement scheduler support to wait for lock instead of disabling
-    ///       interrupts throughout.
-    ///
     if (m_token)
     {
-        Interrupts::Enable();
+        bool release = false;
+        {
+            DisabledInterruptsRegion dir;
+            if (m_token->m_mutex)
+            {
+                release = true;
+            }
+            else if (!(--m_token->m_count))
+            {
+                if (m_token->m_owner)
+                {
+                    m_token->m_owner->Close();
+                    m_token->m_owner = nullptr;
+                }
+            }
+        }
+
+        if (release)
+        {
+            m_token->m_mutex->Release();
+        }
     }
     else
     {
@@ -65,6 +122,17 @@ Lock::~Lock()
 /// \brief Initialize lock token.
 ///
 Lock::Token::Token()
-    : memory(0)
+    : m_count(0), m_owner(nullptr)
 {
+}
+
+///
+/// \brief Destroy lock token.
+///
+Lock::Token::~Token()
+{
+    if (m_owner)
+    {
+        m_owner->Close();
+    }
 }

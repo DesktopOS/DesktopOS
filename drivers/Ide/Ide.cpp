@@ -78,7 +78,28 @@ Ide::Ide(Device* device)
 ///
 void Ide::AtapiEject(int drive)
 {
+    Lock lock(m_lock);
     Packet(drive);
+
+    m_currentOperation = Operation::AtapiEject;
+
+    Port::Write16(m_port, 0x001b);
+    Port::Read8(0x376);
+    Port::Write16(m_port, 0);
+    Port::Read8(0x376);
+    Port::Write16(m_port, 0x0002);
+    Port::Read8(0x376);
+    Port::Write16(m_port, 0);
+    Port::Read8(0x376);
+    Port::Write16(m_port, 0);
+    Port::Read8(0x376);
+    Port::Write16(m_port, 0);
+    Port::Read8(0x376);
+
+    m_busy->SetStatus(false);
+    m_busy->Wait();
+
+    Port::Read8(0x376);
 }
 
 ///

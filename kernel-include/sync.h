@@ -9,11 +9,15 @@
 #include <object.h>
 
 #define MAKE_EVENT_RAII(x) std::shared_ptr<Event>(x, std::mem_fun(&Event::Close))
+#define MAKE_MUTEX_RAII(x) std::shared_ptr<Mutex>(x, std::mem_fun(&Mutex::Close))
+#define MAKE_SEMAPHORE_RAII(x) std::shared_ptr<Semaphore>(x, std::mem_fun(&Semaphore::Close))
 
 namespace Kernel
 {
     class Event;
+    class Semaphore;
     typedef std::shared_ptr<Event> EventRAII;
+    typedef std::shared_ptr<Semaphore> SemaphoreRAII;
 
     class Event : public Object
     {
@@ -25,5 +29,38 @@ namespace Kernel
                                 CreateObjectMode createMode = CreateObjectMode::CreateOnly);
         bool GetStatus();
         void SetStatus(bool signalled);
+    };
+
+    class Mutex : public Object
+    {
+        friend class Lock;
+
+    public:
+        Mutex(int flags);
+
+        static MutexRAII Create(const std::string& name = "",
+                                    int flags = 0,
+                                    CreateObjectMode createMode = CreateObjectMode::CreateOnly);
+        void Release();
+        void Wait();
+
+    private:
+        void SetOwner(ThreadRAII thread, int count = 1);
+
+        int m_count;
+        ThreadRAII m_owner;
+    };
+
+    class Semaphore : public Object
+    {
+    public:
+        Semaphore(int count, int flags);
+
+        static SemaphoreRAII Create(const std::string& name = "",
+                                    int count = 1,
+                                    int flags = 0,
+                                    CreateObjectMode createMode = CreateObjectMode::CreateOnly);
+        void Release();
+        void Wait();
     };
 }

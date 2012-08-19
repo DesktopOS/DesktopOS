@@ -48,7 +48,7 @@ namespace Kernel
         virtual long long Query(void* path, QueryType type, void* buffer, long long length, long long start);
         virtual long long Read(char* buffer, long long length, long long start = 0);
         void Reference();
-        void Wait();
+        virtual void Wait();
         virtual long long Write(const char* buffer, long long length = -1, long long start = 0);
 
     protected:
