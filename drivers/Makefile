@@ -8,7 +8,7 @@ depends := $(headers) Makefile ../Makefile
 
 define make_target
 $(store_drivers)/$(target): $(target)/$(target).o ../kernel/libgcc_eh/crtiS.o ../kernel/libgcc_eh/crtbeginS.o ../kernel/libgcc_eh/crtendS.o
-	$(LINK) -L../kernel -lKernel -melf_i386 -shared ../kernel/libgcc_eh/crtiS.o ../kernel/libgcc_eh/crtbeginS.o $(target)/$(target).o ../kernel/libgcc_eh/crtendS.o -o $(store_drivers)/$(target)
+	$(LD) -L../kernel -lKernel -melf_i386 -shared ../kernel/libgcc_eh/crtiS.o ../kernel/libgcc_eh/crtbeginS.o $(target)/$(target).o ../kernel/libgcc_eh/crtendS.o -o $(store_drivers)/$(target)
 	@$(OBJCOPY) --only-keep-debug $(store_drivers)/$(target) ../symbols/$(target).dbg
 	@$(OBJCOPY) --strip-debug $(store_drivers)/$(target)
 	@$(OBJCOPY) --add-gnu-debuglink=../symbols/$(target).dbg $(store_drivers)/$(target)
@@ -23,4 +23,4 @@ all: $(targets_dir)
 $(eval $(foreach target,$(targets),$(make_target)))
 
 %.o: %.cpp $(depends)
-	$(CPP) $(kernel_include) -shared -fPIC -c $< -o $@
+	@$(CPP) $(kernel_include) -fPIC -c $< -o $@

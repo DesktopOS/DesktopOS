@@ -139,14 +139,14 @@ void* Ide::Control(IoRequest* request, unsigned operation, long long value, void
 {
     switch (operation)
     {
-    case Operation::AtapiEject:
+    case static_cast<unsigned>(Operation::AtapiEject):
         AtapiEject(static_cast<int>(value));
         break;
-    case Operation::AtapiRead:
+    case static_cast<unsigned>(Operation::AtapiRead):
         break;
-    case Operation::IdeIdentify:
+    case static_cast<unsigned>(Operation::IdeIdentify):
         break;
-    case Operation::IdeRead:
+    case static_cast<unsigned>(Operation::IdeRead):
         break;
     default:
         throw NotImplementedException();

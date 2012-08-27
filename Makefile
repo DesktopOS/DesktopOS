@@ -5,7 +5,7 @@ store_drivers := $(store)/Desktop/Drivers
 store_library := $(store)/Desktop/Libraries
 store_programs := $(store)/Desktop/Utilities
 #standard_flags := -nostdlibinc -mcmodel=kernel -mno-red-zone -march=nocona -mtune=generic -ccc-host-triple x86_64-pc-elf -ffreestanding -O0 -g -fexceptions
-standard_flags := -nostdlibinc -m32 -march=i686 -mtune=generic -ccc-host-triple i386-pc-elf -ffreestanding -O0 -g -fexceptions -fvisibility=hidden
+standard_flags := -integrated-as -nostdlibinc -m32 -march=i686 -mtune=generic -ccc-host-triple i386-pc-elf -ffreestanding -O0 -g -fexceptions -fvisibility=hidden
 kernel_include := -I../kernel-include -I../kernel-include/std -I../common-include
 user_include := -I../user-include -I../user-include/std -I../common-include
 standard_c :=
@@ -15,9 +15,11 @@ standard_ld :=
 standard_asm := -f elf -gdwarf2
 CC := clang $(standard_flags) $(standard_c)
 CPP := clang $(standard_flags) $(standard_cpp)
-LINK := ld $(standard_ld)
+LD := i386-elf-ld
+LINK := $(LD) $(standard_ld)
+AS := i386-elf-as
 ASM := yasm $(standard_asm)
-OBJCOPY := objcopy
+OBJCOPY := i386-elf-objcopy
 
 .PHONY: hd grubhd floppy build clean
 
@@ -26,10 +28,9 @@ hd:
 	@make --directory=drivers
 #	@make --directory=library -s
 #	@make --directory=programs -s
-	@sudo vmware-mount /mnt/hgfs/VM/DesktopOS.vmdk 1 /mnt/DesktopHD/ 2>/dev/null
-	@sudo cp -R binaries/* /mnt/DesktopHD/
-	@-sudo vmware-mount -x 2>/dev/null
-	@sudo vmware-mount -x 2>/dev/null
+	@hdid -section 2048 -imagekey diskimage-class=CRawDiskImage "/Users/Andrew/Documents/Virtual Machines/DesktopOS/DesktopOS-flat.vmdk"
+	@cp -R binaries/* /Volumes/DesktopHD/
+	@hdiutil detach /Volumes/DesktopHD
 
 grubhd:
 	sudo mv /mnt/hgfs/VM/DesktopOS-flat.vmdk ~/

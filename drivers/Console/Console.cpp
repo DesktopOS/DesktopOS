@@ -82,25 +82,25 @@ void* Console::Control(IoRequest* request, unsigned operation, long long value, 
 {
     switch (operation)
     {
-    case Operation::SetColor:
+    case static_cast<unsigned>(Operation::SetColor):
         SetColor(static_cast<Color>(value));
         break;
-    case Operation::SetBackgroundColor:
+    case static_cast<unsigned>(Operation::SetBackgroundColor):
         SetBackgroundColor(static_cast<Color>(value));
         break;
-    case Operation::WriteAtPosition:
+    case static_cast<unsigned>(Operation::WriteAtPosition):
         {
             auto context = reinterpret_cast<WriteAtPositionContext*>(buffer);
             WriteAtPosition(context->text, context->x, context->y);
             break;
         }
-    case Operation::ClearScreen:
+    case static_cast<unsigned>(Operation::ClearScreen):
         ClearScreen();
         break;
-    case Operation::WriteCharacter:
+    case static_cast<unsigned>(Operation::WriteCharacter):
         WriteChar(value);
         break;
-    case Operation::HandleControlCharacters:
+    case static_cast<unsigned>(Operation::HandleControlCharacters):
         HandleControlCharacters(value);
         break;
     default:

@@ -15,22 +15,22 @@ depends := $(headers) Makefile ../Makefile x86/link.ld
 build: $(store_system)/Kernel libKernel.so libgcc_eh/crtiS.o libgcc_eh/crtbeginS.o libgcc_eh/crtendS.o
 
 $(store_system)/Kernel: $(all_objects)
-	$(LINK) -z max-page-size=0x1000 -Tx86/link.ld $^ -o $@
+	$(LD) -z max-page-size=0x1000 -Tx86/link.ld $^ -o $@
 	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
 	@$(OBJCOPY) --strip-debug $@
 	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@
 
 libKernel.so: $(all_objects)
-	@$(LINK) -z max-page-size=0x1000 -Tx86/link.ld -shared $^ -o $@
+	@$(LD) -z max-page-size=0x1000 -Tx86/link.ld -shared $^ -o $@
 
 %.o: %.asm Makefile ../Makefile
-	$(ASM) $< -o $@
+	@$(ASM) $< -o $@
 
 %.o: %.cpp $(depends)
-	$(CPP) -Iinclude -Ix86 $(kernel_include) -c $< -o $@
+	@$(CPP) -Iinclude -Ix86 $(kernel_include) -c $< -o $@
 
 crt%S.o: crt%S.c $(depends)
-	$(CC) -Iinclude -Ix86 $(kernel_include) -fPIC -shared -c $< -o $@
+	@$(CC) -Iinclude -Ix86 $(kernel_include) -fPIC -shared -c $< -o $@
 
 %.o: %.c $(depends)
-	$(CC) -Iinclude -Ix86 $(kernel_include) -c $< -o $@
+	@$(CC) -Iinclude -Ix86 $(kernel_include) -c $< -o $@
