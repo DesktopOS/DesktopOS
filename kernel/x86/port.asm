@@ -6,6 +6,13 @@ _ZN6Kernel4Port5Read8Et:
     mov edx, [esp+4]
     in al, dx
     retn
+
+[global _ZN6Kernel4Port6Read16Et]
+_ZN6Kernel4Port6Read16Et:
+    xor eax, eax
+    mov edx, [esp+4]
+    in ax, dx
+    retn
     
 [global _ZN6Kernel4Port6Write8Eth]
 _ZN6Kernel4Port6Write8Eth:

@@ -15,17 +15,16 @@ standard_ld :=
 standard_asm := -f elf -gdwarf2
 CC := clang $(standard_flags) $(standard_c)
 CPP := clang $(standard_flags) $(standard_cpp)
-LD := i386-elf-ld
+LD := /usr/local/bin/i386-elf-ld
 LINK := $(LD) $(standard_ld)
-AS := i386-elf-as
-ASM := yasm $(standard_asm)
-OBJCOPY := i386-elf-objcopy
+ASM := /usr/local/bin/yasm $(standard_asm)
+OBJCOPY := /usr/local/bin/i386-elf-objcopy
 
 .PHONY: hd grubhd floppy build clean
 
 hd:
-	@make --directory=kernel
-	@make --directory=drivers
+	@make -j4 --directory=kernel
+	@make -j4 --directory=drivers
 #	@make --directory=library -s
 #	@make --directory=programs -s
 	@hdid -section 2048 -imagekey diskimage-class=CRawDiskImage "/Users/Andrew/Documents/Virtual Machines/DesktopOS/DesktopOS-flat.vmdk"

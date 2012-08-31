@@ -30,7 +30,7 @@ libKernel.so: $(all_objects)
 	@$(CPP) -Iinclude -Ix86 $(kernel_include) -c $< -o $@
 
 crt%S.o: crt%S.c $(depends)
-	@$(CC) -Iinclude -Ix86 $(kernel_include) -fPIC -shared -c $< -o $@
+	@$(CC) -Iinclude -Ix86 $(kernel_include) -fPIC -c $< -o $@
 
 %.o: %.c $(depends)
 	@$(CC) -Iinclude -Ix86 $(kernel_include) -c $< -o $@
