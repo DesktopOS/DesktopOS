@@ -11,8 +11,8 @@
 #include <object.h>
 #include <string>
 
-#define MAKE_DEVICE_RAII(x) std::shared_ptr<Device>(x, std::mem_fun(&Device::Close));
-#define MAKE_DRIVER_RAII(x) std::shared_ptr<Driver>(x, std::mem_fun(&Driver::Close));
+#define MAKE_DEVICE_RAII(x) std::shared_ptr<Device>(x, std::mem_fun(&Device::Close))
+#define MAKE_DRIVER_RAII(x) std::shared_ptr<Driver>(x, std::mem_fun(&Driver::Close))
 
 namespace Kernel
 {
@@ -22,17 +22,26 @@ namespace Kernel
     typedef std::shared_ptr<Device> DeviceRAII;
     typedef std::shared_ptr<Driver> DriverRAII;
 
-    struct IoRequest
+    class IoRequest
     {
+    public:
+        enum Flags
+        {
+            Required = 1
+        };
+
+        void* ControlNext(unsigned code, long long value = 0, void* buffer = nullptr, int flags = 0);
+
         void* Context;
-        Device* CurrentDevice;
-        std::list<Device*>::iterator DeviceIterator;
+        DeviceRAII CurrentDevice;
+        std::list<DeviceRAII>::iterator DeviceIterator;
         Device* PrimaryDevice;
     };
 
     class Driver : public Object
     {
         friend class Device;
+        friend class IoRequest;
 
     public:
         Driver(const std::string& name, int flags = 0, void* address = nullptr);
@@ -58,8 +67,15 @@ namespace Kernel
     class Device : public Object
     {
     public:
+        enum class Position
+        {
+            Bottom,
+            Top
+        };
+
         Device(Driver* driver, int flags);
 
+        void Attach(DeviceRAII driver, Position position);
         void* Control(unsigned code, long long value = 0, void* buffer = nullptr);
         static DeviceRAII Create(const std::string& path, Driver* driver, int flags = 0);
         long long Query(void* object, QueryType type, void* buffer, long long length, long long start);
@@ -68,7 +84,7 @@ namespace Kernel
 
         void* m_context;
         Driver* m_driver;
-        std::list<Device*> m_stack;
+        std::list<DeviceRAII> m_stack;
     };
 
     class Port

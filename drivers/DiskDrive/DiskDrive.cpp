@@ -1,60 +1,71 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2006 Andrew Harper
-*
-* IDE controller driver
-* Desktop Core Driver
-****************************************/
-
-#include <const.h>
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   IDE controller driver
+ *   Desktop Core Driver
+ **********************************************************/
 #include <driver.h>
-#include <kernel.h>
 #include <io.h>
-#include <process.h>
+#include <sync.h>
+#include <ide.h>
+#include "DiskDrive.h"
+using namespace Drivers;
 using namespace Kernel;
 
-typedef struct
+//--- Built-in driver support ---//
+#define DriverDefaultClass DiskDrive
+DriverDefaultAddDevice;
+DriverDefaultRead;
+//-------------------------------//
+
+
+///
+/// \brief Driver initialization routine.
+///
+/// Creates Hard Disk device.
+///
+/// \param driver   : Driver object.
+///
+void Drivers::InitializeDriver(Driver* driver)
 {
-	int drive;
-} HddInfo;
+    auto ide = Open<Device>("/System/Devices/Primary IDE");
+    if (!ide)
+    {
+        Driver::Create("/Boot Disk/Desktop/Drivers/Ide");
+        ide = Open<Device>("/System/Devices/Primary IDE");
+        if (!ide)
+        {
+            throw NotFoundException();
+        }
+    }
 
-
-DriverExport Status InitializeDriver(Driver* driver)
-{
-	Device* ide = (Device*)Open("/System/Devices/Layered/Primary IDE");
-	if (!ide)
-	{
-		CreateDriver("/Boot Disk/Desktop/Drivers/Ide", DONT_OPEN);
-		ide = (Device*)Open("/System/Devices/Layered/Primary IDE");
-		if (!ide)
-			return GetError();
-	}
-	Device* hdd = new Device("/System/Devices/Hard Disk", driver);
-	if (!hdd)
-		return GetError();
-	hdd->Attach(ide, ATTACH_BOTTOM);
-	hdd->canHaveChildren = true;
-
-	HddInfo* info = new HddInfo;
-	hdd->extra = info;
-	info->drive = 0;
-	return STATUS_OK;
+    auto drive = Device::Create("/System/Devices/Hard Disk", driver, CreateObjectFlags::Directory);
+    drive->Attach(ide, Device::Position::Bottom);
 }
 
-DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+///
+/// \brief Read from drive.
+///
+/// \param request  : Information about the read request.
+/// \param buffer   : Buffer to store contents.
+/// \param length   : Number of characters to read.
+/// \param start    : Offset from which to being reading.
+///
+/// \return Number of bytes read.
+///
+long long DiskDrive::Read(IoRequest* request, char* buffer, long long length, long long start)
 {
-	HddInfo* info = (HddInfo*)(ioreq->device->extra);
-	RETURN_FAILURE(IoReadNextDevice(ioreq, buffer, length / 512, start / 512));
-	return IoControlNextDevice(ioreq, IDE_READ, info->drive, (int)buffer, length / 512, start / 512);
-}
+    Ide::ReadRequest readRequest;
+    readRequest.Buffer = buffer;
+    readRequest.BufferSize = length;
+    readRequest.NumSectors = length / 512;
+    readRequest.StartSector = start / 512;
 
-DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
-{
-/*	HddInfo* info = (HddInfo*)(ioreq->device->extra);
-	if (length < 1)
-		length = 1;
-	IoControlNextDevice(ioreq, IDE_WRITE, info->drive, (unsigned)text, start, length);
-*/
-	return IoWriteNextDevice(ioreq, buffer, length, start);
+    request->ControlNext(static_cast<unsigned>(Ide::Operation::IdeRead),
+                         0,
+                         &readRequest,
+                         IoRequest::Flags::Required);
+    
+    return length / 512 * 512;
 }

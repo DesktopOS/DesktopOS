@@ -20,12 +20,35 @@ Device::Device(Driver* driver, int flags)
     : Object(flags), m_context(nullptr), m_driver(driver)
 {
     driver->Reference();
-    m_stack.push_front(this);
+    m_stack.push_front(MAKE_DEVICE_RAII(this));
     
     // If the driver provides an AddDevice routine, call it.
     if (driver->m_addDevice)
     {
         m_context = driver->m_addDevice(this);
+    }
+}
+
+///
+/// \brief Attach a device to the device stack.
+///
+/// \param device   : Device to attach.
+/// \param position : Where to attach the device in the stack.
+///
+/// \throw InvalidParameterException    : An invalid position was specified.
+///
+void Device::Attach(DeviceRAII device, Position position)
+{
+    switch (position)
+    {
+    case Position::Bottom:
+        m_stack.push_back(device);
+        break;
+    case Position::Top:
+        m_stack.push_front(device);
+        break;
+    default:
+        throw InvalidParameterException();
     }
 }
 
@@ -50,7 +73,7 @@ void* Device::Control(unsigned operation, long long value, void* buffer)
     // Search the device stack for a driver that handles this request.
     while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
-        Device* current = *ioreq.DeviceIterator;
+        DeviceRAII current = *ioreq.DeviceIterator;
 
         if (current->m_driver->m_control)
         {
@@ -131,7 +154,7 @@ long long Device::Query(void* object, QueryType type, void* buffer, long long le
     // Search the device stack for a driver that handles this request.
     while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
-        Device* current = *ioreq.DeviceIterator;
+        DeviceRAII current = *ioreq.DeviceIterator;
         if (current->m_driver->m_query)
         {
             ioreq.CurrentDevice = current;
@@ -166,7 +189,7 @@ long long Device::Read(char* buffer, long long length, long long start)
     // Search the device stack for a driver that handles this request.
     while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
-        Device* current = *ioreq.DeviceIterator;
+        DeviceRAII current = *ioreq.DeviceIterator;
 
         if (current->m_driver->m_read)
         {
@@ -202,7 +225,7 @@ long long Device::Write(const char* buffer, long long length, long long start)
     // Search the device stack for a driver that handles this request.
     while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
-        Device* current = *ioreq.DeviceIterator;
+        DeviceRAII current = *ioreq.DeviceIterator;
 
         if (current->m_driver->m_write)
         {

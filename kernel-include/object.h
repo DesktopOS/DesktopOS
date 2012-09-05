@@ -7,6 +7,7 @@
 **********************************************************/
 #pragma once
 #include <const.h>
+#include <exceptions.h>
 #include <kernel.h>
 #include <map>
 
@@ -104,4 +105,17 @@ namespace Kernel
     };
 
     ObjectRAII Open(const std::string& path);
+
+    template<typename T> std::shared_ptr<T> Open(const std::string& path)
+    {
+        auto object = std::dynamic_pointer_cast<T>(Open(path));
+        if (object)
+        {
+            return object;
+        }
+        else
+        {
+            throw IncorrectTypeException();
+        }
+    }
 }
