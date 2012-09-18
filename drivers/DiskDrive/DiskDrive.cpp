@@ -21,27 +21,12 @@ DriverDefaultRead;
 
 
 ///
-/// \brief Driver initialization routine.
+/// \brief Construct a disk drive.
 ///
-/// Creates Hard Disk device.
+/// \param device   : Device object.
 ///
-/// \param driver   : Driver object.
-///
-void Drivers::InitializeDriver(Driver* driver)
+DiskDrive::DiskDrive(Device* device)
 {
-    auto ide = Open<Device>("/System/Devices/Primary IDE");
-    if (!ide)
-    {
-        Driver::Create("/Boot Disk/Desktop/Drivers/Ide");
-        ide = Open<Device>("/System/Devices/Primary IDE");
-        if (!ide)
-        {
-            throw NotFoundException();
-        }
-    }
-
-    auto drive = Device::Create("/System/Devices/Hard Disk", driver, CreateObjectFlags::Directory);
-    drive->Attach(ide, Device::Position::Bottom);
 }
 
 ///
@@ -50,7 +35,7 @@ void Drivers::InitializeDriver(Driver* driver)
 /// \param request  : Information about the read request.
 /// \param buffer   : Buffer to store contents.
 /// \param length   : Number of characters to read.
-/// \param start    : Offset from which to being reading.
+/// \param start    : Offset from which to begin reading.
 ///
 /// \return Number of bytes read.
 ///
@@ -68,4 +53,30 @@ long long DiskDrive::Read(IoRequest* request, char* buffer, long long length, lo
                          IoRequest::Flags::Required);
     
     return length / 512 * 512;
+}
+
+///
+/// \brief Driver initialization routine.
+///
+/// Creates Hard Disk device.
+///
+/// \param driver   : Driver object.
+///
+/// \throw NotFoundException    : The Primary IDE device was not found.
+///
+void Drivers::InitializeDriver(Driver* driver)
+{
+    auto ide = Open<Device>("/System/Devices/Primary IDE");
+    if (!ide)
+    {
+        Driver::Create("/Boot Disk/Desktop/Drivers/Ide");
+        ide = Open<Device>("/System/Devices/Primary IDE");
+        if (!ide)
+        {
+            throw NotFoundException();
+        }
+    }
+
+    auto drive = Device::Create("/System/Devices/Hard Disk", driver, CreateObjectFlags::Directory);
+    drive->Attach(ide, Device::Position::Bottom);
 }

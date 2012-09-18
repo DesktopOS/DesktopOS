@@ -272,7 +272,7 @@ void Object::Reference()
 ///
 void Object::Signal()
 {
-    if (AtomicDecrement(m_refCount) <= 0)
+    if (AtomicDecrement(m_blockCount) <= 0)
     {
         Reference();
         Scheduler::WakeThreads(MAKE_OBJECT_RAII(this));

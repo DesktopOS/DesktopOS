@@ -105,7 +105,11 @@ void ArchSpecific::InvalidateTLB(void* address)
 /// \return Address of allocated memory, or next address to check, or 0 on
 ///         failure.
 ///
-unsigned ArchSpecific::SmallKernelPageAllocationHelper(unsigned base, unsigned size, bool doAllocation, int permissions, int flags)
+unsigned ArchSpecific::SmallKernelPageAllocationHelper(unsigned base,
+                                                       unsigned size,
+                                                       bool doAllocation,
+                                                       int permissions,
+                                                       int flags)
 {
     unsigned firstPDE = base / 0x400000;
     unsigned lastPDE = (base + size - 1) / 0x400000;
@@ -455,28 +459,52 @@ void* Memory::GetBaseKernelAddressSpace()
 /// \brief Map a physical page into memory.
 ///
 /// \param physicalAddress  : Physical address to map.
+/// \param size             : Size of memory to map, in bytes.
 ///
 /// \throw OutOfMemoryException : There are no pages left for mapping.
 ///
 /// \return Virtual address of mapped page.
 ///
-void* Memory::MapPhysical(void* physicalAddress)
+void* Memory::MapPhysical(void* physicalAddress, size_t size)
 {
+    size = AlignToBoundaryUp(size, 0x1000, 0x1000);
+    int pages = size / 0x1000;
+    unsigned intAddress = reinterpret_cast<unsigned>(physicalAddress);
+    unsigned offset = intAddress % 0x1000;
+    intAddress = AlignToBoundaryDown(intAddress);
+
     Lock lock(m_kernelVirtualLock);
 
     for (int i = 0; i < 1024; i++)
     {
-        if (!(ArchSpecific::m_physicalToVirtualPT[i] & ArchSpecific::PdeFlags::Present))
+        bool found = true;
+        for (int n = 0; n < pages; n++)
         {
-            ArchSpecific::m_physicalToVirtualPT[i] = reinterpret_cast<unsigned>(physicalAddress);
-            ArchSpecific::m_physicalToVirtualPT[i] |= ArchSpecific::PdeFlags::Present |
-                                                      ArchSpecific::PdeFlags::ReadWrite |
-                                                      ArchSpecific::PdeFlags::Global;
-
-            void* address = reinterpret_cast<void*>(0xFFC00000 + i * 0x1000);
-            ArchSpecific::InvalidateTLB(address);
-            return address;
+            if (ArchSpecific::m_physicalToVirtualPT[i + n] & ArchSpecific::PdeFlags::Present)
+            {
+                i += n;
+                found = false;
+                break;
+            }
         }
+
+        if (!found)
+        {
+            continue;
+        }
+
+        for (int n = 0; n < pages; n++, intAddress += 0x1000)
+        {
+            ArchSpecific::m_physicalToVirtualPT[i + n] = intAddress;
+            ArchSpecific::m_physicalToVirtualPT[i + n] |= ArchSpecific::PdeFlags::Present |
+                                                          ArchSpecific::PdeFlags::ReadWrite |
+                                                          ArchSpecific::PdeFlags::Global;
+
+            void* address = reinterpret_cast<void*>(0xFFC00000 + (i + n) * 0x1000);
+            ArchSpecific::InvalidateTLB(address);
+        }
+
+        return reinterpret_cast<void*>(0xFFC00000 + i * 0x1000 + offset);
     }
 
     throw OutOfMemoryException();
@@ -498,22 +526,28 @@ void Memory::PageFault(unsigned error, void* address)
 /// \brief Unmap a previously mapped physical page.
 ///
 /// \param address  : Virtual address returned by MapPhysical.
+/// \param size     : Size of memory to unmap, in bytes.
 ///
 /// \throw InvalidParameterException    : Specified address was not returned by
 ///                                       MapPhysical.
 ///
-void Memory::UnmapPhysical(void* address)
+void Memory::UnmapPhysical(void* address, size_t size)
 {
-    Lock lock(m_kernelVirtualLock);
-
-    unsigned intAddress = reinterpret_cast<unsigned>(address);
+    size = AlignToBoundaryUp(size, 0x1000, 0x1000);
+    int pages = size / 0x1000;
+    unsigned intAddress = AlignToBoundaryDown(reinterpret_cast<unsigned>(address));
     if (intAddress < 0xFFC00000)
     {
         throw InvalidParameterException();
     }
 
-    ArchSpecific::m_physicalToVirtualPT[(intAddress - 0xFFC00000) / 0x1000] = 0;
-    ArchSpecific::InvalidateTLB(address);
+    Lock lock(m_kernelVirtualLock);
+
+    for (int i = 0; i < pages; i++, intAddress += 0x1000)
+    {
+        ArchSpecific::m_physicalToVirtualPT[(intAddress - 0xFFC00000) / 0x1000] = 0;
+        ArchSpecific::InvalidateTLB(reinterpret_cast<void*>(intAddress));
+    }
 }
 
 ///

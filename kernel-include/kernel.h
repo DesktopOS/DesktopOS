@@ -83,7 +83,7 @@ namespace Kernel
     unsigned AtomicDecrement(unsigned& var);
     int AtomicIncrement(int& var);
     unsigned AtomicIncrement(unsigned& var);
-    void Breakpoint();
+    extern "C" void Breakpoint();
 
 #ifdef KDEBUG
     #define DbgPrintf(...)	DebugPrintf(__FILE__, __LINE__, __VA_ARGS__);
@@ -92,7 +92,7 @@ namespace Kernel
 #endif
 
     void DebugInit();
-    void DebugPrintf(const char* filename, int line, const char* message, ...);
+    extern "C" void DebugPrintf(const char* filename, int line, const char* message, ...);
     void Panic(const char* message) NoReturn;
     void SerialWrite(char c);
 }

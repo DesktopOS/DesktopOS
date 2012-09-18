@@ -66,6 +66,7 @@ starthigh:
     ;; Set up an initial stack.
     mov eax, _ZN6Kernel4Boot14m_initialStackE
     mov esp, eax
+    add esp, 0x1000
     mov ebp, eax
 
     ;; Load the Task Segment Selector. 0x28 is a pointer into the GDT.

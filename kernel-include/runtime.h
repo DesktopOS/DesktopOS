@@ -27,6 +27,7 @@ namespace Kernel
     };
 
     size_t AlignToBoundaryUp(size_t number, size_t low = 0x1000, size_t high = 0x400000);
+    size_t AlignToBoundaryDown(size_t number, size_t boundary = 0x1000);
     unsigned BcdToInteger(unsigned bcd);
     bool ConcatenateString(char* dest, size_t size, const char* src);
     bool CopyString(char* dest, size_t size, const char* src);

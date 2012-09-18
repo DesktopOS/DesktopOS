@@ -102,6 +102,7 @@ void Ide::AtapiEject(int drive)
     Packet(drive);
 
     m_currentOperation = Operation::AtapiEject;
+    m_busy->SetStatus(false);
 
     Port::Write16(m_port, 0x001b);
     Port::Read8(0x376);
@@ -116,7 +117,6 @@ void Ide::AtapiEject(int drive)
     Port::Write16(m_port, 0);
     Port::Read8(0x376);
 
-    m_busy->SetStatus(false);
     m_busy->Wait();
 
     Port::Read8(0x376);
@@ -143,6 +143,7 @@ void Ide::AtapiRead(int drive, ReadRequest* request)
     m_buffer = reinterpret_cast<unsigned short*>(request->Buffer);
     m_currentOperation = Operation::AtapiRead;
     m_numSectors = request->NumSectors;
+    m_busy->SetStatus(false);
 
     Port::Write16(m_port, 0x28);
     Port::Read8(0x376);
@@ -159,7 +160,6 @@ void Ide::AtapiRead(int drive, ReadRequest* request)
     Port::Write16(m_port, 0);
     Port::Read8(0x376);
 
-    m_busy->SetStatus(false);
     m_busy->Wait();
 
     Port::Read8(0x376);
@@ -170,12 +170,15 @@ void Ide::AtapiRead(int drive, ReadRequest* request)
 ///
 void Ide::CheckBusy()
 {
+    DbgPrintf("CheckBusy head");
+    m_busy->SetStatus(false);
     auto status = Port::Read8(m_port + 7);
+
     if (status & Flags::BSY)
     {
-        m_busy->SetStatus(false);
         m_busy->Wait();
     }
+    DbgPrintf("CheckBusy tail");
 }
 
 ///
@@ -236,11 +239,11 @@ void Ide::IdeIdentify(int drive, DriveInfo* info)
     {
         m_currentOperation = Operation::IdeIdentify;
         Port::Write8(m_port + 6, 0xa0 + (drive ? 0x10 : 0));
+        m_busy->SetStatus(false);
 
         if (this == m_primaryController)
         {
             Port::Write8(m_port + 7, 0xec);
-            m_busy->SetStatus(false);
             m_busy->Wait();
 
             AsciiCopy(info->Serial, m_buffer + 10, 10);
@@ -258,7 +261,6 @@ void Ide::IdeIdentify(int drive, DriveInfo* info)
         else
         {
             Port::Write8(m_port + 7, 0xa1);
-            m_busy->SetStatus(false);
             m_busy->Wait();
 
             AsciiCopy(info->Serial, m_buffer + 10, 10);
@@ -288,6 +290,7 @@ void Ide::IdeIdentify(int drive, DriveInfo* info)
 ///
 void Ide::IdeRead(int drive, ReadRequest* request)
 {
+    DbgPrintf("IdeRead head, numSectors=%u, start=%u", request->NumSectors, request->StartSector);
     if ((request->NumSectors * 512) > request->BufferSize)
     {
         throw OutOfBoundsException();
@@ -299,6 +302,7 @@ void Ide::IdeRead(int drive, ReadRequest* request)
     m_buffer = reinterpret_cast<unsigned short*>(request->Buffer);
     m_currentOperation = Operation::IdeRead;
     m_numSectors = request->NumSectors;
+    m_busy->SetStatus(false);
 
     Port::Write8(m_port + 2, m_numSectors);
     Port::Write8(m_port + 3, request->StartSector & 0xffff);
@@ -307,8 +311,8 @@ void Ide::IdeRead(int drive, ReadRequest* request)
     Port::Write8(m_port + 6, 0x40 + (drive ? 0x10 : 0) + (request->StartSector >> 24 & 0xff));
     Port::Write8(m_port + 7, 0x20);
 
-    m_busy->SetStatus(false);
     m_busy->Wait();
+    DbgPrintf("IdeRead tail");
 }
 
 ///
@@ -316,13 +320,15 @@ void Ide::IdeRead(int drive, ReadRequest* request)
 ///
 void Ide::InterruptHandler()
 {
+    DbgPrintf("InterruptHandler head");
     switch (m_currentOperation)
     {
     case Operation::AtapiEject:
         break;
     case Operation::AtapiRead:
+    case Operation::IdeRead:
         {
-            for (size_t i = 0; i < m_numSectors * 512; i++)
+            for (size_t i = 0; i < m_numSectors * 256; i++)
             {
                 m_buffer[i] = Port::Read16(m_port);
             }
@@ -338,6 +344,7 @@ void Ide::InterruptHandler()
 
     m_currentOperation = Operation::None;
     m_busy->SetStatus(true);
+    DbgPrintf("InterruptHandler tail");
 }
 
 ///
@@ -347,6 +354,7 @@ void Ide::InterruptHandler()
 ///
 void Ide::Packet(int drive)
 {
+    DbgPrintf("Packet head");
     Lock lock(m_lock);
     CheckBusy();
 
@@ -361,6 +369,7 @@ void Ide::Packet(int drive)
     Port::Write8(m_port + 7, 0xa0);
 
     while ((Port::Read8(m_port + 7) & 0x88) != 8);
+    DbgPrintf("Packet tail");
 }
 
 ///

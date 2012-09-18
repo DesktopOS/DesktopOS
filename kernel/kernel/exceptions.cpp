@@ -121,7 +121,7 @@ Status Kernel::ExceptionToStatus(std::exception* e)
 ///
 void Kernel::TerminateHandler()
 {
-    static int tried_throw = 0;
+    /*static int tried_throw = 0;
     try
     {
         if (!tried_throw++)
@@ -132,7 +132,7 @@ void Kernel::TerminateHandler()
     catch (std::exception& e)
     {
         Panic(e.what());
-    }
+    }*/
 
     Panic("An unexpected exception has occurred");
 }

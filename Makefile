@@ -8,7 +8,7 @@ store_programs := $(store)/Desktop/Utilities
 standard_flags := -integrated-as -nostdlibinc -m32 -march=i686 -mtune=generic -ccc-host-triple i386-pc-elf -ffreestanding -O0 -g -fexceptions -fvisibility=hidden
 kernel_include := -I../kernel-include -I../kernel-include/std -I../common-include
 user_include := -I../user-include -I../user-include/std -I../common-include
-standard_c :=
+standard_c := -fexceptions
 standard_cpp := -std=gnu++0x -Wall
 standard_ld :=
 #standard_asm := -f elf64 -gdwarf2

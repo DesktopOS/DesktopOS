@@ -8,6 +8,20 @@
 #include <runtime.h>
 using namespace Kernel;
 
+
+///
+/// \brief Round number down to boundary.
+///
+/// \param number   : Number to round.
+/// \param boundary : Boundary to round down to.
+///
+/// \return Rounded number.
+///
+size_t Kernel::AlignToBoundaryDown(size_t number, size_t boundary)
+{
+    return number / boundary * boundary;
+}
+
 ///
 /// \brief Round number up to boundary.
 ///

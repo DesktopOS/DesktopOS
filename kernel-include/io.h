@@ -92,10 +92,10 @@ namespace Kernel
     public:
         static unsigned char Read8(unsigned short port);
         static unsigned short Read16(unsigned short port);
-        static unsigned Read32(unsigned port);
+        static unsigned Read32(unsigned short port);
         static void Wait();
         static void Write8(unsigned short port, unsigned char val);
         static void Write16(unsigned short port, unsigned short val);
-        static void Write32(unsigned port, unsigned val);
+        static void Write32(unsigned short port, unsigned val);
     };
 }
