@@ -66,6 +66,18 @@ namespace Drivers
                         long long length,
                         long long start);
 
+        static inline void WriteAtPosition(Kernel::DeviceRAII device,
+                                           const char* text,
+                                           int x,
+                                           int y)
+        {
+            WriteAtPositionContext context;
+            context.text = text;
+            context.x = x;
+            context.y = y;
+            device->Control(static_cast<unsigned>(Operation::WriteAtPosition), 0, &context);
+        }
+
     private:
         void SetCursorPosition(unsigned short x, unsigned short y);
         void WriteChar(char chr);

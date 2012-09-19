@@ -292,6 +292,20 @@ void Object::Wait()
 }
 
 ///
+/// \brief Wait for the object to be signalled or for the timeout to expire.
+///
+/// \param time : Maximum time to wait, in milliseconds.
+///
+/// \throw NotImplementedException  : Always thrown.
+///
+/// \return true if the object was signalled, false if the timeout expired.
+///
+bool Object::Wait(long long time)
+{
+    throw NotImplementedException();
+}
+
+///
 /// \brief Writes data to an object.
 ///
 /// If a query handler has been registered for this object, it will be invoked

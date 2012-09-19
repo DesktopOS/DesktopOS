@@ -29,14 +29,22 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers10DefaultIsrEv:
 
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq0Ev]
 [extern _ZN6Kernel9Scheduler12TimerHandlerEPc]
+[extern _ZN6Kernel10Interrupts14m_disableCountE]
 _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq0Ev:
     pushall
     push esp
+    inc dword [_ZN6Kernel10Interrupts14m_disableCountE]
     call _ZN6Kernel9Scheduler12TimerHandlerEPc
     mov esp, eax
     mov eax, 0x20
     out 0x20, al
-    popall
+    pop ds
+    pop es
+    pop fs
+    pop gs
+    popa
+    call _ZN6Kernel10Interrupts6EnableEv
+    iret
 
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq1Ev]
 [extern _ZN6Kernel12ArchSpecific19m_interruptHandlersE]
@@ -346,9 +354,17 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr80Ev:
 
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr81Ev]
 [extern _ZN6Kernel9Scheduler14ScheduleThreadEPc]
+[extern _ZN6Kernel10Interrupts6EnableEv]
 _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr81Ev:
     pushall
     push esp
+    inc dword [_ZN6Kernel10Interrupts14m_disableCountE]
     call _ZN6Kernel9Scheduler14ScheduleThreadEPc
     mov esp, eax
-    popall
+    pop ds
+    pop es
+    pop fs
+    pop gs
+    popa
+    call _ZN6Kernel10Interrupts6EnableEv
+    iret

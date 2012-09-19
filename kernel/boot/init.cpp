@@ -8,6 +8,8 @@
 #include <boot.h>
 #include <io.h>
 #include <object.h>
+#include <sync.h>
+#include <console.h>
 using namespace Kernel;
 
 
@@ -25,9 +27,17 @@ void Boot::SystemInit()
     // Load and initialize the drivers listed in the Multiboot structure.
     LoadBootDrivers();
 
-    ObjectRAII console = Open("/System/Devices/Console");
+    auto console = Open<Device>("/System/Devices/Console");
     console->Write("Desktop Operating System\n");
     console->Write("Copyright (C) 2003-2012 Andrew Harper\n");
     console->Write("Version 1.0 Alpha\n\n");
-    console->Write("Loading...");
+    console->Write("System will shut down in 5 seconds");
+
+    for (int i = 4; i >= 0; i--)
+    {
+        Sleep(1000);
+        Drivers::Console::WriteAtPosition(console, std::to_string(i).c_str(), 25, 4);
+    }
+
+    Power::Shutdown();
 }

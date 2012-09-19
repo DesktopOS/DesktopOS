@@ -227,7 +227,7 @@ ACPI_STATUS AcpiOsSignalSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units)
 
 void AcpiOsSleep(UINT64 Milliseconds)
 {
-    throw NotImplementedException();
+    Sleep(Milliseconds);
 }
 
 void AcpiOsStall(UINT32 Microseconds)

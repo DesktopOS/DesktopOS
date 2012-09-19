@@ -109,11 +109,6 @@ Lock::~Lock()
     else
     {
         AtomicDecrement(*m_count);
-
-        if (Scheduler::m_missedSwitch)
-        {
-            Scheduler::Yield();
-        }
     }
 }
 

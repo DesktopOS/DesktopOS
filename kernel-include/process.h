@@ -10,8 +10,10 @@
 #include <deque>
 #include <elf.h>
 #include <kernel.h>
+#include <list>
 #include <object.h>
 #include <set>
+#include <sync.h>
 #include <vector>
 
 #define MAKE_PROCESS_RAII(x) std::shared_ptr<Process>(x, std::mem_fun(&Process::Close))
@@ -170,11 +172,11 @@ namespace Kernel
 
     class Scheduler
     {
-        friend class Lock;
         friend class Mutex;
         friend class Object;
         friend class Semaphore;
         friend class Thread;
+        friend class Timer;
 
     public:
         static void IdleThread();
@@ -189,27 +191,9 @@ namespace Kernel
         static char* TimerHandler(char* stack);
         static void WakeThreads(ObjectRAII object, unsigned numThreads = -1);
 
-        static int m_lock;
-        static bool m_missedSwitch;
-        static int RemainingQuantum;
-        static std::deque<Thread*>* RunQueue[19];
-        static std::multimap<Object*, Thread*>* Waits;
-    };
-
-    class Timer : public Object
-    {
-    public:
-        Timer(int flags);
-
-        static TimerRAII Create(const std::string& name = "",
-                                int flags = 0,
-                                CreateObjectMode createMode = CreateObjectMode::CreateOnly);
-
-        long long GetRemainingTime();
-        void SetTime(long long milliseconds);
-
-    private:
-
-        long long m_time;
+        static std::list<Timer*>* m_timers;
+        static int m_remainingQuantum;
+        static std::deque<Thread*>* m_runQueue[19];
+        static std::multimap<Object*, Thread*>* m_waits;
     };
 }

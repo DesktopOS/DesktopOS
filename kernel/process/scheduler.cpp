@@ -9,11 +9,10 @@
 #include <process.h>
 using namespace Kernel;
 
-int Scheduler::m_lock = 0;
-bool Scheduler::m_missedSwitch = false;
-int Scheduler::RemainingQuantum = 1;
-std::deque<Thread*>* Scheduler::RunQueue[19];
-std::multimap<Object*, Thread*>* Scheduler::Waits;
+std::list<Timer*>* Scheduler::m_timers;
+int Scheduler::m_remainingQuantum = 1;
+std::deque<Thread*>* Scheduler::m_runQueue[19];
+std::multimap<Object*, Thread*>* Scheduler::m_waits;
 
 
 ///
@@ -21,12 +20,13 @@ std::multimap<Object*, Thread*>* Scheduler::Waits;
 ///
 void Scheduler::Initialize()
 {
-    for (int i = 0; i < COUNTOF(RunQueue); i++)
+    for (int i = 0; i < COUNTOF(m_runQueue); i++)
     {
-        RunQueue[i] = new std::deque<Thread*>();
+        m_runQueue[i] = new std::deque<Thread*>();
     }
 
-    Waits = new std::multimap<Object*, Thread*>();
+    m_timers = new std::list<Timer*>();
+    m_waits = new std::multimap<Object*, Thread*>();
 }
 
 ///
@@ -35,7 +35,7 @@ void Scheduler::Initialize()
 /// Finds the highest priority thread to schedule based on current contents of
 /// the run queues. Switches the current process and current thread, moves
 /// previous thread to the back of its run queue, and returns the stack of the
-/// new thread.
+/// new thread. Executes with interrupts disabled.
 ///
 /// \param stack    : Current thread stack.
 ///
@@ -43,28 +43,16 @@ void Scheduler::Initialize()
 /// 
 char* Scheduler::ScheduleThread(char* stack)
 {
-    Interrupts::Disable();
-    if (m_lock > 0)
-    {
-        m_missedSwitch = true;
-        Interrupts::Enable();
-        return stack;
-    }
-
-    Lock lock(m_lock);
-    Interrupts::Enable();
-    m_missedSwitch = false;
-
     if (ProcessManager::CurrentThread)
     {
         ProcessManager::CurrentThread->m_kernelStackPointer = stack;
     }
 
-    RemainingQuantum = 2;
+    m_remainingQuantum = 2;
 
-    for (int i = COUNTOF(RunQueue) - 1; i >= 0; i--)
+    for (int i = COUNTOF(m_runQueue) - 1; i >= 0; i--)
     {
-        if (RunQueue[i]->empty())
+        if (m_runQueue[i]->empty())
         {
             continue;
         }
@@ -75,9 +63,9 @@ char* Scheduler::ScheduleThread(char* stack)
         }
 
         Process* oldProcess = ProcessManager::CurrentProcess;
-        ProcessManager::CurrentThread = RunQueue[i]->front();
+        ProcessManager::CurrentThread = m_runQueue[i]->front();
         ProcessManager::CurrentProcess = ProcessManager::CurrentThread->GetProcess().get();
-        RunQueue[i]->pop_front();
+        m_runQueue[i]->pop_front();
 
         if (!ProcessManager::CurrentProcess->IsSystem() &&
             (oldProcess != ProcessManager::CurrentProcess))
@@ -87,7 +75,7 @@ char* Scheduler::ScheduleThread(char* stack)
 
         SwitchThread();
         ProcessManager::CurrentThread->m_state = Thread::State::Running;
-        RunQueue[i]->push_back(ProcessManager::CurrentThread);
+        m_runQueue[i]->push_back(ProcessManager::CurrentThread);
 
         return ProcessManager::CurrentThread->m_kernelStackPointer;
     }
@@ -98,7 +86,8 @@ char* Scheduler::ScheduleThread(char* stack)
 ///
 /// \brief Handle timer interrupt.
 ///
-/// Schedules a new thread if the current thread's quantum has expired.
+/// Services outstanding timers, and schedules a new thread if the current
+/// thread's quantum has expired. Executes with interrupts disabled.
 ///
 /// \param stack    : Current thread stack.
 ///
@@ -106,9 +95,29 @@ char* Scheduler::ScheduleThread(char* stack)
 ///
 char* Scheduler::TimerHandler(char* stack)
 {
-    if (AtomicDecrement(RemainingQuantum) <= 0)
+    //
+    // Process all outstanding times. Decrement their remaining times, and wake
+    // waiting threads and remove from the list if they have expired.
+    //
+    for (auto it = m_timers->begin(); it != m_timers->end();)
     {
-        return ScheduleThread(stack);
+        if ((*it)->DecrementTime(10))
+        {
+            // The timer has expired, so remove it from the list.
+            auto deleteIt = it;
+            ++it;
+            m_timers->erase(deleteIt);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    if (AtomicDecrement(m_remainingQuantum) <= 0)
+    {
+        auto newStack = ScheduleThread(stack);
+        return newStack;
     }
     else
     {
@@ -124,8 +133,8 @@ char* Scheduler::TimerHandler(char* stack)
 ///
 void Scheduler::WakeThreads(ObjectRAII object, unsigned numThreads)
 {
-    Lock lock(Scheduler::m_lock);
-    auto threads = Waits->equal_range(object.get());
+    DisabledInterruptsRegion dir;
+    auto threads = m_waits->equal_range(object.get());
 
     auto it = threads.first;
     for (unsigned awakened = 0; awakened < numThreads, it != threads.second; ++it, ++numThreads)
@@ -133,5 +142,5 @@ void Scheduler::WakeThreads(ObjectRAII object, unsigned numThreads)
         (*it).second->EndWait((*it).first);
     }
 
-    Waits->erase(threads.first, it);
+    m_waits->erase(threads.first, it);
 }

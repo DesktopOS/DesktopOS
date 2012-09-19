@@ -37,14 +37,14 @@ Thread::Thread(ThreadFunction address, int flags)
     PrepareKernelStack();
 
     {
-        Lock lock(Scheduler::m_lock);
+        DisabledInterruptsRegion dir;
 
         //
         // A reference to the thread must be retained until termination, at
         // which time it will be released.
         //
         Reference();
-        Scheduler::RunQueue[GetAbsolutePriority()]->push_front(this);
+        Scheduler::m_runQueue[GetAbsolutePriority()]->push_front(this);
     }
 }
 
@@ -118,13 +118,13 @@ ThreadRAII Thread::Create(ThreadFunction address, int flags)
 ///
 void Thread::EndWait(Object* object)
 {
-    Lock lock(Scheduler::m_lock);
+    DisabledInterruptsRegion dir;
 
     m_waitObjects.erase(object);
     if (m_waitObjects.empty())
     {
         m_state = State::Ready;
-        Scheduler::RunQueue[GetAbsolutePriority()]->push_front(this);
+        Scheduler::m_runQueue[GetAbsolutePriority()]->push_front(this);
     }
 }
 
@@ -198,10 +198,10 @@ void Thread::KernelThreadStart()
 ///
 void Thread::RemoveFromRunQueue()
 {
-    Lock lock(Scheduler::m_lock);
+    DisabledInterruptsRegion dir;
     if ((m_state == State::Ready) || (m_state == State::Running))
     {
-        auto queue = Scheduler::RunQueue[GetAbsolutePriority()];
+        auto queue = Scheduler::m_runQueue[GetAbsolutePriority()];
         auto iterator = std::find(queue->begin(), queue->end(), this);
         if (iterator != queue->end())
         {
@@ -224,8 +224,8 @@ void Thread::SetPriority(Priority priority)
 
     if ((m_state == State::Ready) || (m_state == State::Running))
     {
-        Lock lock(Scheduler::m_lock);
-        Scheduler::RunQueue[GetAbsolutePriority()]->push_front(this);
+        DisabledInterruptsRegion dir;
+        Scheduler::m_runQueue[GetAbsolutePriority()]->push_front(this);
     }
 }
 
@@ -237,9 +237,9 @@ void Thread::SetPriority(Priority priority)
 void Thread::StartWait(ObjectRAII object)
 {
     {
-        Lock lock(Scheduler::m_lock);
+        DisabledInterruptsRegion dir;
 
-        Scheduler::Waits->insert(std::make_pair(object.get(), this));
+        Scheduler::m_waits->insert(std::make_pair(object.get(), this));
         m_waitObjects.insert(object.get());
 
         RemoveFromRunQueue();
@@ -255,7 +255,7 @@ void Thread::StartWait(ObjectRAII object)
 void Thread::Terminate()
 {
     {
-        Lock lock(Scheduler::m_lock);
+        DisabledInterruptsRegion dir;
 
         RemoveFromRunQueue();
         m_state = State::Terminated;
@@ -271,8 +271,8 @@ void Thread::Terminate()
         // Remove this thread from the global wait multimap.
         if (waiting)
         {
-            Lock lock(Scheduler::m_lock);
-            for (auto it = Scheduler::Waits->begin(); it != Scheduler::Waits->end();)
+            DisabledInterruptsRegion dir;
+            for (auto it = Scheduler::m_waits->begin(); it != Scheduler::m_waits->end();)
             {
                 if ((*it).second == this)
                 {
@@ -280,7 +280,7 @@ void Thread::Terminate()
                     // erase invalidates only the iterator(s) pointing to the now-
                     // erased value.
                     //
-                    Scheduler::Waits->erase(it++);
+                    Scheduler::m_waits->erase(it++);
                 }
                 else
                 {

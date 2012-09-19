@@ -50,6 +50,7 @@ namespace Kernel
         virtual long long Read(char* buffer, long long length, long long start = 0);
         void Reference();
         virtual void Wait();
+        bool Wait(long long time);
         virtual long long Write(const char* buffer, long long length = -1, long long start = 0);
 
     protected:
