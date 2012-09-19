@@ -6,6 +6,7 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #include <boot.h>
+#include <io.h>
 #include <object.h>
 using namespace Kernel;
 

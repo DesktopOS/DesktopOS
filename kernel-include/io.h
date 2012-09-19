@@ -98,4 +98,10 @@ namespace Kernel
         static void Write16(unsigned short port, unsigned short val);
         static void Write32(unsigned short port, unsigned val);
     };
+
+    class Power
+    {
+    public:
+        static void Shutdown();
+    };
 }

@@ -198,7 +198,7 @@ void Ide::CheckBusy()
 /// \throw NotImplementedException  : The operation is not supported.
 ///
 /// \return nullptr.
-///     
+///
 void* Ide::Control(IoRequest* request, unsigned operation, long long value, void* buffer)
 {
     switch (operation)
