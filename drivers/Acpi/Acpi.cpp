@@ -1,11 +1,12 @@
 /**********************************************************
- *   Desktop Operating System
- *   Copyright (C) Andrew Harper
- *
- *   Acpi driver
- *   Desktop Core Driver
- **********************************************************/
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Acpi driver
+*   Desktop Core Driver
+**********************************************************/
 #include <climits>
+#include <cstdlib>
 #include <io.h>
 #include <driver.h>
 #include "acpi.h"
@@ -19,7 +20,7 @@ DriverDefaultAddDevice;
 DriverDefaultControl;
 //-------------------------------//
 
-#define THROW_ON_FAILURE(x) if (x != AE_OK) throw InvalidOperationException();
+#define THROW_ON_FAILURE(x) if (x != AE_OK) { DbgPrintf("Acpi failure: %x", x); throw InvalidOperationException(); }
 
 
 ///
@@ -51,6 +52,20 @@ void* Acpi::Control(IoRequest* request, unsigned operation, long long value, voi
     auto control = static_cast<PowerControl>(operation);
     switch (control)
     {
+    case PowerControl::BatteryInfo:
+        {
+            ACPI_BUFFER buffer;
+            buffer.Length = ACPI_ALLOCATE_BUFFER;
+            THROW_ON_FAILURE(AcpiEvaluateObject(0, "\\_SB_.BAT1._BST", nullptr, &buffer));
+
+            auto package = reinterpret_cast<ACPI_OBJECT*>(buffer.Pointer);
+            auto info = package->Package.Elements;
+
+            DbgPrintf("state %x - rate %x - remain %x - volt %x", info[0].Integer.Value, info[1].Integer.Value, info[2].Integer.Value, info[3].Integer.Value);
+
+            AcpiOsFree(buffer.Pointer);
+            break;
+        }
     case PowerControl::Shutdown:
         {
             DisabledInterruptsRegion dir;
@@ -88,6 +103,8 @@ void Drivers::InitializeDriver(Driver* driver)
     THROW_ON_FAILURE(AcpiInitializeSubsystem());
     THROW_ON_FAILURE(AcpiInitializeTables(nullptr, 16, true));
     THROW_ON_FAILURE(AcpiLoadTables());
+    THROW_ON_FAILURE(AcpiEnableSubsystem(ACPI_FULL_INITIALIZATION));
+    THROW_ON_FAILURE(AcpiInitializeObjects(ACPI_FULL_INITIALIZATION));
 
     Device::Create("/System/Devices/Power", driver);
 

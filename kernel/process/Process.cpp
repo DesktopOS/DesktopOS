@@ -5,6 +5,7 @@
 *   Process object
 *   Desktop Kernel Core Component
 **********************************************************/
+#include <cstdlib>
 #include <exceptions.h>
 #include <memory.h>
 #include <process.h>

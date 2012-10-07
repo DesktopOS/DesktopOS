@@ -46,7 +46,7 @@ namespace Kernel
         static bool Enable();
         static bool GetStatus();
         static void Initialize();
-        static void Register(int number, ThreadFunction handler);
+        static void Register(int number, ThreadFunction handler, void* context = nullptr);
 
     private:
         static int m_disableCount;

@@ -21,6 +21,7 @@ namespace Drivers
 
         enum class PowerControl
         {
+            BatteryInfo,
             Shutdown
         };
     };

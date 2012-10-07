@@ -12,6 +12,7 @@
 using namespace Kernel;
 
 ArchSpecific::InterruptRequest ArchSpecific::m_idt[256] = {};
+void* ArchSpecific::m_interruptContext[256] = {};
 ThreadFunction ArchSpecific::m_interruptHandlers[256] = {};
 
 
@@ -137,7 +138,7 @@ void Interrupts::Initialize()
 /// \throw InvalidParameterException    : A handler was not specified.
 /// \throw OutOfBoundsException         : Interrupt number was out of range.
 ///
-void Interrupts::Register(int number, ThreadFunction handler)
+void Interrupts::Register(int number, ThreadFunction handler, void* context)
 {
     if ((number < 0) || (number > 255))
     {
@@ -148,5 +149,7 @@ void Interrupts::Register(int number, ThreadFunction handler)
         throw InvalidParameterException();
     }
 
+    ArchSpecific::m_interruptContext[number] = context;
     ArchSpecific::m_interruptHandlers[number] = handler;
+    DbgPrintf("Registered handler %x for interrupt %u", handler, number);
 }

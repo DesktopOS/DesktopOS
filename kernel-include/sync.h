@@ -31,6 +31,7 @@ namespace Kernel
                                 int flags = 0,
                                 CreateObjectMode createMode = CreateObjectMode::CreateOnly);
         bool GetStatus();
+        void Pulse();
         void SetStatus(bool signalled);
     };
 
@@ -49,6 +50,7 @@ namespace Kernel
 
     private:
         void SetOwner(ThreadRAII thread, int count = 1);
+        bool TryWait();
 
         int m_count;
         ThreadRAII m_owner;
@@ -65,6 +67,9 @@ namespace Kernel
                                     CreateObjectMode createMode = CreateObjectMode::CreateOnly);
         void Release();
         void Wait();
+
+    private:
+        bool TryWait();
     };
 
     class Timer : public Object

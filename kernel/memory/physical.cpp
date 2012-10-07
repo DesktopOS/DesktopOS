@@ -40,17 +40,57 @@ size_t Memory::GetTotal()
 }
 
 ///
-/// \brief Initialize physical memory structures.
+/// \brief Mark a region of physical memory as reserved.
 ///
-void Memory::InitializePhysical()
+/// \param physicalAddress  : Base address to reserve.
+/// \param size             : Amount of memory to reserve, in bytes.
+///
+void Memory::ReservePhysical(void* physicalAddress, size_t size, unsigned align)
 {
-    // First 4 megabytes of memory are used/reserved.
-    for (int i = 0; i < 32; i++)
+    size_t start = AlignToBoundaryDown(reinterpret_cast<size_t>(physicalAddress));
+    size = AlignToBoundaryUp((reinterpret_cast<size_t>(physicalAddress) % start) + size);
+
+    if (start > m_totalPhysical)
     {
-        m_physicalPage[i] = 0xFFFFFFFF;
+        return;
     }
 
-    m_freePhysical = m_totalPhysical - (4096 * 1024);
+    for (size_t i = start / 0x20000; i <= (size + start) / 0x20000; i++)
+    {
+        unsigned mask = 0xffffffff;
+
+        if (i == (start / 0x20000))
+        {
+            mask <<= (start % 0x20000) / 0x1000;
+        }
+
+        if (i == ((size + start) / 0x20000))
+        {
+            int shift = (0x20000 - ((size + start) % 0x20000)) / 0x1000;
+            if (shift == (sizeof(size_t) * 8))
+            {
+                mask = 0;
+            }
+            else
+            {
+                mask >>= shift;
+            }
+        }
+        
+        DbgPrintf("Addr %x, size %x, i %u, mask %x", start, size, i, mask);
+        mask &= ~m_physicalPage[i];
+        m_physicalPage[i] |= mask;
+
+        for (int n = 0; n < 31; n++)
+        {
+            if (((i * 0x20000 + n * 0x1000) < m_totalPhysical) && (mask & 1))
+            {
+                m_freePhysical -= 0x1000;
+            }
+
+            mask >>= 1;
+        }
+    }
 }
 
 ///
@@ -62,28 +102,23 @@ void Memory::InitializePhysical()
 /// \param size     : Amount of memory to allocate.
 /// \param flags    : Optionally specify that the memory comes from low address
 ///                   space.
+/// \param align    : Memory address alignment.
 ///
-/// \throw InvalidParameterException    : A zero byte allocation was requested.
+/// \throw InvalidParameterException    : A zero byte allocation was requested,
+///                                       or invalid alignment was specified.
 /// \throw OutOfMemoryException         : There is insufficient memory.
 ///
 /// \return Base address of the allocated memory.
 ///
-void* Memory::AllocatePhysical(size_t size, int flags)
+void* Memory::AllocatePhysical(size_t size, int flags, unsigned align)
 {
-    Lock lock(m_physicalLock);
-
-    if (flags & PhysicalFlags::LowAddress)
-    {
-        void* address = m_lowPhysicalAddress;
-        m_lowPhysicalAddress = reinterpret_cast<void*>(reinterpret_cast<char*>(m_lowPhysicalAddress) + size);
-        return address;
-    }
-
-    size = AlignToBoundaryUp(size);
-    if (!size)
+    if (!size || (align % 0x1000))
     {
         throw InvalidParameterException();
     }
+
+    size = AlignToBoundaryUp(size, align);
+    Lock lock(m_physicalLock);
 
     //
     // Easy check that lets us avoid checking the memory bitmap if we know there is
@@ -111,12 +146,9 @@ void* Memory::AllocatePhysical(size_t size, int flags)
     }
     sections = 0x20000 / sections;
 
-    //
-    // Skip the first 4 MB, because they are always reserved. Only search into the
-    // upper bound of physical memory. Skip the appropriate number of pages
-    // in-between for alignment.
-    //
-    for (size_t i = 32; i < (m_totalPhysical / 0x20000); i += skip + 1)
+    size_t i = (flags & PhysicalFlags::LowAddress) ? 0 : 32;
+    size_t upper_bound = (flags & PhysicalFlags::LowAddress) ? 32 : (m_totalPhysical / 0x20000);
+    for (; i < upper_bound; i += skip + 1)
     {
         // Skip fully allocated 128 KB blocks.
         if (m_physicalPage[i] == 0xFFFFFFFF)

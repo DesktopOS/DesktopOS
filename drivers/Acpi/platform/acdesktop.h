@@ -6,6 +6,7 @@
 
 #define ACPI_CACHE_T            ACPI_MEMORY_LIST
 #define ACPI_USE_LOCAL_CACHE	1
+#define ACPI_MUTEX_TYPE         ACPI_OSL_MUTEX
 
 #define ACPI_DIV_64_BY_32(n_hi, n_lo, d32, q32, r32) \
 {                           \

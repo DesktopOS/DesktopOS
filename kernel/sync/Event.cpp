@@ -6,6 +6,7 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #include <exceptions.h>
+#include <process.h>
 #include <sync.h>
 using namespace Kernel;
 
@@ -109,6 +110,15 @@ EventRAII Event::Create(const std::string& path, int flags, CreateObjectMode cre
 bool Event::GetStatus()
 {
     return m_blockCount <= 0;
+}
+
+///
+/// \brief Wake up to one waiting thread.
+///
+void Event::Pulse()
+{
+    Reference();
+    Scheduler::WakeThreads(MAKE_OBJECT_RAII(this), 1);
 }
 
 ///

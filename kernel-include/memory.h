@@ -44,17 +44,18 @@ namespace Kernel
                                            int flags = 0,
                                            void* base = nullptr);
 
-        static void* AllocatePhysical(size_t size, int flags = 0);
+        static void* AllocatePhysical(size_t size, int flags = 0, unsigned align = 0x1000);
         static void* GetBaseKernelAddressSpace();
         static size_t GetFree();
         static size_t GetTotal();
-        static void InitializePhysical();
         static void* MapPhysical(void* physicalAddress, size_t size = 0x1000);
         static void PageFault(unsigned error, void* address);
         static void UnmapPhysical(void* address, size_t size = 0x1000);
         static void* VirtualToPhysical(void* address);
 
     private:
+        static void ReservePhysical(void* physicalAddress, size_t size, unsigned align = 0x1000);
+
         static size_t m_freePhysical;
         static Lock::Token m_kernelVirtualLock;
         static void* m_lowPhysicalAddress;

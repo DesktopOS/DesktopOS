@@ -265,12 +265,12 @@ void* Memory::AllocateKernelVirtual(size_t size, int permissions, int flags, voi
     if (flags & KernelVirtualFlags::LargePages)
     {
         baseAddress &= 0xFFC00000;
-        size = AlignToBoundaryUp(size, 0x400000, 0x400000);
+        size = AlignToBoundaryUp(size, 0x400000);
     }
     else
     {
         baseAddress &= 0xFFFFF000;
-        size = AlignToBoundaryUp(size, 0x1000, 0x1000);
+        size = AlignToBoundaryUp(size, 0x1000);
     }
 
     unsigned* processPageDir = ArchSpecific::m_kernelPageDir;
@@ -299,7 +299,7 @@ void* Memory::AllocateKernelVirtual(size_t size, int permissions, int flags, voi
             for (unsigned i = baseAddress / 0x400000; i < (baseAddress + size) / 0x400000; i++)
             {
                 processPageDir[i] = ArchSpecific::m_kernelPageDir[i] =
-                    reinterpret_cast<unsigned>(AllocatePhysical(0x400000));
+                    reinterpret_cast<unsigned>(AllocatePhysical(0x400000, 0, 0x400000));
 
                 processPageDir[i] = ArchSpecific::m_kernelPageDir[i] |= 
                     ArchSpecific::PdeFlags::Present |
@@ -387,7 +387,7 @@ akvmFailed:
                     for (unsigned n = i - (size - 1) / 0x400000; n <= i; n++)
                     {
                         processPageDir[i] = ArchSpecific::m_kernelPageDir[n] =
-                            reinterpret_cast<unsigned>(AllocatePhysical(0x400000));
+                            reinterpret_cast<unsigned>(AllocatePhysical(0x400000, 0, 0x400000));
 
                         processPageDir[i] = ArchSpecific::m_kernelPageDir[n] |=
                             ArchSpecific::PdeFlags::Present |
@@ -467,7 +467,7 @@ void* Memory::GetBaseKernelAddressSpace()
 ///
 void* Memory::MapPhysical(void* physicalAddress, size_t size)
 {
-    size = AlignToBoundaryUp(size, 0x1000, 0x1000);
+    size = AlignToBoundaryUp(size, 0x1000);
     int pages = size / 0x1000;
     unsigned intAddress = reinterpret_cast<unsigned>(physicalAddress);
     unsigned offset = intAddress % 0x1000;
@@ -533,7 +533,7 @@ void Memory::PageFault(unsigned error, void* address)
 ///
 void Memory::UnmapPhysical(void* address, size_t size)
 {
-    size = AlignToBoundaryUp(size, 0x1000, 0x1000);
+    size = AlignToBoundaryUp(size, 0x1000);
     int pages = size / 0x1000;
     unsigned intAddress = AlignToBoundaryDown(reinterpret_cast<unsigned>(address));
     if (intAddress < 0xFFC00000)

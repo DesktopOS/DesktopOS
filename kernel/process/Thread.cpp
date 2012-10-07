@@ -24,6 +24,9 @@ Thread::Thread(ThreadFunction address, int flags)
     m_process(ProcessManager::CurrentProcess), m_state(State::Ready), m_threadFunction(address),
     m_userStackBase(nullptr), m_userStackPointer(nullptr)
 {
+    // The thread object is blocked until execution has completed.
+    Block();
+
     // The process reference is released when the thread is destructed.
     m_process->Reference();
 
@@ -291,6 +294,8 @@ void Thread::Terminate()
 
         Close();
     }
+
+    Signal();
     
     // Schedule a new thread.
     Scheduler::Yield();

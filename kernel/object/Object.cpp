@@ -280,6 +280,16 @@ void Object::Signal()
 }
 
 ///
+/// \brief See if the object is signalled, but do not wait.
+///
+/// \return true if the object is signalled, false otherwise.
+///
+bool Object::TryWait()
+{
+    return m_blockCount <= 0;
+}
+
+///
 /// \brief Wait for the object to become signalled/unblocked.
 ///
 void Object::Wait()
@@ -300,9 +310,16 @@ void Object::Wait()
 ///
 /// \return true if the object was signalled, false if the timeout expired.
 ///
-bool Object::Wait(long long time)
+bool Object::WaitTimeout(long long time)
 {
-    throw NotImplementedException();
+    if (time > 0)
+    {
+        throw NotImplementedException();
+    }
+    else
+    {
+        return TryWait();
+    }
 }
 
 ///

@@ -286,7 +286,7 @@ typedef long suseconds_t;
 #if defined(__XMK__)
 typedef unsigned int pthread_t;          /* identify a thread */
 #else
-typedef __uint32_t pthread_t;            /* identify a thread */
+typedef void* pthread_t;            /* identify a thread */
 #endif
 
 /* P1003.1c/D10, p. 118-119 */
@@ -356,6 +356,7 @@ typedef struct {
 #define PTHREAD_PRIO_PROTECT 2
 #endif
 
+#define _UNIX98_THREAD_MUTEX_ATTRIBUTES
 #if defined(_UNIX98_THREAD_MUTEX_ATTRIBUTES)
 
 /* Values for mutex type */
@@ -412,7 +413,7 @@ typedef struct {
 } pthread_mutexattr_t;
 
 #else /* !defined(__XMK__) */
-typedef __uint32_t pthread_mutex_t;      /* identify a mutex */
+typedef void* pthread_mutex_t;      /* identify a mutex */
 
 typedef struct {
   int   is_initialized;
@@ -432,7 +433,7 @@ typedef struct {
 
 /* Condition Variables */
 
-typedef __uint32_t pthread_cond_t;       /* identify a condition variable */
+typedef void* pthread_cond_t;       /* identify a condition variable */
 
 typedef struct {
   int   is_initialized;

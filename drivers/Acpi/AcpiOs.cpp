@@ -1,10 +1,11 @@
 /**********************************************************
- *   Desktop Operating System
- *   Copyright (C) Andrew Harper
- *
- *   AcpiOs interop layer
- *   Desktop Core Driver
- **********************************************************/
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
+*
+*   AcpiOs interop layer
+*   Desktop Core Driver
+**********************************************************/
+#include <cstdlib>
 #include <io.h>
 #include <memory.h>
 #include <process.h>
@@ -95,7 +96,7 @@ ACPI_STATUS AcpiOsInstallInterruptHandler(UINT32 InterruptLevel,
                                                      ACPI_OSD_HANDLER Handler,
                                                      void* Context)
 {
-    throw NotImplementedException();
+    Interrupts::Register(InterruptLevel + 32, reinterpret_cast<ThreadFunction>(Handler), Context);
     return AE_OK;
 }
 
@@ -205,8 +206,7 @@ ACPI_STATUS AcpiOsWaitSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units, UINT16 Time
     }
     else
     {
-        //semaphore->Wait(Timeout);
-        throw NotImplementedException();
+        semaphore->WaitTimeout(Timeout);
     }
 
     return AE_OK;
@@ -223,6 +223,50 @@ ACPI_STATUS AcpiOsSignalSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units)
     semaphore->Release();
 
     return AE_OK;
+}
+
+ACPI_STATUS
+AcpiOsCreateMutex (
+    ACPI_MUTEX              *OutHandle)
+{
+    auto mutex = Mutex::Create();
+    mutex->Reference();
+    *OutHandle = reinterpret_cast<ACPI_MUTEX*>(mutex.get());
+    return AE_OK;
+}
+
+void
+AcpiOsDeleteMutex (
+    ACPI_MUTEX              Handle)
+{
+    auto mutex = reinterpret_cast<Mutex*>(Handle);
+    mutex->Close();
+}
+
+ACPI_STATUS
+AcpiOsAcquireMutex (
+    ACPI_MUTEX              Handle,
+    UINT16                  Timeout)
+{
+    auto mutex = reinterpret_cast<Mutex*>(Handle);
+    if (Timeout == 0xffff)
+    {
+        mutex->Wait();
+    }
+    else
+    {
+        mutex->WaitTimeout(Timeout);
+    }
+
+    return AE_OK;
+}
+
+void
+AcpiOsReleaseMutex (
+    ACPI_MUTEX              Handle)
+{
+    auto mutex = reinterpret_cast<Mutex*>(Handle);
+    mutex->Release();
 }
 
 void AcpiOsSleep(UINT64 Milliseconds)
@@ -259,7 +303,31 @@ ACPI_STATUS AcpiOsReadPciConfiguration(ACPI_PCI_ID* PciId,
                                                   UINT64* Value,
                                                   UINT32 Width)
 {
-    throw NotImplementedException();
+    DbgPrintf("bus %x, device %x, function %x, reg %x, segment %x", PciId->Bus, PciId->Device, PciId->Function, Reg, PciId->Segment);
+    if (PciId->Segment)
+    {
+        throw InvalidParameterException();
+    }
+
+    unsigned address = 0x80000000 | (PciId->Bus << 16) | (((PciId->Device << 3) | PciId->Function) << 8) | (Reg & 0xfc);
+    Port::Write32(0xcf8, address);
+
+    switch (Width)
+    {
+    case 8:
+        *Value = Port::Read8(0xcfc);
+        break;
+    case 16:
+        *Value = Port::Read16(0xcfc);
+        break;
+    case 32:
+        *Value = Port::Read32(0xcfc);
+        break;
+    default:
+        throw InvalidParameterException();
+    }
+
+    return AE_OK;
 }
 
 ACPI_STATUS AcpiOsWritePciConfiguration(ACPI_PCI_ID* PciId,
@@ -267,7 +335,31 @@ ACPI_STATUS AcpiOsWritePciConfiguration(ACPI_PCI_ID* PciId,
                                                    UINT64 Value,
                                                    UINT32 Width)
 {
-    throw NotImplementedException();
+    DbgPrintf("Write bus %x, device %x, function %x, reg %x, segment %x", PciId->Bus, PciId->Device, PciId->Function, Reg, PciId->Segment);
+    if (PciId->Segment)
+    {
+        throw InvalidParameterException();
+    }
+
+    unsigned address = 0x80000000 | (PciId->Bus << 16) | (((PciId->Device << 3) | PciId->Function) << 8) | (Reg & 0xfc);
+    Port::Write32(0xcf8, address);
+
+    switch (Width)
+    {
+    case 8:
+        Port::Write8(0xcfc, Value);
+        break;
+    case 16:
+        Port::Write16(0xcfc, Value);
+        break;
+    case 32:
+        Port::Write32(0xcfc, Value);
+        break;
+    default:
+        throw InvalidParameterException();
+    }
+
+    return AE_OK;
 }
 
 ACPI_STATUS AcpiOsReadPort(ACPI_IO_ADDRESS Address, UINT32* Value, UINT32 Width)
@@ -283,6 +375,8 @@ ACPI_STATUS AcpiOsReadPort(ACPI_IO_ADDRESS Address, UINT32* Value, UINT32 Width)
     case 32:
         *Value = Port::Read32(Address);
         break;
+    default:
+        throw InvalidParameterException();
     }
 
     return AE_OK;
@@ -301,6 +395,8 @@ ACPI_STATUS AcpiOsWritePort(ACPI_IO_ADDRESS Address, UINT32 Value, UINT32 Width)
     case 32:
         Port::Write32(Address, Value);
         break;
+    default:
+        throw InvalidParameterException();
     }
 
     return AE_OK;

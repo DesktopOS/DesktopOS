@@ -64,10 +64,55 @@ void Boot::LoadBootDrivers()
 }
 
 ///
+/// \brief Parse Multiboot2 memory structures.
+///
+/// Sets up physical memory structures based on information passed in by the
+/// Multiboot2 loader.
+///
+void Boot::ParseMemoryMap()
+{
+    // The first tag-sized structure is simply a header, which we can skip.
+    for (auto tag = m_multibootInfo + 1;
+         tag->type != MULTIBOOT_TAG_TYPE_END;
+         tag = reinterpret_cast<multiboot_tag*>(reinterpret_cast<char*>(tag) + ((tag->size + 7) & ~7)))
+    {
+        switch (tag->type)
+        {
+        case MULTIBOOT_TAG_TYPE_BASIC_MEMINFO:
+            {
+                auto meminfo = reinterpret_cast<multiboot_tag_basic_meminfo*>(tag);
+
+                // The meminfo structure reports sizes in KB.
+                Memory::m_totalPhysical = (meminfo->mem_lower + meminfo->mem_upper) * 1024;
+                Memory::m_freePhysical = Memory::m_totalPhysical;
+                break;
+            }
+
+        case MULTIBOOT_TAG_TYPE_MMAP:
+            {
+                auto mmap = reinterpret_cast<multiboot_tag_mmap*>(tag);
+                for (auto e = reinterpret_cast<char*>(mmap->entries);
+                     e < (reinterpret_cast<char*>(mmap) + mmap->size);
+                     e += mmap->entry_size)
+                {
+                    auto entry = reinterpret_cast<multiboot_mmap_entry*>(e);
+
+                    if (entry->type != MULTIBOOT_MEMORY_AVAILABLE)
+                    {
+                        Memory::ReservePhysical(reinterpret_cast<void*>(entry->addr),
+                                                static_cast<size_t>(entry->len));
+                    }
+                }
+            }
+        }
+    }
+}
+
+///
 /// \brief Parse Multiboot2 structures.
 ///
-/// Set up memory information and kernel ELF information based on the tag
-/// structures passed in by the Multiboot2 loader.
+/// Sets up kernel ELF information based on the tag structures passed in by the
+/// Multiboot2 loader.
 ///
 void Boot::ParseMultibootInfo()
 {
@@ -85,6 +130,18 @@ void Boot::ParseMultibootInfo()
                 // The meminfo structure reports sizes in KB.
                 Memory::m_totalPhysical = (meminfo->mem_lower + meminfo->mem_upper) * 1024;
                 break;
+            }
+
+        case MULTIBOOT_TAG_TYPE_MMAP:
+            {
+                auto mmap = reinterpret_cast<multiboot_tag_mmap*>(tag);
+                for (auto e = reinterpret_cast<char*>(mmap->entries);
+                     e < (reinterpret_cast<char*>(mmap) + mmap->size);
+                     e += mmap->entry_size)
+                {
+                    auto entry = reinterpret_cast<multiboot_mmap_entry*>(e);
+                    DbgPrintf("Base %x, length %x, type %x", (unsigned)entry->addr, (unsigned)entry->len, entry->type);
+                }
             }
 
         case MULTIBOOT_TAG_TYPE_ELF_SECTIONS:

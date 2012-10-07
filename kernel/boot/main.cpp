@@ -44,7 +44,7 @@ void Boot::Startup(unsigned magic, multiboot_tag* multiboot)
     }
 
     ArchSpecific::Initialize();
-    Memory::InitializePhysical();
+    Boot::ParseMemoryMap();
 
     std::set_terminate(&TerminateHandler);
 

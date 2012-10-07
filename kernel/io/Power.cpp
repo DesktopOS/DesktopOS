@@ -19,5 +19,6 @@ using namespace Kernel;
 void Power::Shutdown()
 {
     auto power = Open<Device>("/System/Devices/Power");
+    power->Control(static_cast<unsigned>(Drivers::Acpi::PowerControl::BatteryInfo));
     power->Control(static_cast<unsigned>(Drivers::Acpi::PowerControl::Shutdown));
 }

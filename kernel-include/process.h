@@ -172,6 +172,7 @@ namespace Kernel
 
     class Scheduler
     {
+        friend class Event;
         friend class Mutex;
         friend class Object;
         friend class Semaphore;

@@ -119,6 +119,27 @@ void Semaphore::Release()
 }
 
 ///
+/// \brief Acquire the semaphore if it can be acquired immediately.
+///
+/// \return true if the semaphore has been acquired, false otherwise.
+///
+bool Semaphore::TryWait()
+{
+    AtomicIncrement(m_blockCount);
+    bool result = Object::TryWait();
+
+    if (result)
+    {
+        return true;
+    }
+    else
+    {
+        AtomicDecrement(m_blockCount);
+        return false;
+    }
+}
+
+///
 /// \brief Acquire the semaphore.
 ///
 void Semaphore::Wait()

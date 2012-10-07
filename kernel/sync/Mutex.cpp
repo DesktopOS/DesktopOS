@@ -154,6 +154,32 @@ void Mutex::SetOwner(ThreadRAII thread, int count)
 }
 
 ///
+/// \brief Acquire the mutex if it can be acquired immediately.
+///
+/// \return true if the mutex has been acquired, false otherwise.
+///
+bool Mutex::TryWait()
+{
+    DisabledInterruptsRegion dir;
+    if (ProcessManager::CurrentThread == m_owner.get())
+    {
+        AtomicIncrement(m_count);
+        return true;
+    }
+    else if (m_owner)
+    {
+        return false;
+    }
+    else
+    {
+        ProcessManager::CurrentThread->Reference();
+        m_owner = MAKE_THREAD_RAII(ProcessManager::CurrentThread);
+        m_count = 1;
+        return true;
+    }
+}
+
+///
 /// \brief Acquire the mutex.
 ///
 void Mutex::Wait()

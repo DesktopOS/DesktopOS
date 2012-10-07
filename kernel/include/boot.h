@@ -14,6 +14,7 @@ namespace Kernel
     {
     private:
         static void LoadBootDrivers();
+        static void ParseMemoryMap();
         static void ParseMultibootInfo();
         static void Startup(unsigned magic, multiboot_tag* tag);
         static void SystemInit();

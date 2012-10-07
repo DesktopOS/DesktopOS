@@ -143,6 +143,7 @@ namespace Kernel
 
         static unsigned m_gdt[12] AlignStruct(8);
         static GdtRegister m_gdtr;
+        static void* m_interruptContext[256];
         static ThreadFunction m_interruptHandlers[256];
         static InterruptRequest m_idt[256];
         static unsigned m_kernelPageDir[1024] AlignStruct(0x1000);
