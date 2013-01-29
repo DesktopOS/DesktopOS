@@ -14,5 +14,8 @@ void __assert_func(
     const char* func,
     const char* failedexpr)
 {
+    DbgPrintf("assertion \"%s\" failed: file \"%s\", line %d%s%s", failedexpr, file, line,
+       func ? ", function: " : "", func ? func : "");
+
     abort();
 }

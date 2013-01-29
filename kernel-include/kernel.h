@@ -86,7 +86,7 @@ namespace Kernel
     extern "C" void Breakpoint();
 
 #ifdef KDEBUG
-    #define DbgPrintf(...)	DebugPrintf(__FILE__, __LINE__, __VA_ARGS__);
+    #define DbgPrintf(...)	Kernel::DebugPrintf(__FILE__, __LINE__, __VA_ARGS__);
 #else
     #define DbgPrintf(...)
 #endif

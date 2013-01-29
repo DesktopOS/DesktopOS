@@ -1,3 +1,4 @@
+#define _POSIX_THREADS 1
 /*
  *  Written by Joel Sherrill <joel@OARcorp.com>.
  *

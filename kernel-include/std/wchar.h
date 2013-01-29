@@ -8,6 +8,7 @@
 #define __need_size_t
 #define __need_wchar_t
 #define __need_wint_t
+#define __need_NULL
 #include <stddef.h>
 
 #define __need___va_list
@@ -18,10 +19,6 @@
 
 /* For __STDC_ISO_10646__ */
 #include <sys/features.h>
-
-#ifndef NULL
-#define NULL	0
-#endif
 
 #ifndef WEOF
 # define WEOF ((wint_t)-1)
@@ -189,8 +186,6 @@ int	_EXFUN(_wscanf_r, (struct _reent *, const wchar_t *, ...));
 #define getwchar()	fgetwc(_impure_ptr->_stdin)
 #define putwchar(wc)	fputwc((wc), _impure_ptr->_stdout)
 #endif
-
-extern long double wcstold (const wchar_t *, wchar_t **);
 
 _END_STD_C
 

@@ -1,8 +1,3 @@
-/* Misc. local definitions for libc/stdlib */
-
-#ifndef _LOCAL_H_
-#define _LOCAL_H_
-
 /*
  * Copyright (c) 1990, 2007 The Regents of the University of California.
  * All rights reserved.
@@ -19,7 +14,7 @@
  * IMPLIED WARRANTIES, INCLUDING, WITHOUT LIMITATION, THE IMPLIED
  * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE.
  *
- *	%W% (UofMD/Berkeley) %G%
+ *  %W% (UofMD/Berkeley) %G%
  */
 
 /*
@@ -37,6 +32,83 @@
 # include <io.h>
 #endif
 
+/* The following macros are supposed to replace calls to _flockfile/_funlockfile
+   and __sfp_lock_acquire/__sfp_lock_release.  In case of multi-threaded
+   environments using pthreads, it's not sufficient to lock the stdio functions
+   against concurrent threads accessing the same data, the locking must also be
+   secured against thread cancellation.
+
+   The below macros have to be used in pairs.  The _newlib_XXX_start macro
+   starts with a opening curly brace, the _newlib_XXX_end macro ends with a
+   closing curly brace, so the start macro and the end macro mark the code
+   start and end of a critical section.  In case the code leaves the critical
+   section before reaching the end of the critical section's code end, use
+   the appropriate _newlib_XXX_exit macro. */
+
+#if !defined (__SINGLE_THREAD__) && defined (_POSIX_THREADS)
+#include <pthread.h>
+
+/* Start a stream oriented critical section: */
+# define _newlib_flockfile_start(_fp) \
+  { \
+    int __oldfpcancel; \
+    pthread_setcancelstate (PTHREAD_CANCEL_DISABLE, &__oldfpcancel); \
+    _flockfile (_fp)
+
+/* Exit from a stream oriented critical section prematurely: */
+# define _newlib_flockfile_exit(_fp) \
+    _funlockfile (_fp); \
+    pthread_setcancelstate (__oldfpcancel, &__oldfpcancel);
+
+/* End a stream oriented critical section: */
+# define _newlib_flockfile_end(_fp) \
+    _funlockfile (_fp); \
+    pthread_setcancelstate (__oldfpcancel, &__oldfpcancel); \
+  }
+
+/* Start a stream list oriented critical section: */
+# define _newlib_sfp_lock_start() \
+  { \
+    int __oldsfpcancel; \
+    pthread_setcancelstate (PTHREAD_CANCEL_DISABLE, &__oldsfpcancel); \
+    __sfp_lock_acquire ()
+
+/* Exit from a stream list oriented critical section prematurely: */
+# define _newlib_sfp_lock_exit() \
+    __sfp_lock_release (); \
+    pthread_setcancelstate (__oldsfpcancel, &__oldsfpcancel);
+
+/* End a stream list oriented critical section: */
+# define _newlib_sfp_lock_end() \
+    __sfp_lock_release (); \
+    pthread_setcancelstate (__oldsfpcancel, &__oldsfpcancel); \
+  }
+
+#else /* __SINGLE_THREAD__ || !_POSIX_THREADS */
+
+# define _newlib_flockfile_start(_fp) \
+  { \
+    _flockfile(_fp)
+
+# define _newlib_flockfile_exit(_fp) \
+    _funlockfile(_fp); \
+
+# define _newlib_flockfile_end(_fp) \
+    _funlockfile(_fp); \
+  }
+
+# define _newlib_sfp_lock_start() \
+  { \
+    __sfp_lock_acquire ()
+
+# define _newlib_sfp_lock_exit() \
+    __sfp_lock_release ();
+
+# define _newlib_sfp_lock_end() \
+    __sfp_lock_release (); \
+  }
+
+#endif /* !__SINGLE_THREAD__ && _POSIX_THREADS */
 
 extern u_char *_EXFUN(__sccl, (char *, u_char *fmt));
 extern int    _EXFUN(__svfscanf_r,(struct _reent *,FILE *, _CONST char *,va_list));
@@ -47,26 +119,26 @@ extern int    _EXFUN(__svfwscanf_r,(struct _reent *,FILE *, _CONST wchar_t *,va_
 extern int    _EXFUN(__ssvfwscanf_r,(struct _reent *,FILE *, _CONST wchar_t *,va_list));
 extern int    _EXFUN(__svfiwscanf_r,(struct _reent *,FILE *, _CONST wchar_t *,va_list));
 extern int    _EXFUN(__ssvfiwscanf_r,(struct _reent *,FILE *, _CONST wchar_t *,va_list));
-int	      _EXFUN(_svfprintf_r,(struct _reent *, FILE *, const char *, 
-				  va_list)
-                        __attribute__ ((__format__ (__printf__, 3, 0))));
-int	      _EXFUN(_svfiprintf_r,(struct _reent *, FILE *, const char *, 
-				  va_list)
-                        __attribute__ ((__format__ (__printf__, 3, 0))));
-int	      _EXFUN(_svfwprintf_r,(struct _reent *, FILE *, const wchar_t *, 
-				  va_list));
-int	      _EXFUN(_svfiwprintf_r,(struct _reent *, FILE *, const wchar_t *, 
-				  va_list));
+int       _EXFUN(_svfprintf_r,(struct _reent *, FILE *, const char *, 
+          va_list)
+                    _ATTRIBUTE ((__format__ (__printf__, 3, 0))));
+int       _EXFUN(_svfiprintf_r,(struct _reent *, FILE *, const char *, 
+          va_list)
+                    _ATTRIBUTE ((__format__ (__printf__, 3, 0))));
+int       _EXFUN(_svfwprintf_r,(struct _reent *, FILE *, const wchar_t *, 
+          va_list));
+int       _EXFUN(_svfiwprintf_r,(struct _reent *, FILE *, const wchar_t *, 
+          va_list));
 extern FILE  *_EXFUN(__sfp,(struct _reent *));
 extern int    _EXFUN(__sflags,(struct _reent *,_CONST char*, int*));
 extern int    _EXFUN(__sflush_r,(struct _reent *,FILE *));
 extern int    _EXFUN(__srefill_r,(struct _reent *,FILE *));
 extern _READ_WRITE_RETURN_TYPE _EXFUN(__sread,(struct _reent *, void *, char *,
-					       int));
+                 int));
 extern _READ_WRITE_RETURN_TYPE _EXFUN(__seofread,(struct _reent *, void *,
-						  char *, int));
+              char *, int));
 extern _READ_WRITE_RETURN_TYPE _EXFUN(__swrite,(struct _reent *, void *,
-						const char *, int));
+            const char *, int));
 extern _fpos_t _EXFUN(__sseek,(struct _reent *, void *, _fpos_t, int));
 extern int    _EXFUN(__sclose,(struct _reent *, void *));
 extern int    _EXFUN(__stextmode,(int));
@@ -81,82 +153,82 @@ extern int _EXFUN(__submore, (struct _reent *, FILE *));
 #ifdef __LARGE64_FILES
 extern _fpos64_t _EXFUN(__sseek64,(struct _reent *, void *, _fpos64_t, int));
 extern _READ_WRITE_RETURN_TYPE _EXFUN(__swrite64,(struct _reent *, void *,
-						  const char *, int));
+              const char *, int));
 #endif
 
 /* Called by the main entry point fns to ensure stdio has been initialized.  */
 
 #ifdef _REENT_SMALL
 #define CHECK_INIT(ptr, fp) \
-  do						\
-    {						\
-      if ((ptr) && !(ptr)->__sdidinit)		\
-	__sinit (ptr);				\
-      if ((fp) == (FILE *)&__sf_fake_stdin)	\
-	(fp) = _stdin_r(ptr);			\
+  do            \
+    {           \
+      if ((ptr) && !(ptr)->__sdidinit)    \
+  __sinit (ptr);        \
+      if ((fp) == (FILE *)&__sf_fake_stdin) \
+  (fp) = _stdin_r(ptr);     \
       else if ((fp) == (FILE *)&__sf_fake_stdout) \
-	(fp) = _stdout_r(ptr);			\
+  (fp) = _stdout_r(ptr);      \
       else if ((fp) == (FILE *)&__sf_fake_stderr) \
-	(fp) = _stderr_r(ptr);			\
-    }						\
+  (fp) = _stderr_r(ptr);      \
+    }           \
   while (0)
 #else /* !_REENT_SMALL   */
 #define CHECK_INIT(ptr, fp) \
-  do						\
-    {						\
-      if ((ptr) && !(ptr)->__sdidinit)		\
-	__sinit (ptr);				\
-    }						\
+  do            \
+    {           \
+      if ((ptr) && !(ptr)->__sdidinit)    \
+  __sinit (ptr);        \
+    }           \
   while (0)
 #endif /* !_REENT_SMALL  */
 
 #define CHECK_STD_INIT(ptr) \
-  do						\
-    {						\
-      if ((ptr) && !(ptr)->__sdidinit)		\
-	__sinit (ptr);				\
-    }						\
+  do            \
+    {           \
+      if ((ptr) && !(ptr)->__sdidinit)    \
+  __sinit (ptr);        \
+    }           \
   while (0)
 
 /* Return true and set errno and stream error flag iff the given FILE
    cannot be written now.  */
 
-#define	cantwrite(ptr, fp)                                     \
+#define cantwrite(ptr, fp)                                     \
   ((((fp)->_flags & __SWR) == 0 || (fp)->_bf._base == NULL) && \
    __swsetup_r(ptr, fp))
 
 /* Test whether the given stdio file has an active ungetc buffer;
    release such a buffer, without restoring ordinary unread data.  */
 
-#define	HASUB(fp) ((fp)->_ub._base != NULL)
-#define	FREEUB(ptr, fp) {                    \
-	if ((fp)->_ub._base != (fp)->_ubuf) \
-		_free_r(ptr, (char *)(fp)->_ub._base); \
-	(fp)->_ub._base = NULL; \
+#define HASUB(fp) ((fp)->_ub._base != NULL)
+#define FREEUB(ptr, fp) {                    \
+  if ((fp)->_ub._base != (fp)->_ubuf) \
+    _free_r(ptr, (char *)(fp)->_ub._base); \
+  (fp)->_ub._base = NULL; \
 }
 
 /* Test for an fgetline() buffer.  */
 
-#define	HASLB(fp) ((fp)->_lb._base != NULL)
-#define	FREELB(ptr, fp) { _free_r(ptr,(char *)(fp)->_lb._base); \
+#define HASLB(fp) ((fp)->_lb._base != NULL)
+#define FREELB(ptr, fp) { _free_r(ptr,(char *)(fp)->_lb._base); \
       (fp)->_lb._base = NULL; }
 
 /*
  * Set the orientation for a stream. If o > 0, the stream has wide-
  * orientation. If o < 0, the stream has byte-orientation.
  */
-#define ORIENT(fp,ori)					\
-  do								\
-    {								\
-      if (!((fp)->_flags & __SORD))	\
-	{							\
-	  (fp)->_flags |= __SORD;				\
-	  if (ori > 0)						\
-	    (fp)->_flags2 |= __SWID;				\
-	  else							\
-	    (fp)->_flags2 &= ~__SWID;				\
-	}							\
-    }								\
+#define ORIENT(fp,ori)          \
+  do                \
+    {               \
+      if (!((fp)->_flags & __SORD)) \
+  {             \
+    (fp)->_flags |= __SORD;       \
+    if (ori > 0)            \
+      (fp)->_flags2 |= __SWID;        \
+    else              \
+      (fp)->_flags2 &= ~__SWID;       \
+  }             \
+    }               \
   while (0)
 
 /* WARNING: _dcvt is defined in the stdlib directory, not here!  */
@@ -171,7 +243,7 @@ char *_EXFUN(_llicvt,(char *, long long, char));
 
 #define CVT_BUF_SIZE 128
 
-#define	NDYNAMIC 4	/* add four more whenever necessary */
+#define NDYNAMIC 4  /* add four more whenever necessary */
 
 #ifdef __SINGLE_THREAD__
 #define __sfp_lock_acquire()
@@ -233,8 +305,12 @@ extern _CONST __CH_CLASS __chclass[256];
 extern _CONST __STATE __state_table[MAX_STATE][MAX_CH_CLASS];
 extern _CONST __ACTION __action_table[MAX_STATE][MAX_CH_CLASS];
 
+/* Misc. local definitions for libc/stdlib */
 
-char *	_EXFUN(_gcvt,(struct _reent *, double , int , char *, char, int));
+#ifndef _LOCAL_H_
+#define _LOCAL_H_
+
+char *  _EXFUN(_gcvt,(struct _reent *, double , int , char *, char, int));
 
 char *__locale_charset(_NOARGS);
 
@@ -243,14 +319,14 @@ char *__locale_charset(_NOARGS);
 #endif
 
 extern int (*__wctomb) (struct _reent *, char *, wchar_t, const char *,
-			mbstate_t *);
+      mbstate_t *);
 int __ascii_wctomb (struct _reent *, char *, wchar_t, const char *,
-		    mbstate_t *);
+        mbstate_t *);
 #ifdef _MB_CAPABLE
 int __utf8_wctomb (struct _reent *, char *, wchar_t, const char *, mbstate_t *);
 int __sjis_wctomb (struct _reent *, char *, wchar_t, const char *, mbstate_t *);
 int __eucjp_wctomb (struct _reent *, char *, wchar_t, const char *,
-		    mbstate_t *);
+        mbstate_t *);
 int __jis_wctomb (struct _reent *, char *, wchar_t, const char *, mbstate_t *);
 int __iso_wctomb (struct _reent *, char *, wchar_t, const char *, mbstate_t *);
 int __cp_wctomb (struct _reent *, char *, wchar_t, const char *, mbstate_t *);
@@ -262,29 +338,29 @@ int __big5_wctomb (struct _reent *, char *, wchar_t, const char *, mbstate_t *);
 #endif
 
 extern int (*__mbtowc) (struct _reent *, wchar_t *, const char *, size_t,
-			const char *, mbstate_t *);
+      const char *, mbstate_t *);
 int __ascii_mbtowc (struct _reent *, wchar_t *, const char *, size_t,
-		    const char *, mbstate_t *);
+        const char *, mbstate_t *);
 #ifdef _MB_CAPABLE
 int __utf8_mbtowc (struct _reent *, wchar_t *, const char *, size_t,
-		   const char *, mbstate_t *);
+       const char *, mbstate_t *);
 int __sjis_mbtowc (struct _reent *, wchar_t *, const char *, size_t,
-		   const char *, mbstate_t *);
+       const char *, mbstate_t *);
 int __eucjp_mbtowc (struct _reent *, wchar_t *, const char *, size_t,
-		    const char *, mbstate_t *);
+        const char *, mbstate_t *);
 int __jis_mbtowc (struct _reent *, wchar_t *, const char *, size_t,
-		  const char *, mbstate_t *);
+      const char *, mbstate_t *);
 int __iso_mbtowc (struct _reent *, wchar_t *, const char *, size_t,
-		  const char *, mbstate_t *);
+      const char *, mbstate_t *);
 int __cp_mbtowc (struct _reent *, wchar_t *, const char *, size_t,
-		 const char *, mbstate_t *);
+     const char *, mbstate_t *);
 #ifdef __CYGWIN__
 int __gbk_mbtowc (struct _reent *, wchar_t *, const char *, size_t,
-		  const char *, mbstate_t *);
+      const char *, mbstate_t *);
 int __kr_mbtowc (struct _reent *, wchar_t *, const char *, size_t,
-		  const char *, mbstate_t *);
+      const char *, mbstate_t *);
 int __big5_mbtowc (struct _reent *, wchar_t *, const char *, size_t,
-		 const char *, mbstate_t *);
+     const char *, mbstate_t *);
 #endif
 #endif
 
@@ -293,38 +369,5 @@ int __iso_8859_index (const char *);
 
 extern wchar_t __cp_conv[][0x80];
 int __cp_index (const char *);
-
-/* wctrans constants */
-
-#include <_ansi.h>
-
-/* valid values for wctrans_t */
-#define WCT_TOLOWER 1
-#define WCT_TOUPPER 2
-
-/* valid values for wctype_t */
-#define WC_ALNUM	1
-#define WC_ALPHA	2
-#define WC_BLANK	3
-#define WC_CNTRL	4
-#define WC_DIGIT	5
-#define WC_GRAPH	6
-#define WC_LOWER	7
-#define WC_PRINT	8
-#define WC_PUNCT	9
-#define WC_SPACE	10
-#define WC_UPPER	11
-#define WC_XDIGIT	12
-
-extern char *__locale_charset(_NOARGS);
-
-/* internal function to translate JP to Unicode */
-#ifdef __CYGWIN__
-/* Under Cygwin, the incoming wide character is already given in UTF due
-   to the requirements of the underlying OS. */
-#define _jp2uc(c) (c)
-#else
-wint_t _EXFUN (_jp2uc, (wint_t));
-#endif
 
 #endif

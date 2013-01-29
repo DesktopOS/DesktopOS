@@ -29,7 +29,7 @@ void Boot::SystemInit()
 
     auto console = Open<Device>("/System/Devices/Console");
     console->Write("Desktop Operating System\n");
-    console->Write("Copyright (C) 2003-2012 Andrew Harper\n");
+    console->Write("Copyright (C) 2003-2013 Andrew Harper\n");
     console->Write("Version 1.0 Alpha\n\n");
     console->Write("System will shut down in 5 seconds");
 

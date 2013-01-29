@@ -53,7 +53,7 @@ void Kernel::Panic(const char* message)
     ArchSpecific::PanicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all programs have been stopped.\n\n   ");
     ArchSpecific::PanicWrite(message);
     ArchSpecific::PanicWrite("\n\n Desktop Operating System, Version 1.0 Alpha\n");
-    ArchSpecific::PanicWrite(" Copyright (C) 2003-2012 Andrew Harper. All rights reserved.");
+    ArchSpecific::PanicWrite(" Copyright (C) 2003-2013 Andrew Harper. All rights reserved.");
 
     // Halt the CPU.
     while (true)

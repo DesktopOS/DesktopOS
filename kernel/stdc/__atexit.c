@@ -9,7 +9,7 @@
 #include "atexit.h"
 
 /* Make this a weak reference to avoid pulling in malloc.  */
-void * malloc(size_t) __attribute__((__weak__));
+void * malloc(size_t) _ATTRIBUTE((__weak__));
 __LOCK_INIT_RECURSIVE(, __atexit_lock);
 
 /*
@@ -74,7 +74,7 @@ _DEFUN (__register_exitproc,
 	  if (args == NULL)
 	    {
 #ifndef __SINGLE_THREAD__
-	      __lock_release(lock);
+	      __lock_release(__atexit_lock);
 #endif
 	      return -1;
 	    }

@@ -1,4 +1,4 @@
-#define _POSIX_THREADS
+#define _POSIX_THREADS 1
 
 /*  pthread.h
  *
@@ -33,7 +33,7 @@ extern "C" {
 
 #include <sys/types.h>
 #include <time.h>
-#include <sys/sched.h>
+#include <sched.h>
 
 /* Register Fork Handlers */
 int	_EXFUN(pthread_atfork,(void (*prepare)(void), void (*parent)(void),
