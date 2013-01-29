@@ -100,10 +100,19 @@ DisplayObject (
 ///
 void Drivers::InitializeDriver(Driver* driver)
 {
+    DbgPrintf("Initializing ACPI subsystem");
     THROW_ON_FAILURE(AcpiInitializeSubsystem());
+
+    DbgPrintf("Initializing ACPI tables");
     THROW_ON_FAILURE(AcpiInitializeTables(nullptr, 16, true));
+
+    DbgPrintf("Loading ACPI tables");
     THROW_ON_FAILURE(AcpiLoadTables());
+
+    DbgPrintf("Enabling ACPI subsystem");
     THROW_ON_FAILURE(AcpiEnableSubsystem(ACPI_FULL_INITIALIZATION));
+
+    DbgPrintf("Initializing ACPI objects");
     THROW_ON_FAILURE(AcpiInitializeObjects(ACPI_FULL_INITIALIZATION));
 
     Device::Create("/System/Devices/Power", driver);
