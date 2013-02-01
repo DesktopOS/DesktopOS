@@ -56,15 +56,12 @@ void Object::Block()
 ///
 void Object::Close()
 {
-    if (m_refCount)
+    int newRefCount = AtomicDecrement(m_refCount);
+    if (!newRefCount && ((m_flags & Flags::DeletionInProgress) || (m_flags & Flags::Temporary)))
     {
-        if ((AtomicDecrement(m_refCount) == 0) &&
-            ((m_flags & Flags::DeletionInProgress) || (m_flags & Flags::Temporary)))
-        {
-            /// \todo Remove object from object tree.
-        }
+        /// \todo Remove object from object tree.
     }
-    else
+    else if (newRefCount < 0)
     {
         Panic("Object closed when there are no outstanding references");
     }
