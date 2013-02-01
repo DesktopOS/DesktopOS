@@ -457,7 +457,7 @@ DEFAULT_MMAP_THRESHOLD       default: 256K
 #define HAVE_MORECORE				0
 #define HAVE_MMAP					1
 #define HAVE_MREMAP					0
-#define MMAP_CLEARS					1
+#define MMAP_CLEARS					0
 #define NO_MALLINFO					1
 #define malloc_getpagesize			0x400000
 #define DEFAULT_GRANULARITY			0x400000

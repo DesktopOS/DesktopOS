@@ -1,90 +1,60 @@
-/****************************************
-* Desktop Operating System
-* Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+/**********************************************************
+*   Desktop Operating System
+*   Copyright (C) Andrew Harper
 *
-* Kernel-mode test suite
-* Desktop Core Component
-****************************************/
-
-#include <kernel.h>
-#include <io.h>
-#include <memory.h>
+*   Kernel-mode test suite
+*   Desktop Core Driver
+**********************************************************/
+#include <driver.h>
+#include "Test.h"
+using namespace Drivers;
 using namespace Kernel;
 
+//--- Built-in driver support ---//
+#define DriverDefaultClass Test
+//-------------------------------//
 
-DriverExport Status InitializeDriver(Driver* driver)
+
+///
+/// \brief Driver initialization routine.
+///
+/// Creates an initial console device.
+///
+/// \param driver   : Driver object.
+///
+void Drivers::InitializeDriver(Driver* driver)
 {
-	void* array[128];
-	Object* con = Open("/System/Devices/Console");
+    auto console = Open("/System/Devices/Console");
+    console->Write("Starting kernel-mode test suite\n");
 
-	con->Write("Physical memory test... ");
-	for (int a=0; a < 20; a++)
-	{
-		//Allocate physical memory
-		int n=0;
-		for (int i=0x1000; i<0x1000000; i *= 2)
-		{
-			array[n++] = AllocatePhysicalMemory(i);
-			//Debug("alloc", (unsigned)array[--n], i);
-		}
+    Test test(console);
+    test.HeapTest();
+}
 
-		//Free physical memory
-		int i = 0x1000;
-		for (int x=0; x< n; x++)
-		{
-			FreePhysicalMemory(array[x], i);
-			//Debug("Free", (unsigned)array[x], i);
-			i *= 2;
-		}
-	}
-	con->Write("DONE\n");
+Test::Test(ObjectRAII console)
+    : m_console(console)
+{
+}
 
-	con->Write("Virtual memory test... ");
-	/*for (int a=0; a < 20; a++)
-	{
-		//Allocate physical memory
-		int n=0;
-		for (int i=0x100000; i<0x1000000; i += 0x400000)
-		{
-			array[n] = AllocateVirtualKernelMemory(i);
-			unsigned long* ptr = (unsigned long*)array[n];
-			*ptr = i;
-			n++;
-			//Debug("alloc", (unsigned)array[--n], i);
-		}
+void Test::HeapTest()
+{
+    m_console->Write("\nHeap test... ");
 
-		//Free physical memory
-		int i = 0x100000;
-		for (int x=0; x< n; x++)
-		{
-			FreeVirtualMemory(array[x], i);
-			//Debug("Free", (unsigned)array[x], i);
-			i += 0x400000;
-		}
-	}*/
-	con->Write("DONE\n");
+    for (int i = 0; i < 20000; i++)
+    {
+        auto a = new char[123];
+        auto b = new int[456];
+        auto c = new bool[222];
+        delete[] b;
+        auto d = new short;
+        delete[] a;
+        auto e = new char[600];
+        auto f = new char[8];
+        delete[] f;
+        delete[] e;
+        delete[] c;
+        delete d;
+    }
 
-	con->Write("Malloc test... ");
-	for (int a=0; a < 20; a++)
-	{
-		//Allocate
-		int n=0;
-		for (int i=0x300000; i>0; i -= 0x32000)
-		{
-			array[n] = malloc(i);
-			n++;
-			//Debug("alloc", (unsigned)array[--n], i);
-		}
-
-		//Free
-		for (int x=0; x< n; x++)
-		{
-			free(array[x]);
-			//Debug("Free", (unsigned)array[x], i);
-		}
-	}
-	con->Write("DONE\n");
-
-	return STATUS_OK;
+    m_console->Write("DONE");
 }
