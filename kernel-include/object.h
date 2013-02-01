@@ -71,7 +71,7 @@ namespace Kernel
         int m_flags;
         std::string m_name;
         Object* m_queryHandler;
-        unsigned m_refCount;
+        int m_refCount;
     };
 
     class ObjectManager

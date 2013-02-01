@@ -1,4 +1,4 @@
+directory ~/DesktopOS/kernel:~/DesktopOS/kernel-include:~/DesktopOS/drivers
 target remote localhost:8832
 file symbols/Kernel.dbg
-directory ~/DesktopOS/kernel:~/DesktopOS/kernel-include:~/DesktopOS/drivers
 set output-radix 16
