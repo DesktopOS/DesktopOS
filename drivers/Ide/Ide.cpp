@@ -47,7 +47,7 @@ void Drivers::InitializeDriver(Driver* driver)
 /// \throw NotImplementedException  : Too many controllers were constructed.
 ///
 Ide::Ide(Device* device)
-    : m_buffer(nullptr), m_currentOperation(Operation::None), m_device(device), m_numSectors(0)
+    : m_buffer(nullptr), m_currentOperation(Operation::None), m_numSectors(0)
 {
     if (m_numControllers == 0)
     {
@@ -324,6 +324,8 @@ void Ide::InterruptHandler()
     switch (m_currentOperation)
     {
     case Operation::AtapiEject:
+    case Operation::None:
+    case Operation::Packet:
         break;
     case Operation::AtapiRead:
     case Operation::IdeRead:

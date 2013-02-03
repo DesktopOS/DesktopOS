@@ -29,9 +29,10 @@ namespace Kernel
     class Loader
     {
         friend class Boot;
+        friend class ElfInfo;
 
     public:
-        static void ParseElf(ElfInfo* elfInfo);
+        static void ParseElf(ElfInfo& elfInfo);
 
     private:
         static char* m_kernelStrtab;
@@ -139,7 +140,7 @@ namespace Kernel
         void SetPriority(Priority priority);
 
     private:
-        void EndWait(Object* object);
+        int EndWait(Object* object);
         static void KernelThreadStart();
         void PrepareKernelStack();
         void RemoveFromRunQueue();
@@ -152,6 +153,7 @@ namespace Kernel
         char* m_kernelStackPointer;
         Priority m_priority;
         ProcessRAII m_process;
+        int m_queuedPriority;
         State m_state;
         ThreadFunction m_threadFunction;
         char* m_userStackBase;
@@ -192,9 +194,12 @@ namespace Kernel
         static char* TimerHandler(char* stack);
         static void WakeThreads(ObjectRAII object, unsigned numThreads = -1);
 
+        static const int EndWaitBoost = 2;
+        static const int MaxPriority = 19;
+
         static std::list<Timer*>* m_timers;
         static int m_remainingQuantum;
-        static std::deque<Thread*>* m_runQueue[19];
+        static std::deque<Thread*>* m_runQueue[MaxPriority];
         static std::multimap<Object*, Thread*>* m_waits;
     };
 }

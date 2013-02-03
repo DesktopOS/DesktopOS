@@ -6,9 +6,13 @@
 *   Desktop Core Driver
 **********************************************************/
 #include <driver.h>
+#include <process.h>
+#include <sync.h>
 #include "Test.h"
 using namespace Drivers;
 using namespace Kernel;
+
+MutexRAII Test::m_mutex;
 
 //--- Built-in driver support ---//
 #define DriverDefaultClass Test
@@ -24,21 +28,16 @@ using namespace Kernel;
 ///
 void Drivers::InitializeDriver(Driver* driver)
 {
-    auto console = Open("/System/Devices/Console");
-    console->Write("Starting kernel-mode test suite\n");
+    DbgPrintf("Starting kernel-mode test suite");
 
-    Test test(console);
+    Test test;
     test.HeapTest();
-}
-
-Test::Test(ObjectRAII console)
-    : m_console(console)
-{
+    test.MutexTest();
 }
 
 void Test::HeapTest()
 {
-    m_console->Write("\nHeap test... ");
+    DbgPrintf("Heap test... ");
 
     for (int i = 0; i < 20000; i++)
     {
@@ -56,5 +55,31 @@ void Test::HeapTest()
         delete d;
     }
 
-    m_console->Write("DONE");
+    DbgPrintf("DONE");
+}
+
+void Test::MutexTest()
+{
+    DbgPrintf("Mutex test...");
+
+    m_mutex = Mutex::Create();
+    auto thread = Thread::Create(&Test::MutexThread);
+
+    for (int i = 0; i < 20000; i++)
+    {
+        m_mutex->Wait();
+        m_mutex->Release();
+    }
+
+    thread->Wait();
+    DbgPrintf("DONE");
+}
+
+void Test::MutexThread()
+{
+    for (int i = 0; i < 20000; i++)
+    {
+        m_mutex->Wait();
+        m_mutex->Release();
+    }
 }

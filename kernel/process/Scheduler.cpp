@@ -9,9 +9,11 @@
 #include <process.h>
 using namespace Kernel;
 
+const int Scheduler::EndWaitBoost;
+const int Scheduler::MaxPriority;
 std::list<Timer*>* Scheduler::m_timers;
 int Scheduler::m_remainingQuantum = 1;
-std::deque<Thread*>* Scheduler::m_runQueue[19];
+std::deque<Thread*>* Scheduler::m_runQueue[MaxPriority];
 std::multimap<Object*, Thread*>* Scheduler::m_waits;
 
 
@@ -135,12 +137,25 @@ void Scheduler::WakeThreads(ObjectRAII object, unsigned numThreads)
 {
     DisabledInterruptsRegion dir;
     auto threads = m_waits->equal_range(object.get());
+    int highestPriority = -1;
 
     auto it = threads.first;
-    for (unsigned awakened = 0; awakened < numThreads, it != threads.second; ++it, ++numThreads)
+    for (unsigned awakened = 0;
+         (awakened < numThreads) && (it != threads.second);
+         ++it, ++numThreads)
     {
-        (*it).second->EndWait((*it).first);
+        // EndWait will close the object.
+        highestPriority = std::max((*it).second->EndWait((*it).first), highestPriority);
     }
 
     m_waits->erase(threads.first, it);
+
+    //
+    // If at least one of the threads awakened is now at an equal or greater
+    // priority than the current thread, yield to prevent starvation.
+    //
+    if (highestPriority >= ProcessManager::CurrentThread->GetAbsolutePriority())
+    {
+        Yield();
+    }
 }

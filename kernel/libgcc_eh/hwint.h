@@ -10,6 +10,8 @@
 #ifndef GCC_HWINT_H
 #define GCC_HWINT_H
 
+#pragma clang system_header
+
 /* This describes the machine the compiler is hosted on.  */
 #define HOST_BITS_PER_CHAR  CHAR_BIT
 #define HOST_BITS_PER_SHORT (CHAR_BIT * SIZEOF_SHORT)

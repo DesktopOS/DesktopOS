@@ -13,11 +13,11 @@ namespace Drivers
     class Test
     {
     public:
-        explicit Test(Kernel::ObjectRAII console);
-
         void HeapTest();
+        void MutexTest();
+        static void MutexThread();
 
     private:
-        Kernel::ObjectRAII m_console;
+        static Kernel::MutexRAII m_mutex;
     };
 }

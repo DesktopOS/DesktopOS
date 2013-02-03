@@ -21,8 +21,8 @@ Thread* ProcessManager::CurrentThread = nullptr;
 ///
 Thread::Thread(ThreadFunction address, int flags)
     : Object(CreateObjectFlags::NotPersistent), m_priority(Priority::Normal),
-    m_process(ProcessManager::CurrentProcess), m_state(State::Ready), m_threadFunction(address),
-    m_userStackBase(nullptr), m_userStackPointer(nullptr)
+    m_process(ProcessManager::CurrentProcess), m_queuedPriority(0), m_state(State::Ready),
+    m_threadFunction(address), m_userStackBase(nullptr), m_userStackPointer(nullptr)
 {
     // The thread object is blocked until execution has completed.
     Block();
@@ -47,7 +47,8 @@ Thread::Thread(ThreadFunction address, int flags)
         // which time it will be released.
         //
         Reference();
-        Scheduler::m_runQueue[GetAbsolutePriority()]->push_front(this);
+        m_queuedPriority = GetAbsolutePriority();
+        Scheduler::m_runQueue[m_queuedPriority]->push_front(this);
     }
 }
 
@@ -119,16 +120,30 @@ ThreadRAII Thread::Create(ThreadFunction address, int flags)
 ///
 /// \param object   : Object for which the wait should be stopped.
 ///
-void Thread::EndWait(Object* object)
+/// \return Temporary priority level, or -1 if the thread was not awakened.
+///
+int Thread::EndWait(Object* object)
 {
+    int priority = -1;
     DisabledInterruptsRegion dir;
 
     m_waitObjects.erase(object);
+
+    // Close object on behalf of m_waits.
+    object->Close();
+
     if (m_waitObjects.empty())
     {
         m_state = State::Ready;
-        Scheduler::m_runQueue[GetAbsolutePriority()]->push_front(this);
+
+        // Give the thread a temporary priority boost to prevent starvation.
+        priority = m_queuedPriority = std::min(GetAbsolutePriority() + Scheduler::EndWaitBoost,
+                                               Scheduler::MaxPriority);
+
+        Scheduler::m_runQueue[m_queuedPriority]->push_front(this);
     }
+
+    return priority;
 }
 
 ///
@@ -204,7 +219,7 @@ void Thread::RemoveFromRunQueue()
     DisabledInterruptsRegion dir;
     if ((m_state == State::Ready) || (m_state == State::Running))
     {
-        auto queue = Scheduler::m_runQueue[GetAbsolutePriority()];
+        auto queue = Scheduler::m_runQueue[m_queuedPriority];
         auto iterator = std::find(queue->begin(), queue->end(), this);
         if (iterator != queue->end())
         {
@@ -228,7 +243,8 @@ void Thread::SetPriority(Priority priority)
     if ((m_state == State::Ready) || (m_state == State::Running))
     {
         DisabledInterruptsRegion dir;
-        Scheduler::m_runQueue[GetAbsolutePriority()]->push_front(this);
+        m_queuedPriority = GetAbsolutePriority();
+        Scheduler::m_runQueue[m_queuedPriority]->push_front(this);
     }
 }
 
@@ -242,7 +258,13 @@ void Thread::StartWait(ObjectRAII object)
     {
         DisabledInterruptsRegion dir;
 
+        object->Reference();
         Scheduler::m_waits->insert(std::make_pair(object.get(), this));
+
+        //
+        // Intentionally skip referencing object for the m_waitObjects list. We
+        // will rely on the reference from m_waits.
+        //
         m_waitObjects.insert(object.get());
 
         RemoveFromRunQueue();
@@ -263,39 +285,23 @@ void Thread::Terminate()
         RemoveFromRunQueue();
         m_state = State::Terminated;
 
-        // Close references to any objects on which the thread was waiting.
-        bool waiting = false;
-        for (auto it = m_waitObjects.begin(); it != m_waitObjects.end(); ++it)
-        {
-            waiting = true;
-            (*it)->Close();
-        }
-
         // Remove this thread from the global wait multimap.
-        if (waiting)
+        if (m_waitObjects.size())
         {
-            DisabledInterruptsRegion dir;
-            for (auto it = Scheduler::m_waits->begin(); it != Scheduler::m_waits->end();)
+            for (auto it = Scheduler::m_waits->begin(); it != Scheduler::m_waits->end(); ++it)
             {
                 if ((*it).second == this)
                 {
-                    //
-                    // erase invalidates only the iterator(s) pointing to the now-
-                    // erased value.
-                    //
-                    Scheduler::m_waits->erase(it++);
-                }
-                else
-                {
-                    ++it;
+                    ((*it).first)->Close();
+                    auto oldIt = it;
+                    Scheduler::m_waits->erase(oldIt);
                 }
             }
         }
-
-        Close();
     }
 
     Signal();
+    Close();
     
     // Schedule a new thread.
     Scheduler::Yield();

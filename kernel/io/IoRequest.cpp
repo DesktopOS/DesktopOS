@@ -40,4 +40,6 @@ void* IoRequest::ControlNext(unsigned operation, long long value, void* buffer, 
     {
         throw NotImplementedException();
     }
+
+    return nullptr;
 }

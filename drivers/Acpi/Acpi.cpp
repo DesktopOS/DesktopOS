@@ -56,7 +56,8 @@ void* Acpi::Control(IoRequest* request, unsigned operation, long long value, voi
         {
             ACPI_BUFFER buffer;
             buffer.Length = ACPI_ALLOCATE_BUFFER;
-            THROW_ON_FAILURE(AcpiEvaluateObject(0, "\\_SB_.BAT1._BST", nullptr, &buffer));
+            char path[] = "\\_SB_.BAT1._BST";
+            THROW_ON_FAILURE(AcpiEvaluateObject(0, path, nullptr, &buffer));
 
             auto package = reinterpret_cast<ACPI_OBJECT*>(buffer.Pointer);
             auto info = package->Package.Elements;

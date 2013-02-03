@@ -71,7 +71,6 @@ namespace Drivers
         unsigned short* m_buffer;
         Kernel::EventRAII m_busy;
         Operation m_currentOperation;
-        Kernel::Device* m_device;
         Kernel::Lock::Token m_lock;
         static int m_numControllers;
         unsigned m_numSectors;

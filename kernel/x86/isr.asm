@@ -278,6 +278,9 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr13Ev:
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr14Ev] 
 [extern _ZN6Kernel6Memory9PageFaultEjPv]
 _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr14Ev:
+    push ebp
+    mov ebp, esp
+    sub esp, 4
     xchg [esp],eax
     push ecx
     push ebx
@@ -294,7 +297,7 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr14Ev:
     push edx
     push eax
     call _ZN6Kernel6Memory9PageFaultEjPv
-    add esp,8
+    add esp, 8
     pop fs
     pop es
     pop ds
@@ -302,6 +305,8 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr14Ev:
     pop ecx
     pop ebx
     pop eax
+    add esp, 4
+    leave
     iret
  
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers5Isr16Ev] 

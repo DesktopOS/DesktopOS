@@ -6,7 +6,7 @@
 // Source Licenses. See LICENSE.TXT for details.
 //
 //===----------------------------------------------------------------------===//
-
+#pragma clang diagnostic ignored "-Wunused-function"
 #include "abort_message.h"
 
 #include <pthread.h>

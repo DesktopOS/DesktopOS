@@ -6,7 +6,7 @@
 // Source Licenses. See LICENSE.TXT for details.
 //
 //===----------------------------------------------------------------------===//
-
+#pragma clang diagnostic ignored "-Wformat"
 #include "cxa_demangle.h"
 
 #include <stdlib.h>

@@ -14,11 +14,10 @@ using namespace Kernel;
 ///
 /// \brief Initialize the mutex.
 ///
-/// \param count    : Mutex count.
 /// \param flags    : Mutex initialization flags.
 ///
 Mutex::Mutex(int flags)
-    : Object(flags), m_count(0)
+    : Object(flags), m_owner(nullptr)
 {
 }
 
@@ -29,7 +28,6 @@ Mutex::Mutex(int flags)
 /// mutexes, and placing them into the object namespace.
 ///
 /// \param path         : Full path to mutex to open or create.
-/// \param count        : Mutex count.
 /// \param flags        : Flags to pass to the mutex constructor.
 /// \param createMode   : Whether the object should be created and/or opened.
 ///
@@ -45,8 +43,8 @@ Mutex::Mutex(int flags)
 /// \return RAII wrapper around the mutex.
 ///
 MutexRAII Mutex::Create(const std::string& path,
-                                int flags,
-                                CreateObjectMode createMode)
+                        int flags,
+                        CreateObjectMode createMode)
 {
     if (path.empty())
 	{
@@ -113,31 +111,44 @@ MutexRAII Mutex::Create(const std::string& path,
 ///
 void Mutex::Release()
 {
-    //
-    // It is only valid to release a mutex if it is owned by the current
-    // thread.
-    //
-    if (ProcessManager::CurrentThread == m_owner.get())
-    {
-        int count = AtomicDecrement(m_count);
+    bool wake = false;
 
-        if (!count)
+    {
+        DisabledInterruptsRegion dir;
+
+        //
+        // It is only valid to release a mutex if it is owned by the current
+        // thread.
+        //
+        if (ProcessManager::CurrentThread == m_owner)
         {
-            //
-            // If count is 0, this thread's last reference to the mutex has
-            // been released, so wake up to one waiting thread.
-            //
-            Reference();
-            Scheduler::WakeThreads(MAKE_OBJECT_RAII(this), 1);
+            int count = --m_blockCount;
+
+            if (!count)
+            {
+                //
+                // If count is 0, this thread's last reference to the mutex has
+                // been released, so wake up to one waiting thread.
+                //
+                m_owner->Close();
+                m_owner = nullptr;
+                wake = true;
+            }
+            else if (count < 0)
+            {
+                throw InvalidOperationException();
+            }
         }
-        else if (count < 0)
+        else
         {
             throw InvalidOperationException();
         }
     }
-    else
+
+    if (wake)
     {
-        throw InvalidOperationException();
+        Reference();
+        Scheduler::WakeThreads(MAKE_OBJECT_RAII(this), 1);
     }
 }
 
@@ -149,8 +160,9 @@ void Mutex::Release()
 ///
 void Mutex::SetOwner(ThreadRAII thread, int count)
 {
-    m_count = count;
-    m_owner = thread;
+    m_blockCount = count;
+    m_owner = thread.get();
+    m_owner->Reference();
 }
 
 ///
@@ -161,9 +173,9 @@ void Mutex::SetOwner(ThreadRAII thread, int count)
 bool Mutex::TryWait()
 {
     DisabledInterruptsRegion dir;
-    if (ProcessManager::CurrentThread == m_owner.get())
+    if (ProcessManager::CurrentThread == m_owner)
     {
-        AtomicIncrement(m_count);
+        AtomicIncrement(m_blockCount);
         return true;
     }
     else if (m_owner)
@@ -172,9 +184,9 @@ bool Mutex::TryWait()
     }
     else
     {
-        ProcessManager::CurrentThread->Reference();
-        m_owner = MAKE_THREAD_RAII(ProcessManager::CurrentThread);
-        m_count = 1;
+        m_owner = ProcessManager::CurrentThread;
+        m_owner->Reference();
+        m_blockCount = 1;
         return true;
     }
 }
@@ -184,13 +196,15 @@ bool Mutex::TryWait()
 ///
 void Mutex::Wait()
 {
+retry:
     bool wait = false;
 
     {
         DisabledInterruptsRegion dir;
-        if (ProcessManager::CurrentThread == m_owner.get())
+
+        if (ProcessManager::CurrentThread == m_owner)
         {
-            AtomicIncrement(m_count);
+            m_blockCount++;
         }
         else if (m_owner)
         {
@@ -202,14 +216,15 @@ void Mutex::Wait()
         }
         else
         {
-            ProcessManager::CurrentThread->Reference();
-            m_owner = MAKE_THREAD_RAII(ProcessManager::CurrentThread);
-            m_count = 1;
+            m_owner = ProcessManager::CurrentThread;
+            m_owner->Reference();
+            m_blockCount = 1;
         }
     }
 
     if (wait)
     {
         Object::Wait();
+        goto retry;
     }
 }

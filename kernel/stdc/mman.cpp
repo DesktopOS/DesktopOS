@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <memory.h>
 #include <sys/mman.h>
 using namespace Kernel;
@@ -20,4 +21,6 @@ int munmap(void *addr, size_t len)
 {
     /// \todo Implement.
     //return FreeVirtualMemory(addr, len);
+    DbgPrintf("munmap addr=%x, len=%x", addr, len);
+    return EINVAL;
 }

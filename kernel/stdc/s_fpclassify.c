@@ -6,6 +6,8 @@
 
 #include "fdlibm.h"
 
+#pragma clang diagnostic ignored "-Wtautological-compare"
+
 int
 __fpclassifyd (double x)
 {

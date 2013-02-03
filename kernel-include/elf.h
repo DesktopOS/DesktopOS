@@ -21,8 +21,15 @@ namespace Kernel
             DT_PLTGOT = 3,
             DT_STRTAB = 5,
             DT_SYMTAB = 6,
+            DT_RELA = 7,
+            DT_RELASZ = 8,
+            DT_RELAENT = 9,
+            DT_STRSZ = 10,
+            DT_SYMENT = 11,
             DT_REL = 17,
             DT_RELSZ = 18,
+            DT_RELENT = 19,
+            DT_PLTREL = 20,
             DT_JMPREL = 23
         };
 
@@ -30,28 +37,75 @@ namespace Kernel
         unsigned ptr;
     } PackedStruct;
 
+    class ElfInfo;
     struct ElfHeader
     {
-        unsigned char magic[4];
-        unsigned char bitness;
-        unsigned char endian;
-        unsigned char ver_1;
-        unsigned char res[9];
-        unsigned short file_type;
-        unsigned short machine;
-        unsigned ver_2;
-        void (*entry)();
-        unsigned phtab_offset;
-        unsigned shtab_offset;
-        unsigned flags;
-        unsigned short file_hdr_size;
-        unsigned short phtab_ent_size;
-        unsigned short num_phs;
-        unsigned short shtab_ent_size;
-        unsigned short num_shs;
-        unsigned short shstrtab_index;
+        ///
+        /// \brief Validate the ELF header.
+        ///
+        /// Ensure that the ELF header is valid, and is not an unsupported architecture, version, or
+        /// architecture.
+        ///
+        /// \param elfInfo  : Context representing the ELF module.
+        ///
+        /// \throw InvalidFormatException   : The ELF header was invalid.
+        ///
+        void Validate(ElfInfo& elfInfo);
+
+        static const int EI_MAG_0 = 0;
+        static const int EI_MAG_1 = 1;
+        static const int EI_MAG_2 = 2;
+        static const int EI_MAG_3 = 3;
+        static const int EI_CLASS = 4;
+        static const int EI_DATA = 5;
+        static const int EI_VERSION = 6;
+        static const int EI_PAD = 7;
+        static const int EI_NIDENT = 16;
+        static const unsigned char ELFCLASSNONE = 0;
+        static const unsigned char ELFCLASS32 = 1;
+        static const unsigned char ELFCLASS64 = 2;
+        static const unsigned char ELFDATANONE = 0;
+        static const unsigned char ELFDATA2LSB = 1;
+        static const unsigned char ELFDATA2MSB = 2;
+        static const unsigned char ELFMAG0 = 0x7f;
+        static const unsigned char ELFMAG1 = 'E';
+        static const unsigned char ELFMAG2 = 'L';
+        static const unsigned char ELFMAG3 = 'F';
+        static const unsigned short EM_M32 = 1;
+        static const unsigned short EM_SPARC = 2;
+        static const unsigned short EM_386 = 3;
+        static const unsigned short EM_68K = 4;
+        static const unsigned short EM_88K = 5;
+        static const unsigned short EM_860 = 7;
+        static const unsigned short EM_MIPS = 8;
+        static const unsigned short EM_MIPS_RS4_BE = 10;
+        static const unsigned short ET_NONE = 0;
+        static const unsigned short ET_REL = 1;
+        static const unsigned short ET_EXEC = 2;
+        static const unsigned short ET_DYN = 3;
+        static const unsigned short ET_CORE = 4;
+        static const unsigned short ET_LOPROC = 0xff00;
+        static const unsigned short ET_HIPROC = 0xffff;
+        static const unsigned char EV_NONE = 0;
+        static const unsigned char EV_CURRENT = 1;
+
+        unsigned char e_ident[EI_NIDENT];
+        unsigned short e_type;
+        unsigned short e_machine;
+        unsigned e_version;
+        void (*e_entry)();
+        unsigned e_phoff;
+        unsigned e_shoff;
+        unsigned e_flags;
+        unsigned short e_ehsize;
+        unsigned short e_phentsize;
+        unsigned short e_phnum;
+        unsigned short e_shentsize;
+        unsigned short e_shnum;
+        unsigned short e_shstrndx;
     } PackedStruct;
 
+    struct ElfSymbol;
     struct ElfRelocation
     {
         enum class Type
@@ -69,6 +123,7 @@ namespace Kernel
             R_386_GOTPC = 10
         };
 
+        ElfSymbol* GetSymbol(ElfInfo* elfInfo);
         Type GetType();
 
         unsigned offset;
@@ -149,6 +204,9 @@ namespace Kernel
         bool operator==(const ElfInfo& rei);
         bool operator==(unsigned rhs);
 
+        void InitializeDynamicSegment(unsigned offset);
+        void ProcessRelocations(ElfDynamic::Type type);
+
         enum class Type
         {
             Driver,
@@ -158,16 +216,20 @@ namespace Kernel
 
         char* base;
         void (*entry)();
-        unsigned* got;
         char* image;
-        ElfRelocation* jumpRelocation;
+        ElfRelocation* jmpRel;
         std::string name;
-        unsigned number;
-        unsigned pltRelocationSize;
-        ElfRelocation* relocation;
-        unsigned relocationSize;
-        char* string;
-        char* symbol;
+        unsigned* pltGot;
+        ElfDynamic::Type pltRel;
+        unsigned pltRelSz;
+        ElfRelocation* rel;
+        unsigned relEnt;
+        unsigned relSz;
+        unsigned strSz;
+        char* strTab;
+        unsigned symEnt;
+        char* symTab;
+        unsigned symTabSz;
         Type type;
     };
 }

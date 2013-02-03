@@ -43,8 +43,8 @@ namespace Kernel
         Mutex(int flags);
 
         static MutexRAII Create(const std::string& name = "",
-                                    int flags = 0,
-                                    CreateObjectMode createMode = CreateObjectMode::CreateOnly);
+                                int flags = 0,
+                                CreateObjectMode createMode = CreateObjectMode::CreateOnly);
         void Release();
         void Wait();
 
@@ -52,8 +52,7 @@ namespace Kernel
         void SetOwner(ThreadRAII thread, int count = 1);
         bool TryWait();
 
-        int m_count;
-        ThreadRAII m_owner;
+        Thread* m_owner;
     };
 
     class Semaphore : public Object

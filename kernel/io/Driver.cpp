@@ -95,43 +95,44 @@ Driver::Driver(const std::string& path, int flags, void* address)
     elfInfo.type = ElfInfo::Type::Driver;
 
     // Load the driver and perform dynamic linking.
-    Loader::ParseElf(&elfInfo);
+    Loader::ParseElf(elfInfo);
 
     // Find known DriverExport functions.
     _InitFunction _initFunction = nullptr;
     InitializeDriverFunction initializeDriverFunction = nullptr;
-    for (auto symbol = reinterpret_cast<ElfSymbol*>(elfInfo.symbol);
-         reinterpret_cast<char*>(symbol) < elfInfo.string;
-         symbol++)
+
+    auto symbol = reinterpret_cast<ElfSymbol*>(elfInfo.symTab);
+    auto upperBound = symbol + elfInfo.symTabSz / elfInfo.symEnt;
+    for (; symbol < upperBound; symbol++)
     {
         if (symbol->GetBinding() == ElfSymbol::BindingType::STB_GLOBAL)
         {
-            if (!strcmp("_init", elfInfo.string + symbol->name))
+            if (!strcmp("_init", elfInfo.strTab + symbol->name))
             {
                 _initFunction = reinterpret_cast<_InitFunction>(elfInfo.base + symbol->value);
             }
-            else if (!strcmp("AddDevice", elfInfo.string + symbol->name))
+            else if (!strcmp("AddDevice", elfInfo.strTab + symbol->name))
             {
                 m_addDevice = reinterpret_cast<AddDeviceFunction>(elfInfo.base + symbol->value);
             }
-            else if (!strcmp("Control", elfInfo.string + symbol->name))
+            else if (!strcmp("Control", elfInfo.strTab + symbol->name))
             {
                 m_control = reinterpret_cast<ControlFunction>(elfInfo.base + symbol->value);
             }
-            else if (!strcmp("InitializeDriver", elfInfo.string + symbol->name))
+            else if (!strcmp("InitializeDriver", elfInfo.strTab + symbol->name))
             {
                 initializeDriverFunction = reinterpret_cast<InitializeDriverFunction>(
                     elfInfo.base + symbol->value);
             }
-            else if (!strcmp("Query", elfInfo.string + symbol->name))
+            else if (!strcmp("Query", elfInfo.strTab + symbol->name))
             {
                 m_query = reinterpret_cast<QueryFunction>(elfInfo.base + symbol->value);
             }
-            else if (!strcmp("Read", elfInfo.string + symbol->name))
+            else if (!strcmp("Read", elfInfo.strTab + symbol->name))
             {
                 m_read = reinterpret_cast<ReadFunction>(elfInfo.base + symbol->value);
             }
-            else if (!strcmp("Write", elfInfo.string + symbol->name))
+            else if (!strcmp("Write", elfInfo.strTab + symbol->name))
             {
                 m_write = reinterpret_cast<WriteFunction>(elfInfo.base + symbol->value);
             }
@@ -142,7 +143,8 @@ Driver::Driver(const std::string& path, int flags, void* address)
     {
         throw UnresolvedSymbolException();
     }
-
+    DbgPrintf("Ready to init");
+    Breakpoint();
     //
     // Call _init, which will call global constructors and initialize
     // exceptions. Then call InitializeDriver, which allows the driver to
