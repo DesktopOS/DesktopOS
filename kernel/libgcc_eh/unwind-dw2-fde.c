@@ -41,6 +41,7 @@ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
 #endif
 
 #pragma clang diagnostic ignored "-Wint-conversion"
+#pragma clang diagnostic ignored "-Wimplicit-function-declaration"
 
 /* The unseen_objects list contains objects that have been registered
    but not yet categorized in any way.  The seen_objects list has had

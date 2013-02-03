@@ -29,9 +29,20 @@ namespace Kernel
     class Loader
     {
         friend class Boot;
-        friend class ElfInfo;
+        friend struct ElfInfo;
 
     public:
+        ///
+        /// \brief Parse an executable and perform dynamic linking.
+        ///
+        /// Fills in elfInfo with information about the module, performs validation, and performs
+        /// dynamic linking.
+        ///
+        /// \param elfInfo  : Information about the ELF module.
+        ///
+        /// \throw InvalidFormatException       : The ELF module failed validation.
+        /// \throw UnresolvedSymbolException    : A required symbol could not be resolved.
+        ///
         static void ParseElf(ElfInfo& elfInfo);
 
     private:

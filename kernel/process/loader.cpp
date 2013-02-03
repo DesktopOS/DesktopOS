@@ -17,7 +17,6 @@ ElfSymbol* Loader::m_kernelSymtab = nullptr;
 size_t Loader::m_kernelSymtabSize = 0;
 
 
-
 void ElfHeader::Validate(ElfInfo& elfInfo)
 {
     if ((e_ident[EI_MAG_0] != ELFMAG0) || (e_ident[EI_MAG_1] != ELFMAG1) ||
@@ -31,9 +30,7 @@ void ElfHeader::Validate(ElfInfo& elfInfo)
     }
 }
 
-///
-/// \brief Initialize ElfInfo structure.
-///
+
 ElfInfo::ElfInfo()
     : base(nullptr), entry(nullptr), image(nullptr), jmpRel(nullptr), pltGot(nullptr),
     pltRel(ElfDynamic::Type::DT_NULL), pltRelSz(0), rel(nullptr), relEnt(0), relSz(0), strSz(0),
@@ -242,33 +239,16 @@ ElfSymbol* ElfRelocation::GetSymbol(ElfInfo* elfInfo)
     return reinterpret_cast<ElfSymbol*>(elfInfo->symTab + (info >> 8) * elfInfo->symEnt);
 }
 
-///
-/// \brief Retrieve ElfRelocation type.
-///
-/// \return ElfRelocation type.
-///
 ElfRelocation::Type ElfRelocation::GetType()
 {
     return static_cast<ElfRelocation::Type>(info & 0xFF);
 }
 
-///
-/// \brief Retrieve ElfSymbol binding type.
-///
-/// \return Binding type.
-///
 ElfSymbol::BindingType ElfSymbol::GetBinding()
 {
     return static_cast<ElfSymbol::BindingType>(info >> 4);
 }
 
-///
-/// \brief Parse an executable and perform dynamic linking.
-///
-/// \param elfInfo  : Information about the executable.
-///
-/// \throw UnresolvedSymbolException    : A symbol could not be resolved.
-///
 void Loader::ParseElf(ElfInfo& elfInfo)
 {
     ElfHeader* header = reinterpret_cast<ElfHeader*>(elfInfo.image);
@@ -283,7 +263,6 @@ void Loader::ParseElf(ElfInfo& elfInfo)
         if (section->type == ElfSection::Type::SHT_SYMTAB)
         {
             elfInfo.symTabSz = section->size;
-            DbgPrintf("symTabSz %x", section->size);
         }
     }
 

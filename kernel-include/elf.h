@@ -37,7 +37,7 @@ namespace Kernel
         unsigned ptr;
     } PackedStruct;
 
-    class ElfInfo;
+    struct ElfInfo;
     struct ElfHeader
     {
         ///
@@ -46,9 +46,9 @@ namespace Kernel
         /// Ensure that the ELF header is valid, and is not an unsupported architecture, version, or
         /// architecture.
         ///
-        /// \param elfInfo  : Context representing the ELF module.
+        /// \param elfInfo  : Information about the ELF module.
         ///
-        /// \throw InvalidFormatException   : The ELF header was invalid.
+        /// \throw InvalidFormatException   : The ELF header failed validation.
         ///
         void Validate(ElfInfo& elfInfo);
 
@@ -123,7 +123,18 @@ namespace Kernel
             R_386_GOTPC = 10
         };
 
+        ///
+        /// \brief Retrieve symbol information for the relocation.
+        ///
+        /// \return Symbol information.
+        ///
         ElfSymbol* GetSymbol(ElfInfo* elfInfo);
+
+        ///
+        /// \brief Retrieve relocation type.
+        ///
+        /// \return Relocation type.
+        ///
         Type GetType();
 
         unsigned offset;
@@ -196,15 +207,23 @@ namespace Kernel
         unsigned short index;
     } PackedStruct;
 
-    class ElfInfo
+    struct ElfInfo
     {
-    public:
+        ///
+        /// \brief Initialize ElfInfo structure.
+        ///
         ElfInfo();
-        bool operator==(const std::string& rhs);
-        bool operator==(const ElfInfo& rei);
-        bool operator==(unsigned rhs);
 
+        ///
+        /// \brief Parse the dynamic segment and perform validation.
+        ///
+        /// \param offset   : Offset into file where the dynamic segment starts.
+        ///
+        /// \throw InvalidFormatException   : The dynamic segment failed validation.
+        /// \throw NotImplementedException  : A DT_RELA relocation was encountered.
+        ///
         void InitializeDynamicSegment(unsigned offset);
+
         void ProcessRelocations(ElfDynamic::Type type);
 
         enum class Type

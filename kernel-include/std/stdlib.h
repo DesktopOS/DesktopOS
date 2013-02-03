@@ -7,6 +7,8 @@
 #ifndef _STDLIB_H_
 #define _STDLIB_H_
 
+#pragma clang system_header
+
 #include <machine/ieeefp.h>
 #include "_ansi.h"
 

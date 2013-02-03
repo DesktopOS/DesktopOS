@@ -61,8 +61,7 @@ void ArchSpecific::Initialize()
     m_kernelPageDir[1023] |= PdeFlags::Present | PdeFlags::ReadWrite |
                              PdeFlags::Global | PdeFlags::Full;
 
-    // Flush the TLB.
-    __asm__ __volatile__ ("mov %%cr3, %%eax; mov %%eax, %%cr3": : :"eax");
+    InvalidateTLB();
 
     //
     // Set the timer to fire once every 10 ms. This will be used for timer
@@ -88,7 +87,7 @@ void ArchSpecific::InvalidateTLB()
 ///
 void ArchSpecific::InvalidateTLB(void* address)
 {
-    __asm__ __volatile__ ("invlpg (%%eax)" : : "a" (address));
+    __asm__ __volatile__ ("invlpg (%0)" : : "a" (address));
 }
 
 ///
@@ -147,10 +146,8 @@ unsigned ArchSpecific::SmallKernelPageAllocationHelper(unsigned base,
         {
             void* physical = Memory::AllocatePhysical(0x1000);
             pt = static_cast<unsigned*>(Memory::MapPhysical(physical));
-            for (unsigned n = 0; n < 1024; n++)
-            {
-                pt[n] = 0;
-            }
+            memset(pt, 0, 0x1000);
+
             processPageDir[i] = m_kernelPageDir[i] = reinterpret_cast<unsigned>(physical);
             processPageDir[i] = m_kernelPageDir[i] |= PdeFlags::Present | PdeFlags::ReadWrite;
         }
@@ -202,6 +199,10 @@ unsigned ArchSpecific::SmallKernelPageAllocationHelper(unsigned base,
                 {
                     pt[n] |= PdeFlags::Global;
                 }
+
+                void* address = reinterpret_cast<void*>(i * 0x400000 + n * 0x1000);
+                InvalidateTLB(address);
+                memset(address, 0, 0x1000);
             }
             else
             {
@@ -279,8 +280,6 @@ void* Memory::AllocateKernelVirtual(size_t size, int permissions, int flags, voi
         processPageDir = ProcessManager::CurrentProcess->GetPageDirectory();
     }
 
-    Lock lock(m_kernelVirtualLock);
-
     // If a base is specified, then see if that memory range is free.
     if (base)
     {
@@ -323,6 +322,10 @@ void* Memory::AllocateKernelVirtual(size_t size, int permissions, int flags, voi
                     processPageDir[i] = ArchSpecific::m_kernelPageDir[i] |=
                         ArchSpecific::PdeFlags::Global;
                 }
+
+                void* address = reinterpret_cast<void*>(i * 0x400000);
+                ArchSpecific::InvalidateTLB(address);
+                memset(address, 0, 0x400000);
             }
         }
         else
@@ -411,6 +414,10 @@ akvmFailed:
                             processPageDir[i] = ArchSpecific::m_kernelPageDir[i] |=
                                 ArchSpecific::PdeFlags::Global;
                         }
+
+                        void* address = reinterpret_cast<void*>(n * 0x400000);
+                        ArchSpecific::InvalidateTLB(address);
+                        memset(address, 0, 0x400000);
                     }
 
                     // The memory was successfully allocated, so return the base address.

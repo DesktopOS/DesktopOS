@@ -25,6 +25,7 @@
 
 //#include "tconfig.h"
 //#include "tsystem.h"
+
 #include <stddef.h>
 #include "hwint.h"
 #include "system.h"
@@ -40,6 +41,9 @@
 #include "unwind-dw2-fde.h"
 #include "gthr.h"
 #include "unwind-dw2.h"
+
+#pragma clang diagnostic ignored "-Wattributes"
+#pragma clang diagnostic ignored "-Wimplicit-function-declaration"
 
 #define alloca __builtin_alloca
 
