@@ -30,7 +30,23 @@ namespace Kernel
             Required = 1
         };
 
-        void* ControlNext(unsigned code, long long value = 0, void* buffer = nullptr, int flags = 0);
+        ///
+        /// \brief Pass a Control request down the device stack.
+        ///
+        /// \param code     : Driver-specific operation to perform.
+        /// \param value    : Driver-specific value.
+        /// \param buffer   : Driver-specific buffer.
+        /// \param flags    : Request flags.
+        ///
+        /// \throw NotImplementedException  : The Required flag is set and no driver was available
+        ///                                   to handle the request.
+        ///
+        /// \return Driver-specific return value.
+        ///
+        void* ControlNext(unsigned code,
+                          long long value = 0,
+                          void* buffer = nullptr,
+                          int flags = 0);
 
         void* Context;
         DeviceRAII CurrentDevice;
@@ -44,8 +60,34 @@ namespace Kernel
         friend class IoRequest;
 
     public:
+        ///
+        /// \brief Initialize driver object.
+        ///
+        /// Loads the driver, performs dynamic linking, and calls driver initialization routines.
+        ///
+        /// \param name     : Path to driver binary (or name for boot drivers).
+        /// \param flags    : Object initialization flags.
+        /// \param address  : Address of already-loaded driver (for boot drivers).
+        ///
+        /// \throw UnresolvedSymbolException    : The driver does not export the _init or
+        ///                                       InitializeDriver functions.
+        ///
         Driver(const std::string& name, int flags = 0, void* address = nullptr);
 
+        ///
+        /// \brief Load and initialize a driver.
+        ///
+        /// Loads the driver, performs dynamic linking, and calls driver initialization routines.
+        ///
+        /// \param name     : Path to driver binary (or name for boot drivers).
+        /// \param flags    : Object initialization flags.
+        /// \param address  : Address of already-loaded driver (for boot drivers).
+        ///
+        /// \throw AlreadyExistsException       : A driver by the same name has already been loaded.
+        /// \throw InvalidParameterException    : The name parameter is empty.
+        ///
+        /// \return RAII object representing the driver.
+        ///
         static DriverRAII Create(const std::string& name, int flags = 0, void* start = nullptr);
 
     private:
@@ -53,7 +95,14 @@ namespace Kernel
         typedef void* (*AddDeviceFunction)(Device*);
         typedef void* (*ControlFunction)(IoRequest*, unsigned, long long, void*);
         typedef void (*InitializeDriverFunction)(Driver*);
-        typedef long long (*QueryFunction)(IoRequest*, void*, QueryType, void*, long long, long long);
+
+        typedef long long (*QueryFunction)(IoRequest*,
+                                           void*,
+                                           QueryType,
+                                           void*,
+                                           long long,
+                                           long long);
+
         typedef long long (*ReadFunction)(IoRequest*, char*, long long, long long);
         typedef long long (*WriteFunction)(IoRequest*, const char*, long long, long long);
 
@@ -73,12 +122,75 @@ namespace Kernel
             Top
         };
 
+        ///
+        /// \brief Initialize device object.
+        ///
+        /// Initializes the device object and calls the driver's AddDevice routine, if present.
+        ///
+        /// \param driver   : Driver used by the device.
+        /// \param flags    : Object initialization flags.
+        ///
         Device(Driver* driver, int flags);
 
-        void Attach(DeviceRAII driver, Position position);
+        ///
+        /// \brief Attach a device to the device stack.
+        ///
+        /// \param device   : Device to attach.
+        /// \param position : Where to attach the device in the stack.
+        ///
+        /// \throw InvalidParameterException    : An invalid position was specified.
+        ///
+        void Attach(DeviceRAII device, Position position);
+
+        ///
+        /// \brief Perform device control operation.
+        ///
+        /// \param code     : Driver-specific operation to perform.
+        /// \param value    : Driver-specific value.
+        /// \param buffer   : Driver-specific buffer.
+        ///
+        /// \throw NotImplementedException  : No driver on the device stack handles this request.
+        ///
+        /// \return Driver-specific return value.
+        ///
         void* Control(unsigned code, long long value = 0, void* buffer = nullptr);
+
+        ///
+        /// \brief Create a device object.
+        ///
+        /// \param path     : Path for new device object.
+        /// \param driver   : Driver to use for the device.
+        /// \param flags    : Object initialization flags.
+        ///
+        /// \throw AlreadyExistsException       : An object with the same name already exists.
+        /// \throw InvalidParameterException    : The path is empty or the driver was not specified.
+        /// \throw NotADirectoryException       : The parent specified for the device is not a
+        ///                                       directory.
+        ///
+        /// \return RAII object representing the device.
+        ///
         static DeviceRAII Create(const std::string& path, Driver* driver, int flags = 0);
-        long long Query(void* object, QueryType type, void* buffer, long long length, long long start);
+
+        ///
+        /// \brief Send a query request.
+        ///
+        /// \param object   : Object on which to operate.
+        /// \param type     : Operation to perform.
+        /// \param buffer   : Operation-specific data.
+        /// \param length   : Number of bytes to read or write.
+        /// \param start    : Offset at which to begin reading or writing.
+        ///
+        /// \throw NotImplementedException  : No driver on the device stack handles this request.
+        ///
+        /// \return Operation-specific value.
+        ///
+        long long Query(void* object,
+                        QueryType type,
+                        void* buffer,
+                        long long length,
+                        long long start);
+
+        
         long long Read(char* buffer, long long length, long long start = 0);
         long long Write(const char* buffer, long long length = -1, long long start = 0);
 

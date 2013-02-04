@@ -198,6 +198,11 @@ namespace Kernel
             STB_HIPROC = 15
         };
 
+        ///
+        /// \brief Retrieve binding type for the symbol.
+        ///
+        /// \return Binding type.
+        ///
         BindingType GetBinding();
 
         unsigned name;
@@ -225,6 +230,14 @@ namespace Kernel
         ///
         void InitializeDynamicSegment(unsigned offset);
 
+        ///
+        /// \brief Perform relocation fix-ups.
+        ///
+        /// Performs all relocation fix-ups for the specified relocation type.
+        /// InitializeDynamicSegment must be called first.
+        ///
+        /// \param type : Relocation type to process.
+        ///
         void ProcessRelocations(ElfDynamic::Type type);
 
         enum class Type

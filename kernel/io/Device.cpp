@@ -10,12 +10,6 @@
 using namespace Kernel;
 
 
-///
-/// \brief Initialize a device object.
-///
-/// \param driver   : Driver used by the device.
-/// \param flags    : Object initialization flags.
-///
 Device::Device(Driver* driver, int flags)
     : Object(flags), m_context(nullptr), m_driver(driver)
 {
@@ -29,14 +23,6 @@ Device::Device(Driver* driver, int flags)
     }
 }
 
-///
-/// \brief Attach a device to the device stack.
-///
-/// \param device   : Device to attach.
-/// \param position : Where to attach the device in the stack.
-///
-/// \throw InvalidParameterException    : An invalid position was specified.
-///
 void Device::Attach(DeviceRAII device, Position position)
 {
     switch (position)
@@ -52,18 +38,6 @@ void Device::Attach(DeviceRAII device, Position position)
     }
 }
 
-///
-/// \brief Device control interface.
-///
-/// \param operation    : Driver-specific operation to perform.
-/// \param value        : Driver-specific value.
-/// \param buffer       : Driver-specific buffer.
-///
-/// \throw NotImplementedException  : No driver on the device stack handles
-///                                   this request.
-///
-/// \return Driver-specific return value.
-///
 void* Device::Control(unsigned operation, long long value, void* buffer)
 {
     IoRequest ioreq;
@@ -88,22 +62,6 @@ void* Device::Control(unsigned operation, long long value, void* buffer)
     throw NotImplementedException();
 }
 
-///
-/// \brief Create a device object.
-///
-/// \param path     : Path for new device object.
-/// \param driver   : Driver to use for the device.
-/// \param flags    : Object initialization flags.
-///
-/// \throw AlreadyExistsException       : An object with the same name already
-///                                       exists.
-/// \throw InvalidParameterException    : The path is empty or the driver was
-///                                       not specified.
-/// \throw NotADirectoryException       : The parent specified for the device
-///                                       is not a directory.
-///
-/// \return RAII object representing the device.
-///
 DeviceRAII Device::Create(const std::string& path, Driver* driver, int flags)
 {
     if (path.empty() || !driver)
@@ -131,20 +89,6 @@ DeviceRAII Device::Create(const std::string& path, Driver* driver, int flags)
     }
 }
 
-///
-/// \brief Send a query request.
-///
-/// \param object   : Object on which to operate.
-/// \param type     : Operation to perform.
-/// \param buffer   : Operation-specific data.
-/// \param length   : Number of bytes to read or write.
-/// \param start    : Offset at which to begin reading or writing.
-///
-/// \throw NotImplementedException  : No driver on the device stack handles
-///                                   this request.
-///
-/// \return Operation-specific value.
-///
 long long Device::Query(void* object, QueryType type, void* buffer, long long length, long long start)
 {
     IoRequest ioreq;

@@ -8,66 +8,15 @@
 #include <elf.h>
 #include <exceptions.h>
 #include <io.h>
-
-
 #include <kernel.h>
 #include <malloc.h>
 #include <memory>
 #include <process.h>
 #include <runtime.h>
 #include <string>
-
 using namespace Kernel;
 
 
-///
-/// \brief Load and initialize a driver.
-///
-/// \param path     : Path to driver binary.
-/// \param flags    : Object initialization flags.
-/// \param address  : Address of already-loaded driver (for boot drivers).
-///
-/// \throw AlreadyExistsException       : A driver by the same name has already
-///                                       been loaded.
-/// \throw InvalidParameterException    : The path is empty.
-///
-/// \return RAII object representing the driver.
-///
-DriverRAII Driver::Create(const std::string& path, int flags, void* address)
-{
-    if (path.empty())
-    {
-        throw InvalidParameterException();
-    }
-
-    Driver* newDriver = new Driver(path, flags, address);
-    std::string fullPath("/System/Drivers/");
-    fullPath.append(FilenameFromPath(path));
-
-    {
-        Lock lock(ObjectManager::GlobalLock);
-        bool alreadyExists, isDirectory;
-        auto token = ObjectManager::ValidatePath(fullPath, &alreadyExists, &isDirectory);
-        if (alreadyExists || !isDirectory)
-        {
-            throw AlreadyExistsException();
-        }
-
-        ObjectManager::Add(fullPath, newDriver, token);
-        return MAKE_DRIVER_RAII(newDriver);
-    }
-}
-
-///
-/// \brief Initialize a driver object.
-///
-/// \param path     : Path to driver binary.
-/// \param flags    : Object initialization flags.
-/// \param address  : Address of already-loaded driver (for boot drivers).
-///
-/// \throw UnresolvedSymbolException    : The driver does not export the _init
-///                                       or InitializeDriver functions.
-///
 Driver::Driver(const std::string& path, int flags, void* address)
     : Object(CreateObjectFlags::NotPersistent), m_control(nullptr), m_query(nullptr),
     m_read(nullptr), m_write(nullptr)
@@ -150,4 +99,29 @@ Driver::Driver(const std::string& path, int flags, void* address)
     //
     _initFunction();
     initializeDriverFunction(this);
+}
+
+DriverRAII Driver::Create(const std::string& path, int flags, void* address)
+{
+    if (path.empty())
+    {
+        throw InvalidParameterException();
+    }
+
+    Driver* newDriver = new Driver(path, flags, address);
+    std::string fullPath("/System/Drivers/");
+    fullPath.append(FilenameFromPath(path));
+
+    {
+        Lock lock(ObjectManager::GlobalLock);
+        bool alreadyExists, isDirectory;
+        auto token = ObjectManager::ValidatePath(fullPath, &alreadyExists, &isDirectory);
+        if (alreadyExists || !isDirectory)
+        {
+            throw AlreadyExistsException();
+        }
+
+        ObjectManager::Add(fullPath, newDriver, token);
+        return MAKE_DRIVER_RAII(newDriver);
+    }
 }

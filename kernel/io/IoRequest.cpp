@@ -8,19 +8,7 @@
 #include <io.h>
 using namespace Kernel;
 
-///
-/// \brief Pass a Control request down the device stack.
-///
-/// \param operation    : Driver-specific operation to perform.
-/// \param value        : Driver-specific value.
-/// \param buffer       : Driver-specific buffer.
-/// \param flags        : Request flags.
-///
-/// \throw NotImplementedException  : The Required flag is set and no driver
-///                                   was available to handle the request.
-///
-/// \return Driver-specific return value.
-///
+
 void* IoRequest::ControlNext(unsigned operation, long long value, void* buffer, int flags)
 {
     // Search the device stack for a driver that handles this request.
