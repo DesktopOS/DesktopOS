@@ -41,6 +41,7 @@ namespace Kernel
         /// \param elfInfo  : Information about the ELF module.
         ///
         /// \throw InvalidFormatException       : The ELF module failed validation.
+        /// \throw NotImplementedException      : The requested module type is not a driver.
         /// \throw UnresolvedSymbolException    : A required symbol could not be resolved.
         ///
         static void ParseElf(ElfInfo& elfInfo);

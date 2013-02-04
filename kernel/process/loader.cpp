@@ -202,30 +202,25 @@ void ElfInfo::ProcessRelocations(ElfDynamic::Type relType)
 
         case ElfRelocation::Type::R_386_32:
             *pltGotEntry += symbol->value;
-            DbgPrintf("R_386_32 %x", *pltGotEntry);
             break;
 
         case ElfRelocation::Type::R_386_PC32:
             *pltGotEntry += symbol->value - reinterpret_cast<unsigned>(pltGotEntry);
-            DbgPrintf("R_386_PC32 %x", *pltGotEntry);
             break;
 
         case ElfRelocation::Type::R_386_GOT32:
         case ElfRelocation::Type::R_386_PLT32:
         case ElfRelocation::Type::R_386_GOTOFF:
         case ElfRelocation::Type::R_386_GOTPC:
-            DbgPrintf("Relocation type %u not implemented", type);
             throw NotImplementedException();
 
         case ElfRelocation::Type::R_386_GLOB_DAT:
         case ElfRelocation::Type::R_386_JMP_SLOT:
             *pltGotEntry = symbol->value;
-            DbgPrintf("R_386_GLOB_DAT/JMP_SLOT %x", *pltGotEntry);
             break;
 
         case ElfRelocation::Type::R_386_RELATIVE:
             *pltGotEntry += reinterpret_cast<ptrdiff_t>(base);
-            DbgPrintf("R_386_RELATIVE %x", *pltGotEntry);
             break;
 
         default:
@@ -251,8 +246,12 @@ ElfSymbol::BindingType ElfSymbol::GetBinding()
 
 void Loader::ParseElf(ElfInfo& elfInfo)
 {
-    ElfHeader* header = reinterpret_cast<ElfHeader*>(elfInfo.image);
+    if (elfInfo.type != ElfInfo::Type::Driver)
+    {
+        throw NotImplementedException();
+    }
 
+    ElfHeader* header = reinterpret_cast<ElfHeader*>(elfInfo.image);
     header->Validate(elfInfo);
 
     for (int i = 0; i < header->e_shnum; i++)
@@ -260,7 +259,7 @@ void Loader::ParseElf(ElfInfo& elfInfo)
         auto section = reinterpret_cast<ElfSection*>(
             elfInfo.image + header->e_shoff + header->e_shentsize * i);
 
-        if (section->type == ElfSection::Type::SHT_SYMTAB)
+        if (section->type == ElfSection::Type::SHT_DYNSYM)
         {
             elfInfo.symTabSz = section->size;
         }
@@ -286,26 +285,23 @@ void Loader::ParseElf(ElfInfo& elfInfo)
         else if(segment->type == ElfSegment::Type::PT_LOAD)
         {
             // Copy into memory at the base address specified by the executable.
-            if (elfInfo.type == ElfInfo::Type::Driver)
+            if (elfInfo.base)
             {
-                if (elfInfo.base)
-                {
-                    Memory::AllocateKernelVirtual(segment->mem_size,
-                        Memory::Permissions::Read | Memory::Permissions::Write | Memory::Permissions::Execute,
-                        Memory::KernelVirtualFlags::GlobalCache,
-                        reinterpret_cast<void*>(elfInfo.base + segment->virt_adr));
-                }
-                else
-                {
-                    elfInfo.base = reinterpret_cast<char*>(Memory::AllocateKernelVirtual(segment->mem_size,
-                        Memory::Permissions::Read | Memory::Permissions::Write | Memory::Permissions::Execute,
-                        Memory::KernelVirtualFlags::GlobalCache));
-                    
-                    DbgPrintf("Driver '%s' loaded; .text = 0x%x", elfInfo.name.c_str(), elfInfo.base + (unsigned)header->e_entry);
-                }
-
-                memcpy((void*)(elfInfo.base + segment->virt_adr), (elfInfo.image + segment->offset), segment->disk_size);
+                Memory::AllocateKernelVirtual(segment->mem_size,
+                    Memory::Permissions::Read | Memory::Permissions::Write | Memory::Permissions::Execute,
+                    Memory::KernelVirtualFlags::GlobalCache,
+                    reinterpret_cast<void*>(elfInfo.base + segment->virt_adr));
             }
+            else
+            {
+                elfInfo.base = reinterpret_cast<char*>(Memory::AllocateKernelVirtual(segment->mem_size,
+                    Memory::Permissions::Read | Memory::Permissions::Write | Memory::Permissions::Execute,
+                    Memory::KernelVirtualFlags::GlobalCache));
+                
+                DbgPrintf("Driver '%s' loaded; .text = 0x%x", elfInfo.name.c_str(), elfInfo.base + (unsigned)header->e_entry);
+            }
+
+            memcpy((void*)(elfInfo.base + segment->virt_adr), (elfInfo.image + segment->offset), segment->disk_size);
         }
     }
 }

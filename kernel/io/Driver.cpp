@@ -143,8 +143,6 @@ Driver::Driver(const std::string& path, int flags, void* address)
     {
         throw UnresolvedSymbolException();
     }
-    DbgPrintf("Ready to init");
-    Breakpoint();
     //
     // Call _init, which will call global constructors and initialize
     // exceptions. Then call InitializeDriver, which allows the driver to

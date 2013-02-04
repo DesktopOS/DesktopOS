@@ -146,7 +146,8 @@ namespace Kernel
         enum class Type : unsigned
         {
             SHT_SYMTAB = 2,
-            SHT_STRTAB = 3
+            SHT_STRTAB = 3,
+            SHT_DYNSYM = 11
         };
 
         unsigned name;
