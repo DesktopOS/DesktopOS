@@ -11,7 +11,7 @@
 #include <kernel.h>
 #include <map>
 
-#define MAKE_OBJECT_RAII(x) std::shared_ptr<Object>(x, std::mem_fun(&Object::Close))
+#define MAKE_OBJECT_RAII(x) std::shared_ptr<Object>(x, std::mem_fn(&Object::Close))
 
 namespace Kernel
 {

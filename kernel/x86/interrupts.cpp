@@ -77,12 +77,8 @@ void Interrupts::Initialize()
 
     for (int i = 0; i < 256; i++)
     {
-        ArchSpecific::m_interruptHandlers[i] = &ArchSpecific::InterruptHandlers::DefaultIsr;
-    }
-
-    for (int i = 17; i < 256; i++)
-    {
         ArchSpecific::SetInterruptHandler(i, &ArchSpecific::InterruptHandlers::DefaultIsr, ArchSpecific::InterruptType::KernelTrap);
+        ArchSpecific::m_interruptHandlers[i] = &ArchSpecific::InterruptHandlers::DefaultHandler;
     }
 
     ArchSpecific::SetInterruptHandler(0, &ArchSpecific::InterruptHandlers::Isr0, ArchSpecific::InterruptType::KernelInterrupt);

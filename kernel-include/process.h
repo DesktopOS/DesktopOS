@@ -16,8 +16,8 @@
 #include <sync.h>
 #include <vector>
 
-#define MAKE_PROCESS_RAII(x) std::shared_ptr<Process>(x, std::mem_fun(&Process::Close))
-#define MAKE_THREAD_RAII(x) std::shared_ptr<Thread>(x, std::mem_fun(&Thread::Close))
+#define MAKE_PROCESS_RAII(x) std::shared_ptr<Process>(x, std::mem_fn(&Process::Close))
+#define MAKE_THREAD_RAII(x) std::shared_ptr<Thread>(x, std::mem_fn(&Thread::Close))
 
 namespace Kernel
 {

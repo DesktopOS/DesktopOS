@@ -8,10 +8,10 @@
 #pragma once
 #include <object.h>
 
-#define MAKE_EVENT_RAII(x) std::shared_ptr<Event>(x, std::mem_fun(&Event::Close))
-#define MAKE_MUTEX_RAII(x) std::shared_ptr<Mutex>(x, std::mem_fun(&Mutex::Close))
-#define MAKE_SEMAPHORE_RAII(x) std::shared_ptr<Semaphore>(x, std::mem_fun(&Semaphore::Close))
-#define MAKE_TIMER_RAII(x) std::shared_ptr<Timer>(x, std::mem_fun(&Timer::Close))
+#define MAKE_EVENT_RAII(x) std::shared_ptr<Event>(x, std::mem_fn(&Event::Close))
+#define MAKE_MUTEX_RAII(x) std::shared_ptr<Mutex>(x, std::mem_fn(&Mutex::Close))
+#define MAKE_SEMAPHORE_RAII(x) std::shared_ptr<Semaphore>(x, std::mem_fn(&Semaphore::Close))
+#define MAKE_TIMER_RAII(x) std::shared_ptr<Timer>(x, std::mem_fn(&Timer::Close))
 
 namespace Kernel
 {

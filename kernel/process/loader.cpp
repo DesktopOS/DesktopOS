@@ -53,7 +53,7 @@ void ElfInfo::InitializeDynamicSegment(unsigned offset)
                 throw InvalidFormatException();
             }
 
-            if (rel && (!relSz || !relEnt))
+            if (rel && (!relSz || (relEnt != sizeof(ElfRelocation))))
             {
                 DbgPrintf("DT_REL with DT_RELSZ=%u, DT_RELENT=%u", relSz, relEnt);
                 throw InvalidFormatException();
@@ -62,11 +62,6 @@ void ElfInfo::InitializeDynamicSegment(unsigned offset)
             if (jmpRel && (!pltRelSz || (pltRel != ElfDynamic::Type::DT_REL)))
             {
                 DbgPrintf("DT_JMPREL with DT_PLTRELSZ=%u, DT_PLTREL=%u", pltRelSz, pltRel);
-                throw InvalidFormatException();
-            }
-
-            if (relEnt && (relEnt != sizeof(ElfRelocation)))
-            {
                 throw InvalidFormatException();
             }
 
@@ -142,13 +137,23 @@ void ElfInfo::ProcessRelocations(ElfDynamic::Type relType)
 
     if (relType == ElfDynamic::Type::DT_REL)
     {
+        if (!rel)
+        {
+            return;
+        }
+
         relocation = rel;
         upperBound = relocation + relSz / relEnt;
     }
     else if (relType == ElfDynamic::Type::DT_JMPREL)
     {
+        if (!jmpRel)
+        {
+            return;
+        }
+
         relocation = jmpRel;
-        upperBound = relocation + pltRelSz / relEnt;
+        upperBound = relocation + pltRelSz / sizeof(ElfRelocation);
     }
     else
     {

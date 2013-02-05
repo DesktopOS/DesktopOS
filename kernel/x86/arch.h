@@ -34,6 +34,7 @@ namespace Kernel
             friend class Interrupts;
 
         private:
+            static void DefaultHandler();
             static void DefaultIsr();
             static void FloatingPointException();
             static void Irq0();

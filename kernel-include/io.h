@@ -11,8 +11,8 @@
 #include <object.h>
 #include <string>
 
-#define MAKE_DEVICE_RAII(x) std::shared_ptr<Device>(x, std::mem_fun(&Device::Close))
-#define MAKE_DRIVER_RAII(x) std::shared_ptr<Driver>(x, std::mem_fun(&Driver::Close))
+#define MAKE_DEVICE_RAII(x) std::shared_ptr<Device>(x, std::mem_fn(&Device::Close))
+#define MAKE_DRIVER_RAII(x) std::shared_ptr<Driver>(x, std::mem_fn(&Driver::Close))
 
 namespace Kernel
 {

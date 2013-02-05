@@ -118,7 +118,8 @@ void* Memory::AllocatePhysical(size_t size, int flags, unsigned align)
     }
 
     size = AlignToBoundaryUp(size, align);
-    Lock lock(m_physicalLock);
+    //Lock lock(m_physicalLock);
+    DisabledInterruptsRegion dir;
 
     //
     // Easy check that lets us avoid checking the memory bitmap if we know there is

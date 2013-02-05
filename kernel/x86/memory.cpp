@@ -480,7 +480,8 @@ void* Memory::MapPhysical(void* physicalAddress, size_t size)
     unsigned offset = intAddress % 0x1000;
     intAddress = AlignToBoundaryDown(intAddress);
 
-    Lock lock(m_kernelVirtualLock);
+    //Lock lock(m_kernelVirtualLock);
+    DisabledInterruptsRegion dir;
 
     for (int i = 0; i < 1024; i++)
     {
@@ -548,7 +549,8 @@ void Memory::UnmapPhysical(void* address, size_t size)
         throw InvalidParameterException();
     }
 
-    Lock lock(m_kernelVirtualLock);
+    //Lock lock(m_kernelVirtualLock);
+    DisabledInterruptsRegion dir;
 
     for (int i = 0; i < pages; i++, intAddress += 0x1000)
     {
@@ -569,7 +571,8 @@ void Memory::UnmapPhysical(void* address, size_t size)
 ///
 void* Memory::VirtualToPhysical(void* address)
 {
-    Lock lock(m_kernelVirtualLock);
+    //Lock lock(m_kernelVirtualLock);
+    DisabledInterruptsRegion dir;
 
     auto intAddress = reinterpret_cast<unsigned>(address);
     if (intAddress >= 0xC0000000)
