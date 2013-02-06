@@ -55,7 +55,7 @@ Lock::Lock(Token& token)
             //
             m_token->m_mutex = Mutex::Create();
             m_token->m_owner->Reference();
-            m_token->m_mutex->SetOwner(MAKE_THREAD_RAII(m_token->m_owner), m_token->m_count);
+            m_token->m_mutex->SetOwner(m_token->m_owner->MakeShared(), m_token->m_count);
             wait = true;
         }
         else

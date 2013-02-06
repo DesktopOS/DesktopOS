@@ -16,9 +16,6 @@
 #include <sync.h>
 #include <vector>
 
-#define MAKE_PROCESS_RAII(x) std::shared_ptr<Process>(x, std::mem_fn(&Process::Close))
-#define MAKE_THREAD_RAII(x) std::shared_ptr<Thread>(x, std::mem_fn(&Thread::Close))
-
 namespace Kernel
 {
     class Process;
@@ -104,6 +101,13 @@ namespace Kernel
         void Load(const std::string& path);
         void InitializePageDirectory();
 
+        ///
+        /// \brief Construct a shared pointer to the object.
+        ///
+        /// \return RAII object representing the object.
+        ///
+        ProcessRAII MakeShared();
+
         std::vector<std::string> m_args;
         Counters m_counters;
         static Process* m_currentProcess;
@@ -142,6 +146,13 @@ namespace Kernel
             Terminated,
             Waiting
         };
+
+        ///
+        /// \brief Construct a shared pointer to the object.
+        ///
+        /// \return RAII object representing the object.
+        ///
+        ThreadRAII MakeShared();
 
         static ThreadRAII Create(ThreadFunction address, int flags = 0);
         int GetAbsolutePriority();

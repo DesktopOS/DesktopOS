@@ -80,7 +80,7 @@ ObjectRAII ObjectManager::OpenFromValidationToken(ValidationToken token)
 {
     ObjectContainer* container = reinterpret_cast<ObjectContainer*>(token);
     container->m_object->Reference();
-    return MAKE_OBJECT_RAII(container->m_object);
+    return container->m_object->MakeShared();
 }
 
 ///

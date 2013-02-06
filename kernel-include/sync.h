@@ -8,11 +8,6 @@
 #pragma once
 #include <object.h>
 
-#define MAKE_EVENT_RAII(x) std::shared_ptr<Event>(x, std::mem_fn(&Event::Close))
-#define MAKE_MUTEX_RAII(x) std::shared_ptr<Mutex>(x, std::mem_fn(&Mutex::Close))
-#define MAKE_SEMAPHORE_RAII(x) std::shared_ptr<Semaphore>(x, std::mem_fn(&Semaphore::Close))
-#define MAKE_TIMER_RAII(x) std::shared_ptr<Timer>(x, std::mem_fn(&Timer::Close))
-
 namespace Kernel
 {
     class Event;
@@ -33,6 +28,14 @@ namespace Kernel
         bool GetStatus();
         void Pulse();
         void SetStatus(bool signalled);
+
+    private:
+        ///
+        /// \brief Construct a shared pointer to the object.
+        ///
+        /// \return RAII object representing the object.
+        ///
+        EventRAII MakeShared();
     };
 
     class Mutex : public Object
@@ -49,6 +52,13 @@ namespace Kernel
         void Wait();
 
     private:
+        ///
+        /// \brief Construct a shared pointer to the object.
+        ///
+        /// \return RAII object representing the object.
+        ///
+        MutexRAII MakeShared();
+
         void SetOwner(ThreadRAII thread, int count = 1);
         bool TryWait();
 
@@ -68,6 +78,13 @@ namespace Kernel
         void Wait();
 
     private:
+        ///
+        /// \brief Construct a shared pointer to the object.
+        ///
+        /// \return RAII object representing the object.
+        ///
+        SemaphoreRAII MakeShared();
+
         bool TryWait();
     };
 
@@ -86,6 +103,13 @@ namespace Kernel
         bool DecrementTime(long long time);
 
     private:
+        ///
+        /// \brief Construct a shared pointer to the object.
+        ///
+        /// \return RAII object representing the object.
+        ///
+        TimerRAII MakeShared();
+
         long long m_initialTime;
         long long m_remainingTime;
     };

@@ -67,7 +67,7 @@ TimerRAII Timer::Create(const std::string& path,
 			throw InvalidParameterException();
 		}
 
-        return MAKE_TIMER_RAII(new Timer(time, flags));
+        return (new Timer(time, flags))->MakeShared();
 	}
 
     {
@@ -109,7 +109,7 @@ TimerRAII Timer::Create(const std::string& path,
             {
                 Timer* newTimer = new Timer(time, flags);
                 ObjectManager::Add(path, newTimer, token);
-                return MAKE_TIMER_RAII(newTimer);
+                return newTimer->MakeShared();
             }
         }
     }
@@ -128,11 +128,17 @@ bool Timer::DecrementTime(long long time)
 
     if (m_remainingTime < 0)
     {
-        Scheduler::WakeThreads(MAKE_OBJECT_RAII(this));
+        Scheduler::WakeThreads(MakeShared());
         return true;
     }
     else
     {
         return false;
     }
+}
+
+TimerRAII Timer::MakeShared()
+{
+    Reference();
+    return std::shared_ptr<Timer>(this, std::mem_fn(&Timer::Close));
 }

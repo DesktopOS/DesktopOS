@@ -11,8 +11,6 @@
 #include <kernel.h>
 #include <map>
 
-#define MAKE_OBJECT_RAII(x) std::shared_ptr<Object>(x, std::mem_fn(&Object::Close))
-
 namespace Kernel
 {
     class Object;
@@ -22,6 +20,8 @@ namespace Kernel
 
     class Object : private Uncopyable
     {
+        friend class ObjectManager;
+        
     public:
         enum class QueryType
         {
@@ -67,6 +67,13 @@ namespace Kernel
             Directory = 2,
             Temporary = 4
         };
+
+        ///
+        /// \brief Construct a shared pointer to the object.
+        ///
+        /// \return RAII object representing the object.
+        ///
+        ObjectRAII MakeShared();
 
         int m_flags;
         std::string m_name;

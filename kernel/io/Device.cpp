@@ -14,7 +14,7 @@ Device::Device(Driver* driver, int flags)
     : Object(flags), m_context(nullptr), m_driver(driver)
 {
     driver->Reference();
-    m_stack.push_front(MAKE_DEVICE_RAII(this));
+    m_stack.push_front(MakeShared());
     
     // If the driver provides an AddDevice routine, call it.
     if (driver->m_addDevice)
@@ -85,8 +85,14 @@ DeviceRAII Device::Create(const std::string& path, Driver* driver, int flags)
     {
         Device* newDevice = new Device(driver, flags);
         ObjectManager::Add(path, newDevice, token);
-        return MAKE_DEVICE_RAII(newDevice);
+        return newDevice->MakeShared();
     }
+}
+
+DeviceRAII Device::MakeShared()
+{
+    Reference();
+    return std::shared_ptr<Device>(this, std::mem_fn(&Device::Close));
 }
 
 long long Device::Query(void* object, QueryType type, void* buffer, long long length, long long start)

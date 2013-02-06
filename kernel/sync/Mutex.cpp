@@ -54,7 +54,7 @@ MutexRAII Mutex::Create(const std::string& path,
 			throw InvalidParameterException();
 		}
 
-        return MAKE_MUTEX_RAII(new Mutex(flags));
+        return (new Mutex(flags))->MakeShared();
 	}
 
     {
@@ -96,10 +96,16 @@ MutexRAII Mutex::Create(const std::string& path,
             {
                 Mutex* newMutex = new Mutex(flags);
                 ObjectManager::Add(path, newMutex, token);
-                return MAKE_MUTEX_RAII(newMutex);
+                return newMutex->MakeShared();
             }
         }
     }
+}
+
+MutexRAII Mutex::MakeShared()
+{
+    Reference();
+    return std::shared_ptr<Mutex>(this, std::mem_fn(&Mutex::Close));
 }
 
 ///
@@ -148,7 +154,7 @@ void Mutex::Release()
     if (wake)
     {
         Reference();
-        Scheduler::WakeThreads(MAKE_OBJECT_RAII(this), 1);
+        Scheduler::WakeThreads(MakeShared(), 1);
     }
 }
 

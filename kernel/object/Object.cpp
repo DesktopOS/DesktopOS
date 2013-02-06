@@ -18,7 +18,7 @@ using namespace Kernel;
 /// \param flags    : Object initialization flags.
 ///
 Object::Object(int flags)
-    : m_blockCount(0), m_flags(0), m_queryHandler(nullptr), m_refCount(1)
+    : m_blockCount(0), m_flags(0), m_queryHandler(nullptr), m_refCount(0)
 {
     if (flags & CreateObjectFlags::NotPersistent)
     {
@@ -96,7 +96,7 @@ ObjectRAII Object::Create(const std::string& path, int flags, CreateObjectMode c
 			throw InvalidParameterException();
 		}
 
-        return MAKE_OBJECT_RAII(new Object(flags));
+        return (new Object(flags))->MakeShared();
 	}
 
     {
@@ -129,7 +129,7 @@ ObjectRAII Object::Create(const std::string& path, int flags, CreateObjectMode c
             {
                 Object* newObject = new Object(flags);
                 ObjectManager::Add(path, newObject, token);
-                return MAKE_OBJECT_RAII(newObject);
+                return newObject->MakeShared();
             }
         }
     }
@@ -216,6 +216,12 @@ bool Object::IsDirectory()
     return (m_flags & Flags::Directory);
 }
 
+ObjectRAII Object::MakeShared()
+{
+    Reference();
+    return std::shared_ptr<Object>(this, std::mem_fn(&Object::Close));
+}
+
 ///
 /// \brief Reads data from an object.
 ///
@@ -271,8 +277,7 @@ void Object::Signal()
 {
     if (AtomicDecrement(m_blockCount) <= 0)
     {
-        Reference();
-        Scheduler::WakeThreads(MAKE_OBJECT_RAII(this));
+        Scheduler::WakeThreads(MakeShared());
     }
 }
 
@@ -294,7 +299,7 @@ void Object::Wait()
     if (m_blockCount > 0)
     {
         Reference();
-        ProcessManager::CurrentThread->StartWait(MAKE_OBJECT_RAII(this));
+        ProcessManager::CurrentThread->StartWait(MakeShared());
     }
 }
 

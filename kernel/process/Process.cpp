@@ -104,7 +104,7 @@ ProcessRAII Process::Create(const std::string& path,
         }
 
         ObjectManager::Add(fullPath, newProcess, token);
-        return MAKE_PROCESS_RAII(newProcess);
+        return newProcess->MakeShared();
     }
 }
 
@@ -190,6 +190,12 @@ void Process::Load(const std::string& path)
 {
     /// \todo Implement.
     throw NotImplementedException();
+}
+
+ProcessRAII Process::MakeShared()
+{
+    Reference();
+    return std::shared_ptr<Process>(this, std::mem_fn(&Process::Close));
 }
 
 ///

@@ -54,7 +54,7 @@ EventRAII Event::Create(const std::string& path, int flags, CreateObjectMode cre
 			throw InvalidParameterException();
 		}
 
-        return MAKE_EVENT_RAII(new Event(flags));
+        return (new Event(flags))->MakeShared();
 	}
 
     {
@@ -96,7 +96,7 @@ EventRAII Event::Create(const std::string& path, int flags, CreateObjectMode cre
             {
                 Event* newEvent = new Event(flags);
                 ObjectManager::Add(path, newEvent, token);
-                return MAKE_EVENT_RAII(newEvent);
+                return newEvent->MakeShared();
             }
         }
     }
@@ -112,13 +112,19 @@ bool Event::GetStatus()
     return m_blockCount <= 0;
 }
 
+EventRAII Event::MakeShared()
+{
+    Reference();
+    return std::shared_ptr<Event>(this, std::mem_fn(&Event::Close));
+}
+
 ///
 /// \brief Wake up to one waiting thread.
 ///
 void Event::Pulse()
 {
     Reference();
-    Scheduler::WakeThreads(MAKE_OBJECT_RAII(this), 1);
+    Scheduler::WakeThreads(MakeShared(), 1);
 }
 
 ///

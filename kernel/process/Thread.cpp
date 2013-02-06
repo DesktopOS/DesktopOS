@@ -108,7 +108,7 @@ ThreadRAII Thread::Create(ThreadFunction address, int flags)
         }
 
         ObjectManager::Add(path, newThread, token);
-        return MAKE_THREAD_RAII(newThread);
+        return newThread->MakeShared();
     }
 }
 
@@ -209,6 +209,12 @@ void Thread::KernelThreadStart()
 {
     ProcessManager::CurrentThread->m_threadFunction();
     ProcessManager::CurrentThread->Terminate();
+}
+
+ThreadRAII Thread::MakeShared()
+{
+    Reference();
+    return std::shared_ptr<Thread>(this, std::mem_fn(&Thread::Close));
 }
 
 ///

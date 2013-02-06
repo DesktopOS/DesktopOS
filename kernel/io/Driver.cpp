@@ -122,6 +122,12 @@ DriverRAII Driver::Create(const std::string& path, int flags, void* address)
         }
 
         ObjectManager::Add(fullPath, newDriver, token);
-        return MAKE_DRIVER_RAII(newDriver);
+        return newDriver->MakeShared();
     }
+}
+
+DriverRAII Driver::MakeShared()
+{
+    Reference();
+    return std::shared_ptr<Driver>(this, std::mem_fn(&Driver::Close));
 }

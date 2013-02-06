@@ -58,7 +58,7 @@ SemaphoreRAII Semaphore::Create(const std::string& path,
 			throw InvalidParameterException();
 		}
 
-        return MAKE_SEMAPHORE_RAII(new Semaphore(count, flags));
+        return (new Semaphore(count, flags))->MakeShared();
 	}
 
     {
@@ -100,10 +100,16 @@ SemaphoreRAII Semaphore::Create(const std::string& path,
             {
                 Semaphore* newSemaphore = new Semaphore(count, flags);
                 ObjectManager::Add(path, newSemaphore, token);
-                return MAKE_SEMAPHORE_RAII(newSemaphore);
+                return newSemaphore->MakeShared();
             }
         }
     }
+}
+
+SemaphoreRAII Semaphore::MakeShared()
+{
+    Reference();
+    return std::shared_ptr<Semaphore>(this, std::mem_fn(&Semaphore::Close));
 }
 
 ///
@@ -114,7 +120,7 @@ void Semaphore::Release()
     if (AtomicDecrement(m_blockCount) < 0)
     {
         Reference();
-        Scheduler::WakeThreads(MAKE_OBJECT_RAII(this), 1);
+        Scheduler::WakeThreads(MakeShared(), 1);
     }
 }
 

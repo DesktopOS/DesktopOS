@@ -11,9 +11,6 @@
 #include <object.h>
 #include <string>
 
-#define MAKE_DEVICE_RAII(x) std::shared_ptr<Device>(x, std::mem_fn(&Device::Close))
-#define MAKE_DRIVER_RAII(x) std::shared_ptr<Driver>(x, std::mem_fn(&Driver::Close))
-
 namespace Kernel
 {
     class Device;
@@ -106,6 +103,13 @@ namespace Kernel
         typedef long long (*ReadFunction)(IoRequest*, char*, long long, long long);
         typedef long long (*WriteFunction)(IoRequest*, const char*, long long, long long);
 
+        ///
+        /// \brief Construct a shared pointer to the object.
+        ///
+        /// \return RAII object representing the object.
+        ///
+        DriverRAII MakeShared();
+
         AddDeviceFunction m_addDevice;
         ControlFunction m_control;
         QueryFunction m_query;
@@ -197,6 +201,14 @@ namespace Kernel
         void* m_context;
         Driver* m_driver;
         std::list<DeviceRAII> m_stack;
+
+    private:
+        ///
+        /// \brief Construct a shared pointer to the object.
+        ///
+        /// \return RAII object representing the object.
+        ///
+        DeviceRAII MakeShared();
     };
 
     class Port
