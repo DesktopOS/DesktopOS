@@ -77,7 +77,6 @@ void Memory::ReservePhysical(void* physicalAddress, size_t size, unsigned align)
             }
         }
         
-        DbgPrintf("Addr %x, size %x, i %u, mask %x", start, size, i, mask);
         mask &= ~m_physicalPage[i];
         m_physicalPage[i] |= mask;
 

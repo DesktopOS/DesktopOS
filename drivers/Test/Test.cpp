@@ -54,8 +54,6 @@ void Test::HeapTest()
         delete[] c;
         delete d;
     }
-
-    DbgPrintf("DONE");
 }
 
 void Test::MutexTest()
@@ -72,7 +70,6 @@ void Test::MutexTest()
     }
 
     thread->Wait();
-    DbgPrintf("DONE");
 }
 
 void Test::MutexThread()

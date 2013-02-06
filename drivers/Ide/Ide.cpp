@@ -170,7 +170,6 @@ void Ide::AtapiRead(int drive, ReadRequest* request)
 ///
 void Ide::CheckBusy()
 {
-    DbgPrintf("CheckBusy head");
     m_busy->SetStatus(false);
     auto status = Port::Read8(m_port + 7);
 
@@ -178,7 +177,6 @@ void Ide::CheckBusy()
     {
         m_busy->Wait();
     }
-    DbgPrintf("CheckBusy tail");
 }
 
 ///
@@ -312,7 +310,6 @@ void Ide::IdeRead(int drive, ReadRequest* request)
     Port::Write8(m_port + 7, 0x20);
 
     m_busy->Wait();
-    DbgPrintf("IdeRead tail");
 }
 
 ///
@@ -320,7 +317,6 @@ void Ide::IdeRead(int drive, ReadRequest* request)
 ///
 void Ide::InterruptHandler()
 {
-    DbgPrintf("InterruptHandler head");
     switch (m_currentOperation)
     {
     case Operation::AtapiEject:
@@ -330,6 +326,7 @@ void Ide::InterruptHandler()
     case Operation::AtapiRead:
     case Operation::IdeRead:
         {
+            DbgPrintf("IdeRead interrupt m_numSectors = %u, buf = %x", m_numSectors, m_buffer);
             for (size_t i = 0; i < m_numSectors * 256; i++)
             {
                 m_buffer[i] = Port::Read16(m_port);
@@ -345,8 +342,9 @@ void Ide::InterruptHandler()
     }
 
     m_currentOperation = Operation::None;
+    DbgPrintf("Done1");
     m_busy->SetStatus(true);
-    DbgPrintf("InterruptHandler tail");
+    DbgPrintf("Done2");
 }
 
 ///
@@ -356,7 +354,6 @@ void Ide::InterruptHandler()
 ///
 void Ide::Packet(int drive)
 {
-    DbgPrintf("Packet head");
     Lock lock(m_lock);
     CheckBusy();
 
@@ -371,7 +368,6 @@ void Ide::Packet(int drive)
     Port::Write8(m_port + 7, 0xa0);
 
     while ((Port::Read8(m_port + 7) & 0x88) != 8);
-    DbgPrintf("Packet tail");
 }
 
 ///

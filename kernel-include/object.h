@@ -32,7 +32,13 @@ namespace Kernel
             Truncate
         };
 
+        ///
+        /// \brief Initialize the object.
+        ///
+        /// \param flags    : Object initialization flags.
+        ///
         Object(int flags);
+        
         virtual ~Object();
 
         void Close();

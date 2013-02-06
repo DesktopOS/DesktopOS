@@ -12,11 +12,7 @@
 #include <sync.h>
 using namespace Kernel;
 
-///
-/// \brief Initialize the object.
-///
-/// \param flags    : Object initialization flags.
-///
+
 Object::Object(int flags)
     : m_blockCount(0), m_flags(0), m_queryHandler(nullptr), m_refCount(0)
 {

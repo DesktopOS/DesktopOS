@@ -112,6 +112,8 @@ void Drivers::InitializeDriver(Driver* driver)
     DiskPartition::m_disk = disk.get();
     DiskPartition::m_bootSector = new char[512];
     disk->Read(DiskPartition::m_bootSector, 512, 0);
+    DbgPrintf("buffer %x", DiskPartition::m_bootSector);
+    Breakpoint();
 
     int n = 0;
     for (DiskPartition::m_bootSectorOffset = 0x1be;
@@ -120,6 +122,7 @@ void Drivers::InitializeDriver(Driver* driver)
     {
         if (DiskPartition::m_bootSector[DiskPartition::m_bootSectorOffset + 4])
         {
+            DbgPrintf("Creating partition %d", n);
             std::string name("/System/Devices/Hard Disk/Partition ");
             name.append(std::to_string(n));
             auto partition = Device::Create(name, driver);
