@@ -38,7 +38,7 @@ namespace Kernel
         /// \param flags    : Object initialization flags.
         ///
         Object(int flags);
-        
+
         virtual ~Object();
 
         void Close();
@@ -48,13 +48,65 @@ namespace Kernel
                                  CreateObjectMode createMode = CreateObjectMode::CreateOnly);
 
         void Delete();
+
+        ///
+        /// \brief Retrieve the value of the specified attribute.
+        ///
+        /// \param name : Name of attribute.
+        ///
+        /// \throw IncorrectTypeException   : The specified type is not a supported attribute type.
+        /// \throw NotFoundException        : The specified attribute was not found.
+        ///
+        /// \return Attribute value.
+        ///
+        template<typename T> T GetAttribute(const std::string& name)
+        {
+            if (typeid(T) == typeid(long long))
+            {
+                return (T)GetAttributeInt(name);
+            }
+            else
+            {
+                throw IncorrectTypeException();
+            }
+        }
+
         std::string GetName();
         virtual long long GetSize();
         ObjectType GetType();
         bool IsDirectory();
-        virtual long long Query(void* path, QueryType type, void* buffer, long long length, long long start);
+
+        ///
+        /// \brief Handle a redirected operation.
+        ///
+        /// This function should be overridden by any derived objects that can handle the query
+        /// interface.
+        ///
+        /// \param object   : Object on which to operate.
+        /// \param type     : Operation to perform.
+        /// \param buffer   : Operation-specific data.
+        /// \param length   : Number of bytes to read or write.
+        /// \param start    : Offset at which to begin reading or writing.
+        ///
+        /// \throw  NotImplementedException : Always thrown.
+        ///
+        virtual long long Query(void* object,
+                                QueryType type,
+                                void* buffer,
+                                long long length,
+                                long long start);
+
         virtual long long Read(char* buffer, long long length, long long start = 0);
         void Reference();
+
+        ///
+        /// \brief Set an attribute to the specified value.
+        ///
+        /// \param name     : Name of attribute.
+        /// \param value    : Value to store.
+        ///
+        void SetAttribute(const std::string& name, long long value);
+
         virtual void Wait();
         bool WaitTimeout(long long time);
         virtual long long Write(const char* buffer, long long length = -1, long long start = 0);
@@ -74,6 +126,8 @@ namespace Kernel
             Temporary = 4
         };
 
+        long long GetAttributeInt(const std::string& name);
+
         ///
         /// \brief Construct a shared pointer to the object.
         ///
@@ -82,6 +136,8 @@ namespace Kernel
         ObjectRAII MakeShared();
 
         int m_flags;
+        std::map<std::string, long long> m_intAttributes;
+        Lock::Token m_lock;
         std::string m_name;
         Object* m_queryHandler;
         int m_refCount;

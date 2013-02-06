@@ -139,7 +139,22 @@ ObjectRAII Object::Create(const std::string& path, int flags, CreateObjectMode c
 ///
 void Object::Delete()
 {
+    Lock lock(m_lock);
     m_flags |= Flags::DeletionInProgress;
+}
+
+long long Object::GetAttributeInt(const std::string& name)
+{
+    Lock lock(m_lock);
+
+    try
+    {
+        return m_intAttributes.at(name);
+    }
+    catch (std::out_of_range)
+    {
+        throw NotFoundException();
+    }
 }
 
 ///
@@ -218,6 +233,15 @@ ObjectRAII Object::MakeShared()
     return std::shared_ptr<Object>(this, std::mem_fn(&Object::Close));
 }
 
+long long Object::Query(void* path,
+                        QueryType type,
+                        void* buffer,
+                        long long length,
+                        long long start)
+{
+    throw NotImplementedException();
+}
+
 ///
 /// \brief Reads data from an object.
 ///
@@ -240,22 +264,10 @@ long long Object::Read(char* buffer, long long length, long long start)
     }
 }
 
-///
-/// \brief Handle a redirected operation.
-///
-/// This function should be overridden by any derived objects that can handle
-/// the query interface.
-///
-/// \return -1 to represent an object that does not support the query
-///     interface.
-///
-long long Object::Query(void* path,
-                        QueryType type,
-                        void* buffer,
-                        long long length,
-                        long long start)
+void Object::SetAttribute(const std::string& name, long long value)
 {
-    return -1;
+    Lock lock(m_lock);
+    m_intAttributes[name] = value;
 }
 
 ///

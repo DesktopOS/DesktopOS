@@ -43,11 +43,26 @@ void Drivers::InitializeDriver(Kernel::Driver* driver)
 
 Pci::Device::Device(unsigned char bus, unsigned char device, unsigned char function)
     : m_bus(bus), m_classCode(0), m_device(device), m_function(function), m_progIf(0),
-    m_retrievedClassSubclassProgRevision(false), m_revisionId(0), m_subclass(0)
+    m_revisionId(0), m_subclass(0)
 {
     auto data = ReadRegister(bus, device, function, 0);
     m_deviceId = data >> 16;
     m_vendorId = data;
+
+    if (IsValid())
+    {
+        data = ReadRegister(m_bus, m_device, m_function, 8);
+        m_revisionId = data;
+        m_progIf = data >> 8;
+        m_subclass = data >> 16;
+        m_classCode = data >> 24;
+
+        /*data = ReadRegister(m_bus, m_device, m_function, 0xc);
+        m_cacheLineSize = data;
+        m_progIf = data >> 8;
+        m_subclass = data >> 16;
+        m_classCode = data >> 24;*/
+    }
 }
 
 Pci::Class Pci::Device::GetClass()
@@ -57,7 +72,6 @@ Pci::Class Pci::Device::GetClass()
 
 unsigned char Pci::Device::GetClassCode()
 {
-    InitClassSubclassProgRevision();
     return m_classCode;
 }
 
@@ -68,19 +82,16 @@ unsigned short Pci::Device::GetDeviceId()
 
 unsigned char Pci::Device::GetProgIf()
 {
-    InitClassSubclassProgRevision();
     return m_progIf;
 }
 
 unsigned char Pci::Device::GetRevisionId()
 {
-    InitClassSubclassProgRevision();
     return m_revisionId;
 }
 
 unsigned char Pci::Device::GetSubclass()
 {
-    InitClassSubclassProgRevision();
     return m_subclass;
 }
 
@@ -128,21 +139,6 @@ unsigned short Pci::Device::GetVendorId()
 bool Pci::Device::IsValid()
 {
     return (m_deviceId != 0xffff) || (m_vendorId != 0xffff);
-}
-
-void Pci::Device::InitClassSubclassProgRevision()
-{
-    Lock lock(m_lock);
-
-    if (!m_retrievedClassSubclassProgRevision)
-    {
-        auto data = ReadRegister(m_bus, m_device, m_function, 8);
-        m_revisionId = data;
-        m_progIf = data >> 8;
-        m_subclass = data >> 16;
-        m_classCode = data >> 24;
-        m_retrievedClassSubclassProgRevision = true;
-    }
 }
 
 

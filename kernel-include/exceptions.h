@@ -39,7 +39,7 @@ namespace Kernel
     public:
         IncorrectTypeException() {}
         virtual ~IncorrectTypeException() throw();
-        const char* what() const throw() { return "The supplied type was incorrect"; }
+        const char* what() const throw() { return "The specified type is incorrect"; }
     };
 
     class InvalidFormatException : public std::exception

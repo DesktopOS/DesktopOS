@@ -65,6 +65,27 @@ namespace Drivers
             unsigned short GetDeviceId();
 
             ///
+            /// \brief Retrieve interrupt line.
+            ///
+            /// \return Interrupt line.
+            ///
+            unsigned char GetInterruptLine();
+
+            ///
+            /// \brief Retrieve interrupt pin.
+            ///
+            /// \return Interrupt pin.
+            ///
+            unsigned char GetInterruptPin();
+
+            ///
+            /// \brief Retrieve max latency.
+            ///
+            /// \return Max latency.
+            ///
+            unsigned char GetMaxLatency();
+
+            ///
             /// \brief Retrieve prog IF.
             ///
             /// \return Prog IF.
@@ -107,11 +128,6 @@ namespace Drivers
             bool IsValid();
 
         private:
-            ///
-            /// \brief Retrieve class, subclass, prog IF, and revision ID from PCI config space.
-            ///
-            void InitClassSubclassProgRevision();
-
             unsigned char m_bus;
             unsigned char m_classCode;
             unsigned char m_device;
@@ -119,7 +135,6 @@ namespace Drivers
             unsigned char m_function;
             Kernel::Lock::Token m_lock;
             unsigned char m_progIf;
-            bool m_retrievedClassSubclassProgRevision;
             unsigned char m_revisionId;
             unsigned char m_subclass;
             unsigned short m_vendorId;

@@ -13,6 +13,7 @@ namespace Drivers
     class Test
     {
     public:
+        void AttributeTest();
         void HeapTest();
         void MutexTest();
         static void MutexThread();

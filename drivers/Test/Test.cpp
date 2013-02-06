@@ -19,25 +19,49 @@ MutexRAII Test::m_mutex;
 //-------------------------------//
 
 
-///
-/// \brief Driver initialization routine.
-///
-/// Creates an initial console device.
-///
-/// \param driver   : Driver object.
-///
 void Drivers::InitializeDriver(Driver* driver)
 {
     DbgPrintf("Starting kernel-mode test suite");
 
     Test test;
+    test.AttributeTest();
     test.HeapTest();
     test.MutexTest();
 }
 
+void Test::AttributeTest()
+{
+    DbgPrintf("Attribute test...");
+    auto object = Object::Create();
+
+    try
+    {
+        object->GetAttribute<long long>("Not present");
+        DbgPrintf("FAILED: Not present attribute should throw");
+    }
+    catch (NotFoundException)
+    {
+    }
+
+    try
+    {
+        object->GetAttribute<void*>("Not present");
+        DbgPrintf("FAILED: Invalid type attribute should throw");
+    }
+    catch (IncorrectTypeException)
+    {
+    }
+
+    object->SetAttribute("Test", 1234);
+    if (object->GetAttribute<long long>("Test") != 1234)
+    {
+        DbgPrintf("FAILED: Attribute retrieval");
+    }
+}
+
 void Test::HeapTest()
 {
-    DbgPrintf("Heap test... ");
+    DbgPrintf("Heap test...");
 
     for (int i = 0; i < 20000; i++)
     {
