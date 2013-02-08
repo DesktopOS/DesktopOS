@@ -47,7 +47,7 @@ Acpi::Acpi(DeviceRAII device)
 ///
 /// \return nullptr.
 ///
-void* Acpi::Control(IoRequest* request, unsigned operation, long long value, void* buffer)
+void* Acpi::Control(IoRequest& request, unsigned operation, long long value, void* buffer)
 {
     auto control = static_cast<PowerControl>(operation);
     switch (control)

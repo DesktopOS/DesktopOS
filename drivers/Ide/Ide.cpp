@@ -197,7 +197,7 @@ void Ide::CheckBusy()
 ///
 /// \return nullptr.
 ///
-void* Ide::Control(IoRequest* request, unsigned operation, long long value, void* buffer)
+void* Ide::Control(IoRequest& request, unsigned operation, long long value, void* buffer)
 {
     switch (operation)
     {

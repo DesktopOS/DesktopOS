@@ -90,18 +90,18 @@ namespace Kernel
     private:
         typedef void (*_InitFunction)();
         typedef void* (*AddDeviceFunction)(DeviceRAII);
-        typedef void* (*ControlFunction)(IoRequest*, unsigned, long long, void*);
+        typedef void* (*ControlFunction)(IoRequest&, unsigned, long long, void*);
         typedef void (*InitializeDriverFunction)(DriverRAII);
 
-        typedef long long (*QueryFunction)(IoRequest*,
+        typedef long long (*QueryFunction)(IoRequest&,
                                            void*,
                                            QueryType,
                                            void*,
                                            long long,
                                            long long);
 
-        typedef long long (*ReadFunction)(IoRequest*, char*, long long, long long);
-        typedef long long (*WriteFunction)(IoRequest*, const char*, long long, long long);
+        typedef long long (*ReadFunction)(IoRequest&, char*, long long, long long);
+        typedef long long (*WriteFunction)(IoRequest&, const char*, long long, long long);
 
         ///
         /// \brief Construct a shared pointer to the object.

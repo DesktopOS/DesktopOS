@@ -51,7 +51,7 @@ namespace Drivers
 
         Ide(Kernel::DeviceRAII device);
 
-        void* Control(Kernel::IoRequest* request,
+        void* Control(Kernel::IoRequest& request,
                       unsigned operation,
                       long long value,
                       void* buffer);

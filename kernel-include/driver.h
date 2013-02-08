@@ -14,36 +14,36 @@
                                 { \
                                     return reinterpret_cast<void*>(new DriverDefaultClass(device)); \
                                 }
-#define DriverDefaultControl    void* Drivers::Control(Kernel::IoRequest* request, unsigned operation, long long value, void* buffer) \
+#define DriverDefaultControl    void* Drivers::Control(Kernel::IoRequest& request, unsigned operation, long long value, void* buffer) \
                                 { \
-                                    return reinterpret_cast<DriverDefaultClass*>(request->Context)->Control(request, operation, value, buffer); \
+                                    return reinterpret_cast<DriverDefaultClass*>(request.Context)->Control(request, operation, value, buffer); \
                                 }
-#define DriverDefaultRead       long long Drivers::Read(Kernel::IoRequest* request, char* buffer, long long length, long long start) \
+#define DriverDefaultRead       long long Drivers::Read(Kernel::IoRequest& request, char* buffer, long long length, long long start) \
                                 { \
-                                    return reinterpret_cast<DriverDefaultClass*>(request->Context)->Read(request, buffer, length, start); \
+                                    return reinterpret_cast<DriverDefaultClass*>(request.Context)->Read(request, buffer, length, start); \
                                 }
-#define DriverDefaultWrite      long long Drivers::Write(Kernel::IoRequest* request, const char* buffer, long long length, long long start) \
+#define DriverDefaultWrite      long long Drivers::Write(Kernel::IoRequest& request, const char* buffer, long long length, long long start) \
                                 { \
-                                    return reinterpret_cast<DriverDefaultClass*>(request->Context)->Write(request, buffer, length, start); \
+                                    return reinterpret_cast<DriverDefaultClass*>(request.Context)->Write(request, buffer, length, start); \
                                 }
 
 namespace Drivers
 {
     DriverExport void* AddDevice(Kernel::DeviceRAII device);
 
-    DriverExport void* Control(Kernel::IoRequest* request,
+    DriverExport void* Control(Kernel::IoRequest& request,
                                unsigned operation,
                                long long value,
                                void* buffer);
 
     DriverExport void InitializeDriver(Kernel::DriverRAII driver);
 
-    DriverExport long long Read(Kernel::IoRequest* request,
+    DriverExport long long Read(Kernel::IoRequest& request,
                                 char* buffer,
                                 long long length,
                                 long long start);
 
-    DriverExport long long Write(Kernel::IoRequest* request,
+    DriverExport long long Write(Kernel::IoRequest& request,
                                  const char* buffer,
                                  long long length,
                                  long long start);

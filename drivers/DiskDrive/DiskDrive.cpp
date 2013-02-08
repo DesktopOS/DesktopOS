@@ -39,7 +39,7 @@ DiskDrive::DiskDrive(DeviceRAII device)
 ///
 /// \return Number of bytes read.
 ///
-long long DiskDrive::Read(IoRequest* request, char* buffer, long long length, long long start)
+long long DiskDrive::Read(IoRequest& request, char* buffer, long long length, long long start)
 {
     Ide::ReadRequest readRequest;
     readRequest.Buffer = buffer;
@@ -47,10 +47,10 @@ long long DiskDrive::Read(IoRequest* request, char* buffer, long long length, lo
     readRequest.NumSectors = length / 512;
     readRequest.StartSector = start / 512;
 
-    request->ControlNext(static_cast<unsigned>(Ide::Operation::IdeRead),
-                         0,
-                         &readRequest,
-                         IoRequest::Flags::Required);
+    request.ControlNext(static_cast<unsigned>(Ide::Operation::IdeRead),
+                        0,
+                        &readRequest,
+                        IoRequest::Flags::Required);
     
     return length / 512 * 512;
 }

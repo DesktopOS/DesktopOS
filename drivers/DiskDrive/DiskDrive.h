@@ -14,7 +14,7 @@ namespace Drivers
     public:
         DiskDrive(Kernel::DeviceRAII device);
 
-        long long Read(Kernel::IoRequest* request,
+        long long Read(Kernel::IoRequest& request,
                        char* buffer,
                        long long length,
                        long long start);

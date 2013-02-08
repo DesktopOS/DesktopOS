@@ -64,7 +64,7 @@ void* Device::Control(unsigned operation, long long value, void* buffer)
         {
             ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
-            return current->m_driver->m_control(&ioreq, operation, value, buffer);
+            return current->m_driver->m_control(ioreq, operation, value, buffer);
         }
 
         ++ioreq.DeviceIterator;
@@ -123,7 +123,7 @@ long long Device::Query(void* object, QueryType type, void* buffer, long long le
         {
             ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
-            return current->m_driver->m_query(&ioreq, object, type, buffer, length, start);
+            return current->m_driver->m_query(ioreq, object, type, buffer, length, start);
         }
 
         ++ioreq.DeviceIterator;
@@ -159,7 +159,7 @@ long long Device::Read(char* buffer, long long length, long long start)
         {
             ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
-            return current->m_driver->m_read(&ioreq, buffer, length, start);
+            return current->m_driver->m_read(ioreq, buffer, length, start);
         }
 
         ++ioreq.DeviceIterator;
@@ -195,7 +195,7 @@ long long Device::Write(const char* buffer, long long length, long long start)
         {
             ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
-            return current->m_driver->m_write(&ioreq, buffer, length, start);
+            return current->m_driver->m_write(ioreq, buffer, length, start);
         }
 
         ++ioreq.DeviceIterator;

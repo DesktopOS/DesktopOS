@@ -20,7 +20,7 @@ void* IoRequest::ControlNext(unsigned operation, long long value, void* buffer, 
         {
             CurrentDevice = current;
             Context = current->m_context;
-            return current->m_driver->m_control(this, operation, value, buffer);
+            return current->m_driver->m_control(*this, operation, value, buffer);
         }
     }
 

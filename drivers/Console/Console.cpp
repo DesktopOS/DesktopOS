@@ -78,7 +78,7 @@ void Console::ClearScreen()
 ///
 /// \return nullptr.
 ///     
-void* Console::Control(IoRequest* request, unsigned operation, long long value, void* buffer)
+void* Console::Control(IoRequest& request, unsigned operation, long long value, void* buffer)
 {
     switch (operation)
     {
@@ -145,7 +145,7 @@ void Drivers::InitializeDriver(DriverRAII driver)
 ///
 /// \return Number of bytes read.
 ///
-long long Console::Read(IoRequest* request, char* buffer, long long length, long long start)
+long long Console::Read(IoRequest& request, char* buffer, long long length, long long start)
 {
     if (start >= 2000)
     {
@@ -225,7 +225,7 @@ void Console::SetCursorPosition(unsigned short x, unsigned short y)
 ///
 /// \return Number of bytes written.
 /// 
-long long Console::Write(IoRequest* request, const char* buffer, long long length, long long start)
+long long Console::Write(IoRequest& request, const char* buffer, long long length, long long start)
 {
     if (length < -1)
     {

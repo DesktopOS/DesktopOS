@@ -16,12 +16,12 @@ namespace Drivers
     public:
         DiskPartition(Kernel::DeviceRAII device);
 
-        long long Read(Kernel::IoRequest* request,
+        long long Read(Kernel::IoRequest& request,
                        char* buffer,
                        long long length,
                        long long start);
 
-        long long Write(Kernel::IoRequest* request,
+        long long Write(Kernel::IoRequest& request,
                         const char* buffer,
                         long long length,
                         long long start);
@@ -29,7 +29,7 @@ namespace Drivers
     private:
         static char* m_bootSector;
         static int m_bootSectorOffset;
-        static Kernel::Device* m_disk;
+        static Kernel::DeviceRAII m_disk;
         long long m_size;
         long long m_start;
     };

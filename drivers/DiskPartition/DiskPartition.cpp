@@ -13,7 +13,7 @@ using namespace Kernel;
 
 char* DiskPartition::m_bootSector = nullptr;
 int DiskPartition::m_bootSectorOffset = 0;
-Device* DiskPartition::m_disk;
+DeviceRAII DiskPartition::m_disk;
 
 //--- Built-in driver support ---//
 #define DriverDefaultClass DiskPartition
@@ -55,7 +55,7 @@ DiskPartition::DiskPartition(DeviceRAII device)
 ///
 /// \return Number of bytes read.
 ///
-long long DiskPartition::Read(IoRequest* request, char* buffer, long long length, long long start)
+long long DiskPartition::Read(IoRequest& request, char* buffer, long long length, long long start)
 {
     if (length > (m_size - start))
     {
@@ -77,7 +77,7 @@ long long DiskPartition::Read(IoRequest* request, char* buffer, long long length
 ///
 /// \return Number of bytes read.
 ///
-long long DiskPartition::Write(IoRequest* request, const char* buffer, long long length, long long start)
+long long DiskPartition::Write(IoRequest& request, const char* buffer, long long length, long long start)
 {
     if (length > (m_size - start))
     {
@@ -109,7 +109,7 @@ void Drivers::InitializeDriver(DriverRAII driver)
         }
     }
 
-    DiskPartition::m_disk = disk.get();
+    DiskPartition::m_disk = disk;
     DiskPartition::m_bootSector = new char[512];
     disk->Read(DiskPartition::m_bootSector, 512, 0);
     DbgPrintf("buffer %x", DiskPartition::m_bootSector);

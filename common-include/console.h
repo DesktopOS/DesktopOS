@@ -51,17 +51,17 @@ namespace Drivers
 
         Console(Kernel::DeviceRAII device);
 
-        void* Control(Kernel::IoRequest* request,
+        void* Control(Kernel::IoRequest& request,
                       unsigned operation,
                       long long value,
                       void* buffer);
 
-        long long Read(Kernel::IoRequest* request,
+        long long Read(Kernel::IoRequest& request,
                        char* buffer,
                        long long length,
                        long long start);
 
-        long long Write(Kernel::IoRequest* request,
+        long long Write(Kernel::IoRequest& request,
                         const char* buffer,
                         long long length,
                         long long start);
