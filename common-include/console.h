@@ -49,7 +49,7 @@ namespace Drivers
             int y;
         };
 
-        Console(Kernel::Device* device);
+        Console(Kernel::DeviceRAII device);
 
         void* Control(Kernel::IoRequest* request,
                       unsigned operation,

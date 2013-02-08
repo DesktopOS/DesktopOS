@@ -89,7 +89,7 @@ namespace Kernel
 
     private:
         typedef void (*_InitFunction)();
-        typedef void* (*AddDeviceFunction)(Device*);
+        typedef void* (*AddDeviceFunction)(DeviceRAII);
         typedef void* (*ControlFunction)(IoRequest*, unsigned, long long, void*);
         typedef void (*InitializeDriverFunction)(DriverRAII);
 

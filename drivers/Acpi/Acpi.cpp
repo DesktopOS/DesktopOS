@@ -28,7 +28,7 @@ DriverDefaultControl;
 ///
 /// \param device   : Device object.
 ///
-Acpi::Acpi(Device* device)
+Acpi::Acpi(DeviceRAII device)
 {
 }
 

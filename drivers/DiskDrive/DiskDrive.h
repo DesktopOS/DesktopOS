@@ -12,7 +12,7 @@ namespace Drivers
     class DiskDrive
     {
     public:
-        DiskDrive(Kernel::Device* device);
+        DiskDrive(Kernel::DeviceRAII device);
 
         long long Read(Kernel::IoRequest* request,
                        char* buffer,

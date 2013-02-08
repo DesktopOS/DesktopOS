@@ -49,7 +49,7 @@ namespace Drivers
             unsigned StartSector;
         };
 
-        Ide(Kernel::Device* device);
+        Ide(Kernel::DeviceRAII device);
 
         void* Control(Kernel::IoRequest* request,
                       unsigned operation,

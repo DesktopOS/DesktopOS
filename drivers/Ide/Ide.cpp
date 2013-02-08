@@ -46,7 +46,7 @@ void Drivers::InitializeDriver(DriverRAII driver)
 ///
 /// \throw NotImplementedException  : Too many controllers were constructed.
 ///
-Ide::Ide(Device* device)
+Ide::Ide(DeviceRAII device)
     : m_buffer(nullptr), m_currentOperation(Operation::None), m_numSectors(0)
 {
     if (m_numControllers == 0)

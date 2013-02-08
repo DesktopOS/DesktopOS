@@ -10,7 +10,7 @@
 
 #define DriverExport            __attribute__((visibility("default"))) extern "C"
 
-#define DriverDefaultAddDevice  void* Drivers::AddDevice(Kernel::Device* device) \
+#define DriverDefaultAddDevice  void* Drivers::AddDevice(Kernel::DeviceRAII device) \
                                 { \
                                     return reinterpret_cast<void*>(new DriverDefaultClass(device)); \
                                 }
@@ -29,7 +29,7 @@
 
 namespace Drivers
 {
-    DriverExport void* AddDevice(Kernel::Device* device);
+    DriverExport void* AddDevice(Kernel::DeviceRAII device);
 
     DriverExport void* Control(Kernel::IoRequest* request,
                                unsigned operation,

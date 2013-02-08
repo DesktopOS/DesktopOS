@@ -12,7 +12,7 @@ namespace Drivers
     class Acpi
     {
     public:
-        Acpi(Kernel::Device* device);
+        Acpi(Kernel::DeviceRAII device);
 
         void* Control(Kernel::IoRequest* request,
                       unsigned operation,

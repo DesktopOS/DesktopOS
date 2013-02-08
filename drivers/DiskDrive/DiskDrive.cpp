@@ -25,7 +25,7 @@ DriverDefaultRead;
 ///
 /// \param device   : Device object.
 ///
-DiskDrive::DiskDrive(Device* device)
+DiskDrive::DiskDrive(DeviceRAII device)
 {
 }
 

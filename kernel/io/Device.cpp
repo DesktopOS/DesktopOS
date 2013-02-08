@@ -30,7 +30,7 @@ Device::Device(DriverRAII driver, int flags, const PnPData* pnpData)
     // If the driver provides an AddDevice routine, call it.
     if (driver->m_addDevice)
     {
-        m_context = driver->m_addDevice(this);
+        m_context = driver->m_addDevice(MakeShared());
     }
 }
 

@@ -28,7 +28,7 @@ DriverDefaultWrite;
 ///
 /// \param device   : Device object.
 ///
-DiskPartition::DiskPartition(Device* device)
+DiskPartition::DiskPartition(DeviceRAII device)
 {
     unsigned s4 = m_bootSector[m_bootSectorOffset + 0xf];
     unsigned s3 = m_bootSector[m_bootSectorOffset + 0xe];

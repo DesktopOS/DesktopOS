@@ -14,7 +14,7 @@ namespace Drivers
         friend void Drivers::InitializeDriver(Kernel::DriverRAII driver);
 
     public:
-        DiskPartition(Kernel::Device* device);
+        DiskPartition(Kernel::DeviceRAII device);
 
         long long Read(Kernel::IoRequest* request,
                        char* buffer,

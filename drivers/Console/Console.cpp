@@ -29,7 +29,7 @@ DriverDefaultWrite;
 ///
 /// Initializes the console and clears the screen.
 ///
-Console::Console(Device* device)
+Console::Console(DeviceRAII device)
     : m_defaultBackColor(static_cast<Color>(static_cast<unsigned>(Color::Black) << 4)),
     m_defaultColor(Color::White), m_frameBuffer(reinterpret_cast<unsigned short*>(0xc00b8000)),
     m_handleControl(true), m_x(0), m_y(0)
