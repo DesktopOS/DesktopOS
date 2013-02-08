@@ -7,6 +7,7 @@
 **********************************************************/
 #pragma once
 #include <kernel.h>
+#include <io.h>
 
 namespace Drivers
 {
@@ -85,6 +86,8 @@ namespace Drivers
             ///
             unsigned char GetMaxLatency();
 
+            const Kernel::Device::PnPData& GetPnPData();
+
             ///
             /// \brief Retrieve prog IF.
             ///
@@ -128,16 +131,8 @@ namespace Drivers
             bool IsValid();
 
         private:
-            unsigned char m_bus;
-            unsigned char m_classCode;
-            unsigned char m_device;
-            unsigned short m_deviceId;
-            unsigned char m_function;
             Kernel::Lock::Token m_lock;
-            unsigned char m_progIf;
-            unsigned char m_revisionId;
-            unsigned char m_subclass;
-            unsigned short m_vendorId;
+            Kernel::Device::PnPData m_pnpData;
         };
 
         ///

@@ -36,7 +36,7 @@ namespace Drivers
                                long long value,
                                void* buffer);
 
-    DriverExport void InitializeDriver(Kernel::Driver* driver);
+    DriverExport void InitializeDriver(Kernel::DriverRAII driver);
 
     DriverExport long long Read(Kernel::IoRequest* request,
                                 char* buffer,

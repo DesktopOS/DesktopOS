@@ -11,7 +11,7 @@ namespace Drivers
 {
     class DiskPartition
     {
-        friend void Drivers::InitializeDriver(Kernel::Driver* driver);
+        friend void Drivers::InitializeDriver(Kernel::DriverRAII driver);
 
     public:
         DiskPartition(Kernel::Device* device);

@@ -98,7 +98,7 @@ Driver::Driver(const std::string& path, int flags, void* address)
     // perform initialization tasks.
     //
     _initFunction();
-    initializeDriverFunction(this);
+    initializeDriverFunction(MakeShared());
 }
 
 DriverRAII Driver::Create(const std::string& path, int flags, void* address)

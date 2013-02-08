@@ -91,7 +91,7 @@ namespace Kernel
         typedef void (*_InitFunction)();
         typedef void* (*AddDeviceFunction)(Device*);
         typedef void* (*ControlFunction)(IoRequest*, unsigned, long long, void*);
-        typedef void (*InitializeDriverFunction)(Driver*);
+        typedef void (*InitializeDriverFunction)(DriverRAII);
 
         typedef long long (*QueryFunction)(IoRequest*,
                                            void*,
@@ -120,6 +120,21 @@ namespace Kernel
     class Device : public Object
     {
     public:
+        struct PnPData
+        {
+            PnPData();
+
+            unsigned char Bus;
+            unsigned char ClassCode;
+            unsigned char Device;
+            unsigned short DeviceId;
+            unsigned char Function;
+            unsigned char ProgIf;
+            unsigned char RevisionId;
+            unsigned char Subclass;
+            unsigned short VendorId;
+        };
+
         enum class Position
         {
             Bottom,
@@ -133,8 +148,9 @@ namespace Kernel
         ///
         /// \param driver   : Driver used by the device.
         /// \param flags    : Object initialization flags.
+        /// \param pnpData  : Plug-n-play data about the device.
         ///
-        Device(Driver* driver, int flags);
+        Device(DriverRAII driver, int flags, const PnPData* pnpData);
 
         ///
         /// \brief Attach a device to the device stack.
@@ -165,6 +181,7 @@ namespace Kernel
         /// \param path     : Path for new device object.
         /// \param driver   : Driver to use for the device.
         /// \param flags    : Object initialization flags.
+        /// \param pnpData  : Plug-n-play data about the device.
         ///
         /// \throw AlreadyExistsException       : An object with the same name already exists.
         /// \throw InvalidParameterException    : The path is empty or the driver was not specified.
@@ -173,7 +190,10 @@ namespace Kernel
         ///
         /// \return RAII object representing the device.
         ///
-        static DeviceRAII Create(const std::string& path, Driver* driver, int flags = 0);
+        static DeviceRAII Create(const std::string& path,
+                                 DriverRAII driver,
+                                 int flags = 0,
+                                 const PnPData* pnpData = nullptr);
 
         ///
         /// \brief Send a query request.
@@ -199,7 +219,7 @@ namespace Kernel
         long long Write(const char* buffer, long long length = -1, long long start = 0);
 
         void* m_context;
-        Driver* m_driver;
+        DriverRAII m_driver;
         std::list<DeviceRAII> m_stack;
 
     private:

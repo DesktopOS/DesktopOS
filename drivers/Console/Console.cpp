@@ -128,7 +128,7 @@ void Console::HandleControlCharacters(bool handle)
 ///
 /// \param driver   : Driver object.
 ///
-void Drivers::InitializeDriver(Driver* driver)
+void Drivers::InitializeDriver(DriverRAII driver)
 {
     Device::Create("/System/Devices/Console", driver);
 }

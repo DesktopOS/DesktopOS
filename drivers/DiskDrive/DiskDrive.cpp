@@ -64,7 +64,7 @@ long long DiskDrive::Read(IoRequest* request, char* buffer, long long length, lo
 ///
 /// \throw NotFoundException    : The Primary IDE device was not found.
 ///
-void Drivers::InitializeDriver(Driver* driver)
+void Drivers::InitializeDriver(DriverRAII driver)
 {
     auto ide = Open<Device>("/System/Devices/Primary IDE");
     if (!ide)

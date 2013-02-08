@@ -79,7 +79,6 @@ void ObjectManager::Initialize()
 ObjectRAII ObjectManager::OpenFromValidationToken(ValidationToken token)
 {
     ObjectContainer* container = reinterpret_cast<ObjectContainer*>(token);
-    container->m_object->Reference();
     return container->m_object->MakeShared();
 }
 

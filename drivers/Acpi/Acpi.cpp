@@ -99,7 +99,7 @@ DisplayObject (
 ///
 /// \param driver   : Driver object.
 ///
-void Drivers::InitializeDriver(Driver* driver)
+void Drivers::InitializeDriver(DriverRAII driver)
 {
     DbgPrintf("Initializing ACPI subsystem");
     THROW_ON_FAILURE(AcpiInitializeSubsystem());

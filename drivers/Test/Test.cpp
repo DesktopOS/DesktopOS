@@ -19,7 +19,7 @@ MutexRAII Test::m_mutex;
 //-------------------------------//
 
 
-void Drivers::InitializeDriver(Driver* driver)
+void Drivers::InitializeDriver(DriverRAII driver)
 {
     DbgPrintf("Starting kernel-mode test suite");
 

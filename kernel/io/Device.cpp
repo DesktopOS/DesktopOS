@@ -10,11 +10,22 @@
 using namespace Kernel;
 
 
-Device::Device(Driver* driver, int flags)
+Device::Device(DriverRAII driver, int flags, const PnPData* pnpData)
     : Object(flags), m_context(nullptr), m_driver(driver)
 {
-    driver->Reference();
     m_stack.push_front(MakeShared());
+
+    if (pnpData)
+    {
+        SetAttribute("Bus", pnpData->Bus);
+        SetAttribute("Class", pnpData->ClassCode);
+        SetAttribute("Device", pnpData->Device);
+        SetAttribute("DeviceId", pnpData->DeviceId);
+        SetAttribute("Function", pnpData->Function);
+        SetAttribute("ProgIf", pnpData->ProgIf);
+        SetAttribute("RevisionId", pnpData->RevisionId);
+        SetAttribute("Subclass", pnpData->Subclass);
+    }
     
     // If the driver provides an AddDevice routine, call it.
     if (driver->m_addDevice)
@@ -62,7 +73,10 @@ void* Device::Control(unsigned operation, long long value, void* buffer)
     throw NotImplementedException();
 }
 
-DeviceRAII Device::Create(const std::string& path, Driver* driver, int flags)
+DeviceRAII Device::Create(const std::string& path,
+                          DriverRAII driver,
+                          int flags,
+                          const PnPData* pnpData)
 {
     if (path.empty() || !driver)
     {
@@ -83,7 +97,7 @@ DeviceRAII Device::Create(const std::string& path, Driver* driver, int flags)
     }
     else
     {
-        Device* newDevice = new Device(driver, flags);
+        Device* newDevice = new Device(driver, flags, pnpData);
         ObjectManager::Add(path, newDevice, token);
         return newDevice->MakeShared();
     }
@@ -188,4 +202,11 @@ long long Device::Write(const char* buffer, long long length, long long start)
     }
 
     throw NotImplementedException();
+}
+
+
+Device::PnPData::PnPData()
+    : Bus(0), ClassCode(0), Device(0), DeviceId(0), Function(0), ProgIf(0), RevisionId(0),
+    Subclass(0), VendorId(0)
+{
 }

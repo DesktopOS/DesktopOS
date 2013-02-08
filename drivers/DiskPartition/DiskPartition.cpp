@@ -96,7 +96,7 @@ long long DiskPartition::Write(IoRequest* request, const char* buffer, long long
 ///
 /// \throw NotFoundException    : The Hard Disk device was not found.
 ///
-void Drivers::InitializeDriver(Driver* driver)
+void Drivers::InitializeDriver(DriverRAII driver)
 {
     auto disk = Open<Device>("/System/Devices/Hard Disk");
     if (!disk)

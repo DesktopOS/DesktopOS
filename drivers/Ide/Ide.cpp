@@ -32,7 +32,7 @@ DriverDefaultControl;
 ///
 /// \param driver   : Driver object.
 ///
-void Drivers::InitializeDriver(Driver* driver)
+void Drivers::InitializeDriver(DriverRAII driver)
 {
     Device::Create("/System/Devices/Primary IDE", driver);
     Device::Create("/System/Devices/Secondary IDE", driver);
@@ -65,7 +65,7 @@ Ide::Ide(Device* device)
     }
     else
     {
-        throw NotImplementedException();
+        DbgPrintf("IDE device added externally");
     }
 
     AtomicIncrement(m_numControllers);
