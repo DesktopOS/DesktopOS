@@ -51,6 +51,17 @@ Ide::Ide(DeviceRAII device)
         // Primary IDE controller.
         m_port = 0x1f0;
         Interrupts::Register(14, reinterpret_cast<ThreadFunction>(&StaticInterruptHandler), this);
+
+        // Create disk drive device.
+        auto diskDriver = Open<Driver>("/System/Drivers/DiskDrive");
+        auto drive = Device::Create("/System/Devices/Hard Disk",
+                                    diskDriver,
+                                    CreateObjectFlags::Directory |
+                                    Device::Flags::DelayInitialization);
+
+        // Pass our path to the disk driver and allow it to initialize the device.
+        drive->SetAttribute("Controller", device->GetPath());
+        drive->Initialize();
     }
     else if (irq == 0xff)
     {

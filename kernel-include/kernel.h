@@ -58,13 +58,13 @@ namespace Kernel
     class Lock
     {
     public:
-        class Token
+        class Standard
         {
             friend class Lock;
 
         public:
-            Token();
-            ~Token();
+            Standard();
+            ~Standard();
 
         private:
             int m_count;
@@ -72,16 +72,19 @@ namespace Kernel
             Thread* m_owner;
         };
 
-        Lock(int& count);
-        Lock(Token& token);
+        class NonReentrant : public Standard
+        {
+        };
+
+        Lock(NonReentrant& token);
+        Lock(Standard& token);
         ~Lock();
 
         Lock(const Lock&) = delete;
         Lock& operator=(const Lock&) = delete;
 
     private:
-        int* m_count;
-        Token* m_token;
+        Standard* m_token;
     };
 
     bool AtomicAcquire(bool& var);

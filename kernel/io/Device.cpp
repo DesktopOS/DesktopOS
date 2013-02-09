@@ -27,17 +27,8 @@ Device::Device(DriverRAII driver, int flags, const PnPData* pnpData)
         SetAttribute("RevisionId", pnpData->RevisionId);
         SetAttribute("Subclass", pnpData->Subclass);
     }
-    
-    // If the driver provides an AddDevice routine, call it.
-    if (driver->m_addDevice)
-    {
-        if (!(flags & Flags::DelayInitialization))
-        {
-            m_context = driver->m_addDevice(MakeShared());
-            m_initialized = true;
-        }
-    }
-    else
+
+    if (!driver->m_addDevice)
     {
         m_initialized = true;
     }
@@ -46,11 +37,6 @@ Device::Device(DriverRAII driver, int flags, const PnPData* pnpData)
 void Device::Attach(DeviceRAII device, Position position)
 {
     Lock lock(m_lock);
-
-    if (!m_initialized)
-    {
-        throw NotReadyException();
-    }
 
     switch (position)
     {
@@ -104,33 +90,53 @@ DeviceRAII Device::Create(const std::string& path,
         throw InvalidParameterException();
     }
 
-    Lock lock(ObjectManager::GlobalLock);
-    bool alreadyExists, isDirectory;
-    auto token = ObjectManager::ValidatePath(path, &alreadyExists, &isDirectory);
+    DeviceRAII device;
 
-    if (alreadyExists)
     {
-        throw AlreadyExistsException();
+        Lock lock(ObjectManager::GlobalLock);
+        bool alreadyExists, isDirectory;
+        auto token = ObjectManager::ValidatePath(path, &alreadyExists, &isDirectory);
+        
+        if (alreadyExists)
+        {
+            throw AlreadyExistsException();
+        }
+        else if (!isDirectory)
+        {
+            throw NotADirectoryException();
+        }
+        else
+        {
+            Device* newDevice = new Device(driver, flags, pnpData);
+            ObjectManager::Add(path, newDevice, token);
+            device = newDevice->MakeShared();
+        }
     }
-    else if (!isDirectory)
+
+    try
     {
-        throw NotADirectoryException();
+        if (!(flags & Flags::DelayInitialization))
+        {
+            device->Initialize();
+        }
     }
-    else
+    catch (...)
     {
-        Device* newDevice = new Device(driver, flags, pnpData);
-        ObjectManager::Add(path, newDevice, token);
-        return newDevice->MakeShared();
+        device->Delete();
+        throw;
     }
+
+    return device;
 }
 
 void Device::Initialize()
 {
     Lock lock(m_lock);
 
-    if (!m_initialized && m_driver->m_addDevice)
+    if (!m_initialized)
     {
         m_context = m_driver->m_addDevice(MakeShared());
+        m_initialized = true;
     }
 }
 

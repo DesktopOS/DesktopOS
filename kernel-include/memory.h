@@ -57,9 +57,9 @@ namespace Kernel
         static void ReservePhysical(void* physicalAddress, size_t size, unsigned align = 0x1000);
 
         static size_t m_freePhysical;
-        static Lock::Token m_kernelVirtualLock;
+        static Lock::Standard m_kernelVirtualLock;
         static void* m_lowPhysicalAddress;
-        static Lock::Token m_physicalLock;
+        static Lock::Standard m_physicalLock;
         static unsigned m_physicalPage[32768];
         static size_t m_totalPhysical;
     };

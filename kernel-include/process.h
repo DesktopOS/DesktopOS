@@ -113,7 +113,7 @@ namespace Kernel
         Counters m_counters;
         static Process* m_currentProcess;
         handle m_id;
-        Lock::Token m_counterLock;
+        Lock::Standard m_counterLock;
         unsigned* m_physicalPageDir;
         Priority m_priority;
         unsigned* m_virtualPageDir;
@@ -191,7 +191,7 @@ namespace Kernel
     public:
         static Process* CurrentProcess;
         static Thread* CurrentThread;
-        static Lock::Token GlobalLock;
+        static Lock::Standard GlobalLock;
         static handle NextProcessId;
         static handle NextThreadId;
         static Process* SystemProcess;

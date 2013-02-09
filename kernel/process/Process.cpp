@@ -11,7 +11,7 @@
 #include <process.h>
 using namespace Kernel;
 
-Lock::Token ProcessManager::GlobalLock;
+Lock::Standard ProcessManager::GlobalLock;
 Process* ProcessManager::CurrentProcess = nullptr;
 handle ProcessManager::NextProcessId = 0;
 handle ProcessManager::NextThreadId = 0;

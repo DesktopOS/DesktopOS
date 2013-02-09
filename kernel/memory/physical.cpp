@@ -12,9 +12,9 @@
 using namespace Kernel;
 
 size_t Memory::m_freePhysical = 0;
-Lock::Token Memory::m_kernelVirtualLock;
+Lock::Standard Memory::m_kernelVirtualLock;
 void* Memory::m_lowPhysicalAddress = nullptr;
-Lock::Token Memory::m_physicalLock;
+Lock::Standard Memory::m_physicalLock;
 unsigned Memory::m_physicalPage[32768] = {};
 size_t Memory::m_totalPhysical = 0;
 

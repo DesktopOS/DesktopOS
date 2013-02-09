@@ -104,6 +104,11 @@ namespace Kernel
         typedef long long (*WriteFunction)(IoRequest&, const char*, long long, long long);
 
         ///
+        /// \brief Load and initialize the driver.
+        ///
+        void Initialize();
+
+        ///
         /// \brief Construct a shared pointer to the object.
         ///
         /// \return RAII object representing the object.
@@ -111,7 +116,9 @@ namespace Kernel
         DriverRAII MakeShared();
 
         AddDeviceFunction m_addDevice;
+        void* m_address;
         ControlFunction m_control;
+        std::string m_filePath;
         QueryFunction m_query;
         ReadFunction m_read;
         WriteFunction m_write;
@@ -249,7 +256,7 @@ namespace Kernel
         DeviceRAII MakeShared();
 
         bool m_initialized;
-        Lock::Token m_lock;
+        Lock::Standard m_lock;
     };
 
     class Port

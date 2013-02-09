@@ -34,9 +34,8 @@ void Drivers::InitializeDriver(Kernel::DriverRAII driver)
                     {
                         auto driver = Open<Driver>("/System/Drivers/Ide");
                         std::string path("/System/Devices/Bus_");
-                        path.append(std::to_string(bus)).append("&Device_");
-                        path.append(std::to_string(dev)).append("&Function_");
-                        path.append(std::to_string(func));
+                        path += std::to_string(bus) + "&Device_" + std::to_string(dev) +
+                                "&Function_" + std::to_string(func);
 
                         DbgPrintf("Creating IDE controller '%s'", path.c_str());
                         Device::Create(path, driver, 0, &device.GetPnPData());

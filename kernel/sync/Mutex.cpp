@@ -181,6 +181,11 @@ bool Mutex::TryWait()
     DisabledInterruptsRegion dir;
     if (ProcessManager::CurrentThread == m_owner)
     {
+        if (m_flags & Flags::NonReentrant)
+        {
+            throw ReentrancyException();
+        }
+
         AtomicIncrement(m_blockCount);
         return true;
     }
@@ -210,6 +215,11 @@ retry:
 
         if (ProcessManager::CurrentThread == m_owner)
         {
+            if (m_flags & Flags::NonReentrant)
+            {
+                throw ReentrancyException();
+            }
+            
             m_blockCount++;
         }
         else if (m_owner)

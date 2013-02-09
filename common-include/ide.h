@@ -70,7 +70,7 @@ namespace Drivers
         unsigned short* m_buffer;
         Kernel::EventRAII m_busy;
         Operation m_currentOperation;
-        Kernel::Lock::Token m_lock;
+        Kernel::Lock::Standard m_lock;
         unsigned m_numSectors;
         unsigned short m_port;
     };

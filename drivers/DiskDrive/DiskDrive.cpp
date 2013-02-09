@@ -27,6 +27,9 @@ DriverDefaultRead;
 ///
 DiskDrive::DiskDrive(DeviceRAII device)
 {
+    auto controller = Open<Device>(device->GetAttribute<std::string>("Controller"));
+    device->Attach(controller, Device::Position::Bottom);
+    DbgPrintf("Initialized disk drive '%s' with controller '%s'", device->GetPath().c_str(), controller->GetPath().c_str());
 }
 
 ///

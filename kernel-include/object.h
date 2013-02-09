@@ -18,6 +18,43 @@ namespace Kernel
 
     typedef std::shared_ptr<Object> ObjectRAII;
 
+    class ObjectManager
+    {
+        friend class Object;
+
+    public:
+        typedef void* ValidationToken;
+        
+        static void Add(const std::string& path, Object* object, ValidationToken token);
+        static std::string GetPath(Object* object);
+        static void Initialize();
+        static ObjectRAII OpenFromValidationToken(ValidationToken token);
+
+        static ValidationToken ValidatePath(
+            const std::string& path,
+            bool* alreadyExists,
+            bool* isDirectory);
+
+        static Lock::NonReentrant GlobalLock;
+
+    private:
+        class ObjectContainer
+        {
+            friend class ObjectManager;
+
+        public:
+            ObjectContainer(Object* object, const std::string& name, ObjectContainer* parent);
+
+        private:
+            std::map<std::string, ObjectContainer*> m_children;
+            std::string m_name;
+            Object* m_object;
+            ObjectContainer* m_parent;
+        };
+
+        static ObjectContainer* m_root;
+    };
+
     class Object
     {
         friend class ObjectManager;
@@ -37,7 +74,7 @@ namespace Kernel
         ///
         /// \param flags    : Object initialization flags.
         ///
-        Object(int flags);
+        explicit Object(int flags);
 
         virtual ~Object();
 
@@ -61,7 +98,7 @@ namespace Kernel
             throw IncorrectTypeException();
         }
 
-        std::string GetName();
+        std::string GetPath();
         virtual long long GetSize();
         ObjectType GetType();
         bool IsDirectory();
@@ -118,6 +155,7 @@ namespace Kernel
         virtual bool TryWait();
 
         int m_blockCount;
+        int m_flags;
 
     private:
         enum Flags
@@ -134,45 +172,12 @@ namespace Kernel
         ///
         ObjectRAII MakeShared();
 
-        int m_flags;
+        ObjectManager::ObjectContainer* m_container;
         std::map<std::string, long long> m_intAttributes;
-        Lock::Token m_lock;
-        std::string m_name;
+        Lock::Standard m_lock;
         Object* m_queryHandler;
         int m_refCount;
         std::map<std::string, std::string> m_stringAttributes;
-    };
-
-    class ObjectManager
-    {
-    public:
-        typedef void* ValidationToken;
-        
-        static void Add(const std::string& path, Object* object, ValidationToken token);
-        static void Initialize();
-        static ObjectRAII OpenFromValidationToken(ValidationToken token);
-
-        static ValidationToken ValidatePath(
-            const std::string& path,
-            bool* alreadyExists,
-            bool* isDirectory);
-
-        static Lock::Token GlobalLock;
-
-    private:
-        class ObjectContainer
-        {
-            friend class ObjectManager;
-
-        public:
-            ObjectContainer(Object* object);
-
-        private:
-            Object* m_object;
-            std::map<std::string, ObjectContainer*> m_containerMap;
-        };
-
-        static ObjectContainer* m_root;
     };
 
     ///

@@ -10,7 +10,7 @@
 #include <object.h>
 using namespace Kernel;
 
-Lock::Token ObjectManager::GlobalLock;
+Lock::NonReentrant ObjectManager::GlobalLock;
 ObjectManager::ObjectContainer* ObjectManager::m_root;
 
 
@@ -52,7 +52,25 @@ void ObjectManager::Add(const std::string& path, Object* object, ValidationToken
 {
     ObjectContainer* container = reinterpret_cast<ObjectContainer*>(token);
     std::string name = path.substr(path.rfind('/') + 1);
-    container->m_containerMap[name] = new ObjectContainer(object);
+
+    auto newContainer = new ObjectContainer(object, name, container);
+    container->m_children[name] = newContainer;
+    object->m_container = newContainer;
+}
+
+std::string ObjectManager::GetPath(Object* object)
+{
+    Lock lock(ObjectManager::GlobalLock);
+    std::string path;
+
+    for (auto container = object->m_container;
+         container && container->m_parent;
+         container = container->m_parent)
+    {
+        path = "/" + container->m_name + path;
+    }
+
+    return path;
 }
 
 ///
@@ -62,7 +80,7 @@ void ObjectManager::Add(const std::string& path, Object* object, ValidationToken
 ///
 void ObjectManager::Initialize()
 {
-    m_root = new ObjectContainer(new Object(CreateObjectFlags::Directory));
+    m_root = new ObjectContainer(new Object(CreateObjectFlags::Directory), "", nullptr);
 }
 
 ///
@@ -124,13 +142,13 @@ ObjectManager::ValidationToken ObjectManager::ValidatePath(const std::string& pa
         }
 
         std::string component = path.substr(position, nextPosition - position);
-        if (!container->m_containerMap.count(component))
+        if (!container->m_children.count(component))
         {
             /// \todo Support extended namespaces.
             throw NotFoundException();
         }
 
-        container = container->m_containerMap[component];
+        container = container->m_children[component];
         position = nextPosition + 1;
     }
 
@@ -140,11 +158,11 @@ ObjectManager::ValidationToken ObjectManager::ValidatePath(const std::string& pa
         throw InvalidParameterException();
     }
 
-    *alreadyExists = (container->m_containerMap.count(name) ? true : false);
+    *alreadyExists = (container->m_children.count(name) ? true : false);
 
     if (*alreadyExists)
     {
-        container = container->m_containerMap[name];
+        container = container->m_children[name];
     }
 
     *isDirectory = container->m_object->IsDirectory();
@@ -158,7 +176,9 @@ ObjectManager::ValidationToken ObjectManager::ValidatePath(const std::string& pa
 ///
 /// \param object   : Object to hold.
 ///
-ObjectManager::ObjectContainer::ObjectContainer(Object* object)
-    : m_object(object)
+ObjectManager::ObjectContainer::ObjectContainer(Object* object,
+                                                const std::string& name,
+                                                ObjectContainer* parent)
+    : m_name(name), m_object(object), m_parent(parent)
 {
 }

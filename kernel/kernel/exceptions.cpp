@@ -66,6 +66,11 @@ const char* NotReadyException::what() const throw()
     return "The specified operation cannot yet be performed";
 }
 
+const char* ReentrancyException::what() const throw()
+{
+    return "An attempt was made to enter a non-reentrant lock reentrantly";
+}
+
 const char* OutOfBoundsException::what() const throw()
 {
     return "The request was out of bounds";

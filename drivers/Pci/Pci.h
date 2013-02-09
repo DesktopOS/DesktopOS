@@ -131,7 +131,7 @@ namespace Drivers
             bool IsValid();
 
         private:
-            Kernel::Lock::Token m_lock;
+            Kernel::Lock::Standard m_lock;
             Kernel::Device::PnPData m_pnpData;
         };
 

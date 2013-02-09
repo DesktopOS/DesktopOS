@@ -18,20 +18,62 @@ using namespace Kernel;
 
 
 Driver::Driver(const std::string& path, int flags, void* address)
-    : Object(CreateObjectFlags::NotPersistent), m_control(nullptr), m_query(nullptr),
-    m_read(nullptr), m_write(nullptr)
+    : Object(CreateObjectFlags::NotPersistent), m_address(address), m_control(nullptr),
+    m_filePath(path), m_query(nullptr), m_read(nullptr), m_write(nullptr)
+{
+}
+
+DriverRAII Driver::Create(const std::string& path, int flags, void* address)
+{
+    if (path.empty())
+    {
+        throw InvalidParameterException();
+    }
+
+    DriverRAII driver;
+    std::string fullPath("/System/Drivers/");
+    fullPath.append(FilenameFromPath(path));
+
+    {
+        Lock lock(ObjectManager::GlobalLock);
+        bool alreadyExists, isDirectory;
+        auto token = ObjectManager::ValidatePath(fullPath, &alreadyExists, &isDirectory);
+        if (alreadyExists || !isDirectory)
+        {
+            throw AlreadyExistsException();
+        }
+
+        Driver* newDriver = new Driver(path, flags, address);
+        ObjectManager::Add(fullPath, newDriver, token);
+        driver = newDriver->MakeShared();
+    }
+
+    try
+    {
+        driver->Initialize();
+    }
+    catch (...)
+    {
+        driver->Delete();
+        throw;
+    }
+
+    return driver;
+}
+
+void Driver::Initialize()
 {
     std::shared_ptr<char> fileContents;
     char* image;
 
-    if (address)
+    if (m_address)
     {
         // If address is specified, the driver has already been loaded into memory.
-        image = reinterpret_cast<char*>(address);
+        image = reinterpret_cast<char*>(m_address);
     }
     else
     {
-        auto file = Open(path);
+        auto file = Open(m_filePath);
         fileContents.reset(new char[file->GetSize()]);
         image = fileContents.get();
         file->Read(image, file->GetSize());
@@ -39,10 +81,11 @@ Driver::Driver(const std::string& path, int flags, void* address)
 
     // Set up driver information for use by ParseElf.
     ElfInfo elfInfo;
-    elfInfo.name = FilenameFromPath(path);
+    elfInfo.name = FilenameFromPath(m_filePath);
     elfInfo.image = image;
     elfInfo.type = ElfInfo::Type::Driver;
 
+    /// \todo: This should happen outside the ObjectManager lock.
     // Load the driver and perform dynamic linking.
     Loader::ParseElf(elfInfo);
 
@@ -99,31 +142,6 @@ Driver::Driver(const std::string& path, int flags, void* address)
     //
     _initFunction();
     initializeDriverFunction(MakeShared());
-}
-
-DriverRAII Driver::Create(const std::string& path, int flags, void* address)
-{
-    if (path.empty())
-    {
-        throw InvalidParameterException();
-    }
-
-    Driver* newDriver = new Driver(path, flags, address);
-    std::string fullPath("/System/Drivers/");
-    fullPath.append(FilenameFromPath(path));
-
-    {
-        Lock lock(ObjectManager::GlobalLock);
-        bool alreadyExists, isDirectory;
-        auto token = ObjectManager::ValidatePath(fullPath, &alreadyExists, &isDirectory);
-        if (alreadyExists || !isDirectory)
-        {
-            throw AlreadyExistsException();
-        }
-
-        ObjectManager::Add(fullPath, newDriver, token);
-        return newDriver->MakeShared();
-    }
 }
 
 DriverRAII Driver::MakeShared()

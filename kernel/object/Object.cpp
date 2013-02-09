@@ -14,7 +14,7 @@ using namespace Kernel;
 
 
 Object::Object(int flags)
-    : m_blockCount(0), m_flags(0), m_queryHandler(nullptr), m_refCount(0)
+    : m_blockCount(0), m_flags(0), m_container(nullptr), m_queryHandler(nullptr), m_refCount(0)
 {
     if (flags & CreateObjectFlags::NotPersistent)
     {
@@ -185,14 +185,9 @@ template<> std::string Object::GetAttribute<std::string>(const std::string& name
     }
 }
 
-///
-/// \brief Get the name of the object.
-///
-/// \return Name of object.
-///
-std::string Object::GetName()
+std::string Object::GetPath()
 {
-    return m_name;
+    return ObjectManager::GetPath(this);
 }
 
 ///

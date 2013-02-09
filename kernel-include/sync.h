@@ -43,6 +43,11 @@ namespace Kernel
         friend class Lock;
 
     public:
+        enum Flags
+        {
+            NonReentrant = 0x80000000
+        };
+
         Mutex(int flags);
 
         static MutexRAII Create(const std::string& name = "",
