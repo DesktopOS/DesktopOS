@@ -149,5 +149,20 @@ namespace Drivers
                                      unsigned char device,
                                      unsigned char function,
                                      unsigned char reg);
+
+        ///
+        /// \brief Write PCI device configuration data.
+        ///
+        /// \param bus      : Bus number.
+        /// \param device   : Device number.
+        /// \param function : Function number.
+        /// \param reg      : Register number.
+        /// \param value    : Data to write to register.
+        ///
+        static void WriteRegister(unsigned char bus,
+                                  unsigned char device,
+                                  unsigned char function,
+                                  unsigned char reg,
+                                  unsigned value);
     };
 }

@@ -17,7 +17,7 @@ namespace Kernel
         static void ParseMemoryMap();
         static void ParseMultibootInfo();
         static void Startup(unsigned magic, multiboot_tag* tag);
-        static void SystemInit();
+        static void SystemInit(void* context);
 
         struct MultibootHeader
         {

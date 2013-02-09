@@ -66,11 +66,11 @@ Pci::Device::Device(unsigned char bus, unsigned char device, unsigned char funct
         m_pnpData.Subclass = data >> 16;
         m_pnpData.ClassCode = data >> 24;
 
-        /*data = ReadRegister(m_bus, m_device, m_function, 0xc);
-        m_cacheLineSize = data;
-        m_progIf = data >> 8;
-        m_subclass = data >> 16;
-        m_classCode = data >> 24;*/
+        data = ReadRegister(bus, device, function, 0x3c);
+        data = (data & 0xffffff00) | 0xfe;
+        WriteRegister(bus, device, function, 0x3c, data);
+        data = ReadRegister(bus, device, function, 0x3c);
+        m_pnpData.InterruptLine = data;
     }
 }
 
@@ -164,4 +164,15 @@ unsigned Pci::ReadRegister(unsigned char bus,
     unsigned address = 0x80000000 | (bus << 16) | (((device << 3) | function) << 8) | (reg & 0xfc);
     Port::Write32(0xcf8, address);
     return Port::Read32(0xcfc);
+}
+
+void Pci::WriteRegister(unsigned char bus,
+                        unsigned char device,
+                        unsigned char function,
+                        unsigned char reg,
+                        unsigned value)
+{
+    unsigned address = 0x80000000 | (bus << 16) | (((device << 3) | function) << 8) | (reg & 0xfc);
+    Port::Write32(0xcf8, address);
+    return Port::Write32(0xcfc, value);
 }

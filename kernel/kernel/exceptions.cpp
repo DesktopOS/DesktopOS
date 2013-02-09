@@ -61,6 +61,11 @@ const char* NotImplementedException::what() const throw()
     return "The specified operation is not implemented";
 }
 
+const char* NotReadyException::what() const throw()
+{
+    return "The specified operation cannot yet be performed";
+}
+
 const char* OutOfBoundsException::what() const throw()
 {
     return "The request was out of bounds";

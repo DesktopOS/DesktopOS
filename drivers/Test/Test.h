@@ -16,7 +16,7 @@ namespace Drivers
         void AttributeTest();
         void HeapTest();
         void MutexTest();
-        static void MutexThread();
+        static void MutexThread(void* context);
 
     private:
         static Kernel::MutexRAII m_mutex;

@@ -19,8 +19,8 @@ Thread* ProcessManager::CurrentThread = nullptr;
 /// \param address  : Start address of the thread.
 /// \param flags    : Thread creation flags.
 ///
-Thread::Thread(ThreadFunction address, int flags)
-    : Object(CreateObjectFlags::NotPersistent), m_priority(Priority::Normal),
+Thread::Thread(ThreadFunction address, int flags, void* context)
+    : Object(CreateObjectFlags::NotPersistent), m_context(context), m_priority(Priority::Normal),
     m_process(ProcessManager::CurrentProcess), m_queuedPriority(0), m_state(State::Ready),
     m_threadFunction(address), m_userStackBase(nullptr), m_userStackPointer(nullptr)
 {
@@ -76,7 +76,7 @@ Thread::~Thread()
 ///
 /// \return RAII wrapper around the thread.
 ///
-ThreadRAII Thread::Create(ThreadFunction address, int flags)
+ThreadRAII Thread::Create(ThreadFunction address, int flags, void* context)
 {
     if (!address)
     {
@@ -95,7 +95,7 @@ ThreadRAII Thread::Create(ThreadFunction address, int flags)
     }
 
     path.append("/");
-    Thread* newThread = new Thread(address, flags);
+    Thread* newThread = new Thread(address, flags, context);
     path.append(std::to_string(newThread->GetId()));
 
     {
@@ -207,8 +207,9 @@ Thread::State Thread::GetState()
 ///
 void Thread::KernelThreadStart()
 {
-    ProcessManager::CurrentThread->m_threadFunction();
-    ProcessManager::CurrentThread->Terminate();
+    auto thread = ProcessManager::CurrentThread;
+    thread->m_threadFunction(thread->m_context);
+    thread->Terminate();
 }
 
 ThreadRAII Thread::MakeShared()

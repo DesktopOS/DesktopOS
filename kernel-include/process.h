@@ -125,7 +125,7 @@ namespace Kernel
         friend class Scheduler;
 
     public:
-        Thread(ThreadFunction address, int flags = 0);
+        Thread(ThreadFunction address, int flags, void* context);
         ~Thread();
 
         enum class Priority
@@ -155,7 +155,7 @@ namespace Kernel
         ///
         ThreadRAII MakeShared();
 
-        static ThreadRAII Create(ThreadFunction address, int flags = 0);
+        static ThreadRAII Create(ThreadFunction address, int flags = 0, void* context = nullptr);
         int GetAbsolutePriority();
         handle GetId();
         Priority GetPriority();
@@ -172,6 +172,7 @@ namespace Kernel
         void Terminate();
         static void UserThreadStart();
 
+        void* m_context;
         handle m_id;
         char* m_kernelStackBase;
         char* m_kernelStackPointer;
@@ -206,7 +207,7 @@ namespace Kernel
         friend class Timer;
 
     public:
-        static void IdleThread();
+        static void IdleThread(void* context);
         static void Initialize();
         static void Yield();
 

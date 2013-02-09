@@ -11,17 +11,18 @@ using namespace Kernel;
 
 
 Device::Device(DriverRAII driver, int flags, const PnPData* pnpData)
-    : Object(flags), m_context(nullptr), m_driver(driver)
+    : Object(flags), m_context(nullptr), m_driver(driver), m_initialized(false)
 {
     m_stack.push_front(MakeShared());
 
     if (pnpData)
     {
         SetAttribute("Bus", pnpData->Bus);
-        SetAttribute("Class", pnpData->ClassCode);
+        SetAttribute("ClassCode", pnpData->ClassCode);
         SetAttribute("Device", pnpData->Device);
         SetAttribute("DeviceId", pnpData->DeviceId);
         SetAttribute("Function", pnpData->Function);
+        SetAttribute("InterruptLine", pnpData->InterruptLine);
         SetAttribute("ProgIf", pnpData->ProgIf);
         SetAttribute("RevisionId", pnpData->RevisionId);
         SetAttribute("Subclass", pnpData->Subclass);
@@ -30,12 +31,27 @@ Device::Device(DriverRAII driver, int flags, const PnPData* pnpData)
     // If the driver provides an AddDevice routine, call it.
     if (driver->m_addDevice)
     {
-        m_context = driver->m_addDevice(MakeShared());
+        if (!(flags & Flags::DelayInitialization))
+        {
+            m_context = driver->m_addDevice(MakeShared());
+            m_initialized = true;
+        }
+    }
+    else
+    {
+        m_initialized = true;
     }
 }
 
 void Device::Attach(DeviceRAII device, Position position)
 {
+    Lock lock(m_lock);
+
+    if (!m_initialized)
+    {
+        throw NotReadyException();
+    }
+
     switch (position)
     {
     case Position::Bottom:
@@ -51,6 +67,11 @@ void Device::Attach(DeviceRAII device, Position position)
 
 void* Device::Control(unsigned operation, long long value, void* buffer)
 {
+    if (!m_initialized)
+    {
+        throw NotReadyException();
+    }
+
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
     ioreq.PrimaryDevice = this;
@@ -103,6 +124,16 @@ DeviceRAII Device::Create(const std::string& path,
     }
 }
 
+void Device::Initialize()
+{
+    Lock lock(m_lock);
+
+    if (!m_initialized && m_driver->m_addDevice)
+    {
+        m_context = m_driver->m_addDevice(MakeShared());
+    }
+}
+
 DeviceRAII Device::MakeShared()
 {
     Reference();
@@ -111,6 +142,11 @@ DeviceRAII Device::MakeShared()
 
 long long Device::Query(void* object, QueryType type, void* buffer, long long length, long long start)
 {
+    if (!m_initialized)
+    {
+        throw NotReadyException();
+    }
+
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
     ioreq.PrimaryDevice = this;
@@ -146,6 +182,11 @@ long long Device::Query(void* object, QueryType type, void* buffer, long long le
 ///
 long long Device::Read(char* buffer, long long length, long long start)
 {
+    if (!m_initialized)
+    {
+        throw NotReadyException();
+    }
+
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
     ioreq.PrimaryDevice = this;
@@ -182,6 +223,11 @@ long long Device::Read(char* buffer, long long length, long long start)
 ///
 long long Device::Write(const char* buffer, long long length, long long start)
 {
+    if (!m_initialized)
+    {
+        throw NotReadyException();
+    }
+
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
     ioreq.PrimaryDevice = this;
@@ -206,7 +252,7 @@ long long Device::Write(const char* buffer, long long length, long long start)
 
 
 Device::PnPData::PnPData()
-    : Bus(0), ClassCode(0), Device(0), DeviceId(0), Function(0), ProgIf(0), RevisionId(0),
-    Subclass(0), VendorId(0)
+    : Bus(0), ClassCode(0), Device(0), DeviceId(0), Function(0), InterruptLine(0), ProgIf(0),
+    RevisionId(0), Subclass(0), VendorId(0)
 {
 }

@@ -143,7 +143,7 @@ void Object::Delete()
     m_flags |= Flags::DeletionInProgress;
 }
 
-long long Object::GetAttributeInt(const std::string& name)
+template<> long long Object::GetAttribute<long long>(const std::string& name)
 {
     Lock lock(m_lock);
 
@@ -153,7 +153,35 @@ long long Object::GetAttributeInt(const std::string& name)
     }
     catch (std::out_of_range)
     {
-        throw NotFoundException();
+        if (m_stringAttributes.count(name))
+        {
+            throw IncorrectTypeException();
+        }
+        else
+        {
+            throw NotFoundException();
+        }
+    }
+}
+
+template<> std::string Object::GetAttribute<std::string>(const std::string& name)
+{
+    Lock lock(m_lock);
+
+    try
+    {
+        return m_stringAttributes.at(name);
+    }
+    catch (std::out_of_range)
+    {
+        if (m_intAttributes.count(name))
+        {
+            throw IncorrectTypeException();
+        }
+        else
+        {
+            throw NotFoundException();
+        }
     }
 }
 
@@ -268,6 +296,14 @@ void Object::SetAttribute(const std::string& name, long long value)
 {
     Lock lock(m_lock);
     m_intAttributes[name] = value;
+    m_stringAttributes.erase(name);
+}
+
+void Object::SetAttribute(const std::string& name, const std::string& value)
+{
+    Lock lock(m_lock);
+    m_stringAttributes[name] = value;
+    m_intAttributes.erase(name);
 }
 
 ///

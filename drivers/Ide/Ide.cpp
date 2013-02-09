@@ -14,10 +14,6 @@
 using namespace Drivers;
 using namespace Kernel;
 
-int Ide::m_numControllers = 0;
-Ide* Ide::m_primaryController = nullptr;
-Ide* Ide::m_secondaryController = nullptr;
-
 //--- Built-in driver support ---//
 #define DriverDefaultClass Ide
 DriverDefaultAddDevice;
@@ -34,8 +30,6 @@ DriverDefaultControl;
 ///
 void Drivers::InitializeDriver(DriverRAII driver)
 {
-    Device::Create("/System/Devices/Primary IDE", driver);
-    Device::Create("/System/Devices/Secondary IDE", driver);
 }
 
 
@@ -49,26 +43,26 @@ void Drivers::InitializeDriver(DriverRAII driver)
 Ide::Ide(DeviceRAII device)
     : m_buffer(nullptr), m_currentOperation(Operation::None), m_numSectors(0)
 {
-    if (m_numControllers == 0)
+    auto irq = device->GetAttribute<long long>("InterruptLine");
+    auto progIf = device->GetAttribute<long long>("ProgIf");
+
+    if ((irq == 0xff) && (progIf & 0x80))
     {
-        // Primary controller.
+        // Primary IDE controller.
         m_port = 0x1f0;
-        m_primaryController = this;
-        Interrupts::Register(46, &PrimaryInterruptHandler);
+        Interrupts::Register(14, reinterpret_cast<ThreadFunction>(&StaticInterruptHandler), this);
     }
-    else if (m_numControllers == 1)
+    else if (irq == 0xff)
     {
         // Secondary controller.
         m_port = 0x170;
-        m_secondaryController = this;
-        Interrupts::Register(47, &SecondaryInterruptHandler);
+        Interrupts::Register(15, reinterpret_cast<ThreadFunction>(&StaticInterruptHandler), this);
     }
     else
     {
-        DbgPrintf("IDE device added externally");
+        throw NotImplementedException();
     }
 
-    AtomicIncrement(m_numControllers);
     m_busy = Event::Create();
 }
 
@@ -239,7 +233,7 @@ void Ide::IdeIdentify(int drive, DriveInfo* info)
         Port::Write8(m_port + 6, 0xa0 + (drive ? 0x10 : 0));
         m_busy->SetStatus(false);
 
-        if (this == m_primaryController)
+        if (m_port == 0x1f0)
         {
             Port::Write8(m_port + 7, 0xec);
             m_busy->Wait();
@@ -373,15 +367,7 @@ void Ide::Packet(int drive)
 ///
 /// \brief Handle interrupts for primary IDE controller.
 ///
-void Ide::PrimaryInterruptHandler()
+void Ide::StaticInterruptHandler(Ide* ide)
 {
-    m_primaryController->InterruptHandler();
-}
-
-///
-/// \brief Handle interrupts for secondary IDE controller.
-///
-void Ide::SecondaryInterruptHandler()
-{
-    m_secondaryController->InterruptHandler();
+    ide->InterruptHandler();
 }

@@ -96,7 +96,7 @@ void Test::MutexTest()
     thread->Wait();
 }
 
-void Test::MutexThread()
+void Test::MutexThread(void* context)
 {
     for (int i = 0; i < 20000; i++)
     {

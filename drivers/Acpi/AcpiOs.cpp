@@ -96,7 +96,7 @@ ACPI_STATUS AcpiOsInstallInterruptHandler(UINT32 InterruptLevel,
                                                      ACPI_OSD_HANDLER Handler,
                                                      void* Context)
 {
-    Interrupts::Register(InterruptLevel + 32, reinterpret_cast<ThreadFunction>(Handler), Context);
+    Interrupts::Register(InterruptLevel, reinterpret_cast<ThreadFunction>(Handler), Context);
     return AE_OK;
 }
 

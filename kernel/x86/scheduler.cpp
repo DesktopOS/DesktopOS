@@ -16,7 +16,7 @@ using namespace Kernel;
 /// Executes when no other threads are ready. Places the CPU into a low power
 /// state until the next interrupt occurs.
 ///
-void Scheduler::IdleThread()
+void Scheduler::IdleThread(void* context)
 {
     while (true)
     {

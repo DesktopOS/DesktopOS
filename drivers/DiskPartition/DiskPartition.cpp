@@ -87,45 +87,7 @@ long long DiskPartition::Write(IoRequest& request, const char* buffer, long long
     return m_disk->Write(buffer, length, m_start + start);
 }
 
-///
-/// \brief Driver initialization routine.
-///
-/// Creates Partition devices.
-///
-/// \param driver   : Driver object.
-///
-/// \throw NotFoundException    : The Hard Disk device was not found.
-///
+
 void Drivers::InitializeDriver(DriverRAII driver)
 {
-    auto disk = Open<Device>("/System/Devices/Hard Disk");
-    if (!disk)
-    {
-        Driver::Create("/Boot Disk/Desktop/Drivers/DiskDrive");
-        disk = Open<Device>("/System/Devices/Hard Disk");
-        if (!disk)
-        {
-            throw NotFoundException();
-        }
-    }
-
-    DiskPartition::m_disk = disk;
-    DiskPartition::m_bootSector = new char[512];
-    disk->Read(DiskPartition::m_bootSector, 512, 0);
-    DbgPrintf("buffer %x", DiskPartition::m_bootSector);
-    Breakpoint();
-
-    int n = 0;
-    for (DiskPartition::m_bootSectorOffset = 0x1be;
-         DiskPartition::m_bootSectorOffset < 0x1fe;
-         DiskPartition::m_bootSectorOffset += 0x10, n++)
-    {
-        if (DiskPartition::m_bootSector[DiskPartition::m_bootSectorOffset + 4])
-        {
-            DbgPrintf("Creating partition %d", n);
-            std::string name("/System/Devices/Hard Disk/Partition ");
-            name.append(std::to_string(n));
-            auto partition = Device::Create(name, driver);
-        }
-    }
 }

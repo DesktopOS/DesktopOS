@@ -22,7 +22,7 @@ ArchSpecific::TSS ArchSpecific::m_tss = {};
 ///
 void Thread::PrepareKernelStack()
 {
-    ThreadFunction start;
+    void (*start)();
     Process* process = ProcessManager::CurrentProcess;
     if (process && !process->IsSystem())
     {

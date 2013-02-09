@@ -55,28 +55,7 @@ long long DiskDrive::Read(IoRequest& request, char* buffer, long long length, lo
     return length / 512 * 512;
 }
 
-///
-/// \brief Driver initialization routine.
-///
-/// Creates Hard Disk device.
-///
-/// \param driver   : Driver object.
-///
-/// \throw NotFoundException    : The Primary IDE device was not found.
-///
+
 void Drivers::InitializeDriver(DriverRAII driver)
 {
-    auto ide = Open<Device>("/System/Devices/Primary IDE");
-    if (!ide)
-    {
-        Driver::Create("/Boot Disk/Desktop/Drivers/Ide");
-        ide = Open<Device>("/System/Devices/Primary IDE");
-        if (!ide)
-        {
-            throw NotFoundException();
-        }
-    }
-
-    auto drive = Device::Create("/System/Devices/Hard Disk", driver, CreateObjectFlags::Directory);
-    drive->Attach(ide, Device::Position::Bottom);
 }

@@ -120,6 +120,11 @@ namespace Kernel
     class Device : public Object
     {
     public:
+        enum Flags
+        {
+            DelayInitialization = 0x80000000
+        };
+
         struct PnPData
         {
             PnPData();
@@ -129,6 +134,7 @@ namespace Kernel
             unsigned char Device;
             unsigned short DeviceId;
             unsigned char Function;
+            unsigned char InterruptLine;
             unsigned char ProgIf;
             unsigned char RevisionId;
             unsigned char Subclass;
@@ -159,6 +165,7 @@ namespace Kernel
         /// \param position : Where to attach the device in the stack.
         ///
         /// \throw InvalidParameterException    : An invalid position was specified.
+        /// \throw NotReadyException            : The device has not been initialized.
         ///
         void Attach(DeviceRAII device, Position position);
 
@@ -170,6 +177,7 @@ namespace Kernel
         /// \param buffer   : Driver-specific buffer.
         ///
         /// \throw NotImplementedException  : No driver on the device stack handles this request.
+        /// \throw NotReadyException        : The device has not been initialized.
         ///
         /// \return Driver-specific return value.
         ///
@@ -187,6 +195,7 @@ namespace Kernel
         /// \throw InvalidParameterException    : The path is empty or the driver was not specified.
         /// \throw NotADirectoryException       : The parent specified for the device is not a
         ///                                       directory.
+        /// \throw NotReadyException            : The device has not been initialized.
         ///
         /// \return RAII object representing the device.
         ///
@@ -194,6 +203,14 @@ namespace Kernel
                                  DriverRAII driver,
                                  int flags = 0,
                                  const PnPData* pnpData = nullptr);
+
+        ///
+        /// \brief Initialize the device, if it has not already been initialized.
+        ///
+        /// Initializes the device by calling the driver's AddDevice routine if it exists, and if it
+        /// has not already been called for this device.
+        ///
+        void Initialize();
 
         ///
         /// \brief Send a query request.
@@ -205,6 +222,7 @@ namespace Kernel
         /// \param start    : Offset at which to begin reading or writing.
         ///
         /// \throw NotImplementedException  : No driver on the device stack handles this request.
+        /// \throw NotReadyException        : The device has not been initialized.
         ///
         /// \return Operation-specific value.
         ///
@@ -229,6 +247,9 @@ namespace Kernel
         /// \return RAII object representing the object.
         ///
         DeviceRAII MakeShared();
+
+        bool m_initialized;
+        Lock::Token m_lock;
     };
 
     class Port

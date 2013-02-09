@@ -38,8 +38,8 @@
 _ZN6Kernel12ArchSpecific17InterruptHandlers10DefaultIsrEv:
     iret
 
-[global _ZN6Kernel12ArchSpecific17InterruptHandlers14DefaultHandlerEv]
-_ZN6Kernel12ArchSpecific17InterruptHandlers14DefaultHandlerEv:
+[global _ZN6Kernel12ArchSpecific17InterruptHandlers14DefaultHandlerEPv]
+_ZN6Kernel12ArchSpecific17InterruptHandlers14DefaultHandlerEPv:
     ret
 
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq0Ev]
@@ -60,8 +60,8 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq0Ev:
 [extern _ZN6Kernel12ArchSpecific18m_interruptContextE]
 _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq1Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 132
-    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 132]
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 4
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 4]
     call [eax]
     add esp, 4
     EOI_master
@@ -70,8 +70,8 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq1Ev:
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq2Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq2Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 136
-    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 136]
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 8
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 8]
     call [eax]
     add esp, 4
     EOI_master
@@ -80,8 +80,8 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq2Ev:
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq3Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq3Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 140
-    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 140]
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 12
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 12]
     call [eax]
     add esp, 4
     EOI_master
@@ -90,48 +90,58 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq3Ev:
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq4Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq4Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 144
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 16
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 16]
     call [eax]
+    add esp, 4
     EOI_master
     epilogue
  
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq5Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq5Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 148
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 20
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 20]
     call [eax]
+    add esp, 4
     EOI_master
     epilogue
 
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq6Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq6Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 152
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 24
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 24]
     call [eax]
+    add esp, 4
     EOI_master
     epilogue
  
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq7Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq7Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 156
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 28
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 28]
     call [eax]
+    add esp, 4
     EOI_master
     epilogue
  
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq8Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq8Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 160
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 32
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 32]
     call [eax]
+    add esp, 4
     EOI_both
     epilogue
  
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq9Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq9Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 164
-    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 164]
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 36
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 36]
     call [eax]
     add esp, 4
     EOI_both
@@ -140,48 +150,60 @@ _ZN6Kernel12ArchSpecific17InterruptHandlers4Irq9Ev:
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq10Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq10Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 168
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 40
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 40]
     call [eax]
+    add esp, 4
     EOI_both
     epilogue
  
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq11Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq11Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 172
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 44
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 44]
     call [eax]
+    add esp, 4
     EOI_both
     epilogue
  
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq12Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq12Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 176
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 48
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 48]
     call [eax]
+    add esp, 4
     EOI_both
     epilogue
  
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq13Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq13Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 180
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 52
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 52]
     call [eax]
+    add esp, 4
     EOI_both
     epilogue
  
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq14Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq14Ev:
     prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 184
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 56
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 56]
     call [eax]
+    add esp, 4
     EOI_both
     epilogue
  
 [global _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq15Ev]
 _ZN6Kernel12ArchSpecific17InterruptHandlers5Irq15Ev:
  prologue
-    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 188
+    mov	eax, _ZN6Kernel12ArchSpecific19m_interruptHandlersE + 60
+    push dword [_ZN6Kernel12ArchSpecific18m_interruptContextE + 60]
     call [eax]
+    add esp, 4
     EOI_both
     epilogue
 

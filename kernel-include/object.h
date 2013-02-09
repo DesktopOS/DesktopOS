@@ -54,21 +54,11 @@ namespace Kernel
         ///
         /// \param name : Name of attribute.
         ///
-        /// \throw IncorrectTypeException   : The specified type is not a supported attribute type.
-        /// \throw NotFoundException        : The specified attribute was not found.
-        ///
-        /// \return Attribute value.
+        /// \throw IncorrectTypeException   : Always thrown.
         ///
         template<typename T> T GetAttribute(const std::string& name)
         {
-            if (typeid(T) == typeid(long long))
-            {
-                return (T)GetAttributeInt(name);
-            }
-            else
-            {
-                throw IncorrectTypeException();
-            }
+            throw IncorrectTypeException();
         }
 
         std::string GetName();
@@ -107,6 +97,14 @@ namespace Kernel
         ///
         void SetAttribute(const std::string& name, long long value);
 
+        ///
+        /// \brief Set an attribute to the specified value.
+        ///
+        /// \param name     : Name of attribute.
+        /// \param value    : Value to store.
+        ///
+        void SetAttribute(const std::string& name, const std::string& value);
+
         virtual void Wait();
         bool WaitTimeout(long long time);
         virtual long long Write(const char* buffer, long long length = -1, long long start = 0);
@@ -129,8 +127,6 @@ namespace Kernel
             Temporary = 4
         };
 
-        long long GetAttributeInt(const std::string& name);
-
         ///
         /// \brief Construct a shared pointer to the object.
         ///
@@ -144,6 +140,7 @@ namespace Kernel
         std::string m_name;
         Object* m_queryHandler;
         int m_refCount;
+        std::map<std::string, std::string> m_stringAttributes;
     };
 
     class ObjectManager
@@ -177,6 +174,30 @@ namespace Kernel
 
         static ObjectContainer* m_root;
     };
+
+    ///
+    /// \brief Retrieve specified integer attribute.
+    ///
+    /// \param name : Name of attribute.
+    ///
+    /// \throw IncorrectTypeException   : The attribute exists, but is not an integer.
+    /// \throw NotFoundException        : The attribute was not found.
+    ///
+    /// \return Attribute value.
+    ///
+    template<> long long Object::GetAttribute<long long>(const std::string& name);
+
+    ///
+    /// \brief Retrieve specified string attribute.
+    ///
+    /// \param name : Name of attribute.
+    ///
+    /// \throw IncorrectTypeException   : The attribute exists, but is not a string.
+    /// \throw NotFoundException        : The attribute was not found.
+    ///
+    /// \return Attribute value.
+    ///
+    template<> std::string Object::GetAttribute<std::string>(const std::string& name);
 
     ObjectRAII Open(const std::string& path);
 

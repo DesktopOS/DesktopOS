@@ -34,7 +34,7 @@ namespace Kernel
             friend class Interrupts;
 
         private:
-            static void DefaultHandler();
+            static void DefaultHandler(void* context);
             static void DefaultIsr();
             static void FloatingPointException();
             static void Irq0();
@@ -96,6 +96,8 @@ namespace Kernel
             InterruptRequest* base;
         } PackedStruct;
 
+        typedef void (*IsrFunction)();
+
         enum PdeFlags
         {
             Present = 0x1,
@@ -134,7 +136,7 @@ namespace Kernel
         static void InvalidateTLB(void* address);
         static void PanicWrite(const char* message);
         static void PanicWriteChar(char c);
-        static void SetInterruptHandler(int number, ThreadFunction isr, InterruptType type);
+        static void SetInterruptHandler(int number, IsrFunction isr, InterruptType type);
 
         static unsigned SmallKernelPageAllocationHelper(unsigned base,
                                                         unsigned size,
@@ -144,8 +146,8 @@ namespace Kernel
 
         static unsigned m_gdt[12] AlignStruct(8);
         static GdtRegister m_gdtr;
-        static void* m_interruptContext[256];
-        static ThreadFunction m_interruptHandlers[256];
+        static void* m_interruptContext[16];
+        static ThreadFunction m_interruptHandlers[16];
         static InterruptRequest m_idt[256];
         static unsigned m_kernelPageDir[1024] AlignStruct(0x1000);
         static unsigned short* m_panicFramebuffer;

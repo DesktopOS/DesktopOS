@@ -65,17 +65,13 @@ namespace Drivers
         void IdeRead(int drive, ReadRequest* request);
         void InterruptHandler();
         void Packet(int drive);
-        static void PrimaryInterruptHandler();
-        static void SecondaryInterruptHandler();
+        static void StaticInterruptHandler(Ide* ide);
 
         unsigned short* m_buffer;
         Kernel::EventRAII m_busy;
         Operation m_currentOperation;
         Kernel::Lock::Token m_lock;
-        static int m_numControllers;
         unsigned m_numSectors;
         unsigned short m_port;
-        static Ide* m_primaryController;
-        static Ide* m_secondaryController;
     };
 }

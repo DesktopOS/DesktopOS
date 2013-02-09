@@ -21,7 +21,7 @@ namespace Kernel
     typedef std::shared_ptr<Mutex> MutexRAII;
     typedef std::shared_ptr<Thread> ThreadRAII;
 
-    typedef void (*ThreadFunction)();
+    typedef void (*ThreadFunction)(void*);
 
     class DisabledInterruptsRegion
     {

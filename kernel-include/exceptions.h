@@ -120,6 +120,17 @@ namespace Kernel
         const char* what() const throw() override;
     };
 
+    class NotReadyException : public std::exception
+    {
+    public:
+        ///
+        /// \brief Return exception description.
+        ///
+        /// \return Exception description.
+        ///
+        const char* what() const throw() override;
+    };
+
     class OutOfBoundsException : public std::exception
     {
     public:

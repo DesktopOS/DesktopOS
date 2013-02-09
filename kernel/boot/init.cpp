@@ -20,7 +20,7 @@ using namespace Kernel;
 /// drivers, printing text to the console, and handing off control to the
 /// usermode System Init process.
 ///
-void Boot::SystemInit()
+void Boot::SystemInit(void* context)
 {
     DbgPrintf("SystemInit thread started");
 

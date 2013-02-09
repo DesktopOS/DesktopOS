@@ -12,8 +12,8 @@
 using namespace Kernel;
 
 ArchSpecific::InterruptRequest ArchSpecific::m_idt[256] = {};
-void* ArchSpecific::m_interruptContext[256] = {};
-ThreadFunction ArchSpecific::m_interruptHandlers[256] = {};
+void* ArchSpecific::m_interruptContext[16] = {};
+ThreadFunction ArchSpecific::m_interruptHandlers[16] = {};
 
 
 ///
@@ -34,7 +34,7 @@ void ArchSpecific::InterruptHandlers::FloatingPointException()
 /// \param isr      : Routine to service the interrupt.
 /// \param type     : Type of interrupt to handle.
 ///
-void ArchSpecific::SetInterruptHandler(int number, ThreadFunction isr, InterruptType type)
+void ArchSpecific::SetInterruptHandler(int number, IsrFunction isr, InterruptType type)
 {
     unsigned short selector = 0x08;
     unsigned short settings = static_cast<unsigned short>(type);
@@ -136,7 +136,7 @@ void Interrupts::Initialize()
 ///
 void Interrupts::Register(int number, ThreadFunction handler, void* context)
 {
-    if ((number < 0) || (number > 255))
+    if ((number < 0) || (number > 15))
     {
         throw OutOfBoundsException();
     }
