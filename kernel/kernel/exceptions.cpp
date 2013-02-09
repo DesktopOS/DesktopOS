@@ -11,56 +11,69 @@
 using namespace Kernel;
 
 
-AccessViolationException::~AccessViolationException() throw()
+const char* AccessViolationException::what() const throw()
 {
+    return "An invalid memory access was attempted";
 }
 
-AlreadyExistsException::~AlreadyExistsException() throw()
+const char* AlreadyExistsException::what() const throw()
 {
+    return "The specified object already exists";
 }
 
-DivideByZeroException::~DivideByZeroException() throw()
+const char* DivideByZeroException::what() const throw()
 {
+    return "Division by zero";
 }
 
-IncorrectTypeException::~IncorrectTypeException() throw ()
+const char* IncorrectTypeException::what() const throw()
 {
+    return "The specified type is incorrect";
 }
 
-InvalidFormatException::~InvalidFormatException() throw()
+const char* InvalidFormatException::what() const throw()
 {
+    return "The format is invalid";
 }
 
-InvalidOperationException::~InvalidOperationException() throw()
+const char* InvalidOperationException::what() const throw()
 {
+    return "An invalid operation was attempted";
 }
 
-InvalidParameterException::~InvalidParameterException() throw()
+const char* InvalidParameterException::what() const throw()
 {
+    return "One or more parameters was invalid";
 }
 
-NotADirectoryException::~NotADirectoryException() throw()
+const char* NotADirectoryException::what() const throw()
 {
+    return "The specified object is not a directory";
 }
 
-NotFoundException::~NotFoundException() throw()
+const char* NotFoundException::what() const throw()
 {
+    return "The specified object was not found";
 }
 
-NotImplementedException::~NotImplementedException() throw()
+const char* NotImplementedException::what() const throw()
 {
+    return "The specified operation is not implemented";
 }
 
-OutOfBoundsException::~OutOfBoundsException() throw ()
+const char* OutOfBoundsException::what() const throw()
 {
+    return "The request was out of bounds";
 }
 
-OutOfMemoryException::~OutOfMemoryException() throw ()
+const char* OutOfMemoryException::what() const throw()
 {
+    return "There was no memory available to satisfy the request";
 }
 
-UnresolvedSymbolException::~UnresolvedSymbolException() throw ()
+const char* UnresolvedSymbolException::what() const throw()
 {
+    return "The referenced symbol was not found";
 }
 
 ///

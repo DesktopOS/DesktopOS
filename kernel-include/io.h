@@ -212,11 +212,11 @@ namespace Kernel
                         QueryType type,
                         void* buffer,
                         long long length,
-                        long long start);
+                        long long start) override;
 
         
-        long long Read(char* buffer, long long length, long long start = 0);
-        long long Write(const char* buffer, long long length = -1, long long start = 0);
+        long long Read(char* buffer, long long length, long long start = 0) override;
+        long long Write(const char* buffer, long long length = -1, long long start = 0) override;
 
         void* m_context;
         DriverRAII m_driver;

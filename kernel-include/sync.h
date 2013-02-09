@@ -49,7 +49,7 @@ namespace Kernel
                                 int flags = 0,
                                 CreateObjectMode createMode = CreateObjectMode::CreateOnly);
         void Release();
-        void Wait();
+        void Wait() override;
 
     private:
         ///
@@ -60,7 +60,7 @@ namespace Kernel
         MutexRAII MakeShared();
 
         void SetOwner(ThreadRAII thread, int count = 1);
-        bool TryWait();
+        bool TryWait() override;
 
         Thread* m_owner;
     };
@@ -75,7 +75,7 @@ namespace Kernel
                                     int flags = 0,
                                     CreateObjectMode createMode = CreateObjectMode::CreateOnly);
         void Release();
-        void Wait();
+        void Wait() override;
 
     private:
         ///
@@ -85,7 +85,7 @@ namespace Kernel
         ///
         SemaphoreRAII MakeShared();
 
-        bool TryWait();
+        bool TryWait() override;
     };
 
     class Timer : public Object

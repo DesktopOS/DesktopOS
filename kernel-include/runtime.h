@@ -15,17 +15,6 @@ namespace Kernel
 {
     using namespace Desktop;
 
-    class Uncopyable
-    {
-    protected:
-        Uncopyable() {}
-        ~Uncopyable() {}
-
-    private:
-        Uncopyable(const Uncopyable&);
-        Uncopyable& operator=(const Uncopyable&);
-    };
-
     size_t AlignToBoundaryUp(size_t number, unsigned boundary = 0x1000);
     size_t AlignToBoundaryDown(size_t number, unsigned boundary = 0x1000);
     unsigned BcdToInteger(unsigned bcd);

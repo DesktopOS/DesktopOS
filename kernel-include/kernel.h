@@ -23,11 +23,14 @@ namespace Kernel
 
     typedef void (*ThreadFunction)();
 
-    class DisabledInterruptsRegion : private Uncopyable
+    class DisabledInterruptsRegion
     {
     public:
         DisabledInterruptsRegion();
         ~DisabledInterruptsRegion();
+
+        DisabledInterruptsRegion(const DisabledInterruptsRegion&) = delete;
+        DisabledInterruptsRegion& operator=(const DisabledInterruptsRegion&) = delete;
     };
 
     class ExceptionHandlers
@@ -52,7 +55,7 @@ namespace Kernel
         static int m_disableCount;
     };
 
-    class Lock : private Uncopyable
+    class Lock
     {
     public:
         class Token
@@ -72,6 +75,9 @@ namespace Kernel
         Lock(int& count);
         Lock(Token& token);
         ~Lock();
+
+        Lock(const Lock&) = delete;
+        Lock& operator=(const Lock&) = delete;
 
     private:
         int* m_count;

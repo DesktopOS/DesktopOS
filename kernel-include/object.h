@@ -18,7 +18,7 @@ namespace Kernel
 
     typedef std::shared_ptr<Object> ObjectRAII;
 
-    class Object : private Uncopyable
+    class Object
     {
         friend class ObjectManager;
         
@@ -110,6 +110,9 @@ namespace Kernel
         virtual void Wait();
         bool WaitTimeout(long long time);
         virtual long long Write(const char* buffer, long long length = -1, long long start = 0);
+
+        Object(const Object&) = delete;
+        Object& operator=(const Object&) = delete;
 
     protected:
         void Block();

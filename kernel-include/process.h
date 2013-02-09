@@ -55,6 +55,7 @@ namespace Kernel
         Process(const std::string& name,
                 int flags,
                 std::vector<std::string>& args);
+        
         ~Process();
 
         struct Counters
