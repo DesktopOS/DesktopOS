@@ -25,6 +25,7 @@ void Drivers::InitializeDriver(DriverRAII driver)
 
     Test test;
     test.AttributeTest();
+    test.EventTest();
     test.HeapTest();
     test.MutexTest();
 }
@@ -57,6 +58,22 @@ void Test::AttributeTest()
     {
         DbgPrintf("FAILED: Attribute retrieval");
     }
+}
+
+void Test::EventTest()
+{
+    DbgPrintf("Event test...");
+    auto event = Event::Create();
+    event->SetStatus(false);
+    Thread::Create(&EventThread, 0, event.get());
+    event->Wait();
+}
+
+void Test::EventThread(void* context)
+{
+    auto event = reinterpret_cast<Event*>(context);
+    Scheduler::Yield();
+    event->SetStatus(true);
 }
 
 void Test::HeapTest()

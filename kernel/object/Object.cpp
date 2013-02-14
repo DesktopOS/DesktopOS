@@ -335,6 +335,7 @@ bool Object::TryWait()
 ///
 void Object::Wait()
 {
+    /// \todo Race condition: object is signalled after conditional but before going to waitlist.
     if (m_blockCount > 0)
     {
         Reference();

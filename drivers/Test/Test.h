@@ -14,8 +14,10 @@ namespace Drivers
     {
     public:
         void AttributeTest();
+        void EventTest();
         void HeapTest();
         void MutexTest();
+        static void EventThread(void* context);
         static void MutexThread(void* context);
 
     private:

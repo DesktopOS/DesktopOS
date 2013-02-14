@@ -19,3 +19,11 @@ _ZN6Kernel10Interrupts6EnableEv:
 _EnableInterrupts1:
     xor eax, eax
     ret
+
+[global _ZN6Kernel10Interrupts9GetStatusEv]
+_ZN6Kernel10Interrupts9GetStatusEv:
+    pushfd
+    pop eax
+    and eax, 0x200
+    shr eax, 9
+    ret

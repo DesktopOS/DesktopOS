@@ -51,5 +51,12 @@ void Scheduler::SwitchThread()
 ///
 void Scheduler::Yield()
 {
-    __asm__ __volatile__("int $81");
+    if (Interrupts::GetStatus())
+    {
+        __asm__ __volatile__("int $81");
+    }
+    else
+    {
+        throw InvalidOperationException();
+    }
 }

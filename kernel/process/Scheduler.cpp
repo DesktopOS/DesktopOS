@@ -135,26 +135,30 @@ char* Scheduler::TimerHandler(char* stack)
 ///
 void Scheduler::WakeThreads(ObjectRAII object, unsigned numThreads)
 {
-    DisabledInterruptsRegion dir;
-    auto threads = m_waits->equal_range(object.get());
     int highestPriority = -1;
 
-    auto it = threads.first;
-    for (unsigned awakened = 0;
-         (awakened < numThreads) && (it != threads.second);
-         ++it, ++numThreads)
     {
-        // EndWait will close the object.
-        highestPriority = std::max((*it).second->EndWait((*it).first), highestPriority);
-    }
+        DisabledInterruptsRegion dir;
+        auto threads = m_waits->equal_range(object.get());
 
-    m_waits->erase(threads.first, it);
+        auto it = threads.first;
+        for (unsigned awakened = 0;
+             (awakened < numThreads) && (it != threads.second);
+             ++it, ++numThreads)
+        {
+            // EndWait will close the object.
+            highestPriority = std::max((*it).second->EndWait((*it).first), highestPriority);
+        }
+
+        m_waits->erase(threads.first, it);
+    }
 
     //
     // If at least one of the threads awakened is now at an equal or greater
     // priority than the current thread, yield to prevent starvation.
     //
-    if (highestPriority >= ProcessManager::CurrentThread->GetAbsolutePriority())
+    if ((highestPriority >= ProcessManager::CurrentThread->GetAbsolutePriority()) &&
+        Interrupts::GetStatus())
     {
         Yield();
     }
