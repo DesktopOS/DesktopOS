@@ -152,7 +152,7 @@ void Kernel::TerminateHandler()
             throw;
         }
     }
-    catch (std::exception& e)
+    catch (const std::exception& e)
     {
         Panic(e.what());
     }

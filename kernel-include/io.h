@@ -72,6 +72,19 @@ namespace Kernel
         Driver(const std::string& name, int flags = 0, void* address = nullptr);
 
         ///
+        /// \brief Perform driver control operation.
+        ///
+        /// \param code     : Driver-specific operation to perform.
+        /// \param value    : Driver-specific value.
+        /// \param buffer   : Driver-specific buffer.
+        ///
+        /// \throw NotImplementedException  : The driver does not handle this request.
+        ///
+        /// \return Driver-specific return value.
+        ///
+        void* Control(unsigned code, long long value = 0, void* buffer = nullptr);
+
+        ///
         /// \brief Load and initialize a driver.
         ///
         /// Loads the driver, performs dynamic linking, and calls driver initialization routines.
@@ -90,7 +103,8 @@ namespace Kernel
     private:
         typedef void (*_InitFunction)();
         typedef void* (*AddDeviceFunction)(DeviceRAII);
-        typedef void* (*ControlFunction)(IoRequest&, unsigned, long long, void*);
+        typedef void* (*DeviceControlFunction)(IoRequest&, unsigned, long long, void*);
+        typedef void* (*DriverControlFunction)(unsigned, long long, void*);
         typedef void (*InitializeDriverFunction)(DriverRAII);
 
         typedef long long (*QueryFunction)(IoRequest&,
@@ -117,7 +131,8 @@ namespace Kernel
 
         AddDeviceFunction m_addDevice;
         void* m_address;
-        ControlFunction m_control;
+        DeviceControlFunction m_deviceControl;
+        DriverControlFunction m_driverControl;
         std::string m_filePath;
         QueryFunction m_query;
         ReadFunction m_read;

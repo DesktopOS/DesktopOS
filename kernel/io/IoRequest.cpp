@@ -16,11 +16,11 @@ void* IoRequest::ControlNext(unsigned operation, long long value, void* buffer, 
     {
         DeviceRAII current = *DeviceIterator;
 
-        if (current->m_driver->m_control)
+        if (current->m_driver->m_deviceControl)
         {
             CurrentDevice = current;
             Context = current->m_context;
-            return current->m_driver->m_control(*this, operation, value, buffer);
+            return current->m_driver->m_deviceControl(*this, operation, value, buffer);
         }
     }
 

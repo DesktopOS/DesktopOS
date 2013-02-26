@@ -18,9 +18,21 @@ using namespace Kernel;
 
 
 Driver::Driver(const std::string& path, int flags, void* address)
-    : Object(CreateObjectFlags::NotPersistent), m_address(address), m_control(nullptr),
-    m_filePath(path), m_query(nullptr), m_read(nullptr), m_write(nullptr)
+    : Object(CreateObjectFlags::NotPersistent), m_address(address), m_deviceControl(nullptr),
+    m_driverControl(nullptr), m_filePath(path), m_query(nullptr), m_read(nullptr), m_write(nullptr)
 {
+}
+
+void* Driver::Control(unsigned operation, long long value, void* buffer)
+{
+    if (m_deviceControl)
+    {
+        return m_driverControl(operation, value, buffer);
+    }
+    else
+    {
+        throw NotImplementedException();
+    }
 }
 
 DriverRAII Driver::Create(const std::string& path, int flags, void* address)
@@ -107,9 +119,15 @@ void Driver::Initialize()
             {
                 m_addDevice = reinterpret_cast<AddDeviceFunction>(elfInfo.base + symbol->value);
             }
-            else if (!strcmp("Control", elfInfo.strTab + symbol->name))
+            else if (!strcmp("DeviceControl", elfInfo.strTab + symbol->name))
             {
-                m_control = reinterpret_cast<ControlFunction>(elfInfo.base + symbol->value);
+                m_deviceControl = reinterpret_cast<DeviceControlFunction>(
+                    elfInfo.base + symbol->value);
+            }
+            else if (!strcmp("DriverControl", elfInfo.strTab + symbol->name))
+            {
+                m_driverControl = reinterpret_cast<DriverControlFunction>(
+                    elfInfo.base + symbol->value);
             }
             else if (!strcmp("InitializeDriver", elfInfo.strTab + symbol->name))
             {

@@ -14,7 +14,7 @@
                                 { \
                                     return reinterpret_cast<void*>(new DriverDefaultClass(device)); \
                                 }
-#define DriverDefaultControl    void* Drivers::Control(Kernel::IoRequest& request, unsigned operation, long long value, void* buffer) \
+#define DriverDefaultControl    void* Drivers::DeviceControl(Kernel::IoRequest& request, unsigned operation, long long value, void* buffer) \
                                 { \
                                     return reinterpret_cast<DriverDefaultClass*>(request.Context)->Control(request, operation, value, buffer); \
                                 }
@@ -31,10 +31,14 @@ namespace Drivers
 {
     DriverExport void* AddDevice(Kernel::DeviceRAII device);
 
-    DriverExport void* Control(Kernel::IoRequest& request,
-                               unsigned operation,
-                               long long value,
-                               void* buffer);
+    DriverExport void* DeviceControl(Kernel::IoRequest& request,
+                                     unsigned operation,
+                                     long long value,
+                                     void* buffer);
+
+    DriverExport void* DriverControl(unsigned operation,
+                                     long long value,
+                                     void* buffer);
 
     DriverExport void InitializeDriver(Kernel::DriverRAII driver);
 

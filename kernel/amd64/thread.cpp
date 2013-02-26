@@ -70,7 +70,7 @@ void Thread::UserThreadStart()
     {
         thread->m_userStackBase = reinterpret_cast<char*>(AllocateUserVirtualMemory(8192));
     }
-    catch (OutOfMemoryException& e)
+    catch (const OutOfMemoryException& e)
     {
         thread->Terminate();
     }

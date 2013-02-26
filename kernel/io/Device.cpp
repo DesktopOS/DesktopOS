@@ -67,11 +67,11 @@ void* Device::Control(unsigned operation, long long value, void* buffer)
     {
         DeviceRAII current = *ioreq.DeviceIterator;
 
-        if (current->m_driver->m_control)
+        if (current->m_driver->m_deviceControl)
         {
             ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
-            return current->m_driver->m_control(ioreq, operation, value, buffer);
+            return current->m_driver->m_deviceControl(ioreq, operation, value, buffer);
         }
 
         ++ioreq.DeviceIterator;

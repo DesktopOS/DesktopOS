@@ -83,9 +83,14 @@ void Ide::AsciiCopy(char* dest, const unsigned short* src, int size)
 void Ide::CheckBusy()
 {
     m_busy->SetStatus(false);
-    auto status = ReadRegister(Register::Status);
 
-    if (status & Status::BSY)
+    for (int i = 0; i < 5; i++)
+    {
+        ReadRegister(Register::AlternateStatus);
+    }
+
+    auto status = ReadRegister(Register::Status);
+    if ((status & Status::BSY) || (status & Status::DRQ))
     {
         m_busy->Wait();
     }
@@ -118,7 +123,7 @@ void Ide::IdentifyDevice(int drive)
     m_busy->SetStatus(false);
     SendCommand(Command::IdentifyDevice);
 
-    if (ReadRegister(Register::Status) & Status::DRDY)
+    if (ReadRegister(Register::AlternateStatus) & Status::DRDY)
     {
         m_busy->Wait();
 
@@ -209,6 +214,11 @@ void Ide::ReadSectors(int drive, ReadRequest* request)
     }
 
     Lock lock(m_lock);
+
+    auto deviceHead = DeviceHead::LBA |
+                  (drive ? DeviceHead::DEV : 0) |
+                  (request->StartSector >> 24 & 0xf);
+    WriteRegister(Register::DeviceHead, deviceHead);
     CheckBusy();
 
     m_buffer = reinterpret_cast<unsigned short*>(request->Buffer);
@@ -221,10 +231,6 @@ void Ide::ReadSectors(int drive, ReadRequest* request)
     WriteRegister(Register::CylinderLow, request->StartSector >> 8);
     WriteRegister(Register::CylinderHigh, request->StartSector >> 16);
 
-    auto deviceHead = DeviceHead::LBA |
-                      (drive ? DeviceHead::DEV : 0) |
-                      (request->StartSector >> 24 & 0xf);
-    WriteRegister(Register::DeviceHead, deviceHead);
     SendCommand(Command::ReadSectors);
 
     m_busy->Wait();
