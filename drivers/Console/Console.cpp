@@ -130,7 +130,9 @@ void Console::HandleControlCharacters(bool handle)
 ///
 void Drivers::InitializeDriver(DriverRAII driver)
 {
-    Device::Create("/System/Devices/Console", driver);
+    Device::Info info;
+    info.Driver = driver;
+    Device::Create("/System/Devices/Console", info);
 }
 
 ///

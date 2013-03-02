@@ -9,7 +9,9 @@
 #include <kernel.h>
 #include <list>
 #include <object.h>
+#include <process.h>
 #include <string>
+#include <sync.h>
 
 namespace Kernel
 {
@@ -72,19 +74,6 @@ namespace Kernel
         Driver(const std::string& name, int flags = 0, void* address = nullptr);
 
         ///
-        /// \brief Perform driver control operation.
-        ///
-        /// \param code     : Driver-specific operation to perform.
-        /// \param value    : Driver-specific value.
-        /// \param buffer   : Driver-specific buffer.
-        ///
-        /// \throw NotImplementedException  : The driver does not handle this request.
-        ///
-        /// \return Driver-specific return value.
-        ///
-        void* Control(unsigned code, long long value = 0, void* buffer = nullptr);
-
-        ///
         /// \brief Load and initialize a driver.
         ///
         /// Loads the driver, performs dynamic linking, and calls driver initialization routines.
@@ -103,8 +92,7 @@ namespace Kernel
     private:
         typedef void (*_InitFunction)();
         typedef void* (*AddDeviceFunction)(DeviceRAII);
-        typedef void* (*DeviceControlFunction)(IoRequest&, unsigned, long long, void*);
-        typedef void* (*DriverControlFunction)(unsigned, long long, void*);
+        typedef void* (*ControlFunction)(IoRequest&, unsigned, long long, void*);
         typedef void (*InitializeDriverFunction)(DriverRAII);
 
         typedef long long (*QueryFunction)(IoRequest&,
@@ -131,8 +119,7 @@ namespace Kernel
 
         AddDeviceFunction m_addDevice;
         void* m_address;
-        DeviceControlFunction m_deviceControl;
-        DriverControlFunction m_driverControl;
+        ControlFunction m_control;
         std::string m_filePath;
         QueryFunction m_query;
         ReadFunction m_read;
@@ -147,14 +134,19 @@ namespace Kernel
             DelayInitialization = 0x80000000
         };
 
-        struct PnPData
+        struct Info
         {
-            PnPData();
+            ///
+            /// \brief Initialize device information structure.
+            ///
+            Info();
 
             unsigned char Bus;
             unsigned char ClassCode;
             unsigned char Device;
             unsigned short DeviceId;
+            DriverRAII Driver;
+            std::string FullId;
             unsigned char Function;
             unsigned char InterruptLine;
             unsigned char ProgIf;
@@ -172,13 +164,10 @@ namespace Kernel
         ///
         /// \brief Initialize device object.
         ///
-        /// Initializes the device object and calls the driver's AddDevice routine, if present.
-        ///
-        /// \param driver   : Driver used by the device.
+        /// \param info     : Information about the device.
         /// \param flags    : Object initialization flags.
-        /// \param pnpData  : Plug-n-play data about the device.
         ///
-        Device(DriverRAII driver, int flags, const PnPData* pnpData);
+        Device(const Info& info, int flags = 0);
 
         ///
         /// \brief Attach a device to the device stack.
@@ -187,7 +176,6 @@ namespace Kernel
         /// \param position : Where to attach the device in the stack.
         ///
         /// \throw InvalidParameterException    : An invalid position was specified.
-        /// \throw NotReadyException            : The device has not been initialized.
         ///
         void Attach(DeviceRAII device, Position position);
 
@@ -199,7 +187,6 @@ namespace Kernel
         /// \param buffer   : Driver-specific buffer.
         ///
         /// \throw NotImplementedException  : No driver on the device stack handles this request.
-        /// \throw NotReadyException        : The device has not been initialized.
         ///
         /// \return Driver-specific return value.
         ///
@@ -209,30 +196,27 @@ namespace Kernel
         /// \brief Create a device object.
         ///
         /// \param path     : Path for new device object.
-        /// \param driver   : Driver to use for the device.
+        /// \param info     : Information about the device.
         /// \param flags    : Object initialization flags.
-        /// \param pnpData  : Plug-n-play data about the device.
         ///
         /// \throw AlreadyExistsException       : An object with the same name already exists.
         /// \throw InvalidParameterException    : The path is empty or the driver was not specified.
         /// \throw NotADirectoryException       : The parent specified for the device is not a
         ///                                       directory.
-        /// \throw NotReadyException            : The device has not been initialized.
         ///
         /// \return RAII object representing the device.
         ///
-        static DeviceRAII Create(const std::string& path,
-                                 DriverRAII driver,
-                                 int flags = 0,
-                                 const PnPData* pnpData = nullptr);
+        static DeviceRAII Create(const std::string& path, const Info& info, int flags = 0);
 
         ///
         /// \brief Initialize the device, if it has not already been initialized.
         ///
-        /// Initializes the device by calling the driver's AddDevice routine if it exists, and if it
-        /// has not already been called for this device.
+        /// Asynchronously finds a suitable driver for the device if one has not already been
+        /// specified, and calls the driver's AddDevice routine.
         ///
-        void Initialize();
+        /// \param wait : Whether to wait for initialization to complete.
+        ///
+        void Initialize(bool wait = false);
 
         ///
         /// \brief Send a query request.
@@ -244,7 +228,6 @@ namespace Kernel
         /// \param start    : Offset at which to begin reading or writing.
         ///
         /// \throw NotImplementedException  : No driver on the device stack handles this request.
-        /// \throw NotReadyException        : The device has not been initialized.
         ///
         /// \return Operation-specific value.
         ///
@@ -259,10 +242,29 @@ namespace Kernel
         long long Write(const char* buffer, long long length = -1, long long start = 0) override;
 
         void* m_context;
-        DriverRAII m_driver;
+        Info m_info;
         std::list<DeviceRAII> m_stack;
 
     private:
+        ///
+        /// \brief Perform device initialization.
+        ///
+        void DoInitialization();
+
+        ///
+        /// \brief Initial thread procedure for device initialization.
+        ///
+        /// \param context  : Device object.
+        ///
+        static void InitializationThread(void* context);
+
+        ///
+        /// \brief Attempt to find a suitable driver for the device.
+        ///
+        /// \throw NotImplementedException  : A suitable driver was not found.
+        ///
+        void TryMatchingDrivers();
+
         ///
         /// \brief Construct a shared pointer to the object.
         ///
@@ -270,7 +272,8 @@ namespace Kernel
         ///
         DeviceRAII MakeShared();
 
-        bool m_initialized;
+        ThreadRAII m_initThread;
+        EventRAII m_initialized;
         Lock::Standard m_lock;
     };
 

@@ -7,13 +7,15 @@
  **********************************************************/
 #include <driver.h>
 #include <io.h>
+#include <runtime.h>
+#include <vector>
 #include "DiskPartition.h"
 using namespace Drivers;
 using namespace Kernel;
 
 char* DiskPartition::m_bootSector = nullptr;
 int DiskPartition::m_bootSectorOffset = 0;
-DeviceRAII DiskPartition::m_disk;
+DriverRAII DiskPartition::m_driver;
 
 //--- Built-in driver support ---//
 #define DriverDefaultClass DiskPartition
@@ -30,18 +32,46 @@ DriverDefaultWrite;
 ///
 DiskPartition::DiskPartition(DeviceRAII device)
 {
-    unsigned s4 = m_bootSector[m_bootSectorOffset + 0xf];
-    unsigned s3 = m_bootSector[m_bootSectorOffset + 0xe];
-    unsigned s2 = m_bootSector[m_bootSectorOffset + 0xd];
-    unsigned s1 = m_bootSector[m_bootSectorOffset + 0xc];
-    m_size = ((s4 << 24) + (s3 << 16) + (s2 << 8) + s1) * 512;
-
-    s4 = m_bootSector[m_bootSectorOffset + 0xb];
-    s3 = m_bootSector[m_bootSectorOffset + 0xa];
-    s2 = m_bootSector[m_bootSectorOffset + 0x9];
-    s1 = m_bootSector[m_bootSectorOffset + 0x8];
-    m_start = ((s4 << 24) + (s3 << 16) + (s2 << 8) + s1) * 512;
+    m_disk = Open<Device>(Path::GetParentPath(device->GetPath()));
+    m_size = device->GetAttribute<long long>("Size");
+    m_start = device->GetAttribute<long long>("Start");
 }
+
+/*void DiskPartition::IdentifyAndHandle(const char* path)
+{
+    auto disk = Open(path);
+
+    std::vector<char> bootSector(512);
+    disk->Read(&bootSector[0], 512, 0);
+
+    int n = 1;
+    for (int offset = 0x1be; offset < 0x1fe; offset += 0x10)
+    {
+        if (bootSector[offset + 4])
+        {
+            DbgPrintf("Creating partition %d", n);
+            std::string name(path);
+            name += "/Partition " + std::to_string(n++);
+            //auto partition = Device::Create(name, m_driver, Device::Flags::DelayInitialization);
+
+            auto s4 = bootSector[offset + 0xf];
+            auto s3 = bootSector[offset + 0xe];
+            auto s2 = bootSector[offset + 0xd];
+            auto s1 = bootSector[offset + 0xc];
+            unsigned size = ((s4 << 24) + (s3 << 16) + (s2 << 8) + s1) * 512;
+            //partition->SetAttribute("Size", size);
+
+            s4 = bootSector[offset + 0xb];
+            s3 = bootSector[offset + 0xa];
+            s2 = bootSector[offset + 0x9];
+            s1 = bootSector[offset + 0x8];
+            unsigned start = ((s4 << 24) + (s3 << 16) + (s2 << 8) + s1) * 512;
+            //partition->SetAttribute("Start", start);
+
+            //partition->Initialize();
+        }
+    }
+}*/
 
 ///
 /// \brief Read from partition.
@@ -77,7 +107,10 @@ long long DiskPartition::Read(IoRequest& request, char* buffer, long long length
 ///
 /// \return Number of bytes read.
 ///
-long long DiskPartition::Write(IoRequest& request, const char* buffer, long long length, long long start)
+long long DiskPartition::Write(IoRequest& request,
+                               const char* buffer,
+                               long long length,
+                               long long start)
 {
     if (length > (m_size - start))
     {
@@ -90,4 +123,5 @@ long long DiskPartition::Write(IoRequest& request, const char* buffer, long long
 
 void Drivers::InitializeDriver(DriverRAII driver)
 {
+    DiskPartition::m_driver = driver;
 }

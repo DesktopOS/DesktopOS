@@ -5,19 +5,13 @@
 *   Path parsing routines
 *   Desktop Kernel Core Component
 **********************************************************/
+#include <exceptions.h>
 #include <runtime.h>
 #include <string>
 using namespace Kernel;
 
 
-///
-/// \brief Retrieve the filename from a path.
-///
-/// \param path : Path to parse.
-///
-/// \return Filename.
-///
-std::string Kernel::FilenameFromPath(const std::string& path)
+std::string Path::GetFilename(const std::string& path)
 {
     size_t idx = path.find_last_of('/');
 
@@ -29,7 +23,7 @@ std::string Kernel::FilenameFromPath(const std::string& path)
     {
         if (path.size() > 1)
         {
-            return FilenameFromPath(path.substr(0, idx));
+            return GetFilename(path.substr(0, idx));
         }
         else
         {
@@ -39,5 +33,19 @@ std::string Kernel::FilenameFromPath(const std::string& path)
     else
     {
         return path.substr(++idx);
+    }
+}
+
+std::string Path::GetParentPath(const std::string& path)
+{
+    size_t idx = path.find_last_of('/');
+
+    if (idx == std::string::npos)
+    {
+        throw InvalidFormatException();
+    }
+    else
+    {
+        return path.substr(0, idx);
     }
 }

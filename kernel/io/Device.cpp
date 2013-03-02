@@ -10,27 +10,26 @@
 using namespace Kernel;
 
 
-Device::Device(DriverRAII driver, int flags, const PnPData* pnpData)
-    : Object(flags), m_context(nullptr), m_driver(driver), m_initialized(false)
+Device::Device(const Info& info, int flags)
+    : Object(flags), m_context(nullptr), m_info(info)
 {
+    m_initialized = Event::Create();
     m_stack.push_front(MakeShared());
 
-    if (pnpData)
-    {
-        SetAttribute("Bus", pnpData->Bus);
-        SetAttribute("ClassCode", pnpData->ClassCode);
-        SetAttribute("Device", pnpData->Device);
-        SetAttribute("DeviceId", pnpData->DeviceId);
-        SetAttribute("Function", pnpData->Function);
-        SetAttribute("InterruptLine", pnpData->InterruptLine);
-        SetAttribute("ProgIf", pnpData->ProgIf);
-        SetAttribute("RevisionId", pnpData->RevisionId);
-        SetAttribute("Subclass", pnpData->Subclass);
-    }
+    SetAttribute("Bus", info.Bus);
+    SetAttribute("ClassCode", info.ClassCode);
+    SetAttribute("Device", info.Device);
+    SetAttribute("DeviceId", info.DeviceId);
+    SetAttribute("FullId", info.FullId);
+    SetAttribute("Function", info.Function);
+    SetAttribute("InterruptLine", info.InterruptLine);
+    SetAttribute("ProgIf", info.ProgIf);
+    SetAttribute("RevisionId", info.RevisionId);
+    SetAttribute("Subclass", info.Subclass);
 
-    if (!driver->m_addDevice)
+    if (m_info.Driver && !m_info.Driver->m_addDevice)
     {
-        m_initialized = true;
+        m_initialized->SetStatus(true);
     }
 }
 
@@ -53,10 +52,7 @@ void Device::Attach(DeviceRAII device, Position position)
 
 void* Device::Control(unsigned operation, long long value, void* buffer)
 {
-    if (!m_initialized)
-    {
-        throw NotReadyException();
-    }
+    m_initialized->Wait();
 
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
@@ -67,11 +63,11 @@ void* Device::Control(unsigned operation, long long value, void* buffer)
     {
         DeviceRAII current = *ioreq.DeviceIterator;
 
-        if (current->m_driver->m_deviceControl)
+        if (current->m_info.Driver->m_control)
         {
             ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
-            return current->m_driver->m_deviceControl(ioreq, operation, value, buffer);
+            return current->m_info.Driver->m_control(ioreq, operation, value, buffer);
         }
 
         ++ioreq.DeviceIterator;
@@ -80,12 +76,9 @@ void* Device::Control(unsigned operation, long long value, void* buffer)
     throw NotImplementedException();
 }
 
-DeviceRAII Device::Create(const std::string& path,
-                          DriverRAII driver,
-                          int flags,
-                          const PnPData* pnpData)
+DeviceRAII Device::Create(const std::string& path, const Info& info, int flags)
 {
-    if (path.empty() || !driver)
+    if (path.empty())
     {
         throw InvalidParameterException();
     }
@@ -107,7 +100,7 @@ DeviceRAII Device::Create(const std::string& path,
         }
         else
         {
-            Device* newDevice = new Device(driver, flags, pnpData);
+            Device* newDevice = new Device(info, flags);
             ObjectManager::Add(path, newDevice, token);
             device = newDevice->MakeShared();
         }
@@ -129,14 +122,52 @@ DeviceRAII Device::Create(const std::string& path,
     return device;
 }
 
-void Device::Initialize()
+void Device::DoInitialization()
 {
     Lock lock(m_lock);
+    DbgPrintf("DoInitialization %x", this);
 
-    if (!m_initialized)
+    try
     {
-        m_context = m_driver->m_addDevice(MakeShared());
-        m_initialized = true;
+        if (m_info.Driver)
+        {
+            m_context = m_info.Driver->m_addDevice(MakeShared());
+        }
+        else
+        {
+            TryMatchingDrivers();
+        }
+    }
+    catch (...)
+    {
+        m_info.Driver.reset();
+    }
+
+    m_initThread.reset();
+    m_initialized->SetStatus(true);
+}
+
+void Device::InitializationThread(void* context)
+{
+    Device* device = reinterpret_cast<Device*>(context);
+    device->DoInitialization();
+}
+
+void Device::Initialize(bool wait)
+{
+    {
+        Lock lock(m_lock);
+
+        if (!m_initialized->GetStatus() && !m_initThread)
+        {
+            Reference();
+            m_initThread = Thread::Create(&Device::InitializationThread, 0, this);
+        }
+    }
+
+    if (wait)
+    {
+        m_initialized->Wait();
     }
 }
 
@@ -148,10 +179,7 @@ DeviceRAII Device::MakeShared()
 
 long long Device::Query(void* object, QueryType type, void* buffer, long long length, long long start)
 {
-    if (!m_initialized)
-    {
-        throw NotReadyException();
-    }
+    m_initialized->Wait();
 
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
@@ -161,11 +189,11 @@ long long Device::Query(void* object, QueryType type, void* buffer, long long le
     while (ioreq.DeviceIterator != ioreq.PrimaryDevice->m_stack.end())
     {
         DeviceRAII current = *ioreq.DeviceIterator;
-        if (current->m_driver->m_query)
+        if (current->m_info.Driver->m_query)
         {
             ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
-            return current->m_driver->m_query(ioreq, object, type, buffer, length, start);
+            return current->m_info.Driver->m_query(ioreq, object, type, buffer, length, start);
         }
 
         ++ioreq.DeviceIterator;
@@ -188,10 +216,7 @@ long long Device::Query(void* object, QueryType type, void* buffer, long long le
 ///
 long long Device::Read(char* buffer, long long length, long long start)
 {
-    if (!m_initialized)
-    {
-        throw NotReadyException();
-    }
+    m_initialized->Wait();
 
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
@@ -202,17 +227,47 @@ long long Device::Read(char* buffer, long long length, long long start)
     {
         DeviceRAII current = *ioreq.DeviceIterator;
 
-        if (current->m_driver->m_read)
+        if (current->m_info.Driver->m_read)
         {
             ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
-            return current->m_driver->m_read(ioreq, buffer, length, start);
+            return current->m_info.Driver->m_read(ioreq, buffer, length, start);
         }
 
         ++ioreq.DeviceIterator;
     }
 
     throw NotImplementedException();
+}
+
+void Device::TryMatchingDrivers()
+{
+    if (m_info.FullId.empty())
+    {
+        if ((m_info.ClassCode == 1) && (m_info.Subclass == 1))
+        {
+            m_info.Driver = Open<Driver>("/System/Drivers/Ide");
+        }
+    }
+    else
+    {
+        if (m_info.FullId == "DiskDrive")
+        {
+            m_info.Driver = Open<Driver>("/System/Drivers/DiskDrive");
+        }
+    }
+
+    if (m_info.Driver)
+    {
+        if (m_info.Driver->m_addDevice)
+        {
+            m_context = m_info.Driver->m_addDevice(MakeShared());
+        }
+    }
+    else
+    {
+        throw NotImplementedException();
+    }
 }
 
 ///
@@ -229,10 +284,7 @@ long long Device::Read(char* buffer, long long length, long long start)
 ///
 long long Device::Write(const char* buffer, long long length, long long start)
 {
-    if (!m_initialized)
-    {
-        throw NotReadyException();
-    }
+    m_initialized->Wait();
 
     IoRequest ioreq;
     ioreq.DeviceIterator = m_stack.begin();
@@ -243,11 +295,11 @@ long long Device::Write(const char* buffer, long long length, long long start)
     {
         DeviceRAII current = *ioreq.DeviceIterator;
 
-        if (current->m_driver->m_write)
+        if (current->m_info.Driver->m_write)
         {
             ioreq.CurrentDevice = current;
             ioreq.Context = current->m_context;
-            return current->m_driver->m_write(ioreq, buffer, length, start);
+            return current->m_info.Driver->m_write(ioreq, buffer, length, start);
         }
 
         ++ioreq.DeviceIterator;
@@ -257,7 +309,7 @@ long long Device::Write(const char* buffer, long long length, long long start)
 }
 
 
-Device::PnPData::PnPData()
+Device::Info::Info()
     : Bus(0), ClassCode(0), Device(0), DeviceId(0), Function(0), InterruptLine(0), ProgIf(0),
     RevisionId(0), Subclass(0), VendorId(0)
 {

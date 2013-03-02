@@ -148,9 +148,10 @@ void Ide::IdentifyDevice(int drive)
         (*num)++;
 
         // Create disk drive device.
-        auto diskDriver = Open<Driver>("/System/Drivers/DiskDrive");
+        Device::Info info;
+        info.FullId = "DiskDrive";
         auto diskDevice = Device::Create(path,
-                                         diskDriver,
+                                         info,
                                          CreateObjectFlags::Directory |
                                          Device::Flags::DelayInitialization);
 

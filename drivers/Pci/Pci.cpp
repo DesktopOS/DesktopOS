@@ -13,102 +13,80 @@ using namespace Kernel;
 
 //--- Built-in driver support ---//
 #define DriverDefaultClass Pci
+DriverDefaultAddDevice;
 //-------------------------------//
 
 
 void Drivers::InitializeDriver(Kernel::DriverRAII driver)
 {
-    for (unsigned char bus = 0; bus < 255; bus++)
-    {
-        for (unsigned char dev = 0; dev < 32; dev++)
-        {         
-            for (unsigned char func = 0; func < 8; func++)
-            {
-                Pci::Device device(bus, dev, func);
-
-                if (device.IsValid())
-                {
-                    DbgPrintf("PCI\\VEN_0x%X&DEV_0x%X&REV_0x%X&CLASS_0x%X&SUBCLASS_0x%X", device.GetVendorId(), device.GetDeviceId(), device.GetRevisionId(), device.GetClassCode(), device.GetSubclass());
-
-                    if (device.GetType() == Pci::Type::IdeController)
-                    {
-                        auto driver = Open<Driver>("/System/Drivers/Ide");
-                        std::string path("/System/Devices/Bus_");
-                        path += std::to_string(bus) + "&Device_" + std::to_string(dev) +
-                                "&Function_" + std::to_string(func);
-
-                        DbgPrintf("Creating IDE controller '%s'", path.c_str());
-                        Device::Create(path, driver, 0, &device.GetPnPData());
-                    }
-                }
-            }
-        }
-    }
+    Device::Info info;
+    info.Driver = driver;
+    Device::Create("/System/Devices/Pci", info, CreateObjectFlags::Directory);
 }
 
 
-Pci::Device::Device(unsigned char bus, unsigned char device, unsigned char function)
+Pci::BusDevice::BusDevice(unsigned char bus, unsigned char device, unsigned char function)
 {
-    m_pnpData.Bus = bus;
-    m_pnpData.Device = device;
-    m_pnpData.Function = function;
+    m_deviceInfo.Bus = bus;
+    m_deviceInfo.Device = device;
+    m_deviceInfo.Function = function;
 
     auto data = ReadRegister(bus, device, function, 0);
-    m_pnpData.DeviceId = data >> 16;
-    m_pnpData.VendorId = data;
+    m_deviceInfo.DeviceId = data >> 16;
+    m_deviceInfo.VendorId = data;
 
     if (IsValid())
     {
         data = ReadRegister(bus, device, function, 8);
-        m_pnpData.RevisionId = data;
-        m_pnpData.ProgIf = data >> 8;
-        m_pnpData.Subclass = data >> 16;
-        m_pnpData.ClassCode = data >> 24;
+        m_deviceInfo.RevisionId = data;
+        m_deviceInfo.ProgIf = data >> 8;
+        m_deviceInfo.Subclass = data >> 16;
+        m_deviceInfo.ClassCode = data >> 24;
 
         data = ReadRegister(bus, device, function, 0x3c);
         data = (data & 0xffffff00) | 0xfe;
         WriteRegister(bus, device, function, 0x3c, data);
         data = ReadRegister(bus, device, function, 0x3c);
-        m_pnpData.InterruptLine = data;
+        m_deviceInfo.InterruptLine = data;
     }
 }
 
-Pci::Class Pci::Device::GetClass()
+Pci::Class Pci::BusDevice::GetClass()
 {
     return static_cast<Class>(GetClassCode());
 }
 
-unsigned char Pci::Device::GetClassCode()
+unsigned char Pci::BusDevice::GetClassCode()
 {
-    return m_pnpData.ClassCode;
+    return m_deviceInfo.ClassCode;
 }
 
-unsigned short Pci::Device::GetDeviceId()
+unsigned short Pci::BusDevice::GetDeviceId()
 {
-    return m_pnpData.DeviceId;
+    return m_deviceInfo.DeviceId;
 }
 
-const Device::PnPData& Pci::Device::GetPnPData()
+const Device::Info& Pci::BusDevice::GetDeviceInfo()
 {
-    return m_pnpData;
+    return m_deviceInfo;
 }
 
-unsigned char Pci::Device::GetProgIf()
+unsigned char Pci::BusDevice::GetProgIf()
 {
-    return m_pnpData.ProgIf;
+    return m_deviceInfo.ProgIf;
 }
 
-unsigned char Pci::Device::GetRevisionId()
+unsigned char Pci::BusDevice::GetRevisionId()
 {
-    return m_pnpData.RevisionId;
+    return m_deviceInfo.RevisionId;
 }
 
-unsigned char Pci::Device::GetSubclass()
+unsigned char Pci::BusDevice::GetSubclass()
 {
-    return m_pnpData.Subclass;
+    return m_deviceInfo.Subclass;
 }
 
-Pci::Type Pci::Device::GetType()
+Pci::Type Pci::BusDevice::GetType()
 {
     switch (GetClass())
     {
@@ -144,16 +122,40 @@ Pci::Type Pci::Device::GetType()
     }
 }
 
-unsigned short Pci::Device::GetVendorId()
+unsigned short Pci::BusDevice::GetVendorId()
 {
-    return m_pnpData.VendorId;
+    return m_deviceInfo.VendorId;
 }
 
-bool Pci::Device::IsValid()
+bool Pci::BusDevice::IsValid()
 {
-    return (m_pnpData.DeviceId != 0xffff) || (m_pnpData.VendorId != 0xffff);
+    return (m_deviceInfo.DeviceId != 0xffff) || (m_deviceInfo.VendorId != 0xffff);
 }
 
+
+Pci::Pci(DeviceRAII device)
+{
+    for (unsigned char bus = 0; bus < 255; bus++)
+    {
+        for (unsigned char dev = 0; dev < 32; dev++)
+        {         
+            for (unsigned char func = 0; func < 8; func++)
+            {
+                BusDevice device(bus, dev, func);
+
+                if (device.IsValid())
+                {
+                    DbgPrintf("PCI\\VEN_0x%X&DEV_0x%X&REV_0x%X&CLASS_0x%X&SUBCLASS_0x%X", device.GetVendorId(), device.GetDeviceId(), device.GetRevisionId(), device.GetClassCode(), device.GetSubclass());
+
+                    std::string path("/System/Devices/Pci/Bus_");
+                    path += std::to_string(bus) + "&Device_" + std::to_string(dev) +
+                            "&Function_" + std::to_string(func);
+                    Device::Create(path, device.GetDeviceInfo());
+                }
+            }
+        }
+    }
+}
 
 unsigned Pci::ReadRegister(unsigned char bus,
                            unsigned char device,

@@ -14,6 +14,8 @@ namespace Drivers
     class Pci
     {
     public:
+        Pci(Kernel::DeviceRAII device);
+
         enum class Class : unsigned char
         {
             Legacy = 0,
@@ -32,7 +34,7 @@ namespace Drivers
             Vga
         };
 
-        class Device
+        class BusDevice
         {
         public:
             ///
@@ -42,7 +44,7 @@ namespace Drivers
             /// \param device   : Device number.
             /// \param function : Function number.
             ///
-            Device(unsigned char bus, unsigned char device, unsigned char function);
+            BusDevice(unsigned char bus, unsigned char device, unsigned char function);
 
             ///
             /// \brief Retrieve class.
@@ -86,7 +88,7 @@ namespace Drivers
             ///
             unsigned char GetMaxLatency();
 
-            const Kernel::Device::PnPData& GetPnPData();
+            const Kernel::Device::Info& GetDeviceInfo();
 
             ///
             /// \brief Retrieve prog IF.
@@ -132,7 +134,7 @@ namespace Drivers
 
         private:
             Kernel::Lock::Standard m_lock;
-            Kernel::Device::PnPData m_pnpData;
+            Kernel::Device::Info m_deviceInfo;
         };
 
         ///

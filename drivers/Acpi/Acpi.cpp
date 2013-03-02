@@ -116,7 +116,9 @@ void Drivers::InitializeDriver(DriverRAII driver)
     DbgPrintf("Initializing ACPI objects");
     THROW_ON_FAILURE(AcpiInitializeObjects(ACPI_FULL_INITIALIZATION));
 
-    Device::Create("/System/Devices/Power", driver);
+    Device::Info info;
+    info.Driver = driver;
+    Device::Create("/System/Devices/Power", info);
 
     /*THROW_ON_FAILURE(AcpiWalkNamespace(ACPI_TYPE_ANY,
                                        ACPI_ROOT_OBJECT,

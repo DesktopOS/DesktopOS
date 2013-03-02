@@ -26,10 +26,12 @@ namespace Drivers
                         long long length,
                         long long start);
 
+        static Kernel::DriverRAII m_driver;
+
     private:
         static char* m_bootSector;
         static int m_bootSectorOffset;
-        static Kernel::DeviceRAII m_disk;
+        Kernel::DeviceRAII m_disk;
         long long m_size;
         long long m_start;
     };

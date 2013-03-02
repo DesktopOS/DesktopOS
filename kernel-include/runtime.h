@@ -15,12 +15,34 @@ namespace Kernel
 {
     using namespace Desktop;
 
+    namespace Path
+    {
+        ///
+        /// \brief Retrieve the filename from a path.
+        ///
+        /// \param path : Path to parse.
+        ///
+        /// \return Filename.
+        ///
+        std::string GetFilename(const std::string& path);
+
+        ///
+        /// \brief Retrieve the path to the parent.
+        ///
+        /// \param path : Path to parse.
+        ///
+        /// \throw InvalidFormatException   : The path has an invalid format.
+        ///
+        /// \return Path to parent.
+        ///
+        std::string GetParentPath(const std::string& path);
+    }
+
     size_t AlignToBoundaryUp(size_t number, unsigned boundary = 0x1000);
     size_t AlignToBoundaryDown(size_t number, unsigned boundary = 0x1000);
     unsigned BcdToInteger(unsigned bcd);
     bool ConcatenateString(char* dest, size_t size, const char* src);
     bool CopyString(char* dest, size_t size, const char* src);
     Status ExceptionToStatus(std::exception* e);
-    std::string FilenameFromPath(const std::string& path);
     void TerminateHandler();
 }
