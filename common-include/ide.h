@@ -86,6 +86,13 @@ namespace Drivers
                       long long value,
                       void* buffer);
 
+        ///
+        /// \brief Initialize driver.
+        ///
+        /// \param driver   : Ide driver object.
+        ///
+        static void InitializeDriver(Kernel::DriverRAII driver);
+
     private:
         ///
         /// \brief Copy characters from short to char buffer and null terminate the string.

@@ -17,6 +17,7 @@ using namespace Kernel;
 #define DriverDefaultClass Console
 DriverDefaultAddDevice;
 DriverDefaultControl;
+DriverDefaultInitialize;
 DriverDefaultRead;
 DriverDefaultWrite;
 //-------------------------------//
@@ -128,7 +129,7 @@ void Console::HandleControlCharacters(bool handle)
 ///
 /// \param driver   : Driver object.
 ///
-void Drivers::InitializeDriver(DriverRAII driver)
+void Console::InitializeDriver(DriverRAII driver)
 {
     Device::Info info;
     info.Driver = driver;

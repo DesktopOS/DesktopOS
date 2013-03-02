@@ -19,6 +19,13 @@ namespace Drivers
                       long long value,
                       void* buffer);
 
+        ///
+        /// \brief Initialize ACPI subsystem and create Power device.
+        ///
+        /// \param driver   : ACPI driver object.
+        ///
+        static void InitializeDriver(Kernel::DriverRAII driver);
+
         enum class PowerControl
         {
             BatteryInfo,

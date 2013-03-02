@@ -56,6 +56,13 @@ namespace Drivers
                       long long value,
                       void* buffer);
 
+        ///
+        /// \brief Create Console device.
+        ///
+        /// \param driver   : Console driver object.
+        ///
+        static void InitializeDriver(Kernel::DriverRAII driver);
+
         long long Read(Kernel::IoRequest& request,
                        char* buffer,
                        long long length,

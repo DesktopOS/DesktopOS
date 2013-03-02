@@ -20,6 +20,7 @@ DriverRAII DiskPartition::m_driver;
 //--- Built-in driver support ---//
 #define DriverDefaultClass DiskPartition
 DriverDefaultAddDevice;
+DriverDefaultInitialize;
 DriverDefaultRead;
 DriverDefaultWrite;
 //-------------------------------//
@@ -73,6 +74,11 @@ DiskPartition::DiskPartition(DeviceRAII device)
     }
 }*/
 
+void DiskPartition::InitializeDriver(DriverRAII driver)
+{
+    m_driver = driver;
+}
+
 ///
 /// \brief Read from partition.
 ///
@@ -118,10 +124,4 @@ long long DiskPartition::Write(IoRequest& request,
     }
 
     return m_disk->Write(buffer, length, m_start + start);
-}
-
-
-void Drivers::InitializeDriver(DriverRAII driver)
-{
-    DiskPartition::m_driver = driver;
 }

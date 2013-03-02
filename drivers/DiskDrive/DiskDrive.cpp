@@ -16,6 +16,7 @@ using namespace Kernel;
 //--- Built-in driver support ---//
 #define DriverDefaultClass DiskDrive
 DriverDefaultAddDevice;
+DriverDefaultInitialize;
 DriverDefaultRead;
 //-------------------------------//
 
@@ -30,6 +31,10 @@ DiskDrive::DiskDrive(DeviceRAII device)
     auto controller = Open<Device>(device->GetAttribute<std::string>("Controller"));
     device->Attach(controller, Device::Position::Bottom);
     DbgPrintf("Initialized disk drive '%s' with controller '%s'", device->GetPath().c_str(), controller->GetPath().c_str());
+}
+
+void DiskDrive::InitializeDriver(DriverRAII driver)
+{
 }
 
 ///
@@ -56,9 +61,4 @@ long long DiskDrive::Read(IoRequest& request, char* buffer, long long length, lo
                         IoRequest::Flags::Required);
     
     return length / 512 * 512;
-}
-
-
-void Drivers::InitializeDriver(DriverRAII driver)
-{
 }

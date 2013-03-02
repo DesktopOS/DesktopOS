@@ -107,7 +107,7 @@ void Driver::Initialize()
             {
                 m_addDevice = reinterpret_cast<AddDeviceFunction>(elfInfo.base + symbol->value);
             }
-            else if (!strcmp("DeviceControl", elfInfo.strTab + symbol->name))
+            else if (!strcmp("Control", elfInfo.strTab + symbol->name))
             {
                 m_control = reinterpret_cast<ControlFunction>(elfInfo.base + symbol->value);
             }

@@ -16,10 +16,11 @@ MutexRAII Test::m_mutex;
 
 //--- Built-in driver support ---//
 #define DriverDefaultClass Test
+DriverDefaultInitialize;
 //-------------------------------//
 
 
-void Drivers::InitializeDriver(DriverRAII driver)
+void Test::InitializeDriver(DriverRAII driver)
 {
     DbgPrintf("Starting kernel-mode test suite");
 

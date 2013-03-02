@@ -14,16 +14,40 @@ using namespace Kernel;
 //--- Built-in driver support ---//
 #define DriverDefaultClass Pci
 DriverDefaultAddDevice;
+DriverDefaultInitialize;
 //-------------------------------//
 
 
-void Drivers::InitializeDriver(Kernel::DriverRAII driver)
+Pci::Pci(DeviceRAII device)
+{
+    for (unsigned char bus = 0; bus < 255; bus++)
+    {
+        for (unsigned char dev = 0; dev < 32; dev++)
+        {         
+            for (unsigned char func = 0; func < 8; func++)
+            {
+                BusDevice device(bus, dev, func);
+
+                if (device.IsValid())
+                {
+                    DbgPrintf("PCI\\VEN_0x%X&DEV_0x%X&REV_0x%X&CLASS_0x%X&SUBCLASS_0x%X", device.GetVendorId(), device.GetDeviceId(), device.GetRevisionId(), device.GetClassCode(), device.GetSubclass());
+
+                    std::string path("/System/Devices/Pci/Bus_");
+                    path += std::to_string(bus) + "&Device_" + std::to_string(dev) +
+                            "&Function_" + std::to_string(func);
+                    Device::Create(path, device.GetDeviceInfo());
+                }
+            }
+        }
+    }
+}
+
+void Pci::InitializeDriver(Kernel::DriverRAII driver)
 {
     Device::Info info;
     info.Driver = driver;
     Device::Create("/System/Devices/Pci", info, CreateObjectFlags::Directory);
 }
-
 
 Pci::BusDevice::BusDevice(unsigned char bus, unsigned char device, unsigned char function)
 {
@@ -132,30 +156,6 @@ bool Pci::BusDevice::IsValid()
     return (m_deviceInfo.DeviceId != 0xffff) || (m_deviceInfo.VendorId != 0xffff);
 }
 
-
-Pci::Pci(DeviceRAII device)
-{
-    for (unsigned char bus = 0; bus < 255; bus++)
-    {
-        for (unsigned char dev = 0; dev < 32; dev++)
-        {         
-            for (unsigned char func = 0; func < 8; func++)
-            {
-                BusDevice device(bus, dev, func);
-
-                if (device.IsValid())
-                {
-                    DbgPrintf("PCI\\VEN_0x%X&DEV_0x%X&REV_0x%X&CLASS_0x%X&SUBCLASS_0x%X", device.GetVendorId(), device.GetDeviceId(), device.GetRevisionId(), device.GetClassCode(), device.GetSubclass());
-
-                    std::string path("/System/Devices/Pci/Bus_");
-                    path += std::to_string(bus) + "&Device_" + std::to_string(dev) +
-                            "&Function_" + std::to_string(func);
-                    Device::Create(path, device.GetDeviceInfo());
-                }
-            }
-        }
-    }
-}
 
 unsigned Pci::ReadRegister(unsigned char bus,
                            unsigned char device,

@@ -11,10 +11,15 @@ namespace Drivers
 {
     class DiskPartition
     {
-        friend void Drivers::InitializeDriver(Kernel::DriverRAII driver);
-
     public:
         DiskPartition(Kernel::DeviceRAII device);
+
+        ///
+        /// \brief Initialize driver.
+        ///
+        /// \param driver   : DiskPartition driver object.
+        ///
+        static void InitializeDriver(Kernel::DriverRAII driver);
 
         long long Read(Kernel::IoRequest& request,
                        char* buffer,

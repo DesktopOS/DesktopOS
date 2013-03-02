@@ -19,15 +19,11 @@ using namespace Kernel;
 #define DriverDefaultClass Ide
 DriverDefaultAddDevice;
 DriverDefaultControl;
+DriverDefaultInitialize;
 //-------------------------------//
 
 int Ide::m_hardDriveNum = 1;
 int Ide::m_removableDriveNum = 1;
-
-
-void Drivers::InitializeDriver(DriverRAII driver)
-{
-}
 
 
 ///
@@ -164,6 +160,10 @@ void Ide::IdentifyDevice(int drive)
     {
         m_currentOperation = Command::None;
     }
+}
+
+void Ide::InitializeDriver(DriverRAII driver)
+{
 }
 
 ///

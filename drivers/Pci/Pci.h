@@ -14,8 +14,6 @@ namespace Drivers
     class Pci
     {
     public:
-        Pci(Kernel::DeviceRAII device);
-
         enum class Class : unsigned char
         {
             Legacy = 0,
@@ -33,6 +31,20 @@ namespace Drivers
             Unknown,
             Vga
         };
+
+        ///
+        /// \brief Enumerate PCI bus and create device objects for each device on the bus.
+        ///
+        /// \param device   : Pci device object.
+        ///
+        Pci(Kernel::DeviceRAII device);
+
+        ///
+        /// \brief Create Pci device.
+        ///
+        /// \param driver   : Pci driver object.
+        ///
+        static void InitializeDriver(Kernel::DriverRAII driver);
 
         class BusDevice
         {

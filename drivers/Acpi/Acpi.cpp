@@ -18,6 +18,7 @@ using namespace Kernel;
 #define DriverDefaultClass Acpi
 DriverDefaultAddDevice;
 DriverDefaultControl;
+DriverDefaultInitialize;
 //-------------------------------//
 
 #define THROW_ON_FAILURE(x) if (x != AE_OK) { DbgPrintf("Acpi failure: %x", x); throw InvalidOperationException(); }
@@ -78,28 +79,7 @@ void* Acpi::Control(IoRequest& request, unsigned operation, long long value, voi
     return nullptr;
 }
 
-ACPI_STATUS
-DisplayObject (
-    ACPI_HANDLE             ObjHandle,
-    UINT32                  Level,
-    void                    *Context,
-    void                    **ReturnValue)
-{
-    ACPI_BUFFER buffer;
-    buffer.Length = 256;
-    buffer.Pointer = malloc(256);
-    THROW_ON_FAILURE(AcpiGetName(ObjHandle, ACPI_FULL_PATHNAME, &buffer));
-    DbgPrintf("%s", buffer.Pointer);
-    free(buffer.Pointer);
-    return AE_OK;
-}
-
-///
-/// \brief Perform ACPI initialization.
-///
-/// \param driver   : Driver object.
-///
-void Drivers::InitializeDriver(DriverRAII driver)
+void Acpi::InitializeDriver(DriverRAII driver)
 {
     DbgPrintf("Initializing ACPI subsystem");
     THROW_ON_FAILURE(AcpiInitializeSubsystem());
@@ -127,4 +107,20 @@ void Drivers::InitializeDriver(DriverRAII driver)
                                        nullptr,
                                        nullptr,
                                        nullptr));*/
+}
+
+ACPI_STATUS
+DisplayObject (
+    ACPI_HANDLE             ObjHandle,
+    UINT32                  Level,
+    void                    *Context,
+    void                    **ReturnValue)
+{
+    ACPI_BUFFER buffer;
+    buffer.Length = 256;
+    buffer.Pointer = malloc(256);
+    THROW_ON_FAILURE(AcpiGetName(ObjHandle, ACPI_FULL_PATHNAME, &buffer));
+    DbgPrintf("%s", buffer.Pointer);
+    free(buffer.Pointer);
+    return AE_OK;
 }

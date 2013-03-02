@@ -16,6 +16,14 @@ namespace Drivers
         void AttributeTest();
         void EventTest();
         void HeapTest();
+
+        ///
+        /// \brief Perform kernel-mode tests.
+        ///
+        /// \param driver   : Test driver object.
+        ///
+        static void InitializeDriver(Kernel::DriverRAII driver);
+        
         void MutexTest();
         static void EventThread(void* context);
         static void MutexThread(void* context);
