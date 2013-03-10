@@ -25,6 +25,7 @@ void Boot::SystemInit(void* context)
     DbgPrintf("SystemInit thread started");
 
     // Load and initialize the drivers listed in the Multiboot structure.
+    DriverDatabase::Initialize();
     LoadBootDrivers();
 
     auto console = Open<Device>("/System/Devices/Console");

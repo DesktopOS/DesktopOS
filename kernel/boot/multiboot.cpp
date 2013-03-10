@@ -55,10 +55,18 @@ void Boot::LoadBootDrivers()
         {
             auto module = reinterpret_cast<multiboot_tag_module*>(tag);
 
-            Driver::Create(module->cmdline,
-                           0,
-                           reinterpret_cast<void*>(reinterpret_cast<char*>(
-                            Memory::GetBaseKernelAddressSpace()) + module->mod_start));
+            if (!strcmp(module->cmdline, "BootDriverRanking"))
+            {
+                DriverDatabase::ParseConfiguration(reinterpret_cast<char*>(
+                    Memory::GetBaseKernelAddressSpace()) + module->mod_start);
+            }
+            else
+            {
+                Driver::Create(module->cmdline,
+                               0,
+                               reinterpret_cast<void*>(reinterpret_cast<char*>(
+                               Memory::GetBaseKernelAddressSpace()) + module->mod_start));
+            }
         }
     }
 }

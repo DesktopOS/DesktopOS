@@ -4,7 +4,7 @@
 using namespace Kernel;
 
 
-void *mmap(void *addr, size_t len, int prot, int flags, int fildes, off_t off)
+void *mmap(void *addr, size_t len, int prot, int flags, int fildes, off_t off) throw()
 {
     if (len)
     {
@@ -17,7 +17,7 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fildes, off_t off)
     return 0;
 }
 
-int munmap(void *addr, size_t len)
+int munmap(void *addr, size_t len) throw()
 {
     /// \todo Implement.
     //return FreeVirtualMemory(addr, len);

@@ -21,6 +21,14 @@ namespace Kernel
     typedef std::shared_ptr<Device> DeviceRAII;
     typedef std::shared_ptr<Driver> DriverRAII;
 
+    class DriverDatabase
+    {
+    public:
+        static void Initialize();
+
+        static void ParseConfiguration(const char* configuration);
+    };
+
     class IoRequest
     {
     public:

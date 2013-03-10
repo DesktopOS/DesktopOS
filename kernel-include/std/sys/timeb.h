@@ -1,39 +1,46 @@
-/* timeb.h -- An implementation of the standard Unix <sys/timeb.h> file.
-   Written by Ian Lance Taylor <ian@cygnus.com>
-   Public domain; no rights reserved.
+/* Copyright (C) 1994, 1995, 1996, 1999 Free Software Foundation, Inc.
+   This file is part of the GNU C Library.
 
-   <sys/timeb.h> declares the structure used by the ftime function, as
-   well as the ftime function itself.  Newlib does not provide an
-   implementation of ftime.  */
+   The GNU C Library is free software; you can redistribute it and/or
+   modify it under the terms of the GNU Lesser General Public
+   License as published by the Free Software Foundation; either
+   version 2.1 of the License, or (at your option) any later version.
+
+   The GNU C Library is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+   Lesser General Public License for more details.
+
+   You should have received a copy of the GNU Lesser General Public
+   License along with the GNU C Library; if not, write to the Free
+   Software Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA
+   02111-1307 USA.  */
 
 #ifndef _SYS_TIMEB_H
+#define _SYS_TIMEB_H	1
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include <features.h>
 
-#define _SYS_TIMEB_H
+#define __need_time_t
+#include <time.h>
 
-#include <_ansi.h>
-#include <machine/types.h>
 
-#ifndef __time_t_defined
-typedef _TIME_T_ time_t;
-#define __time_t_defined
-#endif
+__BEGIN_DECLS
+
+/* Structure returned by the `ftime' function.  */
 
 struct timeb
-{
-  time_t time;
-  unsigned short millitm;
-  short timezone;
-  short dstflag;
-};
+  {
+    time_t time;		/* Seconds since epoch, as from `time'.  */
+    unsigned short int millitm;	/* Additional milliseconds.  */
+    short int timezone;		/* Minutes west of GMT.  */
+    short int dstflag;		/* Nonzero if Daylight Savings Time used.  */
+  };
 
-extern int ftime _PARAMS ((struct timeb *));
+/* Fill in TIMEBUF with information about the current time.  */
 
-#ifdef __cplusplus
-}
-#endif
+extern int ftime (struct timeb *__timebuf);
 
-#endif /* ! defined (_SYS_TIMEB_H) */
+__END_DECLS
+
+#endif	/* sys/timeb.h */

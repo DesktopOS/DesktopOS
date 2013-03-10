@@ -15,6 +15,7 @@
 using namespace Kernel;
 
 void* Boot::m_initialStack[1024] = { reinterpret_cast<void*>(0x90909090) };
+extern "C" void _locale_init();
 
 
 ///
@@ -28,6 +29,8 @@ void* Boot::m_initialStack[1024] = { reinterpret_cast<void*>(0x90909090) };
 ///
 void Boot::Startup(unsigned magic, multiboot_tag* multiboot)
 {
+    _locale_init();
+    //_stdio_init();
     DebugInit();
 
     if (magic != 0x36d76289)

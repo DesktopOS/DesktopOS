@@ -41,8 +41,7 @@ mutex::try_lock() _NOEXCEPT
 void
 mutex::unlock() _NOEXCEPT
 {
-    int ec = pthread_mutex_unlock(&__m_);
-    assert(ec == 0);
+    pthread_mutex_unlock(&__m_);
 }
 
 // recursive_mutex
@@ -78,8 +77,7 @@ fail:
 
 recursive_mutex::~recursive_mutex()
 {
-    int e = pthread_mutex_destroy(&__m_);
-    assert(e == 0);
+    pthread_mutex_destroy(&__m_);
 }
 
 void
@@ -93,8 +91,7 @@ recursive_mutex::lock()
 void
 recursive_mutex::unlock() _NOEXCEPT
 {
-    int e = pthread_mutex_unlock(&__m_);
-    assert(e == 0);
+    pthread_mutex_unlock(&__m_);
 }
 
 bool

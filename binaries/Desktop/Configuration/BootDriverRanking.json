@@ -1,0 +1,10 @@
+[DiskDrive]
+Match,FullId=DiskDrive
+
+[DiskPartition]
+Notify,FullId=DiskDrive
+
+[Ide]
+Match,Class=1,Subclass=1
+
+[END]
