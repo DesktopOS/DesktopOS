@@ -40,7 +40,7 @@ namespace Kernel
             multiboot_uint32_t end_size;
         };
 
-        static void* m_initialStack[1024] __attribute__((aligned(8)));
+        static volatile void* m_initialStack[1024] __attribute__((aligned(8)));
 
         static MultibootHeader m_multibootHeader
             __attribute__((section(".multiboot"), aligned(MULTIBOOT_HEADER_ALIGN)));

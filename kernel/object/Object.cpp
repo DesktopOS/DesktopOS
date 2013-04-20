@@ -39,7 +39,7 @@ Object::~Object()
 ///
 void Object::Block()
 {
-    AtomicIncrement(m_blockCount);
+    ++m_blockCount;
 }
 
 ///
@@ -52,7 +52,7 @@ void Object::Block()
 ///
 void Object::Close()
 {
-    int newRefCount = AtomicDecrement(m_refCount);
+    int newRefCount = --m_refCount;
     if (!newRefCount && ((m_flags & Flags::DeletionInProgress) || (m_flags & Flags::Temporary)))
     {
         /// \todo Remove object from object tree.
@@ -306,7 +306,7 @@ void Object::SetAttribute(const std::string& name, const std::string& value)
 ///
 void Object::Reference()
 {
-    AtomicIncrement(m_refCount);
+    ++m_refCount;
 }
 
 ///
@@ -314,7 +314,7 @@ void Object::Reference()
 ///
 void Object::Signal()
 {
-    if (AtomicDecrement(m_blockCount) <= 0)
+    if (--m_blockCount <= 0)
     {
         Scheduler::WakeThreads(MakeShared());
     }

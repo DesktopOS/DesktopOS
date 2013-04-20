@@ -1,10 +1,21 @@
-[DiskDrive]
-Match,FullId=DiskDrive
-
-[DiskPartition]
-Notify,FullId=DiskDrive
-
-[Ide]
-Match,Class=1,Subclass=1
-
-[END]
+{
+    "Match" :
+    [
+        {
+            "Name" : "DiskDrive",
+            "FullId" : "DiskDrive"
+        },
+        {
+            "Name" : "Ide",
+            "Class" : 1,
+            "Subclass" : 1
+        }
+    ],
+    "Notify" :
+    [
+        {
+            "Name" : "DiskPartition",
+            "FullId" : "DiskDrive"
+        }
+    ]
+}

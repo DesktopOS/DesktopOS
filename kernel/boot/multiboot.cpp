@@ -92,7 +92,7 @@ void Boot::ParseMemoryMap()
 
                 // The meminfo structure reports sizes in KB.
                 Memory::m_totalPhysical = (meminfo->mem_lower + meminfo->mem_upper) * 1024;
-                Memory::m_freePhysical = Memory::m_totalPhysical;
+                Memory::m_freePhysical = Memory::m_totalPhysical.load();
                 break;
             }
 

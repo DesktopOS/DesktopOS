@@ -154,7 +154,7 @@ namespace Kernel
         void Signal();
         virtual bool TryWait();
 
-        int m_blockCount;
+        std::atomic<int> m_blockCount;
         int m_flags;
 
     private:
@@ -176,7 +176,7 @@ namespace Kernel
         std::map<std::string, long long> m_intAttributes;
         Lock::Standard m_lock;
         Object* m_queryHandler;
-        int m_refCount;
+        std::atomic<int> m_refCount;
         std::map<std::string, std::string> m_stringAttributes;
     };
 

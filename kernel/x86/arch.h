@@ -149,11 +149,11 @@ namespace Kernel
         static void* m_interruptContext[16];
         static ThreadFunction m_interruptHandlers[16];
         static InterruptRequest m_idt[256];
-        static unsigned m_kernelPageDir[1024] AlignStruct(0x1000);
+        static volatile unsigned m_kernelPageDir[1024] AlignStruct(0x1000);
         static unsigned short* m_panicFramebuffer;
         static int m_panicX;
         static int m_panicY;
-        static unsigned m_physicalToVirtualPT[1024] AlignStruct(0x1000);
+        static volatile unsigned m_physicalToVirtualPT[1024] AlignStruct(0x1000);
         static TSS m_tss;
     };
 }

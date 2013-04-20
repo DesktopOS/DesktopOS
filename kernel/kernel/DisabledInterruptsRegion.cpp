@@ -8,7 +8,7 @@
 #include <kernel.h>
 using namespace Kernel;
 
-int Interrupts::m_disableCount = 1;
+volatile int Interrupts::m_disableCount = 1;
 
 
 ///
@@ -17,6 +17,7 @@ int Interrupts::m_disableCount = 1;
 DisabledInterruptsRegion::DisabledInterruptsRegion()
 {
     Interrupts::Disable();
+    std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
 ///
@@ -24,5 +25,6 @@ DisabledInterruptsRegion::DisabledInterruptsRegion()
 ///
 DisabledInterruptsRegion::~DisabledInterruptsRegion()
 {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     Interrupts::Enable();
 }

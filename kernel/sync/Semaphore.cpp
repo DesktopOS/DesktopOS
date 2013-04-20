@@ -117,7 +117,7 @@ SemaphoreRAII Semaphore::MakeShared()
 ///
 void Semaphore::Release()
 {
-    if (AtomicDecrement(m_blockCount) < 0)
+    if (--m_blockCount < 0)
     {
         Reference();
         Scheduler::WakeThreads(MakeShared(), 1);
@@ -131,7 +131,7 @@ void Semaphore::Release()
 ///
 bool Semaphore::TryWait()
 {
-    AtomicIncrement(m_blockCount);
+    ++m_blockCount;
     bool result = Object::TryWait();
 
     if (result)
@@ -140,7 +140,7 @@ bool Semaphore::TryWait()
     }
     else
     {
-        AtomicDecrement(m_blockCount);
+        --m_blockCount;
         return false;
     }
 }
@@ -150,6 +150,6 @@ bool Semaphore::TryWait()
 ///
 void Semaphore::Wait()
 {
-    AtomicIncrement(m_blockCount);
+    ++m_blockCount;
     Object::Wait();
 }

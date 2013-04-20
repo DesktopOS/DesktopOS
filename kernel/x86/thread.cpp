@@ -33,6 +33,7 @@ void Thread::PrepareKernelStack()
         start = KernelThreadStart;
     }
 
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     __asm__ __volatile__ ("mov %%esp, %%eax\n"
                           "mov %%ebp, %%ebx\n"
                           "mov %1, %%esp\n"
@@ -77,6 +78,7 @@ void Thread::UserThreadStart()
     ThreadFunction* function = reinterpret_cast<ThreadFunction*>(thread->m_userStackPointer - 4);
     *function = thread->m_threadFunction;
 
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     __asm__ __volatile__ ("push $0x23\n"
                           "push %0\n"
                           "pushf\n"

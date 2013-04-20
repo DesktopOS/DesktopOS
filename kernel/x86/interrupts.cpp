@@ -36,7 +36,7 @@ void ArchSpecific::InterruptHandlers::FloatingPointException()
 ///
 void ArchSpecific::SetInterruptHandler(int number, IsrFunction isr, InterruptType type)
 {
-    unsigned short selector = 0x08;
+    volatile unsigned short selector = 0x08;
     unsigned short settings = static_cast<unsigned short>(type);
     unsigned offset = reinterpret_cast<unsigned>(isr);
 
@@ -119,7 +119,7 @@ void Interrupts::Initialize()
     ArchSpecific::SetInterruptHandler(80, &ArchSpecific::InterruptHandlers::Isr80, ArchSpecific::InterruptType::UserTrap);
     ArchSpecific::SetInterruptHandler(81, &ArchSpecific::InterruptHandlers::Isr81, ArchSpecific::InterruptType::KernelInterrupt);
 
-    ArchSpecific::IdtRegister idtRegister;
+    volatile ArchSpecific::IdtRegister idtRegister;
     idtRegister.limit = 0x7FF;
     idtRegister.base = ArchSpecific::m_idt;
     asm volatile("lidt (%%eax) ": :"a" (&idtRegister));

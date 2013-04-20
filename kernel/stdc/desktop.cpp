@@ -29,6 +29,18 @@ __off_t lseek (int __fd, __off_t __offset, int __whence)
 }
 
 extern "C"
+size_t read(int fildes, void *buf, size_t nbytes)
+{
+    Kernel::Panic("read");
+}
+
+extern "C"
+time_t time(time_t *t) throw()
+{
+    Kernel::Panic("time");
+}
+
+extern "C"
 ssize_t write (int __fd, __const void *__buf, size_t __n)
 {
     Kernel::Panic("write");

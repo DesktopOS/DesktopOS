@@ -31,8 +31,10 @@ void Scheduler::IdleThread(void* context)
 ///
 void Scheduler::SwitchProcess()
 {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     __asm__ __volatile__ ("mov %0,%%cr3": :"r"(ProcessManager::CurrentProcess->GetPageDirectory(
         Process::PageDirectoryType::Physical)));
+    std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
 ///
@@ -43,7 +45,9 @@ void Scheduler::SwitchProcess()
 ///
 void Scheduler::SwitchThread()
 {
-    ArchSpecific::m_tss.esp0 = reinterpret_cast<unsigned>(ProcessManager::CurrentThread->m_kernelStackPointer);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    ArchSpecific::m_tss.esp0 = reinterpret_cast<unsigned>(
+                                ProcessManager::CurrentThread->m_kernelStackPointer);
 }
 
 ///

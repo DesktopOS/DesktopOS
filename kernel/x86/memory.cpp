@@ -32,8 +32,8 @@ ArchSpecific::GdtRegister ArchSpecific::m_gdtr = {
     ArchSpecific::m_gdt
 };
 
-unsigned ArchSpecific::m_kernelPageDir[1024] = { 0x90909090 };
-unsigned ArchSpecific::m_physicalToVirtualPT[1024] = {};
+volatile unsigned ArchSpecific::m_kernelPageDir[1024] = { 0x90909090 };
+volatile unsigned ArchSpecific::m_physicalToVirtualPT[1024] = {};
 
 
 ///
@@ -56,7 +56,7 @@ void ArchSpecific::Initialize()
     // The top page maps a page table that in turn is used for temporarily
     // mapping arbitrary physical pages.
     //
-    m_kernelPageDir[1023] = reinterpret_cast<unsigned>(reinterpret_cast<char*>(
+    m_kernelPageDir[1023] = reinterpret_cast<unsigned>(reinterpret_cast<volatile char*>(
                             &m_physicalToVirtualPT) - 0xC0000000);
     m_kernelPageDir[1023] |= PdeFlags::Present | PdeFlags::ReadWrite |
                              PdeFlags::Global | PdeFlags::Full;
@@ -78,6 +78,7 @@ void ArchSpecific::Initialize()
 void ArchSpecific::InvalidateTLB()
 {
     __asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
+    std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
 ///
@@ -88,6 +89,7 @@ void ArchSpecific::InvalidateTLB()
 void ArchSpecific::InvalidateTLB(void* address)
 {
     __asm__ __volatile__ ("invlpg (%0)" : : "a" (address));
+    std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
 ///
@@ -126,7 +128,7 @@ unsigned ArchSpecific::SmallKernelPageAllocationHelper(unsigned base,
         }
     }
 
-    unsigned* processPageDir = m_kernelPageDir;
+    auto processPageDir = m_kernelPageDir;
     if (ProcessManager::CurrentProcess && !ProcessManager::CurrentProcess->IsSystem())
     {
         processPageDir = ProcessManager::CurrentProcess->GetPageDirectory();
@@ -274,7 +276,7 @@ void* Memory::AllocateKernelVirtual(size_t size, int permissions, int flags, voi
         size = AlignToBoundaryUp(size, 0x1000);
     }
 
-    unsigned* processPageDir = ArchSpecific::m_kernelPageDir;
+    auto processPageDir = ArchSpecific::m_kernelPageDir;
     if (ProcessManager::CurrentProcess && !ProcessManager::CurrentProcess->IsSystem())
     {
         processPageDir = ProcessManager::CurrentProcess->GetPageDirectory();
@@ -569,7 +571,7 @@ void Memory::UnmapPhysical(void* address, size_t size)
 ///
 /// \return Physical address of page.
 ///
-void* Memory::VirtualToPhysical(void* address)
+void* Memory::VirtualToPhysical(volatile void* address)
 {
     //Lock lock(m_kernelVirtualLock);
     DisabledInterruptsRegion dir;

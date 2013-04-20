@@ -186,7 +186,7 @@ bool Mutex::TryWait()
             throw ReentrancyException();
         }
 
-        AtomicIncrement(m_blockCount);
+        ++m_blockCount;
         return true;
     }
     else if (m_owner)

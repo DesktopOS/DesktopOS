@@ -108,7 +108,7 @@ using ::atoll;
 #endif // _LIBCPP_HAS_NO_LONG_LONG
 using ::strtod;
 using ::strtof;
-//using ::strtold;
+using ::strtold;
 using ::strtol;
 #ifndef _LIBCPP_HAS_NO_LONG_LONG
 using ::strtoll;

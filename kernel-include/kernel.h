@@ -52,7 +52,7 @@ namespace Kernel
         static void Register(int number, ThreadFunction handler, void* context = nullptr);
 
     private:
-        static int m_disableCount;
+        static volatile int m_disableCount;
     };
 
     class Lock
@@ -87,11 +87,6 @@ namespace Kernel
         Standard* m_token;
     };
 
-    bool AtomicAcquire(bool& var);
-    int AtomicDecrement(int& var);
-    unsigned AtomicDecrement(unsigned& var);
-    int AtomicIncrement(int& var);
-    unsigned AtomicIncrement(unsigned& var);
     extern "C" void Breakpoint();
 
 #ifdef KDEBUG

@@ -92,7 +92,7 @@ namespace Kernel
                                   std::vector<std::string> args = std::vector<std::string>());
         Counters GetCounters();
         handle GetId();
-        unsigned* GetPageDirectory(PageDirectoryType type = PageDirectoryType::Virtual);
+        volatile unsigned* GetPageDirectory(PageDirectoryType type = PageDirectoryType::Virtual);
         Priority GetPriority();
         void IncrementCounter(Counter type, size_t value);
         bool IsSystem();
@@ -114,9 +114,9 @@ namespace Kernel
         static Process* m_currentProcess;
         handle m_id;
         Lock::Standard m_counterLock;
-        unsigned* m_physicalPageDir;
+        volatile unsigned* m_physicalPageDir;
         Priority m_priority;
-        unsigned* m_virtualPageDir;
+        volatile unsigned* m_virtualPageDir;
     };
 
     class Thread : public Object
@@ -192,8 +192,8 @@ namespace Kernel
         static Process* CurrentProcess;
         static Thread* CurrentThread;
         static Lock::Standard GlobalLock;
-        static handle NextProcessId;
-        static handle NextThreadId;
+        static std::atomic<handle> NextProcessId;
+        static std::atomic<handle> NextThreadId;
         static Process* SystemProcess;
     };
 

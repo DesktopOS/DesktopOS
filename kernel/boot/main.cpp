@@ -14,8 +14,10 @@
 #include <process.h>
 using namespace Kernel;
 
-void* Boot::m_initialStack[1024] = { reinterpret_cast<void*>(0x90909090) };
+volatile void* Boot::m_initialStack[1024] = { reinterpret_cast<void*>(0x90909090) };
 extern "C" void _locale_init();
+char **__environ = 0;
+weak_alias(__environ, environ)
 
 
 ///
@@ -30,7 +32,7 @@ extern "C" void _locale_init();
 void Boot::Startup(unsigned magic, multiboot_tag* multiboot)
 {
     _locale_init();
-    //_stdio_init();
+    _stdio_init();
     DebugInit();
 
     if (magic != 0x36d76289)

@@ -13,8 +13,8 @@ using namespace Kernel;
 
 Lock::Standard ProcessManager::GlobalLock;
 Process* ProcessManager::CurrentProcess = nullptr;
-handle ProcessManager::NextProcessId = 0;
-handle ProcessManager::NextThreadId = 0;
+std::atomic<handle> ProcessManager::NextProcessId(0);
+std::atomic<handle> ProcessManager::NextThreadId(0);
 Process* ProcessManager::SystemProcess = nullptr;
 
 
@@ -37,7 +37,8 @@ Process::Process(const std::string& path, int flags, std::vector<std::string>& a
     }
 
     InitializePageDirectory();
-    m_physicalPageDir = reinterpret_cast<unsigned*>(Memory::VirtualToPhysical(m_virtualPageDir));
+    m_physicalPageDir = reinterpret_cast<volatile unsigned*>(
+                            Memory::VirtualToPhysical(m_virtualPageDir));
 
     if (m_id)
     {
@@ -60,7 +61,7 @@ Process::~Process()
 {
     if (m_id)
     {
-        free(m_virtualPageDir);
+        free(const_cast<unsigned int*>(m_virtualPageDir));
     }
 }
 
@@ -125,7 +126,7 @@ handle Process::GetId()
 ///
 /// \return Pointer to page directory.
 ///
-unsigned* Process::GetPageDirectory(PageDirectoryType type)
+volatile unsigned* Process::GetPageDirectory(PageDirectoryType type)
 {
     if (type == PageDirectoryType::Physical)
     {

@@ -51,16 +51,16 @@ namespace Kernel
         static void* MapPhysical(void* physicalAddress, size_t size = 0x1000);
         static void PageFault(unsigned error, void* address);
         static void UnmapPhysical(void* address, size_t size = 0x1000);
-        static void* VirtualToPhysical(void* address);
+        static void* VirtualToPhysical(volatile void* address);
 
     private:
         static void ReservePhysical(void* physicalAddress, size_t size, unsigned align = 0x1000);
 
-        static size_t m_freePhysical;
+        static std::atomic<size_t> m_freePhysical;
         static Lock::Standard m_kernelVirtualLock;
         static void* m_lowPhysicalAddress;
         static Lock::Standard m_physicalLock;
         static unsigned m_physicalPage[32768];
-        static size_t m_totalPhysical;
+        static std::atomic<size_t> m_totalPhysical;
     };
 }

@@ -116,7 +116,7 @@ char* Scheduler::TimerHandler(char* stack)
         }
     }
 
-    if (AtomicDecrement(m_remainingQuantum) <= 0)
+    if (--m_remainingQuantum <= 0)
     {
         auto newStack = ScheduleThread(stack);
         return newStack;
