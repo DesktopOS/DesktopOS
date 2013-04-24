@@ -12,6 +12,20 @@ int freeEntry = 0;
 
 int pthread_cond_broadcast(pthread_cond_t* cond) throw()
 {
+    if (!*cond)
+    {
+        try
+        {
+            auto raii = Event::Create();
+            raii->Reference();
+            *cond = reinterpret_cast<void*>(raii.get());
+        }
+        catch (OutOfMemoryException& e)
+        {
+            return ENOMEM;
+        }
+    }
+
     reinterpret_cast<Event*>(*cond)->SetStatus(true);
     reinterpret_cast<Event*>(*cond)->SetStatus(false);
     return 0;
@@ -19,7 +33,11 @@ int pthread_cond_broadcast(pthread_cond_t* cond) throw()
 
 int pthread_cond_destroy(pthread_cond_t* cond) throw()
 {
-    reinterpret_cast<Event*>(*cond)->Close();
+    if (*cond)
+    {
+        reinterpret_cast<Event*>(*cond)->Close();
+    }
+
     return 0;
 }
 
@@ -46,6 +64,20 @@ int pthread_cond_init(pthread_cond_t* cond, const pthread_condattr_t* attr) thro
 
 int pthread_cond_signal(pthread_cond_t* cond) throw()
 {
+    if (!*cond)
+    {
+        try
+        {
+            auto raii = Event::Create();
+            raii->Reference();
+            *cond = reinterpret_cast<void*>(raii.get());
+        }
+        catch (OutOfMemoryException& e)
+        {
+            return ENOMEM;
+        }
+    }
+
     reinterpret_cast<Event*>(*cond)->Pulse();
     return 0;
 }
@@ -59,6 +91,20 @@ int pthread_cond_timedwait(pthread_cond_t* cond,
 
 int pthread_cond_wait(pthread_cond_t* cond, pthread_mutex_t* mutex)
 {
+    if (!*cond)
+    {
+        try
+        {
+            auto raii = Event::Create();
+            raii->Reference();
+            *cond = reinterpret_cast<void*>(raii.get());
+        }
+        catch (OutOfMemoryException& e)
+        {
+            return ENOMEM;
+        }
+    }
+
     reinterpret_cast<Mutex*>(*mutex)->Release();
     reinterpret_cast<Event*>(*cond)->Wait();
     reinterpret_cast<Mutex*>(*mutex)->Wait();
@@ -113,7 +159,7 @@ void* pthread_getspecific(pthread_key_t key) throw()
 
 int pthread_mutex_destroy(pthread_mutex_t* mutex) throw()
 {
-    if (*mutex != PTHREAD_MUTEX_INITIALIZER)
+    if (*mutex)
     {
         reinterpret_cast<Mutex*>(*mutex)->Close();
     }
@@ -146,9 +192,16 @@ int pthread_mutex_lock(pthread_mutex_t* mutex) throw()
 {
     if (!*mutex)
     {
-        auto raii = Mutex::Create();
-        raii->Reference();
-        *mutex = reinterpret_cast<void*>(raii.get());
+        try
+        {
+            auto raii = Mutex::Create();
+            raii->Reference();
+            *mutex = reinterpret_cast<void*>(raii.get());
+        }
+        catch (OutOfMemoryException& e)
+        {
+            return ENOMEM;
+        }
     }
 
     reinterpret_cast<Mutex*>(*mutex)->Wait();
@@ -159,9 +212,16 @@ int pthread_mutex_trylock(pthread_mutex_t* mutex) throw()
 {
     if (!*mutex)
     {
-        auto raii = Mutex::Create();
-        raii->Reference();
-        *mutex = reinterpret_cast<void*>(raii.get());
+        try
+        {
+            auto raii = Mutex::Create();
+            raii->Reference();
+            *mutex = reinterpret_cast<void*>(raii.get());
+        }
+        catch (OutOfMemoryException& e)
+        {
+            return ENOMEM;
+        }
     }
 
     if (reinterpret_cast<Mutex*>(*mutex)->WaitTimeout(0))

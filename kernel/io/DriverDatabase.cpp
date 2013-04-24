@@ -18,6 +18,6 @@ void DriverDatabase::Initialize()
 void DriverDatabase::ParseConfiguration(const char* configuration)
 {
     json::Object document;
-    //std::istringstream text(configuration);
+    std::istringstream text(configuration);
     //json::Reader::Read(document, text);
 }

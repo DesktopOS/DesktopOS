@@ -6,15 +6,18 @@ using namespace Kernel;
 
 void *mmap(void *addr, size_t len, int prot, int flags, int fildes, off_t off) throw()
 {
+    void* ret = nullptr;
+
     if (len)
     {
-        return Memory::AllocateKernelVirtual(len,
+        ret = Memory::AllocateKernelVirtual(len,
                                              Memory::Permissions::Read | Memory::Permissions::Write,
                                              Memory::KernelVirtualFlags::LargePages,
                                              addr);
     }
 
-    return 0;
+    DbgPrintf("mmap addr=%x, len=%x, ret=%x", addr, len, ret);
+    return ret;
 }
 
 int munmap(void *addr, size_t len) throw()
