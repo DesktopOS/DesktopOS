@@ -114,6 +114,12 @@ void Boot::ParseMemoryMap()
             }
         }
     }
+
+    //
+    // The multiboot memory map does not mark the loaded ELF modules as used.
+    // Reserve the region from 0x100000 to 0x800000.
+    //
+    Memory::ReservePhysical(reinterpret_cast<void*>(0x100000), 0x700000);
 }
 
 ///

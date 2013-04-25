@@ -53,6 +53,14 @@ void ArchSpecific::Initialize()
     m_kernelPageDir[0] = 0;
 
     //
+    // The c0400000-c0800000 page also needs to map to its corresponding
+    // physical page so boot drivers can be parsed.
+    //
+    m_kernelPageDir[769] = 0x400000;
+    m_kernelPageDir[769] |= PdeFlags::Present | PdeFlags::ReadWrite |
+                            PdeFlags::Global | PdeFlags::Full | PdeFlags::Large;
+
+    //
     // The top page maps a page table that in turn is used for temporarily
     // mapping arbitrary physical pages.
     //
@@ -372,7 +380,7 @@ akvmFailed:
         // trying to allocate.
         //
         unsigned sizeRemaining = size;
-        for (unsigned i = 769; i < 1024; i++)
+        for (unsigned i = 770; i < 1024; i++)
         {
             if (ArchSpecific::m_kernelPageDir[i] & ArchSpecific::PdeFlags::Present)
             {

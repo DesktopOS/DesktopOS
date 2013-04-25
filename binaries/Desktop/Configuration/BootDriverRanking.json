@@ -7,7 +7,7 @@
         },
         {
             "Name" : "Ide",
-            "Class" : 1,
+            "ClassCode" : 1,
             "Subclass" : 1
         }
     ],

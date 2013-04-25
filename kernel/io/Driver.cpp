@@ -5,11 +5,11 @@
 *   Driver manager
 *   Desktop Kernel Core Component
 **********************************************************/
+#include <malloc.h>
 #include <elf.h>
 #include <exceptions.h>
 #include <io.h>
 #include <kernel.h>
-#include <malloc.h>
 #include <memory>
 #include <process.h>
 #include <runtime.h>

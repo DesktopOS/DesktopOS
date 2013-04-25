@@ -6,6 +6,7 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #pragma once
+#include <json/reader.h>
 #include <kernel.h>
 #include <list>
 #include <object.h>
@@ -20,14 +21,6 @@ namespace Kernel
 
     typedef std::shared_ptr<Device> DeviceRAII;
     typedef std::shared_ptr<Driver> DriverRAII;
-
-    class DriverDatabase
-    {
-    public:
-        static void Initialize();
-
-        static void ParseConfiguration(const char* configuration);
-    };
 
     class IoRequest
     {
@@ -267,13 +260,6 @@ namespace Kernel
         static void InitializationThread(void* context);
 
         ///
-        /// \brief Attempt to find a suitable driver for the device.
-        ///
-        /// \throw NotImplementedException  : A suitable driver was not found.
-        ///
-        void TryMatchingDrivers();
-
-        ///
         /// \brief Construct a shared pointer to the object.
         ///
         /// \return RAII object representing the object.
@@ -283,6 +269,29 @@ namespace Kernel
         ThreadRAII m_initThread;
         EventRAII m_initialized;
         Lock::Standard m_lock;
+    };
+
+    class DriverDatabase
+    {
+    public:
+        ///
+        /// \brief Attempt to find a suitable driver for the device.
+        ///
+        /// If a driver is found, it is opened and a reference is stored in the info structure.
+        ///
+        /// \param info : Identification information for the device.
+        ///
+        static void FindMatchingDriver(Device::Info& info);
+
+        ///
+        /// \brief Parse driver configuration JSON file.
+        ///
+        /// \param configuration    : Contents of configuration file.
+        ///
+        static void ParseConfiguration(const char* configuration);
+
+    private:
+        static json::Object* m_bootDrivers;
     };
 
     class Port

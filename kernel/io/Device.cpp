@@ -129,13 +129,18 @@ void Device::DoInitialization()
 
     try
     {
+        if (!m_info.Driver)
+        {
+            DriverDatabase::FindMatchingDriver(m_info);
+        }
+
         if (m_info.Driver)
         {
             m_context = m_info.Driver->m_addDevice(MakeShared());
         }
         else
         {
-            TryMatchingDrivers();
+            throw NotImplementedException();
         }
     }
     catch (...)
@@ -238,36 +243,6 @@ long long Device::Read(char* buffer, long long length, long long start)
     }
 
     throw NotImplementedException();
-}
-
-void Device::TryMatchingDrivers()
-{
-    if (m_info.FullId.empty())
-    {
-        if ((m_info.ClassCode == 1) && (m_info.Subclass == 1))
-        {
-            m_info.Driver = Open<Driver>("/System/Drivers/Ide");
-        }
-    }
-    else
-    {
-        if (m_info.FullId == "DiskDrive")
-        {
-            m_info.Driver = Open<Driver>("/System/Drivers/DiskDrive");
-        }
-    }
-
-    if (m_info.Driver)
-    {
-        if (m_info.Driver->m_addDevice)
-        {
-            m_context = m_info.Driver->m_addDevice(MakeShared());
-        }
-    }
-    else
-    {
-        throw NotImplementedException();
-    }
 }
 
 ///
