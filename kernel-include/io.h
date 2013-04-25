@@ -57,6 +57,7 @@ namespace Kernel
     class Driver : public Object
     {
         friend class Device;
+        friend class DriverDatabase;
         friend class IoRequest;
 
     public:
@@ -95,6 +96,7 @@ namespace Kernel
         typedef void* (*AddDeviceFunction)(DeviceRAII);
         typedef void* (*ControlFunction)(IoRequest&, unsigned, long long, void*);
         typedef void (*InitializeDriverFunction)(DriverRAII);
+        typedef void* (*NotifyFunction)(DeviceRAII);
 
         typedef long long (*QueryFunction)(IoRequest&,
                                            void*,
@@ -122,6 +124,7 @@ namespace Kernel
         void* m_address;
         ControlFunction m_control;
         std::string m_filePath;
+        NotifyFunction m_notify;
         QueryFunction m_query;
         ReadFunction m_read;
         WriteFunction m_write;
@@ -129,6 +132,8 @@ namespace Kernel
 
     class Device : public Object
     {
+        friend class DriverDatabase;
+
     public:
         enum Flags
         {
@@ -282,6 +287,13 @@ namespace Kernel
         /// \param info : Identification information for the device.
         ///
         static void FindMatchingDriver(Device::Info& info);
+
+        ///
+        /// \brief Notify drivers that a device has been created.
+        ///
+        /// \param device   : Device triggering the notification.
+        ///
+        static void NotifyDrivers(DeviceRAII device);
 
         ///
         /// \brief Parse driver configuration JSON file.

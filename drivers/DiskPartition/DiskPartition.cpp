@@ -21,6 +21,7 @@ DriverRAII DiskPartition::m_driver;
 #define DriverDefaultClass DiskPartition
 DriverDefaultAddDevice;
 DriverDefaultInitialize;
+DriverDefaultNotify;
 DriverDefaultRead;
 DriverDefaultWrite;
 //-------------------------------//
@@ -42,6 +43,16 @@ DiskPartition::DiskPartition(DeviceRAII device)
 {
     auto disk = Open(path);
 
+    
+}*/
+
+void DiskPartition::InitializeDriver(DriverRAII driver)
+{
+    m_driver = driver;
+}
+
+void DiskPartition::Notify(DeviceRAII disk)
+{
     std::vector<char> bootSector(512);
     disk->Read(&bootSector[0], 512, 0);
 
@@ -51,32 +62,30 @@ DiskPartition::DiskPartition(DeviceRAII device)
         if (bootSector[offset + 4])
         {
             DbgPrintf("Creating partition %d", n);
-            std::string name(path);
+            auto name = disk->GetPath();
             name += "/Partition " + std::to_string(n++);
-            //auto partition = Device::Create(name, m_driver, Device::Flags::DelayInitialization);
+
+            Device::Info info;
+            info.Driver = m_driver;
+            auto partition = Device::Create(name, info, Device::Flags::DelayInitialization);
 
             auto s4 = bootSector[offset + 0xf];
             auto s3 = bootSector[offset + 0xe];
             auto s2 = bootSector[offset + 0xd];
             auto s1 = bootSector[offset + 0xc];
             unsigned size = ((s4 << 24) + (s3 << 16) + (s2 << 8) + s1) * 512;
-            //partition->SetAttribute("Size", size);
+            partition->SetAttribute("Size", size);
 
             s4 = bootSector[offset + 0xb];
             s3 = bootSector[offset + 0xa];
             s2 = bootSector[offset + 0x9];
             s1 = bootSector[offset + 0x8];
             unsigned start = ((s4 << 24) + (s3 << 16) + (s2 << 8) + s1) * 512;
-            //partition->SetAttribute("Start", start);
+            partition->SetAttribute("Start", start);
 
-            //partition->Initialize();
+            partition->Initialize();
         }
     }
-}*/
-
-void DiskPartition::InitializeDriver(DriverRAII driver)
-{
-    m_driver = driver;
 }
 
 ///

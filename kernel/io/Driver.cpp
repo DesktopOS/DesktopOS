@@ -19,7 +19,7 @@ using namespace Kernel;
 
 Driver::Driver(const std::string& path, int flags, void* address)
     : Object(CreateObjectFlags::NotPersistent), m_address(address), m_control(nullptr),
-    m_filePath(path), m_query(nullptr), m_read(nullptr), m_write(nullptr)
+    m_filePath(path), m_notify(nullptr), m_query(nullptr), m_read(nullptr), m_write(nullptr)
 {
 }
 
@@ -115,6 +115,10 @@ void Driver::Initialize()
             {
                 initializeDriverFunction = reinterpret_cast<InitializeDriverFunction>(
                     elfInfo.base + symbol->value);
+            }
+            else if (!strcmp("Notify", elfInfo.strTab + symbol->name))
+            {
+                m_notify = reinterpret_cast<NotifyFunction>(elfInfo.base + symbol->value);
             }
             else if (!strcmp("Query", elfInfo.strTab + symbol->name))
             {

@@ -22,6 +22,10 @@
                                 { \
                                     DriverDefaultClass::InitializeDriver(driver); \
                                 }
+#define DriverDefaultNotify     void Drivers::Notify(Kernel::DeviceRAII device) \
+                                { \
+                                    DriverDefaultClass::Notify(device); \
+                                }
 #define DriverDefaultRead       long long Drivers::Read(Kernel::IoRequest& request, char* buffer, long long length, long long start) \
                                 { \
                                     return reinterpret_cast<DriverDefaultClass*>(request.Context)->Read(request, buffer, length, start); \
@@ -41,6 +45,8 @@ namespace Drivers
                                void* buffer);
 
     DriverExport void InitializeDriver(Kernel::DriverRAII driver);
+
+    DriverExport void Notify(Kernel::DeviceRAII device);
 
     DriverExport long long Read(Kernel::IoRequest& request,
                                 char* buffer,

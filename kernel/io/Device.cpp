@@ -150,6 +150,8 @@ void Device::DoInitialization()
 
     m_initThread.reset();
     m_initialized->SetStatus(true);
+
+    DriverDatabase::NotifyDrivers(MakeShared());
 }
 
 void Device::InitializationThread(void* context)

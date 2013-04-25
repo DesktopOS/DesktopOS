@@ -21,6 +21,8 @@ namespace Drivers
         ///
         static void InitializeDriver(Kernel::DriverRAII driver);
 
+        static void Notify(Kernel::DeviceRAII disk);
+
         long long Read(Kernel::IoRequest& request,
                        char* buffer,
                        long long length,
