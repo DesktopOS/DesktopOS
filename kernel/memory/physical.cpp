@@ -19,32 +19,16 @@ unsigned Memory::m_physicalPage[32768] = {};
 std::atomic<size_t> Memory::m_totalPhysical(0);
 
 
-///
-/// \brief Get free physical memory.
-///
-/// \return Free physical memory, in bytes.
-///
 size_t Memory::GetFree()
 {
     return m_freePhysical;
 }
 
-///
-/// \brief Get total physical memory.
-///
-/// \return Total physical memory, in bytes.
-///
 size_t Memory::GetTotal()
 {
     return m_totalPhysical;
 }
 
-///
-/// \brief Mark a region of physical memory as reserved.
-///
-/// \param physicalAddress  : Base address to reserve.
-/// \param size             : Amount of memory to reserve, in bytes.
-///
 void Memory::ReservePhysical(void* physicalAddress, size_t size, unsigned align)
 {
     size_t start = AlignToBoundaryDown(reinterpret_cast<size_t>(physicalAddress));
@@ -92,23 +76,6 @@ void Memory::ReservePhysical(void* physicalAddress, size_t size, unsigned align)
     }
 }
 
-///
-/// \brief Allocate physical memory.
-///
-/// The memory returned by this function is page-aligned, unless the LowAddress
-/// flag is passed in.
-///
-/// \param size     : Amount of memory to allocate.
-/// \param flags    : Optionally specify that the memory comes from low address
-///                   space.
-/// \param align    : Memory address alignment.
-///
-/// \throw InvalidParameterException    : A zero byte allocation was requested,
-///                                       or invalid alignment was specified.
-/// \throw OutOfMemoryException         : There is insufficient memory.
-///
-/// \return Base address of the allocated memory.
-///
 void* Memory::AllocatePhysical(size_t size, int flags, unsigned align)
 {
     if (!size || (align % 0x1000))

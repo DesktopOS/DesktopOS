@@ -10,23 +10,10 @@
 using namespace Kernel;
 
 
-///
-/// \brief Empty function to be used for setting breakpoints.
-///
 void Kernel::Breakpoint()
 {
 }
 
-///
-/// \brief Write message to serial port.
-///
-/// Called by DbgPrintf macro. Not intended to be called explicitly.
-///
-/// \param filename : Source code filename.
-/// \param line     : Line number.
-/// \param text     : Message to write.
-/// \param ...      : Printf-style varargs.
-///
 void Kernel::DebugPrintf(const char* filename, int line, const char* text, ...)
 {
 #ifdef KDEBUG

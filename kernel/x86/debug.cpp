@@ -15,9 +15,6 @@ int ArchSpecific::m_panicX = 0;
 int ArchSpecific::m_panicY = 0;
 
 
-///
-/// \brief Initialize serial debugging.
-///
 void Kernel::DebugInit()
 {
 #ifdef KDEBUG
@@ -32,13 +29,6 @@ void Kernel::DebugInit()
 #endif
 }
 
-///
-/// \brief Initiate kernel panic.
-///
-/// Displays a red screen with an error message, and halts the system.
-///
-/// \param message  : Error message to display.
-///
 void Kernel::Panic(const char* message)
 {
     // Disable interrupts.
@@ -114,11 +104,6 @@ void ArchSpecific::PanicWriteChar(char c)
     }
 }
 
-///
-/// \brief Write a character to the serial port.
-///
-/// \param c    : Character to write.
-///
 void Kernel::SerialWrite(char c)
 {
     // Wait for port to be ready.

@@ -20,6 +20,11 @@ namespace Kernel
         friend void Panic(const char*);
 
     public:
+        ///
+        /// \brief Perform architecture-specific initialization.
+        ///
+        /// Initializes the TSS and paging structures.
+        ///
         static void Initialize();
 
     private:
@@ -132,12 +137,35 @@ namespace Kernel
             unsigned short trace, bitmap;
         };
 
+        ///
+        /// \brief Invalidate the entire translation look-aside buffer.
+        ///
         static void InvalidateTLB();
+
+        ///
+        /// \brief Invalidate a specific page in the translation look-aside buffer.
+        ///
+        /// \param address  : Page to invalidate.
+        ///
         static void InvalidateTLB(void* address);
         static void PanicWrite(const char* message);
         static void PanicWriteChar(char c);
         static void SetInterruptHandler(int number, IsrFunction isr, InterruptType type);
 
+        ///
+        /// \brief Find an available memory range for allocation.
+        ///
+        /// Called by AllocateKernelVirtual when allocating 4 KB pages.
+        ///
+        /// \param base         : Base address to begin searching.
+        /// \param size         : Size of allocation.
+        /// \param doAllocation : Whether to perform the allocation or simply search.
+        /// \param permissions  : Permissions for memory range.
+        /// \param flags        : Allocation flags.
+        ///
+        /// \return Address of allocated memory, or next address to check, or 0 on
+        ///         failure.
+        ///
         static unsigned SmallKernelPageAllocationHelper(unsigned base,
                                                         unsigned size,
                                                         bool doAllocation,

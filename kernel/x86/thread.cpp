@@ -13,13 +13,6 @@ using namespace Kernel;
 ArchSpecific::TSS ArchSpecific::m_tss = {};
 
 
-///
-/// \brief Initialize the kernel stack for the current thread.
-///
-/// Sets up stack structures that will be popped while returning from the timer
-/// or yield interrupts and transfers control to the appropriate start
-/// function.
-///
 void Thread::PrepareKernelStack()
 {
     void (*start)();
@@ -52,14 +45,6 @@ void Thread::PrepareKernelStack()
                           "r"(m_kernelStackPointer),"r"(start) :"eax","ebx");
 }
 
-///
-/// \brief Initial function for user-mode threads.
-///
-/// Sets up stack structures that will place the thread into ring 3 and
-/// transfer control to the thread function upon invoking iret.
-///
-/// \throw NotImplementedException  : Always thrown.
-///
 void Thread::UserThreadStart()
 {
     Thread* thread = ProcessManager::CurrentThread;

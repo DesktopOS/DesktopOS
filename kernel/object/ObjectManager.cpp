@@ -14,15 +14,6 @@ Lock::NonReentrant ObjectManager::GlobalLock;
 ObjectManager::ObjectContainer* ObjectManager::m_root;
 
 
-///
-/// \brief Open an object.
-///
-/// \param path : Path to object.
-///
-/// \throw NotFoundException    : The object was not found.
-///
-/// \return RAII wrapper around the object.
-///
 ObjectRAII Kernel::Open(const std::string& path)
 {
     Lock lock(ObjectManager::GlobalLock);
@@ -37,17 +28,7 @@ ObjectRAII Kernel::Open(const std::string& path)
     return ObjectManager::OpenFromValidationToken(token);
 }
 
-///
-/// \brief Add an object to an ObjectContainer.
-///
-/// Places the object into the specified ObjectContainer. ValidatePath must be
-/// called first, and both calls must happen while the ObjectManager GlobalLock
-/// is held.
-///
-/// \param path     : Full path to object being added.
-/// \param object   : Object to add to the ObjectContainer.
-/// \param token    : Opaque pointer to the ObjectContainer.
-///
+
 void ObjectManager::Add(const std::string& path, Object* object, ValidationToken token)
 {
     ObjectContainer* container = reinterpret_cast<ObjectContainer*>(token);
@@ -73,51 +54,17 @@ std::string ObjectManager::GetPath(Object* object)
     return path;
 }
 
-///
-/// \brief Initialize the object tree.
-///
-/// Creates the root directory along with an ObjectContainer to hold it.
-///
 void ObjectManager::Initialize()
 {
     m_root = new ObjectContainer(new Object(CreateObjectFlags::Directory), "", nullptr);
 }
 
-///
-/// \brief Retrieve the object from a ValidationToken.
-///
-/// Given a ValidationToken returned from ValidatePath, where alreadyExists has
-/// been set to true, this function will return the object associated with the
-/// container.
-///
-/// \param token    : Token returned from ValidatePath.
-///
-/// \return RAII wrapper around the object.
-///
 ObjectRAII ObjectManager::OpenFromValidationToken(ValidationToken token)
 {
     ObjectContainer* container = reinterpret_cast<ObjectContainer*>(token);
     return container->m_object->MakeShared();
 }
 
-///
-/// \brief Validate that the path will be a valid destination for an object.
-///
-/// Ensures that every component of the path except for the filename already
-/// exists, and that each component of the path can be opened. Also ensures
-/// that the filename will not collide. The ValidationToken returned may be
-/// used by Add, if alreadyExists is false, or by OpenFromValidationToken if
-/// alreadyExists is true. The GlobalLock must be held.
-///
-/// \param path         : Full path to validate, including filename.
-/// \param objectExists : Specifies whether or not the object already exists.
-///
-/// \throw InvalidParameterException    : The specified path is not absolute or
-///                                       is otherwise invalid.
-/// \throw NotFoundException            : The object was not found.
-///
-/// \return Opaque pointer used by Add or OpenFromValidationToken.
-///
 ObjectManager::ValidationToken ObjectManager::ValidatePath(const std::string& path,
                                                            bool* alreadyExists,
                                                            bool* isDirectory)
@@ -171,11 +118,6 @@ ObjectManager::ValidationToken ObjectManager::ValidatePath(const std::string& pa
 }
 
 
-///
-/// \brief Construct the container that holds an object and child containers.
-///
-/// \param object   : Object to hold.
-///
 ObjectManager::ObjectContainer::ObjectContainer(Object* object,
                                                 const std::string& name,
                                                 ObjectContainer* parent)

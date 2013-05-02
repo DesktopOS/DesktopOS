@@ -50,11 +50,6 @@ void ArchSpecific::SetInterruptHandler(int number, IsrFunction isr, InterruptTyp
 }
 
 
-///
-/// \brief Initialize interrupt handling.
-///
-/// Sets up ISRs, IRQ handlers, PICs, and the IDT.
-///
 void Interrupts::Initialize()
 {
     // Initialize PICs
@@ -125,15 +120,6 @@ void Interrupts::Initialize()
     asm volatile("lidt (%%eax) ": :"a" (&idtRegister));
 }
 
-///
-/// \brief Register an interrupt handler.
-///
-/// \param number   : Interrupt number to handle.
-/// \param handler  : Interrupt handler function.
-///
-/// \throw InvalidParameterException    : A handler was not specified.
-/// \throw OutOfBoundsException         : Interrupt number was out of range.
-///
 void Interrupts::Register(int number, ThreadFunction handler, void* context)
 {
     if ((number < 0) || (number > 15))

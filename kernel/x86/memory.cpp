@@ -36,11 +36,6 @@ volatile unsigned ArchSpecific::m_kernelPageDir[1024] = { 0x90909090 };
 volatile unsigned ArchSpecific::m_physicalToVirtualPT[1024] = {};
 
 
-///
-/// \brief Perform architecture-specific initialization.
-///
-/// Initializes the TSS and paging structures.
-///
 void ArchSpecific::Initialize()
 {
     m_tss.ss0 = 0x10;
@@ -80,40 +75,18 @@ void ArchSpecific::Initialize()
     Port::Write8(0x40, 11931 >> 8);
 }
 
-///
-/// \brief Invalidate the entire translation look-aside buffer.
-///
 void ArchSpecific::InvalidateTLB()
 {
     __asm__ __volatile__ ("mov %%cr3,%%eax; mov %%eax,%%cr3": : :"eax");
     std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
-///
-/// \brief Invalidate a specific page in the translation look-aside buffer.
-///
-/// \param address  : Page to invalidate.
-///
 void ArchSpecific::InvalidateTLB(void* address)
 {
     __asm__ __volatile__ ("invlpg (%0)" : : "a" (address));
     std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
-///
-/// \brief Find an available memory range for allocation.
-///
-/// Called by AllocateKernelVirtual when allocating 4 KB pages.
-///
-/// \param base         : Base address to begin searching.
-/// \param size         : Size of allocation.
-/// \param doAllocation : Whether to perform the allocation or simply search.
-/// \param permissions  : Permissions for memory range.
-/// \param flags        : Allocation flags.
-///
-/// \return Address of allocated memory, or next address to check, or 0 on
-///         failure.
-///
 unsigned ArchSpecific::SmallKernelPageAllocationHelper(unsigned base,
                                                        unsigned size,
                                                        bool doAllocation,
@@ -248,22 +221,6 @@ unsigned ArchSpecific::SmallKernelPageAllocationHelper(unsigned base,
     return 0;
 }
 
-///
-/// \brief Allocate memory in the kernel-mode address space.
-///
-/// More bytes may be allocated than requested.
-///
-/// \param size         : Number of bytes to allocate.
-/// \param permissions  : Permissions for memory range.
-/// \param flags        : Allocation flags.
-/// \param base         : Preferred base address for memory allocation.
-///
-/// \throw InvalidParameterException    : Size is 0, or preferred base address
-///                                       is in user-mode
-/// \throw OutOfMemoryException         : Allocation could not be fulfilled.
-///
-/// \return Pointer to allocated memory.
-///
 void* Memory::AllocateKernelVirtual(size_t size, int permissions, int flags, void* base)
 {
     unsigned baseAddress = reinterpret_cast<unsigned>(base);
@@ -462,26 +419,11 @@ akvmFailed:
     throw OutOfMemoryException();
 }
 
-///
-/// \brief Get base address of kernel-mode address space.
-///
-/// \return Kernel-mode base address.
-///
 void* Memory::GetBaseKernelAddressSpace()
 {
     return reinterpret_cast<void*>(0xC0000000);
 }
 
-///
-/// \brief Map a physical page into memory.
-///
-/// \param physicalAddress  : Physical address to map.
-/// \param size             : Size of memory to map, in bytes.
-///
-/// \throw OutOfMemoryException : There are no pages left for mapping.
-///
-/// \return Virtual address of mapped page.
-///
 void* Memory::MapPhysical(void* physicalAddress, size_t size)
 {
     size = AlignToBoundaryUp(size, 0x1000);
@@ -528,27 +470,12 @@ void* Memory::MapPhysical(void* physicalAddress, size_t size)
     throw OutOfMemoryException();
 }
 
-///
-/// \brief Page fault handler.
-///
-/// \param error    : Action that caused the fault.
-/// \param address  : Faulting address.
-///
 void Memory::PageFault(unsigned error, void* address)
 {
     /// \todo Implement.
     Panic("Page fault");
 }
 
-///
-/// \brief Unmap a previously mapped physical page.
-///
-/// \param address  : Virtual address returned by MapPhysical.
-/// \param size     : Size of memory to unmap, in bytes.
-///
-/// \throw InvalidParameterException    : Specified address was not returned by
-///                                       MapPhysical.
-///
 void Memory::UnmapPhysical(void* address, size_t size)
 {
     size = AlignToBoundaryUp(size, 0x1000);
@@ -569,16 +496,6 @@ void Memory::UnmapPhysical(void* address, size_t size)
     }
 }
 
-///
-/// \brief Retrieve the physical address of a virtual page.
-///
-/// \param address  : Virtual address of page.
-///
-/// \throw NotImplementedException  : Specified address is not kernel-mode or
-///                                   is not a large page.
-///
-/// \return Physical address of page.
-///
 void* Memory::VirtualToPhysical(volatile void* address)
 {
     //Lock lock(m_kernelVirtualLock);

@@ -11,11 +11,6 @@
 using namespace Kernel;
 
 
-///
-/// \brief Acquire lock.
-///
-/// \param token    : Lock token.
-///
 Lock::Lock(NonReentrant& token)
     : m_token(&token)
 {
@@ -70,11 +65,6 @@ Lock::Lock(NonReentrant& token)
     }
 }
 
-///
-/// \brief Acquire lock.
-///
-/// \param token    : Lock token.
-///
 Lock::Lock(Standard& token)
     : m_token(&token)
 {
@@ -129,9 +119,6 @@ Lock::Lock(Standard& token)
     }
 }
 
-///
-/// \brief Release lock.
-///
 Lock::~Lock()
 {
     bool release = false;
@@ -163,17 +150,11 @@ Lock::~Lock()
 }
 
 
-///
-/// \brief Initialize lock token.
-///
 Lock::Standard::Standard()
     : m_count(0), m_owner(nullptr)
 {
 }
 
-///
-/// \brief Destroy lock token.
-///
 Lock::Standard::~Standard()
 {
     if (m_owner)

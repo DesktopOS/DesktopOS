@@ -209,18 +209,6 @@ long long Device::Query(void* object, QueryType type, void* buffer, long long le
     throw NotImplementedException();
 }
 
-///
-/// \brief Read data from the device.
-///
-/// \param buffer   : Buffer to store data.
-/// \param length   : Maximum number of bytes to read.
-/// \param start    : Offset from which to begin reading.
-///
-/// \throw NotImplementedException  : No driver on the device stack handles
-///                                   this request.
-///
-/// \return Number of bytes read.
-///
 long long Device::Read(char* buffer, long long length, long long start)
 {
     m_initialized->Wait();
@@ -247,18 +235,6 @@ long long Device::Read(char* buffer, long long length, long long start)
     throw NotImplementedException();
 }
 
-///
-/// \brief Write data to the device.
-///
-/// \param buffer   : Data to write.
-/// \param length   : Number of bytes to write.
-/// \param start    : Offset at which to begin writing.
-///
-/// \throw NotImplementedException  : No driver on the device stack handles
-///                                   this request.
-///
-/// \return Number of bytes written.
-///
 long long Device::Write(const char* buffer, long long length, long long start)
 {
     m_initialized->Wait();

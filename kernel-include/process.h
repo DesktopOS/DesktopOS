@@ -166,10 +166,27 @@ namespace Kernel
     private:
         int EndWait(Object* object);
         static void KernelThreadStart();
+
+        ///
+        /// \brief Initialize the kernel stack for the current thread.
+        ///
+        /// Sets up stack structures that will be popped while returning from the timer
+        /// or yield interrupts and transfers control to the appropriate start
+        /// function.
+        ///
         void PrepareKernelStack();
         void RemoveFromRunQueue();
         void StartWait(ObjectRAII object);
         void Terminate();
+
+        ///
+        /// \brief Initial function for user-mode threads.
+        ///
+        /// Sets up stack structures that will place the thread into ring 3 and
+        /// transfer control to the thread function upon invoking iret.
+        ///
+        /// \throw NotImplementedException  : Always thrown.
+        ///
         static void UserThreadStart();
 
         void* m_context;

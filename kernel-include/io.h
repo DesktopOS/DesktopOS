@@ -243,8 +243,32 @@ namespace Kernel
                         long long length,
                         long long start) override;
 
-        
+        ///
+        /// \brief Send a read request.
+        ///
+        /// \param request  : Information about the request.
+        /// \param buffer   : Buffer into which data is read.
+        /// \param length   : Number of bytes to read.
+        /// \param start    : Offset from which to begin reading.
+        ///
+        /// \throw NotImplementedException  : No driver on the device stack handles this request.
+        ///
+        /// \return Number of bytes read.
+        ///
         long long Read(char* buffer, long long length, long long start = 0) override;
+
+        ///
+        /// \brief Send a write request.
+        ///
+        /// \param request  : Information about the request.
+        /// \param buffer   : Data to write.
+        /// \param length   : Number of bytes to write, or -1 to write until null terminator.
+        /// \param start    : Offset at which to begin writing.
+        ///
+        /// \throw NotImplementedException  : No driver on the device stack handles this request.
+        ///
+        /// \return Number of bytes written.
+        ///
         long long Write(const char* buffer, long long length = -1, long long start = 0) override;
 
         void* m_context;
@@ -309,18 +333,71 @@ namespace Kernel
     class Port
     {
     public:
+        ///
+        /// \brief Read a byte from the specified port.
+        ///
+        /// \param port : Port from which to read.
+        ///
+        /// \return Data from port.
+        ///
         static unsigned char Read8(unsigned short port);
+
+        ///
+        /// \brief Read a word from the specified port.
+        ///
+        /// \param port : Port from which to read.
+        ///
+        /// \return Data from port.
+        ///
         static unsigned short Read16(unsigned short port);
+
+        ///
+        /// \brief Read a dword from the specified port.
+        ///
+        /// \param port : Port from which to read.
+        ///
+        /// \return Data from port.
+        ///
         static unsigned Read32(unsigned short port);
+
+        ///
+        /// \brief Perform a short delay for devices that require it.
+        ///
         static void Wait();
+
+        ///
+        /// \brief Write a byte to the specified port.
+        ///
+        /// \param port : Port to which to write.
+        /// \param val  : Data to write.
+        ///
         static void Write8(unsigned short port, unsigned char val);
+
+        ///
+        /// \brief Write a word to the specified port.
+        ///
+        /// \param port : Port to which to write.
+        /// \param val  : Data to write.
+        ///
         static void Write16(unsigned short port, unsigned short val);
+
+        ///
+        /// \brief Write a dword to the specified port.
+        ///
+        /// \param port : Port to which to write.
+        /// \param val  : Data to write.
+        ///
         static void Write32(unsigned short port, unsigned val);
     };
 
     class Power
     {
     public:
+        ///
+        /// \brief Power off the computer.
+        ///
+        /// \return Does not return.
+        ///
         static void Shutdown();
     };
 }
