@@ -8,23 +8,16 @@
 #include <kernel.h>
 using namespace Kernel;
 
-volatile int Interrupts::m_disableCount = 1;
 
-
-///
-/// \brief Disable interrupts.
-///
 DisabledInterruptsRegion::DisabledInterruptsRegion()
 {
-    Interrupts::Disable();
-    std::atomic_thread_fence(std::memory_order_seq_cst);
+    m_enabled = Interrupts::Disable();
 }
 
-///
-/// \brief Enable interrupts.
-///
 DisabledInterruptsRegion::~DisabledInterruptsRegion()
 {
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    Interrupts::Enable();
+    if (m_enabled)
+    {
+        Interrupts::Enable();
+    }
 }

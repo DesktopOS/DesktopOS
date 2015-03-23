@@ -19,9 +19,6 @@
 
 #include <stdint.h>
 
-#if defined __CONFIG_GENERIC_I386__ || defined __CONFIG_I386__
-# warning this file is only good for 486 or better
-#endif
 
 typedef int8_t atomic8_t;
 typedef uint8_t uatomic8_t;
@@ -79,44 +76,13 @@ typedef uintmax_t uatomic_max_t;
 		       : "r" (newval), "m" (*mem), "0" (oldval));	      \
      ret; })
 
-/* XXX We do not really need 64-bit compare-and-exchange.  At least
-   not in the moment.  Using it would mean causing portability
-   problems since not many other 32-bit architectures have support for
-   such an operation.  So don't define any code for now.  If it is
-   really going to be used the code below can be used on Intel Pentium
-   and later, but NOT on i486.  */
-#if 1
-# define __arch_compare_and_exchange_val_64_acq(mem, newval, oldval) \
-  ({ __typeof (*mem) ret = *(mem); abort (); ret = (newval); ret = (oldval); })
-#else
-# ifdef __PIC__
-#  define __arch_compare_and_exchange_val_64_acq(mem, newval, oldval) \
+#define __arch_compare_and_exchange_val_64_acq(mem, newval, oldval) \
   ({ __typeof (*mem) ret;						      \
-     __asm__ __volatile__ ("xchgl %2, %%ebx\n\t"			      \
-		       LOCK_PREFIX "cmpxchg8b %1\n\t"			      \
-		       "xchgl %2, %%ebx"				      \
-		       : "=A" (ret), "=m" (*mem)			      \
-		       : "DS" (((unsigned long long int) (newval))	      \
-			       & 0xffffffff),				      \
-			 "c" (((unsigned long long int) (newval)) >> 32),     \
-			 "m" (*mem), "a" (((unsigned long long int) (oldval)) \
-					  & 0xffffffff),		      \
-			 "d" (((unsigned long long int) (oldval)) >> 32));    \
+     __asm__ __volatile__ (LOCK_PREFIX "cmpxchgq %q2, %1"		      \
+		       : "=a" (ret), "=m" (*mem)			      \
+		       : "r" ((long) (newval)), "m" (*mem),		      \
+			 "0" ((long) (oldval)));			      \
      ret; })
-# else
-#  define __arch_compare_and_exchange_val_64_acq(mem, newval, oldval) \
-  ({ __typeof (*mem) ret;						      \
-     __asm__ __volatile__ (LOCK_PREFIX "cmpxchg8b %1"			      \
-		       : "=A" (ret), "=m" (*mem)			      \
-		       : "b" (((unsigned long long int) (newval))	      \
-			      & 0xffffffff),				      \
-			 "c" (((unsigned long long int) (newval)) >> 32),     \
-			 "m" (*mem), "a" (((unsigned long long int) (oldval)) \
-					  & 0xffffffff),		      \
-			 "d" (((unsigned long long int) (oldval)) >> 32));    \
-     ret; })
-# endif
-#endif
 
 
 /* Note that we need no lock prefix.  */
@@ -135,45 +101,37 @@ typedef uintmax_t uatomic_max_t;
 			 : "=r" (result), "=m" (*mem)			      \
 			 : "0" (newvalue), "m" (*mem));			      \
      else								      \
-       {								      \
-	 result = 0;							      \
-	 abort ();							      \
-       }								      \
+       __asm__ __volatile__ ("xchgq %q0, %1"				      \
+			 : "=r" (result), "=m" (*mem)			      \
+			 : "0" ((long) (newvalue)), "m" (*mem));	      \
      result; })
 
 
 #define atomic_exchange_and_add(mem, value) \
-  ({ __typeof (*mem) __result;						      \
-     __typeof (value) __addval = (value);				      \
+  ({ __typeof (*mem) result;						      \
      if (sizeof (*mem) == 1)						      \
        __asm__ __volatile__ (LOCK_PREFIX "xaddb %b0, %1"		      \
-			 : "=r" (__result), "=m" (*mem)			      \
-			 : "0" (__addval), "m" (*mem));			      \
+			 : "=r" (result), "=m" (*mem)			      \
+			 : "0" (value), "m" (*mem));			      \
      else if (sizeof (*mem) == 2)					      \
        __asm__ __volatile__ (LOCK_PREFIX "xaddw %w0, %1"		      \
-			 : "=r" (__result), "=m" (*mem)			      \
-			 : "0" (__addval), "m" (*mem));			      \
+			 : "=r" (result), "=m" (*mem)			      \
+			 : "0" (value), "m" (*mem));			      \
      else if (sizeof (*mem) == 4)					      \
        __asm__ __volatile__ (LOCK_PREFIX "xaddl %0, %1"			      \
-			 : "=r" (__result), "=m" (*mem)			      \
-			 : "0" (__addval), "m" (*mem));			      \
+			 : "=r" (result), "=m" (*mem)			      \
+			 : "0" (value), "m" (*mem));			      \
      else								      \
-       {								      \
-	 __typeof (mem) __memp = (mem);					      \
-	 __typeof (*mem) __tmpval;					      \
-	 __result = *__memp;						      \
-	 do								      \
-	   __tmpval = __result;						      \
-	 while ((__result = __arch_compare_and_exchange_val_64_acq	      \
-		 (__memp, __result + __addval, __result)) == __tmpval);	      \
-       }								      \
-     __result; })
+       __asm__ __volatile__ (LOCK_PREFIX "xaddq %q0, %1"		      \
+			 : "=r" (result), "=m" (*mem)			      \
+			 : "0" ((long) (value)), "m" (*mem));		      \
+     result; })
 
 
 #define atomic_add(mem, value) \
   (void) ({ if (__builtin_constant_p (value) && (value) == 1)		      \
 	      atomic_increment (mem);					      \
-	    else if (__builtin_constant_p (value) && (value) == -1)	      \
+	    else if (__builtin_constant_p (value) && (value) == 1)	      \
 	      atomic_decrement (mem);					      \
 	    else if (sizeof (*mem) == 1)				      \
 	      __asm__ __volatile__ (LOCK_PREFIX "addb %b1, %0"		      \
@@ -188,16 +146,9 @@ typedef uintmax_t uatomic_max_t;
 				: "=m" (*mem)				      \
 				: "ir" (value), "m" (*mem));		      \
 	    else							      \
-	      {								      \
-		__typeof (value) __addval = (value);			      \
-		__typeof (mem) __memp = (mem);				      \
-		__typeof (*mem) __oldval = *__memp;			      \
-		__typeof (*mem) __tmpval;				      \
-		do							      \
-		  __tmpval = __oldval;					      \
-		while ((__oldval = __arch_compare_and_exchange_val_64_acq     \
-		       (__memp, __oldval + __addval, __oldval)) == __tmpval); \
-	      }								      \
+	      __asm__ __volatile__ (LOCK_PREFIX "addq %q1, %0"		      \
+				: "=m" (*mem)				      \
+				: "ir" ((long) (value)), "m" (*mem));	      \
 	    })
 
 
@@ -206,7 +157,7 @@ typedef uintmax_t uatomic_max_t;
      if (sizeof (*mem) == 1)						      \
        __asm__ __volatile__ (LOCK_PREFIX "addb %b2, %0; sets %1"	      \
 			 : "=m" (*mem), "=qm" (__result)		      \
-			 : "iq" (value), "m" (*mem));			      \
+			 : "ir" (value), "m" (*mem));			      \
      else if (sizeof (*mem) == 2)					      \
        __asm__ __volatile__ (LOCK_PREFIX "addw %w2, %0; sets %1"	      \
 			 : "=m" (*mem), "=qm" (__result)		      \
@@ -216,7 +167,9 @@ typedef uintmax_t uatomic_max_t;
 			 : "=m" (*mem), "=qm" (__result)		      \
 			 : "ir" (value), "m" (*mem));			      \
      else								      \
-       abort ();							      \
+       __asm__ __volatile__ (LOCK_PREFIX "addq %q2, %0; sets %1"	      \
+			 : "=m" (*mem), "=qm" (__result)		      \
+			 : "ir" ((long) (value)), "m" (*mem));		      \
      __result; })
 
 
@@ -235,7 +188,9 @@ typedef uintmax_t uatomic_max_t;
 			 : "=m" (*mem), "=qm" (__result)		      \
 			 : "ir" (value), "m" (*mem));			      \
      else								      \
-       abort ();							      \
+       __asm__ __volatile__ (LOCK_PREFIX "addq %q2, %0; setz %1"	      \
+			 : "=m" (*mem), "=qm" (__result)		      \
+			 : "ir" ((long) (value)), "m" (*mem));		      \
      __result; })
 
 
@@ -253,26 +208,20 @@ typedef uintmax_t uatomic_max_t;
 				: "=m" (*mem)				      \
 				: "m" (*mem));				      \
 	    else							      \
-	      {								      \
-		__typeof (mem) __memp = (mem);				      \
-		__typeof (*mem) __oldval = *__memp;			      \
-		__typeof (*mem) __tmpval;				      \
-		do							      \
-		  __tmpval = __oldval;					      \
-		while ((__oldval = __arch_compare_and_exchange_val_64_acq     \
-		       (__memp, __oldval + 1, __oldval)) == __tmpval);	      \
-	      }								      \
+	      __asm__ __volatile__ (LOCK_PREFIX "incq %q0"		      \
+				: "=m" (*mem)				      \
+				: "m" (*mem));				      \
 	    })
 
 
 #define atomic_increment_and_test(mem) \
   ({ unsigned char __result;						      \
      if (sizeof (*mem) == 1)						      \
-       __asm__ __volatile__ (LOCK_PREFIX "incb %0; sete %b1"		      \
+       __asm__ __volatile__ (LOCK_PREFIX "incb %b0; sete %1"		      \
 			 : "=m" (*mem), "=qm" (__result)		      \
 			 : "m" (*mem));					      \
      else if (sizeof (*mem) == 2)					      \
-       __asm__ __volatile__ (LOCK_PREFIX "incw %0; sete %w1"		      \
+       __asm__ __volatile__ (LOCK_PREFIX "incw %w0; sete %1"		      \
 			 : "=m" (*mem), "=qm" (__result)		      \
 			 : "m" (*mem));					      \
      else if (sizeof (*mem) == 4)					      \
@@ -280,7 +229,9 @@ typedef uintmax_t uatomic_max_t;
 			 : "=m" (*mem), "=qm" (__result)		      \
 			 : "m" (*mem));					      \
      else								      \
-       abort ();							      \
+       __asm__ __volatile__ (LOCK_PREFIX "incq %q0; sete %1"		      \
+			 : "=m" (*mem), "=qm" (__result)		      \
+			 : "m" (*mem));					      \
      __result; })
 
 
@@ -298,15 +249,9 @@ typedef uintmax_t uatomic_max_t;
 				: "=m" (*mem)				      \
 				: "m" (*mem));				      \
 	    else							      \
-	      {								      \
-		__typeof (mem) __memp = (mem);				      \
-		__typeof (*mem) __oldval = *__memp;			      \
-		__typeof (*mem) __tmpval;				      \
-		do							      \
-		  __tmpval = __oldval;					      \
-		while ((__oldval = __arch_compare_and_exchange_val_64_acq     \
-		       (__memp, __oldval - 1, __oldval)) == __tmpval);        \
-	      }								      \
+	      __asm__ __volatile__ (LOCK_PREFIX "decq %q0"		      \
+				: "=m" (*mem)				      \
+				: "m" (*mem));				      \
 	    })
 
 
@@ -325,7 +270,9 @@ typedef uintmax_t uatomic_max_t;
 			 : "=m" (*mem), "=qm" (__result)		      \
 			 : "m" (*mem));					      \
      else								      \
-       abort ();							      \
+       __asm__ __volatile__ (LOCK_PREFIX "decq %q0; sete %1"		      \
+			 : "=m" (*mem), "=qm" (__result)		      \
+			 : "m" (*mem));					      \
      __result; })
 
 
@@ -333,17 +280,23 @@ typedef uintmax_t uatomic_max_t;
   (void) ({ if (sizeof (*mem) == 1)					      \
 	      __asm__ __volatile__ (LOCK_PREFIX "orb %b2, %0"		      \
 				: "=m" (*mem)				      \
-				: "m" (*mem), "ir" (1 << (bit)));	      \
+				: "m" (*mem), "ir" (1L << (bit)));	      \
 	    else if (sizeof (*mem) == 2)				      \
 	      __asm__ __volatile__ (LOCK_PREFIX "orw %w2, %0"		      \
 				: "=m" (*mem)				      \
-				: "m" (*mem), "ir" (1 << (bit)));	      \
+				: "m" (*mem), "ir" (1L << (bit)));	      \
 	    else if (sizeof (*mem) == 4)				      \
 	      __asm__ __volatile__ (LOCK_PREFIX "orl %2, %0"		      \
 				: "=m" (*mem)				      \
-				: "m" (*mem), "ir" (1 << (bit)));	      \
+				: "m" (*mem), "ir" (1L << (bit)));	      \
+	    else if (__builtin_constant_p (bit) && (bit) < 32)		      \
+	      __asm__ __volatile__ (LOCK_PREFIX "orq %2, %0"		      \
+				: "=m" (*mem)				      \
+				: "m" (*mem), "i" (1L << (bit)));	      \
 	    else							      \
-	      abort ();							      \
+	      __asm__ __volatile__ (LOCK_PREFIX "orq %q2, %0"		      \
+				: "=m" (*mem)				      \
+				: "m" (*mem), "r" (1UL << (bit)));	      \
 	    })
 
 
@@ -362,7 +315,9 @@ typedef uintmax_t uatomic_max_t;
 			 : "=q" (__result), "=m" (*mem)			      \
 			 : "m" (*mem), "ir" (bit));			      \
      else								      \
-       abort ();							      \
+       __asm__ __volatile__ (LOCK_PREFIX "btsq %3, %1; setc %0"		      \
+			 : "=q" (__result), "=m" (*mem)			      \
+			 : "m" (*mem), "ir" (bit));			      \
      __result; })
 
 

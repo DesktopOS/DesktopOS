@@ -19,7 +19,10 @@ Boot::MultibootHeader Boot::m_multibootHeader =
     MULTIBOOT2_HEADER_MAGIC,
     MULTIBOOT_ARCHITECTURE_I386,
     sizeof(MultibootHeader),
-    -static_cast<multiboot_uint32_t>(MULTIBOOT2_HEADER_MAGIC + MULTIBOOT_ARCHITECTURE_I386 + sizeof(MultibootHeader)), // Checksum
+
+    // Checksum
+    -static_cast<multiboot_uint32_t>(
+        MULTIBOOT2_HEADER_MAGIC + MULTIBOOT_ARCHITECTURE_I386 + sizeof(MultibootHeader)),
 
     // Information request
     MULTIBOOT_HEADER_TAG_INFORMATION_REQUEST,
@@ -30,6 +33,7 @@ Boot::MultibootHeader Boot::m_multibootHeader =
     MULTIBOOT_TAG_TYPE_BOOTDEV,
     MULTIBOOT_TAG_TYPE_MMAP,
     MULTIBOOT_TAG_TYPE_ELF_SECTIONS,
+    0,
 
     // End
     MULTIBOOT_HEADER_TAG_END,
@@ -86,16 +90,6 @@ void Boot::ParseMemoryMap()
     {
         switch (tag->type)
         {
-        case MULTIBOOT_TAG_TYPE_BASIC_MEMINFO:
-            {
-                auto meminfo = reinterpret_cast<multiboot_tag_basic_meminfo*>(tag);
-
-                // The meminfo structure reports sizes in KB.
-                Memory::m_totalPhysical = (meminfo->mem_lower + meminfo->mem_upper) * 1024;
-                Memory::m_freePhysical = Memory::m_totalPhysical.load();
-                break;
-            }
-
         case MULTIBOOT_TAG_TYPE_MMAP:
             {
                 auto mmap = reinterpret_cast<multiboot_tag_mmap*>(tag);
@@ -104,6 +98,7 @@ void Boot::ParseMemoryMap()
                      e += mmap->entry_size)
                 {
                     auto entry = reinterpret_cast<multiboot_mmap_entry*>(e);
+                    DbgPrintf("Base %x, length %x, type %x", (unsigned)entry->addr, (unsigned)entry->len, entry->type);
 
                     if (entry->type != MULTIBOOT_MEMORY_AVAILABLE)
                     {
@@ -120,6 +115,9 @@ void Boot::ParseMemoryMap()
     // Reserve the region from 0x100000 to 0x800000.
     //
     Memory::ReservePhysical(reinterpret_cast<void*>(0x100000), 0x700000);
+
+    // Mark the framebuffer as reserved.
+    Memory::ReservePhysical(reinterpret_cast<void*>(0xb8000), 0x1000);
 }
 
 ///
@@ -133,7 +131,8 @@ void Boot::ParseMultibootInfo()
     // The first tag-sized structure is simply a header, which we can skip.
     for (auto tag = m_multibootInfo + 1;
          tag->type != MULTIBOOT_TAG_TYPE_END;
-         tag = reinterpret_cast<multiboot_tag*>(reinterpret_cast<char*>(tag) + ((tag->size + 7) & ~7)))
+         tag = reinterpret_cast<multiboot_tag*>(
+            reinterpret_cast<char*>(tag) + ((tag->size + 7) & ~7)))
     {
         switch (tag->type)
         {
@@ -143,19 +142,8 @@ void Boot::ParseMultibootInfo()
 
                 // The meminfo structure reports sizes in KB.
                 Memory::m_totalPhysical = (meminfo->mem_lower + meminfo->mem_upper) * 1024;
+                Memory::m_freePhysical = Memory::m_totalPhysical.load();
                 break;
-            }
-
-        case MULTIBOOT_TAG_TYPE_MMAP:
-            {
-                auto mmap = reinterpret_cast<multiboot_tag_mmap*>(tag);
-                for (auto e = reinterpret_cast<char*>(mmap->entries);
-                     e < (reinterpret_cast<char*>(mmap) + mmap->size);
-                     e += mmap->entry_size)
-                {
-                    auto entry = reinterpret_cast<multiboot_mmap_entry*>(e);
-                    DbgPrintf("Base %x, length %x, type %x", (unsigned)entry->addr, (unsigned)entry->len, entry->type);
-                }
             }
 
         case MULTIBOOT_TAG_TYPE_ELF_SECTIONS:
@@ -165,7 +153,8 @@ void Boot::ParseMultibootInfo()
                 // Iterate through all sections to find .strtab and .symtab.
                 for (multiboot_uint32_t i = 0; i < sections->num; i++)
                 {
-                    auto section = reinterpret_cast<ElfSection*>(sections->sections + sections->entsize * i);
+                    auto section = reinterpret_cast<ElfSection*>(
+                        sections->sections + sections->entsize * i);
 
                     if (section->type == ElfSection::Type::SHT_SYMTAB)
                     {
@@ -176,12 +165,13 @@ void Boot::ParseMultibootInfo()
                         // virtual, so convert it to a virtual address.
                         //
                         Loader::m_kernelSymtab = reinterpret_cast<ElfSymbol*>(
-                            reinterpret_cast<char*>(Memory::GetBaseKernelAddressSpace()) +
-                            section->addr);
+                            reinterpret_cast<size_t>(Memory::GetBaseKernelAddressSpace()) +
+                            reinterpret_cast<size_t>(section->addr));
 
                         Loader::m_kernelSymtabSize = section->size;
                     }
-                    else if ((section->type == ElfSection::Type::SHT_STRTAB) && (i != sections->shndx))
+                    else if ((section->type == ElfSection::Type::SHT_STRTAB) &&
+                             (i != sections->shndx))
                     {
                         //
                         // There are two sections of type SHT_STRTAB: .shstrtab and .strtab.
@@ -193,7 +183,8 @@ void Boot::ParseMultibootInfo()
                         // virtual, so convert it to a virtual address.
                         //
                         Loader::m_kernelStrtab = reinterpret_cast<char*>(
-                            Memory::GetBaseKernelAddressSpace()) + section->addr;
+                            reinterpret_cast<size_t>(Memory::GetBaseKernelAddressSpace()) +
+                            reinterpret_cast<size_t>(section->addr));
                     }
                 }
 

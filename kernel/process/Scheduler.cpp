@@ -163,3 +163,8 @@ void Scheduler::WakeThreads(ObjectRAII object, unsigned numThreads)
         Yield();
     }
 }
+
+void Scheduler::Yield()
+{
+    
+}

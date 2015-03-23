@@ -144,6 +144,46 @@ namespace Kernel
         static void* VirtualToPhysical(volatile void* address);
 
     private:
+        class Pte
+        {
+        private:
+            union
+            {
+                uint64_t m_p : 1;
+                uint64_t m_rw : 1;
+                uint64_t m_us : 1;
+                uint64_t m_pwt : 1;
+                uint64_t m_pcd : 1;
+                uint64_t m_a : 1;
+                uint64_t m_d : 1;
+                uint64_t m_pat : 1;
+                uint64_t m_g : 1;
+                uint64_t m_ignored : 3;
+                uint64_t m_pfn : 40;
+                uint64_t m_ignored2: 11;
+                uint64_t m_xd : 1;
+                uint64_t m_contents;
+            };
+        };
+
+        /**
+         * Retrieve the PTE corresponding to the specified address.
+         *
+         * @address Address for which the PTE is to be retrieved.
+         * @level   Paging heirarchy level to retrieve.
+         */
+        Pte *GetPte(void *address, int level);
+
+        /**
+         * Invalidate the translation lookaside buffer.
+         *
+         * @process Process whose address space needs to be flused, or nullptr to flush the kernel
+         *          address space.
+         * @address Address of page to flush, or nullptr if the entire address space is being
+         *          flushed. Must be nullptr if process is nullptr.
+         */
+        static void InvalidateTLB(Process *process = nullptr, void *address = nullptr);
+
         ///
         /// \brief Mark a region of physical memory as reserved.
         ///

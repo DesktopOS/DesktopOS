@@ -12,6 +12,8 @@ namespace Kernel
 {
     class Boot
     {
+        friend class ArchSpecific;
+
     private:
         static void LoadBootDrivers();
         static void ParseMemoryMap();
@@ -29,18 +31,14 @@ namespace Kernel
             multiboot_uint16_t information_request_type;
             multiboot_uint16_t information_request_flags;
             multiboot_uint32_t information_request_size;
-            multiboot_uint32_t information_request_module;
-            multiboot_uint32_t information_request_meminfo;
-            multiboot_uint32_t information_request_bootdev;
-            multiboot_uint32_t information_request_memory;
-            multiboot_uint32_t information_request_elf;
+            multiboot_uint32_t mbi_tag_types[6];
 
             multiboot_uint16_t end_type;
             multiboot_uint16_t end_flags;
             multiboot_uint32_t end_size;
-        };
+        } PackedStruct;
 
-        static volatile void* m_initialStack[1024] __attribute__((aligned(8)));
+        static void* m_initialStack[1024] __attribute__((aligned(0x1000)));
 
         static MultibootHeader m_multibootHeader
             __attribute__((section(".multiboot"), aligned(MULTIBOOT_HEADER_ALIGN)));

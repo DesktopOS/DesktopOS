@@ -39,13 +39,6 @@ DiskPartition::DiskPartition(DeviceRAII device)
     m_start = device->GetAttribute<long long>("Start");
 }
 
-/*void DiskPartition::IdentifyAndHandle(const char* path)
-{
-    auto disk = Open(path);
-
-    
-}*/
-
 void DiskPartition::InitializeDriver(DriverRAII driver)
 {
     m_driver = driver;
@@ -67,7 +60,9 @@ void DiskPartition::Notify(DeviceRAII disk)
 
             Device::Info info;
             info.Driver = m_driver;
-            auto partition = Device::Create(name, info, Device::Flags::DelayInitialization);
+            info.FullId = "DiskPartition";
+            auto partition = Device::Create(name, info,
+                                Device::Flags::DelayInitialization | CreateObjectFlags::Directory);
 
             auto s4 = bootSector[offset + 0xf];
             auto s3 = bootSector[offset + 0xe];

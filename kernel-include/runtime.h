@@ -38,11 +38,17 @@ namespace Kernel
         std::string GetParentPath(const std::string& path);
     }
 
+    template <class T = void*> T AddPtr(void* ptr, size_t offset)
+    {
+        return reinterpret_cast<T>(reinterpret_cast<size_t>(ptr) + offset);
+    }
+
     size_t AlignToBoundaryUp(size_t number, unsigned boundary = 0x1000);
     size_t AlignToBoundaryDown(size_t number, unsigned boundary = 0x1000);
     unsigned BcdToInteger(unsigned bcd);
     bool ConcatenateString(char* dest, size_t size, const char* src);
     bool CopyString(char* dest, size_t size, const char* src);
     Status ExceptionToStatus(std::exception* e);
+    bool IsPowerOf2(unsigned number);
     void TerminateHandler();
 }

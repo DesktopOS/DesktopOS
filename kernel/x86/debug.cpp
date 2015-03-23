@@ -17,7 +17,7 @@ int ArchSpecific::m_panicY = 0;
 
 void Kernel::DebugInit()
 {
-#ifdef KDEBUG
+#ifdef DBG
     Port::Write8(0x3f8 + 1, 0x00);    // Disable all interrupts.
     Port::Write8(0x3f8 + 3, 0x80);    // Enable DLAB (set baud rate divisor).
     Port::Write8(0x3f8 + 0, 0x01);    // Set divisor to 3 (lo byte) 38400 baud.

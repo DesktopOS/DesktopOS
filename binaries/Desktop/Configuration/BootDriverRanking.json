@@ -16,6 +16,10 @@
         {
             "Name" : "DiskPartition",
             "FullId" : "DiskDrive"
+        },
+        {
+            "Name" : "Fat",
+            "FullId" : "DiskPartition"
         }
     ]
 }

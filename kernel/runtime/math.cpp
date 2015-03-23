@@ -62,3 +62,8 @@ unsigned Kernel::BcdToInteger(unsigned bcd)
     ret += (((bcd & 0xF0) >> 28) * 10000000);
     return ret;
 }
+
+bool Kernel::IsPowerOf2(unsigned number)
+{
+    return number && !(number & (number - 1));
+}

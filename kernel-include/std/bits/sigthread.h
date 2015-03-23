@@ -35,7 +35,7 @@ extern int pthread_sigmask (int __how,
 /* Send signal SIGNO to the given thread. */
 extern int pthread_kill (pthread_t __threadid, int __signo) __THROW;
 
-#ifdef __USE_GNU
+#if defined __USE_GNU && defined __UCLIBC_HAS_THREADS_NATIVE__
 /* Queue signal and data to a thread.  */
 extern int pthread_sigqueue (pthread_t __threadid, int __signo,
 			     const union sigval __value) __THROW;

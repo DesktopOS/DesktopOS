@@ -41,7 +41,7 @@
 
 # define __LOCALE_C_ONLY
 
-# ifdef _LIBC
+# if 1
 #  define __XL_NPP(N) N
 #  define __LOCALE_PARAM
 #  define __LOCALE_ARG
@@ -329,7 +329,7 @@ extern int __locale_mbrtowc_l(wchar_t *__restrict dst,
 
 #ifdef L_setlocale
 /* so we only get the warning once... */
-//#warning need thread version of CUR_LOCALE!
+#warning need thread version of CUR_LOCALE!
 #endif
 
 /**********************************************************************/

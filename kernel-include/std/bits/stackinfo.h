@@ -1,4 +1,4 @@
-/* Copyright (C) 1999 Free Software Foundation, Inc.
+/* Copyright (C) 2001 Free Software Foundation, Inc.
    This file is part of the GNU C Library.
 
    The GNU C Library is free software; you can redistribute it and/or
@@ -22,7 +22,7 @@
 #ifndef _STACKINFO_H
 #define _STACKINFO_H	1
 
-/* On x86 the stack grows down.  */
+/* On x86_64 the stack grows down.  */
 #define _STACK_GROWS_DOWN	1
 
 #endif	/* stackinfo.h */

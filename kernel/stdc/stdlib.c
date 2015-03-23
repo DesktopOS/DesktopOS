@@ -354,13 +354,13 @@ strong_alias(strtol,strtoq)
 /**********************************************************************/
 #if defined(L_strtoll) || defined(L_strtoll_l)
 
-#if defined(ULLONG_MAX) && (LLONG_MAX > LONG_MAX)
+#if 1 //@@ defined(ULLONG_MAX) && (LLONG_MAX > LONG_MAX)
 
 long long __XL_NPP(strtoll)(const char * __restrict str,
 						char ** __restrict endptr, int base
 						__LOCALE_PARAM)
 {
-	return (long long) __XL_NPP(_stdlib_strto_ll)(str, endptr, base, 1 __LOCALE_ARG);
+	return (long long) __XL_NPP(_stdlib_strto_l)(str, endptr, base, 1 __LOCALE_ARG);
 }
 #ifdef L_strtoll
 libc_hidden_def(__XL_NPP(strtoll))
@@ -406,13 +406,13 @@ strong_alias(strtoul,strtouq)
 /**********************************************************************/
 #if defined(L_strtoull) || defined(L_strtoull_l)
 
-#if defined(ULLONG_MAX) && (LLONG_MAX > LONG_MAX)
+#if 1 //@@ defined(ULLONG_MAX) && (LLONG_MAX > LONG_MAX)
 
 unsigned long long __XL_NPP(strtoull)(const char * __restrict str,
 								  char ** __restrict endptr, int base
 								  __LOCALE_PARAM)
 {
-	return __XL_NPP(_stdlib_strto_ll)(str, endptr, base, 0 __LOCALE_ARG);
+	return __XL_NPP(_stdlib_strto_l)(str, endptr, base, 0 __LOCALE_ARG);
 }
 
 #if !defined(L_strtoull_l)

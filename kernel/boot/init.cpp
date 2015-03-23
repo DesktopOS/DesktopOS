@@ -39,5 +39,7 @@ void Boot::SystemInit(void* context)
         Drivers::Console::WriteAtPosition(console, std::to_string(i).c_str(), 25, 4);
     }
 
+    Open("/System/Devices/Hard Drive/Partition 1/Fat/Desktop/Configuration/BootDriverRanking.json");
+
     Power::Shutdown();
 }

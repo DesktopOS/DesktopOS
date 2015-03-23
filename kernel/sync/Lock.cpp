@@ -2,7 +2,7 @@
 *   Desktop Operating System
 *   Copyright (C) Andrew Harper
 *
-*   Kernel lock primitive.
+*   Kernel lock primitive
 *   Desktop Kernel Core Component
 **********************************************************/
 #include <kernel.h>
@@ -10,6 +10,126 @@
 #include <sync.h>
 using namespace Kernel;
 
+void Lock::AcquireExclusive(ReaderWriter &token)
+{
+    do
+    {
+        {
+            DisabledInterruptsRegion dir;
+
+            if (token.m_owner == ProcessManager::CurrentThread)
+            {
+                // The lock is already owned exclusively by this thread.
+                ++token.m_exclusiveCount;
+            }
+            else if (!token.m_exclusiveCount && !token.m_sharedCount)
+            {
+                // The lock is available.
+                ++token.m_exclusiveCount;
+            }
+            else if (!token.m_event)
+            {
+                //
+                // The lock has been acquired exclusively by another thread, and has never been
+                // under contention.
+                //
+                auto event = Event::Create();
+                event->Reference();
+                token.m_event = event.get();
+            }
+        }
+
+        //
+        // Wait for the event. Once signalled, there is no guarantee that this thread will be the
+        // first to grab the lock, so retry the acquisition logic.
+        //
+        token.m_event->Wait();
+
+    } while (true);
+}
+
+void Lock::AcquireShared(ReaderWriter &token)
+{
+    do
+    {
+        {
+            DisabledInterruptsRegion dir;
+
+            if (!token.m_exclusiveCount)
+            {
+                // The lock is not exclusively held, so it is safe to acquire shared.
+                ++token.m_sharedCount;
+                return;
+            }
+            else if (token.m_owner == ProcessManager::CurrentThread)
+            {
+                // The lock is already owned exclusively by this thread.
+                throw InvalidOperationException();
+            }
+            else if (!token.m_event)
+            {
+                //
+                // The lock has been acquired exclusively by another thread, and has never been
+                // under contention.
+                //
+                auto event = Event::Create();
+                event->Reference();
+                token.m_event = event.get();
+            }
+        }
+
+        //
+        // Wait for the event. Once signalled, there is no guarantee that this thread will be the
+        // first to grab the lock, so retry the acquisition logic.
+        //
+        token.m_event->Wait();
+
+    } while (true);
+}
+
+void Lock::Release(ReaderWriter &token)
+{
+    {
+        DisabledInterruptsRegion dir;
+
+        if (token.m_exclusiveCount)
+        {
+            // We are releasing an exclusive lock.
+            if (token.m_owner != ProcessManager::CurrentThread)
+            {
+                throw InvalidOperationException();
+            }
+
+            --token.m_exclusiveCount;
+
+            if (!token.m_exclusiveCount)
+            {
+                if (token.m_owner)
+                {
+                    token.m_owner->Close();
+                }
+
+                token.m_owner = nullptr;
+            }
+        }
+        else if (token.m_sharedCount)
+        {
+            // We are releasing a shared lock.
+            --token.m_sharedCount;
+        }
+        else
+        {
+            // The lock was not held.
+            throw InvalidOperationException();
+        }
+    }
+
+    if (!token.m_exclusiveCount && !token.m_sharedCount && token.m_event)
+    {
+        // Wake up to one waiter.
+        token.m_event->Pulse();
+    }
+}
 
 Lock::Lock(NonReentrant& token)
     : m_token(&token)
@@ -149,9 +269,8 @@ Lock::~Lock()
     }
 }
 
-
 Lock::Standard::Standard()
-    : m_count(0), m_owner(nullptr)
+    : m_count(0), m_mutex(nullptr), m_owner(nullptr)
 {
 }
 

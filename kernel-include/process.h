@@ -18,6 +18,8 @@
 
 namespace Kernel
 {
+    struct ElfInfo;
+    struct ElfSymbol;
     class Process;
     class Timer;
     typedef std::shared_ptr<Process> ProcessRAII;

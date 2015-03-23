@@ -90,55 +90,22 @@ void Driver::Initialize()
     Loader::ParseElf(elfInfo);
 
     // Find known DriverExport functions.
-    _InitFunction _initFunction = nullptr;
-    InitializeDriverFunction initializeDriverFunction = nullptr;
+    auto _initFunction = reinterpret_cast<_InitFunction>(elfInfo.GetSymbolAddress("_init"));
+    m_addDevice = reinterpret_cast<AddDeviceFunction>(elfInfo.GetSymbolAddress("AddDevice"));
+    m_control = reinterpret_cast<ControlFunction>(elfInfo.GetSymbolAddress("Control"));
+    auto initializeDriverFunction = reinterpret_cast<InitializeDriverFunction>(
+        elfInfo.GetSymbolAddress("InitializeDriver"));
 
-    auto symbol = reinterpret_cast<ElfSymbol*>(elfInfo.symTab);
-    auto upperBound = symbol + elfInfo.symTabSz / elfInfo.symEnt;
-    for (; symbol < upperBound; symbol++)
-    {
-        if (symbol->GetBinding() == ElfSymbol::BindingType::STB_GLOBAL)
-        {
-            if (!strcmp("_init", elfInfo.strTab + symbol->name))
-            {
-                _initFunction = reinterpret_cast<_InitFunction>(elfInfo.base + symbol->value);
-            }
-            else if (!strcmp("AddDevice", elfInfo.strTab + symbol->name))
-            {
-                m_addDevice = reinterpret_cast<AddDeviceFunction>(elfInfo.base + symbol->value);
-            }
-            else if (!strcmp("Control", elfInfo.strTab + symbol->name))
-            {
-                m_control = reinterpret_cast<ControlFunction>(elfInfo.base + symbol->value);
-            }
-            else if (!strcmp("InitializeDriver", elfInfo.strTab + symbol->name))
-            {
-                initializeDriverFunction = reinterpret_cast<InitializeDriverFunction>(
-                    elfInfo.base + symbol->value);
-            }
-            else if (!strcmp("Notify", elfInfo.strTab + symbol->name))
-            {
-                m_notify = reinterpret_cast<NotifyFunction>(elfInfo.base + symbol->value);
-            }
-            else if (!strcmp("Query", elfInfo.strTab + symbol->name))
-            {
-                m_query = reinterpret_cast<QueryFunction>(elfInfo.base + symbol->value);
-            }
-            else if (!strcmp("Read", elfInfo.strTab + symbol->name))
-            {
-                m_read = reinterpret_cast<ReadFunction>(elfInfo.base + symbol->value);
-            }
-            else if (!strcmp("Write", elfInfo.strTab + symbol->name))
-            {
-                m_write = reinterpret_cast<WriteFunction>(elfInfo.base + symbol->value);
-            }
-        }
-    }
+    m_notify = reinterpret_cast<NotifyFunction>(elfInfo.GetSymbolAddress("Notify"));
+    m_query = reinterpret_cast<QueryFunction>(elfInfo.GetSymbolAddress("Query"));
+    m_read = reinterpret_cast<ReadFunction>(elfInfo.GetSymbolAddress("Read"));
+    m_write = reinterpret_cast<WriteFunction>(elfInfo.GetSymbolAddress("Write"));
 
     if (!_initFunction || !initializeDriverFunction)
     {
         throw UnresolvedSymbolException();
     }
+
     //
     // Call _init, which will call global constructors and initialize
     // exceptions. Then call InitializeDriver, which allows the driver to

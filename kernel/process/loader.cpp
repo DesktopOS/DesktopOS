@@ -5,6 +5,7 @@
 *   Executable loader
 *   Desktop Kernel Core Component
 **********************************************************/
+#include <arch.h>
 #include <elf.h>
 #include <exceptions.h>
 #include <memory.h>
@@ -21,10 +22,10 @@ void ElfHeader::Validate(ElfInfo& elfInfo)
 {
     if ((e_ident[EI_MAG_0] != ELFMAG0) || (e_ident[EI_MAG_1] != ELFMAG1) ||
         (e_ident[EI_MAG_2] != ELFMAG2) || (e_ident[EI_MAG_3] != ELFMAG3) ||
-        (e_ident[EI_CLASS] != ELFCLASS32) || (e_ident[EI_DATA] != ELFDATA2LSB) ||
-        (e_ident[EI_VERSION] != EV_CURRENT) || (e_machine != EM_386) || (e_version != EV_CURRENT) ||
-        !e_phoff || !e_shoff || !e_ehsize || !e_phentsize || !e_phnum || !e_shentsize || !e_shnum)
-
+        (e_ident[EI_CLASS] != NativeClass()) || (e_ident[EI_DATA] != ELFDATA2LSB) ||
+        (e_ident[EI_VERSION] != EV_CURRENT) || (e_machine != NativeMachine()) ||
+        (e_version != EV_CURRENT) || !e_phoff || !e_shoff || !e_ehsize || !e_phentsize ||
+        !e_phnum || !e_shentsize || !e_shnum)
     {
         throw InvalidFormatException();
     }
@@ -36,6 +37,23 @@ ElfInfo::ElfInfo()
     pltRel(ElfDynamic::Type::DT_NULL), pltRelSz(0), rel(nullptr), relEnt(0), relSz(0), strSz(0),
     strTab(nullptr), symEnt(0), symTab(nullptr), symTabSz(0), type(Type::Library)
 {
+}
+
+void* ElfInfo::GetSymbolAddress(const std::string& name)
+{
+    auto symbol = symTab;
+    auto upperBound = symbol + symTabSz / symEnt;
+    for (; symbol < upperBound; symbol++)
+    {
+        if ((symbol->GetBinding() == ElfSymbol::BindingType::STB_GLOBAL) &&
+            (!strcmp(name.c_str(), strTab + symbol->st_name)))
+        {
+            return reinterpret_cast<void*>(reinterpret_cast<size_t>(base) +
+                reinterpret_cast<size_t>(symbol->st_value));
+        }
+    }
+
+    return nullptr;
 }
 
 void ElfInfo::InitializeDynamicSegment(unsigned offset)
@@ -76,7 +94,7 @@ void ElfInfo::InitializeDynamicSegment(unsigned offset)
             break;
 
         case ElfDynamic::Type::DT_PLTGOT:
-            pltGot = reinterpret_cast<unsigned*>(base + dynamic->ptr);
+            pltGot = AddPtr(base, dynamic->ptr);
             break;
 
         case ElfDynamic::Type::DT_STRTAB:
@@ -86,7 +104,7 @@ void ElfInfo::InitializeDynamicSegment(unsigned offset)
 
         case ElfDynamic::Type::DT_SYMTAB:
             // SYMTAB - contains symbol names.
-            symTab = image + dynamic->ptr;
+            symTab = reinterpret_cast<ElfSymbol*>(AddPtr(image, dynamic->ptr));
             break;
 
         case ElfDynamic::Type::DT_RELA:
@@ -104,7 +122,7 @@ void ElfInfo::InitializeDynamicSegment(unsigned offset)
             break;
 
         case ElfDynamic::Type::DT_REL:
-            rel = reinterpret_cast<ElfRelocation*>(base + dynamic->ptr);
+            rel = AddPtr<ElfRelocation*>(base, dynamic->ptr);
             break;
 
         case ElfDynamic::Type::DT_RELSZ:
@@ -120,7 +138,7 @@ void ElfInfo::InitializeDynamicSegment(unsigned offset)
             break;
 
         case ElfDynamic::Type::DT_JMPREL:
-            jmpRel = reinterpret_cast<ElfRelocation*>(base + dynamic->ptr);
+            jmpRel = AddPtr<ElfRelocation*>(base, dynamic->ptr);
             break;
 
             // Other types are ignored.
@@ -159,7 +177,7 @@ void ElfInfo::ProcessRelocations(ElfDynamic::Type relType)
     {
         throw InvalidParameterException();
     }
-
+/*
     for (; relocation < upperBound; relocation++)
     {
         auto symbol = relocation->GetSymbol(this);
@@ -231,7 +249,7 @@ void ElfInfo::ProcessRelocations(ElfDynamic::Type relType)
         default:
             throw InvalidFormatException();
         }
-    }
+    }*/
 }
 
 ElfSymbol* ElfRelocation::GetSymbol(ElfInfo* elfInfo)
@@ -246,7 +264,7 @@ ElfRelocation::Type ElfRelocation::GetType()
 
 ElfSymbol::BindingType ElfSymbol::GetBinding()
 {
-    return static_cast<ElfSymbol::BindingType>(info >> 4);
+    return static_cast<ElfSymbol::BindingType>(st_info >> 4);
 }
 
 void Loader::ParseElf(ElfInfo& elfInfo)
@@ -295,7 +313,7 @@ void Loader::ParseElf(ElfInfo& elfInfo)
                 Memory::AllocateKernelVirtual(segment->mem_size,
                     Memory::Permissions::Read | Memory::Permissions::Write | Memory::Permissions::Execute,
                     Memory::KernelVirtualFlags::GlobalCache,
-                    reinterpret_cast<void*>(elfInfo.base + segment->virt_adr));
+                    AddPtr(elfInfo.base, segment->virt_adr));
             }
             else
             {
@@ -303,10 +321,12 @@ void Loader::ParseElf(ElfInfo& elfInfo)
                     Memory::Permissions::Read | Memory::Permissions::Write | Memory::Permissions::Execute,
                     Memory::KernelVirtualFlags::GlobalCache));
                 
-                DbgPrintf("Driver '%s' loaded; .text = 0x%x", elfInfo.name.c_str(), elfInfo.base + (unsigned)header->e_entry);
+                //DbgPrintf("Driver '%s' loaded; .text = 0x%x", elfInfo.name.c_str(), elfInfo.base + (unsigned)header->e_entry);
             }
 
-            memcpy((void*)(elfInfo.base + segment->virt_adr), (elfInfo.image + segment->offset), segment->disk_size);
+            memcpy(AddPtr(elfInfo.base, segment->virt_adr),
+                   elfInfo.image + segment->offset,
+                   segment->disk_size);
         }
     }
 }

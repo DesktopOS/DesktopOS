@@ -15,7 +15,7 @@ std::atomic<size_t> Memory::m_freePhysical(0);
 Lock::Standard Memory::m_kernelVirtualLock;
 void* Memory::m_lowPhysicalAddress = nullptr;
 Lock::Standard Memory::m_physicalLock;
-unsigned Memory::m_physicalPage[32768] = {};
+unsigned Memory::m_physicalPage[32768];
 std::atomic<size_t> Memory::m_totalPhysical(0);
 
 

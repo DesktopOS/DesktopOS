@@ -28,11 +28,11 @@ void abort_message(const char* format, ...)
 #if __APPLE__
     fprintf(stderr, "libc++abi.dylib: ");
 #endif
-    /*va_list list;
+    va_list list;
     va_start(list, format);
     vfprintf(stderr, format, list);
     va_end(list);
-    fprintf(stderr, "\n");*/
+    fprintf(stderr, "\n");
     
 #if __APPLE__ && HAVE_CRASHREPORTERCLIENT_H
     // record message in crash report

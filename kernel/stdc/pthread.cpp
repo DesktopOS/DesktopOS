@@ -268,6 +268,63 @@ int pthread_once(pthread_once_t* control, void (*init)(void))
     return 0;
 }
 
+int pthread_rwlock_rdlock(pthread_rwlock_t *rwlock) throw()
+{
+    auto token = reinterpret_cast<Lock::ReaderWriter*>(rwlock);
+
+    try
+    {
+        Lock::AcquireExclusive(*token);
+        return 0;
+    }
+    catch (InvalidOperationException)
+    {
+        return -EDEADLK;
+    }
+    catch (...)
+    {
+        return -EINVAL;
+    }
+}
+
+int pthread_rwlock_unlock(pthread_rwlock_t *rwlock) throw()
+{
+    auto token = reinterpret_cast<Lock::ReaderWriter*>(rwlock);
+
+    try
+    {
+        Lock::Release(*token);
+        return 0;
+    }
+    catch (InvalidOperationException)
+    {
+        return -EPERM;
+    }
+    catch (...)
+    {
+        return -EINVAL;
+    }
+}
+
+int pthread_rwlock_wrlock(pthread_rwlock_t *rwlock) throw()
+{
+    auto token = reinterpret_cast<Lock::ReaderWriter*>(rwlock);
+
+    try
+    {
+        Lock::AcquireExclusive(*token);
+        return 0;
+    }
+    catch (InvalidOperationException)
+    {
+        return -EDEADLK;
+    }
+    catch (...)
+    {
+        return -EINVAL;
+    }
+}
+
 pthread_t pthread_self() throw()
 {
     ProcessManager::CurrentThread->Reference();

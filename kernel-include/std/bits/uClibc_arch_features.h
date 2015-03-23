@@ -9,16 +9,15 @@
 #define __UCLIBC_ABORT_INSTRUCTION__ "hlt"
 
 /* can your target use syscall6() for mmap ? */
-#undef __UCLIBC_MMAP_HAS_6_ARGS__
+#define __UCLIBC_MMAP_HAS_6_ARGS__
 
 /* does your target use syscall4() for truncate64 ? (32bit arches only) */
 #undef __UCLIBC_TRUNCATE64_HAS_4_ARGS__
 
 /* does your target have a broken create_module() ? */
-#define __UCLIBC_BROKEN_CREATE_MODULE__
+#undef __UCLIBC_BROKEN_CREATE_MODULE__
 
 /* does your target have to worry about older [gs]etrlimit() ? */
-/* this is only an issue on i386 where linux < 2.3.25, so we just assume it works ... */
 #undef __UCLIBC_HANDLE_OLDER_RLIMIT__
 
 /* does your target have an asm .set ? */
@@ -44,9 +43,5 @@
 
 /* only weird assemblers generally need this */
 #undef __UCLIBC_ASM_LINE_SEP__
-
-#if defined _LIBC
-#define internal_function __attribute__ ((regparm (3), stdcall))
-#endif
 
 #endif /* _BITS_UCLIBC_ARCH_FEATURES_H */

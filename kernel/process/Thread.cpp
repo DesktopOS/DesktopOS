@@ -13,12 +13,12 @@ using namespace Kernel;
 Thread* ProcessManager::CurrentThread = nullptr;
 
 
-///
-/// \brief Initialize the thread.
-///
-/// \param address  : Start address of the thread.
-/// \param flags    : Thread creation flags.
-///
+/**
+ * Initialize the thread.
+ *
+ * @param address   Start address of the thread.
+ * @param flags     Thread creation flags.
+ */
 Thread::Thread(ThreadFunction address, int flags, void* context)
     : Object(CreateObjectFlags::NotPersistent), m_context(context), m_priority(Priority::Normal),
     m_process(ProcessManager::CurrentProcess), m_queuedPriority(0), m_state(State::Ready),
@@ -52,30 +52,28 @@ Thread::Thread(ThreadFunction address, int flags, void* context)
     }
 }
 
-///
-/// \brief Thread destructor.
-///
+/**
+ * Thread destructor.
+ */
 Thread::~Thread()
 {
     free(m_kernelStackBase);
     free(m_userStackBase);
 }
 
-///
-/// \brief Create a thread.
-///
-/// Responsible for instantiating the thread object and placing it into the
-/// object namespace.
-///
-/// \param address      : Address of starting function.
-/// \param flags        : Flags to use during thread creation.
-///
-/// \throw InvalidParameterException    : A null address was specified.
-/// \throw OutOfMemoryException         : The thread object could not be placed
-///                                       into the object namespace.
-///
-/// \return RAII wrapper around the thread.
-///
+/**
+ * Create a thread.
+ *
+ * Responsible for instantiating the thread object and placing it into the object namespace.
+ *
+ * @param address   Address of starting function.
+ * @param flags     Flags to use during thread creation.
+ *
+ * @throw InvalidParameterException A null address was specified.
+ * @throw OutOfMemoryException      The thread object could not be placed into the object namespace.
+ *
+ * @return RAII wrapper around the thread.
+ */
 ThreadRAII Thread::Create(ThreadFunction address, int flags, void* context)
 {
     if (!address)
@@ -112,16 +110,15 @@ ThreadRAII Thread::Create(ThreadFunction address, int flags, void* context)
     }
 }
 
-///
-/// \brief Cease waiting for the specified object.
-///
-/// Places the thread back into the run queue if there are no other objects
-/// being waited upon.
-///
-/// \param object   : Object for which the wait should be stopped.
-///
-/// \return Temporary priority level, or -1 if the thread was not awakened.
-///
+/**
+ * Cease waiting for the specified object.
+ *
+ * Places the thread back into the run queue if there are no other objects being waited upon.
+ *
+ * @param object    Object for which the wait should be stopped.
+ *
+ * @return Temporary priority level, or -1 if the thread was not awakened.
+ */
 int Thread::EndWait(Object* object)
 {
     int priority = -1;

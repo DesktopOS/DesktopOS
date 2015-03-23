@@ -12,10 +12,10 @@
 #define KernelExport    __attribute__((visibility("default")))
 #define NoReturn        __attribute__((noreturn))
 #define PackedStruct    __attribute__((packed))
-#define KDEBUG
 
 namespace Kernel
 {
+    class Event;
     class Mutex;
     class Thread;
     typedef std::shared_ptr<Mutex> MutexRAII;
@@ -26,18 +26,21 @@ namespace Kernel
     class DisabledInterruptsRegion
     {
     public:
-        ///
-        /// \brief Disable interrupts.
-        ///
+        /**
+         * Disable interrupts.
+         */
         DisabledInterruptsRegion();
 
-        ///
-        /// \brief Reduce disabled interrupt count, reenabling interrupts when appropriate.
-        ///
+        /**
+         * Reset to the interrupt state when the object was instantiated.
+         */
         ~DisabledInterruptsRegion();
 
         DisabledInterruptsRegion(const DisabledInterruptsRegion&) = delete;
         DisabledInterruptsRegion& operator=(const DisabledInterruptsRegion&) = delete;
+
+    private:
+        bool m_enabled;
     };
 
     class ExceptionHandlers
@@ -80,23 +83,17 @@ namespace Kernel
     class Interrupts
     {
     public:
-        ///
-        /// \brief Increase interrupt disable count.
-        ///
-        /// If the count exceeds 0, interrupts are disabled.
-        ///
-        /// \return true if interrupts are disabled, false if not.
-        ///
+        /**
+         * Disable interrupts.
+         *
+         * @return true if interrupts were enabled, false otherwise.
+         */
         static bool Disable();
 
-        ///
-        /// \brief Decrease interrupt disable count.
-        ///
-        /// If the count reaches 0, interrupts are enabled.
-        ///
-        /// \return true if interrupts are enabled, false if not.
-        ///
-        static bool Enable();
+        /**
+         * Enable interrupts.
+         */
+        static void Enable();
 
         ///
         /// \brief Determine whether interrupts are currently enabled or disabled.
@@ -145,14 +142,31 @@ namespace Kernel
             ~Standard();
 
         private:
-            int m_count;
+            long m_count;
             MutexRAII m_mutex;
             Thread* m_owner;
-        };
+        } PackedStruct;
 
         class NonReentrant : public Standard
         {
         };
+
+        class ReaderWriter
+        {
+            friend class Lock;
+
+        private:
+            Event* m_event;
+            long m_exclusiveCount;
+            Thread* m_owner;
+            long m_sharedCount;
+        } PackedStruct;
+
+        static void AcquireExclusive(ReaderWriter &token);
+
+        static void AcquireShared(ReaderWriter &token);
+
+        static void Release(ReaderWriter &token);
 
         ///
         /// \brief Acquire a non-reentrant lock.
@@ -187,7 +201,7 @@ namespace Kernel
     ///
     extern "C" void Breakpoint();
 
-#ifdef KDEBUG
+#ifdef DBG
     #define DbgPrintf(...)	Kernel::DebugPrintf(__FILE__, __LINE__, __VA_ARGS__);
 #else
     #define DbgPrintf(...)

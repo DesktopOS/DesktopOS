@@ -14,7 +14,7 @@
 #include <process.h>
 using namespace Kernel;
 
-volatile void* Boot::m_initialStack[1024] = { reinterpret_cast<void*>(0x90909090) };
+void* Boot::m_initialStack[1024];
 extern "C" void _locale_init();
 char **__environ = 0;
 weak_alias(__environ, environ)
@@ -35,6 +35,8 @@ void Boot::Startup(unsigned magic, multiboot_tag* multiboot)
     _stdio_init();
     DebugInit();
 
+    DbgPrintf("magic=%x, multiboot=%p", magic, multiboot);
+
     if (magic != 0x36d76289)
     {
         Panic("Desktop must be loaded by a Multiboot2-compliant boot loader");
@@ -52,7 +54,7 @@ void Boot::Startup(unsigned magic, multiboot_tag* multiboot)
     Boot::ParseMemoryMap();
 
     std::set_terminate(&TerminateHandler);
-
+    Panic("DONE");
     // Set up the object manager, and create initial directories.
     ObjectManager::Initialize();
     Object::Create("/System", CreateObjectFlags::Directory, CreateObjectMode::CreateOnly);

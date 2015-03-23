@@ -277,6 +277,13 @@ namespace Kernel
         void SetAttribute(const std::string& name, const std::string& value);
 
         ///
+        /// \brief Sets the query handler for the object.
+        ///
+        /// \param handler  : Query handler to set.
+        ///
+        void SetQueryHandler(ObjectRAII handler);
+
+        ///
         /// \brief Wait for the object to become signalled/unblocked.
         ///
         virtual void Wait();
@@ -350,7 +357,7 @@ namespace Kernel
         ObjectManager::ObjectContainer* m_container;
         std::map<std::string, long long> m_intAttributes;
         Lock::Standard m_lock;
-        Object* m_queryHandler;
+        ObjectRAII m_queryHandler;
         std::atomic<int> m_refCount;
         std::map<std::string, std::string> m_stringAttributes;
     };

@@ -26,6 +26,10 @@
                                 { \
                                     DriverDefaultClass::Notify(device); \
                                 }
+#define DriverDefaultQuery      long long Drivers::Query(Kernel::IoRequest& request, void* object, Kernel::Object::QueryType type, void* buffer, long long length, long long start) \
+                                { \
+                                    return reinterpret_cast<DriverDefaultClass*>(request.Context)->Query(request, object, type, buffer, length, start); \
+                                }
 #define DriverDefaultRead       long long Drivers::Read(Kernel::IoRequest& request, char* buffer, long long length, long long start) \
                                 { \
                                     return reinterpret_cast<DriverDefaultClass*>(request.Context)->Read(request, buffer, length, start); \
@@ -74,6 +78,25 @@ namespace Drivers
     /// \param device   : Newly create device that triggered the notification.
     ///
     DriverExport void Notify(Kernel::DeviceRAII device);
+
+    ///
+    /// \brief Send a query request to the DriverDefaultClass object.
+    ///
+    /// \param request  : Information about the request.
+    /// \param object   : Object on which to operate.
+    /// \param type     : Operation to perform.
+    /// \param buffer   : Operation-specific data.
+    /// \param length   : Number of bytes to read or write.
+    /// \param start    : Offset at which to begin reading or writing.
+    ///
+    /// \return Operation-specific value.
+    ///
+    long long Query(Kernel::IoRequest& request,
+                    void* object,
+                    Kernel::Object::QueryType type,
+                    void* buffer,
+                    long long length,
+                    long long start);
 
     ///
     /// \brief Send a read request to the DriverDefaultClass object.

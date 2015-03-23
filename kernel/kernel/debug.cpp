@@ -16,7 +16,7 @@ void Kernel::Breakpoint()
 
 void Kernel::DebugPrintf(const char* filename, int line, const char* text, ...)
 {
-#ifdef KDEBUG
+#ifdef DBG
     char message[256];
     snprintf(message, COUNTOF(message), "%s <%d>: ", filename, line);
 

@@ -234,6 +234,11 @@ void Object::SetAttribute(const std::string& name, const std::string& value)
     m_intAttributes.erase(name);
 }
 
+void Object::SetQueryHandler(ObjectRAII handler)
+{
+    m_queryHandler = handler;
+}
+
 void Object::Reference()
 {
     ++m_refCount;

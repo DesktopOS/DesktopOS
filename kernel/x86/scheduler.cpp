@@ -49,18 +49,3 @@ void Scheduler::SwitchThread()
     ArchSpecific::m_tss.esp0 = reinterpret_cast<unsigned>(
                                 ProcessManager::CurrentThread->m_kernelStackPointer);
 }
-
-///
-/// \brief Yield execution to a new thread.
-///
-void Scheduler::Yield()
-{
-    if (Interrupts::GetStatus())
-    {
-        __asm__ __volatile__("int $81");
-    }
-    else
-    {
-        throw InvalidOperationException();
-    }
-}

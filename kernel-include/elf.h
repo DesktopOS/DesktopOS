@@ -6,6 +6,7 @@
 *   Desktop Kernel Core Component
 **********************************************************/
 #pragma once
+#include <arch.h>
 #include <kernel.h>
 #include <string>
 
@@ -40,6 +41,20 @@ namespace Kernel
     struct ElfInfo;
     struct ElfHeader
     {
+        ///
+        /// \brief Retrieve the native EI_CLASS.
+        ///
+        /// \return Native EI_CLASS.
+        ///
+        unsigned char NativeClass();
+
+        ///
+        /// \brief Retrieve the native e_machine type.
+        ///
+        /// \return Native e_machine type.
+        ///
+        unsigned short NativeMachine();
+
         ///
         /// \brief Validate the ELF header.
         ///
@@ -79,6 +94,7 @@ namespace Kernel
         static const unsigned short EM_860 = 7;
         static const unsigned short EM_MIPS = 8;
         static const unsigned short EM_MIPS_RS4_BE = 10;
+        static const unsigned short EM_X86_64 = 62;
         static const unsigned short ET_NONE = 0;
         static const unsigned short ET_REL = 1;
         static const unsigned short ET_EXEC = 2;
@@ -152,14 +168,14 @@ namespace Kernel
 
         unsigned name;
         Type type;
-        unsigned flags;
-        unsigned addr;
-        unsigned offset;
-        unsigned size;
+        size_t flags;
+        void* addr;
+        size_t offset;
+        size_t size;
         unsigned link;
         unsigned info;
-        unsigned addralign;
-        unsigned entsize;
+        size_t addralign;
+        size_t entsize;
     } PackedStruct;
 
     struct ElfSegment
@@ -187,38 +203,21 @@ namespace Kernel
         unsigned align;
     } PackedStruct;
 
-    struct ElfSymbol
-    {
-        enum class BindingType
-        {
-            STB_LOCAL = 0,
-            STB_GLOBAL = 1,
-            STB_WEAK = 2,
-            STB_LOPROC = 13,
-            STB_HIPROC = 15
-        };
-
-        ///
-        /// \brief Retrieve binding type for the symbol.
-        ///
-        /// \return Binding type.
-        ///
-        BindingType GetBinding();
-
-        unsigned name;
-        unsigned value;
-        unsigned size;
-        unsigned char info;
-        unsigned char other;
-        unsigned short index;
-    } PackedStruct;
-
     struct ElfInfo
     {
         ///
         /// \brief Initialize ElfInfo structure.
         ///
         ElfInfo();
+
+        /**
+         * Retrieve the address of a named symbol.
+         *
+         * @param name  Name of symbol.
+         *
+         * @return Virtual address of symbol, or nullptr if the symbol does not exist.
+         */
+        void* GetSymbolAddress(const std::string& name);
 
         ///
         /// \brief Parse the dynamic segment and perform validation.
@@ -247,12 +246,12 @@ namespace Kernel
             Program
         };
 
-        char* base;
+        void* base;
         void (*entry)();
         char* image;
         ElfRelocation* jmpRel;
         std::string name;
-        unsigned* pltGot;
+        void* pltGot;
         ElfDynamic::Type pltRel;
         unsigned pltRelSz;
         ElfRelocation* rel;
@@ -261,7 +260,7 @@ namespace Kernel
         unsigned strSz;
         char* strTab;
         unsigned symEnt;
-        char* symTab;
+        ElfSymbol* symTab;
         unsigned symTabSz;
         Type type;
     };
