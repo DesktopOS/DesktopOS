@@ -8,7 +8,7 @@ public:
 	int BUFFER_SIZE;
 	int* buffer;
 	int in, out;
-	Desktop::Semaphore empty, full, mutex;
+	Muon::Semaphore empty, full, mutex;
 
 	Coordinator(int max);
 	int getInLine();

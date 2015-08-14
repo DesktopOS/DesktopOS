@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Memory architecture-specific support (amd64)
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #include <algorithm>
 #include <arch.h>
@@ -15,8 +15,8 @@ using namespace Kernel;
 
 uint8_t ArchSpecific::m_gdt[32];
 ArchSpecific::GdtRegister ArchSpecific::m_gdtRegister = {31};
-volatile Memory::Pte ArchSpecific::m_kernelPdpt[512];
-volatile Memory::Pte ArchSpecific::m_kernelPml4[512];
+volatile ArchSpecific::Pte ArchSpecific::m_kernelPdpt[512];
+volatile ArchSpecific::Pte ArchSpecific::m_kernelPml4[512];
 
 ArchSpecific::Tss ArchSpecific::m_tss =
 {

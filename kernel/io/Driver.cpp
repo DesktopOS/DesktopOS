@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Driver manager
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #include <malloc.h>
 #include <elf.h>

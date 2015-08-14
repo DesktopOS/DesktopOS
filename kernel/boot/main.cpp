@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Kernel initialization
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #include <arch.h>
 #include <boot.h>
@@ -39,7 +39,7 @@ void Boot::Startup(unsigned magic, multiboot_tag* multiboot)
 
     if (magic != 0x36d76289)
     {
-        Panic("Desktop must be loaded by a Multiboot2-compliant boot loader");
+        Panic("Muon must be loaded by a Multiboot2-compliant boot loader");
     }
 
     m_multibootInfo = multiboot;
@@ -47,7 +47,7 @@ void Boot::Startup(unsigned magic, multiboot_tag* multiboot)
 
     if (Memory::GetTotal() < (16 * 1024 * 1024))
     {
-        Panic("Desktop requires at least 16 MB of memory");
+        Panic("Muon requires at least 16 MB of memory");
     }
 
     ArchSpecific::Initialize();

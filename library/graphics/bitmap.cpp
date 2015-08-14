@@ -1,16 +1,16 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 * 
 * Bitmap graphics support
-* Desktop Core Library
+* Muon Core Library
 ****************************************/
 
 #include <graphics.h>
 #include <stdlib.h>
 #include <stdio.h>
-using namespace Desktop;
+using namespace Muon;
 
 #define PLOT(x,y,c)		fb[y*width + x] = c
 
@@ -19,7 +19,7 @@ extern unsigned* fb;
 extern int width, height;
 
 
-Status Desktop::DrawBitmap(const char* bitmap, unsigned size, int x, int y)
+Status Muon::DrawBitmap(const char* bitmap, unsigned size, int x, int y)
 {
 	if (size < 58)
 		return INVALID_IMAGE;

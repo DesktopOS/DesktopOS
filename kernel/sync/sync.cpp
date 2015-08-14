@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Synchronization
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #include <sync.h>
 using namespace Kernel;

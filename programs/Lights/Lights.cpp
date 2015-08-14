@@ -1,14 +1,14 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
 *
 * Commandline Shell
-* Desktop Core Application
+* Muon Core Application
 ****************************************/
 
 #include <desktop.h>
-using namespace Desktop;
+using namespace Muon;
 
 void FastLights();
 void Lights();
@@ -56,7 +56,7 @@ void FastLights()
 	Device* port = (Device*)Open("/System/Devices/Parallel Port");
 	if (!port)
 	{
-		CreateDriver("/Boot Disk/Desktop/Drivers/ParallelPort");
+		CreateDriver("/Boot Disk/Muon/Drivers/ParallelPort");
 		port = (Device*)Open("/System/Devices/Parallel Port");
 	}
 	bool left = true, alt = false;
@@ -174,7 +174,7 @@ void Lights()
 	Device* port = (Device*)Open("/System/Devices/Parallel Port");
 	if (!port)
 	{
-		CreateDriver("/Boot Disk/Desktop/Drivers/ParallelPort");
+		CreateDriver("/Boot Disk/Muon/Drivers/ParallelPort");
 		port = (Device*)Open("/System/Devices/Parallel Port");
 	}
 	bool left = true, alt = false;

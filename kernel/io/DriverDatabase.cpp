@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Driver database
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #include <io.h>
 #include <json/elements.h>

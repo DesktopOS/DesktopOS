@@ -1,22 +1,22 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 * 
 * Display version information
-* Desktop Core Application
+* Muon Core Application
 ****************************************/
 
 #include <desktop.h>
 #include <stdio.h>
-using namespace Desktop;
+using namespace Muon;
 
 int main()
 {
 	Version ver;
 	GetVersion(&ver);
 
-	puts("\nDesktop Operating System");
+	puts("\nMuon Operating System");
 	printf("Version %u.%u.%u", ver.major, ver.minor, ver.subminor);
 	
 	if (ver.betaStatus < VERSION_BETA_1)

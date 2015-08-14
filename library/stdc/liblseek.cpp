@@ -12,18 +12,18 @@
 
 extern "C" int _lseek_r(struct _reent *rptr, int file, int ptr, int dir)
 {
-	Desktop::Object obj(file);
+	Muon::Object obj(file);
 	fileoffset ret;
 	if (dir == SEEK_SET) {
-		ret = obj.Seek(ptr, Desktop::SEEK_BEGINNING);
+		ret = obj.Seek(ptr, Muon::SEEK_BEGINNING);
 	} else if (dir == SEEK_CUR) {
-		ret = obj.Seek(ptr, Desktop::SEEK_CURRENT);
+		ret = obj.Seek(ptr, Muon::SEEK_CURRENT);
 	} else {
-		ret = obj.Seek(ptr, Desktop::SEEK_ENDING);
+		ret = obj.Seek(ptr, Muon::SEEK_ENDING);
 	}
 	
 	if (FAILURE(ret)) {
-		if (ret == Desktop::STATUS_INVALID_HANDLE) {
+		if (ret == Muon::STATUS_INVALID_HANDLE) {
 			rptr->_errno = EBADF;
 			return -1;
 		}

@@ -11,5 +11,5 @@
 
 extern "C" int _getpid_r(struct _reent *rptr)
 {
-	return Desktop::GetCurrentProcess()->GetID();
+	return Muon::GetCurrentProcess()->GetID();
 }

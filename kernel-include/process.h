@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Process management
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #pragma once
 #include <const.h>

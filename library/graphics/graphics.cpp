@@ -1,20 +1,20 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 *
 * System call
-* Desktop Core Library
+* Muon Core Library
 ****************************************/
 
 #include <graphics.h>
-using namespace Desktop;
+using namespace Muon;
 
 Device* fbdev;
 unsigned* fb;
 int width, height;
 
-Status Desktop::DrawPixel(int x, int y, int color)
+Status Muon::DrawPixel(int x, int y, int color)
 {
 	if (x >= width || y >= height)
 		return OUT_OF_RANGE;
@@ -27,17 +27,17 @@ Status Desktop::DrawPixel(int x, int y, int color)
 		return DEVICE_ERROR;
 }
 
-unsigned* Desktop::GetFramebuffer()
+unsigned* Muon::GetFramebuffer()
 {
 	return fb;
 }
 
-Status Desktop::SetGraphicsMode(int w, int h)
+Status Muon::SetGraphicsMode(int w, int h)
 {
 	fbdev = (Device*)Open("/System/Devices/Framebuffer");
 	if (!fbdev)
 	{
-		CreateDriver("/Boot Disk/Desktop/Drivers/VMWareGraphics");
+		CreateDriver("/Boot Disk/Muon/Drivers/VMWareGraphics");
 		fbdev = (Device*)Open("/System/Devices/Framebuffer");
 		if (!fbdev)
 			return DEVICE_ERROR;

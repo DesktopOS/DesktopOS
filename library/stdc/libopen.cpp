@@ -11,7 +11,7 @@
 
 extern "C" int _open_r(struct _reent *rptr, char *file, int flags, int mode)
 {
-	Desktop::Object *handle = Desktop::Open(file);
+	Muon::Object *handle = Muon::Open(file);
 	if (handle == 0) {
 		rptr->_errno = ENOENT;
 		return -1;

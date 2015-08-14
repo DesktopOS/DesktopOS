@@ -1,4 +1,4 @@
-directory ~/DesktopOS/kernel:~/DesktopOS/kernel-include:~/DesktopOS/drivers
+directory ~/Muon/kernel:~/Muon/kernel-include:~/Muon/drivers
 file symbols/Kernel.dbg
 target remote localhost:8864
 set output-radix 16

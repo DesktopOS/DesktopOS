@@ -19,24 +19,24 @@ depends := $(headers) Makefile ../Makefile
 
 .PHONY: all
 
-all: crt/crti.o crt/crtn.o crt/crt0.o libDesktop.so libStandardC.so libGraphics.so
+all: crt/crti.o crt/crtn.o crt/crt0.o libMuon.so libStandardC.so libGraphics.so
 
-libDesktop.so: $(desktop_objects)
+libMuon.so: $(desktop_objects)
 	$(LINK) $(link_flags) $^ /usr/cross/lib/gcc/i586-elf/4.6.2/libgcc.a /usr/cross/i586-elf/lib/libiberty.a $(link_end) -o $@
-	$(OBJCOPY) --only-keep-debug $@ ../symbols/Desktop.dbg
+	$(OBJCOPY) --only-keep-debug $@ ../symbols/Muon.dbg
 	$(OBJCOPY) --strip-debug $@
-	$(OBJCOPY) --add-gnu-debuglink=../symbols/Desktop.dbg $@ 
-	cp $@ $(store_library)/Desktop
+	$(OBJCOPY) --add-gnu-debuglink=../symbols/Muon.dbg $@ 
+	cp $@ $(store_library)/Muon
 
-libStandardC.so: $(stdc_objects) libDesktop.so
-	$(LINK) $(link_flags) -lDesktop $^ /usr/cross/lib/gcc/i586-elf/4.6.2/libgcc.a $(link_end) -o $@
+libStandardC.so: $(stdc_objects) libMuon.so
+	$(LINK) $(link_flags) -lMuon $^ /usr/cross/lib/gcc/i586-elf/4.6.2/libgcc.a $(link_end) -o $@
 	$(OBJCOPY) --only-keep-debug $@ ../symbols/StandardC.dbg
 	$(OBJCOPY) --strip-debug $@
 	$(OBJCOPY) --add-gnu-debuglink=../symbols/StandardC.dbg $@ 
 	cp $@ $(store_library)/StandardC
 
-libGraphics.so: $(graphics_objects) libDesktop.so libStandardC.so
-	$(LINK) $(link_flags) -lDesktop -lStandardC $^ $(link_end) -o $@
+libGraphics.so: $(graphics_objects) libMuon.so libStandardC.so
+	$(LINK) $(link_flags) -lMuon -lStandardC $^ $(link_end) -o $@
 	$(OBJCOPY) --only-keep-debug $@ ../symbols/Graphics.dbg
 	$(OBJCOPY) --strip-debug $@
 	$(OBJCOPY) --add-gnu-debuglink=../symbols/Graphics.dbg $@ 

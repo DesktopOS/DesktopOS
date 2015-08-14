@@ -1,14 +1,14 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 * 
 * Runtime library
-* Desktop Core Library
+* Muon Core Library
 ****************************************/
 
 #include <desktop.h>
-using namespace Desktop;
+using namespace Muon;
 
 void *memcpy(void *s1, const void *s2, size_t n)
 {
@@ -34,7 +34,7 @@ size_t strlen (const char* str)
 	return i - 1;
 }
 
-bool Desktop::ConcatenateString(char* dest, const char* src, unsigned size)
+bool Muon::ConcatenateString(char* dest, const char* src, unsigned size)
 {
 	if (!size)
 		return false;
@@ -59,7 +59,7 @@ bool Desktop::ConcatenateString(char* dest, const char* src, unsigned size)
 	return true;
 }
 
-bool Desktop::CopyString(char* dest, const char* src, unsigned size)
+bool Muon::CopyString(char* dest, const char* src, unsigned size)
 {
 	if (!size)
 		return false;
@@ -81,7 +81,7 @@ bool Desktop::CopyString(char* dest, const char* src, unsigned size)
 	return true;
 }
 
-unsigned Desktop::EndianFlip(const void* number)
+unsigned Muon::EndianFlip(const void* number)
 {
 	unsigned char* numPtr = (unsigned char*)number;
 	unsigned h2 = (unsigned char)*(numPtr+3);
@@ -92,7 +92,7 @@ unsigned Desktop::EndianFlip(const void* number)
 	return newnum;
 }
 
-unsigned Desktop::EndianFlip24(const void* number)
+unsigned Muon::EndianFlip24(const void* number)
 {
 	unsigned char* numPtr = (unsigned char*)number;
 	unsigned h2 = (unsigned char)*(numPtr+2);
@@ -102,7 +102,7 @@ unsigned Desktop::EndianFlip24(const void* number)
 	return newnum & 0xffffff;
 }
 
-unsigned short Desktop::EndianFlip16(const void* number)
+unsigned short Muon::EndianFlip16(const void* number)
 {
 	unsigned char* numPtr = (unsigned char*)number;
 	unsigned h = (unsigned char)*(numPtr+1);
@@ -111,7 +111,7 @@ unsigned short Desktop::EndianFlip16(const void* number)
 	return newnum;
 }
 
-void Desktop::PadString(const char* src, char* dest, unsigned padding)
+void Muon::PadString(const char* src, char* dest, unsigned padding)
 {
 	unsigned i;
 	bool zero = false;
@@ -129,14 +129,14 @@ void Desktop::PadString(const char* src, char* dest, unsigned padding)
 	dest[i] = 0;
 }
 
-unsigned Desktop::StringLength(char* str)
+unsigned Muon::StringLength(char* str)
 {
 	unsigned i = 0;
 	while (str[i++] != 0);
 	return i - 1;
 }
 
-char* Desktop::SubString(const char* str, char c)
+char* Muon::SubString(const char* str, char c)
 {
 	int i = 0;
 	while (str[i])
@@ -148,7 +148,7 @@ char* Desktop::SubString(const char* str, char c)
 	return 0;
 }
 
-int Desktop::ToInteger(char* string)
+int Muon::ToInteger(char* string)
 {
 	int value = 0;
 	int i = 0;
@@ -164,7 +164,7 @@ int Desktop::ToInteger(char* string)
 	return value;
 }
 
-void Desktop::ToString(unsigned int val, char* buffer, int radix, int padding, bool prefix)
+void Muon::ToString(unsigned int val, char* buffer, int radix, int padding, bool prefix)
 {
     char *p;                /* pointer to traverse string */
     char *firstdig;         /* pointer to first digit */

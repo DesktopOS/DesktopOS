@@ -1,15 +1,15 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 * 
 * System call
-* Desktop Core Library
+* Muon Core Library
 ****************************************/
 
 #include <graphics.h>
 #include <stdlib.h>
-using namespace Desktop;
+using namespace Muon;
 
 #define PLOT(x,y,c)		fb[y*width + x] = c
 
@@ -24,7 +24,7 @@ void swap(int& x, int& y)
 	y = z;
 }
 
-Status Desktop::DrawLine(int x0, int y0, int x1, int y1, int color)
+Status Muon::DrawLine(int x0, int y0, int x1, int y1, int color)
 {
 	bool steep = abs(y1 - y0) > abs(x1 - x0);
     if (steep)

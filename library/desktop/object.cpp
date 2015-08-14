@@ -1,19 +1,19 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 *
 * System call
-* Desktop Core Library
+* Muon Core Library
 ****************************************/
 
 #include <desktop.h>
-using namespace Desktop;
+using namespace Muon;
 
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Object Desktop::CreateObject(const std::string& name, int flags, CreateObjectMode createMode)
+Object Muon::CreateObject(const std::string& name, int flags, CreateObjectMode createMode)
 {
 	unsigned handle;
 	param[0] = reinterpret_cast<unsigned>(name.c_str());

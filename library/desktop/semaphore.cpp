@@ -1,19 +1,19 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 * 
 * Semaphore synchronization object
-* Desktop Core Library
+* Muon Core Library
 ****************************************/
 
 #include <desktop.h>
-using namespace Desktop;
+using namespace Muon;
 
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Semaphore Desktop::CreateSemaphore(const std::string& name, int flags, CreateObjectMode createMode, int signaled)
+Semaphore Muon::CreateSemaphore(const std::string& name, int flags, CreateObjectMode createMode, int signaled)
 {
 	unsigned handle;
 	param[0] = reinterpret_cast<unsigned>(name.c_str());

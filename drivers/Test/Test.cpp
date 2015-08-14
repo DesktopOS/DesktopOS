@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Kernel-mode test suite
-*   Desktop Core Driver
+*   Muon Core Driver
 **********************************************************/
 #include <driver.h>
 #include <process.h>

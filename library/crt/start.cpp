@@ -1,20 +1,20 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
 *
 * Program startup
-* Desktop Core Library
+* Muon Core Library
 ****************************************/
 
 #include <desktop.h>
 #include <sys/reent.h>
 #include <string.h>
-using namespace Desktop;
+using namespace Muon;
 
-Object* Desktop::input;
-Object* Desktop::output;
-Object* Desktop::error;
+Object* Muon::input;
+Object* Muon::output;
+Object* Muon::error;
 
 int main(int argc, char* argv[]);
 extern "C" void _init();

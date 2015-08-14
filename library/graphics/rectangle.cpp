@@ -1,15 +1,15 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 * 
 * System call
-* Desktop Core Library
+* Muon Core Library
 ****************************************/
 
 #include <graphics.h>
 #include <stdlib.h>
-using namespace Desktop;
+using namespace Muon;
 
 #define PLOT(x,y,c)		fb[y*width + x] = c
 
@@ -18,7 +18,7 @@ extern unsigned* fb;
 extern unsigned width, height;
 
 
-Status Desktop::DrawRectangle(int x0, int y0, int x1, int y1, int color, int fillColor)
+Status Muon::DrawRectangle(int x0, int y0, int x1, int y1, int color, int fillColor)
 {
 	DrawLine(x0, y0, x0, y1, color);
 	DrawLine(x0, y0, x1, y0, color);
@@ -37,7 +37,7 @@ Status Desktop::DrawRectangle(int x0, int y0, int x1, int y1, int color, int fil
 	return STATUS_OK;
 }
 
-Status Desktop::FillRectangle(int x0, int y0, int x1, int y1, int color)
+Status Muon::FillRectangle(int x0, int y0, int x1, int y1, int color)
 {
 	for (int x = x0; x < x1; x++)
 	{

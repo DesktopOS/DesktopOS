@@ -1,13 +1,13 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Constants
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #pragma once
 
-namespace Desktop
+namespace Muon
 {
     typedef unsigned handle;
 

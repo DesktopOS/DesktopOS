@@ -1,15 +1,15 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
 * 
 * Display current time
-* Desktop Core Application
+* Muon Core Application
 ****************************************/
 
 #include <desktop.h>
 #include <stdio.h>
-using namespace Desktop;
+using namespace Muon;
 
 int main()
 {

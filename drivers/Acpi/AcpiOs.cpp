@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   AcpiOs interop layer
-*   Desktop Core Driver
+*   Muon Core Driver
 **********************************************************/
 #include <cstdlib>
 #include <io.h>

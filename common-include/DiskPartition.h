@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Disk partition driver
-*   Desktop Core Driver
+*   Muon Core Driver
 **********************************************************/
 #pragma once
 

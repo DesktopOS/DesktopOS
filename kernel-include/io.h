@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Input/output subsystem
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #pragma once
 #include <json/reader.h>

@@ -11,17 +11,17 @@
 
 extern "C" int _link_r(struct _reent *rptr, char *existing, char *newpath)
 {
-	Desktop::Object* file = Desktop::Open(existing);
+	Muon::Object* file = Muon::Open(existing);
 	if (!file) {
 		rptr->_errno = ENOENT;
 		return -1;
 	}
-	Desktop::Status ret = file->SetName(newpath);
-	if (ret == Desktop::STATUS_INVALID_HANDLE) {
+	Muon::Status ret = file->SetName(newpath);
+	if (ret == Muon::STATUS_INVALID_HANDLE) {
 		rptr->_errno = ENOENT;
 		return -1;
 	}
-	else if (ret == Desktop::DUPLICATE_NAME) {
+	else if (ret == Muon::DUPLICATE_NAME) {
 		rptr->_errno = EEXIST;
 		return -1;
 	}

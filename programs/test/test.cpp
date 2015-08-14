@@ -16,9 +16,9 @@ int main()
 {
 	try
 	{
-		Desktop::GetCurrentTime(0);
+		Muon::GetCurrentTime(0);
 	}
-	catch (Desktop::Exception& e)
+	catch (Muon::Exception& e)
 	{
 		printf("Caught exception");
 	}

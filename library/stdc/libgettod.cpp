@@ -15,8 +15,8 @@ struct timeval;
 
 extern "C" int _gettimeofday_r(struct _reent *rptr, struct timeval *ptimeval, void *ptimezone)
 {
-	Desktop::Time t;
-	Desktop::GetCurrentTime(&t);
+	Muon::Time t;
+	Muon::GetCurrentTime(&t);
 	
 	time_t secs;
 	secs = (t.year - 1970) * 31557600;

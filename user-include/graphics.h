@@ -1,10 +1,10 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 * 
-* Desktop Graphics Library
-* Desktop Core Library
+* Muon Graphics Library
+* Muon Core Library
 ****************************************/
 
 #ifndef GRAPHICS_H_1321C27
@@ -12,7 +12,7 @@
 
 #include <desktop.h>
 
-namespace Desktop
+namespace Muon
 {
 	Status DrawBitmap(const char* bitmap, unsigned size, int x=0, int y=0);
 	Status DrawLine(int topLeftX, int topLeftY, int bottomRightX, int bottomRightY, int color = 0);

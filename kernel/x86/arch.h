@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Architecture-specific support (x86)
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #pragma once
 #include <kernel.h>

@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   PCI bus driver
-*   Desktop Core Driver
+*   Muon Core Driver
 **********************************************************/
 #pragma once
 #include <kernel.h>

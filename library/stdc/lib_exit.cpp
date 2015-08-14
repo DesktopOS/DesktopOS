@@ -10,6 +10,6 @@ extern "C" _VOID
 _DEFUN (_exit, (rc),
 	int rc)
 {
-	Desktop::GetCurrentProcess()->Terminate();
+	Muon::GetCurrentProcess()->Terminate();
 	while (1);
 }

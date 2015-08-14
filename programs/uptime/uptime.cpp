@@ -1,14 +1,14 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
 * 
 * Display uptime
-* Desktop Core Application
+* Muon Core Application
 ****************************************/
 
 #include <desktop.h>
-using namespace Desktop;
+using namespace Muon;
 
 int main()
 {
@@ -24,7 +24,7 @@ int main()
 	uptime -= minutes * 60;
 	seconds = uptime;
 	Object* c = Open("/System/Devices/Console");
-	c->Write("Desktop has been running for ");
+	c->Write("Muon has been running for ");
 	if (days)
 	{
 		ToString(days, buffer);

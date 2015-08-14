@@ -1,10 +1,10 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
 *
 * FAT file system
-* Desktop Core Component
+* Muon Core Component
 ****************************************/
 
 #include <const.h>

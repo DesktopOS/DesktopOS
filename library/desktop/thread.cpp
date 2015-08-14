@@ -1,19 +1,19 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 * 
 * Thread object
-* Desktop Core Library
+* Muon Core Library
 ****************************************/
 
 #include <desktop.h>
-using namespace Desktop;
+using namespace Muon;
 
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Thread Desktop::CreateThread(void(*address)(), int flags, Process ps, ThreadPriority priority)
+Thread Muon::CreateThread(void(*address)(), int flags, Process ps, ThreadPriority priority)
 {
 	unsigned handle;
 	param[0] = reinterpret_cast<unsigned>(address);
@@ -82,7 +82,7 @@ void Thread::Terminate()
 	SYSCALL(THREAD_TERMINATE);
 }
 
-Thread* Desktop::GetCurrentThread()
+Thread* Muon::GetCurrentThread()
 {
 	SYSCALL(PS_GET_CURRENT_THREAD);
 	return new Thread(retval);

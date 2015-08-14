@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   System initialization thread
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #include <boot.h>
 #include <io.h>
@@ -28,7 +28,7 @@ void Boot::SystemInit(void* context)
     LoadBootDrivers();
 
     auto console = Open<Device>("/System/Devices/Console");
-    console->Write("Desktop Operating System\n");
+    console->Write("Muon Operating System\n");
     console->Write("Copyright (C) 2003-2013 Andrew Harper\n");
     console->Write("Version 1.0 Alpha\n\n");
     console->Write("System will shut down in 5 seconds");
@@ -39,7 +39,7 @@ void Boot::SystemInit(void* context)
         Drivers::Console::WriteAtPosition(console, std::to_string(i).c_str(), 25, 4);
     }
 
-    Open("/System/Devices/Hard Drive/Partition 1/Fat/Desktop/Configuration/BootDriverRanking.json");
+    Open("/System/Devices/Hard Drive/Partition 1/Fat/Muon/Configuration/BootDriverRanking.json");
 
     Power::Shutdown();
 }

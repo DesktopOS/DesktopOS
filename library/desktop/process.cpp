@@ -1,19 +1,19 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 * 
 * Thread object
-* Desktop Core Library
+* Muon Core Library
 ****************************************/
 
 #include <desktop.h>
-using namespace Desktop;
+using namespace Muon;
 
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Process Desktop::CreateProcess(const std::string& name, int flags , char** args , Priority priority)
+Process Muon::CreateProcess(const std::string& name, int flags , char** args , Priority priority)
 {
 	unsigned handle;
 	param[0] = reinterpret_cast<unsigned>(name.c_str());
@@ -79,7 +79,7 @@ int Process::GetArguments(char* args[])
 	return retval;
 }
 
-Process* Desktop::GetCurrentProcess()
+Process* Muon::GetCurrentProcess()
 {
 	SYSCALL(PS_GET_CURRENT_PROCESS);
 	return new Process(retval);

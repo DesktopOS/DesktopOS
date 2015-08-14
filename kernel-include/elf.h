@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   ELF structures
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #pragma once
 #include <arch.h>

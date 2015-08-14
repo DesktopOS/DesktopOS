@@ -1,7 +1,7 @@
 #include <kernel.h>
 #include <stdlib.h>
 
-const char* __uclibc_progname = "Desktop";
+const char* __uclibc_progname = "Muon";
 
 extern "C"
 void abort() throw()

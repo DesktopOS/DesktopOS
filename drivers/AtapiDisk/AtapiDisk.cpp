@@ -1,10 +1,10 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2006 Andrew Harper
 *
 * ATAPI disk driver
-* Desktop Core Driver
+* Muon Core Driver
 ****************************************/
 
 #include <const.h>
@@ -25,7 +25,7 @@ DriverExport Status InitializeDriver(Driver* driver)
 	Device* ide = (Device*)Open("/System/Devices/Layered/Secondary IDE");
 	if (!ide)
 	{
-		new Driver("/Boot Disk/Desktop/Drivers/Ide", DONT_OPEN);
+		new Driver("/Boot Disk/Muon/Drivers/Ide", DONT_OPEN);
 		ide = (Device*)Open("/System/Devices/Layered/Secondary IDE");
 		if (!ide)
 			return GetError();

@@ -1,15 +1,15 @@
 /****************************************
-* Desktop Operating System
+* Muon Operating System
 * Version 1.0 Alpha
 * Copyright (C) 2003-2011 Andrew Harper
 * 
 * Command-line Shell
-* Desktop Core Application
+* Muon Core Application
 ****************************************/
 
 #include <desktop.h>
 #include <string.h>
-using namespace Desktop;
+using namespace Muon;
 
 int main()
 {
@@ -49,7 +49,7 @@ int main()
 			quote = false;
 			escape = false;
 			wait = WAIT;
-			CopyString(buf2, "/Boot Disk/Desktop/Utilities/", 1024);
+			CopyString(buf2, "/Boot Disk/Muon/Utilities/", 1024);
 			i = 0, x = 0, y = 0;
 			if (buf[StringLength(buf)-1] == '&')
 				wait = 0;

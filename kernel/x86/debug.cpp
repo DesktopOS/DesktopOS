@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Kernel panic (x86)
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #include <arch.h>
 #include <io.h>
@@ -40,9 +40,9 @@ void Kernel::Panic(const char* message)
         ArchSpecific::m_panicFramebuffer[i] = ' ' | 0x4000;
     }
 
-    ArchSpecific::PanicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all programs have been stopped.\n\n   ");
+    ArchSpecific::PanicWrite("\n Muon has encountered a problem. To prevent any damage to your data,\n all programs have been stopped.\n\n   ");
     ArchSpecific::PanicWrite(message);
-    ArchSpecific::PanicWrite("\n\n Desktop Operating System, Version 1.0 Alpha\n");
+    ArchSpecific::PanicWrite("\n\n Muon Operating System, Version 1.0 Alpha\n");
     ArchSpecific::PanicWrite(" Copyright (C) 2003-2013 Andrew Harper. All rights reserved.");
 
     // Halt the CPU.

@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Object manager
-*   Desktop Kernel Core Component
+*   Muon Kernel Core Component
 **********************************************************/
 #pragma once
 #include <const.h>
@@ -14,7 +14,7 @@
 namespace Kernel
 {
     class Object;
-    using namespace Desktop;
+    using namespace Muon;
 
     typedef std::shared_ptr<Object> ObjectRAII;
 

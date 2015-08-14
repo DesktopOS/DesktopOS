@@ -1,9 +1,9 @@
 /**********************************************************
-*   Desktop Operating System
+*   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
 *   Console driver
-*   Desktop Core Driver
+*   Muon Core Driver
 **********************************************************/
 #include <cstdint>
 #include <driver.h>
