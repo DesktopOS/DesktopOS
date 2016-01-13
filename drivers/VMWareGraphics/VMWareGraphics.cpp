@@ -1,7 +1,7 @@
 /****************************************
 * Muon Operating System
 * Version 1.0 Alpha
-* Copyright (C) 2003-2011 Andrew Harper
+* Copyright Andrew Harper
 *
 * Console driver
 * Muon Core Driver

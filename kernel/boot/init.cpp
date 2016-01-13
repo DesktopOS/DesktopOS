@@ -29,8 +29,7 @@ void Boot::SystemInit(void* context)
 
     auto console = Open<Device>("/System/Devices/Console");
     console->Write("Muon Operating System\n");
-    console->Write("Copyright (C) 2003-2013 Andrew Harper\n");
-    console->Write("Version 1.0 Alpha\n\n");
+    console->Write("Copyright (C) Andrew Harper\n");
     console->Write("System will shut down in 5 seconds");
 
     for (int i = 4; i >= 0; i--)

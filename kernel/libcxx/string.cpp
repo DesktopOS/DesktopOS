@@ -7,8 +7,6 @@
 //
 //===----------------------------------------------------------------------===//
 
-#define _LIBCPP_EXTERN_TEMPLATE(...) extern template __VA_ARGS__;
-
 #include "string"
 #include "cstdlib"
 #include "cwchar"
@@ -41,7 +39,7 @@ void throw_helper( const string& msg )
 #ifndef _LIBCPP_NO_EXCEPTIONS
     throw T( msg );
 #else
-    printf("%s\n", msg.c_str());
+    fprintf(stderr, "%s\n", msg.c_str());
     abort();
 #endif
 }
@@ -65,7 +63,7 @@ inline
 V
 as_integer_helper(const string& func, const S& str, size_t* idx, int base, F f)
 {
-    typename S::value_type* ptr;
+    typename S::value_type* ptr = nullptr;
     const typename S::value_type* const p = str.c_str();
     typename remove_reference<decltype(errno)>::type errno_save = errno;
     errno = 0;
@@ -114,7 +112,7 @@ as_integer( const string& func, const string& s, size_t* idx, int base )
     return as_integer_helper<unsigned long>( func, s, idx, base, strtoul );
 }
 
-/*template<>
+template<>
 inline
 long long
 as_integer( const string& func, const string& s, size_t* idx, int base )
@@ -128,7 +126,7 @@ unsigned long long
 as_integer( const string& func, const string& s, size_t* idx, int base )
 {
     return as_integer_helper<unsigned long long>( func, s, idx, base, strtoull );
-}*/
+}
 
 // wstring
 template<>
@@ -159,7 +157,7 @@ as_integer( const string& func, const wstring& s, size_t* idx, int base )
     return as_integer_helper<unsigned long>( func, s, idx, base, wcstoul );
 }
 
-/*template<>
+template<>
 inline
 long long
 as_integer( const string& func, const wstring& s, size_t* idx, int base )
@@ -173,7 +171,7 @@ unsigned long long
 as_integer( const string& func, const wstring& s, size_t* idx, int base )
 {
     return as_integer_helper<unsigned long long>( func, s, idx, base, wcstoull );
-}*/
+}
 
 // as_float
 
@@ -182,7 +180,7 @@ inline
 V
 as_float_helper(const string& func, const S& str, size_t* idx, F f )
 {
-    typename S::value_type* ptr;
+    typename S::value_type* ptr = nullptr;
     const typename S::value_type* const p = str.c_str();
     typename remove_reference<decltype(errno)>::type errno_save = errno;
     errno = 0;
@@ -201,7 +199,7 @@ template<typename V, typename S>
 inline
 V as_float( const string& func, const S& s, size_t* idx = nullptr );
 
-/*template<>
+template<>
 inline
 float
 as_float( const string& func, const string& s, size_t* idx )
@@ -247,7 +245,7 @@ long double
 as_float( const string& func, const wstring& s, size_t* idx )
 {
     return as_float_helper<long double>( func, s, idx, wcstold );
-}*/
+}
 
 }  // unnamed namespace
 
@@ -287,7 +285,7 @@ stoul(const wstring& str, size_t* idx, int base)
     return as_integer<unsigned long>( "stoul", str, idx, base );
 }
 
-/*long long
+long long
 stoll(const string& str, size_t* idx, int base)
 {
     return as_integer<long long>( "stoll", str, idx, base );
@@ -345,7 +343,7 @@ long double
 stold(const wstring& str, size_t* idx)
 {
     return as_float<long double>( "stold", str, idx );
-}*/
+}
 
 // to_string
 
@@ -425,7 +423,7 @@ struct initial_string<wstring, V, true>
 
 typedef int (*wide_printf)(wchar_t* __restrict, size_t, const wchar_t*__restrict, ...);
 
-/*inline
+inline
 wide_printf
 get_swprintf()
 {
@@ -434,7 +432,7 @@ get_swprintf()
 #else
     return static_cast<int (__cdecl*)(wchar_t* __restrict, size_t, const wchar_t*__restrict, ...)>(swprintf);
 #endif
-}*/
+}
 
 }  // unnamed namespace
 
@@ -483,7 +481,7 @@ string to_string(long double val)
     return as_string(snprintf, initial_string<string, long double>()(), "%Lf", val);
 }
 
-/*wstring to_wstring(int val)
+wstring to_wstring(int val)
 {
     return as_string(get_swprintf(), initial_string<wstring, int>()(), L"%d", val);
 }
@@ -526,5 +524,5 @@ wstring to_wstring(double val)
 wstring to_wstring(long double val)
 {
     return as_string(get_swprintf(), initial_string<wstring, long double>()(), L"%Lf", val);
-}*/
+}
 _LIBCPP_END_NAMESPACE_STD

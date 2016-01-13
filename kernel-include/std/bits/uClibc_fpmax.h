@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2003-2006     Manuel Novoa III
+ * Copyright     Manuel Novoa III
  *
  * Licensed under the LGPL v2.1, see the file COPYING.LIB in this tarball.
  */

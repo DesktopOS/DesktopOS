@@ -28,12 +28,14 @@ Boot::MultibootHeader Boot::m_multibootHeader =
     MULTIBOOT_HEADER_TAG_INFORMATION_REQUEST,
     0,                                          // Flags
     28,                                         // Size
-    MULTIBOOT_TAG_TYPE_MODULE,
-    MULTIBOOT_TAG_TYPE_BASIC_MEMINFO,
-    MULTIBOOT_TAG_TYPE_BOOTDEV,
-    MULTIBOOT_TAG_TYPE_MMAP,
-    MULTIBOOT_TAG_TYPE_ELF_SECTIONS,
-    0,
+    {
+        MULTIBOOT_TAG_TYPE_MODULE,
+        MULTIBOOT_TAG_TYPE_BASIC_MEMINFO,
+        MULTIBOOT_TAG_TYPE_BOOTDEV,
+        MULTIBOOT_TAG_TYPE_MMAP,
+        MULTIBOOT_TAG_TYPE_ELF_SECTIONS,
+        0
+    },
 
     // End
     MULTIBOOT_HEADER_TAG_END,

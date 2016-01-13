@@ -27,7 +27,7 @@ libKernel.so: $(all_objects)
 	@$(ASM) $< -o $@
 
 %.o: %.cpp $(depends)
-	@$(CPP) -Iinclude -Iamd64 $(kernel_include) -c $< -o $@
+	@$(CPP) -DLIBCXX_BUILDING_LIBCXXABI -Iinclude -Iamd64 $(kernel_include) -c $< -o $@
 
 crt%S.o: crt%S.c $(depends)
 	@$(CC) -Iinclude -Iamd64 $(kernel_include) -c $< -o $@

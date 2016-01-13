@@ -5,7 +5,7 @@ store_drivers := $(store)/Muon/Drivers
 store_library := $(store)/Muon/Libraries
 store_programs := $(store)/Muon/Utilities
 standard_flags := -integrated-as -nostdlibinc -mcmodel=kernel -march=core2 -mtune=generic -mno-red-zone -target x86_64-pc-elf -ffreestanding -O0 -g -fexceptions -fvisibility=hidden
-kernel_include := -I../kernel-include -I../kernel-include/std -I../common-include
+kernel_include := -I../kernel-include -I../kernel-include/std -I../common-include -I../common-include/std -I../common-include/std/next
 user_include := -I../user-include -I../user-include/std -I../common-include
 standard_c := -DDBG
 standard_cpp := -std=gnu++11 -Wall -DDBG
