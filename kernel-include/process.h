@@ -6,15 +6,6 @@
 *   Muon Kernel Core Component
 **********************************************************/
 #pragma once
-#include <const.h>
-#include <deque>
-#include <elf.h>
-#include <kernel.h>
-#include <list>
-#include <object.h>
-#include <set>
-#include <sync.h>
-#include <vector>
 
 namespace Kernel
 {
@@ -47,7 +38,7 @@ namespace Kernel
 
     private:
         static char* m_kernelStrtab;
-        static ElfSymbol* m_kernelSymtab;
+        static ElfSym* m_kernelSymtab;
         static size_t m_kernelSymtabSize;
     };
 

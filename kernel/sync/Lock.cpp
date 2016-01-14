@@ -5,10 +5,8 @@
 *   Kernel lock primitive
 *   Muon Kernel Core Component
 **********************************************************/
-#include <kernel.h>
-#include <process.h>
-#include <sync.h>
-using namespace Kernel;
+#include <MuonKernel.h>
+
 
 void Lock::AcquireExclusive(ReaderWriter &token)
 {

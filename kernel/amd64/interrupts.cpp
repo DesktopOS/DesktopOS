@@ -5,8 +5,7 @@
 *   Architecture-specific interrupt handling
 *   Muon Kernel Core Component
 **********************************************************/
-#include <kernel.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 void Interrupts::Initialize()
 {

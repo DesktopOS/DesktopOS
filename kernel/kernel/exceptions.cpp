@@ -5,10 +5,7 @@
 *   Exceptions
 *   Muon Kernel Core Component
 **********************************************************/
-#include <const.h>
-#include <exceptions.h>
-#include <kernel.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 const char* AccessViolationException::what() const throw()

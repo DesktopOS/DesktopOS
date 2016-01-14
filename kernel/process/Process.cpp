@@ -5,11 +5,7 @@
 *   Process object
 *   Muon Kernel Core Component
 **********************************************************/
-#include <cstdlib>
-#include <exceptions.h>
-#include <memory.h>
-#include <process.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 Lock::Standard ProcessManager::GlobalLock;
 Process* ProcessManager::CurrentProcess = nullptr;

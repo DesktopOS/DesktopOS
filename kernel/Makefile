@@ -1,11 +1,13 @@
 asm_source := $(shell find . -name "*.asm" -not -path "*x86*")
 c_source := $(shell find . -name "*.c" -not -name "crt*")
 cpp_source := $(shell find . -name "*.cpp" -not -path "*x86*")
-all_source := $(asm_source) $(c_source) $(cpp_source)
-headers := $(shell find ../kernel-include -name "*") $(shell find include -name "*") $(shell find unwind -name "*.h") $(shell find amd64 -name "*.h")
+s_source := $(shell find . -name "*.s")
+all_source := $(asm_source) $(c_source) $(cpp_source) $(s_source)
+headers := $(shell find ../kernel-include -name "*") $(shell find include -name "*") $(shell find amd64 -name "*.h")
 objects := $(patsubst %.cpp,%.o,$(all_source))
 objects := $(patsubst %.c,%.o,$(objects))
 objects := $(patsubst %.asm,%.o,$(objects))
+objects := $(patsubst %.s,%.o,$(objects))
 all_objects := crt/crti.o crt/crtbegin.o $(objects) crt/crtend.o
 depends := $(headers) Makefile ../Makefile amd64/link.ld
 
@@ -27,10 +29,13 @@ libKernel.so: $(all_objects)
 	@$(ASM) $< -o $@
 
 %.o: %.cpp $(depends)
-	@$(CPP) -DLIBCXX_BUILDING_LIBCXXABI -Iinclude -Iamd64 $(kernel_include) -c $< -o $@
+	@$(CPP) -I. -Iinclude -Iamd64 $(kernel_include) -c $< -o $@
+
+%.o: %.s $(depends)
+	@$(AS) $< -o $@
 
 crt%S.o: crt%S.c $(depends)
-	@$(CC) -Iinclude -Iamd64 $(kernel_include) -c $< -o $@
+	@$(CC) -I. -Iinclude -Iamd64 $(kernel_include) -c $< -o $@
 
 %.o: %.c $(depends)
-	@$(CC) -Iinclude -Iamd64 $(kernel_include) -c $< -o $@
+	@$(CC) -I. -Iinclude -Iamd64 -Istdc/internal $(kernel_include) -c $< -o $@

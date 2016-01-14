@@ -5,13 +5,7 @@
 *   Memory architecture-specific support (amd64)
 *   Muon Kernel Core Component
 **********************************************************/
-#include <algorithm>
-#include <arch.h>
-#include <boot.h>
-#include <exceptions.h>
-#include <io.h>
-#include <memory.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 uint8_t ArchSpecific::m_gdt[32];
 ArchSpecific::GdtRegister ArchSpecific::m_gdtRegister = {31};

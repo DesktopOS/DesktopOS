@@ -5,11 +5,7 @@
 *   Process architecture-specific support (x86)
 *   Muon Kernel Core Component
 **********************************************************/
-#include <arch.h>
-#include <elf.h>
-#include <malloc.h>
-#include <process.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 unsigned char ElfHeader::NativeClass()
 {

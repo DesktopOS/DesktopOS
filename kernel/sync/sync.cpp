@@ -5,8 +5,7 @@
 *   Synchronization
 *   Muon Kernel Core Component
 **********************************************************/
-#include <sync.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 ///

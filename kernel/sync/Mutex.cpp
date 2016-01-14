@@ -5,10 +5,7 @@
 *   Mutex object
 *   Muon Kernel Core Component
 **********************************************************/
-#include <exceptions.h>
-#include <process.h>
-#include <sync.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 ///

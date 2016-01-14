@@ -5,13 +5,7 @@
 *   Multiboot2 support
 *   Muon Kernel Core Component
 **********************************************************/
-#include <arch.h>
-#include <boot.h>
-#include <io.h>
-#include <memory.h>
-#include <process.h>
-using namespace Kernel;
-
+#include <MuonKernel.h>
 
 Boot::MultibootHeader Boot::m_multibootHeader =
 {
@@ -155,10 +149,10 @@ void Boot::ParseMultibootInfo()
                 // Iterate through all sections to find .strtab and .symtab.
                 for (multiboot_uint32_t i = 0; i < sections->num; i++)
                 {
-                    auto section = reinterpret_cast<ElfSection*>(
+                    auto section = reinterpret_cast<ElfShdr*>(
                         sections->sections + sections->entsize * i);
 
-                    if (section->type == ElfSection::Type::SHT_SYMTAB)
+                    if (section->sh_type == SHT_SYMTAB)
                     {
                         //
                         // .symtab is the only section of type SHT_SYMTAB in the kernel.
@@ -166,13 +160,13 @@ void Boot::ParseMultibootInfo()
                         // This section offset is given as a physical address offset instead of
                         // virtual, so convert it to a virtual address.
                         //
-                        Loader::m_kernelSymtab = reinterpret_cast<ElfSymbol*>(
+                        Loader::m_kernelSymtab = reinterpret_cast<ElfSym*>(
                             reinterpret_cast<size_t>(Memory::GetBaseKernelAddressSpace()) +
-                            reinterpret_cast<size_t>(section->addr));
+                            reinterpret_cast<size_t>(section->sh_addr));
 
-                        Loader::m_kernelSymtabSize = section->size;
+                        Loader::m_kernelSymtabSize = section->sh_size;
                     }
-                    else if ((section->type == ElfSection::Type::SHT_STRTAB) &&
+                    else if ((section->sh_type == SHT_STRTAB) &&
                              (i != sections->shndx))
                     {
                         //
@@ -186,7 +180,7 @@ void Boot::ParseMultibootInfo()
                         //
                         Loader::m_kernelStrtab = reinterpret_cast<char*>(
                             reinterpret_cast<size_t>(Memory::GetBaseKernelAddressSpace()) +
-                            reinterpret_cast<size_t>(section->addr));
+                            reinterpret_cast<size_t>(section->sh_addr));
                     }
                 }
 

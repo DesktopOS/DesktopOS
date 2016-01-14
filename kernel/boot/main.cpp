@@ -5,20 +5,10 @@
 *   Kernel initialization
 *   Muon Kernel Core Component
 **********************************************************/
-#include <arch.h>
-#include <boot.h>
-#include <io.h>
-#include <kernel.h>
-#include <memory.h>
-#include <object.h>
-#include <process.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 void* Boot::m_initialStack[1024];
-extern "C" void _locale_init();
 char **__environ = 0;
-weak_alias(__environ, environ)
-
 
 ///
 /// \brief Kernel initialization routine.
@@ -31,8 +21,6 @@ weak_alias(__environ, environ)
 ///
 void Boot::Startup(unsigned magic, multiboot_tag* multiboot)
 {
-    _locale_init();
-    _stdio_init();
     DebugInit();
 
     DbgPrintf("magic=%x, multiboot=%p", magic, multiboot);

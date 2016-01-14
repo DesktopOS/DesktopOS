@@ -5,12 +5,7 @@
 *   Object class
 *   Muon Kernel Core Component
 **********************************************************/
-#include <exceptions.h>
-#include <io.h>
-#include <object.h>
-#include <process.h>
-#include <sync.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 Object::Object(int flags)

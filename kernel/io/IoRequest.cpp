@@ -5,8 +5,7 @@
 *   Driver I/O request
 *   Muon Kernel Core Component
 **********************************************************/
-#include <io.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 void* IoRequest::ControlNext(unsigned operation, long long value, void* buffer, int flags)

@@ -5,9 +5,7 @@
 *   Exception handlers
 *   Muon Kernel Core Component
 **********************************************************/
-#include <exceptions.h>
-#include <kernel.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 void ExceptionHandlers::Breakpoint()

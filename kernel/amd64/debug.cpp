@@ -5,10 +5,7 @@
 *   Kernel panic (amd64)
 *   Muon Kernel Core Component
 **********************************************************/
-#include <arch.h>
-#include <io.h>
-#include <kernel.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 unsigned short* ArchSpecific::m_panicFramebuffer = 
     reinterpret_cast<unsigned short*>(0xffffffff800b8000);

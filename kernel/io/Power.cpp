@@ -5,10 +5,7 @@
 *   Power management
 *   Muon Kernel Core Component
 **********************************************************/
-#include <io.h>
-#include <object.h>
-#include <AcpiDriver.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 ///

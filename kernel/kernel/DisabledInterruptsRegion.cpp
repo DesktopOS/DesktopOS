@@ -5,8 +5,7 @@
 *   DisabledInterruptsRegion RAII class.
 *   Muon Kernel Core Component
 **********************************************************/
-#include <kernel.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 DisabledInterruptsRegion::DisabledInterruptsRegion()

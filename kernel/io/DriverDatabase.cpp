@@ -5,10 +5,8 @@
 *   Driver database
 *   Muon Kernel Core Component
 **********************************************************/
-#include <io.h>
-#include <json/elements.h>
-#include <json/reader.h>
-using namespace Kernel;
+#include <MuonKernel.h>
+
 
 json::Object* DriverDatabase::m_bootDrivers;
 

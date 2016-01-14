@@ -5,10 +5,7 @@
 *   Thread object
 *   Muon Kernel Core Component
 **********************************************************/
-#include <exceptions.h>
-#include <malloc.h>
-#include <process.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 Thread* ProcessManager::CurrentThread = nullptr;
 

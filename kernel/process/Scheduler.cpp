@@ -5,9 +5,7 @@
 *   Scheduler
 *   Muon Kernel Core Component
 **********************************************************/
-#include <arch.h>
-#include <process.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 const int Scheduler::EndWaitBoost;
 const int Scheduler::MaxPriority;

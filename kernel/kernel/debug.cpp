@@ -5,9 +5,7 @@
 *   Debugging support
 *   Muon Kernel Core Component
 **********************************************************/
-#include <cstdarg>
-#include <kernel.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 void Kernel::Breakpoint()

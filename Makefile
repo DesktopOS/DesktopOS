@@ -5,12 +5,14 @@ store_drivers := $(store)/Muon/Drivers
 store_library := $(store)/Muon/Libraries
 store_programs := $(store)/Muon/Utilities
 standard_flags := -integrated-as -nostdlibinc -mcmodel=kernel -march=core2 -mtune=generic -mno-red-zone -target x86_64-pc-elf -ffreestanding -O0 -g -fexceptions -fvisibility=hidden
-kernel_include := -I../kernel-include -I../kernel-include/std -I../common-include -I../common-include/std -I../common-include/std/next
+standard_flags := $(standard_flags) -D_LIBCPP_HAS_MUSL_LIBC -DLIBCXX_BUILDING_LIBCXXABI -D__CLANG_MAX_ALIGN_T_DEFINED -DAMD64
+kernel_include := -I../kernel-include -I../common-include -I../common-include/libcxx -I../common-include/musl -I../common-include/musl/x86_64
 user_include := -I../user-include -I../user-include/std -I../common-include
 standard_c := -DDBG
 standard_cpp := -std=gnu++11 -Wall -DDBG
 standard_ld :=
 standard_asm := -f elf64 -Fdwarf
+AS := /usr/local/bin/x86_64-elf-as
 CC := clang $(standard_flags) $(standard_c)
 CPP := clang $(standard_flags) $(standard_cpp)
 LD := /usr/local/bin/x86_64-elf-ld

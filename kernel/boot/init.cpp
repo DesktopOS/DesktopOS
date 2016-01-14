@@ -5,13 +5,7 @@
 *   System initialization thread
 *   Muon Kernel Core Component
 **********************************************************/
-#include <boot.h>
-#include <io.h>
-#include <object.h>
-#include <sync.h>
-#include <console.h>
-using namespace Kernel;
-
+#include <MuonKernel.h>
 
 ///
 /// \brief System initialization thread.

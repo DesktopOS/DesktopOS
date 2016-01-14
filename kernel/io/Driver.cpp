@@ -5,16 +5,7 @@
 *   Driver manager
 *   Muon Kernel Core Component
 **********************************************************/
-#include <malloc.h>
-#include <elf.h>
-#include <exceptions.h>
-#include <io.h>
-#include <kernel.h>
-#include <memory>
-#include <process.h>
-#include <runtime.h>
-#include <string>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 Driver::Driver(const std::string& path, int flags, void* address)

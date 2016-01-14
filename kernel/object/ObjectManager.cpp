@@ -5,10 +5,7 @@
 *   Object manager
 *   Muon Kernel Core Component
 **********************************************************/
-#include <exceptions.h>
-#include <kernel.h>
-#include <object.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 Lock::NonReentrant ObjectManager::GlobalLock;
 ObjectManager::ObjectContainer* ObjectManager::m_root;

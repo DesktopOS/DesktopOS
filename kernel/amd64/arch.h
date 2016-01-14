@@ -2,14 +2,10 @@
 *   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
-*   Architecture-specific support (x86)
+*   Architecture-specific support (amd64)
 *   Muon Kernel Core Component
 **********************************************************/
 #pragma once
-#include <elf.h>
-#include <kernel.h>
-#include <memory.h>
-#include <process.h>
 
 namespace Kernel
 {
@@ -198,23 +194,12 @@ namespace Kernel
 
     struct ElfSymbol
     {
-        enum class BindingType
-        {
-            STB_LOCAL = 0,
-            STB_GLOBAL = 1,
-            STB_WEAK = 2,
-            STB_LOOS = 10,
-            STB_HIOS = 12,
-            STB_LOPROC = 13,
-            STB_HIPROC = 15
-        };
-
         /**
          * Retrieve the binding type.
          *
          * @return Binding type enumeration value.
          */
-        BindingType GetBinding();
+        unsigned GetBinding();
 
         unsigned st_name;
         unsigned char st_info;

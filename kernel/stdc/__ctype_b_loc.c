@@ -1,8 +1,0 @@
-/*
- * Copyright Manuel Novoa III <mjn3@uclibc.org>
- *
- * Licensed under the LGPL v2.1, see the file COPYING.LIB in this tarball.
- */
-
-#define L___ctype_b_loc
-#include "ctype.c"

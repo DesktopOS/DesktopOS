@@ -5,9 +5,7 @@
 *   Device manager
 *   Muon Kernel Core Component
 **********************************************************/
-#include <exceptions.h>
-#include <io.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 Device::Device(const Info& info, int flags)

@@ -6,13 +6,6 @@
 *   Muon Kernel Core Component
 **********************************************************/
 #pragma once
-#include <json/reader.h>
-#include <kernel.h>
-#include <list>
-#include <object.h>
-#include <process.h>
-#include <string>
-#include <sync.h>
 
 namespace Kernel
 {
