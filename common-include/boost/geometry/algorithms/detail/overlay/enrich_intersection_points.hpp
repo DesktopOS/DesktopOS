@@ -22,12 +22,13 @@
 #  define BOOST_GEOMETRY_DEBUG_IDENTIFIER
 #endif
 
-#include <boost/assert.hpp>
 #include <boost/range.hpp>
 
 #include <boost/geometry/algorithms/detail/ring_identifier.hpp>
 #include <boost/geometry/algorithms/detail/overlay/copy_segment_point.hpp>
+#include <boost/geometry/algorithms/detail/overlay/handle_colocations.hpp>
 #include <boost/geometry/algorithms/detail/overlay/handle_tangencies.hpp>
+#include <boost/geometry/algorithms/detail/overlay/overlay_type.hpp>
 #include <boost/geometry/policies/robustness/robust_type.hpp>
 #include <boost/geometry/strategies/side.hpp>
 #ifdef BOOST_GEOMETRY_DEBUG_ENRICH
@@ -56,13 +57,13 @@ struct indexed_turn_operation
     TurnOperation const* subject;
 
     inline indexed_turn_operation(std::size_t ti, std::size_t oi,
-                TurnOperation const& s,
+                TurnOperation const& sub,
                 segment_identifier const& oid)
         : turn_index(ti)
         , operation_index(oi)
         , discarded(false)
         , other_seg_id(&oid)
-        , subject(&s)
+        , subject(boost::addressof(sub))
     {}
 
 };
@@ -114,6 +115,12 @@ private :
 
     typedef typename geometry::point_type<Geometry1>::type point_type;
 
+    inline bool default_order(Indexed const& left, Indexed const& right) const
+    {
+        // We've nothing to sort on. Take the indexes
+        return left.turn_index < right.turn_index;
+    }
+
     inline bool consider_relative_order(Indexed const& left,
                     Indexed const& right) const
     {
@@ -148,7 +155,12 @@ private :
 
         // If they both turn left: the most left as last
         // If they both turn right: this is not relevant, but take also here most left
-        return side_rj_s < side_sj_r;
+        if (side_rj_s != side_sj_r)
+        {
+            return side_rj_s < side_sj_r;
+        }
+
+        return default_order(left, right);
     }
 
 public :
@@ -157,30 +169,32 @@ public :
     // but to the "indexed_turn_operation"
     inline bool operator()(Indexed const& left, Indexed const& right) const
     {
-        segment_identifier const& sl = left.subject->seg_id;
-        segment_identifier const& sr = right.subject->seg_id;
-
-        if (sl == sr)
+        if (! (left.subject->seg_id == right.subject->seg_id))
         {
-            // Both left and right are located on the SAME segment.
-            if (left.subject->fraction == right.subject->fraction)
-            {
-                // First check "real" intersection (crosses)
-                // -> distance zero due to precision, solve it by sorting
-                if (m_turn_points[left.turn_index].method == method_crosses
-                    && m_turn_points[right.turn_index].method == method_crosses)
-                {
-                    return consider_relative_order(left, right);
-                }
-
-                // If that is not the case, cluster it later on.
-                // Indicate that this is necessary.
-                *m_clustered = true;
-            }
+            return left.subject->seg_id < right.subject->seg_id;
         }
-        return sl == sr
-            ? left.subject->fraction < right.subject->fraction
-            : sl < sr;
+
+        // Both left and right are located on the SAME segment.
+
+        if (! (left.subject->fraction == right.subject->fraction))
+        {
+            return left.subject->fraction < right.subject->fraction;
+        }
+
+
+        // First check "real" intersection (crosses)
+        // -> distance zero due to precision, solve it by sorting
+        if (m_turn_points[left.turn_index].method == method_crosses
+            && m_turn_points[right.turn_index].method == method_crosses)
+        {
+            return consider_relative_order(left, right);
+        }
+
+        // If that is not the case, cluster it later on.
+        // Indicate that this is necessary.
+        *m_clustered = true;
+
+        return default_order(left, right);
     }
 };
 
@@ -345,14 +359,14 @@ inline void enrich_assign(Container& operations,
                     = turn_points[it->turn_index].operations[it->operation_index];
 
             prev_op.enriched.travels_to_ip_index
-                    = static_cast<int>(it->turn_index);
+                    = static_cast<signed_size_type>(it->turn_index);
             prev_op.enriched.travels_to_vertex_index
                     = it->subject->seg_id.segment_index;
 
             if (! first
                 && prev_op.seg_id.segment_index == op.seg_id.segment_index)
             {
-                prev_op.enriched.next_ip_index = static_cast<int>(it->turn_index);
+                prev_op.enriched.next_ip_index = static_cast<signed_size_type>(it->turn_index);
             }
             first = false;
         }
@@ -454,6 +468,7 @@ inline void create_map(TurnPoints const& turn_points, MappedVector& mapped_vecto
 template
 <
     bool Reverse1, bool Reverse2,
+    overlay_type OverlayType,
     typename TurnPoints,
     typename Geometry1, typename Geometry2,
     typename RobustPolicy,
@@ -478,10 +493,9 @@ inline void enrich_intersection_points(TurnPoints& turn_points,
             std::vector<indexed_turn_operation>
         > mapped_vector_type;
 
-    // DISCARD ALL UU
-    // #76 is the reason that this is necessary...
-    // With uu, at all points there is the risk that rings are being traversed twice or more.
-    // Without uu, all rings having only uu will be untouched and gathered by assemble
+    // Iterate through turns and discard uu
+    // and check if there are possible colocations
+    bool check_colocations = false;
     for (typename boost::range_iterator<TurnPoints>::type
             it = boost::begin(turn_points);
          it != boost::end(turn_points);
@@ -489,14 +503,34 @@ inline void enrich_intersection_points(TurnPoints& turn_points,
     {
         if (it->both(detail::overlay::operation_union))
         {
+            // Discard  (necessary for a.o. #76). With uu, at all points there
+            // is the risk that rings are being traversed twice or more.
+            // Without uu, all rings having only uu will be untouched
+            // and gathered by assemble
             it->discarded = true;
+            check_colocations = true;
         }
-        if (it->both(detail::overlay::operation_none))
+        else if (it->combination(detail::overlay::operation_union,
+                                 detail::overlay::operation_blocked))
+        {
+            check_colocations = true;
+        }
+        else if (OverlayType == overlay_difference
+                 && it->both(detail::overlay::operation_intersection))
+        {
+            // For difference operation (u/u -> i/i)
+            check_colocations = true;
+        }
+        else if (it->both(detail::overlay::operation_none))
         {
             it->discarded = true;
         }
     }
 
+    if (check_colocations)
+    {
+        detail::overlay::handle_colocations<OverlayType>(turn_points);
+    }
 
     // Create a map of vectors of indexed operation-types to be able
     // to sort intersection points PER RING

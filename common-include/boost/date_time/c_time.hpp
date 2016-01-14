@@ -57,13 +57,13 @@ namespace date_time {
       static std::tm* localtime(const std::time_t* t, std::tm* result)
       {
         // localtime_r() not in namespace std???
-  #if defined(__VMS) && __INITIAL_POINTER_SIZE == 64
-  std::tm tmp;
-  if(!localtime_r(t,&tmp))
+ 	#if defined(__VMS) && __INITIAL_POINTER_SIZE == 64
+ 	std::tm tmp;
+ 	if(!localtime_r(t,&tmp))
             result = 0;
 	else
             *result = tmp;	
-  #else
+ 	#else
         result = localtime_r(t, result);
 	#endif
         if (!result)
@@ -75,9 +75,9 @@ namespace date_time {
       static std::tm* gmtime(const std::time_t* t, std::tm* result)
       {
         // gmtime_r() not in namespace std???
-  #if defined(__VMS) && __INITIAL_POINTER_SIZE == 64
-  std::tm tmp;
-  if(!gmtime_r(t,&tmp))
+ 	#if defined(__VMS) && __INITIAL_POINTER_SIZE == 64
+ 	std::tm tmp;
+ 	if(!gmtime_r(t,&tmp))
           result = 0;
         else
           *result = tmp;	
