@@ -26,7 +26,7 @@ void DriverDatabase::FindMatchingDriver(Device::Info& info)
                 if (fullId == info.FullId)
                 {
                     const json::String& name = element["Name"];
-                    info.Driver = Open<Driver>("/System/Drivers/" + name.Value());
+                    info.Driver = Object::Open<Driver>("/System/Drivers/" + name.Value());
                     DbgPrintf("Matched '%s' with fullId '%s'", name.Value().c_str(), info.FullId.c_str());
                     return;
                 }
@@ -57,7 +57,7 @@ void DriverDatabase::FindMatchingDriver(Device::Info& info)
                 if ((classCode == info.ClassCode) && (subclass == info.Subclass))
                 {
                     const json::String& name = element["Name"];
-                    info.Driver = Open<Driver>("/System/Drivers/" + name.Value());
+                    info.Driver = Object::Open<Driver>("/System/Drivers/" + name.Value());
                     DbgPrintf("Matched '%s' with class %d, subclass %d", name.Value().c_str(), info.ClassCode, info.Subclass);
                     return;
                 }
@@ -93,7 +93,7 @@ void DriverDatabase::NotifyDrivers(DeviceRAII device)
                 {
                     const json::String& name = element["Name"];
 
-                    auto driver = Open<Driver>("/System/Drivers/" + name.Value());
+                    auto driver = Object::Open<Driver>("/System/Drivers/" + name.Value());
                     if (driver->m_notify)
                     {
                         driver->m_notify(device);
@@ -128,7 +128,7 @@ void DriverDatabase::NotifyDrivers(DeviceRAII device)
                 {
                     const json::String& name = element["Name"];
                     
-                    auto driver = Open<Driver>("/System/Drivers/" + name.Value());
+                    auto driver = Object::Open<Driver>("/System/Drivers/" + name.Value());
                     if (driver->m_notify)
                     {
                         driver->m_notify(device);

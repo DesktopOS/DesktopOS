@@ -1,0 +1,81 @@
+/**********************************************************
+*   Muon Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Kernel panic
+*   Muon Kernel Core Component
+**********************************************************/
+#include <internal/kernel.h>
+
+namespace Muon::Kernel {
+
+static uint16_t * const framebuffer = reinterpret_cast<uint16_t *>(0xffffffff800b8000);
+
+static void PanicWriteCharacter(char c);
+
+static void PanicWrite(const char* message)
+{
+    for (int i = 0; message[i]; i++)
+    {
+        PanicWriteCharacter(message[i]);
+    }
+}
+
+void PanicWriteCharacter(char c)
+{
+    static int x;
+    static int y;
+
+    auto pChar = framebuffer + y * 80 + x;
+    switch (c)
+    {
+        case '\n':
+            x = 0;
+            y++;
+            break;
+        case 8:
+            if (x)
+            {
+                x--;
+                *(pChar - 1) = ' ' | 0x4f00;
+            }
+            else if (y)
+            {
+                y--;
+                x = 79;
+                *(pChar - 1) = ' ' | 0x4f00;
+            }
+            break;
+        default:
+            x++;
+            *pChar = c | 0x4f00;
+    }
+
+    if (x > 79)
+    {
+        x = 0;
+        y++;
+    }
+}
+
+void Panic(const char* message)
+{
+    DisableInterrupts();
+
+    // Clear screen and initialize to a red background.
+    for (int i = 0; i < 2000; i++)
+    {
+        framebuffer[i] = ' ' | 0x4000;
+    }
+
+    PanicWrite("\n Muon has encountered a problem. To prevent any damage to your data,\n all programs have been stopped.\n\n   ");
+    PanicWrite(message);
+    PanicWrite("\n\n Muon Operating System\n");
+    PanicWrite(" Copyright (C) Andrew Harper");
+
+    for (;;)
+    {
+        asm("hlt");
+    }
+}
+}

@@ -7,7 +7,6 @@
 **********************************************************/
 #include <MuonKernel.h>
 
-
 Object::Object(int flags)
     : m_blockCount(0), m_flags(0), m_container(nullptr), m_queryHandler(nullptr), m_refCount(0)
 {
@@ -40,7 +39,7 @@ void Object::Close()
     }
     else if (newRefCount < 0)
     {
-        Panic("Object closed when there are no outstanding references");
+        Kernel::Panic("Object closed when there are no outstanding references");
     }
 }
 
@@ -192,6 +191,20 @@ ObjectRAII Object::MakeShared()
 {
     Reference();
     return std::shared_ptr<Object>(this, std::mem_fn(&Object::Close));
+}
+
+ObjectRAII Object::Open(const std::string& path)
+{
+    Lock lock(ObjectManager::GlobalLock);
+    bool alreadyExists, isDirectory;
+    auto token = ObjectManager::ValidatePath(path, &alreadyExists, &isDirectory);
+
+    if (!alreadyExists)
+    {
+        throw NotFoundException();
+    }
+    
+    return ObjectManager::OpenFromValidationToken(token);
 }
 
 long long Object::Query(void* path,

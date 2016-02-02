@@ -10,22 +10,6 @@
 Lock::NonReentrant ObjectManager::GlobalLock;
 ObjectManager::ObjectContainer* ObjectManager::m_root;
 
-
-ObjectRAII Kernel::Open(const std::string& path)
-{
-    Lock lock(ObjectManager::GlobalLock);
-    bool alreadyExists, isDirectory;
-    auto token = ObjectManager::ValidatePath(path, &alreadyExists, &isDirectory);
-
-    if (!alreadyExists)
-    {
-        throw NotFoundException();
-    }
-    
-    return ObjectManager::OpenFromValidationToken(token);
-}
-
-
 void ObjectManager::Add(const std::string& path, Object* object, ValidationToken token)
 {
     ObjectContainer* container = reinterpret_cast<ObjectContainer*>(token);

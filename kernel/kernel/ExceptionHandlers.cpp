@@ -20,7 +20,7 @@ void ExceptionHandlers::DivideByZero()
 
 void ExceptionHandlers::Fatal()
 {
-    Panic("A fatal error has occured");
+    Kernel::Panic("A fatal error has occured");
 }
 
 void ExceptionHandlers::InvalidOperation()

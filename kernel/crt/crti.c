@@ -1,13 +1,14 @@
+#include <stdint.h>
+
 void frame_dummy();
 
 typedef void (*func_ptr)();
-extern func_ptr __init_array_start;
-extern func_ptr __init_array_end;
+extern func_ptr __init_array_start __attribute__((weak));
+extern func_ptr __init_array_end __attribute__((weak));
 
 static void __do_global_ctors_aux()
 {
-    func_ptr* p;
-    for (p = &__init_array_start; p != &__init_array_end; p++)
+    for (func_ptr* p = &__init_array_start; p != &__init_array_end; ++p)
     {
         (*p)();
     }

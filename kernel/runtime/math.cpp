@@ -5,8 +5,7 @@
 *   Math support routines
 *   Muon Kernel Core Component
 **********************************************************/
-#include <runtime.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 ///
@@ -17,7 +16,7 @@ using namespace Kernel;
 ///
 /// \return Rounded number.
 ///
-size_t Kernel::AlignToBoundaryDown(size_t number, unsigned boundary)
+size_t Muon::AlignToBoundaryDown(size_t number, unsigned boundary)
 {
     return number / boundary * boundary;
 }
@@ -30,7 +29,7 @@ size_t Kernel::AlignToBoundaryDown(size_t number, unsigned boundary)
 ///
 /// \return Rounded number.
 ///
-size_t Kernel::AlignToBoundaryUp(size_t number, unsigned boundary)
+size_t Muon::AlignToBoundaryUp(size_t number, unsigned boundary)
 {
     if (number % boundary)
     {
@@ -49,7 +48,7 @@ size_t Kernel::AlignToBoundaryUp(size_t number, unsigned boundary)
 ///
 /// \return Integer representation of bcd.
 ///
-unsigned Kernel::BcdToInteger(unsigned bcd)
+unsigned Muon::BcdToInteger(unsigned bcd)
 {
     unsigned ret = 0;
     ret += (bcd & 0xF);
@@ -63,7 +62,7 @@ unsigned Kernel::BcdToInteger(unsigned bcd)
     return ret;
 }
 
-bool Kernel::IsPowerOf2(unsigned number)
+bool Muon::IsPowerOf2(unsigned number)
 {
     return number && !(number & (number - 1));
 }

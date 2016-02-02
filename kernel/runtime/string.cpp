@@ -5,9 +5,7 @@
 *   String routines
 *   Muon Kernel Core Component
 **********************************************************/
-#include <runtime.h>
-#include <string.h>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 ///
@@ -21,7 +19,7 @@ using namespace Kernel;
 ///
 /// \return true if the entire source string was concatenated.
 ///
-bool Kernel::ConcatenateString(char* dest, size_t size, const char* src)
+bool ConcatenateString(char* dest, size_t size, const char* src)
 {
     if (!size)
     {
@@ -64,7 +62,7 @@ bool Kernel::ConcatenateString(char* dest, size_t size, const char* src)
 ///
 /// \return true if the entire source string was copied.
 ///
-bool Kernel::CopyString(char* dest, size_t size, const char* src)
+bool CopyString(char* dest, size_t size, const char* src)
 {
     if (!size)
     {

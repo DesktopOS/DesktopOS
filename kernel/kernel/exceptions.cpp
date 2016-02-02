@@ -88,7 +88,7 @@ const char* UnresolvedSymbolException::what() const throw()
 ///
 /// \return Status code representing the exception.
 ///
-Status Kernel::ExceptionToStatus(std::exception* e)
+Status ExceptionToStatus(std::exception* e)
 {
     if (dynamic_cast<AlreadyExistsException*>(e))
     {
@@ -151,8 +151,8 @@ void Kernel::TerminateHandler()
     }
     catch (const std::exception& e)
     {
-        Panic(e.what());
+        Kernel::Panic(e.what());
     }
 
-    Panic("An unexpected exception has occurred");
+    Kernel::Panic("An unexpected exception has occurred");
 }

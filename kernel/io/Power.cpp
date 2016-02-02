@@ -15,7 +15,7 @@
 ///
 void Power::Shutdown()
 {
-    auto power = Open<Device>("/System/Devices/Power");
-    power->Control(static_cast<unsigned>(Drivers::Acpi::PowerControl::BatteryInfo));
-    power->Control(static_cast<unsigned>(Drivers::Acpi::PowerControl::Shutdown));
+    auto power = Object::Open<Device>("/System/Devices/Power");
+    power->Control(static_cast<unsigned>(Acpi::PowerControl::BatteryInfo));
+    power->Control(static_cast<unsigned>(Acpi::PowerControl::Shutdown));
 }

@@ -7,9 +7,8 @@
 **********************************************************/
 #pragma once
 
-namespace Kernel
+namespace Muon
 {
-    static const unsigned PageSize = 0x1000;
 
     class ArchSpecific
     {
@@ -17,7 +16,6 @@ namespace Kernel
         friend class Memory;
         friend class Process;
         friend class Scheduler;
-        friend void Panic(const char*);
 
     public:
         ///
@@ -28,13 +26,6 @@ namespace Kernel
         static void Initialize();
 
     private:
-
-        struct GdtRegister
-        {
-            uint16_t limit;
-            uint64_t base;
-        } PackedStruct;
-
         class InterruptHandlers
         {
             friend class Interrupts;
@@ -112,50 +103,13 @@ namespace Kernel
             Large = 0x80,
             Global = 0x100,
             Full = 0x200
-        };
-
-        struct Pte
-        {
-            uint64_t Present : 1;
-            uint64_t Write : 1;
-            uint64_t Supervisor : 1;
-            uint64_t WriteThrough : 1;
-            uint64_t CacheDisable : 1;
-            uint64_t Accessed : 1;
-            uint64_t Ignored : 1;
-            uint64_t Reserved : 1;
-            uint64_t Ignored2: 4;
-            uint64_t Pfn : 40;
-            uint64_t Ignored3: 11;
-            uint64_t Nx : 1;
-        } PackedStruct;
-
-        struct Tss
-        {
-            uint32_t Reserved;
-            uint64_t Rsp0;
-            uint64_t Rsp1;
-            uint64_t Rsp2;
-            uint64_t Reserved2;
-            uint64_t Ist1;
-            uint64_t Ist2;
-            uint64_t Ist3;
-            uint64_t Ist4;
-            uint64_t Ist5;
-            uint64_t Ist6;
-            uint64_t Ist7;
-            uint64_t Reserved3;
-            uint16_t Reserved4;
-            uint16_t IoMapAddress;
-        } PackedStruct;
+        };        
 
         static void *GetPml4e(void *address);
         static void *GetPdpte(void *address);
         static void *GetPde(void *address);
         static void *GetPte(void *address);
 
-        static void PanicWrite(const char* message);
-        static void PanicWriteChar(char c);
         static void SetInterruptHandler(int number, IsrFunction isr, InterruptType type);
 
         ///
@@ -178,18 +132,9 @@ namespace Kernel
                                                         int permissions,
                                                         int flags);
 
-        //static const size_t AddressMask = 0x
-        static uint8_t m_gdt[32] AlignStruct(16);
-        static GdtRegister m_gdtRegister;
         static void* m_interruptContext[16];
         static ThreadFunction m_interruptHandlers[16];
         static InterruptRequest m_idt[256];
-        static volatile Pte m_kernelPdpt[512] AlignStruct(PageSize);
-        static volatile Pte m_kernelPml4[512] AlignStruct(PageSize);
-        static unsigned short* m_panicFramebuffer;
-        static int m_panicX;
-        static int m_panicY;
-        static Tss m_tss;
     };
 
     struct ElfSymbol

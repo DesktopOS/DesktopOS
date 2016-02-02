@@ -80,7 +80,7 @@ char* Scheduler::ScheduleThread(char* stack)
         return ProcessManager::CurrentThread->m_kernelStackPointer;
     }
 
-    Panic("System idle thread missing");
+    Kernel::Panic("System idle thread missing");
 }
 
 ///

@@ -5,10 +5,7 @@
 *   Path parsing routines
 *   Muon Kernel Core Component
 **********************************************************/
-#include <exceptions.h>
-#include <runtime.h>
-#include <string>
-using namespace Kernel;
+#include <MuonKernel.h>
 
 
 std::string Path::GetFilename(const std::string& path)
