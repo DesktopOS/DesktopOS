@@ -6,6 +6,7 @@
 *   Muon Kernel Core Component
 **********************************************************/
 #pragma once
+#include <muon/types.h>
 
 #ifdef DBG
     #define DbgPrintf(...)  DebugPrintf(__FILE__, __LINE__, __VA_ARGS__);

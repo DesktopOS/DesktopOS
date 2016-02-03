@@ -7,4 +7,4 @@
 **********************************************************/
 
 void *__dso_handle;
-static char __EH_FRAME_BEGIN__[] __attribute__((used, section(".eh_frame"), aligned(4))) = {};
+static const char __EH_FRAME_BEGIN__[] __attribute__((used, section(".eh_frame"), aligned(4))) = {};

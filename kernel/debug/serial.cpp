@@ -15,7 +15,7 @@ namespace Muon::Kernel {
 
 #ifdef DBG
 
-void SerialWrite(char c)
+static void SerialWrite(char c)
 {
     // Wait for port to be ready.
     while (!(ReadPort8(0x3f8 + 5) & 0x20));

@@ -7,4 +7,4 @@
 **********************************************************/
 #include <stdint.h>
 
-static uint32_t __FRAME_END__[] __attribute__((used, section(".eh_frame"), aligned(4)));
+static const uint32_t __FRAME_END__[] __attribute__((used, section(".eh_frame"), aligned(4))) = {};

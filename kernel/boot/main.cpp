@@ -35,7 +35,7 @@ struct MultibootHeader
     multiboot_uint32_t end_size;
 } Packed(4);
 
-MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEADER_ALIGN) =
+static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEADER_ALIGN) Used =
 {
     // Header
     MULTIBOOT2_HEADER_MAGIC,
