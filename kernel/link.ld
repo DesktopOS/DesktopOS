@@ -3,8 +3,8 @@ OUTPUT_FORMAT("elf64-x86-64", "elf64-x86-64",
         "elf64-x86-64")
 OUTPUT_ARCH(i386:x86-64)
 ENTRY(start32)
-physical_load_addr = 0x00101000;
-virtual_load_addr = 0xffffffff80101000;
+physical_load_addr = 0x00100000;
+virtual_load_addr = 0xffffffff80100000;
 
 PHDRS
 {

@@ -6,7 +6,7 @@
 *   Muon Kernel Core Component
 **********************************************************/
 #include <internal/kernel.h>
-#include <internal/runtime.h>
+#include <muon/runtime.h>
 
 namespace Muon::Kernel {
 

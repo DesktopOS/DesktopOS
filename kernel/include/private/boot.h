@@ -6,17 +6,12 @@
 *   Muon Kernel Core Component
 **********************************************************/
 #pragma once
+#include <algorithm>
+#include <cstring>
 #include <multiboot2.h>
-
-namespace Muon
-{
-    void ParseMultibootInfo(multiboot_tag *multiboot);
-
-    /**
-     * This function performs early kernel initialization.
-     *
-     * @param Magic - Multiboot2 magic number.
-     * @param Multiboot - Start of Multiboot2 tag structures.
-     */
-    void Startup(unsigned magic, multiboot_tag* multiboot);
-}
+#include <internal/debug.h>
+#include <internal/kernel.h>
+#include <internal/memory.h>
+#include <muon/debug.h>
+#include <muon/runtime.h>
+#include <muon/types.h>

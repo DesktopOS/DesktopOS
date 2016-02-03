@@ -5,7 +5,7 @@
 *   Address space management
 *   Muon Kernel Core Component
 **********************************************************/
-#include <internal/memory.h>
+#include <private/memory.h>
 
 namespace Muon::Kernel {
 

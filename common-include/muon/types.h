@@ -13,6 +13,7 @@
 #define Packed(x)       __attribute__((packed, aligned(x)))
 #define Section(x, y)   __attribute__((section(x), aligned(y)))
 #define Used            __attribute__((used))
+#define Weak            __attribute__((weak))
 
 namespace Muon
 {

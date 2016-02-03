@@ -6,6 +6,7 @@
 *   Muon Kernel Core Component
 **********************************************************/
 #pragma once
+#include <cassert>
 #include <cstddef>
 #include <elf.h>
 
@@ -20,5 +21,21 @@ namespace Muon
     template <class T> T AddPtr(T ptr, size_t offset)
     {
         return reinterpret_cast<T>(reinterpret_cast<size_t>(ptr) + offset);
+    }
+
+    template <typename T, std::size_t N> constexpr std::size_t countof(T const (&)[N])
+    {
+        return N;
+    }
+
+    template <class T> bool IsPowerOf2(T value)
+    {
+        return value && !(value & (value - 1));
+    }
+
+    template <class T> T AlignUp(T value, unsigned alignment)
+    {
+        assert(IsPowerOf2(alignment));
+        return (value + alignment - 1) & -alignment;
     }
 }
