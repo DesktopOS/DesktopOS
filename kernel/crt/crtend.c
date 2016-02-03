@@ -1,18 +1,10 @@
-#include <stddef.h>
-#include <unwind.h>
+/**********************************************************
+*   Muon Operating System
+*   Copyright (C) Andrew Harper
+*
+*   CRT end (must be linked after other objects)
+*   Muon Kernel Core Component
+**********************************************************/
+#include <stdint.h>
 
-#define EH_FRAME_SECTION_NAME   ".eh_frame"
-
-#if __INT_MAX__ == 2147483647
-typedef int int32;
-#elif __LONG_MAX__ == 2147483647
-typedef long int32;
-#elif __SHRT_MAX__ == 2147483647
-typedef short int32;
-#else
-#error "Missing a 4 byte integer"
-#endif
-
-static int32 __FRAME_END__[]
-    __attribute__ ((used, section(EH_FRAME_SECTION_NAME), aligned(sizeof(int32))))
-    = { 0 };
+static uint32_t __FRAME_END__[] __attribute__((used, section(".eh_frame"), aligned(4)));

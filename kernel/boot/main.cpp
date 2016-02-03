@@ -12,6 +12,7 @@
 #include <internal/runtime.h>
 #include <private/boot.h>
 #include <muon/debug.h>
+#include <muon/types.h>
 
 char **__environ;
 
@@ -34,8 +35,7 @@ struct MultibootHeader
     multiboot_uint32_t end_size;
 } Packed(4);
 
-__attribute__((section(".multiboot"), aligned(MULTIBOOT_HEADER_ALIGN)))
-MultibootHeader multibootHeader =
+MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEADER_ALIGN) =
 {
     // Header
     MULTIBOOT2_HEADER_MAGIC,
@@ -64,7 +64,6 @@ MultibootHeader multibootHeader =
     0,                                          // Flags
     8                                           // Size
 };
-
 
 static multiboot_tag *multibootInfo;
 

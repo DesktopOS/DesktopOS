@@ -12,6 +12,7 @@
 #define KernelExport    __attribute__((visibility("default")))
 #define NoReturn        __attribute__((noreturn))
 #define Packed(x)       __attribute__((packed, aligned(x)))
+#define Section(x, y)   __attribute__((section(x), aligned(y)))
 
 namespace Muon
 {

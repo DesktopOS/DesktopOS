@@ -1,8 +1,13 @@
-#include <stdint.h>
-
-void frame_dummy();
+/**********************************************************
+*   Muon Operating System
+*   Copyright (C) Andrew Harper
+*
+*   CRT initialization
+*   Muon Kernel Core Component
+**********************************************************/
 
 typedef void (*func_ptr)();
+
 extern func_ptr __init_array_start __attribute__((weak));
 extern func_ptr __init_array_end __attribute__((weak));
 
@@ -16,6 +21,5 @@ static void __do_global_ctors_aux()
 
 void __attribute__((used)) __attribute__((section(".init"))) _init()
 {
-    frame_dummy();
     __do_global_ctors_aux();
 }

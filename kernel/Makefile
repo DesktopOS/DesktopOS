@@ -9,7 +9,7 @@ objects := $(patsubst %.c,%.o,$(objects))
 objects := $(patsubst %.asm,%.o,$(objects))
 objects := $(patsubst %.s,%.o,$(objects))
 all_objects := crt/crti.o crt/crtbegin.o $(objects) crt/crtend.o
-depends := $(headers) Makefile ../Makefile amd64/link.ld
+depends := $(headers) Makefile ../Makefile link.ld
 
 
 .PHONY: build clean
@@ -17,13 +17,13 @@ depends := $(headers) Makefile ../Makefile amd64/link.ld
 build: $(store_system)/Kernel libKernel.so
 
 $(store_system)/Kernel: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o
-	$(LD) -z max-page-size=0x1000 -Tamd64/link.ld $^ -o $@
+	$(LD) -z max-page-size=0x1000 -Tlink.ld $^ -o $@
 	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
 	@$(OBJCOPY) --strip-debug $@
 	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@
 
 libKernel.so: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o
-	@$(LD) -z max-page-size=0x1000 -Tamd64/link.ld $^ -o $@
+	@$(LD) -z max-page-size=0x1000 -Tlink.ld $^ -o $@
 
 %.o: %.asm $(depends)
 	@$(ASM) $< -o $@
