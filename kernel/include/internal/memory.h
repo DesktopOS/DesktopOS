@@ -10,10 +10,10 @@
 
 namespace Muon::Kernel
 {
-    typedef uint64_t PhysicalAddress;
+    typedef uint64_t physaddr_t;
 
     constexpr unsigned PageSize = 0x1000;
 
-    void *GetBaseKernelAddressSpace();
+    void *GetBaseKernelAddress();
     void InitializePageDatabase(uintptr_t highestAvailable, uintptr_t topOfRange);
 }

@@ -8,6 +8,7 @@
 #include <private/boot.h>
 
 extern void *__executable_start Weak;
+extern void *__kernel_mapping_start Weak;
 
 char **__environ;
 
@@ -79,7 +80,7 @@ static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
             // This section offset is given as a physical address offset instead of
             // virtual, so convert it to a virtual address.
             //
-            symtab = reinterpret_cast<const ElfSym *>(AddPtr(GetBaseKernelAddressSpace(),
+            symtab = reinterpret_cast<const ElfSym *>(AddPtr(&__kernel_mapping_start,
                                                              section->sh_addr));
 
             symtabSize = section->sh_size;
@@ -95,7 +96,7 @@ static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
             // This section offset is given as a physical address offset instead of
             // virtual, so convert it to a virtual address.
             //
-            strtab = reinterpret_cast<const char *>(AddPtr(GetBaseKernelAddressSpace(),
+            strtab = reinterpret_cast<const char *>(AddPtr(&__kernel_mapping_start,
                                                            section->sh_addr));
         }
     }

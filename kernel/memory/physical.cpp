@@ -7,6 +7,8 @@
 **********************************************************/
 #include <private/memory.h>
 
+extern void *__kernel_mapping_start;
+
 namespace Muon::Kernel {
 
 class PageDatabaseEntry
@@ -14,17 +16,59 @@ class PageDatabaseEntry
 public:
     enum class Type
     {
+        Reserved,
         Free,
-        InUse,
-        Invalid
+        InUse
     };
 
-    Pte *MappingPte;
+    void Initialize(Type type, Pte *mappingPte)
+    {
+        this->type = type;
+        this->mappingPte = mappingPte;
+    }
+
+    Pte *MappingPte()
+    {
+        return reinterpret_cast<Pte *>(reinterpret_cast<uintptr_t>(mappingPte) & ~3UL);
+    }
+
+    physaddr_t PhysicalAddress();
+
+    Type GetType()
+    {
+        return type;
+    }
+
+private:
+    union
+    {
+        Pte *mappingPte;
+        Type type : 3;
+    };
 };
 
 static PageDatabaseEntry *pageDatabase;
+static PageDatabaseEntry *pageDatabaseEnd;
 
-void InitializePageDatabase(uintptr_t highestAvailable, uintptr_t topOfRange)
+physaddr_t PageDatabaseEntry::PhysicalAddress()
+{
+    return (this - pageDatabase) * PageSize;
+}
+
+static PageDatabaseEntry *GetPageEntry(uintptr_t physicalAddress)
+{
+    auto entry = &pageDatabase[physicalAddress / PageSize];
+    if (entry < pageDatabaseEnd)
+    {
+        return entry;
+    }
+    else
+    {
+        return nullptr;
+    }
+}
+
+void InitializePageDatabase(uint64_t highestAvailable, uint64_t topOfRange)
 {
     if (!highestAvailable || !topOfRange)
     {
@@ -41,9 +85,30 @@ void InitializePageDatabase(uintptr_t highestAvailable, uintptr_t topOfRange)
     // Calculate the size needed for the page database based on the highest available memory
     // address, and start the database at that distance from the top of the available range.
     //
-    pageDatabase = reinterpret_cast<PageDatabaseEntry *>(
-        topOfRange - highestAvailable / PageSize * sizeof(PageDatabaseEntry));
+    auto start = topOfRange - highestAvailable / PageSize * sizeof(PageDatabaseEntry);
+    pageDatabase = reinterpret_cast<PageDatabaseEntry *>(AddPtr(&__kernel_mapping_start, start));
 
-    DbgPrintf("Page database = %p-%p", pageDatabase, topOfRange);
+    //
+    // pageDatabaseEnd is one byte beyond the last entry.
+    //
+    auto end = topOfRange;
+    pageDatabaseEnd = reinterpret_cast<PageDatabaseEntry *>(AddPtr(&__kernel_mapping_start, end));
+
+    DbgPrintf("Page database = %p-%p", pageDatabase, pageDatabaseEnd);
+
+    //
+    // Initialize each page as reserved, except for the page database pages, which are in use. Some
+    // of the reserved pages will be converted to other types later.
+    //
+    for (auto entry = pageDatabase; entry < pageDatabaseEnd; ++entry)
+    {
+        auto type = PageDatabaseEntry::Type::Reserved;
+        if ((entry->PhysicalAddress() >= start) && (entry->PhysicalAddress() < end))
+        {
+            type = PageDatabaseEntry::Type::InUse;
+        }
+
+        entry->Initialize(type, nullptr);
+    }
 }
 }

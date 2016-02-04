@@ -1,6 +1,6 @@
 asm_source := $(shell find . -name "*.asm")
 c_source := $(shell find . -name "*.c" -not -name "crt*")
-cpp_source := boot/main.cpp debug/serial.cpp kernel/descriptor.cpp kernel/DisabledInterruptsRegion.cpp kernel/panic.cpp kernel/stack.cpp memory/address.cpp memory/loader.cpp memory/paging.cpp memory/physical.cpp $(shell find libcxx -name "*.cpp") $(shell find libcxxabi -name "*.cpp") $(shell find unwind -name "*.cpp")
+cpp_source := boot/main.cpp debug/serial.cpp kernel/descriptor.cpp kernel/DisabledInterruptsRegion.cpp kernel/panic.cpp kernel/stack.cpp memory/address.cpp memory/paging.cpp memory/physical.cpp $(shell find libcxx -name "*.cpp") $(shell find libcxxabi -name "*.cpp") $(shell find unwind -name "*.cpp")
 s_source := $(shell find . -name "*.s")
 all_source := $(asm_source) $(c_source) $(cpp_source) $(s_source)
 headers := $(shell find ../kernel-include -name "*") $(shell find include -name "*")

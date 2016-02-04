@@ -9,7 +9,7 @@
 
 namespace Muon::Kernel {
 
-void *GetBaseKernelAddressSpace()
+void *GetBaseKernelAddress()
 {
     return reinterpret_cast<void*>(0x8000000000000000);
 }
