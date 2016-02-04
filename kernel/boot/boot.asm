@@ -104,7 +104,7 @@ start64:
 
 [extern _init]
 [extern _ZN4Muon6Kernel12InitialStackE]
-[extern _ZN4Muon6Kernel7StartupEjP13multiboot_tag]
+[extern _ZN4Muon6Kernel4Boot7StartupEjP13multiboot_tag]
 starthigh:
     ;; Save multiboot magic number
     mov r12d, ebp
@@ -131,4 +131,4 @@ starthigh:
     mov esi, ebx
     mov rax, 0xffffffff80000000
     or rsi, rax
-    call _ZN4Muon6Kernel7StartupEjP13multiboot_tag
+    call _ZN4Muon6Kernel4Boot7StartupEjP13multiboot_tag

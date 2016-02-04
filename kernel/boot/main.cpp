@@ -8,11 +8,9 @@
 #include <private/boot.h>
 
 extern void *__executable_start Weak;
-extern void *__kernel_mapping_start Weak;
-
 char **__environ;
 
-namespace Muon::Kernel {
+namespace Muon::Kernel::Boot {
 
 struct MultibootHeader
 {
@@ -61,6 +59,26 @@ static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEA
 
 static_assert(countof(multibootHeader.Information.TagTypes) % 2 == 0, "Even number of tag types required (null is acceptable)");
 
+static void MarkKernelPages()
+{
+    const ElfEhdr *ehdr = reinterpret_cast<ElfEhdr *>(&__executable_start);
+    const ElfPhdr *phdr = reinterpret_cast<ElfPhdr *>(AddPtr(&__executable_start, ehdr->e_phoff));
+    for (int i = 0; i < ehdr->e_phnum; ++i)
+    {
+        if (phdr->p_type == PT_LOAD)
+        {
+            if (phdr->p_paddr % PageSize)
+            {
+                Panic("The Muon kernel is corrupt");
+            }
+
+            MarkPageRangeInUse(phdr->p_paddr, phdr->p_memsz);
+        }
+
+        phdr = AddPtr(phdr, ehdr->e_phentsize);
+    }
+}
+
 static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
 {
     const char *strtab = nullptr;
@@ -80,9 +98,7 @@ static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
             // This section offset is given as a physical address offset instead of
             // virtual, so convert it to a virtual address.
             //
-            symtab = reinterpret_cast<const ElfSym *>(AddPtr(&__kernel_mapping_start,
-                                                             section->sh_addr));
-
+            symtab = reinterpret_cast<const ElfSym *>(PhysicalAddressToVirtual(section->sh_addr));
             symtabSize = section->sh_size;
         }
         else if ((section->sh_type == SHT_STRTAB) && (i != sections->shndx))
@@ -96,14 +112,13 @@ static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
             // This section offset is given as a physical address offset instead of
             // virtual, so convert it to a virtual address.
             //
-            strtab = reinterpret_cast<const char *>(AddPtr(&__kernel_mapping_start,
-                                                           section->sh_addr));
+            strtab = reinterpret_cast<const char *>(PhysicalAddressToVirtual(section->sh_addr));
         }
     }
 
     if (!strtab || !symtab || !symtabSize)
     {
-        Panic("The Muon kernel is missing a required section");
+        Panic("The Muon kernel is corrupt");
     }
 }
 
@@ -156,6 +171,27 @@ static void ParseMultibootMmap(multiboot_tag_mmap *mmap)
     }
 
     InitializePageDatabase(highestAvailable, topOfRange);
+
+    for (auto entry = reinterpret_cast<multiboot_mmap_entry *>(mmap->entries);
+         entry < reinterpret_cast<multiboot_mmap_entry *>(AddPtr(mmap, mmap->size));
+         entry = AddPtr(entry, mmap->entry_size))
+    {
+        switch (entry->type)
+        {
+        case MULTIBOOT_MEMORY_AVAILABLE:
+            MarkPageRangeFree(entry->addr, entry->len);
+            break;
+
+        case MULTIBOOT_MEMORY_RESERVED:
+        case MULTIBOOT_MEMORY_ACPI_RECLAIMABLE:
+        case MULTIBOOT_MEMORY_NVS:
+        case MULTIBOOT_MEMORY_BADRAM:
+            //
+            // These ranges remain reserved, as configured by InitializePageDatabase.
+            //
+            break;
+        }
+    }
 }
 
 static void ParseMultibootInfo(multiboot_tag *tag)
@@ -191,6 +227,7 @@ void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
     }
 
     ParseMultibootInfo(multiboot);
+    MarkKernelPages();
     Panic("DONE");
 }
 }

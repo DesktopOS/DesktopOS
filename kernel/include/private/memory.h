@@ -8,6 +8,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <internal/boot.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <muon/debug.h>

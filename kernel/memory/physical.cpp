@@ -7,8 +7,6 @@
 **********************************************************/
 #include <private/memory.h>
 
-extern void *__kernel_mapping_start;
-
 namespace Muon::Kernel {
 
 class PageDatabaseEntry
@@ -34,16 +32,21 @@ public:
 
     physaddr_t PhysicalAddress();
 
-    Type GetType()
+    enum Type Type()
     {
         return type;
+    }
+
+    void Type(enum Type type)
+    {
+        this->type = type;
     }
 
 private:
     union
     {
         Pte *mappingPte;
-        Type type : 3;
+        enum Type type : 3;
     };
 };
 
@@ -55,7 +58,7 @@ physaddr_t PageDatabaseEntry::PhysicalAddress()
     return (this - pageDatabase) * PageSize;
 }
 
-static PageDatabaseEntry *GetPageEntry(uintptr_t physicalAddress)
+static PageDatabaseEntry *GetPageEntry(physaddr_t physicalAddress)
 {
     auto entry = &pageDatabase[physicalAddress / PageSize];
     if (entry < pageDatabaseEnd)
@@ -68,9 +71,19 @@ static PageDatabaseEntry *GetPageEntry(uintptr_t physicalAddress)
     }
 }
 
-void InitializePageDatabase(uint64_t highestAvailable, uint64_t topOfRange)
+template <class T> T PageAlign(T address)
 {
-    if (!highestAvailable || !topOfRange)
+    return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(address) & ~(PageSize - 1));
+}
+
+template <class T> size_t PagesInSpan(T address, size_t size)
+{
+    return ((reinterpret_cast<uintptr_t>(address) & (PageSize - 1)) + size + PageSize - 1) / PageSize;
+}
+
+void Boot::InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange)
+{
+    if (!highestAvailable || !topOfRange || highestAvailable % PageSize || topOfRange % PageSize)
     {
         Panic("The memory map provided by the boot loader is invalid");
     }
@@ -86,15 +99,13 @@ void InitializePageDatabase(uint64_t highestAvailable, uint64_t topOfRange)
     // address, and start the database at that distance from the top of the available range.
     //
     auto start = topOfRange - highestAvailable / PageSize * sizeof(PageDatabaseEntry);
-    pageDatabase = reinterpret_cast<PageDatabaseEntry *>(AddPtr(&__kernel_mapping_start, start));
+    pageDatabase = reinterpret_cast<PageDatabaseEntry *>(PhysicalAddressToVirtual(start));
 
     //
     // pageDatabaseEnd is one byte beyond the last entry.
     //
     auto end = topOfRange;
-    pageDatabaseEnd = reinterpret_cast<PageDatabaseEntry *>(AddPtr(&__kernel_mapping_start, end));
-
-    DbgPrintf("Page database = %p-%p", pageDatabase, pageDatabaseEnd);
+    pageDatabaseEnd = reinterpret_cast<PageDatabaseEntry *>(PhysicalAddressToVirtual(end));
 
     //
     // Initialize each page as reserved, except for the page database pages, which are in use. Some
@@ -110,5 +121,80 @@ void InitializePageDatabase(uint64_t highestAvailable, uint64_t topOfRange)
 
         entry->Initialize(type, nullptr);
     }
+}
+
+void Boot::MarkPageRangeFree(physaddr_t address, size_t size)
+{
+    //
+    // Do not mark partial pages as available, in case part of the page is reserved for some other
+    // use.
+    //
+    if (size < PageSize)
+    {
+        return;
+    }
+
+    auto start = AlignUp(address, PageSize);
+    auto end = AlignDown(address + size, PageSize);
+
+    DbgPrintf("Marking %llx-%llx free", start, end);
+
+    for (auto i = start; i < end; i += PageSize)
+    {
+        auto entry = GetPageEntry(i);
+
+        //
+        // The page must exist in the memory map and not have already been marked.
+        //
+        if (!entry || (entry->Type() != PageDatabaseEntry::Type::Reserved))
+        {
+            Panic("The memory map provided by the boot loader is invalid2");
+        }
+        else if (entry->Type() == PageDatabaseEntry::Type::InUse)
+        {
+            //
+            // The page may have already been marked as in-use.
+            //
+            continue;
+        }
+
+        entry->Type(PageDatabaseEntry::Type::Free);
+    }
+}
+
+void Boot::MarkPageRangeInUse(physaddr_t address, size_t size)
+{
+    //
+    // Ensure that the entirety of the pages involved are marked, even if the specified range
+    // contains partial pages.
+    //
+    auto pages = PagesInSpan(address, size);
+    address = PageAlign(address);
+
+    DbgPrintf("Marking %llx-%llx in-use", address, address + pages * PageSize);
+
+    for (auto i = address; i < address + pages * PageSize; i += PageSize)
+    {
+        auto entry = GetPageEntry(i);
+
+        //
+        // The page must exist in the memory map and not have already been marked in-use.
+        //
+        if (!entry || (entry->Type() == PageDatabaseEntry::Type::InUse))
+        {
+            Panic("The memory map provided by the boot loader is invalid");
+        }
+
+        entry->Type(PageDatabaseEntry::Type::InUse);
+    }
+}
+
+void *Boot::PhysicalAddressToVirtual(physaddr_t address)
+{
+    //
+    // Address must be within the first 1 GB of RAM.
+    //
+    assert(address < 0x40000000UL);
+    return AddPtr(&__kernel_mapping_start, address);
 }
 }

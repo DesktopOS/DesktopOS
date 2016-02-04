@@ -15,5 +15,4 @@ namespace Muon::Kernel
     constexpr unsigned PageSize = 0x1000;
 
     void *GetBaseKernelAddress();
-    void InitializePageDatabase(uintptr_t highestAvailable, uintptr_t topOfRange);
 }

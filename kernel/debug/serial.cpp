@@ -32,7 +32,6 @@ void DebugInitialize()
     WritePort8(0x3f8 + 3, 0x03);    // 8 bits, no parity, one stop bit.
     WritePort8(0x3f8 + 2, 0xC7);    // Enable FIFO, clear them, with 14-byte threshold.
     WritePort8(0x3f8 + 4, 0x0B);    // IRQs enabled, RTS/DSR set.
-    DbgPrintf("Kernel serial debugging initialized");
 }
 
 void DebugPrintf(const char *filename, int line, const char *text, ...)

@@ -14,6 +14,7 @@ namespace Muon
 {
     typedef Elf64_Dyn ElfDyn;
     typedef Elf64_Ehdr ElfEhdr;
+    typedef Elf64_Phdr ElfPhdr;
     typedef Elf64_Rel ElfRel;
     typedef Elf64_Shdr ElfShdr;
     typedef Elf64_Sym ElfSym;
@@ -31,6 +32,12 @@ namespace Muon
     template <class T> bool IsPowerOf2(T value)
     {
         return value && !(value & (value - 1));
+    }
+
+    template <class T> T AlignDown(T value, unsigned alignment)
+    {
+        assert(IsPowerOf2(alignment));
+        return value & ~(alignment - 1);
     }
 
     template <class T> T AlignUp(T value, unsigned alignment)
