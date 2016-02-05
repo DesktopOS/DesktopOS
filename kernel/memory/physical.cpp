@@ -9,6 +9,7 @@
 
 namespace Muon::Kernel {
 
+PageList freePageList;
 PageDatabaseEntry *pageDatabase;
 PageDatabaseEntry *pageDatabaseEnd;
 

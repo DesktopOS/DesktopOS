@@ -238,6 +238,7 @@ void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
 
     ParseMultibootInfo(multiboot);
     MarkKernelPages();
+    MemoryInitialize();
     KernelInitialize();
     Panic("DONE");
 }

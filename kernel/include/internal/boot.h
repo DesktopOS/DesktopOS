@@ -19,6 +19,7 @@ namespace Muon::Kernel::Boot
     void KernelInitialize();
     void MarkPageRangeFree(physaddr_t address, size_t size);
     void MarkPageRangeInUse(physaddr_t address, size_t size);
+    void MemoryInitialize();
     void *PhysicalAddressToVirtual(physaddr_t address);
 
     template <class T> physaddr_t VirtualAddressToPhysical(T address)

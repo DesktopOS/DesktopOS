@@ -8,6 +8,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <boost/intrusive/slist.hpp>
 #include <internal/boot.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
@@ -19,7 +20,7 @@ namespace Muon::Kernel
 {
     struct Pte;
 
-    class PageDatabaseEntry
+    class PageDatabaseEntry : public boost::intrusive::slist_base_hook<>
     {
     public:
         enum class Type
@@ -29,7 +30,7 @@ namespace Muon::Kernel
             InUse
         };
 
-        void Initialize(enum Type type, Pte *mappingPte);
+        PageDatabaseEntry(enum Type type, Pte *mappingPte);
         Pte *MappingPte();
         physaddr_t PhysicalAddress();
         enum Type Type();
@@ -42,6 +43,9 @@ namespace Muon::Kernel
             enum Type type : 3;
         };
     };
+
+
+    typedef boost::intrusive::slist<PageDatabaseEntry> PageList;
 
 
     struct Pte
@@ -76,6 +80,7 @@ namespace Muon::Kernel
     }
 
 
+    extern PageList freePageList;
     extern PageDatabaseEntry *pageDatabase;
     extern PageDatabaseEntry *pageDatabaseEnd;
 }

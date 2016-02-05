@@ -47,7 +47,10 @@ void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange)
             type = PageDatabaseEntry::Type::InUse;
         }
 
-        entry->Initialize(type, nullptr);
+        //
+        // Initialize page database entry.
+        //
+        new(entry) PageDatabaseEntry(type, nullptr);
     }
 }
 
@@ -117,6 +120,20 @@ void MarkPageRangeInUse(physaddr_t address, size_t size)
 
         entry->Type(PageDatabaseEntry::Type::InUse);
     }
+}
+
+
+void MemoryInitialize()
+{
+    for (auto entry = pageDatabase; entry != pageDatabaseEnd; ++entry)
+    {
+        if (entry->Type() == PageDatabaseEntry::Type::Free)
+        {
+            freePageList.push_front(*entry);
+        }
+    }
+
+    DbgPrintf("Free memory: %zu MB", freePageList.size() * PageSize / 0x100000);
 }
 
 

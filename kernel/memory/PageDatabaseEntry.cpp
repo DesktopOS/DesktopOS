@@ -9,7 +9,7 @@
 
 namespace Muon::Kernel {
 
-void PageDatabaseEntry::Initialize(enum Type type, Pte *mappingPte)
+PageDatabaseEntry::PageDatabaseEntry(enum Type type, Pte *mappingPte)
 {
     this->type = type;
     this->mappingPte = mappingPte;
