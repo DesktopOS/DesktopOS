@@ -5,9 +5,28 @@
 *   Kernel initialization
 *   Muon Kernel Core Component
 **********************************************************/
-#include <MuonKernel.h>
+#include <private/kernel.h>
 
-void Kernel::Initialize()
+namespace Muon::Kernel::Boot {
+
+struct GdtRegister
 {
-    set_terminate(&TerminateHandler);
+    uint16_t Limit;
+    uint64_t Base;
+} Packed(2);
+
+
+GdtRegister GdtRegister =
+{
+    .Limit = sizeof(GdtBsp) - 1
+};
+
+
+uintptr_t InitialStack[0x200] Aligned(PageSize);
+
+
+void KernelInitialize()
+{
+    std::set_terminate(&TerminateHandler);
+}
 }

@@ -2,21 +2,22 @@
 *   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
-*   DisabledInterruptsRegion RAII class
+*   DisabledInterruptsRegion class
 *   Muon Kernel Core Component
 **********************************************************/
-#include <internal/kernel.h>
+#include <private/kernel.h>
 
 namespace Muon::Kernel {
 
 DisabledInterruptsRegion::DisabledInterruptsRegion()
 {
-    m_enabled = DisableInterrupts();
+    enabled = DisableInterrupts();
 }
+
 
 DisabledInterruptsRegion::~DisabledInterruptsRegion()
 {
-    if (m_enabled)
+    if (enabled)
     {
         EnableInterrupts();
     }

@@ -10,7 +10,6 @@
 #include <cstring>
 #include <multiboot2.h>
 #include <internal/boot.h>
-#include <internal/debug.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <muon/debug.h>

@@ -10,6 +10,7 @@
 extern void *__executable_start Weak;
 char **__environ;
 
+
 namespace Muon::Kernel::Boot {
 
 struct MultibootHeader
@@ -35,6 +36,7 @@ struct MultibootHeader
     } End;
 } Packed(4);
 
+
 static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEADER_ALIGN) Used =
 {
     .Magic = MULTIBOOT2_HEADER_MAGIC,
@@ -59,6 +61,10 @@ static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEA
 
 static_assert(countof(multibootHeader.Information.TagTypes) % 2 == 0, "Even number of tag types required (null is acceptable)");
 
+
+static void ParseMultibootMmap(multiboot_tag_mmap *mmap);
+
+
 static void MarkKernelPages()
 {
     const ElfEhdr *ehdr = reinterpret_cast<ElfEhdr *>(&__executable_start);
@@ -78,6 +84,7 @@ static void MarkKernelPages()
         phdr = AddPtr(phdr, ehdr->e_phentsize);
     }
 }
+
 
 static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
 {
@@ -121,6 +128,30 @@ static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
         Panic("The Muon kernel is corrupt");
     }
 }
+
+
+static void ParseMultibootInfo(multiboot_tag *tag)
+{
+    //
+    // The first tag-sized structure is a header.
+    //
+    for (++tag;
+         tag->type != MULTIBOOT_TAG_TYPE_END;
+         tag = AddPtr(tag, AlignUp(tag->size, MULTIBOOT_TAG_ALIGN)))
+    {
+        switch (tag->type)
+        {
+        case MULTIBOOT_TAG_TYPE_ELF_SECTIONS:
+            ParseMultibootElfSections(reinterpret_cast<multiboot_tag_elf_sections *>(tag));
+            break;
+
+        case MULTIBOOT_TAG_TYPE_MMAP:
+            ParseMultibootMmap(reinterpret_cast<multiboot_tag_mmap *>(tag));
+            break;
+        }
+    }
+}
+
 
 static void ParseMultibootMmap(multiboot_tag_mmap *mmap)
 {
@@ -194,27 +225,6 @@ static void ParseMultibootMmap(multiboot_tag_mmap *mmap)
     }
 }
 
-static void ParseMultibootInfo(multiboot_tag *tag)
-{
-    //
-    // The first tag-sized structure is a header.
-    //
-    for (++tag;
-         tag->type != MULTIBOOT_TAG_TYPE_END;
-         tag = AddPtr(tag, AlignUp(tag->size, MULTIBOOT_TAG_ALIGN)))
-    {
-        switch (tag->type)
-        {
-        case MULTIBOOT_TAG_TYPE_ELF_SECTIONS:
-            ParseMultibootElfSections(reinterpret_cast<multiboot_tag_elf_sections *>(tag));
-            break;
-
-        case MULTIBOOT_TAG_TYPE_MMAP:
-            ParseMultibootMmap(reinterpret_cast<multiboot_tag_mmap *>(tag));
-            break;
-        }
-    }
-}
 
 void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
 {
@@ -228,6 +238,7 @@ void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
 
     ParseMultibootInfo(multiboot);
     MarkKernelPages();
+    KernelInitialize();
     Panic("DONE");
 }
 }

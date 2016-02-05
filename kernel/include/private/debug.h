@@ -2,12 +2,12 @@
 *   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
-*   Synchronization support
+*   Kernel debug support (private)
 *   Muon Kernel Core Component
 **********************************************************/
-#include <MuonKernel.h>
-
-void Sync::Sleep(long long time)
-{
-    Timer::Create("", time)->Wait();
-}
+#pragma once
+#include <cstdarg>
+#include <cstdio>
+#include <internal/io.h>
+#include <internal/kernel.h>
+#include <muon/runtime.h>

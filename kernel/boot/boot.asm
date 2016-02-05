@@ -24,11 +24,11 @@
 
 [extern __bss_start]
 [extern _end]
-[extern _ZN4Muon6Kernel10InitialGdtE]
-[extern _ZN4Muon6Kernel11GdtRegisterE]
+[extern _ZN4Muon6Kernel6GdtBspE]
+[extern _ZN4Muon6Kernel4Boot11GdtRegisterE]
 [extern _ZN4Muon6Kernel10KernelPdptE]
 [extern _ZN4Muon6Kernel10KernelPml4E]
-[extern _ZN4Muon6Kernel10InitialTssE]
+[extern _ZN4Muon6Kernel6TssBspE]
 [global start32]
 start32:
     ;; Preserve multiboot magic number
@@ -46,9 +46,9 @@ start32:
     rep stosd
 
     ;; Initialize the GDT
-    mov edx, (_ZN4Muon6Kernel10InitialGdtE - OFFSET) ; load physical address of GDT
+    mov edx, (_ZN4Muon6Kernel6GdtBspE - OFFSET) ; load physical address of GDT
     mov dword [edx+12], 0x00209B00                      ; kernel 64-bit code
-    mov ecx, (_ZN4Muon6Kernel10InitialTssE - OFFSET) ; load physical address of TSS
+    mov ecx, (_ZN4Muon6Kernel6TssBspE - OFFSET) ; load physical address of TSS
     shl ecx, 16                                         ; low word is stored in upper half of dword
     mov dword [edx+16], ecx                             ; TSS descriptor
     or dword [edx+16], 0x67                             ; TSS segment limit
@@ -56,7 +56,7 @@ start32:
     mov dword [edx+24], 0xffffffff                      ; upper half of base address
 
     ;; Load the GDT
-    mov eax, (_ZN4Muon6Kernel11GdtRegisterE - OFFSET)    ; load physical address of GDTR
+    mov eax, (_ZN4Muon6Kernel4Boot11GdtRegisterE - OFFSET)    ; load physical address of GDTR
     mov dword [eax+2], edx                                          ; physical address of GDT
     lgdt [eax]                                                      ; limit is already set in GDTR
 
@@ -103,20 +103,20 @@ start64:
     jmp rax
 
 [extern _init]
-[extern _ZN4Muon6Kernel12InitialStackE]
+[extern _ZN4Muon6Kernel4Boot12InitialStackE]
 [extern _ZN4Muon6Kernel4Boot7StartupEjP13multiboot_tag]
 starthigh:
     ;; Save multiboot magic number
     mov r12d, ebp
 
     ;; Initialize stack
-    mov rsp, _ZN4Muon6Kernel12InitialStackE
-    add rsp, 0x1ff0
+    mov rsp, _ZN4Muon6Kernel4Boot12InitialStackE
+    add rsp, 0xff0
     mov rbp, rsp
 
     ;; Reload GDT at high address
-    mov rax, _ZN4Muon6Kernel11GdtRegisterE
-    mov qword [rax+2], _ZN4Muon6Kernel10InitialGdtE
+    mov rax, _ZN4Muon6Kernel4Boot11GdtRegisterE
+    mov qword [rax+2], _ZN4Muon6Kernel6GdtBspE
     lgdt [rax]
 
     ;; Load the TSS

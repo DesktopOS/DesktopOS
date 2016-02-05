@@ -14,7 +14,9 @@ extern void *__kernel_mapping_start Weak;
 
 namespace Muon::Kernel::Boot
 {
+    void DebugInitialize();
     void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange);
+    void KernelInitialize();
     void MarkPageRangeFree(physaddr_t address, size_t size);
     void MarkPageRangeInUse(physaddr_t address, size_t size);
     void *PhysicalAddressToVirtual(physaddr_t address);
@@ -26,4 +28,6 @@ namespace Muon::Kernel::Boot
         assert(addr >= start);
         return addr - start;
     }
+
+    extern uintptr_t InitialStack[0x200];
 }

@@ -5,16 +5,9 @@
 *   Descriptor table support
 *   Muon Kernel Core Component
 **********************************************************/
-#include <internal/kernel.h>
-#include <muon/runtime.h>
+#include <private/kernel.h>
 
 namespace Muon::Kernel {
-
-struct GdtRegister
-{
-    uint16_t Limit;
-    uint64_t Base;
-} Packed(2);
 
 struct Tss
 {
@@ -35,12 +28,7 @@ struct Tss
     uint16_t IoMapAddress;
 } Packed(4);
 
-uint64_t InitialGdt[4] Aligned(16);
 
-GdtRegister GdtRegister =
-{
-    .Limit = sizeof(InitialGdt) - 1
-};
-
-Tss InitialTss;
+uint64_t GdtBsp[4] Aligned(16);
+Tss TssBsp;
 }

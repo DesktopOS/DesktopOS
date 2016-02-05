@@ -5,13 +5,13 @@
 *   Kernel panic
 *   Muon Kernel Core Component
 **********************************************************/
-#include <internal/kernel.h>
+#include <private/kernel.h>
 
 namespace Muon::Kernel {
 
+static void PanicWriteCharacter(char c);
 static uint16_t * const framebuffer = reinterpret_cast<uint16_t *>(0xffffffff800b8000);
 
-static void PanicWriteCharacter(char c);
 
 static void PanicWrite(const char* message)
 {
@@ -20,6 +20,7 @@ static void PanicWrite(const char* message)
         PanicWriteCharacter(message[i]);
     }
 }
+
 
 void PanicWriteCharacter(char c)
 {
@@ -57,6 +58,7 @@ void PanicWriteCharacter(char c)
         y++;
     }
 }
+
 
 void Panic(const char* message)
 {
