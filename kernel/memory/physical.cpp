@@ -14,9 +14,29 @@ PageDatabaseEntry *pageDatabase;
 PageDatabaseEntry *pageDatabaseEnd;
 
 
-PageDatabaseEntry *GetPageEntry(physaddr_t physicalAddress)
+physaddr_t AllocatePage()
 {
-    auto entry = &pageDatabase[physicalAddress / PageSize];
+    DisabledInterruptsRegion dir;
+
+    if (freePageList.empty())
+    {
+        throw OutOfMemoryException();
+    }
+
+    auto &entry = freePageList.front();
+    return entry.PhysicalAddress();
+}
+
+void FreePage(physaddr_t address)
+{
+    DisabledInterruptsRegion dir;
+
+    freePageList.push_front(*GetPageEntry(address));
+}
+
+PageDatabaseEntry *GetPageEntry(physaddr_t address)
+{
+    auto entry = &pageDatabase[address / PageSize];
     if (entry < pageDatabaseEnd)
     {
         return entry;

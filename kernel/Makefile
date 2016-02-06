@@ -19,7 +19,7 @@ build: $(store_system)/Kernel
 $(store_system)/Kernel: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o
 	@$(LD) -z max-page-size=0x1000 -Tlink.ld $^ -o $@
 	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
-	@$(OBJCOPY) --strip-unneeded --discard-all --keep-symbols=exports.def $@
+	#@$(OBJCOPY) --strip-unneeded --discard-all --keep-symbols=exports.def $@
 	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@
 
 #libKernel.so: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o exports.def

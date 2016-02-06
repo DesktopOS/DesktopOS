@@ -26,8 +26,8 @@
 [extern _end]
 [extern _ZN4Muon6Kernel6GdtBspE]
 [extern _ZN4Muon6Kernel4Boot11GdtRegisterE]
-[extern _ZN4Muon6Kernel10KernelPdptE]
-[extern _ZN4Muon6Kernel10KernelPml4E]
+[extern _ZN4Muon6Kernel4Boot4Pte3E]
+[extern _ZN4Muon6Kernel4Boot4Pte4E]
 [extern _ZN4Muon6Kernel6TssBspE]
 [global start32]
 start32:
@@ -47,18 +47,18 @@ start32:
 
     ;; Initialize the GDT
     mov edx, (_ZN4Muon6Kernel6GdtBspE - OFFSET) ; load physical address of GDT
-    mov dword [edx+12], 0x00209B00                      ; kernel 64-bit code
+    mov dword [edx+12], 0x00209B00              ; kernel 64-bit code
     mov ecx, (_ZN4Muon6Kernel6TssBspE - OFFSET) ; load physical address of TSS
-    shl ecx, 16                                         ; low word is stored in upper half of dword
-    mov dword [edx+16], ecx                             ; TSS descriptor
-    or dword [edx+16], 0x67                             ; TSS segment limit
-    mov dword [edx+20], 0x8000e900                      ; TSS descriptor
-    mov dword [edx+24], 0xffffffff                      ; upper half of base address
+    shl ecx, 16                                 ; low word is stored in upper half of dword
+    mov dword [edx+16], ecx                     ; TSS descriptor
+    or dword [edx+16], 0x67                     ; TSS segment limit
+    mov dword [edx+20], 0x8000e900              ; TSS descriptor
+    mov dword [edx+24], 0xffffffff              ; upper half of base address
 
     ;; Load the GDT
-    mov eax, (_ZN4Muon6Kernel4Boot11GdtRegisterE - OFFSET)    ; load physical address of GDTR
-    mov dword [eax+2], edx                                          ; physical address of GDT
-    lgdt [eax]                                                      ; limit is already set in GDTR
+    mov eax, (_ZN4Muon6Kernel4Boot11GdtRegisterE - OFFSET)  ; load physical address of GDTR
+    mov dword [eax+2], edx                                  ; physical address of GDT
+    lgdt [eax]                                              ; limit is already set in GDTR
 
     ;; Enable FXSAVE, global pages, PAE, and large pages
     mov eax, cr4
@@ -66,17 +66,15 @@ start32:
     mov cr4, eax
 
     ;; Initialize PDPT
-    mov edx, (_ZN4Muon6Kernel10KernelPdptE - OFFSET) ; load physical address of PDPT
-    mov dword [edx], 0x183                                      ; 1 GB page
-    mov dword [edx+0xff0], 0x183                                ; 1 GB page
+    mov edx, (_ZN4Muon6Kernel4Boot4Pte3E - OFFSET)  ; load physical address of PDPT
+    mov dword [edx], 0x183                          ; 1 GB page
+    mov dword [edx+0xff0], 0x183                    ; 1 GB page
 
     ;; Initialize PML4
-    mov eax, (_ZN4Muon6Kernel10KernelPml4E - OFFSET) ; load physical address of PML4
-    or edx, 3                                                   ; present and writable
-    mov dword [eax], edx                                        ; point to PDPT
-    mov dword [eax+0xff0], eax                                  ; selfmap
-    or dword [eax+0xff0], 3                                     ; present and writable
-    mov dword [eax+0xff8], edx                                  ; point to PDPT
+    mov eax, (_ZN4Muon6Kernel4Boot4Pte4E - OFFSET)  ; load physical address of PML4
+    or edx, 3                                       ; present and writable
+    mov dword [eax], edx                            ; point to PDPT
+    mov dword [eax+0xff8], edx                      ; point to PDPT
 
     ;; Load page directory
     mov cr3, eax

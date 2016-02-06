@@ -9,6 +9,10 @@
 
 namespace Muon::Kernel::Boot {
 
+Pte Pte3[512] Aligned(PageSize);
+Pte Pte4[512] Aligned(PageSize);
+
+
 void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange)
 {
     if (!highestAvailable || !topOfRange || highestAvailable % PageSize || topOfRange % PageSize)
@@ -125,6 +129,11 @@ void MarkPageRangeInUse(physaddr_t address, size_t size)
 
 void MemoryInitialize()
 {
+    //
+    // Mark the page at address 0 as in-use, so that 0 can be used as an invalid physical address.
+    //
+    MarkPageRangeInUse(0, PageSize);
+    
     for (auto entry = pageDatabase; entry != pageDatabaseEnd; ++entry)
     {
         if (entry->Type() == PageDatabaseEntry::Type::Free)
@@ -134,6 +143,43 @@ void MemoryInitialize()
     }
 
     DbgPrintf("Free memory: %zu MB", freePageList.size() * PageSize / 0x100000);
+
+    //
+    // Allocate a new top-level page table and place it in the self-map spot. This allows for easier
+    // modification of the entries.
+    //
+    Pte selfmap(Pte::Type::Physical);
+    selfmap.PhysicalAddress(AllocatePage());
+    selfmap.Writeable(true);
+    Pte4[510].Update(selfmap);
+
+    //
+    // Iterate through the kernel segments and map the ranges with small pages and appropriate
+    // permissions.
+    //
+    const ElfEhdr *ehdr = reinterpret_cast<ElfEhdr *>(&__executable_start);
+    const ElfPhdr *phdr = reinterpret_cast<ElfPhdr *>(AddPtr(&__executable_start, ehdr->e_phoff));
+    for (int i = 0; i < ehdr->e_phnum; ++i)
+    {
+        if (phdr->p_type == PT_LOAD)
+        {
+            MemoryPermissions permissions = MemoryPermissions::Read;
+
+            if (phdr->p_flags & PF_W)
+            {
+                permissions = permissions | MemoryPermissions::Write;
+            }
+
+            if (phdr->p_flags & PF_X)
+            {
+                permissions = permissions | MemoryPermissions::Execute;
+            }
+
+            //MapPageRange(phdr->p_vaddr, phdr->p_paddr, phdr->p_memsz, permissions);
+        }
+
+        phdr = AddPtr(phdr, ehdr->e_phentsize);
+    }
 }
 
 

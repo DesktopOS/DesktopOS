@@ -7,7 +7,6 @@
 **********************************************************/
 #include <private/boot.h>
 
-extern void *__executable_start Weak;
 char **__environ;
 
 

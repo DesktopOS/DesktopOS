@@ -8,6 +8,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
 #include <internal/boot.h>
 #include <internal/kernel.h>
@@ -18,9 +19,9 @@
 
 namespace Muon::Kernel
 {
-    struct Pte;
+    class Pte;
 
-    class PageDatabaseEntry : public boost::intrusive::slist_base_hook<>
+    class PageDatabaseEntry : public boost::intrusive::slist_base_hook<>, private boost::noncopyable
     {
     public:
         enum class Type
@@ -48,24 +49,45 @@ namespace Muon::Kernel
     typedef boost::intrusive::slist<PageDatabaseEntry> PageList;
 
 
-    struct Pte
+    class Pte
     {
-        uint64_t Present : 1;
-        uint64_t Write : 1;
-        uint64_t Supervisor : 1;
-        uint64_t WriteThrough : 1;
-        uint64_t CacheDisable : 1;
-        uint64_t Accessed : 1;
-        uint64_t Ignored : 1;
-        uint64_t Reserved : 1;
-        uint64_t Ignored2: 4;
-        uint64_t Pfn : 40;
-        uint64_t Ignored3: 11;
-        uint64_t Nx : 1;
+    public:
+        enum class Type
+        {
+            Invalid,
+            Physical
+        };
+
+        Pte();
+        explicit Pte(enum Type type);
+        void PhysicalAddress(physaddr_t address);
+        void Update(Pte pte);
+        void Writeable(bool writeable);
+
+    private:        
+        union
+        {
+            uint64_t asInt;
+            uint64_t present : 1;
+            uint64_t write : 1;
+            uint64_t supervisor : 1;
+            uint64_t writeThrough : 1;
+            uint64_t cacheDisable : 1;
+            uint64_t accessed : 1;
+            uint64_t ignored : 1;
+            uint64_t reserved : 1;
+            uint64_t ignored2: 4;
+            uint64_t pfn : 40;
+            uint64_t ignored3: 11;
+            uint64_t nx : 1;
+        };
     } Packed(8);
 
 
-    PageDatabaseEntry *GetPageEntry(physaddr_t physicalAddress);
+    physaddr_t AllocatePage();
+    void FreePage(physaddr_t address);
+    PageDatabaseEntry *GetPageEntry(physaddr_t address);
+    Pte *GetPte(void *address, int level);
 
 
     template <class T> T PageAlign(T address)

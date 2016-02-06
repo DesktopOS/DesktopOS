@@ -10,6 +10,7 @@
 #include <internal/memory.h>
 #include <muon/types.h>
 
+extern void *__executable_start Weak;
 extern void *__kernel_mapping_start Weak;
 
 namespace Muon::Kernel::Boot

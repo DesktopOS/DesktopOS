@@ -7,6 +7,7 @@
 **********************************************************/
 #pragma once
 #include <cstddef>
+#include <exception>
 
 #define Aligned(x)      __attribute__((aligned(x)))
 #define NoReturn        __attribute__((noreturn))
@@ -23,6 +24,19 @@ namespace Muon
         return N;
     }
 
+    template<typename T>
+    struct enable_bitmask_operators
+    {
+        static constexpr bool enable = false;
+    };
+
+    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type
+    operator|(T lhs, T rhs)
+    {
+        typedef typename std::underlying_type<T>::type underlying;
+        return static_cast<T>(static_cast<underlying>(lhs) | static_cast<underlying>(rhs));
+    }
+
     typedef unsigned handle;
 
     enum CreateObjectFlags
@@ -36,6 +50,18 @@ namespace Muon
         OpenOnly,
         CreateOnly,
         OpenOrCreate
+    };
+
+    enum class MemoryPermissions
+    {
+        Read = 1,
+        Write = 2,
+        Execute = 4
+    };
+
+    template<> struct enable_bitmask_operators<MemoryPermissions>
+    {
+        static constexpr bool enable = true;
     };
 
     enum class ObjectType
@@ -66,5 +92,95 @@ namespace Muon
         OutOfMemory,
         Unexpected,
         UnresolvedSymbol
+    };
+
+    class AccessViolationException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class AlreadyExistsException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class DivideByZeroException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class IncorrectTypeException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class InvalidFormatException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class InvalidOperationException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class InvalidParameterException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class NotADirectoryException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class NotFoundException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class NotImplementedException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class NotReadyException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class ReentrancyException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class OutOfBoundsException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class OutOfMemoryException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
+    };
+
+    class UnresolvedSymbolException : public std::exception
+    {
+    public:
+        const char *what() const throw() override;
     };
 }
