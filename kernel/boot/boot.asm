@@ -22,12 +22,21 @@
 %define WP 0x10000
 %define PG 0x80000000
 
+;; PTE flags
+%define P 0x1
+%define RW 0x2
+%define PS 0x80
+%define G 0x100
+
 [extern __bss_start]
 [extern _end]
-[extern _ZN4Muon6Kernel6GdtBspE]
 [extern _ZN4Muon6Kernel4Boot11GdtRegisterE]
-[extern _ZN4Muon6Kernel4Boot4Pte3E]
-[extern _ZN4Muon6Kernel4Boot4Pte4E]
+[extern _ZN4Muon6Kernel4Boot9Identity3E]
+[extern _ZN4Muon6Kernel4Boot8Initial4E]
+[extern _ZN4Muon6Kernel6GdtBspE]
+[extern _ZN4Muon6Kernel11Hyperspace1E]
+[extern _ZN4Muon6Kernel11Hyperspace2E]
+[extern _ZN4Muon6Kernel11Hyperspace3E]
 [extern _ZN4Muon6Kernel6TssBspE]
 [global start32]
 start32:
@@ -65,16 +74,31 @@ start32:
     or eax, OSFXSR | PGE | PAE | PSE
     mov cr4, eax
 
-    ;; Initialize PDPT
-    mov edx, (_ZN4Muon6Kernel4Boot4Pte3E - OFFSET)  ; load physical address of PDPT
-    mov dword [edx], 0x183                          ; 1 GB page
-    mov dword [edx+0xff0], 0x183                    ; 1 GB page
+    ;; Initialize hyperspace PD
+    mov eax, (_ZN4Muon6Kernel11Hyperspace1E - OFFSET)   ; load physical address of PT
+    or eax, G | RW | P                                  ; add attributes
+    mov edx, (_ZN4Muon6Kernel11Hyperspace2E - OFFSET)   ; load physical address of PD
+    mov dword [edx], eax                                ; set PDE to point to PT
 
-    ;; Initialize PML4
-    mov eax, (_ZN4Muon6Kernel4Boot4Pte4E - OFFSET)  ; load physical address of PML4
-    or edx, 3                                       ; present and writable
-    mov dword [eax], edx                            ; point to PDPT
-    mov dword [eax+0xff8], edx                      ; point to PDPT
+    ;; Initialize hyperspace PDPT
+    mov esi, (_ZN4Muon6Kernel11Hyperspace3E - OFFSET)   ; load physical address of PDPT
+    or edx, G | RW | P                                  ; add attributes
+    mov dword [esi], edx                                ; set PDPTE to point to PD
+
+    ;; Initialize identity mapping PDPT
+    mov edx, (_ZN4Muon6Kernel4Boot9Identity3E - OFFSET) ; load physical address of PDPT
+    mov dword [edx], G | PS | P                         ; 1 GB page starting at PFN 0
+    mov dword [edx+0xff0], G | PS | RW | P              ; 1 GB page starting at PFN 0
+
+    ;; Initialize initial PML4
+    mov eax, (_ZN4Muon6Kernel4Boot8Initial4E - OFFSET)  ; load physical address of PML4
+    or edx, G | RW | P                                  ; set attributes for identity PDPT
+    mov dword [eax], edx                                ; set PML4E to point to identity PDPT
+    mov dword [eax+0x800], eax                          ; set PML4E to point to PML
+    or dword [eax+0x800], G | RW | P                    ; set attributes for PML4
+    or esi, G | RW | P                                  ; set attributes for hyperspace PDPT
+    mov dword [eax+0xff0], esi                          ; set PML4E to point to hyperspace PDPT
+    mov dword [eax+0xff8], edx                          ; set PML4E to point to identity PDPT
 
     ;; Load page directory
     mov cr3, eax

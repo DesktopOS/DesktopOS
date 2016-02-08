@@ -10,22 +10,54 @@
 namespace Muon::Kernel {
 
 PageList freePageList;
+PageList zeroPageList;
 PageDatabaseEntry *pageDatabase;
 PageDatabaseEntry *pageDatabaseEnd;
 
+static void ZeroPage(physaddr_t physical);
 
-physaddr_t AllocatePage()
+
+physaddr_t AllocatePage(bool zeroed)
 {
     DisabledInterruptsRegion dir;
 
+    if (zeroed)
+    {
+        if (zeroPageList.empty())
+        {
+            if (freePageList.empty())
+            {
+                throw OutOfMemoryException();
+            }
+
+            auto &entry = freePageList.front();
+            freePageList.pop_front();
+            ZeroPage(entry.PhysicalAddress());
+            return entry.PhysicalAddress();
+        }
+
+        auto &entry = zeroPageList.front();
+        zeroPageList.pop_front();
+        return entry.PhysicalAddress();
+    }
+
     if (freePageList.empty())
     {
-        throw OutOfMemoryException();
+        if (zeroPageList.empty())
+        {
+            throw OutOfMemoryException();
+        }
+
+        auto &entry = zeroPageList.front();
+        zeroPageList.pop_front();
+        return entry.PhysicalAddress();
     }
 
     auto &entry = freePageList.front();
+    freePageList.pop_front();
     return entry.PhysicalAddress();
 }
+
 
 void FreePage(physaddr_t address)
 {
@@ -33,6 +65,7 @@ void FreePage(physaddr_t address)
 
     freePageList.push_front(*GetPageEntry(address));
 }
+
 
 PageDatabaseEntry *GetPageEntry(physaddr_t address)
 {
@@ -45,5 +78,12 @@ PageDatabaseEntry *GetPageEntry(physaddr_t address)
     {
         return nullptr;
     }
+}
+
+
+void ZeroPage(physaddr_t physical)
+{
+    HyperspaceMapping mapping(physical, MemoryPermissions::ReadWrite);
+    memset(mapping.Address(), 0, PageSize);
 }
 }

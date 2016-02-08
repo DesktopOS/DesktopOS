@@ -54,14 +54,11 @@ namespace Muon
 
     enum class MemoryPermissions
     {
-        Read = 1,
-        Write = 2,
-        Execute = 4
-    };
-
-    template<> struct enable_bitmask_operators<MemoryPermissions>
-    {
-        static constexpr bool enable = true;
+        NoAccess,
+        Read,
+        ReadWrite,
+        ReadExecute,
+        ReadWriteExecute
     };
 
     enum class ObjectType

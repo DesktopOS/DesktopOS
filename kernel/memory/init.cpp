@@ -9,8 +9,8 @@
 
 namespace Muon::Kernel::Boot {
 
-Pte Pte3[512] Aligned(PageSize);
-Pte Pte4[512] Aligned(PageSize);
+Pte Identity3[512] Aligned(PageSize);
+Pte Initial4[512] Aligned(PageSize);
 
 
 void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange)
@@ -56,6 +56,48 @@ void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange)
         //
         new(entry) PageDatabaseEntry(type, nullptr);
     }
+}
+
+
+static void MapPageRange(void *address,
+                         physaddr_t physical,
+                         size_t size,
+                         MemoryPermissions permissions)
+{
+    for (void *addr = address;
+         addr < AddPtr(address, size);
+         addr = AddPtr(addr, PageSize), physical += PageSize)
+    {
+        MapPage(addr, physical, permissions);
+    }
+}
+
+
+static void AllocateTopLevelPageTable()
+{
+    //
+    // Allocate a new level 4 page table.
+    //
+    Pte level4(Pte::Type::Physical);
+    level4.Global(true);
+    level4.Permissions(MemoryPermissions::ReadWriteExecute);
+    level4.PhysicalAddress(AllocatePage(true));
+
+    //
+    // Add self-map and hyperspace entries to the new page table.
+    //
+    {
+        HyperspaceMapping level4Mapping(level4.PhysicalAddress(), MemoryPermissions::ReadWrite);
+        Pte *level4pte = reinterpret_cast<Pte *>(level4Mapping.Address());
+        level4pte[256] = level4;
+        level4pte[510] = Initial4[510];
+    }
+
+    //
+    // Switch current self-map to point to the new page table.
+    //
+    Initial4[256].Update(level4);
+    InvalidateTlb();
 }
 
 
@@ -144,14 +186,7 @@ void MemoryInitialize()
 
     DbgPrintf("Free memory: %zu MB", freePageList.size() * PageSize / 0x100000);
 
-    //
-    // Allocate a new top-level page table and place it in the self-map spot. This allows for easier
-    // modification of the entries.
-    //
-    Pte selfmap(Pte::Type::Physical);
-    selfmap.PhysicalAddress(AllocatePage());
-    selfmap.Writeable(true);
-    Pte4[510].Update(selfmap);
+    AllocateTopLevelPageTable();
 
     //
     // Iterate through the kernel segments and map the ranges with small pages and appropriate
@@ -163,23 +198,47 @@ void MemoryInitialize()
     {
         if (phdr->p_type == PT_LOAD)
         {
-            MemoryPermissions permissions = MemoryPermissions::Read;
+            MemoryPermissions permissions;
 
-            if (phdr->p_flags & PF_W)
+            if (phdr->p_flags & (PF_W | PF_X))
             {
-                permissions = permissions | MemoryPermissions::Write;
+                permissions = MemoryPermissions::ReadWriteExecute;
+            }
+            else if (phdr->p_flags & PF_W)
+            {
+                permissions = MemoryPermissions::ReadWrite;
+            }
+            else if (phdr->p_flags & PF_X)
+            {
+                permissions = MemoryPermissions::ReadExecute;
+            }
+            else if (phdr->p_flags & PF_R)
+            {
+                permissions = MemoryPermissions::Read;
+            }
+            else
+            {
+                continue;
             }
 
-            if (phdr->p_flags & PF_X)
-            {
-                permissions = permissions | MemoryPermissions::Execute;
-            }
-
-            //MapPageRange(phdr->p_vaddr, phdr->p_paddr, phdr->p_memsz, permissions);
+            MapPageRange(reinterpret_cast<void *>(phdr->p_vaddr),
+                         phdr->p_paddr,
+                         phdr->p_memsz,
+                         permissions);
         }
 
         phdr = AddPtr(phdr, ehdr->e_phentsize);
     }
+
+    //
+    // Map the framebuffer.
+    //
+    MapPage(reinterpret_cast<void *>(0xffffffff800b8000), 0xb8000, MemoryPermissions::ReadWrite);
+
+    //
+    // Start using the newly-constructed page tables.
+    //
+    SwitchPageTables(Initial4[256].PhysicalAddress());
 }
 
 

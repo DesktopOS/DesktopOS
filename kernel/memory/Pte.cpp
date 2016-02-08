@@ -9,7 +9,6 @@
 
 namespace Muon::Kernel {
 
-
 Pte::Pte()
 {
     //
@@ -19,13 +18,39 @@ Pte::Pte()
     //
 }
 
+
 Pte::Pte(enum Type type)
     : asInt(0)
 {
     if (type == Type::Physical)
     {
         present = 1;
+        xd = 1;
     }
+}
+
+
+void Pte::Global(bool global)
+{
+    this->global = global;
+}
+
+
+void Pte::Permissions(MemoryPermissions permissions)
+{
+    assert(permissions != MemoryPermissions::NoAccess);
+
+    xd = (permissions != MemoryPermissions::ReadExecute) &&
+         (permissions != MemoryPermissions::ReadWriteExecute);
+
+    write = (permissions == MemoryPermissions::ReadWrite) ||
+            (permissions == MemoryPermissions::ReadWriteExecute);
+}
+
+
+physaddr_t Pte::PhysicalAddress()
+{
+    return pfn * PageSize;
 }
 
 
@@ -36,14 +61,14 @@ void Pte::PhysicalAddress(physaddr_t address)
 }
 
 
-void Pte::Update(Pte pte)
+bool Pte::Present()
 {
-    asInt = pte.asInt;
+    return present;
 }
 
 
-void Pte::Writeable(bool writeable)
+void Pte::Update(Pte pte)
 {
-    write = writeable;
+    asInt = pte.asInt;
 }
 }

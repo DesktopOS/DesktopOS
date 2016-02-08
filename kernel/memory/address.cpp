@@ -11,6 +11,6 @@ namespace Muon::Kernel {
 
 void *GetBaseKernelAddress()
 {
-    return reinterpret_cast<void*>(0x8000000000000000);
+    return reinterpret_cast<void *>(0xffff800000000000);
 }
 }

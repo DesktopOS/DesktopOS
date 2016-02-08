@@ -21,6 +21,15 @@ namespace Muon::Kernel
 {
     class Pte;
 
+    class HyperspaceMapping : private boost::noncopyable
+    {
+    public:
+        HyperspaceMapping(physaddr_t address, MemoryPermissions permissions);
+        ~HyperspaceMapping();
+        void *Address();
+    };
+
+
     class PageDatabaseEntry : public boost::intrusive::slist_base_hook<>, private boost::noncopyable
     {
     public:
@@ -60,34 +69,46 @@ namespace Muon::Kernel
 
         Pte();
         explicit Pte(enum Type type);
+        void Global(bool global);
+        void Permissions(MemoryPermissions permissions);
+        physaddr_t PhysicalAddress();
         void PhysicalAddress(physaddr_t address);
+        bool Present();
         void Update(Pte pte);
-        void Writeable(bool writeable);
 
     private:        
         union
         {
+            struct
+            {
+                uint64_t present : 1;
+                uint64_t write : 1;
+                uint64_t user : 1;
+                uint64_t writeThrough : 1;
+                uint64_t cacheDisable : 1;
+                uint64_t accessed : 1;
+                uint64_t dirty : 1;
+                uint64_t pat : 1;
+                uint64_t global : 1;
+                uint64_t ignored: 3;
+                uint64_t pfn : 40;
+                uint64_t ignored2: 7;
+                uint64_t key : 4;
+                uint64_t xd : 1;
+            };
+
             uint64_t asInt;
-            uint64_t present : 1;
-            uint64_t write : 1;
-            uint64_t supervisor : 1;
-            uint64_t writeThrough : 1;
-            uint64_t cacheDisable : 1;
-            uint64_t accessed : 1;
-            uint64_t ignored : 1;
-            uint64_t reserved : 1;
-            uint64_t ignored2: 4;
-            uint64_t pfn : 40;
-            uint64_t ignored3: 11;
-            uint64_t nx : 1;
         };
     } Packed(8);
 
 
-    physaddr_t AllocatePage();
+    physaddr_t AllocatePage(bool zeroed);
     void FreePage(physaddr_t address);
+    void InvalidateTlb(void *address = nullptr, void *process = nullptr);
     PageDatabaseEntry *GetPageEntry(physaddr_t address);
     Pte *GetPte(void *address, int level);
+    void MapPage(void *address, physaddr_t physical, MemoryPermissions permissions);
+    void SwitchPageTables(physaddr_t address);
 
 
     template <class T> T PageAlign(T address)
