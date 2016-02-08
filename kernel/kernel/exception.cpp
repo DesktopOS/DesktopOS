@@ -9,6 +9,13 @@
 
 namespace Muon::Kernel {
 
+
+void DivideByZeroHandler(TrapFrame *frame)
+{
+    Panic("Divide by zero");
+}
+
+
 void TerminateHandler()
 {
     static int tried_throw = 0;

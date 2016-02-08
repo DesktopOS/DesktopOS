@@ -9,6 +9,7 @@
 
 namespace Muon::Kernel {
 
+
 struct Tss
 {
     uint32_t Reserved;
@@ -30,5 +31,6 @@ struct Tss
 
 
 uint64_t GdtBsp[4] Aligned(16);
+IdtEntry Idt[256] Aligned(8);
 Tss TssBsp;
 }

@@ -227,6 +227,7 @@ static void ParseMultibootMmap(multiboot_tag_mmap *mmap)
 
 void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
 {
+    KernelInitialize();
     DebugInitialize();
     DbgPrintf("magic=%x, multiboot=%p", magic, multiboot);
 
@@ -238,7 +239,6 @@ void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
     ParseMultibootInfo(multiboot);
     MarkKernelPages();
     MemoryInitialize();
-    KernelInitialize();
     Panic("DONE");
 }
 }

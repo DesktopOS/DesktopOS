@@ -7,6 +7,7 @@
 **********************************************************/
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 
 #define Aligned(x)      __attribute__((aligned(x)))
@@ -18,6 +19,12 @@
 
 namespace Muon
 {
+    struct uint128_t
+    {
+        uint64_t Low;
+        uint64_t High;
+    };
+
     template <typename T, size_t N>
     constexpr size_t countof(T(&)[N])
     {
