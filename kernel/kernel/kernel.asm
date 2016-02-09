@@ -1,7 +1,7 @@
 [BITS 64]
 
 %macro start_exception 0
-    sub rsp, 0x150
+    sub rsp, 0x158
     mov qword [rsp], rax
     mov qword [rsp+8], rcx
     mov qword [rsp+0x10], rdx
@@ -28,6 +28,7 @@
     movaps [rsp+0x130], xmm14
     movaps [rsp+0x140], xmm15
     mov rdi, rsp
+    cld
 %endmacro
 
 %macro end_exception 0
@@ -56,8 +57,8 @@
     movaps xmm13, [rsp+0x120]
     movaps xmm14, [rsp+0x130]
     movaps xmm15, [rsp+0x140]
-    add rsp, 0x150
-    iret
+    add rsp, 0x158
+    iretq
 %endmacro
 
 
@@ -74,6 +75,8 @@ _ZN4Muon6Kernel25BoundRangeExceededHandlerEPNS0_9TrapFrameE:
 [global _ZN4Muon6Kernel17BreakpointHandlerEPNS0_9TrapFrameE]
 _ZN4Muon6Kernel17BreakpointHandlerEPNS0_9TrapFrameE:
     start_exception
+bph:
+    jmp bph
     end_exception
 
 [global _ZN4Muon6Kernel32CoprocessorSegmentOverrunHandlerEPNS0_9TrapFrameE]
@@ -154,6 +157,12 @@ _ZN4Muon6Kernel16PageFaultHandlerEPNS0_9TrapFrameE:
 _ZN4Muon6Kernel24SegmentNotPresentHandlerEPNS0_9TrapFrameE:
     start_exception
     end_exception
+
+[global _ZN4Muon6Kernel4Boot6SetIdtERNS1_11IdtRegisterE]
+_ZN4Muon6Kernel4Boot6SetIdtERNS1_11IdtRegisterE:
+    mov rax, rdi
+    lidt [rax]
+    ret
 
 [global _ZN4Muon6Kernel24SimdFloatingPointHandlerEPNS0_9TrapFrameE]
 _ZN4Muon6Kernel24SimdFloatingPointHandlerEPNS0_9TrapFrameE:

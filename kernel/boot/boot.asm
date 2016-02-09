@@ -145,6 +145,10 @@ starthigh:
     mov ax, 16
     ltr ax
 
+    ;; SS must be initialized to a null descriptor
+    xor ax, ax
+    mov ss, ax
+
     ;; Initialize exception handling and call global constructors.
     call _init
 

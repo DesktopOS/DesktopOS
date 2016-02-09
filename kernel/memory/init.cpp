@@ -122,11 +122,11 @@ void MarkPageRangeFree(physaddr_t address, size_t size)
         auto entry = GetPageEntry(i);
 
         //
-        // The page must exist in the memory map and not have already been marked.
+        // The page must exist in the memory map.
         //
-        if (!entry || (entry->Type() != PageDatabaseEntry::Type::Reserved))
+        if (!entry)
         {
-            Panic("The memory map provided by the boot loader is invalid2");
+            Panic("The memory map provided by the boot loader is invalid");
         }
         else if (entry->Type() == PageDatabaseEntry::Type::InUse)
         {
@@ -175,7 +175,7 @@ void MemoryInitialize()
     // Mark the page at address 0 as in-use, so that 0 can be used as an invalid physical address.
     //
     MarkPageRangeInUse(0, PageSize);
-    
+
     for (auto entry = pageDatabase; entry != pageDatabaseEnd; ++entry)
     {
         if (entry->Type() == PageDatabaseEntry::Type::Free)

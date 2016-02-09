@@ -11,8 +11,9 @@ namespace Muon::Kernel {
 
 PageDatabaseEntry::PageDatabaseEntry(enum Type type, Pte *mappingPte)
 {
-    this->type = type;
+    assert((reinterpret_cast<uintptr_t>(mappingPte) & 3) == 0);
     this->mappingPte = mappingPte;
+    this->type = type;
 }
 
 

@@ -31,8 +31,12 @@ struct IdtRegister
 
 IdtRegister IdtRegister =
 {
+    .Base = reinterpret_cast<uint64_t>(Idt),
     .Limit = sizeof(Idt) - 1
 };
+
+
+void SetIdt(struct IdtRegister &reg);
 
 
 uintptr_t InitialStack[0x200] Aligned(PageSize);
@@ -60,6 +64,7 @@ void KernelInitialize()
     new(&Idt[18]) IdtEntry(IdtEntry::Type::Trap, MachineCheckHandler);
     new(&Idt[19]) IdtEntry(IdtEntry::Type::Trap, SimdFloatingPointHandler);
     new(&Idt[20]) IdtEntry(IdtEntry::Type::Trap, VirtualizationHandler);
+    SetIdt(IdtRegister);
 
     std::set_terminate(&TerminateHandler);
 }

@@ -43,6 +43,7 @@ void DebugPrintf(const char *filename, int line, const char *text, ...)
             SerialWrite(message[i]);
         }
 
+        SerialWrite('\r');
         SerialWrite('\n');
     }
 }

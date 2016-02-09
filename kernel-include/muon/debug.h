@@ -16,5 +16,6 @@
 
 namespace Muon::Kernel
 {
+    void Breakpoint();
     void DebugPrintf(const char* filename, int line, const char* message, ...);
 }

@@ -12,6 +12,7 @@
 #include <new>
 #include <internal/kernel.h>
 #include <internal/memory.h>
+#include <muon/debug.h>
 #include <muon/types.h>
 
 namespace Muon::Kernel
@@ -50,33 +51,34 @@ namespace Muon::Kernel
 
     struct TrapFrame
     {
-        uint64_t rax;
-        uint64_t rcx;
-        uint64_t rdx;
-        uint64_t rsi;
-        uint64_t rdi;
-        uint64_t r8;
-        uint64_t r9;
-        uint64_t r10;
-        uint64_t r11;
-        uint64_t unused;
-        uint128_t xmm0;
-        uint128_t xmm1;
-        uint128_t xmm2;
-        uint128_t xmm3;
-        uint128_t xmm4;
-        uint128_t xmm5;
-        uint128_t xmm6;
-        uint128_t xmm7;
-        uint128_t xmm8;
-        uint128_t xmm9;
-        uint128_t xmm10;
-        uint128_t xmm11;
-        uint128_t xmm12;
-        uint128_t xmm13;
-        uint128_t xmm14;
-        uint128_t xmm15;
-        uint64_t rip;
+        uint64_t Rax;
+        uint64_t Rcx;
+        uint64_t Rdx;
+        uint64_t Rsi;
+        uint64_t Rdi;
+        uint64_t R8;
+        uint64_t R9;
+        uint64_t R10;
+        uint64_t R11;
+        uint64_t Unused;
+        uint128_t Xmm0;
+        uint128_t Xmm1;
+        uint128_t Xmm2;
+        uint128_t Xmm3;
+        uint128_t Xmm4;
+        uint128_t Xmm5;
+        uint128_t Xmm6;
+        uint128_t Xmm7;
+        uint128_t Xmm8;
+        uint128_t Xmm9;
+        uint128_t Xmm10;
+        uint128_t Xmm11;
+        uint128_t Xmm12;
+        uint128_t Xmm13;
+        uint128_t Xmm14;
+        uint128_t Xmm15;
+        uint64_t Unused2;
+        uint64_t Rip;
     } Packed(8);
 
 

@@ -64,6 +64,8 @@ void Panic(const char* message)
 {
     DisableInterrupts();
 
+    DbgPrintf("Kernel panic: '%s'", message);
+
     // Clear screen and initialize to a red background.
     for (int i = 0; i < 2000; i++)
     {
