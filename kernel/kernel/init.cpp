@@ -44,26 +44,25 @@ uintptr_t InitialStack[0x200] Aligned(PageSize);
 
 void KernelInitialize()
 {
-    new(&Idt[0]) IdtEntry(IdtEntry::Type::Trap, DivideErrorHandler);
-    new(&Idt[1]) IdtEntry(IdtEntry::Type::Trap, DebugHandler);
-    new(&Idt[2]) IdtEntry(IdtEntry::Type::Trap, NmiHandler);
-    new(&Idt[3]) IdtEntry(IdtEntry::Type::Trap, BreakpointHandler);
-    new(&Idt[4]) IdtEntry(IdtEntry::Type::Trap, OverflowHandler);
-    new(&Idt[5]) IdtEntry(IdtEntry::Type::Trap, BoundRangeExceededHandler);
-    new(&Idt[6]) IdtEntry(IdtEntry::Type::Trap, InvalidOpcodeHandler);
-    new(&Idt[7]) IdtEntry(IdtEntry::Type::Trap, DeviceNotAvailableHandler);
-    new(&Idt[8]) IdtEntry(IdtEntry::Type::Trap, DoubleFaultHandler);
-    new(&Idt[9]) IdtEntry(IdtEntry::Type::Trap, CoprocessorSegmentOverrunHandler);
-    new(&Idt[10]) IdtEntry(IdtEntry::Type::Trap, InvalidTssHandler);
-    new(&Idt[11]) IdtEntry(IdtEntry::Type::Trap, SegmentNotPresentHandler);
-    new(&Idt[12]) IdtEntry(IdtEntry::Type::Trap, StackFaultHandler);
-    new(&Idt[13]) IdtEntry(IdtEntry::Type::Trap, GeneralProtectionHandler);
-    new(&Idt[14]) IdtEntry(IdtEntry::Type::Trap, PageFaultHandler);
-    new(&Idt[16]) IdtEntry(IdtEntry::Type::Trap, X87FpuFloatingPointHandler);
-    new(&Idt[17]) IdtEntry(IdtEntry::Type::Trap, AlignmentCheckHandler);
-    new(&Idt[18]) IdtEntry(IdtEntry::Type::Trap, MachineCheckHandler);
-    new(&Idt[19]) IdtEntry(IdtEntry::Type::Trap, SimdFloatingPointHandler);
-    new(&Idt[20]) IdtEntry(IdtEntry::Type::Trap, VirtualizationHandler);
+    new(&Idt[0]) IdtEntry(IdtEntry::Type::Trap, DivideErrorException);
+    new(&Idt[1]) IdtEntry(IdtEntry::Type::Trap, DebugException);
+    new(&Idt[2]) IdtEntry(IdtEntry::Type::Trap, NmiInterrupt);
+    new(&Idt[3]) IdtEntry(IdtEntry::Type::Trap, BreakpointException);
+    new(&Idt[4]) IdtEntry(IdtEntry::Type::Trap, OverflowException);
+    new(&Idt[5]) IdtEntry(IdtEntry::Type::Trap, BoundRangeExceededException);
+    new(&Idt[6]) IdtEntry(IdtEntry::Type::Trap, InvalidOpcodeException);
+    new(&Idt[7]) IdtEntry(IdtEntry::Type::Trap, DeviceNotAvailableException);
+    new(&Idt[8]) IdtEntry(IdtEntry::Type::Trap, DoubleFaultException);
+    new(&Idt[10]) IdtEntry(IdtEntry::Type::Trap, InvalidTssException);
+    new(&Idt[11]) IdtEntry(IdtEntry::Type::Trap, SegmentNotPresent);
+    new(&Idt[12]) IdtEntry(IdtEntry::Type::Trap, StackFaultException);
+    new(&Idt[13]) IdtEntry(IdtEntry::Type::Trap, GeneralProtectionException);
+    new(&Idt[14]) IdtEntry(IdtEntry::Type::Trap, PageFaultException);
+    new(&Idt[16]) IdtEntry(IdtEntry::Type::Trap, X87FpuFloatingPointError);
+    new(&Idt[17]) IdtEntry(IdtEntry::Type::Trap, AlignmentCheckException);
+    new(&Idt[18]) IdtEntry(IdtEntry::Type::Trap, MachineCheckException);
+    new(&Idt[19]) IdtEntry(IdtEntry::Type::Trap, SimdFloatingPointException);
+    new(&Idt[20]) IdtEntry(IdtEntry::Type::Trap, VirtualizationException);
     SetIdt(IdtRegister);
 
     std::set_terminate(&TerminateHandler);

@@ -1,7 +1,8 @@
 [BITS 64]
 
 %macro start_exception 0
-    sub rsp, 0x158
+    sub rsp, 0x150
+    and rsp, 0xfffffffffffffff0
     mov qword [rsp], rax
     mov qword [rsp+8], rcx
     mov qword [rsp+0x10], rdx
@@ -62,35 +63,30 @@
 %endmacro
 
 
-[global _ZN4Muon6Kernel21AlignmentCheckHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel21AlignmentCheckHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel23AlignmentCheckExceptionEv]
+_ZN4Muon6Kernel23AlignmentCheckExceptionEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel25BoundRangeExceededHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel25BoundRangeExceededHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel27BoundRangeExceededExceptionEv]
+_ZN4Muon6Kernel27BoundRangeExceededExceptionEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel17BreakpointHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel17BreakpointHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel19BreakpointExceptionEv]
+_ZN4Muon6Kernel19BreakpointExceptionEv:
     start_exception
 bph:
     jmp bph
     end_exception
 
-[global _ZN4Muon6Kernel32CoprocessorSegmentOverrunHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel32CoprocessorSegmentOverrunHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel14DebugExceptionEv]
+_ZN4Muon6Kernel14DebugExceptionEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel12DebugHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel12DebugHandlerEPNS0_9TrapFrameE:
-    start_exception
-    end_exception
-
-[global _ZN4Muon6Kernel25DeviceNotAvailableHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel25DeviceNotAvailableHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel27DeviceNotAvailableExceptionEv]
+_ZN4Muon6Kernel27DeviceNotAvailableExceptionEv:
     start_exception
     end_exception
 
@@ -103,13 +99,15 @@ _ZN4Muon6Kernel17DisableInterruptsEv:
     cli
     ret
 
-[global _ZN4Muon6Kernel18DivideErrorHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel18DivideErrorHandlerEPNS0_9TrapFrameE:
+[extern _ZN4Muon6Kernel18DivideErrorHandlerEPNS0_9TrapFrameE]
+[global _ZN4Muon6Kernel20DivideErrorExceptionEv]
+_ZN4Muon6Kernel20DivideErrorExceptionEv:
     start_exception
+    call _ZN4Muon6Kernel18DivideErrorHandlerEPNS0_9TrapFrameE
     end_exception
 
-[global _ZN4Muon6Kernel18DoubleFaultHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel18DoubleFaultHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel20DoubleFaultExceptionEv]
+_ZN4Muon6Kernel20DoubleFaultExceptionEv:
     start_exception
     end_exception
 
@@ -118,43 +116,45 @@ _ZN4Muon6Kernel16EnableInterruptsEv:
     sti
     ret
 
-[global _ZN4Muon6Kernel24GeneralProtectionHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel24GeneralProtectionHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel26GeneralProtectionExceptionEv]
+_ZN4Muon6Kernel26GeneralProtectionExceptionEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel20InvalidOpcodeHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel20InvalidOpcodeHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel22InvalidOpcodeExceptionEv]
+_ZN4Muon6Kernel22InvalidOpcodeExceptionEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel17InvalidTssHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel17InvalidTssHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel19InvalidTssExceptionEv]
+_ZN4Muon6Kernel19InvalidTssExceptionEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel21MachineCheckExceptionEv]
+_ZN4Muon6Kernel21MachineCheckExceptionEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel12NmiInterruptEv]
+_ZN4Muon6Kernel12NmiInterruptEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel15OverflowHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel15OverflowHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel17OverflowExceptionEv]
+_ZN4Muon6Kernel17OverflowExceptionEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel16PageFaultHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel16PageFaultHandlerEPNS0_9TrapFrameE:
+[extern _ZN4Muon6Kernel16PageFaultHandlerEPNS0_9TrapFrameE]
+[global _ZN4Muon6Kernel18PageFaultExceptionEv]
+_ZN4Muon6Kernel18PageFaultExceptionEv:
     start_exception
+    call _ZN4Muon6Kernel16PageFaultHandlerEPNS0_9TrapFrameE
     end_exception
 
-[global _ZN4Muon6Kernel24SegmentNotPresentHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel24SegmentNotPresentHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel17SegmentNotPresentEv]
+_ZN4Muon6Kernel17SegmentNotPresentEv:
     start_exception
     end_exception
 
@@ -164,22 +164,22 @@ _ZN4Muon6Kernel4Boot6SetIdtERNS1_11IdtRegisterE:
     lidt [rax]
     ret
 
-[global _ZN4Muon6Kernel24SimdFloatingPointHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel24SimdFloatingPointHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel26SimdFloatingPointExceptionEv]
+_ZN4Muon6Kernel26SimdFloatingPointExceptionEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel17StackFaultHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel17StackFaultHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel19StackFaultExceptionEv]
+_ZN4Muon6Kernel19StackFaultExceptionEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel21VirtualizationHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel21VirtualizationHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel23VirtualizationExceptionEv]
+_ZN4Muon6Kernel23VirtualizationExceptionEv:
     start_exception
     end_exception
 
-[global _ZN4Muon6Kernel26X87FpuFloatingPointHandlerEPNS0_9TrapFrameE]
-_ZN4Muon6Kernel26X87FpuFloatingPointHandlerEPNS0_9TrapFrameE:
+[global _ZN4Muon6Kernel24X87FpuFloatingPointErrorEv]
+_ZN4Muon6Kernel24X87FpuFloatingPointErrorEv:
     start_exception
     end_exception

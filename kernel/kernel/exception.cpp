@@ -10,9 +10,9 @@
 namespace Muon::Kernel {
 
 
-void DivideByZeroHandler(TrapFrame *frame)
+void DivideErrorHandler(TrapFrame *frame)
 {
-    Panic("Divide by zero");
+    Panic("Divide error", frame);
 }
 
 

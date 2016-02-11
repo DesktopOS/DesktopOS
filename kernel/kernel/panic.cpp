@@ -60,11 +60,20 @@ void PanicWriteCharacter(char c)
 }
 
 
-void Panic(const char* message)
+void Panic(const char* message, TrapFrame *frame)
 {
     DisableInterrupts();
 
     DbgPrintf("Kernel panic: '%s'", message);
+
+    if (frame)
+    {
+        DbgPrintf("Instruction pointer: %p", frame->Rip);
+        DbgPrintf("Error code: %llx", frame->ErrorCode);
+        DbgPrintf("Code segment: %llx", frame->Cs);
+        DbgPrintf("Flags: %llx", frame->Rflags);
+        DbgPrintf("Stack pointer: %p", frame->Rsp);
+    }
 
     // Clear screen and initialize to a red background.
     for (int i = 0; i < 2000; i++)

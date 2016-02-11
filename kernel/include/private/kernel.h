@@ -18,7 +18,7 @@
 namespace Muon::Kernel
 {
     struct TrapFrame;
-    typedef void (*InterruptHandler)(TrapFrame *frame);
+    typedef void (*InterruptHandler)();
 
 
     class IdtEntry
@@ -49,59 +49,42 @@ namespace Muon::Kernel
     } Packed(4);
 
 
-    struct TrapFrame
-    {
-        uint64_t Rax;
-        uint64_t Rcx;
-        uint64_t Rdx;
-        uint64_t Rsi;
-        uint64_t Rdi;
-        uint64_t R8;
-        uint64_t R9;
-        uint64_t R10;
-        uint64_t R11;
-        uint64_t Unused;
-        uint128_t Xmm0;
-        uint128_t Xmm1;
-        uint128_t Xmm2;
-        uint128_t Xmm3;
-        uint128_t Xmm4;
-        uint128_t Xmm5;
-        uint128_t Xmm6;
-        uint128_t Xmm7;
-        uint128_t Xmm8;
-        uint128_t Xmm9;
-        uint128_t Xmm10;
-        uint128_t Xmm11;
-        uint128_t Xmm12;
-        uint128_t Xmm13;
-        uint128_t Xmm14;
-        uint128_t Xmm15;
-        uint64_t Unused2;
-        uint64_t Rip;
-    } Packed(8);
-
-
+    void AlignmentCheckException();
     void AlignmentCheckHandler(TrapFrame *frame);
+    void BoundRangeExceededException();
     void BoundRangeExceededHandler(TrapFrame *frame);
+    void BreakpointException();
     void BreakpointHandler(TrapFrame *frame);
-    void CoprocessorSegmentOverrunHandler(TrapFrame *frame);
+    void DebugException();
     void DebugHandler(TrapFrame *frame);
+    void DeviceNotAvailableException();
     void DeviceNotAvailableHandler(TrapFrame *frame);
-    void DivideErrorHandler(TrapFrame *frame);
+    void DivideErrorException();
+    void DoubleFaultException();
     void DoubleFaultHandler(TrapFrame *frame);
+    void GeneralProtectionException();
     void GeneralProtectionHandler(TrapFrame *frame);
+    void InvalidOpcodeException();
     void InvalidOpcodeHandler(TrapFrame *frame);
+    void InvalidTssException();
     void InvalidTssHandler(TrapFrame *frame);
+    void MachineCheckException();
     void MachineCheckHandler(TrapFrame *frame);
     void NmiHandler(TrapFrame *frame);
+    void NmiInterrupt();
+    void OverflowException();
     void OverflowHandler(TrapFrame *frame);
-    void PageFaultHandler(TrapFrame *frame);
+    void PageFaultException();
+    void SegmentNotPresent();
     void SegmentNotPresentHandler(TrapFrame *frame);
+    void SimdFloatingPointException();
     void SimdFloatingPointHandler(TrapFrame *frame);
+    void StackFaultException();
     void StackFaultHandler(TrapFrame *frame);
     void TerminateHandler();
+    void VirtualizationException();
     void VirtualizationHandler(TrapFrame *frame);
+    void X87FpuFloatingPointError();
     void X87FpuFloatingPointHandler(TrapFrame *frame);
 
 

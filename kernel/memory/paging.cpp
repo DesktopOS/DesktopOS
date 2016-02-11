@@ -76,4 +76,10 @@ void MapPage(void *address, physaddr_t physical, MemoryPermissions permissions)
     temp.PhysicalAddress(physical);
     pte->Update(temp);
 }
+
+
+void PageFaultHandler(TrapFrame *frame)
+{
+    Panic("Page fault", frame);
+}
 }
