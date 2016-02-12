@@ -106,9 +106,11 @@ _ZN4Muon6Kernel20DivideErrorExceptionEv:
     call _ZN4Muon6Kernel18DivideErrorHandlerEPNS0_9TrapFrameE
     end_exception
 
+[extern _ZN4Muon6Kernel18DoubleFaultHandlerEPNS0_9TrapFrameE]
 [global _ZN4Muon6Kernel20DoubleFaultExceptionEv]
 _ZN4Muon6Kernel20DoubleFaultExceptionEv:
     start_exception
+    call _ZN4Muon6Kernel18DoubleFaultHandlerEPNS0_9TrapFrameE
     end_exception
 
 [global _ZN4Muon6Kernel16EnableInterruptsEv]
@@ -126,19 +128,25 @@ _ZN4Muon6Kernel22InvalidOpcodeExceptionEv:
     start_exception
     end_exception
 
+[extern _ZN4Muon6Kernel17InvalidTssHandlerEPNS0_9TrapFrameE]
 [global _ZN4Muon6Kernel19InvalidTssExceptionEv]
 _ZN4Muon6Kernel19InvalidTssExceptionEv:
     start_exception
+    call _ZN4Muon6Kernel17InvalidTssHandlerEPNS0_9TrapFrameE
     end_exception
 
+[extern _ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE]
 [global _ZN4Muon6Kernel21MachineCheckExceptionEv]
 _ZN4Muon6Kernel21MachineCheckExceptionEv:
     start_exception
+    call _ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE
     end_exception
 
+[extern _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE]
 [global _ZN4Muon6Kernel12NmiInterruptEv]
 _ZN4Muon6Kernel12NmiInterruptEv:
     start_exception
+    call _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE
     end_exception
 
 [global _ZN4Muon6Kernel17OverflowExceptionEv]
@@ -153,9 +161,11 @@ _ZN4Muon6Kernel18PageFaultExceptionEv:
     call _ZN4Muon6Kernel16PageFaultHandlerEPNS0_9TrapFrameE
     end_exception
 
+[extern _ZN4Muon6Kernel24SegmentNotPresentHandlerEPNS0_9TrapFrameE]
 [global _ZN4Muon6Kernel17SegmentNotPresentEv]
 _ZN4Muon6Kernel17SegmentNotPresentEv:
     start_exception
+    call _ZN4Muon6Kernel24SegmentNotPresentHandlerEPNS0_9TrapFrameE
     end_exception
 
 [global _ZN4Muon6Kernel4Boot6SetIdtERNS1_11IdtRegisterE]
@@ -169,9 +179,11 @@ _ZN4Muon6Kernel26SimdFloatingPointExceptionEv:
     start_exception
     end_exception
 
+[extern _ZN4Muon6Kernel17StackFaultHandlerEPNS0_9TrapFrameE]
 [global _ZN4Muon6Kernel19StackFaultExceptionEv]
 _ZN4Muon6Kernel19StackFaultExceptionEv:
     start_exception
+    call _ZN4Muon6Kernel17StackFaultHandlerEPNS0_9TrapFrameE
     end_exception
 
 [global _ZN4Muon6Kernel23VirtualizationExceptionEv]

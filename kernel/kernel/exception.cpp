@@ -12,7 +12,43 @@ namespace Muon::Kernel {
 
 void DivideErrorHandler(TrapFrame *frame)
 {
-    Panic("Divide error", frame);
+    Panic("Divide error exception", frame);
+}
+
+
+void DoubleFaultHandler(TrapFrame *frame)
+{
+    Panic("Double fault exception", frame);
+}
+
+
+void InvalidTssHandler(TrapFrame *frame)
+{
+    Panic("Invalid TSS exception", frame);
+}
+
+
+void MachineCheckHandler(TrapFrame *frame)
+{
+    Panic("Machine check exception");
+}
+
+
+void NmiHandler(TrapFrame *frame)
+{
+    Panic("Non-maskable interrupt");
+}
+
+
+void SegmentNotPresentHandler(TrapFrame *frame)
+{
+    Panic("Segment not present");
+}
+
+
+void StackFaultHandler(TrapFrame *frame)
+{
+    Panic("Stack fault exception");
 }
 
 
