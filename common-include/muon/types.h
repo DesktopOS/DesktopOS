@@ -10,12 +10,13 @@
 #include <cstdint>
 #include <exception>
 
-#define Aligned(x)      __attribute__((aligned(x)))
-#define NoReturn        __attribute__((noreturn))
-#define Packed(x)       __attribute__((packed, aligned(x)))
-#define Section(x, y)   __attribute__((section(x), aligned(y)))
-#define Used            __attribute__((used))
-#define Weak            __attribute__((weak))
+#define Aligned(x)          __attribute__((aligned(x)))
+#define NoReturn            __attribute__((noreturn))
+#define Packed(x)           __attribute__((packed, aligned(x)))
+#define Section(x, y)       __attribute__((section(x), aligned(y)))
+#define Used                __attribute__((used))
+#define Weak                __attribute__((weak))
+#define WeakAlias(old, new) extern __typeof(old) new __attribute__((weak, alias(#old)))
 
 namespace Muon
 {

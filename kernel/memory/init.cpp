@@ -56,6 +56,8 @@ void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange)
         //
         new(entry) PageDatabaseEntry(type, nullptr);
     }
+
+    DbgPrintf("Page database %p-%p", pageDatabase, pageDatabaseEnd);
 }
 
 
@@ -64,11 +66,13 @@ static void MapPageRange(void *address,
                          size_t size,
                          MemoryPermissions permissions)
 {
-    for (void *addr = address;
-         addr < AddPtr(address, size);
-         addr = AddPtr(addr, PageSize), physical += PageSize)
+    auto pages = PagesInSpan(address, size);
+    address = PageAlign(address);
+    physical = PageAlign(physical);
+
+    for (size_t i = 0; i < pages; ++i)
     {
-        MapPage(addr, physical, permissions);
+        MapPage(AddPtr(address, i * PageSize), physical + i * PageSize, permissions);
     }
 }
 
@@ -229,6 +233,14 @@ void MemoryInitialize()
 
         phdr = AddPtr(phdr, ehdr->e_phentsize);
     }
+
+    //
+    // Map the page database.
+    //
+    MapPageRange(pageDatabase,
+                 VirtualAddressToPhysical(pageDatabase),
+                 reinterpret_cast<uintptr_t>(pageDatabaseEnd) - reinterpret_cast<uintptr_t>(pageDatabase),
+                 MemoryPermissions::ReadWrite);
 
     //
     // Map the framebuffer.

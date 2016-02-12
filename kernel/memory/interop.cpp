@@ -1,0 +1,52 @@
+/**********************************************************
+*   Muon Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Memory management interoperability and stubs
+*   Muon Kernel Core Component
+**********************************************************/
+#include <private/memory.h>
+
+extern "C" void MallocAbort()
+{
+    Muon::Kernel::Panic("Kernel heap is corrupt");
+}
+
+
+extern "C" void *__mmap(void *addr, size_t len, int prot, int flags, int fildes, off_t off)
+{
+    if (addr ||
+        !len || (len % 0x1000) ||
+        (prot == PROT_NONE) || (prot & ~(PROT_READ | PROT_WRITE)) ||
+        (flags & ~(MAP_PRIVATE | MAP_ANONYMOUS)) ||
+        (fildes != -1) ||
+        off)
+    {
+        assert(false);
+        return MAP_FAILED;
+    }
+
+    Muon::MemoryPermissions permissions = Muon::MemoryPermissions::Read;
+    if (prot & PROT_WRITE)
+    {
+        permissions = Muon::MemoryPermissions::ReadWrite;
+    }
+
+    try
+    {
+        return Muon::Kernel::AllocateAndMapPool(len, permissions);
+    }
+    catch (Muon::OutOfMemoryException &e)
+    {
+        return MAP_FAILED;
+    }
+}
+WeakAlias(__mmap, mmap);
+
+
+extern "C" int __munmap(void *addr, size_t len)
+{
+    Muon::Kernel::FreePool(addr, len);
+    return 0;
+}
+WeakAlias(__munmap, munmap);

@@ -7,9 +7,11 @@
 **********************************************************/
 #pragma once
 #include <algorithm>
+#include <bitset>
 #include <cstdint>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
+#include <sys/mman.h>
 #include <internal/boot.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
@@ -102,7 +104,9 @@ namespace Muon::Kernel
     } Packed(8);
 
 
+    void *AllocateAndMapPool(size_t size, MemoryPermissions permissions);
     physaddr_t AllocatePage(bool zeroed);
+    void FreePool(void *address, size_t size);
     void FreePage(physaddr_t address);
     void InvalidateTlb(void *address = nullptr, void *process = nullptr);
     PageDatabaseEntry *GetPageEntry(physaddr_t address);
@@ -113,7 +117,7 @@ namespace Muon::Kernel
 
     template <class T> T PageAlign(T address)
     {
-        return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(address) & ~(PageSize - 1));
+        return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(address) & ~static_cast<uintptr_t>(PageSize - 1));
     }
 
 

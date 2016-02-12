@@ -10,6 +10,7 @@
 #include <cstring>
 #include <exception>
 #include <new>
+#include <time.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <muon/debug.h>
