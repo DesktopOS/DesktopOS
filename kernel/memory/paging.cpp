@@ -14,6 +14,20 @@ Pte Hyperspace2[512] Aligned(PageSize);
 Pte Hyperspace3[512] Aligned(PageSize);
 
 
+void FreePte(void *address, bool freePage)
+{
+    auto pte = GetPte(address, 1);
+    Pte temp(Pte::Type::Invalid);
+
+    if (freePage && pte->Present())
+    {
+        FreePage(pte->PhysicalAddress());
+    }
+
+    pte->Update(temp);
+}
+
+
 Pte *GetPte(void *address, int level)
 {
     const uintptr_t addr = reinterpret_cast<uintptr_t>(address);
@@ -47,7 +61,27 @@ Pte *GetPte(void *address, int level)
 }
 
 
-void MapPage(void *address, physaddr_t physical, MemoryPermissions permissions)
+void MapPage(void *address, physaddr_t physical, MemoryPermissions permissions, MemoryCache cache)
+{
+    ReservePte(address);
+
+    auto pte = GetPte(address, 1);
+    Pte temp(Pte::Type::Physical);
+    temp.Cache(cache);
+    temp.Global(true);
+    temp.Permissions(permissions);
+    temp.PhysicalAddress(physical);
+    pte->Update(temp);
+}
+
+
+void PageFaultHandler(TrapFrame *frame)
+{
+    Panic("Page fault", frame);
+}
+
+
+void ReservePte(void *address)
 {
     for (int i = 4; i >= 2; --i)
     {
@@ -69,17 +103,5 @@ void MapPage(void *address, physaddr_t physical, MemoryPermissions permissions)
     {
         throw AlreadyExistsException();
     }
-
-    Pte temp(Pte::Type::Physical);
-    temp.Global(true);
-    temp.Permissions(permissions);
-    temp.PhysicalAddress(physical);
-    pte->Update(temp);
-}
-
-
-void PageFaultHandler(TrapFrame *frame)
-{
-    Panic("Page fault", frame);
 }
 }

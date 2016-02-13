@@ -34,7 +34,7 @@ extern "C" void *__mmap(void *addr, size_t len, int prot, int flags, int fildes,
 
     try
     {
-        return Muon::Kernel::AllocateAndMapPool(len, permissions);
+        return Muon::Kernel::AllocatePool(len, permissions);
     }
     catch (Muon::OutOfMemoryException &e)
     {

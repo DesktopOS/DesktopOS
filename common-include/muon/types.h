@@ -60,6 +60,15 @@ namespace Muon
         OpenOrCreate
     };
 
+    enum class MemoryCache
+    {
+        StrongUncacheable,
+        Uncacheable,
+        WriteCombining,
+        WriteThrough,
+        WriteBack
+    };
+
     enum class MemoryPermissions
     {
         NoAccess,
@@ -98,6 +107,11 @@ namespace Muon
         Unexpected,
         UnresolvedSymbol
     };
+
+    inline void WriteMsr(uint32_t msr_id, uint64_t msr_value)
+    {
+        asm volatile("wrmsr" : : "c" (msr_id), "A" (msr_value));
+    }
 
     class AccessViolationException : public std::exception
     {

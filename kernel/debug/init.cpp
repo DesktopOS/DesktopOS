@@ -11,7 +11,7 @@ namespace Muon::Kernel::Boot {
 
 #ifdef DBG
 
-void DebugInitialize()
+void InitializeDebugging()
 {
     WritePort8(0x3f8 + 1, 0x00);    // Disable all interrupts.
     WritePort8(0x3f8 + 3, 0x80);    // Enable DLAB (set baud rate divisor).
@@ -24,7 +24,7 @@ void DebugInitialize()
 
 #else // DBG
 
-void DebugInitialize()
+void InitializeDebugging()
 {
 }
 

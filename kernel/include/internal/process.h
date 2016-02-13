@@ -7,7 +7,7 @@
 **********************************************************/
 #pragma once
 
-namespace Muon
+namespace Muon::Kernel
 {
     struct ElfInfo;
     struct ElfSymbol;

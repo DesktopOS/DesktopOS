@@ -7,6 +7,7 @@
 **********************************************************/
 #pragma once
 #include <cstdint>
+#include <muon/types.h>
 
 namespace Muon::Kernel
 {
@@ -14,5 +15,12 @@ namespace Muon::Kernel
 
     constexpr unsigned PageSize = 0x1000;
 
+    void *AllocatePool(size_t size, MemoryPermissions permissions);
     void *GetBaseKernelAddress();
+    void *MapIoSpace(physaddr_t address,
+                     size_t size,
+                     MemoryPermissions permissions,
+                     MemoryCache cache = MemoryCache::WriteBack);
+
+    void *ReserveMapping(size_t size);
 }

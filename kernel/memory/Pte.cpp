@@ -30,6 +30,33 @@ Pte::Pte(enum Type type)
 }
 
 
+void Pte::Cache(MemoryCache cache)
+{
+    switch (cache)
+    {
+    case MemoryCache::WriteBack:
+        break;
+
+    case MemoryCache::WriteThrough:
+        writeThrough = 1;
+        break;
+
+    case MemoryCache::Uncacheable:
+        cacheDisable = 1;
+        break;
+
+    case MemoryCache::StrongUncacheable:
+        writeThrough = 1;
+        cacheDisable = 1;
+        break;
+
+    case MemoryCache::WriteCombining:
+        pat = 1;
+        break;
+    }
+}
+
+
 void Pte::Global(bool global)
 {
     this->global = global;
@@ -69,6 +96,6 @@ bool Pte::Present()
 
 void Pte::Update(Pte pte)
 {
-    asInt = pte.asInt;
+    static_cast<volatile Pte *>(this)->asInt = pte.asInt;
 }
 }

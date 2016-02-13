@@ -12,6 +12,13 @@
 
 namespace Muon::Kernel
 {
+    struct ProcessorControlBlock
+    {
+        unsigned Number;
+        void *CurrentThread;
+    };
+
+
     struct TrapFrame
     {
         uint64_t Rax;
@@ -59,9 +66,12 @@ namespace Muon::Kernel
         bool enabled;
     };
 
+
     bool DisableInterrupts();
     void EnableInterrupts();
+    ProcessorControlBlock *GetCurrentPcb();
     void Panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
+
 
     extern uintptr_t InitialStack[0x400];
 }

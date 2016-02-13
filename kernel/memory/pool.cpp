@@ -15,11 +15,85 @@ static constexpr uintptr_t poolBase = 0xfffffe8000000000;
 static size_t searchOffset;
 
 
-void *AllocateAndMapPool(size_t size, MemoryPermissions permissions)
+void *AllocatePool(size_t size, MemoryPermissions permissions)
 {
-    assert((size % PageSize) == 0);
     assert((permissions == MemoryPermissions::Read) ||
            (permissions == MemoryPermissions::ReadWrite));
+
+    DisabledInterruptsRegion dir;
+
+    void *start = ReserveMapping(size);
+    uintptr_t offset = (reinterpret_cast<uintptr_t>(start) - poolBase) / PageSize;
+    size_t pages = size / PageSize;
+
+    try
+    {
+        for (size_t i = 0; i < pages; ++i)
+        {
+            MapPage(AddPtr(start, i * PageSize), AllocatePage(false), permissions);
+            pageBitmap[offset + i] = true;
+        }
+    }
+    catch (OutOfMemoryException &e)
+    {
+        for (size_t i = 0; i < pages; ++i)
+        {
+            if (pageBitmap[offset + i])
+            {
+                FreePte(AddPtr(start, i * PageSize), true);
+                pageBitmap[offset + i] = false;
+            }
+            else
+            {
+                DbgPrintf("Out of physical memory (%zu pages requested)", pages);
+                return nullptr;
+            }
+        }
+    }
+
+    DbgPrintf("Allocated %zu pages at address %p", pages, start);
+    return start;
+}
+
+
+void FreePool(void *address, size_t size)
+{
+    assert((size % PageSize) == 0);
+    assert(reinterpret_cast<uintptr_t>(address) >= poolBase);
+
+    DisabledInterruptsRegion dir;
+
+    uintptr_t offset = (reinterpret_cast<uintptr_t>(address) - poolBase) / PageSize;
+    size_t pages = size / PageSize;
+    for (size_t i = 0; i < pages; ++i)
+    {
+        assert(pageBitmap[offset + i]);
+        FreePte(AddPtr(address, i * PageSize), true);
+        pageBitmap[offset + i] = false;
+    }
+}
+
+
+void *MapIoSpace(physaddr_t physical, size_t size, MemoryPermissions permissions, MemoryCache cache)
+{
+    assert((physical % PageSize) == 0);
+    assert((size % PageSize) == 0);
+
+    DisabledInterruptsRegion dir;
+
+    void *address = ReserveMapping(size);
+    for (size_t i = 0; i < size; ++i)
+    {
+        MapPage(AddPtr(address, i * PageSize), physical + i * PageSize, permissions, cache);
+    }
+
+    return address;
+}
+
+
+void *ReserveMapping(size_t size)
+{
+    assert((size % PageSize) == 0);
 
     DisabledInterruptsRegion dir;
 
@@ -66,7 +140,7 @@ void *AllocateAndMapPool(size_t size, MemoryPermissions permissions)
     {
         for (size_t i = 0; i < pages; ++i)
         {
-            MapPage(reinterpret_cast<void *>(start + (i * PageSize)), AllocatePage(false), permissions);
+            ReservePte(reinterpret_cast<void *>(start + (i * PageSize)));
             pageBitmap[offset + i] = true;
         }
     }
@@ -76,36 +150,20 @@ void *AllocateAndMapPool(size_t size, MemoryPermissions permissions)
         {
             if (pageBitmap[offset + i])
             {
-                //FreePage
+                FreePte(reinterpret_cast<void *>(start + i * PageSize), false);
                 pageBitmap[offset + i] = false;
             }
             else
             {
-                DbgPrintf("Out of physical memory (%zu pages requested)", pages);
-                return nullptr;
+                break;
             }
         }
+
+        DbgPrintf("Cannot reserve page mapping (%zu pages requested)", pages);
+        throw;
     }
 
-    DbgPrintf("Allocated %zu pages at address %p", pages, start);
+    DbgPrintf("Reserved %zu pages at address %p", pages, start);
     return reinterpret_cast<void *>(start);
-}
-
-
-void FreePool(void *address, size_t size)
-{
-    assert((size % PageSize) == 0);
-    assert(reinterpret_cast<uintptr_t>(address) >= poolBase);
-
-    DisabledInterruptsRegion dir;
-
-    uintptr_t offset = (reinterpret_cast<uintptr_t>(address) - poolBase) / PageSize;
-    size_t pages = size / PageSize;
-    for (size_t i = 0; i < pages; ++i)
-    {
-        assert(pageBitmap[offset + i]);
-        //FreePage
-        pageBitmap[offset + i] = false;
-    }
 }
 }

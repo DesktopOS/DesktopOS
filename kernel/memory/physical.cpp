@@ -63,7 +63,14 @@ void FreePage(physaddr_t address)
 {
     DisabledInterruptsRegion dir;
 
-    freePageList.push_front(*GetPageEntry(address));
+    auto entry = GetPageEntry(address);
+    if (!entry)
+    {
+        throw AccessViolationException();
+    }
+
+    entry->Type(PageDatabaseEntry::Type::Free);
+    freePageList.push_front(*entry);
 }
 
 

@@ -227,8 +227,8 @@ static void ParseMultibootMmap(multiboot_tag_mmap *mmap)
 
 void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
 {
-    KernelInitialize();
-    DebugInitialize();
+    InitializeExceptionHandling();
+    InitializeDebugging();
     DbgPrintf("magic=%x, multiboot=%p", magic, multiboot);
 
     if (magic != 0x36d76289)
@@ -238,7 +238,8 @@ void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
 
     ParseMultibootInfo(multiboot);
     MarkKernelPages();
-    MemoryInitialize();
+    InitializeMemory();
+    InitializeBootProcessor();
 
     Panic("DONE");
 }

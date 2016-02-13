@@ -20,7 +20,7 @@ IdtEntry::IdtEntry(enum Type type, InterruptHandler handler, int ist)
 {
     if (type == IdtEntry::Type::Interrupt)
     {
-        this->type == 0xe;
+        this->type = 0xe;
     }
     else
     {

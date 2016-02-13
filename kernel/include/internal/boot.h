@@ -15,12 +15,13 @@ extern void *__kernel_mapping_start Weak;
 
 namespace Muon::Kernel::Boot
 {
-    void DebugInitialize();
+    void InitializeBootProcessor();
+    void InitializeDebugging();
+    void InitializeExceptionHandling();
+    void InitializeMemory();
     void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange);
-    void KernelInitialize();
     void MarkPageRangeFree(physaddr_t address, size_t size);
     void MarkPageRangeInUse(physaddr_t address, size_t size);
-    void MemoryInitialize();
     void *PhysicalAddressToVirtual(physaddr_t address);
 
     template <class T> physaddr_t VirtualAddressToPhysical(T address)

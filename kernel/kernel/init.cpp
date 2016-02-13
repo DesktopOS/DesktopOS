@@ -40,9 +40,34 @@ void SetIdt(struct IdtRegister &reg);
 
 
 uintptr_t InitialStack[0x200] Aligned(PageSize);
+static unsigned numProcessors;
 
 
-void KernelInitialize()
+static void InitializePcb()
+{
+    constexpr uint32_t IA32_GS_BASE = 0xc0000101;
+    constexpr uint32_t IA32_KERNEL_GS_BASE = 0xc0000102;
+
+    auto *pcb = new ProcessorControlBlock;
+    WriteMsr(IA32_GS_BASE, reinterpret_cast<uint64_t>(pcb));
+    WriteMsr(IA32_KERNEL_GS_BASE, reinterpret_cast<uint64_t>(pcb));
+
+    pcb->Number = numProcessors++;
+}
+
+
+void InitializeBootProcessor()
+{
+    InitializePcb();
+
+    constexpr uint32_t IA32_PAT = 0xc0000277;
+    WriteMsr(IA32_PAT, 0x0007040100070406);
+
+    MapIoSpace(0xfee00000, PageSize, MemoryPermissions::ReadWrite, MemoryCache::StrongUncacheable);
+}
+
+
+void InitializeExceptionHandling()
 {
     new(&Idt[0]) IdtEntry(IdtEntry::Type::Trap, DivideErrorException);
     new(&Idt[1]) IdtEntry(IdtEntry::Type::Trap, DebugException);

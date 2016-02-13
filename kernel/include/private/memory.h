@@ -71,6 +71,7 @@ namespace Muon::Kernel
 
         Pte();
         explicit Pte(enum Type type);
+        void Cache(MemoryCache cache);
         void Global(bool global);
         void Permissions(MemoryPermissions permissions);
         physaddr_t PhysicalAddress();
@@ -104,14 +105,20 @@ namespace Muon::Kernel
     } Packed(8);
 
 
-    void *AllocateAndMapPool(size_t size, MemoryPermissions permissions);
     physaddr_t AllocatePage(bool zeroed);
+    void FreePage(physaddr_t address);
+    void FreePte(void *address, bool freePage);
     void FreePool(void *address, size_t size);
     void FreePage(physaddr_t address);
     void InvalidateTlb(void *address = nullptr, void *process = nullptr);
     PageDatabaseEntry *GetPageEntry(physaddr_t address);
     Pte *GetPte(void *address, int level);
-    void MapPage(void *address, physaddr_t physical, MemoryPermissions permissions);
+    void MapPage(void *address,
+                 physaddr_t physical,
+                 MemoryPermissions permissions,
+                 MemoryCache cache = MemoryCache::WriteBack);
+
+    void ReservePte(void *address);
     void SwitchPageTables(physaddr_t address);
 
 

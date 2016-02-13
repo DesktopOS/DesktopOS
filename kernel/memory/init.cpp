@@ -105,75 +105,7 @@ static void AllocateTopLevelPageTable()
 }
 
 
-void MarkPageRangeFree(physaddr_t address, size_t size)
-{
-    //
-    // Do not mark partial pages as available, in case part of the page is reserved for some other
-    // use.
-    //
-    if (size < PageSize)
-    {
-        return;
-    }
-
-    auto start = AlignUp(address, PageSize);
-    auto end = AlignDown(address + size, PageSize);
-
-    DbgPrintf("Marking %llx-%llx free", start, end);
-
-    for (auto i = start; i < end; i += PageSize)
-    {
-        auto entry = GetPageEntry(i);
-
-        //
-        // The page must exist in the memory map.
-        //
-        if (!entry)
-        {
-            Panic("The memory map provided by the boot loader is invalid");
-        }
-        else if (entry->Type() == PageDatabaseEntry::Type::InUse)
-        {
-            //
-            // The page may have already been marked as in-use.
-            //
-            continue;
-        }
-
-        entry->Type(PageDatabaseEntry::Type::Free);
-    }
-}
-
-
-void MarkPageRangeInUse(physaddr_t address, size_t size)
-{
-    //
-    // Ensure that the entirety of the pages involved are marked, even if the specified range
-    // contains partial pages.
-    //
-    auto pages = PagesInSpan(address, size);
-    address = PageAlign(address);
-
-    DbgPrintf("Marking %llx-%llx in-use", address, address + pages * PageSize);
-
-    for (auto i = address; i < address + pages * PageSize; i += PageSize)
-    {
-        auto entry = GetPageEntry(i);
-
-        //
-        // The page must exist in the memory map and not have already been marked in-use.
-        //
-        if (!entry || (entry->Type() != PageDatabaseEntry::Type::Free))
-        {
-            Panic("The memory map provided by the boot loader is invalid");
-        }
-
-        entry->Type(PageDatabaseEntry::Type::InUse);
-    }
-}
-
-
-void MemoryInitialize()
+void InitializeMemory()
 {
     //
     // Mark the page at address 0 as in-use, so that 0 can be used as an invalid physical address.
@@ -251,6 +183,74 @@ void MemoryInitialize()
     // Start using the newly-constructed page tables.
     //
     SwitchPageTables(Initial4[256].PhysicalAddress());
+}
+
+
+void MarkPageRangeFree(physaddr_t address, size_t size)
+{
+    //
+    // Do not mark partial pages as available, in case part of the page is reserved for some other
+    // use.
+    //
+    if (size < PageSize)
+    {
+        return;
+    }
+
+    auto start = AlignUp(address, PageSize);
+    auto end = AlignDown(address + size, PageSize);
+
+    DbgPrintf("Marking %llx-%llx free", start, end);
+
+    for (auto i = start; i < end; i += PageSize)
+    {
+        auto entry = GetPageEntry(i);
+
+        //
+        // The page must exist in the memory map.
+        //
+        if (!entry)
+        {
+            Panic("The memory map provided by the boot loader is invalid");
+        }
+        else if (entry->Type() == PageDatabaseEntry::Type::InUse)
+        {
+            //
+            // The page may have already been marked as in-use.
+            //
+            continue;
+        }
+
+        entry->Type(PageDatabaseEntry::Type::Free);
+    }
+}
+
+
+void MarkPageRangeInUse(physaddr_t address, size_t size)
+{
+    //
+    // Ensure that the entirety of the pages involved are marked, even if the specified range
+    // contains partial pages.
+    //
+    auto pages = PagesInSpan(address, size);
+    address = PageAlign(address);
+
+    DbgPrintf("Marking %llx-%llx in-use", address, address + pages * PageSize);
+
+    for (auto i = address; i < address + pages * PageSize; i += PageSize)
+    {
+        auto entry = GetPageEntry(i);
+
+        //
+        // The page must exist in the memory map and not have already been marked in-use.
+        //
+        if (!entry || (entry->Type() != PageDatabaseEntry::Type::Free))
+        {
+            Panic("The memory map provided by the boot loader is invalid");
+        }
+
+        entry->Type(PageDatabaseEntry::Type::InUse);
+    }
 }
 
 
