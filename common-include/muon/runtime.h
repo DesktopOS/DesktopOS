@@ -19,6 +19,12 @@ namespace Muon
     typedef Elf64_Shdr ElfShdr;
     typedef Elf64_Sym ElfSym;
 
+    template <typename T, size_t N>
+    constexpr size_t countof(T(&)[N])
+    {
+        return N;
+    }
+
     template <class T> T AddPtr(T ptr, size_t offset)
     {
         return reinterpret_cast<T>(reinterpret_cast<size_t>(ptr) + offset);

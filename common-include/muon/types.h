@@ -26,12 +26,6 @@ namespace Muon
         uint64_t High;
     };
 
-    template <typename T, size_t N>
-    constexpr size_t countof(T(&)[N])
-    {
-        return N;
-    }
-
     template<typename T>
     struct enable_bitmask_operators
     {
@@ -107,11 +101,6 @@ namespace Muon
         Unexpected,
         UnresolvedSymbol
     };
-
-    inline void WriteMsr(uint32_t msr_id, uint64_t msr_value)
-    {
-        asm volatile("wrmsr" : : "c" (msr_id), "A" (msr_value));
-    }
 
     class AccessViolationException : public std::exception
     {

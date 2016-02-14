@@ -179,6 +179,10 @@ _ZN4Muon6Kernel26SimdFloatingPointExceptionEv:
     start_exception
     end_exception
 
+[global _ZN4Muon6Kernel17SpuriousInterruptEv]
+_ZN4Muon6Kernel17SpuriousInterruptEv:
+    iretq
+
 [extern _ZN4Muon6Kernel17StackFaultHandlerEPNS0_9TrapFrameE]
 [global _ZN4Muon6Kernel19StackFaultExceptionEv]
 _ZN4Muon6Kernel19StackFaultExceptionEv:

@@ -1,0 +1,37 @@
+/**********************************************************
+*   Muon Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Processor support
+*   Muon Kernel Core Component
+**********************************************************/
+#include <private/kernel.h>
+
+namespace Muon::Kernel {
+
+
+uint64_t ReadMsr(uint32_t reg)
+{
+    union
+    {
+        struct
+        {
+            uint32_t lo;
+            uint32_t hi;
+        };
+
+        uint64_t value;
+    } u;
+
+    asm volatile("rdmsr" : "=d"(u.hi), "=a"(u.lo) : "c"(reg));
+    return u.value;
+}
+
+
+void WriteMsr(uint32_t reg, uint64_t value)
+{
+    uint32_t hi = value >> 32;
+    uint32_t lo = value & 0xffffffff;
+    asm volatile("wrmsr" :: "c"(reg), "d"(hi), "a"(lo));
+}
+}
