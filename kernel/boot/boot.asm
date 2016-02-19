@@ -118,43 +118,9 @@ start32:
     jmp dword 8:(start64 - OFFSET)
 
 [bits 64]
+[extern starthigh]
 start64:
     mov rdx, (starthigh - OFFSET)
     mov rax, OFFSET
     or rax, rdx
     jmp rax
-
-[extern _init]
-[extern _ZN4Muon6Kernel4Boot12InitialStackE]
-[extern _ZN4Muon6Kernel4Boot7StartupEjP13multiboot_tag]
-starthigh:
-    ;; Save multiboot magic number
-    mov r12d, ebp
-
-    ;; Initialize stack
-    mov rsp, _ZN4Muon6Kernel4Boot12InitialStackE
-    add rsp, 0xff0
-    mov rbp, rsp
-
-    ;; Reload GDT at high address
-    mov rax, _ZN4Muon6Kernel4Boot11GdtRegisterE
-    mov qword [rax+2], _ZN4Muon6Kernel6GdtBspE
-    lgdt [rax]
-
-    ;; Load the TSS
-    mov ax, 16
-    ltr ax
-
-    ;; SS must be initialized to a null descriptor
-    xor ax, ax
-    mov ss, ax
-
-    ;; Initialize exception handling and call global constructors.
-    call _init
-
-    ;; Call C++ startup function.
-    mov edi, r12d
-    mov esi, ebx
-    mov rax, 0xffffffff80000000
-    or rsi, rax
-    call _ZN4Muon6Kernel4Boot7StartupEjP13multiboot_tag

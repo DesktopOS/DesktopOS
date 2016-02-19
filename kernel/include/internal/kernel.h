@@ -19,6 +19,27 @@ namespace Muon::Kernel
     };
 
 
+    enum class Irql : uint64_t
+    {
+        Normal = 0,
+        Dispatch = 2,
+        Timer = 0xd,
+        Ipi = 0xe,
+        High = 0xf
+    };
+
+
+    class RaisedIrql : private boost::noncopyable
+    {
+    public:
+        RaisedIrql(Irql irql);
+        ~RaisedIrql();
+
+    private:
+        Irql previous;
+    };
+
+
     struct TrapFrame
     {
         uint64_t Rax;

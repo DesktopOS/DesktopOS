@@ -61,6 +61,23 @@ Pte *GetPte(void *address, int level)
 }
 
 
+void InvalidateTlb(void *address, void *process)
+{
+    if (process)
+    {
+        asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax");
+    }
+    else if (address)
+    {
+        asm volatile("invlpg (%0)" :: "r"(address));
+    }
+    else
+    {
+        asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov %%rax, %%cr4" ::: "rax");
+    }
+}
+
+
 void MapPage(void *address, physaddr_t physical, MemoryPermissions permissions, MemoryCache cache)
 {
     ReservePte(address);
@@ -103,5 +120,11 @@ void ReservePte(void *address)
     {
         throw AlreadyExistsException();
     }
+}
+
+
+void SwitchPageTables(physaddr_t address)
+{
+    asm volatile("mov %0, %%rax; mov %%rax, %%cr3" :: "r"(address) : "rax");
 }
 }

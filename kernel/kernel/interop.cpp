@@ -7,7 +7,32 @@
 **********************************************************/
 #include <private/kernel.h>
 
+extern void *__executable_start Weak;
+
+namespace Muon::Kernel {
+
 extern "C" int __cxa_atexit(void (*func)(void *), void *arg, void *dso)
 {
     return 0;
+}
+
+
+extern "C" int dladdr(const void *addr, Dl_info *info)
+{
+    memset(info, 0, sizeof(*info));
+    return 0;
+}
+
+
+extern "C" int dl_iterate_phdr(int (*callback) (struct dl_phdr_info *info, size_t size, void *data),
+                               void *data)
+{
+    struct dl_phdr_info info = {};
+    info.dlpi_name = "Muon Kernel";
+    const ElfEhdr *ehdr = reinterpret_cast<ElfEhdr *>(&__executable_start);
+    info.dlpi_phdr = reinterpret_cast<const Elf64_Phdr *>(AddPtr(&__executable_start, ehdr->e_phoff));
+    info.dlpi_phnum = ehdr->e_phnum;
+
+    return callback(&info, sizeof(info), data);
+}
 }

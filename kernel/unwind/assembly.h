@@ -15,6 +15,8 @@
 
 #ifndef UNWIND_ASSEMBLY_H
 #define UNWIND_ASSEMBLY_H
+#undef __USER_LABEL_PREFIX__
+#define __USER_LABEL_PREFIX__
 
 #if defined(__POWERPC__) || defined(__powerpc__) || defined(__ppc__)
 #define SEPARATOR @
@@ -62,6 +64,10 @@
   SYMBOL_NAME(name):
 
 #if defined(__arm__)
+#if !defined(__ARM_ARCH)
+#define __ARM_ARCH 4
+#endif
+
 #if defined(__ARM_ARCH_4T__) || __ARM_ARCH >= 5
 #define ARM_HAS_BX
 #endif

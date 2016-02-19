@@ -17,7 +17,7 @@
 #include <stdlib.h>
 
 #include <libunwind.h>
-#include "compact_unwind_encoding.h"
+#include <mach-o/compact_unwind_encoding.h>
 
 #include "AddressSpace.hpp"
 #include "Registers.hpp"
@@ -688,6 +688,6 @@ int CompactUnwinder_arm64<A>::stepWithCompactEncodingFrame(
 }
 
 
-}; // namespace libunwind
+} // namespace libunwind
 
 #endif // __COMPACT_UNWINDER_HPP__

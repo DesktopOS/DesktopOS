@@ -39,7 +39,7 @@ IdtRegister IdtRegister =
 void SetIdt(struct IdtRegister &reg);
 
 
-uintptr_t InitialStack[0x200] Aligned(PageSize);
+uintptr_t InitialStack[0x400] Aligned(PageSize);
 static unsigned numProcessors;
 
 
@@ -100,23 +100,23 @@ void InitializeBootProcessor()
 
 void InitializeExceptionHandling()
 {
-    new(&Idt[0]) IdtEntry(IdtEntry::Type::Trap, DivideErrorException);
+    new(&Idt[0]) IdtEntry(IdtEntry::Type::Trap, Exception00);
     new(&Idt[1]) IdtEntry(IdtEntry::Type::Trap, DebugException);
-    new(&Idt[2]) IdtEntry(IdtEntry::Type::Trap, NmiInterrupt);
+    new(&Idt[2]) IdtEntry(IdtEntry::Type::Interrupt, Exception02);
     new(&Idt[3]) IdtEntry(IdtEntry::Type::Trap, BreakpointException);
     new(&Idt[4]) IdtEntry(IdtEntry::Type::Trap, OverflowException);
     new(&Idt[5]) IdtEntry(IdtEntry::Type::Trap, BoundRangeExceededException);
     new(&Idt[6]) IdtEntry(IdtEntry::Type::Trap, InvalidOpcodeException);
     new(&Idt[7]) IdtEntry(IdtEntry::Type::Trap, DeviceNotAvailableException);
-    new(&Idt[8]) IdtEntry(IdtEntry::Type::Trap, DoubleFaultException);
-    new(&Idt[0xa]) IdtEntry(IdtEntry::Type::Trap, InvalidTssException);
-    new(&Idt[0xb]) IdtEntry(IdtEntry::Type::Trap, SegmentNotPresent);
-    new(&Idt[0xc]) IdtEntry(IdtEntry::Type::Trap, StackFaultException);
+    new(&Idt[8]) IdtEntry(IdtEntry::Type::Trap, Exception08);
+    new(&Idt[0xa]) IdtEntry(IdtEntry::Type::Trap, Exception0a);
+    new(&Idt[0xb]) IdtEntry(IdtEntry::Type::Trap, Exception0b);
+    new(&Idt[0xc]) IdtEntry(IdtEntry::Type::Trap, Exception0c);
     new(&Idt[0xd]) IdtEntry(IdtEntry::Type::Trap, GeneralProtectionException);
-    new(&Idt[0xe]) IdtEntry(IdtEntry::Type::Trap, PageFaultException);
+    new(&Idt[0xe]) IdtEntry(IdtEntry::Type::Trap, Exception0e);
     new(&Idt[0x10]) IdtEntry(IdtEntry::Type::Trap, X87FpuFloatingPointError);
     new(&Idt[0x11]) IdtEntry(IdtEntry::Type::Trap, AlignmentCheckException);
-    new(&Idt[0x12]) IdtEntry(IdtEntry::Type::Trap, MachineCheckException);
+    new(&Idt[0x12]) IdtEntry(IdtEntry::Type::Trap, Exception12);
     new(&Idt[0x13]) IdtEntry(IdtEntry::Type::Trap, SimdFloatingPointException);
     new(&Idt[0x14]) IdtEntry(IdtEntry::Type::Trap, VirtualizationException);
     new(&Idt[0xff]) IdtEntry(IdtEntry::Type::Interrupt, SpuriousInterrupt);

@@ -10,12 +10,16 @@
 #include <cstring>
 #include <exception>
 #include <new>
+#include <dlfcn.h>
+#include <link.h>
 #include <time.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <muon/debug.h>
 #include <muon/runtime.h>
 #include <muon/types.h>
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
 
 namespace Muon::Kernel
 {
@@ -61,9 +65,15 @@ namespace Muon::Kernel
     void DebugHandler(TrapFrame *frame);
     void DeviceNotAvailableException();
     void DeviceNotAvailableHandler(TrapFrame *frame);
-    void DivideErrorException();
-    void DoubleFaultException();
     void DoubleFaultHandler(TrapFrame *frame);
+    void Exception00();
+    void Exception02();
+    void Exception08();
+    void Exception0a();
+    void Exception0b();
+    void Exception0c();
+    void Exception0e();
+    void Exception12();
     void GeneralProtectionException();
     void GeneralProtectionHandler(TrapFrame *frame);
     void InvalidOpcodeException();
@@ -73,10 +83,8 @@ namespace Muon::Kernel
     void MachineCheckException();
     void MachineCheckHandler(TrapFrame *frame);
     void NmiHandler(TrapFrame *frame);
-    void NmiInterrupt();
     void OverflowException();
     void OverflowHandler(TrapFrame *frame);
-    void PageFaultException();
     uint32_t ReadApicRegister(unsigned reg);
     uint64_t ReadMsr(uint32_t reg);
     void SegmentNotPresent();
@@ -84,7 +92,6 @@ namespace Muon::Kernel
     void SimdFloatingPointException();
     void SimdFloatingPointHandler(TrapFrame *frame);
     void SpuriousInterrupt();
-    void StackFaultException();
     void StackFaultHandler(TrapFrame *frame);
     void TerminateHandler();
     void VirtualizationException();

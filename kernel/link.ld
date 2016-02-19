@@ -10,6 +10,7 @@ virtual_load_addr = kernel_mapping_addr + physical_load_addr;
 PHDRS
 {
       rodata PT_LOAD FILEHDR PHDRS FLAGS(4);
+      eh_frame_hdr 0x6474e550;
       text   PT_LOAD FLAGS(5);
       data   PT_LOAD FLAGS(6);
 }
@@ -21,7 +22,7 @@ SECTIONS
   . = virtual_load_addr + SIZEOF_HEADERS;
 
   /* Read-only data */
-  .rodata         : AT(physical_load_addr + SIZEOF_HEADERS + 8)
+  .rodata         : AT(physical_load_addr + SIZEOF_HEADERS)
     {
       *(.multiboot)
       *(.rodata .rodata.* .gnu.linkonce.r.*)
@@ -61,9 +62,6 @@ SECTIONS
       PROVIDE_HIDDEN (__rela_iplt_end = .);
     }
   .rodata1        : { *(.rodata1) }
-  .eh_frame_hdr : { *(.eh_frame_hdr) }
-  .eh_frame       : ONLY_IF_RO { KEEP (*(.eh_frame)) }
-  .gcc_except_table   : ONLY_IF_RO { *(.gcc_except_table .gcc_except_table.*) }
   .preinit_array     :
   {
     PROVIDE_HIDDEN (__preinit_array_start = .);
@@ -108,6 +106,9 @@ SECTIONS
     PROVIDE_HIDDEN (__fini_array_end = .);
   }
   .data.rel.ro : { *(.data.rel.ro.local* .gnu.linkonce.d.rel.ro.local.*) *(.data.rel.ro .data.rel.ro.* .gnu.linkonce.d.rel.ro.*) }
+  .eh_frame_hdr : { *(.eh_frame_hdr) } : rodata : eh_frame_hdr
+  .eh_frame       : ONLY_IF_RO { KEEP (*(.eh_frame)) } : rodata
+  .gcc_except_table   : ONLY_IF_RO { *(.gcc_except_table .gcc_except_table.*) } : rodata
 
   /* Code */
   . = ALIGN(4096);
