@@ -96,55 +96,19 @@ start_function _ZN4Muon6Kernel11Exception ## num ## Ev; \
 
 
 define_exception(00, _ZN4Muon6Kernel18DivideErrorHandlerEPNS0_9TrapFrameE)
+define_exception(01, _ZN4Muon6Kernel12DebugHandlerEPNS0_9TrapFrameE)
 define_exception(02, _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE)
+define_exception(03, _ZN4Muon6Kernel17BreakpointHandlerEPNS0_9TrapFrameE)
+define_exception(05, _ZN4Muon6Kernel25BoundRangeExceededHandlerEPNS0_9TrapFrameE)
+define_exception(07, _ZN4Muon6Kernel25DeviceNotAvailableHandlerEPNS0_9TrapFrameE)
 define_exception(08, _ZN4Muon6Kernel18DoubleFaultHandlerEPNS0_9TrapFrameE)
 define_exception(0a, _ZN4Muon6Kernel17InvalidTssHandlerEPNS0_9TrapFrameE)
 define_exception(0b, _ZN4Muon6Kernel24SegmentNotPresentHandlerEPNS0_9TrapFrameE)
 define_exception(0c, _ZN4Muon6Kernel17StackFaultHandlerEPNS0_9TrapFrameE)
 define_exception(0e, _ZN4Muon6Kernel16PageFaultHandlerEPNS0_9TrapFrameE)
+define_exception(11, _ZN4Muon6Kernel21AlignmentCheckHandlerEPNS0_9TrapFrameE)
 define_exception(12, _ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE)
 
-
-start_function _ZN4Muon6Kernel23AlignmentCheckExceptionEv
-    start_exception
-    end_exception
-
-.global _ZN4Muon6Kernel27BoundRangeExceededExceptionEv
-_ZN4Muon6Kernel27BoundRangeExceededExceptionEv:
-    start_exception
-    end_exception
-
-.global _ZN4Muon6Kernel19BreakpointExceptionEv
-_ZN4Muon6Kernel19BreakpointExceptionEv:
-    start_exception
-bph:
-    jmp bph
-    end_exception
-
-.global _ZN4Muon6Kernel14DebugExceptionEv
-_ZN4Muon6Kernel14DebugExceptionEv:
-    start_exception
-    end_exception
-
-.global _ZN4Muon6Kernel27DeviceNotAvailableExceptionEv
-_ZN4Muon6Kernel27DeviceNotAvailableExceptionEv:
-    start_exception
-    end_exception
-
-.global _ZN4Muon6Kernel17DisableInterruptsEv
-_ZN4Muon6Kernel17DisableInterruptsEv:
-    pushfq
-    pop rax
-    and eax, 0x200
-    shr eax, 9
-    cli
-    ret
-
-
-.global _ZN4Muon6Kernel16EnableInterruptsEv
-_ZN4Muon6Kernel16EnableInterruptsEv:
-    sti
-    ret
 
 .global _ZN4Muon6Kernel26GeneralProtectionExceptionEv
 _ZN4Muon6Kernel26GeneralProtectionExceptionEv:

@@ -11,6 +11,7 @@ namespace Muon::Kernel {
 
 PageList freePageList;
 PageList zeroPageList;
+static Spinlock pageListLock;
 PageDatabaseEntry *pageDatabase;
 PageDatabaseEntry *pageDatabaseEnd;
 
@@ -19,7 +20,7 @@ static void ZeroPage(physaddr_t physical);
 
 physaddr_t AllocatePage(bool zeroed)
 {
-    DisabledInterruptsRegion dir;
+    Lock::Region lock(pageListLock);
 
     if (zeroed)
     {
@@ -61,8 +62,6 @@ physaddr_t AllocatePage(bool zeroed)
 
 void FreePage(physaddr_t address)
 {
-    DisabledInterruptsRegion dir;
-
     auto entry = GetPageEntry(address);
     if (!entry)
     {
@@ -70,6 +69,8 @@ void FreePage(physaddr_t address)
     }
 
     entry->Type(PageDatabaseEntry::Type::Free);
+
+    Lock::Region lock(pageListLock);
     freePageList.push_front(*entry);
 }
 

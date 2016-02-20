@@ -62,7 +62,7 @@ void PanicWriteCharacter(char c)
 
 void Panic(const char* message, TrapFrame *frame)
 {
-    RaisedIrql irql(Irql::High);
+    InterruptProtection::Raise(Irql::High);
 
     DbgPrintf("Kernel panic: '%s'", message);
 

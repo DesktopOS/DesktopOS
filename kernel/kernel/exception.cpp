@@ -10,6 +10,36 @@
 namespace Muon::Kernel {
 
 
+void AlignmentCheckHandler(TrapFrame *frame)
+{
+    Panic("Alignment check exception", frame);
+}
+
+
+void BoundRangeExceededHandler(TrapFrame *frame)
+{
+    Panic("Bound range exceeded exception", frame);
+}
+
+
+void BreakpointHandler(TrapFrame *frame)
+{
+    Panic("Breakpoint exception", frame);
+}
+
+
+void DebugHandler(TrapFrame *frame)
+{
+    Panic("Debug exception", frame);
+}
+
+
+void DeviceNotAvailableHandler(TrapFrame *frame)
+{
+    Panic("Device not available exception", frame);
+}
+
+
 void DivideErrorHandler(TrapFrame *frame)
 {
     Panic("Divide error exception", frame);

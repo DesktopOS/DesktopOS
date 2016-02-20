@@ -1,0 +1,10 @@
+/**********************************************************
+*   Muon Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Synchronization support (private)
+*   Muon Kernel Core Component
+**********************************************************/
+#pragma once
+#include <internal/kernel.h>
+#include <muon/sync.h>

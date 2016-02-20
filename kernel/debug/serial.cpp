@@ -26,8 +26,6 @@ void DebugPrintf(const char *filename, int line, const char *text, ...)
     snprintf(message, countof(message), "%s <%d>: ", filename, line);
 
     {
-        DisabledInterruptsRegion dir;
-
         for (int i = 0; message[i]; i++)
         {
             SerialWrite(message[i]);

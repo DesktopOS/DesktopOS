@@ -13,14 +13,13 @@ static constexpr size_t numPages = 0x40000;
 static std::bitset<numPages> pageBitmap;
 static void * const poolBase = reinterpret_cast<void *>(0xfffffe8000000000);
 static size_t searchOffset;
+static Spinlock poolLock;
 
 
 void *AllocatePool(size_t size, MemoryPermissions permissions)
 {
     assert((permissions == MemoryPermissions::Read) ||
            (permissions == MemoryPermissions::ReadWrite));
-
-    DisabledInterruptsRegion dir;
 
     void *start = ReserveMapping(size);
     uintptr_t offset =
@@ -33,11 +32,11 @@ void *AllocatePool(size_t size, MemoryPermissions permissions)
         for (size_t i = 0; i < pages; ++i)
         {
             MapPage(AddPtr(start, i * PageSize), AllocatePage(false), permissions);
-            pageBitmap[offset + i] = true;
         }
     }
     catch (OutOfMemoryException &e)
     {
+        Lock::Region lock(poolLock);
         for (size_t i = 0; i < pages; ++i)
         {
             if (pageBitmap[offset + i] != false)
@@ -63,12 +62,12 @@ void FreePool(void *address, size_t size)
     assert((size % PageSize) == 0);
     assert(address >= poolBase);
 
-    DisabledInterruptsRegion dir;
-
     uintptr_t offset =
         (reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
 
     size_t pages = size / PageSize;
+
+    Lock::Region lock(poolLock);
     for (size_t i = 0; i < pages; ++i)
     {
         assert(pageBitmap[offset + i] != false);
@@ -82,8 +81,6 @@ void *MapIoSpace(physaddr_t physical, size_t size, MemoryPermissions permissions
 {
     assert((physical % PageSize) == 0);
     assert((size % PageSize) == 0);
-
-    DisabledInterruptsRegion dir;
 
     void *address = ReserveMapping(size);
     for (size_t i = 0; i < size; i += PageSize)
@@ -99,7 +96,7 @@ void *ReserveMapping(size_t size)
 {
     assert((size % PageSize) == 0);
 
-    DisabledInterruptsRegion dir;
+    Lock::Region lock(poolLock);
 
     size_t num = 0;
     size_t offset = searchOffset;

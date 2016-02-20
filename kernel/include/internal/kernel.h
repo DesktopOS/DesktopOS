@@ -8,35 +8,33 @@
 #pragma once
 #include <cstdint>
 #include <boost/core/noncopyable.hpp>
+#include <muon/kernel.h>
 #include <muon/types.h>
 
 namespace Muon::Kernel
 {
+    class InterruptProtection
+    {
+    public:
+        class Region : private boost::noncopyable
+        {
+        public:
+            explicit Region(Irql irql);
+            ~Region();
+
+        private:
+            Irql previous;
+        };
+
+        static void Lower(Irql irql);
+        static Irql Raise(Irql irql);
+    };
+
+
     struct ProcessorControlBlock
     {
         unsigned Number;
         void *CurrentThread;
-    };
-
-
-    enum class Irql : uint64_t
-    {
-        Normal = 0,
-        Dispatch = 2,
-        Timer = 0xd,
-        Ipi = 0xe,
-        High = 0xf
-    };
-
-
-    class RaisedIrql : private boost::noncopyable
-    {
-    public:
-        RaisedIrql(Irql irql);
-        ~RaisedIrql();
-
-    private:
-        Irql previous;
     };
 
 
@@ -77,19 +75,6 @@ namespace Muon::Kernel
     } Packed(8);
 
 
-    class DisabledInterruptsRegion : private boost::noncopyable
-    {
-    public:
-        DisabledInterruptsRegion();
-        ~DisabledInterruptsRegion();
-
-    private:
-        bool enabled;
-    };
-
-
-    bool DisableInterrupts();
-    void EnableInterrupts();
     ProcessorControlBlock *GetCurrentPcb();
     void Panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
 

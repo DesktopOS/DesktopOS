@@ -35,11 +35,4 @@ IdtEntry::IdtEntry(enum Type type, InterruptHandler handler, int ist)
     offset2 = address >> 16;
     offset3 = address >> 32;
 }
-
-
-void IdtEntry::Update(const IdtEntry &entry)
-{
-    DisabledInterruptsRegion dir;
-    memcpy(this, &entry, sizeof(*this));
-}
 }
