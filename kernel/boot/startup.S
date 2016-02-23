@@ -10,6 +10,11 @@ starthigh:
     # Save multiboot magic number
     mov r12d, ebp
 
+    # Disable the PIC
+    mov al, 0xff
+    out 0xa1, al
+    out 0x21, al
+
     # Initialize stack
     lea rsp, _ZN4Muon6Kernel4Boot12InitialStackE
     add rsp, 0x1ff0

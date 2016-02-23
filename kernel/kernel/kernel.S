@@ -1,5 +1,9 @@
 .intel_syntax noprefix
 
+
+#define TrPreviousIrql 0x150
+
+
 .macro start_exception
 .cfi_startproc simple
 .cfi_signal_frame
@@ -95,6 +99,26 @@ start_function _ZN4Muon6Kernel11Exception ## num ## Ev; \
     end_exception
 
 
+#define define_interrupt(num, handler) \
+.extern handler; \
+start_function _ZN4Muon6Kernel11Interrupt ## num ## Ev; \
+    start_exception; \
+    mov rax, cr8; \
+    mov qword ptr [rsp+TrPreviousIrql], rax; \
+    mov eax, 0x ## num ## ; \
+    shr eax, 4; \
+    mov cr8, rax; \
+    sti; \
+    call handler; \
+    cli; \
+    mov rax, qword ptr [rsp+TrPreviousIrql] ; \
+    mov cr8, rax; \
+    lea rax, _ZN4Muon6Kernel8ApicBaseE; \
+    mov rdx, qword ptr [rax]; \
+    mov dword ptr [rdx+0xb0], 0; \
+    end_exception
+
+
 define_exception(00, _ZN4Muon6Kernel18DivideErrorHandlerEPNS0_9TrapFrameE)
 define_exception(01, _ZN4Muon6Kernel12DebugHandlerEPNS0_9TrapFrameE)
 define_exception(02, _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE)
@@ -105,15 +129,12 @@ define_exception(08, _ZN4Muon6Kernel18DoubleFaultHandlerEPNS0_9TrapFrameE)
 define_exception(0a, _ZN4Muon6Kernel17InvalidTssHandlerEPNS0_9TrapFrameE)
 define_exception(0b, _ZN4Muon6Kernel24SegmentNotPresentHandlerEPNS0_9TrapFrameE)
 define_exception(0c, _ZN4Muon6Kernel17StackFaultHandlerEPNS0_9TrapFrameE)
+define_exception(0d, _ZN4Muon6Kernel24GeneralProtectionHandlerEPNS0_9TrapFrameE)
 define_exception(0e, _ZN4Muon6Kernel16PageFaultHandlerEPNS0_9TrapFrameE)
 define_exception(11, _ZN4Muon6Kernel21AlignmentCheckHandlerEPNS0_9TrapFrameE)
 define_exception(12, _ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE)
+define_interrupt(d0, _ZN4Muon6Kernel12TimerHandlerEPNS0_9TrapFrameE)
 
-
-.global _ZN4Muon6Kernel26GeneralProtectionExceptionEv
-_ZN4Muon6Kernel26GeneralProtectionExceptionEv:
-    start_exception
-    end_exception
 
 .global _ZN4Muon6Kernel22InvalidOpcodeExceptionEv
 _ZN4Muon6Kernel22InvalidOpcodeExceptionEv:

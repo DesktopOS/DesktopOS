@@ -43,8 +43,27 @@ uintptr_t InitialStack[0x400] Aligned(PageSize);
 static unsigned numProcessors;
 
 
+struct CpuidRegisters
+{
+    uint32_t eax;
+    uint32_t ebx;
+    uint32_t ecx;
+    uint32_t edx;
+};
+
+
+static void Cpuid(unsigned code, CpuidRegisters *cpuid)
+{
+    asm volatile("cpuid" : "=a"(cpuid->eax), "=b"(cpuid->ebx), "=c"(cpuid->ecx), "=d"(cpuid->edx) : "a"(code));
+}
+
+
 static void InitializeProcessor()
 {
+    CpuidRegisters cpuid;
+    Cpuid(0, &cpuid);
+    auto maxLeaf = cpuid.eax;
+
     //
     // Initialize the PAT as follows:
     //
@@ -57,8 +76,7 @@ static void InitializeProcessor()
     // PAT6 = uncacheable
     // PAT7 = strong-uncacheable
     //
-    constexpr uint32_t IA32_PAT = 0xc0000277;
-    WriteMsr(IA32_PAT, 0x0007040100070406);
+    WriteMsr(0xc0000277, 0x0007040100070406);
 
     //
     // Allocate a PCB for the processor.
@@ -67,23 +85,70 @@ static void InitializeProcessor()
     pcb->Number = numProcessors++;
 
     //
-    // Enable the APIC.
-    //
-    constexpr uint32_t IA32_APIC_BASE = 0xc000001b;
-    constexpr unsigned apicGlobalEnable = 0x800;
-    WriteMsr(IA32_APIC_BASE, ReadMsr(IA32_APIC_BASE) | apicGlobalEnable);
-
-    constexpr unsigned spr = 0xf0;
-    constexpr uint32_t apicSoftwareEnable = 0x100;
-    WriteApicRegister(spr, ReadApicRegister(spr) | apicSoftwareEnable);
-
-    //
     // Set up the GS segment to point to the PCB.
     //
     constexpr uint32_t IA32_GS_BASE = 0xc0000101;
     constexpr uint32_t IA32_KERNEL_GS_BASE = 0xc0000102;
     WriteMsr(IA32_GS_BASE, reinterpret_cast<uint64_t>(pcb));
     WriteMsr(IA32_KERNEL_GS_BASE, reinterpret_cast<uint64_t>(pcb));
+
+    //
+    // Enable the APIC.
+    //
+    WriteApicRegister(ApicRegister::SpuriousInterruptVector,
+                      ReadApicRegister(ApicRegister::SpuriousInterruptVector) | 0x100);
+
+    //
+    // Unmask the timer, set to one-shot mode, and specify vector d0.
+    //
+    WriteApicRegister(ApicRegister::LvtTimer, 0xd0);
+
+    //
+    // Set the timer divide register to divide by 16.
+    //
+    WriteApicRegister(ApicRegister::DivideConfiguration, 3);
+
+    //
+    // Disable speaker and enable timer 2.
+    //
+    constexpr uint16_t controlPortB = 0x61;
+    WritePort8(controlPortB, (ReadPort8(controlPortB) & ~2) | 1);
+
+    //
+    // Set PIT to use counter 2 in binary counter mode with 2x read/write, in one-shot mode.
+    //
+    constexpr uint16_t picControl = 0x43;
+    WritePort8(picControl, 0xb0);
+
+    //
+    // 32 ms is represented by 1193181.7 Hz/(1000 ms / 32 ms) = 38182. Setting this value starts the
+    // timer.
+    //
+    constexpr uint16_t counter2 = 0x42;
+    WritePort8(counter2, 0x26);
+    WritePort8(counter2, 0x95);
+
+    //
+    // Start the APIC timer.
+    //
+    WriteApicRegister(ApicRegister::InitialCount, 0xffffffff);
+
+    //
+    // Loop until PIT triggers.
+    //
+    while ((ReadPort8(controlPortB) & 0x20) == 0);
+
+    //
+    // Capture the current count and turn off the timer.
+    //
+    OneMs = (0xffffffff - ReadApicRegister(ApicRegister::CurrentCount)) / 32;
+    WriteApicRegister(ApicRegister::InitialCount, 0);
+    DbgPrintf("1 ms: %u cycles (divided by 16)", OneMs);
+
+    //
+    // Enable interrupts.
+    //
+    asm volatile("sti");
 }
 
 
@@ -112,13 +177,14 @@ void InitializeExceptionHandling()
     new(&Idt[0xa]) IdtEntry(IdtEntry::Type::Trap, Exception0a);
     new(&Idt[0xb]) IdtEntry(IdtEntry::Type::Trap, Exception0b);
     new(&Idt[0xc]) IdtEntry(IdtEntry::Type::Trap, Exception0c);
-    new(&Idt[0xd]) IdtEntry(IdtEntry::Type::Trap, GeneralProtectionException);
+    new(&Idt[0xd]) IdtEntry(IdtEntry::Type::Trap, Exception0d);
     new(&Idt[0xe]) IdtEntry(IdtEntry::Type::Trap, Exception0e);
     new(&Idt[0x10]) IdtEntry(IdtEntry::Type::Trap, X87FpuFloatingPointError);
     new(&Idt[0x11]) IdtEntry(IdtEntry::Type::Trap, Exception11);
     new(&Idt[0x12]) IdtEntry(IdtEntry::Type::Trap, Exception12);
     new(&Idt[0x13]) IdtEntry(IdtEntry::Type::Trap, SimdFloatingPointException);
     new(&Idt[0x14]) IdtEntry(IdtEntry::Type::Trap, VirtualizationException);
+    new(&Idt[0xd0]) IdtEntry(IdtEntry::Type::Interrupt, Interruptd0);
     new(&Idt[0xff]) IdtEntry(IdtEntry::Type::Interrupt, SpuriousInterrupt);
     SetIdt(IdtRegister);
 

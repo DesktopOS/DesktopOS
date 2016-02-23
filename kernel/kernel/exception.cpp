@@ -52,6 +52,12 @@ void DoubleFaultHandler(TrapFrame *frame)
 }
 
 
+void GeneralProtectionHandler(TrapFrame *frame)
+{
+    Panic("General protection exception", frame);
+}
+
+
 void InvalidTssHandler(TrapFrame *frame)
 {
     Panic("Invalid TSS exception", frame);

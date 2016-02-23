@@ -10,16 +10,23 @@
 namespace Muon::Kernel {
 
 volatile uint32_t *ApicBase;
+uint32_t OneMs;
 
 
-uint32_t ReadApicRegister(unsigned reg)
+uint32_t ReadApicRegister(ApicRegister reg)
 {
-    return *AddPtr(ApicBase, reg);
+    return *AddPtr(ApicBase, static_cast<unsigned>(reg));
 }
 
 
-void WriteApicRegister(unsigned reg, uint32_t value)
+void SetApicTimer(unsigned timeMs)
 {
-    *AddPtr(ApicBase, reg) = value;
+    WriteApicRegister(ApicRegister::InitialCount, timeMs * OneMs);
+}
+
+
+void WriteApicRegister(ApicRegister reg, uint32_t value)
+{
+    *AddPtr(ApicBase, static_cast<unsigned>(reg)) = value;
 }
 }

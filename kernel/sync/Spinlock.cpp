@@ -29,14 +29,15 @@ void Spinlock::Acquire(Access access)
         //
         // Compare until the lock has no holders, then set the exclusive value.
         //
-        uintptr_t uncontended;
-        do
+        uintptr_t uncontended = 0;
+        while (!value.compare_exchange_weak(uncontended,
+                                            exclusive,
+                                            std::memory_order_acquire,
+                                            std::memory_order_relaxed))
         {
             uncontended = 0;
-        } while (!value.compare_exchange_weak(uncontended,
-                                              exclusive,
-                                              std::memory_order_acquire,
-                                              std::memory_order_relaxed));
+            _mm_pause();
+        }
     }
     else
     {
@@ -68,6 +69,8 @@ void Spinlock::Acquire(Access access)
             {
                 break;
             }
+
+            _mm_pause();
         }
     }
 }
@@ -99,6 +102,8 @@ void Spinlock::Release()
         {
             break;
         }
+
+        _mm_pause();
     }
 
     InterruptProtection::Lower(previousIrql);

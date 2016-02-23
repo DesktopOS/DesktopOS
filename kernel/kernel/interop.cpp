@@ -35,4 +35,16 @@ extern "C" int dl_iterate_phdr(int (*callback) (struct dl_phdr_info *info, size_
 
     return callback(&info, sizeof(info), data);
 }
+
+
+extern "C" time_t time(time_t *tloc)
+{
+    time_t now = {};
+    if (tloc)
+    {
+        *tloc = now;
+    }
+
+    return now;
+}
 }

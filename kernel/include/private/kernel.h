@@ -13,6 +13,7 @@
 #include <dlfcn.h>
 #include <link.h>
 #include <time.h>
+#include <internal/io.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <muon/debug.h>
@@ -25,6 +26,16 @@ namespace Muon::Kernel
 {
     struct TrapFrame;
     typedef void (*InterruptHandler)();
+
+
+    enum class ApicRegister
+    {
+        SpuriousInterruptVector = 0xf0,
+        LvtTimer = 0x320,
+        InitialCount = 0x380,
+        CurrentCount = 0x390,
+        DivideConfiguration = 0x3e0
+    };
 
 
     class IdtEntry
@@ -64,22 +75,25 @@ namespace Muon::Kernel
     void Exception0a();
     void Exception0b();
     void Exception0c();
+    void Exception0d();
     void Exception0e();
     void Exception11();
     void Exception12();
     void GeneralProtectionException();
+    void Interruptd0();
     void InvalidOpcodeException();
     void InvalidTssException();
     void MachineCheckException();
     void OverflowException();
-    uint32_t ReadApicRegister(unsigned reg);
+    uint32_t ReadApicRegister(ApicRegister reg);
     uint64_t ReadMsr(uint32_t reg);
     void SegmentNotPresent();
+    void SetApicTimer(unsigned timeMs);
     void SimdFloatingPointException();
     void SpuriousInterrupt();
     void TerminateHandler();
     void VirtualizationException();
-    void WriteApicRegister(unsigned reg, uint32_t value);
+    void WriteApicRegister(ApicRegister reg, uint32_t value);
     void WriteMsr(uint32_t reg, uint64_t value);
     void X87FpuFloatingPointError();
 
@@ -87,4 +101,5 @@ namespace Muon::Kernel
     extern volatile uint32_t *ApicBase;
     extern uint64_t GdtBsp[4] Aligned(16);
     extern IdtEntry Idt[256] Aligned(8);
+    extern uint32_t OneMs;
 }

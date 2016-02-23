@@ -66,7 +66,11 @@ namespace Muon::Kernel
         uint128_t Xmm13;
         uint128_t Xmm14;
         uint128_t Xmm15;
-        uint64_t ErrorCode;
+        union
+        {
+            uint64_t ErrorCode;
+            uint64_t PreviousIrql;
+        };
         uint64_t Rip;
         uint64_t Cs;
         uint64_t Rflags;
