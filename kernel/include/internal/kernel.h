@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <boost/core/noncopyable.hpp>
 #include <muon/kernel.h>
+#include <muon/process.h>
 #include <muon/types.h>
 
 namespace Muon::Kernel
@@ -35,7 +36,8 @@ namespace Muon::Kernel
     {
         ProcessorControlBlock *Self;
         unsigned Number;
-        void *CurrentThread;
+        Process *CurrentProcess;
+        Thread *CurrentThread;
     };
 
 

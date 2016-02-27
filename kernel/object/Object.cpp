@@ -10,17 +10,17 @@
 namespace Muon::Kernel {
 
 
-Object::Object(int _flags)
-    : blockCount(0), flags(0), container(nullptr), queryHandler(nullptr), refCount(0)
+Object::Object(unsigned flags)
+    : m_blockCount(0), m_flags(0), m_container(nullptr), m_queryHandler(nullptr), m_refCount(0)
 {
-    if (_flags & CreateObjectFlags::NotPersistent)
+    if (flags & CreateObjectFlags::NotPersistent)
     {
-        flags = Flags::Temporary;
+        m_flags = Flags::Temporary;
     }
 
-    if (_flags & CreateObjectFlags::Directory)
+    if (flags & CreateObjectFlags::Directory)
     {
-        flags = Flags::Directory;
+        m_flags = Flags::Directory;
     }
 }
 
@@ -40,20 +40,20 @@ void Object::AddToNamespace(const std::string &path, Object *object, ObjectConta
     newContainer->Parent = container;
 
     container->Children[name] = newContainer;
-    object->container = newContainer;
+    object->m_container = newContainer;
 }
 
 
 void Object::Block()
 {
-    ++blockCount;
+    ++m_blockCount;
 }
 
 
 void Object::Close()
 {
-    int newRefCount = --refCount;
-    if (!newRefCount && ((flags & Flags::DeletionInProgress) || (flags & Flags::Temporary)))
+    int newRefCount = --m_refCount;
+    if (!newRefCount && ((m_flags & Flags::DeletionInProgress) || (m_flags & Flags::Temporary)))
     {
         /// \todo Remove object from object tree.
     }
@@ -64,7 +64,7 @@ void Object::Close()
 }
 
 
-ObjectRef Object::Create(const std::string &path, int flags, CreateObjectMode createMode)
+ObjectRef Object::Create(const std::string &path, unsigned flags, CreateObjectMode createMode)
 {
     if (path.empty())
     {
@@ -78,7 +78,7 @@ ObjectRef Object::Create(const std::string &path, int flags, CreateObjectMode cr
     }
 
     {
-        Lock::Region lr(NamespaceLock);
+        Lock::Region lock(NamespaceLock);
         bool alreadyExists;
         bool isDirectory;
         auto container = ValidatePath(path, &alreadyExists, &isDirectory);
@@ -117,21 +117,21 @@ ObjectRef Object::Create(const std::string &path, int flags, CreateObjectMode cr
 
 void Object::Delete()
 {
-    flags |= Flags::DeletionInProgress;
+    m_flags |= Flags::DeletionInProgress;
 }
 
 
-template<> long long Object::GetAttribute<long long>(const std::string &name)
+template<> int64_t Object::GetAttribute<int64_t>(const std::string &name)
 {
-    Lock::Region lr(lock);
+    Lock::Region lock(m_lock);
 
     try
     {
-        return intAttributes.at(name);
+        return m_intAttributes.at(name);
     }
     catch (std::out_of_range)
     {
-        if (stringAttributes.count(name))
+        if (m_stringAttributes.count(name))
         {
             throw IncorrectTypeException();
         }
@@ -143,17 +143,17 @@ template<> long long Object::GetAttribute<long long>(const std::string &name)
 }
 
 
-template<> std::string Object::GetAttribute<std::string>(const std::string& name)
+template<> std::string Object::GetAttribute<std::string>(const std::string &name)
 {
-    Lock::Region lr(lock);
+    Lock::Region lock(m_lock);
 
     try
     {
-        return stringAttributes.at(name);
+        return m_stringAttributes.at(name);
     }
     catch (std::out_of_range)
     {
-        if (intAttributes.count(name))
+        if (m_intAttributes.count(name))
         {
             throw IncorrectTypeException();
         }
@@ -167,21 +167,23 @@ template<> std::string Object::GetAttribute<std::string>(const std::string& name
 
 std::string Object::GetPath()
 {
-    Lock::Region lr(NamespaceLock);
+    Lock::Region lock(NamespaceLock);
     std::string path;
 
-    for (auto c = container; c && c->Parent; c = c->Parent)
+    for (auto container = m_container;
+         container && container->Parent;
+         container = container->Parent)
     {
-        path = "/" + c->Name + path;
+        path = "/" + container->Name + path;
     }
 
     return path;
 }
 
 
-long long Object::GetSize()
+uint64_t Object::GetSize()
 {
-    return -1;
+    return 0;
 }
 
 
@@ -220,7 +222,7 @@ ObjectType Object::GetType()
 
 bool Object::IsDirectory()
 {
-    return (flags & Flags::Directory);
+    return (m_flags & Flags::Directory);
 }
 
 
@@ -233,7 +235,7 @@ ObjectRef Object::MakeShared()
 
 ObjectRef Object::Open(const std::string &path)
 {
-    Lock::Region lr(NamespaceLock);
+    Lock::Region lock(NamespaceLock);
     bool alreadyExists;
     bool isDirectory;
     auto container = ValidatePath(path, &alreadyExists, &isDirectory);
@@ -253,60 +255,54 @@ ObjectRef Object::OpenFromContainer(ObjectContainer *container)
 }
 
 
-long long Object::Query(void *path,
-                        QueryType type,
-                        void *buffer,
-                        long long length,
-                        long long start)
+uint64_t Object::Query(void *path, QueryType type, void *buffer, uint64_t length, uint64_t start)
 {
     throw NotImplementedException();
 }
 
 
-long long Object::Read(char *buffer, long long length, long long start)
+uint64_t Object::Read(char *buffer, uint64_t length, uint64_t start)
 {
-    if (queryHandler)
+    if (!m_queryHandler)
     {
-        return queryHandler->Query(this, QueryType::Read, buffer, length, start);
+        throw NotImplementedException();
     }
-    else
-    {
-        return -1;
-    }
+
+    return m_queryHandler->Query(this, QueryType::Read, buffer, length, start);
 }
 
 
-void Object::SetAttribute(const std::string &name, long long value)
+void Object::SetAttribute(const std::string &name, int64_t value)
 {
-    Lock::Region lr(lock);
-    intAttributes[name] = value;
-    stringAttributes.erase(name);
+    Lock::Region lock(m_lock);
+    m_intAttributes[name] = value;
+    m_stringAttributes.erase(name);
 }
 
 
-void Object::SetAttribute(const std::string &name, const std::string& value)
+void Object::SetAttribute(const std::string &name, const std::string &value)
 {
-    Lock::Region lr(lock);
-    stringAttributes[name] = value;
-    intAttributes.erase(name);
+    Lock::Region lock(m_lock);
+    m_stringAttributes[name] = value;
+    m_intAttributes.erase(name);
 }
 
 
 void Object::SetQueryHandler(ObjectRef handler)
 {
-    queryHandler = handler;
+    m_queryHandler = handler;
 }
 
 
 void Object::Reference()
 {
-    ++refCount;
+    ++m_refCount;
 }
 
 
 void Object::Signal()
 {
-    if (--blockCount <= 0)
+    if (--m_blockCount <= 0)
     {
         //Scheduler::WakeThreads(MakeShared());
     }
@@ -315,14 +311,14 @@ void Object::Signal()
 
 bool Object::TryWait()
 {
-    return blockCount <= 0;
+    return m_blockCount <= 0;
 }
 
 
 void Object::Wait()
 {
     /// \todo Race condition: object is signalled after conditional but before going to waitlist.
-    if (blockCount > 0)
+    if (m_blockCount > 0)
     {
         Reference();
         //ProcessManager::CurrentThread->StartWait(MakeShared());
@@ -330,7 +326,7 @@ void Object::Wait()
 }
 
 
-bool Object::WaitTimeout(long long time)
+bool Object::WaitTimeout(int64_t time)
 {
     if (time > 0)
     {
@@ -343,15 +339,13 @@ bool Object::WaitTimeout(long long time)
 }
 
 
-long long Object::Write(const char *buffer, long long length, long long start)
+uint64_t Object::Write(const char *buffer, uint64_t length, uint64_t start)
 {
-    if (queryHandler)
+    if (!m_queryHandler)
     {
-        return queryHandler->Query(this, QueryType::Write, const_cast<char *>(buffer), length, start);
+        throw NotImplementedException();
     }
-    else
-    {
-        return -1;
-    }
+
+    return m_queryHandler->Query(this, QueryType::Write, const_cast<char *>(buffer), length, start);
 }
 }

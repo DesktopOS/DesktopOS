@@ -241,6 +241,7 @@ void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
     InitializeMemory();
     InitializeBootProcessor();
     InitializeObjectManager();
+    InitializeProcessManager();
 
     Panic("DONE");
 }

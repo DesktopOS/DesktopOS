@@ -21,6 +21,7 @@ namespace Muon::Kernel::Boot
     void InitializeMemory();
     void InitializeObjectManager();
     void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange);
+    void InitializeProcessManager();
     void MarkPageRangeFree(physaddr_t address, size_t size);
     void MarkPageRangeInUse(physaddr_t address, size_t size);
     void *PhysicalAddressToVirtual(physaddr_t address);
