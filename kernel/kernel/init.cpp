@@ -9,6 +9,15 @@
 
 namespace Muon::Kernel::Boot {
 
+struct CpuidRegisters
+{
+    uint32_t eax;
+    uint32_t ebx;
+    uint32_t ecx;
+    uint32_t edx;
+};
+
+
 struct GdtRegister
 {
     uint16_t Limit;
@@ -36,77 +45,14 @@ IdtRegister IdtRegister =
 };
 
 
-void SetIdt(struct IdtRegister &reg);
-
-
 uintptr_t InitialStack[0x400] Aligned(PageSize);
+static ProcessorControlBlock *nextPcb;
 static unsigned numProcessors;
 
 
-struct CpuidRegisters
+static void CalibrateTimer()
 {
-    uint32_t eax;
-    uint32_t ebx;
-    uint32_t ecx;
-    uint32_t edx;
-};
-
-
-static void Cpuid(unsigned code, CpuidRegisters *cpuid)
-{
-    asm volatile("cpuid" : "=a"(cpuid->eax), "=b"(cpuid->ebx), "=c"(cpuid->ecx), "=d"(cpuid->edx) : "a"(code));
-}
-
-
-static void InitializeProcessor()
-{
-    CpuidRegisters cpuid;
-    Cpuid(0, &cpuid);
-    auto maxLeaf = cpuid.eax;
-
-    //
-    // Initialize the PAT as follows:
-    //
-    // PAT0 = write-back
-    // PAT1 = write-through
-    // PAT2 = uncacheable
-    // PAT3 = strong-uncacheable
-    // PAT4 = write-combine
-    // PAT5 = write-through
-    // PAT6 = uncacheable
-    // PAT7 = strong-uncacheable
-    //
-    WriteMsr(0xc0000277, 0x0007040100070406);
-
-    //
-    // Allocate a PCB for the processor.
-    //
-    auto *pcb = new ProcessorControlBlock;
-    pcb->Number = numProcessors++;
-
-    //
-    // Set up the GS segment to point to the PCB.
-    //
-    constexpr uint32_t IA32_GS_BASE = 0xc0000101;
-    constexpr uint32_t IA32_KERNEL_GS_BASE = 0xc0000102;
-    WriteMsr(IA32_GS_BASE, reinterpret_cast<uint64_t>(pcb));
-    WriteMsr(IA32_KERNEL_GS_BASE, reinterpret_cast<uint64_t>(pcb));
-
-    //
-    // Enable the APIC.
-    //
-    WriteApicRegister(ApicRegister::SpuriousInterruptVector,
-                      ReadApicRegister(ApicRegister::SpuriousInterruptVector) | 0x100);
-
-    //
-    // Unmask the timer, set to one-shot mode, and specify vector d0.
-    //
-    WriteApicRegister(ApicRegister::LvtTimer, 0xd0);
-
-    //
-    // Set the timer divide register to divide by 16.
-    //
-    WriteApicRegister(ApicRegister::DivideConfiguration, 3);
+    assert(!OneMs);
 
     //
     // Disable speaker and enable timer 2.
@@ -144,6 +90,59 @@ static void InitializeProcessor()
     OneMs = (0xffffffff - ReadApicRegister(ApicRegister::CurrentCount)) / 32;
     WriteApicRegister(ApicRegister::InitialCount, 0);
     DbgPrintf("1 ms: %u cycles (divided by 16)", OneMs);
+}
+
+
+static void Cpuid(unsigned code, CpuidRegisters *cpuid)
+{
+    asm volatile("cpuid" : "=a"(cpuid->eax), "=b"(cpuid->ebx), "=c"(cpuid->ecx), "=d"(cpuid->edx) : "a"(code));
+}
+
+
+static void InitializeProcessor()
+{
+    //
+    // Initialize the PAT as follows:
+    //
+    // PAT0 = write-back
+    // PAT1 = write-through
+    // PAT2 = uncacheable
+    // PAT3 = strong-uncacheable
+    // PAT4 = write-combine
+    // PAT5 = write-through
+    // PAT6 = uncacheable
+    // PAT7 = strong-uncacheable
+    //
+    WriteMsr(0xc0000277, 0x0007040100070406);
+
+    //
+    // Set up the GS segment to point to the PCB.
+    //
+    constexpr uint32_t IA32_GS_BASE = 0xc0000101;
+    constexpr uint32_t IA32_KERNEL_GS_BASE = 0xc0000102;
+    WriteMsr(IA32_GS_BASE, reinterpret_cast<uint64_t>(nextPcb));
+    WriteMsr(IA32_KERNEL_GS_BASE, reinterpret_cast<uint64_t>(nextPcb));
+
+    //
+    // Enable the APIC.
+    //
+    WriteApicRegister(ApicRegister::SpuriousInterruptVector,
+                      ReadApicRegister(ApicRegister::SpuriousInterruptVector) | 0x100);
+
+    //
+    // Unmask the timer, set to one-shot mode, and specify vector d0.
+    //
+    WriteApicRegister(ApicRegister::LvtTimer, 0xd0);
+
+    //
+    // Set the timer divide register to divide by 16.
+    //
+    WriteApicRegister(ApicRegister::DivideConfiguration, 3);
+
+    if (CurrentPcb()->Number == 0)
+    {
+        CalibrateTimer();
+    }
 
     //
     // Enable interrupts.
@@ -154,6 +153,20 @@ static void InitializeProcessor()
 
 void InitializeBootProcessor()
 {
+    CpuidRegisters cpuid;
+    Cpuid(0, &cpuid);
+    auto maxLeaf = cpuid.eax;
+
+    //
+    // Allocate a PCB for the processor.
+    //
+    nextPcb = new ProcessorControlBlock;
+    nextPcb->Self = nextPcb;
+    nextPcb->Number = numProcessors++;
+
+    //
+    // Map the APIC base address (same for each processor).
+    //
     ApicBase = reinterpret_cast<volatile uint32_t *>(MapIoSpace(0xfee00000,
                                                                 PageSize,
                                                                 MemoryPermissions::ReadWrite,
@@ -169,9 +182,9 @@ void InitializeExceptionHandling()
     new(&Idt[1]) IdtEntry(IdtEntry::Type::Trap, Exception01);
     new(&Idt[2]) IdtEntry(IdtEntry::Type::Interrupt, Exception02);
     new(&Idt[3]) IdtEntry(IdtEntry::Type::Trap, Exception03);
-    new(&Idt[4]) IdtEntry(IdtEntry::Type::Trap, OverflowException);
+    new(&Idt[4]) IdtEntry(IdtEntry::Type::Trap, Exception04);
     new(&Idt[5]) IdtEntry(IdtEntry::Type::Trap, Exception05);
-    new(&Idt[6]) IdtEntry(IdtEntry::Type::Trap, InvalidOpcodeException);
+    new(&Idt[6]) IdtEntry(IdtEntry::Type::Trap, Exception06);
     new(&Idt[7]) IdtEntry(IdtEntry::Type::Trap, Exception07);
     new(&Idt[8]) IdtEntry(IdtEntry::Type::Trap, Exception08);
     new(&Idt[0xa]) IdtEntry(IdtEntry::Type::Trap, Exception0a);
@@ -186,7 +199,7 @@ void InitializeExceptionHandling()
     new(&Idt[0x14]) IdtEntry(IdtEntry::Type::Trap, VirtualizationException);
     new(&Idt[0xd0]) IdtEntry(IdtEntry::Type::Interrupt, Interruptd0);
     new(&Idt[0xff]) IdtEntry(IdtEntry::Type::Interrupt, SpuriousInterrupt);
-    SetIdt(IdtRegister);
+    asm volatile("lidtq %0" :: "m"(IdtRegister));
 
     std::set_terminate(&TerminateHandler);
 }

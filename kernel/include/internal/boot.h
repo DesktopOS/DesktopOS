@@ -19,6 +19,7 @@ namespace Muon::Kernel::Boot
     void InitializeDebugging();
     void InitializeExceptionHandling();
     void InitializeMemory();
+    void InitializeObjectManager();
     void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange);
     void MarkPageRangeFree(physaddr_t address, size_t size);
     void MarkPageRangeInUse(physaddr_t address, size_t size);

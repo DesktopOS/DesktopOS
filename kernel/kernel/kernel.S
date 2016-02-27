@@ -123,7 +123,9 @@ define_exception(00, _ZN4Muon6Kernel18DivideErrorHandlerEPNS0_9TrapFrameE)
 define_exception(01, _ZN4Muon6Kernel12DebugHandlerEPNS0_9TrapFrameE)
 define_exception(02, _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE)
 define_exception(03, _ZN4Muon6Kernel17BreakpointHandlerEPNS0_9TrapFrameE)
+define_exception(04, _ZN4Muon6Kernel15OverflowHandlerEPNS0_9TrapFrameE)
 define_exception(05, _ZN4Muon6Kernel25BoundRangeExceededHandlerEPNS0_9TrapFrameE)
+define_exception(06, _ZN4Muon6Kernel20InvalidOpcodeHandlerEPNS0_9TrapFrameE)
 define_exception(07, _ZN4Muon6Kernel25DeviceNotAvailableHandlerEPNS0_9TrapFrameE)
 define_exception(08, _ZN4Muon6Kernel18DoubleFaultHandlerEPNS0_9TrapFrameE)
 define_exception(0a, _ZN4Muon6Kernel17InvalidTssHandlerEPNS0_9TrapFrameE)
@@ -136,21 +138,6 @@ define_exception(12, _ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE)
 define_interrupt(d0, _ZN4Muon6Kernel12TimerHandlerEPNS0_9TrapFrameE)
 
 
-.global _ZN4Muon6Kernel22InvalidOpcodeExceptionEv
-_ZN4Muon6Kernel22InvalidOpcodeExceptionEv:
-    start_exception
-    end_exception
-
-.global _ZN4Muon6Kernel17OverflowExceptionEv
-_ZN4Muon6Kernel17OverflowExceptionEv:
-    start_exception
-    end_exception
-
-.global _ZN4Muon6Kernel4Boot6SetIdtERNS1_11IdtRegisterE
-_ZN4Muon6Kernel4Boot6SetIdtERNS1_11IdtRegisterE:
-    mov rax, rdi
-    lidt [rax]
-    ret
 
 .global _ZN4Muon6Kernel26SimdFloatingPointExceptionEv
 _ZN4Muon6Kernel26SimdFloatingPointExceptionEv:

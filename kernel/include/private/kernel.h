@@ -69,7 +69,9 @@ namespace Muon::Kernel
     void Exception01();
     void Exception02();
     void Exception03();
+    void Exception04();
     void Exception05();
+    void Exception06();
     void Exception07();
     void Exception08();
     void Exception0a();
@@ -79,12 +81,9 @@ namespace Muon::Kernel
     void Exception0e();
     void Exception11();
     void Exception12();
-    void GeneralProtectionException();
     void Interruptd0();
-    void InvalidOpcodeException();
     void InvalidTssException();
     void MachineCheckException();
-    void OverflowException();
     uint32_t ReadApicRegister(ApicRegister reg);
     uint64_t ReadMsr(uint32_t reg);
     void SegmentNotPresent();

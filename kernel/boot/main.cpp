@@ -240,6 +240,7 @@ void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
     MarkKernelPages();
     InitializeMemory();
     InitializeBootProcessor();
+    InitializeObjectManager();
 
     Panic("DONE");
 }

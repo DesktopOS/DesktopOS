@@ -9,6 +9,13 @@
 
 namespace Muon::Kernel {
 
+ProcessorControlBlock *CurrentPcb()
+{
+    ProcessorControlBlock *pcb;
+    asm volatile("mov %%gs:0, %0" : "=r" (pcb));
+    return pcb;
+}
+
 
 uint64_t ReadMsr(uint32_t reg)
 {

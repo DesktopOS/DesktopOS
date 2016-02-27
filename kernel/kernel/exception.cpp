@@ -58,6 +58,12 @@ void GeneralProtectionHandler(TrapFrame *frame)
 }
 
 
+void InvalidOpcodeHandler(TrapFrame *frame)
+{
+    Panic("Invalid opcode exception", frame);
+}
+
+
 void InvalidTssHandler(TrapFrame *frame)
 {
     Panic("Invalid TSS exception", frame);
@@ -66,25 +72,31 @@ void InvalidTssHandler(TrapFrame *frame)
 
 void MachineCheckHandler(TrapFrame *frame)
 {
-    Panic("Machine check exception");
+    Panic("Machine check exception", frame);
 }
 
 
 void NmiHandler(TrapFrame *frame)
 {
-    Panic("Non-maskable interrupt");
+    Panic("Non-maskable interrupt", frame);
+}
+
+
+void OverflowHandler(TrapFrame *frame)
+{
+    Panic("Overflow exception", frame);
 }
 
 
 void SegmentNotPresentHandler(TrapFrame *frame)
 {
-    Panic("Segment not present");
+    Panic("Segment not present", frame);
 }
 
 
 void StackFaultHandler(TrapFrame *frame)
 {
-    Panic("Stack fault exception");
+    Panic("Stack fault exception", frame);
 }
 
 

@@ -33,6 +33,7 @@ namespace Muon::Kernel
 
     struct ProcessorControlBlock
     {
+        ProcessorControlBlock *Self;
         unsigned Number;
         void *CurrentThread;
     };
@@ -79,7 +80,7 @@ namespace Muon::Kernel
     } Packed(8);
 
 
-    ProcessorControlBlock *GetCurrentPcb();
+    ProcessorControlBlock *CurrentPcb();
     void Panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
 
 
