@@ -11,7 +11,7 @@ namespace Muon::Kernel {
 
 
 Spinlock::Spinlock(Irql irql)
-    : requiredIrql(irql)
+    : m_requiredIrql(irql), m_value(0)
 {
     if ((irql < Irql::Dispatch) || (irql > Irql::High))
     {
@@ -22,7 +22,7 @@ Spinlock::Spinlock(Irql irql)
 
 void Spinlock::Acquire(Access access)
 {
-    previousIrql = InterruptProtection::Raise(requiredIrql);
+    m_previousIrql = InterruptProtection::Raise(m_requiredIrql);
 
     if (access == Access::Exclusive)
     {
@@ -30,10 +30,10 @@ void Spinlock::Acquire(Access access)
         // Compare until the lock has no holders, then set the exclusive value.
         //
         uintptr_t uncontended = 0;
-        while (!value.compare_exchange_weak(uncontended,
-                                            exclusive,
-                                            std::memory_order_acquire,
-                                            std::memory_order_relaxed))
+        while (!m_value.compare_exchange_weak(uncontended,
+                                              m_exclusive,
+                                              std::memory_order_acquire,
+                                              std::memory_order_relaxed))
         {
             uncontended = 0;
             _mm_pause();
@@ -43,8 +43,8 @@ void Spinlock::Acquire(Access access)
     {
         for (;;)
         {
-            auto previous = value.load();
-            if (previous == exclusive)
+            auto previous = m_value.load();
+            if (previous == m_exclusive)
             {
                 continue;
             }
@@ -54,7 +54,7 @@ void Spinlock::Acquire(Access access)
             // value, continue waiting until other lock holders release.
             //
             auto newValue = previous + 1;
-            if (newValue == exclusive)
+            if (newValue == m_exclusive)
             {
                 continue;
             }
@@ -62,10 +62,10 @@ void Spinlock::Acquire(Access access)
             //
             // Attempt to set the incremented lock value.
             //
-            if (value.compare_exchange_weak(previous,
-                                            newValue,
-                                            std::memory_order_acquire,
-                                            std::memory_order_relaxed))
+            if (m_value.compare_exchange_weak(previous,
+                                              newValue,
+                                              std::memory_order_acquire,
+                                              std::memory_order_relaxed))
             {
                 break;
             }
@@ -80,25 +80,25 @@ void Spinlock::Release()
 {
     for (;;)
     {
-        auto previous = value.load();
+        auto previous = m_value.load();
         if (!previous)
         {
             Panic("Spinlock released too many times");
         }
 
-        if (previous == exclusive)
+        if (previous == m_exclusive)
         {
-            value.store(0);
+            m_value.store(0);
             break;
         }
 
         //
         // Attempt to set the decremented lock value.
         //
-        if (value.compare_exchange_weak(previous,
-                                        previous - 1,
-                                        std::memory_order_release,
-                                        std::memory_order_relaxed))
+        if (m_value.compare_exchange_weak(previous,
+                                          previous - 1,
+                                          std::memory_order_release,
+                                          std::memory_order_relaxed))
         {
             break;
         }
@@ -106,6 +106,6 @@ void Spinlock::Release()
         _mm_pause();
     }
 
-    InterruptProtection::Lower(previousIrql);
+    InterruptProtection::Lower(m_previousIrql);
 }
 }

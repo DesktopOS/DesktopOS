@@ -23,5 +23,8 @@ void InitializeProcessManager()
 
     CurrentPcb()->IdleThread = Thread::Create(IdleThread);
     CurrentPcb()->IdleThread->SetPriority(Thread::Priority::Idle);
+    Thread::Create(InitializationThread);
+
+    CurrentPcb()->SchedulerDpc.Queue();
 }
 }

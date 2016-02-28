@@ -3,3 +3,4 @@ file symbols/Kernel.dbg
 target remote localhost:1234
 set output-radix 16
 set {short}$pc = 0x9090
+set disassemble-next-line on

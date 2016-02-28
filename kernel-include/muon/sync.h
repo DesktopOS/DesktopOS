@@ -29,7 +29,7 @@ namespace Muon::Kernel
             ~Region();
 
         private:
-            Lock *lock;
+            Lock *m_lock;
         };
 
         virtual void Acquire(Access access = Access::Exclusive) = 0;
@@ -44,9 +44,9 @@ namespace Muon::Kernel
         virtual void Release();
 
     private:
-        static constexpr uintptr_t exclusive = 0x8000000000000000UL;
-        Irql previousIrql;
-        Irql requiredIrql;
-        std::atomic_uintptr_t value;
+        static constexpr uintptr_t m_exclusive = 0x8000000000000000UL;
+        Irql m_previousIrql;
+        Irql m_requiredIrql;
+        std::atomic_uintptr_t m_value;
     };
 }

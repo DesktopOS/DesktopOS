@@ -19,4 +19,10 @@ int IdleThread(void *context)
         asm volatile("hlt");
     }
 }
+
+
+void SchedulerDpcRoutine(TrapFrame *frame, void *context)
+{
+    Panic("Scheduler");
+}
 }

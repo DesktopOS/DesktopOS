@@ -225,6 +225,12 @@ static void ParseMultibootMmap(multiboot_tag_mmap *mmap)
 }
 
 
+int InitializationThread(void *context)
+{
+    Panic("Init thread done");
+}
+
+
 void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
 {
     InitializeExceptionHandling();

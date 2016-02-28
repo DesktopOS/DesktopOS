@@ -160,9 +160,7 @@ void InitializeBootProcessor()
     //
     // Allocate a PCB for the processor.
     //
-    nextPcb = new ProcessorControlBlock;
-    nextPcb->Self = nextPcb;
-    nextPcb->Number = numProcessors++;
+    nextPcb = new ProcessorControlBlock(numProcessors++);
 
     //
     // Map the APIC base address (same for each processor).
@@ -197,6 +195,7 @@ void InitializeExceptionHandling()
     new(&Idt[0x12]) IdtEntry(IdtEntry::Type::Trap, Exception12);
     new(&Idt[0x13]) IdtEntry(IdtEntry::Type::Trap, SimdFloatingPointException);
     new(&Idt[0x14]) IdtEntry(IdtEntry::Type::Trap, VirtualizationException);
+    new(&Idt[0x20]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt20);
     new(&Idt[0xd0]) IdtEntry(IdtEntry::Type::Interrupt, Interruptd0);
     new(&Idt[0xff]) IdtEntry(IdtEntry::Type::Interrupt, SpuriousInterrupt);
     asm volatile("lidtq %0" :: "m"(IdtRegister));

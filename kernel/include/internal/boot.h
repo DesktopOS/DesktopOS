@@ -15,6 +15,7 @@ extern void *__kernel_mapping_start Weak;
 
 namespace Muon::Kernel::Boot
 {
+    int InitializationThread(void *context);
     void InitializeBootProcessor();
     void InitializeDebugging();
     void InitializeExceptionHandling();

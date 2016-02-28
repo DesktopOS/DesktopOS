@@ -41,4 +41,11 @@ void WriteMsr(uint32_t reg, uint64_t value)
     uint32_t lo = value & 0xffffffff;
     asm volatile("wrmsr" :: "c"(reg), "d"(hi), "a"(lo));
 }
+
+
+ProcessorControlBlock::ProcessorControlBlock(unsigned number)
+    : Self(this), CurrentProcess(nullptr), CurrentThread(nullptr), DpcLock(Irql::High),
+    Number(number), SchedulerDpc(SchedulerDpcRoutine)
+{
+}
 }

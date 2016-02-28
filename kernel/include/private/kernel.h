@@ -13,9 +13,13 @@
 #include <dlfcn.h>
 #include <link.h>
 #include <time.h>
+#include <emmintrin.h>
+#include <boost/core/noncopyable.hpp>
+#include <boost/intrusive/slist.hpp>
 #include <internal/io.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
+#include <internal/process.h>
 #include <muon/debug.h>
 #include <muon/runtime.h>
 #include <muon/types.h>
@@ -31,10 +35,20 @@ namespace Muon::Kernel
     enum class ApicRegister
     {
         SpuriousInterruptVector = 0xf0,
+        IcrLow = 0x300,
+        IcrHigh = 0x310,
         LvtTimer = 0x320,
         InitialCount = 0x380,
         CurrentCount = 0x390,
         DivideConfiguration = 0x3e0
+    };
+
+
+    enum class IcrMode
+    {
+        Self = 1,
+        All = 2,
+        AllExcludingSelf = 3
     };
 
 
@@ -81,6 +95,7 @@ namespace Muon::Kernel
     void Exception0e();
     void Exception11();
     void Exception12();
+    void Interrupt20();
     void Interruptd0();
     void InvalidTssException();
     void MachineCheckException();
@@ -93,6 +108,7 @@ namespace Muon::Kernel
     void TerminateHandler();
     void VirtualizationException();
     void WriteApicRegister(ApicRegister reg, uint32_t value);
+    void WriteIcr(IcrMode mode, uint8_t vector);
     void WriteMsr(uint32_t reg, uint64_t value);
     void X87FpuFloatingPointError();
 

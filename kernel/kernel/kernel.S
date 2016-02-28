@@ -135,8 +135,8 @@ define_exception(0d, _ZN4Muon6Kernel24GeneralProtectionHandlerEPNS0_9TrapFrameE)
 define_exception(0e, _ZN4Muon6Kernel16PageFaultHandlerEPNS0_9TrapFrameE)
 define_exception(11, _ZN4Muon6Kernel21AlignmentCheckHandlerEPNS0_9TrapFrameE)
 define_exception(12, _ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE)
+define_interrupt(20, _ZN4Muon6Kernel3Dpc7HandlerEPNS0_9TrapFrameE)
 define_interrupt(d0, _ZN4Muon6Kernel12TimerHandlerEPNS0_9TrapFrameE)
-
 
 
 .global _ZN4Muon6Kernel26SimdFloatingPointExceptionEv

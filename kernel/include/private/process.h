@@ -8,6 +8,7 @@
 #pragma once
 #include <deque>
 #include <list>
+#include <internal/boot.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <internal/object.h>
@@ -19,6 +20,7 @@
 namespace Muon::Kernel
 {
     int IdleThread(void *context);
+    void SchedulerDpc(TrapFrame *frame);
 
     constexpr int MaxPriority = 8;
     extern std::atomic<unsigned> NextId;

@@ -10,15 +10,15 @@
 namespace Muon::Kernel {
 
 
-Lock::Region::Region(Lock &_lock, Access access)
-    : lock(&_lock)
+Lock::Region::Region(Lock &lock, Access access)
+    : m_lock(&lock)
 {
-    lock->Acquire(access);
+    m_lock->Acquire(access);
 }
 
 
 Lock::Region::~Region()
 {
-    lock->Release();
+    m_lock->Release();
 }
 }
