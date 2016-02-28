@@ -9,6 +9,7 @@
 #include <deque>
 #include <list>
 #include <internal/kernel.h>
+#include <internal/memory.h>
 #include <internal/object.h>
 #include <muon/object.h>
 #include <muon/process.h>
@@ -17,6 +18,9 @@
 
 namespace Muon::Kernel
 {
+    int IdleThread(void *context);
+
     constexpr int MaxPriority = 8;
+    extern std::atomic<unsigned> NextId;
     extern std::deque<Thread *> *RunQueue[MaxPriority];
 }

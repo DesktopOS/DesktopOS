@@ -20,5 +20,8 @@ void InitializeProcessManager()
     // Create the system process.
     //
     Process::Create("");
+
+    CurrentPcb()->IdleThread = Thread::Create(IdleThread);
+    CurrentPcb()->IdleThread->SetPriority(Thread::Priority::Idle);
 }
 }

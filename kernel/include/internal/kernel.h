@@ -38,6 +38,7 @@ namespace Muon::Kernel
         unsigned Number;
         Process *CurrentProcess;
         Thread *CurrentThread;
+        ThreadRef IdleThread;
     };
 
 

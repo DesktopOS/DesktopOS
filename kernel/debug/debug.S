@@ -5,6 +5,6 @@
 .global _ZN4Muon6Kernel10BreakpointEv
 _ZN4Muon6Kernel10BreakpointEv:
 .cfi_startproc
-    int 3
+lp: jmp lp
     ret
 .cfi_endproc

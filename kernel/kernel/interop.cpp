@@ -11,9 +11,22 @@ extern void *__executable_start Weak;
 
 namespace Muon::Kernel {
 
+extern "C" void __assert_fail(const char *expr, const char *file, int line, const char *func)
+{
+    DbgPrintf("Assertion failed: %s (%s: %s: %d)\n", expr, file, func, line);
+    Panic("Assertion failure");
+}
+
+
 extern "C" int __cxa_atexit(void (*func)(void *), void *arg, void *dso)
 {
     return 0;
+}
+
+
+extern "C" _Noreturn void abort(void)
+{
+    Panic("Abort");
 }
 
 

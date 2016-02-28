@@ -25,31 +25,26 @@ void *AllocatePool(size_t size, MemoryPermissions permissions)
     uintptr_t offset =
         (reinterpret_cast<uintptr_t>(start) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
 
+    size_t highest = 0;
     size_t pages = size / PageSize;
 
     try
     {
-        for (size_t i = 0; i < pages; ++i)
+        for (; highest < pages; ++highest)
         {
-            MapPage(AddPtr(start, i * PageSize), AllocatePage(false), permissions);
+            MapPage(AddPtr(start, highest * PageSize), AllocatePage(false), permissions);
         }
     }
     catch (OutOfMemoryException &e)
     {
-        Lock::Region lock(poolLock);
-        for (size_t i = 0; i < pages; ++i)
+        for (size_t i = 0; i < highest; ++i)
         {
-            if (pageBitmap[offset + i] != false)
-            {
-                FreePte(AddPtr(start, i * PageSize), true);
-                pageBitmap[offset + i] = false;
-            }
-            else
-            {
-                DbgPrintf("Out of physical memory (%zu pages requested)", pages);
-                return nullptr;
-            }
+            UnmapPage(AddPtr(start, i * PageSize), true);
         }
+
+        FreeReservation(start, size);
+        DbgPrintf("Out of physical memory (%zu pages requested)", pages);
+        throw;
     }
 
     DbgPrintf("Allocated %zu pages at address %p", pages, start);
@@ -57,7 +52,67 @@ void *AllocatePool(size_t size, MemoryPermissions permissions)
 }
 
 
+void CommitPages(void *start, size_t size, MemoryPermissions permissions)
+{
+    assert((size % PageSize) == 0);
+    assert(start >= poolBase);
+
+    uintptr_t offset =
+        (reinterpret_cast<uintptr_t>(start) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
+
+    size_t highest = 0;
+    size_t pages = size / PageSize;
+
+    try
+    {
+        for (; highest < pages; ++highest)
+        {
+            assert(pageBitmap[offset + highest] != false);
+            MapPage(AddPtr(start, highest * PageSize), AllocatePage(false), permissions);
+        }
+    }
+    catch (OutOfMemoryException &e)
+    {
+        for (size_t i = 0; i < highest; ++i)
+        {
+            assert(pageBitmap[offset + i] != false);
+            UnmapPage(AddPtr(start, i * PageSize), true);
+        }
+        
+        DbgPrintf("Out of physical memory (%zu pages requested)", pages);
+        throw;
+    }
+
+    DbgPrintf("Allocated %zu pages at address %p", pages, start);
+}
+
+
+void DecommitPages(void *address, size_t size)
+{
+    assert((size % PageSize) == 0);
+    assert(address >= poolBase);
+
+    uintptr_t offset =
+        (reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
+
+    size_t pages = size / PageSize;
+
+    for (size_t i = 0; i < pages; ++i)
+    {
+        assert(pageBitmap[offset + i] != false);
+        UnmapPage(AddPtr(address, i * PageSize), true);
+    }
+}
+
+
 void FreePool(void *address, size_t size)
+{
+    DecommitPages(address, size);
+    FreeReservation(address, size);
+}
+
+
+void FreeReservation(void *address, size_t size)
 {
     assert((size % PageSize) == 0);
     assert(address >= poolBase);
@@ -71,7 +126,7 @@ void FreePool(void *address, size_t size)
     for (size_t i = 0; i < pages; ++i)
     {
         assert(pageBitmap[offset + i] != false);
-        FreePte(AddPtr(address, i * PageSize), true);
+        FreePte(AddPtr(address, i * PageSize));
         pageBitmap[offset + i] = false;
     }
 }
@@ -98,6 +153,7 @@ void *ReserveMapping(size_t size)
 
     Lock::Region lock(poolLock);
 
+    size_t highest = 0;
     size_t num = 0;
     size_t offset = searchOffset;
     size_t pages = size / PageSize;
@@ -123,25 +179,18 @@ void *ReserveMapping(size_t size)
             ++searchOffset;
             try
             {
-                for (size_t j = 0; j < pages; ++j)
+                for (; highest < pages; ++highest)
                 {
-                    ReservePte(AddPtr(poolBase, (offset + j) * PageSize));
-                    pageBitmap[offset + j] = true;
+                    ReservePte(AddPtr(poolBase, (offset + highest) * PageSize));
+                    pageBitmap[offset + highest] = true;
                 }
             }
             catch (OutOfMemoryException &e)
             {
-                for (size_t j = 0; j < pages; ++j)
+                for (size_t j = 0; j < highest; ++j)
                 {
-                    if (pageBitmap[offset + j] != false)
-                    {
-                        FreePte(AddPtr(poolBase, (offset + j) * PageSize), false);
-                        pageBitmap[offset + j] = false;
-                    }
-                    else
-                    {
-                        break;
-                    }
+                    FreePte(AddPtr(poolBase, (offset + j) * PageSize));
+                    pageBitmap[offset + j] = false;
                 }
 
                 DbgPrintf("Cannot reserve page mapping (%zu pages requested)", pages);

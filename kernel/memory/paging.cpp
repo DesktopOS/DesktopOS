@@ -14,16 +14,12 @@ Pte Hyperspace2[512] Aligned(PageSize);
 Pte Hyperspace3[512] Aligned(PageSize);
 
 
-void FreePte(void *address, bool freePage)
+void FreePte(void *address)
 {
     auto pte = GetPte(address, 1);
+    assert(pte->Reserved());
+
     Pte temp(Pte::Type::Invalid);
-
-    if (freePage && pte->Present())
-    {
-        FreePage(pte->PhysicalAddress());
-    }
-
     pte->Update(temp);
 }
 
@@ -80,9 +76,9 @@ void InvalidateTlb(void *address, void *process)
 
 void MapPage(void *address, physaddr_t physical, MemoryPermissions permissions, MemoryCache cache)
 {
-    ReservePte(address);
-
     auto pte = GetPte(address, 1);
+    assert(pte->Reserved());
+
     Pte temp(Pte::Type::Physical);
     temp.Cache(cache);
     temp.Global(true);
@@ -115,16 +111,30 @@ void ReservePte(void *address)
         pte->Update(temp);
     }
 
+    Pte temp(Pte::Type::Reserved);
     auto pte = GetPte(address, 1);
-    if (pte->Present())
-    {
-        throw AlreadyExistsException();
-    }
+    assert(pte->Invalid());
+    pte->Update(temp);
 }
 
 
 void SwitchPageTables(physaddr_t address)
 {
     asm volatile("mov %0, %%rax; mov %%rax, %%cr3" :: "r"(address) : "rax");
+}
+
+
+void UnmapPage(void *address, bool freePage)
+{
+    auto pte = GetPte(address, 1);
+    assert(pte->Present());
+
+    Pte temp(Pte::Type::Reserved);
+    if (freePage)
+    {
+        FreePage(pte->PhysicalAddress());
+    }
+
+    pte->Update(temp);
 }
 }

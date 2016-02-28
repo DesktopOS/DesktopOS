@@ -72,6 +72,7 @@ static void MapPageRange(void *address,
 
     for (size_t i = 0; i < pages; ++i)
     {
+        ReservePte(AddPtr(address, i * PageSize));
         MapPage(AddPtr(address, i * PageSize), physical + i * PageSize, permissions);
     }
 }
@@ -177,6 +178,7 @@ void InitializeMemory()
     //
     // Map the framebuffer.
     //
+    ReservePte(reinterpret_cast<void *>(0xffffffff800b8000));
     MapPage(reinterpret_cast<void *>(0xffffffff800b8000), 0xb8000, MemoryPermissions::ReadWrite);
 
     //

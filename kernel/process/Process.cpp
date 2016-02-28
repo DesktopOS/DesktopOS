@@ -9,7 +9,7 @@
 
 namespace Muon::Kernel {
 
-static std::atomic<unsigned> NextId;
+std::atomic<unsigned> NextId;
 static Process *SystemProcess;
 
 

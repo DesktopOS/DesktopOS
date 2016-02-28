@@ -11,4 +11,12 @@ namespace Muon::Kernel {
 
 std::deque<Thread *> *RunQueue[MaxPriority];
 
+
+int IdleThread(void *context)
+{
+    for (;;)
+    {
+        asm volatile("hlt");
+    }
+}
 }

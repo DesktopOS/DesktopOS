@@ -66,18 +66,21 @@ namespace Muon::Kernel
     public:
         enum class Type
         {
-            Invalid,
-            Physical
+            Invalid = 0,
+            Physical = 1,
+            Reserved = 2
         };
 
         Pte();
         explicit Pte(enum Type type);
         void Cache(MemoryCache cache);
         void Global(bool global);
+        bool Invalid();
         void Permissions(MemoryPermissions permissions);
         physaddr_t PhysicalAddress();
         void PhysicalAddress(physaddr_t address);
         bool Present();
+        bool Reserved();
         void Update(Pte pte);
 
     private:        
@@ -85,30 +88,36 @@ namespace Muon::Kernel
         {
             struct
             {
-                uint64_t present : 1;
-                uint64_t write : 1;
-                uint64_t user : 1;
-                uint64_t writeThrough : 1;
-                uint64_t cacheDisable : 1;
-                uint64_t accessed : 1;
-                uint64_t dirty : 1;
-                uint64_t pat : 1;
-                uint64_t global : 1;
-                uint64_t ignored: 3;
-                uint64_t pfn : 40;
-                uint64_t ignored2: 7;
-                uint64_t key : 4;
-                uint64_t xd : 1;
-            };
+                uint64_t m_present : 1;
+                uint64_t m_write : 1;
+                uint64_t m_user : 1;
+                uint64_t m_wt : 1;
+                uint64_t m_cd : 1;
+                uint64_t m_accessed : 1;
+                uint64_t m_dirty : 1;
+                uint64_t m_pat : 1;
+                uint64_t m_global : 1;
+                uint64_t m_ignored: 3;
+                uint64_t m_pfn : 40;
+                uint64_t m_ignored2: 7;
+                uint64_t m_key : 4;
+                uint64_t m_xd : 1;
+            } Hardware;
 
-            uint64_t asInt;
+            struct
+            {
+                uint64_t m_type : 2;
+                uint64_t m_ignored : 62;
+            } Software;
+
+            uint64_t m_asInt;
         };
     } Packed(8);
 
 
     physaddr_t AllocatePage(bool zeroed);
     void FreePage(physaddr_t address);
-    void FreePte(void *address, bool freePage);
+    void FreePte(void *address);
     void FreePool(void *address, size_t size);
     void FreePage(physaddr_t address);
     void InvalidateTlb(void *address = nullptr, void *process = nullptr);
@@ -121,6 +130,7 @@ namespace Muon::Kernel
 
     void ReservePte(void *address);
     void SwitchPageTables(physaddr_t address);
+    void UnmapPage(void *address, bool freePage);
 
 
     template <class T> T PageAlign(T address)

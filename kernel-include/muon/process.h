@@ -82,9 +82,9 @@ namespace Muon::Kernel
             Waiting
         };
 
-        Thread(ThreadFunction address, int flags, void *context);
+        Thread(ThreadFunction address, unsigned flags, void *context);
         ~Thread();
-        static ThreadRef Create(ThreadFunction address, int flags = 0, void *context = nullptr);
+        static ThreadRef Create(ThreadFunction address, unsigned flags = 0, void *context = nullptr);
         int GetAbsolutePriority();
         unsigned GetId();
         Priority GetPriority();
