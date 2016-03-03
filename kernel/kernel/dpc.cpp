@@ -18,7 +18,6 @@ Dpc::Dpc(DpcFunction function, void *context)
 
 void Dpc::Handler(TrapFrame *frame)
 {
-    //Breakpoint();
     auto &DpcLock = CurrentPcb()->DpcLock;
     auto &DpcQueue = CurrentPcb()->DpcQueue;
 
@@ -28,7 +27,7 @@ void Dpc::Handler(TrapFrame *frame)
         auto &dpc = DpcQueue.front();
         DpcQueue.pop_front();
         DpcLock.Release();
-        dpc.m_function(frame, dpc.m_context);
+        dpc.m_function(dpc.m_context);
         DpcLock.Acquire();
     }
 
@@ -38,7 +37,6 @@ void Dpc::Handler(TrapFrame *frame)
 
 void Dpc::Queue()
 {
-    //Breakpoint();
     Lock::Region lock(CurrentPcb()->DpcLock);
     CurrentPcb()->DpcQueue.push_front(*this);
     WriteIcr(IcrMode::Self, 0x20);

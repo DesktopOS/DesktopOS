@@ -45,11 +45,13 @@ namespace Muon::Kernel
         boost::intrusive::slist<Dpc> DpcQueue;
         ThreadRef IdleThread;
         unsigned Number;
-        Dpc SchedulerDpc;
     };
 
 
     ProcessorControlBlock *CurrentPcb();
+    int IdleThread(void *context);
+    void InvokeScheduler();
+    void KernelThreadStart();
     void Panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
 
 

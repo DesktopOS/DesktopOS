@@ -19,12 +19,12 @@
 #include <internal/io.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
-#include <internal/process.h>
 #include <muon/debug.h>
 #include <muon/runtime.h>
 #include <muon/types.h>
 #define UNW_LOCAL_ONLY
 #include <libunwind.h>
+
 
 namespace Muon::Kernel
 {
@@ -101,6 +101,7 @@ namespace Muon::Kernel
     void MachineCheckException();
     uint32_t ReadApicRegister(ApicRegister reg);
     uint64_t ReadMsr(uint32_t reg);
+    void SchedulerInterrupt();
     void SegmentNotPresent();
     void SetApicTimer(unsigned timeMs);
     void SimdFloatingPointException();
@@ -114,7 +115,7 @@ namespace Muon::Kernel
 
 
     extern volatile uint32_t *ApicBase;
-    extern uint64_t GdtBsp[4] Aligned(16);
+    extern uint32_t GdtBsp[8] Aligned(16);
     extern IdtEntry Idt[256] Aligned(8);
     extern uint32_t OneMs;
 }

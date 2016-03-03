@@ -19,9 +19,6 @@
 
 namespace Muon::Kernel
 {
-    int IdleThread(void *context);
-    void SchedulerDpc(TrapFrame *frame);
-
     constexpr int MaxPriority = 8;
     extern std::atomic<unsigned> NextId;
     extern std::deque<Thread *> *RunQueue[MaxPriority];

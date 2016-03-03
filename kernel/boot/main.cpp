@@ -247,8 +247,10 @@ void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
     InitializeMemory();
     InitializeBootProcessor();
     InitializeObjectManager();
-    InitializeProcessManager();
 
-    Panic("DONE");
+    //
+    // The process manager starts the system initialization thread and does not return.
+    //
+    InitializeProcessManager();
 }
 }

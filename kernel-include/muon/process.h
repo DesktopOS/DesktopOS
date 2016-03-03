@@ -75,6 +75,7 @@ namespace Muon::Kernel
 
         enum class State
         {
+            Creating,
             Ready,
             Running,
             Suspended,
@@ -82,7 +83,6 @@ namespace Muon::Kernel
             Waiting
         };
 
-        Thread(ThreadFunction address, unsigned flags, void *context);
         ~Thread();
         static ThreadRef Create(ThreadFunction address, unsigned flags = 0, void *context = nullptr);
         int GetAbsolutePriority();
@@ -91,25 +91,30 @@ namespace Muon::Kernel
         ProcessRef GetProcess();
         State GetState();
         void SetPriority(Priority priority);
+        void Start();
 
     private:
+        void AddToRunQueue();
+        Thread(ThreadFunction address, unsigned flags, void *context);
         int EndWait(Object *object);
-        static void KernelThreadStart();
         ThreadRef MakeShared();
         void PrepareKernelStack();
         void RemoveFromRunQueue();
+        static void SelectThread();
         void StartWait(ObjectRef object);
         void Terminate();
-        static void UserThreadStart();
 
         void *m_context;
         ThreadFunction m_function;
         unsigned m_id;
-        void *m_kernelStackBase;
-        void *m_kernelStackPointer;
+        uintptr_t *m_kernelStackBase;
+        uintptr_t *m_kernelStackPointer;
+        static constexpr unsigned m_kernelStackPages = 3;
+        std::shared_ptr<NvContext> m_nvContext;
         Priority m_priority;
         ProcessRef m_process;
         int m_queuedPriority;
+        int m_returnCode;
         State m_state;
         void *m_userStackBase;
         void *m_userStackPointer;

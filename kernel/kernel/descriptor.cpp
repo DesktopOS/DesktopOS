@@ -9,6 +9,7 @@
 
 namespace Muon::Kernel {
 
+uintptr_t PanicStackBsp[0x600] Aligned(PageSize);
 
 struct Tss
 {
@@ -17,20 +18,34 @@ struct Tss
     uint64_t Rsp1;
     uint64_t Rsp2;
     uint64_t Reserved2;
-    uint64_t Ist1;
-    uint64_t Ist2;
-    uint64_t Ist3;
-    uint64_t Ist4;
-    uint64_t Ist5;
-    uint64_t Ist6;
-    uint64_t Ist7;
+    void *Ist1;
+    void *Ist2;
+    void *Ist3;
+    void *Ist4;
+    void *Ist5;
+    void *Ist6;
+    void *Ist7;
     uint64_t Reserved3;
     uint16_t Reserved4;
     uint16_t IoMapAddress;
 } Packed(4);
 
 
-uint64_t GdtBsp[4] Aligned(16);
+uint32_t GdtBsp[8] Aligned(16) =
+{
+    0,
+    0,
+    0,          // Kernel code
+    0x00209b00, // Kernel code
+    0x67,       // TSS
+    0x80008900, // TSS
+    0xffffffff  // TSS
+};
+
 IdtEntry Idt[256] Aligned(8);
-Tss TssBsp;
+
+Tss TssBsp =
+{
+    .Ist1 = PanicStackBsp + 0x5fe
+};
 }

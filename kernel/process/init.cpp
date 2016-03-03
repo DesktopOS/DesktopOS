@@ -23,8 +23,12 @@ void InitializeProcessManager()
 
     CurrentPcb()->IdleThread = Thread::Create(IdleThread);
     CurrentPcb()->IdleThread->SetPriority(Thread::Priority::Idle);
-    Thread::Create(InitializationThread);
+    auto initThread = Thread::Create(InitializationThread);
 
-    CurrentPcb()->SchedulerDpc.Queue();
+    //
+    // Start the system initialization thread. There is no return from this function.
+    //
+    initThread->Start();
+    Panic("Scheduler error");
 }
 }

@@ -45,7 +45,7 @@ IdtRegister IdtRegister =
 };
 
 
-uintptr_t InitialStack[0x400] Aligned(PageSize);
+uintptr_t InitialStack[0x600] Aligned(PageSize);
 static ProcessorControlBlock *nextPcb;
 static unsigned numProcessors;
 
@@ -178,13 +178,13 @@ void InitializeExceptionHandling()
 {
     new(&Idt[0]) IdtEntry(IdtEntry::Type::Trap, Exception00);
     new(&Idt[1]) IdtEntry(IdtEntry::Type::Trap, Exception01);
-    new(&Idt[2]) IdtEntry(IdtEntry::Type::Interrupt, Exception02);
+    new(&Idt[2]) IdtEntry(IdtEntry::Type::Interrupt, Exception02, 1);
     new(&Idt[3]) IdtEntry(IdtEntry::Type::Trap, Exception03);
     new(&Idt[4]) IdtEntry(IdtEntry::Type::Trap, Exception04);
     new(&Idt[5]) IdtEntry(IdtEntry::Type::Trap, Exception05);
     new(&Idt[6]) IdtEntry(IdtEntry::Type::Trap, Exception06);
     new(&Idt[7]) IdtEntry(IdtEntry::Type::Trap, Exception07);
-    new(&Idt[8]) IdtEntry(IdtEntry::Type::Trap, Exception08);
+    new(&Idt[8]) IdtEntry(IdtEntry::Type::Interrupt, Exception08, 1);
     new(&Idt[0xa]) IdtEntry(IdtEntry::Type::Trap, Exception0a);
     new(&Idt[0xb]) IdtEntry(IdtEntry::Type::Trap, Exception0b);
     new(&Idt[0xc]) IdtEntry(IdtEntry::Type::Trap, Exception0c);
@@ -192,10 +192,11 @@ void InitializeExceptionHandling()
     new(&Idt[0xe]) IdtEntry(IdtEntry::Type::Trap, Exception0e);
     new(&Idt[0x10]) IdtEntry(IdtEntry::Type::Trap, X87FpuFloatingPointError);
     new(&Idt[0x11]) IdtEntry(IdtEntry::Type::Trap, Exception11);
-    new(&Idt[0x12]) IdtEntry(IdtEntry::Type::Trap, Exception12);
+    new(&Idt[0x12]) IdtEntry(IdtEntry::Type::Interrupt, Exception12, 1);
     new(&Idt[0x13]) IdtEntry(IdtEntry::Type::Trap, SimdFloatingPointException);
     new(&Idt[0x14]) IdtEntry(IdtEntry::Type::Trap, VirtualizationException);
     new(&Idt[0x20]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt20);
+    new(&Idt[0x21]) IdtEntry(IdtEntry::Type::Interrupt, SchedulerInterrupt);
     new(&Idt[0xd0]) IdtEntry(IdtEntry::Type::Interrupt, Interruptd0);
     new(&Idt[0xff]) IdtEntry(IdtEntry::Type::Interrupt, SpuriousInterrupt);
     asm volatile("lidtq %0" :: "m"(IdtRegister));

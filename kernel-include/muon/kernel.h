@@ -23,6 +23,18 @@ namespace Muon::Kernel
         High = 0xf
     };
 
+
+    struct NvContext
+    {
+        uint64_t Rbx;
+        uint64_t Rbp;
+        uint64_t R12;
+        uint64_t R13;
+        uint64_t R14;
+        uint64_t R15;
+    };
+
+
     struct TrapFrame
     {
         uint64_t Rax;
@@ -63,10 +75,11 @@ namespace Muon::Kernel
         uint64_t Ss;
     } Packed(8);
 
+
     class Dpc : public boost::intrusive::slist_base_hook<>, private boost::noncopyable
     {
     public:
-        typedef void (*DpcFunction)(TrapFrame *frame, void *context);
+        typedef void (*DpcFunction)(void *context);
         Dpc(DpcFunction function, void *context = nullptr);
         void Queue();
 

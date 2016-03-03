@@ -9,11 +9,15 @@
 
 namespace Muon::Kernel {
 
+std::deque<Thread *> *RunQueue[MaxPriority];
+static Spinlock SchedulerLock;
+
 
 Thread::Thread(ThreadFunction address, unsigned flags, void *context)
     : Object(CreateObjectFlags::NotPersistent), m_context(context), m_function(address),
+    m_kernelStackBase(nullptr), m_kernelStackPointer(nullptr), m_nvContext(new NvContext()),
     m_priority(Priority::Normal), m_process(CurrentPcb()->CurrentProcess), m_queuedPriority(0),
-    m_state(State::Ready), m_userStackBase(nullptr), m_userStackPointer(nullptr)
+    m_state(State::Creating), m_userStackBase(nullptr), m_userStackPointer(nullptr)
 {
     //
     // The thread object is blocked until execution has completed.
@@ -26,15 +30,18 @@ Thread::Thread(ThreadFunction address, unsigned flags, void *context)
     m_process->Reference();
     m_id = NextId++;
 
-    m_kernelStackBase = ReserveMapping(2 * PageSize);
-    CommitPages(AddPtr(m_kernelStackBase, PageSize), PageSize, MemoryPermissions::ReadWrite);
-    m_kernelStackPointer = AddPtr(m_kernelStackBase, 0x1ff0);
-    //PrepareKernelStack();
+    m_kernelStackBase =
+        reinterpret_cast<uintptr_t *>(ReserveMapping((m_kernelStackPages + 1) * PageSize));
+
+    CommitPages(AddPtr(m_kernelStackBase, PageSize),
+                m_kernelStackPages * PageSize,
+                MemoryPermissions::ReadWrite);
+
+    m_kernelStackPointer = AddPtr(m_kernelStackBase, (m_kernelStackPages + 1) * PageSize - 8);
+    PrepareKernelStack();
 
     Reference();
     m_queuedPriority = GetAbsolutePriority();
-
-    //ScheduleThread(this);
 }
 
 
@@ -42,12 +49,27 @@ Thread::~Thread()
 {
     if (m_kernelStackPointer)
     {
-        DecommitPages(AddPtr(m_kernelStackBase, PageSize), PageSize);
+        DecommitPages(AddPtr(m_kernelStackBase, PageSize), m_kernelStackPages * PageSize);
     }
 
     if (m_kernelStackBase)
     {
-        FreeReservation(m_kernelStackBase, 2 * PageSize);
+        FreeReservation(m_kernelStackBase, (m_kernelStackPages + 1) * PageSize);
+    }
+}
+
+
+void Thread::AddToRunQueue()
+{
+    auto priority = GetAbsolutePriority();
+    m_state = State::Ready;
+    Lock::Region lock(SchedulerLock);
+    RunQueue[priority]->push_back(this);
+
+    auto current = CurrentPcb()->CurrentThread;
+    if (!current || (current->GetAbsolutePriority() <= priority))
+    {
+        InvokeScheduler();
     }
 }
 
@@ -80,6 +102,8 @@ ThreadRef Thread::Create(ThreadFunction address, unsigned flags, void *context)
     }
 
     AddToNamespace(path, newThread, container);
+
+    newThread->m_state = State::Suspended;
     return newThread->MakeShared();
 }
 
@@ -142,17 +166,58 @@ Thread::State Thread::GetState()
 }
 
 
-void Thread::KernelThreadStart()
-{
-    auto thread = CurrentPcb()->CurrentThread;
-    thread->m_function(thread->m_context);
-    thread->Terminate();
-}
-
 ThreadRef Thread::MakeShared()
 {
     Reference();
     return std::shared_ptr<Thread>(this, std::mem_fn(&Thread::Close));
+}
+
+
+void Thread::PrepareKernelStack()
+{
+    //
+    // The top of the stack after returning from the trap is 16 bytes from the top of the stack.
+    //
+    uintptr_t top = reinterpret_cast<uintptr_t>(m_kernelStackPointer - 1);
+
+    //
+    // Erase top of stack where execution will begin.
+    //
+    *m_kernelStackPointer-- = 0;
+    *m_kernelStackPointer-- = 0;
+
+    //
+    // Align stack pointer down to 16 byte alignment.
+    //
+    --m_kernelStackPointer;
+
+    //
+    // Allocate trap frame on stack.
+    //
+    TrapFrame *frame;
+    m_kernelStackPointer -= sizeof(*frame) / sizeof(uintptr_t);
+
+    //
+    // Clear trap frame.
+    //
+    frame = reinterpret_cast<TrapFrame *>(m_kernelStackPointer);
+    memset(frame, 0, sizeof(*frame));
+
+    //
+    // Thread execution begins with rsp 16 bytes from the top of the stack.
+    //
+    frame->Rsp = top;
+
+    //
+    // CPUID, IF, and reserved 1 in bit 1.
+    //
+    frame->Rflags = 0x200202;
+
+    //
+    // Kernel code segment.
+    //
+    frame->Cs = 8;
+    frame->Rip = reinterpret_cast<uintptr_t>(KernelThreadStart);
 }
 
 
@@ -171,6 +236,44 @@ void Thread::RemoveFromRunQueue()
 }
 
 
+void Thread::SelectThread()
+{
+    Thread *current = CurrentPcb()->CurrentThread;
+    Thread *selected = nullptr;
+
+    {
+        Lock::Region lock(SchedulerLock);
+        for (int i = MaxPriority; i >= 0; --i)
+        {
+            if (RunQueue[i]->empty())
+            {
+                continue;
+            }
+
+            selected = RunQueue[i]->front();
+            RunQueue[i]->pop_front();
+            break;
+        }
+    }
+
+    if (current == selected)
+    {
+        return;
+    }
+    else if (selected)
+    {
+        assert(selected->m_state == State::Ready);
+    }
+    else
+    {
+        selected = CurrentPcb()->IdleThread.get();
+    }
+
+    selected->m_state = State::Running;
+    CurrentPcb()->CurrentThread = selected;
+}
+
+
 void Thread::SetPriority(Priority priority)
 {
     /*RemoveFromRunQueue();
@@ -182,6 +285,17 @@ void Thread::SetPriority(Priority priority)
         m_queuedPriority = GetAbsolutePriority();
         Scheduler::m_runQueue[m_queuedPriority]->push_front(this);
     }*/
+}
+
+
+void Thread::Start()
+{
+    if (m_state != State::Suspended)
+    {
+        throw InvalidOperationException();
+    }
+
+    AddToRunQueue();
 }
 
 
@@ -209,6 +323,7 @@ void Thread::StartWait(ObjectRef object)
 
 void Thread::Terminate()
 {
+    Panic("Terminate");
     /*{
         DisabledInterruptsRegion dir;
 

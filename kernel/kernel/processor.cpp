@@ -17,6 +17,21 @@ ProcessorControlBlock *CurrentPcb()
 }
 
 
+int IdleThread(void *context)
+{
+    for (;;)
+    {
+        asm volatile("hlt");
+    }
+}
+
+
+void InvokeScheduler()
+{
+    WriteIcr(IcrMode::Self, 0x21);
+}
+
+
 uint64_t ReadMsr(uint32_t reg)
 {
     union
@@ -45,7 +60,7 @@ void WriteMsr(uint32_t reg, uint64_t value)
 
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : Self(this), CurrentProcess(nullptr), CurrentThread(nullptr), DpcLock(Irql::High),
-    Number(number), SchedulerDpc(SchedulerDpcRoutine)
+    Number(number)
 {
 }
 }

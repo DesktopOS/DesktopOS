@@ -17,7 +17,7 @@ starthigh:
 
     # Initialize stack
     lea rsp, _ZN4Muon6Kernel4Boot12InitialStackE
-    add rsp, 0x1ff0
+    add rsp, 0x2ff0
 .cfi_def_cfa rsp, 8
     mov rbp, rsp
 

@@ -1,5 +1,19 @@
 .intel_syntax noprefix
 
+#define NvRbx 0
+#define NvRbp 8
+#define NvR12 0x10
+#define NvR13 0x18
+#define NvR14 0x20
+#define NvR15 0x28
+
+#define PcbCurrentThread 0x10
+
+#define ThContext 0x80
+#define ThFunction 0x88
+#define ThKernelStackPointer 0xa0
+#define ThNvContext 0xa8
+#define ThReturnCode 0xd4
 
 #define TrPreviousIrql 0x150
 
@@ -137,6 +151,81 @@ define_exception(11, _ZN4Muon6Kernel21AlignmentCheckHandlerEPNS0_9TrapFrameE)
 define_exception(12, _ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE)
 define_interrupt(20, _ZN4Muon6Kernel3Dpc7HandlerEPNS0_9TrapFrameE)
 define_interrupt(d0, _ZN4Muon6Kernel12TimerHandlerEPNS0_9TrapFrameE)
+
+
+start_function _ZN4Muon6Kernel17KernelThreadStartEv
+.cfi_startproc
+.cfi_def_cfa rsp, 8
+
+    # Call thread function
+    mov rbx, qword ptr gs:PcbCurrentThread
+    mov rdi, qword ptr [rbx+ThContext]
+    call [rbx+ThFunction]
+
+    # Save return code
+    mov qword ptr [rbx+ThReturnCode], rax
+
+    # Terminate thread
+    mov rdi, rbx
+    call _ZN4Muon6Kernel6Thread9TerminateEv
+.cfi_endproc
+
+
+start_function _ZN4Muon6Kernel18SchedulerInterruptEv
+    start_exception
+
+    # Raise IRQL to dispatch
+    mov rax, cr8
+    mov qword ptr [rsp+TrPreviousIrql], rax
+    mov eax, 2
+    mov cr8, rax
+    sti
+
+    # Get current thread, which is null early in boot
+    mov rax, qword ptr gs:PcbCurrentThread
+    test rax, rax
+    jz select_thread
+
+    # Store non-volatile registers
+    mov rcx, qword ptr [rax+ThNvContext]
+    mov qword ptr [rcx+NvRbx], rbx
+    mov qword ptr [rcx+NvRbp], rbp
+    mov qword ptr [rcx+NvR12], r12
+    mov qword ptr [rcx+NvR13], r13
+    mov qword ptr [rcx+NvR14], r14
+    mov qword ptr [rcx+NvR15], r15
+
+    # Store current stack pointer
+    mov qword ptr [rax+ThKernelStackPointer], rsp
+
+select_thread:
+    call _ZN4Muon6Kernel6Thread12SelectThreadEv
+
+    # Current thread is now the new thread to run
+    mov rax, qword ptr gs:PcbCurrentThread
+
+    # Restore rsp from new thread
+    mov rsp, qword ptr [rax+ThKernelStackPointer]
+
+    # Restore non-volatile registers from new thread
+    mov rcx, qword ptr [rax+ThNvContext]
+    mov rbx, qword ptr [rcx+NvRbx]
+    mov rbp, qword ptr [rcx+NvRbp]
+    mov r12, qword ptr [rcx+NvR12]
+    mov r13, qword ptr [rcx+NvR13]
+    mov r14, qword ptr [rcx+NvR14]
+    mov r15, qword ptr [rcx+NvR15]
+
+    # Restore IRQL
+    cli
+    mov rax, qword ptr [rsp+TrPreviousIrql]
+    mov cr8, rax
+
+    # EOI
+    lea rax, _ZN4Muon6Kernel8ApicBaseE
+    mov rdx, qword ptr [rax]
+    mov dword ptr [rdx+0xb0], 0
+    end_exception
 
 
 .global _ZN4Muon6Kernel26SimdFloatingPointExceptionEv

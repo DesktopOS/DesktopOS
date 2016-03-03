@@ -56,13 +56,16 @@ start32:
 
     ;; Initialize the GDT
     mov edx, (_ZN4Muon6Kernel6GdtBspE - OFFSET) ; load physical address of GDT
-    mov dword [edx+12], 0x00209B00              ; kernel 64-bit code
     mov ecx, (_ZN4Muon6Kernel6TssBspE - OFFSET) ; load physical address of TSS
     shl ecx, 16                                 ; low word is stored in upper half of dword
-    mov dword [edx+16], ecx                     ; TSS descriptor
-    or dword [edx+16], 0x67                     ; TSS segment limit
-    mov dword [edx+20], 0x8000e900              ; TSS descriptor
-    mov dword [edx+24], 0xffffffff              ; upper half of base address
+    or dword [edx+0x10], ecx                    ; TSS descriptor
+    mov ecx, (_ZN4Muon6Kernel6TssBspE - OFFSET) ; load physical address of TSS
+    shr ecx, 16
+    and ecx, 0xff
+    or dword [edx+0x14], ecx
+    mov ecx, (_ZN4Muon6Kernel6TssBspE - OFFSET) ; load physical address of TSS
+    and ecx, 0xff000000
+    or dword [edx+0x14], ecx
 
     ;; Load the GDT
     mov eax, (_ZN4Muon6Kernel4Boot11GdtRegisterE - OFFSET)  ; load physical address of GDTR
