@@ -43,7 +43,7 @@ namespace Muon
 
     enum CreateObjectFlags
     {
-        NotPersistent = 1,
+        Persistent = 1,
         Directory = 2
     };
 

@@ -1,98 +1,98 @@
 .intel_syntax noprefix
 
-#define NvRbx 0
-#define NvRbp 8
-#define NvR12 0x10
-#define NvR13 0x18
-#define NvR14 0x20
-#define NvR15 0x28
-
-#define PcbCurrentThread 0x10
-
-#define ThContext 0x80
-#define ThFunction 0x88
-#define ThKernelStackPointer 0xa0
-#define ThNvContext 0xa8
-#define ThReturnCode 0xd4
-
-#define TrPreviousIrql 0x150
-
+#include <internal/asmoffsets.h>
 
 .macro start_exception
 .cfi_startproc simple
 .cfi_signal_frame
-    sub rsp, 0x150
+    sub rsp, TrPreviousIrql
     and rsp, 0xfffffffffffffff0
-.cfi_def_cfa rsp, 0x180
-.cfi_rel_offset rsp, 0x170
-.cfi_rel_offset rip, 0x158
-    mov qword ptr [rsp], rax
-.cfi_rel_offset rax, 0
-    mov qword ptr [rsp+8], rcx
-.cfi_rel_offset rcx, 8
-    mov qword ptr [rsp+0x10], rdx
-.cfi_rel_offset rdx, 0x10
-    mov qword ptr [rsp+0x18], rsi
-.cfi_rel_offset rsi, 0x18
-    mov qword ptr [rsp+0x20], rdi
-.cfi_rel_offset rdi, 0x20
-    mov qword ptr [rsp+0x28], r8
-.cfi_rel_offset r8, 0x28
-    mov qword ptr [rsp+0x30], r9
-.cfi_rel_offset r9, 0x30
-    mov qword ptr [rsp+0x38], r10
-.cfi_rel_offset r10, 0x38
-    mov qword ptr [rsp+0x40], r11
-.cfi_rel_offset r11, 0x40
-    movaps [rsp+0x50], xmm0
-    movaps [rsp+0x60], xmm1
-    movaps [rsp+0x70], xmm2
-    movaps [rsp+0x80], xmm3
-    movaps [rsp+0x90], xmm4
-    movaps [rsp+0xa0], xmm5
-    movaps [rsp+0xb0], xmm6
-    movaps [rsp+0xc0], xmm7
-    movaps [rsp+0xd0], xmm8
-    movaps [rsp+0xe0], xmm9
-    movaps [rsp+0xf0], xmm10
-    movaps [rsp+0x100], xmm11
-    movaps [rsp+0x110], xmm12
-    movaps [rsp+0x120], xmm13
-    movaps [rsp+0x130], xmm14
-    movaps [rsp+0x140], xmm15
+.cfi_def_cfa rsp, SizeofTr
+.cfi_rel_offset rsp, TrRsp
+.cfi_rel_offset rip, TrRip
+    mov qword ptr [rsp+TrRax], rax
+.cfi_rel_offset rax, TrRax
+    mov qword ptr [rsp+TrRcx], rcx
+.cfi_rel_offset rcx, TrRcx
+    mov qword ptr [rsp+TrRdx], rdx
+.cfi_rel_offset rdx, TrRdx
+    mov qword ptr [rsp+TrRsi], rsi
+.cfi_rel_offset rsi, TrRsi
+    mov qword ptr [rsp+TrRdi], rdi
+.cfi_rel_offset rdi, TrRdi
+    mov qword ptr [rsp+TrR8], r8
+.cfi_rel_offset r8, TrR8
+    mov qword ptr [rsp+TrR9], r9
+.cfi_rel_offset r9, TrR9
+    mov qword ptr [rsp+TrR10], r10
+.cfi_rel_offset r10, TrR10
+    mov qword ptr [rsp+TrR11], r11
+.cfi_rel_offset r11, TrR11
+    movaps [rsp+TrXmm0], xmm0
+.cfi_rel_offset xmm0, TrXmm0
+    movaps [rsp+TrXmm1], xmm1
+.cfi_rel_offset xmm1, TrXmm1
+    movaps [rsp+TrXmm2], xmm2
+.cfi_rel_offset xmm2, TrXmm2
+    movaps [rsp+TrXmm3], xmm3
+.cfi_rel_offset xmm3, TrXmm3
+    movaps [rsp+TrXmm4], xmm4
+.cfi_rel_offset xmm4, TrXmm4
+    movaps [rsp+TrXmm5], xmm5
+.cfi_rel_offset xmm5, TrXmm5
+    movaps [rsp+TrXmm6], xmm6
+.cfi_rel_offset xmm6, TrXmm6
+    movaps [rsp+TrXmm7], xmm7
+.cfi_rel_offset xmm7, TrXmm7
+    movaps [rsp+TrXmm8], xmm8
+.cfi_rel_offset xmm8, TrXmm8
+    movaps [rsp+TrXmm9], xmm9
+.cfi_rel_offset xmm9, TrXmm9
+    movaps [rsp+TrXmm10], xmm10
+.cfi_rel_offset xmm10, TrXmm10
+    movaps [rsp+TrXmm11], xmm11
+.cfi_rel_offset xmm11, TrXmm11
+    movaps [rsp+TrXmm12], xmm12
+.cfi_rel_offset xmm12, TrXmm12
+    movaps [rsp+TrXmm13], xmm13
+.cfi_rel_offset xmm13, TrXmm13
+    movaps [rsp+TrXmm14], xmm14
+.cfi_rel_offset xmm14, TrXmm14
+    movaps [rsp+TrXmm15], xmm15
+.cfi_rel_offset xmm15, TrXmm15
     mov rdi, rsp
     cld
 .endm
 
 
 .macro end_exception
-    mov rax, qword ptr [rsp]
-    mov rcx, qword ptr [rsp+8]
-    mov rdx, qword ptr [rsp+0x10]
-    mov rsi, qword ptr [rsp+0x18]
-    mov rdi, qword ptr [rsp+0x20]
-    mov r8, qword ptr [rsp+0x28]
-    mov r9, qword ptr [rsp+0x30]
-    mov r10, qword ptr [rsp+0x38]
-    mov r11, qword ptr [rsp+0x40]
-    movaps xmm0, [rsp+0x50]
-    movaps xmm1, [rsp+0x60]
-    movaps xmm2, [rsp+0x70]
-    movaps xmm3, [rsp+0x80]
-    movaps xmm4, [rsp+0x90]
-    movaps xmm5, [rsp+0xa0]
-    movaps xmm6, [rsp+0xb0]
-    movaps xmm7, [rsp+0xc0]
-    movaps xmm8, [rsp+0xd0]
-    movaps xmm9, [rsp+0xe0]
-    movaps xmm10, [rsp+0xf0]
-    movaps xmm11, [rsp+0x100]
-    movaps xmm12, [rsp+0x110]
-    movaps xmm13, [rsp+0x120]
-    movaps xmm14, [rsp+0x130]
-    movaps xmm15, [rsp+0x140]
-    add rsp, 0x158
- .cfi_def_cfa_offset 0x28
+    mov rax, qword ptr [rsp+TrRax]
+    mov rcx, qword ptr [rsp+TrRcx]
+    mov rdx, qword ptr [rsp+TrRdx]
+    mov rsi, qword ptr [rsp+TrRsi]
+    mov rdi, qword ptr [rsp+TrRdi]
+    mov r8, qword ptr [rsp+TrR8]
+    mov r9, qword ptr [rsp+TrR9]
+    mov r10, qword ptr [rsp+TrR10]
+    mov r11, qword ptr [rsp+TrR11]
+    movaps xmm0, [rsp+TrXmm0]
+    movaps xmm1, [rsp+TrXmm1]
+    movaps xmm2, [rsp+TrXmm2]
+    movaps xmm3, [rsp+TrXmm3]
+    movaps xmm4, [rsp+TrXmm4]
+    movaps xmm5, [rsp+TrXmm5]
+    movaps xmm6, [rsp+TrXmm6]
+    movaps xmm7, [rsp+TrXmm7]
+    movaps xmm8, [rsp+TrXmm8]
+    movaps xmm9, [rsp+TrXmm9]
+    movaps xmm10, [rsp+TrXmm10]
+    movaps xmm11, [rsp+TrXmm11]
+    movaps xmm12, [rsp+TrXmm12]
+    movaps xmm13, [rsp+TrXmm13]
+    movaps xmm14, [rsp+TrXmm14]
+    movaps xmm15, [rsp+TrXmm15]
+    add rsp, TrRip
+ .cfi_def_cfa_offset SizeofTr - TrRip
     iretq
 .cfi_endproc
 .endm

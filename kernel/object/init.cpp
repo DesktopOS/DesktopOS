@@ -11,11 +11,10 @@ namespace Muon::Kernel::Boot {
 
 void InitializeObjectManager()
 {
-    Root = new ObjectContainer();
-    Root->Object = new Object(CreateObjectFlags::Directory);
-    Object::Create("/System", CreateObjectFlags::Directory, CreateObjectMode::CreateOnly);
-    Object::Create("/System/Devices", CreateObjectFlags::Directory, CreateObjectMode::CreateOnly);
-    Object::Create("/System/Drivers", CreateObjectFlags::Directory, CreateObjectMode::CreateOnly);
-    Object::Create("/System/Processes", CreateObjectFlags::Directory, CreateObjectMode::CreateOnly);
+    Root = Object::Create("", CreateObjectFlags::Directory | CreateObjectFlags::Persistent, CreateObjectMode::CreateOnly);
+    Object::Create("/System", CreateObjectFlags::Directory | CreateObjectFlags::Persistent, CreateObjectMode::CreateOnly);
+    Object::Create("/System/Devices", CreateObjectFlags::Directory | CreateObjectFlags::Persistent, CreateObjectMode::CreateOnly);
+    Object::Create("/System/Drivers", CreateObjectFlags::Directory | CreateObjectFlags::Persistent, CreateObjectMode::CreateOnly);
+    Object::Create("/System/Processes", CreateObjectFlags::Directory | CreateObjectFlags::Persistent, CreateObjectMode::CreateOnly);
 }
 }

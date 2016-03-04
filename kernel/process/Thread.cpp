@@ -13,11 +13,12 @@ std::deque<Thread *> *RunQueue[MaxPriority];
 static Spinlock SchedulerLock;
 
 
-Thread::Thread(ThreadFunction address, unsigned flags, void *context)
-    : Object(CreateObjectFlags::NotPersistent), m_context(context), m_function(address),
-    m_kernelStackBase(nullptr), m_kernelStackPointer(nullptr), m_nvContext(new NvContext()),
-    m_priority(Priority::Normal), m_process(CurrentPcb()->CurrentProcess), m_queuedPriority(0),
-    m_state(State::Creating), m_userStackBase(nullptr), m_userStackPointer(nullptr)
+Thread::Thread(unsigned id, ThreadFunction address, unsigned flags, void *context)
+    : Object("/System/Processes/" + std::to_string(CurrentPcb()->CurrentProcess->GetId()) + "/" + std::to_string(id)),
+    m_context(context), m_function(address), m_id(id), m_kernelStackBase(nullptr),
+    m_kernelStackPointer(nullptr), m_nvContext(new NvContext()), m_priority(Priority::Normal),
+    m_process(CurrentPcb()->CurrentProcess), m_queuedPriority(0), m_state(State::Creating),
+    m_userStackBase(nullptr), m_userStackPointer(nullptr)
 {
     //
     // The thread object is blocked until execution has completed.
@@ -28,7 +29,6 @@ Thread::Thread(ThreadFunction address, unsigned flags, void *context)
     // The process reference is released when the thread is destructed.
     //
     m_process->Reference();
-    m_id = NextId++;
 
     m_kernelStackBase =
         reinterpret_cast<uintptr_t *>(ReserveMapping((m_kernelStackPages + 1) * PageSize));
@@ -42,6 +42,7 @@ Thread::Thread(ThreadFunction address, unsigned flags, void *context)
 
     Reference();
     m_queuedPriority = GetAbsolutePriority();
+    m_state = State::Suspended;
 }
 
 
@@ -81,30 +82,7 @@ ThreadRef Thread::Create(ThreadFunction address, unsigned flags, void *context)
         throw InvalidParameterException();
     }
 
-    std::string path("/System/Processes/");
-    Process *process = CurrentPcb()->CurrentProcess;
-    if (process)
-    {
-        path.append(std::to_string(process->GetId()));
-    }
-
-    path.append("/");
-    Thread *newThread = new Thread(address, flags, context);
-    path.append(std::to_string(newThread->GetId()));
-
-    bool alreadyExists;
-    bool isDirectory;
-    Lock::Region lock(NamespaceLock);
-    auto container = ValidatePath(path, &alreadyExists, &isDirectory);
-    if (alreadyExists || !isDirectory)
-    {
-        throw OutOfMemoryException();
-    }
-
-    AddToNamespace(path, newThread, container);
-
-    newThread->m_state = State::Suspended;
-    return newThread->MakeShared();
+    return (new Thread(NextId++, address, flags, context))->MakeShared();
 }
 
 

@@ -15,5 +15,5 @@
 
 namespace Muon::Kernel
 {
-    extern ObjectContainer *Root;
+    extern ObjectRef Root;
 }

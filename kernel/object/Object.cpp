@@ -9,18 +9,31 @@
 
 namespace Muon::Kernel {
 
+ObjectRef Root;
 
-Object::Object(unsigned flags)
-    : m_blockCount(0), m_flags(0), m_container(nullptr), m_queryHandler(nullptr), m_refCount(0)
+
+Object::Object(const std::string &path, unsigned flags)
 {
-    if (flags & CreateObjectFlags::NotPersistent)
+    if (flags & CreateObjectFlags::Persistent)
     {
-        m_flags = Flags::Temporary;
+        m_flags |= Flags::Persistent;
     }
 
     if (flags & CreateObjectFlags::Directory)
     {
-        m_flags = Flags::Directory;
+        m_flags |= Flags::Directory;
+    }
+
+    if (!path.empty())
+    {
+        if (path[0] != '/')
+        {
+            throw InvalidParameterException();
+        }
+
+        m_name = path.substr(path.find_last_of('/') + 1);
+        m_parent = InternalOpen(path.substr(0, path.find_last_of('/')));
+        m_parent->AddChild(this);
     }
 }
 
@@ -30,17 +43,21 @@ Object::~Object()
 }
 
 
-void Object::AddToNamespace(const std::string &path, Object *object, ObjectContainer *container)
+void Object::AddChild(Object *object)
 {
-    std::string name = path.substr(path.rfind('/') + 1);
+    if (!IsDirectory())
+    {
+        throw NotADirectoryException();
+    }
 
-    auto newContainer = new ObjectContainer();
-    newContainer->Object = object;
-    newContainer->Name = name;
-    newContainer->Parent = container;
+    Lock::Region lock(m_lock);
 
-    container->Children[name] = newContainer;
-    object->m_container = newContainer;
+    if (m_children.count(object->m_name))
+    {
+        throw AlreadyExistsException();
+    }
+
+    m_children[object->m_name] = object;
 }
 
 
@@ -53,9 +70,14 @@ void Object::Block()
 void Object::Close()
 {
     int newRefCount = --m_refCount;
-    if (!newRefCount && ((m_flags & Flags::DeletionInProgress) || (m_flags & Flags::Temporary)))
+    if (!newRefCount && ((m_flags & Flags::DeletionInProgress) || !(m_flags & Flags::Persistent)))
     {
-        /// \todo Remove object from object tree.
+        if (!m_name.empty())
+        {
+            m_parent->RemoveChild(this);
+        }
+
+        delete this;
     }
     else if (newRefCount < 0)
     {
@@ -74,43 +96,31 @@ ObjectRef Object::Create(const std::string &path, unsigned flags, CreateObjectMo
             throw InvalidParameterException();
         }
 
-        return (new Object(flags))->MakeShared();
+        return (new Object(path, flags))->MakeShared();
     }
 
+    if (createMode == CreateObjectMode::CreateOnly)
     {
-        Lock::Region lock(NamespaceLock);
-        bool alreadyExists;
-        bool isDirectory;
-        auto container = ValidatePath(path, &alreadyExists, &isDirectory);
-
-        if (alreadyExists)
+        return (new Object(path, flags))->MakeShared();
+    }
+    else if (createMode == CreateObjectMode::OpenOnly)
+    {
+        return Open(path);
+    }
+    else if (createMode == CreateObjectMode::OpenOrCreate)
+    {
+        try
         {
-            if (createMode == CreateObjectMode::CreateOnly)
-            {
-                throw AlreadyExistsException();
-            }
-            else
-            {
-                return OpenFromContainer(container);
-            }
+            return Open(path);
         }
-        else
+        catch (NotFoundException)
         {
-            if (createMode == CreateObjectMode::OpenOnly)
-            {
-                throw NotFoundException();
-            }
-            else if (!isDirectory)
-            {
-                throw NotADirectoryException();
-            }
-            else
-            {
-                Object* newObject = new Object(flags);
-                AddToNamespace(path, newObject, container);
-                return newObject->MakeShared();
-            }
+            return (new Object(path, flags))->MakeShared();
         }
+    }
+    else
+    {
+        throw InvalidParameterException();
     }
 }
 
@@ -121,60 +131,13 @@ void Object::Delete()
 }
 
 
-template<> int64_t Object::GetAttribute<int64_t>(const std::string &name)
-{
-    Lock::Region lock(m_lock);
-
-    try
-    {
-        return m_intAttributes.at(name);
-    }
-    catch (std::out_of_range)
-    {
-        if (m_stringAttributes.count(name))
-        {
-            throw IncorrectTypeException();
-        }
-        else
-        {
-            throw NotFoundException();
-        }
-    }
-}
-
-
-template<> std::string Object::GetAttribute<std::string>(const std::string &name)
-{
-    Lock::Region lock(m_lock);
-
-    try
-    {
-        return m_stringAttributes.at(name);
-    }
-    catch (std::out_of_range)
-    {
-        if (m_intAttributes.count(name))
-        {
-            throw IncorrectTypeException();
-        }
-        else
-        {
-            throw NotFoundException();
-        }
-    }
-}
-
-
 std::string Object::GetPath()
 {
-    Lock::Region lock(NamespaceLock);
-    std::string path;
+    std::string path = "/" + m_name;
 
-    for (auto container = m_container;
-         container && container->Parent;
-         container = container->Parent)
+    for (auto parent = m_parent; parent && parent->m_parent; parent = parent->m_parent)
     {
-        path = "/" + container->Name + path;
+        path = "/" + parent->m_name + path;
     }
 
     return path;
@@ -183,7 +146,7 @@ std::string Object::GetPath()
 
 uint64_t Object::GetSize()
 {
-    return 0;
+    throw NotImplementedException();
 }
 
 
@@ -220,6 +183,52 @@ ObjectType Object::GetType()
 }
 
 
+ObjectRef Object::InternalOpen(const std::string &path)
+{
+    if (path.empty())
+    {
+        return Root;
+    }
+
+    Object *object = Root.get();
+    size_t position = 1;
+    for (;;)
+    {
+        size_t nextPosition = path.find('/', position);
+        if (nextPosition == std::string::npos)
+        {
+            break;
+        }
+        else if ((nextPosition - position) == 0)
+        {
+            throw InvalidParameterException();
+        }
+
+        std::string component = path.substr(position, nextPosition - position);
+        if (!object->m_children.count(component))
+        {
+            throw NotFoundException();
+        }
+
+        object = object->m_children[component];
+        position = nextPosition + 1;
+    }
+
+    std::string name = path.substr(position);
+    if (name.empty())
+    {
+        throw InvalidParameterException();
+    }
+
+    if (!object->m_children.count(name))
+    {
+        throw NotFoundException();
+    }
+
+    return object->m_children[name]->MakeShared();
+}
+
+
 bool Object::IsDirectory()
 {
     return (m_flags & Flags::Directory);
@@ -235,68 +244,31 @@ ObjectRef Object::MakeShared()
 
 ObjectRef Object::Open(const std::string &path)
 {
-    Lock::Region lock(NamespaceLock);
-    bool alreadyExists;
-    bool isDirectory;
-    auto container = ValidatePath(path, &alreadyExists, &isDirectory);
-
-    if (!alreadyExists)
+    if (path[0] != '/')
     {
-        throw NotFoundException();
+        throw InvalidParameterException();
     }
-    
-    return OpenFromContainer(container);
-}
 
-
-ObjectRef Object::OpenFromContainer(ObjectContainer *container)
-{
-    return container->Object->MakeShared();
-}
-
-
-uint64_t Object::Query(void *path, QueryType type, void *buffer, uint64_t length, uint64_t start)
-{
-    throw NotImplementedException();
+    return InternalOpen(path);
 }
 
 
 uint64_t Object::Read(char *buffer, uint64_t length, uint64_t start)
 {
-    if (!m_queryHandler)
-    {
-        throw NotImplementedException();
-    }
-
-    return m_queryHandler->Query(this, QueryType::Read, buffer, length, start);
-}
-
-
-void Object::SetAttribute(const std::string &name, int64_t value)
-{
-    Lock::Region lock(m_lock);
-    m_intAttributes[name] = value;
-    m_stringAttributes.erase(name);
-}
-
-
-void Object::SetAttribute(const std::string &name, const std::string &value)
-{
-    Lock::Region lock(m_lock);
-    m_stringAttributes[name] = value;
-    m_intAttributes.erase(name);
-}
-
-
-void Object::SetQueryHandler(ObjectRef handler)
-{
-    m_queryHandler = handler;
+    throw NotImplementedException();
 }
 
 
 void Object::Reference()
 {
     ++m_refCount;
+}
+
+
+void Object::RemoveChild(Object *object)
+{
+    Lock::Region lock(m_lock);
+    m_children.erase(object->m_name);
 }
 
 
@@ -341,11 +313,6 @@ bool Object::WaitTimeout(int64_t time)
 
 uint64_t Object::Write(const char *buffer, uint64_t length, uint64_t start)
 {
-    if (!m_queryHandler)
-    {
-        throw NotImplementedException();
-    }
-
-    return m_queryHandler->Query(this, QueryType::Write, const_cast<char *>(buffer), length, start);
+    throw NotImplementedException();
 }
 }

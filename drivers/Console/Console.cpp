@@ -6,50 +6,67 @@
 *   Muon Core Driver
 **********************************************************/
 #include <cstdint>
-#include <driver.h>
-#include <exceptions.h>
-#include <io.h>
-#include <console.h>
-using namespace Drivers;
-using namespace Kernel;
+#include <muon/io.h>
+#include <muon/object.h>
+#include <muon/types.h>
 
-//--- Built-in driver support ---//
-#define DriverDefaultClass Console
-DriverDefaultAddDevice;
-DriverDefaultControl;
-DriverDefaultInitialize;
-DriverDefaultRead;
-DriverDefaultWrite;
-//-------------------------------//
+namespace Muon::Drivers {
 
-
-///
-/// \brief Console device constructor.
-///
-/// \param device   : Device object.
-///
-/// Initializes the console and clears the screen.
-///
-Console::Console(DeviceRAII device)
-    : m_defaultBackColor(static_cast<Color>(static_cast<unsigned>(Color::Black) << 4)),
-    m_defaultColor(Color::White), m_frameBuffer(reinterpret_cast<unsigned short*>(0xc00b8000)),
-    m_handleControl(true), m_x(0), m_y(0)
+class Console : public Object
 {
+public:
+    enum class Color
+    {
+        Black = 0,
+        Blue = 0x0100,
+        Green = 0x0200,
+        Cyan = 0x0300,
+        Red = 0x0400,
+        Magenta = 0x0500,
+        Brown = 0x0600,
+        White = 0x0700,
+        Grey = 0x0800,
+        LightBlue = 0x0900,
+        LightGreen = 0x0A00,
+        LightCyan = 0x0B00,
+        LightRed = 0x0C00,
+        LightMagenta = 0x0D00,
+        Yellow = 0x0E00,
+        BrightWhite = 0x0F00
+    };
+
+    Console();
+
+private:
+    void ClearScreen();
+    void HandleControlCharacters(bool handle);
+
+    unsigned m_defaultBackColor;
+    Color m_defaultColor;
+    unsigned short *m_frameBuffer;
+    bool m_handleControl;
+    int m_x;
+    int m_y;
+};
+
+
+Console::Console()
+    : m_defaultBackColor(static_cast<unsigned>(Color::Black) << 4), m_defaultColor(Color::White),
+    m_frameBuffer(reinterpret_cast<unsigned short *>(0xffffffff800b8000)), m_handleControl(true),
+    m_x(0), m_y(0)
+{
+    
     ClearScreen();
 }
 
-///
-/// \brief Clear the screen.
-///
+
 void Console::ClearScreen()
 {
     SetBackgroundColor(Color::Black);
     SetColor(Color::White);
 
-    unsigned short filler = static_cast<unsigned short>(' ') |
-                            static_cast<unsigned>(m_defaultBackColor);
-
-    for (int i = 0; i < 2000; i++)
+    unsigned short filler = static_cast<unsigned short>(' ') | m_defaultBackColor;
+    for (int i = 0; i < 2000; ++i)
     {
         m_frameBuffer[i] = filler;
     }
@@ -59,78 +76,18 @@ void Console::ClearScreen()
     SetCursorPosition(0, 0);
 }
 
-///
-/// \brief Perform device-specific operation.
-///
-/// Supports the following operations:
-///     ClearScreen             : Clear the screen.
-///     HandleControlCharacters : Set handling for control characters.
-///     SetBackgroundColor      : Set the background color for future writes.
-///     SetColor                : Set the foreground color for future writes.
-///     WriteAtPosition         : Write text at the specified screen position.
-///     WriteCharacter          : Write a single character to the screen.
-///
-/// \param request      : Information about the control request.
-/// \param operation    : Which operation to perform.
-/// \param value        : Dependent on operation.
-/// \param buffer       : Dependent on operation.
-///
-/// \throw NotImplementedException  : The operation is not supported.
-///
-/// \return nullptr.
-///     
-void* Console::Control(IoRequest& request, unsigned operation, long long value, void* buffer)
-{
-    switch (operation)
-    {
-    case static_cast<unsigned>(Operation::SetColor):
-        SetColor(static_cast<Color>(value));
-        break;
-    case static_cast<unsigned>(Operation::SetBackgroundColor):
-        SetBackgroundColor(static_cast<Color>(value));
-        break;
-    case static_cast<unsigned>(Operation::WriteAtPosition):
-        {
-            auto context = reinterpret_cast<WriteAtPositionContext*>(buffer);
-            WriteAtPosition(context->text, context->x, context->y);
-            break;
-        }
-    case static_cast<unsigned>(Operation::ClearScreen):
-        ClearScreen();
-        break;
-    case static_cast<unsigned>(Operation::WriteCharacter):
-        WriteChar(value);
-        break;
-    case static_cast<unsigned>(Operation::HandleControlCharacters):
-        HandleControlCharacters(value);
-        break;
-    default:
-        throw NotImplementedException();
-    }
 
-    return nullptr;
-}
-
-///
-/// \brief Set control character handling.
-///
-/// \param handle   : true if control characters should perform their
-///                   associated actions, false if they should be printed.
-///
 void Console::HandleControlCharacters(bool handle)
 {
     m_handleControl = handle;
 }
 
-///
-/// \brief Driver initialization routine.
-///
-/// Creates an initial console device.
-///
-/// \param driver   : Driver object.
-///
-void Console::InitializeDriver(DriverRAII driver)
+
+extern "C" void InitializeDriver(DriverRef driver)
 {
+    auto devices = Object::Open("/System/Devices");
+    auto console = 
+    devices->AddChild()
     Device::Info info;
     info.Driver = driver;
     Device::Create("/System/Devices/Console", info);

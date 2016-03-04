@@ -13,13 +13,14 @@ std::atomic<unsigned> NextId;
 static Process *SystemProcess;
 
 
-Process::Process(const std::string &path, unsigned flags, std::vector<std::string> &args)
-    : Object(CreateObjectFlags::Directory | CreateObjectFlags::NotPersistent), m_args(args),
-    m_priority(Priority::Normal)
+Process::Process(unsigned id,
+                 const std::string &path,
+                 unsigned flags,
+                 std::vector<std::string> &args)
+    : Object("/System/Processes/" + std::to_string(id), CreateObjectFlags::Directory),
+    m_args(args), m_id(id), m_priority(Priority::Normal)
 {
-    m_id = NextId++;
-
-    if (m_id)
+    if (id)
     {
         Load(path);
     }
@@ -49,23 +50,7 @@ ProcessRef Process::Create(const std::string &path,
         throw InvalidParameterException();
     }
 
-    auto newProcess = new Process(path, flags, args);
-    std::string fullPath("/System/Processes/");
-    fullPath.append(std::to_string(newProcess->GetId()));
-
-    {
-        Lock::Region lock(NamespaceLock);
-        bool alreadyExists;
-        bool isDirectory;
-        auto container = ValidatePath(fullPath, &alreadyExists, &isDirectory);
-        if (alreadyExists || !isDirectory)
-        {
-            throw OutOfMemoryException();
-        }
-
-        AddToNamespace(fullPath, newProcess, container);
-        return newProcess->MakeShared();
-    }
+    (new Process(NextId++, path, flags, args))->MakeShared();
 }
 
 

@@ -1,6 +1,6 @@
 asm_source := $(shell find . -name "*.asm")
 c_source := $(shell find . -name "*.c" -not -path "./crt/*")
-cpp_source := $(shell find . -name "*.cpp")
+cpp_source := $(shell find . -name "*.cpp" -not -path "./crt/*")
 s_source := $(shell find . -name "*.s")
 S_source := $(shell find . -name "*.S")
 all_source := $(asm_source) $(c_source) $(cpp_source) $(s_source) $(S_source)
@@ -21,12 +21,11 @@ build: $(store_system)/Kernel
 $(store_system)/Kernel: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o
 	@$(LD) -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
 	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
-	#@$(OBJCOPY) --strip-unneeded --discard-all --keep-symbols=exports.def $@
 	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@
 
-#libKernel.so: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o exports.def
-#	@$(LD) -z max-page-size=0x1000 -Tlink.ld $^ -o $@
-#	$(OBJCOPY) --strip-unneeded --discard-all --keep-symbols=exports.def $@
+libKernel.so: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o exports.def
+	@$(LD) -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
+	$(OBJCOPY) --strip-unneeded --discard-all --keep-symbols=exports.def $@
 
 %.o: %.cpp $(depends)
 	@$(CPP) -I. -Iinclude $(kernel_include) -c $< -o $@
@@ -39,6 +38,9 @@ $(store_system)/Kernel: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o
 
 %.o: %.asm $(depends)
 	@$(ASM) $< -o $@
+
+include/internal/asmoffsets.h: crt/asmoffsets.cpp Makefile
+	@$(CPP) -no-integrated-as -I. -Iinclude $(kernel_include) -S $< -o - | awk '$$1 == "->" { print "#define " $$2 " " substr($$3, 2) }' > $@
 
 stdc/%.o: stdc/%.c $(depends)
 	@$(CC) -w -Istdc/internal $(kernel_include) -c $< -o $@

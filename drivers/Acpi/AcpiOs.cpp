@@ -6,10 +6,10 @@
 *   Muon Core Driver
 **********************************************************/
 #include <cstdlib>
-#include <io.h>
-#include <memory.h>
-#include <process.h>
-#include <sync.h>
+#include <muon/io.h>
+#include <muon/memory.h>
+#include <muon/process.h>
+#include <muon/sync.h>
 #include "platform/acenv.h"
 #include "actypes.h"
 #include "acexcep.h"

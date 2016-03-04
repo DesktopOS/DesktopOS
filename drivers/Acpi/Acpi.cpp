@@ -7,8 +7,8 @@
 **********************************************************/
 #include <climits>
 #include <cstdlib>
-#include <io.h>
-#include <driver.h>
+#include <muon/io.h>
+#include <muon/driver.h>
 #include "acpi.h"
 #include "AcpiDriver.h"
 using namespace Drivers;
