@@ -8,6 +8,7 @@
 #pragma once
 #include <memory>
 #include <muon/object.h>
+#include <muon/runtime.h>
 
 
 namespace Muon::Kernel
@@ -38,10 +39,14 @@ namespace Muon::Kernel
     class Driver : public Object
     {
     public:
-        Driver(const std::string &name, unsigned flags = 0, void* address = nullptr);
-        static DriverRef Create(const std::string &name, unsigned flags = 0, void *start = nullptr);
+        Driver(const std::string &name, void *address = nullptr);
+        ~Driver();
+        static DriverRef Load(const std::string &name, void *address = nullptr);
 
     private:
+        std::shared_ptr<ElfExecutable> m_elf;
+        typedef void (*_initFunction)();
+        typedef void (*InitializeDriverFunction)(DriverRef);
 /*-        typedef void (*m_init)();
 -        typedef void *(*m_addDevice)(DeviceRef);
 -        typedef void *(*m_control)(IoRequest &, unsigned, long long, void *);

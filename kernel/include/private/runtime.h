@@ -1,0 +1,13 @@
+/**********************************************************
+*   Muon Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Runtime library (private)
+*   Muon Kernel Core Component
+**********************************************************/
+#pragma once
+
+#include <algorithm>
+#include <internal/memory.h>
+#include <muon/runtime.h>
+#include <muon/types.h>

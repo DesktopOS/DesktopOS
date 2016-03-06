@@ -1,0 +1,24 @@
+/**********************************************************
+*   Muon Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Input/output support (private)
+*   Muon Kernel Core Component
+**********************************************************/
+#pragma once
+#include <cstddef>
+#include <dlfcn.h>
+#include <link.h>
+#include <internal/io.h>
+#include <internal/memory.h>
+#include <muon/io.h>
+#include <muon/runtime.h>
+#include <muon/sync.h>
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+
+
+namespace Muon::Kernel
+{
+    extern Spinlock ModulesLock;
+}

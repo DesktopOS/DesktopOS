@@ -7,6 +7,10 @@
 **********************************************************/
 #pragma once
 #include <cstdint>
+#include <boost/core/noncopyable.hpp>
+#include <boost/intrusive/list.hpp>
+#include <muon/runtime.h>
+
 
 namespace Muon::Kernel
 {
@@ -16,4 +20,7 @@ namespace Muon::Kernel
     void WritePort8(uint16_t port, uint8_t val);
     void WritePort16(uint16_t port, uint16_t val);
     void WritePort32(uint16_t port, uint32_t val);
+
+    typedef boost::intrusive::list<ElfExecutable> ModuleList;
+    extern ModuleList Modules;
 }

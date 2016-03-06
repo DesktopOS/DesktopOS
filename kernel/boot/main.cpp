@@ -36,6 +36,9 @@ struct MultibootHeader
 } Packed(4);
 
 
+static ElfExecutable KernelExecutable(&__executable_start);
+
+
 static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEADER_ALIGN) Used =
 {
     .Magic = MULTIBOOT2_HEADER_MAGIC,
@@ -89,7 +92,7 @@ static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
 {
     const char *strtab = nullptr;
     const ElfSym *symtab = nullptr;
-    size_t symtabSize = 0;
+    size_t symtabsize = 0;
 
     // Iterate through all sections to find .strtab and .symtab.
     for (multiboot_uint32_t i = 0; i < sections->num; ++i)
@@ -105,7 +108,7 @@ static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
             // virtual, so convert it to a virtual address.
             //
             symtab = reinterpret_cast<const ElfSym *>(PhysicalAddressToVirtual(section->sh_addr));
-            symtabSize = section->sh_size;
+            symtabsize = section->sh_size;
         }
         else if ((section->sh_type == SHT_STRTAB) && (i != sections->shndx))
         {
@@ -122,10 +125,14 @@ static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
         }
     }
 
-    if (!strtab || !symtab || !symtabSize)
+    if (!strtab || !symtab || !symtabsize)
     {
         Panic("The Muon kernel is corrupt");
     }
+
+    KernelExecutable.Strtab(strtab);
+    KernelExecutable.Symtab(symtab, symtabsize);
+    Modules.push_back(KernelExecutable);
 }
 
 

@@ -10,8 +10,6 @@
 #include <cstring>
 #include <exception>
 #include <new>
-#include <dlfcn.h>
-#include <link.h>
 #include <time.h>
 #include <emmintrin.h>
 #include <boost/core/noncopyable.hpp>

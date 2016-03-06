@@ -1,0 +1,44 @@
+/**********************************************************
+*   Muon Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Kernel interoperability and stubs
+*   Muon Kernel Core Component
+**********************************************************/
+#include <private/io.h>
+
+extern void *__executable_start Weak;
+
+namespace Muon::Kernel {
+
+
+extern "C" int dladdr(const void *addr, Dl_info *info)
+{
+    memset(info, 0, sizeof(*info));
+    return 0;
+}
+
+
+extern "C" int dl_iterate_phdr(int (*callback) (struct dl_phdr_info *info, size_t size, void *data),
+                               void *data)
+{
+    int value = 0;
+
+    Lock::Region lock(ModulesLock, Lock::Access::Shared);
+    for (auto elf = Modules.begin(); elf != Modules.end(); ++elf)
+    {
+        struct dl_phdr_info info = {};
+        info.dlpi_name = "Kernel Module";
+        info.dlpi_phdr = elf->Phdr(0);
+        info.dlpi_phnum = elf->Ehdr()->e_phnum;
+
+        value = callback(&info, sizeof(info), data);
+        if (value)
+        {
+            return value;
+        }
+    }
+
+    return value;
+}
+}

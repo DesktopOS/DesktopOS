@@ -62,6 +62,8 @@ void PanicWriteCharacter(char c)
 
 void Panic(const char* message, TrapFrame *frame)
 {
+    static bool recursivePanic;
+
     InterruptProtection::Raise(Irql::High);
 
     DbgPrintf("Kernel panic: '%s'", message);
@@ -75,19 +77,28 @@ void Panic(const char* message, TrapFrame *frame)
         DbgPrintf("Stack pointer: %p", frame->Rsp);
     }
 
-    unw_cursor_t cursor;
-    unw_context_t uc;
-    unw_word_t ip;
-
-    unw_getcontext(&uc);
-    unw_init_local(&cursor, &uc);
-    DbgPrintf("Stack trace:");
-    while (unw_step(&cursor) > 0)
+    if (!recursivePanic)
     {
-        unw_get_reg(&cursor, UNW_REG_IP, &ip);
-        DbgPrintf("%p", ip);
+        recursivePanic = true;
+
+        unw_cursor_t cursor;
+        unw_context_t uc;
+        unw_word_t ip;
+
+        unw_getcontext(&uc);
+        unw_init_local(&cursor, &uc);
+        DbgPrintf("Stack trace:");
+        while (unw_step(&cursor) > 0)
+        {
+            unw_get_reg(&cursor, UNW_REG_IP, &ip);
+            DbgPrintf("%p", ip);
+        }
+        DbgPrintf("<end of stack>");
     }
-    DbgPrintf("<end of stack>");
+    else
+    {
+        DbgPrintf("Recursive panic!");
+    }
 
     // Clear screen and initialize to a red background.
     for (int i = 0; i < 2000; i++)

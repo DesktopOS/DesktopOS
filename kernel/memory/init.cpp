@@ -136,26 +136,25 @@ void InitializeMemory()
         if (phdr->p_type == PT_LOAD)
         {
             MemoryPermissions permissions;
-
-            if (phdr->p_flags & (PF_W | PF_X))
-            {
-                permissions = MemoryPermissions::ReadWriteExecute;
-            }
-            else if (phdr->p_flags & PF_W)
+            if ((phdr->p_flags & (PF_W | PF_X)) == PF_W)
             {
                 permissions = MemoryPermissions::ReadWrite;
             }
-            else if (phdr->p_flags & PF_X)
+            else if ((phdr->p_flags & (PF_W | PF_X)) == PF_X)
             {
                 permissions = MemoryPermissions::ReadExecute;
             }
-            else if (phdr->p_flags & PF_R)
+            else if ((phdr->p_flags & (PF_R | PF_W | PF_X)) == PF_R)
             {
                 permissions = MemoryPermissions::Read;
             }
-            else
+            else if ((phdr->p_flags & (PF_R | PF_W | PF_X)) == 0)
             {
                 continue;
+            }
+            else
+            {
+                Panic("The Muon kernel is corrupt");
             }
 
             MapPageRange(reinterpret_cast<void *>(phdr->p_vaddr),

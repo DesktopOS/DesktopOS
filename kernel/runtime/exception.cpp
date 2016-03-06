@@ -7,6 +7,7 @@
 **********************************************************/
 #include <muon/types.h>
 
+
 namespace Muon {
 
 const char* AccessViolationException::what() const throw()

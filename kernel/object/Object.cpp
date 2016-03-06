@@ -13,6 +13,7 @@ ObjectRef Root;
 
 
 Object::Object(const std::string &path, unsigned flags)
+    : m_blockCount(0), m_flags(0), m_refCount(0)
 {
     if (flags & CreateObjectFlags::Persistent)
     {
