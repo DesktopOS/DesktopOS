@@ -17,9 +17,9 @@ namespace Muon::Kernel
     class Process;
     class Thread;
 
-    typedef std::shared_ptr<Process> ProcessRef;
+    typedef boost::intrusive_ptr<Process> ProcessRef;
     typedef int (*ThreadFunction)(void *context);
-    typedef std::shared_ptr<Thread> ThreadRef;
+    typedef boost::intrusive_ptr<Thread> ThreadRef;
 
     class Process : public Object
     {
@@ -54,7 +54,6 @@ namespace Muon::Kernel
         Process(unsigned id, const std::string &name, unsigned flags, std::vector<std::string> &args);
         void Load(const std::string &path);
         void InitializePageDirectory();
-        ProcessRef MakeShared();
 
         std::vector<std::string> m_args;
         unsigned m_id;
@@ -99,7 +98,6 @@ namespace Muon::Kernel
         Thread(unsigned id, ThreadFunction address, unsigned flags, void *context);
         void AddToRunQueue();
         int EndWait(Object *object);
-        ThreadRef MakeShared();
         void PrepareKernelStack();
         void RemoveFromRunQueue();
         static void SelectThread();

@@ -9,6 +9,8 @@
 #include <muon/io.h>
 #include <muon/object.h>
 #include <muon/types.h>
+using namespace Muon::Kernel;
+
 
 namespace Muon::Drivers {
 
@@ -36,10 +38,16 @@ public:
     };
 
     Console();
+    uint64_t Read(char *buffer, uint64_t length, uint64_t start = 0);
+    uint64_t Write(const char *buffer, uint64_t length = 0, uint64_t start = 0);
 
 private:
     void ClearScreen();
     void HandleControlCharacters(bool handle);
+    void SetBackgroundColor(Color backColor);
+    void SetColor(Color backColor);
+    void SetCursorPosition(unsigned x, unsigned y);
+    void WriteChar(char chr);
 
     unsigned m_defaultBackColor;
     Color m_defaultColor;
@@ -51,11 +59,11 @@ private:
 
 
 Console::Console()
-    : m_defaultBackColor(static_cast<unsigned>(Color::Black) << 4), m_defaultColor(Color::White),
+    : Object("/System/Devices/Console", CreateObjectFlags::Persistent),
+    m_defaultBackColor(static_cast<unsigned>(Color::Black) << 4), m_defaultColor(Color::White),
     m_frameBuffer(reinterpret_cast<unsigned short *>(0xffffffff800b8000)), m_handleControl(true),
     m_x(0), m_y(0)
 {
-    
     ClearScreen();
 }
 
@@ -71,8 +79,6 @@ void Console::ClearScreen()
         m_frameBuffer[i] = filler;
     }
 
-    m_x = 0;
-    m_y = 0;
     SetCursorPosition(0, 0);
 }
 
@@ -85,27 +91,11 @@ void Console::HandleControlCharacters(bool handle)
 
 extern "C" void InitializeDriver(DriverRef driver)
 {
-    auto devices = Object::Open("/System/Devices");
-    auto console = 
-    devices->AddChild()
-    Device::Info info;
-    info.Driver = driver;
-    Device::Create("/System/Devices/Console", info);
+    new Console();
 }
 
-///
-/// \brief Read from console.
-///
-/// Copies contents of console to a buffer.
-///
-/// \param request  : Information about the read request.
-/// \param buffer   : Buffer to store contents.
-/// \param length   : Number of characters to read.
-/// \param start    : Offset from which to being reading.
-///
-/// \return Number of bytes read.
-///
-long long Console::Read(IoRequest& request, char* buffer, long long length, long long start)
+
+uint64_t Console::Read(char *buffer, uint64_t length, uint64_t start)
 {
     if (start >= 2000)
     {
@@ -118,7 +108,7 @@ long long Console::Read(IoRequest& request, char* buffer, long long length, long
         length = 2000 - start;
     }
 
-    for (long long i = start; i < length; i++)
+    for (auto i = start; i < length; ++i)
     {
         buffer[i] = m_frameBuffer[i] & 0xFF;
     }
@@ -126,168 +116,52 @@ long long Console::Read(IoRequest& request, char* buffer, long long length, long
     return length;
 }
 
-///
-/// \brief Change the background color.
-///
-/// Only affects text written after this function call.
-///
-/// \param backColor    : Background color to use.
-///
+
 void Console::SetBackgroundColor(Color backColor)
 {
-    m_defaultBackColor = static_cast<Color>(static_cast<unsigned>(backColor) << 4);
+    m_defaultBackColor = static_cast<unsigned>(backColor) << 4;
 }
 
-///
-/// \brief Change the foreground color.
-///
-/// Only affects text written after this function call.
-///
-/// \param color    : Color to use.
-///
+
 void Console::SetColor(Color color)
 {
     m_defaultColor = color;
 }
 
-///
-/// \brief Set the cursor position.
-///
-/// \param x    : X coordinate.
-/// \param y    : Y coordinate.
-///
-/// \throw OutOfBoundsException : The x or y coordinates were out of range.
-///
-void Console::SetCursorPosition(unsigned short x, unsigned short y)
+
+void Console::SetCursorPosition(unsigned x, unsigned y)
 {
     if ((x > 79) || (y > 24))
     {
         throw OutOfBoundsException();
     }
 
-    unsigned short position = y * 80 + x;
+    m_x = x;
+    m_y = y;
 
-    Port::Write8(0x03D4, 0xF);
-    Port::Write8(0x03D5, static_cast<unsigned char>(position & 0xFF));
-    Port::Write8(0x03D4, 0xE);
-    Port::Write8(0x03D5, static_cast<unsigned char>((position >> 8) & 0xFF));
+    uint16_t position = y * 80 + x;
+
+    WritePort8(0x03d4, 0xf);
+    WritePort8(0x03d5, static_cast<uint8_t>(position));
+    WritePort8(0x03d4, 0xe);
+    WritePort8(0x03d5, static_cast<uint8_t>(position >> 8));
 }
 
-///
-/// \brief Write text to the console.
-///
-/// \param request  : Information about the write request.
-/// \param buffer   : Buffer containing data to write.
-/// \param length   : Number of bytes to write, or -1 for a null-terminated string.
-/// \param start    : Offset at which to begin writing; ignored.
-///
-/// \throw InvalidParameterException    : If length is < -1.
-///
-/// \return Number of bytes written.
-/// 
-long long Console::Write(IoRequest& request, const char* buffer, long long length, long long start)
+
+uint64_t Console::Write(const char *buffer, uint64_t length, uint64_t start)
 {
-    if (length < -1)
+    for (uint64_t i = start; i < (start + length); ++i)
     {
-        throw InvalidParameterException();
+        WriteChar(buffer[i]);
     }
 
-    bool checkNull = false;
-    if (length == -1)
-    {
-        checkNull = true;
-        length = INT64_MAX;
-    }
-
-    long long i;
-    for (i = 0; i < length; i++)
-    {
-        if (!checkNull || buffer[i])
-        {
-            WriteChar(buffer[i]);
-        }
-        else
-        {
-            break;
-        }
-    }
-
-    return i;
+    return length;
 }
 
-///
-/// \brief Write text at a specified position on the screen.
-///
-/// \param text : Text to write.
-/// \param x    : X coordinate.
-/// \param y    : Y coordinate.
-///
-/// \throw InvalidParameterException    : Text buffer is null.
-/// \throw OutOfBoundsException         : The coordinates are out of range.
-///
-void Console::WriteAtPosition(const char* text, int x, int y)
-{
-    if (!text)
-    {
-        throw InvalidParameterException();
-    }
-    if ((x > 79) || (y > 24))
-    {
-        throw OutOfBoundsException();
-    }
 
-    unsigned short* pChar = m_frameBuffer + (y * 80 + x);
-    for (int i = 0; ; i++)
-    {
-        if (text[i])
-        {
-            switch (text[i])
-            {
-                case '\n':
-                    x = 0;
-                    y++;
-                    break;
-                case '\r':
-                    x = 0;
-                    break;
-                default:
-                    x++;
-                    *pChar = static_cast<unsigned char>(text[i]) |
-                             static_cast<unsigned>(m_defaultColor) |
-                             static_cast<unsigned>(m_defaultBackColor);
-            }
-            if (x > 79)
-            {
-                x = 0;
-                y++;
-            }
-            if (y > 24)
-            {
-                return;
-            }
-
-            pChar = m_frameBuffer + (y * 80 + x);
-        }
-        else
-        {
-            return;
-        }
-    }
-}
-
-///
-/// \brief Write a character to the console.
-///
-/// If m_handleControl is true, characters such as \n are treated as control
-/// characters.
-///
-/// \param chr  : Character to write.
-///
 void Console::WriteChar(char chr)
 {
-    unsigned short* pChar;
-
-    pChar = m_frameBuffer + (m_y * 80 + m_x);
+    auto pChar = m_frameBuffer + (m_y * 80 + m_x);
     if (m_handleControl)
     {
         switch (chr)
@@ -320,7 +194,7 @@ void Console::WriteChar(char chr)
                 }
                 break;
             default:
-                m_x++;
+                ++m_x;
                 *pChar = (static_cast<unsigned char>(chr) |
                           static_cast<unsigned>(m_defaultColor) |
                           static_cast<unsigned>(m_defaultBackColor));
@@ -328,7 +202,7 @@ void Console::WriteChar(char chr)
     }
     else
     {
-        m_x++;
+        ++m_x;
         *pChar = (static_cast<unsigned char>(chr) |
                   static_cast<unsigned>(m_defaultColor) |
                   static_cast<unsigned>(m_defaultBackColor));
@@ -338,22 +212,23 @@ void Console::WriteChar(char chr)
     if (m_x > 79)
     {
         m_x = 0;
-        m_y++;
+        ++m_y;
     }
 
     // Shift the screen up and clear the last line.
     if (m_y > 24)
     {
         m_y = 24;
-        for (int i = 0; i < 1920; i++)
+        for (int i = 0; i < 1920; ++i)
         {
             m_frameBuffer[i] = m_frameBuffer[i+80];
         }
-        for (int i=1920; i < 2000; i++)
+        for (int i = 1920; i < 2000; ++i)
         {
             m_frameBuffer[i] = ' ';
         }
     }
 
     SetCursorPosition(m_x, m_y);
+}
 }

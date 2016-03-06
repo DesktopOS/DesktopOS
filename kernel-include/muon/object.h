@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <boost/core/noncopyable.hpp>
+#include <boost/intrusive_ptr.hpp>
 #include <muon/sync.h>
 #include <muon/types.h>
 
@@ -19,7 +20,7 @@ namespace Muon::Kernel
 {
     class Object;
 
-    typedef std::shared_ptr<Object> ObjectRef;
+    typedef boost::intrusive_ptr<Object> ObjectRef;
 
     class Object : private boost::noncopyable
     {
@@ -34,9 +35,11 @@ namespace Muon::Kernel
         std::string GetPath();
         virtual uint64_t GetSize();
         ObjectType GetType();
+        friend void intrusive_ptr_add_ref(Object *p);
+        friend void intrusive_ptr_release(Object *p);
         bool IsDirectory();
         static ObjectRef Open(const std::string &path);
-        template<typename T> static std::shared_ptr<T> Open(const std::string &path)
+        template<typename T> static boost::intrusive_ptr<T> Open(const std::string &path)
         {
             auto object = std::dynamic_pointer_cast<T>(Open(path));
             if (object)
@@ -58,6 +61,12 @@ namespace Muon::Kernel
     protected:
         explicit Object(const std::string &path = "", unsigned flags = 0);
         void Block();
+
+        template <typename T = Object> boost::intrusive_ptr<T> MakeShared()
+        {
+            return boost::intrusive_ptr<T>(static_cast<T *>(this));
+        }
+
         void Signal();
         virtual bool TryWait();
 
@@ -74,7 +83,6 @@ namespace Muon::Kernel
 
         void AddChild(Object *object);
         static ObjectRef InternalOpen(const std::string &path);
-        ObjectRef MakeShared();
         void RemoveChild(Object *object);
 
         std::map<std::string, Object *> m_children;

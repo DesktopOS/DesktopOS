@@ -230,16 +230,21 @@ ObjectRef Object::InternalOpen(const std::string &path)
 }
 
 
-bool Object::IsDirectory()
+void intrusive_ptr_add_ref(Object *object)
 {
-    return (m_flags & Flags::Directory);
+    object->Reference();
 }
 
 
-ObjectRef Object::MakeShared()
+void intrusive_ptr_release(Object *object)
 {
-    Reference();
-    return std::shared_ptr<Object>(this, std::mem_fn(&Object::Close));
+    object->Close();
+}
+
+
+bool Object::IsDirectory()
+{
+    return (m_flags & Flags::Directory);
 }
 
 

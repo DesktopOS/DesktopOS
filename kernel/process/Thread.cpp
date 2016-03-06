@@ -40,7 +40,6 @@ Thread::Thread(unsigned id, ThreadFunction address, unsigned flags, void *contex
     m_kernelStackPointer = AddPtr(m_kernelStackBase, (m_kernelStackPages + 1) * PageSize - 8);
     PrepareKernelStack();
 
-    Reference();
     m_queuedPriority = GetAbsolutePriority();
     m_state = State::Suspended;
 }
@@ -82,7 +81,7 @@ ThreadRef Thread::Create(ThreadFunction address, unsigned flags, void *context)
         throw InvalidParameterException();
     }
 
-    return (new Thread(NextId++, address, flags, context))->MakeShared();
+    return (new Thread(NextId++, address, flags, context))->MakeShared<Thread>();
 }
 
 
@@ -141,13 +140,6 @@ ProcessRef Thread::GetProcess()
 Thread::State Thread::GetState()
 {
     return m_state;
-}
-
-
-ThreadRef Thread::MakeShared()
-{
-    Reference();
-    return std::shared_ptr<Thread>(this, std::mem_fn(&Thread::Close));
 }
 
 
@@ -273,6 +265,7 @@ void Thread::Start()
         throw InvalidOperationException();
     }
 
+    Reference();
     AddToRunQueue();
 }
 

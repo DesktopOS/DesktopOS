@@ -15,7 +15,7 @@ namespace Muon::Kernel
 {
     class Driver;
 
-    typedef std::shared_ptr<Driver> DriverRef;
+    typedef boost::intrusive_ptr<Driver> DriverRef;
 
     /*class IoRequest
     {
@@ -63,7 +63,6 @@ namespace Muon::Kernel
 -        typedef long long (*WriteFunction)(IoRequest&, const char*, long long, long long);*/
 
         void Initialize();
-        DriverRef MakeShared();
 /*-
 -        AddDeviceFunction m_addDevice;
 -        void* m_address;
@@ -74,6 +73,13 @@ namespace Muon::Kernel
 -        ReadFunction m_read;
 -        WriteFunction m_write;*/
     };
+
+    uint8_t ReadPort8(uint16_t port);
+    uint16_t ReadPort16(uint16_t port);
+    uint32_t ReadPort32(uint16_t port);
+    void WritePort8(uint16_t port, uint8_t val);
+    void WritePort16(uint16_t port, uint16_t val);
+    void WritePort32(uint16_t port, uint32_t val);
 
   
 /*    class DriverDatabase
@@ -98,12 +104,5 @@ namespace Muon::Kernel
 -        ///
 -        static void Shutdown();
 -    };
--}
-\ No newline at end of file
-+    uint8_t ReadPort8(uint16_t port);
-+    uint16_t ReadPort16(uint16_t port);
-+    uint32_t ReadPort32(uint16_t port);
-+    void WritePort8(uint16_t port, uint8_t val);
-+    void WritePort16(uint16_t port, uint16_t val);
-+    void WritePort32(uint16_t port, uint32_t val);*/
+-}*/
 }

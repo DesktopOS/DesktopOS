@@ -25,7 +25,7 @@ OBJCOPY := /usr/local/bin/x86_64-elf-objcopy
 
 hd:
 	@make -j --directory=kernel
-#	@make -j --directory=drivers
+	@make -j --directory=drivers
 #	@make --directory=library -s
 #	@make --directory=programs -s
 	@hdid -section 2048 -imagekey diskimage-class=CRawDiskImage "/Users/Andrew/Documents/Virtual Machines/Muon.vmwarevm/Muon-flat.vmdk"

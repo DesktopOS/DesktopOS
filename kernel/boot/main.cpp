@@ -67,12 +67,32 @@ static_assert(countof(multibootHeader.Information.TagTypes) % 2 == 0, "Even numb
 static void ParseMultibootMmap(multiboot_tag_mmap *mmap);
 
 
+static void MarkDriverPages(multiboot_tag *tag)
+{
+    //
+    // The first tag-sized structure is a header.
+    //
+    for (++tag;
+         tag->type != MULTIBOOT_TAG_TYPE_END;
+         tag = AddPtr(tag, AlignUp(tag->size, MULTIBOOT_TAG_ALIGN)))
+    {
+        if (tag->type != MULTIBOOT_TAG_TYPE_MODULE)
+        {
+            continue;
+        }
+
+        auto module = reinterpret_cast<multiboot_tag_module *>(tag);
+        DbgPrintf("Marking driver '%s' at %p, size %x", module->cmdline, module->mod_start, module->mod_end - module->mod_start);
+        MarkPageRangeInUse(module->mod_start, module->mod_end - module->mod_start);
+    }
+}
+
+
 static void MarkKernelPages()
 {
-    const ElfEhdr *ehdr = reinterpret_cast<ElfEhdr *>(&__executable_start);
-    const ElfPhdr *phdr = reinterpret_cast<ElfPhdr *>(AddPtr(&__executable_start, ehdr->e_phoff));
-    for (int i = 0; i < ehdr->e_phnum; ++i)
+    for (int i = 0; i < KernelExecutable.Ehdr()->e_phnum; ++i)
     {
+        auto phdr = KernelExecutable.Phdr(i);
         if (phdr->p_type == PT_LOAD)
         {
             if (phdr->p_paddr % PageSize)
@@ -82,8 +102,6 @@ static void MarkKernelPages()
 
             MarkPageRangeInUse(phdr->p_paddr, phdr->p_memsz);
         }
-
-        phdr = AddPtr(phdr, ehdr->e_phentsize);
     }
 }
 
@@ -251,6 +269,7 @@ void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
 
     ParseMultibootInfo(multiboot);
     MarkKernelPages();
+    MarkDriverPages(multiboot);
     InitializeMemory();
     InitializeBootProcessor();
     InitializeObjectManager();

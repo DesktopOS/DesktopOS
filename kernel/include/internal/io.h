@@ -14,13 +14,6 @@
 
 namespace Muon::Kernel
 {
-    uint8_t ReadPort8(uint16_t port);
-    uint16_t ReadPort16(uint16_t port);
-    uint32_t ReadPort32(uint16_t port);
-    void WritePort8(uint16_t port, uint8_t val);
-    void WritePort16(uint16_t port, uint16_t val);
-    void WritePort32(uint16_t port, uint32_t val);
-
     typedef boost::intrusive::list<ElfExecutable> ModuleList;
     extern ModuleList Modules;
 }

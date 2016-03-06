@@ -16,6 +16,8 @@ void InitializeProcessManager()
         RunQueue[i] = new std::deque<Thread *>();
     }
 
+    Object::Create("/System/Processes", CreateObjectFlags::Directory | CreateObjectFlags::Persistent, CreateObjectMode::CreateOnly);
+
     //
     // Create the system process.
     //

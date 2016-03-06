@@ -3,13 +3,13 @@ targets_dir := $(addprefix $(store_drivers)/,$(targets))
 acpi_source := $(shell find Acpi -name "*.c*")
 acpi_objects := $(patsubst %.cpp,%.o,$(acpi_source))
 acpi_objects := $(patsubst %.c,%.o,$(acpi_objects))
-headers := $(shell find ../kernel-include -name "*") $(shell find Acpi -name "*.h")
+headers := $(shell find ../kernel-include -name "*")
 depends := $(headers) Makefile ../Makefile
 
 
 define make_target
 $(store_drivers)/$(target): ../kernel/crt/crti.o ../kernel/crt/crtbegin.o $(target)/$(target).o ../kernel/crt/crtend.o
-	@$(LD) -z max-page-size=0x1000 --eh-frame-hdr -shared -L../kernel -lKernel $^ -o $@
+	$(LD) -L../kernel -lKernel -z max-page-size=0x1000 --eh-frame-hdr -shared $$^ -o $$@
 	@$(OBJCOPY) --only-keep-debug $(store_drivers)/$(target) ../symbols/$(target).dbg
 	@$(OBJCOPY) --strip-debug $(store_drivers)/$(target)
 	@$(OBJCOPY) --add-gnu-debuglink=../symbols/$(target).dbg $(store_drivers)/$(target)
@@ -17,9 +17,9 @@ $(store_drivers)/$(target): ../kernel/crt/crti.o ../kernel/crt/crtbegin.o $(targ
 
 endef
 
-.PHONY: all clean
+.PHONY: build
 
-all: $(targets_dir) $(store_drivers)/Acpi
+build: $(targets_dir) #$(store_drivers)/Acpi
 
 $(eval $(foreach target,$(targets),$(make_target)))
 

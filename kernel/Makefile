@@ -16,15 +16,15 @@ depends := $(headers) Makefile ../Makefile link.ld
 
 .PHONY: build clean
 
-build: $(store_system)/Kernel
+build: $(store_system)/Kernel libKernel.so
 
 $(store_system)/Kernel: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o
 	@$(LD) -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
 	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
 	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@
 
-libKernel.so: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o exports.def
-	@$(LD) -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
+libKernel.so: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o
+	@$(LD) -z max-page-size=0x1000 -Tlink.ld $^ -o $@
 	$(OBJCOPY) --strip-unneeded --discard-all --keep-symbols=exports.def $@
 
 %.o: %.cpp $(depends)
@@ -41,6 +41,9 @@ libKernel.so: $(all_objects) crt/crti.o crt/crtbegin.o crt/crtend.o exports.def
 
 include/internal/asmoffsets.h: crt/asmoffsets.cpp Makefile
 	@$(CPP) -no-integrated-as -I. -Iinclude $(kernel_include) -S $< -o - | awk '$$1 == "->" { print "#define " $$2 " " substr($$3, 2) }' > $@
+
+crt/%.o: crt/%.c $(depends)
+	@$(CC) -fPIC -c $< -o $@
 
 stdc/%.o: stdc/%.c $(depends)
 	@$(CC) -w -Istdc/internal $(kernel_include) -c $< -o $@

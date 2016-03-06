@@ -14,10 +14,10 @@
 #include <emmintrin.h>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
-#include <internal/io.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <muon/debug.h>
+#include <muon/io.h>
 #include <muon/runtime.h>
 #include <muon/types.h>
 #define UNW_LOCAL_ONLY

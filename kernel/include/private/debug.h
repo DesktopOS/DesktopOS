@@ -8,6 +8,6 @@
 #pragma once
 #include <cstdarg>
 #include <cstdio>
-#include <internal/io.h>
 #include <internal/kernel.h>
+#include <muon/io.h>
 #include <muon/runtime.h>

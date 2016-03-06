@@ -15,6 +15,5 @@ void InitializeObjectManager()
     Object::Create("/System", CreateObjectFlags::Directory | CreateObjectFlags::Persistent, CreateObjectMode::CreateOnly);
     Object::Create("/System/Devices", CreateObjectFlags::Directory | CreateObjectFlags::Persistent, CreateObjectMode::CreateOnly);
     Object::Create("/System/Drivers", CreateObjectFlags::Directory | CreateObjectFlags::Persistent, CreateObjectMode::CreateOnly);
-    Object::Create("/System/Processes", CreateObjectFlags::Directory | CreateObjectFlags::Persistent, CreateObjectMode::CreateOnly);
 }
 }

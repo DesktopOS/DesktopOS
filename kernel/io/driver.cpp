@@ -113,7 +113,7 @@ Driver::Driver(const std::string &path, void *address)
     // driver to perform initialization tasks.
     //
     _init();
-    initializeDriver(MakeShared());
+    initializeDriver(MakeShared<Driver>());
 }
 
 
@@ -129,13 +129,6 @@ Driver::~Driver()
 
 DriverRef Driver::Load(const std::string &path, void *address)
 {
-    return (new Driver(path, address))->MakeShared();
-}
-
-
-DriverRef Driver::MakeShared()
-{
-    Reference();
-    return std::shared_ptr<Driver>(this, std::mem_fn(&Driver::Close));
+    return (new Driver(path, address))->MakeShared<Driver>();
 }
 }

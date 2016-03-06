@@ -50,7 +50,7 @@ ProcessRef Process::Create(const std::string &path,
         throw InvalidParameterException();
     }
 
-    (new Process(NextId++, path, flags, args))->MakeShared();
+    return (new Process(NextId++, path, flags, args))->MakeShared<Process>();
 }
 
 
@@ -75,13 +75,6 @@ bool Process::IsSystem()
 void Process::Load(const std::string &path)
 {
     throw NotImplementedException();
-}
-
-
-ProcessRef Process::MakeShared()
-{
-    Reference();
-    return std::shared_ptr<Process>(this, std::mem_fn(&Process::Close));
 }
 
 
