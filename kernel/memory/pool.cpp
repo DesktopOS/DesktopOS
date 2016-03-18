@@ -22,8 +22,6 @@ void *AllocatePool(size_t size, MemoryPermissions permissions)
            (permissions == MemoryPermissions::ReadWrite));
 
     void *start = ReserveMapping(size);
-    uintptr_t offset =
-        (reinterpret_cast<uintptr_t>(start) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
 
     size_t highest = 0;
     size_t pages = size / PageSize;
@@ -54,14 +52,13 @@ void *AllocatePool(size_t size, MemoryPermissions permissions)
 
 void CommitPages(void *start, size_t size, MemoryPermissions permissions)
 {
-    assert((size % PageSize) == 0);
     assert(start >= poolBase);
 
     uintptr_t offset =
         (reinterpret_cast<uintptr_t>(start) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
 
     size_t highest = 0;
-    size_t pages = size / PageSize;
+    size_t pages = PagesInSpan(start, size);
 
     try
     {
@@ -134,8 +131,9 @@ void FreeReservation(void *address, size_t size)
 
 void *MapIoSpace(physaddr_t physical, size_t size, MemoryPermissions permissions, MemoryCache cache)
 {
-    assert((physical % PageSize) == 0);
-    assert((size % PageSize) == 0);
+    size = PagesInSpan(physical, size) * PageSize;
+    auto offset = PageOffset(physical);
+    physical = PageAlign(physical);
 
     void *address = ReserveMapping(size);
     for (size_t i = 0; i < size; i += PageSize)
@@ -143,13 +141,13 @@ void *MapIoSpace(physaddr_t physical, size_t size, MemoryPermissions permissions
         MapPage(AddPtr(address, i), physical + i, permissions, cache);
     }
 
-    return address;
+    return AddPtr(address, offset);
 }
 
 
 void *ReserveMapping(size_t size)
 {
-    assert((size % PageSize) == 0);
+    size = AlignUp(size, PageSize);
 
     Lock::Region lock(poolLock);
 

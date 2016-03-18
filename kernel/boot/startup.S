@@ -3,7 +3,7 @@
 .extern _init
 .extern _ZN4Muon6Kernel4Boot12InitialStackE
 .extern _ZN4Muon6Kernel6GdtBspE
-.extern _ZN4Muon6Kernel4Boot7StartupEjP13multiboot_tag
+.extern _ZN4Muon6Kernel4Boot7StartupEjPK13multiboot_tag
 .global starthigh
 starthigh:
 .cfi_startproc
@@ -43,5 +43,5 @@ starthigh:
     mov esi, ebx
     mov rax, 0xffffffff80000000
     or rsi, rax
-    call _ZN4Muon6Kernel4Boot7StartupEjP13multiboot_tag
+    call _ZN4Muon6Kernel4Boot7StartupEjPK13multiboot_tag
 .cfi_endproc

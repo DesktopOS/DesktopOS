@@ -146,6 +146,12 @@ namespace Muon::Kernel
     }
 
 
+    template <class T> T PageOffset(T address)
+    {
+        return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(address) & static_cast<uintptr_t>(PageSize - 1));
+    }
+
+
     extern PageList freePageList;
     extern PageDatabaseEntry *pageDatabase;
     extern PageDatabaseEntry *pageDatabaseEnd;

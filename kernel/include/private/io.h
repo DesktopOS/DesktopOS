@@ -11,6 +11,7 @@
 #include <link.h>
 #include <internal/io.h>
 #include <internal/memory.h>
+#include <muon/debug.h>
 #include <muon/io.h>
 #include <muon/runtime.h>
 #include <muon/sync.h>

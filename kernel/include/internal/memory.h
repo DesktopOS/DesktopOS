@@ -25,5 +25,6 @@ namespace Muon::Kernel
                      MemoryPermissions permissions,
                      MemoryCache cache = MemoryCache::WriteBack);
 
+    void ProtectPages(void *start, size_t size, MemoryPermissions permissions);
     void *ReserveMapping(size_t size);
 }

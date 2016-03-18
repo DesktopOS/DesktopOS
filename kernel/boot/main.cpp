@@ -37,6 +37,8 @@ struct MultibootHeader
 
 
 static ElfExecutable KernelExecutable(&__executable_start);
+static const multiboot_tag *Multiboot;
+static size_t MultibootSize;
 
 
 static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEADER_ALIGN) Used =
@@ -64,15 +66,15 @@ static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEA
 static_assert(countof(multibootHeader.Information.TagTypes) % 2 == 0, "Even number of tag types required (null is acceptable)");
 
 
-static void ParseMultibootMmap(multiboot_tag_mmap *mmap);
+static void ParseMultibootMmap(const multiboot_tag_mmap *mmap);
 
 
-static void MarkDriverPages(multiboot_tag *tag)
+static void MarkDriverPages()
 {
     //
     // The first tag-sized structure is a header.
     //
-    for (++tag;
+    for (auto tag = Multiboot + 1;
          tag->type != MULTIBOOT_TAG_TYPE_END;
          tag = AddPtr(tag, AlignUp(tag->size, MULTIBOOT_TAG_ALIGN)))
     {
@@ -81,7 +83,7 @@ static void MarkDriverPages(multiboot_tag *tag)
             continue;
         }
 
-        auto module = reinterpret_cast<multiboot_tag_module *>(tag);
+        auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
         DbgPrintf("Marking driver '%s' at %p, size %x", module->cmdline, module->mod_start, module->mod_end - module->mod_start);
         MarkPageRangeInUse(module->mod_start, module->mod_end - module->mod_start);
     }
@@ -106,7 +108,7 @@ static void MarkKernelPages()
 }
 
 
-static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
+static void ParseMultibootElfSections(const multiboot_tag_elf_sections *sections)
 {
     const char *strtab = nullptr;
     const ElfSym *symtab = nullptr;
@@ -115,7 +117,7 @@ static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
     // Iterate through all sections to find .strtab and .symtab.
     for (multiboot_uint32_t i = 0; i < sections->num; ++i)
     {
-        auto section = reinterpret_cast<ElfShdr *>(sections->sections + sections->entsize * i);
+        auto section = reinterpret_cast<const ElfShdr *>(sections->sections + sections->entsize * i);
 
         if (section->sh_type == SHT_SYMTAB)
         {
@@ -154,36 +156,40 @@ static void ParseMultibootElfSections(multiboot_tag_elf_sections *sections)
 }
 
 
-static void ParseMultibootInfo(multiboot_tag *tag)
+static void ParseMultibootInfo()
 {
     //
     // The first tag-sized structure is a header.
     //
-    for (++tag;
+    const multiboot_tag *tag;
+    for (tag = Multiboot + 1;
          tag->type != MULTIBOOT_TAG_TYPE_END;
          tag = AddPtr(tag, AlignUp(tag->size, MULTIBOOT_TAG_ALIGN)))
     {
         switch (tag->type)
         {
         case MULTIBOOT_TAG_TYPE_ELF_SECTIONS:
-            ParseMultibootElfSections(reinterpret_cast<multiboot_tag_elf_sections *>(tag));
+            ParseMultibootElfSections(reinterpret_cast<const multiboot_tag_elf_sections *>(tag));
             break;
 
         case MULTIBOOT_TAG_TYPE_MMAP:
-            ParseMultibootMmap(reinterpret_cast<multiboot_tag_mmap *>(tag));
+            ParseMultibootMmap(reinterpret_cast<const multiboot_tag_mmap *>(tag));
             break;
         }
     }
+
+    MultibootSize =
+        reinterpret_cast<uintptr_t>(tag) + sizeof(*tag) - reinterpret_cast<uintptr_t>(Multiboot);
 }
 
 
-static void ParseMultibootMmap(multiboot_tag_mmap *mmap)
+static void ParseMultibootMmap(const multiboot_tag_mmap *mmap)
 {
     multiboot_uint64_t highestAvailable = 0;
     multiboot_uint64_t topOfRange = 0;
 
-    for (auto entry = reinterpret_cast<multiboot_mmap_entry *>(mmap->entries);
-         entry < reinterpret_cast<multiboot_mmap_entry *>(AddPtr(mmap, mmap->size));
+    for (auto entry = reinterpret_cast<const multiboot_mmap_entry *>(mmap->entries);
+         entry < reinterpret_cast<const multiboot_mmap_entry *>(AddPtr(mmap, mmap->size));
          entry = AddPtr(entry, mmap->entry_size))
     {
         if (entry->type == MULTIBOOT_MEMORY_AVAILABLE)
@@ -227,8 +233,8 @@ static void ParseMultibootMmap(multiboot_tag_mmap *mmap)
 
     InitializePageDatabase(highestAvailable, topOfRange);
 
-    for (auto entry = reinterpret_cast<multiboot_mmap_entry *>(mmap->entries);
-         entry < reinterpret_cast<multiboot_mmap_entry *>(AddPtr(mmap, mmap->size));
+    for (auto entry = reinterpret_cast<const multiboot_mmap_entry *>(mmap->entries);
+         entry < reinterpret_cast<const multiboot_mmap_entry *>(AddPtr(mmap, mmap->size));
          entry = AddPtr(entry, mmap->entry_size))
     {
         switch (entry->type)
@@ -252,24 +258,50 @@ static void ParseMultibootMmap(multiboot_tag_mmap *mmap)
 
 int InitializationThread(void *context)
 {
+    Multiboot = reinterpret_cast<multiboot_tag *>(MapIoSpace(VirtualAddressToPhysical(Multiboot),
+                                                             MultibootSize,
+                                                             MemoryPermissions::Read));
+
+    //
+    // The first tag-sized structure is a header.
+    //
+    for (auto tag = Multiboot + 1;
+         tag->type != MULTIBOOT_TAG_TYPE_END;
+         tag = AddPtr(tag, AlignUp(tag->size, MULTIBOOT_TAG_ALIGN)))
+    {
+        if (tag->type != MULTIBOOT_TAG_TYPE_MODULE)
+        {
+            continue;
+        }
+
+        auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
+        void *address = MapIoSpace(module->mod_start,
+                                   module->mod_end - module->mod_start,
+                                   MemoryPermissions::Read);
+
+        Driver::Load(module->cmdline, address);
+    }
+
     Panic("Init thread done");
 }
 
 
-void Startup(multiboot_uint32_t magic, multiboot_tag *multiboot)
+void Startup(multiboot_uint32_t magic, const multiboot_tag *multiboot)
 {
+    Multiboot = multiboot;
+
     InitializeExceptionHandling();
     InitializeDebugging();
-    DbgPrintf("magic=%x, multiboot=%p", magic, multiboot);
 
+    DbgPrintf("magic=%x, multiboot=%p", magic, multiboot);
     if (magic != 0x36d76289)
     {
         Panic("Muon must be loaded by a Multiboot2-compliant boot loader");
     }
 
-    ParseMultibootInfo(multiboot);
+    ParseMultibootInfo();
     MarkKernelPages();
-    MarkDriverPages(multiboot);
+    MarkDriverPages();
     InitializeMemory();
     InitializeBootProcessor();
     InitializeObjectManager();

@@ -12,6 +12,7 @@ namespace Muon::Kernel {
 Pte Hyperspace1[512] Aligned(PageSize);
 Pte Hyperspace2[512] Aligned(PageSize);
 Pte Hyperspace3[512] Aligned(PageSize);
+static constexpr size_t TlbFlushThreshold = 33;
 
 
 void FreePte(void *address)
@@ -91,6 +92,32 @@ void MapPage(void *address, physaddr_t physical, MemoryPermissions permissions, 
 void PageFaultHandler(TrapFrame *frame)
 {
     Panic("Page fault", frame);
+}
+
+
+void ProtectPages(void *start, size_t size, MemoryPermissions permissions)
+{
+    auto pages = PagesInSpan(start, size);
+
+    for (size_t i = 0; i < pages; ++i)
+    {
+        auto pte = GetPte(AddPtr(start, i * PageSize), 1);
+        assert(pte->Present());
+
+        Pte temp = *pte;
+        temp.Permissions(permissions);
+        pte->Update(temp);
+
+        if (pages <= TlbFlushThreshold)
+        {
+            InvalidateTlb(AddPtr(start, i * PageSize));
+        }
+    }
+
+    if (pages > TlbFlushThreshold)
+    {
+        InvalidateTlb();
+    }
 }
 
 

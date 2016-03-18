@@ -51,6 +51,29 @@ Driver::Driver(const std::string &path, void *address)
             continue;
         }
 
+        if ((phdr->p_flags & (PF_R | PF_W | PF_X)) == 0)
+        {
+            continue;
+        }
+
+        DbgPrintf("Committing at %p of size %llx", AddPtr(base, phdr->p_vaddr), phdr->p_memsz);
+        CommitPages(AddPtr(base, phdr->p_vaddr), phdr->p_memsz, MemoryPermissions::ReadWrite);
+
+        //
+        // Copy the driver contents into the new pages.
+        //
+        DbgPrintf("Copying %llx bytes from %p", phdr->p_filesz, AddPtr(address, phdr->p_offset));
+        memcpy(AddPtr(base, phdr->p_vaddr), AddPtr(address, phdr->p_offset), phdr->p_filesz);
+
+        //
+        // If there is remaining valid memory not backed by file (e.g. bss), zero the contents.
+        //
+        if (phdr->p_filesz < phdr->p_memsz)
+        {
+            DbgPrintf("Clearing %llx bytes from %p", phdr->p_memsz - phdr->p_filesz, AddPtr(base, phdr->p_vaddr + phdr->p_filesz));
+            memset(AddPtr(base, phdr->p_vaddr + phdr->p_filesz), 0, phdr->p_memsz - phdr->p_filesz);
+        }
+
         //
         // Pages may be read-write, read-execute, read-only, or no access. Any other combination
         // (i.e. RWX) is prohibited.
@@ -58,7 +81,10 @@ Driver::Driver(const std::string &path, void *address)
         MemoryPermissions permissions;
         if ((phdr->p_flags & (PF_W | PF_X)) == PF_W)
         {
-            permissions = MemoryPermissions::ReadWrite;
+            //
+            // Region is already protected as read-write.
+            //
+            continue;
         }
         else if ((phdr->p_flags & (PF_W | PF_X)) == PF_X)
         {
@@ -68,32 +94,15 @@ Driver::Driver(const std::string &path, void *address)
         {
             permissions = MemoryPermissions::Read;
         }
-        else if ((phdr->p_flags & (PF_R | PF_W | PF_X)) == 0)
-        {
-            continue;
-        }
         else
         {
             throw InvalidFormatException();
         }
 
-        CommitPages(AddPtr(base, phdr->p_vaddr), phdr->p_memsz, permissions);
-
-        //
-        // Copy the driver contents into the new pages.
-        //
-        memcpy(AddPtr(base, phdr->p_vaddr), AddPtr(address, phdr->p_offset), phdr->p_filesz);
-
-        //
-        // If there is remaining valid memory not backed by file (e.g. bss), zero the contents.
-        //
-        if (phdr->p_filesz < phdr->p_memsz)
-        {
-            memset(AddPtr(base, phdr->p_vaddr + phdr->p_filesz), 0, phdr->p_memsz - phdr->p_filesz);
-        }
+        ProtectPages(AddPtr(base, phdr->p_vaddr), phdr->p_memsz, permissions);
     }
 
-    auto _init = reinterpret_cast<_initFunction>(m_elf->GetSymbolAddress("_init"));
+    /*auto _init = reinterpret_cast<_initFunction>(m_elf->GetSymbolAddress("_init"));
     auto initializeDriver = reinterpret_cast<InitializeDriverFunction>(m_elf->GetSymbolAddress("InitializeDriver"));
     if (!_init|| !initializeDriver)
     {
@@ -113,7 +122,7 @@ Driver::Driver(const std::string &path, void *address)
     // driver to perform initialization tasks.
     //
     _init();
-    initializeDriver(MakeShared<Driver>());
+    initializeDriver(MakeShared<Driver>());*/
 }
 
 

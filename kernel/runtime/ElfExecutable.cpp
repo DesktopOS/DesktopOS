@@ -15,11 +15,11 @@ ElfExecutable::ElfExecutable(const void *image)
     m_symtab(nullptr), m_symtabsize(0)
 {
     if ((Ehdr()->e_ident[EI_MAG0] != ELFMAG0) || (Ehdr()->e_ident[EI_MAG1] != ELFMAG1) ||
-        (Ehdr()->e_ident[EI_MAG2] != ELFMAG2) || (Ehdr()->e_ident[EI_MAG3] != ELFMAG3)/* ||
+        (Ehdr()->e_ident[EI_MAG2] != ELFMAG2) || (Ehdr()->e_ident[EI_MAG3] != ELFMAG3) ||
         (Ehdr()->e_ident[EI_CLASS] != m_class) || (Ehdr()->e_ident[EI_DATA] != ELFDATA2LSB) ||
         (Ehdr()->e_ident[EI_VERSION] != EV_CURRENT) || (Ehdr()->e_machine != m_machine) ||
         (Ehdr()->e_version != EV_CURRENT) || !Ehdr()->e_phoff || !Ehdr()->e_phentsize ||
-        !Ehdr()->e_phnum || !Ehdr()->e_shnum*/)
+        !Ehdr()->e_phnum || !Ehdr()->e_shnum)
     {
         throw InvalidFormatException();
     }
