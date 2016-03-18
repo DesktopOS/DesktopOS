@@ -157,11 +157,14 @@ void UnmapPage(void *address, bool freePage)
     assert(pte->Present());
 
     Pte temp(Pte::Type::Reserved);
+    auto physical = pte->PhysicalAddress();
+    pte->Update(temp);
+
+    InvalidateTlb(address);
+
     if (freePage)
     {
-        FreePage(pte->PhysicalAddress());
+        FreePage(physical);
     }
-
-    pte->Update(temp);
 }
 }

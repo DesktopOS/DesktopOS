@@ -27,4 +27,5 @@ namespace Muon::Kernel
 
     void ProtectPages(void *start, size_t size, MemoryPermissions permissions);
     void *ReserveMapping(size_t size);
+    void UnmapIoSpace(void *address, size_t size);
 }

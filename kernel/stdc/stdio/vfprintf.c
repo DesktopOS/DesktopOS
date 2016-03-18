@@ -621,10 +621,15 @@ static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg,
 			pad(f, ' ', w, p, fl^LEFT_ADJ);
 			l = w>p ? w : p;
 			continue;
+//
+// fmt_fp uses almost 8K of stack and is not particularly useful in kernel mode.
+//
+#ifndef KERNEL
 		case 'e': case 'f': case 'g': case 'a':
 		case 'E': case 'F': case 'G': case 'A':
 			l = fmt_fp(f, arg.f, w, p, fl, t);
 			continue;
+#endif
 		}
 
 		if (p < z-a) p = z-a;

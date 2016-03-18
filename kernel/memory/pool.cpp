@@ -79,8 +79,6 @@ void CommitPages(void *start, size_t size, MemoryPermissions permissions)
         DbgPrintf("Out of physical memory (%zu pages requested)", pages);
         throw;
     }
-
-    DbgPrintf("Allocated %zu pages at address %p", pages, start);
 }
 
 
@@ -195,12 +193,26 @@ void *ReserveMapping(size_t size)
                 throw;
             }
 
-            DbgPrintf("Reserved %zu pages at address %p", pages, AddPtr(poolBase, offset * PageSize));
             return AddPtr(poolBase, offset * PageSize);
         }
     }
 
     DbgPrintf("Out of address space (%zu pages requested)", pages);
     throw OutOfMemoryException();
+}
+
+
+void UnmapIoSpace(void *address, size_t size)
+{
+    assert(address >= poolBase);
+    size = PagesInSpan(address, size) * PageSize;
+    address = PageAlign(address);
+
+    for (size_t i = 0; i < size; i += PageSize)
+    {
+        UnmapPage(AddPtr(address, i), false);
+    }
+
+    FreeReservation(address, size);
 }
 }

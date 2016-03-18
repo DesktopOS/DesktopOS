@@ -258,6 +258,10 @@ static void ParseMultibootMmap(const multiboot_tag_mmap *mmap)
 
 int InitializationThread(void *context)
 {
+    //
+    // After switching to the new page tables, the existing multiboot mapping may no longer be
+    // valid.
+    //
     Multiboot = reinterpret_cast<multiboot_tag *>(MapIoSpace(VirtualAddressToPhysical(Multiboot),
                                                              MultibootSize,
                                                              MemoryPermissions::Read));
@@ -280,7 +284,20 @@ int InitializationThread(void *context)
                                    MemoryPermissions::Read);
 
         Driver::Load(module->cmdline, address);
+
+        //
+        // Unmap the image mapping created by the boot loader and free the backing pages.
+        //
+        UnmapIoSpace(address, module->mod_end - module->mod_start);
+        MarkPageRangeFree(module->mod_start,
+                          AlignUp(module->mod_end - module->mod_start, PageSize));
     }
+
+    //
+    // Unmap the multiboot structure. The boot loader may have placed this structure within an
+    // already in-use page, so it is not safe to free the physical pages.
+    //
+    UnmapIoSpace(const_cast<multiboot_tag *>(Multiboot), MultibootSize);
 
     Panic("Init thread done");
 }
