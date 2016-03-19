@@ -16,13 +16,12 @@ depends := $(headers) Makefile ../Makefile link.ld
 
 .PHONY: build clean
 
-build: libempty.so $(store_system)/Kernel 
+build: ../kernel-lib/crtiS.o ../kernel-lib/crtbeginS.o ../kernel-lib/crtendS.o ../kernel-lib/libKernel.so $(store_system)/Kernel
 
 $(store_system)/Kernel: $(all_objects)
-	@$(LD) -L. -lempty -E -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
+	@$(LD) -L../kernel-lib -lKernel -E -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
 	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
 	@$(OBJCOPY) --strip-debug --strip-unneeded --add-gnu-debuglink=../symbols/Kernel.dbg $@
-	@$(OBJCOPY) -R .eh_frame_hdr -R .eh_frame $@ libKernel.so
 
 %.o: %.cpp $(depends)
 	@$(CPP) -I. -Iinclude $(kernel_include) -c $< -o $@
@@ -39,12 +38,15 @@ $(store_system)/Kernel: $(all_objects)
 include/internal/asmoffsets.h: crt/asmoffsets.cpp Makefile
 	@$(CPP) -no-integrated-as -I. -Iinclude $(kernel_include) -S $< -o - | awk '$$1 == "->" { print "#define " $$2 " " substr($$3, 2) }' > $@
 
-libempty.so: crt/empty.c
+../kernel-lib/libKernel.so: crt/empty.c
 	@$(CC) -fPIC -c $< -o crt/empty.o
 	@$(LD) -shared crt/empty.o -o $@
 
-crt/%.o: crt/%.c $(depends)
+../kernel-lib/%S.o: crt/%.c Makefile ../Makefile
 	@$(CC) -fPIC -c $< -o $@
+
+crt/%.o: crt/%.c Makefile ../Makefile
+	@$(CC) -c $< -o $@
 
 stdc/%.o: stdc/%.c $(depends)
 	@$(CC) -w -Istdc/internal $(kernel_include) -c $< -o $@
