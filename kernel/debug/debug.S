@@ -2,8 +2,8 @@
 .text
 .code64
 
-.global _ZN4Muon6Kernel10BreakpointEv
-_ZN4Muon6Kernel10BreakpointEv:
+.global _ZN4Muon10BreakpointEv
+_ZN4Muon10BreakpointEv:
 .cfi_startproc
 lp: jmp lp
     ret

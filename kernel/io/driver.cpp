@@ -102,6 +102,8 @@ Driver::Driver(const std::string &path, void *address)
         ProtectPages(AddPtr(base, phdr->p_vaddr), phdr->p_memsz, permissions);
     }
 
+    m_elf->ProcessDynamic();
+
     /*auto _init = reinterpret_cast<_initFunction>(m_elf->GetSymbolAddress("_init"));
     auto initializeDriver = reinterpret_cast<InitializeDriverFunction>(m_elf->GetSymbolAddress("InitializeDriver"));
     if (!_init|| !initializeDriver)

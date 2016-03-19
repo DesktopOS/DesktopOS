@@ -11,8 +11,11 @@ namespace Muon {
 
 
 ElfExecutable::ElfExecutable(const void *image)
-    : m_base(nullptr), m_ehdr(reinterpret_cast<const ElfEhdr *>(image)), m_strtab(nullptr),
-    m_symtab(nullptr), m_symtabsize(0)
+    : m_base(nullptr), m_ehdr(reinterpret_cast<const ElfEhdr *>(image)), m_fini(nullptr),
+    m_finiArray(nullptr), m_finiArraySize(0), m_hash(nullptr), m_init(nullptr),
+    m_initArray(nullptr), m_initArraySize(0), m_jmprel(nullptr), m_pltgot(nullptr), m_pltrel(0),
+    m_pltrelSize(0), m_rela(nullptr), m_relaEnt(0), m_relaSize(0), m_strtab(nullptr),
+    m_strtabSize(0), m_symEnt(0), m_symtab(nullptr), m_symtabSize(0)
 {
     if ((Ehdr()->e_ident[EI_MAG0] != ELFMAG0) || (Ehdr()->e_ident[EI_MAG1] != ELFMAG1) ||
         (Ehdr()->e_ident[EI_MAG2] != ELFMAG2) || (Ehdr()->e_ident[EI_MAG3] != ELFMAG3) ||
@@ -38,12 +41,6 @@ const ElfEhdr *ElfExecutable::Ehdr()
 }
 
 
-const ElfPhdr *ElfExecutable::Phdr(uint16_t index)
-{
-    return reinterpret_cast<const ElfPhdr *>(AddPtr(Ehdr(), Ehdr()->e_phoff + Ehdr()->e_phentsize * index));
-}
-
-
 void *ElfExecutable::GetSymbolAddress(const std::string &name)
 {
     /*auto symbol = symTab;
@@ -56,29 +53,132 @@ void *ElfExecutable::GetSymbolAddress(const std::string &name)
 }
 
 
-void ElfExecutable::Strtab(const char *strtab)
+const ElfPhdr *ElfExecutable::Phdr(uint16_t index)
 {
-    m_strtab = strtab;
+    return reinterpret_cast<const ElfPhdr *>(AddPtr(Ehdr(), Ehdr()->e_phoff + Ehdr()->e_phentsize * index));
 }
 
 
-void ElfExecutable::Symtab(const ElfSym *symtab, size_t size)
+void ElfExecutable::ProcessDynamic()
 {
-    m_symtab = symtab;
-    m_symtabsize = size;
-}
+    ElfDyn *dynamic = nullptr;
+    for (uint16_t i = 0; i < Ehdr()->e_phnum; ++i)
+    {
+        auto phdr = Phdr(i);
+        if (phdr->p_type == PT_DYNAMIC)
+        {
+            dynamic = reinterpret_cast<ElfDyn *>(AddPtr(m_base, phdr->p_vaddr));
+            break;
+        }
+    }
 
+    if (!dynamic)
+    {
+        throw InvalidFormatException();
+    }
 
-/*void ElfInfo::InitializeDynamicSegment(unsigned offset)
-{
-    while (auto dynamic = reinterpret_cast<ElfDyn*>(image + offset))
+    for (; dynamic->d_tag != DT_NULL; ++dynamic)
     {
         switch (dynamic->d_tag)
         {
-        case DT_NULL:
-            // DT_NULL entry indicates end of dynamic segment. Time for validation.
+        case DT_PLTRELSZ:
+            m_pltrelSize = dynamic->d_un.d_val;
+            break;
 
-            if (!strTab || !symTab || !strSz || (symEnt != sizeof(ElfSym)))
+        case DT_PLTGOT:
+            m_pltgot = reinterpret_cast<uintptr_t *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            break;
+
+        case DT_HASH:
+            m_hash = reinterpret_cast<uint32_t *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            break;
+
+        case DT_STRTAB:
+            m_strtab = reinterpret_cast<char *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            break;
+
+        case DT_SYMTAB:
+            m_symtab = reinterpret_cast<ElfSym *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            break;
+
+        case DT_RELA:
+            m_rela = reinterpret_cast<ElfRela *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            break;
+
+        case DT_RELAENT:
+            m_relaEnt = dynamic->d_un.d_val;
+            break;
+
+        case DT_RELASZ:
+            m_relaSize = dynamic->d_un.d_val;
+            break;
+
+        case DT_STRSZ:
+            m_strtabSize = dynamic->d_un.d_val;
+            break;
+
+        case DT_SYMENT:
+            m_symEnt = dynamic->d_un.d_val;
+            break;
+
+        case DT_INIT:
+            m_init = reinterpret_cast<InitFunction>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            break;
+
+        case DT_FINI:
+            m_fini = reinterpret_cast<InitFunction>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            break;
+
+        case DT_PLTREL:
+            m_pltrel = dynamic->d_un.d_val;
+            break;
+
+        case DT_JMPREL:
+            m_jmprel = reinterpret_cast<uintptr_t *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            break;
+
+        case DT_INIT_ARRAY:
+            m_initArray = reinterpret_cast<InitFunction *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            break;
+
+        case DT_FINI_ARRAY:
+            m_finiArray = reinterpret_cast<InitFunction *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            break;
+
+        case DT_INIT_ARRAYSZ:
+            m_initArraySize = dynamic->d_un.d_val;
+            break;
+
+        case DT_FINI_ARRAYSZ:
+            m_finiArraySize = dynamic->d_un.d_val;
+            break;
+
+        default:
+            DbgPrintf("Unknown dynamic tag %ld", dynamic->d_tag);
+        }
+    }
+
+    if (!m_hash || !m_strtab || !m_symtab || !m_strtabSize || !m_symEnt)
+    {
+        throw InvalidFormatException();
+    }
+
+    if (m_jmprel && (!m_pltrelSize || ((m_pltrel != DT_REL) && (m_pltrel != DT_RELA))))
+    {
+        throw InvalidFormatException();
+    }
+
+    if (m_rela && (!m_relaEnt || !m_relaSize))
+    {
+        throw InvalidFormatException();
+    }
+}
+
+#if 0
+        case DT_NULL:
+            break;
+            // DT_NULL entry indicates end of dynamic segment. Time for validation.
+            if (!m_strtab || !m_symtab || !strSz || (symEnt != sizeof(ElfSym)))
             {
                 DbgPrintf("DT_STRTAB=%u, DT_SYMTAB=%u, DT_STRSZ=%u, DT_SYMENT=%u", strTab, symTab, strSz, symEnt);
                 throw InvalidFormatException();
@@ -98,69 +198,24 @@ void ElfExecutable::Symtab(const ElfSym *symtab, size_t size)
 
             return;
 
-        case DT_NEEDED:
-            // Ignore.
-            break;
 
-        case DT_PLTRELSZ:
-            pltRelSz = dynamic->d_un.d_ptr;
-            break;
+#endif
 
-        case DT_PLTGOT:
-            pltGot = AddPtr(base, dynamic->d_un.d_ptr);
-            break;
 
-        case DT_STRTAB:
-            // STRTAB contains all strings.
-            strTab = image + dynamic->d_un.d_ptr;
-            break;
-
-        case DT_SYMTAB:
-            // SYMTAB - contains symbol names.
-            symTab = reinterpret_cast<ElfSym*>(AddPtr(image, dynamic->d_un.d_ptr));
-            break;
-
-        case DT_RELA:
-        case DT_RELASZ:
-        case DT_RELAENT:
-            // For now, RELA is not supported.
-            throw NotImplementedException();
-
-        case DT_STRSZ:
-            strSz = dynamic->d_un.d_ptr;
-
-        case DT_SYMENT:
-            // SYMENT - size of a symbol entry.
-            symEnt = dynamic->d_un.d_ptr;
-            break;
-
-        case DT_REL:
-            rel = AddPtr<ElfRel*>(base, dynamic->d_un.d_ptr);
-            break;
-
-        case DT_RELSZ:
-            relSz = dynamic->d_un.d_ptr;
-            break;
-
-        case DT_RELENT:
-            relEnt = dynamic->d_un.d_ptr;
-            break;
-
-        case DT_PLTREL:
-            pltRel = dynamic->d_un.d_ptr;
-            break;
-
-        case DT_JMPREL:
-            jmpRel = AddPtr<ElfRel*>(base, dynamic->d_un.d_ptr);
-            break;
-
-            // Other types are ignored.
-        }
-
-        offset += 8;
-    }
+void ElfExecutable::Strtab(const char *strtab)
+{
+    m_strtab = strtab;
 }
 
+
+void ElfExecutable::Symtab(const ElfSym *symtab, size_t size)
+{
+    m_symtab = symtab;
+    m_symtabSize = size;
+}
+
+
+#if 0
 void ElfInfo::ProcessRelocations(unsigned relType)
 {
     ElfRel* relocation;
@@ -264,5 +319,5 @@ void ElfInfo::ProcessRelocations(unsigned relType)
         }
     }
 }
-*/
+#endif
 }

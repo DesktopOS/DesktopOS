@@ -45,7 +45,6 @@ void *AllocatePool(size_t size, MemoryPermissions permissions)
         throw;
     }
 
-    DbgPrintf("Allocated %zu pages at address %p", pages, start);
     return start;
 }
 

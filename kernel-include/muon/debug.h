@@ -14,7 +14,7 @@
     #define DbgPrintf(...)
 #endif
 
-namespace Muon::Kernel
+namespace Muon
 {
     void Breakpoint();
     void DebugPrintf(const char* filename, int line, const char* message, ...);

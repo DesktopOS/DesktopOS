@@ -20,6 +20,7 @@ namespace Muon
     typedef Elf64_Ehdr ElfEhdr;
     typedef Elf64_Phdr ElfPhdr;
     typedef Elf64_Rel ElfRel;
+    typedef Elf64_Rela ElfRela;
     typedef Elf64_Shdr ElfShdr;
     typedef Elf64_Sym ElfSym;
 
@@ -33,19 +34,37 @@ namespace Muon
         const ElfEhdr *Ehdr();
         void *GetSymbolAddress(const std::string &name);
         const ElfPhdr *Phdr(uint16_t index);
+        void ProcessDynamic();
         void Strtab(const char *strtab);
         void Symtab(const ElfSym *symtab, size_t size);
 
     private:
+        typedef void(*InitFunction)();
         void Validate();
 
         void *m_base;
         static constexpr unsigned char m_class = ELFCLASS64;
         const ElfEhdr *m_ehdr;
+        InitFunction m_fini;
+        InitFunction *m_finiArray;
+        size_t m_finiArraySize;
+        uint32_t *m_hash;
+        InitFunction m_init;
+        InitFunction *m_initArray;
+        size_t m_initArraySize;
         static constexpr uint16_t m_machine = EM_X86_64;
+        uintptr_t *m_jmprel;
+        uintptr_t *m_pltgot;
+        size_t m_pltrel;
+        size_t m_pltrelSize;
+        ElfRela *m_rela;
+        size_t m_relaEnt;
+        size_t m_relaSize;
         const char *m_strtab;
+        size_t m_strtabSize;
+        size_t m_symEnt;
         const ElfSym *m_symtab;
-        size_t m_symtabsize;
+        size_t m_symtabSize;
     };
 
 
