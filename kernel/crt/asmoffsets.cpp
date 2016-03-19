@@ -8,6 +8,8 @@
 #include <internal/kernel.h>
 #include <muon/kernel.h>
 
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+
 #define DEFINE(sym, val) \
     asm volatile("\n-> " #sym " %0 " #val : : "i" (val))
 

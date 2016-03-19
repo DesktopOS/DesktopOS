@@ -62,6 +62,8 @@ namespace Muon::Kernel
         IdtEntry();
         IdtEntry(enum Type type, InterruptHandler handler, int ist = 0);
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-private-field"
     private:
         uint32_t offset : 16;
         uint32_t segment : 16;
@@ -75,7 +77,7 @@ namespace Muon::Kernel
         uint32_t offset3;
         uint32_t reserved3;
     } Packed(4);
-
+#pragma clang diagnostic pop
 
     void Exception00();
     void Exception01();

@@ -36,10 +36,8 @@ struct MultibootHeader
 } Packed(4);
 
 
-static ElfExecutable KernelExecutable(&__executable_start);
 static const multiboot_tag *Multiboot;
 static size_t MultibootSize;
-
 
 static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEADER_ALIGN) Used =
 {
@@ -56,7 +54,7 @@ static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEA
         MULTIBOOT_TAG_TYPE_MODULE,
         MULTIBOOT_TAG_TYPE_BOOTDEV,
         MULTIBOOT_TAG_TYPE_MMAP,
-        MULTIBOOT_TAG_TYPE_ELF_SECTIONS
+        MULTIBOOT_TAG_TYPE_END
     },
 
     .End.Type = MULTIBOOT_HEADER_TAG_END,
@@ -108,54 +106,6 @@ static void MarkKernelPages()
 }
 
 
-static void ParseMultibootElfSections(const multiboot_tag_elf_sections *sections)
-{
-    const char *strtab = nullptr;
-    const ElfSym *symtab = nullptr;
-    size_t symtabsize = 0;
-
-    // Iterate through all sections to find .strtab and .symtab.
-    for (multiboot_uint32_t i = 0; i < sections->num; ++i)
-    {
-        auto section = reinterpret_cast<const ElfShdr *>(sections->sections + sections->entsize * i);
-
-        if (section->sh_type == SHT_SYMTAB)
-        {
-            //
-            // .symtab is the only section of type SHT_SYMTAB in the kernel.
-            //
-            // This section offset is given as a physical address offset instead of
-            // virtual, so convert it to a virtual address.
-            //
-            symtab = reinterpret_cast<const ElfSym *>(PhysicalAddressToVirtual(section->sh_addr));
-            symtabsize = section->sh_size;
-        }
-        else if ((section->sh_type == SHT_STRTAB) && (i != sections->shndx))
-        {
-            //
-            // There are two sections of type SHT_STRTAB: .shstrtab and .strtab.
-            // .shstrtab contains section names, which we are not interested in. shndx
-            // contains the index of this section, so by elimination we know that the
-            // SHT_STRTAB section with an index other than shndx is .strtab.
-            //
-            // This section offset is given as a physical address offset instead of
-            // virtual, so convert it to a virtual address.
-            //
-            strtab = reinterpret_cast<const char *>(PhysicalAddressToVirtual(section->sh_addr));
-        }
-    }
-
-    if (!strtab || !symtab || !symtabsize)
-    {
-        Panic("The Muon kernel is corrupt");
-    }
-
-    KernelExecutable.Strtab(strtab);
-    KernelExecutable.Symtab(symtab, symtabsize);
-    Modules.push_back(KernelExecutable);
-}
-
-
 static void ParseMultibootInfo()
 {
     //
@@ -168,10 +118,6 @@ static void ParseMultibootInfo()
     {
         switch (tag->type)
         {
-        case MULTIBOOT_TAG_TYPE_ELF_SECTIONS:
-            ParseMultibootElfSections(reinterpret_cast<const multiboot_tag_elf_sections *>(tag));
-            break;
-
         case MULTIBOOT_TAG_TYPE_MMAP:
             ParseMultibootMmap(reinterpret_cast<const multiboot_tag_mmap *>(tag));
             break;
@@ -258,6 +204,8 @@ static void ParseMultibootMmap(const multiboot_tag_mmap *mmap)
 
 int InitializationThread(void *context)
 {
+    InitializeIo();
+
     //
     // After switching to the new page tables, the existing multiboot mapping may no longer be
     // valid.

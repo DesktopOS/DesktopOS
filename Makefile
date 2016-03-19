@@ -9,7 +9,7 @@ kernel_include := -I../kernel-include -I../common-include -I../common-include/li
 user_include := -I../user-include -I../common-include
 standard_flags := -integrated-as -march=core2 -target x86_64-pc-elf -O3 -g
 preproc_flags := $(standard_flags) -mcmodel=kernel -mtune=generic64 -mno-red-zone -ffreestanding -fexceptions -D_LIBCPP_HAS_MUSL_LIBC -DLIBCXX_BUILDING_LIBCXXABI -D__CLANG_MAX_ALIGN_T_DEFINED -D__need_size_t -D__ELF__ -DDBG -DKERNEL
-c_flags := $(preproc_flags) -nostdlibinc
+c_flags := $(preproc_flags) -nostdlibinc -fvisibility=hidden
 
 As := clang $(standard_flags) -c
 AS := clang $(preproc_flags) -c

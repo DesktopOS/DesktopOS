@@ -9,11 +9,10 @@ depends := $(headers) Makefile ../Makefile
 
 define make_target
 $(store_drivers)/$(target): ../kernel/crt/crti.o ../kernel/crt/crtbegin.o $(target)/$(target).o ../kernel/crt/crtend.o
-	$(LD) -L../kernel -lKernel -z max-page-size=0x1000 --eh-frame-hdr -shared $$^ -o $$@
+	@$(LD) -L../kernel -lKernel -z max-page-size=0x1000 --eh-frame-hdr -shared $$^ -o $$@
 	@$(OBJCOPY) --only-keep-debug $(store_drivers)/$(target) ../symbols/$(target).dbg
-	@$(OBJCOPY) --strip-debug $(store_drivers)/$(target)
+	@$(OBJCOPY) --strip-debug --strip-unneeded $(store_drivers)/$(target)
 	@$(OBJCOPY) --add-gnu-debuglink=../symbols/$(target).dbg $(store_drivers)/$(target)
-
 
 endef
 

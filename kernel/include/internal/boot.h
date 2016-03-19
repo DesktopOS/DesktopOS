@@ -19,6 +19,7 @@ namespace Muon::Kernel::Boot
     void InitializeBootProcessor();
     void InitializeDebugging();
     void InitializeExceptionHandling();
+    void InitializeIo();
     void InitializeMemory();
     void InitializeObjectManager();
     void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange);

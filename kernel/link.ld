@@ -10,19 +10,20 @@ virtual_load_addr = kernel_mapping_addr + physical_load_addr;
 PHDRS
 {
       rodata PT_LOAD FILEHDR PHDRS FLAGS(4);
-      eh_frame_hdr 0x6474e550;
       text   PT_LOAD FLAGS(5);
       data   PT_LOAD FLAGS(6);
+      eh_frame_hdr 0x6474e550 FLAGS(4);
+      dynamic PT_DYNAMIC FLAGS(4);
 }
 
 SECTIONS
 {
   PROVIDE (__kernel_mapping_start = kernel_mapping_addr);
   PROVIDE (__executable_start = virtual_load_addr);
-  . = virtual_load_addr + SIZEOF_HEADERS;
+  . = virtual_load_addr + SIZEOF_HEADERS + 8;
 
   /* Read-only data */
-  .rodata         : AT(physical_load_addr + SIZEOF_HEADERS)
+  .rodata         : AT(physical_load_addr + SIZEOF_HEADERS + 8)
     {
       *(.multiboot)
       *(.rodata .rodata.* .gnu.linkonce.r.*)
@@ -152,7 +153,7 @@ SECTIONS
   .tbss     : { *(.tbss .tbss.* .gnu.linkonce.tb.*) *(.tcommon) } : data
     
   .jcr            : { KEEP (*(.jcr)) } : data
-  .dynamic        : { *(.dynamic) } : data
+  .dynamic        : { *(.dynamic) } : data : dynamic
   . = DATA_SEGMENT_RELRO_END (24, .);
   .data           :
   {

@@ -7,8 +7,6 @@
 **********************************************************/
 #include <private/io.h>
 
-extern void *__executable_start Weak;
-
 namespace Muon::Kernel {
 
 

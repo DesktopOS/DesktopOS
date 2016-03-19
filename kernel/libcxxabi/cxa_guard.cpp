@@ -52,11 +52,6 @@ inline void set_initialized(guard_type* guard_object) {
 
 typedef uint64_t guard_type;
 
-bool is_initialized(guard_type* guard_object) {
-    char* initialized = (char*)guard_object;
-    return *initialized;
-}
-
 void set_initialized(guard_type* guard_object) {
     char* initialized = (char*)guard_object;
     *initialized = 1;
@@ -130,31 +125,6 @@ set_lock(uint64_t& x, lock_type y)
     union
     {
         uint64_t guard;
-        uint8_t lock[2];
-    } f = {0};
-    f.lock[1] = y;
-    x = f.guard;
-}
-
-inline
-lock_type
-get_lock(uint32_t x)
-{
-    union
-    {
-        uint32_t guard;
-        uint8_t lock[2];
-    } f = {x};
-    return f.lock[1] != 0;
-}
-
-inline
-void
-set_lock(uint32_t& x, lock_type y)
-{
-    union
-    {
-        uint32_t guard;
         uint8_t lock[2];
     } f = {0};
     f.lock[1] = y;

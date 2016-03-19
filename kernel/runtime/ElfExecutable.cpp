@@ -153,6 +153,13 @@ void ElfExecutable::ProcessDynamic()
             m_finiArraySize = dynamic->d_un.d_val;
             break;
 
+        case DT_NEEDED:
+        case DT_DEBUG:
+            //
+            // Purposely ignored.
+            //
+            break;
+
         default:
             DbgPrintf("Unknown dynamic tag %ld", dynamic->d_tag);
         }
@@ -200,19 +207,6 @@ void ElfExecutable::ProcessDynamic()
 
 
 #endif
-
-
-void ElfExecutable::Strtab(const char *strtab)
-{
-    m_strtab = strtab;
-}
-
-
-void ElfExecutable::Symtab(const ElfSym *symtab, size_t size)
-{
-    m_symtab = symtab;
-    m_symtabSize = size;
-}
 
 
 #if 0

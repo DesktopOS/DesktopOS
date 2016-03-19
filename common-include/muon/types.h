@@ -11,6 +11,7 @@
 #include <exception>
 
 #define Aligned(x)          __attribute__((aligned(x)))
+#define Export              __attribute__((visibility("default")))
 #define NoReturn            __attribute__((noreturn))
 #define Packed(x)           __attribute__((packed, aligned(x)))
 #define Section(x, y)       __attribute__((section(x), aligned(y)))

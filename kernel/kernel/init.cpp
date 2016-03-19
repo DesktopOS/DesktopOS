@@ -155,7 +155,6 @@ void InitializeBootProcessor()
 {
     CpuidRegisters cpuid;
     Cpuid(0, &cpuid);
-    auto maxLeaf = cpuid.eax;
 
     //
     // Allocate a PCB for the processor.

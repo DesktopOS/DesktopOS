@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <dlfcn.h>
 #include <link.h>
+#include <internal/boot.h>
 #include <internal/io.h>
 #include <internal/memory.h>
 #include <muon/debug.h>
@@ -21,5 +22,7 @@
 
 namespace Muon::Kernel
 {
+    typedef boost::intrusive::list<ElfExecutable> ModuleList;
+    extern ModuleList Modules;
     extern Spinlock ModulesLock;
 }

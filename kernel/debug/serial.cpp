@@ -20,7 +20,7 @@ static void SerialWrite(char c)
 }
 
 
-void DebugPrintf(const char *filename, int line, const char *text, ...)
+Export void DebugPrintf(const char *filename, int line, const char *text, ...)
 {
     char message[256];
     snprintf(message, countof(message), "%s <%d>: ", filename, line);

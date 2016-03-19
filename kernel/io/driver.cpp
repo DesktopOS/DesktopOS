@@ -9,6 +9,7 @@
 
 namespace Muon::Kernel {
 
+ElfExecutable KernelExecutable(&__executable_start);
 ModuleList Modules;
 Spinlock ModulesLock(Irql::High);
 

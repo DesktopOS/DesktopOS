@@ -14,6 +14,5 @@
 
 namespace Muon::Kernel
 {
-    typedef boost::intrusive::list<ElfExecutable> ModuleList;
-    extern ModuleList Modules;
+    extern ElfExecutable KernelExecutable;
 }

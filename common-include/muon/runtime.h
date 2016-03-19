@@ -35,8 +35,6 @@ namespace Muon
         void *GetSymbolAddress(const std::string &name);
         const ElfPhdr *Phdr(uint16_t index);
         void ProcessDynamic();
-        void Strtab(const char *strtab);
-        void Symtab(const ElfSym *symtab, size_t size);
 
     private:
         typedef void(*InitFunction)();
