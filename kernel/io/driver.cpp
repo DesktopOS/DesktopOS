@@ -131,21 +131,13 @@ Driver::Driver(const std::string &path, void *address)
     //
     m_elf->InitializeModule();
 
-    /*auto _init = reinterpret_cast<_initFunction>(m_elf->GetSymbolAddress("_init"));
-    auto initializeDriver = reinterpret_cast<InitializeDriverFunction>(m_elf->GetSymbolAddress("InitializeDriver"));
-    if (!_init|| !initializeDriver)
-    {
-        throw UnresolvedSymbolException();
-    }
-
-    
-
     //
-    // Call _init, which will call global constructors. Then call InitializeDriver, which allows the
-    // driver to perform initialization tasks.
+    // Call the driver initialization function.
     //
-    _init();
-    initializeDriver(MakeShared<Driver>());*/
+    auto initializeDriver = reinterpret_cast<InitializeDriverFunction>(
+                                m_elf->GetSymbolAddress("InitializeDriver"));
+
+    initializeDriver(MakeShared<Driver>());
 }
 
 

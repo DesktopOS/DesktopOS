@@ -87,7 +87,14 @@ void *ElfExecutable::GetSymbolAddress(const std::string &name) const
         auto h2 = *hashval++;
         if ((h1 == (h2 & ~1)) && !strcmp(name.c_str(), m_strtab + sym->st_name))
         {
-            return reinterpret_cast<void *>(sym->st_value);
+            if (Ehdr()->e_type == ET_EXEC)
+            {
+                return reinterpret_cast<void *>(sym->st_value);
+            }
+            else
+            {
+                return AddPtr(m_base, sym->st_value);
+            }
         }
 
         if (h2 & 1)

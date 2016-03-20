@@ -89,7 +89,7 @@ void Console::HandleControlCharacters(bool handle)
 }
 
 
-extern "C" void InitializeDriver(DriverRef driver)
+extern "C" Export void InitializeDriver(DriverRef driver)
 {
     new Console();
 }
