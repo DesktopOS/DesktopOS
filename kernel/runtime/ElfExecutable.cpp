@@ -108,7 +108,10 @@ void *ElfExecutable::GetSymbolAddress(const std::string &name) const
 
 void ElfExecutable::InitializeModule()
 {
-    m_init();
+    if (m_init)
+    {
+        m_init();
+    }
 }
 
 
@@ -185,11 +188,11 @@ void ElfExecutable::ProcessDynamic()
             break;
 
         case DT_INIT:
-            m_init = reinterpret_cast<InitFunction>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            m_init = reinterpret_cast<InitFini>(AddPtr(m_base, dynamic->d_un.d_ptr));
             break;
 
         case DT_FINI:
-            m_fini = reinterpret_cast<InitFunction>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            m_fini = reinterpret_cast<InitFini>(AddPtr(m_base, dynamic->d_un.d_ptr));
             break;
 
         case DT_PLTREL:
@@ -201,11 +204,11 @@ void ElfExecutable::ProcessDynamic()
             break;
 
         case DT_INIT_ARRAY:
-            m_initArray = reinterpret_cast<InitFunction *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            m_initArray = reinterpret_cast<InitFini *>(AddPtr(m_base, dynamic->d_un.d_ptr));
             break;
 
         case DT_FINI_ARRAY:
-            m_finiArray = reinterpret_cast<InitFunction *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            m_finiArray = reinterpret_cast<InitFini *>(AddPtr(m_base, dynamic->d_un.d_ptr));
             break;
 
         case DT_INIT_ARRAYSZ:
@@ -335,6 +338,15 @@ void ElfExecutable::ProcessRelocations()
     for (size_t i = 0; i < m_pltrelSize; i += (m_pltrel == DT_REL ? m_relEnt : m_relaEnt))
     {
         ProcessRelocation(AddPtr(m_jmprel, i), m_pltrel);
+    }
+}
+
+
+void ElfExecutable::UninitializeModule()
+{
+    if (m_fini)
+    {
+        m_fini();
     }
 }
 }

@@ -83,7 +83,7 @@ void CommitPages(void *start, size_t size, MemoryPermissions permissions)
 
 void DecommitPages(void *address, size_t size)
 {
-    assert((size % PageSize) == 0);
+    size = AlignUp(size, PageSize);
     assert(address >= poolBase);
 
     uintptr_t offset =
@@ -108,7 +108,7 @@ void FreePool(void *address, size_t size)
 
 void FreeReservation(void *address, size_t size)
 {
-    assert((size % PageSize) == 0);
+    size = AlignUp(size, PageSize);
     assert(address >= poolBase);
 
     uintptr_t offset =

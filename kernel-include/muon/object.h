@@ -25,6 +25,13 @@ namespace Muon::Kernel
     class ExportType Object : private boost::noncopyable
     {
     public:
+        enum class AttributeFlags
+        {
+            None = 0,
+            CreateOnly = 1,
+            ReplaceOnly = 2
+        };
+
         Export virtual ~Object();
         Export void Close();
         Export static ObjectRef Create(const std::string &name = "",
@@ -32,13 +39,13 @@ namespace Muon::Kernel
                                 CreateObjectMode createMode = CreateObjectMode::CreateOnly);
 
         Export void Delete();
-        Export const std::string &GetName();
-        Export std::string GetPath();
-        Export virtual uint64_t GetSize();
-        Export ObjectType GetType();
+        Export const std::string &GetName() const;
+        Export std::string GetPath() const;
+        Export virtual uint64_t GetSize() const;
+        Export ObjectType GetType() const;
         friend void intrusive_ptr_add_ref(Object *p);
         friend void intrusive_ptr_release(Object *p);
-        Export bool IsDirectory();
+        Export bool IsDirectory() const;
         Export static ObjectRef Open(const std::string &path);
         template<typename T> static boost::intrusive_ptr<T> Open(const std::string &path)
         {
@@ -53,11 +60,16 @@ namespace Muon::Kernel
             }
         }
 
-        Export virtual uint64_t Read(char *buffer, uint64_t length, uint64_t start = 0);
+        Export virtual uint64_t Read(void *buffer, uint64_t length, uint64_t start = 0);
         Export void Reference();
+        Export virtual void SetAttribute(const std::string &name,
+                                         const void *buffer,
+                                         size_t length,
+                                         AttributeFlags flags = AttributeFlags::None);
+
         Export virtual void Wait();
         Export bool WaitTimeout(int64_t time);
-        Export virtual uint64_t Write(const char *buffer, uint64_t length = 0, uint64_t start = 0);
+        Export virtual uint64_t Write(const void *buffer, uint64_t length, uint64_t start = 0);
 
     protected:
         Export explicit Object(const std::string &path = "", unsigned flags = 0);
@@ -92,4 +104,9 @@ namespace Muon::Kernel
         ObjectRef m_parent;
         std::atomic<int> m_refCount;
     };
+}
+
+namespace Muon
+{
+    Flags(Kernel::Object::AttributeFlags);
 }

@@ -7,6 +7,7 @@
 **********************************************************/
 #pragma once
 #include <memory>
+#include <vector>
 #include <muon/object.h>
 #include <muon/runtime.h>
 
@@ -17,60 +18,29 @@ namespace Muon::Kernel
 
     typedef boost::intrusive_ptr<Driver> DriverRef;
 
-    /*class IoRequest
-    {
-    public:
-        enum Flags
-        {
-            Required = 1
-        };
-
-        void *ControlNext(unsigned code,
-                          long long value = 0,
-                          void *buffer = nullptr,
-                          int flags = 0);
-
-        void *Context;
-        DeviceRef CurrentDevice;
-        std::list<DeviceRAII>::iterator DeviceIterator;
-        DeviceRef PrimaryDevice;
-    };*/
-
     class Driver : public Object
     {
     public:
         Driver(const std::string &name, void *address = nullptr);
-        ~Driver();
         static DriverRef Load(const std::string &name, void *address = nullptr);
+        void Unload();
 
     private:
-        std::shared_ptr<ElfExecutable> m_elf;
-        typedef void (*InitializeDriverFunction)(DriverRef);
-/*-        typedef void (*m_init)();
--        typedef void *(*m_addDevice)(DeviceRef);
--        typedef void *(*m_control)(IoRequest &, unsigned, long long, void *);
--        typedef void (*m_initializeDriver)(DriverRef);
--        typedef void *(*m_notify)(DeviceRef);-
--        typedef long long (*m_query)(IoRequest &,
--                                           void*,
--                                           QueryType,
--                                           void*,
--                                           long long,
--                                           long long);
--
--        typedef long long (*ReadFunction)(IoRequest&, char*, long long, long long);
--        typedef long long (*WriteFunction)(IoRequest&, const char*, long long, long long);*/
+        enum class State
+        {
+            Uninitialized,
+            Reserved,
+            InitCalled,
+            Initialized
+        };
 
         void Initialize();
-/*-
--        AddDeviceFunction m_addDevice;
--        void* m_address;
--        ControlFunction m_control;
--        std::string m_filePath;
--        NotifyFunction m_notify;
--        QueryFunction m_query;
--        ReadFunction m_read;
--        WriteFunction m_write;*/
+
+        std::shared_ptr<ElfExecutable> m_elf;
+        std::vector<ElfW(Phdr)> m_phdrs;
+        size_t m_size;
+        State m_state;
+        void (*m_unload)();
     };
 
     uint8_t ReadPort8(uint16_t port);

@@ -154,7 +154,12 @@ void SwitchPageTables(physaddr_t address)
 void UnmapPage(void *address, bool freePage)
 {
     auto pte = GetPte(address, 1);
-    assert(pte->Present());
+    assert(pte->Present() || pte->Reserved());
+
+    if (!pte->Present())
+    {
+        freePage = false;
+    }
 
     Pte temp(Pte::Type::Reserved);
     auto physical = pte->PhysicalAddress();

@@ -257,7 +257,13 @@ int InitializationThread(void *context)
     //
     printf("Muon Operating System\n");
     printf("Copyright (C) Andrew Harper\n\n");
+
+    auto color = Color::Green;
+    Console->SetAttribute("BackgroundColor", &color, sizeof(color));
+    color = Color::Black;
+    Console->SetAttribute("Color", &color, sizeof(color));
     printf("System boot complete\n");
+
     DbgPrintf("Muon has booted");
     InterruptProtection::Raise(Irql::High);
     for (;;)

@@ -132,13 +132,13 @@ void Object::Delete()
 }
 
 
-const std::string &Object::GetName()
+const std::string &Object::GetName() const
 {
     return m_name;
 }
 
 
-std::string Object::GetPath()
+std::string Object::GetPath() const
 {
     std::string path = "/" + m_name;
 
@@ -151,13 +151,13 @@ std::string Object::GetPath()
 }
 
 
-uint64_t Object::GetSize()
+uint64_t Object::GetSize() const
 {
     throw NotImplementedException();
 }
 
 
-ObjectType Object::GetType()
+ObjectType Object::GetType() const
 {
     /*if (dynamic_cast<Device*>(this))
     {
@@ -248,7 +248,7 @@ void intrusive_ptr_release(Object *object)
 }
 
 
-bool Object::IsDirectory()
+bool Object::IsDirectory() const
 {
     return (m_flags & Flags::Directory);
 }
@@ -265,7 +265,7 @@ ObjectRef Object::Open(const std::string &path)
 }
 
 
-uint64_t Object::Read(char *buffer, uint64_t length, uint64_t start)
+uint64_t Object::Read(void *buffer, uint64_t length, uint64_t start)
 {
     throw NotImplementedException();
 }
@@ -283,6 +283,14 @@ void Object::RemoveChild(Object *object)
     m_children.erase(object->m_name);
 }
 
+
+void Object::SetAttribute(const std::string &name,
+                          const void *buffer,
+                          size_t length,
+                          AttributeFlags flags)
+{
+    throw NotImplementedException();
+}
 
 void Object::Signal()
 {
@@ -323,7 +331,7 @@ bool Object::WaitTimeout(int64_t time)
 }
 
 
-uint64_t Object::Write(const char *buffer, uint64_t length, uint64_t start)
+uint64_t Object::Write(const void *buffer, uint64_t length, uint64_t start)
 {
     throw NotImplementedException();
 }

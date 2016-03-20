@@ -31,21 +31,22 @@ namespace Muon
         const ElfW(Phdr) *Phdr(ElfW(Half) index) const;
         void ProcessDynamic();
         void ProcessRelocations();
+        void UninitializeModule();
 
     private:
-        typedef void(*InitFunction)();
+        typedef void(*InitFini)();
         void ProcessRelocation(const ElfW(Rel) *rel, ElfW(Addr) type);
         void Validate();
 
         void *m_base;
         static constexpr unsigned char m_class = ELFCLASS64;
         const ElfW(Ehdr) *m_ehdr;
-        InitFunction m_fini;
-        InitFunction *m_finiArray;
+        InitFini m_fini;
+        InitFini *m_finiArray;
         ElfW(Addr) m_finiArraySize;
         const uint32_t *m_hash;
-        InitFunction m_init;
-        InitFunction *m_initArray;
+        InitFini m_init;
+        InitFini *m_initArray;
         ElfW(Addr) m_initArraySize;
         const ElfW(Rel) *m_jmprel;
         const ElfExecutable *m_library;

@@ -109,7 +109,7 @@ namespace Muon::Kernel
         unsigned m_id;
         uintptr_t *m_kernelStackBase;
         uintptr_t *m_kernelStackPointer;
-        static constexpr unsigned m_kernelStackPages = 3;
+        static constexpr unsigned m_kernelStackPages = 4;
         std::shared_ptr<NvContext> m_nvContext;
         Priority m_priority;
         ProcessRef m_process;

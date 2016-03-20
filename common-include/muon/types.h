@@ -12,6 +12,8 @@
 
 #define Aligned(x)          __attribute__((aligned(x)))
 #define Export              __attribute__((visibility("default")))
+#define Flags(x)            template<> struct enable_bitmask_operators<x> \
+                            { static constexpr bool enable = true; };
 #define Hidden              __attribute__((__visibility__("hidden")))
 #define ExportType          __attribute__((__type_visibility__("default")))
 #define NoReturn            __attribute__((noreturn))
@@ -29,20 +31,93 @@ namespace Muon
         uint64_t High;
     };
 
-    template<typename T>
-    struct enable_bitmask_operators
+    template<typename T> struct enable_bitmask_operators
     {
-        static constexpr bool enable = false;
+        static const bool enable = false;
     };
 
-    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type
+    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T>::type
     operator|(T lhs, T rhs)
     {
         typedef typename std::underlying_type<T>::type underlying;
         return static_cast<T>(static_cast<underlying>(lhs) | static_cast<underlying>(rhs));
     }
 
+    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T>::type
+    operator&(T lhs, T rhs)
+    {
+        typedef typename std::underlying_type<T>::type underlying;
+        return static_cast<T>(static_cast<underlying>(lhs) & static_cast<underlying>(rhs));
+    }
+
+    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T>::type
+    operator^(T lhs, T rhs)
+    {
+        typedef typename std::underlying_type<T>::type underlying;
+        return static_cast<T>(static_cast<underlying>(lhs) ^ static_cast<underlying>(rhs));
+    }
+
+    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T>::type
+    operator~(T lhs)
+    {
+        typedef typename std::underlying_type<T>::type underlying;
+        return static_cast<T>(~static_cast<underlying>(lhs));
+    }
+
+    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T &>::type
+    operator|=(T &lhs, T rhs)
+    {
+        typedef typename std::underlying_type<T>::type underlying;
+        lhs = static_cast<T>(static_cast<underlying>(lhs) | static_cast<underlying>(rhs));
+        return lhs;
+    }
+
+    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T &>::type
+    operator&=(T &lhs, T rhs)
+    {
+        typedef typename std::underlying_type<T>::type underlying;
+        lhs = static_cast<T>(static_cast<underlying>(lhs) & static_cast<underlying>(rhs));
+        return lhs;
+    }
+
+    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T &>::type
+    operator^=(T &lhs, T rhs)
+    {
+        typedef typename std::underlying_type<T>::type underlying;
+        lhs = static_cast<T>(static_cast<underlying>(lhs) ^ static_cast<underlying>(rhs));
+        return lhs;
+    }
+
+    template<typename T, typename = std::enable_if_t<enable_bitmask_operators<T>::enable>>
+    bool IsSet(T lhs, T rhs)
+    {
+        typedef typename std::underlying_type<T>::type underlying;
+        return (static_cast<underlying>(lhs) & static_cast<underlying>(rhs)) ==
+               static_cast<underlying>(rhs);
+        return false;
+    }
+
     typedef unsigned handle;
+
+    enum class Color
+    {
+        Black = 0,
+        Blue = 0x0100,
+        Green = 0x0200,
+        Cyan = 0x0300,
+        Red = 0x0400,
+        Magenta = 0x0500,
+        Brown = 0x0600,
+        White = 0x0700,
+        Grey = 0x0800,
+        LightBlue = 0x0900,
+        LightGreen = 0x0A00,
+        LightCyan = 0x0B00,
+        LightRed = 0x0C00,
+        LightMagenta = 0x0D00,
+        Yellow = 0x0E00,
+        BrightWhite = 0x0F00
+    };
 
     enum CreateObjectFlags
     {

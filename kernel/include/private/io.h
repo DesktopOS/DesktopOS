@@ -29,7 +29,6 @@ namespace Muon::Kernel
 {
     typedef boost::intrusive::list<ElfExecutable> ModuleList;
 
-    extern ObjectRef Console;
     extern ModuleList Modules;
     extern Spinlock ModulesLock;
 }

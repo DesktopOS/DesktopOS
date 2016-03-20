@@ -9,10 +9,12 @@
 #include <cstdint>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/list.hpp>
+#include <muon/object.h>
 #include <muon/runtime.h>
 
 
 namespace Muon::Kernel
 {
+    extern ObjectRef Console;
     extern ElfExecutable KernelExecutable;
 }

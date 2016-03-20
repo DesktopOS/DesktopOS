@@ -18,29 +18,14 @@ namespace Muon::Drivers {
 class Console : public Object
 {
 public:
-    enum class Color
-    {
-        Black = 0,
-        Blue = 0x0100,
-        Green = 0x0200,
-        Cyan = 0x0300,
-        Red = 0x0400,
-        Magenta = 0x0500,
-        Brown = 0x0600,
-        White = 0x0700,
-        Grey = 0x0800,
-        LightBlue = 0x0900,
-        LightGreen = 0x0A00,
-        LightCyan = 0x0B00,
-        LightRed = 0x0C00,
-        LightMagenta = 0x0D00,
-        Yellow = 0x0E00,
-        BrightWhite = 0x0F00
-    };
-
     Console();
-    uint64_t Read(char *buffer, uint64_t length, uint64_t start = 0);
-    uint64_t Write(const char *buffer, uint64_t length = 0, uint64_t start = 0);
+    uint64_t Read(void *buffer, uint64_t length, uint64_t start = 0) override;
+    void SetAttribute(const std::string &name,
+                      const void *buffer,
+                      size_t length,
+                      AttributeFlags flags) override;
+
+    uint64_t Write(const void *buffer, uint64_t length, uint64_t start = 0) override;
 
 private:
     void ClearScreen();
@@ -96,8 +81,9 @@ extern "C" Export void InitializeDriver(DriverRef driver)
 }
 
 
-uint64_t Console::Read(char *buffer, uint64_t length, uint64_t start)
+uint64_t Console::Read(void *value, uint64_t length, uint64_t start)
 {
+    auto buffer = reinterpret_cast<char *>(value);
     if (start >= 2000)
     {
         buffer[0] = 0;
@@ -115,6 +101,42 @@ uint64_t Console::Read(char *buffer, uint64_t length, uint64_t start)
     }
 
     return length;
+}
+
+
+void Console::SetAttribute(const std::string &name,
+                           const void *buffer,
+                           size_t length,
+                           AttributeFlags flags)
+{
+    if (name == "BackgroundColor")
+    {
+        if (IsSet(flags, AttributeFlags::CreateOnly))
+        {
+            throw AlreadyExistsException();
+        }
+
+        if (length != sizeof(Color))
+        {
+            throw InvalidParameterException();
+        }
+
+        SetBackgroundColor(*reinterpret_cast<const Color *>(buffer));
+    }
+    else if (name == "Color")
+    {
+        if (IsSet(flags, AttributeFlags::CreateOnly))
+        {
+            throw AlreadyExistsException();
+        }
+
+        if (length != sizeof(Color))
+        {
+            throw InvalidParameterException();
+        }
+
+        SetColor(*reinterpret_cast<const Color *>(buffer));
+    }
 }
 
 
@@ -149,8 +171,9 @@ void Console::SetCursorPosition(unsigned x, unsigned y)
 }
 
 
-uint64_t Console::Write(const char *buffer, uint64_t length, uint64_t start)
+uint64_t Console::Write(const void *value, uint64_t length, uint64_t start)
 {
+    auto buffer = reinterpret_cast<const char *>(value);
     for (uint64_t i = start; i < (start + length); ++i)
     {
         WriteChar(buffer[i]);
