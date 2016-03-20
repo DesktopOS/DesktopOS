@@ -10,10 +10,10 @@
 namespace Muon {
 
 
-ElfExecutable::ElfExecutable(const void *image, ElfExecutable *library)
-    : m_base(nullptr), m_ehdr(reinterpret_cast<const ElfEhdr *>(image)), m_fini(nullptr),
+ElfExecutable::ElfExecutable(const char *name, const void *image, ElfExecutable *library)
+    : m_base(nullptr), m_ehdr(reinterpret_cast<const ElfW(Ehdr) *>(image)), m_fini(nullptr),
     m_finiArray(nullptr), m_finiArraySize(0), m_hash(nullptr), m_init(nullptr),
-    m_initArray(nullptr), m_initArraySize(0), m_jmprel(nullptr), m_library(library),
+    m_initArray(nullptr), m_initArraySize(0), m_jmprel(nullptr), m_library(library), m_name(name),
     m_pltgot(nullptr), m_pltrel(0), m_pltrelSize(0), m_rel(nullptr), m_rela(nullptr), m_relaEnt(0),
     m_relaSize(0), m_relEnt(0), m_relSize(0), m_strtab(nullptr), m_strtabSize(0), m_symEnt(0),
     m_symtab(nullptr)
@@ -30,19 +30,26 @@ ElfExecutable::ElfExecutable(const void *image, ElfExecutable *library)
 }
 
 
-void ElfExecutable::Base(void *base)
+void *ElfExecutable::Base() const
 {
-    m_base = base;
+    return m_base;
 }
 
 
-const ElfEhdr *ElfExecutable::Ehdr()
+void ElfExecutable::Base(void *base)
+{
+    m_base = base;
+    m_ehdr = reinterpret_cast<const ElfW(Ehdr) *>(base);
+}
+
+
+const ElfW(Ehdr) *ElfExecutable::Ehdr() const
 {
     return m_ehdr;
 }
 
 
-void *ElfExecutable::GetSymbolAddress(const std::string &name)
+void *ElfExecutable::GetSymbolAddress(const std::string &name) const
 {
     auto s = reinterpret_cast<const unsigned char *>(name.c_str());
     uint32_t h1 = 5381;
@@ -91,21 +98,36 @@ void *ElfExecutable::GetSymbolAddress(const std::string &name)
     }
 }
 
-const ElfPhdr *ElfExecutable::Phdr(uint16_t index)
+
+void ElfExecutable::InitializeModule()
 {
-    return reinterpret_cast<const ElfPhdr *>(AddPtr(Ehdr(), Ehdr()->e_phoff + Ehdr()->e_phentsize * index));
+    m_init();
+}
+
+
+const char *ElfExecutable::Name() const
+{
+    return m_name;
+}
+
+
+const ElfW(Phdr) *ElfExecutable::Phdr(ElfW(Half) index) const
+{
+    return reinterpret_cast<const ElfW(Phdr) *>(AddPtr(
+                                                    Ehdr(),
+                                                    Ehdr()->e_phoff + Ehdr()->e_phentsize * index));
 }
 
 
 void ElfExecutable::ProcessDynamic()
 {
-    ElfDyn *dynamic = nullptr;
-    for (uint16_t i = 0; i < Ehdr()->e_phnum; ++i)
+    const ElfW(Dyn) *dynamic = nullptr;
+    for (ElfW(Half) i = 0; i < Ehdr()->e_phnum; ++i)
     {
         auto phdr = Phdr(i);
         if (phdr->p_type == PT_DYNAMIC)
         {
-            dynamic = reinterpret_cast<ElfDyn *>(AddPtr(m_base, phdr->p_vaddr));
+            dynamic = reinterpret_cast<ElfW(Dyn) *>(AddPtr(m_base, phdr->p_vaddr));
             break;
         }
     }
@@ -132,11 +154,11 @@ void ElfExecutable::ProcessDynamic()
             break;
 
         case DT_SYMTAB:
-            m_symtab = reinterpret_cast<ElfSym *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            m_symtab = reinterpret_cast<ElfW(Sym) *>(AddPtr(m_base, dynamic->d_un.d_ptr));
             break;
 
         case DT_RELA:
-            m_rela = reinterpret_cast<ElfRela *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            m_rela = reinterpret_cast<ElfW(Rela) *>(AddPtr(m_base, dynamic->d_un.d_ptr));
             break;
 
         case DT_RELAENT:
@@ -168,7 +190,7 @@ void ElfExecutable::ProcessDynamic()
             break;
 
         case DT_JMPREL:
-            m_jmprel = reinterpret_cast<ElfRel *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            m_jmprel = reinterpret_cast<ElfW(Rel) *>(AddPtr(m_base, dynamic->d_un.d_ptr));
             break;
 
         case DT_INIT_ARRAY:
@@ -221,10 +243,11 @@ void ElfExecutable::ProcessDynamic()
 }
 
 
-void ElfExecutable::ProcessRelocation(const ElfRel *rel, size_t type)
+void ElfExecutable::ProcessRelocation(const ElfW(Rel) *rel, ElfW(Addr) type)
 {
     auto entry = reinterpret_cast<void **>(AddPtr(m_base, rel->r_offset));
     void *address;
+
     if (ELF64_R_TYPE(rel->r_info) != R_X86_64_RELATIVE)
     {
         auto offset = ELF64_R_SYM(rel->r_info) * m_symEnt;
@@ -258,13 +281,13 @@ void ElfExecutable::ProcessRelocation(const ElfRel *rel, size_t type)
 
     switch (ELF64_R_TYPE(rel->r_info))
     {
-    case R_X86_64_64:
-    case R_X86_64_GLOB_DAT:
-    case R_X86_64_JUMP_SLOT:
+    case REL_SYMBOLIC:
+    case REL_GOT:
+    case REL_PLT:
         *entry = address;
         break;
 
-    case R_X86_64_RELATIVE:
+    case REL_RELATIVE:
         *entry = AddPtr(m_base, reinterpret_cast<uintptr_t>(*entry));
         break;
 
@@ -274,7 +297,7 @@ void ElfExecutable::ProcessRelocation(const ElfRel *rel, size_t type)
 
     if (type == DT_RELA)
     {
-        auto rela = reinterpret_cast<const ElfRela *>(rel);
+        auto rela = reinterpret_cast<const ElfW(Rela) *>(rel);
         *entry = AddPtr(*entry, rela->r_addend);
     }
 }
@@ -284,7 +307,7 @@ void ElfExecutable::ProcessRelocations()
 {
     if (!m_relEnt)
     {
-        m_relEnt = sizeof(ElfRel);
+        m_relEnt = sizeof(ElfW(Rel));
     }
 
     for (size_t i = 0; i < m_relSize; i += m_relEnt)
@@ -294,12 +317,12 @@ void ElfExecutable::ProcessRelocations()
 
     if (!m_relaEnt)
     {
-        m_relaEnt = sizeof(ElfRela);
+        m_relaEnt = sizeof(ElfW(Rela));
     }
 
     for (size_t i = 0; i < m_relaSize; i += m_relaEnt)
     {
-        ProcessRelocation(reinterpret_cast<const ElfRel *>(AddPtr(m_rela, i)), DT_RELA);
+        ProcessRelocation(reinterpret_cast<const ElfW(Rel) *>(AddPtr(m_rela, i)), DT_RELA);
     }
 
     for (size_t i = 0; i < m_pltrelSize; i += (m_pltrel == DT_REL ? m_relEnt : m_relaEnt))
@@ -307,108 +330,4 @@ void ElfExecutable::ProcessRelocations()
         ProcessRelocation(AddPtr(m_jmprel, i), m_pltrel);
     }
 }
-
-
-#if 0
-    ElfRel* relocation;
-    ElfRel* upper;
-
-    if (relType == DT_REL)
-    {
-        if (!rel)
-        {
-            return;
-        }
-
-        relocation = rel;
-        upper = relocation + relSz / relEnt;
-    }
-    else if (relType == DT_JMPREL)
-    {
-        if (!jmpRel)
-        {
-            return;
-        }
-
-        relocation = jmpRel;
-        upper = relocation + pltRelSz / sizeof(ElfRel);
-    }
-    else
-    {
-        throw InvalidParameterException();
-    }
-
-    for (; relocation < upperBound; relocation++)
-    {
-        auto symbol = relocation->GetSymbol(this);
-        auto pltGotEntry = reinterpret_cast<unsigned*>(base + relocation->offset);
-
-        if (symbol->value && (reinterpret_cast<void*>(symbol->value)
-            < Memory::GetBaseKernelAddressSpace()))
-        {
-            symbol->value += reinterpret_cast<unsigned>(base);
-        }
-        else if (symbol->name)
-        {
-            bool found = false;
-            for (auto kernelSymbol = Loader::m_kernelSymtab;
-                 kernelSymbol < (Loader::m_kernelSymtab + Loader::m_kernelSymtabSize / sizeof(ElfSymbol));
-                 kernelSymbol++)
-            {
-                if ((kernelSymbol->GetBinding() == ElfSymbol::BindingType::STB_GLOBAL) ||
-                    (kernelSymbol->GetBinding() == ElfSymbol::BindingType::STB_WEAK))
-                {
-                    if (!strcmp(strTab + symbol->name, Loader::m_kernelStrtab + kernelSymbol->name))
-                    {
-                        symbol->value = kernelSymbol->value;
-                        found = true;
-                        break;
-                    }
-                }
-            }
-
-            if (!found)
-            {
-                DbgPrintf("Could not resolve symbol: %s, sym.name=0x%x, sym.value=0x%x, sym.index=0x%x, sym.info=0x%x",
-                        strTab + symbol->name, symbol->name, symbol->value, symbol->index, symbol->info);
-                throw UnresolvedSymbolException();
-            }
-        }
-
-        auto type = relocation->GetType();
-        switch (type)
-        {
-        case ElfRelocation::Type::R_386_NONE:
-        case ElfRelocation::Type::R_386_COPY:
-            // Ignore.
-            break;
-
-        case ElfRelocation::Type::R_386_32:
-            *pltGotEntry += symbol->value;
-            break;
-
-        case ElfRelocation::Type::R_386_PC32:
-            *pltGotEntry += symbol->value - reinterpret_cast<unsigned>(pltGotEntry);
-            break;
-
-        case ElfRelocation::Type::R_386_GOT32:
-        case ElfRelocation::Type::R_386_PLT32:
-        case ElfRelocation::Type::R_386_GOTOFF:
-        case ElfRelocation::Type::R_386_GOTPC:
-            throw NotImplementedException();
-
-        case ElfRelocation::Type::R_386_GLOB_DAT:
-        case ElfRelocation::Type::R_386_JMP_SLOT:
-            *pltGotEntry = symbol->value;
-            break;
-
-        case ElfRelocation::Type::R_386_RELATIVE:
-            *pltGotEntry += reinterpret_cast<ptrdiff_t>(base);
-            break;
-
-        default:
-            throw InvalidFormatException();
-        }
-    }
-#endif
 }

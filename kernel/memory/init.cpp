@@ -129,10 +129,9 @@ void InitializeMemory()
     // Iterate through the kernel segments and map the ranges with small pages and appropriate
     // permissions.
     //
-    const ElfEhdr *ehdr = reinterpret_cast<ElfEhdr *>(&__executable_start);
-    const ElfPhdr *phdr = reinterpret_cast<ElfPhdr *>(AddPtr(&__executable_start, ehdr->e_phoff));
-    for (int i = 0; i < ehdr->e_phnum; ++i)
+    for (ElfW(Half) i = 0; i < KernelExecutable.Ehdr()->e_phoff; ++i)
     {
+        auto phdr = KernelExecutable.Phdr(i);
         if (phdr->p_type == PT_LOAD)
         {
             MemoryPermissions permissions;
@@ -162,8 +161,6 @@ void InitializeMemory()
                          phdr->p_memsz,
                          permissions);
         }
-
-        phdr = AddPtr(phdr, ehdr->e_phentsize);
     }
 
     //

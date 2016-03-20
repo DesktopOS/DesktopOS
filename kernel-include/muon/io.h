@@ -45,7 +45,6 @@ namespace Muon::Kernel
 
     private:
         std::shared_ptr<ElfExecutable> m_elf;
-        typedef void (*_initFunction)();
         typedef void (*InitializeDriverFunction)(DriverRef);
 /*-        typedef void (*m_init)();
 -        typedef void *(*m_addDevice)(DeviceRef);

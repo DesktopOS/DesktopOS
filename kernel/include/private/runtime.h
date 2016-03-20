@@ -8,6 +8,7 @@
 #pragma once
 
 #include <algorithm>
+#include <reloc.h>
 #include <internal/memory.h>
 #include <muon/debug.h>
 #include <muon/runtime.h>

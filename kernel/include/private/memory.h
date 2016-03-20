@@ -13,6 +13,7 @@
 #include <boost/intrusive/slist.hpp>
 #include <sys/mman.h>
 #include <internal/boot.h>
+#include <internal/io.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <muon/debug.h>

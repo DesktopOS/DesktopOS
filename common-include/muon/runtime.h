@@ -12,62 +12,58 @@
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/list.hpp>
 #include <elf.h>
+#include <link.h>
 
 
 namespace Muon
 {
-    typedef Elf64_Dyn ElfDyn;
-    typedef Elf64_Ehdr ElfEhdr;
-    typedef Elf64_Phdr ElfPhdr;
-    typedef Elf64_Rel ElfRel;
-    typedef Elf64_Rela ElfRela;
-    typedef Elf64_Shdr ElfShdr;
-    typedef Elf64_Sym ElfSym;
-
-
     class ElfExecutable : public boost::intrusive::list_base_hook<>, private boost::noncopyable
     {
     public:
-        ElfExecutable(const void *image, ElfExecutable *library = nullptr);
+        ElfExecutable(const char *name, const void *image, ElfExecutable *library = nullptr);
 
+        void *Base() const;
         void Base(void *base);
-        const ElfEhdr *Ehdr();
-        void *GetSymbolAddress(const std::string &name);
-        const ElfPhdr *Phdr(uint16_t index);
+        const ElfW(Ehdr) *Ehdr() const;
+        void *GetSymbolAddress(const std::string &name) const;
+        void InitializeModule();
+        const char *Name() const;
+        const ElfW(Phdr) *Phdr(ElfW(Half) index) const;
         void ProcessDynamic();
         void ProcessRelocations();
 
     private:
         typedef void(*InitFunction)();
-        void ProcessRelocation(const ElfRel *rel, size_t type);
+        void ProcessRelocation(const ElfW(Rel) *rel, ElfW(Addr) type);
         void Validate();
 
         void *m_base;
         static constexpr unsigned char m_class = ELFCLASS64;
-        const ElfEhdr *m_ehdr;
+        const ElfW(Ehdr) *m_ehdr;
         InitFunction m_fini;
         InitFunction *m_finiArray;
-        size_t m_finiArraySize;
+        ElfW(Addr) m_finiArraySize;
         const uint32_t *m_hash;
         InitFunction m_init;
         InitFunction *m_initArray;
-        size_t m_initArraySize;
-        const ElfRel *m_jmprel;
-        ElfExecutable *m_library;
-        static constexpr uint16_t m_machine = EM_X86_64;
+        ElfW(Addr) m_initArraySize;
+        const ElfW(Rel) *m_jmprel;
+        const ElfExecutable *m_library;
+        static constexpr ElfW(Half) m_machine = EM_X86_64;
+        const char *m_name;
         uintptr_t *m_pltgot;
-        uintptr_t m_pltrel;
-        size_t m_pltrelSize;
-        const ElfRel *m_rel;
-        const ElfRela *m_rela;
-        size_t m_relaEnt;
-        size_t m_relaSize;
-        size_t m_relEnt;
-        size_t m_relSize;
+        ElfW(Addr) m_pltrel;
+        ElfW(Addr) m_pltrelSize;
+        const ElfW(Rel) *m_rel;
+        const ElfW(Rela) *m_rela;
+        ElfW(Addr) m_relaEnt;
+        ElfW(Addr) m_relaSize;
+        ElfW(Addr) m_relEnt;
+        ElfW(Addr) m_relSize;
         const char *m_strtab;
-        size_t m_strtabSize;
-        size_t m_symEnt;
-        const ElfSym *m_symtab;
+        ElfW(Addr) m_strtabSize;
+        ElfW(Addr) m_symEnt;
+        const ElfW(Sym) *m_symtab;
     };
 
 

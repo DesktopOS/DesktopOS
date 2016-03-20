@@ -132,6 +132,12 @@ void Object::Delete()
 }
 
 
+const std::string &Object::GetName()
+{
+    return m_name;
+}
+
+
 std::string Object::GetPath()
 {
     std::string path = "/" + m_name;

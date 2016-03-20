@@ -32,6 +32,7 @@ namespace Muon::Kernel
                                 CreateObjectMode createMode = CreateObjectMode::CreateOnly);
 
         Export void Delete();
+        Export const std::string &GetName();
         Export std::string GetPath();
         Export virtual uint64_t GetSize();
         Export ObjectType GetType();

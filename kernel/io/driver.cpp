@@ -9,14 +9,14 @@
 
 namespace Muon::Kernel {
 
-ElfExecutable KernelExecutable(&__executable_start);
+ElfExecutable KernelExecutable("Kernel", &__executable_start);
 ModuleList Modules;
 Spinlock ModulesLock(Irql::High);
 
 
 Driver::Driver(const std::string &path, void *address)
     : Object("/System/Drivers/" + path.substr(path.find_last_of('/') + 1)),
-    m_elf(new ElfExecutable(address, &KernelExecutable))
+    m_elf(new ElfExecutable(GetName().c_str(), address, &KernelExecutable))
 {
     //
     // Determine the span of memory needed to load the driver.
@@ -39,7 +39,6 @@ Driver::Driver(const std::string &path, void *address)
     // Reserve a memory range for the driver.
     //
     auto base = ReserveMapping(highest - lowest);
-    m_elf->Base(base);
 
     //
     // Commit pages and copy driver content into them.
@@ -103,15 +102,21 @@ Driver::Driver(const std::string &path, void *address)
         ProtectPages(AddPtr(base, phdr->p_vaddr), phdr->p_memsz, permissions);
     }
 
+    //
+    // Set the new base address of the image. The original mapping is not used beyond this point.
+    //
+    m_elf->Base(base);
+
+    //
+    // Process the dynamic segment and relocations. After this, the image can be executed.
+    //
     m_elf->ProcessDynamic();
     m_elf->ProcessRelocations();
 
-    /*auto _init = reinterpret_cast<_initFunction>(m_elf->GetSymbolAddress("_init"));
-    auto initializeDriver = reinterpret_cast<InitializeDriverFunction>(m_elf->GetSymbolAddress("InitializeDriver"));
-    if (!_init|| !initializeDriver)
-    {
-        throw UnresolvedSymbolException();
-    }
+    //
+    // Keep the driver object alive as long as the driver is loaded.
+    //
+    Reference();
 
     //
     // Add the driver to the loaded modules list.
@@ -120,6 +125,20 @@ Driver::Driver(const std::string &path, void *address)
         Lock::Region lock(ModulesLock);
         Modules.push_back(*m_elf.get());
     }
+
+    //
+    // Call the initialization routine specified in the dynamic segment.
+    //
+    m_elf->InitializeModule();
+
+    /*auto _init = reinterpret_cast<_initFunction>(m_elf->GetSymbolAddress("_init"));
+    auto initializeDriver = reinterpret_cast<InitializeDriverFunction>(m_elf->GetSymbolAddress("InitializeDriver"));
+    if (!_init|| !initializeDriver)
+    {
+        throw UnresolvedSymbolException();
+    }
+
+    
 
     //
     // Call _init, which will call global constructors. Then call InitializeDriver, which allows the
@@ -135,7 +154,7 @@ Driver::~Driver()
     if (m_elf && m_elf->is_linked())
     {
         Lock::Region lock(ModulesLock);
-        Modules.erase(ModuleList::s_iterator_to(m_elf.get()));
+        Modules.erase(ModuleList::s_iterator_to(*m_elf.get()));
     }
 }
 
