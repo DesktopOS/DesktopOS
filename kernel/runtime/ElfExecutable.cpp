@@ -295,7 +295,7 @@ void ElfExecutable::ProcessRelocation(const ElfW(Rel) *rel, ElfW(Addr) type)
         break;
 
     case REL_RELATIVE:
-        *entry = AddPtr(m_base, reinterpret_cast<uintptr_t>(*entry));
+        *entry = m_base;
         break;
 
     default:

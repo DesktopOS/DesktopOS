@@ -6,6 +6,7 @@
 *   Muon Core Driver
 **********************************************************/
 #include <cstdint>
+#include <muon/debug.h>
 #include <muon/io.h>
 #include <muon/object.h>
 #include <muon/types.h>

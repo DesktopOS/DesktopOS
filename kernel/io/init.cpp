@@ -9,6 +9,13 @@
 
 namespace Muon::Kernel::Boot {
 
+
+void InitializeConsole()
+{
+    Console = Object::Open("/System/Devices/Console");
+}
+
+
 void InitializeIo()
 {
     KernelExecutable.ProcessDynamic();

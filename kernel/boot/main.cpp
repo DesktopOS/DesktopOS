@@ -247,7 +247,23 @@ int InitializationThread(void *context)
     //
     UnmapIoSpace(const_cast<multiboot_tag *>(Multiboot), MultibootSize);
 
-    Panic("Init thread done");
+    //
+    // Open the console device.
+    //
+    InitializeConsole();
+
+    //
+    // Print a message and halt the system.
+    //
+    printf("Muon Operating System\n");
+    printf("Copyright (C) Andrew Harper\n\n");
+    printf("System boot complete\n");
+    DbgPrintf("Muon has booted");
+    InterruptProtection::Raise(Irql::High);
+    for (;;)
+    {
+        asm("hlt");
+    }
 }
 
 

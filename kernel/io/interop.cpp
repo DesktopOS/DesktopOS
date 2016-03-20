@@ -9,6 +9,8 @@
 
 namespace Muon::Kernel {
 
+ObjectRef Console;
+
 
 extern "C" int dladdr(const void *addr, Dl_info *info)
 {
@@ -49,5 +51,43 @@ extern "C" int dl_iterate_phdr(int (*callback) (struct dl_phdr_info *info, size_
     }
 
     return value;
+}
+
+
+extern "C" int ioctl(int fd, int cmd, ... )
+{
+    std::va_list args;
+    va_start(args, cmd);
+
+    int ret = -1;
+
+    switch (cmd)
+    {
+    case TIOCGWINSZ:
+        if ((fd >= 0) && (fd <= 2))
+        {
+            struct winsize *wsz = va_arg(args, struct winsize *);
+            wsz->ws_row = 25;
+            wsz->ws_col = 80;
+            ret = 0;
+        }
+
+        break;
+    }
+
+    va_end(args);
+    return ret;
+}
+
+
+extern "C" ssize_t writev(int fd, const struct iovec *iov, int iovcnt)
+{
+    size_t written = 0;
+    for (auto i = 0; i < iovcnt; ++i)
+    {
+        written += Console->Write(reinterpret_cast<char *>(iov[i].iov_base), iov[i].iov_len);
+    }
+
+    return static_cast<ssize_t>(written);
 }
 }

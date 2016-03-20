@@ -17,6 +17,7 @@ namespace Muon::Kernel::Boot
 {
     int InitializationThread(void *context);
     void InitializeBootProcessor();
+    void InitializeConsole();
     void InitializeDebugging();
     void InitializeExceptionHandling();
     void InitializeIo();
