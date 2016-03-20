@@ -12,8 +12,8 @@ PHDRS
       rodata PT_LOAD FILEHDR PHDRS FLAGS(4);
       text   PT_LOAD FLAGS(5);
       data   PT_LOAD FLAGS(6);
+      dynamic PT_DYNAMIC FLAGS(6);
       eh_frame_hdr 0x6474e550 FLAGS(4);
-      dynamic PT_DYNAMIC FLAGS(4);
 }
 
 SECTIONS

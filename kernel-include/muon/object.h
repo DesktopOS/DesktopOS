@@ -22,23 +22,23 @@ namespace Muon::Kernel
 
     typedef boost::intrusive_ptr<Object> ObjectRef;
 
-    class Object : private boost::noncopyable
+    class ExportType Object : private boost::noncopyable
     {
     public:
-        virtual ~Object();
-        void Close();
-        static ObjectRef Create(const std::string &name = "",
+        Export virtual ~Object();
+        Export void Close();
+        Export static ObjectRef Create(const std::string &name = "",
                                 unsigned flags = 0,
                                 CreateObjectMode createMode = CreateObjectMode::CreateOnly);
 
-        void Delete();
-        std::string GetPath();
-        virtual uint64_t GetSize();
-        ObjectType GetType();
+        Export void Delete();
+        Export std::string GetPath();
+        Export virtual uint64_t GetSize();
+        Export ObjectType GetType();
         friend void intrusive_ptr_add_ref(Object *p);
         friend void intrusive_ptr_release(Object *p);
-        bool IsDirectory();
-        static ObjectRef Open(const std::string &path);
+        Export bool IsDirectory();
+        Export static ObjectRef Open(const std::string &path);
         template<typename T> static boost::intrusive_ptr<T> Open(const std::string &path)
         {
             auto object = std::dynamic_pointer_cast<T>(Open(path));
@@ -52,26 +52,26 @@ namespace Muon::Kernel
             }
         }
 
-        virtual uint64_t Read(char *buffer, uint64_t length, uint64_t start = 0);
-        void Reference();
-        virtual void Wait();
-        bool WaitTimeout(int64_t time);
-        virtual uint64_t Write(const char *buffer, uint64_t length = 0, uint64_t start = 0);
+        Export virtual uint64_t Read(char *buffer, uint64_t length, uint64_t start = 0);
+        Export void Reference();
+        Export virtual void Wait();
+        Export bool WaitTimeout(int64_t time);
+        Export virtual uint64_t Write(const char *buffer, uint64_t length = 0, uint64_t start = 0);
 
     protected:
-        explicit Object(const std::string &path = "", unsigned flags = 0);
-        void Block();
+        Export explicit Object(const std::string &path = "", unsigned flags = 0);
+        Export void Block();
 
         template <typename T = Object> boost::intrusive_ptr<T> MakeShared()
         {
             return boost::intrusive_ptr<T>(static_cast<T *>(this));
         }
 
-        void Signal();
-        virtual bool TryWait();
+        Export void Signal();
+        Export virtual bool TryWait();
 
-        std::atomic<int> m_blockCount;
-        std::atomic<unsigned> m_flags;
+        Export std::atomic<int> m_blockCount;
+        Export std::atomic<unsigned> m_flags;
 
     private:
         enum Flags

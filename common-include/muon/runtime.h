@@ -28,16 +28,18 @@ namespace Muon
     class ElfExecutable : public boost::intrusive::list_base_hook<>, private boost::noncopyable
     {
     public:
-        ElfExecutable(const void *image);
+        ElfExecutable(const void *image, ElfExecutable *library = nullptr);
 
         void Base(void *base);
         const ElfEhdr *Ehdr();
         void *GetSymbolAddress(const std::string &name);
         const ElfPhdr *Phdr(uint16_t index);
         void ProcessDynamic();
+        void ProcessRelocations();
 
     private:
         typedef void(*InitFunction)();
+        void ProcessRelocation(const ElfRel *rel, size_t type);
         void Validate();
 
         void *m_base;
@@ -46,23 +48,26 @@ namespace Muon
         InitFunction m_fini;
         InitFunction *m_finiArray;
         size_t m_finiArraySize;
-        uint32_t *m_hash;
+        const uint32_t *m_hash;
         InitFunction m_init;
         InitFunction *m_initArray;
         size_t m_initArraySize;
+        const ElfRel *m_jmprel;
+        ElfExecutable *m_library;
         static constexpr uint16_t m_machine = EM_X86_64;
-        uintptr_t *m_jmprel;
         uintptr_t *m_pltgot;
-        size_t m_pltrel;
+        uintptr_t m_pltrel;
         size_t m_pltrelSize;
-        ElfRela *m_rela;
+        const ElfRel *m_rel;
+        const ElfRela *m_rela;
         size_t m_relaEnt;
         size_t m_relaSize;
+        size_t m_relEnt;
+        size_t m_relSize;
         const char *m_strtab;
         size_t m_strtabSize;
         size_t m_symEnt;
         const ElfSym *m_symtab;
-        size_t m_symtabSize;
     };
 
 

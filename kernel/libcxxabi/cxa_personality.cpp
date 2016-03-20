@@ -927,6 +927,7 @@ _UA_CLEANUP_PHASE
         Else a cleanup is not found: return _URC_CONTINUE_UNWIND
 */
 
+__attribute__((visibility("default")))
 #if !LIBCXXABI_ARM_EHABI
 _Unwind_Reason_Code
 #ifdef __USING_SJLJ_EXCEPTIONS__

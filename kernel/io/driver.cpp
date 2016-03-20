@@ -16,7 +16,7 @@ Spinlock ModulesLock(Irql::High);
 
 Driver::Driver(const std::string &path, void *address)
     : Object("/System/Drivers/" + path.substr(path.find_last_of('/') + 1)),
-    m_elf(new ElfExecutable(address))
+    m_elf(new ElfExecutable(address, &KernelExecutable))
 {
     //
     // Determine the span of memory needed to load the driver.
@@ -104,6 +104,7 @@ Driver::Driver(const std::string &path, void *address)
     }
 
     m_elf->ProcessDynamic();
+    m_elf->ProcessRelocations();
 
     /*auto _init = reinterpret_cast<_initFunction>(m_elf->GetSymbolAddress("_init"));
     auto initializeDriver = reinterpret_cast<InitializeDriverFunction>(m_elf->GetSymbolAddress("InitializeDriver"));

@@ -10,12 +10,13 @@
 namespace Muon {
 
 
-ElfExecutable::ElfExecutable(const void *image)
+ElfExecutable::ElfExecutable(const void *image, ElfExecutable *library)
     : m_base(nullptr), m_ehdr(reinterpret_cast<const ElfEhdr *>(image)), m_fini(nullptr),
     m_finiArray(nullptr), m_finiArraySize(0), m_hash(nullptr), m_init(nullptr),
-    m_initArray(nullptr), m_initArraySize(0), m_jmprel(nullptr), m_pltgot(nullptr), m_pltrel(0),
-    m_pltrelSize(0), m_rela(nullptr), m_relaEnt(0), m_relaSize(0), m_strtab(nullptr),
-    m_strtabSize(0), m_symEnt(0), m_symtab(nullptr), m_symtabSize(0)
+    m_initArray(nullptr), m_initArraySize(0), m_jmprel(nullptr), m_library(library),
+    m_pltgot(nullptr), m_pltrel(0), m_pltrelSize(0), m_rel(nullptr), m_rela(nullptr), m_relaEnt(0),
+    m_relaSize(0), m_relEnt(0), m_relSize(0), m_strtab(nullptr), m_strtabSize(0), m_symEnt(0),
+    m_symtab(nullptr)
 {
     if ((Ehdr()->e_ident[EI_MAG0] != ELFMAG0) || (Ehdr()->e_ident[EI_MAG1] != ELFMAG1) ||
         (Ehdr()->e_ident[EI_MAG2] != ELFMAG2) || (Ehdr()->e_ident[EI_MAG3] != ELFMAG3) ||
@@ -43,15 +44,52 @@ const ElfEhdr *ElfExecutable::Ehdr()
 
 void *ElfExecutable::GetSymbolAddress(const std::string &name)
 {
-    /*auto symbol = symTab;
-    auto upper = symbol + symTabSz / symEnt;
-    for (; symbol < upper; symbol++)
+    auto s = reinterpret_cast<const unsigned char *>(name.c_str());
+    uint32_t h1 = 5381;
+    for (auto c = *s; c != '\0'; c = *++s)
     {
+        h1 = h1 * 33 + c;
     }
-*/
-    return nullptr;
-}
 
+    uint32_t numBitmasks = m_hash[2];
+    auto bitmasks = reinterpret_cast<const uintptr_t *>(&m_hash[4]);
+    uint32_t c = sizeof(uintptr_t) * 8;
+    auto bitmask_word = bitmasks[(h1 / c) & (numBitmasks - 1)];
+    auto hashbit1 = h1 & (c - 1);
+    auto hashbit2 = ((h1 >> m_hash[3]) & (c - 1));
+    if (!((bitmask_word >> hashbit1) & (bitmask_word >> hashbit2) & 1))
+    {
+        DbgPrintf("Missing symbol: '%s'", name.c_str());
+        throw UnresolvedSymbolException();
+    }
+
+    auto buckets = reinterpret_cast<const uint32_t *>(&bitmasks[numBitmasks]);
+    uint32_t numBuckets = m_hash[0];
+    auto n = buckets[h1 % numBuckets];
+    if (n == 0)
+    {
+        DbgPrintf("Missing symbol: '%s'", name.c_str());
+        throw UnresolvedSymbolException();
+    }
+
+    auto sym = AddPtr(m_symtab, n * m_symEnt);
+    auto hashvals = &buckets[numBuckets];
+    auto hashval = &hashvals[n - m_hash[1]];
+    for (h1 &= ~1;; sym = AddPtr(sym, m_symEnt))
+    {
+        auto h2 = *hashval++;
+        if ((h1 == (h2 & ~1)) && !strcmp(name.c_str(), m_strtab + sym->st_name))
+        {
+            return reinterpret_cast<void *>(sym->st_value);
+        }
+
+        if (h2 & 1)
+        {
+            DbgPrintf("Missing symbol: '%s'", name.c_str());
+            throw UnresolvedSymbolException();
+        }
+    }
+}
 
 const ElfPhdr *ElfExecutable::Phdr(uint16_t index)
 {
@@ -87,10 +125,6 @@ void ElfExecutable::ProcessDynamic()
 
         case DT_PLTGOT:
             m_pltgot = reinterpret_cast<uintptr_t *>(AddPtr(m_base, dynamic->d_un.d_ptr));
-            break;
-
-        case DT_HASH:
-            m_hash = reinterpret_cast<uint32_t *>(AddPtr(m_base, dynamic->d_un.d_ptr));
             break;
 
         case DT_STRTAB:
@@ -134,7 +168,7 @@ void ElfExecutable::ProcessDynamic()
             break;
 
         case DT_JMPREL:
-            m_jmprel = reinterpret_cast<uintptr_t *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            m_jmprel = reinterpret_cast<ElfRel *>(AddPtr(m_base, dynamic->d_un.d_ptr));
             break;
 
         case DT_INIT_ARRAY:
@@ -153,8 +187,13 @@ void ElfExecutable::ProcessDynamic()
             m_finiArraySize = dynamic->d_un.d_val;
             break;
 
+        case DT_GNU_HASH:
+            m_hash = reinterpret_cast<uint32_t *>(AddPtr(m_base, dynamic->d_un.d_ptr));
+            break;
+
         case DT_NEEDED:
         case DT_DEBUG:
+        case DT_RELACOUNT:
             //
             // Purposely ignored.
             //
@@ -181,37 +220,96 @@ void ElfExecutable::ProcessDynamic()
     }
 }
 
-#if 0
-        case DT_NULL:
-            break;
-            // DT_NULL entry indicates end of dynamic segment. Time for validation.
-            if (!m_strtab || !m_symtab || !strSz || (symEnt != sizeof(ElfSym)))
-            {
-                DbgPrintf("DT_STRTAB=%u, DT_SYMTAB=%u, DT_STRSZ=%u, DT_SYMENT=%u", strTab, symTab, strSz, symEnt);
-                throw InvalidFormatException();
-            }
 
-            if (rel && (!relSz || (relEnt != sizeof(ElfRel))))
-            {
-                DbgPrintf("DT_REL with DT_RELSZ=%u, DT_RELENT=%u", relSz, relEnt);
-                throw InvalidFormatException();
-            }
-
-            if (jmpRel && (!pltRelSz || (pltRel != DT_REL)))
-            {
-                DbgPrintf("DT_JMPREL with DT_PLTRELSZ=%u, DT_PLTREL=%u", pltRelSz, pltRel);
-                throw InvalidFormatException();
-            }
-
-            return;
-
-
-#endif
-
-
-#if 0
-void ElfInfo::ProcessRelocations(unsigned relType)
+void ElfExecutable::ProcessRelocation(const ElfRel *rel, size_t type)
 {
+    auto entry = reinterpret_cast<void **>(AddPtr(m_base, rel->r_offset));
+    void *address;
+    if (ELF64_R_TYPE(rel->r_info) != R_X86_64_RELATIVE)
+    {
+        auto offset = ELF64_R_SYM(rel->r_info) * m_symEnt;
+        auto symbol = AddPtr(m_symtab, offset);
+        if (symbol->st_shndx == STN_UNDEF)
+        {
+            try
+            {
+                address = m_library->GetSymbolAddress(m_strtab + symbol->st_name);
+            }
+            catch (UnresolvedSymbolException)
+            {
+                //
+                // Weak symbols may remain unbound.
+                //
+                if (ELF64_ST_BIND(symbol->st_info) == STB_WEAK)
+                {
+                    address = nullptr;
+                }
+                else
+                {
+                    throw;
+                }
+            }
+        }
+        else
+        {
+            address = AddPtr(m_base, symbol->st_value);
+        }
+    }
+
+    switch (ELF64_R_TYPE(rel->r_info))
+    {
+    case R_X86_64_64:
+    case R_X86_64_GLOB_DAT:
+    case R_X86_64_JUMP_SLOT:
+        *entry = address;
+        break;
+
+    case R_X86_64_RELATIVE:
+        *entry = AddPtr(m_base, reinterpret_cast<uintptr_t>(*entry));
+        break;
+
+    default:
+        DbgPrintf("Unknown relocation offset=%p, info=%lx", rel->r_offset, rel->r_info);
+    }
+
+    if (type == DT_RELA)
+    {
+        auto rela = reinterpret_cast<const ElfRela *>(rel);
+        *entry = AddPtr(*entry, rela->r_addend);
+    }
+}
+
+
+void ElfExecutable::ProcessRelocations()
+{
+    if (!m_relEnt)
+    {
+        m_relEnt = sizeof(ElfRel);
+    }
+
+    for (size_t i = 0; i < m_relSize; i += m_relEnt)
+    {
+        ProcessRelocation(AddPtr(m_rel, i), DT_REL);
+    }
+
+    if (!m_relaEnt)
+    {
+        m_relaEnt = sizeof(ElfRela);
+    }
+
+    for (size_t i = 0; i < m_relaSize; i += m_relaEnt)
+    {
+        ProcessRelocation(reinterpret_cast<const ElfRel *>(AddPtr(m_rela, i)), DT_RELA);
+    }
+
+    for (size_t i = 0; i < m_pltrelSize; i += (m_pltrel == DT_REL ? m_relEnt : m_relaEnt))
+    {
+        ProcessRelocation(AddPtr(m_jmprel, i), m_pltrel);
+    }
+}
+
+
+#if 0
     ElfRel* relocation;
     ElfRel* upper;
 
@@ -312,6 +410,5 @@ void ElfInfo::ProcessRelocations(unsigned relType)
             throw InvalidFormatException();
         }
     }
-}
 #endif
 }

@@ -19,7 +19,7 @@ depends := $(headers) Makefile ../Makefile link.ld
 build: ../kernel-lib/crtiS.o ../kernel-lib/crtbeginS.o ../kernel-lib/crtendS.o ../kernel-lib/libKernel.so $(store_system)/Kernel
 
 $(store_system)/Kernel: $(all_objects)
-	@$(LD) -L../kernel-lib -lKernel -E -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
+	@$(LD) -L../kernel-lib -lKernel --hash-style=gnu -E -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
 	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
 	@$(OBJCOPY) --strip-debug --strip-unneeded --add-gnu-debuglink=../symbols/Kernel.dbg $@
 
