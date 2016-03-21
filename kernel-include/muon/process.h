@@ -41,7 +41,6 @@ namespace Muon::Kernel
 
         ~Process();
         static ProcessRef Create(const std::string& name,
-                                 unsigned flags = 0,
                                  std::vector<std::string> args = std::vector<std::string>());
 
         handle GetId();
@@ -51,7 +50,7 @@ namespace Muon::Kernel
         void SetPriority(Priority priority);
 
     private:
-        Process(unsigned id, const std::string &name, unsigned flags, std::vector<std::string> &args);
+        Process(unsigned id, const std::string &path, std::vector<std::string> &args);
         void Load(const std::string &path);
         void InitializePageDirectory();
 
@@ -83,7 +82,7 @@ namespace Muon::Kernel
         };
 
         ~Thread();
-        static ThreadRef Create(ThreadFunction address, unsigned flags = 0, void *context = nullptr);
+        static ThreadRef Create(ThreadFunction address, void *context = nullptr);
         int GetAbsolutePriority();
         unsigned GetId();
         Priority GetPriority();
@@ -95,7 +94,7 @@ namespace Muon::Kernel
         friend void asmoffsets();
 
     private:
-        Thread(unsigned id, ThreadFunction address, unsigned flags, void *context);
+        Thread(unsigned id, ThreadFunction address, void *context);
         void AddToRunQueue();
         int EndWait(Object *object);
         void PrepareKernelStack();

@@ -13,7 +13,7 @@ std::deque<Thread *> *RunQueue[MaxPriority];
 static Spinlock SchedulerLock;
 
 
-Thread::Thread(unsigned id, ThreadFunction address, unsigned flags, void *context)
+Thread::Thread(unsigned id, ThreadFunction address, void *context)
     : Object("/System/Processes/" + std::to_string(CurrentPcb()->CurrentProcess->GetId()) + "/" + std::to_string(id)),
     m_context(context), m_function(address), m_id(id), m_kernelStackBase(nullptr),
     m_kernelStackPointer(nullptr), m_nvContext(new NvContext()), m_priority(Priority::Normal),
@@ -74,14 +74,14 @@ void Thread::AddToRunQueue()
 }
 
 
-ThreadRef Thread::Create(ThreadFunction address, unsigned flags, void *context)
+ThreadRef Thread::Create(ThreadFunction address, void *context)
 {
     if (!address)
     {
         throw InvalidParameterException();
     }
 
-    return (new Thread(NextId++, address, flags, context))->MakeShared<Thread>();
+    return (new Thread(NextId++, address, context))->MakeShared<Thread>();
 }
 
 

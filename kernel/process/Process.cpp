@@ -13,10 +13,7 @@ std::atomic<unsigned> NextId(0);
 static Process *SystemProcess;
 
 
-Process::Process(unsigned id,
-                 const std::string &path,
-                 unsigned flags,
-                 std::vector<std::string> &args)
+Process::Process(unsigned id, const std::string &path, std::vector<std::string> &args)
     : Object("/System/Processes/" + std::to_string(id), CreateFlags::Directory),
     m_args(args), m_id(id), m_priority(Priority::Normal)
 {
@@ -38,9 +35,7 @@ Process::~Process()
 }
 
 
-ProcessRef Process::Create(const std::string &path,
-                           unsigned flags,
-                           std::vector<std::string> args)
+ProcessRef Process::Create(const std::string &path, std::vector<std::string> args)
 {
     //
     // Only the initial system process may have an empty path.
@@ -50,7 +45,7 @@ ProcessRef Process::Create(const std::string &path,
         throw InvalidParameterException();
     }
 
-    return (new Process(NextId++, path, flags, args))->MakeShared<Process>();
+    return (new Process(NextId++, path, args))->MakeShared<Process>();
 }
 
 
