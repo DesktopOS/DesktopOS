@@ -51,6 +51,10 @@ static inline long double wcstold_l(const wchar_t *nptr, wchar_t **endptr,
   return wcstold(nptr, endptr);
 }
 
+static inline long double strtold_l(const char *nptr, char **endptr, locale_t) {
+  return strtold(nptr, endptr);
+}
+
 #ifdef __cplusplus
 }
 #endif

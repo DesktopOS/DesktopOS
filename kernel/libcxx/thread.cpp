@@ -16,6 +16,14 @@
 #include "future"
 #include "limits"
 #include <sys/types.h>
+
+#if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
+# include <sys/param.h>
+# if defined(BSD)
+#   include <sys/sysctl.h>
+# endif // defined(BSD)
+#endif // defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
+
 #if !defined(_WIN32)
 # include <unistd.h>
 #endif // !_WIN32
@@ -121,8 +129,9 @@ sleep_for(const chrono::nanoseconds& ns)
             ts.tv_sec = ts_sec_max;
             ts.tv_nsec = giga::num - 1;
         }
-        //Kernel::Sleep(duration_cast<milliseconds>(ns).count());
-        //nanosleep(&ts, 0);
+
+        while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+            ;
     }
 }
 

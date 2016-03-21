@@ -29,6 +29,12 @@ extern "C" _Noreturn void abort(void)
 }
 
 
+extern "C" int nanosleep(const struct timespec *req, struct timespec *rem)
+{
+    return 0;
+}
+
+
 extern "C" time_t time(time_t *tloc)
 {
     time_t now = {};
