@@ -118,6 +118,12 @@ namespace Muon
         BrightWhite = 0x0F00
     };
 
+    struct CursorPosition
+    {
+        uint32_t X;
+        uint32_t Y;
+    };
+
     enum class MemoryCache
     {
         StrongUncacheable,

@@ -80,6 +80,13 @@ namespace Muon::Kernel
         Export virtual uint64_t Write(const void *buffer, uint64_t length, uint64_t start = 0);
 
     protected:
+        enum class AttributeNamespace
+        {
+            Device,
+            System,
+            User
+        };
+
         Export explicit Object(const std::string &path = "", CreateFlags flags = CreateFlags::None);
         Export void Block();
 
@@ -87,6 +94,13 @@ namespace Muon::Kernel
         {
             return boost::intrusive_ptr<T>(static_cast<T *>(this));
         }
+
+        Export std::pair<AttributeNamespace, std::string> ParseAttributeName(const std::string &name);
+
+        Export void SetUnprocessedAttribute(const std::string &name,
+                                            const void *buffer,
+                                            size_t length,
+                                            AttributeFlags flags);
 
         Export void Signal();
         Export virtual bool TryWait();

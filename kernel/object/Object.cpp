@@ -266,6 +266,44 @@ ObjectRef Object::Open(const std::string &path)
 }
 
 
+std::pair<Object::AttributeNamespace, std::string> Object::ParseAttributeName(
+    const std::string &name)
+{
+    std::pair<AttributeNamespace, std::string> ret;
+
+    if (name.substr(0, 7) == "Device.")
+    {
+        ret.first = AttributeNamespace::Device;
+    }
+    else if (name.substr(0, 7) == "System.")
+    {
+        ret.first = AttributeNamespace::System;
+    }
+    else if (name.substr(0, 5) == "User.")
+    {
+        ret.first = AttributeNamespace::User;
+    }
+    else
+    {
+        throw InvalidParameterException();
+    }
+
+    auto separator = name.find_first_of('.');
+    if ((separator == std::string::npos) || (separator != name.find_last_of('.')))
+    {
+        throw InvalidParameterException();
+    }
+
+    ret.second = name.substr(separator + 1);
+    if (ret.second.empty())
+    {
+        throw InvalidParameterException();
+    }
+
+    return ret;
+}
+
+
 uint64_t Object::Read(void *buffer, uint64_t length, uint64_t start)
 {
     throw NotImplementedException();
@@ -289,6 +327,15 @@ void Object::SetAttribute(const std::string &name,
                           const void *buffer,
                           size_t length,
                           AttributeFlags flags)
+{
+    SetUnprocessedAttribute(name, buffer, length, flags);
+}
+
+
+void Object::SetUnprocessedAttribute(const std::string &name,
+                                     const void *buffer,
+                                     size_t length,
+                                     AttributeFlags flags)
 {
     throw NotImplementedException();
 }

@@ -29,26 +29,23 @@ public:
 
 private:
     void ClearScreen();
-    void HandleControlCharacters(bool handle);
     void SetBackgroundColor(Color backColor);
-    void SetColor(Color backColor);
     void SetCursorPosition(unsigned x, unsigned y);
+    void SetForegroundColor(Color backColor);
     void WriteChar(char chr);
 
-    unsigned m_defaultBackColor;
-    Color m_defaultColor;
-    unsigned short *m_frameBuffer;
-    bool m_handleControl;
-    int m_x;
-    int m_y;
+    uint16_t m_backgroundColor;
+    Color m_foregroundColor;
+    uint16_t *m_frameBuffer;
+    unsigned m_x;
+    unsigned m_y;
 };
 
 
 Console::Console()
     : Object("/System/Devices/Console", CreateFlags::Persistent),
-    m_defaultBackColor(static_cast<unsigned>(Color::Black) << 4), m_defaultColor(Color::White),
-    m_frameBuffer(reinterpret_cast<unsigned short *>(0xffffffff800b8000)), m_handleControl(true),
-    m_x(0), m_y(0)
+    m_backgroundColor(static_cast<uint16_t>(Color::Black) << 4), m_foregroundColor(Color::White),
+    m_frameBuffer(reinterpret_cast<uint16_t *>(0xffffffff800b8000)), m_x(0), m_y(0)
 {
     ClearScreen();
 }
@@ -57,21 +54,15 @@ Console::Console()
 void Console::ClearScreen()
 {
     SetBackgroundColor(Color::Black);
-    SetColor(Color::White);
+    SetForegroundColor(Color::White);
 
-    unsigned short filler = static_cast<unsigned short>(' ') | m_defaultBackColor;
+    auto filler = static_cast<uint16_t>(' ') | m_backgroundColor;
     for (int i = 0; i < 2000; ++i)
     {
         m_frameBuffer[i] = filler;
     }
 
     SetCursorPosition(0, 0);
-}
-
-
-void Console::HandleControlCharacters(bool handle)
-{
-    m_handleControl = handle;
 }
 
 
@@ -86,7 +77,6 @@ uint64_t Console::Read(void *value, uint64_t length, uint64_t start)
     auto buffer = reinterpret_cast<char *>(value);
     if (start >= 2000)
     {
-        buffer[0] = 0;
         return 0;
     }
 
@@ -109,11 +99,17 @@ void Console::SetAttribute(const std::string &name,
                            size_t length,
                            AttributeFlags flags)
 {
-    if (name == "BackgroundColor")
+    auto attr = ParseAttributeName(name);
+    if (attr.first != AttributeNamespace::Device)
+    {
+        SetUnprocessedAttribute(name, buffer, length, flags);
+    }
+
+    if (attr.second == "BackgroundColor")
     {
         if (IsSet(flags, AttributeFlags::CreateOnly))
         {
-            throw AlreadyExistsException();
+            throw InvalidParameterException();
         }
 
         if (length != sizeof(Color))
@@ -123,7 +119,31 @@ void Console::SetAttribute(const std::string &name,
 
         SetBackgroundColor(*reinterpret_cast<const Color *>(buffer));
     }
-    else if (name == "Color")
+    else if (attr.second == "ClearScreen")
+    {
+        if (IsSet(flags, AttributeFlags::ReplaceOnly))
+        {
+            throw InvalidParameterException();
+        }
+
+        ClearScreen();
+    }
+    else if (attr.second == "CursorPosition")
+    {
+        if (IsSet(flags, AttributeFlags::CreateOnly))
+        {
+            throw InvalidParameterException();
+        }
+
+        if (length != sizeof(CursorPosition))
+        {
+            throw InvalidParameterException();
+        }
+
+        auto position = reinterpret_cast<const CursorPosition *>(buffer);
+        SetCursorPosition(position->X, position->Y);
+    }
+    else if (attr.second == "ForegroundColor")
     {
         if (IsSet(flags, AttributeFlags::CreateOnly))
         {
@@ -135,20 +155,24 @@ void Console::SetAttribute(const std::string &name,
             throw InvalidParameterException();
         }
 
-        SetColor(*reinterpret_cast<const Color *>(buffer));
+        SetForegroundColor(*reinterpret_cast<const Color *>(buffer));
+    }
+    else
+    {
+        throw NotFoundException();
     }
 }
 
 
-void Console::SetBackgroundColor(Color backColor)
+void Console::SetBackgroundColor(Color color)
 {
-    m_defaultBackColor = static_cast<unsigned>(backColor) << 4;
+    m_backgroundColor = static_cast<unsigned>(color) << 4;
 }
 
 
-void Console::SetColor(Color color)
+void Console::SetForegroundColor(Color color)
 {
-    m_defaultColor = color;
+    m_foregroundColor = color;
 }
 
 
@@ -186,50 +210,44 @@ uint64_t Console::Write(const void *value, uint64_t length, uint64_t start)
 void Console::WriteChar(char chr)
 {
     auto pChar = m_frameBuffer + (m_y * 80 + m_x);
-    if (m_handleControl)
+
+    switch (chr)
     {
-        switch (chr)
+    case '\n':
+        m_x = 0;
+        ++m_y;
+        break;
+
+    case '\r':
+        m_x = 0;
+        break;
+
+    case 8:
+        if (m_x == 0)
         {
-            case '\n':
-                m_x = 0;
-                m_y++;
-                break;
-            case '\r':
-                m_x = 0;
-                break;
-            case 8:
-                if (m_x == 0)
-                {
-                    if (m_y > 0)
-                    {
-                        m_y--;
-                        m_x = 79;
-                        *(pChar - 1) = (static_cast<unsigned char>(' ') |
-                                        static_cast<unsigned>(m_defaultColor) |
-                                        static_cast<unsigned>(m_defaultBackColor));
-                    }
-                }
-                else
-                {
-                    m_x--;
-                    *(pChar - 1) = (static_cast<unsigned char>(' ') |
-                                    static_cast<unsigned>(m_defaultColor) |
-                                    static_cast<unsigned>(m_defaultBackColor));
-                }
-                break;
-            default:
-                ++m_x;
-                *pChar = (static_cast<unsigned char>(chr) |
-                          static_cast<unsigned>(m_defaultColor) |
-                          static_cast<unsigned>(m_defaultBackColor));
+            if (m_y > 0)
+            {
+                --m_y;
+                m_x = 79;
+                *(pChar - 1) = static_cast<uint16_t>(m_backgroundColor) |
+                               static_cast<uint16_t>(m_foregroundColor) |
+                               ' ';
+            }
         }
-    }
-    else
-    {
+        else
+        {
+            --m_x;
+            *(pChar - 1) = static_cast<uint16_t>(m_backgroundColor) |
+                           static_cast<uint16_t>(m_foregroundColor) |
+                           ' ';
+        }
+        break;
+
+    default:
         ++m_x;
-        *pChar = (static_cast<unsigned char>(chr) |
-                  static_cast<unsigned>(m_defaultColor) |
-                  static_cast<unsigned>(m_defaultBackColor));
+        *pChar = static_cast<uint16_t>(m_backgroundColor) |
+                 static_cast<uint16_t>(m_foregroundColor) |
+                 chr;
     }
 
     // Wrap to the next line.
@@ -245,7 +263,7 @@ void Console::WriteChar(char chr)
         m_y = 24;
         for (int i = 0; i < 1920; ++i)
         {
-            m_frameBuffer[i] = m_frameBuffer[i+80];
+            m_frameBuffer[i] = m_frameBuffer[i + 80];
         }
         for (int i = 1920; i < 2000; ++i)
         {

@@ -259,9 +259,11 @@ int InitializationThread(void *context)
     printf("Copyright (C) Andrew Harper\n\n");
 
     auto color = Color::Green;
-    Console->SetAttribute("BackgroundColor", &color, sizeof(color));
+    Console->SetAttribute("Device.BackgroundColor", &color, sizeof(color));
     color = Color::Black;
-    Console->SetAttribute("Color", &color, sizeof(color));
+    Console->SetAttribute("Device.ForegroundColor", &color, sizeof(color));
+    CursorPosition position = {20, 10};
+    Console->SetAttribute("Device.CursorPosition", &position, sizeof(position));
     printf("System boot complete\n");
 
     DbgPrintf("Muon has booted");
