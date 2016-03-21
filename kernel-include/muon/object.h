@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive_ptr.hpp>
 #include <muon/sync.h>
@@ -47,10 +48,10 @@ namespace Muon::Kernel
                                 CreateFlags flags = CreateFlags::None);
 
         Export void Delete();
+        Export virtual size_t GetAttribute(const std::string &name, void *buffer, size_t length);
+        Export virtual std::vector<std::string> GetAttributeList();
         Export const std::string &GetName() const;
         Export std::string GetPath() const;
-        Export virtual uint64_t GetSize() const;
-        Export ObjectType GetType() const;
         friend void intrusive_ptr_add_ref(Object *p);
         friend void intrusive_ptr_release(Object *p);
         Export bool IsDirectory() const;
@@ -89,18 +90,15 @@ namespace Muon::Kernel
 
         Export explicit Object(const std::string &path = "", CreateFlags flags = CreateFlags::None);
         Export void Block();
+        Export std::vector<std::string> &GetAttributeList(std::vector<std::string> &list);
 
         template <typename T = Object> boost::intrusive_ptr<T> MakeShared()
         {
             return boost::intrusive_ptr<T>(static_cast<T *>(this));
         }
 
-        Export std::pair<AttributeNamespace, std::string> ParseAttributeName(const std::string &name);
-
-        Export void SetUnprocessedAttribute(const std::string &name,
-                                            const void *buffer,
-                                            size_t length,
-                                            AttributeFlags flags);
+        Export std::pair<AttributeNamespace, std::string> ParseAttributeName(
+                                                              const std::string &name);
 
         Export void Signal();
         Export virtual bool TryWait();

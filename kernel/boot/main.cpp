@@ -265,8 +265,16 @@ int InitializationThread(void *context)
     CursorPosition position = {20, 10};
     Console->SetAttribute("Device.CursorPosition", &position, sizeof(position));
     printf("System boot complete\n");
-
     DbgPrintf("Muon has booted");
+
+    auto list = Console->GetAttributeList();
+    for (auto name = list.cbegin(); name != list.cend(); ++name)
+    {
+        uint64_t value = 0;
+        Console->GetAttribute(*name, &value, sizeof(value));
+        DbgPrintf("Attribute '%s' = 0x%lx", name->c_str(), value);
+    }
+
     InterruptProtection::Raise(Irql::High);
     for (;;)
     {

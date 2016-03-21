@@ -289,7 +289,7 @@ class __vector_base_common
 {
 protected:
     _LIBCPP_ALWAYS_INLINE __vector_base_common() {}
-    void __throw_length_error() const;
+    _LIBCPP_FUNC_VIS void __throw_length_error() const;
     void __throw_out_of_range() const;
 };
 

@@ -133,6 +133,25 @@ void Object::Delete()
 }
 
 
+size_t Object::GetAttribute(const std::string &name, void *buffer, size_t length)
+{
+    throw NotFoundException();
+}
+
+
+std::vector<std::string> Object::GetAttributeList()
+{
+    std::vector<std::string> list;
+    return GetAttributeList(list);
+}
+
+
+std::vector<std::string> &Object::GetAttributeList(std::vector<std::string> &list)
+{
+    return list;
+}
+
+
 const std::string &Object::GetName() const
 {
     return m_name;
@@ -149,45 +168,6 @@ std::string Object::GetPath() const
     }
 
     return path;
-}
-
-
-uint64_t Object::GetSize() const
-{
-    throw NotImplementedException();
-}
-
-
-ObjectType Object::GetType() const
-{
-    /*if (dynamic_cast<Device*>(this))
-    {
-        return ObjectType::Device;
-    }
-    else if (dynamic_cast<Driver*>(this))
-    {
-        return ObjectType::Driver;
-    }
-    else if (dynamic_cast<Event*>(this))
-    {
-        return ObjectType::Event;
-    }
-    else if (dynamic_cast<Process*>(this))
-    {
-        return ObjectType::Process;
-    }
-    else if (dynamic_cast<Thread*>(this))
-    {
-        return ObjectType::Thread;
-    }
-    else if (dynamic_cast<Timer*>(this))
-    {
-        return ObjectType::Timer;
-    }
-    else*/
-    {
-        return ObjectType::Object;
-    }
 }
 
 
@@ -327,15 +307,6 @@ void Object::SetAttribute(const std::string &name,
                           const void *buffer,
                           size_t length,
                           AttributeFlags flags)
-{
-    SetUnprocessedAttribute(name, buffer, length, flags);
-}
-
-
-void Object::SetUnprocessedAttribute(const std::string &name,
-                                     const void *buffer,
-                                     size_t length,
-                                     AttributeFlags flags)
 {
     throw NotImplementedException();
 }

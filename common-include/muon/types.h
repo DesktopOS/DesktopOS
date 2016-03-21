@@ -142,20 +142,6 @@ namespace Muon
         ReadWriteExecute
     };
 
-    enum class ObjectType
-    {
-        Object,
-        Device,
-        Thread,
-        Timer,
-        Process,
-        Driver,
-        Link,
-        Event,
-        Semaphore,
-        Mapping
-    };
-
     enum class Status
     {
         Success,

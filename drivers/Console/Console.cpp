@@ -6,6 +6,7 @@
 *   Muon Core Driver
 **********************************************************/
 #include <cstdint>
+#include <string>
 #include <muon/debug.h>
 #include <muon/io.h>
 #include <muon/object.h>
@@ -19,6 +20,8 @@ class Console : public Object
 {
 public:
     Console();
+    size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
+    std::vector<std::string> GetAttributeList() override;
     uint64_t Read(void *buffer, uint64_t length, uint64_t start) override;
     void SetAttribute(const std::string &name,
                       const void *buffer,
@@ -66,6 +69,58 @@ void Console::ClearScreen()
 }
 
 
+size_t Console::GetAttribute(const std::string &name, void *buffer, size_t length)
+{
+    auto attr = ParseAttributeName(name);
+    if (attr.first != AttributeNamespace::Device)
+    {
+        return Object::GetAttribute(name, buffer, length);
+    }
+
+    if (attr.second == "BackgroundColor")
+    {
+        if (length >= sizeof(Color))
+        {
+            *reinterpret_cast<uint16_t *>(buffer) = m_backgroundColor >> 4;
+        }
+
+        return sizeof(Color);
+    }
+    else if (attr.second == "CursorPosition")
+    {
+        if (length >= sizeof(CursorPosition))
+        {
+            auto position = reinterpret_cast<CursorPosition *>(buffer);
+            position->X = m_x;
+            position->Y = m_y;
+        }
+
+        return sizeof(CursorPosition);
+    }
+    else if (attr.second == "ForegroundColor")
+    {
+        if (length >= sizeof(Color))
+        {
+            *reinterpret_cast<Color *>(buffer) = m_foregroundColor;
+        }
+
+        return sizeof(Color);
+    }
+
+    throw NotFoundException();
+}
+
+
+std::vector<std::string> Console::GetAttributeList()
+{
+    std::vector<std::string> list;
+    list.push_back("Device.BackgroundColor");
+    list.push_back("Device.CursorPosition");
+    list.push_back("Device.ForegroundColor");
+    return Object::GetAttributeList(list);
+}
+
+
 extern "C" Export void InitializeDriver(DriverRef driver)
 {
     new Console();
@@ -102,7 +157,7 @@ void Console::SetAttribute(const std::string &name,
     auto attr = ParseAttributeName(name);
     if (attr.first != AttributeNamespace::Device)
     {
-        SetUnprocessedAttribute(name, buffer, length, flags);
+        Object::SetAttribute(name, buffer, length, flags);
     }
 
     if (attr.second == "BackgroundColor")
