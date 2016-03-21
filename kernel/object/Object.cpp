@@ -12,17 +12,17 @@ namespace Muon::Kernel {
 ObjectRef Root;
 
 
-Object::Object(const std::string &path, unsigned flags)
+Object::Object(const std::string &path, CreateFlags flags)
     : m_blockCount(0), m_flags(0), m_refCount(0)
 {
-    if (flags & CreateObjectFlags::Persistent)
+    if (IsSet(flags, CreateFlags::Persistent))
     {
-        m_flags |= Flags::Persistent;
+        m_flags |= InternalFlags::Persistent;
     }
 
-    if (flags & CreateObjectFlags::Directory)
+    if (IsSet(flags, CreateFlags::Directory))
     {
-        m_flags |= Flags::Directory;
+        m_flags |= InternalFlags::Directory;
     }
 
     if (!path.empty())
@@ -71,7 +71,8 @@ void Object::Block()
 void Object::Close()
 {
     int newRefCount = --m_refCount;
-    if (!newRefCount && ((m_flags & Flags::DeletionInProgress) || !(m_flags & Flags::Persistent)))
+    if (!newRefCount &&
+        ((m_flags & InternalFlags::DeletionInProgress) || !(m_flags & InternalFlags::Persistent)))
     {
         if (!m_name.empty())
         {
@@ -87,12 +88,16 @@ void Object::Close()
 }
 
 
-ObjectRef Object::Create(const std::string &path, unsigned flags, CreateObjectMode createMode)
+ObjectRef Object::Create(const std::string &path, CreateFlags flags)
 {
+    if (IsSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly))
+    {
+        throw InvalidParameterException();
+    }
+
     if (path.empty())
     {
-        if ((createMode != CreateObjectMode::CreateOnly) &&
-            (createMode != CreateObjectMode::OpenOrCreate))
+        if (IsSet(flags, CreateFlags::OpenOnly))
         {
             throw InvalidParameterException();
         }
@@ -100,15 +105,15 @@ ObjectRef Object::Create(const std::string &path, unsigned flags, CreateObjectMo
         return (new Object(path, flags))->MakeShared();
     }
 
-    if (createMode == CreateObjectMode::CreateOnly)
+    if (IsSet(flags, CreateFlags::CreateOnly))
     {
         return (new Object(path, flags))->MakeShared();
     }
-    else if (createMode == CreateObjectMode::OpenOnly)
+    else if (IsSet(flags, CreateFlags::OpenOnly))
     {
         return Open(path);
     }
-    else if (createMode == CreateObjectMode::OpenOrCreate)
+    else
     {
         try
         {
@@ -119,16 +124,12 @@ ObjectRef Object::Create(const std::string &path, unsigned flags, CreateObjectMo
             return (new Object(path, flags))->MakeShared();
         }
     }
-    else
-    {
-        throw InvalidParameterException();
-    }
 }
 
 
 void Object::Delete()
 {
-    m_flags |= Flags::DeletionInProgress;
+    m_flags |= InternalFlags::DeletionInProgress;
 }
 
 
@@ -250,7 +251,7 @@ void intrusive_ptr_release(Object *object)
 
 bool Object::IsDirectory() const
 {
-    return (m_flags & Flags::Directory);
+    return (m_flags & InternalFlags::Directory);
 }
 
 

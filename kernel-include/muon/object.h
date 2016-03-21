@@ -32,11 +32,19 @@ namespace Muon::Kernel
             ReplaceOnly = 2
         };
 
+        enum class CreateFlags
+        {
+            None = 0,
+            CreateOnly = 1,
+            OpenOnly = 2,
+            Persistent = 4,
+            Directory = 8
+        };
+
         Export virtual ~Object();
         Export void Close();
         Export static ObjectRef Create(const std::string &name = "",
-                                unsigned flags = 0,
-                                CreateObjectMode createMode = CreateObjectMode::CreateOnly);
+                                CreateFlags flags = CreateFlags::None);
 
         Export void Delete();
         Export const std::string &GetName() const;
@@ -72,7 +80,7 @@ namespace Muon::Kernel
         Export virtual uint64_t Write(const void *buffer, uint64_t length, uint64_t start = 0);
 
     protected:
-        Export explicit Object(const std::string &path = "", unsigned flags = 0);
+        Export explicit Object(const std::string &path = "", CreateFlags flags = CreateFlags::None);
         Export void Block();
 
         template <typename T = Object> boost::intrusive_ptr<T> MakeShared()
@@ -84,10 +92,9 @@ namespace Muon::Kernel
         Export virtual bool TryWait();
 
         Export std::atomic<int> m_blockCount;
-        Export std::atomic<unsigned> m_flags;
 
     private:
-        enum Flags
+        enum InternalFlags
         {
             DeletionInProgress = 1,
             Directory = 2,
@@ -99,6 +106,7 @@ namespace Muon::Kernel
         void RemoveChild(Object *object);
 
         std::map<std::string, Object *> m_children;
+        std::atomic<std::underlying_type<InternalFlags>::type> m_flags;
         Spinlock m_lock;
         std::string m_name;
         ObjectRef m_parent;
@@ -109,4 +117,6 @@ namespace Muon::Kernel
 namespace Muon
 {
     Flags(Kernel::Object::AttributeFlags);
+    Flags(Kernel::Object::CreateFlags);
+    Flags(Kernel::Object::InternalFlags);
 }

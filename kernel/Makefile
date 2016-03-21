@@ -4,7 +4,8 @@ cpp_source := $(shell find . -name "*.cpp" -not -path "./crt/*")
 s_source := $(shell find . -name "*.s")
 S_source := $(shell find . -name "*.S")
 all_source := $(asm_source) $(c_source) $(cpp_source) $(s_source) $(S_source)
-headers := $(shell find ../common-include/muon -name "*") $(shell find ../kernel-include -name "*") $(shell find include -name "*")
+ext_headers := $(shell find ../common-include/muon -name "*") $(shell find ../kernel-include -name "*")
+headers := $(ext_headers) $(shell find include -name "*")
 objects := $(patsubst %.cpp,%.o,$(all_source))
 objects := $(patsubst %.c,%.o,$(objects))
 objects := $(patsubst %.asm,%.o,$(objects))
@@ -35,7 +36,7 @@ $(store_system)/Kernel: $(all_objects)
 %.o: %.asm $(depends)
 	@$(ASM) $< -o $@
 
-include/internal/asmoffsets.h: crt/asmoffsets.cpp Makefile
+include/internal/asmoffsets.h: crt/asmoffsets.cpp Makefile $(ext_headers)
 	@$(CPP) -no-integrated-as -I. -Iinclude $(kernel_include) -S $< -o - | awk '$$1 == "->" { print "#define " $$2 " " substr($$3, 2) }' > $@
 
 ../kernel-lib/libKernel.so: crt/empty.c

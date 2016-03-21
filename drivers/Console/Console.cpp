@@ -19,13 +19,13 @@ class Console : public Object
 {
 public:
     Console();
-    uint64_t Read(void *buffer, uint64_t length, uint64_t start = 0) override;
+    uint64_t Read(void *buffer, uint64_t length, uint64_t start) override;
     void SetAttribute(const std::string &name,
                       const void *buffer,
                       size_t length,
                       AttributeFlags flags) override;
 
-    uint64_t Write(const void *buffer, uint64_t length, uint64_t start = 0) override;
+    uint64_t Write(const void *buffer, uint64_t length, uint64_t start) override;
 
 private:
     void ClearScreen();
@@ -45,7 +45,7 @@ private:
 
 
 Console::Console()
-    : Object("/System/Devices/Console", CreateObjectFlags::Persistent),
+    : Object("/System/Devices/Console", CreateFlags::Persistent),
     m_defaultBackColor(static_cast<unsigned>(Color::Black) << 4), m_defaultColor(Color::White),
     m_frameBuffer(reinterpret_cast<unsigned short *>(0xffffffff800b8000)), m_handleControl(true),
     m_x(0), m_y(0)

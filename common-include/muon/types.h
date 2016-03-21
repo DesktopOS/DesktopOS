@@ -94,7 +94,6 @@ namespace Muon
         typedef typename std::underlying_type<T>::type underlying;
         return (static_cast<underlying>(lhs) & static_cast<underlying>(rhs)) ==
                static_cast<underlying>(rhs);
-        return false;
     }
 
     typedef unsigned handle;
@@ -117,19 +116,6 @@ namespace Muon
         LightMagenta = 0x0D00,
         Yellow = 0x0E00,
         BrightWhite = 0x0F00
-    };
-
-    enum CreateObjectFlags
-    {
-        Persistent = 1,
-        Directory = 2
-    };
-
-    enum class CreateObjectMode
-    {
-        OpenOnly,
-        CreateOnly,
-        OpenOrCreate
     };
 
     enum class MemoryCache
