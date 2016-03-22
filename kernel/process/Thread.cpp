@@ -213,7 +213,7 @@ void Thread::SelectThread()
 
     {
         Lock::Region lock(SchedulerLock);
-        for (int i = MaxPriority; i >= 0; --i)
+        for (int i = MaxPriority - 1; i >= 0; --i)
         {
             if (RunQueue[i]->empty())
             {

@@ -17,12 +17,12 @@ depends := $(headers) Makefile ../Makefile link.ld
 
 .PHONY: build clean
 
-build: ../kernel-lib/crtiS.o ../kernel-lib/crtbeginS.o ../kernel-lib/crtendS.o ../kernel-lib/libKernel.so $(store_system)/Kernel
+build: include/internal/asmoffsets.h ../kernel-lib/crtiS.o ../kernel-lib/crtbeginS.o ../kernel-lib/crtendS.o ../kernel-lib/libKernel.so $(store_system)/Kernel
 
 $(store_system)/Kernel: $(all_objects)
 	@$(LD) -L../kernel-lib -lKernel --hash-style=gnu -E -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
 	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
-	@$(OBJCOPY) --strip-debug --strip-unneeded --add-gnu-debuglink=../symbols/Kernel.dbg $@
+	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@
 
 %.o: %.cpp $(depends)
 	@$(CPP) -I. -Iinclude $(kernel_include) -c $< -o $@

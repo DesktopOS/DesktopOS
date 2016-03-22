@@ -5,49 +5,23 @@
 *   Acpi driver
 *   Muon Core Driver
 **********************************************************/
-#include <climits>
-#include <cstdlib>
+#include <muon/debug.h>
 #include <muon/io.h>
-#include <muon/driver.h>
-#include "acpi.h"
-#include "AcpiDriver.h"
-using namespace Drivers;
-using namespace Kernel;
+#include <muon/object.h>
 
-//--- Built-in driver support ---//
-#define DriverDefaultClass Acpi
-DriverDefaultAddDevice;
-DriverDefaultControl;
-DriverDefaultInitialize;
-//-------------------------------//
+extern "C" {
+#include "acpi.h"
+}
+
+using namespace Muon::Kernel;
+
 
 #define THROW_ON_FAILURE(x) if (x != AE_OK) { DbgPrintf("Acpi failure: %x", x); throw InvalidOperationException(); }
 
 
-///
-/// \brief Initialize ACPI power device.
-///
-/// \param device   : Device object.
-///
-Acpi::Acpi(DeviceRAII device)
-{
-}
+namespace Muon::Drivers {
 
-///
-/// \brief Handle a power request.
-///
-/// Supports the following operations:
-///     Shutdown    : Shut down the system.
-///
-/// \param request      : Information about the control request.
-/// \param operation    : Which operation to perform.
-/// \param value        : Dependent on operation.
-/// \param buffer       : Dependent on operation.
-///
-/// \throw NotImplementedException  : The operation is not supported.
-///
-/// \return nullptr.
-///
+#if 0
 void* Acpi::Control(IoRequest& request, unsigned operation, long long value, void* buffer)
 {
     auto control = static_cast<PowerControl>(operation);
@@ -78,8 +52,10 @@ void* Acpi::Control(IoRequest& request, unsigned operation, long long value, voi
 
     return nullptr;
 }
+#endif
 
-void Acpi::InitializeDriver(DriverRAII driver)
+
+extern "C" Export void InitializeDriver(DriverRef driver)
 {
     DbgPrintf("Initializing ACPI subsystem");
     THROW_ON_FAILURE(AcpiInitializeSubsystem());
@@ -96,10 +72,6 @@ void Acpi::InitializeDriver(DriverRAII driver)
     DbgPrintf("Initializing ACPI objects");
     THROW_ON_FAILURE(AcpiInitializeObjects(ACPI_FULL_INITIALIZATION));
 
-    Device::Info info;
-    info.Driver = driver;
-    Device::Create("/System/Devices/Power", info);
-
     /*THROW_ON_FAILURE(AcpiWalkNamespace(ACPI_TYPE_ANY,
                                        ACPI_ROOT_OBJECT,
                                        ACPI_UINT32_MAX,
@@ -108,6 +80,7 @@ void Acpi::InitializeDriver(DriverRAII driver)
                                        nullptr,
                                        nullptr));*/
 }
+
 
 ACPI_STATUS
 DisplayObject (
@@ -123,4 +96,5 @@ DisplayObject (
     DbgPrintf("%s", buffer.Pointer);
     free(buffer.Pointer);
     return AE_OK;
+}
 }

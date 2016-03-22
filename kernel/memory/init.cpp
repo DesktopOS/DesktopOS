@@ -129,7 +129,7 @@ void InitializeMemory()
     // Iterate through the kernel segments and map the ranges with small pages and appropriate
     // permissions.
     //
-    for (ElfW(Half) i = 0; i < KernelExecutable.Ehdr()->e_phoff; ++i)
+    for (ElfW(Half) i = 0; i < KernelExecutable.Ehdr()->e_phnum; ++i)
     {
         auto phdr = KernelExecutable.Phdr(i);
         if (phdr->p_type == PT_LOAD)

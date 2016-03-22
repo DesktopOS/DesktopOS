@@ -7,12 +7,11 @@
 **********************************************************/
 #pragma once
 #include <cstdint>
+#include <muon/memory.h>
 #include <muon/types.h>
 
 namespace Muon::Kernel
 {
-    typedef uint64_t physaddr_t;
-
     constexpr unsigned PageSize = 0x1000;
 
     void *AllocatePool(size_t size, MemoryPermissions permissions);
@@ -20,12 +19,6 @@ namespace Muon::Kernel
     void DecommitPages(void *address, size_t size);
     void FreeReservation(void *address, size_t size);
     void *GetBaseKernelAddress();
-    void *MapIoSpace(physaddr_t address,
-                     size_t size,
-                     MemoryPermissions permissions,
-                     MemoryCache cache = MemoryCache::WriteBack);
-
     void ProtectPages(void *start, size_t size, MemoryPermissions permissions);
     void *ReserveMapping(size_t size);
-    void UnmapIoSpace(void *address, size_t size);
 }

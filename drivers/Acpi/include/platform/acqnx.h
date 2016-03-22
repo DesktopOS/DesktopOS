@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- * Module Name: ahtable - Table of known ACPI tables with descriptions
+ * Name: acqnx.h - OS specific defines, etc.
  *
  *****************************************************************************/
 
@@ -113,110 +113,34 @@
  *
  *****************************************************************************/
 
-#include "acpi.h"
-#include "accommon.h"
+#ifndef __ACQNX_H__
+#define __ACQNX_H__
 
+/* QNX uses GCC */
 
-/* Local prototypes */
+#include "acgcc.h"
 
-const AH_TABLE *
-AcpiAhGetTableInfo (
-    char                    *Signature);
+#define ACPI_UINTPTR_T          uintptr_t
+#define ACPI_USE_LOCAL_CACHE
+#define ACPI_CAST_PTHREAD_T(x)  ((ACPI_THREAD_ID) ACPI_TO_INTEGER (x))
 
-extern const AH_TABLE      AcpiSupportedTables[];
+/* At present time (QNX 6.6) all supported architectures are 32 bits. */
+#define ACPI_MACHINE_WIDTH      32
 
+#define COMPILER_DEPENDENT_INT64  int64_t
+#define COMPILER_DEPENDENT_UINT64 uint64_t
 
-/*******************************************************************************
- *
- * FUNCTION:    AcpiAhGetTableInfo
- *
- * PARAMETERS:  Signature           - ACPI signature (4 chars) to match
- *
- * RETURN:      Pointer to a valid AH_TABLE. Null if no match found.
- *
- * DESCRIPTION: Find a match in the "help" table of supported ACPI tables
- *
- ******************************************************************************/
+#include <ctype.h>
+#include <stdint.h>
+#include <sys/neutrino.h>
 
-const AH_TABLE *
-AcpiAhGetTableInfo (
-    char                    *Signature)
-{
-    const AH_TABLE      *Info;
+#define ACPI_USE_STANDARD_HEADERS
 
+#define __cli() InterruptDisable();
+#define __sti() InterruptEnable();
+#define __cdecl
 
-    for (Info = AcpiSupportedTables; Info->Signature; Info++)
-    {
-        if (ACPI_COMPARE_NAME (Signature, Info->Signature))
-        {
-            return (Info);
-        }
-    }
+#define ACPI_USE_SYSTEM_CLIBRARY
+#define ACPI_USE_NATIVE_DIVIDE
 
-    return (NULL);
-}
-
-
-/*
- * Note: Any tables added here should be duplicated within AcpiDmTableData
- * in the file common/dmtable.c
- */
-const AH_TABLE      AcpiSupportedTables[] =
-{
-    {ACPI_SIG_ASF,  "Alert Standard Format table"},
-    {ACPI_SIG_BERT, "Boot Error Record Table"},
-    {ACPI_SIG_BGRT, "Boot Graphics Resource Table"},
-    {ACPI_SIG_BOOT, "Simple Boot Flag Table"},
-    {ACPI_SIG_CPEP, "Corrected Platform Error Polling table"},
-    {ACPI_SIG_CSRT, "Core System Resource Table"},
-    {ACPI_SIG_DBG2, "Debug Port table type 2"},
-    {ACPI_SIG_DBGP, "Debug Port table"},
-    {ACPI_SIG_DMAR, "DMA Remapping table"},
-    {ACPI_SIG_DRTM, "Dynamic Root of Trust for Measurement table"},
-    {ACPI_SIG_DSDT, "Differentiated System Description Table (AML table)"},
-    {ACPI_SIG_ECDT, "Embedded Controller Boot Resources Table"},
-    {ACPI_SIG_EINJ, "Error Injection table"},
-    {ACPI_SIG_ERST, "Error Record Serialization Table"},
-    {ACPI_SIG_FACS, "Firmware ACPI Control Structure"},
-    {ACPI_SIG_FADT, "Fixed ACPI Description Table (FADT)"},
-    {ACPI_SIG_FPDT, "Firmware Performance Data Table"},
-    {ACPI_SIG_GTDT, "Generic Timer Description Table"},
-    {ACPI_SIG_HEST, "Hardware Error Source Table"},
-    {ACPI_SIG_HPET, "High Precision Event Timer table"},
-    {ACPI_SIG_IORT, "IO Remapping Table"},
-    {ACPI_SIG_IVRS, "I/O Virtualization Reporting Structure"},
-    {ACPI_SIG_LPIT, "Low Power Idle Table"},
-    {ACPI_SIG_MADT, "Multiple APIC Description Table (MADT)"},
-    {ACPI_SIG_MCFG, "Memory Mapped Configuration table"},
-    {ACPI_SIG_MCHI, "Management Controller Host Interface table"},
-    {ACPI_SIG_MPST, "Memory Power State Table"},
-    {ACPI_SIG_MSCT, "Maximum System Characteristics Table"},
-    {ACPI_SIG_MSDM, "Microsoft Data Management table"},
-    {ACPI_SIG_MTMR, "MID Timer Table"},
-    {ACPI_SIG_NFIT, "NVDIMM Firmware Interface Table"},
-    {ACPI_SIG_PCCT, "Platform Communications Channel Table"},
-    {ACPI_SIG_PMTT, "Platform Memory Topology Table"},
-    {ACPI_RSDP_NAME,"Root System Description Pointer"},
-    {ACPI_SIG_RSDT, "Root System Description Table"},
-    {ACPI_SIG_S3PT, "S3 Performance Table"},
-    {ACPI_SIG_SBST, "Smart Battery Specification Table"},
-    {ACPI_SIG_SLIC, "Software Licensing Description Table"},
-    {ACPI_SIG_SLIT, "System Locality Information Table"},
-    {ACPI_SIG_SPCR, "Serial Port Console Redirection table"},
-    {ACPI_SIG_SPMI, "Server Platform Management Interface table"},
-    {ACPI_SIG_SRAT, "System Resource Affinity Table"},
-    {ACPI_SIG_SSDT, "Secondary System Description Table (AML table)"},
-    {ACPI_SIG_STAO, "Status Override table"},
-    {ACPI_SIG_TCPA, "Trusted Computing Platform Alliance table"},
-    {ACPI_SIG_TPM2, "Trusted Platform Module hardware interface table"},
-    {ACPI_SIG_UEFI, "UEFI Boot Optimization Table"},
-    {ACPI_SIG_VRTC, "Virtual Real-Time Clock Table"},
-    {ACPI_SIG_WAET, "Windows ACPI Emulated Devices Table"},
-    {ACPI_SIG_WDAT, "Watchdog Action Table"},
-    {ACPI_SIG_WDDT, "Watchdog Description Table"},
-    {ACPI_SIG_WDRT, "Watchdog Resource Table"},
-    {ACPI_SIG_WPBT, "Windows Platform Binary Table"},
-    {ACPI_SIG_XENV, "Xen Environment table"},
-    {ACPI_SIG_XSDT, "Extended System Description Table"},
-    {NULL,          NULL}
-};
+#endif /* __ACQNX_H__ */

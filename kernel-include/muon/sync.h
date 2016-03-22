@@ -13,7 +13,7 @@
 
 namespace Muon::Kernel
 {
-    class Lock : private boost::noncopyable
+    class ExportType Lock : private boost::noncopyable
     {
     public:
         enum class Access
@@ -22,26 +22,27 @@ namespace Muon::Kernel
             Exclusive
         };
 
-        class Region
+        class ExportType Region
         {
         public:
-            Region(Lock &lock, Access access = Access::Exclusive);
-            ~Region();
+            Export Region(Lock &lock, Access access = Access::Exclusive);
+            Export ~Region();
 
         private:
             Lock *m_lock;
         };
 
-        virtual void Acquire(Access access = Access::Exclusive) = 0;
-        virtual void Release() = 0;
+        Export virtual ~Lock();
+        Export virtual void Acquire(Access access = Access::Exclusive) = 0;
+        Export virtual void Release() = 0;
     };
 
-    class Spinlock : public Lock
+    class ExportType Spinlock : public Lock
     {
     public:
-        explicit Spinlock(Irql requiredIrql = Irql::Dispatch);
-        virtual void Acquire(Access access = Access::Exclusive);
-        virtual void Release();
+        Export explicit Spinlock(Irql requiredIrql = Irql::Dispatch);
+        Export void Acquire(Access access = Access::Exclusive) override;
+        Export void Release() override;
 
     private:
         static constexpr uintptr_t m_exclusive = 0x8000000000000000UL;

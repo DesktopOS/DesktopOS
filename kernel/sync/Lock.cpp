@@ -10,6 +10,11 @@
 namespace Muon::Kernel {
 
 
+Lock::~Lock()
+{
+}
+
+
 Lock::Region::Region(Lock &lock, Access access)
     : m_lock(&lock)
 {

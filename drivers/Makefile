@@ -18,18 +18,18 @@ endef
 
 .PHONY: build
 
-build: $(targets_dir) #$(store_drivers)/Acpi
+build: $(targets_dir) $(store_drivers)/Acpi
 
 $(eval $(foreach target,$(targets),$(make_target)))
 
-#$(store_drivers)/Acpi: ../kernel/crt/crti.o ../kernel/crt/crtbegin.o $(acpi_objects) ../kernel/crt/crtend.o
-#	@$(LD) -z max-page-size=0x1000 --eh-frame-hdr -shared -L../kernel -lKernel $^ -o $@
-#	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Acpi.dbg
-#	@$(OBJCOPY) --strip-debug $@
-#	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Acpi.dbg $@
+$(store_drivers)/Acpi: ../kernel-lib/crtiS.o ../kernel-lib/crtbeginS.o $(acpi_objects) ../kernel-lib/crtendS.o
+	@$(LD) -L../kernel-lib -lKernel --hash-style=gnu -z max-page-size=0x1000 --eh-frame-hdr -shared $^ -o $@
+	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Acpi.dbg
+	@$(OBJCOPY) --strip-debug --strip-unneeded $@
+	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Acpi.dbg $@
 
 %.o: %.cpp $(depends)
-	@$(CPP) $(kernel_include) -Iacpi/include -fPIC -c $< -o $@
+	@$(CPP) $(kernel_include) -IAcpi/include -fPIC -c $< -o $@
 
 %.o: %.c $(depends)
-	@$(CC) $(kernel_include) -Iacpi/include -fPIC -c $< -o $@
+	@$(CC) $(kernel_include) -IAcpi/include -fPIC -c $< -o $@
