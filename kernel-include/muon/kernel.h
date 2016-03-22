@@ -76,12 +76,12 @@ namespace Muon::Kernel
     } Packed(8);
 
 
-    class Dpc : public boost::intrusive::slist_base_hook<>, private boost::noncopyable
+    class ExportType Dpc : public boost::intrusive::slist_base_hook<>, private boost::noncopyable
     {
     public:
         typedef void (*DpcFunction)(void *context);
-        Dpc(DpcFunction function, void *context = nullptr);
-        void Queue();
+        Export Dpc(DpcFunction function, void *context = nullptr);
+        Export void Queue();
 
     private:
         static void Handler(TrapFrame *frame);
@@ -89,4 +89,7 @@ namespace Muon::Kernel
         void *m_context;
         DpcFunction m_function;
     };
+
+
+    Export void Panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
 }

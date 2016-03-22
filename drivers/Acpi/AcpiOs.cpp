@@ -7,12 +7,16 @@
 **********************************************************/
 #include <muon/debug.h>
 #include <muon/io.h>
+#include <muon/kernel.h>
 #include <muon/memory.h>
 #include <muon/object.h>
 #include <muon/sync.h>
 
 extern "C" {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
 #include "acpi.h"
+#pragma clang diagnostic pop
 }
 
 using namespace Muon;
@@ -117,6 +121,16 @@ AcpiOsPhysicalTableOverride (
 
 
 ACPI_STATUS
+AcpiOsPredefinedOverride (
+    const ACPI_PREDEFINED_NAMES *InitVal,
+    ACPI_STRING                 *NewVal)
+{
+    *NewVal = nullptr;
+    return AE_OK;
+}
+
+
+ACPI_STATUS
 AcpiOsReadMemory (
     ACPI_PHYSICAL_ADDRESS   Address,
     UINT64                  *Value,
@@ -162,6 +176,37 @@ AcpiOsReadMemory (
 }
 
 
+ACPI_STATUS
+AcpiOsReadPort (
+    ACPI_IO_ADDRESS         Address,
+    UINT32                  *Value,
+    UINT32                  Width)
+{
+    *Value = 0;
+
+    switch (Width)
+    {
+    case 32:
+        *Value = ReadPort32(Address);
+        break;
+
+    case 16:
+        *Value = ReadPort16(Address);
+        break;
+
+    case 8:
+        *Value = ReadPort8(Address);
+        break;
+
+    default:
+        assert(false);
+        return AE_BAD_PARAMETER;
+    }
+
+    return AE_OK;
+}
+
+
 void
 AcpiOsReleaseLock (
     ACPI_SPINLOCK           Handle,
@@ -177,6 +222,33 @@ AcpiOsRemoveInterruptHandler (
     ACPI_OSD_HANDLER        ServiceRoutine)
 {
     throw NotImplementedException();
+}
+
+
+ACPI_STATUS
+AcpiOsSignal (
+    UINT32                  Function,
+    void                    *Info)
+{
+    switch (Function)
+    {
+    case ACPI_SIGNAL_FATAL:
+        {
+            auto info = reinterpret_cast<ACPI_SIGNAL_FATAL_INFO *>(Info);
+            DbgPrintf("AML fatal error of type %x, code %x, argument %x", info->Type, info->Code, info->Argument);
+            Panic("Fatal AMI error");
+        }
+
+    case ACPI_SIGNAL_BREAKPOINT:
+        DbgPrintf("AML breakpoint '%s'", Info);
+        Breakpoint();
+        break;
+
+    default:
+        assert(false);
+    }
+
+    return AE_OK;
 }
 
 
@@ -237,6 +309,35 @@ AcpiOsWriteMemory (
     catch (OutOfMemoryException)
     {
         return AE_NO_MEMORY;
+    }
+
+    return AE_OK;
+}
+
+
+ACPI_STATUS
+AcpiOsWritePort (
+    ACPI_IO_ADDRESS         Address,
+    UINT32                  Value,
+    UINT32                  Width)
+{
+    switch (Width)
+    {
+    case 32:
+        WritePort32(Address, Value);
+        break;
+
+    case 16:
+        WritePort16(Address, static_cast<uint16_t>(Value));
+        break;
+
+    case 8:
+        WritePort8(Address, static_cast<uint8_t>(Value));
+        break;
+
+    default:
+        assert(false);
+        return AE_BAD_PARAMETER;
     }
 
     return AE_OK;

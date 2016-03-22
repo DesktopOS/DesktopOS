@@ -10,7 +10,10 @@
 #include <muon/object.h>
 
 extern "C" {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
 #include "acpi.h"
+#pragma clang diagnostic pop
 }
 
 using namespace Muon::Kernel;

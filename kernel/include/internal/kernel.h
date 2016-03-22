@@ -52,7 +52,6 @@ namespace Muon::Kernel
     int IdleThread(void *context);
     void InvokeScheduler();
     void KernelThreadStart();
-    void Panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
 
 
     extern uintptr_t InitialStack[0x400];
