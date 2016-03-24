@@ -10,7 +10,7 @@
 
 namespace Muon::Kernel {
 
-extern "C" void __assert_fail(const char *expr, const char *file, int line, const char *func)
+extern "C" Export void __assert_fail(const char *expr, const char *file, int line, const char *func)
 {
     DbgPrintf("Assertion failed: %s (%s: %s: %d)\n", expr, file, func, line);
     Panic("Assertion failure");

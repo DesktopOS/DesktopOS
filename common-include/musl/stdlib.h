@@ -17,7 +17,7 @@ extern "C" {
 #define __NEED_wchar_t
 
 #include <bits/alltypes.h>
-
+#pragma GCC visibility push(default)
 int atoi (const char *);
 long atol (const char *);
 long long atoll (const char *);
@@ -166,7 +166,7 @@ long double strtold_l(const char *__restrict, char **__restrict, struct __locale
 #define mkostemps64 mkostemps
 #endif
 #endif
-
+#pragma GCC visibility pop
 #ifdef __cplusplus
 }
 #endif

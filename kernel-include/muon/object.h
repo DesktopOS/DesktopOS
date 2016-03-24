@@ -20,8 +20,10 @@
 namespace Muon::Kernel
 {
     class Object;
+    class Semaphore;
 
     typedef boost::intrusive_ptr<Object> ObjectRef;
+    typedef boost::intrusive_ptr<Semaphore> SemaphoreRef;
 
     class ExportType Object : private boost::noncopyable
     {
@@ -45,7 +47,7 @@ namespace Muon::Kernel
         Export virtual ~Object();
         Export void Close();
         Export static ObjectRef Create(const std::string &name = "",
-                                CreateFlags flags = CreateFlags::None);
+                                       CreateFlags flags = CreateFlags::None);
 
         Export void Delete();
         Export virtual size_t GetAttribute(const std::string &name, void *buffer, size_t length);
@@ -58,7 +60,7 @@ namespace Muon::Kernel
         Export static ObjectRef Open(const std::string &path);
         template<typename T> static boost::intrusive_ptr<T> Open(const std::string &path)
         {
-            auto object = std::dynamic_pointer_cast<T>(Open(path));
+            auto object = boost::dynamic_pointer_cast<T>(Open(path));
             if (object)
             {
                 return object;
@@ -76,6 +78,7 @@ namespace Muon::Kernel
                                          size_t length,
                                          AttributeFlags flags = AttributeFlags::None);
 
+        Export virtual bool TryWait();
         Export virtual void Wait();
         Export bool WaitTimeout(int64_t time);
         Export virtual uint64_t Write(const void *buffer, uint64_t length, uint64_t start = 0);
@@ -100,10 +103,7 @@ namespace Muon::Kernel
         Export std::pair<AttributeNamespace, std::string> ParseAttributeName(
                                                               const std::string &name);
 
-        Export void Signal();
-        Export virtual bool TryWait();
-
-        Export std::atomic<int> m_blockCount;
+        Export void Wake(unsigned count = 1);
 
     private:
         enum InternalFlags
@@ -123,6 +123,29 @@ namespace Muon::Kernel
         std::string m_name;
         ObjectRef m_parent;
         std::atomic<int> m_refCount;
+    };
+
+    //
+    // Included here due to circular header references.
+    //
+
+    class ExportType Semaphore : public Object
+    {
+    public:
+        Export static SemaphoreRef Create(int initialCount,
+                                          int maxCount,
+                                          const std::string &path = "",
+                                          CreateFlags flags = CreateFlags::None);
+
+        Export int Release(int count = 1);
+        Export bool TryWait() override;
+        Export void Wait() override;
+
+    private:
+        Semaphore(int initialCount, int maxCount, const std::string &path, CreateFlags flags);
+
+        std::atomic<int> m_count;
+        int m_maxCount;
     };
 }
 

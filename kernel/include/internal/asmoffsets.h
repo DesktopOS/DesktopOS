@@ -5,11 +5,11 @@
 #define NvR14 32
 #define NvR15 40
 #define PcbCurrentThread 16
-#define ThContext 120
-#define ThFunction 128
-#define ThKernelStackPointer 152
-#define ThNvContext 160
-#define ThReturnCode 196
+#define ThContext 112
+#define ThFunction 120
+#define ThKernelStackPointer 144
+#define ThNvContext 152
+#define ThReturnCode 188
 #define SizeofTr 384
 #define TrRax 0
 #define TrRcx 8

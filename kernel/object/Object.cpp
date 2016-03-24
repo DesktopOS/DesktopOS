@@ -13,7 +13,7 @@ ObjectRef Root;
 
 
 Object::Object(const std::string &path, CreateFlags flags)
-    : m_blockCount(0), m_flags(0), m_refCount(0)
+    : m_flags(0), m_refCount(0)
 {
     if (IsSet(flags, CreateFlags::Persistent))
     {
@@ -64,7 +64,7 @@ void Object::AddChild(Object *object)
 
 void Object::Block()
 {
-    ++m_blockCount;
+    // TODO
 }
 
 
@@ -311,29 +311,15 @@ void Object::SetAttribute(const std::string &name,
     throw NotImplementedException();
 }
 
-void Object::Signal()
-{
-    if (--m_blockCount <= 0)
-    {
-        //Scheduler::WakeThreads(MakeShared());
-    }
-}
-
 
 bool Object::TryWait()
 {
-    return m_blockCount <= 0;
+    return true;
 }
 
 
 void Object::Wait()
 {
-    /// \todo Race condition: object is signalled after conditional but before going to waitlist.
-    if (m_blockCount > 0)
-    {
-        Reference();
-        //ProcessManager::CurrentThread->StartWait(MakeShared());
-    }
 }
 
 
@@ -347,6 +333,11 @@ bool Object::WaitTimeout(int64_t time)
     {
         return TryWait();
     }
+}
+
+
+void Object::Wake(unsigned count)
+{
 }
 
 

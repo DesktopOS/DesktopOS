@@ -6,7 +6,7 @@ extern "C" {
 #endif
 
 #include <features.h>
-
+#pragma GCC visibility push(default)
 int   isalnum(int);
 int   isalpha(int);
 int   isblank(int);
@@ -67,7 +67,7 @@ int   toascii(int);
 #define isascii(a) (0 ? isascii(a) : (unsigned)(a) < 128)
 
 #endif
-
+#pragma GCC visibility pop
 #ifdef __cplusplus
 }
 #endif

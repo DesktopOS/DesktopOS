@@ -30,14 +30,14 @@ _ZN4Muon6Kernel10WritePort8Eth:
     ret
 
 .global _ZN4Muon6Kernel11WritePort16Ett
-_ZN4Muon4Port7Write16Ett:
+_ZN4Muon6Kernel11WritePort16Ett:
     mov edx, edi
     mov eax, esi
     out dx, ax
     ret
 
-.global _ZN4Muon4Port7Write32Etj
-_ZN4Muon4Port7Write32Etj:
+.global _ZN4Muon6Kernel11WritePort32Etj
+_ZN4Muon6Kernel11WritePort32Etj:
     mov edx, edi
     mov eax, esi
     out dx, eax

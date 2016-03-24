@@ -58,6 +58,23 @@ void* Acpi::Control(IoRequest& request, unsigned operation, long long value, voi
 #endif
 
 
+ACPI_STATUS
+DisplayObject (
+    ACPI_HANDLE             ObjHandle,
+    UINT32                  Level,
+    void                    *Context,
+    void                    **ReturnValue)
+{
+    ACPI_BUFFER buffer;
+    buffer.Length = 256;
+    buffer.Pointer = malloc(256);
+    THROW_ON_FAILURE(AcpiGetName(ObjHandle, ACPI_FULL_PATHNAME, &buffer));
+    DbgPrintf("%s", buffer.Pointer);
+    free(buffer.Pointer);
+    return AE_OK;
+}
+
+
 extern "C" Export void InitializeDriver(DriverRef driver)
 {
     DbgPrintf("Initializing ACPI subsystem");
@@ -75,29 +92,12 @@ extern "C" Export void InitializeDriver(DriverRef driver)
     DbgPrintf("Initializing ACPI objects");
     THROW_ON_FAILURE(AcpiInitializeObjects(ACPI_FULL_INITIALIZATION));
 
-    /*THROW_ON_FAILURE(AcpiWalkNamespace(ACPI_TYPE_ANY,
+    THROW_ON_FAILURE(AcpiWalkNamespace(ACPI_TYPE_ANY,
                                        ACPI_ROOT_OBJECT,
                                        ACPI_UINT32_MAX,
                                        &DisplayObject,
                                        nullptr,
                                        nullptr,
-                                       nullptr));*/
-}
-
-
-ACPI_STATUS
-DisplayObject (
-    ACPI_HANDLE             ObjHandle,
-    UINT32                  Level,
-    void                    *Context,
-    void                    **ReturnValue)
-{
-    ACPI_BUFFER buffer;
-    buffer.Length = 256;
-    buffer.Pointer = malloc(256);
-    THROW_ON_FAILURE(AcpiGetName(ObjHandle, ACPI_FULL_PATHNAME, &buffer));
-    DbgPrintf("%s", buffer.Pointer);
-    free(buffer.Pointer);
-    return AE_OK;
+                                       nullptr));
 }
 }

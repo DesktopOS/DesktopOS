@@ -8,4 +8,5 @@
 #pragma once
 #include <emmintrin.h>
 #include <internal/kernel.h>
+#include <muon/debug.h>
 #include <muon/sync.h>

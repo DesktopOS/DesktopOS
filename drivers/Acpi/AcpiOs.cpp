@@ -5,6 +5,8 @@
 *   Acpi driver
 *   Muon Core Driver
 **********************************************************/
+#include <cstdarg>
+#include <x86intrin.h>
 #include <muon/debug.h>
 #include <muon/io.h>
 #include <muon/kernel.h>
@@ -57,11 +59,61 @@ AcpiOsCreateLock (
 }
 
 
+ACPI_STATUS
+AcpiOsCreateSemaphore (
+    UINT32                  MaxUnits,
+    UINT32                  InitialUnits,
+    ACPI_SEMAPHORE          *OutHandle)
+{
+    try
+    {
+        *OutHandle = Semaphore::Create(InitialUnits, MaxUnits).detach();
+    }
+    catch (InvalidParameterException)
+    {
+        return AE_BAD_PARAMETER;
+    }
+    catch (OutOfMemoryException)
+    {
+        return AE_NO_MEMORY;
+    }
+
+    return AE_OK;
+}
+
+
 void
 AcpiOsDeleteLock (
     ACPI_SPINLOCK           Handle)
 {
     delete reinterpret_cast<Spinlock *>(Handle);
+}
+
+
+ACPI_STATUS
+AcpiOsDeleteSemaphore (
+    ACPI_SEMAPHORE          Handle)
+{
+    reinterpret_cast<Semaphore *>(Handle)->Close();
+    return AE_OK;
+}
+
+
+ACPI_STATUS
+AcpiOsExecute (
+    ACPI_EXECUTE_TYPE       Type,
+    ACPI_OSD_EXEC_CALLBACK  Function,
+    void                    *Context)
+{
+    throw NotImplementedException();
+}
+
+
+void
+AcpiOsFree (
+    void *                  Memory)
+{
+    free(Memory);
 }
 
 
@@ -76,17 +128,35 @@ AcpiOsGetRootPointer (
 }
 
 
-void
-AcpiOsFree (
-    void *                  Memory)
+ACPI_THREAD_ID
+AcpiOsGetThreadId (
+    void)
 {
-    free(Memory);
+    return 0;
+}
+
+
+UINT64
+AcpiOsGetTimer (
+    void)
+{
+    return __rdtsc();
 }
 
 
 ACPI_STATUS
 AcpiOsInitialize (
     void)
+{
+    return AE_OK;
+}
+
+
+ACPI_STATUS
+AcpiOsInstallInterruptHandler (
+    UINT32                  InterruptNumber,
+    ACPI_OSD_HANDLER        ServiceRoutine,
+    void                    *Context)
 {
     return AE_OK;
 }
@@ -130,6 +200,17 @@ AcpiOsPredefinedOverride (
 }
 
 
+void ACPI_INTERNAL_VAR_XFACE
+AcpiOsPrintf (
+    const char              *Format,
+    ...)
+{
+    std::va_list args;
+    va_start(args, Format);
+    va_end(args);
+}
+
+
 ACPI_STATUS
 AcpiOsReadMemory (
     ACPI_PHYSICAL_ADDRESS   Address,
@@ -170,6 +251,61 @@ AcpiOsReadMemory (
     catch (OutOfMemoryException)
     {
         return AE_NO_MEMORY;
+    }
+
+    return AE_OK;
+}
+
+
+ACPI_STATUS
+AcpiOsReadPciConfiguration (
+    ACPI_PCI_ID             *PciId,
+    UINT32                  Reg,
+    UINT64                  *Value,
+    UINT32                  Width)
+{
+    *Value = 0;
+
+    if (PciId->Segment)
+    {
+        assert(false);
+    }
+
+    for (int i = 0; i <= Width / 64; ++i)
+    {
+        uint32_t address = 0x80000000 |
+                           (PciId->Bus << 16) |
+                           (PciId->Device << 11) |
+                           (PciId->Function << 8) |
+                           (Reg & 0xfc);
+
+        uint64_t value;
+        WritePort32(0xcf8, address);
+        value = ReadPort32(0xcfc);
+
+        uint32_t mask;
+        switch (Width)
+        {
+        case 64:
+        case 32:
+            mask = 0xffffffff;
+            break;
+
+        case 16:
+            mask = 0xffff;
+            break;
+
+        case 8:
+            mask = 0xff;
+            break;
+
+        default:
+            assert(false);
+            return AE_BAD_PARAMETER;
+        }
+
+        *Value |= ((value >> ((Reg & 2) * 8)) & mask) << (i * 32);
+        Reg += 8;
     }
 
     return AE_OK;
@@ -253,11 +389,52 @@ AcpiOsSignal (
 
 
 ACPI_STATUS
+AcpiOsSignalSemaphore (
+    ACPI_SEMAPHORE          Handle,
+    UINT32                  Units)
+{
+    try
+    {
+        auto semaphore = reinterpret_cast<Semaphore *>(Handle);
+        semaphore->Release(Units);
+    }
+    catch (InvalidParameterException)
+    {
+        return AE_BAD_PARAMETER;
+    }
+
+    return AE_OK;
+}
+
+
+void
+AcpiOsSleep (
+    UINT64                  Milliseconds)
+{
+}
+
+
+void
+AcpiOsStall (
+    UINT32                  Microseconds)
+{
+}
+
+
+ACPI_STATUS
 AcpiOsTableOverride (
     ACPI_TABLE_HEADER       *ExistingTable,
     ACPI_TABLE_HEADER       **NewTable)
 {
     *NewTable = nullptr;
+    return AE_OK;
+}
+
+
+ACPI_STATUS
+AcpiOsTerminate (
+    void)
+{
     return AE_OK;
 }
 
@@ -268,6 +445,44 @@ AcpiOsUnmapMemory (
     ACPI_SIZE               Size)
 {
     UnmapIoSpace(LogicalAddress, Size);
+}
+
+
+void
+AcpiOsWaitEventsComplete (
+    void)
+{
+}
+
+
+ACPI_STATUS
+AcpiOsWaitSemaphore (
+    ACPI_SEMAPHORE          Handle,
+    UINT32                  Units,
+    UINT16                  Timeout)
+{
+    try
+    {
+        auto semaphore = reinterpret_cast<Semaphore *>(Handle);
+        if (Timeout == 0)
+        {
+            semaphore->TryWait();
+        }
+        else if (Timeout == ACPI_WAIT_FOREVER)
+        {
+            semaphore->Wait();
+        }
+        else
+        {
+            throw NotImplementedException();
+        }
+    }
+    catch (InvalidParameterException)
+    {
+        return AE_BAD_PARAMETER;
+    }
+
+    return AE_OK;
 }
 
 
@@ -309,6 +524,63 @@ AcpiOsWriteMemory (
     catch (OutOfMemoryException)
     {
         return AE_NO_MEMORY;
+    }
+
+    return AE_OK;
+}
+
+
+ACPI_STATUS
+AcpiOsWritePciConfiguration (
+    ACPI_PCI_ID             *PciId,
+    UINT32                  Reg,
+    UINT64                  Value,
+    UINT32                  Width)
+{
+    if (PciId->Segment)
+    {
+        assert(false);
+    }
+
+    for (int i = 0; i <= Width / 64; ++i)
+    {
+        uint32_t address = 0x80000000 |
+                           (PciId->Bus << 16) |
+                           (PciId->Device << 11) |
+                           (PciId->Function << 8) |
+                           (Reg & 0xfc);
+
+        uint32_t mask;
+        switch (Width)
+        {
+        case 64:
+        case 32:
+            mask = 0xffffffff;
+            break;
+
+        case 16:
+            mask = 0xffff;
+            break;
+
+        case 8:
+            mask = 0xff;
+            break;
+
+        default:
+            assert(false);
+            return AE_BAD_PARAMETER;
+        }
+
+        WritePort32(0xcf8, address);
+        auto value = ReadPort32(0xcfc);
+        WritePort32(0xcf8, address);
+        mask <<= (Reg & 2) * 8;
+        value &= ~mask;
+        value |= static_cast<uint32_t>(Value) & mask;
+        WritePort32(0xcfc, value);
+
+        Reg += 8;
+        Value >>= 32;
     }
 
     return AE_OK;
