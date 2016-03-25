@@ -275,6 +275,10 @@ int InitializationThread(void *context)
         DbgPrintf("Attribute '%s' = 0x%lx", name->c_str(), value);
     }
 
+    uint64_t value;
+    Object::Open("/System/Devices/Acpi/Tables/APIC")->GetAttribute("Device.Revision", &value, sizeof(value));
+    DbgPrintf("APIC table revision %hhu", (uint8_t)value);
+
     InterruptProtection::Raise(Irql::High);
     for (;;)
     {

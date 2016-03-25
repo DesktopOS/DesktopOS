@@ -55,7 +55,7 @@ namespace Muon::Kernel
         Export const std::string &GetName() const;
         Export std::string GetPath() const;
         friend void intrusive_ptr_add_ref(Object *p);
-        friend void intrusive_ptr_release(Object *p);
+        Export friend void intrusive_ptr_release(Object *p);
         Export bool IsDirectory() const;
         Export static ObjectRef Open(const std::string &path);
         template<typename T> static boost::intrusive_ptr<T> Open(const std::string &path)

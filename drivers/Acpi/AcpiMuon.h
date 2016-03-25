@@ -1,0 +1,67 @@
+/**********************************************************
+*   Muon Operating System
+*   Copyright (C) Andrew Harper
+*
+*   Acpi driver
+*   Muon Core Driver
+**********************************************************/
+#include <cstdarg>
+#include <x86intrin.h>
+#include <muon/debug.h>
+#include <muon/io.h>
+#include <muon/kernel.h>
+#include <muon/memory.h>
+#include <muon/object.h>
+#include <muon/sync.h>
+
+extern "C" {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#include "acpi.h"
+#pragma clang diagnostic pop
+}
+
+using namespace Muon;
+using namespace Muon::Kernel;
+
+#define THROW_ON_FAILURE(x) if (x != AE_OK) { DbgPrintf("Acpi failure: %x", x); throw InvalidOperationException(); }
+
+
+namespace Muon::Drivers
+{
+    class Facs : public Object
+    {
+    public:
+        Facs(const ACPI_TABLE_FACS *header);
+        size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
+        std::vector<std::string> GetAttributeList() override;
+
+    private:
+        const ACPI_TABLE_FACS *m_header;
+    };
+
+
+    class Rsdp : public Object
+    {
+    public:
+        Rsdp(const ACPI_TABLE_RSDP *header);
+        size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
+        std::vector<std::string> GetAttributeList() override;
+
+    private:
+        const ACPI_TABLE_RSDP *m_header;
+    };
+
+
+    class Table : public Object
+    {
+    public:
+        Table(const char *name, const ACPI_TABLE_HEADER *header);
+        size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
+        std::vector<std::string> GetAttributeList() override;
+        uint64_t Read(void *buffer, uint64_t length, uint64_t start) override;
+
+    private:
+        const ACPI_TABLE_HEADER *m_header;
+    };
+}

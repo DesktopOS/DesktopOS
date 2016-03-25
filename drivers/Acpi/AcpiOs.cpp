@@ -2,27 +2,10 @@
 *   Muon Operating System
 *   Copyright (C) Andrew Harper
 *
-*   Acpi driver
+*   Acpi OS interface layer
 *   Muon Core Driver
 **********************************************************/
-#include <cstdarg>
-#include <x86intrin.h>
-#include <muon/debug.h>
-#include <muon/io.h>
-#include <muon/kernel.h>
-#include <muon/memory.h>
-#include <muon/object.h>
-#include <muon/sync.h>
-
-extern "C" {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
-#include "acpi.h"
-#pragma clang diagnostic pop
-}
-
-using namespace Muon;
-using namespace Muon::Kernel;
+#include "AcpiMuon.h"
 
 
 ACPI_CPU_FLAGS

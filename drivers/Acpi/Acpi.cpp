@@ -5,24 +5,10 @@
 *   Acpi driver
 *   Muon Core Driver
 **********************************************************/
-#include <muon/debug.h>
-#include <muon/io.h>
-#include <muon/object.h>
-
-extern "C" {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
-#include "acpi.h"
-#pragma clang diagnostic pop
-}
-
-using namespace Muon::Kernel;
-
-
-#define THROW_ON_FAILURE(x) if (x != AE_OK) { DbgPrintf("Acpi failure: %x", x); throw InvalidOperationException(); }
-
+#include "AcpiMuon.h"
 
 namespace Muon::Drivers {
+
 
 #if 0
 void* Acpi::Control(IoRequest& request, unsigned operation, long long value, void* buffer)
@@ -92,12 +78,47 @@ extern "C" Export void InitializeDriver(DriverRef driver)
     DbgPrintf("Initializing ACPI objects");
     THROW_ON_FAILURE(AcpiInitializeObjects(ACPI_FULL_INITIALIZATION));
 
-    THROW_ON_FAILURE(AcpiWalkNamespace(ACPI_TYPE_ANY,
+    /*THROW_ON_FAILURE(AcpiWalkNamespace(ACPI_TYPE_ANY,
                                        ACPI_ROOT_OBJECT,
                                        ACPI_UINT32_MAX,
                                        &DisplayObject,
                                        nullptr,
                                        nullptr,
-                                       nullptr));
+                                       nullptr));*/
+
+    auto acpiDir = Object::Create("/System/Devices/Acpi", Object::CreateFlags::Directory);
+    auto tablesDir = Object::Create("/System/Devices/Acpi/Tables", Object::CreateFlags::Directory);
+
+    bool facs = false;
+    ACPI_TABLE_HEADER *header;
+    uint32_t i = 0;
+    while (AcpiGetTableByIndex(i++, &header) == AE_OK)
+    {
+        if (!strncmp(ACPI_SIG_RSDP, header->Signature, 8))
+        {
+            DbgPrintf("ACPI table: RSDP");
+            new Rsdp(reinterpret_cast<const ACPI_TABLE_RSDP *>(header));
+        }
+        else if (!strncmp(ACPI_SIG_FACS, header->Signature, 4))
+        {
+            DbgPrintf("ACPI table: FACS");
+
+            //
+            // ACPI may contain two FACS tables. Use the first one.
+            //
+            if (!facs)
+            {
+                new Facs(reinterpret_cast<const ACPI_TABLE_FACS *>(header));
+                facs = true;
+            }
+        }
+        else
+        {
+            char name[5] = {};
+            strncpy(name, header->Signature, 4);
+            DbgPrintf("ACPI table: '%s'", name);
+            new Table(name, header);
+        }
+    }
 }
 }
