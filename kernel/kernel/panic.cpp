@@ -9,6 +9,7 @@
 
 namespace Muon::Kernel {
 
+volatile bool PanicInProgress;
 static void PanicWriteCharacter(char c);
 static uint16_t * const framebuffer = reinterpret_cast<uint16_t *>(0xffffffff800b8000);
 
@@ -62,10 +63,7 @@ void PanicWriteCharacter(char c)
 
 void Panic(const char* message, TrapFrame *frame)
 {
-    static bool recursivePanic;
-
     InterruptProtection::Raise(Irql::High);
-
     DbgPrintf("Kernel panic: '%s'", message);
 
     if (frame)
@@ -77,9 +75,10 @@ void Panic(const char* message, TrapFrame *frame)
         DbgPrintf("Stack pointer: %p", frame->Rsp);
     }
 
-    if (!recursivePanic)
+    if (!PanicInProgress)
     {
-        recursivePanic = true;
+        PanicInProgress = true;
+        SendNmi();
 
         unw_cursor_t cursor;
         unw_context_t uc;

@@ -275,6 +275,8 @@ int InitializationThread(void *context)
         DbgPrintf("Attribute '%s' = 0x%lx", name->c_str(), value);
     }
 
+    Panic("Done");
+
     InterruptProtection::Raise(Irql::High);
     for (;;)
     {

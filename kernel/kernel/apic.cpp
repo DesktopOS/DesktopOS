@@ -9,6 +9,15 @@
 
 namespace Muon::Kernel {
 
+enum class IpiShorthand
+{
+    None,
+    Self,
+    All,
+    AllExcludingSelf
+};
+
+
 volatile uint32_t *ApicBase;
 uint32_t OneMs;
 
@@ -33,6 +42,25 @@ void SendIpi(uint8_t vector, uint8_t apicId, IpiDeliveryMode mode)
 
     WriteApicRegister(ApicRegister::IcrHigh, static_cast<uint32_t>(apicId) << 24);
     WriteApicRegister(ApicRegister::IcrLow, (static_cast<uint32_t>(mode) << 8) | 0x4000 | vector);
+}
+
+
+void SendNmi()
+{
+    InterruptProtection::Region ipr(Irql::High);
+
+    //
+    // Wait until the ICR status is clear.
+    //
+    while (ReadApicRegister(ApicRegister::IcrLow) & 0x1000)
+    {
+        _mm_pause();
+    }
+
+    WriteApicRegister(ApicRegister::IcrLow,
+                      (static_cast<uint32_t>(IpiShorthand::AllExcludingSelf) << 18) |
+                      (static_cast<uint32_t>(IpiDeliveryMode::Nmi) << 8) |
+                      0x4000);
 }
 
 

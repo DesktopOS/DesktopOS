@@ -135,7 +135,6 @@ start_function _ZN4Muon6Kernel11Interrupt ## num ## Ev; \
 
 define_exception(00, _ZN4Muon6Kernel18DivideErrorHandlerEPNS0_9TrapFrameE)
 define_exception(01, _ZN4Muon6Kernel12DebugHandlerEPNS0_9TrapFrameE)
-define_exception(02, _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE)
 define_exception(03, _ZN4Muon6Kernel17BreakpointHandlerEPNS0_9TrapFrameE)
 define_exception(04, _ZN4Muon6Kernel15OverflowHandlerEPNS0_9TrapFrameE)
 define_exception(05, _ZN4Muon6Kernel25BoundRangeExceededHandlerEPNS0_9TrapFrameE)
@@ -151,6 +150,22 @@ define_exception(11, _ZN4Muon6Kernel21AlignmentCheckHandlerEPNS0_9TrapFrameE)
 define_exception(12, _ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE)
 define_interrupt(20, _ZN4Muon6Kernel3Dpc7HandlerEPNS0_9TrapFrameE)
 define_interrupt(d0, _ZN4Muon6Kernel12TimerHandlerEPNS0_9TrapFrameE)
+
+
+.extern _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE
+start_function _ZN4Muon6Kernel12NmiInterrupt
+    start_exception
+    mov rax, cr8
+    mov qword ptr [rsp+TrPreviousIrql], rax
+    mov eax, 0xf
+    mov cr8, rax
+    call handler
+    mov rax, qword ptr [rsp+TrPreviousIrql]
+    mov cr8, rax
+    lea rax, _ZN4Muon6Kernel8ApicBaseE
+    mov rdx, qword ptr [rax]
+    mov dword ptr [rdx+0xb0], 0
+    end_exception
 
 
 start_function _ZN4Muon6Kernel17KernelThreadStartEv

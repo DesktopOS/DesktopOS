@@ -78,6 +78,14 @@ void MachineCheckHandler(TrapFrame *frame)
 
 void NmiHandler(TrapFrame *frame)
 {
+    if (PanicInProgress)
+    {
+        for (;;)
+        {
+            asm("hlt");
+        }
+    }
+
     Panic("Non-maskable interrupt", frame);
 }
 

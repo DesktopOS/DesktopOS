@@ -216,7 +216,7 @@ void InitializeExceptionHandling()
 {
     new(&Idt[0]) IdtEntry(IdtEntry::Type::Trap, Exception00);
     new(&Idt[1]) IdtEntry(IdtEntry::Type::Trap, Exception01);
-    new(&Idt[2]) IdtEntry(IdtEntry::Type::Interrupt, Exception02, 1);
+    new(&Idt[2]) IdtEntry(IdtEntry::Type::Interrupt, NmiInterrupt, 1);
     new(&Idt[3]) IdtEntry(IdtEntry::Type::Trap, Exception03);
     new(&Idt[4]) IdtEntry(IdtEntry::Type::Trap, Exception04);
     new(&Idt[5]) IdtEntry(IdtEntry::Type::Trap, Exception05);
@@ -334,7 +334,6 @@ void InitializeProcessors()
         case ACPI_MADT_TYPE_LOCAL_APIC:
             {
                 auto lapic = reinterpret_cast<const ACPI_MADT_LOCAL_APIC *>(&madt[i]);
-                DbgPrintf("Processor %hhu with LAPIC ID %hhu", lapic->ProcessorId, lapic->Id);
 
                 if (!bspProcessed)
                 {

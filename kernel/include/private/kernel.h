@@ -113,7 +113,6 @@ namespace Muon::Kernel
 
     void Exception00();
     void Exception01();
-    void Exception02();
     void Exception03();
     void Exception04();
     void Exception05();
@@ -131,11 +130,16 @@ namespace Muon::Kernel
     void Interruptd0();
     void InvalidTssException();
     void MachineCheckException();
+    void NmiInterrupt();
     uint32_t ReadApicRegister(ApicRegister reg);
     uint64_t ReadMsr(uint32_t reg);
     void SchedulerInterrupt();
     void SegmentNotPresent();
-    void SendIpi(uint8_t vector, uint8_t apicId = CurrentPcb()->ApicId, IpiDeliveryMode mode = IpiDeliveryMode::Fixed);
+    void SendIpi(uint8_t vector,
+                 uint8_t apicId = CurrentPcb()->ApicId,
+                 IpiDeliveryMode mode = IpiDeliveryMode::Fixed);
+
+    void SendNmi();
     void SetApicTimer(unsigned timeMs);
     void SimdFloatingPointException();
     void SpuriousInterrupt();
@@ -148,6 +152,7 @@ namespace Muon::Kernel
 
     extern volatile uint32_t *ApicBase;
     constexpr uint8_t DpcVector = 0x20;
+    extern volatile bool PanicInProgress;
     constexpr uint8_t SchedulerVector = 0x21;
     extern uint32_t GdtBsp[12] Aligned(16);
     extern IdtEntry Idt[256] Aligned(8);
