@@ -39,6 +39,6 @@ void Dpc::Queue()
 {
     Lock::Region lock(CurrentPcb()->DpcLock);
     CurrentPcb()->DpcQueue.push_front(*this);
-    WriteIcr(IcrMode::Self, 0x20);
+    SendIpi(DpcVector);
 }
 }

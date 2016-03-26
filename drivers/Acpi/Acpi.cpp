@@ -67,7 +67,7 @@ extern "C" Export void InitializeDriver(DriverRef driver)
     THROW_ON_FAILURE(AcpiInitializeSubsystem());
 
     DbgPrintf("Initializing ACPI tables");
-    THROW_ON_FAILURE(AcpiInitializeTables(nullptr, 16, true));
+    THROW_ON_FAILURE(AcpiInitializeTables(nullptr, 0, true));
 
     DbgPrintf("Loading ACPI tables");
     THROW_ON_FAILURE(AcpiLoadTables());

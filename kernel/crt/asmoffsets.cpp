@@ -5,6 +5,7 @@
 *   Offset header generation
 *   Muon Kernel Core Component
 **********************************************************/
+#include <internal/boot.h>
 #include <internal/kernel.h>
 #include <muon/kernel.h>
 
@@ -23,6 +24,16 @@
 
 void Muon::Kernel::asmoffsets()
 {
+    //
+    // ApStartupData
+    //
+#define ENTRY(entry) OFFSET(Sap ## entry, Muon::Kernel::Boot::ApStartupData, entry)
+    ENTRY(Gdt);
+    ENTRY(Gdtr);
+    ENTRY(InitializeProcessor);
+    ENTRY(PageDirectory);
+#undef ENTRY
+
     //
     // NvContext
     //

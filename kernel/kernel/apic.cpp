@@ -19,19 +19,7 @@ uint32_t ReadApicRegister(ApicRegister reg)
 }
 
 
-void SetApicTimer(unsigned timeMs)
-{
-    WriteApicRegister(ApicRegister::InitialCount, timeMs * OneMs);
-}
-
-
-void WriteApicRegister(ApicRegister reg, uint32_t value)
-{
-    *AddPtr(ApicBase, static_cast<unsigned>(reg)) = value;
-}
-
-
-void WriteIcr(IcrMode mode, uint8_t vector)
+void SendIpi(uint8_t vector, uint8_t apicId, IpiDeliveryMode mode)
 {
     InterruptProtection::Region ipr(Irql::High);
 
@@ -43,6 +31,19 @@ void WriteIcr(IcrMode mode, uint8_t vector)
         _mm_pause();
     }
 
-    WriteApicRegister(ApicRegister::IcrLow, (static_cast<uint32_t>(mode) << 18) | 0x4000 | vector);
+    WriteApicRegister(ApicRegister::IcrHigh, static_cast<uint32_t>(apicId) << 24);
+    WriteApicRegister(ApicRegister::IcrLow, (static_cast<uint32_t>(mode) << 8) | 0x4000 | vector);
+}
+
+
+void SetApicTimer(unsigned timeMs)
+{
+    WriteApicRegister(ApicRegister::InitialCount, timeMs * OneMs);
+}
+
+
+void WriteApicRegister(ApicRegister reg, uint32_t value)
+{
+    *AddPtr(ApicBase, static_cast<unsigned>(reg)) = value;
 }
 }

@@ -11,6 +11,8 @@ namespace Muon::Kernel::Boot {
 
 Pte Identity3[512] Aligned(PageSize);
 Pte Initial4[512] Aligned(PageSize);
+void *StartApCode = reinterpret_cast<void *>(0x8000);
+ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 
 
 void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange)
@@ -86,7 +88,7 @@ static void AllocateTopLevelPageTable()
     Pte level4(Pte::Type::Physical);
     level4.Global(true);
     level4.Permissions(MemoryPermissions::ReadWriteExecute);
-    level4.PhysicalAddress(AllocatePage(true));
+    level4.PhysicalAddress(VirtualAddressToPhysical(KernelPageDirectory));
 
     //
     // Add self-map and hyperspace entries to the new page table.
@@ -113,6 +115,12 @@ void InitializeMemory()
     //
     MarkPageRangeInUse(0, PageSize);
 
+    //
+    // Reserve two pages below 1 MB to use for AP startup. These addresses must match those used in
+    // startup.S.
+    //
+    MarkPageRangeInUse(reinterpret_cast<physaddr_t>(StartApCode), 2 * PageSize);
+
     for (auto entry = pageDatabase; entry != pageDatabaseEnd; ++entry)
     {
         if (entry->Type() == PageDatabaseEntry::Type::Free)
@@ -122,7 +130,6 @@ void InitializeMemory()
     }
 
     DbgPrintf("Free memory: %zu MB", freePageList.size() * PageSize / 0x100000);
-
     AllocateTopLevelPageTable();
 
     //
@@ -181,6 +188,14 @@ void InitializeMemory()
     // Start using the newly-constructed page tables.
     //
     SwitchPageTables(Initial4[256].PhysicalAddress());
+
+    //
+    // Identity map the AP startup pages.
+    //
+    MapPageRange(StartApCode,
+                 reinterpret_cast<physaddr_t>(StartApCode),
+                 2 * PageSize,
+                 MemoryPermissions::ReadWrite);
 }
 
 

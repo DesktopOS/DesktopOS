@@ -154,6 +154,7 @@ namespace Muon::Kernel
 
 
     extern PageList freePageList;
+    extern Pte KernelPageDirectory[512];
     extern PageDatabaseEntry *pageDatabase;
     extern PageDatabaseEntry *pageDatabaseEnd;
 }

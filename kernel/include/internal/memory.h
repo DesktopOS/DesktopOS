@@ -18,7 +18,6 @@ namespace Muon::Kernel
     void CommitPages(void *start, size_t size, MemoryPermissions permissions);
     void DecommitPages(void *address, size_t size);
     void FreeReservation(void *address, size_t size);
-    void *GetBaseKernelAddress();
     void ProtectPages(void *start, size_t size, MemoryPermissions permissions);
     void *ReserveMapping(size_t size);
 }

@@ -29,7 +29,7 @@ $(store_drivers)/Acpi: ../kernel-lib/crtiS.o ../kernel-lib/crtbeginS.o $(acpi_ob
 	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Acpi.dbg $@
 
 %.o: %.cpp $(depends)
-	@$(CPP) $(kernel_include) -IAcpi/include -fPIC -c $< -o $@
+	@$(CPP) $(kernel_include) -I../common-include/acpi -fPIC -c $< -o $@
 
 %.o: %.c $(depends)
-	@$(CC) $(kernel_include) -IAcpi/include -fPIC -c $< -o $@
+	@$(CC) $(kernel_include) -I../common-include/acpi -fPIC -c $< -o $@

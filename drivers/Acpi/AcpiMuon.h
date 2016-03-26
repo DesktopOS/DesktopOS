@@ -59,6 +59,7 @@ namespace Muon::Drivers
         Table(const char *name, const ACPI_TABLE_HEADER *header);
         size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
         std::vector<std::string> GetAttributeList() override;
+        uint64_t GetSize() const override;
         uint64_t Read(void *buffer, uint64_t length, uint64_t start) override;
 
     private:

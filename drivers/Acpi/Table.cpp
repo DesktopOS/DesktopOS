@@ -118,20 +118,22 @@ std::vector<std::string> Table::GetAttributeList()
 }
 
 
+uint64_t Table::GetSize() const
+{
+    return m_header->Length;
+}
+
+
 uint64_t Table::Read(void *value, uint64_t length, uint64_t start)
 {
-    auto size = m_header->Length - sizeof(*m_header);
+    auto size = m_header->Length;
     if (start >= size)
     {
         return 0;
     }
 
-    if ((start + length) >= size)
-    {
-        length = size - start;
-    }
-
-    memcpy(value, AddPtr(m_header + 1, start), length);
+    length = std::min(size - start, length);
+    memcpy(value, AddPtr(m_header, start), length);
     return length;
 }
 }

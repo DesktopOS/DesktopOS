@@ -171,6 +171,12 @@ std::string Object::GetPath() const
 }
 
 
+uint64_t Object::GetSize() const
+{
+    return 0;
+}
+
+
 ObjectRef Object::InternalOpen(const std::string &path)
 {
     if (path.empty())

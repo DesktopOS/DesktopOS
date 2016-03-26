@@ -135,10 +135,7 @@ uint64_t Console::Read(void *value, uint64_t length, uint64_t start)
         return 0;
     }
 
-    if ((start + length) >= 2000)
-    {
-        length = 2000 - start;
-    }
+    length = std::min(2000 - start, length);
 
     for (auto i = start; i < length; ++i)
     {

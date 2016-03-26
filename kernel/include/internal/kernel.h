@@ -10,6 +10,7 @@
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
 #include <muon/kernel.h>
+#include <muon/memory.h>
 #include <muon/process.h>
 #include <muon/types.h>
 
@@ -39,12 +40,15 @@ namespace Muon::Kernel
         ProcessorControlBlock(unsigned number);
 
         ProcessorControlBlock *Self;
+        uint8_t ApicId;
         Process *CurrentProcess;
         Thread *CurrentThread;
         Spinlock DpcLock;
         boost::intrusive::slist<Dpc> DpcQueue;
         ThreadRef IdleThread;
         unsigned Number;
+        physaddr_t PageDirectory;
+        void *Tss;
     };
 
 
@@ -52,7 +56,4 @@ namespace Muon::Kernel
     int IdleThread(void *context);
     void InvokeScheduler();
     void KernelThreadStart();
-
-
-    extern uintptr_t InitialStack[0x400];
 }

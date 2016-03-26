@@ -7,6 +7,10 @@
 **********************************************************/
 #include <private/kernel.h>
 
+extern void *StartAp16;
+extern void *StartApEnd;
+
+
 namespace Muon::Kernel::Boot {
 
 struct CpuidRegisters
@@ -16,13 +20,6 @@ struct CpuidRegisters
     uint32_t ecx;
     uint32_t edx;
 };
-
-
-struct GdtRegister
-{
-    uint16_t Limit;
-    uint64_t Base;
-} Packed(2);
 
 
 GdtRegister GdtRegister =
@@ -46,7 +43,6 @@ IdtRegister IdtRegister =
 
 
 uintptr_t InitialStack[0x600] Aligned(PageSize);
-static ProcessorControlBlock *nextPcb;
 static unsigned numProcessors;
 
 
@@ -120,8 +116,8 @@ static void InitializeProcessor()
     //
     constexpr uint32_t IA32_GS_BASE = 0xc0000101;
     constexpr uint32_t IA32_KERNEL_GS_BASE = 0xc0000102;
-    WriteMsr(IA32_GS_BASE, reinterpret_cast<uint64_t>(nextPcb));
-    WriteMsr(IA32_KERNEL_GS_BASE, reinterpret_cast<uint64_t>(nextPcb));
+    WriteMsr(IA32_GS_BASE, reinterpret_cast<uint64_t>(StartApData->Pcb));
+    WriteMsr(IA32_KERNEL_GS_BASE, reinterpret_cast<uint64_t>(StartApData->Pcb));
 
     //
     // Enable the APIC.
@@ -143,6 +139,10 @@ static void InitializeProcessor()
     {
         CalibrateTimer();
     }
+    else
+    {
+        Panic("From AP!");
+    }
 
     //
     // Enable interrupts.
@@ -151,25 +151,40 @@ static void InitializeProcessor()
 }
 
 
-void InitializeBootProcessor()
+static void StartProcessor(uint8_t apicId)
 {
-    CpuidRegisters cpuid;
-    Cpuid(0, &cpuid);
+    SendIpi(0, apicId, IpiDeliveryMode::Init);
 
     //
     // Allocate a PCB for the processor.
     //
-    nextPcb = new ProcessorControlBlock(numProcessors++);
+    StartApData->Pcb = new ProcessorControlBlock(numProcessors++);
+    StartApData->Pcb->ApicId = apicId;
+    StartApData->Pcb->PageDirectory = StartApData->PageDirectory;
 
     //
-    // Map the APIC base address (same for each processor).
+    // Allocate the TSS and panic stack.
     //
-    ApicBase = reinterpret_cast<volatile uint32_t *>(MapIoSpace(0xfee00000,
-                                                                PageSize,
-                                                                MemoryPermissions::ReadWrite,
-                                                                MemoryCache::StrongUncacheable));
+    auto tss = new Tss();
+    tss->Ist1 = AddPtr(AllocatePool(3 * PageSize, MemoryPermissions::ReadWrite), 0x2ff0);
+    StartApData->Pcb->Tss = tss;
 
-    InitializeProcessor();
+    //
+    // Create a GDT based on the BSP GDT, and set up the TSS descriptor.
+    //
+    StartApData->Gdt = reinterpret_cast<uint32_t *>(memalign(16, sizeof(GdtBsp)));
+    memcpy(StartApData->Gdt, GdtBsp, sizeof(GdtBsp));
+    auto tssAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(tss));
+    StartApData->Gdt[8] = (tssAddr << 16) | 0x67;
+    StartApData->Gdt[9] = ((tssAddr >> 16) & 0xff) | 0x8900 | (tssAddr & 0xff000000);
+    StartApData->Gdt[10] = static_cast<uint32_t>(reinterpret_cast<uint64_t>(tss) >> 32);
+    StartApData->Gdt[11] = 0;
+
+    //
+    // TODO: Sleep 10 ms.
+    //
+
+    SendIpi(reinterpret_cast<uintptr_t>(StartApCode) / PageSize, apicId, IpiDeliveryMode::StartUp);
 }
 
 
@@ -194,12 +209,131 @@ void InitializeExceptionHandling()
     new(&Idt[0x12]) IdtEntry(IdtEntry::Type::Interrupt, Exception12, 1);
     new(&Idt[0x13]) IdtEntry(IdtEntry::Type::Trap, SimdFloatingPointException);
     new(&Idt[0x14]) IdtEntry(IdtEntry::Type::Trap, VirtualizationException);
-    new(&Idt[0x20]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt20);
-    new(&Idt[0x21]) IdtEntry(IdtEntry::Type::Interrupt, SchedulerInterrupt);
+    new(&Idt[DpcVector]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt20);
+    new(&Idt[SchedulerVector]) IdtEntry(IdtEntry::Type::Interrupt, SchedulerInterrupt);
     new(&Idt[0xd0]) IdtEntry(IdtEntry::Type::Interrupt, Interruptd0);
     new(&Idt[0xff]) IdtEntry(IdtEntry::Type::Interrupt, SpuriousInterrupt);
     asm volatile("lidtq %0" :: "m"(IdtRegister));
 
     std::set_terminate(&TerminateHandler);
+}
+
+
+void InitializeKernel()
+{
+    CpuidRegisters cpuid;
+    Cpuid(0, &cpuid);
+
+    //
+    // Map the APIC base address (same for each processor).
+    //
+    ApicBase = reinterpret_cast<volatile uint32_t *>(MapIoSpace(0xfee00000,
+                                                                PageSize,
+                                                                MemoryPermissions::ReadWrite,
+                                                                MemoryCache::StrongUncacheable));
+
+    //
+    // Copy the AP startup code into the low page.
+    //
+    auto apCodeSize = reinterpret_cast<uintptr_t>(&StartApEnd) -
+                      reinterpret_cast<uintptr_t>(&StartAp16);
+
+    assert(apCodeSize <= PageSize);
+    memcpy(StartApCode, &StartAp16, apCodeSize);
+
+    //
+    // Apply proper protections to the AP startup code page.
+    //
+    ProtectPages(StartApCode, PageSize, MemoryPermissions::ReadExecute);
+
+    //
+    // Allocate a PCB for the processor and set up initial information.
+    //
+    StartApData->Pcb = new ProcessorControlBlock(numProcessors++);
+    StartApData->Pcb->ApicId = ReadApicRegister(ApicRegister::LocalApicId) >> 24;
+    StartApData->Pcb->Tss = &TssBsp;
+    asm volatile("mov %%cr3, %0" : "=r"(StartApData->Pcb->PageDirectory));
+
+    //
+    // Copy the page directory (which must be below 4 GB) to the AP startup data.
+    //
+    assert(StartApData->Pcb->PageDirectory < UINT_MAX);
+    StartApData->PageDirectory = static_cast<uint32_t>(StartApData->Pcb->PageDirectory);
+
+    //
+    // Set up a temporary GDT that can be accessed from real and protected mode.
+    //
+    memcpy(StartApData->TempGdt, GdtBsp, sizeof(GdtBsp));
+    StartApData->Gdtr.Limit = sizeof(StartApData->TempGdt) - 1;
+    StartApData->Gdtr.Base = offsetof(ApStartupData, TempGdt) + 0x9000;
+
+    //
+    // Initialize other startup data.
+    //
+    StartApData->InitializeProcessor = InitializeProcessor;
+
+    //
+    // Perform non-BSP-specific processor initialization.
+    //
+    InitializeProcessor();
+}
+
+
+void InitializeProcessors()
+{
+    ObjectRef madtObject;
+
+    try
+    {
+        madtObject = Object::Open("/System/Devices/Acpi/Tables/APIC");
+    }
+    catch (NotFoundException)
+    {
+        //
+        // This system does not have an MADT.
+        //
+        return;
+    }
+
+    //
+    // Initialize processor startup data.
+    //
+
+    std::vector<uint8_t> madt(madtObject->GetSize());
+    madtObject->Read(&madt[0], madt.size());
+
+    bool bspProcessed = false;
+    for (size_t i = sizeof(ACPI_TABLE_MADT); i < madt.size();)
+    {
+        auto subheader = reinterpret_cast<const ACPI_SUBTABLE_HEADER *>(&madt[i]);
+        switch (subheader->Type)
+        {
+        case ACPI_MADT_TYPE_LOCAL_APIC:
+            {
+                auto lapic = reinterpret_cast<const ACPI_MADT_LOCAL_APIC *>(&madt[i]);
+                DbgPrintf("Processor %hhu with LAPIC ID %hhu", lapic->ProcessorId, lapic->Id);
+
+                if (!bspProcessed)
+                {
+                    bspProcessed = true;
+                    break;
+                }
+
+                if (!(lapic->LapicFlags & ACPI_MADT_ENABLED))
+                {
+                    DbgPrintf("Processor %hhu is disabled", lapic->ProcessorId);
+                    break;
+                }
+
+                StartProcessor(lapic->Id);
+                break;
+            }
+
+        default:
+            DbgPrintf("Unknown MADT entry %hhu", subheader->Type);
+        }
+
+        i += subheader->Length;
+    }
 }
 }

@@ -14,6 +14,7 @@
 #include <emmintrin.h>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
+#include <internal/boot.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <muon/debug.h>
@@ -22,6 +23,12 @@
 #include <muon/types.h>
 #define UNW_LOCAL_ONLY
 #include <libunwind.h>
+extern "C" {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#include "acpi/acpi.h"
+#pragma clang diagnostic pop
+}
 
 
 namespace Muon::Kernel
@@ -32,6 +39,7 @@ namespace Muon::Kernel
 
     enum class ApicRegister
     {
+        LocalApicId = 0x20,
         SpuriousInterruptVector = 0xf0,
         IcrLow = 0x300,
         IcrHigh = 0x310,
@@ -39,14 +47,6 @@ namespace Muon::Kernel
         InitialCount = 0x380,
         CurrentCount = 0x390,
         DivideConfiguration = 0x3e0
-    };
-
-
-    enum class IcrMode
-    {
-        Self = 1,
-        All = 2,
-        AllExcludingSelf = 3
     };
 
 
@@ -79,6 +79,38 @@ namespace Muon::Kernel
     } Packed(4);
 #pragma clang diagnostic pop
 
+
+    enum class IpiDeliveryMode
+    {
+        Fixed = 0,
+        LowestPriority = 1,
+        Smi = 2,
+        Nmi = 4,
+        Init = 5,
+        StartUp = 6
+    };
+
+
+    struct Tss
+    {
+        uint32_t Reserved;
+        void *Rsp0;
+        uint64_t Rsp1;
+        uint64_t Rsp2;
+        uint64_t Reserved2;
+        void *Ist1;
+        void *Ist2;
+        void *Ist3;
+        void *Ist4;
+        void *Ist5;
+        void *Ist6;
+        void *Ist7;
+        uint64_t Reserved3;
+        uint16_t Reserved4;
+        uint16_t IoMapAddress;
+    } Packed(4);
+
+
     void Exception00();
     void Exception01();
     void Exception02();
@@ -103,19 +135,22 @@ namespace Muon::Kernel
     uint64_t ReadMsr(uint32_t reg);
     void SchedulerInterrupt();
     void SegmentNotPresent();
+    void SendIpi(uint8_t vector, uint8_t apicId = CurrentPcb()->ApicId, IpiDeliveryMode mode = IpiDeliveryMode::Fixed);
     void SetApicTimer(unsigned timeMs);
     void SimdFloatingPointException();
     void SpuriousInterrupt();
     void TerminateHandler();
     void VirtualizationException();
     void WriteApicRegister(ApicRegister reg, uint32_t value);
-    void WriteIcr(IcrMode mode, uint8_t vector);
     void WriteMsr(uint32_t reg, uint64_t value);
     void X87FpuFloatingPointError();
 
 
     extern volatile uint32_t *ApicBase;
-    extern uint32_t GdtBsp[8] Aligned(16);
+    constexpr uint8_t DpcVector = 0x20;
+    constexpr uint8_t SchedulerVector = 0x21;
+    extern uint32_t GdtBsp[12] Aligned(16);
     extern IdtEntry Idt[256] Aligned(8);
     extern uint32_t OneMs;
+    extern Tss TssBsp;
 }

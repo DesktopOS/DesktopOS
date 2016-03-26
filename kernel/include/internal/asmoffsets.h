@@ -1,10 +1,14 @@
+#define SapGdt 48
+#define SapGdtr 80
+#define SapInitializeProcessor 56
+#define SapPageDirectory 64
 #define NvRbx 0
 #define NvRbp 8
 #define NvR12 16
 #define NvR13 24
 #define NvR14 32
 #define NvR15 40
-#define PcbCurrentThread 16
+#define PcbCurrentThread 24
 #define ThContext 112
 #define ThFunction 120
 #define ThKernelStackPointer 144

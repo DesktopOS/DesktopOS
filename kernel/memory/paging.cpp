@@ -12,6 +12,7 @@ namespace Muon::Kernel {
 Pte Hyperspace1[512] Aligned(PageSize);
 Pte Hyperspace2[512] Aligned(PageSize);
 Pte Hyperspace3[512] Aligned(PageSize);
+Pte KernelPageDirectory[512] Aligned(PageSize);
 static constexpr size_t TlbFlushThreshold = 33;
 
 

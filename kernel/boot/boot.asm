@@ -45,7 +45,7 @@ start32:
 
     ;; N.B. ebx contains the physcal address of the multiboot information structure
 
-    ;; Clear BSS (includes page tables and GDT)
+    ;; Clear BSS (includes page tables)
     mov edi, (__bss_start - OFFSET) ; load physical address of .bss
     mov ecx, (_end - OFFSET)        ; load physical address of end of .bss
     sub ecx, edi                    ; size of .bss
@@ -58,14 +58,14 @@ start32:
     mov edx, (_ZN4Muon6Kernel6GdtBspE - OFFSET) ; load physical address of GDT
     mov ecx, (_ZN4Muon6Kernel6TssBspE - OFFSET) ; load physical address of TSS
     shl ecx, 16                                 ; low word is stored in upper half of dword
-    or dword [edx+0x10], ecx                    ; TSS descriptor
+    or dword [edx+0x20], ecx                    ; TSS descriptor
     mov ecx, (_ZN4Muon6Kernel6TssBspE - OFFSET) ; load physical address of TSS
     shr ecx, 16
     and ecx, 0xff
-    or dword [edx+0x14], ecx
+    or dword [edx+0x24], ecx
     mov ecx, (_ZN4Muon6Kernel6TssBspE - OFFSET) ; load physical address of TSS
     and ecx, 0xff000000
-    or dword [edx+0x14], ecx
+    or dword [edx+0x24], ecx
 
     ;; Load the GDT
     mov eax, (_ZN4Muon6Kernel4Boot11GdtRegisterE - OFFSET)  ; load physical address of GDTR

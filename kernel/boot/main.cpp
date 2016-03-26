@@ -63,7 +63,6 @@ static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEA
 
 static_assert(countof(multibootHeader.Information.TagTypes) % 2 == 0, "Even number of tag types required (null is acceptable)");
 
-
 static void ParseMultibootMmap(const multiboot_tag_mmap *mmap);
 
 
@@ -251,12 +250,13 @@ int InitializationThread(void *context)
     // Open the console device.
     //
     InitializeConsole();
-
-    //
-    // Print a message and halt the system.
-    //
     printf("Muon Operating System\n");
     printf("Copyright (C) Andrew Harper\n\n");
+
+    //
+    // Start additional processors.
+    //
+    InitializeProcessors();
 
     auto color = Color::Green;
     Console->SetAttribute("Device.BackgroundColor", &color, sizeof(color));
@@ -274,10 +274,6 @@ int InitializationThread(void *context)
         Console->GetAttribute(*name, &value, sizeof(value));
         DbgPrintf("Attribute '%s' = 0x%lx", name->c_str(), value);
     }
-
-    uint64_t value;
-    Object::Open("/System/Devices/Acpi/Tables/APIC")->GetAttribute("Device.Revision", &value, sizeof(value));
-    DbgPrintf("APIC table revision %hhu", (uint8_t)value);
 
     InterruptProtection::Raise(Irql::High);
     for (;;)
@@ -304,7 +300,7 @@ void Startup(multiboot_uint32_t magic, const multiboot_tag *multiboot)
     MarkKernelPages();
     MarkDriverPages();
     InitializeMemory();
-    InitializeBootProcessor();
+    InitializeKernel();
     InitializeObjectManager();
 
     //
