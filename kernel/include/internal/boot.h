@@ -31,9 +31,10 @@ namespace Muon::Kernel::Boot
         uint32_t TempGdt[12];
         uint32_t *Gdt;
         void (*InitializeProcessor)();
-        uint32_t PageDirectory;
         ProcessorControlBlock *Pcb;
+        uint32_t PageDirectory;
         GdtRegister Gdtr;
+        volatile bool InitFinished;
     };
 
     int InitializationThread(void *context);

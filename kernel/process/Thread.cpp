@@ -226,7 +226,7 @@ void Thread::SelectThread()
         }
     }
 
-    if (current == selected)
+    if (current && (current == selected))
     {
         return;
     }

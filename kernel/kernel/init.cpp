@@ -111,6 +111,13 @@ static void InitializeProcessor()
     //
     WriteMsr(0xc0000277, 0x0007040100070406);
 
+    if (StartApData->Pcb->Number != 0)
+    {
+        asm volatile("lidtq %0" :: "m"(IdtRegister));
+    }
+
+    DbgPrintf("Processor %u (apic id %hhu) initialized", StartApData->Pcb->Number, StartApData->Pcb->ApicId);
+
     //
     // Set up the GS segment to point to the PCB.
     //
@@ -139,15 +146,23 @@ static void InitializeProcessor()
     {
         CalibrateTimer();
     }
-    else
-    {
-        Panic("From AP!");
-    }
 
     //
     // Enable interrupts.
     //
     asm volatile("sti");
+
+    //
+    // Create the idle thread (if this is an AP) and invoke the scheduler.
+    //
+    if (CurrentPcb()->Number != 0)
+    {
+        CurrentPcb()->IdleThread = Thread::Create(IdleThread,
+                                                  const_cast<bool *>(&StartApData->InitFinished));
+
+        CurrentPcb()->IdleThread->SetPriority(Thread::Priority::Idle);
+        InvokeScheduler();
+    }
 }
 
 
@@ -155,11 +170,14 @@ static void StartProcessor(uint8_t apicId)
 {
     SendIpi(0, apicId, IpiDeliveryMode::Init);
 
+    StartApData->InitFinished = false;
+
     //
     // Allocate a PCB for the processor.
     //
     StartApData->Pcb = new ProcessorControlBlock(numProcessors++);
     StartApData->Pcb->ApicId = apicId;
+    StartApData->Pcb->CurrentProcess = CurrentPcb()->CurrentProcess;
     StartApData->Pcb->PageDirectory = StartApData->PageDirectory;
 
     //
@@ -172,6 +190,7 @@ static void StartProcessor(uint8_t apicId)
     //
     // Create a GDT based on the BSP GDT, and set up the TSS descriptor.
     //
+    StartApData->Gdtr.Base = offsetof(ApStartupData, TempGdt) + 0x9000;
     StartApData->Gdt = reinterpret_cast<uint32_t *>(memalign(16, sizeof(GdtBsp)));
     memcpy(StartApData->Gdt, GdtBsp, sizeof(GdtBsp));
     auto tssAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(tss));
@@ -185,6 +204,11 @@ static void StartProcessor(uint8_t apicId)
     //
 
     SendIpi(reinterpret_cast<uintptr_t>(StartApCode) / PageSize, apicId, IpiDeliveryMode::StartUp);
+
+    while (!StartApData->InitFinished)
+    {
+        _mm_pause();
+    }
 }
 
 
@@ -265,7 +289,6 @@ void InitializeKernel()
     //
     memcpy(StartApData->TempGdt, GdtBsp, sizeof(GdtBsp));
     StartApData->Gdtr.Limit = sizeof(StartApData->TempGdt) - 1;
-    StartApData->Gdtr.Base = offsetof(ApStartupData, TempGdt) + 0x9000;
 
     //
     // Initialize other startup data.

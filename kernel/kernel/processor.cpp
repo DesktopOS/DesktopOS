@@ -19,6 +19,12 @@ ProcessorControlBlock *CurrentPcb()
 
 int IdleThread(void *context)
 {
+    //
+    // Release the AP startup lock once this thread is running and the boot stack is no longer
+    // needed by this processor.
+    //
+    *reinterpret_cast<bool *>(context) = true;
+
     for (;;)
     {
         asm volatile("hlt");

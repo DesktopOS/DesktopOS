@@ -1,7 +1,7 @@
 #define SapGdt 48
-#define SapGdtr 80
+#define SapGdtr 76
 #define SapInitializeProcessor 56
-#define SapPageDirectory 64
+#define SapPageDirectory 72
 #define NvRbx 0
 #define NvRbp 8
 #define NvR12 16

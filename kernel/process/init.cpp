@@ -25,7 +25,9 @@ void InitializeProcessManager()
     //
     Process::Create("");
 
-    CurrentPcb()->IdleThread = Thread::Create(IdleThread);
+    CurrentPcb()->IdleThread = Thread::Create(IdleThread,
+                                              const_cast<bool *>(&StartApData->InitFinished));
+
     CurrentPcb()->IdleThread->SetPriority(Thread::Priority::Idle);
     auto initThread = Thread::Create(InitializationThread);
 
