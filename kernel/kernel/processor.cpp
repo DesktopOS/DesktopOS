@@ -65,7 +65,7 @@ void WriteMsr(uint32_t reg, uint64_t value)
 
 
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
-    : Self(this), ApicId(0), CurrentProcess(nullptr), CurrentThread(nullptr), DpcLock(Irql::High),
+    : Self(this), CurrentProcess(nullptr), CurrentThread(nullptr), DpcLock(Irql::High),
     Number(number)
 {
 }

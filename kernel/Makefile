@@ -4,8 +4,7 @@ cpp_source := $(shell find . -name "*.cpp" -not -path "./crt/*")
 s_source := $(shell find . -name "*.s")
 S_source := $(shell find . -name "*.S")
 all_source := $(asm_source) $(c_source) $(cpp_source) $(s_source) $(S_source)
-ext_headers := $(shell find ../common-include/muon -name "*") $(shell find ../kernel-include -name "*")
-headers := $(ext_headers) $(shell find include -name "*")
+headers := $(shell find ../common-include/muon -name "*") $(shell find ../kernel-include -name "*") $(shell find include -name "*" -not -name asmoffsets.h)
 objects := $(patsubst %.cpp,%.o,$(all_source))
 objects := $(patsubst %.c,%.o,$(objects))
 objects := $(patsubst %.asm,%.o,$(objects))
@@ -17,7 +16,7 @@ depends := $(headers) Makefile ../Makefile link.ld
 
 .PHONY: build clean
 
-build: include/internal/asmoffsets.h ../kernel-lib/crtiS.o ../kernel-lib/crtbeginS.o ../kernel-lib/crtendS.o ../kernel-lib/libKernel.so $(store_system)/Kernel
+build: ../kernel-lib/crtiS.o ../kernel-lib/crtbeginS.o ../kernel-lib/crtendS.o ../kernel-lib/libKernel.so $(store_system)/Kernel
 
 $(store_system)/Kernel: $(all_objects)
 	@$(LD) -L../kernel-lib -lKernel --hash-style=gnu -E -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
@@ -30,13 +29,13 @@ $(store_system)/Kernel: $(all_objects)
 %.o: %.s $(depends)
 	@$(As) $< -o $@
 
-%.o: %.S $(depends)
+%.o: %.S include/internal/asmoffsets.h $(depends)
 	@$(AS) -Iunwind -Iinclude $< -o $@
 
 %.o: %.asm $(depends)
 	@$(ASM) $< -o $@
 
-include/internal/asmoffsets.h: crt/asmoffsets.cpp Makefile $(ext_headers)
+include/internal/asmoffsets.h: crt/asmoffsets.cpp $(depends)
 	@$(CPP) -no-integrated-as -I. -Iinclude $(kernel_include) -S $< -o - | awk '$$1 == "->" { print "#define " $$2 " " substr($$3, 2) }' > $@
 
 ../kernel-lib/libKernel.so: crt/empty.c

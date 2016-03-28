@@ -40,15 +40,15 @@ namespace Muon::Kernel
         ProcessorControlBlock(unsigned number);
 
         ProcessorControlBlock *Self;
-        uint8_t ApicId;
         Process *CurrentProcess;
         Thread *CurrentThread;
         Spinlock DpcLock;
         boost::intrusive::slist<Dpc> DpcQueue;
         ThreadRef IdleThread;
-        unsigned Number;
         physaddr_t PageDirectory;
         void *Tss;
+        unsigned Number;
+        uint8_t ApicId;
     };
 
 

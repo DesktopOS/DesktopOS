@@ -8,6 +8,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <list>
 #include <map>
 #include <memory>
 #include <string>
@@ -21,6 +22,7 @@ namespace Muon::Kernel
 {
     class Object;
     class Semaphore;
+    class Thread;
 
     typedef boost::intrusive_ptr<Object> ObjectRef;
     typedef boost::intrusive_ptr<Semaphore> SemaphoreRef;
@@ -124,6 +126,7 @@ namespace Muon::Kernel
         std::string m_name;
         ObjectRef m_parent;
         std::atomic<int> m_refCount;
+        std::list<Thread *> m_waiters;
     };
 
     //

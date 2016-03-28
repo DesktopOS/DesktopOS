@@ -153,13 +153,13 @@ define_interrupt(d0, _ZN4Muon6Kernel12TimerHandlerEPNS0_9TrapFrameE)
 
 
 .extern _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE
-start_function _ZN4Muon6Kernel12NmiInterrupt
+start_function _ZN4Muon6Kernel12NmiInterruptEv
     start_exception
     mov rax, cr8
     mov qword ptr [rsp+TrPreviousIrql], rax
     mov eax, 0xf
     mov cr8, rax
-    call handler
+    call _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE
     mov rax, qword ptr [rsp+TrPreviousIrql]
     mov cr8, rax
     lea rax, _ZN4Muon6Kernel8ApicBaseE

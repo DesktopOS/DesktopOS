@@ -59,7 +59,7 @@ namespace Muon::Kernel
         Priority m_priority;
     };
 
-    class Thread : public Object
+    class ExportType Thread : public Object
     {
     public:
         enum class Priority
@@ -81,28 +81,30 @@ namespace Muon::Kernel
             Waiting
         };
 
-        ~Thread();
-        static ThreadRef Create(ThreadFunction address, void *context = nullptr);
-        int GetAbsolutePriority();
-        unsigned GetId();
-        Priority GetPriority();
-        ProcessRef GetProcess();
-        State GetState();
-        void SetPriority(Priority priority);
-        void Start();
+        Export ~Thread();
+        Export static ThreadRef Create(ThreadFunction address, void *context = nullptr);
+        Export int GetAbsolutePriority();
+        Export unsigned GetId();
+        Export Priority GetPriority();
+        Export ProcessRef GetProcess();
+        Export State GetState();
+        Export void SetPriority(Priority priority);
+        Export void Start();
 
         friend void asmoffsets();
+        friend class Object;
 
     private:
         Thread(unsigned id, ThreadFunction address, void *context);
         void AddToRunQueue();
-        int EndWait(Object *object);
+        void EndWait(Object *object);
         void PrepareKernelStack();
         void RemoveFromRunQueue();
         static void SelectThread();
-        void StartWait(ObjectRef object);
+        void StartWait(Object *object);
         void Terminate();
 
+        std::set<Object *> m_awaiting;
         void *m_context;
         ThreadFunction m_function;
         unsigned m_id;
@@ -115,8 +117,8 @@ namespace Muon::Kernel
         int m_queuedPriority;
         int m_returnCode;
         State m_state;
+        Spinlock m_threadLock;
         void *m_userStackBase;
         void *m_userStackPointer;
-        std::set<Object *> m_waitObjects;
     };
 }

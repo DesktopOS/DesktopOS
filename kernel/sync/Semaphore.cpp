@@ -81,7 +81,7 @@ int Semaphore::Release(int count)
                                           std::memory_order_acquire,
                                           std::memory_order_relaxed))
         {
-            Wake(count);
+            Wake(std::min(-previous, count));
             return previous;
         }
 

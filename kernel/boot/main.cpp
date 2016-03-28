@@ -203,8 +203,6 @@ static void ParseMultibootMmap(const multiboot_tag_mmap *mmap)
 
 int InitializationThread(void *context)
 {
-    InitializeIo();
-
     //
     // After switching to the new page tables, the existing multiboot mapping may no longer be
     // valid.
@@ -302,6 +300,7 @@ void Startup(multiboot_uint32_t magic, const multiboot_tag *multiboot)
     MarkKernelPages();
     MarkDriverPages();
     InitializeMemory();
+    InitializeIo();
     InitializeKernel();
     InitializeObjectManager();
 

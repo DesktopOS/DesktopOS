@@ -21,11 +21,6 @@ Thread::Thread(unsigned id, ThreadFunction address, void *context)
     m_userStackBase(nullptr), m_userStackPointer(nullptr)
 {
     //
-    // The thread object is blocked until execution has completed.
-    //
-    Block();
-
-    //
     // The process reference is released when the thread is destructed.
     //
     m_process->Reference();
@@ -67,7 +62,7 @@ void Thread::AddToRunQueue()
     RunQueue[priority]->push_back(this);
 
     auto current = CurrentPcb()->CurrentThread;
-    if (!current || (current->GetAbsolutePriority() <= priority))
+    if (!current || (current->GetAbsolutePriority() < priority))
     {
         InvokeScheduler();
     }
@@ -85,28 +80,16 @@ ThreadRef Thread::Create(ThreadFunction address, void *context)
 }
 
 
-int Thread::EndWait(Object* object)
+void Thread::EndWait(Object *object)
 {
-    int priority = -1;
-    /*InterruptProtection::Region ipr(Irql::Dispatch);
+    assert(m_state == State::Waiting);
 
-    m_waitObjects.erase(object);
-
-    // Close object on behalf of m_waits.
-    object->Close();
-
-    if (m_waitObjects.empty())
     {
-        m_state = State::Ready;
+        Lock::Region lock(m_threadLock);
+        m_awaiting.erase(object);
+    }
 
-        // Give the thread a temporary priority boost to prevent starvation.
-        priority = m_queuedPriority = std::min(GetAbsolutePriority() + Scheduler::EndWaitBoost,
-                                               Scheduler::MaxPriority);
-
-        //Scheduler::m_runQueue[m_queuedPriority]->push_front(this);
-    }*/
-
-    return priority;
+    AddToRunQueue();
 }
 
 
@@ -270,25 +253,17 @@ void Thread::Start()
 }
 
 
-void Thread::StartWait(ObjectRef object)
+void Thread::StartWait(Object *object)
 {
-    /*{
-        DisabledInterruptsRegion dir;
+    assert(m_state == State::Running);
 
-        object->Reference();
-        Scheduler::m_waits->insert(std::make_pair(object.get(), this));
-
-        //
-        // Intentionally skip referencing object for the m_waitObjects list. We
-        // will rely on the reference from m_waits.
-        //
-        m_waitObjects.insert(object.get());
-
-        RemoveFromRunQueue();
-        m_state = State::Waiting;
+    {
+        Lock::Region lock(m_threadLock);
+        m_awaiting.insert(object);
     }
 
-    Scheduler::Yield();*/
+    m_state = State::Waiting;
+    InvokeScheduler();
 }
 
 

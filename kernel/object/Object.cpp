@@ -64,7 +64,16 @@ void Object::AddChild(Object *object)
 
 void Object::Block()
 {
-    // TODO
+    auto thread = CurrentPcb()->CurrentThread;
+    thread->Reference();
+
+    {
+        Lock::Region lock(m_lock);
+        m_waiters.push_back(thread);
+    }
+
+    Reference();
+    thread->StartWait(this);
 }
 
 
@@ -344,6 +353,32 @@ bool Object::WaitTimeout(int64_t time)
 
 void Object::Wake(unsigned count)
 {
+    Thread *thread;
+    while (count)
+    {
+        m_lock.Acquire();
+        if (m_waiters.size())
+        {
+            thread = m_waiters.front();
+            m_waiters.pop_front();
+            m_lock.Release();
+
+            --count;
+            thread->EndWait(this);
+            Close();
+        }
+        else
+        {
+            //
+            // If there are still waiters to be released, then to avoid a race condition between
+            // blocking and waking, the loop must be retried. Release and reacquire the spinlock
+            // in order to make forward progress.
+            //
+            m_lock.Release();
+            _mm_pause();
+            continue;
+        }
+    }
 }
 
 

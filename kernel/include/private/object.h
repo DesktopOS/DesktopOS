@@ -8,6 +8,7 @@
 #pragma once
 #include <map>
 #include <string>
+#include <emmintrin.h>
 #include <internal/kernel.h>
 #include <internal/object.h>
 #include <muon/object.h>
