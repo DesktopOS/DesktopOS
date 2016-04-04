@@ -15,17 +15,15 @@
 #include <vector>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive_ptr.hpp>
-#include <muon/sync.h>
+#include <muon/syncbase.h>
 #include <muon/types.h>
 
 namespace Muon::Kernel
 {
     class Object;
-    class Semaphore;
     class Thread;
 
     typedef boost::intrusive_ptr<Object> ObjectRef;
-    typedef boost::intrusive_ptr<Semaphore> SemaphoreRef;
 
     class ExportType Object : private boost::noncopyable
     {
@@ -127,29 +125,6 @@ namespace Muon::Kernel
         ObjectRef m_parent;
         std::atomic<int> m_refCount;
         std::list<Thread *> m_waiters;
-    };
-
-    //
-    // Included here due to circular header references.
-    //
-
-    class ExportType Semaphore : public Object
-    {
-    public:
-        Export static SemaphoreRef Create(int initialCount,
-                                          int maxCount,
-                                          const std::string &path = "",
-                                          CreateFlags flags = CreateFlags::None);
-
-        Export int Release(int count = 1);
-        Export bool TryWait() override;
-        Export void Wait() override;
-
-    private:
-        Semaphore(int initialCount, int maxCount, const std::string &path, CreateFlags flags);
-
-        std::atomic<int> m_count;
-        int m_maxCount;
     };
 }
 

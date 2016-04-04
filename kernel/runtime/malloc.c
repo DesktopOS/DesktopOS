@@ -525,6 +525,7 @@ void MallocAbort();
 
 #define ABORT MallocAbort()
 #define HAVE_MORECORE 0
+#define LACKS_TIME_H
 #define MALLOC_FAILURE_ACTION
 #define MMAP_CLEARS 0
 

@@ -88,7 +88,21 @@ AcpiOsExecute (
     ACPI_OSD_EXEC_CALLBACK  Function,
     void                    *Context)
 {
-    throw NotImplementedException();
+    if (!Function)
+    {
+        return AE_BAD_PARAMETER;
+    }
+
+    try
+    {
+        Thread::Create(reinterpret_cast<ThreadFunction>(Function), Context)->Start();
+    }
+    catch (OutOfMemoryException)
+    {
+        return AE_NO_MEMORY;
+    }
+
+    return AE_OK;
 }
 
 
@@ -115,7 +129,7 @@ ACPI_THREAD_ID
 AcpiOsGetThreadId (
     void)
 {
-    return 0;
+    return Thread::Current()->GetId();
 }
 
 
@@ -401,6 +415,11 @@ void
 AcpiOsStall (
     UINT32                  Microseconds)
 {
+    auto start = GetMonotonicTicks();
+    while ((GetMonotonicTicks() - start) < Microseconds)
+    {
+        _mm_pause();
+    }
 }
 
 

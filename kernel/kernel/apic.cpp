@@ -19,7 +19,7 @@ enum class IpiShorthand
 
 
 volatile uint32_t *ApicBase;
-uint32_t OneMs;
+uint32_t ApicCyclesInOneMillisecond;
 
 
 uint32_t ReadApicRegister(ApicRegister reg)
@@ -66,7 +66,7 @@ void SendNmi()
 
 void SetApicTimer(unsigned timeMs)
 {
-    WriteApicRegister(ApicRegister::InitialCount, timeMs * OneMs);
+    WriteApicRegister(ApicRegister::InitialCount, timeMs * ApicCyclesInOneMillisecond);
 }
 
 

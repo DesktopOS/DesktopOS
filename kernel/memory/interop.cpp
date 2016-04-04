@@ -13,6 +13,12 @@ extern "C" void MallocAbort()
 }
 
 
+extern "C" const char unsigned *__map_file(const char *pathname, size_t *size)
+{
+    return nullptr;
+}
+
+
 extern "C" void *__mmap(void *addr, size_t len, int prot, int flags, int fildes, off_t off)
 {
     if (addr ||

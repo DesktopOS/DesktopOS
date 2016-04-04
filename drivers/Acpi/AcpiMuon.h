@@ -12,6 +12,7 @@
 #include <muon/kernel.h>
 #include <muon/memory.h>
 #include <muon/object.h>
+#include <muon/process.h>
 #include <muon/sync.h>
 
 extern "C" {

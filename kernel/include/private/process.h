@@ -11,7 +11,6 @@
 #include <internal/boot.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
-#include <internal/object.h>
 #include <muon/object.h>
 #include <muon/process.h>
 #include <muon/runtime.h>

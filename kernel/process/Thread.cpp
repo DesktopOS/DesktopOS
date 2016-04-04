@@ -80,6 +80,12 @@ ThreadRef Thread::Create(ThreadFunction address, void *context)
 }
 
 
+ThreadRef Thread::Current()
+{
+    return CurrentPcb()->CurrentThread->MakeShared<Thread>();
+}
+
+
 void Thread::EndWait(Object *object)
 {
     assert(m_state == State::Waiting);

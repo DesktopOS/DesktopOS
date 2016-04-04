@@ -46,9 +46,13 @@ uintptr_t InitialStack[0x600] Aligned(PageSize);
 static unsigned numProcessors;
 
 
+static void InitializeRealtimeClock();
+
+
 static void CalibrateTimer()
 {
-    assert(!OneMs);
+    assert(!ApicCyclesInOneMillisecond);
+    assert(!TscCyclesInOneMicrosecond);
 
     //
     // Disable speaker and enable timer 2.
@@ -70,6 +74,8 @@ static void CalibrateTimer()
     WritePort8(counter2, 0x26);
     WritePort8(counter2, 0x95);
 
+    auto start = __rdtsc();
+
     //
     // Start the APIC timer.
     //
@@ -80,12 +86,16 @@ static void CalibrateTimer()
     //
     while ((ReadPort8(controlPortB) & 0x20) == 0);
 
+    TscCyclesInOneMicrosecond = __rdtsc() - start;
+    TscCyclesInOneMicrosecond /= 32000;
+
     //
     // Capture the current count and turn off the timer.
     //
-    OneMs = (0xffffffff - ReadApicRegister(ApicRegister::CurrentCount)) / 32;
+    ApicCyclesInOneMillisecond = (0xffffffff - ReadApicRegister(ApicRegister::CurrentCount)) / 32;
     WriteApicRegister(ApicRegister::InitialCount, 0);
-    DbgPrintf("1 ms: %u cycles (divided by 16)", OneMs);
+    DbgPrintf("1 ms: %u APIC cycles (divided by 16)", ApicCyclesInOneMillisecond);
+    DbgPrintf("1 us: %lu TSC cycles", TscCyclesInOneMicrosecond);
 }
 
 
@@ -145,6 +155,7 @@ static void InitializeProcessor()
     if (CurrentPcb()->Number == 0)
     {
         CalibrateTimer();
+        InitializeRealtimeClock();
     }
 
     //
@@ -163,6 +174,92 @@ static void InitializeProcessor()
         CurrentPcb()->IdleThread->SetPriority(Thread::Priority::Idle);
         InvokeScheduler();
     }
+}
+
+
+static void InitializeRealtimeClock()
+{
+    constexpr uint16_t cmosControl = 0x70;
+    constexpr uint16_t cmosData = 0x71;
+
+    tm now;
+    tm prev = {};
+    now.tm_isdst = -1;
+
+    for (;;)
+    {
+        //
+        // Loop until there is no update in progress.
+        //
+        do
+        {
+            WritePort8(cmosControl, 0x8a);
+        } while (ReadPort8(cmosData) & 0x80);
+
+        WritePort8(cmosControl, 0x80);
+        now.tm_sec = ReadPort8(cmosData);
+
+        WritePort8(cmosControl, 0x82);
+        now.tm_min = ReadPort8(cmosData);
+
+        WritePort8(cmosControl, 0x84);
+        now.tm_hour = ReadPort8(cmosData);
+
+        WritePort8(cmosControl, 0x87);
+        now.tm_mday = ReadPort8(cmosData);
+
+        WritePort8(cmosControl, 0x88);
+        now.tm_mon = ReadPort8(cmosData);
+
+        WritePort8(cmosControl, 0x89);
+        now.tm_year = ReadPort8(cmosData);
+
+        //
+        // Data can change between register reads and become inconsistent, so ensure that the same
+        // information has been read twice before proceeding.
+        //
+        if ((prev.tm_sec == now.tm_sec) && (prev.tm_min == now.tm_min) &&
+            (prev.tm_hour == now.tm_hour) && (prev.tm_mday == now.tm_mday) &&
+            (prev.tm_mon == now.tm_mon) && (prev.tm_year == now.tm_year))
+        {
+            break;
+        }
+
+        prev.tm_sec = now.tm_sec;
+        prev.tm_min = now.tm_min;
+        prev.tm_hour = now.tm_hour;
+        prev.tm_mday = now.tm_mday;
+        prev.tm_mon = now.tm_mon;
+        prev.tm_year = now.tm_year;
+    }
+
+    WritePort8(cmosControl, 0xb);
+    auto statusB = ReadPort8(cmosData); 
+    if (!(statusB & 4))
+    {
+        //
+        // Convert from BCD.
+        //
+        now.tm_sec = (now.tm_sec & 0xf) + ((now.tm_sec / 16) * 10);
+        now.tm_min = (now.tm_min & 0xf) + ((now.tm_min / 16) * 10);
+        now.tm_hour = ((now.tm_hour & 0xf) + (((now.tm_hour & 0x70) / 16) * 10)) | (now.tm_hour & 0x80);
+        now.tm_mday = (now.tm_mday & 0xf) + ((now.tm_mday / 16) * 10);
+        now.tm_mon = (now.tm_mon & 0xf) + ((now.tm_mon / 16) * 10);
+        now.tm_year = (now.tm_year & 0xf) + ((now.tm_year / 16) * 10);
+    }
+
+    if (!(statusB & 2) && (now.tm_hour & 0x80))
+    {
+        //
+        // Convert from 12 hour clock.
+        //
+        now.tm_hour = ((now.tm_hour & 0x7f) + 12) % 24;
+    }
+
+    now.tm_year += 100;
+
+    RealtimeClockOffset = mktime(&now) * 1000 - GetMonotonicTicks();
+    DbgPrintf("Time from epoch is %lu seconds", GetRealtimeClock() / 1000);
 }
 
 

@@ -83,6 +83,7 @@ namespace Muon::Kernel
 
         Export ~Thread();
         Export static ThreadRef Create(ThreadFunction address, void *context = nullptr);
+        Export static ThreadRef Current();
         Export int GetAbsolutePriority();
         Export unsigned GetId();
         Export Priority GetPriority();

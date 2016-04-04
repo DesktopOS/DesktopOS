@@ -31,18 +31,45 @@ extern "C" _Noreturn void abort(void)
 
 extern "C" int nanosleep(const struct timespec *req, struct timespec *rem)
 {
+    if ((req->tv_nsec < 0) || (req->tv_nsec > 999999999) || (req->tv_sec < 0))
+    {
+        return -EINVAL;
+    }
+
+    //
+    // Sleep operates in microsecond units.
+    //
+    uint64_t time = req->tv_sec * 1000000 + req->tv_nsec / 1000;
+    Sleep(time, time);
     return 0;
 }
 
 
-extern "C" time_t time(time_t *tloc)
+extern "C" int __clock_gettime(clockid_t clk_id, struct timespec *tp)
 {
-    time_t now = {};
-    if (tloc)
+    uint64_t microseconds;
+
+    switch (clk_id)
     {
-        *tloc = now;
+    case CLOCK_REALTIME:
+        microseconds = GetRealtimeClock();
+        break;
+
+    case CLOCK_MONOTONIC:
+    case CLOCK_MONOTONIC_RAW:
+    case CLOCK_PROCESS_CPUTIME_ID:
+    case CLOCK_THREAD_CPUTIME_ID:
+        microseconds = GetMonotonicTicks();
+        break;
+
+    default:
+        return -1;
     }
 
-    return now;
+    tp->tv_sec = microseconds / 1000000;
+    tp->tv_nsec = microseconds - tp->tv_sec;
+    return 0;
 }
+
+extern "C" __typeof(__clock_gettime) clock_gettime __attribute__((weak, alias("__clock_gettime")));
 }

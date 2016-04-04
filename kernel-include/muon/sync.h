@@ -7,47 +7,32 @@
 **********************************************************/
 #pragma once
 #include <atomic>
-#include <boost/core/noncopyable.hpp>
-#include <muon/kernel.h>
+#include <string>
+#include <muon/object.h>
+#include <muon/syncbase.h>
 #include <muon/types.h>
 
 namespace Muon::Kernel
 {
-    class ExportType Lock : private boost::noncopyable
+    class Semaphore;
+    typedef boost::intrusive_ptr<Semaphore> SemaphoreRef;
+
+    class ExportType Semaphore : public Object
     {
     public:
-        enum class Access
-        {
-            Shared,
-            Exclusive
-        };
+        Export static SemaphoreRef Create(int initialCount,
+                                          int maxCount,
+                                          const std::string &path = "",
+                                          CreateFlags flags = CreateFlags::None);
 
-        class ExportType Region
-        {
-        public:
-            Export Region(Lock &lock, Access access = Access::Exclusive);
-            Export ~Region();
-
-        private:
-            Lock *m_lock;
-        };
-
-        Export virtual ~Lock();
-        Export virtual void Acquire(Access access = Access::Exclusive) = 0;
-        Export virtual void Release() = 0;
-    };
-
-    class ExportType Spinlock : public Lock
-    {
-    public:
-        Export explicit Spinlock(Irql requiredIrql = Irql::Dispatch);
-        Export void Acquire(Access access = Access::Exclusive) override;
-        Export void Release() override;
+        Export int Release(int count = 1);
+        Export bool TryWait() override;
+        Export void Wait() override;
 
     private:
-        static constexpr uintptr_t m_exclusive = 0x8000000000000000UL;
-        Irql m_previousIrql;
-        Irql m_requiredIrql;
-        std::atomic_uintptr_t m_value;
+        Semaphore(int initialCount, int maxCount, const std::string &path, CreateFlags flags);
+
+        std::atomic<int> m_count;
+        int m_maxCount;
     };
 }

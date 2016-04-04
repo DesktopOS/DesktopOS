@@ -6,12 +6,14 @@
 *   Muon Kernel Core Component
 **********************************************************/
 #pragma once
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <exception>
 #include <new>
 #include <time.h>
 #include <emmintrin.h>
+#include <x86intrin.h>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
 #include <internal/boot.h>
@@ -126,6 +128,7 @@ namespace Muon::Kernel
     void Exception0e();
     void Exception11();
     void Exception12();
+    uint64_t GetRealtimeClock();
     void Interrupt20();
     void Interruptd0();
     void InvalidTssException();
@@ -151,11 +154,13 @@ namespace Muon::Kernel
 
 
     extern volatile uint32_t *ApicBase;
+    extern uint32_t ApicCyclesInOneMillisecond;
     constexpr uint8_t DpcVector = 0x20;
     extern volatile bool PanicInProgress;
+    extern uint64_t RealtimeClockOffset;
     constexpr uint8_t SchedulerVector = 0x21;
     extern uint32_t GdtBsp[12] Aligned(16);
     extern IdtEntry Idt[256] Aligned(8);
-    extern uint32_t OneMs;
+    extern uint64_t TscCyclesInOneMicrosecond;
     extern Tss TssBsp;
 }

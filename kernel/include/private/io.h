@@ -20,7 +20,7 @@
 #include <muon/io.h>
 #include <muon/object.h>
 #include <muon/runtime.h>
-#include <muon/sync.h>
+#include <muon/syncbase.h>
 #define UNW_LOCAL_ONLY
 #include <libunwind.h>
 
