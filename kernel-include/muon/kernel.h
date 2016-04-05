@@ -34,7 +34,9 @@ namespace Muon::Kernel
                                       const std::string &path = "",
                                       CreateFlags flags = CreateFlags::None);
 
-        Export void Wait() override;
+        Export uint64_t GetMaxExpiration() const;
+        Export uint64_t GetMinExpiration() const;
+        static void Process(void *context);
 
     private:
         Timer(Type type,

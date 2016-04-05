@@ -11,6 +11,7 @@
 #include <cstring>
 #include <exception>
 #include <new>
+#include <queue>
 #include <time.h>
 #include <emmintrin.h>
 #include <x86intrin.h>
@@ -113,6 +114,7 @@ namespace Muon::Kernel
     } Packed(4);
 
 
+    bool CompareTimers(const Timer *lhs, const Timer *rhs);
     void Exception00();
     void Exception01();
     void Exception03();
@@ -134,6 +136,7 @@ namespace Muon::Kernel
     void InvalidTssException();
     void MachineCheckException();
     void NmiInterrupt();
+    ProcessorControlBlock *Pcb(unsigned number);
     uint32_t ReadApicRegister(ApicRegister reg);
     uint64_t ReadMsr(uint32_t reg);
     void SchedulerInterrupt();
@@ -161,6 +164,9 @@ namespace Muon::Kernel
     constexpr uint8_t SchedulerVector = 0x21;
     extern uint32_t GdtBsp[12] Aligned(16);
     extern IdtEntry Idt[256] Aligned(8);
+    extern std::vector<ProcessorControlBlock *> *Processors;
+    extern std::priority_queue<Timer *, std::deque<Timer *>, decltype(&CompareTimers)> *TimerQueue;
+    extern Spinlock TimerQueueLock;
     extern uint64_t TscCyclesInOneMicrosecond;
     extern Tss TssBsp;
 }

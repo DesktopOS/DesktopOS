@@ -35,10 +35,15 @@ void Dpc::Handler(TrapFrame *frame)
 }
 
 
-void Dpc::Queue()
+void Dpc::Queue(int number)
 {
-    Lock::Region lock(CurrentPcb()->DpcLock);
-    CurrentPcb()->DpcQueue.push_front(*this);
-    SendIpi(DpcVector);
+    if (number == -1)
+    {
+        number = CurrentPcb()->Number;
+    }
+
+    Lock::Region lock(Pcb(number)->DpcLock);
+    Pcb(number)->DpcQueue.push_front(*this);
+    SendIpi(DpcVector, Pcb(number)->ApicId);
 }
 }

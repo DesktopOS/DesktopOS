@@ -104,6 +104,8 @@ namespace Muon::Kernel
         Export std::pair<AttributeNamespace, std::string> ParseAttributeName(
                                                               const std::string &name);
 
+        Export void Signal();
+        Export void Unsignal();
         Export void Wake(unsigned count = 1);
 
     private:
@@ -117,6 +119,7 @@ namespace Muon::Kernel
         void AddChild(Object *object);
         static ObjectRef InternalOpen(const std::string &path);
         void RemoveChild(Object *object);
+        void WakeAll();
 
         std::map<std::string, Object *> m_children;
         std::atomic<std::underlying_type<InternalFlags>::type> m_flags;
@@ -124,6 +127,7 @@ namespace Muon::Kernel
         std::string m_name;
         ObjectRef m_parent;
         std::atomic<int> m_refCount;
+        bool m_signalled;
         std::list<Thread *> m_waiters;
     };
 }

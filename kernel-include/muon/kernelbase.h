@@ -81,7 +81,7 @@ namespace Muon::Kernel
     public:
         typedef void (*DpcFunction)(void *context);
         Export Dpc(DpcFunction function, void *context = nullptr);
-        Export void Queue();
+        Export void Queue(int number = -1);
 
     private:
         static void Handler(TrapFrame *frame);
@@ -93,5 +93,6 @@ namespace Muon::Kernel
 
     Export uint64_t GetMonotonicTicks();
     Export void Panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
-    Export void Sleep(uint64_t minTime, uint64_t maxTime);
+    Export void Sleep(uint64_t minTime, uint64_t maxTime = 0);
+    Export void Stall(uint64_t microseconds);
 }

@@ -137,7 +137,7 @@ UINT64
 AcpiOsGetTimer (
     void)
 {
-    return __rdtsc();
+    return GetMonotonicTicks() * 10;
 }
 
 
@@ -369,7 +369,7 @@ AcpiOsSignal (
         {
             auto info = reinterpret_cast<ACPI_SIGNAL_FATAL_INFO *>(Info);
             DbgPrintf("AML fatal error of type %x, code %x, argument %x", info->Type, info->Code, info->Argument);
-            Panic("Fatal AMI error");
+            Panic("Fatal AML error");
         }
 
     case ACPI_SIGNAL_BREAKPOINT:
@@ -408,6 +408,7 @@ void
 AcpiOsSleep (
     UINT64                  Milliseconds)
 {
+    Sleep(Milliseconds * 1000);
 }
 
 
@@ -415,11 +416,7 @@ void
 AcpiOsStall (
     UINT32                  Microseconds)
 {
-    auto start = GetMonotonicTicks();
-    while ((GetMonotonicTicks() - start) < Microseconds)
-    {
-        _mm_pause();
-    }
+    Stall(Microseconds);
 }
 
 

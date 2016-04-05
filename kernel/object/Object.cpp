@@ -13,7 +13,7 @@ ObjectRef Root;
 
 
 Object::Object(const std::string &path, CreateFlags flags)
-    : m_flags(0), m_refCount(0)
+    : m_flags(0), m_refCount(0), m_signalled(true)
 {
     if (IsSet(flags, CreateFlags::Persistent))
     {
@@ -327,14 +327,31 @@ void Object::SetAttribute(const std::string &name,
 }
 
 
+void Object::Signal()
+{
+    m_signalled = true;
+    WakeAll();
+}
+
+
 bool Object::TryWait()
 {
-    return true;
+    return m_signalled;
+}
+
+
+void Object::Unsignal()
+{
+    m_signalled = false;
 }
 
 
 void Object::Wait()
 {
+    if (!m_signalled)
+    {
+        Block();
+    }
 }
 
 
@@ -379,6 +396,23 @@ void Object::Wake(unsigned count)
             continue;
         }
     }
+}
+
+
+void Object::WakeAll()
+{
+    m_lock.Acquire();
+    while (m_waiters.size())
+    {
+        auto thread = m_waiters.front();
+        m_waiters.pop_front();
+        m_lock.Release();
+
+        thread->EndWait(this);
+        Close();
+        m_lock.Acquire();
+    }
+    m_lock.Release();
 }
 
 

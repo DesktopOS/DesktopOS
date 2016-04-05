@@ -17,6 +17,8 @@ Process::Process(unsigned id, const std::string &path, std::vector<std::string> 
     : Object("/System/Processes/" + std::to_string(id), CreateFlags::Directory),
     m_args(args), m_id(id), m_priority(Priority::Normal)
 {
+    Unsignal();
+
     if (id)
     {
         Load(path);

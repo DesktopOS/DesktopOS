@@ -9,6 +9,9 @@
 
 namespace Muon::Kernel {
 
+std::vector<ProcessorControlBlock *> *Processors;
+
+
 ProcessorControlBlock *CurrentPcb()
 {
     ProcessorControlBlock *pcb;
@@ -35,6 +38,12 @@ int IdleThread(void *context)
 void InvokeScheduler()
 {
     SendIpi(SchedulerVector);
+}
+
+
+ProcessorControlBlock *Pcb(unsigned number)
+{
+    return Processors->at(number);
 }
 
 

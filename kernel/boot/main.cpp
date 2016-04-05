@@ -256,29 +256,32 @@ int InitializationThread(void *context)
     //
     InitializeProcessors();
 
-    auto color = Color::Green;
-    Console->SetAttribute("Device.BackgroundColor", &color, sizeof(color));
-    color = Color::Black;
+    auto color = Color::BrightWhite;
     Console->SetAttribute("Device.ForegroundColor", &color, sizeof(color));
-    CursorPosition position = {20, 10};
-    Console->SetAttribute("Device.CursorPosition", &position, sizeof(position));
-    printf("System boot complete\n");
     DbgPrintf("Muon has booted");
 
-    auto list = Console->GetAttributeList();
-    for (auto name = list.cbegin(); name != list.cend(); ++name)
+    for (int i = 0; ; ++i)
     {
-        uint64_t value = 0;
-        Console->GetAttribute(*name, &value, sizeof(value));
-        DbgPrintf("Attribute '%s' = 0x%lx", name->c_str(), value);
-    }
+        switch (i % 3)
+        {
+        case 0:
+            color = Color::Green;
+            break;
 
-    Panic("Done");
+        case 1:
+            color = Color::Red;
+            break;
 
-    InterruptProtection::Raise(Irql::High);
-    for (;;)
-    {
-        asm("hlt");
+        case 2:
+            color = Color::Blue;
+            break;
+        }
+
+        Console->SetAttribute("Device.BackgroundColor", &color, sizeof(color));
+        CursorPosition position = {20, 10};
+        Console->SetAttribute("Device.CursorPosition", &position, sizeof(position));
+        printf(" System boot complete \n");
+        Sleep(500000);
     }
 }
 

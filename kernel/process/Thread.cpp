@@ -9,6 +9,8 @@
 
 namespace Muon::Kernel {
 
+constexpr uint64_t MinQuantum = 10000;
+constexpr uint64_t MaxQuantum = 50000;
 std::deque<Thread *> *RunQueue[MaxPriority];
 static Spinlock SchedulerLock;
 
@@ -20,6 +22,8 @@ Thread::Thread(unsigned id, ThreadFunction address, void *context)
     m_process(CurrentPcb()->CurrentProcess), m_queuedPriority(0), m_state(State::Creating),
     m_userStackBase(nullptr), m_userStackPointer(nullptr)
 {
+    Unsignal();
+
     //
     // The process reference is released when the thread is destructed.
     //
@@ -199,6 +203,7 @@ void Thread::SelectThread()
 {
     Thread *current = CurrentPcb()->CurrentThread;
     Thread *selected = nullptr;
+    bool timerNeeded = false;
 
     {
         Lock::Region lock(SchedulerLock);
@@ -211,6 +216,16 @@ void Thread::SelectThread()
 
             selected = RunQueue[i]->front();
             RunQueue[i]->pop_front();
+
+            //
+            // If there are other threads at the current priority waiting to run, set a timer to
+            // ensure that the thread is preempted.
+            //
+            if (RunQueue[i]->size())
+            {
+                timerNeeded = true;
+            }
+
             break;
         }
     }
@@ -228,22 +243,30 @@ void Thread::SelectThread()
         selected = CurrentPcb()->IdleThread.get();
     }
 
+    //
+    // Reset quantum information since a new thread has been selected.
+    //
+    auto now = GetMonotonicTicks();
+    CurrentPcb()->LastQuantumTick = now;
+    CurrentPcb()->Quantum = 0;
+
     selected->m_state = State::Running;
     CurrentPcb()->CurrentThread = selected;
+
+    if (timerNeeded)
+    {
+        RequestTimer(now + MaxQuantum);
+    }
 }
 
 
 void Thread::SetPriority(Priority priority)
 {
-    /*RemoveFromRunQueue();
     m_priority = priority;
 
-    if ((m_state == State::Ready) || (m_state == State::Running))
-    {
-        DisabledInterruptsRegion dir;
-        m_queuedPriority = GetAbsolutePriority();
-        Scheduler::m_runQueue[m_queuedPriority]->push_front(this);
-    }*/
+    //
+    // TODO: Deal with rescheduling.
+    //
 }
 
 

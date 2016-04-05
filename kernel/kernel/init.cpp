@@ -273,6 +273,7 @@ static void StartProcessor(uint8_t apicId)
     // Allocate a PCB for the processor.
     //
     StartApData->Pcb = new ProcessorControlBlock(numProcessors++);
+    Processors->push_back(StartApData->Pcb);
     StartApData->Pcb->ApicId = apicId;
     StartApData->Pcb->CurrentProcess = CurrentPcb()->CurrentProcess;
     StartApData->Pcb->PageDirectory = StartApData->PageDirectory;
@@ -345,6 +346,9 @@ void InitializeKernel()
     CpuidRegisters cpuid;
     Cpuid(0, &cpuid);
 
+    Processors = new std::vector<ProcessorControlBlock *>;
+    TimerQueue = new std::priority_queue<Timer *, std::deque<Timer *>, decltype(&CompareTimers)>(&CompareTimers);
+
     //
     // Map the APIC base address (same for each processor).
     //
@@ -371,6 +375,7 @@ void InitializeKernel()
     // Allocate a PCB for the processor and set up initial information.
     //
     StartApData->Pcb = new ProcessorControlBlock(numProcessors++);
+    Processors->push_back(StartApData->Pcb);
     StartApData->Pcb->ApicId = ReadApicRegister(ApicRegister::LocalApicId) >> 24;
     StartApData->Pcb->Tss = &TssBsp;
     asm volatile("mov %%cr3, %0" : "=r"(StartApData->Pcb->PageDirectory));
