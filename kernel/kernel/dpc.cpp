@@ -11,7 +11,7 @@ namespace Muon::Kernel {
 
 
 Dpc::Dpc(DpcFunction function, void *context)
-    : m_context(context), m_function(function)
+    : m_context(context), m_function(function), m_lock(Irql::High)
 {
 }
 
@@ -25,7 +25,11 @@ void Dpc::Handler(TrapFrame *frame)
     while (!DpcQueue.empty())
     {
         auto &dpc = DpcQueue.front();
-        DpcQueue.pop_front();
+        {
+            Lock::Region lock(dpc.m_lock);
+            DpcQueue.pop_front();
+        }
+
         DpcLock.Release();
         dpc.m_function(dpc.m_context);
         DpcLock.Acquire();
@@ -35,15 +39,23 @@ void Dpc::Handler(TrapFrame *frame)
 }
 
 
-void Dpc::Queue(int number)
+bool Dpc::Queue(int number)
 {
     if (number == -1)
     {
         number = CurrentPcb()->Number;
     }
 
-    Lock::Region lock(Pcb(number)->DpcLock);
+    Lock::Region queueLock(Pcb(number)->DpcLock);
+    Lock::Region dpcLock(m_lock);
+
+    if (is_linked())
+    {
+        return false;
+    }
+
     Pcb(number)->DpcQueue.push_front(*this);
     SendIpi(DpcVector, Pcb(number)->ApicId);
+    return true;
 }
 }

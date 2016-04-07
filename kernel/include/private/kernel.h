@@ -12,6 +12,7 @@
 #include <exception>
 #include <new>
 #include <queue>
+#include <set>
 #include <time.h>
 #include <emmintrin.h>
 #include <x86intrin.h>
@@ -114,7 +115,8 @@ namespace Muon::Kernel
     } Packed(4);
 
 
-    bool CompareTimers(const Timer *lhs, const Timer *rhs);
+    bool CompareTimersMax(const Timer *lhs, const Timer *rhs);
+    bool CompareTimersMin(const Timer *lhs, const Timer *rhs);
     void Exception00();
     void Exception01();
     void Exception03();
@@ -156,6 +158,10 @@ namespace Muon::Kernel
     void X87FpuFloatingPointError();
 
 
+    typedef std::multiset<Timer *, decltype(&CompareTimersMax)> MaxTimerQueue;
+    typedef std::priority_queue<Timer *, std::deque<Timer *>, decltype(&CompareTimersMin)> MinTimerQueue;
+
+
     extern volatile uint32_t *ApicBase;
     extern uint32_t ApicCyclesInOneMillisecond;
     constexpr uint8_t DpcVector = 0x20;
@@ -165,7 +171,8 @@ namespace Muon::Kernel
     extern uint32_t GdtBsp[12] Aligned(16);
     extern IdtEntry Idt[256] Aligned(8);
     extern std::vector<ProcessorControlBlock *> *Processors;
-    extern std::priority_queue<Timer *, std::deque<Timer *>, decltype(&CompareTimers)> *TimerQueue;
+    extern MaxTimerQueue *TimerQueueMax;
+    extern MinTimerQueue *TimerQueueMin;
     extern Spinlock TimerQueueLock;
     extern uint64_t TscCyclesInOneMicrosecond;
     extern Tss TssBsp;

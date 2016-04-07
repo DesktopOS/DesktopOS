@@ -347,7 +347,8 @@ void InitializeKernel()
     Cpuid(0, &cpuid);
 
     Processors = new std::vector<ProcessorControlBlock *>;
-    TimerQueue = new std::priority_queue<Timer *, std::deque<Timer *>, decltype(&CompareTimers)>(&CompareTimers);
+    TimerQueueMax = new MaxTimerQueue(CompareTimersMax);
+    TimerQueueMin = new MinTimerQueue(CompareTimersMin);
 
     //
     // Map the APIC base address (same for each processor).

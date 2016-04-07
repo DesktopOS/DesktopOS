@@ -12,14 +12,63 @@ namespace Muon::Kernel {
 
 static std::atomic<uint64_t> NextDueTime(-1);
 uint64_t RealtimeClockOffset;
-std::priority_queue<Timer *, std::deque<Timer *>, decltype(&CompareTimers)> *TimerQueue;
+MaxTimerQueue *TimerQueueMax;
+MinTimerQueue *TimerQueueMin;
 Spinlock TimerQueueLock(Irql::Timer);
 uint64_t TscCyclesInOneMicrosecond;
 
 
-bool CompareTimers(const Timer *lhs, const Timer *rhs)
+bool CompareTimersMax(const Timer *lhs, const Timer *rhs)
+{
+    return lhs->GetMaxExpiration() < rhs->GetMaxExpiration();
+}
+
+
+bool CompareTimersMin(const Timer *lhs, const Timer *rhs)
 {
     return lhs->GetMinExpiration() < rhs->GetMinExpiration();
+}
+
+
+void ProcessTimers(void *context)
+{
+    assert(CurrentPcb()->Number == 0);
+
+    auto now = GetMonotonicTicks();
+
+    TimerQueueLock.Acquire();
+    while (!TimerQueueMin->empty())
+    {
+        auto timer = TimerQueueMin->top();
+
+        //
+        // Stop processing timers once the minimum expiration time is beyond the current time. Set
+        // a CPU timer for the earlier max expiration time.
+        //
+        if (timer->GetMinExpiration() > now)
+        {
+            DbgPrintf("Setting max expiration");
+            RequestTimer((*(TimerQueueMax->begin()))->GetMaxExpiration());
+            return;
+        }
+
+        TimerQueueMin->pop();
+        TimerQueueMax->erase(timer);
+        TimerQueueLock.Release();
+
+        //
+        // Signal the timer, thereby awakening all waiters.
+        //
+        timer->Signal();
+
+        //
+        // Release the reference that was taken when the timer was added to the queue.
+        //
+        timer->Close();
+
+        TimerQueueLock.Acquire();
+    }
+    TimerQueueLock.Release();
 }
 
 
@@ -42,12 +91,12 @@ static void SetTimer(void *context)
         //
         // SetApicTimer operates on a millisecond granularity.
         //
-        SetApicTimer((next - now) / 1000);
+        SetApicTimer((next - now + 999) / 1000);
     }
 }
 
 
-static Dpc ProcessTimersDpc(Timer::Process);
+static Dpc ProcessTimersDpc(ProcessTimers);
 static Dpc SetTimerDpc(SetTimer);
 
 
@@ -75,16 +124,14 @@ void RequestTimer(uint64_t microseconds)
         //
         if (current <= microseconds)
         {
+            DbgPrintf("Early return: current %lu, new %lu", current, microseconds);
             return;
         }
 
         //
         // Attempt to update the next due time.
         //
-        if (!NextDueTime.compare_exchange_weak(current,
-                                               microseconds,
-                                               std::memory_order_acquire,
-                                               std::memory_order_relaxed))
+        if (!NextDueTime.compare_exchange_weak(current, microseconds))
         {
             _mm_pause();
             continue;
@@ -128,21 +175,41 @@ void TimerHandler(TrapFrame *frame)
 
     //
     // If the next due time is now or in the past, this handler will process all events up to the
-    // present time, and the next due time is reset to infinity. Otherwise, leave the next due time
-    // alone.
+    // present time, and the next due time is reset to infinity. Otherwise, set the APIC timer again
+    // in case we woke early (i.e. the APIC timer ran fast).
     //
     if (NextDueTime <= now)
     {
         NextDueTime = -1;
     }
+    else
+    {
+        SetTimer(nullptr);
+    }
 
     //
-    // Update the quantum counters for each processor.
+    // Update the quantum counters for each processor. The quantum may be updated while this handler
+    // is in progress.
     //
     for (auto pcb = Processors->begin(); pcb != Processors->end(); ++pcb)
     {
-        (*pcb)->Quantum += now - (*pcb)->LastQuantumTick;
-        (*pcb)->LastQuantumTick = now;
+        //
+        // The quantum may be updated while this handler is in progress.
+        //
+        auto lastTick = (*pcb)->LastQuantumTick.load();
+        auto quantum = (*pcb)->Quantum.load();
+
+        if (now < lastTick)
+        {
+            continue;
+        }
+
+        if (!(*pcb)->Quantum.compare_exchange_strong(quantum, quantum + now - lastTick))
+        {
+            continue;
+        }
+
+        (*pcb)->LastQuantumTick.compare_exchange_strong(lastTick, now);
     }
 
     //

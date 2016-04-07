@@ -18,6 +18,23 @@ namespace Muon::Kernel
     class Timer;
     typedef boost::intrusive_ptr<Timer> TimerRef;
 
+
+    class ExportType Dpc : public boost::intrusive::slist_base_hook<>, private boost::noncopyable
+    {
+    public:
+        typedef void (*DpcFunction)(void *context);
+        Export Dpc(DpcFunction function, void *context = nullptr);
+        Export bool Queue(int number = -1);
+
+    private:
+        static void Handler(TrapFrame *frame);
+
+        void *m_context;
+        DpcFunction m_function;
+        Spinlock m_lock;
+    };
+
+
     class ExportType Timer : public Object
     {
     public:
@@ -36,7 +53,7 @@ namespace Muon::Kernel
 
         Export uint64_t GetMaxExpiration() const;
         Export uint64_t GetMinExpiration() const;
-        static void Process(void *context);
+        friend void ProcessTimers(void *context);
 
     private:
         Timer(Type type,

@@ -45,9 +45,9 @@ namespace Muon::Kernel
         Spinlock DpcLock;
         boost::intrusive::slist<Dpc> DpcQueue;
         ThreadRef IdleThread;
-        uint64_t LastQuantumTick;
+        std::atomic<uint64_t> LastQuantumTick;
         physaddr_t PageDirectory;
-        uint64_t Quantum;
+        std::atomic<uint64_t> Quantum;
         void *Tss;
         unsigned Number;
         uint8_t ApicId;

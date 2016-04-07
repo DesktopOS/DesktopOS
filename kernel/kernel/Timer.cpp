@@ -48,7 +48,8 @@ Timer::Timer(Type type,
 
     {
         Lock::Region lock(TimerQueueLock);
-        TimerQueue->push(this);
+        TimerQueueMax->insert(this);
+        TimerQueueMin->push(this);
     }
 
     //
@@ -125,44 +126,5 @@ uint64_t Timer::GetMaxExpiration() const
 uint64_t Timer::GetMinExpiration() const
 {
     return m_minExpiration;
-}
-
-
-void Timer::Process(void *context)
-{
-    assert(CurrentPcb()->Number == 0);
-
-    auto now = GetMonotonicTicks();
-
-    TimerQueueLock.Acquire();
-    while (!TimerQueue->empty())
-    {
-        auto timer = TimerQueue->top();
-
-        //
-        // Stop processing timers once the minimum expiration time is beyond the current time. The
-        // timer queue is sorted by minimum expiration time.
-        //
-        if (timer->GetMinExpiration() > now)
-        {
-            return;
-        }
-
-        TimerQueue->pop();
-        TimerQueueLock.Release();
-
-        //
-        // Signal the timer, thereby awakening all waiters.
-        //
-        timer->Signal();
-
-        //
-        // Release the reference that was taken when the timer was added to the queue.
-        //
-        timer->Close();
-
-        TimerQueueLock.Acquire();
-    }
-    TimerQueueLock.Release();
 }
 }

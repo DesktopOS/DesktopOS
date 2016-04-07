@@ -76,21 +76,6 @@ namespace Muon::Kernel
     } Packed(8);
 
 
-    class ExportType Dpc : public boost::intrusive::slist_base_hook<>, private boost::noncopyable
-    {
-    public:
-        typedef void (*DpcFunction)(void *context);
-        Export Dpc(DpcFunction function, void *context = nullptr);
-        Export void Queue(int number = -1);
-
-    private:
-        static void Handler(TrapFrame *frame);
-
-        void *m_context;
-        DpcFunction m_function;
-    };
-
-
     Export uint64_t GetMonotonicTicks();
     Export void Panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
     Export void Sleep(uint64_t minTime, uint64_t maxTime = 0);

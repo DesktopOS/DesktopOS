@@ -244,7 +244,8 @@ void Thread::SelectThread()
     }
 
     //
-    // Reset quantum information since a new thread has been selected.
+    // Reset quantum information since a new thread has been selected. The order is very important
+    // since this information can be updated externally (e.g. by the timer handler).
     //
     auto now = GetMonotonicTicks();
     CurrentPcb()->LastQuantumTick = now;
@@ -255,6 +256,7 @@ void Thread::SelectThread()
 
     if (timerNeeded)
     {
+        DbgPrintf("Requesting thread quantum timer %lu", now + MaxQuantum);
         RequestTimer(now + MaxQuantum);
     }
 }
