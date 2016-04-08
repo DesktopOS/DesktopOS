@@ -45,9 +45,9 @@ namespace Muon::Kernel
         Spinlock DpcLock;
         boost::intrusive::slist<Dpc> DpcQueue;
         ThreadRef IdleThread;
-        std::atomic<uint64_t> LastQuantumTick;
+        std::atomic<uint_fast64_t> LastQuantumTick;
         physaddr_t PageDirectory;
-        std::atomic<uint64_t> Quantum;
+        std::atomic<uint_fast64_t> Quantum;
         void *Tss;
         unsigned Number;
         uint8_t ApicId;
@@ -56,7 +56,9 @@ namespace Muon::Kernel
 
     ProcessorControlBlock *CurrentPcb();
     int IdleThread(void *context);
-    void InvokeScheduler();
+    void InvokeScheduler(int number);
     void KernelThreadStart();
+    ProcessorControlBlock *Pcb(int number);
     void RequestTimer(uint64_t microseconds);
+    void UpdateQuantum(ProcessorControlBlock *pcb);
 }

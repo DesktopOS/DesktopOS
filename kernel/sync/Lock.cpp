@@ -24,6 +24,16 @@ Lock::Region::Region(Lock &lock, Access access)
 
 Lock::Region::~Region()
 {
+    if (m_lock)
+    {
+        m_lock->Release();
+    }
+}
+
+
+void Lock::Region::Release()
+{
     m_lock->Release();
+    m_lock = nullptr;
 }
 }

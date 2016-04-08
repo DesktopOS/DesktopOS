@@ -19,7 +19,7 @@
 
 namespace Muon::Kernel
 {
-    constexpr int MaxPriority = 8;
+    constexpr ptrdiff_t MaxPriority = 8;
     extern std::atomic<unsigned> NextId;
-    extern std::deque<Thread *> *RunQueue[MaxPriority];
+    extern std::deque<Thread *> *RunQueue[MaxPriority + 1];
 }

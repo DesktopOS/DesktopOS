@@ -193,28 +193,35 @@ void TimerHandler(TrapFrame *frame)
     //
     for (auto pcb = Processors->begin(); pcb != Processors->end(); ++pcb)
     {
-        //
-        // The quantum may be updated while this handler is in progress.
-        //
-        auto lastTick = (*pcb)->LastQuantumTick.load();
-        auto quantum = (*pcb)->Quantum.load();
-
-        if (now < lastTick)
-        {
-            continue;
-        }
-
-        if (!(*pcb)->Quantum.compare_exchange_strong(quantum, quantum + now - lastTick))
-        {
-            continue;
-        }
-
-        (*pcb)->LastQuantumTick.compare_exchange_strong(lastTick, now);
+        UpdateQuantum(*pcb);
     }
 
     //
     // Process expired timers.
     //
     ProcessTimersDpc.Queue();
+}
+
+
+void UpdateQuantum(ProcessorControlBlock *pcb)
+{
+    //
+    // The quantum may be updated while this handler is in progress.
+    //
+    auto lastTick = pcb->LastQuantumTick.load();
+    auto now = GetMonotonicTicks();
+    auto quantum = pcb->Quantum.load();
+
+    if (now < lastTick)
+    {
+        return;
+    }
+
+    if (!pcb->Quantum.compare_exchange_strong(quantum, quantum + now - lastTick))
+    {
+        return;
+    }
+
+    pcb->LastQuantumTick.compare_exchange_strong(lastTick, now);
 }
 }

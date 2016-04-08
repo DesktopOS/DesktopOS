@@ -27,6 +27,7 @@ namespace Muon::Kernel
         public:
             Export Region(Lock &lock, Access access = Access::Exclusive);
             Export ~Region();
+            void Release();
 
         private:
             Lock *m_lock;

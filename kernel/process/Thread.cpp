@@ -9,10 +9,79 @@
 
 namespace Muon::Kernel {
 
-constexpr uint64_t MinQuantum = 10000;
-constexpr uint64_t MaxQuantum = 50000;
-std::deque<Thread *> *RunQueue[MaxPriority];
+constexpr uint_fast64_t MinQuantum = 10000;
+constexpr uint_fast64_t MaxQuantum = 50000;
+std::deque<Thread *> *RunQueue[MaxPriority + 1];
 static Spinlock SchedulerLock;
+
+
+static void Schedule()
+{
+    uint_fast8_t lowestPriority = UINT_FAST8_MAX;
+    uint_fast64_t highestQuantum = 0;
+    int selected;
+
+    //
+    // If the current processor does not have a thread, schedule on this processor.
+    //
+    if (!CurrentPcb()->CurrentThread)
+    {
+        InvokeScheduler(-1);
+        return;
+    }
+
+    Lock::Region lock(SchedulerLock);
+
+    for (auto priority = MaxPriority; priority >= 0; --priority)
+    {
+        if (RunQueue[priority]->empty())
+        {
+            continue;
+        }
+
+        //
+        // Find the lowest priority thread currently running on any processor and update all quanta.
+        //
+        for (auto i = 0; i < ProcessorCount(); ++i)
+        {
+            lowestPriority = std::min(Pcb(i)->CurrentThread->GetAbsolutePriority(), lowestPriority);
+            UpdateQuantum(Pcb(i));
+        }
+
+        //
+        // If all processors are running higher priority threads, there is nothing left to do.
+        //
+        if (lowestPriority > priority)
+        {
+            return;
+        }
+
+        //
+        // Find the thread with the longest quantum.
+        //
+        for (auto i = 0; i < ProcessorCount(); ++i)
+        {
+            if ((Pcb(i)->CurrentThread->GetAbsolutePriority() == lowestPriority) &&
+                (Pcb(i)->Quantum >= highestQuantum))
+            {
+                highestQuantum = Pcb(i)->Quantum;
+                selected = i;
+            }
+        }
+    }
+
+    lock.Release();
+
+    //
+    // No thread has run long enough to be preempted.
+    //
+    if (highestQuantum < MinQuantum)
+    {
+        return;
+    }
+
+    InvokeScheduler(selected);
+}
 
 
 Thread::Thread(unsigned id, ThreadFunction address, void *context)
@@ -62,14 +131,13 @@ void Thread::AddToRunQueue()
 {
     auto priority = GetAbsolutePriority();
     m_state = State::Ready;
-    Lock::Region lock(SchedulerLock);
-    RunQueue[priority]->push_back(this);
 
-    auto current = CurrentPcb()->CurrentThread;
-    if (!current || (current->GetAbsolutePriority() < priority))
     {
-        InvokeScheduler();
+        Lock::Region lock(SchedulerLock);
+        RunQueue[priority]->push_back(this);
     }
+
+    Schedule();
 }
 
 
@@ -103,9 +171,11 @@ void Thread::EndWait(Object *object)
 }
 
 
-int Thread::GetAbsolutePriority()
+uint_fast8_t Thread::GetAbsolutePriority()
 {
-    int priority = static_cast<int>(m_process->GetPriority()) + static_cast<int>(m_priority);
+    auto priority = static_cast<int_fast8_t>(m_process->GetPriority()) +
+                    static_cast<int_fast8_t>(m_priority);
+
     priority = std::max(priority, 0);
     priority = std::min(priority, 8);
     return priority;
@@ -205,29 +275,27 @@ void Thread::SelectThread()
     Thread *selected = nullptr;
     bool timerNeeded = false;
 
+    Lock::Region lock(SchedulerLock);
+    for (int i = MaxPriority; i >= 0; --i)
     {
-        Lock::Region lock(SchedulerLock);
-        for (int i = MaxPriority - 1; i >= 0; --i)
+        if (RunQueue[i]->empty())
         {
-            if (RunQueue[i]->empty())
-            {
-                continue;
-            }
-
-            selected = RunQueue[i]->front();
-            RunQueue[i]->pop_front();
-
-            //
-            // If there are other threads at the current priority waiting to run, set a timer to
-            // ensure that the thread is preempted.
-            //
-            if (RunQueue[i]->size())
-            {
-                timerNeeded = true;
-            }
-
-            break;
+            continue;
         }
+
+        selected = RunQueue[i]->front();
+        RunQueue[i]->pop_front();
+
+        //
+        // If there are other threads at the current priority waiting to run, set a timer to
+        // ensure that the thread is preempted.
+        //
+        if (RunQueue[i]->size())
+        {
+            timerNeeded = true;
+        }
+
+        break;
     }
 
     if (current && (current == selected))
@@ -256,6 +324,7 @@ void Thread::SelectThread()
 
     if (timerNeeded)
     {
+        lock.Release();
         DbgPrintf("Requesting thread quantum timer %lu", now + MaxQuantum);
         RequestTimer(now + MaxQuantum);
     }
@@ -294,7 +363,7 @@ void Thread::StartWait(Object *object)
     }
 
     m_state = State::Waiting;
-    InvokeScheduler();
+    InvokeScheduler(-1);
 }
 
 

@@ -78,6 +78,7 @@ namespace Muon::Kernel
 
     Export uint64_t GetMonotonicTicks();
     Export void Panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
+    Export uint_fast32_t ProcessorCount();
     Export void Sleep(uint64_t minTime, uint64_t maxTime = 0);
     Export void Stall(uint64_t microseconds);
 }

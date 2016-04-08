@@ -138,7 +138,6 @@ namespace Muon::Kernel
     void InvalidTssException();
     void MachineCheckException();
     void NmiInterrupt();
-    ProcessorControlBlock *Pcb(unsigned number);
     uint32_t ReadApicRegister(ApicRegister reg);
     uint64_t ReadMsr(uint32_t reg);
     void SchedulerInterrupt();
@@ -165,6 +164,7 @@ namespace Muon::Kernel
     extern volatile uint32_t *ApicBase;
     extern uint32_t ApicCyclesInOneMillisecond;
     constexpr uint8_t DpcVector = 0x20;
+    extern uint_fast32_t NumProcessors;
     extern volatile bool PanicInProgress;
     extern uint64_t RealtimeClockOffset;
     constexpr uint8_t SchedulerVector = 0x21;

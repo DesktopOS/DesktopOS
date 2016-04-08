@@ -9,6 +9,7 @@
 
 namespace Muon::Kernel {
 
+uint_fast32_t NumProcessors;
 std::vector<ProcessorControlBlock *> *Processors;
 
 
@@ -35,15 +36,29 @@ int IdleThread(void *context)
 }
 
 
-void InvokeScheduler()
+void InvokeScheduler(int number)
 {
-    SendIpi(SchedulerVector);
+
+    SendIpi(SchedulerVector, Pcb(number)->ApicId);
 }
 
 
-ProcessorControlBlock *Pcb(unsigned number)
+ProcessorControlBlock *Pcb(int number)
 {
-    return Processors->at(number);
+    if (number == -1)
+    {
+        return CurrentPcb();
+    }
+    else
+    {
+        return Processors->at(number);
+    }
+}
+
+
+uint_fast32_t ProcessorCount()
+{
+    return NumProcessors;
 }
 
 

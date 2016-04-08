@@ -43,7 +43,6 @@ IdtRegister IdtRegister =
 
 
 uintptr_t InitialStack[0x600] Aligned(PageSize);
-static unsigned numProcessors;
 
 
 static void InitializeRealtimeClock();
@@ -172,7 +171,7 @@ static void InitializeProcessor()
                                                   const_cast<bool *>(&StartApData->InitFinished));
 
         CurrentPcb()->IdleThread->SetPriority(Thread::Priority::Idle);
-        InvokeScheduler();
+        InvokeScheduler(-1);
     }
 }
 
@@ -272,7 +271,7 @@ static void StartProcessor(uint8_t apicId)
     //
     // Allocate a PCB for the processor.
     //
-    StartApData->Pcb = new ProcessorControlBlock(numProcessors++);
+    StartApData->Pcb = new ProcessorControlBlock(NumProcessors++);
     Processors->push_back(StartApData->Pcb);
     StartApData->Pcb->ApicId = apicId;
     StartApData->Pcb->CurrentProcess = CurrentPcb()->CurrentProcess;
@@ -375,7 +374,7 @@ void InitializeKernel()
     //
     // Allocate a PCB for the processor and set up initial information.
     //
-    StartApData->Pcb = new ProcessorControlBlock(numProcessors++);
+    StartApData->Pcb = new ProcessorControlBlock(NumProcessors++);
     Processors->push_back(StartApData->Pcb);
     StartApData->Pcb->ApicId = ReadApicRegister(ApicRegister::LocalApicId) >> 24;
     StartApData->Pcb->Tss = &TssBsp;

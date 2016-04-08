@@ -41,11 +41,6 @@ void Dpc::Handler(TrapFrame *frame)
 
 bool Dpc::Queue(int number)
 {
-    if (number == -1)
-    {
-        number = CurrentPcb()->Number;
-    }
-
     Lock::Region queueLock(Pcb(number)->DpcLock);
     Lock::Region dpcLock(m_lock);
 

@@ -24,13 +24,13 @@ namespace Muon::Kernel
     class Process : public Object
     {
     public:
-        enum class PageDirectoryType
+        enum class PageDirectoryType : int_fast8_t
         {
             Physical,
             Virtual
         };
 
-        enum class Priority
+        enum class Priority : int_fast8_t
         {
             Idle = 0,
             Low = 2,
@@ -62,7 +62,7 @@ namespace Muon::Kernel
     class ExportType Thread : public Object
     {
     public:
-        enum class Priority
+        enum class Priority : int_fast8_t
         {
             Idle = -8,
             Low = -3,
@@ -71,7 +71,7 @@ namespace Muon::Kernel
             Critical = 8
         };
 
-        enum class State
+        enum class State : int_fast8_t
         {
             Creating,
             Ready,
@@ -84,7 +84,7 @@ namespace Muon::Kernel
         Export ~Thread();
         Export static ThreadRef Create(ThreadFunction address, void *context = nullptr);
         Export static ThreadRef Current();
-        Export int GetAbsolutePriority();
+        Export uint_fast8_t GetAbsolutePriority();
         Export unsigned GetId();
         Export Priority GetPriority();
         Export ProcessRef GetProcess();
