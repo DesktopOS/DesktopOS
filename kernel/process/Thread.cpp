@@ -85,14 +85,13 @@ static void Schedule()
 
 
 Thread::Thread(unsigned id, ThreadFunction address, void *context)
-    : Object("/System/Processes/" + std::to_string(CurrentPcb()->CurrentProcess->GetId()) + "/" + std::to_string(id)),
+    : Object("/System/Processes/" + std::to_string(CurrentPcb()->CurrentProcess->GetId()) + "/" + std::to_string(id),
+             InternalFlags::WaitableNotify),
     m_context(context), m_function(address), m_id(id), m_kernelStackBase(nullptr),
     m_kernelStackPointer(nullptr), m_nvContext(new NvContext()), m_priority(Priority::Normal),
-    m_process(CurrentPcb()->CurrentProcess), m_queuedPriority(0), m_state(State::Creating),
-    m_userStackBase(nullptr), m_userStackPointer(nullptr)
+    m_process(CurrentPcb()->CurrentProcess), m_queuedPriority(0), m_timer(Timer::Create()),
+    m_userStackBase(nullptr), m_userStackPointer(nullptr), m_state(State::Creating)
 {
-    Unsignal();
-
     //
     // The process reference is released when the thread is destructed.
     //
@@ -109,7 +108,20 @@ Thread::Thread(unsigned id, ThreadFunction address, void *context)
     PrepareKernelStack();
 
     m_queuedPriority = GetAbsolutePriority();
-    m_state = State::Suspended;
+
+    if (address == IdleThread)
+    {
+        //
+        // The idle thread is never explicitly started.
+        //
+        m_state = State::Ready;
+    }
+    else
+    {
+        m_state = State::Suspended;
+    }
+
+    InitializationComplete();
 }
 
 
@@ -158,19 +170,6 @@ ThreadRef Thread::Current()
 }
 
 
-void Thread::EndWait(Object *object)
-{
-    assert(m_state == State::Waiting);
-
-    {
-        Lock::Region lock(m_threadLock);
-        m_awaiting.erase(object);
-    }
-
-    AddToRunQueue();
-}
-
-
 uint_fast8_t Thread::GetAbsolutePriority()
 {
     auto priority = static_cast<int_fast8_t>(m_process->GetPriority()) +
@@ -202,7 +201,7 @@ ProcessRef Thread::GetProcess()
 
 Thread::State Thread::GetState()
 {
-    return m_state;
+    return static_cast<State>(m_state.load());
 }
 
 
@@ -254,18 +253,62 @@ void Thread::PrepareKernelStack()
 }
 
 
-void Thread::RemoveFromRunQueue()
+int Thread::ProcessWaitBlocks(bool aborted)
 {
-    /*DisabledInterruptsRegion dir;
-    if ((m_state == State::Ready) || (m_state == State::Running))
+    int ret = -1;
+    for (auto itr = m_awaiting.begin(); itr != m_awaiting.end(); ++itr)
     {
-        auto queue = Scheduler::m_runQueue[m_queuedPriority];
-        auto iterator = std::find(queue->begin(), queue->end(), this);
-        if (iterator != queue->end())
+        auto block = *itr;
+        auto object = block->Object;
+
         {
-            queue->erase(iterator);
+            Lock::Region lock(object->m_lock);
+
+            //
+            // Erase the wait block from the object waiters list (if it hasn't been already).
+            //
+            object->m_waiters.erase(block);
+
+            //
+            // If this is an aborted wait (meaning we will not be acquiring the object), increment
+            // the signal. If the object signalled this wait block (and this can be examined
+            // atomically since the object lock is held), call Signal so that an additional waiter
+            // can be released. If not signalled, this thread had no ownership, so simply increment
+            // the signal count.
+            //
+            if (aborted && (object->m_flags & InternalFlags::WaitableSync))
+            {
+                if (block->Signalled)
+                {
+                    object->Signal();
+                }
+                else
+                {
+                    ++object->m_signal;
+                }
+            }
         }
-    }*/
+
+        //
+        // If this is the lowest index signalled object, it is the one for which the wait will be
+        // satisfied. Set aborted to true to signify that all other object waits must be abandoned.
+        //
+        if (block->Signalled && (ret == -1))
+        {
+            ret = block->Number;
+            aborted = true;
+        }
+
+        DbgPrintf("Processing wait block %p for object %d, signalled = %d", block.get(), block->Number, block->Signalled ? 1 : 0);
+    }
+
+    m_awaiting.clear();
+
+    //
+    // The state may have been WaitAborted.
+    //
+    m_state = State::Running;
+    return ret;
 }
 
 
@@ -298,13 +341,21 @@ void Thread::SelectThread()
         break;
     }
 
-    if (current && (current == selected))
+    int oldPriority;
+    if (current)
+    {
+        oldPriority = current->GetAbsolutePriority();
+    }
+
+    if (!selected && current && (current->m_state == State::Running))
     {
         return;
     }
     else if (selected)
     {
-        assert(selected->m_state == State::Ready);
+        assert((selected->m_state == State::Ready) ||
+               (current->m_state == State::WaitAborted) ||
+               (current->m_state == State::WaitProcessing));
     }
     else
     {
@@ -319,12 +370,49 @@ void Thread::SelectThread()
     CurrentPcb()->LastQuantumTick = now;
     CurrentPcb()->Quantum = 0;
 
-    selected->m_state = State::Running;
+    //
+    // Do not transition special states (such as wait) to running.
+    //
+    if (selected->m_state == State::Ready)
+    {
+        selected->m_state = State::Running;
+    }
+
     CurrentPcb()->CurrentThread = selected;
+    lock.Release();
+
+    if (current)
+    {
+        if (current->m_state == State::Running)
+        {
+            //
+            // Set the previous thread to the Ready state and add it to the queue so that it can run
+            // again.
+            //
+            current->m_state = State::Ready;
+            RunQueue[oldPriority]->push_back(current);
+        }
+        else if ((current->m_state == State::WaitAborted) ||
+                 (current->m_state == State::WaitProcessing))
+        {
+            //
+            // Threads that are processing or aborting a wait may be preempted and rescheduled, but
+            // their state must not change.
+            //
+            RunQueue[oldPriority]->push_back(current);
+        }
+        else
+        {
+            //
+            // A WaitCommitted thread transitions to Waiting once it is fully descheduled. This must
+            // happen in the interrupt handler once the stack has been switched.
+            //
+            assert(current->m_state == State::WaitCommitted);
+        }
+    }
 
     if (timerNeeded)
     {
-        lock.Release();
         DbgPrintf("Requesting thread quantum timer %lu", now + MaxQuantum);
         RequestTimer(now + MaxQuantum);
     }
@@ -350,20 +438,6 @@ void Thread::Start()
 
     Reference();
     AddToRunQueue();
-}
-
-
-void Thread::StartWait(Object *object)
-{
-    assert(m_state == State::Running);
-
-    {
-        Lock::Region lock(m_threadLock);
-        m_awaiting.insert(object);
-    }
-
-    m_state = State::Waiting;
-    InvokeScheduler(-1);
 }
 
 

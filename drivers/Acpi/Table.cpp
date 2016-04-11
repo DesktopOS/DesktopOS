@@ -11,8 +11,9 @@ namespace Muon::Drivers {
 
 
 Facs::Facs(const ACPI_TABLE_FACS *header)
-    : Object("/System/Devices/Acpi/Tables/FACS", CreateFlags::Persistent), m_header(header)
+    : Object("/System/Devices/Acpi/Tables/FACS", InternalFlags::Persistent), m_header(header)
 {
+    InitializationComplete();
 }
 
 
@@ -47,8 +48,9 @@ std::vector<std::string> Facs::GetAttributeList()
 
 
 Rsdp::Rsdp(const ACPI_TABLE_RSDP *header)
-    : Object("/System/Devices/Acpi/Tables/RSDP", CreateFlags::Persistent), m_header(header)
+    : Object("/System/Devices/Acpi/Tables/RSDP", InternalFlags::Persistent), m_header(header)
 {
+    InitializationComplete();
 }
 
 
@@ -83,8 +85,11 @@ std::vector<std::string> Rsdp::GetAttributeList()
 
 
 Table::Table(const char *name, const ACPI_TABLE_HEADER *header)
-    : Object(std::string("/System/Devices/Acpi/Tables/") + name, CreateFlags::Persistent), m_header(header)
+    : Object(std::string("/System/Devices/Acpi/Tables/") + name,
+             InternalFlags::Persistent),
+    m_header(header)
 {
+    InitializationComplete();
 }
 
 

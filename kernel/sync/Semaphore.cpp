@@ -9,13 +9,10 @@
 
 namespace Muon::Kernel {
 
-Semaphore::Semaphore(int initialCount, int maxCount, const std::string &path, CreateFlags flags)
-    : Object(path, flags), m_count(initialCount), m_maxCount(maxCount)
+Semaphore::Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags)
+    : Object(path, flags, initialCount), m_maxCount(maxCount)
 {
-    if ((initialCount < 0) || (maxCount <= 0) || (initialCount > maxCount))
-    {
-        throw InvalidParameterException();
-    }
+    InitializationComplete();
 }
 
 
@@ -24,9 +21,17 @@ SemaphoreRef Semaphore::Create(int initialCount,
                                const std::string &path,
                                CreateFlags flags)
 {
-    if (IsSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly))
+    if ((initialCount < 0) || (maxCount <= 0) || (initialCount > maxCount) ||
+        IsSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly) ||
+        IsSet(flags, CreateFlags::Directory))
     {
         throw InvalidParameterException();
+    }
+
+    InternalFlags internal = InternalFlags::WaitableSync;
+    if (IsSet(flags, CreateFlags::Persistent))
+    {
+        internal |= InternalFlags::Persistent;
     }
 
     if (path.empty())
@@ -36,12 +41,12 @@ SemaphoreRef Semaphore::Create(int initialCount,
             throw InvalidParameterException();
         }
 
-        return (new Semaphore(initialCount, maxCount, path, flags))->MakeShared<Semaphore>();
+        return (new Semaphore(initialCount, maxCount, path, internal))->MakeShared<Semaphore>();
     }
 
     if (IsSet(flags, CreateFlags::CreateOnly))
     {
-        return (new Semaphore(initialCount, maxCount, path, flags))->MakeShared<Semaphore>();
+        return (new Semaphore(initialCount, maxCount, path, internal))->MakeShared<Semaphore>();
     }
     else if (IsSet(flags, CreateFlags::OpenOnly))
     {
@@ -55,7 +60,7 @@ SemaphoreRef Semaphore::Create(int initialCount,
         }
         catch (NotFoundException)
         {
-            return (new Semaphore(initialCount, maxCount, path, flags))->MakeShared<Semaphore>();
+            return (new Semaphore(initialCount, maxCount, path, internal))->MakeShared<Semaphore>();
         }
     }
 }
@@ -63,75 +68,6 @@ SemaphoreRef Semaphore::Create(int initialCount,
 
 int Semaphore::Release(int count)
 {
-    if (count <= 0)
-    {
-        throw InvalidParameterException();
-    }
-
-    for (;;)
-    {
-        int previous = m_count;
-        if ((previous + count) > m_maxCount)
-        {
-            throw OutOfBoundsException();
-        }
-
-        if (m_count.compare_exchange_weak(previous,
-                                          previous + count,
-                                          std::memory_order_acquire,
-                                          std::memory_order_relaxed))
-        {
-            Wake(std::min(-previous, count));
-            return previous;
-        }
-
-        _mm_pause();
-    }
-}
-
-
-bool Semaphore::TryWait()
-{
-    for (;;)
-    {
-        int previous = m_count;
-        if (previous <= 0)
-        {
-            return false;
-        }
-
-        if (m_count.compare_exchange_weak(previous,
-                                          previous - 1,
-                                          std::memory_order_acquire,
-                                          std::memory_order_relaxed))
-        {
-            return true;
-        }
-
-        _mm_pause();
-    }
-}
-
-
-void Semaphore::Wait()
-{
-    for (;;)
-    {
-        int previous = m_count;
-        if (m_count.compare_exchange_weak(previous,
-                                          previous - 1,
-                                          std::memory_order_acquire,
-                                          std::memory_order_relaxed))
-        {
-            if (previous <= 0)
-            {
-                Block();
-            }
-
-            return;
-        }
-
-        _mm_pause();
-    }
+    return Signal(count, m_maxCount);
 }
 }

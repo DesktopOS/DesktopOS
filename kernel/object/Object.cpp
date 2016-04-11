@@ -12,18 +12,19 @@ namespace Muon::Kernel {
 ObjectRef Root;
 
 
-Object::Object(const std::string &path, CreateFlags flags)
-    : m_flags(0), m_refCount(0), m_signalled(true)
+Object::Object(const std::string &path, InternalFlags flags, int signal)
+    : m_flags(flags), m_refCount(0), m_signal(signal)
 {
-    if (IsSet(flags, CreateFlags::Persistent))
+    if (IsSet(flags, InternalFlags::WaitableNotify | InternalFlags::WaitableSync) ||
+        (signal < 0))
     {
-        m_flags |= InternalFlags::Persistent;
+        throw InvalidParameterException();
     }
 
-    if (IsSet(flags, CreateFlags::Directory))
-    {
-        m_flags |= InternalFlags::Directory;
-    }
+    //
+    // Prevent the object from being opened until construction is complete.
+    //
+    m_flags |= InternalFlags::DeletionInProgress;
 
     if (!path.empty())
     {
@@ -62,21 +63,6 @@ void Object::AddChild(Object *object)
 }
 
 
-void Object::Block()
-{
-    auto thread = CurrentPcb()->CurrentThread;
-    thread->Reference();
-
-    {
-        Lock::Region lock(m_lock);
-        m_waiters.push_back(thread);
-    }
-
-    Reference();
-    thread->StartWait(this);
-}
-
-
 void Object::Close()
 {
     int newRefCount = --m_refCount;
@@ -104,6 +90,16 @@ ObjectRef Object::Create(const std::string &path, CreateFlags flags)
         throw InvalidParameterException();
     }
 
+    InternalFlags internal = InternalFlags::None;
+    if (IsSet(flags, CreateFlags::Directory))
+    {
+        internal |= InternalFlags::Directory;
+    }
+    if (IsSet(flags, CreateFlags::Persistent))
+    {
+        internal |= InternalFlags::Persistent;
+    }
+
     if (path.empty())
     {
         if (IsSet(flags, CreateFlags::OpenOnly))
@@ -111,12 +107,12 @@ ObjectRef Object::Create(const std::string &path, CreateFlags flags)
             throw InvalidParameterException();
         }
 
-        return (new Object(path, flags))->MakeShared();
+        goto Construct;
     }
 
     if (IsSet(flags, CreateFlags::CreateOnly))
     {
-        return (new Object(path, flags))->MakeShared();
+        goto Construct;
     }
     else if (IsSet(flags, CreateFlags::OpenOnly))
     {
@@ -130,9 +126,14 @@ ObjectRef Object::Create(const std::string &path, CreateFlags flags)
         }
         catch (NotFoundException)
         {
-            return (new Object(path, flags))->MakeShared();
+            goto Construct;
         }
     }
+
+Construct:
+    auto object = new Object(path, internal);
+    object->InitializationComplete();
+    return object->MakeShared();
 }
 
 
@@ -186,6 +187,12 @@ uint64_t Object::GetSize() const
 }
 
 
+void Object::InitializationComplete()
+{
+    m_flags ^= InternalFlags::DeletionInProgress;
+}
+
+
 ObjectRef Object::InternalOpen(const std::string &path)
 {
     if (path.empty())
@@ -208,6 +215,8 @@ ObjectRef Object::InternalOpen(const std::string &path)
         }
 
         std::string component = path.substr(position, nextPosition - position);
+
+        Lock::Region lock(object->m_lock, Lock::Access::Shared);
         if (!object->m_children.count(component))
         {
             throw NotFoundException();
@@ -223,12 +232,22 @@ ObjectRef Object::InternalOpen(const std::string &path)
         throw InvalidParameterException();
     }
 
+    Lock::Region lock(object->m_lock, Lock::Access::Shared);
     if (!object->m_children.count(name))
     {
         throw NotFoundException();
     }
 
-    return object->m_children[name]->MakeShared();
+    //
+    // If the object is being deleted (or constructed), act as if it does not exist.
+    //
+    object = object->m_children[name];
+    if (object->m_flags & InternalFlags::DeletionInProgress)
+    {
+        throw NotFoundException();
+    }
+
+    return object->MakeShared();
 }
 
 
@@ -327,97 +346,309 @@ void Object::SetAttribute(const std::string &name,
 }
 
 
-void Object::Signal()
+int Object::Signal(int count, int maxCount)
 {
-    m_signalled = true;
-    WakeAll();
-}
+    if ((m_flags & (InternalFlags::WaitableNotify | InternalFlags::WaitableSync)) == 0)
+    {
+        throw InvalidOperationException();
+    }
 
+    Lock::Region lock(m_lock);
+    int oldCount = m_signal;
 
-bool Object::TryWait()
-{
-    return m_signalled;
+    //
+    // WaitableNotify objects wake all waiters (and further attempts to wait succeed without
+    // blocking). A signal of 1 represents a signalled object, and 0 represents non-signalled.
+    //
+    if (m_flags & InternalFlags::WaitableNotify)
+    {
+        if (count != 1)
+        {
+            throw InvalidParameterException();
+        }
+
+        m_signal = 1;
+        Wake(INT_MAX);
+    }
+    else
+    {
+        //
+        // WaitableSync objects wake up to as many waiters as specified by count. The signal is
+        // incremented by count as well.
+        //
+        if ((count < 1) || ((m_signal + count) > maxCount))
+        {
+            throw InvalidParameterException();
+        }
+
+        m_signal += count;
+
+        //
+        // Check for overflow.
+        //
+        if (m_signal <= 0)
+        {
+            assert(false);
+            m_signal = INT_MAX;
+        }
+
+        //
+        // Any count above zero must be discarded, since only threads which caused the count to
+        // decrement below zero were blocked.
+        //
+        Wake(count - std::max(m_signal, 0));
+    }
+
+    return oldCount;
 }
 
 
 void Object::Unsignal()
 {
-    m_signalled = false;
+    if ((m_flags & InternalFlags::WaitableNotify) == 0)
+    {
+        throw InvalidOperationException();
+    }
+
+    Lock::Region lock(m_lock);
+    m_signal = 0;
 }
 
 
-void Object::Wait()
+bool Object::Wait(int64_t timeout)
 {
-    if (!m_signalled)
+    ObjectRef objects[1];
+    objects[0] = MakeShared();
+
+    if (WaitMultiple(1, objects, timeout) == 0)
     {
-        Block();
+        //
+        // The specified object was signalled.
+        //
+        return true;
     }
+
+    //
+    // The timeout was reached.
+    //
+    return false;
 }
 
 
-bool Object::WaitTimeout(int64_t time)
+int Object::WaitMultiple(int number, ObjectRef objects[], int64_t timeout)
 {
-    if (time > 0)
+    for (int i = 0; i < number; ++i)
     {
-        throw NotImplementedException();
-    }
-    else
-    {
-        return TryWait();
-    }
-}
-
-
-void Object::Wake(unsigned count)
-{
-    Thread *thread;
-    while (count)
-    {
-        m_lock.Acquire();
-        if (m_waiters.size())
+        if ((objects[i]->m_flags & (InternalFlags::WaitableNotify | InternalFlags::WaitableSync)) == 0)
         {
-            thread = m_waiters.front();
-            m_waiters.pop_front();
-            m_lock.Release();
+            throw InvalidOperationException();
+        }
+    }
 
-            --count;
-            thread->EndWait(this);
-            Close();
+    auto thread = CurrentPcb()->CurrentThread;
+    assert(thread->m_state == Thread::State::Running);
+
+    //
+    // Place the thread into the first wait state: WaitProcessing. In this state, the wait can be
+    // aborted by finding a signalled object. It can also be aborted if an object for which a wait
+    // block has already been constructed is signalled. A thread in WaitProcessing may be preempted
+    // and placed on the ready queue, but its state will not change to Ready.
+    //
+    thread->m_state = Thread::State::WaitProcessing;
+
+    int earlyAbort = -1;
+    for (int i = 0; i < number; ++i)
+    {
+        //
+        // If the wait has been aborted (due to an object that the thread is attempting to wait on
+        // being signalled), do not process further objects. There is no particular synchronization
+        // requirement here -- aborting early is an optimization.
+        //
+        if (thread->m_state == Thread::State::WaitAborted)
+        {
+            break;
+        }
+
+        //
+        // All operations on object signal and waiter lists requires the object lock to be held.
+        // The thread does not require a lock, as the thread itself (while running) is the only
+        // actor to modify its awaiting list.
+        //
+        Lock::Region lock(objects[i]->m_lock);
+
+        if (((objects[i]->m_flags & InternalFlags::WaitableNotify) && (objects[i]->m_signal)) ||
+            ((objects[i]->m_flags & InternalFlags::WaitableSync) && (--objects[i]->m_signal >= 0)))
+        {
+            //
+            // The object is signalled (with decremented signal count if needed), so the wait is
+            // satisfied.
+            //
+            earlyAbort = i;
+            thread->m_state = Thread::State::WaitAborted;
         }
         else
         {
             //
-            // If there are still waiters to be released, then to avoid a race condition between
-            // blocking and waking, the loop must be retried. Release and reacquire the spinlock
-            // in order to make forward progress.
+            // Construct a wait block and insert it in the object's waiters list and the thread's
+            // awaiting list.
             //
-            m_lock.Release();
-            _mm_pause();
-            continue;
+            auto block = std::make_shared<WaitBlock>(objects[i], thread, i);
+            objects[i]->m_waiters.insert(block);
+            thread->m_awaiting.push_back(block);
         }
     }
+
+    //
+    // If a timeout of 0 is specify and the wait has not been aborted, no signalled objects were
+    // found. Clear all wait blocks and return -1, representing a timeout.
+    //
+    if ((timeout == 0) && (thread->m_state != Thread::State::WaitAborted))
+    {
+        thread->ProcessWaitBlocks(true);
+        return -1;
+    }
+
+    //
+    // If a non-infinite, non-zero timeout is specified and no signalled object has been found, set
+    // up a wait block and then set the thread's timer to the requested timeout value. The order is
+    // important to ensure that the wait will be satisfied even if the timer expires immediately.
+    //
+    if ((timeout > 0) && (timeout != -1) && (thread->m_state != Thread::State::WaitAborted))
+    {
+        auto timer = thread->m_timer;
+
+        {
+            Lock::Region lock(timer->m_lock);
+            auto block = std::make_shared<WaitBlock>(timer, thread, -1);
+            timer->m_waiters.insert(block);
+            thread->m_awaiting.push_back(block);
+        }
+
+        timer->Set(Timer::Type::Relative, timeout);        
+    }
+
+    //
+    // It is now time to commit to the wait. Once the wait is committed, the scheduler must
+    // deschedule the thread, and the wait cannot abort. Additionally, this must occur at dispatch
+    // level because any signalling objects will spin waiting for the state to change from
+    // WaitCommitted to Waiting (which the scheduler sets after the thread is descheduled).
+    //
+    {
+        InterruptProtection::Region ipr(Irql::Dispatch);
+
+        std::underlying_type<Thread::State>::type expected = Thread::State::WaitProcessing;
+        if (!thread->m_state.compare_exchange_strong(expected, Thread::State::WaitCommitted))
+        {
+            ipr.Lower();
+
+            //
+            // If the thread was not in WaitProcessing, the wait must have been aborted.
+            //
+            assert(expected == Thread::State::WaitAborted);
+
+            //
+            // Since the wait has aborted, clear all wait blocks. If the abort happened in the
+            // earlier processing loop, there will not be a wait block for that object, so the
+            // object index stored at that time must be returned to the caller.
+            //
+            int ret = thread->ProcessWaitBlocks(true);
+            if (earlyAbort != -1)
+            {
+                ret = earlyAbort;
+            }
+
+            return ret;
+        }
+
+        //
+        // Deschedule the thread and transition to Waiting.
+        //
+        InvokeScheduler(-1);
+    }
+
+    //
+    // At this point, the thread has exited the Waiting state and is now running again. Clear the
+    // wait blocks.
+    //
+    return thread->ProcessWaitBlocks(false);
 }
 
 
-void Object::WakeAll()
+//
+// Object lock must already be held when calling this function!
+//
+void Object::Wake(int count)
 {
-    m_lock.Acquire();
-    while (m_waiters.size())
-    {
-        auto thread = m_waiters.front();
-        m_waiters.pop_front();
-        m_lock.Release();
+    assert(count >= 0);
 
-        thread->EndWait(this);
-        Close();
-        m_lock.Acquire();
+    while (count && m_waiters.size())
+    {
+        --count;
+
+        //
+        // Find a waiter to wake.
+        //
+        auto itr = m_waiters.begin();
+        auto block = *itr;
+        auto thread = block->Thread;
+
+        //
+        // Remove wait block from waiters list and mark it as signalled.
+        //
+        m_waiters.erase(itr);
+        block->Signalled = true;
+
+retry:
+        std::underlying_type<Thread::State>::type expected = Thread::State::WaitProcessing;
+        if (thread->m_state.compare_exchange_strong(expected, Thread::State::WaitAborted) ||
+            (expected == Thread::State::WaitAborted) ||
+            (expected == Thread::State::Ready))
+        {
+            //
+            // If the thread is still processing the wait, abort its wait so that it can complete
+            // early. If the thread is already aborted or ready (meaning someone else got to it
+            // first), continue processing the waiters list.
+            //
+            continue;
+        }
+        else if (expected == Thread::State::WaitCommitted)
+        {
+            //
+            // If the wait is committed but the thread is still running, spin until the state
+            // changes.
+            //
+            _mm_pause();
+            goto retry;
+        }
+
+        expected = Thread::State::Waiting;
+        if (thread->m_state.compare_exchange_strong(expected, Thread::State::Ready))
+        {
+            //
+            // Attempt to transition the thread from the Waiting state to Ready. If this is
+            // successful, place the thread on the ready queue.
+            //
+            thread->AddToRunQueue();
+        }
+        else
+        {
+            //
+            // Someone else got to it first.
+            //
+            assert(expected == Thread::State::Ready);
+        }
     }
-    m_lock.Release();
 }
 
 
 uint64_t Object::Write(const void *buffer, uint64_t length, uint64_t start)
 {
     throw NotImplementedException();
+}
+
+
+WaitBlock::WaitBlock(ObjectRef object, class Thread *thread, int number)
+    : Object(object), Thread(thread), Number(number), Signalled(false)
+{
 }
 }

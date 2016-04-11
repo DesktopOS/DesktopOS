@@ -16,6 +16,7 @@ namespace Muon::Kernel
 {
     class Process;
     class Thread;
+    struct WaitBlock;
 
     typedef boost::intrusive_ptr<Process> ProcessRef;
     typedef int (*ThreadFunction)(void *context);
@@ -62,7 +63,7 @@ namespace Muon::Kernel
     class ExportType Thread : public Object
     {
     public:
-        enum class Priority : int_fast8_t
+        enum class Priority
         {
             Idle = -8,
             Low = -3,
@@ -71,14 +72,17 @@ namespace Muon::Kernel
             Critical = 8
         };
 
-        enum class State : int_fast8_t
+        enum State
         {
+            WaitCommitted = 0,  // Referenced in asm
+            Waiting = 1,        // Referenced in asm
             Creating,
             Ready,
             Running,
             Suspended,
             Terminated,
-            Waiting
+            WaitAborted,
+            WaitProcessing,
         };
 
         Export ~Thread();
@@ -93,19 +97,18 @@ namespace Muon::Kernel
         Export void Start();
 
         friend void asmoffsets();
+        friend void Sleep(uint64_t minTime, uint64_t maxTime);
         friend class Object;
 
     private:
         Thread(unsigned id, ThreadFunction address, void *context);
         void AddToRunQueue();
-        void EndWait(Object *object);
         void PrepareKernelStack();
-        void RemoveFromRunQueue();
+        int ProcessWaitBlocks(bool aborted);
         static void SelectThread();
-        void StartWait(Object *object);
         void Terminate();
 
-        std::set<Object *> m_awaiting;
+        std::list<WaitBlockRef> m_awaiting;
         void *m_context;
         ThreadFunction m_function;
         unsigned m_id;
@@ -117,9 +120,9 @@ namespace Muon::Kernel
         ProcessRef m_process;
         int m_queuedPriority;
         int m_returnCode;
-        State m_state;
-        Spinlock m_threadLock;
+        TimerRef m_timer;
         void *m_userStackBase;
         void *m_userStackPointer;
+        std::atomic<uint32_t> m_state;
     };
 }

@@ -45,22 +45,16 @@ namespace Muon::Kernel
         };
 
         ~Timer();
-        Export static TimerRef Create(Type type,
-                                      uint64_t minExpiration,
-                                      uint64_t maxExpiration,
-                                      const std::string &path = "",
+        Export static TimerRef Create(const std::string &path = "",
                                       CreateFlags flags = CreateFlags::None);
 
         Export uint64_t GetMaxExpiration() const;
         Export uint64_t GetMinExpiration() const;
         friend void ProcessTimers(void *context);
+        void Set(Type type, uint64_t minExpiration, uint64_t maxExpiration = 0);
 
     private:
-        Timer(Type type,
-              uint64_t minExpiration,
-              uint64_t maxExpiration,
-              const std::string &path,
-              CreateFlags flags);
+        Timer(const std::string &path, InternalFlags flags);
 
         uint64_t m_creationTime;
         uint64_t m_maxExpiration;

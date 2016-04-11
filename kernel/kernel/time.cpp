@@ -62,8 +62,12 @@ void ProcessTimers(void *context)
         timer->Signal();
 
         //
-        // Release the reference that was taken when the timer was added to the queue.
+        // Reset the timer to its initial state and release the reference that was taken when the
+        // timer was added to the queue. This is safe to do outside the timer queue lock since a Set
+        // call will only succeed once these values are both cleared.
         //
+        timer->m_maxExpiration = 0;
+        timer->m_minExpiration = 0;
         timer->Close();
 
         TimerQueueLock.Acquire();
@@ -148,12 +152,9 @@ void RequestTimer(uint64_t microseconds)
 
 void Sleep(uint64_t minTime, uint64_t maxTime)
 {
-    if (!maxTime)
-    {
-        maxTime = minTime;
-    }
-
-    Timer::Create(Timer::Type::Relative, minTime, maxTime)->Wait();
+    auto timer = CurrentPcb()->CurrentThread->m_timer;
+    timer->Set(Timer::Type::Relative, minTime, maxTime);
+    timer->Wait();
 }
 
 

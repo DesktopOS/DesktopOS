@@ -26,13 +26,10 @@ namespace Muon::Kernel
                                           CreateFlags flags = CreateFlags::None);
 
         Export int Release(int count = 1);
-        Export bool TryWait() override;
-        Export void Wait() override;
 
     private:
-        Semaphore(int initialCount, int maxCount, const std::string &path, CreateFlags flags);
+        Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags);
 
-        std::atomic<int> m_count;
         int m_maxCount;
     };
 }

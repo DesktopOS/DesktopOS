@@ -11,6 +11,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 #include <boost/core/noncopyable.hpp>
@@ -22,8 +23,10 @@ namespace Muon::Kernel
 {
     class Object;
     class Thread;
+    struct WaitBlock;
 
     typedef boost::intrusive_ptr<Object> ObjectRef;
+    typedef std::shared_ptr<WaitBlock> WaitBlockRef;
 
     class ExportType Object : private boost::noncopyable
     {
@@ -79,10 +82,11 @@ namespace Muon::Kernel
                                          size_t length,
                                          AttributeFlags flags = AttributeFlags::None);
 
-        Export virtual bool TryWait();
-        Export virtual void Wait();
-        Export bool WaitTimeout(int64_t time);
+        Export bool Wait(int64_t timeout = -1);
+        Export static int WaitMultiple(int number, ObjectRef objects[], int64_t timeout = -1);
         Export virtual uint64_t Write(const void *buffer, uint64_t length, uint64_t start = 0);
+
+        friend class Thread;
 
     protected:
         enum class AttributeNamespace
@@ -92,9 +96,22 @@ namespace Muon::Kernel
             User
         };
 
-        Export explicit Object(const std::string &path = "", CreateFlags flags = CreateFlags::None);
-        Export void Block();
+        enum InternalFlags
+        {
+            None = 0,
+            DeletionInProgress = 1,
+            Directory = 2,
+            Persistent = 4,
+            WaitableNotify = 8,
+            WaitableSync = 0x10,
+        };
+
+        Export explicit Object(const std::string &path = "",
+                               InternalFlags flags = InternalFlags::None,
+                               int signal = 0);
+
         Export std::vector<std::string> &GetAttributeList(std::vector<std::string> &list);
+        Export void InitializationComplete();
 
         template <typename T = Object> boost::intrusive_ptr<T> MakeShared()
         {
@@ -104,31 +121,24 @@ namespace Muon::Kernel
         Export std::pair<AttributeNamespace, std::string> ParseAttributeName(
                                                               const std::string &name);
 
-        Export void Signal();
+        Export int Signal(int count = 1, int maxCount = INT_MAX);
         Export void Unsignal();
-        Export void Wake(unsigned count = 1);
+
+        Spinlock m_lock;
 
     private:
-        enum InternalFlags
-        {
-            DeletionInProgress = 1,
-            Directory = 2,
-            Persistent = 4
-        };
-
         void AddChild(Object *object);
         static ObjectRef InternalOpen(const std::string &path);
         void RemoveChild(Object *object);
-        void WakeAll();
+        void Wake(int count);
 
         std::map<std::string, Object *> m_children;
         std::atomic<std::underlying_type<InternalFlags>::type> m_flags;
-        Spinlock m_lock;
         std::string m_name;
         ObjectRef m_parent;
         std::atomic<int> m_refCount;
-        bool m_signalled;
-        std::list<Thread *> m_waiters;
+        int m_signal;
+        std::set<WaitBlockRef> m_waiters;
     };
 }
 

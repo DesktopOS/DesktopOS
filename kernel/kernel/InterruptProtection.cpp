@@ -47,6 +47,12 @@ InterruptProtection::Region::Region(Irql irql)
 
 InterruptProtection::Region::~Region()
 {
-    Lower(previous);
+    Lower();
+}
+
+
+void InterruptProtection::Region::Lower()
+{
+    InterruptProtection::Lower(previous);
 }
 }

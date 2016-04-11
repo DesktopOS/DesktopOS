@@ -46,11 +46,12 @@ private:
 
 
 Console::Console()
-    : Object("/System/Devices/Console", CreateFlags::Persistent),
+    : Object("/System/Devices/Console", InternalFlags::Persistent),
     m_backgroundColor(static_cast<uint16_t>(Color::Black) << 4), m_foregroundColor(Color::White),
     m_frameBuffer(reinterpret_cast<uint16_t *>(0xffffffff800b8000)), m_x(0), m_y(0)
 {
     ClearScreen();
+    InitializationComplete();
 }
 
 

@@ -10,7 +10,8 @@
 #include <string>
 #include <emmintrin.h>
 #include <internal/kernel.h>
-#include <muon/object.h>
+#include <internal/object.h>
+#include <muon/debug.h>
 
 
 namespace Muon::Kernel

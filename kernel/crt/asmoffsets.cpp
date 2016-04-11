@@ -61,6 +61,7 @@ void Muon::Kernel::asmoffsets()
     OFFSET(ThKernelStackPointer, Muon::Kernel::Thread, m_kernelStackPointer);
     OFFSET(ThNvContext, Muon::Kernel::Thread, m_nvContext);
     OFFSET(ThReturnCode, Muon::Kernel::Thread, m_returnCode);
+    OFFSET(ThState, Muon::Kernel::Thread, m_state);
 
     //
     // TrapFrame

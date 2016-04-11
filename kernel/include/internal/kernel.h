@@ -25,6 +25,7 @@ namespace Muon::Kernel
         public:
             explicit Region(Irql irql);
             ~Region();
+            void Lower();
 
         private:
             Irql previous;

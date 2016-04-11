@@ -2,6 +2,9 @@
 
 #include <internal/asmoffsets.h>
 
+#define WaitCommitted 0
+#define Waiting 1
+
 .macro start_exception
 .cfi_startproc simple
 .cfi_signal_frame
@@ -198,6 +201,7 @@ start_function _ZN4Muon6Kernel18SchedulerInterruptEv
 
     # Get current thread, which is null early in boot
     mov rax, qword ptr gs:PcbCurrentThread
+    mov r12, rax
     test rax, rax
     jz select_thread
 
@@ -222,7 +226,17 @@ select_thread:
     # Restore rsp from new thread
     mov rsp, qword ptr [rax+ThKernelStackPointer]
 
+    # If the previous thread is in the WaitCommitted state, transition it now to the Waiting state
+    # since the stack has been switched.
+    test r12, r12
+    jz restore_thread
+    cmp dword ptr [r12+ThState], WaitCommitted
+    jne restore_thread
+    sfence
+    mov dword ptr [r12+ThState], Waiting
+
     # Restore non-volatile registers from new thread
+restore_thread:
     mov rcx, qword ptr [rax+ThNvContext]
     mov rbx, qword ptr [rcx+NvRbx]
     mov rbp, qword ptr [rcx+NvRbp]

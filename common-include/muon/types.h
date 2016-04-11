@@ -96,6 +96,13 @@ namespace Muon
                static_cast<underlying>(rhs);
     }
 
+    template<typename T, typename = std::enable_if_t<enable_bitmask_operators<T>::enable>>
+    bool IsSetAny(T lhs, T rhs)
+    {
+        typedef typename std::underlying_type<T>::type underlying;
+        return (static_cast<underlying>(lhs) & static_cast<underlying>(rhs)) != 0;
+    }
+
     typedef unsigned handle;
 
     enum class Color

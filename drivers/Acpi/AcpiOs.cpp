@@ -463,17 +463,13 @@ AcpiOsWaitSemaphore (
     try
     {
         auto semaphore = reinterpret_cast<Semaphore *>(Handle);
-        if (Timeout == 0)
-        {
-            semaphore->TryWait();
-        }
-        else if (Timeout == ACPI_WAIT_FOREVER)
+        if (Timeout == ACPI_WAIT_FOREVER)
         {
             semaphore->Wait();
         }
         else
         {
-            throw NotImplementedException();
+            semaphore->Wait(static_cast<uint64_t>(Timeout) * 1000);
         }
     }
     catch (InvalidParameterException)

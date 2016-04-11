@@ -14,11 +14,10 @@ static Process *SystemProcess;
 
 
 Process::Process(unsigned id, const std::string &path, std::vector<std::string> &args)
-    : Object("/System/Processes/" + std::to_string(id), CreateFlags::Directory),
+    : Object("/System/Processes/" + std::to_string(id),
+             InternalFlags::Directory | InternalFlags::WaitableNotify),
     m_args(args), m_id(id), m_priority(Priority::Normal)
 {
-    Unsignal();
-
     if (id)
     {
         Load(path);
@@ -29,6 +28,8 @@ Process::Process(unsigned id, const std::string &path, std::vector<std::string> 
         SystemProcess = this;
         Reference();
     }
+
+    InitializationComplete();
 }
 
 

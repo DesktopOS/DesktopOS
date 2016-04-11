@@ -14,6 +14,7 @@
 #define ThKernelStackPointer 192
 #define ThNvContext 200
 #define ThReturnCode 236
+#define ThState 264
 #define SizeofTr 384
 #define TrRax 0
 #define TrRcx 8
