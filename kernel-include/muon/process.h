@@ -107,6 +107,7 @@ namespace Muon::Kernel
         int ProcessWaitBlocks(bool aborted);
         static void SelectThread();
         void Terminate();
+        void TerminateSelf();
 
         std::list<WaitBlockRef> m_awaiting;
         void *m_context;
@@ -124,5 +125,6 @@ namespace Muon::Kernel
         void *m_userStackBase;
         void *m_userStackPointer;
         std::atomic<uint32_t> m_state;
+        bool m_terminate;
     };
 }

@@ -90,7 +90,8 @@ Thread::Thread(unsigned id, ThreadFunction address, void *context)
     m_context(context), m_function(address), m_id(id), m_kernelStackBase(nullptr),
     m_kernelStackPointer(nullptr), m_nvContext(new NvContext()), m_priority(Priority::Normal),
     m_process(CurrentPcb()->CurrentProcess), m_queuedPriority(0), m_timer(Timer::Create()),
-    m_userStackBase(nullptr), m_userStackPointer(nullptr), m_state(State::Creating)
+    m_userStackBase(nullptr), m_userStackPointer(nullptr), m_state(State::Creating),
+    m_terminate(false)
 {
     //
     // The process reference is released when the thread is destructed.
@@ -407,7 +408,10 @@ void Thread::SelectThread()
             // A WaitCommitted thread transitions to Waiting once it is fully descheduled. This must
             // happen in the interrupt handler once the stack has been switched.
             //
-            assert(current->m_state == State::WaitCommitted);
+            // A Terminated thread is not added to the ready queue.
+            //
+            assert((current->m_state == State::WaitCommitted) ||
+                   (current->m_state == State::Terminated));
         }
     }
 
@@ -443,32 +447,32 @@ void Thread::Start()
 
 void Thread::Terminate()
 {
-    Panic("Terminate");
-    /*{
-        DisabledInterruptsRegion dir;
+    m_terminate = true;
 
-        RemoveFromRunQueue();
-        m_state = State::Terminated;
+    assert(m_state != State::Creating);
+}
 
-        // Remove this thread from the global wait multimap.
-        if (m_waitObjects.size())
-        {
-            for (auto it = Scheduler::m_waits->begin(); it != Scheduler::m_waits->end(); ++it)
-            {
-                if ((*it).second == this)
-                {
-                    ((*it).first)->Close();
-                    auto oldIt = it;
-                    Scheduler::m_waits->erase(oldIt);
-                }
-            }
-        }
-    }
 
+void Thread::TerminateSelf()
+{
+    assert(CurrentPcb()->CurrentThread == this);
+
+    //
+    // Remove all wait blocks as if a wait is being abandoned.
+    //
+    ProcessWaitBlocks(true);
+
+    //
+    // Terminated threads are in the signalled state.
+    //
     Signal();
     Close();
-    
-    // Schedule a new thread.
-    Scheduler::Yield();*/
+
+    //
+    // Now that all termination tasks are complete, set the state to terminated. When the thread is
+    // descheduled, the thread will not be added to a ready queue.
+    //
+    m_state.store(State::Terminated, std::memory_order_release);
+    InvokeScheduler(-1);
 }
 }

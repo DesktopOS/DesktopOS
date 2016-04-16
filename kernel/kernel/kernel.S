@@ -185,7 +185,7 @@ start_function _ZN4Muon6Kernel17KernelThreadStartEv
 
     # Terminate thread
     mov rdi, rbx
-    call _ZN4Muon6Kernel6Thread9TerminateEv
+    call _ZN4Muon6Kernel6Thread13TerminateSelfEv
 .cfi_endproc
 
 
