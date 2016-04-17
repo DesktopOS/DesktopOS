@@ -20,6 +20,7 @@ enum class IpiShorthand
 
 volatile uint32_t *ApicBase;
 uint32_t ApicCyclesInOneMillisecond;
+std::vector<IoApic> IoApics;
 
 
 uint32_t ReadApicRegister(ApicRegister reg)

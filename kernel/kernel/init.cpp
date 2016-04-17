@@ -453,6 +453,41 @@ void InitializeProcessors()
                 break;
             }
 
+        case ACPI_MADT_TYPE_IO_APIC:
+            {
+                auto table = reinterpret_cast<const ACPI_MADT_IO_APIC *>(&madt[i]);
+
+                auto itr = IoApics.begin();
+                for (; itr != IoApics.end(); ++itr)
+                {
+                    if (itr->IrqBase < table->GlobalIrqBase)
+                    {
+                        break;
+                    }
+                }
+
+                IoApic ioapic =
+                {
+                    .Address = reinterpret_cast<volatile uint32_t *>(MapIoSpace(
+                                   table->Address,
+                                   PageSize,
+                                   MemoryPermissions::ReadWrite,
+                                   MemoryCache::StrongUncacheable)),
+
+                    .IrqBase = table->GlobalIrqBase
+                };
+
+                IoApics.insert(itr, ioapic);
+                break;
+            }
+
+        case ACPI_MADT_TYPE_INTERRUPT_OVERRIDE:
+            {
+                auto intover = reinterpret_cast<const ACPI_MADT_INTERRUPT_OVERRIDE *>(&madt[i]);
+                DbgPrintf("Interrupt override bus %hhu, source IRQ %hhu, global IRQ %u, flags %hx", intover->Bus, intover->SourceIrq, intover->GlobalIrq, intover->IntiFlags);
+                break;
+            }
+
         default:
             DbgPrintf("Unknown MADT entry %hhu", subheader->Type);
         }

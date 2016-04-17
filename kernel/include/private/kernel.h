@@ -84,6 +84,13 @@ namespace Muon::Kernel
 #pragma clang diagnostic pop
 
 
+    struct IoApic
+    {
+        volatile uint32_t *Address;
+        uint_fast32_t IrqBase;
+    };
+
+
     enum class IpiDeliveryMode
     {
         Fixed = 0,
@@ -164,6 +171,7 @@ namespace Muon::Kernel
     extern volatile uint32_t *ApicBase;
     extern uint32_t ApicCyclesInOneMillisecond;
     constexpr uint8_t DpcVector = 0x20;
+    extern std::vector<IoApic> IoApics;
     extern uint_fast32_t NumProcessors;
     extern volatile bool PanicInProgress;
     extern uint64_t RealtimeClockOffset;

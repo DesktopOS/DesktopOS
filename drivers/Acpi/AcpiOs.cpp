@@ -155,6 +155,7 @@ AcpiOsInstallInterruptHandler (
     ACPI_OSD_HANDLER        ServiceRoutine,
     void                    *Context)
 {
+    DbgPrintf("ACPI installing interrupt handler %u", InterruptNumber);
     return AE_OK;
 }
 
