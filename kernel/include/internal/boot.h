@@ -41,6 +41,7 @@ namespace Muon::Kernel::Boot
     void InitializeConsole();
     void InitializeDebugging();
     void InitializeExceptionHandling();
+    void InitializeHyperspace(ProcessorControlBlock *pcb);
     void InitializeIo();
     void InitializeKernel();
     void InitializeMemory();

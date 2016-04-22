@@ -9,19 +9,50 @@
 
 namespace Muon::Kernel {
 
-static void *hyperspace = reinterpret_cast<void *>(0xffffff0000000000);
-
-
 HyperspaceMapping::HyperspaceMapping(physaddr_t address, MemoryPermissions permissions)
+    : m_ipr(Irql::Dispatch)
 {
-    Pte *pte = GetPte(hyperspace, 1);
-    if (pte->Present())
+    Pte *pte;
+
+    //
+    // During early boot, there is no PCB.
+    //
+    if (ProcessorCount() == 0)
     {
-        throw OutOfMemoryException();
+        pte = GetPte(reinterpret_cast<void *>(HyperspaceBase), 1);
+    }
+    else
+    {
+        ProcessorControlBlock *pcb = CurrentPcb();
+        auto base = HyperspaceBase + pcb->Number * HyperspacePagesPerProc * PageSize;
+
+        //
+        // If there are no flushed pages available, flush the TLB.
+        //
+        if (!pcb->HyperspaceFlushed)
+        {
+            if (!pcb->HyperspaceFree)
+            {
+                throw OutOfMemoryException();
+            }
+
+            //
+            // TLB flush-entire sets the hyperspace flushed bitmap to match the free bitmap.
+            //
+            InvalidateLocalTlb();
+        }
+
+        //
+        // Get a PTE for the first page that has already been flushed.
+        //
+        m_index = __builtin_ctzl(pcb->HyperspaceFlushed);
+        pte = GetPte(reinterpret_cast<void *>(base + m_index * PageSize), 1);
+        pcb->HyperspaceFlushed.fetch_xor(1L << m_index);
     }
 
+    assert (!pte->Present());
+
     Pte temp(Pte::Type::Physical);
-    temp.Global(true);
     temp.Permissions(permissions);
     temp.PhysicalAddress(address);
     pte->Update(temp);
@@ -30,17 +61,36 @@ HyperspaceMapping::HyperspaceMapping(physaddr_t address, MemoryPermissions permi
 
 HyperspaceMapping::~HyperspaceMapping()
 {
-    Pte *pte = GetPte(hyperspace, 1);
+    if (ProcessorCount() == 0)
+    {
+        auto pte = GetPte(reinterpret_cast<void *>(HyperspaceBase), 1);
+        assert(pte->Present());
+        Pte temp(Pte::Type::Invalid);
+        pte->Update(temp);
+        InvalidateTlb(reinterpret_cast<void *>(HyperspaceBase));
+        return;
+    }
+
+    ProcessorControlBlock *pcb = CurrentPcb();
+    auto base = HyperspaceBase + (pcb->Number * HyperspacePagesPerProc + m_index) * PageSize;
+
+    auto pte = GetPte(reinterpret_cast<void *>(base), 1);
     assert(pte->Present());
 
-    Pte temp(Pte::Type::Invalid);
+    Pte temp(Pte::Type::Reserved);
     pte->Update(temp);
-    InvalidateTlb(hyperspace);
+    CurrentPcb()->HyperspaceFree.fetch_or(1L << m_index, std::memory_order_release);
 }
 
 
 void *HyperspaceMapping::Address()
 {
-    return hyperspace;
+    if (ProcessorCount() == 0)
+    {
+        return reinterpret_cast<void *>(HyperspaceBase);
+    }
+
+    return reinterpret_cast<void *>(
+        HyperspaceBase + (CurrentPcb()->Number * HyperspacePagesPerProc + m_index) * PageSize);
 }
 }

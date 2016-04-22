@@ -46,6 +46,23 @@ void SendIpi(uint8_t vector, uint8_t apicId, IpiDeliveryMode mode)
 }
 
 
+void SendIpiToAll(uint8_t vector)
+{
+    InterruptProtection::Region ipr(Irql::High);
+
+    //
+    // Wait until the ICR status is clear.
+    //
+    while (ReadApicRegister(ApicRegister::IcrLow) & 0x1000)
+    {
+        _mm_pause();
+    }
+
+    WriteApicRegister(ApicRegister::IcrLow,
+                      (static_cast<uint32_t>(IpiShorthand::All) << 18) | 0x4000 | vector);
+}
+
+
 void SendNmi()
 {
     InterruptProtection::Region ipr(Irql::High);

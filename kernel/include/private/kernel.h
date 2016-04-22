@@ -142,6 +142,7 @@ namespace Muon::Kernel
     uint64_t GetRealtimeClock();
     void Interrupt20();
     void Interruptd0();
+    void Interrupte0();
     void InvalidTssException();
     void MachineCheckException();
     void NmiInterrupt();
@@ -153,6 +154,7 @@ namespace Muon::Kernel
                  uint8_t apicId = CurrentPcb()->ApicId,
                  IpiDeliveryMode mode = IpiDeliveryMode::Fixed);
 
+    void SendIpiToAll(uint8_t vector);
     void SendNmi();
     void SetApicTimer(unsigned timeMs);
     void SimdFloatingPointException();
@@ -172,6 +174,7 @@ namespace Muon::Kernel
     extern uint32_t ApicCyclesInOneMillisecond;
     constexpr uint8_t DpcVector = 0x20;
     extern std::vector<IoApic> IoApics;
+    constexpr uint8_t IpiVector = 0xe0;
     extern uint_fast32_t NumProcessors;
     extern volatile bool PanicInProgress;
     extern uint64_t RealtimeClockOffset;

@@ -17,6 +17,8 @@
 
 namespace Muon::Kernel
 {
+    typedef void (*IpiFunction)(void *);
+
     class InterruptProtection
     {
     public:
@@ -45,10 +47,16 @@ namespace Muon::Kernel
         Thread *CurrentThread;
         Spinlock DpcLock;
         boost::intrusive::slist<Dpc> DpcQueue;
+        std::atomic<uint64_t> HyperspaceFlushed;
+        std::atomic<uint64_t> HyperspaceFree;
         ThreadRef IdleThread;
-        std::atomic<uint_fast64_t> LastQuantumTick;
+        void *IpiContext;
+        IpiFunction IpiFunction;
+        std::atomic_int IpiOutstandingProcessors;
+        std::atomic_uint_fast64_t IpiRequesters;
+        std::atomic_uint_fast64_t LastQuantumTick;
         physaddr_t PageDirectory;
-        std::atomic<uint_fast64_t> Quantum;
+        std::atomic_uint_fast64_t Quantum;
         void *Tss;
         unsigned Number;
         uint8_t ApicId;
@@ -57,6 +65,7 @@ namespace Muon::Kernel
 
     ProcessorControlBlock *CurrentPcb();
     int IdleThread(void *context);
+    void IpiCall(IpiFunction function, void *context = nullptr);
     void InvokeScheduler(int number);
     void KernelThreadStart();
     ProcessorControlBlock *Pcb(int number);

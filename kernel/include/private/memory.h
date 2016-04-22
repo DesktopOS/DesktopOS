@@ -32,6 +32,10 @@ namespace Muon::Kernel
         HyperspaceMapping(physaddr_t address, MemoryPermissions permissions);
         ~HyperspaceMapping();
         void *Address();
+
+    private:
+        int m_index;
+        InterruptProtection::Region m_ipr;
     };
 
 
@@ -122,6 +126,7 @@ namespace Muon::Kernel
     void FreePte(void *address);
     void FreePool(void *address, size_t size);
     void FreePage(physaddr_t address);
+    void InvalidateLocalTlb();
     void InvalidateTlb(void *address = nullptr, void *process = nullptr);
     PageDatabaseEntry *GetPageEntry(physaddr_t address);
     Pte *GetPte(void *address, int level);
@@ -154,6 +159,8 @@ namespace Muon::Kernel
 
 
     extern PageList freePageList;
+    constexpr uintptr_t HyperspaceBase = 0xffffff0000000000;
+    constexpr int HyperspacePagesPerProc = 64;
     extern Pte KernelPageDirectory[512];
     extern PageDatabaseEntry *pageDatabase;
     extern PageDatabaseEntry *pageDatabaseEnd;

@@ -153,6 +153,7 @@ define_exception(11, _ZN4Muon6Kernel21AlignmentCheckHandlerEPNS0_9TrapFrameE)
 define_exception(12, _ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE)
 define_interrupt(20, _ZN4Muon6Kernel3Dpc7HandlerEPNS0_9TrapFrameE)
 define_interrupt(d0, _ZN4Muon6Kernel12TimerHandlerEPNS0_9TrapFrameE)
+define_interrupt(e0, _ZN4Muon6Kernel10IpiHandlerEPNS0_9TrapFrameE)
 
 
 .extern _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE

@@ -18,6 +18,7 @@ namespace Muon::Kernel
     {
         Normal = 0,
         Dispatch = 2,
+        Sync = 0xc,
         Timer = 0xd,
         Ipi = 0xe,
         High = 0xf

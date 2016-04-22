@@ -15,6 +15,16 @@ void *StartApCode = reinterpret_cast<void *>(0x8000);
 ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 
 
+void InitializeHyperspace(ProcessorControlBlock *pcb)
+{
+    for (int i = 0; i < HyperspacePagesPerProc; ++i)
+    {
+        ReservePte(reinterpret_cast<void *>(
+            HyperspaceBase + (pcb->Number * HyperspacePagesPerProc + i) * PageSize));
+    }
+}
+
+
 void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange)
 {
     if (!highestAvailable || !topOfRange || highestAvailable % PageSize || topOfRange % PageSize)
