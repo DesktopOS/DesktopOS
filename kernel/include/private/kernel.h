@@ -41,6 +41,18 @@ namespace Muon::Kernel
     typedef void (*InterruptHandler)();
 
 
+    enum class ApicDeliveryMode
+    {
+        Fixed = 0,
+        LowestPriority = 1,
+        Smi = 2,
+        Nmi = 4,
+        Init = 5,
+        ExtInt = 6,
+        StartUp = 6
+    };
+
+
     enum class ApicRegister
     {
         LocalApicId = 0x20,
@@ -54,6 +66,15 @@ namespace Muon::Kernel
     };
 
 
+    enum class IrqTriggerMode
+    {
+        Edge = 0,
+        Level = 1
+    };
+
+
+    void UnexpectedTrap();
+
     class IdtEntry
     {
     public:
@@ -63,8 +84,10 @@ namespace Muon::Kernel
             Trap
         };
 
-        IdtEntry();
-        IdtEntry(enum Type type, InterruptHandler handler, int ist = 0);
+        IdtEntry(enum Type type = Type::Interrupt,
+                 InterruptHandler handler = UnexpectedTrap,
+                 int dpl = 0,
+                 int ist = 0);
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-private-field"
@@ -88,17 +111,6 @@ namespace Muon::Kernel
     {
         volatile uint32_t *Address;
         uint_fast32_t IrqBase;
-    };
-
-
-    enum class IpiDeliveryMode
-    {
-        Fixed = 0,
-        LowestPriority = 1,
-        Smi = 2,
-        Nmi = 4,
-        Init = 5,
-        StartUp = 6
     };
 
 
@@ -137,10 +149,29 @@ namespace Muon::Kernel
     void Exception0c();
     void Exception0d();
     void Exception0e();
+    void Exception10();
     void Exception11();
     void Exception12();
+    void Exception13();
+    void Exception14();
     uint64_t GetRealtimeClock();
     void Interrupt20();
+    void Interrupt30();
+    void Interrupt31();
+    void Interrupt32();
+    void Interrupt33();
+    void Interrupt34();
+    void Interrupt35();
+    void Interrupt36();
+    void Interrupt37();
+    void Interrupt38();
+    void Interrupt39();
+    void Interrupt3a();
+    void Interrupt3b();
+    void Interrupt3c();
+    void Interrupt3d();
+    void Interrupt3e();
+    void Interrupt3f();
     void Interruptd0();
     void Interrupte0();
     void InvalidTssException();
@@ -152,7 +183,7 @@ namespace Muon::Kernel
     void SegmentNotPresent();
     void SendIpi(uint8_t vector,
                  uint8_t apicId = CurrentPcb()->ApicId,
-                 IpiDeliveryMode mode = IpiDeliveryMode::Fixed);
+                 ApicDeliveryMode mode = ApicDeliveryMode::Fixed);
 
     void SendIpiToAll(uint8_t vector);
     void SendNmi();
@@ -162,6 +193,10 @@ namespace Muon::Kernel
     void TerminateHandler();
     void VirtualizationException();
     void WriteApicRegister(ApicRegister reg, uint32_t value);
+    void WriteIoApicIrq(int irq,
+                        bool activeHigh = true,
+                        IrqTriggerMode mode = IrqTriggerMode::Edge);
+
     void WriteMsr(uint32_t reg, uint64_t value);
     void X87FpuFloatingPointError();
 
@@ -175,6 +210,7 @@ namespace Muon::Kernel
     constexpr uint8_t DpcVector = 0x20;
     extern std::vector<IoApic> IoApics;
     constexpr uint8_t IpiVector = 0xe0;
+    constexpr uint8_t Irq0Vector = 0x30;
     extern uint_fast32_t NumProcessors;
     extern volatile bool PanicInProgress;
     extern uint64_t RealtimeClockOffset;

@@ -60,9 +60,17 @@ static void CalibrateTimer()
     WritePort8(controlPortB, (ReadPort8(controlPortB) & ~2) | 1);
 
     //
+    // Disable timer 0.
+    //
+    constexpr uint16_t counter0 = 0x40;
+    constexpr uint16_t picControl = 0x43;
+    WritePort8(picControl, 0x30);
+    WritePort8(counter0, 0);
+    WritePort8(counter0, 0);
+
+    //
     // Set PIT to use counter 2 in binary counter mode with 2x read/write, in one-shot mode.
     //
-    constexpr uint16_t picControl = 0x43;
     WritePort8(picControl, 0xb0);
 
     //
@@ -264,7 +272,7 @@ static void InitializeRealtimeClock()
 
 static void StartProcessor(uint8_t apicId)
 {
-    SendIpi(0, apicId, IpiDeliveryMode::Init);
+    SendIpi(0, apicId, ApicDeliveryMode::Init);
 
     StartApData->InitFinished = false;
 
@@ -305,7 +313,7 @@ static void StartProcessor(uint8_t apicId)
     // TODO: Sleep 10 ms.
     //
 
-    SendIpi(reinterpret_cast<uintptr_t>(StartApCode) / PageSize, apicId, IpiDeliveryMode::StartUp);
+    SendIpi(reinterpret_cast<uintptr_t>(StartApCode) / PageSize, apicId, ApicDeliveryMode::StartUp);
 
     while (!StartApData->InitFinished)
     {
@@ -318,25 +326,41 @@ void InitializeExceptionHandling()
 {
     new(&Idt[0]) IdtEntry(IdtEntry::Type::Trap, Exception00);
     new(&Idt[1]) IdtEntry(IdtEntry::Type::Trap, Exception01);
-    new(&Idt[2]) IdtEntry(IdtEntry::Type::Interrupt, NmiInterrupt, 1);
+    new(&Idt[2]) IdtEntry(IdtEntry::Type::Interrupt, NmiInterrupt, 0, 1);
     new(&Idt[3]) IdtEntry(IdtEntry::Type::Trap, Exception03);
     new(&Idt[4]) IdtEntry(IdtEntry::Type::Trap, Exception04);
     new(&Idt[5]) IdtEntry(IdtEntry::Type::Trap, Exception05);
     new(&Idt[6]) IdtEntry(IdtEntry::Type::Trap, Exception06);
     new(&Idt[7]) IdtEntry(IdtEntry::Type::Trap, Exception07);
-    new(&Idt[8]) IdtEntry(IdtEntry::Type::Interrupt, Exception08, 1);
+    new(&Idt[8]) IdtEntry(IdtEntry::Type::Interrupt, Exception08, 0, 1);
     new(&Idt[0xa]) IdtEntry(IdtEntry::Type::Trap, Exception0a);
     new(&Idt[0xb]) IdtEntry(IdtEntry::Type::Trap, Exception0b);
     new(&Idt[0xc]) IdtEntry(IdtEntry::Type::Trap, Exception0c);
     new(&Idt[0xd]) IdtEntry(IdtEntry::Type::Trap, Exception0d);
     new(&Idt[0xe]) IdtEntry(IdtEntry::Type::Trap, Exception0e);
-    new(&Idt[0x10]) IdtEntry(IdtEntry::Type::Trap, X87FpuFloatingPointError);
+    new(&Idt[0x10]) IdtEntry(IdtEntry::Type::Trap, Exception10);
     new(&Idt[0x11]) IdtEntry(IdtEntry::Type::Trap, Exception11);
-    new(&Idt[0x12]) IdtEntry(IdtEntry::Type::Interrupt, Exception12, 1);
-    new(&Idt[0x13]) IdtEntry(IdtEntry::Type::Trap, SimdFloatingPointException);
-    new(&Idt[0x14]) IdtEntry(IdtEntry::Type::Trap, VirtualizationException);
+    new(&Idt[0x12]) IdtEntry(IdtEntry::Type::Interrupt, Exception12, 0, 1);
+    new(&Idt[0x13]) IdtEntry(IdtEntry::Type::Trap, Exception13);
+    new(&Idt[0x14]) IdtEntry(IdtEntry::Type::Trap, Exception14);
     new(&Idt[DpcVector]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt20);
     new(&Idt[SchedulerVector]) IdtEntry(IdtEntry::Type::Interrupt, SchedulerInterrupt);
+    new(&Idt[Irq0Vector]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt30);
+    new(&Idt[Irq0Vector + 1]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt31);
+    new(&Idt[Irq0Vector + 2]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt32);
+    new(&Idt[Irq0Vector + 3]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt33);
+    new(&Idt[Irq0Vector + 4]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt34);
+    new(&Idt[Irq0Vector + 5]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt35);
+    new(&Idt[Irq0Vector + 6]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt36);
+    new(&Idt[Irq0Vector + 7]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt37);
+    new(&Idt[Irq0Vector + 8]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt38);
+    new(&Idt[Irq0Vector + 9]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt39);
+    new(&Idt[Irq0Vector + 0xa]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt3a);
+    new(&Idt[Irq0Vector + 0xb]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt3b);
+    new(&Idt[Irq0Vector + 0xc]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt3c);
+    new(&Idt[Irq0Vector + 0xd]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt3d);
+    new(&Idt[Irq0Vector + 0xe]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt3e);
+    new(&Idt[Irq0Vector + 0xf]) IdtEntry(IdtEntry::Type::Interrupt, Interrupt3f);
     new(&Idt[0xd0]) IdtEntry(IdtEntry::Type::Interrupt, Interruptd0);
     new(&Idt[IpiVector]) IdtEntry(IdtEntry::Type::Interrupt, Interrupte0);
     new(&Idt[0xff]) IdtEntry(IdtEntry::Type::Interrupt, SpuriousInterrupt);
@@ -438,6 +462,12 @@ void InitializeProcessors()
     std::vector<uint8_t> madt(madtObject->GetSize());
     madtObject->Read(&madt[0], madt.size());
 
+    //
+    // Initialize a bitmask to represent legacy IRQs that have been hooked up to the IO APIC. IRQ 2
+    // is the cascade interrupt and is not to be connected to the IO APIC.
+    //
+    int legacyIrq = 1 << 2;
+
     bool bspProcessed = false;
     for (size_t i = sizeof(ACPI_TABLE_MADT); i < madt.size();)
     {
@@ -495,7 +525,22 @@ void InitializeProcessors()
         case ACPI_MADT_TYPE_INTERRUPT_OVERRIDE:
             {
                 auto intover = reinterpret_cast<const ACPI_MADT_INTERRUPT_OVERRIDE *>(&madt[i]);
-                DbgPrintf("Interrupt override bus %hhu, source IRQ %hhu, global IRQ %u, flags %hx", intover->Bus, intover->SourceIrq, intover->GlobalIrq, intover->IntiFlags);
+                
+                legacyIrq |= 1 << intover->SourceIrq;
+
+                bool activeHigh = true;
+                if ((intover->IntiFlags & 3) == 3)
+                {
+                    activeHigh = false;
+                }
+
+                IrqTriggerMode mode = IrqTriggerMode::Edge;
+                if ((intover->IntiFlags & 0xc) == 0xc)
+                {
+                    mode = IrqTriggerMode::Level;
+                }
+
+                WriteIoApicIrq(intover->GlobalIrq, activeHigh, mode);
                 break;
             }
 
@@ -504,6 +549,19 @@ void InitializeProcessors()
         }
 
         i += subheader->Length;
+    }
+
+    //
+    // Program remaining legacy IRQs.
+    //
+    for (int i = 0; i < 16; ++i)
+    {
+        if (legacyIrq & (1 << i))
+        {
+            continue;
+        }
+
+        WriteIoApicIrq(i);
     }
 }
 }

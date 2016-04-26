@@ -126,6 +126,7 @@ start_function _ZN4Muon6Kernel11Interrupt ## num ## Ev; \
     shr eax, 4; \
     mov cr8, rax; \
     sti; \
+    mov rsi, 0x ## num ## ; \
     call handler; \
     cli; \
     mov rax, qword ptr [rsp+TrPreviousIrql] ; \
@@ -149,9 +150,28 @@ define_exception(0b, _ZN4Muon6Kernel24SegmentNotPresentHandlerEPNS0_9TrapFrameE)
 define_exception(0c, _ZN4Muon6Kernel17StackFaultHandlerEPNS0_9TrapFrameE)
 define_exception(0d, _ZN4Muon6Kernel24GeneralProtectionHandlerEPNS0_9TrapFrameE)
 define_exception(0e, _ZN4Muon6Kernel16PageFaultHandlerEPNS0_9TrapFrameE)
+define_exception(10, _ZN4Muon6Kernel31X87FpuFloatingPointErrorHandlerEPNS0_9TrapFrameE)
 define_exception(11, _ZN4Muon6Kernel21AlignmentCheckHandlerEPNS0_9TrapFrameE)
 define_exception(12, _ZN4Muon6Kernel19MachineCheckHandlerEPNS0_9TrapFrameE)
+define_exception(13, _ZN4Muon6Kernel33SimdFloatingPointExceptionHandlerEPNS0_9TrapFrameE)
+define_exception(14, _ZN4Muon6Kernel30VirtualizationExceptionHandlerEPNS0_9TrapFrameE)
 define_interrupt(20, _ZN4Muon6Kernel3Dpc7HandlerEPNS0_9TrapFrameE)
+define_interrupt(30, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(31, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(32, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(33, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(34, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(35, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(36, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(37, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(38, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(39, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3a, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3b, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3c, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3d, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3e, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3f, _ZN4Muon6Kernel11IsrDispatchEPNS0_9TrapFrameEi)
 define_interrupt(d0, _ZN4Muon6Kernel12TimerHandlerEPNS0_9TrapFrameE)
 define_interrupt(e0, _ZN4Muon6Kernel10IpiHandlerEPNS0_9TrapFrameE)
 
@@ -166,9 +186,6 @@ start_function _ZN4Muon6Kernel12NmiInterruptEv
     call _ZN4Muon6Kernel10NmiHandlerEPNS0_9TrapFrameE
     mov rax, qword ptr [rsp+TrPreviousIrql]
     mov cr8, rax
-    lea rax, _ZN4Muon6Kernel8ApicBaseE
-    mov rdx, qword ptr [rax]
-    mov dword ptr [rdx+0xb0], 0
     end_exception
 
 
@@ -258,21 +275,15 @@ restore_thread:
     end_exception
 
 
-.global _ZN4Muon6Kernel26SimdFloatingPointExceptionEv
-_ZN4Muon6Kernel26SimdFloatingPointExceptionEv:
-    start_exception
-    end_exception
-
 .global _ZN4Muon6Kernel17SpuriousInterruptEv
 _ZN4Muon6Kernel17SpuriousInterruptEv:
     iretq
 
-.global _ZN4Muon6Kernel23VirtualizationExceptionEv
-_ZN4Muon6Kernel23VirtualizationExceptionEv:
-    start_exception
-    end_exception
 
-.global _ZN4Muon6Kernel24X87FpuFloatingPointErrorEv
-_ZN4Muon6Kernel24X87FpuFloatingPointErrorEv:
+.extern _ZN4Muon6Kernel21UnexpectedTrapHandlerEPNS0_9TrapFrameE
+start_function _ZN4Muon6Kernel14UnexpectedTrapEv
     start_exception
+    mov rax, cr8
+    mov qword ptr [rsp+TrPreviousIrql], rax
+    call _ZN4Muon6Kernel21UnexpectedTrapHandlerEPNS0_9TrapFrameE
     end_exception

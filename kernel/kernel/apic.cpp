@@ -20,6 +20,7 @@ enum class IpiShorthand
 
 volatile uint32_t *ApicBase;
 uint32_t ApicCyclesInOneMillisecond;
+static Spinlock IoApicLock(Irql::High);
 std::vector<IoApic> IoApics;
 
 
@@ -29,7 +30,7 @@ uint32_t ReadApicRegister(ApicRegister reg)
 }
 
 
-void SendIpi(uint8_t vector, uint8_t apicId, IpiDeliveryMode mode)
+void SendIpi(uint8_t vector, uint8_t apicId, ApicDeliveryMode mode)
 {
     InterruptProtection::Region ipr(Irql::High);
 
@@ -77,7 +78,7 @@ void SendNmi()
 
     WriteApicRegister(ApicRegister::IcrLow,
                       (static_cast<uint32_t>(IpiShorthand::AllExcludingSelf) << 18) |
-                      (static_cast<uint32_t>(IpiDeliveryMode::Nmi) << 8) |
+                      (static_cast<uint32_t>(ApicDeliveryMode::Nmi) << 8) |
                       0x4000);
 }
 
@@ -93,5 +94,49 @@ void SetApicTimer(unsigned timeMs)
 void WriteApicRegister(ApicRegister reg, uint32_t value)
 {
     *AddPtr(ApicBase, static_cast<unsigned>(reg)) = value;
+}
+
+
+void WriteIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode)
+{
+    //
+    // Lock IO APIC access and mask interrupts.
+    //
+    Lock::Region lock(IoApicLock);
+
+    for (auto itr = IoApics.cbegin(); itr != IoApics.cend(); ++itr)
+    {
+        //
+        // The IO APIC vector is sorted from highest base IRQ to lowest.
+        //
+        if (itr->IrqBase <= irq)
+        {
+            //
+            // Program the high dword with the BSP as the destination.
+            //
+            *(itr->Address) = 0x11 + irq * 2;
+            *(itr->Address + 4) = 0;
+
+            //
+            // Program the low dword of the IRQ register.
+            //
+            uint32_t value = irq + Irq0Vector +
+                             (static_cast<uint32_t>(ApicDeliveryMode::Fixed) << 8) +
+                             (static_cast<uint32_t>(mode) << 15);
+
+            if (!activeHigh)
+            {
+                value |= 1 << 13;
+            }
+
+            *(itr->Address) = 0x10 + irq * 2;
+            *(itr->Address + 4) = value;
+
+            DbgPrintf("Programming IRQ %d, active %d, trigger %d", irq, static_cast<int>(activeHigh), static_cast<int>(mode));
+            return;
+        }
+    }
+
+    throw InvalidOperationException();
 }
 }

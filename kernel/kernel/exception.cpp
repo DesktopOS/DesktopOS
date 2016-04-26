@@ -102,6 +102,12 @@ void SegmentNotPresentHandler(TrapFrame *frame)
 }
 
 
+void SimdFloatingPointExceptionHandler(TrapFrame *frame)
+{
+    Panic("SIMD floating point exception", frame);
+}
+
+
 void StackFaultHandler(TrapFrame *frame)
 {
     Panic("Stack fault exception", frame);
@@ -124,5 +130,23 @@ void TerminateHandler()
     }
 
     Panic("An unexpected exception has occurred");
+}
+
+
+void UnexpectedTrapHandler(TrapFrame *frame)
+{
+    Panic("Unexpected trap", frame);
+}
+
+
+void VirtualizationExceptionHandler(TrapFrame *frame)
+{
+    Panic("Virtualization exception", frame);
+}
+
+
+void X87FpuFloatingPointErrorHandler(TrapFrame *frame)
+{
+    Panic("X87 FPU floating point error", frame);
 }
 }
