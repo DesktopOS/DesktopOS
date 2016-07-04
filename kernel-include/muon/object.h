@@ -78,8 +78,8 @@ namespace Muon::Kernel
         Export virtual uint64_t Read(void *buffer, uint64_t length, uint64_t start = 0);
         Export void Reference();
         Export virtual void SetAttribute(const std::string &name,
-                                         const void *buffer,
-                                         size_t length,
+                                         const void *buffer = nullptr,
+                                         size_t length = 0,
                                          AttributeFlags flags = AttributeFlags::None);
 
         Export bool Wait(int64_t timeout = -1);

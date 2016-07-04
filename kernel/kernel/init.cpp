@@ -561,5 +561,10 @@ void InitializeProcessors()
 
         WriteIoApicIrq(i);
     }
+
+    //
+    // Tell the ACPI driver to proceed with initialization.
+    //
+    madtObject->SetAttribute("Device.InitializationComplete");
 }
 }

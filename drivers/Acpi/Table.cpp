@@ -141,4 +141,26 @@ uint64_t Table::Read(void *value, uint64_t length, uint64_t start)
     memcpy(value, AddPtr(m_header, start), length);
     return length;
 }
+
+
+void Table::SetAttribute(const std::string &name,
+                         const void *buffer,
+                         size_t length,
+                         AttributeFlags flags)
+{
+    auto attr = ParseAttributeName(name);
+    if (attr.first != AttributeNamespace::Device)
+    {
+        Object::SetAttribute(name, buffer, length, flags);
+    }
+
+    if (attr.second == "InitializationComplete")
+    {
+        FinalInitialization();
+    }
+    else
+    {
+        throw NotFoundException();
+    }
+}
 }

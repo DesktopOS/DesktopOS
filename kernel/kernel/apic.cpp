@@ -85,7 +85,6 @@ void SendNmi()
 
 void SetApicTimer(unsigned timeMs)
 {
-    DbgPrintf("SetApicTimer %u ms", timeMs);
     WriteApicRegister(ApicRegister::InitialCount,
                       std::max(static_cast<unsigned>(1), timeMs * ApicCyclesInOneMillisecond));
 }

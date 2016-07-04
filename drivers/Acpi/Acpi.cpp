@@ -61,6 +61,32 @@ DisplayObject (
 }
 
 
+void FinalInitialization()
+{
+    static bool complete = false;
+
+    if (complete)
+    {
+        return;
+    }
+
+    complete = true;
+    DbgPrintf("Enabling ACPI subsystem");
+    THROW_ON_FAILURE(AcpiEnableSubsystem(ACPI_FULL_INITIALIZATION));
+
+    DbgPrintf("Initializing ACPI objects");
+    THROW_ON_FAILURE(AcpiInitializeObjects(ACPI_FULL_INITIALIZATION));
+
+    THROW_ON_FAILURE(AcpiWalkNamespace(ACPI_TYPE_ANY,
+                                       ACPI_ROOT_OBJECT,
+                                       ACPI_UINT32_MAX,
+                                       &DisplayObject,
+                                       nullptr,
+                                       nullptr,
+                                       nullptr));
+}
+
+
 extern "C" Export void InitializeDriver(DriverRef driver)
 {
     DbgPrintf("Initializing ACPI subsystem");
@@ -71,20 +97,6 @@ extern "C" Export void InitializeDriver(DriverRef driver)
 
     DbgPrintf("Loading ACPI tables");
     THROW_ON_FAILURE(AcpiLoadTables());
-
-    /*DbgPrintf("Enabling ACPI subsystem");
-    THROW_ON_FAILURE(AcpiEnableSubsystem(ACPI_FULL_INITIALIZATION));
-
-    DbgPrintf("Initializing ACPI objects");
-    THROW_ON_FAILURE(AcpiInitializeObjects(ACPI_FULL_INITIALIZATION));*/
-
-    /*THROW_ON_FAILURE(AcpiWalkNamespace(ACPI_TYPE_ANY,
-                                       ACPI_ROOT_OBJECT,
-                                       ACPI_UINT32_MAX,
-                                       &DisplayObject,
-                                       nullptr,
-                                       nullptr,
-                                       nullptr));*/
 
     auto acpiDir = Object::Create("/System/Devices/Acpi", Object::CreateFlags::Directory);
     auto tablesDir = Object::Create("/System/Devices/Acpi/Tables", Object::CreateFlags::Directory);

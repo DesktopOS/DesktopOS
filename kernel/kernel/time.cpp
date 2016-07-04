@@ -115,7 +115,6 @@ uint64_t GetRealtimeClock()
 
 void RequestTimer(uint64_t microseconds)
 {
-    DbgPrintf("RequestTimer for %lu (now %lu)", microseconds, GetMonotonicTicks());
     for (;;)
     {
         auto current = NextDueTime.load();

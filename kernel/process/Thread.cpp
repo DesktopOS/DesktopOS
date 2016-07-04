@@ -299,8 +299,6 @@ int Thread::ProcessWaitBlocks(bool aborted)
             ret = block->Number;
             aborted = true;
         }
-
-        DbgPrintf("Processing wait block %p for object %d, signalled = %d", block.get(), block->Number, block->Signalled ? 1 : 0);
     }
 
     m_awaiting.clear();
