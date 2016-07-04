@@ -140,6 +140,7 @@ void Timer::Set(Type type, uint64_t minExpiration, uint64_t maxExpiration)
     if (m_minExpiration <= m_creationTime)
     {
         Signal();
+        return;
     }
 
     //
@@ -150,8 +151,8 @@ void Timer::Set(Type type, uint64_t minExpiration, uint64_t maxExpiration)
 
     {
         Lock::Region lock(TimerQueueLock);
-        TimerQueueMax->insert(this);
-        TimerQueueMin->push(this);
+        TimerQueueMax.insert(*this);
+        TimerQueueMin.insert(*this);
     }
 
     //

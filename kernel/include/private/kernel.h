@@ -134,8 +134,24 @@ namespace Muon::Kernel
     } Packed(4);
 
 
-    bool CompareTimersMax(const Timer *lhs, const Timer *rhs);
-    bool CompareTimersMin(const Timer *lhs, const Timer *rhs);
+    struct CompareTimersMax
+    {
+        inline constexpr bool operator()(const Timer &lhs, const Timer &rhs) const
+        {
+            return lhs.GetMaxExpiration() < rhs.GetMaxExpiration();
+        }
+    };
+
+
+    struct CompareTimersMin
+    {
+        inline constexpr bool operator()(const Timer &lhs, const Timer &rhs) const
+        {
+            return lhs.GetMinExpiration() < rhs.GetMinExpiration();
+        }
+    };
+
+
     void Exception00();
     void Exception01();
     void Exception03();
@@ -201,9 +217,13 @@ namespace Muon::Kernel
     void X87FpuFloatingPointError();
 
 
-    typedef std::multiset<Timer *, decltype(&CompareTimersMax)> MaxTimerQueue;
-    typedef std::priority_queue<Timer *, std::deque<Timer *>, decltype(&CompareTimersMin)> MinTimerQueue;
+    typedef boost::intrusive::multiset<Timer,
+                                       boost::intrusive::base_hook<TimerMaxHook>,
+                                       boost::intrusive::compare<CompareTimersMax>> MaxTimerQueue;
 
+    typedef boost::intrusive::multiset<Timer,
+                                       boost::intrusive::base_hook<TimerMinHook>,
+                                       boost::intrusive::compare<CompareTimersMin>> MinTimerQueue;
 
     extern volatile uint32_t *ApicBase;
     extern uint32_t ApicCyclesInOneMillisecond;
@@ -218,8 +238,8 @@ namespace Muon::Kernel
     extern uint32_t GdtBsp[12] Aligned(16);
     extern IdtEntry Idt[256] Aligned(8);
     extern std::vector<ProcessorControlBlock *> *Processors;
-    extern MaxTimerQueue *TimerQueueMax;
-    extern MinTimerQueue *TimerQueueMin;
+    extern MaxTimerQueue TimerQueueMax;
+    extern MinTimerQueue TimerQueueMin;
     extern Spinlock TimerQueueLock;
     extern uint64_t TscCyclesInOneMicrosecond;
     extern Tss TssBsp;

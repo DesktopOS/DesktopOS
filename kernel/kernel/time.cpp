@@ -12,22 +12,10 @@ namespace Muon::Kernel {
 
 static std::atomic<uint64_t> NextDueTime(-1);
 uint64_t RealtimeClockOffset;
-MaxTimerQueue *TimerQueueMax;
-MinTimerQueue *TimerQueueMin;
+MaxTimerQueue TimerQueueMax;
+MinTimerQueue TimerQueueMin;
 Spinlock TimerQueueLock(Irql::Timer);
 uint64_t TscCyclesInOneMicrosecond;
-
-
-bool CompareTimersMax(const Timer *lhs, const Timer *rhs)
-{
-    return lhs->GetMaxExpiration() < rhs->GetMaxExpiration();
-}
-
-
-bool CompareTimersMin(const Timer *lhs, const Timer *rhs)
-{
-    return lhs->GetMinExpiration() < rhs->GetMinExpiration();
-}
 
 
 void ProcessTimers(void *context)
@@ -37,9 +25,9 @@ void ProcessTimers(void *context)
     auto now = GetMonotonicTicks();
 
     TimerQueueLock.Acquire();
-    while (!TimerQueueMin->empty())
+    while (!TimerQueueMin.empty())
     {
-        auto timer = TimerQueueMin->top();
+        auto timer = TimerQueueMin.begin();
 
         //
         // Stop processing timers once the minimum expiration time is beyond the current time. Set
@@ -48,12 +36,21 @@ void ProcessTimers(void *context)
         if (timer->GetMinExpiration() > now)
         {
             DbgPrintf("Setting max expiration");
-            RequestTimer((*(TimerQueueMax->begin()))->GetMaxExpiration());
+            RequestTimer(TimerQueueMax.begin()->GetMaxExpiration());
             return;
         }
 
-        TimerQueueMin->pop();
-        TimerQueueMax->erase(timer);
+        TimerQueueMin.erase(TimerQueueMin.begin());
+        auto range = TimerQueueMax.equal_range(*timer);
+        for (auto itr = range.first; itr != range.second; ++itr)
+        {
+            if (&(*itr) == &(*timer))
+            {
+                TimerQueueMax.erase(itr);
+                break;
+            }
+        }
+
         TimerQueueLock.Release();
 
         //
