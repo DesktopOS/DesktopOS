@@ -77,7 +77,11 @@ namespace Muon::Kernel
     } Packed(8);
 
 
+    typedef bool (*IsrFunction)(void *context);
+
+
     Export uint64_t GetMonotonicTicks();
+    Export void InstallInterruptHandler(int irq, IsrFunction isr, void *context);
     Export void Panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
     Export uint_fast32_t ProcessorCount();
     Export void Sleep(uint64_t minTime, uint64_t maxTime = 0);

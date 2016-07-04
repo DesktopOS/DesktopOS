@@ -107,6 +107,13 @@ namespace Muon::Kernel
 #pragma clang diagnostic pop
 
 
+    struct Interrupt : public boost::intrusive::slist_base_hook<>
+    {
+        void *Context;
+        IsrFunction Isr;
+    };
+
+
     struct IoApic
     {
         volatile uint32_t *Address;
@@ -237,6 +244,7 @@ namespace Muon::Kernel
     constexpr uint8_t SchedulerVector = 0x21;
     extern uint32_t GdtBsp[12] Aligned(16);
     extern IdtEntry Idt[256] Aligned(8);
+    extern Spinlock IsrListLock[16];
     extern std::vector<ProcessorControlBlock *> *Processors;
     extern MaxTimerQueue TimerQueueMax;
     extern MinTimerQueue TimerQueueMin;

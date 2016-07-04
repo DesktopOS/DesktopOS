@@ -9,6 +9,11 @@
 
 namespace Muon::Kernel {
 
+static boost::intrusive::slist<Interrupt> IsrList[16];
+Spinlock IsrListLock[16];
+static_assert(countof(IsrList) == countof(IsrListLock));
+
+
 IdtEntry::IdtEntry(enum Type type, InterruptHandler handler, int dpl, int ist)
 {
     memset(this, 0, sizeof(*this));
@@ -33,8 +38,36 @@ IdtEntry::IdtEntry(enum Type type, InterruptHandler handler, int dpl, int ist)
 }
 
 
+void InstallInterruptHandler(int irq, IsrFunction isr, void *context)
+{
+    if ((irq >= countof(IsrList)) || !isr)
+    {
+        throw InvalidParameterException();
+    }
+
+    auto interrupt = new Interrupt();
+    interrupt->Context = context;
+    interrupt->Isr = isr;
+
+    Lock::Region lock(IsrListLock[irq]);
+    IsrList[irq].push_front(*interrupt);
+}
+
+
 void IsrDispatch(TrapFrame *frame, int vector)
 {
-    DbgPrintf("IRQ %d", vector - Irq0Vector);
+    auto irq = vector - Irq0Vector;
+
+    Lock::Region lock(IsrListLock[irq], Lock::Access::Shared);
+    for (auto itr = IsrList[irq].cbegin(); itr != IsrList[irq].cend(); ++itr)
+    {
+        if (itr->Isr(itr->Context))
+        {
+            DbgPrintf("IRQ %d handled", irq);
+            return;
+        }
+    }
+
+    DbgPrintf("IRQ %d unhandled", irq);
 }
 }

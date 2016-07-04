@@ -41,6 +41,7 @@ namespace Muon::Kernel
     typedef boost::intrusive::set_base_hook<boost::intrusive::tag<TimerMaxTag>> TimerMaxHook;
     typedef boost::intrusive::set_base_hook<boost::intrusive::tag<TimerMinTag>> TimerMinHook;
 
+
     class ExportType Timer : public Object, public TimerMaxHook, public TimerMinHook
     {
     public:

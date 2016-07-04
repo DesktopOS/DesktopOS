@@ -156,6 +156,10 @@ AcpiOsInstallInterruptHandler (
     void                    *Context)
 {
     DbgPrintf("ACPI installing interrupt handler %u", InterruptNumber);
+    InstallInterruptHandler(InterruptNumber,
+                            reinterpret_cast<IsrFunction>(ServiceRoutine),
+                            Context);
+
     return AE_OK;
 }
 

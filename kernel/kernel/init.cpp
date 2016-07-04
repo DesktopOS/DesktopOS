@@ -367,6 +367,11 @@ void InitializeExceptionHandling()
     asm volatile("lidtq %0" :: "m"(IdtRegister));
 
     std::set_terminate(&TerminateHandler);
+
+    for (int i = 0; i < countof(IsrListLock); ++i)
+    {
+        new(&IsrListLock[i]) Spinlock(static_cast<Irql>((Irq0Vector + i) >> 4));
+    }
 }
 
 
