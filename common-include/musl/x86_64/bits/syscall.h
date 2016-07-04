@@ -325,6 +325,8 @@
 #define __NR_membarrier				324
 #define __NR_mlock2				325
 #define __NR_copy_file_range			326
+#define __NR_preadv2				327
+#define __NR_pwritev2				328
 
 
 
@@ -657,3 +659,5 @@
 #define SYS_membarrier				324
 #define SYS_mlock2				325
 #define SYS_copy_file_range			326
+#define SYS_preadv2				327
+#define SYS_pwritev2				328
