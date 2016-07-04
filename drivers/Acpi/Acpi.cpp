@@ -31,12 +31,6 @@ void* Acpi::Control(IoRequest& request, unsigned operation, long long value, voi
             AcpiOsFree(buffer.Pointer);
             break;
         }
-    case PowerControl::Shutdown:
-        {
-            DisabledInterruptsRegion dir;
-            AcpiEnterSleepStatePrep(5);
-            AcpiEnterSleepState(5);
-        }
     }
 
     return nullptr;
@@ -84,6 +78,8 @@ void FinalInitialization()
                                        nullptr,
                                        nullptr,
                                        nullptr));
+
+    new Power();
 }
 
 

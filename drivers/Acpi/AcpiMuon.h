@@ -42,6 +42,17 @@ namespace Muon::Drivers
     };
 
 
+    class Power : public Object
+    {
+    public:
+        Power();
+        void SetAttribute(const std::string &name,
+                          const void *buffer,
+                          size_t length,
+                          AttributeFlags flags) override;
+    };
+
+
     class Rsdp : public Object
     {
     public:
