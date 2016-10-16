@@ -1,4 +1,4 @@
-targets := $(subst .,,$(notdir $(shell find . -type d -name Console)))
+targets := $(subst .,,$(notdir $(shell find . -type d -name Console -or -name Pci)))
 targets_dir := $(addprefix $(store_drivers)/,$(targets))
 acpi_source := $(shell find Acpi -name "*.c*")
 acpi_objects := $(patsubst %.cpp,%.o,$(acpi_source))

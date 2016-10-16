@@ -54,17 +54,19 @@ void ProcessTimers(void *context)
         TimerQueueLock.Release();
 
         //
+        // Reset the timer to its initial state.
+        //
+        timer->m_maxExpiration = 0;
+        timer->m_minExpiration = 0;
+
+        //
         // Signal the timer, thereby awakening all waiters.
         //
         timer->Signal();
 
         //
-        // Reset the timer to its initial state and release the reference that was taken when the
-        // timer was added to the queue. This is safe to do outside the timer queue lock since a Set
-        // call will only succeed once these values are both cleared.
+        // Release the reference taken when the timer was added to the queue.
         //
-        timer->m_maxExpiration = 0;
-        timer->m_minExpiration = 0;
         timer->Close();
 
         TimerQueueLock.Acquire();

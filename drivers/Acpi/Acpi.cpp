@@ -79,6 +79,22 @@ void FinalInitialization()
                                        nullptr,
                                        nullptr));
 
+    //
+    // Enable APIC mode.
+    //
+    ACPI_OBJECT_LIST params;
+    ACPI_OBJECT obj; 
+    params.Count = 1;
+    params.Pointer = &obj;
+    obj.Type = ACPI_TYPE_INTEGER;
+    obj.Integer.Value = 1;
+    char path[] = "\\_PIC";
+    ACPI_STATUS status = AcpiEvaluateObject(NULL, path, &params, NULL);
+    if (status != AE_NOT_FOUND)
+    {
+        THROW_ON_FAILURE(status);
+    }
+
     new Power();
 }
 

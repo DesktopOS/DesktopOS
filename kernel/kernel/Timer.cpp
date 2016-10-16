@@ -139,6 +139,8 @@ void Timer::Set(Type type, uint64_t minExpiration, uint64_t maxExpiration)
     //
     if (m_minExpiration <= m_creationTime)
     {
+        m_minExpiration = 0;
+        m_maxExpiration = 0;
         Signal();
         return;
     }
