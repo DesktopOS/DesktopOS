@@ -21,8 +21,7 @@ build: ../kernel-lib/crtiS.o ../kernel-lib/crtbeginS.o ../kernel-lib/crtendS.o .
 $(store_system)/Kernel: $(all_objects)
 	@$(LD) -L../kernel-lib -lKernel --hash-style=gnu -E -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
 	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
-	@$(OBJCOPY) --strip-debug $@
-	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@
+	@$(OBJCOPY) --strip-debug --strip-unneeded --add-gnu-debuglink=../symbols/Kernel.dbg $@
 
 %.o: %.cpp $(depends)
 	@$(CPP) $(kernel_flags) -I. -Iinclude $(kernel_include) -c $< -o $@

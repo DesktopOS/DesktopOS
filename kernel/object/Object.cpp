@@ -499,7 +499,7 @@ int Object::WaitMultiple(int number, ObjectRef objects[], int64_t timeout)
     }
 
     //
-    // If a timeout of 0 is specify and the wait has not been aborted, no signalled objects were
+    // If a timeout of 0 is specified and the wait has not been aborted, no signalled objects were
     // found. Clear all wait blocks and return -1, representing a timeout.
     //
     if ((timeout == 0) && (thread->m_state != Thread::State::WaitAborted))
@@ -524,7 +524,7 @@ int Object::WaitMultiple(int number, ObjectRef objects[], int64_t timeout)
             thread->m_awaiting.push_back(block);
         }
 
-        timer->Set(Timer::Type::Relative, timeout);        
+        timer->Set(Timer::Type::Relative, timeout);
     }
 
     //
