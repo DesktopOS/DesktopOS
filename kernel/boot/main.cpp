@@ -228,7 +228,14 @@ int InitializationThread(void *context)
                                    module->mod_end - module->mod_start,
                                    MemoryPermissions::Read);
 
-        Driver::Load(module->cmdline, address);
+        if (!strcmp(module->cmdline, "DriverDatabase"))
+        {
+            InitializeDriverDatabase(reinterpret_cast<char *>(address));
+        }
+        else
+        {
+            Driver::Load(module->cmdline, address);
+        }
 
         //
         // Unmap the image mapping created by the boot loader and free the backing pages.

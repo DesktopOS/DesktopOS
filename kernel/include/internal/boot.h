@@ -40,6 +40,7 @@ namespace Muon::Kernel::Boot
     int InitializationThread(void *context);
     void InitializeConsole();
     void InitializeDebugging();
+    void InitializeDriverDatabase(const char *configuration);
     void InitializeExceptionHandling();
     void InitializeHyperspace(ProcessorControlBlock *pcb);
     void InitializeIo();

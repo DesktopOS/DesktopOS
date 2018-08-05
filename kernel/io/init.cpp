@@ -16,6 +16,14 @@ void InitializeConsole()
 }
 
 
+void InitializeDriverDatabase(const char *configuration)
+{
+    DriverDatabase = new json::Object();
+    std::istringstream text(configuration);
+    json::Reader::Read(*DriverDatabase, text);
+}
+
+
 void InitializeIo()
 {
     KernelExecutable.ProcessDynamic();

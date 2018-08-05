@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <dlfcn.h>
 #include <link.h>
+#include <json/elements.h>
+#include <json/reader.h>
 #include <sys/ioctl.h>
 #include <sys/uio.h>
 #include <internal/boot.h>
@@ -29,6 +31,7 @@ namespace Muon::Kernel
 {
     typedef boost::intrusive::list<ElfExecutable> ModuleList;
 
+    extern json::Object *DriverDatabase;
     extern ModuleList Modules;
     extern Spinlock ModulesLock;
 }
