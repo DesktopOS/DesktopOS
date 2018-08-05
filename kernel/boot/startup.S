@@ -104,7 +104,10 @@ StartAp16:
     # Load GDT
     xor ax, ax
     mov ds, ax
+
+.att_syntax
     lgdt GDTR
+.intel_syntax
 
     # Enable protection
     mov eax, cr0
@@ -131,7 +134,8 @@ StartAp32:
     mov cr4, eax
 
     # Load page directory
-    mov eax, PAGEDIRECTORY
+    mov edx, PAGEDIRECTORY
+    mov eax, dword ptr [edx]
     mov cr3, eax
 
     # Enable long mode, syscalls, and no-execute
@@ -160,9 +164,15 @@ StartAp64:
     mov rbp, rsp
 
     # Reload GDT at high address
-    mov rdi, GDT
-    mov qword ptr [GDTR+2], rdi
+    mov rax, GDTR
+    mov rsi, GDT
+    mov rdi, qword ptr [rsi]
+    mov qword ptr [rax+2], rdi
+    lgdt [rax]
+
+.att_syntax
     lgdt GDTR
+.intel_syntax
 
     # Load the TSS
     mov ax, TSS
@@ -170,7 +180,7 @@ StartAp64:
 
     # Finish processor initialization
     mov rax, INITIALIZEPROCESSOR
-    call rax
+    call [rax]
 
 StartApEnd:
 .cfi_endproc

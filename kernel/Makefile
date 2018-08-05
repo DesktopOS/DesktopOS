@@ -21,16 +21,17 @@ build: ../kernel-lib/crtiS.o ../kernel-lib/crtbeginS.o ../kernel-lib/crtendS.o .
 $(store_system)/Kernel: $(all_objects)
 	@$(LD) -L../kernel-lib -lKernel --hash-style=gnu -E -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr $^ -o $@
 	@$(OBJCOPY) --only-keep-debug $@ ../symbols/Kernel.dbg
+	@$(OBJCOPY) --strip-debug $@
 	@$(OBJCOPY) --add-gnu-debuglink=../symbols/Kernel.dbg $@
 
 %.o: %.cpp $(depends)
-	@$(CPP) -I. -Iinclude $(kernel_include) -c $< -o $@
+	@$(CPP) $(kernel_flags) -I. -Iinclude $(kernel_include) -c $< -o $@
 
 %.o: %.s $(depends)
 	@$(As) $< -o $@
 
 %.o: %.S include/internal/asmoffsets.h $(depends)
-	@$(AS) -Iunwind -Iinclude $< -o $@
+	@$(AS) $(kernel_flags) -Iunwind -Iinclude $< -o $@
 
 %.o: %.asm $(depends)
 	@$(ASM) $< -o $@
@@ -46,10 +47,10 @@ include/internal/asmoffsets.h: crt/asmoffsets.cpp $(depends)
 	@$(CC) -fPIC -c $< -o $@
 
 crt/%.o: crt/%.c Makefile ../Makefile
-	@$(CC) -c $< -o $@
+	@$(CC) $(kernel_flags) -c $< -o $@
 
 stdc/%.o: stdc/%.c $(depends)
-	@$(CC) -w -Istdc/internal $(kernel_include) -c $< -o $@
+	@$(CC) $(kernel_flags) -w -Istdc/internal $(kernel_include) -c $< -o $@
 
 %.o: %.c $(depends)
-	@$(CC) -Iinclude $(kernel_include) -c $< -o $@
+	@$(CC) $(kernel_flags) -Iinclude $(kernel_include) -c $< -o $@

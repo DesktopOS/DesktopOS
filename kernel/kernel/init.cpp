@@ -302,12 +302,12 @@ static void StartProcessor(uint8_t apicId)
     //
     StartApData->Gdtr.Base = offsetof(ApStartupData, TempGdt) + 0x9000;
     StartApData->Gdt = reinterpret_cast<uint32_t *>(memalign(16, sizeof(GdtBsp)));
-    memcpy(StartApData->Gdt, GdtBsp, sizeof(GdtBsp));
     auto tssAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(tss));
-    StartApData->Gdt[8] = (tssAddr << 16) | 0x67;
-    StartApData->Gdt[9] = ((tssAddr >> 16) & 0xff) | 0x8900 | (tssAddr & 0xff000000);
-    StartApData->Gdt[10] = static_cast<uint32_t>(reinterpret_cast<uint64_t>(tss) >> 32);
-    StartApData->Gdt[11] = 0;
+    StartApData->TempGdt[8] = (tssAddr << 16) | 0x67;
+    StartApData->TempGdt[9] = ((tssAddr >> 16) & 0xff) | 0x8900 | (tssAddr & 0xff000000);
+    StartApData->TempGdt[10] = static_cast<uint32_t>(reinterpret_cast<uint64_t>(tss) >> 32);
+    StartApData->TempGdt[11] = 0;
+    memcpy(StartApData->Gdt, StartApData->TempGdt, sizeof(StartApData->TempGdt));
 
     //
     // TODO: Sleep 10 ms.

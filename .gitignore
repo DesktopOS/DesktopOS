@@ -4,6 +4,7 @@
 Muon.iso
 .DS_Store
 .Trashes
+.gdb_history
 symbols
 Muon.sublime-project
 Muon.sublime-workspace
