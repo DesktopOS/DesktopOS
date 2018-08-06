@@ -6,6 +6,8 @@
 *   Muon Core Driver
 **********************************************************/
 #include <cstdint>
+#include <cstdio>
+#include <muon/debug.h>
 #include <muon/io.h>
 #include <muon/object.h>
 #include <muon/types.h>
@@ -17,7 +19,19 @@ namespace Muon::Drivers {
 class Pci : public Object
 {
 public:
-    Pci();
+    Pci(const std::string &path, uint8_t bus, uint8_t device, uint8_t function, uint16_t vendorId,
+        uint16_t deviceId);
+
+private:
+    uint8_t m_bus;
+    uint8_t m_classCode;
+    uint8_t m_device;
+    uint16_t m_deviceId;
+    uint8_t m_function;
+    uint8_t m_progIf;
+    uint8_t m_revisionId;
+    uint8_t m_subclass;
+    uint16_t m_vendorId;
 };
 
 
@@ -29,11 +43,8 @@ static uint32_t ReadRegister(uint8_t bus, uint8_t device, uint8_t function, uint
 }
 
 
-static void WriteRegister(uint8_t bus,
-                          uint8_t device,
-                          uint8_t function,
-                          uint8_t reg,
-                          uint32_t value)
+static void WriteRegister(uint8_t bus, uint8_t device, uint8_t function, uint8_t reg,
+    uint32_t value)
 {
     uint32_t address = 0x80000000 | (bus << 16) | (((device << 3) | function) << 8) | (reg & 0xfc);
     WritePort32(0xcf8, address);
@@ -41,27 +52,53 @@ static void WriteRegister(uint8_t bus,
 }
 
 
-extern "C" Export void InitializeDriver(DriverRef driver)
+Pci::Pci(const std::string &path, uint8_t bus, uint8_t device, uint8_t function, uint16_t vendorId,
+    uint16_t deviceId)
+    : Object(path, InternalFlags::Directory | InternalFlags::Persistent), m_bus(bus),
+    m_device(device), m_deviceId(deviceId), m_function(function), m_vendorId(vendorId)
 {
-    auto pciDir = Object::Create("/System/Devices/Pci", Object::CreateFlags::Directory);
+    auto data = ReadRegister(bus, device, function, 8);
+    m_revisionId = data;
+    m_progIf = data >> 8;
+    m_subclass = data >> 16;
+    m_classCode = data >> 24;
 
-    for (unsigned char bus = 0; bus < 255; ++bus)
+    data = ReadRegister(bus, device, function, 0x3c);
+    data = (data & 0xffffff00) | 0xfe;
+    WriteRegister(bus, device, function, 0x3c, data);
+
+    InitializationComplete();
+    StartDevice(vendorId, deviceId, m_classCode, m_subclass, m_revisionId, m_progIf, MakeShared());
+}
+
+
+extern "C" Export void AddDevice(ObjectRef parent)
+{
+    for (uint8_t bus = 0; bus < 255; ++bus)
     {
-        for (unsigned char device = 0; device < 32; ++device)
-        {         
-            for (unsigned char function = 0; function < 8; ++function)
+        for (uint8_t device = 0; device < 32; ++device)
+        {
+            for (uint8_t function = 0; function < 8; ++function)
             {
                 auto data = ReadRegister(bus, device, function, 0);
-                auto vendorId = data & 0xffff;
+                uint16_t deviceId = data >> 16;
+                uint16_t vendorId = data;
 
                 if (vendorId != 0xffff)
                 {
-                    data = ReadRegister(bus, device, function, 0x3c);
-                    data = (data & 0xffffff00) | 0xfe;
-                    WriteRegister(bus, device, function, 0x3c, data);
+                    char name[9];
+                    snprintf(name, sizeof(name), "%02x:%02x.%x", bus, device, function);
+                    new Pci(parent->GetPath() + '/' + name, bus, device, function, vendorId,
+                        deviceId);
                 }
             }
         }
     }
+}
+
+
+extern "C" Export void InitializeDriver(DriverRef driver)
+{
+    Object::Create("/System/Devices/Acpi", Object::CreateFlags::Directory);
 }
 }

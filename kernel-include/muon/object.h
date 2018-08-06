@@ -58,7 +58,7 @@ namespace Muon::Kernel
         Export const std::string &GetName() const;
         Export std::string GetPath() const;
         Export virtual uint64_t GetSize() const;
-        friend void intrusive_ptr_add_ref(Object *p);
+        Export friend void intrusive_ptr_add_ref(Object *p);
         Export friend void intrusive_ptr_release(Object *p);
         Export bool IsDirectory() const;
         Export static ObjectRef Open(const std::string &path);

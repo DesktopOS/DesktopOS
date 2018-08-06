@@ -20,7 +20,7 @@ extern "C" {
 #endif
 
 #include <bits/alltypes.h>
-
+#pragma GCC visibility push(default)
 #ifdef __cplusplus
 #define NULL 0L
 #else
@@ -210,7 +210,7 @@ FILE *fopencookie(void *, const char *, cookie_io_functions_t);
 #define fpos64_t fpos_t
 #define off64_t off_t
 #endif
-
+#pragma GCC visibility pop
 #ifdef __cplusplus
 }
 #endif

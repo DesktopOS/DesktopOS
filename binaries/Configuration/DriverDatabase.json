@@ -27,16 +27,17 @@
             "Subclass" : 1
         },
         {
-            "Name" : "IrqHolder",
-            "Acpi" : "PNP0C0F"
-        },
-        {
             "Name" : "Keyboard",
             "Acpi" : "PNP0303"
         },
         {
             "Name" : "Mouse",
             "Acpi" : "PNP0F13"
+        },
+        {
+            "Name" : "Network",
+            "ClassCode" : 2,
+            "Subclass" : 0
         },
         {
             "Name" : "Pci",
@@ -49,6 +50,11 @@
         {
             "Name" : "Rtc",
             "Acpi" : "PNP0B00"
+        },
+        {
+            "Name" : "Vga",
+            "ClassCode" : 3,
+            "Subclass" : 0
         }
     ],
     "Notify" :

@@ -30,6 +30,7 @@ void Power::SetAttribute(const std::string &name,
 
     if (attr.second == "Shutdown")
     {
+        DbgPrintf("Shutting down");
         asm volatile("cli");
         AcpiEnterSleepStatePrep(5);
         AcpiEnterSleepState(5);

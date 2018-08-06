@@ -30,6 +30,12 @@ using namespace Muon::Kernel;
 
 namespace Muon::Drivers
 {
+    class Device : public Object
+    {
+    public:
+        Device(const char *name, const ACPI_DEVICE_INFO *info);
+    };
+
     class Facs : public Object
     {
     public:

@@ -15,7 +15,7 @@ Spinlock ModulesLock(Irql::High);
 
 
 Driver::Driver(const std::string &path, void *address)
-    : Object("/System/Drivers/" + path.substr(path.find_last_of('/') + 1)),
+    : Object("/System/Drivers/" + path.substr(path.find_last_of('/') + 1)), m_addDevice(nullptr),
     m_elf(new ElfExecutable(GetName().c_str(), address, &KernelExecutable)),
     m_state(State::Uninitialized), m_unload(nullptr)
 {
@@ -128,12 +128,13 @@ Driver::Driver(const std::string &path, void *address)
 
         try
         {
+            m_addDevice = reinterpret_cast<void (*)(ObjectRef)>(m_elf->GetSymbolAddress("AddDevice"));
             m_unload = reinterpret_cast<void (*)()>(m_elf->GetSymbolAddress("UnloadDriver"));
         }
         catch (UnresolvedSymbolException)
         {
             //
-            // The UnloadDriver function is not required.
+            // These functions are not required.
             //
         }
 
@@ -163,6 +164,23 @@ Driver::Driver(const std::string &path, void *address)
     }
 
     m_state = State::Initialized;
+    InitializationComplete();
+}
+
+
+void Driver::AddDevice(ObjectRef device)
+{
+    if (m_state < State::Initialized)
+    {
+        throw NotReadyException();
+    }
+
+    if (!m_addDevice)
+    {
+        throw NotImplementedException();
+    }
+
+    m_addDevice(device);
 }
 
 

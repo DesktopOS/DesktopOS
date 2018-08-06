@@ -47,7 +47,12 @@ static ACPI_STATUS DeviceCallback(ACPI_HANDLE ObjHandle,
 
     if (info->Valid & ACPI_VALID_HID)
     {
-        DbgPrintf("Found ACPI device '%s'", info->HardwareId.String);
+        ACPI_BUFFER buffer;
+        buffer.Length = ACPI_ALLOCATE_BUFFER;
+        THROW_ON_FAILURE(AcpiGetName(ObjHandle, ACPI_FULL_PATHNAME, &buffer));
+
+        new Device(reinterpret_cast<char *>(buffer.Pointer) + 1, info);
+        AcpiOsFree(buffer.Pointer);
     }
 
     ACPI_FREE(info);
@@ -111,7 +116,6 @@ extern "C" Export void InitializeDriver(DriverRef driver)
     THROW_ON_FAILURE(AcpiLoadTables());
 
     auto acpiDir = Object::Create("/System/Devices/Acpi", Object::CreateFlags::Directory);
-    auto tablesDir = Object::Create("/System/Devices/Acpi/Tables", Object::CreateFlags::Directory);
 
     bool facs = false;
     ACPI_TABLE_HEADER *header;
@@ -120,12 +124,12 @@ extern "C" Export void InitializeDriver(DriverRef driver)
     {
         if (!strncmp(ACPI_SIG_RSDP, header->Signature, 8))
         {
-            DbgPrintf("ACPI table: RSDP");
+            DbgPrintf("ACPI table: 'RSDP'");
             new Rsdp(reinterpret_cast<const ACPI_TABLE_RSDP *>(header));
         }
         else if (!strncmp(ACPI_SIG_FACS, header->Signature, 4))
         {
-            DbgPrintf("ACPI table: FACS");
+            DbgPrintf("ACPI table: 'FACS'");
 
             //
             // ACPI may contain two FACS tables. Use the first one.

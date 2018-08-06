@@ -267,7 +267,7 @@ int InitializationThread(void *context)
     Console->SetAttribute("Device.ForegroundColor", &color, sizeof(color));
     DbgPrintf("Muon has booted");
 
-    for (int i = 0;; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         switch (i % 3)
         {
@@ -290,6 +290,9 @@ int InitializationThread(void *context)
         printf(" System boot complete \n");
         Sleep(500000);
     }
+
+    auto Power = Object::Open("/System/Devices/Acpi/Power");
+    Power->SetAttribute("Device.Shutdown");
 }
 
 

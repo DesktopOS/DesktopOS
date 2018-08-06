@@ -448,7 +448,7 @@ void InitializeProcessors()
 
     try
     {
-        madtObject = Object::Open("/System/Devices/Acpi/Tables/APIC");
+        madtObject = Object::Open("/System/Devices/Acpi/APIC");
     }
     catch (NotFoundException)
     {
