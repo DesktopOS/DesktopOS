@@ -1,0 +1,65 @@
+{
+    "Match" :
+    [
+        {
+            "Name" : "Button",
+            "Acpi" : "ACPI0010"
+        },
+        {
+            "Name" : "Container",
+            "Acpi" : "PNP0A06"
+        },
+        {
+            "Name" : "DiskDrive",
+            "FullId" : "DiskDrive"
+        },
+        {
+            "Name" : "Floppy",
+            "Acpi" : "PNP0700"
+        },
+        {
+            "Name" : "Hpet",
+            "Acpi" : "PNP0103"
+        },
+        {
+            "Name" : "Ide",
+            "ClassCode" : 1,
+            "Subclass" : 1
+        },
+        {
+            "Name" : "IrqHolder",
+            "Acpi" : "PNP0C0F"
+        },
+        {
+            "Name" : "Keyboard",
+            "Acpi" : "PNP0303"
+        },
+        {
+            "Name" : "Mouse",
+            "Acpi" : "PNP0F13"
+        },
+        {
+            "Name" : "Pci",
+            "Acpi" : "PNP0A03"
+        },
+        {
+            "Name" : "QemuFirmwareConfig",
+            "Acpi" : "QEMU0002"
+        },
+        {
+            "Name" : "Rtc",
+            "Acpi" : "PNP0B00"
+        }
+    ],
+    "Notify" :
+    [
+        {
+            "Name" : "DiskPartition",
+            "FullId" : "DiskDrive"
+        },
+        {
+            "Name" : "Fat",
+            "FullId" : "DiskPartition"
+        }
+    ]
+}
