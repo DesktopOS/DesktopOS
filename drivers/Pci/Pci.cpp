@@ -22,6 +22,9 @@ public:
     Pci(const std::string &path, uint8_t bus, uint8_t device, uint8_t function, uint16_t vendorId,
         uint16_t deviceId);
 
+    size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
+    std::vector<std::string> GetAttributeList() override;
+
 private:
     uint8_t m_bus;
     uint8_t m_classCode;
@@ -69,6 +72,36 @@ Pci::Pci(const std::string &path, uint8_t bus, uint8_t device, uint8_t function,
 
     InitializationComplete();
     StartDevice(vendorId, deviceId, m_classCode, m_subclass, m_revisionId, m_progIf, MakeShared());
+}
+
+
+size_t Pci::GetAttribute(const std::string &name, void *buffer, size_t length)
+{
+    auto attr = ParseAttributeName(name);
+    if (attr.first != AttributeNamespace::Device)
+    {
+        return Object::GetAttribute(name, buffer, length);
+    }
+
+    if (attr.second == "BAR0")
+    {
+        if (length >= sizeof(uint32_t))
+        {
+            *reinterpret_cast<uint32_t *>(buffer) = ReadRegister(m_bus, m_device, m_function, 0x10);
+        }
+
+        return sizeof(uint32_t);
+    }
+
+    throw NotFoundException();
+}
+
+
+std::vector<std::string> Pci::GetAttributeList()
+{
+    std::vector<std::string> list;
+    list.push_back("Device.BAR0");
+    return Object::GetAttributeList(list);
 }
 
 
