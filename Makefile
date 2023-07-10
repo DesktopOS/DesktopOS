@@ -28,7 +28,7 @@ hd:
 	@make -j --directory=drivers
 #	@make --directory=library -s
 #	@make --directory=programs -s
-	@hdid -section 2048 -imagekey diskimage-class=CRawDiskImage hd.vmdk
+	@hdid -section 2048 -imagekey diskimage-class=CRawDiskImage hd.img
 	@cp -R binaries/* /Volumes/MuonHD/
 	@hdiutil detach /Volumes/MuonHD
 

@@ -1,13 +1,10 @@
 *.o
 *.so
 *.a
-Muon.iso
 .DS_Store
 .Trashes
 .gdb_history
 symbols
-Muon.sublime-project
-Muon.sublime-workspace
-hd.vmdk
+hd.img
 Serial.log
 binaries/Muon/
