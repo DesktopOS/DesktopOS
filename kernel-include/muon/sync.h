@@ -7,29 +7,25 @@
  **********************************************************/
 #pragma once
 #include <atomic>
-#include <string>
 #include <muon/object.h>
 #include <muon/syncbase.h>
 #include <muon/types.h>
+#include <string>
 
-namespace Desktop::Kernel
-{
-    class Semaphore;
-    typedef boost::intrusive_ptr<Semaphore> SemaphoreRef;
+namespace Desktop::Kernel {
+class Semaphore;
+typedef boost::intrusive_ptr<Semaphore> SemaphoreRef;
 
-    class ExportType Semaphore : public Object
-    {
-    public:
-        Export static SemaphoreRef Create(int initialCount,
-                                          int maxCount,
-                                          const std::string &path = "",
-                                          CreateFlags flags = CreateFlags::None);
+class ExportType Semaphore : public Object {
+public:
+  Export static SemaphoreRef Create(int initialCount, int maxCount, const std::string &path = "",
+                                    CreateFlags flags = CreateFlags::None);
 
-        Export int Release(int count = 1);
+  Export int Release(int count = 1);
 
-    private:
-        Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags);
+private:
+  Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags);
 
-        int m_maxCount;
-    };
-}
+  int m_maxCount;
+};
+} // namespace Desktop::Kernel

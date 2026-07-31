@@ -30,10 +30,8 @@
  * Exit with a non-zero value as quickly as possible.
  */
 
-int
-main(void)
-{
-	_exit(255);
-	/*NOTREACHED*/
-	return (0);
+int main(void) {
+  _exit(255);
+  /*NOTREACHED*/
+  return (0);
 }

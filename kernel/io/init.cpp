@@ -7,24 +7,18 @@
  **********************************************************/
 #include <private/io.h>
 
-namespace Desktop::Kernel::Boot
-{
+namespace Desktop::Kernel::Boot {
 
-    void InitializeConsole()
-    {
-        Console = Object::Open("/System/Devices/Console");
-    }
+void InitializeConsole() { Console = Object::Open("/System/Devices/Console"); }
 
-    void InitializeDriverDatabase(const char *configuration)
-    {
-        DriverDatabase = new json::Object();
-        std::istringstream text(configuration);
-        json::Reader::Read(*DriverDatabase, text);
-    }
-
-    void InitializeIo()
-    {
-        KernelExecutable.ProcessDynamic();
-        Modules.push_back(KernelExecutable);
-    }
+void InitializeDriverDatabase(const char *configuration) {
+  DriverDatabase = new json::Object();
+  std::istringstream text(configuration);
+  json::Reader::Read(*DriverDatabase, text);
 }
+
+void InitializeIo() {
+  KernelExecutable.ProcessDynamic();
+  Modules.push_back(KernelExecutable);
+}
+} // namespace Desktop::Kernel::Boot

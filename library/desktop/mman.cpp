@@ -10,12 +10,8 @@
 #include <desktop.h>
 using namespace Desktop;
 
-void *mmap(void *addr, size_t len, int prot, int flags, int fildes, off_t off)
-{
-	return AllocateVirtualMemory(len, 0, addr);
+void *mmap(void *addr, size_t len, int prot, int flags, int fildes, off_t off) {
+  return AllocateVirtualMemory(len, 0, addr);
 }
 
-int munmap(void *addr, size_t len)
-{
-	return FreeVirtualMemory(addr, len);
-}
+int munmap(void *addr, size_t len) { return FreeVirtualMemory(addr, len); }

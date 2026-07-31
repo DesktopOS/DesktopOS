@@ -13,33 +13,23 @@ using namespace Desktop;
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Event::Event(unsigned handle)
-	: Object(handle)
-{
-	type = EVENT;
+Event::Event(unsigned handle) : Object(handle) { type = EVENT; }
+
+Event::Event(const Event &rhs) : Object(rhs) {}
+
+bool Event::GetStatus() {
+  param[0] = handle;
+  SYSCALL(EVENT_GET_STATUS);
+  return retval;
 }
 
-Event::Event(const Event &rhs)
-	: Object(rhs)
-{
+void Event::Pulse() {
+  param[0] = handle;
+  SYSCALL(EVENT_PULSE);
 }
 
-bool Event::GetStatus()
-{
-	param[0] = handle;
-	SYSCALL(EVENT_GET_STATUS);
-	return retval;
-}
-
-void Event::Pulse()
-{
-	param[0] = handle;
-	SYSCALL(EVENT_PULSE);
-}
-
-void Event::SetStatus(bool status)
-{
-	param[0] = handle;
-	param[1] = status;
-	SYSCALL(EVENT_SET_STATUS);
+void Event::SetStatus(bool status) {
+  param[0] = handle;
+  param[1] = status;
+  SYSCALL(EVENT_SET_STATUS);
 }

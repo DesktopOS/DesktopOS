@@ -10,8 +10,7 @@
 #include <desktop.h>
 using namespace Desktop;
 
-int main()
-{
-	Device *cache = (Device *)Open("/System/Devices/Layered/Cache");
-	cache->Control(CACHE_RESET);
+int main() {
+  Device *cache = (Device *)Open("/System/Devices/Layered/Cache");
+  cache->Control(CACHE_RESET);
 }

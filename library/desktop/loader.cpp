@@ -16,6 +16,4 @@ using namespace Desktop;
 /// When the kernel loader transitions to user-mode during process creation,
 /// this is the function at which execution begins.
 ///
-void _start()
-{
-}
+void _start() {}

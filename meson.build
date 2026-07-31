@@ -11,7 +11,8 @@
 
 project(
   'DesktopOS',
-  'c', 'cpp',
+  'c',
+  'cpp',
   version: '0.1',
   meson_version: '>= 1.1',
   default_options: [
@@ -24,8 +25,7 @@ project(
 
 if not meson.is_cross_build()
   error(
-    'DesktopOS must be configured with the cross file:\n' +
-    '    meson setup build --cross-file cross/x86_64-elf.ini'
+    'DesktopOS must be configured with the cross file:\n' + '    meson setup build --cross-file cross/x86_64-elf.ini',
   )
 endif
 
@@ -55,8 +55,7 @@ foreach tool, formula : cross_tool_help
   prog = find_program(prog_name, dirs: extra_bin_dirs, required: false)
   if not prog.found()
     error(
-      'Required cross tool "' + prog_name + '" was not found on PATH.\n' +
-      'Install it with:  brew install ' + formula
+      'Required cross tool "' + prog_name + '" was not found on PATH.\n' + 'Install it with:  brew install ' + formula,
     )
   endif
   cross_tools += {tool: prog}
@@ -73,7 +72,8 @@ mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
 standard_flags = [
   '-integrated-as',
   '-march=core2',
-  '-target', 'x86_64-pc-elf',
+  '-target',
+  'x86_64-pc-elf',
   '-O3',
   '-g',
 ]
@@ -140,12 +140,18 @@ iso = custom_target(
   input: [kernel_image] + driver_bins,
   command: [
     mkiso_tool,
-    '--output', '@OUTPUT@',
-    '--staging', meson.current_build_dir() / 'staging',
-    '--grub-cfg', grub_cfg,
-    '--driver-database', driver_db,
-    '--kernel', kernel_image,
-    '--drivers', driver_bins,
+    '--output',
+    '@OUTPUT@',
+    '--staging',
+    meson.current_build_dir() / 'staging',
+    '--grub-cfg',
+    grub_cfg,
+    '--driver-database',
+    driver_db,
+    '--kernel',
+    kernel_image,
+    '--drivers',
+    driver_bins,
   ],
   depend_files: [grub_cfg, driver_db],
   build_by_default: false,
@@ -159,9 +165,12 @@ qemu = find_program('qemu-system-x86_64', dirs: extra_bin_dirs, required: false)
 if qemu.found()
   qemu_common = [
     qemu,
-    '-cdrom', iso.full_path(),
-    '-m', get_option('qemu_memory'),
-    '-serial', 'stdio',
+    '-cdrom',
+    iso.full_path(),
+    '-m',
+    get_option('qemu_memory'),
+    '-serial',
+    'stdio',
     '-no-reboot',
     '-no-shutdown',
   ] + get_option('qemu_extra_args')

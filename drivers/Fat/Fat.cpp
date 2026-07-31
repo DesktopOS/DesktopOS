@@ -5,9 +5,9 @@
  *   FAT file system
  *   Desktop Core Driver
  **********************************************************/
+#include "Fat.h"
 #include <driver.h>
 #include <io.h>
-#include "Fat.h"
 using namespace Drivers;
 using namespace Kernel;
 
@@ -21,166 +21,129 @@ DriverDefaultNotify;
 DriverDefaultQuery;
 //-------------------------------//
 
-Fat::Fat(DeviceRAII device)
-{
-    m_volume = Open<Device>(Path::GetParentPath(device->GetPath()));
-    m_info.Parse(m_volume);
+Fat::Fat(DeviceRAII device) {
+  m_volume = Open<Device>(Path::GetParentPath(device->GetPath()));
+  m_info.Parse(m_volume);
 }
 
-int Fat::ClusterToSector(const Info &info, int N)
-{
-    return (N - 2) * info.BPB_SecPerClus + info.FirstDataSector;
+int Fat::ClusterToSector(const Info &info, int N) { return (N - 2) * info.BPB_SecPerClus + info.FirstDataSector; }
+
+void Fat::InitializeDriver(DriverRAII driver) { m_driver = driver; }
+
+void Fat::Notify(DeviceRAII volume) {
+  auto name = volume->GetPath();
+
+  try {
+    Info info;
+    info.Parse(volume);
+
+    DbgPrintf("'%s' is a valid FAT volume", name.c_str());
+
+    name += "/Fat";
+
+    Device::Info deviceInfo;
+    deviceInfo.Driver = m_driver;
+    deviceInfo.FullId = "Filesystem";
+
+    auto mountPoint = Device::Create(name, deviceInfo, CreateObjectFlags::Directory);
+    mountPoint->SetQueryHandler(mountPoint);
+  } catch (InvalidFormatException) {
+    DbgPrintf("'%s' is NOT a valid FAT volume", name.c_str());
+  }
 }
 
-void Fat::InitializeDriver(DriverRAII driver)
-{
-    m_driver = driver;
-}
+long long Fat::Query(IoRequest &request, void *object, Object::QueryType type, void *buffer, long long length,
+                     long long start) {
+  switch (type) {
+  case Object::QueryType::Open: {
+    auto returnObject = reinterpret_cast<ObjectRAII *>(buffer);
+    *returnObject = QueryOpen(reinterpret_cast<char *>(object));
+    return 0;
+  }
 
-void Fat::Notify(DeviceRAII volume)
-{
-    auto name = volume->GetPath();
-
-    try
-    {
-        Info info;
-        info.Parse(volume);
-
-        DbgPrintf("'%s' is a valid FAT volume", name.c_str());
-
-        name += "/Fat";
-
-        Device::Info deviceInfo;
-        deviceInfo.Driver = m_driver;
-        deviceInfo.FullId = "Filesystem";
-
-        auto mountPoint = Device::Create(name, deviceInfo, CreateObjectFlags::Directory);
-        mountPoint->SetQueryHandler(mountPoint);
-    }
-    catch (InvalidFormatException)
-    {
-        DbgPrintf("'%s' is NOT a valid FAT volume", name.c_str());
-    }
-}
-
-long long Fat::Query(IoRequest &request,
-                     void *object,
-                     Object::QueryType type,
-                     void *buffer,
-                     long long length,
-                     long long start)
-{
-    switch (type)
-    {
-    case Object::QueryType::Open:
-    {
-        auto returnObject = reinterpret_cast<ObjectRAII *>(buffer);
-        *returnObject = QueryOpen(reinterpret_cast<char *>(object));
-        return 0;
-    }
-
-    default:
-        throw NotImplementedException();
-    }
-}
-
-ObjectRAII Fat::QueryOpen(const char *path)
-{
-    DbgPrintf("FAT query open for '%s'", path);
+  default:
     throw NotImplementedException();
+  }
 }
 
-void Fat::Info::Parse(DeviceRAII volume)
-{
-    std::vector<char> bpb(512);
-    volume->Read(&bpb[0], 512, 0);
+ObjectRAII Fat::QueryOpen(const char *path) {
+  DbgPrintf("FAT query open for '%s'", path);
+  throw NotImplementedException();
+}
 
-    auto shortptr = reinterpret_cast<unsigned short *>(&bpb[17]);
-    BPB_RootEntCnt = *shortptr;
+void Fat::Info::Parse(DeviceRAII volume) {
+  std::vector<char> bpb(512);
+  volume->Read(&bpb[0], 512, 0);
 
-    shortptr = reinterpret_cast<unsigned short *>(&bpb[11]);
-    BPB_BytsPerSec = *shortptr;
+  auto shortptr = reinterpret_cast<unsigned short *>(&bpb[17]);
+  BPB_RootEntCnt = *shortptr;
 
-    if (!IsPowerOf2(BPB_BytsPerSec) || (BPB_BytsPerSec < 512) || (BPB_BytsPerSec > 4096))
-    {
-        throw InvalidFormatException();
-    }
+  shortptr = reinterpret_cast<unsigned short *>(&bpb[11]);
+  BPB_BytsPerSec = *shortptr;
 
-    RootDirSectors = ((BPB_RootEntCnt * 32) + (BPB_BytsPerSec - 1)) / BPB_BytsPerSec;
+  if (!IsPowerOf2(BPB_BytsPerSec) || (BPB_BytsPerSec < 512) || (BPB_BytsPerSec > 4096)) {
+    throw InvalidFormatException();
+  }
 
-    shortptr = reinterpret_cast<unsigned short *>(&bpb[22]);
-    BPB_FATSz16 = *shortptr;
+  RootDirSectors = ((BPB_RootEntCnt * 32) + (BPB_BytsPerSec - 1)) / BPB_BytsPerSec;
 
-    auto intptr = reinterpret_cast<unsigned *>(&bpb[36]);
-    BPB_FATSz32 = *intptr;
+  shortptr = reinterpret_cast<unsigned short *>(&bpb[22]);
+  BPB_FATSz16 = *shortptr;
 
-    if (BPB_FATSz16)
-    {
-        FATSz = BPB_FATSz16;
-    }
-    else
-    {
-        FATSz = BPB_FATSz32;
-    }
+  auto intptr = reinterpret_cast<unsigned *>(&bpb[36]);
+  BPB_FATSz32 = *intptr;
 
-    shortptr = reinterpret_cast<unsigned short *>(&bpb[14]);
-    BPB_ResvdSecCnt = *shortptr;
-    BPB_NumFATs = bpb[16];
-    FirstDataSector = BPB_ResvdSecCnt + (BPB_NumFATs * FATSz) + RootDirSectors;
-    BPB_SecPerClus = bpb[13];
+  if (BPB_FATSz16) {
+    FATSz = BPB_FATSz16;
+  } else {
+    FATSz = BPB_FATSz32;
+  }
 
-    if (!IsPowerOf2(BPB_SecPerClus))
-    {
-        throw InvalidFormatException();
-    }
+  shortptr = reinterpret_cast<unsigned short *>(&bpb[14]);
+  BPB_ResvdSecCnt = *shortptr;
+  BPB_NumFATs = bpb[16];
+  FirstDataSector = BPB_ResvdSecCnt + (BPB_NumFATs * FATSz) + RootDirSectors;
+  BPB_SecPerClus = bpb[13];
 
-    shortptr = reinterpret_cast<unsigned short *>(&bpb[19]);
-    BPB_TotSec16 = *shortptr;
+  if (!IsPowerOf2(BPB_SecPerClus)) {
+    throw InvalidFormatException();
+  }
 
-    auto BPB_Media = static_cast<unsigned char>(bpb[21]);
-    if (!((BPB_Media == 0xf0) || (BPB_Media >= 0xf8)))
-    {
-        throw InvalidFormatException();
-    }
+  shortptr = reinterpret_cast<unsigned short *>(&bpb[19]);
+  BPB_TotSec16 = *shortptr;
 
-    intptr = reinterpret_cast<unsigned *>(&bpb[32]);
-    BPB_TotSec32 = *intptr;
+  auto BPB_Media = static_cast<unsigned char>(bpb[21]);
+  if (!((BPB_Media == 0xf0) || (BPB_Media >= 0xf8))) {
+    throw InvalidFormatException();
+  }
 
-    if (BPB_TotSec16)
-    {
-        TotSec = BPB_TotSec16;
-    }
-    else
-    {
-        TotSec = BPB_TotSec32;
-    }
-    DataSec = TotSec - (BPB_ResvdSecCnt + (BPB_NumFATs * FATSz) + RootDirSectors);
-    CountofClusters = DataSec / BPB_SecPerClus;
+  intptr = reinterpret_cast<unsigned *>(&bpb[32]);
+  BPB_TotSec32 = *intptr;
 
-    if (CountofClusters < 4085)
-    {
-        FatType = 12;
-    }
-    else if (CountofClusters < 65525)
-    {
-        FatType = 16;
-    }
-    else
-    {
-        FatType = 32;
-    }
+  if (BPB_TotSec16) {
+    TotSec = BPB_TotSec16;
+  } else {
+    TotSec = BPB_TotSec32;
+  }
+  DataSec = TotSec - (BPB_ResvdSecCnt + (BPB_NumFATs * FATSz) + RootDirSectors);
+  CountofClusters = DataSec / BPB_SecPerClus;
 
-    intptr = reinterpret_cast<unsigned *>(&bpb[44]);
-    BPB_RootClus = *intptr;
+  if (CountofClusters < 4085) {
+    FatType = 12;
+  } else if (CountofClusters < 65525) {
+    FatType = 16;
+  } else {
+    FatType = 32;
+  }
 
-    if (FatType != 32)
-    {
-        FirstRootDirSecNum = BPB_ResvdSecCnt + (BPB_NumFATs * BPB_FATSz16);
-    }
-    else
-    {
-        FirstRootDirSecNum = ClusterToSector(*this, BPB_RootClus);
-    }
+  intptr = reinterpret_cast<unsigned *>(&bpb[44]);
+  BPB_RootClus = *intptr;
+
+  if (FatType != 32) {
+    FirstRootDirSecNum = BPB_ResvdSecCnt + (BPB_NumFATs * BPB_FATSz16);
+  } else {
+    FirstRootDirSecNum = ClusterToSector(*this, BPB_RootClus);
+  }
 }
 
 /*
@@ -222,7 +185,8 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
     {
         currentSector = info->FirstRootDirSecNum;
         currentCluster = SectorToCluster(info, currentSector);
-        //DbgPrintf("GetFileDirectoryInfo currentSector %d, currentCluster %d, ClusterToSector %d", currentSector, currentCluster, ClusterToSector(info, currentCluster));
+        //DbgPrintf("GetFileDirectoryInfo currentSector %d, currentCluster %d, ClusterToSector %d", currentSector,
+currentCluster, ClusterToSector(info, currentCluster));
     }
     else
     {
@@ -397,7 +361,8 @@ int GetFileDirectoryInfo(const FatInfo* info, int N, const char* name, FileInfo*
     return -1;
 }
 
-DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void* buffer, fileoffset length, fileoffset
+start)
 {
     Device* device = ioreq->device;
     FatInfo* info = (FatInfo*)(ioreq->device->extra);
@@ -462,16 +427,16 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
         {
             char* tempbuf = new char[info->BPB_BytsPerSec * info->BPB_SecPerClus];
             int sector = ClusterToSector(info, entry->dirCluster);
-            info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec * info->BPB_SecPerClus);
-            unsigned short* bufptr = (unsigned short*)(tempbuf + entry->dirOffset + 20);
-            *bufptr = 0;
-            bufptr = (unsigned short*)(tempbuf + entry->dirOffset + 26);
+            info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec *
+info->BPB_SecPerClus); unsigned short* bufptr = (unsigned short*)(tempbuf + entry->dirOffset + 20); *bufptr = 0; bufptr
+= (unsigned short*)(tempbuf + entry->dirOffset + 26);
             //DbgPrintf("QUERY_TRUNCATE loCluster %d", *bufptr);
             *bufptr = 0xFFF;
             unsigned* sizeptr = (unsigned*)(tempbuf + entry->dirOffset + 28);
             //DbgPrintf("QUERY_TRUNCATE size %d", *sizeptr);
             *sizeptr = 0;
-            info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec * info->BPB_SecPerClus);
+            info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec *
+info->BPB_SecPerClus);
 
             while (cluster < eof)
             {
@@ -547,20 +512,21 @@ DriverExport fileoffset Query(IoRequest* ioreq, void* path, QueryType type, void
                 // and starting at the beginning of the sector
                 if (secstart == 0)
                 {
-                    info->drive->Write(buf + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
-                    bufoffset += (info->BPB_BytsPerSec * info->BPB_SecPerClus);
-                    length -= info->BPB_BytsPerSec * info->BPB_SecPerClus;
+                    info->drive->Write(buf + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector *
+info->BPB_BytsPerSec); bufoffset += (info->BPB_BytsPerSec * info->BPB_SecPerClus); length -= info->BPB_BytsPerSec *
+info->BPB_SecPerClus;
                     //DbgPrintf("QUERY_WRITE new length %lld", length);
                 }
                 else
                 {
-                    info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
-                    memcpy(tempbuf + secstart, buf + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
-                    bufoffset += (info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
+                    info->drive->Read(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector *
+info->BPB_BytsPerSec); memcpy(tempbuf + secstart, buf + bufoffset, info->BPB_BytsPerSec * info->BPB_SecPerClus -
+secstart); bufoffset += (info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
                     //DbgPrintf("QUERY_WRITE length %lld", length);
                     length -= (info->BPB_BytsPerSec * info->BPB_SecPerClus - secstart);
                     //DbgPrintf("QUERY_WRITE new length %lld", length);
-                    info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector * info->BPB_BytsPerSec);
+                    info->drive->Write(tempbuf, info->BPB_BytsPerSec * info->BPB_SecPerClus, sector *
+info->BPB_BytsPerSec);
                 }
             }
 
@@ -856,7 +822,8 @@ int AllocateNextCluster(const FatInfo* info, int N)
 
         for (int i=0; i<info->BPB_NumFATs; i++)
         {
-            info->drive->Write(buffer, info->BPB_BytsPerSec * info->BPB_SecPerClus * 2, (ThisFATSecNum + i * info->BPB_FATSz16) * info->BPB_BytsPerSec);
+            info->drive->Write(buffer, info->BPB_BytsPerSec * info->BPB_SecPerClus * 2, (ThisFATSecNum + i *
+info->BPB_FATSz16) * info->BPB_BytsPerSec);
         }
         delete[] buffer;
         return nextCluster;
@@ -907,7 +874,8 @@ int GetFreeCluster(const FatInfo* info)
 
                     for (int i=0; i<info->BPB_NumFATs; i++)
                     {
-                        info->drive->Write(buffer, info->BPB_BytsPerSec * 3, (ThisFATSecNum + i * info->BPB_FATSz16) * info->BPB_BytsPerSec);
+                        info->drive->Write(buffer, info->BPB_BytsPerSec * 3, (ThisFATSecNum + i * info->BPB_FATSz16) *
+info->BPB_BytsPerSec);
                     }
 
                     delete[] buffer;
@@ -932,11 +900,10 @@ int GetNextCluster(const FatInfo* info, int N, bool setToFree)
         int FATOffset = N + (N / 2);
         int ThisFATSecNum = info->BPB_ResvdSecCnt + (FATOffset / info->BPB_BytsPerSec);
         int ThisFATEntOffset = FATOffset % info->BPB_BytsPerSec;
-        info->drive->Read(buffer, info->BPB_BytsPerSec * info->BPB_SecPerClus * 2, ThisFATSecNum * info->BPB_BytsPerSec * info->BPB_SecPerClus);
-        unsigned short FAT12ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset);
-        FAT12ClusEntryVal += ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8;
-        unsigned short* bufptr = (unsigned short*)(buffer+ThisFATEntOffset);
-        if (N & 0x0001)
+        info->drive->Read(buffer, info->BPB_BytsPerSec * info->BPB_SecPerClus * 2, ThisFATSecNum * info->BPB_BytsPerSec
+* info->BPB_SecPerClus); unsigned short FAT12ClusEntryVal = (unsigned char)*(buffer+ThisFATEntOffset); FAT12ClusEntryVal
++= ((unsigned char)*(buffer+ThisFATEntOffset+1))<<8; unsigned short* bufptr = (unsigned
+short*)(buffer+ThisFATEntOffset); if (N & 0x0001)
         {
             FAT12ClusEntryVal = FAT12ClusEntryVal >> 4;
             if (setToFree)
@@ -950,7 +917,8 @@ int GetNextCluster(const FatInfo* info, int N, bool setToFree)
         }
         if (setToFree)
         {
-            info->drive->Write(buffer, info->BPB_BytsPerSec * info->BPB_SecPerClus * 2, ThisFATSecNum * info->BPB_BytsPerSec * info->BPB_SecPerClus);
+            info->drive->Write(buffer, info->BPB_BytsPerSec * info->BPB_SecPerClus * 2, ThisFATSecNum *
+info->BPB_BytsPerSec * info->BPB_SecPerClus);
         }
         delete[] buffer;
         return FAT12ClusEntryVal;

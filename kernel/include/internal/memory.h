@@ -10,14 +10,13 @@
 #include <muon/memory.h>
 #include <muon/types.h>
 
-namespace Desktop::Kernel
-{
-    constexpr unsigned PageSize = 0x1000;
+namespace Desktop::Kernel {
+constexpr unsigned PageSize = 0x1000;
 
-    void *AllocatePool(size_t size, MemoryPermissions permissions);
-    void CommitPages(void *start, size_t size, MemoryPermissions permissions);
-    void DecommitPages(void *address, size_t size);
-    void FreeReservation(void *address, size_t size);
-    void ProtectPages(void *start, size_t size, MemoryPermissions permissions);
-    void *ReserveMapping(size_t size);
-}
+void *AllocatePool(size_t size, MemoryPermissions permissions);
+void CommitPages(void *start, size_t size, MemoryPermissions permissions);
+void DecommitPages(void *address, size_t size);
+void FreeReservation(void *address, size_t size);
+void ProtectPages(void *start, size_t size, MemoryPermissions permissions);
+void *ReserveMapping(size_t size);
+} // namespace Desktop::Kernel

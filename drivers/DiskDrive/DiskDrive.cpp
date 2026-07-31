@@ -5,11 +5,11 @@
  *   IDE controller driver
  *   Desktop Core Driver
  **********************************************************/
+#include "DiskDrive.h"
 #include <driver.h>
+#include <ide.h>
 #include <io.h>
 #include <sync.h>
-#include <ide.h>
-#include "DiskDrive.h"
 using namespace Drivers;
 using namespace Kernel;
 
@@ -25,16 +25,14 @@ DriverDefaultRead;
 ///
 /// \param device   : Device object.
 ///
-DiskDrive::DiskDrive(DeviceRAII device)
-{
-    auto controller = Open<Device>(device->GetAttribute<std::string>("Controller"));
-    device->Attach(controller, Device::Position::Bottom);
-    DbgPrintf("Initialized disk drive '%s' with controller '%s'", device->GetPath().c_str(), controller->GetPath().c_str());
+DiskDrive::DiskDrive(DeviceRAII device) {
+  auto controller = Open<Device>(device->GetAttribute<std::string>("Controller"));
+  device->Attach(controller, Device::Position::Bottom);
+  DbgPrintf("Initialized disk drive '%s' with controller '%s'", device->GetPath().c_str(),
+            controller->GetPath().c_str());
 }
 
-void DiskDrive::InitializeDriver(DriverRAII driver)
-{
-}
+void DiskDrive::InitializeDriver(DriverRAII driver) {}
 
 ///
 /// \brief Read from drive.
@@ -46,18 +44,14 @@ void DiskDrive::InitializeDriver(DriverRAII driver)
 ///
 /// \return Number of bytes read.
 ///
-long long DiskDrive::Read(IoRequest &request, char *buffer, long long length, long long start)
-{
-    Ide::ReadRequest readRequest;
-    readRequest.Buffer = buffer;
-    readRequest.BufferSize = length;
-    readRequest.NumSectors = length / 512;
-    readRequest.StartSector = start / 512;
+long long DiskDrive::Read(IoRequest &request, char *buffer, long long length, long long start) {
+  Ide::ReadRequest readRequest;
+  readRequest.Buffer = buffer;
+  readRequest.BufferSize = length;
+  readRequest.NumSectors = length / 512;
+  readRequest.StartSector = start / 512;
 
-    request.ControlNext(static_cast<unsigned>(Ide::Command::ReadSectors),
-                        0,
-                        &readRequest,
-                        IoRequest::Flags::Required);
+  request.ControlNext(static_cast<unsigned>(Ide::Command::ReadSectors), 0, &readRequest, IoRequest::Flags::Required);
 
-    return length / 512 * 512;
+  return length / 512 * 512;
 }

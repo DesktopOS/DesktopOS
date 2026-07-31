@@ -1,3 +1,1 @@
-void _entry()
-{
-}
+void _entry() {}

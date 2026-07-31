@@ -48,13 +48,19 @@ asmoffsets = custom_target(
   input: 'crt/asmoffsets.cpp',
   command: [
     asmoffsets_tool,
-    '--output-dir', '@OUTPUT@',
+    '--output-dir',
+    '@OUTPUT@',
     '--',
     meson.get_compiler('cpp').cmd_array()[0],
-    c_flags, cxx_flags,
+    c_flags,
+    cxx_flags,
     '-no-integrated-as',
-    kernel_local_include, kernel_include,
-    '-S', '@INPUT@', '-o', '-',
+    kernel_local_include,
+    kernel_include,
+    '-S',
+    '@INPUT@',
+    '-o',
+    '-',
   ],
 )
 
@@ -205,7 +211,7 @@ kernel_musl = static_library(
 # now use c_flags like every other group. (-fvisibility=hidden comes along with
 # it and is inert for assembly.)
 kernel_asm_include = [
-  '-I' + kernel_build,           # generated internal/asmoffsets.h lives here
+  '-I' + kernel_build,  # generated internal/asmoffsets.h lives here
   '-I' + kernel_src / 'unwind',
   '-I' + kernel_src / 'include',
 ]
@@ -303,18 +309,26 @@ kernel_bin = custom_target(
   build_by_default: true,
   command: [
     link_tool,
-    '--ld', cross_tools['ld'],
-    '--objcopy', cross_tools['objcopy'],
-    '--output', '@OUTPUT0@',
-    '--debug-output', '@OUTPUT1@',
-    '--style', 'kernel',
+    '--ld',
+    cross_tools['ld'],
+    '--objcopy',
+    cross_tools['objcopy'],
+    '--output',
+    '@OUTPUT0@',
+    '--debug-output',
+    '@OUTPUT1@',
+    '--style',
+    'kernel',
     '--',
-    '-L', kernel_build,
+    '-L',
+    kernel_build,
     '-lKernel',
     '--hash-style=gnu',
     '-E',
-    '-z', 'max-page-size=0x1000',
-    '-T', link_script,
+    '-z',
+    'max-page-size=0x1000',
+    '-T',
+    link_script,
     '--eh-frame-hdr',
     crt_objects[0],
     crt_objects[1],

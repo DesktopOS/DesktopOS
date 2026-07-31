@@ -6,14 +6,13 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
-#include <map>
-#include <string>
 #include <emmintrin.h>
 #include <internal/kernel.h>
 #include <internal/object.h>
+#include <map>
 #include <muon/debug.h>
+#include <string>
 
-namespace Desktop::Kernel
-{
-    extern ObjectRef Root;
+namespace Desktop::Kernel {
+extern ObjectRef Root;
 }

@@ -13,23 +13,15 @@ using namespace Desktop;
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Driver::Driver(unsigned handle)
-	: Object(handle)
-{
-	type = DRIVER;
-}
+Driver::Driver(unsigned handle) : Object(handle) { type = DRIVER; }
 
-Driver::Driver(const Driver &rhs)
-	: Object(rhs)
-{
-}
+Driver::Driver(const Driver &rhs) : Object(rhs) {}
 
-Driver Desktop::CreateDriver(const std::string &name, int flags)
-{
-	unsigned handle;
-	param[0] = reinterpret_cast<unsigned>(name.c_str());
-	param[1] = flags;
-	param[2] = reinterpret_cast<unsigned>(&handle);
-	SYSCALL(CREATE_DRIVER);
-	return Driver(handle);
+Driver Desktop::CreateDriver(const std::string &name, int flags) {
+  unsigned handle;
+  param[0] = reinterpret_cast<unsigned>(name.c_str());
+  param[1] = flags;
+  param[2] = reinterpret_cast<unsigned>(&handle);
+  SYSCALL(CREATE_DRIVER);
+  return Driver(handle);
 }

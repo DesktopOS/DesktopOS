@@ -14,8 +14,7 @@
 #define DbgPrintf(...)
 #endif
 
-namespace Desktop
-{
-    void Breakpoint();
-    void DebugPrintf(const char *filename, int line, const char *message, ...);
-}
+namespace Desktop {
+void Breakpoint();
+void DebugPrintf(const char *filename, int line, const char *message, ...);
+} // namespace Desktop

@@ -31,32 +31,29 @@
  *	Print working (current) directory
  */
 
-#include	<stdio.h>
-#include	<unistd.h>
-#include	<stdlib.h>
-#include	<limits.h>
-#include	<locale.h>
-#include	<string.h>
+#include <limits.h>
+#include <locale.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
-char	name[PATH_MAX+1];
+char name[PATH_MAX + 1];
 
-int
-main()
-{
-	if (getcwd(name, PATH_MAX + 1) != NULL) {
-		int	length;
+int main() {
+  if (getcwd(name, PATH_MAX + 1) != NULL) {
+    int length;
 
-		length = strlen(name);
-		name[length] = '\n';
-		(void) write(1, name, length + 1);
-		exit(0);
-	}
-	(void) setlocale(LC_ALL, "");
-#if !defined(TEXT_DOMAIN)	/* Should be defined by cc -D */
-#define	TEXT_DOMAIN "SYS_TEST"	/* Use this only if it weren't */
+    length = strlen(name);
+    name[length] = '\n';
+    (void)write(1, name, length + 1);
+    exit(0);
+  }
+  (void)setlocale(LC_ALL, "");
+#if !defined(TEXT_DOMAIN)      /* Should be defined by cc -D */
+#define TEXT_DOMAIN "SYS_TEST" /* Use this only if it weren't */
 #endif
-	(void) fprintf(stderr,
-		"pwd: cannot determine current directory!\n");
-	exit(2);
-	return 2;
+  (void)fprintf(stderr, "pwd: cannot determine current directory!\n");
+  exit(2);
+  return 2;
 }

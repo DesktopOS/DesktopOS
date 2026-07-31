@@ -7,32 +7,31 @@
  * Desktop Core Application
  ****************************************/
 
+#include <ctype.h>
 #include <desktop.h>
+#include <list>
 #include <stdio.h>
 #include <stdlib.h>
-#include <ctype.h>
-#include <list>
 using namespace Desktop;
 using namespace std;
 
-int main(int argc, char *argv[])
-{
-	printf("Kernel-mode test suite:\n");
-	CreateDriver("/Boot Disk/Desktop/Drivers/Test");
+int main(int argc, char *argv[]) {
+  printf("Kernel-mode test suite:\n");
+  CreateDriver("/Boot Disk/Desktop/Drivers/Test");
 
-	printf("User-mode test suite:\n");
+  printf("User-mode test suite:\n");
 
-	printf("std::list... \n");
-	// std::list
-	list<int> a;
-	list<int> b;
+  printf("std::list... \n");
+  // std::list
+  list<int> a;
+  list<int> b;
 
-	a.push_back(5);
-	a.push_back(10);
+  a.push_back(5);
+  a.push_back(10);
 
-	b.push_back(3);
+  b.push_back(3);
 
-	// b = a;
+  // b = a;
 
-	printf("Test-suite complete!");
+  printf("Test-suite complete!");
 }
