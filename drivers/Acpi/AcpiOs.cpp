@@ -82,7 +82,8 @@ ACPI_STATUS
 AcpiOsInitialize(void) { return AE_OK; }
 
 ACPI_STATUS
-AcpiOsInstallInterruptHandler(UINT32 InterruptNumber, ACPI_OSD_HANDLER ServiceRoutine, void *Context) {
+AcpiOsInstallInterruptHandler(UINT32 InterruptNumber, ACPI_OSD_HANDLER ServiceRoutine,
+                              void *Context) {
   DbgPrintf("ACPI installing interrupt handler %u", InterruptNumber);
   InstallInterruptHandler(InterruptNumber, reinterpret_cast<IsrFunction>(ServiceRoutine), Context);
 
@@ -163,7 +164,8 @@ AcpiOsReadPciConfiguration(ACPI_PCI_ID *PciId, UINT32 Reg, UINT64 *Value, UINT32
   }
 
   for (int i = 0; i <= Width / 64; ++i) {
-    uint32_t address = 0x80000000 | (PciId->Bus << 16) | (PciId->Device << 11) | (PciId->Function << 8) | (Reg & 0xfc);
+    uint32_t address = 0x80000000 | (PciId->Bus << 16) | (PciId->Device << 11) |
+                       (PciId->Function << 8) | (Reg & 0xfc);
 
     uint64_t value;
     WritePort32(0xcf8, address);
@@ -221,7 +223,9 @@ AcpiOsReadPort(ACPI_IO_ADDRESS Address, UINT32 *Value, UINT32 Width) {
   return AE_OK;
 }
 
-void AcpiOsReleaseLock(ACPI_SPINLOCK Handle, ACPI_CPU_FLAGS Flags) { reinterpret_cast<Spinlock *>(Handle)->Release(); }
+void AcpiOsReleaseLock(ACPI_SPINLOCK Handle, ACPI_CPU_FLAGS Flags) {
+  reinterpret_cast<Spinlock *>(Handle)->Release();
+}
 
 ACPI_STATUS
 AcpiOsRemoveInterruptHandler(UINT32 InterruptNumber, ACPI_OSD_HANDLER ServiceRoutine) {
@@ -233,7 +237,8 @@ AcpiOsSignal(UINT32 Function, void *Info) {
   switch (Function) {
   case ACPI_SIGNAL_FATAL: {
     auto info = reinterpret_cast<ACPI_SIGNAL_FATAL_INFO *>(Info);
-    DbgPrintf("AML fatal error of type %x, code %x, argument %x", info->Type, info->Code, info->Argument);
+    DbgPrintf("AML fatal error of type %x, code %x, argument %x", info->Type, info->Code,
+              info->Argument);
     Panic("Fatal AML error");
   }
 
@@ -336,7 +341,8 @@ AcpiOsWritePciConfiguration(ACPI_PCI_ID *PciId, UINT32 Reg, UINT64 Value, UINT32
   }
 
   for (int i = 0; i <= Width / 64; ++i) {
-    uint32_t address = 0x80000000 | (PciId->Bus << 16) | (PciId->Device << 11) | (PciId->Function << 8) | (Reg & 0xfc);
+    uint32_t address = 0x80000000 | (PciId->Bus << 16) | (PciId->Device << 11) |
+                       (PciId->Function << 8) | (Reg & 0xfc);
 
     uint32_t mask;
     switch (Width) {

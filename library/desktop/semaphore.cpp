@@ -13,7 +13,8 @@ using namespace Desktop;
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Semaphore Desktop::CreateSemaphore(const std::string &name, int flags, CreateObjectMode createMode, int signaled) {
+Semaphore Desktop::CreateSemaphore(const std::string &name, int flags, CreateObjectMode createMode,
+                                   int signaled) {
   unsigned handle;
   param[0] = reinterpret_cast<unsigned>(name.c_str());
   param[1] = flags;

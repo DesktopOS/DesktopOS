@@ -35,7 +35,8 @@ public:
 
   Export virtual ~Object();
   Export void Close();
-  Export static ObjectRef Create(const std::string &name = "", CreateFlags flags = CreateFlags::None);
+  Export static ObjectRef Create(const std::string &name = "",
+                                 CreateFlags flags = CreateFlags::None);
 
   Export void Delete();
   Export virtual size_t GetAttribute(const std::string &name, void *buffer, size_t length);
@@ -58,8 +59,8 @@ public:
 
   Export virtual uint64_t Read(void *buffer, uint64_t length, uint64_t start = 0);
   Export void Reference();
-  Export virtual void SetAttribute(const std::string &name, const void *buffer = nullptr, size_t length = 0,
-                                   AttributeFlags flags = AttributeFlags::None);
+  Export virtual void SetAttribute(const std::string &name, const void *buffer = nullptr,
+                                   size_t length = 0, AttributeFlags flags = AttributeFlags::None);
 
   Export bool Wait(int64_t timeout = -1);
   Export static int WaitMultiple(int number, ObjectRef objects[], int64_t timeout = -1);
@@ -79,7 +80,8 @@ protected:
     WaitableSync = 0x10,
   };
 
-  Export explicit Object(const std::string &path = "", InternalFlags flags = InternalFlags::None, int signal = 0);
+  Export explicit Object(const std::string &path = "", InternalFlags flags = InternalFlags::None,
+                         int signal = 0);
 
   Export std::vector<std::string> &GetAttributeList(std::vector<std::string> &list);
   Export void InitializationComplete();

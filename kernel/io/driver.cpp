@@ -15,8 +15,8 @@ Spinlock ModulesLock(Irql::High);
 
 Driver::Driver(const std::string &path, void *address)
     : Object("/System/Drivers/" + path.substr(path.find_last_of('/') + 1)), m_addDevice(nullptr),
-      m_elf(new ElfExecutable(GetName().c_str(), address, &KernelExecutable)), m_state(State::Uninitialized),
-      m_unload(nullptr) {
+      m_elf(new ElfExecutable(GetName().c_str(), address, &KernelExecutable)),
+      m_state(State::Uninitialized), m_unload(nullptr) {
   //
   // Determine the span of memory needed to load the driver.
   //
@@ -108,7 +108,8 @@ Driver::Driver(const std::string &path, void *address)
     //
     // Resolve driver exports.
     //
-    auto initializeDriver = reinterpret_cast<void (*)(DriverRef)>(m_elf->GetSymbolAddress("InitializeDriver"));
+    auto initializeDriver =
+        reinterpret_cast<void (*)(DriverRef)>(m_elf->GetSymbolAddress("InitializeDriver"));
 
     try {
       m_addDevice = reinterpret_cast<void (*)(ObjectRef)>(m_elf->GetSymbolAddress("AddDevice"));

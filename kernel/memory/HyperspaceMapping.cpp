@@ -9,7 +9,8 @@
 
 namespace Desktop::Kernel {
 
-HyperspaceMapping::HyperspaceMapping(physaddr_t address, MemoryPermissions permissions) : m_ipr(Irql::Dispatch) {
+HyperspaceMapping::HyperspaceMapping(physaddr_t address, MemoryPermissions permissions)
+    : m_ipr(Irql::Dispatch) {
   Pte *pte;
 
   //
@@ -77,7 +78,7 @@ void *HyperspaceMapping::Address() {
     return reinterpret_cast<void *>(HyperspaceBase);
   }
 
-  return reinterpret_cast<void *>(HyperspaceBase +
-                                  (CurrentPcb()->Number * HyperspacePagesPerProc + m_index) * PageSize);
+  return reinterpret_cast<void *>(
+      HyperspaceBase + (CurrentPcb()->Number * HyperspacePagesPerProc + m_index) * PageSize);
 }
 } // namespace Desktop::Kernel

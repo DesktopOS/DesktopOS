@@ -23,7 +23,8 @@ public:
 
   long long Read(Kernel::IoRequest &request, char *buffer, long long length, long long start);
 
-  long long Write(Kernel::IoRequest &request, const char *buffer, long long length, long long start);
+  long long Write(Kernel::IoRequest &request, const char *buffer, long long length,
+                  long long start);
 
   static Kernel::DriverRAII m_driver;
 

@@ -36,7 +36,8 @@ void* Acpi::Control(IoRequest& request, unsigned operation, long long value, voi
 }
 #endif
 
-static ACPI_STATUS DeviceCallback(ACPI_HANDLE ObjHandle, UINT32 Level, void *Context, void **ReturnValue) {
+static ACPI_STATUS DeviceCallback(ACPI_HANDLE ObjHandle, UINT32 Level, void *Context,
+                                  void **ReturnValue) {
   ACPI_DEVICE_INFO *info;
   THROW_ON_FAILURE(AcpiGetObjectInfo(ObjHandle, &info));
 

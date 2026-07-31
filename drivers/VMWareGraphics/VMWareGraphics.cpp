@@ -316,7 +316,8 @@ Status VmwSetVideoMode(ULONG Width, ULONG Height) {
 
     fbWidth = Width;
     fbHeight = Height;
-    // fbBase = MmAllocateVirtualKernelMemory(0x400000, ALLOW_USERMODE, (void*)0xC0000000, (void*)VmwFramebuffer);
+    // fbBase = MmAllocateVirtualKernelMemory(0x400000, ALLOW_USERMODE, (void*)0xC0000000,
+    // (void*)VmwFramebuffer);
 
     return STATUS_OK;
   } else {
@@ -353,7 +354,8 @@ Status SetPixel(unsigned x, unsigned y, unsigned value) {
   return STATUS_OK;
 }
 
-DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length, fileoffset start) {
+DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length,
+                              fileoffset start) {
   if (length <= 0)
     return OUT_OF_RANGE;
 
@@ -367,7 +369,8 @@ DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset l
   return length;
 }
 
-DriverExport int Control(IoRequest *ioreq, int code, int param1, int param2, int param3, int param4, int param5) {
+DriverExport int Control(IoRequest *ioreq, int code, int param1, int param2, int param3, int param4,
+                         int param5) {
   IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
   switch (code) {
   case VIDEO_FILL_SCREEN:

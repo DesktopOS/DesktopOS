@@ -40,8 +40,8 @@ Export uint8_t ReadPort8(uint16_t port);
 Export uint16_t ReadPort16(uint16_t port);
 Export uint32_t ReadPort32(uint16_t port);
 Export void StartDevice(const std::string &acpiId, ObjectRef device);
-Export void StartDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_t subclass, uint8_t revisionId,
-                        uint8_t progIf, ObjectRef device);
+Export void StartDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_t subclass,
+                        uint8_t revisionId, uint8_t progIf, ObjectRef device);
 
 Export void WritePort8(uint16_t port, uint8_t val);
 Export void WritePort16(uint16_t port, uint16_t val);

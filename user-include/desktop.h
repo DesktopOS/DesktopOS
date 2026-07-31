@@ -17,10 +17,10 @@
 #include <string>
 #include <sys/mman.h>
 typedef unsigned long size_t;
-#define SYSCALL(a)                                                                                                     \
-  __asm__ __volatile__("mov %1, %%eax; mov %2, %%edx; int $80; mov %%eax, %0"                                          \
-                       : "=m"(retval)                                                                                  \
-                       : "r"(a), "r"(param)                                                                            \
+#define SYSCALL(a)                                                                                 \
+  __asm__ __volatile__("mov %1, %%eax; mov %2, %%edx; int $80; mov %%eax, %0"                      \
+                       : "=m"(retval)                                                              \
+                       : "r"(a), "r"(param)                                                        \
                        : "eax", "edx");
 
 typedef unsigned long Handle, Size;
@@ -31,7 +31,12 @@ class Exception {};
 
 enum Access { ReadWrite = 2, ReadOnly = 0 };
 
-enum BetaStatus { VERSION_ALPHA_1 = 1, VERSION_BETA_1 = 100, VERSION_RC_1 = 1000, VERSION_FINAL = 10000 };
+enum BetaStatus {
+  VERSION_ALPHA_1 = 1,
+  VERSION_BETA_1 = 100,
+  VERSION_RC_1 = 1000,
+  VERSION_FINAL = 10000
+};
 
 enum ExecutableType { LIBRARY = 0, PROGRAM = 1 };
 
@@ -189,8 +194,8 @@ public:
   Device(const Device &rhs);
 
   Status Attach(Device *filter, AttachPosition position = ATTACH_TOP);
-  int Control(int, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0, unsigned param4 = 0,
-              unsigned param5 = 0);
+  int Control(int, unsigned param1 = 0, unsigned param2 = 0, unsigned param3 = 0,
+              unsigned param4 = 0, unsigned param5 = 0);
 };
 
 class Driver : public Object {
@@ -203,17 +208,20 @@ extern Object *input;
 extern Object *output;
 extern Object *error;
 
-void *AllocateVirtualMemory(unsigned size = 0x1000, Flags flags = 0, void *preferredBase = 0, void *physicalBacking = 0,
-                            Process *process = 0);
+void *AllocateVirtualMemory(unsigned size = 0x1000, Flags flags = 0, void *preferredBase = 0,
+                            void *physicalBacking = 0, Process *process = 0);
 Status ChangeDirectory(char *path);
 bool ConcatenateString(char *dest, const char *src, unsigned size);
 bool CopyString(char *dest, const char *src, unsigned size);
 Driver CreateDriver(const std::string &name, int flags = 0);
-Object CreateObject(const std::string &name, int flags = 0, CreateObjectMode createMode = CREATE_ONLY);
-Process CreateProcess(const std::string &name, int flags = 0, char **args = 0, Priority priority = MEDIUM);
-Semaphore CreateSemaphore(const std::string &name, int flags = 0, CreateObjectMode createMode = CREATE_ONLY,
-                          int signaled = 0);
-Thread CreateThread(void (*address)(), int flags = 0, Process ps = 0, ThreadPriority priority = THREAD_MEDIUM);
+Object CreateObject(const std::string &name, int flags = 0,
+                    CreateObjectMode createMode = CREATE_ONLY);
+Process CreateProcess(const std::string &name, int flags = 0, char **args = 0,
+                      Priority priority = MEDIUM);
+Semaphore CreateSemaphore(const std::string &name, int flags = 0,
+                          CreateObjectMode createMode = CREATE_ONLY, int signaled = 0);
+Thread CreateThread(void (*address)(), int flags = 0, Process ps = 0,
+                    ThreadPriority priority = THREAD_MEDIUM);
 void Debug(const char *message, unsigned num = 0);
 Status Delete(char *filename);
 unsigned EndianFlip(const void *number);

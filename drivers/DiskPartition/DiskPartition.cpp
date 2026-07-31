@@ -53,7 +53,8 @@ void DiskPartition::Notify(DeviceRAII disk) {
       Device::Info info;
       info.Driver = m_driver;
       info.FullId = "DiskPartition";
-      auto partition = Device::Create(name, info, Device::Flags::DelayInitialization | CreateObjectFlags::Directory);
+      auto partition = Device::Create(
+          name, info, Device::Flags::DelayInitialization | CreateObjectFlags::Directory);
 
       auto s4 = bootSector[offset + 0xf];
       auto s3 = bootSector[offset + 0xe];
@@ -106,7 +107,8 @@ long long DiskPartition::Read(IoRequest &request, char *buffer, long long length
 ///
 /// \return Number of bytes read.
 ///
-long long DiskPartition::Write(IoRequest &request, const char *buffer, long long length, long long start) {
+long long DiskPartition::Write(IoRequest &request, const char *buffer, long long length,
+                               long long start) {
   if (length > (m_size - start)) {
     throw OutOfBoundsException();
   }

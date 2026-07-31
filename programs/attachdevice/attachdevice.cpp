@@ -15,7 +15,8 @@ using namespace Desktop;
 int main(int argc, char *argv[]) {
   if (argc < 3) {
     puts("Usage: attachdevice attachTo filterDevice [position]");
-    puts("Attachs a device to another device. 'filterDevice' will intercept requests heading to 'attachTo'. You can "
+    puts("Attachs a device to another device. 'filterDevice' will intercept requests heading to "
+         "'attachTo'. You can "
          "attach either to the top or bottom of the device.\n");
   } else {
     char buf[256];

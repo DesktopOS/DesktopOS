@@ -51,7 +51,8 @@ void Object::AddChild(Object *object) {
 
 void Object::Close() {
   int newRefCount = --m_refCount;
-  if (!newRefCount && ((m_flags & InternalFlags::DeletionInProgress) || !(m_flags & InternalFlags::Persistent))) {
+  if (!newRefCount &&
+      ((m_flags & InternalFlags::DeletionInProgress) || !(m_flags & InternalFlags::Persistent))) {
     if (!m_name.empty()) {
       m_parent->RemoveChild(this);
     }
@@ -103,7 +104,9 @@ Construct:
 
 void Object::Delete() { m_flags |= InternalFlags::DeletionInProgress; }
 
-size_t Object::GetAttribute(const std::string &name, void *buffer, size_t length) { throw NotFoundException(); }
+size_t Object::GetAttribute(const std::string &name, void *buffer, size_t length) {
+  throw NotFoundException();
+}
 
 std::vector<std::string> Object::GetAttributeList() {
   std::vector<std::string> list;
@@ -189,7 +192,8 @@ ObjectRef Object::Open(const std::string &path) {
   return InternalOpen(path);
 }
 
-std::pair<Object::AttributeNamespace, std::string> Object::ParseAttributeName(const std::string &name) {
+std::pair<Object::AttributeNamespace, std::string>
+Object::ParseAttributeName(const std::string &name) {
   std::pair<AttributeNamespace, std::string> ret;
 
   if (name.substr(0, 7) == "Device.") {
@@ -215,7 +219,9 @@ std::pair<Object::AttributeNamespace, std::string> Object::ParseAttributeName(co
   return ret;
 }
 
-uint64_t Object::Read(void *buffer, uint64_t length, uint64_t start) { throw NotImplementedException(); }
+uint64_t Object::Read(void *buffer, uint64_t length, uint64_t start) {
+  throw NotImplementedException();
+}
 
 void Object::Reference() { ++m_refCount; }
 
@@ -224,7 +230,8 @@ void Object::RemoveChild(Object *object) {
   m_children.erase(object->m_name);
 }
 
-void Object::SetAttribute(const std::string &name, const void *buffer, size_t length, AttributeFlags flags) {
+void Object::SetAttribute(const std::string &name, const void *buffer, size_t length,
+                          AttributeFlags flags) {
   throw NotImplementedException();
 }
 
@@ -304,7 +311,8 @@ bool Object::Wait(int64_t timeout) {
 
 int Object::WaitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   for (int i = 0; i < number; ++i) {
-    if ((objects[i]->m_flags & (InternalFlags::WaitableNotify | InternalFlags::WaitableSync)) == 0) {
+    if ((objects[i]->m_flags & (InternalFlags::WaitableNotify | InternalFlags::WaitableSync)) ==
+        0) {
       throw InvalidOperationException();
     }
   }
@@ -485,7 +493,9 @@ void Object::Wake(int count) {
   }
 }
 
-uint64_t Object::Write(const void *buffer, uint64_t length, uint64_t start) { throw NotImplementedException(); }
+uint64_t Object::Write(const void *buffer, uint64_t length, uint64_t start) {
+  throw NotImplementedException();
+}
 
 WaitBlock::WaitBlock(ObjectRef object, class Thread *thread, int number)
     : Object(object), Thread(thread), Number(number), Signalled(false) {}

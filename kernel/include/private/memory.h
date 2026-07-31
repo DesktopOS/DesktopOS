@@ -115,7 +115,8 @@ void SwitchPageTables(physaddr_t address);
 void UnmapPage(void *address, bool freePage);
 
 template <class T> T PageAlign(T address) {
-  return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(address) & ~static_cast<uintptr_t>(PageSize - 1));
+  return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(address) &
+                             ~static_cast<uintptr_t>(PageSize - 1));
 }
 
 template <class T> size_t PagesInSpan(T address, size_t size) {
@@ -123,7 +124,8 @@ template <class T> size_t PagesInSpan(T address, size_t size) {
 }
 
 template <class T> T PageOffset(T address) {
-  return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(address) & static_cast<uintptr_t>(PageSize - 1));
+  return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(address) &
+                             static_cast<uintptr_t>(PageSize - 1));
 }
 
 extern PageList freePageList;

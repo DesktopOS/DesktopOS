@@ -25,10 +25,10 @@ extern "C" {
 using namespace Desktop;
 using namespace Desktop::Kernel;
 
-#define THROW_ON_FAILURE(x)                                                                                            \
-  if (x != AE_OK) {                                                                                                    \
-    DbgPrintf("Acpi failure: %x", x);                                                                                  \
-    throw InvalidOperationException();                                                                                 \
+#define THROW_ON_FAILURE(x)                                                                        \
+  if (x != AE_OK) {                                                                                \
+    DbgPrintf("Acpi failure: %x", x);                                                              \
+    throw InvalidOperationException();                                                             \
   }
 
 namespace Desktop::Drivers {
@@ -50,7 +50,8 @@ private:
 class Power : public Object {
 public:
   Power();
-  void SetAttribute(const std::string &name, const void *buffer, size_t length, AttributeFlags flags) override;
+  void SetAttribute(const std::string &name, const void *buffer, size_t length,
+                    AttributeFlags flags) override;
 };
 
 class Rsdp : public Object {
@@ -70,7 +71,8 @@ public:
   std::vector<std::string> GetAttributeList() override;
   uint64_t GetSize() const override;
   uint64_t Read(void *buffer, uint64_t length, uint64_t start) override;
-  void SetAttribute(const std::string &name, const void *buffer, size_t length, AttributeFlags flags) override;
+  void SetAttribute(const std::string &name, const void *buffer, size_t length,
+                    AttributeFlags flags) override;
 
 private:
   const ACPI_TABLE_HEADER *m_header;

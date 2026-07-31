@@ -593,13 +593,14 @@ void MallocAbort();
 #define MAX_SIZE_T (~(size_t)0)
 
 #ifndef USE_LOCKS /* ensure true if spin or recursive locks set */
-#define USE_LOCKS                                                                                                      \
-  ((defined(USE_SPIN_LOCKS) && USE_SPIN_LOCKS != 0) || (defined(USE_RECURSIVE_LOCKS) && USE_RECURSIVE_LOCKS != 0))
+#define USE_LOCKS                                                                                  \
+  ((defined(USE_SPIN_LOCKS) && USE_SPIN_LOCKS != 0) ||                                             \
+   (defined(USE_RECURSIVE_LOCKS) && USE_RECURSIVE_LOCKS != 0))
 #endif /* USE_LOCKS */
 
 #if USE_LOCKS /* Spin locks for gcc >= 4.1, older gcc on x86, MSC >= 1310 */
-#if ((defined(__GNUC__) &&                                                                                             \
-      ((__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 1)) || defined(__i386__) || defined(__x86_64__))) ||       \
+#if ((defined(__GNUC__) && ((__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 1)) ||            \
+                            defined(__i386__) || defined(__x86_64__))) ||                          \
      (defined(_MSC_VER) && _MSC_VER >= 1310))
 #ifndef USE_SPIN_LOCKS
 #define USE_SPIN_LOCKS 1
@@ -1048,7 +1049,8 @@ DLMALLOC_EXPORT size_t dlmalloc_set_footprint_limit(size_t bytes);
 
   malloc_inspect_all is compiled only if MALLOC_INSPECT_ALL is defined.
 */
-DLMALLOC_EXPORT void dlmalloc_inspect_all(void (*handler)(void *, void *, size_t, void *), void *arg);
+DLMALLOC_EXPORT void dlmalloc_inspect_all(void (*handler)(void *, void *, size_t, void *),
+                                          void *arg);
 
 #endif /* MALLOC_INSPECT_ALL */
 
@@ -1363,13 +1365,15 @@ DLMALLOC_EXPORT void *mspace_memalign(mspace msp, size_t alignment, size_t bytes
   mspace_independent_calloc behaves as independent_calloc, but
   operates within the given space.
 */
-DLMALLOC_EXPORT void **mspace_independent_calloc(mspace msp, size_t n_elements, size_t elem_size, void *chunks[]);
+DLMALLOC_EXPORT void **mspace_independent_calloc(mspace msp, size_t n_elements, size_t elem_size,
+                                                 void *chunks[]);
 
 /*
   mspace_independent_comalloc behaves as independent_comalloc, but
   operates within the given space.
 */
-DLMALLOC_EXPORT void **mspace_independent_comalloc(mspace msp, size_t n_elements, size_t sizes[], void *chunks[]);
+DLMALLOC_EXPORT void **mspace_independent_comalloc(mspace msp, size_t n_elements, size_t sizes[],
+                                                   void *chunks[]);
 
 /*
   mspace_footprint() returns the number of bytes obtained from the
@@ -1443,8 +1447,8 @@ DLMALLOC_EXPORT int mspace_mallopt(int, int);
 #ifdef DEBUG
 #if ABORT_ON_ASSERT_FAILURE
 #undef assert
-#define assert(x)                                                                                                      \
-  if (!(x))                                                                                                            \
+#define assert(x)                                                                                  \
+  if (!(x))                                                                                        \
   ABORT
 #else /* ABORT_ON_ASSERT_FAILURE */
 #include <assert.h>
@@ -1620,9 +1624,9 @@ extern size_t getpagesize();
 #define is_aligned(A) (((size_t)((A)) & (CHUNK_ALIGN_MASK)) == 0)
 
 /* the number of bytes to offset an address to align it */
-#define align_offset(A)                                                                                                \
-  ((((size_t)(A) & CHUNK_ALIGN_MASK) == 0)                                                                             \
-       ? 0                                                                                                             \
+#define align_offset(A)                                                                            \
+  ((((size_t)(A) & CHUNK_ALIGN_MASK) == 0)                                                         \
+       ? 0                                                                                         \
        : ((MALLOC_ALIGNMENT - ((size_t)(A) & CHUNK_ALIGN_MASK)) & CHUNK_ALIGN_MASK))
 
 /* -------------------------- MMAP preliminaries ------------------------- */
@@ -1655,8 +1659,9 @@ extern size_t getpagesize();
 */
 #define MMAP_FLAGS (MAP_PRIVATE)
 static int dev_zero_fd = -1; /* Cached file descriptor for /dev/zero. */
-#define MMAP_DEFAULT(s)                                                                                                \
-  ((dev_zero_fd < 0) ? (dev_zero_fd = open("/dev/zero", O_RDWR), mmap(0, (s), MMAP_PROT, MMAP_FLAGS, dev_zero_fd, 0))  \
+#define MMAP_DEFAULT(s)                                                                            \
+  ((dev_zero_fd < 0) ? (dev_zero_fd = open("/dev/zero", O_RDWR),                                   \
+                        mmap(0, (s), MMAP_PROT, MMAP_FLAGS, dev_zero_fd, 0))                       \
                      : mmap(0, (s), MMAP_PROT, MMAP_FLAGS, dev_zero_fd, 0))
 #endif /* MAP_ANONYMOUS */
 
@@ -1833,7 +1838,10 @@ static FORCEINLINE int x86_cas_lock(int *sl) {
   int ret;
   int val = 1;
   int cmp = 0;
-  __asm__ __volatile__("lock; cmpxchgl %1, %2" : "=a"(ret) : "r"(val), "m"(*(sl)), "0"(cmp) : "memory", "cc");
+  __asm__ __volatile__("lock; cmpxchgl %1, %2"
+                       : "=a"(ret)
+                       : "r"(val), "m"(*(sl)), "0"(cmp)
+                       : "memory", "cc");
   return ret;
 }
 
@@ -1980,7 +1988,8 @@ static void init_malloc_global_mutex() {
     if (stat > 0)
       return;
     /* transition to < 0 while initializing, then to > 0) */
-    if (stat == 0 && interlockedcompareexchange(&malloc_global_mutex_status, (LONG)-1, (LONG)0) == 0) {
+    if (stat == 0 &&
+        interlockedcompareexchange(&malloc_global_mutex_status, (LONG)-1, (LONG)0) == 0) {
       InitializeCriticalSection(&malloc_global_mutex);
       interlockedexchange(&malloc_global_mutex_status, (LONG)1);
       return;
@@ -1997,7 +2006,8 @@ static void init_malloc_global_mutex() {
 #define INITIAL_LOCK(lk) pthread_init_lock(lk)
 #define DESTROY_LOCK(lk) pthread_mutex_destroy(lk)
 
-#if defined(USE_RECURSIVE_LOCKS) && USE_RECURSIVE_LOCKS != 0 && defined(linux) && !defined(PTHREAD_MUTEX_RECURSIVE)
+#if defined(USE_RECURSIVE_LOCKS) && USE_RECURSIVE_LOCKS != 0 && defined(linux) &&                  \
+    !defined(PTHREAD_MUTEX_RECURSIVE)
 /* Cope with old-style linux recursive lock initialization by adding */
 /* skipped internal declaration from pthread.h */
 extern int pthread_mutexattr_setkind_np __P((pthread_mutexattr_t * __attr, int __kind));
@@ -2646,13 +2656,15 @@ static struct malloc_state _gm_;
 #define use_noncontiguous(M) ((M)->mflags & USE_NONCONTIGUOUS_BIT)
 #define disable_contiguous(M) ((M)->mflags |= USE_NONCONTIGUOUS_BIT)
 
-#define set_lock(M, L) ((M)->mflags = (L) ? ((M)->mflags | USE_LOCK_BIT) : ((M)->mflags & ~USE_LOCK_BIT))
+#define set_lock(M, L)                                                                             \
+  ((M)->mflags = (L) ? ((M)->mflags | USE_LOCK_BIT) : ((M)->mflags & ~USE_LOCK_BIT))
 
 /* page-align a size */
 #define page_align(S) (((S) + (mparams.page_size - SIZE_T_ONE)) & ~(mparams.page_size - SIZE_T_ONE))
 
 /* granularity-align a size */
-#define granularity_align(S) (((S) + (mparams.granularity - SIZE_T_ONE)) & ~(mparams.granularity - SIZE_T_ONE))
+#define granularity_align(S)                                                                       \
+  (((S) + (mparams.granularity - SIZE_T_ONE)) & ~(mparams.granularity - SIZE_T_ONE))
 
 /* For mmap, use granularity alignment on windows, else page-align */
 #ifdef WIN32
@@ -2703,7 +2715,8 @@ static int has_segment_link(mstate m, msegmentptr ss) {
   that may be needed to place segment records and fenceposts when new
   noncontiguous segments are added.
 */
-#define TOP_FOOT_SIZE (align_offset(chunk2mem(0)) + pad_request(sizeof(struct malloc_segment)) + MIN_CHUNK_SIZE)
+#define TOP_FOOT_SIZE                                                                              \
+  (align_offset(chunk2mem(0)) + pad_request(sizeof(struct malloc_segment)) + MIN_CHUNK_SIZE)
 
 /* -------------------------------  Hooks -------------------------------- */
 
@@ -2715,10 +2728,10 @@ static int has_segment_link(mstate m, msegmentptr ss) {
 
 #if USE_LOCKS
 #define PREACTION(M) ((use_lock(M)) ? ACQUIRE_LOCK(&(M)->mutex) : 0)
-#define POSTACTION(M)                                                                                                  \
-  {                                                                                                                    \
-    if (use_lock(M))                                                                                                   \
-      RELEASE_LOCK(&(M)->mutex);                                                                                       \
+#define POSTACTION(M)                                                                              \
+  {                                                                                                \
+    if (use_lock(M))                                                                               \
+      RELEASE_LOCK(&(M)->mutex);                                                                   \
   }
 #else /* USE_LOCKS */
 
@@ -2809,78 +2822,80 @@ static size_t traverse_and_check(mstate m);
 
 /* assign tree index for size S to variable I. Use x86 asm if possible  */
 #if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
-#define compute_tree_index(S, I)                                                                                       \
-  {                                                                                                                    \
-    unsigned int X = S >> TREEBIN_SHIFT;                                                                               \
-    if (X == 0)                                                                                                        \
-      I = 0;                                                                                                           \
-    else if (X > 0xFFFF)                                                                                               \
-      I = NTREEBINS - 1;                                                                                               \
-    else {                                                                                                             \
-      unsigned int K = (unsigned)sizeof(X) * __CHAR_BIT__ - 1 - (unsigned)__builtin_clz(X);                            \
-      I = (bindex_t)((K << 1) + ((S >> (K + (TREEBIN_SHIFT - 1)) & 1)));                                               \
-    }                                                                                                                  \
+#define compute_tree_index(S, I)                                                                   \
+  {                                                                                                \
+    unsigned int X = S >> TREEBIN_SHIFT;                                                           \
+    if (X == 0)                                                                                    \
+      I = 0;                                                                                       \
+    else if (X > 0xFFFF)                                                                           \
+      I = NTREEBINS - 1;                                                                           \
+    else {                                                                                         \
+      unsigned int K = (unsigned)sizeof(X) * __CHAR_BIT__ - 1 - (unsigned)__builtin_clz(X);        \
+      I = (bindex_t)((K << 1) + ((S >> (K + (TREEBIN_SHIFT - 1)) & 1)));                           \
+    }                                                                                              \
   }
 
 #elif defined(__INTEL_COMPILER)
-#define compute_tree_index(S, I)                                                                                       \
-  {                                                                                                                    \
-    size_t X = S >> TREEBIN_SHIFT;                                                                                     \
-    if (X == 0)                                                                                                        \
-      I = 0;                                                                                                           \
-    else if (X > 0xFFFF)                                                                                               \
-      I = NTREEBINS - 1;                                                                                               \
-    else {                                                                                                             \
-      unsigned int K = _bit_scan_reverse(X);                                                                           \
-      I = (bindex_t)((K << 1) + ((S >> (K + (TREEBIN_SHIFT - 1)) & 1)));                                               \
-    }                                                                                                                  \
+#define compute_tree_index(S, I)                                                                   \
+  {                                                                                                \
+    size_t X = S >> TREEBIN_SHIFT;                                                                 \
+    if (X == 0)                                                                                    \
+      I = 0;                                                                                       \
+    else if (X > 0xFFFF)                                                                           \
+      I = NTREEBINS - 1;                                                                           \
+    else {                                                                                         \
+      unsigned int K = _bit_scan_reverse(X);                                                       \
+      I = (bindex_t)((K << 1) + ((S >> (K + (TREEBIN_SHIFT - 1)) & 1)));                           \
+    }                                                                                              \
   }
 
 #elif defined(_MSC_VER) && _MSC_VER >= 1300
-#define compute_tree_index(S, I)                                                                                       \
-  {                                                                                                                    \
-    size_t X = S >> TREEBIN_SHIFT;                                                                                     \
-    if (X == 0)                                                                                                        \
-      I = 0;                                                                                                           \
-    else if (X > 0xFFFF)                                                                                               \
-      I = NTREEBINS - 1;                                                                                               \
-    else {                                                                                                             \
-      unsigned int K;                                                                                                  \
-      _BitScanReverse((DWORD *)&K, (DWORD)X);                                                                          \
-      I = (bindex_t)((K << 1) + ((S >> (K + (TREEBIN_SHIFT - 1)) & 1)));                                               \
-    }                                                                                                                  \
+#define compute_tree_index(S, I)                                                                   \
+  {                                                                                                \
+    size_t X = S >> TREEBIN_SHIFT;                                                                 \
+    if (X == 0)                                                                                    \
+      I = 0;                                                                                       \
+    else if (X > 0xFFFF)                                                                           \
+      I = NTREEBINS - 1;                                                                           \
+    else {                                                                                         \
+      unsigned int K;                                                                              \
+      _BitScanReverse((DWORD *)&K, (DWORD)X);                                                      \
+      I = (bindex_t)((K << 1) + ((S >> (K + (TREEBIN_SHIFT - 1)) & 1)));                           \
+    }                                                                                              \
   }
 
 #else /* GNUC */
-#define compute_tree_index(S, I)                                                                                       \
-  {                                                                                                                    \
-    size_t X = S >> TREEBIN_SHIFT;                                                                                     \
-    if (X == 0)                                                                                                        \
-      I = 0;                                                                                                           \
-    else if (X > 0xFFFF)                                                                                               \
-      I = NTREEBINS - 1;                                                                                               \
-    else {                                                                                                             \
-      unsigned int Y = (unsigned int)X;                                                                                \
-      unsigned int N = ((Y - 0x100) >> 16) & 8;                                                                        \
-      unsigned int K = (((Y <<= N) - 0x1000) >> 16) & 4;                                                               \
-      N += K;                                                                                                          \
-      N += K = (((Y <<= K) - 0x4000) >> 16) & 2;                                                                       \
-      K = 14 - N + ((Y <<= K) >> 15);                                                                                  \
-      I = (K << 1) + ((S >> (K + (TREEBIN_SHIFT - 1)) & 1));                                                           \
-    }                                                                                                                  \
+#define compute_tree_index(S, I)                                                                   \
+  {                                                                                                \
+    size_t X = S >> TREEBIN_SHIFT;                                                                 \
+    if (X == 0)                                                                                    \
+      I = 0;                                                                                       \
+    else if (X > 0xFFFF)                                                                           \
+      I = NTREEBINS - 1;                                                                           \
+    else {                                                                                         \
+      unsigned int Y = (unsigned int)X;                                                            \
+      unsigned int N = ((Y - 0x100) >> 16) & 8;                                                    \
+      unsigned int K = (((Y <<= N) - 0x1000) >> 16) & 4;                                           \
+      N += K;                                                                                      \
+      N += K = (((Y <<= K) - 0x4000) >> 16) & 2;                                                   \
+      K = 14 - N + ((Y <<= K) >> 15);                                                              \
+      I = (K << 1) + ((S >> (K + (TREEBIN_SHIFT - 1)) & 1));                                       \
+    }                                                                                              \
   }
 #endif /* GNUC */
 
 /* Bit representing maximum resolved size in a treebin at i */
-#define bit_for_tree_index(i) (i == NTREEBINS - 1) ? (SIZE_T_BITSIZE - 1) : (((i) >> 1) + TREEBIN_SHIFT - 2)
+#define bit_for_tree_index(i)                                                                      \
+  (i == NTREEBINS - 1) ? (SIZE_T_BITSIZE - 1) : (((i) >> 1) + TREEBIN_SHIFT - 2)
 
 /* Shift placing maximum resolved bit in a treebin at i as sign bit */
-#define leftshift_for_tree_index(i)                                                                                    \
+#define leftshift_for_tree_index(i)                                                                \
   ((i == NTREEBINS - 1) ? 0 : ((SIZE_T_BITSIZE - SIZE_T_ONE) - (((i) >> 1) + TREEBIN_SHIFT - 2)))
 
 /* The size of the smallest chunk held in bin with index i */
-#define minsize_for_tree_index(i)                                                                                      \
-  ((SIZE_T_ONE << (((i) >> 1) + TREEBIN_SHIFT)) | (((size_t)((i) & SIZE_T_ONE)) << (((i) >> 1) + TREEBIN_SHIFT - 1)))
+#define minsize_for_tree_index(i)                                                                  \
+  ((SIZE_T_ONE << (((i) >> 1) + TREEBIN_SHIFT)) |                                                  \
+   (((size_t)((i) & SIZE_T_ONE)) << (((i) >> 1) + TREEBIN_SHIFT - 1)))
 
 /* ------------------------ Operations on bin maps ----------------------- */
 
@@ -2908,48 +2923,48 @@ static size_t traverse_and_check(mstate m);
 /* index corresponding to given bit. Use x86 asm if possible */
 
 #if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
-#define compute_bit2idx(X, I)                                                                                          \
-  {                                                                                                                    \
-    unsigned int J;                                                                                                    \
-    J = __builtin_ctz(X);                                                                                              \
-    I = (bindex_t)J;                                                                                                   \
+#define compute_bit2idx(X, I)                                                                      \
+  {                                                                                                \
+    unsigned int J;                                                                                \
+    J = __builtin_ctz(X);                                                                          \
+    I = (bindex_t)J;                                                                               \
   }
 
 #elif defined(__INTEL_COMPILER)
-#define compute_bit2idx(X, I)                                                                                          \
-  {                                                                                                                    \
-    unsigned int J;                                                                                                    \
-    J = _bit_scan_forward(X);                                                                                          \
-    I = (bindex_t)J;                                                                                                   \
+#define compute_bit2idx(X, I)                                                                      \
+  {                                                                                                \
+    unsigned int J;                                                                                \
+    J = _bit_scan_forward(X);                                                                      \
+    I = (bindex_t)J;                                                                               \
   }
 
 #elif defined(_MSC_VER) && _MSC_VER >= 1300
-#define compute_bit2idx(X, I)                                                                                          \
-  {                                                                                                                    \
-    unsigned int J;                                                                                                    \
-    _BitScanForward((DWORD *)&J, X);                                                                                   \
-    I = (bindex_t)J;                                                                                                   \
+#define compute_bit2idx(X, I)                                                                      \
+  {                                                                                                \
+    unsigned int J;                                                                                \
+    _BitScanForward((DWORD *)&J, X);                                                               \
+    I = (bindex_t)J;                                                                               \
   }
 
 #elif USE_BUILTIN_FFS
 #define compute_bit2idx(X, I) I = ffs(X) - 1
 
 #else
-#define compute_bit2idx(X, I)                                                                                          \
-  {                                                                                                                    \
-    unsigned int Y = X - 1;                                                                                            \
-    unsigned int K = Y >> (16 - 4) & 16;                                                                               \
-    unsigned int N = K;                                                                                                \
-    Y >>= K;                                                                                                           \
-    N += K = Y >> (8 - 3) & 8;                                                                                         \
-    Y >>= K;                                                                                                           \
-    N += K = Y >> (4 - 2) & 4;                                                                                         \
-    Y >>= K;                                                                                                           \
-    N += K = Y >> (2 - 1) & 2;                                                                                         \
-    Y >>= K;                                                                                                           \
-    N += K = Y >> (1 - 0) & 1;                                                                                         \
-    Y >>= K;                                                                                                           \
-    I = (bindex_t)(N + Y);                                                                                             \
+#define compute_bit2idx(X, I)                                                                      \
+  {                                                                                                \
+    unsigned int Y = X - 1;                                                                        \
+    unsigned int K = Y >> (16 - 4) & 16;                                                           \
+    unsigned int N = K;                                                                            \
+    Y >>= K;                                                                                       \
+    N += K = Y >> (8 - 3) & 8;                                                                     \
+    Y >>= K;                                                                                       \
+    N += K = Y >> (4 - 2) & 4;                                                                     \
+    Y >>= K;                                                                                       \
+    N += K = Y >> (2 - 1) & 2;                                                                     \
+    Y >>= K;                                                                                       \
+    N += K = Y >> (1 - 0) & 1;                                                                     \
+    Y >>= K;                                                                                       \
+    I = (bindex_t)(N + Y);                                                                         \
   }
 #endif /* GNUC */
 
@@ -3025,12 +3040,14 @@ static size_t traverse_and_check(mstate m);
 /* Macros for setting head/foot of non-mmapped chunks */
 
 /* Set cinuse bit and pinuse bit of next chunk */
-#define set_inuse(M, p, s)                                                                                             \
-  ((p)->head = (((p)->head & PINUSE_BIT) | s | CINUSE_BIT), ((mchunkptr)(((char *)(p)) + (s)))->head |= PINUSE_BIT)
+#define set_inuse(M, p, s)                                                                         \
+  ((p)->head = (((p)->head & PINUSE_BIT) | s | CINUSE_BIT),                                        \
+   ((mchunkptr)(((char *)(p)) + (s)))->head |= PINUSE_BIT)
 
 /* Set cinuse and pinuse of this chunk and pinuse of next chunk */
-#define set_inuse_and_pinuse(M, p, s)                                                                                  \
-  ((p)->head = (s | PINUSE_BIT | CINUSE_BIT), ((mchunkptr)(((char *)(p)) + (s)))->head |= PINUSE_BIT)
+#define set_inuse_and_pinuse(M, p, s)                                                              \
+  ((p)->head = (s | PINUSE_BIT | CINUSE_BIT),                                                      \
+   ((mchunkptr)(((char *)(p)) + (s)))->head |= PINUSE_BIT)
 
 /* Set size, cinuse and pinuse bit of this chunk */
 #define set_size_and_pinuse_of_inuse_chunk(M, p, s) ((p)->head = (s | PINUSE_BIT | CINUSE_BIT))
@@ -3038,19 +3055,21 @@ static size_t traverse_and_check(mstate m);
 #else /* FOOTERS */
 
 /* Set foot of inuse chunk to be xor of mstate and seed */
-#define mark_inuse_foot(M, p, s) (((mchunkptr)((char *)(p) + (s)))->prev_foot = ((size_t)(M) ^ mparams.magic))
+#define mark_inuse_foot(M, p, s)                                                                   \
+  (((mchunkptr)((char *)(p) + (s)))->prev_foot = ((size_t)(M) ^ mparams.magic))
 
-#define get_mstate_for(p) ((mstate)(((mchunkptr)((char *)(p) + (chunksize(p))))->prev_foot ^ mparams.magic))
+#define get_mstate_for(p)                                                                          \
+  ((mstate)(((mchunkptr)((char *)(p) + (chunksize(p))))->prev_foot ^ mparams.magic))
 
-#define set_inuse(M, p, s)                                                                                             \
-  ((p)->head = (((p)->head & PINUSE_BIT) | s | CINUSE_BIT), (((mchunkptr)(((char *)(p)) + (s)))->head |= PINUSE_BIT),  \
-   mark_inuse_foot(M, p, s))
+#define set_inuse(M, p, s)                                                                         \
+  ((p)->head = (((p)->head & PINUSE_BIT) | s | CINUSE_BIT),                                        \
+   (((mchunkptr)(((char *)(p)) + (s)))->head |= PINUSE_BIT), mark_inuse_foot(M, p, s))
 
-#define set_inuse_and_pinuse(M, p, s)                                                                                  \
-  ((p)->head = (s | PINUSE_BIT | CINUSE_BIT), (((mchunkptr)(((char *)(p)) + (s)))->head |= PINUSE_BIT),                \
-   mark_inuse_foot(M, p, s))
+#define set_inuse_and_pinuse(M, p, s)                                                              \
+  ((p)->head = (s | PINUSE_BIT | CINUSE_BIT),                                                      \
+   (((mchunkptr)(((char *)(p)) + (s)))->head |= PINUSE_BIT), mark_inuse_foot(M, p, s))
 
-#define set_size_and_pinuse_of_inuse_chunk(M, p, s)                                                                    \
+#define set_size_and_pinuse_of_inuse_chunk(M, p, s)                                                \
   ((p)->head = (s | PINUSE_BIT | CINUSE_BIT), mark_inuse_foot(M, p, s))
 
 #endif /* !FOOTERS */
@@ -3084,7 +3103,8 @@ static int init_mparams(void) {
       SYSTEM_INFO system_info;
       GetSystemInfo(&system_info);
       psize = system_info.dwPageSize;
-      gsize = ((DEFAULT_GRANULARITY != 0) ? DEFAULT_GRANULARITY : system_info.dwAllocationGranularity);
+      gsize =
+          ((DEFAULT_GRANULARITY != 0) ? DEFAULT_GRANULARITY : system_info.dwAllocationGranularity);
     }
 #endif /* WIN32 */
 
@@ -3095,9 +3115,10 @@ static int init_mparams(void) {
        Alignment, min chunk size, and page size must all be powers of 2.
     */
     if ((sizeof(size_t) != sizeof(char *)) || (MAX_SIZE_T < MIN_CHUNK_SIZE) || (sizeof(int) < 4) ||
-        (MALLOC_ALIGNMENT < (size_t)8U) || ((MALLOC_ALIGNMENT & (MALLOC_ALIGNMENT - SIZE_T_ONE)) != 0) ||
-        ((MCHUNK_SIZE & (MCHUNK_SIZE - SIZE_T_ONE)) != 0) || ((gsize & (gsize - SIZE_T_ONE)) != 0) ||
-        ((psize & (psize - SIZE_T_ONE)) != 0))
+        (MALLOC_ALIGNMENT < (size_t)8U) ||
+        ((MALLOC_ALIGNMENT & (MALLOC_ALIGNMENT - SIZE_T_ONE)) != 0) ||
+        ((MCHUNK_SIZE & (MCHUNK_SIZE - SIZE_T_ONE)) != 0) ||
+        ((gsize & (gsize - SIZE_T_ONE)) != 0) || ((psize & (psize - SIZE_T_ONE)) != 0))
       ABORT;
     mparams.granularity = gsize;
     mparams.page_size = psize;
@@ -3281,7 +3302,8 @@ static void do_check_tree(mstate m, tchunkptr t) {
       assert(head == 0); /* only one node on chain has parent */
       head = u;
       assert(u->parent != u);
-      assert(u->parent->child[0] == u || u->parent->child[1] == u || *((tbinptr *)(u->parent)) == u);
+      assert(u->parent->child[0] == u || u->parent->child[1] == u ||
+             *((tbinptr *)(u->parent)) == u);
       if (u->child[0] != 0) {
         assert(u->child[0]->parent == u);
         assert(u->child[0] != u);
@@ -3514,128 +3536,128 @@ static void internal_malloc_stats(mstate m) {
 */
 
 /* Link a free chunk into a smallbin  */
-#define insert_small_chunk(M, P, S)                                                                                    \
-  {                                                                                                                    \
-    bindex_t I = small_index(S);                                                                                       \
-    mchunkptr B = smallbin_at(M, I);                                                                                   \
-    mchunkptr F = B;                                                                                                   \
-    assert(S >= MIN_CHUNK_SIZE);                                                                                       \
-    if (!smallmap_is_marked(M, I))                                                                                     \
-      mark_smallmap(M, I);                                                                                             \
-    else if (RTCHECK(ok_address(M, B->fd)))                                                                            \
-      F = B->fd;                                                                                                       \
-    else {                                                                                                             \
-      CORRUPTION_ERROR_ACTION(M);                                                                                      \
-    }                                                                                                                  \
-    B->fd = P;                                                                                                         \
-    F->bk = P;                                                                                                         \
-    P->fd = F;                                                                                                         \
-    P->bk = B;                                                                                                         \
+#define insert_small_chunk(M, P, S)                                                                \
+  {                                                                                                \
+    bindex_t I = small_index(S);                                                                   \
+    mchunkptr B = smallbin_at(M, I);                                                               \
+    mchunkptr F = B;                                                                               \
+    assert(S >= MIN_CHUNK_SIZE);                                                                   \
+    if (!smallmap_is_marked(M, I))                                                                 \
+      mark_smallmap(M, I);                                                                         \
+    else if (RTCHECK(ok_address(M, B->fd)))                                                        \
+      F = B->fd;                                                                                   \
+    else {                                                                                         \
+      CORRUPTION_ERROR_ACTION(M);                                                                  \
+    }                                                                                              \
+    B->fd = P;                                                                                     \
+    F->bk = P;                                                                                     \
+    P->fd = F;                                                                                     \
+    P->bk = B;                                                                                     \
   }
 
 /* Unlink a chunk from a smallbin  */
-#define unlink_small_chunk(M, P, S)                                                                                    \
-  {                                                                                                                    \
-    mchunkptr F = P->fd;                                                                                               \
-    mchunkptr B = P->bk;                                                                                               \
-    bindex_t I = small_index(S);                                                                                       \
-    assert(P != B);                                                                                                    \
-    assert(P != F);                                                                                                    \
-    assert(chunksize(P) == small_index2size(I));                                                                       \
-    if (RTCHECK(F == smallbin_at(M, I) || (ok_address(M, F) && F->bk == P))) {                                         \
-      if (B == F) {                                                                                                    \
-        clear_smallmap(M, I);                                                                                          \
-      } else if (RTCHECK(B == smallbin_at(M, I) || (ok_address(M, B) && B->fd == P))) {                                \
-        F->bk = B;                                                                                                     \
-        B->fd = F;                                                                                                     \
-      } else {                                                                                                         \
-        CORRUPTION_ERROR_ACTION(M);                                                                                    \
-      }                                                                                                                \
-    } else {                                                                                                           \
-      CORRUPTION_ERROR_ACTION(M);                                                                                      \
-    }                                                                                                                  \
+#define unlink_small_chunk(M, P, S)                                                                \
+  {                                                                                                \
+    mchunkptr F = P->fd;                                                                           \
+    mchunkptr B = P->bk;                                                                           \
+    bindex_t I = small_index(S);                                                                   \
+    assert(P != B);                                                                                \
+    assert(P != F);                                                                                \
+    assert(chunksize(P) == small_index2size(I));                                                   \
+    if (RTCHECK(F == smallbin_at(M, I) || (ok_address(M, F) && F->bk == P))) {                     \
+      if (B == F) {                                                                                \
+        clear_smallmap(M, I);                                                                      \
+      } else if (RTCHECK(B == smallbin_at(M, I) || (ok_address(M, B) && B->fd == P))) {            \
+        F->bk = B;                                                                                 \
+        B->fd = F;                                                                                 \
+      } else {                                                                                     \
+        CORRUPTION_ERROR_ACTION(M);                                                                \
+      }                                                                                            \
+    } else {                                                                                       \
+      CORRUPTION_ERROR_ACTION(M);                                                                  \
+    }                                                                                              \
   }
 
 /* Unlink the first chunk from a smallbin */
-#define unlink_first_small_chunk(M, B, P, I)                                                                           \
-  {                                                                                                                    \
-    mchunkptr F = P->fd;                                                                                               \
-    assert(P != B);                                                                                                    \
-    assert(P != F);                                                                                                    \
-    assert(chunksize(P) == small_index2size(I));                                                                       \
-    if (B == F) {                                                                                                      \
-      clear_smallmap(M, I);                                                                                            \
-    } else if (RTCHECK(ok_address(M, F) && F->bk == P)) {                                                              \
-      F->bk = B;                                                                                                       \
-      B->fd = F;                                                                                                       \
-    } else {                                                                                                           \
-      CORRUPTION_ERROR_ACTION(M);                                                                                      \
-    }                                                                                                                  \
+#define unlink_first_small_chunk(M, B, P, I)                                                       \
+  {                                                                                                \
+    mchunkptr F = P->fd;                                                                           \
+    assert(P != B);                                                                                \
+    assert(P != F);                                                                                \
+    assert(chunksize(P) == small_index2size(I));                                                   \
+    if (B == F) {                                                                                  \
+      clear_smallmap(M, I);                                                                        \
+    } else if (RTCHECK(ok_address(M, F) && F->bk == P)) {                                          \
+      F->bk = B;                                                                                   \
+      B->fd = F;                                                                                   \
+    } else {                                                                                       \
+      CORRUPTION_ERROR_ACTION(M);                                                                  \
+    }                                                                                              \
   }
 
 /* Replace dv node, binning the old one */
 /* Used only when dvsize known to be small */
-#define replace_dv(M, P, S)                                                                                            \
-  {                                                                                                                    \
-    size_t DVS = M->dvsize;                                                                                            \
-    assert(is_small(DVS));                                                                                             \
-    if (DVS != 0) {                                                                                                    \
-      mchunkptr DV = M->dv;                                                                                            \
-      insert_small_chunk(M, DV, DVS);                                                                                  \
-    }                                                                                                                  \
-    M->dvsize = S;                                                                                                     \
-    M->dv = P;                                                                                                         \
+#define replace_dv(M, P, S)                                                                        \
+  {                                                                                                \
+    size_t DVS = M->dvsize;                                                                        \
+    assert(is_small(DVS));                                                                         \
+    if (DVS != 0) {                                                                                \
+      mchunkptr DV = M->dv;                                                                        \
+      insert_small_chunk(M, DV, DVS);                                                              \
+    }                                                                                              \
+    M->dvsize = S;                                                                                 \
+    M->dv = P;                                                                                     \
   }
 
 /* ------------------------- Operations on trees ------------------------- */
 
 /* Insert chunk into tree */
-#define insert_large_chunk(M, X, S)                                                                                    \
-  {                                                                                                                    \
-    tbinptr *H;                                                                                                        \
-    bindex_t I;                                                                                                        \
-    compute_tree_index(S, I);                                                                                          \
-    H = treebin_at(M, I);                                                                                              \
-    X->index = I;                                                                                                      \
-    X->child[0] = X->child[1] = 0;                                                                                     \
-    if (!treemap_is_marked(M, I)) {                                                                                    \
-      mark_treemap(M, I);                                                                                              \
-      *H = X;                                                                                                          \
-      X->parent = (tchunkptr)H;                                                                                        \
-      X->fd = X->bk = X;                                                                                               \
-    } else {                                                                                                           \
-      tchunkptr T = *H;                                                                                                \
-      size_t K = S << leftshift_for_tree_index(I);                                                                     \
-      for (;;) {                                                                                                       \
-        if (chunksize(T) != S) {                                                                                       \
-          tchunkptr *C = &(T->child[(K >> (SIZE_T_BITSIZE - SIZE_T_ONE)) & 1]);                                        \
-          K <<= 1;                                                                                                     \
-          if (*C != 0)                                                                                                 \
-            T = *C;                                                                                                    \
-          else if (RTCHECK(ok_address(M, C))) {                                                                        \
-            *C = X;                                                                                                    \
-            X->parent = T;                                                                                             \
-            X->fd = X->bk = X;                                                                                         \
-            break;                                                                                                     \
-          } else {                                                                                                     \
-            CORRUPTION_ERROR_ACTION(M);                                                                                \
-            break;                                                                                                     \
-          }                                                                                                            \
-        } else {                                                                                                       \
-          tchunkptr F = T->fd;                                                                                         \
-          if (RTCHECK(ok_address(M, T) && ok_address(M, F))) {                                                         \
-            T->fd = F->bk = X;                                                                                         \
-            X->fd = F;                                                                                                 \
-            X->bk = T;                                                                                                 \
-            X->parent = 0;                                                                                             \
-            break;                                                                                                     \
-          } else {                                                                                                     \
-            CORRUPTION_ERROR_ACTION(M);                                                                                \
-            break;                                                                                                     \
-          }                                                                                                            \
-        }                                                                                                              \
-      }                                                                                                                \
-    }                                                                                                                  \
+#define insert_large_chunk(M, X, S)                                                                \
+  {                                                                                                \
+    tbinptr *H;                                                                                    \
+    bindex_t I;                                                                                    \
+    compute_tree_index(S, I);                                                                      \
+    H = treebin_at(M, I);                                                                          \
+    X->index = I;                                                                                  \
+    X->child[0] = X->child[1] = 0;                                                                 \
+    if (!treemap_is_marked(M, I)) {                                                                \
+      mark_treemap(M, I);                                                                          \
+      *H = X;                                                                                      \
+      X->parent = (tchunkptr)H;                                                                    \
+      X->fd = X->bk = X;                                                                           \
+    } else {                                                                                       \
+      tchunkptr T = *H;                                                                            \
+      size_t K = S << leftshift_for_tree_index(I);                                                 \
+      for (;;) {                                                                                   \
+        if (chunksize(T) != S) {                                                                   \
+          tchunkptr *C = &(T->child[(K >> (SIZE_T_BITSIZE - SIZE_T_ONE)) & 1]);                    \
+          K <<= 1;                                                                                 \
+          if (*C != 0)                                                                             \
+            T = *C;                                                                                \
+          else if (RTCHECK(ok_address(M, C))) {                                                    \
+            *C = X;                                                                                \
+            X->parent = T;                                                                         \
+            X->fd = X->bk = X;                                                                     \
+            break;                                                                                 \
+          } else {                                                                                 \
+            CORRUPTION_ERROR_ACTION(M);                                                            \
+            break;                                                                                 \
+          }                                                                                        \
+        } else {                                                                                   \
+          tchunkptr F = T->fd;                                                                     \
+          if (RTCHECK(ok_address(M, T) && ok_address(M, F))) {                                     \
+            T->fd = F->bk = X;                                                                     \
+            X->fd = F;                                                                             \
+            X->bk = T;                                                                             \
+            X->parent = 0;                                                                         \
+            break;                                                                                 \
+          } else {                                                                                 \
+            CORRUPTION_ERROR_ACTION(M);                                                            \
+            break;                                                                                 \
+          }                                                                                        \
+        }                                                                                          \
+      }                                                                                            \
+    }                                                                                              \
   }
 
 /*
@@ -3655,83 +3677,83 @@ static void internal_malloc_stats(mstate m) {
      x's parent and children to x's replacement (or null if none).
 */
 
-#define unlink_large_chunk(M, X)                                                                                       \
-  {                                                                                                                    \
-    tchunkptr XP = X->parent;                                                                                          \
-    tchunkptr R;                                                                                                       \
-    if (X->bk != X) {                                                                                                  \
-      tchunkptr F = X->fd;                                                                                             \
-      R = X->bk;                                                                                                       \
-      if (RTCHECK(ok_address(M, F) && F->bk == X && R->fd == X)) {                                                     \
-        F->bk = R;                                                                                                     \
-        R->fd = F;                                                                                                     \
-      } else {                                                                                                         \
-        CORRUPTION_ERROR_ACTION(M);                                                                                    \
-      }                                                                                                                \
-    } else {                                                                                                           \
-      tchunkptr *RP;                                                                                                   \
-      if (((R = *(RP = &(X->child[1]))) != 0) || ((R = *(RP = &(X->child[0]))) != 0)) {                                \
-        tchunkptr *CP;                                                                                                 \
-        while ((*(CP = &(R->child[1])) != 0) || (*(CP = &(R->child[0])) != 0)) {                                       \
-          R = *(RP = CP);                                                                                              \
-        }                                                                                                              \
-        if (RTCHECK(ok_address(M, RP)))                                                                                \
-          *RP = 0;                                                                                                     \
-        else {                                                                                                         \
-          CORRUPTION_ERROR_ACTION(M);                                                                                  \
-        }                                                                                                              \
-      }                                                                                                                \
-    }                                                                                                                  \
-    if (XP != 0) {                                                                                                     \
-      tbinptr *H = treebin_at(M, X->index);                                                                            \
-      if (X == *H) {                                                                                                   \
-        if ((*H = R) == 0)                                                                                             \
-          clear_treemap(M, X->index);                                                                                  \
-      } else if (RTCHECK(ok_address(M, XP))) {                                                                         \
-        if (XP->child[0] == X)                                                                                         \
-          XP->child[0] = R;                                                                                            \
-        else                                                                                                           \
-          XP->child[1] = R;                                                                                            \
-      } else                                                                                                           \
-        CORRUPTION_ERROR_ACTION(M);                                                                                    \
-      if (R != 0) {                                                                                                    \
-        if (RTCHECK(ok_address(M, R))) {                                                                               \
-          tchunkptr C0, C1;                                                                                            \
-          R->parent = XP;                                                                                              \
-          if ((C0 = X->child[0]) != 0) {                                                                               \
-            if (RTCHECK(ok_address(M, C0))) {                                                                          \
-              R->child[0] = C0;                                                                                        \
-              C0->parent = R;                                                                                          \
-            } else                                                                                                     \
-              CORRUPTION_ERROR_ACTION(M);                                                                              \
-          }                                                                                                            \
-          if ((C1 = X->child[1]) != 0) {                                                                               \
-            if (RTCHECK(ok_address(M, C1))) {                                                                          \
-              R->child[1] = C1;                                                                                        \
-              C1->parent = R;                                                                                          \
-            } else                                                                                                     \
-              CORRUPTION_ERROR_ACTION(M);                                                                              \
-          }                                                                                                            \
-        } else                                                                                                         \
-          CORRUPTION_ERROR_ACTION(M);                                                                                  \
-      }                                                                                                                \
-    }                                                                                                                  \
+#define unlink_large_chunk(M, X)                                                                   \
+  {                                                                                                \
+    tchunkptr XP = X->parent;                                                                      \
+    tchunkptr R;                                                                                   \
+    if (X->bk != X) {                                                                              \
+      tchunkptr F = X->fd;                                                                         \
+      R = X->bk;                                                                                   \
+      if (RTCHECK(ok_address(M, F) && F->bk == X && R->fd == X)) {                                 \
+        F->bk = R;                                                                                 \
+        R->fd = F;                                                                                 \
+      } else {                                                                                     \
+        CORRUPTION_ERROR_ACTION(M);                                                                \
+      }                                                                                            \
+    } else {                                                                                       \
+      tchunkptr *RP;                                                                               \
+      if (((R = *(RP = &(X->child[1]))) != 0) || ((R = *(RP = &(X->child[0]))) != 0)) {            \
+        tchunkptr *CP;                                                                             \
+        while ((*(CP = &(R->child[1])) != 0) || (*(CP = &(R->child[0])) != 0)) {                   \
+          R = *(RP = CP);                                                                          \
+        }                                                                                          \
+        if (RTCHECK(ok_address(M, RP)))                                                            \
+          *RP = 0;                                                                                 \
+        else {                                                                                     \
+          CORRUPTION_ERROR_ACTION(M);                                                              \
+        }                                                                                          \
+      }                                                                                            \
+    }                                                                                              \
+    if (XP != 0) {                                                                                 \
+      tbinptr *H = treebin_at(M, X->index);                                                        \
+      if (X == *H) {                                                                               \
+        if ((*H = R) == 0)                                                                         \
+          clear_treemap(M, X->index);                                                              \
+      } else if (RTCHECK(ok_address(M, XP))) {                                                     \
+        if (XP->child[0] == X)                                                                     \
+          XP->child[0] = R;                                                                        \
+        else                                                                                       \
+          XP->child[1] = R;                                                                        \
+      } else                                                                                       \
+        CORRUPTION_ERROR_ACTION(M);                                                                \
+      if (R != 0) {                                                                                \
+        if (RTCHECK(ok_address(M, R))) {                                                           \
+          tchunkptr C0, C1;                                                                        \
+          R->parent = XP;                                                                          \
+          if ((C0 = X->child[0]) != 0) {                                                           \
+            if (RTCHECK(ok_address(M, C0))) {                                                      \
+              R->child[0] = C0;                                                                    \
+              C0->parent = R;                                                                      \
+            } else                                                                                 \
+              CORRUPTION_ERROR_ACTION(M);                                                          \
+          }                                                                                        \
+          if ((C1 = X->child[1]) != 0) {                                                           \
+            if (RTCHECK(ok_address(M, C1))) {                                                      \
+              R->child[1] = C1;                                                                    \
+              C1->parent = R;                                                                      \
+            } else                                                                                 \
+              CORRUPTION_ERROR_ACTION(M);                                                          \
+          }                                                                                        \
+        } else                                                                                     \
+          CORRUPTION_ERROR_ACTION(M);                                                              \
+      }                                                                                            \
+    }                                                                                              \
   }
 
 /* Relays to large vs small bin operations */
 
-#define insert_chunk(M, P, S)                                                                                          \
-  if (is_small(S))                                                                                                     \
-    insert_small_chunk(M, P, S) else {                                                                                 \
-      tchunkptr TP = (tchunkptr)(P);                                                                                   \
-      insert_large_chunk(M, TP, S);                                                                                    \
+#define insert_chunk(M, P, S)                                                                      \
+  if (is_small(S))                                                                                 \
+    insert_small_chunk(M, P, S) else {                                                             \
+      tchunkptr TP = (tchunkptr)(P);                                                               \
+      insert_large_chunk(M, TP, S);                                                                \
     }
 
-#define unlink_chunk(M, P, S)                                                                                          \
-  if (is_small(S))                                                                                                     \
-    unlink_small_chunk(M, P, S) else {                                                                                 \
-      tchunkptr TP = (tchunkptr)(P);                                                                                   \
-      unlink_large_chunk(M, TP);                                                                                       \
+#define unlink_chunk(M, P, S)                                                                      \
+  if (is_small(S))                                                                                 \
+    unlink_small_chunk(M, P, S) else {                                                             \
+      tchunkptr TP = (tchunkptr)(P);                                                               \
+      unlink_large_chunk(M, TP);                                                                   \
     }
 
 /* Relays to internal calls to malloc/free from realloc, memalign etc */
@@ -3742,10 +3764,10 @@ static void internal_malloc_stats(mstate m) {
 #else /* ONLY_MSPACES */
 #if MSPACES
 #define internal_malloc(m, b) ((m == gm) ? dlmalloc(b) : mspace_malloc(m, b))
-#define internal_free(m, mem)                                                                                          \
-  if (m == gm)                                                                                                         \
-    dlfree(mem);                                                                                                       \
-  else                                                                                                                 \
+#define internal_free(m, mem)                                                                      \
+  if (m == gm)                                                                                     \
+    dlfree(mem);                                                                                   \
+  else                                                                                             \
     mspace_free(m, mem);
 #else /* MSPACES */
 #define internal_malloc(m, b) dlmalloc(b)
@@ -4210,7 +4232,8 @@ static size_t release_unused_segments(mstate m) {
   }
   /* Reset check counter */
   m->release_checks =
-      (((size_t)nsegs > (size_t)MAX_RELEASE_CHECK_RATE) ? (size_t)nsegs : (size_t)MAX_RELEASE_CHECK_RATE);
+      (((size_t)nsegs > (size_t)MAX_RELEASE_CHECK_RATE) ? (size_t)nsegs
+                                                        : (size_t)MAX_RELEASE_CHECK_RATE);
   return released;
 }
 
@@ -4228,7 +4251,8 @@ static int sys_trim(mstate m, size_t pad) {
 
       if (!is_extern_segment(sp)) {
         if (is_mmapped_segment(sp)) {
-          if (HAVE_MMAP && sp->size >= extra && !has_segment_link(m, sp)) { /* can't shrink if pinned */
+          if (HAVE_MMAP && sp->size >= extra &&
+              !has_segment_link(m, sp)) { /* can't shrink if pinned */
             size_t newsize = sp->size - extra;
             (void)newsize; /* placate people compiling -Wunused-variable */
             /* Prefer mremap, fall back to munmap */
@@ -4811,7 +4835,8 @@ static void *internal_memalign(mstate m, size_t alignment, size_t bytes) {
           We've allocated enough total room so that this is always
           possible.
         */
-        char *br = (char *)mem2chunk((size_t)(((size_t)((char *)mem + alignment - SIZE_T_ONE)) & -alignment));
+        char *br = (char *)mem2chunk(
+            (size_t)(((size_t)((char *)mem + alignment - SIZE_T_ONE)) & -alignment));
         char *pos = ((size_t)(br - (char *)(p)) >= MIN_CHUNK_SIZE) ? br : br + alignment;
         mchunkptr newp = (mchunkptr)pos;
         size_t leadsize = pos - (char *)(p);
@@ -5019,7 +5044,8 @@ static size_t internal_bulk_free(mstate m, void *array[], size_t nelem) {
 /* Traversal */
 #if MALLOC_INSPECT_ALL
 static void internal_inspect_all(mstate m,
-                                 void (*handler)(void *start, void *end, size_t used_bytes, void *callback_arg),
+                                 void (*handler)(void *start, void *end, size_t used_bytes,
+                                                 void *callback_arg),
                                  void *arg) {
   if (is_initialized(m)) {
     mchunkptr top = m->top;
@@ -5186,7 +5212,9 @@ void **dlindependent_comalloc(size_t n_elements, size_t sizes[], void *chunks[])
 size_t dlbulk_free(void *array[], size_t nelem) { return internal_bulk_free(gm, array, nelem); }
 
 #if MALLOC_INSPECT_ALL
-void dlmalloc_inspect_all(void (*handler)(void *start, void *end, size_t used_bytes, void *callback_arg), void *arg) {
+void dlmalloc_inspect_all(void (*handler)(void *start, void *end, size_t used_bytes,
+                                          void *callback_arg),
+                          void *arg) {
   ensure_initialization();
   if (!PREACTION(gm)) {
     internal_inspect_all(gm, handler, arg);
@@ -5296,7 +5324,8 @@ mspace create_mspace_with_base(void *base, size_t capacity, int locked) {
   size_t msize;
   ensure_initialization();
   msize = pad_request(sizeof(struct malloc_state));
-  if (capacity > msize + TOP_FOOT_SIZE && capacity < (size_t)-(msize + TOP_FOOT_SIZE + mparams.page_size)) {
+  if (capacity > msize + TOP_FOOT_SIZE &&
+      capacity < (size_t)-(msize + TOP_FOOT_SIZE + mparams.page_size)) {
     m = init_user_mstate((char *)base, capacity);
     m->seg.sflags = EXTERN_BIT;
     set_lock(m, locked);
@@ -5681,7 +5710,9 @@ size_t mspace_bulk_free(mspace msp, void *array[], size_t nelem) {
 }
 
 #if MALLOC_INSPECT_ALL
-void mspace_inspect_all(mspace msp, void (*handler)(void *start, void *end, size_t used_bytes, void *callback_arg),
+void mspace_inspect_all(mspace msp,
+                        void (*handler)(void *start, void *end, size_t used_bytes,
+                                        void *callback_arg),
                         void *arg) {
   mstate ms = (mstate)msp;
   if (ok_magic(ms)) {

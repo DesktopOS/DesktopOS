@@ -45,7 +45,9 @@ void OverflowHandler(TrapFrame *frame) { Panic("Overflow exception", frame); }
 
 void SegmentNotPresentHandler(TrapFrame *frame) { Panic("Segment not present", frame); }
 
-void SimdFloatingPointExceptionHandler(TrapFrame *frame) { Panic("SIMD floating point exception", frame); }
+void SimdFloatingPointExceptionHandler(TrapFrame *frame) {
+  Panic("SIMD floating point exception", frame);
+}
 
 void StackFaultHandler(TrapFrame *frame) { Panic("Stack fault exception", frame); }
 
@@ -66,5 +68,7 @@ void UnexpectedTrapHandler(TrapFrame *frame) { Panic("Unexpected trap", frame); 
 
 void VirtualizationExceptionHandler(TrapFrame *frame) { Panic("Virtualization exception", frame); }
 
-void X87FpuFloatingPointErrorHandler(TrapFrame *frame) { Panic("X87 FPU floating point error", frame); }
+void X87FpuFloatingPointErrorHandler(TrapFrame *frame) {
+  Panic("X87 FPU floating point error", frame);
+}
 } // namespace Desktop::Kernel

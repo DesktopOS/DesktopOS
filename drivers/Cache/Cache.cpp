@@ -60,7 +60,8 @@ DriverExport fileoffset Read(IoRequest *ioreq, char *buffer, fileoffset length, 
   return length;
 }
 
-DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length, fileoffset start) {
+DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length,
+                              fileoffset start) {
   if (!buffer || start < 0 || length < -1) {
     return STATUS_INVALID_PARAMETER;
   }
@@ -83,7 +84,8 @@ Status Reset() {
   return STATUS_OK;
 }
 
-DriverExport int Control(IoRequest *ioreq, int code, int param1, int param2, int param3, int param4, int param5) {
+DriverExport int Control(IoRequest *ioreq, int code, int param1, int param2, int param3, int param4,
+                         int param5) {
   int ret = IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
   if (ret == STATUS_NOT_IMPLEMENTED) {
     switch (code) {

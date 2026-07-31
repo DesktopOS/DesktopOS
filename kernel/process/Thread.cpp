@@ -53,7 +53,8 @@ static void Schedule() {
     // Find the thread with the longest quantum.
     //
     for (auto i = 0; i < ProcessorCount(); ++i) {
-      if ((Pcb(i)->CurrentThread->GetAbsolutePriority() == lowestPriority) && (Pcb(i)->Quantum >= highestQuantum)) {
+      if ((Pcb(i)->CurrentThread->GetAbsolutePriority() == lowestPriority) &&
+          (Pcb(i)->Quantum >= highestQuantum)) {
         highestQuantum = Pcb(i)->Quantum;
         selected = i;
       }
@@ -73,20 +74,24 @@ static void Schedule() {
 }
 
 Thread::Thread(unsigned id, ThreadFunction address, void *context)
-    : Object("/System/Processes/" + std::to_string(CurrentPcb()->CurrentProcess->GetId()) + "/" + std::to_string(id),
+    : Object("/System/Processes/" + std::to_string(CurrentPcb()->CurrentProcess->GetId()) + "/" +
+                 std::to_string(id),
              InternalFlags::WaitableNotify),
-      m_context(context), m_function(address), m_id(id), m_kernelStackBase(nullptr), m_kernelStackPointer(nullptr),
-      m_nvContext(new NvContext()), m_priority(Priority::Normal), m_process(CurrentPcb()->CurrentProcess),
-      m_queuedPriority(0), m_timer(Timer::Create()), m_userStackBase(nullptr), m_userStackPointer(nullptr),
-      m_state(State::Creating), m_terminate(false) {
+      m_context(context), m_function(address), m_id(id), m_kernelStackBase(nullptr),
+      m_kernelStackPointer(nullptr), m_nvContext(new NvContext()), m_priority(Priority::Normal),
+      m_process(CurrentPcb()->CurrentProcess), m_queuedPriority(0), m_timer(Timer::Create()),
+      m_userStackBase(nullptr), m_userStackPointer(nullptr), m_state(State::Creating),
+      m_terminate(false) {
   //
   // The process reference is released when the thread is destructed.
   //
   m_process->Reference();
 
-  m_kernelStackBase = reinterpret_cast<uintptr_t *>(ReserveMapping((m_kernelStackPages + 1) * PageSize));
+  m_kernelStackBase =
+      reinterpret_cast<uintptr_t *>(ReserveMapping((m_kernelStackPages + 1) * PageSize));
 
-  CommitPages(AddPtr(m_kernelStackBase, PageSize), m_kernelStackPages * PageSize, MemoryPermissions::ReadWrite);
+  CommitPages(AddPtr(m_kernelStackBase, PageSize), m_kernelStackPages * PageSize,
+              MemoryPermissions::ReadWrite);
 
   m_kernelStackPointer = AddPtr(m_kernelStackBase, (m_kernelStackPages + 1) * PageSize - 8);
   PrepareKernelStack();
@@ -138,7 +143,8 @@ ThreadRef Thread::Create(ThreadFunction address, void *context) {
 ThreadRef Thread::Current() { return CurrentPcb()->CurrentThread->MakeShared<Thread>(); }
 
 uint_fast8_t Thread::GetAbsolutePriority() {
-  auto priority = static_cast<int_fast8_t>(m_process->GetPriority()) + static_cast<int_fast8_t>(m_priority);
+  auto priority =
+      static_cast<int_fast8_t>(m_process->GetPriority()) + static_cast<int_fast8_t>(m_priority);
 
   priority = std::max(priority, 0);
   priority = std::min(priority, 8);
@@ -313,7 +319,8 @@ void Thread::SelectThread() {
       //
       current->m_state = State::Ready;
       RunQueue[oldPriority]->push_back(current);
-    } else if ((current->m_state == State::WaitAborted) || (current->m_state == State::WaitProcessing)) {
+    } else if ((current->m_state == State::WaitAborted) ||
+               (current->m_state == State::WaitProcessing)) {
       //
       // Threads that are processing or aborting a wait may be preempted and rescheduled, but
       // their state must not change.

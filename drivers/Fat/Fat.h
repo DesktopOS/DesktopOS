@@ -21,8 +21,8 @@ public:
 
   static void Notify(Kernel::DeviceRAII volume);
 
-  long long Query(Kernel::IoRequest &request, void *object, Kernel::Object::QueryType type, void *buffer,
-                  long long length, long long start);
+  long long Query(Kernel::IoRequest &request, void *object, Kernel::Object::QueryType type,
+                  void *buffer, long long length, long long start);
 
 private:
   Kernel::ObjectRAII QueryOpen(const char *path);

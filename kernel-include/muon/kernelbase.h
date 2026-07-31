@@ -12,7 +12,14 @@
 #include <muon/types.h>
 
 namespace Desktop::Kernel {
-enum class Irql : uint64_t { Normal = 0, Dispatch = 2, Sync = 0xc, Timer = 0xd, Ipi = 0xe, High = 0xf };
+enum class Irql : uint64_t {
+  Normal = 0,
+  Dispatch = 2,
+  Sync = 0xc,
+  Timer = 0xd,
+  Ipi = 0xe,
+  High = 0xf
+};
 
 struct NvContext {
   uint64_t Rbx;

@@ -13,7 +13,8 @@ std::atomic<unsigned> NextId(0);
 static Process *SystemProcess;
 
 Process::Process(unsigned id, const std::string &path, std::vector<std::string> &args)
-    : Object("/System/Processes/" + std::to_string(id), InternalFlags::Directory | InternalFlags::WaitableNotify),
+    : Object("/System/Processes/" + std::to_string(id),
+             InternalFlags::Directory | InternalFlags::WaitableNotify),
       m_args(args), m_id(id), m_priority(Priority::Normal) {
   if (id) {
     Load(path);

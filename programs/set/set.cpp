@@ -21,8 +21,10 @@ int main(int argc, char *argv[]) {
 
   if (argc < 3) {
     c->Write("Usage: set filename:attribute value\n");
-    c->Write("Creates an attribute with the name 'attribute' and associates it with 'filename'. Then sets this "
-             "attribute to contain 'value'. 'value' can be a string, number, true, or false. You can specify more than "
+    c->Write("Creates an attribute with the name 'attribute' and associates it with 'filename'. "
+             "Then sets this "
+             "attribute to contain 'value'. 'value' can be a string, number, true, or false. You "
+             "can specify more than "
              "one file:attribute combination.\n\n");
   } else {
     ToUppercase(buf, argv[argc - 1]);

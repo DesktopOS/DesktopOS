@@ -14,17 +14,17 @@ typedef int Flags;
 
 #define FAILURE(x) ((x) < 0)
 #define SUCCESS(x) ((x) >= 0)
-#define RETURN_FAILURE(x)                                                                                              \
-  {                                                                                                                    \
-    int ret = (x);                                                                                                     \
-    if (ret < 0)                                                                                                       \
-      return ret;                                                                                                      \
+#define RETURN_FAILURE(x)                                                                          \
+  {                                                                                                \
+    int ret = (x);                                                                                 \
+    if (ret < 0)                                                                                   \
+      return ret;                                                                                  \
   }
-#define RETURN_FAILURE_STATUS(x)                                                                                       \
-  {                                                                                                                    \
-    Status ret = (x);                                                                                                  \
-    if (ret < 0)                                                                                                       \
-      return ret;                                                                                                      \
+#define RETURN_FAILURE_STATUS(x)                                                                   \
+  {                                                                                                \
+    Status ret = (x);                                                                              \
+    if (ret < 0)                                                                                   \
+      return ret;                                                                                  \
   }
 #define MIN(x, y) ((x) < (y) ? (x) : (y))
 #define MAX(x, y) ((x) > (y) ? (x) : (y))
@@ -62,7 +62,13 @@ enum Status {
   NO_WAITS = -2
 };
 
-enum MemoryFlags { NONE = 0, READ_ONLY = 1, LARGE_PAGES = 8, IMMEDIATE_ALLOCATION = 16, COPY_ON_WRITE = 128 };
+enum MemoryFlags {
+  NONE = 0,
+  READ_ONLY = 1,
+  LARGE_PAGES = 8,
+  IMMEDIATE_ALLOCATION = 16,
+  COPY_ON_WRITE = 128
+};
 
 enum AttributeType { ATTR_NOT_FOUND = 0, INTEGER = 1, STRING = 2, DATA = 3, BOOLEAN = 4 };
 

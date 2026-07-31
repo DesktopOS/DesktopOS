@@ -38,13 +38,14 @@ static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEA
     .Magic = MULTIBOOT2_HEADER_MAGIC,
     .Architecture = MULTIBOOT_ARCHITECTURE_I386,
     .Size = sizeof(multibootHeader),
-    .Checksum = -static_cast<multiboot_uint32_t>(MULTIBOOT2_HEADER_MAGIC + MULTIBOOT_ARCHITECTURE_I386 +
+    .Checksum = -static_cast<multiboot_uint32_t>(MULTIBOOT2_HEADER_MAGIC +
+                                                 MULTIBOOT_ARCHITECTURE_I386 +
                                                  sizeof(multibootHeader)),
 
     .Information.Type = MULTIBOOT_HEADER_TAG_INFORMATION_REQUEST,
     .Information.Size = sizeof(MultibootHeader::Information),
-    .Information.TagTypes = {MULTIBOOT_TAG_TYPE_MODULE, MULTIBOOT_TAG_TYPE_BOOTDEV, MULTIBOOT_TAG_TYPE_MMAP,
-                             MULTIBOOT_TAG_TYPE_END},
+    .Information.TagTypes = {MULTIBOOT_TAG_TYPE_MODULE, MULTIBOOT_TAG_TYPE_BOOTDEV,
+                             MULTIBOOT_TAG_TYPE_MMAP, MULTIBOOT_TAG_TYPE_END},
 
     .End.Type = MULTIBOOT_HEADER_TAG_END,
     .End.Size = sizeof(MultibootHeader::End)};
@@ -98,7 +99,8 @@ static void ParseMultibootInfo() {
     }
   }
 
-  MultibootSize = reinterpret_cast<uintptr_t>(tag) + sizeof(*tag) - reinterpret_cast<uintptr_t>(Multiboot);
+  MultibootSize =
+      reinterpret_cast<uintptr_t>(tag) + sizeof(*tag) - reinterpret_cast<uintptr_t>(Multiboot);
 }
 
 static void ParseMultibootMmap(const multiboot_tag_mmap *mmap) {
@@ -139,7 +141,8 @@ static void ParseMultibootMmap(const multiboot_tag_mmap *mmap) {
       break;
     }
 
-    DbgPrintf("%p-%p (%llu KB) %s", entry->addr, entry->addr + entry->len, entry->len / 0x400, type);
+    DbgPrintf("%p-%p (%llu KB) %s", entry->addr, entry->addr + entry->len, entry->len / 0x400,
+              type);
 #endif
   }
 
@@ -183,7 +186,8 @@ int InitializationThread(void *context) {
     }
 
     auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
-    void *address = MapIoSpace(module->mod_start, module->mod_end - module->mod_start, MemoryPermissions::Read);
+    void *address =
+        MapIoSpace(module->mod_start, module->mod_end - module->mod_start, MemoryPermissions::Read);
 
     if (!strcmp(module->cmdline, "DriverDatabase")) {
       InitializeDriverDatabase(reinterpret_cast<char *>(address));

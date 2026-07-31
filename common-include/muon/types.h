@@ -12,9 +12,9 @@
 
 #define Aligned(x) __attribute__((aligned(x)))
 #define Export __attribute__((visibility("default")))
-#define Flags(x)                                                                                                       \
-  template <> struct enable_bitmask_operators<x> {                                                                     \
-    static constexpr bool enable = true;                                                                               \
+#define Flags(x)                                                                                   \
+  template <> struct enable_bitmask_operators<x> {                                                 \
+    static constexpr bool enable = true;                                                           \
   };
 #define Hidden __attribute__((__visibility__("hidden")))
 #define ExportType __attribute__((__type_visibility__("default")))
@@ -35,22 +35,26 @@ template <typename T> struct enable_bitmask_operators {
   static const bool enable = false;
 };
 
-template <typename T> typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type operator|(T lhs, T rhs) {
+template <typename T>
+typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type operator|(T lhs, T rhs) {
   typedef typename std::underlying_type<T>::type underlying;
   return static_cast<T>(static_cast<underlying>(lhs) | static_cast<underlying>(rhs));
 }
 
-template <typename T> typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type operator&(T lhs, T rhs) {
+template <typename T>
+typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type operator&(T lhs, T rhs) {
   typedef typename std::underlying_type<T>::type underlying;
   return static_cast<T>(static_cast<underlying>(lhs) & static_cast<underlying>(rhs));
 }
 
-template <typename T> typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type operator^(T lhs, T rhs) {
+template <typename T>
+typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type operator^(T lhs, T rhs) {
   typedef typename std::underlying_type<T>::type underlying;
   return static_cast<T>(static_cast<underlying>(lhs) ^ static_cast<underlying>(rhs));
 }
 
-template <typename T> typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type operator~(T lhs) {
+template <typename T>
+typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type operator~(T lhs) {
   typedef typename std::underlying_type<T>::type underlying;
   return static_cast<T>(~static_cast<underlying>(lhs));
 }
@@ -76,12 +80,15 @@ typename std::enable_if<enable_bitmask_operators<T>::enable, T &>::type operator
   return lhs;
 }
 
-template <typename T, typename = std::enable_if_t<enable_bitmask_operators<T>::enable>> bool IsSet(T lhs, T rhs) {
+template <typename T, typename = std::enable_if_t<enable_bitmask_operators<T>::enable>>
+bool IsSet(T lhs, T rhs) {
   typedef typename std::underlying_type<T>::type underlying;
-  return (static_cast<underlying>(lhs) & static_cast<underlying>(rhs)) == static_cast<underlying>(rhs);
+  return (static_cast<underlying>(lhs) & static_cast<underlying>(rhs)) ==
+         static_cast<underlying>(rhs);
 }
 
-template <typename T, typename = std::enable_if_t<enable_bitmask_operators<T>::enable>> bool IsSetAny(T lhs, T rhs) {
+template <typename T, typename = std::enable_if_t<enable_bitmask_operators<T>::enable>>
+bool IsSetAny(T lhs, T rhs) {
   typedef typename std::underlying_type<T>::type underlying;
   return (static_cast<underlying>(lhs) & static_cast<underlying>(rhs)) != 0;
 }

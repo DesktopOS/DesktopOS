@@ -38,7 +38,15 @@ namespace Desktop::Kernel {
 struct TrapFrame;
 typedef void (*InterruptHandler)();
 
-enum class ApicDeliveryMode { Fixed = 0, LowestPriority = 1, Smi = 2, Nmi = 4, Init = 5, ExtInt = 6, StartUp = 6 };
+enum class ApicDeliveryMode {
+  Fixed = 0,
+  LowestPriority = 1,
+  Smi = 2,
+  Nmi = 4,
+  Init = 5,
+  ExtInt = 6,
+  StartUp = 6
+};
 
 enum class ApicRegister {
   LocalApicId = 0x20,
@@ -59,7 +67,8 @@ class IdtEntry {
 public:
   enum class Type { Interrupt, Trap };
 
-  IdtEntry(enum Type type = Type::Interrupt, InterruptHandler handler = UnexpectedTrap, int dpl = 0, int ist = 0);
+  IdtEntry(enum Type type = Type::Interrupt, InterruptHandler handler = UnexpectedTrap, int dpl = 0,
+           int ist = 0);
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-private-field"
@@ -163,7 +172,8 @@ uint32_t ReadApicRegister(ApicRegister reg);
 uint64_t ReadMsr(uint32_t reg);
 void SchedulerInterrupt();
 void SegmentNotPresent();
-void SendIpi(uint8_t vector, uint8_t apicId = CurrentPcb()->ApicId, ApicDeliveryMode mode = ApicDeliveryMode::Fixed);
+void SendIpi(uint8_t vector, uint8_t apicId = CurrentPcb()->ApicId,
+             ApicDeliveryMode mode = ApicDeliveryMode::Fixed);
 
 void SendIpiToAll(uint8_t vector);
 void SendNmi();

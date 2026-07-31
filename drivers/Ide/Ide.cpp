@@ -125,7 +125,8 @@ void Ide::IdentifyDevice(int drive) {
     // Create disk drive device.
     Device::Info info;
     info.FullId = "DiskDrive";
-    auto diskDevice = Device::Create(path, info, CreateObjectFlags::Directory | Device::Flags::DelayInitialization);
+    auto diskDevice = Device::Create(
+        path, info, CreateObjectFlags::Directory | Device::Flags::DelayInitialization);
 
     // Pass our path to the disk driver and allow it to initialize the device.
     diskDevice->SetAttribute("Controller", m_device->GetPath());
@@ -180,7 +181,8 @@ void Ide::ReadSectors(int drive, ReadRequest *request) {
 
   Lock lock(m_lock);
 
-  auto deviceHead = DeviceHead::LBA | (drive ? DeviceHead::DEV : 0) | (request->StartSector >> 24 & 0xf);
+  auto deviceHead =
+      DeviceHead::LBA | (drive ? DeviceHead::DEV : 0) | (request->StartSector >> 24 & 0xf);
   WriteRegister(Register::DeviceHead, deviceHead);
   CheckBusy();
 
@@ -199,7 +201,9 @@ void Ide::ReadSectors(int drive, ReadRequest *request) {
   m_busy->Wait();
 }
 
-void Ide::SendCommand(Command command) { WriteRegister(Register::Command, static_cast<unsigned char>(command)); }
+void Ide::SendCommand(Command command) {
+  WriteRegister(Register::Command, static_cast<unsigned char>(command));
+}
 
 void Ide::StaticInterruptHandler(Ide *ide) { ide->InterruptHandler(); }
 

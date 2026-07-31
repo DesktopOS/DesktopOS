@@ -47,7 +47,8 @@ void Spinlock::Acquire(Access access) {
       //
       // Attempt to set the incremented lock value.
       //
-      if (m_value.compare_exchange_weak(previous, newValue, std::memory_order_acquire, std::memory_order_relaxed)) {
+      if (m_value.compare_exchange_weak(previous, newValue, std::memory_order_acquire,
+                                        std::memory_order_relaxed)) {
         break;
       }
 
@@ -71,7 +72,8 @@ void Spinlock::Release() {
     //
     // Attempt to set the decremented lock value.
     //
-    if (m_value.compare_exchange_weak(previous, previous - 1, std::memory_order_release, std::memory_order_relaxed)) {
+    if (m_value.compare_exchange_weak(previous, previous - 1, std::memory_order_release,
+                                      std::memory_order_relaxed)) {
       break;
     }
 

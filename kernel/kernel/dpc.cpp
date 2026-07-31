@@ -9,7 +9,8 @@
 
 namespace Desktop::Kernel {
 
-Dpc::Dpc(DpcFunction function, void *context) : m_context(context), m_function(function), m_lock(Irql::High) {}
+Dpc::Dpc(DpcFunction function, void *context)
+    : m_context(context), m_function(function), m_lock(Irql::High) {}
 
 void Dpc::Handler(TrapFrame *frame) {
   auto &DpcLock = CurrentPcb()->DpcLock;

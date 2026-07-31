@@ -43,13 +43,14 @@ DriverExport fileoffset Read(IoRequest *ioreq, char *buffer, fileoffset length, 
   RETURN_FAILURE(IoReadNextDevice(ioreq, buffer, length, start));
 
   fileoffset lengthRead;
-  RETURN_FAILURE(
-      IoControlNextDevice(ioreq, ATAPI_READ, info->drive, (int)buffer, length / 2048, start / 2048, (int)&lengthRead));
+  RETURN_FAILURE(IoControlNextDevice(ioreq, ATAPI_READ, info->drive, (int)buffer, length / 2048,
+                                     start / 2048, (int)&lengthRead));
 
   return lengthRead;
 }
 
-DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length, fileoffset start) {
+DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length,
+                              fileoffset start) {
   /*	HddInfo* info = (HddInfo*)(ioreq->device->extra);
           if (length < 1)
                   length = 1;
@@ -58,6 +59,7 @@ DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset l
   return IoWriteNextDevice(ioreq, buffer, length, start);
 }
 
-DriverExport int Control(IoRequest *ioreq, int code, int param1, int param2, int param3, int param4, int param5) {
+DriverExport int Control(IoRequest *ioreq, int code, int param1, int param2, int param3, int param4,
+                         int param5) {
   return IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
 }

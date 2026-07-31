@@ -14,9 +14,11 @@ Semaphore::Semaphore(int initialCount, int maxCount, const std::string &path, In
   InitializationComplete();
 }
 
-SemaphoreRef Semaphore::Create(int initialCount, int maxCount, const std::string &path, CreateFlags flags) {
+SemaphoreRef Semaphore::Create(int initialCount, int maxCount, const std::string &path,
+                               CreateFlags flags) {
   if ((initialCount < 0) || (maxCount <= 0) || (initialCount > maxCount) ||
-      IsSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly) || IsSet(flags, CreateFlags::Directory)) {
+      IsSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly) ||
+      IsSet(flags, CreateFlags::Directory)) {
     throw InvalidParameterException();
   }
 

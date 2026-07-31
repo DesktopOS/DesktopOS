@@ -16,7 +16,9 @@ uint32_t ApicCyclesInOneMillisecond;
 static Spinlock IoApicLock(Irql::High);
 std::vector<IoApic> IoApics;
 
-uint32_t ReadApicRegister(ApicRegister reg) { return *AddPtr(ApicBase, static_cast<unsigned>(reg)); }
+uint32_t ReadApicRegister(ApicRegister reg) {
+  return *AddPtr(ApicBase, static_cast<unsigned>(reg));
+}
 
 void SendIpi(uint8_t vector, uint8_t apicId, ApicDeliveryMode mode) {
   InterruptProtection::Region ipr(Irql::High);
@@ -42,7 +44,8 @@ void SendIpiToAll(uint8_t vector) {
     _mm_pause();
   }
 
-  WriteApicRegister(ApicRegister::IcrLow, (static_cast<uint32_t>(IpiShorthand::All) << 18) | 0x4000 | vector);
+  WriteApicRegister(ApicRegister::IcrLow,
+                    (static_cast<uint32_t>(IpiShorthand::All) << 18) | 0x4000 | vector);
 }
 
 void SendNmi() {
@@ -55,8 +58,9 @@ void SendNmi() {
     _mm_pause();
   }
 
-  WriteApicRegister(ApicRegister::IcrLow, (static_cast<uint32_t>(IpiShorthand::AllExcludingSelf) << 18) |
-                                              (static_cast<uint32_t>(ApicDeliveryMode::Nmi) << 8) | 0x4000);
+  WriteApicRegister(ApicRegister::IcrLow,
+                    (static_cast<uint32_t>(IpiShorthand::AllExcludingSelf) << 18) |
+                        (static_cast<uint32_t>(ApicDeliveryMode::Nmi) << 8) | 0x4000);
 }
 
 void SetApicTimer(unsigned timeMs) {
@@ -64,7 +68,9 @@ void SetApicTimer(unsigned timeMs) {
                     std::max(static_cast<unsigned>(1), timeMs * ApicCyclesInOneMillisecond));
 }
 
-void WriteApicRegister(ApicRegister reg, uint32_t value) { *AddPtr(ApicBase, static_cast<unsigned>(reg)) = value; }
+void WriteApicRegister(ApicRegister reg, uint32_t value) {
+  *AddPtr(ApicBase, static_cast<unsigned>(reg)) = value;
+}
 
 void WriteIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
   //
@@ -96,7 +102,8 @@ void WriteIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
       *(itr->Address) = 0x10 + irq * 2;
       *(itr->Address + 4) = value;
 
-      DbgPrintf("Programming IRQ %d, active %d, trigger %d", irq, static_cast<int>(activeHigh), static_cast<int>(mode));
+      DbgPrintf("Programming IRQ %d, active %d, trigger %d", irq, static_cast<int>(activeHigh),
+                static_cast<int>(mode));
       return;
     }
   }

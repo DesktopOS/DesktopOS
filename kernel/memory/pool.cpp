@@ -43,7 +43,8 @@ void *AllocatePool(size_t size, MemoryPermissions permissions) {
 void CommitPages(void *start, size_t size, MemoryPermissions permissions) {
   assert(start >= poolBase);
 
-  uintptr_t offset = (reinterpret_cast<uintptr_t>(start) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
+  uintptr_t offset =
+      (reinterpret_cast<uintptr_t>(start) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
 
   size_t highest = 0;
   size_t pages = PagesInSpan(start, size);
@@ -68,7 +69,8 @@ void DecommitPages(void *address, size_t size) {
   size = AlignUp(size, PageSize);
   assert(address >= poolBase);
 
-  uintptr_t offset = (reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
+  uintptr_t offset =
+      (reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
 
   size_t pages = size / PageSize;
 
@@ -87,7 +89,8 @@ void FreeReservation(void *address, size_t size) {
   size = AlignUp(size, PageSize);
   assert(address >= poolBase);
 
-  uintptr_t offset = (reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
+  uintptr_t offset =
+      (reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
 
   size_t pages = size / PageSize;
 
@@ -99,7 +102,8 @@ void FreeReservation(void *address, size_t size) {
   }
 }
 
-void *MapIoSpace(physaddr_t physical, size_t size, MemoryPermissions permissions, MemoryCache cache) {
+void *MapIoSpace(physaddr_t physical, size_t size, MemoryPermissions permissions,
+                 MemoryCache cache) {
   size = PagesInSpan(physical, size) * PageSize;
   auto offset = PageOffset(physical);
   physical = PageAlign(physical);

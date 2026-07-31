@@ -15,7 +15,9 @@ PageDatabaseEntry::PageDatabaseEntry(enum Type type, Pte *mappingPte) {
   this->type = type;
 }
 
-Pte *PageDatabaseEntry::MappingPte() { return reinterpret_cast<Pte *>(reinterpret_cast<uintptr_t>(mappingPte) & ~3UL); }
+Pte *PageDatabaseEntry::MappingPte() {
+  return reinterpret_cast<Pte *>(reinterpret_cast<uintptr_t>(mappingPte) & ~3UL);
+}
 
 physaddr_t PageDatabaseEntry::PhysicalAddress() { return (this - pageDatabase) * PageSize; }
 

@@ -10,17 +10,18 @@
 namespace Desktop {
 
 ElfExecutable::ElfExecutable(const char *name, const void *image, ElfExecutable *library)
-    : m_base(nullptr), m_ehdr(reinterpret_cast<const ElfW(Ehdr) *>(image)), m_fini(nullptr), m_finiArray(nullptr),
-      m_finiArraySize(0), m_hash(nullptr), m_init(nullptr), m_initArray(nullptr), m_initArraySize(0), m_jmprel(nullptr),
-      m_library(library), m_name(name), m_pltgot(nullptr), m_pltrel(0), m_pltrelSize(0), m_rel(nullptr),
-      m_rela(nullptr), m_relaEnt(0), m_relaSize(0), m_relEnt(0), m_relSize(0), m_strtab(nullptr), m_strtabSize(0),
+    : m_base(nullptr), m_ehdr(reinterpret_cast<const ElfW(Ehdr) *>(image)), m_fini(nullptr),
+      m_finiArray(nullptr), m_finiArraySize(0), m_hash(nullptr), m_init(nullptr),
+      m_initArray(nullptr), m_initArraySize(0), m_jmprel(nullptr), m_library(library), m_name(name),
+      m_pltgot(nullptr), m_pltrel(0), m_pltrelSize(0), m_rel(nullptr), m_rela(nullptr),
+      m_relaEnt(0), m_relaSize(0), m_relEnt(0), m_relSize(0), m_strtab(nullptr), m_strtabSize(0),
       m_symEnt(0), m_symtab(nullptr) {
   if ((Ehdr()->e_ident[EI_MAG0] != ELFMAG0) || (Ehdr()->e_ident[EI_MAG1] != ELFMAG1) ||
       (Ehdr()->e_ident[EI_MAG2] != ELFMAG2) || (Ehdr()->e_ident[EI_MAG3] != ELFMAG3) ||
       (Ehdr()->e_ident[EI_CLASS] != m_class) || (Ehdr()->e_ident[EI_DATA] != ELFDATA2LSB) ||
       (Ehdr()->e_ident[EI_VERSION] != EV_CURRENT) || (Ehdr()->e_machine != m_machine) ||
-      (Ehdr()->e_version != EV_CURRENT) || !Ehdr()->e_phoff || !Ehdr()->e_phentsize || !Ehdr()->e_phnum ||
-      !Ehdr()->e_shnum) {
+      (Ehdr()->e_version != EV_CURRENT) || !Ehdr()->e_phoff || !Ehdr()->e_phentsize ||
+      !Ehdr()->e_phnum || !Ehdr()->e_shnum) {
     throw InvalidFormatException();
   }
 }
@@ -89,7 +90,8 @@ void ElfExecutable::InitializeModule() {
 const char *ElfExecutable::Name() const { return m_name; }
 
 const ElfW(Phdr) * ElfExecutable::Phdr(ElfW(Half) index) const {
-  return reinterpret_cast<const ElfW(Phdr) *>(AddPtr(Ehdr(), Ehdr()->e_phoff + Ehdr()->e_phentsize * index));
+  return reinterpret_cast<const ElfW(Phdr) *>(
+      AddPtr(Ehdr(), Ehdr()->e_phoff + Ehdr()->e_phentsize * index));
 }
 
 void ElfExecutable::ProcessDynamic() {

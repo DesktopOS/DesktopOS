@@ -16,7 +16,8 @@ extern "C" int dladdr(const void *addr, Dl_info *info) {
   return 0;
 }
 
-extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t size, void *data), void *data) {
+extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t size, void *data),
+                               void *data) {
   int value = 0;
 
   Lock::Region lock(ModulesLock, Lock::Access::Shared);

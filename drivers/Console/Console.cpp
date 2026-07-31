@@ -21,7 +21,8 @@ public:
   size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
   std::vector<std::string> GetAttributeList() override;
   uint64_t Read(void *buffer, uint64_t length, uint64_t start) override;
-  void SetAttribute(const std::string &name, const void *buffer, size_t length, AttributeFlags flags) override;
+  void SetAttribute(const std::string &name, const void *buffer, size_t length,
+                    AttributeFlags flags) override;
 
   uint64_t Write(const void *buffer, uint64_t length, uint64_t start) override;
 
@@ -115,7 +116,8 @@ uint64_t Console::Read(void *value, uint64_t length, uint64_t start) {
   return length;
 }
 
-void Console::SetAttribute(const std::string &name, const void *buffer, size_t length, AttributeFlags flags) {
+void Console::SetAttribute(const std::string &name, const void *buffer, size_t length,
+                           AttributeFlags flags) {
   auto attr = ParseAttributeName(name);
   if (attr.first != AttributeNamespace::Device) {
     Object::SetAttribute(name, buffer, length, flags);
@@ -163,7 +165,9 @@ void Console::SetAttribute(const std::string &name, const void *buffer, size_t l
   }
 }
 
-void Console::SetBackgroundColor(Color color) { m_backgroundColor = static_cast<unsigned>(color) << 4; }
+void Console::SetBackgroundColor(Color color) {
+  m_backgroundColor = static_cast<unsigned>(color) << 4;
+}
 
 void Console::SetForegroundColor(Color color) { m_foregroundColor = color; }
 
@@ -210,17 +214,20 @@ void Console::WriteChar(char chr) {
       if (m_y > 0) {
         --m_y;
         m_x = 79;
-        *(pChar - 1) = static_cast<uint16_t>(m_backgroundColor) | static_cast<uint16_t>(m_foregroundColor) | ' ';
+        *(pChar - 1) = static_cast<uint16_t>(m_backgroundColor) |
+                       static_cast<uint16_t>(m_foregroundColor) | ' ';
       }
     } else {
       --m_x;
-      *(pChar - 1) = static_cast<uint16_t>(m_backgroundColor) | static_cast<uint16_t>(m_foregroundColor) | ' ';
+      *(pChar - 1) =
+          static_cast<uint16_t>(m_backgroundColor) | static_cast<uint16_t>(m_foregroundColor) | ' ';
     }
     break;
 
   default:
     ++m_x;
-    *pChar = static_cast<uint16_t>(m_backgroundColor) | static_cast<uint16_t>(m_foregroundColor) | chr;
+    *pChar =
+        static_cast<uint16_t>(m_backgroundColor) | static_cast<uint16_t>(m_foregroundColor) | chr;
   }
 
   // Wrap to the next line.

@@ -155,7 +155,8 @@ private:
     Bit16u virtual_xres;
     Bit16u virtual_yres;
     Bit32u virtual_start; /**< For dealing with bpp>8, this is where the virtual screen starts. */
-    Bit8u bpp_multiplier; /**< We have to save this b/c sometimes we need to recalculate stuff with it. */
+    Bit8u bpp_multiplier; /**< We have to save this b/c sometimes we need to recalculate stuff with
+                             it. */
     bx_bool lfb_enabled;
     bx_bool get_capabilities;
     bx_bool dac_8bit;

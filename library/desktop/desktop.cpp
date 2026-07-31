@@ -77,8 +77,8 @@ Object *Desktop::Open(const char *path, int mode, int flags) {
   }
 }
 
-void *Desktop::AllocateVirtualMemory(unsigned size, Flags flags, void *preferredBase, void *physicalBacking,
-                                     Process *process) {
+void *Desktop::AllocateVirtualMemory(unsigned size, Flags flags, void *preferredBase,
+                                     void *physicalBacking, Process *process) {
   void *address;
   param[0] = size;
   param[1] = flags;

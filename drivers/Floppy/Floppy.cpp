@@ -213,7 +213,8 @@ DriverExport fileoffset Read(IoRequest *ioreq, char *buffer, fileoffset length, 
   return length;
 }
 
-DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length, fileoffset start) {
+DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length,
+                              fileoffset start) {
   if (length % 512)
     return STATUS_INVALID_PARAMETER;
   IoWriteNextDevice(ioreq, buffer, length, start);
@@ -302,7 +303,8 @@ void BlockToHTS(int block, int *head, int *track, int *sector) {
 
 void DMAtransfer(int channel, long physaddr, int length, bool read) {
   long page, offset;
-  const static DmaChannel dmainfo[] = {{0x87, 0x00, 0x01}, {0x83, 0x02, 0x03}, {0x81, 0x04, 0x05}, {0x82, 0x06, 0x07}};
+  const static DmaChannel dmainfo[] = {
+      {0x87, 0x00, 0x01}, {0x83, 0x02, 0x03}, {0x81, 0x04, 0x05}, {0x82, 0x06, 0x07}};
 
   page = physaddr >> 16;
   offset = physaddr & 0xffff;

@@ -41,7 +41,8 @@ public:
   enum class Type { Absolute, Relative };
 
   ~Timer();
-  Export static TimerRef Create(const std::string &path = "", CreateFlags flags = CreateFlags::None);
+  Export static TimerRef Create(const std::string &path = "",
+                                CreateFlags flags = CreateFlags::None);
 
   Export uint64_t GetMaxExpiration() const;
   Export uint64_t GetMinExpiration() const;

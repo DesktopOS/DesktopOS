@@ -67,11 +67,11 @@ void Pte::Permissions(MemoryPermissions permissions) {
   assert(Present());
   assert(permissions != MemoryPermissions::NoAccess);
 
-  Hardware.m_xd =
-      (permissions != MemoryPermissions::ReadExecute) && (permissions != MemoryPermissions::ReadWriteExecute);
+  Hardware.m_xd = (permissions != MemoryPermissions::ReadExecute) &&
+                  (permissions != MemoryPermissions::ReadWriteExecute);
 
-  Hardware.m_write =
-      (permissions == MemoryPermissions::ReadWrite) || (permissions == MemoryPermissions::ReadWriteExecute);
+  Hardware.m_write = (permissions == MemoryPermissions::ReadWrite) ||
+                     (permissions == MemoryPermissions::ReadWriteExecute);
 }
 
 physaddr_t Pte::PhysicalAddress() {

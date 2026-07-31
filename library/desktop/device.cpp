@@ -25,7 +25,8 @@ Status Device::Attach(Device *filter, AttachPosition position) {
   return (Status)retval;
 }
 
-int Device::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4, unsigned param5) {
+int Device::Control(int code, unsigned param1, unsigned param2, unsigned param3, unsigned param4,
+                    unsigned param5) {
   int ret;
   param[0] = handle;
   param[1] = code;

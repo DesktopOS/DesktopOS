@@ -18,7 +18,8 @@ int main() {
   if (time.hour)
     hour = (time.hour > 12 ? time.hour - 12 : time.hour);
 
-  printf("It is currently %u/%u/%u %u:%02u:%02u ", time.month, time.day, time.year, hour, time.minute, time.second);
+  printf("It is currently %u/%u/%u %u:%02u:%02u ", time.month, time.day, time.year, hour,
+         time.minute, time.second);
   if (time.hour >= 12)
     puts("PM\n\n");
   else

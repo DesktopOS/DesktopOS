@@ -15,10 +15,14 @@ Pte Hyperspace3[512] Aligned(PageSize);
 Pte KernelPageDirectory[512] Aligned(PageSize);
 static constexpr int TlbFlushThreshold = 33;
 
-static void InvalidateTlbAddressIpiWorker(void *address) { asm volatile("invlpg (%0)" ::"r"(address)); }
+static void InvalidateTlbAddressIpiWorker(void *address) {
+  asm volatile("invlpg (%0)" ::"r"(address));
+}
 
 static void InvalidateTlbGlobalIpiWorker(void *context) {
-  asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov %%rax, %%cr4" ::: "rax");
+  asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov "
+               "%%rax, %%cr4" ::
+                   : "rax");
 
   //
   // Now that the entire TLB has been flushed, any page currently free in the hyperspace bitmap is
@@ -76,7 +80,8 @@ void InvalidateLocalTlb() {
 
 void InvalidateTlb(void *address, void *process) {
   if (ProcessorCount() == 0) {
-    asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov %%rax, %%cr4" ::
+    asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov "
+                 "%%rax, %%cr4" ::
                      : "rax");
     return;
   }
@@ -146,7 +151,9 @@ void ReservePte(void *address) {
   pte->Update(temp);
 }
 
-void SwitchPageTables(physaddr_t address) { asm volatile("mov %0, %%rax; mov %%rax, %%cr3" ::"r"(address) : "rax"); }
+void SwitchPageTables(physaddr_t address) {
+  asm volatile("mov %0, %%rax; mov %%rax, %%cr3" ::"r"(address) : "rax");
+}
 
 void UnmapPage(void *address, bool freePage) {
   auto pte = GetPte(address, 1);

@@ -51,7 +51,8 @@ long long DiskDrive::Read(IoRequest &request, char *buffer, long long length, lo
   readRequest.NumSectors = length / 512;
   readRequest.StartSector = start / 512;
 
-  request.ControlNext(static_cast<unsigned>(Ide::Command::ReadSectors), 0, &readRequest, IoRequest::Flags::Required);
+  request.ControlNext(static_cast<unsigned>(Ide::Command::ReadSectors), 0, &readRequest,
+                      IoRequest::Flags::Required);
 
   return length / 512 * 512;
 }

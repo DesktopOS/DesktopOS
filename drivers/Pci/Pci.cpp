@@ -17,7 +17,8 @@ namespace Desktop::Drivers {
 
 class Pci : public Object {
 public:
-  Pci(const std::string &path, uint8_t bus, uint8_t device, uint8_t function, uint16_t vendorId, uint16_t deviceId);
+  Pci(const std::string &path, uint8_t bus, uint8_t device, uint8_t function, uint16_t vendorId,
+      uint16_t deviceId);
 
   size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
   std::vector<std::string> GetAttributeList() override;
@@ -40,15 +41,17 @@ static uint32_t ReadRegister(uint8_t bus, uint8_t device, uint8_t function, uint
   return ReadPort32(0xcfc);
 }
 
-static void WriteRegister(uint8_t bus, uint8_t device, uint8_t function, uint8_t reg, uint32_t value) {
+static void WriteRegister(uint8_t bus, uint8_t device, uint8_t function, uint8_t reg,
+                          uint32_t value) {
   uint32_t address = 0x80000000 | (bus << 16) | (((device << 3) | function) << 8) | (reg & 0xfc);
   WritePort32(0xcf8, address);
   WritePort32(0xcfc, value);
 }
 
-Pci::Pci(const std::string &path, uint8_t bus, uint8_t device, uint8_t function, uint16_t vendorId, uint16_t deviceId)
-    : Object(path, InternalFlags::Directory | InternalFlags::Persistent), m_bus(bus), m_device(device),
-      m_deviceId(deviceId), m_function(function), m_vendorId(vendorId) {
+Pci::Pci(const std::string &path, uint8_t bus, uint8_t device, uint8_t function, uint16_t vendorId,
+         uint16_t deviceId)
+    : Object(path, InternalFlags::Directory | InternalFlags::Persistent), m_bus(bus),
+      m_device(device), m_deviceId(deviceId), m_function(function), m_vendorId(vendorId) {
   auto data = ReadRegister(bus, device, function, 8);
   m_revisionId = data;
   m_progIf = data >> 8;

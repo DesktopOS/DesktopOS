@@ -66,7 +66,8 @@ std::vector<std::string> Rsdp::GetAttributeList() {
 }
 
 Table::Table(const char *name, const ACPI_TABLE_HEADER *header)
-    : Object(std::string("/System/Devices/Acpi/") + name, InternalFlags::Persistent), m_header(header) {
+    : Object(std::string("/System/Devices/Acpi/") + name, InternalFlags::Persistent),
+      m_header(header) {
   InitializationComplete();
 }
 
@@ -106,7 +107,8 @@ uint64_t Table::Read(void *value, uint64_t length, uint64_t start) {
   return length;
 }
 
-void Table::SetAttribute(const std::string &name, const void *buffer, size_t length, AttributeFlags flags) {
+void Table::SetAttribute(const std::string &name, const void *buffer, size_t length,
+                         AttributeFlags flags) {
   auto attr = ParseAttributeName(name);
   if (attr.first != AttributeNamespace::Device) {
     Object::SetAttribute(name, buffer, length, flags);

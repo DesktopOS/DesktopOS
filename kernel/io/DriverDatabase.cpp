@@ -33,8 +33,8 @@ void StartDevice(const std::string &hardwareId, ObjectRef device) {
   DbgPrintf("No driver found for device '%s'", hardwareId.c_str());
 }
 
-void StartDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_t subclass, uint8_t revisionId,
-                 uint8_t progIf, ObjectRef device) {
+void StartDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_t subclass,
+                 uint8_t revisionId, uint8_t progIf, ObjectRef device) {
   const json::Array &matches = (*DriverDatabase)["Match"];
   for (auto it = matches.Begin(); it != matches.End(); ++it) {
     const json::Object &element = *it;
@@ -48,8 +48,9 @@ void StartDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_
       if ((classCode == dbClassCode) && (subclass == dbSubclass)) {
         const json::String &name = element["Name"];
         auto driver = Object::Open<Driver>("/System/Drivers/" + name.Value());
-        DbgPrintf("Matched driver '%s' for device [%04x:%04x] [%02x:%02x:%02x] (rev %x)", name.Value().c_str(),
-                  vendorId, deviceId, classCode, subclass, revisionId, progIf);
+        DbgPrintf("Matched driver '%s' for device [%04x:%04x] [%02x:%02x:%02x] (rev %x)",
+                  name.Value().c_str(), vendorId, deviceId, classCode, subclass, revisionId,
+                  progIf);
 
         driver->AddDevice(device);
         return;
@@ -59,8 +60,8 @@ void StartDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_
     }
   }
 
-  DbgPrintf("No driver found for device [%04x:%04x] [%02x:%02x:%02x] (rev %x)", vendorId, deviceId, classCode, subclass,
-            revisionId, progIf);
+  DbgPrintf("No driver found for device [%04x:%04x] [%02x:%02x:%02x] (rev %x)", vendorId, deviceId,
+            classCode, subclass, revisionId, progIf);
 }
 
 /*
@@ -86,7 +87,8 @@ void DriverDatabase::NotifyDrivers(DeviceRAII device)
                     if (driver->m_notify)
                     {
                         driver->m_notify(device);
-                        DbgPrintf("Notified '%s' for device '%s'", name.Value().c_str(), device->GetPath().c_str());
+                        DbgPrintf("Notified '%s' for device '%s'", name.Value().c_str(),
+device->GetPath().c_str());
                     }
                 }
             }
@@ -121,7 +123,8 @@ void DriverDatabase::NotifyDrivers(DeviceRAII device)
                     if (driver->m_notify)
                     {
                         driver->m_notify(device);
-                        DbgPrintf("Notified '%s' for device '%s'", name.Value().c_str(), device->GetPath().c_str());
+                        DbgPrintf("Notified '%s' for device '%s'", name.Value().c_str(),
+device->GetPath().c_str());
                     }
                 }
             }

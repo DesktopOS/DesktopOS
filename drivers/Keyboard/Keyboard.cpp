@@ -226,40 +226,42 @@ int WritePortAndWait(unsigned val) {
 }
 
 int ScancodeToChar(unsigned code) {
-  static const unsigned char map[] = {/* 00 */ 0, 0x1B, '1', '2', '3', '4', '5', '6',
-                                      /* 08 */ '7', '8', '9', '0', '-', '=', '\b', '\t',
-                                      /* 10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i',
-                                      /* 1Dh is left Ctrl */
-                                      /* 18 */ 'o', 'p', '[', ']', '\n', 0, 'a', 's',
-                                      /* 20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';',
-                                      /* 2Ah is left Shift */
-                                      /* 28 */ '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
-                                      /* 36h is right Shift */
-                                      /* 30 */ 'b', 'n', 'm', ',', '.', '/', 0, 0,
-                                      /* 38h is left Alt, 3Ah is Caps Lock */
-                                      /* 38 */ 0, ' ', 0, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5,
-                                      /* 45h is Num Lock, 46h is Scroll Lock */
-                                      /* 40 */ KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, 0, 0, KEY_HOME,
-                                      /* 48 */ KEY_UP, KEY_PGUP, '-', KEY_LFT, '5', KEY_RT, '+', KEY_END,
-                                      /* 50 */ KEY_DN, KEY_PGDN, KEY_INS, KEY_DEL, 0, 0, 0, KEY_F11,
-                                      /* 58 */ KEY_F12};
-  static const unsigned char shift_map[] = {/* 00 */ 0, 0x1B, '!', '@', '#', '$', '%', '^',
-                                            /* 08 */ '&', '*', '(', ')', '_', '+', '\b', '\t',
-                                            /* 10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I',
-                                            /* 1Dh is left Ctrl */
-                                            /* 18 */ 'O', 'P', '{', '}', '\n', 0, 'A', 'S',
-                                            /* 20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':',
-                                            /* 2Ah is left Shift */
-                                            /* 28 */ '"', '~', 0, '|', 'Z', 'X', 'C', 'V',
-                                            /* 36h is right Shift */
-                                            /* 30 */ 'B', 'N', 'M', '<', '>', '?', 0, 0,
-                                            /* 38h is left Alt, 3Ah is Caps Lock */
-                                            /* 38 */ 0, ' ', 0, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5,
-                                            /* 45h is Num Lock, 46h is Scroll Lock */
-                                            /* 40 */ KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, 0, 0, KEY_HOME,
-                                            /* 48 */ KEY_UP, KEY_PGUP, '-', KEY_LFT, '5', KEY_RT, '+', KEY_END,
-                                            /* 50 */ KEY_DN, KEY_PGDN, KEY_INS, KEY_DEL, 0, 0, 0, KEY_F11,
-                                            /* 58 */ KEY_F12};
+  static const unsigned char map[] = {
+      /* 00 */ 0, 0x1B, '1', '2', '3', '4', '5', '6',
+      /* 08 */ '7', '8', '9', '0', '-', '=', '\b', '\t',
+      /* 10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i',
+      /* 1Dh is left Ctrl */
+      /* 18 */ 'o', 'p', '[', ']', '\n', 0, 'a', 's',
+      /* 20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';',
+      /* 2Ah is left Shift */
+      /* 28 */ '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
+      /* 36h is right Shift */
+      /* 30 */ 'b', 'n', 'm', ',', '.', '/', 0, 0,
+      /* 38h is left Alt, 3Ah is Caps Lock */
+      /* 38 */ 0, ' ', 0, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5,
+      /* 45h is Num Lock, 46h is Scroll Lock */
+      /* 40 */ KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, 0, 0, KEY_HOME,
+      /* 48 */ KEY_UP, KEY_PGUP, '-', KEY_LFT, '5', KEY_RT, '+', KEY_END,
+      /* 50 */ KEY_DN, KEY_PGDN, KEY_INS, KEY_DEL, 0, 0, 0, KEY_F11,
+      /* 58 */ KEY_F12};
+  static const unsigned char shift_map[] = {
+      /* 00 */ 0, 0x1B, '!', '@', '#', '$', '%', '^',
+      /* 08 */ '&', '*', '(', ')', '_', '+', '\b', '\t',
+      /* 10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I',
+      /* 1Dh is left Ctrl */
+      /* 18 */ 'O', 'P', '{', '}', '\n', 0, 'A', 'S',
+      /* 20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':',
+      /* 2Ah is left Shift */
+      /* 28 */ '"', '~', 0, '|', 'Z', 'X', 'C', 'V',
+      /* 36h is right Shift */
+      /* 30 */ 'B', 'N', 'M', '<', '>', '?', 0, 0,
+      /* 38h is left Alt, 3Ah is Caps Lock */
+      /* 38 */ 0, ' ', 0, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5,
+      /* 45h is Num Lock, 46h is Scroll Lock */
+      /* 40 */ KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, 0, 0, KEY_HOME,
+      /* 48 */ KEY_UP, KEY_PGUP, '-', KEY_LFT, '5', KEY_RT, '+', KEY_END,
+      /* 50 */ KEY_DN, KEY_PGDN, KEY_INS, KEY_DEL, 0, 0, 0, KEY_F11,
+      /* 58 */ KEY_F12};
 
   if (info->escaped) {
     info->escaped = false;
@@ -343,7 +345,8 @@ Status EchoInput(bool echo) {
   return STATUS_OK;
 }
 
-DriverExport int Control(IoRequest *ioreq, int code, int param1, int param2, int param3, int param4, int param5) {
+DriverExport int Control(IoRequest *ioreq, int code, int param1, int param2, int param3, int param4,
+                         int param5) {
   IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
   switch (code) {
   case KEYBOARD_GET_CHARACTER:

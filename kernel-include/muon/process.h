@@ -28,7 +28,8 @@ public:
   enum class Priority : int_fast8_t { Idle = 0, Low = 2, Normal = 4, High = 6, Critical = 8 };
 
   ~Process();
-  static ProcessRef Create(const std::string &name, std::vector<std::string> args = std::vector<std::string>());
+  static ProcessRef Create(const std::string &name,
+                           std::vector<std::string> args = std::vector<std::string>());
 
   handle GetId();
   volatile unsigned *GetPageDirectory(PageDirectoryType type = PageDirectoryType::Virtual);

@@ -87,7 +87,8 @@ void Panic(const char *message, TrapFrame *frame) {
     framebuffer[i] = ' ' | 0x4000;
   }
 
-  PanicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all programs have been "
+  PanicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all "
+             "programs have been "
              "stopped.\n\n   ");
   PanicWrite(message);
   PanicWrite("\n\n Desktop Operating System\n");

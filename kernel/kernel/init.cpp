@@ -90,7 +90,9 @@ static void CalibrateTimer() {
 }
 
 static void Cpuid(unsigned code, CpuidRegisters *cpuid) {
-  asm volatile("cpuid" : "=a"(cpuid->eax), "=b"(cpuid->ebx), "=c"(cpuid->ecx), "=d"(cpuid->edx) : "a"(code));
+  asm volatile("cpuid"
+               : "=a"(cpuid->eax), "=b"(cpuid->ebx), "=c"(cpuid->ecx), "=d"(cpuid->edx)
+               : "a"(code));
 }
 
 static void InitializeProcessor() {
@@ -112,7 +114,8 @@ static void InitializeProcessor() {
     asm volatile("lidtq %0" ::"m"(IdtRegister));
   }
 
-  DbgPrintf("Processor %u (apic id %hhu) initialized", StartApData->Pcb->Number, StartApData->Pcb->ApicId);
+  DbgPrintf("Processor %u (apic id %hhu) initialized", StartApData->Pcb->Number,
+            StartApData->Pcb->ApicId);
 
   //
   // Set up the GS segment to point to the PCB.
@@ -152,7 +155,8 @@ static void InitializeProcessor() {
   // Create the idle thread (if this is an AP) and invoke the scheduler.
   //
   if (CurrentPcb()->Number != 0) {
-    CurrentPcb()->IdleThread = Thread::Create(IdleThread, const_cast<bool *>(&StartApData->InitFinished));
+    CurrentPcb()->IdleThread =
+        Thread::Create(IdleThread, const_cast<bool *>(&StartApData->InitFinished));
 
     CurrentPcb()->IdleThread->SetPriority(Thread::Priority::Idle);
     InvokeScheduler(-1);
@@ -197,8 +201,9 @@ static void InitializeRealtimeClock() {
     // Data can change between register reads and become inconsistent, so ensure that the same
     // information has been read twice before proceeding.
     //
-    if ((prev.tm_sec == now.tm_sec) && (prev.tm_min == now.tm_min) && (prev.tm_hour == now.tm_hour) &&
-        (prev.tm_mday == now.tm_mday) && (prev.tm_mon == now.tm_mon) && (prev.tm_year == now.tm_year)) {
+    if ((prev.tm_sec == now.tm_sec) && (prev.tm_min == now.tm_min) &&
+        (prev.tm_hour == now.tm_hour) && (prev.tm_mday == now.tm_mday) &&
+        (prev.tm_mon == now.tm_mon) && (prev.tm_year == now.tm_year)) {
       break;
     }
 
@@ -345,13 +350,14 @@ void InitializeKernel() {
   //
   // Map the APIC base address (same for each processor).
   //
-  ApicBase = reinterpret_cast<volatile uint32_t *>(
-      MapIoSpace(0xfee00000, PageSize, MemoryPermissions::ReadWrite, MemoryCache::StrongUncacheable));
+  ApicBase = reinterpret_cast<volatile uint32_t *>(MapIoSpace(
+      0xfee00000, PageSize, MemoryPermissions::ReadWrite, MemoryCache::StrongUncacheable));
 
   //
   // Copy the AP startup code into the low page.
   //
-  auto apCodeSize = reinterpret_cast<uintptr_t>(&StartApEnd) - reinterpret_cast<uintptr_t>(&StartAp16);
+  auto apCodeSize =
+      reinterpret_cast<uintptr_t>(&StartApEnd) - reinterpret_cast<uintptr_t>(&StartAp16);
 
   assert(apCodeSize <= PageSize);
   memcpy(StartApCode, &StartAp16, apCodeSize);
@@ -454,8 +460,9 @@ void InitializeProcessors() {
         }
       }
 
-      IoApic ioapic = {.Address = reinterpret_cast<volatile uint32_t *>(MapIoSpace(
-                           table->Address, PageSize, MemoryPermissions::ReadWrite, MemoryCache::StrongUncacheable)),
+      IoApic ioapic = {.Address = reinterpret_cast<volatile uint32_t *>(
+                           MapIoSpace(table->Address, PageSize, MemoryPermissions::ReadWrite,
+                                      MemoryCache::StrongUncacheable)),
 
                        .IrqBase = table->GlobalIrqBase};
 

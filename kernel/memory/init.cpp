@@ -16,7 +16,8 @@ ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 
 void InitializeHyperspace(ProcessorControlBlock *pcb) {
   for (int i = 0; i < HyperspacePagesPerProc; ++i) {
-    ReservePte(reinterpret_cast<void *>(HyperspaceBase + (pcb->Number * HyperspacePagesPerProc + i) * PageSize));
+    ReservePte(reinterpret_cast<void *>(HyperspaceBase +
+                                        (pcb->Number * HyperspacePagesPerProc + i) * PageSize));
   }
 }
 
@@ -63,7 +64,8 @@ void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange) 
   DbgPrintf("Page database %p-%p", pageDatabase, pageDatabaseEnd);
 }
 
-static void MapPageRange(void *address, physaddr_t physical, size_t size, MemoryPermissions permissions) {
+static void MapPageRange(void *address, physaddr_t physical, size_t size,
+                         MemoryPermissions permissions) {
   auto pages = PagesInSpan(address, size);
   address = PageAlign(address);
   physical = PageAlign(physical);
@@ -141,7 +143,8 @@ void InitializeMemory() {
         Panic("The Desktop kernel is corrupt");
       }
 
-      MapPageRange(reinterpret_cast<void *>(phdr->p_vaddr), phdr->p_paddr, phdr->p_memsz, permissions);
+      MapPageRange(reinterpret_cast<void *>(phdr->p_vaddr), phdr->p_paddr, phdr->p_memsz,
+                   permissions);
     }
   }
 
@@ -149,7 +152,8 @@ void InitializeMemory() {
   // Map the page database.
   //
   MapPageRange(pageDatabase, VirtualAddressToPhysical(pageDatabase),
-               reinterpret_cast<uintptr_t>(pageDatabaseEnd) - reinterpret_cast<uintptr_t>(pageDatabase),
+               reinterpret_cast<uintptr_t>(pageDatabaseEnd) -
+                   reinterpret_cast<uintptr_t>(pageDatabase),
                MemoryPermissions::ReadWrite);
 
   //
@@ -166,7 +170,8 @@ void InitializeMemory() {
   //
   // Identity map the AP startup pages.
   //
-  MapPageRange(StartApCode, reinterpret_cast<physaddr_t>(StartApCode), 2 * PageSize, MemoryPermissions::ReadWrite);
+  MapPageRange(StartApCode, reinterpret_cast<physaddr_t>(StartApCode), 2 * PageSize,
+               MemoryPermissions::ReadWrite);
 }
 
 void MarkPageRangeFree(physaddr_t address, size_t size) {

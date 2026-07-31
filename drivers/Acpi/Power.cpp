@@ -9,9 +9,12 @@
 
 namespace Desktop::Drivers {
 
-Power::Power() : Object("/System/Devices/Acpi/Power", InternalFlags::Persistent) { InitializationComplete(); }
+Power::Power() : Object("/System/Devices/Acpi/Power", InternalFlags::Persistent) {
+  InitializationComplete();
+}
 
-void Power::SetAttribute(const std::string &name, const void *buffer, size_t length, AttributeFlags flags) {
+void Power::SetAttribute(const std::string &name, const void *buffer, size_t length,
+                         AttributeFlags flags) {
   auto attr = ParseAttributeName(name);
   if (attr.first != AttributeNamespace::Device) {
     Object::SetAttribute(name, buffer, length, flags);

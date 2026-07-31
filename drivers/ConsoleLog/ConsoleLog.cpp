@@ -26,7 +26,8 @@ DriverExport fileoffset Read(IoRequest *ioreq, char *buffer, fileoffset length, 
   return IoReadNextDevice(ioreq, buffer, length, start);
 }
 
-DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length, fileoffset start) {
+DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length,
+                              fileoffset start) {
   DbgPrintf("%s", buffer);
   return IoWriteNextDevice(ioreq, buffer, length, start);
 }

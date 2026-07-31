@@ -101,10 +101,12 @@ struct _Unwind_Control_Block {
   long long int : 0; /* Enforce the 8-byte alignment */
 };
 
-typedef _Unwind_Reason_Code (*_Unwind_Stop_Fn)(_Unwind_State state, _Unwind_Exception *exceptionObject,
+typedef _Unwind_Reason_Code (*_Unwind_Stop_Fn)(_Unwind_State state,
+                                               _Unwind_Exception *exceptionObject,
                                                struct _Unwind_Context *context);
 
-typedef _Unwind_Reason_Code (*__personality_routine)(_Unwind_State state, _Unwind_Exception *exceptionObject,
+typedef _Unwind_Reason_Code (*__personality_routine)(_Unwind_State state,
+                                                     _Unwind_Exception *exceptionObject,
                                                      struct _Unwind_Context *context);
 #else
 struct _Unwind_Context;   // opaque
@@ -125,11 +127,14 @@ struct _Unwind_Exception {
 #endif
 };
 
-typedef _Unwind_Reason_Code (*_Unwind_Stop_Fn)(int version, _Unwind_Action actions, uint64_t exceptionClass,
-                                               _Unwind_Exception *exceptionObject, struct _Unwind_Context *context,
+typedef _Unwind_Reason_Code (*_Unwind_Stop_Fn)(int version, _Unwind_Action actions,
+                                               uint64_t exceptionClass,
+                                               _Unwind_Exception *exceptionObject,
+                                               struct _Unwind_Context *context,
                                                void *stop_parameter);
 
-typedef _Unwind_Reason_Code (*__personality_routine)(int version, _Unwind_Action actions, uint64_t exceptionClass,
+typedef _Unwind_Reason_Code (*__personality_routine)(int version, _Unwind_Action actions,
+                                                     uint64_t exceptionClass,
                                                      _Unwind_Exception *exceptionObject,
                                                      struct _Unwind_Context *context);
 #endif
@@ -170,14 +175,19 @@ typedef enum { _UVRSR_OK = 0, _UVRSR_NOT_IMPLEMENTED = 1, _UVRSR_FAILED = 2 } _U
 
 extern void _Unwind_Complete(_Unwind_Exception *exception_object);
 
-extern _Unwind_VRS_Result _Unwind_VRS_Get(_Unwind_Context *context, _Unwind_VRS_RegClass regclass, uint32_t regno,
-                                          _Unwind_VRS_DataRepresentation representation, void *valuep);
+extern _Unwind_VRS_Result _Unwind_VRS_Get(_Unwind_Context *context, _Unwind_VRS_RegClass regclass,
+                                          uint32_t regno,
+                                          _Unwind_VRS_DataRepresentation representation,
+                                          void *valuep);
 
-extern _Unwind_VRS_Result _Unwind_VRS_Set(_Unwind_Context *context, _Unwind_VRS_RegClass regclass, uint32_t regno,
-                                          _Unwind_VRS_DataRepresentation representation, void *valuep);
+extern _Unwind_VRS_Result _Unwind_VRS_Set(_Unwind_Context *context, _Unwind_VRS_RegClass regclass,
+                                          uint32_t regno,
+                                          _Unwind_VRS_DataRepresentation representation,
+                                          void *valuep);
 
 extern _Unwind_VRS_Result _Unwind_VRS_Pop(_Unwind_Context *context, _Unwind_VRS_RegClass regclass,
-                                          uint32_t discriminator, _Unwind_VRS_DataRepresentation representation);
+                                          uint32_t discriminator,
+                                          _Unwind_VRS_DataRepresentation representation);
 #endif
 
 #if !_LIBUNWIND_ARM_EHABI
@@ -230,11 +240,11 @@ void _Unwind_SetIP(struct _Unwind_Context *context, uintptr_t value) {
 extern uintptr_t _Unwind_GetRegionStart(struct _Unwind_Context *context);
 extern uintptr_t _Unwind_GetLanguageSpecificData(struct _Unwind_Context *context);
 #ifdef __USING_SJLJ_EXCEPTIONS__
-extern _Unwind_Reason_Code _Unwind_SjLj_ForcedUnwind(_Unwind_Exception *exception_object, _Unwind_Stop_Fn stop,
-                                                     void *stop_parameter);
+extern _Unwind_Reason_Code _Unwind_SjLj_ForcedUnwind(_Unwind_Exception *exception_object,
+                                                     _Unwind_Stop_Fn stop, void *stop_parameter);
 #else
-extern _Unwind_Reason_Code _Unwind_ForcedUnwind(_Unwind_Exception *exception_object, _Unwind_Stop_Fn stop,
-                                                void *stop_parameter);
+extern _Unwind_Reason_Code _Unwind_ForcedUnwind(_Unwind_Exception *exception_object,
+                                                _Unwind_Stop_Fn stop, void *stop_parameter);
 #endif
 
 #ifdef __USING_SJLJ_EXCEPTIONS__
@@ -311,9 +321,11 @@ extern uintptr_t _Unwind_GetTextRelBase(struct _Unwind_Context *context) LIBUNWI
 // Mac OS X 10.4 and 10.5 had implementations of these functions in
 // libgcc_s.dylib, but they never worked.
 /// These functions are no longer available on Mac OS X.
-extern void __register_frame_info_bases(const void *fde, void *ob, void *tb, void *db) LIBUNWIND_UNAVAIL;
+extern void __register_frame_info_bases(const void *fde, void *ob, void *tb,
+                                        void *db) LIBUNWIND_UNAVAIL;
 extern void __register_frame_info(const void *fde, void *ob) LIBUNWIND_UNAVAIL;
-extern void __register_frame_info_table_bases(const void *fde, void *ob, void *tb, void *db) LIBUNWIND_UNAVAIL;
+extern void __register_frame_info_table_bases(const void *fde, void *ob, void *tb,
+                                              void *db) LIBUNWIND_UNAVAIL;
 extern void __register_frame_info_table(const void *fde, void *ob) LIBUNWIND_UNAVAIL;
 extern void __register_frame_table(const void *fde) LIBUNWIND_UNAVAIL;
 extern void *__deregister_frame_info(const void *fde) LIBUNWIND_UNAVAIL;

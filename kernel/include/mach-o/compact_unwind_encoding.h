@@ -407,7 +407,8 @@ struct unwind_info_section_header {
 struct unwind_info_section_header_index_entry {
   uint32_t functionOffset;
   uint32_t secondLevelPagesSectionOffset; // section offset to start of regular or compress page
-  uint32_t lsdaIndexArraySectionOffset;   // section offset to start of lsda_index array for this range
+  uint32_t
+      lsdaIndexArraySectionOffset; // section offset to start of lsda_index array for this range
 };
 
 struct unwind_info_section_header_lsda_index_entry {
