@@ -1,0 +1,11 @@
+{
+  "recommendations": [
+    // Meson build integration: targets, configure, build tasks.
+    "mesonbuild.mesonbuild",
+    // IntelliSense driven by build/compile_commands.json.
+    "llvm-vs-code-extensions.vscode-clangd",
+    // Kept for its debug adapter only -- IntelliSense is disabled in
+    // settings.json so it does not conflict with clangd.
+    "ms-vscode.cpptools"
+  ]
+}

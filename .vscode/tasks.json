@@ -1,0 +1,73 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "configure",
+      "type": "shell",
+      "command": "meson setup build --cross-file cross/x86_64-elf.ini",
+      "problemMatcher": [],
+      "detail": "One-time Meson configure (re-runs automatically after this)"
+    },
+    {
+      "label": "build",
+      "type": "shell",
+      "command": "meson compile -C build",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$gcc"],
+      "detail": "Build the kernel and drivers"
+    },
+    {
+      "label": "iso",
+      "type": "shell",
+      "command": "meson compile -C build iso",
+      "dependsOn": "build",
+      "problemMatcher": ["$gcc"],
+      "detail": "Build the bootable GRUB ISO"
+    },
+    {
+      "label": "run",
+      "type": "shell",
+      "command": "meson compile -C build run",
+      "dependsOn": "iso",
+      "problemMatcher": [],
+      "detail": "Boot the ISO in QEMU with serial on stdio"
+    },
+    {
+      "label": "clean",
+      "type": "shell",
+      "command": "ninja -C build -t clean",
+      "problemMatcher": [],
+      "detail": "Remove build outputs"
+    },
+    {
+      "label": "qemu-debug",
+      "type": "shell",
+      "command": "python3 tools/qemu-debug.py --iso build/Desktop.iso",
+      "dependsOn": "iso",
+      "isBackground": true,
+      "problemMatcher": {
+        "pattern": {
+          "regexp": "^(.*)$",
+          "file": 1,
+          "location": 1,
+          "message": 1
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": ".*",
+          "endsPattern": "GDB stub listening"
+        }
+      },
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "detail": "Start QEMU halted with a gdb stub on :1234 (used by F5)"
+    },
+    {
+      "label": "stop-qemu",
+      "type": "shell",
+      "command": "pkill -f 'qemu-system-x86_64.*Desktop.iso' || true",
+      "problemMatcher": [],
+      "presentation": { "reveal": "silent" },
+      "detail": "Kill the QEMU instance left running after a debug session"
+    }
+  ]
+}

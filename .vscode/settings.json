@@ -1,0 +1,34 @@
+{
+  // Meson writes compile_commands.json into the build directory, so clangd gets
+  // the real cross-compile flags for every file. No `bear` wrapper needed.
+  "clangd.arguments": [
+    "--compile-commands-dir=${workspaceFolder}/build",
+    "--background-index",
+    "--header-insertion=never"
+  ],
+
+  // clangd and the C/C++ extension both provide IntelliSense and will fight
+  // over it. cpptools is kept ONLY for its debug adapter (see launch.json).
+  "C_Cpp.intelliSenseEngine": "disabled",
+
+  "mesonbuild.buildFolder": "build",
+  "mesonbuild.configureOnOpen": false,
+
+  "files.associations": {
+    "meson.build": "meson",
+    "meson.options": "meson",
+    "*.ld": "linkerscript",
+    "*.S": "asm"
+  },
+
+  "files.exclude": {
+    "**/.DS_Store": true,
+    "build/": false
+  },
+
+  "search.exclude": {
+    "build/": true,
+    "common-include/boost/": true,
+    "symbols/": true
+  }
+}

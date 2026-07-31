@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Boot the ISO under QEMU with a gdb stub, and announce when it is listening.
+
+QEMU prints nothing when its gdb stub comes up, so a VS Code background task has
+no reliable "ready" signal to match on -- and starting the debugger too early
+fails to connect. This script starts QEMU halted (-S) with the stub on :1234,
+polls the port until it actually accepts connections, prints a marker line, then
+streams QEMU's output until it exits.
+
+The marker is what .vscode/tasks.json matches with its background endsPattern,
+so F5 attaches only once the stub is genuinely up.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+READY_MARKER = "GDB stub listening"
+
+
+def wait_for_port(host: str, port: int, process: subprocess.Popen, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            return False
+        try:
+            with socket.create_connection((host, port), timeout=0.25):
+                return True
+        except OSError:
+            time.sleep(0.1)
+    return False
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--iso", required=True)
+    parser.add_argument("--memory", default="512")
+    parser.add_argument("--port", type=int, default=1234)
+    parser.add_argument(
+        "--no-wait",
+        action="store_true",
+        help="let the kernel run immediately instead of halting at reset",
+    )
+    parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("extra", nargs="*", help="extra QEMU arguments")
+    options = parser.parse_args()
+
+    if not os.path.isfile(options.iso):
+        sys.stderr.write(
+            "qemu-debug: %s not found -- build it first with:\n"
+            "    meson compile -C build iso\n" % options.iso
+        )
+        return 1
+
+    command = [
+        options.qemu,
+        "-cdrom", options.iso,
+        "-boot", "d",
+        "-m", options.memory,
+        "-serial", "stdio",
+        "-no-reboot",
+        "-gdb", "tcp::%d" % options.port,
+    ]
+    if not options.no_wait:
+        command.append("-S")
+    command += options.extra
+
+    process = subprocess.Popen(command)
+
+    def forward(signum, _frame):
+        process.terminate()
+
+    signal.signal(signal.SIGTERM, forward)
+    signal.signal(signal.SIGINT, forward)
+
+    if wait_for_port("127.0.0.1", options.port, process, options.timeout):
+        # Matched by the background problemMatcher in .vscode/tasks.json.
+        print("%s on localhost:%d" % (READY_MARKER, options.port), flush=True)
+    else:
+        if process.poll() is None:
+            sys.stderr.write(
+                "qemu-debug: stub did not come up within %.0fs\n" % options.timeout
+            )
+            process.terminate()
+        else:
+            sys.stderr.write(
+                "qemu-debug: QEMU exited early (%d)\n" % process.returncode
+            )
+
+    return process.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

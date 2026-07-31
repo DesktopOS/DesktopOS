@@ -1,0 +1,51 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug Kernel (QEMU)",
+      "type": "cppdbg",
+      "request": "launch",
+      "preLaunchTask": "qemu-debug",
+      "postDebugTask": "stop-qemu",
+
+      // Symbols must come from the separated debug info: the Kernel image
+      // itself is stripped (objcopy --strip-debug --strip-unneeded).
+      "program": "${workspaceFolder}/build/kernel/Kernel.dbg",
+
+      // DWARF comp_dir is the build directory and file names are relative to
+      // it ("../kernel/boot/main.cpp"), so gdb resolves sources from here.
+      "cwd": "${workspaceFolder}/build",
+
+      "miDebuggerServerAddress": "localhost:1234",
+      "MIMode": "gdb",
+      "miDebuggerPath": "/opt/homebrew/bin/x86_64-elf-gdb",
+      "targetArchitecture": "x64",
+      "stopAtConnect": true,
+      "externalConsole": false,
+
+      "setupCommands": [
+        {
+          "description": "Target is a bare-metal ELF, not a hosted process",
+          "text": "-gdb-set architecture i386:x86-64",
+          "ignoreFailures": false
+        },
+        {
+          // Carried over from the old, now-stale gdb-commands file.
+          "description": "Print integers in hex",
+          "text": "-gdb-set output-radix 16",
+          "ignoreFailures": true
+        },
+        {
+          "description": "Show the next instruction when stepping",
+          "text": "-gdb-set disassemble-next-line on",
+          "ignoreFailures": true
+        },
+        {
+          "description": "Pretty-print structures",
+          "text": "-enable-pretty-printing",
+          "ignoreFailures": true
+        }
+      ]
+    }
+  ]
+}

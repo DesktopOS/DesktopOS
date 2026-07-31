@@ -1,0 +1,13 @@
+option(
+  'qemu_memory',
+  type: 'string',
+  value: '512',
+  description: 'RAM (in MB) given to QEMU by the "run" and "debug" targets',
+)
+
+option(
+  'qemu_extra_args',
+  type: 'array',
+  value: [],
+  description: 'Extra arguments appended to the QEMU command line',
+)
