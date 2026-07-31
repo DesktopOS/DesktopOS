@@ -1,31 +1,31 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* User initialization
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * User initialization
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
 #include <exception>
-using namespace Muon;
+using namespace Desktop;
 
 int main()
 {
-	Object* c = Open("/System/Devices/Console");
+	Object *c = Open("/System/Devices/Console");
 	c->Write(".");
-	CreateDriver("/Boot Disk/Muon/Drivers/Null");
+	CreateDriver("/Boot Disk/Desktop/Drivers/Null");
 	c->Write(".");
-	CreateDriver("/Boot Disk/Muon/Drivers/Keyboard");
+	CreateDriver("/Boot Disk/Desktop/Drivers/Keyboard");
 	c->Write(".\n\n");
 
-	CreateProcess("/Boot Disk/Muon/System/Command Shell", WAIT);
+	CreateProcess("/Boot Disk/Desktop/System/Command Shell", WAIT);
 	if (GetError() != STATUS_OK)
 		c->Write("Could not load shell: 'Command Shell'");
 	else
 	{
-		c->Write("Muon is shutting down...");
+		c->Write("Desktop is shutting down...");
 		Shutdown();
 	}
 }

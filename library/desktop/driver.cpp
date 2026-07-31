@@ -1,30 +1,30 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* Driver object
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Driver object
+ * Desktop Core Library
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 extern unsigned long param[8];
 extern unsigned long retval;
 
 Driver::Driver(unsigned handle)
-: Object(handle)
+	: Object(handle)
 {
 	type = DRIVER;
 }
 
-Driver::Driver(const Driver& rhs)
-: Object(rhs)
+Driver::Driver(const Driver &rhs)
+	: Object(rhs)
 {
 }
 
-Driver Muon::CreateDriver(const std::string& name, int flags)
+Driver Desktop::CreateDriver(const std::string &name, int flags)
 {
 	unsigned handle;
 	param[0] = reinterpret_cast<unsigned>(name.c_str());

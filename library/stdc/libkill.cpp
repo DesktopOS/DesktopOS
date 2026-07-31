@@ -14,8 +14,9 @@ extern "C" int _kill_r(struct _reent *rptr, int pid, int sig)
 {
 	char proc[256];
 	sprintf(proc, "/System/Processes/%u", pid);
-	Muon::Process* p = (Muon::Process*)Muon::Open(proc);
-	if (!p) {
+	Desktop::Process *p = (Desktop::Process *)Desktop::Open(proc);
+	if (!p)
+	{
 		rptr->_errno = EINVAL;
 		return -1;
 	}

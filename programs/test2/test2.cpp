@@ -1,36 +1,34 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* Test program
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Test program
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "test2.h"
-using namespace Muon;
+using namespace Desktop;
 
+Coordinator *coordinate;
 
-Coordinator* coordinate;
-
-void rideTime ()
+void rideTime()
 {
-	int milliseconds = (rand() % 5 +1 ) * 1000;
+	int milliseconds = (rand() % 5 + 1) * 1000;
 	printf("Riding for %d seconds\n", milliseconds / 1000);
-	Sleep( milliseconds);
+	Sleep(milliseconds);
 }
 
-void walkAround ()
+void walkAround()
 {
 	int milliseconds = (rand() % 10 + 1) * 1000;
 	printf("Walking around for %d seconds\n", milliseconds / 1000);
-	Sleep( milliseconds);
+	Sleep(milliseconds);
 }
-
 
 Coordinator::Coordinator(int max)
 {
@@ -42,7 +40,7 @@ Coordinator::Coordinator(int max)
 	empty = CreateSemaphore(0, false, CREATE_ONLY, max);
 	full = CreateSemaphore(0, false, CREATE_ONLY, 0);
 
-	for (int i=1; i<=max; i++)
+	for (int i = 1; i <= max; i++)
 	{
 		returnCar(i);
 	}
@@ -74,8 +72,7 @@ void Coordinator::returnCar(int car)
 	full.Release();
 }
 
-
-Rider::Rider (Coordinator* coord, int threadid)
+Rider::Rider(Coordinator *coord, int threadid)
 {
 	c = coord;
 	id = threadid;
@@ -84,11 +81,11 @@ Rider::Rider (Coordinator* coord, int threadid)
 static void riderStart()
 {
 	static int id = 1;
-	Rider* r = new Rider(coordinate, id++);
+	Rider *r = new Rider(coordinate, id++);
 	r->run();
 }
 
-void Rider::run ()
+void Rider::run()
 {
 	int car;
 
@@ -105,14 +102,14 @@ void Rider::run ()
 	}
 }
 
-
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
-	while (1);
+	while (1)
+		;
 	coordinate = new Coordinator(atoi(argv[1]));
 	int riders = atoi(argv[2]);
 
-	for (int i=0; i<riders; i++)
+	for (int i = 0; i < riders; i++)
 		CreateThread(&riderStart);
 
 	Sleep(atoi(argv[3]) * 1000);

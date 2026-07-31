@@ -1,11 +1,11 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* Keyboard driver
-* Muon Core Component
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Keyboard driver
+ * Desktop Core Component
+ ****************************************/
 
 #include <kernel.h>
 #include <io.h>
@@ -13,60 +13,60 @@
 #include <process.h>
 using namespace Kernel;
 
-#define	RAW3_LEFT_CTRL		0x11
-#define	RAW3_LEFT_SHIFT		0x12
-#define	RAW3_CAPS_LOCK		0x14
-#define	RAW3_LEFT_ALT		0x19
-#define	RAW3_RIGHT_ALT		0x39
-#define	RAW3_RIGHT_CTRL		0x58
-#define	RAW3_RIGHT_SHIFT	0x59
-#define	RAW3_SCROLL_LOCK	0x5F
-#define	RAW3_NUM_LOCK		0x76
-#define	RAW3_DEL		0x64
-#define	KEY_F1		0x80
-#define	KEY_F2		(KEY_F1 + 1)
-#define	KEY_F3		(KEY_F2 + 1)
-#define	KEY_F4		(KEY_F3 + 1)
-#define	KEY_F5		(KEY_F4 + 1)
-#define	KEY_F6		(KEY_F5 + 1)
-#define	KEY_F7		(KEY_F6 + 1)
-#define	KEY_F8		(KEY_F7 + 1)
-#define	KEY_F9		(KEY_F8 + 1)
-#define	KEY_F10		(KEY_F9 + 1)
-#define	KEY_F11		(KEY_F10 + 1)
-#define	KEY_F12		(KEY_F11 + 1)
+#define RAW3_LEFT_CTRL 0x11
+#define RAW3_LEFT_SHIFT 0x12
+#define RAW3_CAPS_LOCK 0x14
+#define RAW3_LEFT_ALT 0x19
+#define RAW3_RIGHT_ALT 0x39
+#define RAW3_RIGHT_CTRL 0x58
+#define RAW3_RIGHT_SHIFT 0x59
+#define RAW3_SCROLL_LOCK 0x5F
+#define RAW3_NUM_LOCK 0x76
+#define RAW3_DEL 0x64
+#define KEY_F1 0x80
+#define KEY_F2 (KEY_F1 + 1)
+#define KEY_F3 (KEY_F2 + 1)
+#define KEY_F4 (KEY_F3 + 1)
+#define KEY_F5 (KEY_F4 + 1)
+#define KEY_F6 (KEY_F5 + 1)
+#define KEY_F7 (KEY_F6 + 1)
+#define KEY_F8 (KEY_F7 + 1)
+#define KEY_F9 (KEY_F8 + 1)
+#define KEY_F10 (KEY_F9 + 1)
+#define KEY_F11 (KEY_F10 + 1)
+#define KEY_F12 (KEY_F11 + 1)
 /* cursor keys */
-#define	KEY_INS		0x90
-#define	KEY_DEL		(KEY_INS + 1)
-#define	KEY_HOME	(KEY_DEL + 1)
-#define	KEY_END		(KEY_HOME + 1)
-#define	KEY_PGUP	(KEY_END + 1)
-#define	KEY_PGDN	(KEY_PGUP + 1)
-#define	KEY_LFT		(KEY_PGDN + 1)
-#define	KEY_UP		(KEY_LFT + 1)
-#define	KEY_DN		(KEY_UP + 1)
-#define	KEY_RT		(KEY_DN + 1)
+#define KEY_INS 0x90
+#define KEY_DEL (KEY_INS + 1)
+#define KEY_HOME (KEY_DEL + 1)
+#define KEY_END (KEY_HOME + 1)
+#define KEY_PGUP (KEY_END + 1)
+#define KEY_PGDN (KEY_PGUP + 1)
+#define KEY_LFT (KEY_PGDN + 1)
+#define KEY_UP (KEY_LFT + 1)
+#define KEY_DN (KEY_UP + 1)
+#define KEY_RT (KEY_DN + 1)
 /* print screen/sys rq and pause/break */
-#define	KEY_PRNT	(KEY_RT + 1)
-#define	KEY_PAUSE	(KEY_PRNT + 1)
+#define KEY_PRNT (KEY_RT + 1)
+#define KEY_PAUSE (KEY_PRNT + 1)
 /* these return a value but they could also act as additional meta keys */
-#define	KEY_LWIN	(KEY_PAUSE + 1)
-#define	KEY_RWIN	(KEY_LWIN + 1)
-#define	KEY_MENU	(KEY_RWIN + 1)
+#define KEY_LWIN (KEY_PAUSE + 1)
+#define KEY_RWIN (KEY_LWIN + 1)
+#define KEY_MENU (KEY_RWIN + 1)
 
 /* "meta bits"
 0x0100 is reserved for non-ASCII keys, so start with 0x200 */
-#define	KBD_META_ALT	0x0200	/* Alt is pressed */
-#define	KBD_META_CTRL	0x0400	/* Ctrl is pressed */
-#define	KBD_META_SHIFT	0x0800	/* Shift is pressed */
-#define	KBD_META_ANY	(KBD_META_ALT | KBD_META_CTRL | KBD_META_SHIFT)
-#define	KBD_META_CAPS	0x1000	/* CapsLock is on */
-#define	KBD_META_NUM	0x2000	/* NumLock is on */
-#define	KBD_META_SCRL	0x4000	/* ScrollLock is on */
+#define KBD_META_ALT 0x0200	  /* Alt is pressed */
+#define KBD_META_CTRL 0x0400  /* Ctrl is pressed */
+#define KBD_META_SHIFT 0x0800 /* Shift is pressed */
+#define KBD_META_ANY (KBD_META_ALT | KBD_META_CTRL | KBD_META_SHIFT)
+#define KBD_META_CAPS 0x1000 /* CapsLock is on */
+#define KBD_META_NUM 0x2000	 /* NumLock is on */
+#define KBD_META_SCRL 0x4000 /* ScrollLock is on */
 
 struct KeyboardInfo
 {
-	Queue* queue;
+	Queue *queue;
 	bool caps;
 	bool escaped;
 	bool num;
@@ -75,10 +75,10 @@ struct KeyboardInfo
 	bool wait, echo;
 };
 
-Device* console;
-Device* dev;
-Driver* drv;
-volatile KeyboardInfo* info;
+Device *console;
+Device *dev;
+Driver *drv;
+volatile KeyboardInfo *info;
 
 Status GetCharacter();
 void KeyboardInterruptHandler();
@@ -86,21 +86,20 @@ void WritePort(unsigned adr, unsigned data);
 int ReadPort();
 int WritePortAndWait(unsigned val);
 int ScancodeToChar(unsigned code);
-Status GetLights(bool* num, bool* caps, bool* scrl);
+Status GetLights(bool *num, bool *caps, bool *scrl);
 Status SetLights(bool num, bool caps, bool scrl);
 Status WaitForEnter(bool wait);
 Status EchoInput(bool echo);
 
-
-DriverExport Status InitializeDriver(Driver* driver)
+DriverExport Status InitializeDriver(Driver *driver)
 {
-	console = (Device*)Open("/System/Devices/Console");
+	console = (Device *)Open("/System/Devices/Console");
 	drv = driver;
 	dev = new Device("/System/Devices/Keyboard", drv);
 	if (!dev)
 		return GetError();
 	dev->extra = new KeyboardInfo;
-	info = (KeyboardInfo*)(dev->extra);
+	info = (KeyboardInfo *)(dev->extra);
 
 	info->queue = new Queue();
 	info->escaped = false;
@@ -111,7 +110,8 @@ DriverExport Status InitializeDriver(Driver* driver)
 	info->wait = true;
 	info->echo = (console ? true : false);
 
-	while (ReadPort() != -1);
+	while (ReadPort() != -1)
+		;
 	if (WritePortAndWait(0xF5) != 0)
 		return DEVICE_ERROR;
 	WritePort(0x64, 0x60);
@@ -145,25 +145,25 @@ Status GetCharacter()
 		AddThreadWaitForObject(dev);
 
 	char key;
-	GenericItem* keyItem;
-	keyItem = (GenericItem*)info->queue->Dequeue();
+	GenericItem *keyItem;
+	keyItem = (GenericItem *)info->queue->Dequeue();
 	key = keyItem->value;
 	delete keyItem;
 	return (Status)key;
 }
 
-DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Read(IoRequest *ioreq, char *buffer, fileoffset length, fileoffset start)
 {
 	IoReadNextDevice(ioreq, buffer, length, start);
 	char key;
-	GenericItem* keyItem;
-	int i=0;
+	GenericItem *keyItem;
+	int i = 0;
 
 	while (true)
 	{
 		if (info->queue->IsEmpty())
 			AddThreadWaitForObject(dev);
-		keyItem = (GenericItem*)info->queue->Dequeue();
+		keyItem = (GenericItem *)info->queue->Dequeue();
 		if (!keyItem)
 			continue;
 		key = keyItem->value;
@@ -184,7 +184,7 @@ DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, 
 			buffer[i] = 0;
 			if (info->echo)
 				console->Write("\n");
-			return i+1;
+			return i + 1;
 		}
 		if (key == 8)
 		{
@@ -209,7 +209,7 @@ void WritePort(unsigned adr, unsigned data)
 		if ((stat & 0x02) == 0)
 			break;
 	}
-	if(timeout == 0)
+	if (timeout == 0)
 		return;
 	IoWritePort(adr, data);
 }
@@ -219,10 +219,10 @@ int ReadPort()
 	unsigned long timeout;
 	unsigned stat, data;
 
-	for(timeout = 500000L; timeout != 0; timeout--)
+	for (timeout = 500000L; timeout != 0; timeout--)
 	{
 		stat = IoReadPort(0x64);
-		if(stat & 0x01)
+		if (stat & 0x01)
 		{
 			data = IoReadPort(0x60);
 			if ((stat & 0xC0) == 0)
@@ -238,7 +238,7 @@ int WritePortAndWait(unsigned val)
 
 	WritePort(0x60, val);
 	got = ReadPort();
-	if(got != 0xFA)
+	if (got != 0xFA)
 		return -1;
 	return 0;
 }
@@ -246,45 +246,43 @@ int WritePortAndWait(unsigned val)
 int ScancodeToChar(unsigned code)
 {
 	static const unsigned char map[] =
-	{
-/* 00 */0,	0x1B,	'1',	'2',	'3',	'4',	'5',	'6',
-/* 08 */'7',	'8',	'9',	'0',	'-',	'=',	'\b',	'\t',
-/* 10 */'q',	'w',	'e',	'r',	't',	'y',	'u',	'i',
-/* 1Dh is left Ctrl */
-/* 18 */'o',	'p',	'[',	']',	'\n',	0,	'a',	's',
-/* 20 */'d',	'f',	'g',	'h',	'j',	'k',	'l',	';',
-/* 2Ah is left Shift */
-/* 28 */'\'',	'`',	0,	'\\',	'z',	'x',	'c',	'v',
-/* 36h is right Shift */
-/* 30 */'b',	'n',	'm',	',',	'.',	'/',	0,	0,
-/* 38h is left Alt, 3Ah is Caps Lock */
-/* 38 */0,	' ',	0,	KEY_F1,	KEY_F2,	KEY_F3,	KEY_F4,	KEY_F5,
-/* 45h is Num Lock, 46h is Scroll Lock */
-/* 40 */KEY_F6,	KEY_F7,	KEY_F8,	KEY_F9,	KEY_F10,0,	0,	KEY_HOME,
-/* 48 */KEY_UP,	KEY_PGUP,'-',	KEY_LFT,'5',	KEY_RT,	'+',	KEY_END,
-/* 50 */KEY_DN,	KEY_PGDN,KEY_INS,KEY_DEL,0,	0,	0,	KEY_F11,
-/* 58 */KEY_F12
-	};
+		{
+			/* 00 */ 0, 0x1B, '1', '2', '3', '4', '5', '6',
+			/* 08 */ '7', '8', '9', '0', '-', '=', '\b', '\t',
+			/* 10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i',
+			/* 1Dh is left Ctrl */
+			/* 18 */ 'o', 'p', '[', ']', '\n', 0, 'a', 's',
+			/* 20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';',
+			/* 2Ah is left Shift */
+			/* 28 */ '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
+			/* 36h is right Shift */
+			/* 30 */ 'b', 'n', 'm', ',', '.', '/', 0, 0,
+			/* 38h is left Alt, 3Ah is Caps Lock */
+			/* 38 */ 0, ' ', 0, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5,
+			/* 45h is Num Lock, 46h is Scroll Lock */
+			/* 40 */ KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, 0, 0, KEY_HOME,
+			/* 48 */ KEY_UP, KEY_PGUP, '-', KEY_LFT, '5', KEY_RT, '+', KEY_END,
+			/* 50 */ KEY_DN, KEY_PGDN, KEY_INS, KEY_DEL, 0, 0, 0, KEY_F11,
+			/* 58 */ KEY_F12};
 	static const unsigned char shift_map[] =
-	{
-/* 00 */0,	0x1B,	'!',	'@',	'#',	'$',	'%',	'^',
-/* 08 */'&',	'*',	'(',	')',	'_',	'+',	'\b',	'\t',
-/* 10 */'Q',	'W',	'E',	'R',	'T',	'Y',	'U',	'I',
-/* 1Dh is left Ctrl */
-/* 18 */'O',	'P',	'{',	'}',	'\n',	0,	'A',	'S',
-/* 20 */'D',	'F',	'G',	'H',	'J',	'K',	'L',	':',
-/* 2Ah is left Shift */
-/* 28 */'"',	'~',	0,	'|',	'Z',	'X',	'C',	'V',
-/* 36h is right Shift */
-/* 30 */'B',	'N',	'M',	'<',	'>',	'?',	0,	0,
-/* 38h is left Alt, 3Ah is Caps Lock */
-/* 38 */0,	' ',	0,	KEY_F1,	KEY_F2,	KEY_F3,	KEY_F4,	KEY_F5,
-/* 45h is Num Lock, 46h is Scroll Lock */
-/* 40 */KEY_F6,	KEY_F7,	KEY_F8,	KEY_F9,	KEY_F10,0,	0,	KEY_HOME,
-/* 48 */KEY_UP,	KEY_PGUP,'-',	KEY_LFT,'5',	KEY_RT,	'+',	KEY_END,
-/* 50 */KEY_DN,	KEY_PGDN,KEY_INS,KEY_DEL,0,	0,	0,	KEY_F11,
-/* 58 */KEY_F12
-	};
+		{
+			/* 00 */ 0, 0x1B, '!', '@', '#', '$', '%', '^',
+			/* 08 */ '&', '*', '(', ')', '_', '+', '\b', '\t',
+			/* 10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I',
+			/* 1Dh is left Ctrl */
+			/* 18 */ 'O', 'P', '{', '}', '\n', 0, 'A', 'S',
+			/* 20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':',
+			/* 2Ah is left Shift */
+			/* 28 */ '"', '~', 0, '|', 'Z', 'X', 'C', 'V',
+			/* 36h is right Shift */
+			/* 30 */ 'B', 'N', 'M', '<', '>', '?', 0, 0,
+			/* 38h is left Alt, 3Ah is Caps Lock */
+			/* 38 */ 0, ' ', 0, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5,
+			/* 45h is Num Lock, 46h is Scroll Lock */
+			/* 40 */ KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, 0, 0, KEY_HOME,
+			/* 48 */ KEY_UP, KEY_PGUP, '-', KEY_LFT, '5', KEY_RT, '+', KEY_END,
+			/* 50 */ KEY_DN, KEY_PGDN, KEY_INS, KEY_DEL, 0, 0, 0, KEY_F11,
+			/* 58 */ KEY_F12};
 
 	if (info->escaped)
 	{
@@ -352,7 +350,7 @@ int ScancodeToChar(unsigned code)
 	return 0;
 }
 
-Status GetLights(bool* num, bool* caps, bool* scrl)
+Status GetLights(bool *num, bool *caps, bool *scrl)
 {
 	*num = info->num;
 	*caps = info->caps;
@@ -381,7 +379,7 @@ Status EchoInput(bool echo)
 	return STATUS_OK;
 }
 
-DriverExport int Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
+DriverExport int Control(IoRequest *ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
 	IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
 	switch (code)
@@ -391,7 +389,7 @@ DriverExport int Control(IoRequest* ioreq, int code, int param1, int param2, int
 	case KEYBOARD_SET_LIGHTS:
 		return SetLights(param1, param2, param3);
 	case KEYBOARD_GET_LIGHTS:
-		return GetLights((bool*)param1, (bool*)param2, (bool*)param3);
+		return GetLights((bool *)param1, (bool *)param2, (bool *)param3);
 	case KEYBOARD_ECHO_INPUT:
 		return EchoInput(param1);
 	case KEYBOARD_WAIT_FOR_ENTER:

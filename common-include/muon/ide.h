@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   IDE controller driver
-*   Muon Core Driver
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   IDE controller driver
+ *   Desktop Core Driver
+ **********************************************************/
 #pragma once
 
 namespace Drivers
@@ -34,7 +34,7 @@ namespace Drivers
 
         struct ReadRequest
         {
-            char* Buffer;
+            char *Buffer;
             size_t BufferSize;
             unsigned NumSectors;
             unsigned StartSector;
@@ -81,10 +81,10 @@ namespace Drivers
         ///
         /// \return nullptr.
         ///
-        void* Control(Kernel::IoRequest& request,
+        void *Control(Kernel::IoRequest &request,
                       unsigned operation,
                       long long value,
-                      void* buffer);
+                      void *buffer);
 
         ///
         /// \brief Initialize driver.
@@ -101,7 +101,7 @@ namespace Drivers
         /// \param src  : Source buffer.
         /// \param size : Number of elements in source buffer.
         ///
-        void AsciiCopy(char* dest, const unsigned short* src, int size);
+        void AsciiCopy(char *dest, const unsigned short *src, int size);
 
         ///
         /// \brief Block if the drive is busy.
@@ -139,7 +139,7 @@ namespace Drivers
         ///
         /// \throw OutOfBoundsException  : The buffer is too small.
         ///
-        void ReadSectors(int drive, ReadRequest* request);
+        void ReadSectors(int drive, ReadRequest *request);
 
         ///
         /// \brief Send command to IDE controller.
@@ -153,7 +153,7 @@ namespace Drivers
         ///
         /// \param ide  : Ide object associated with the interrupt.
         ///
-        static void StaticInterruptHandler(Ide* ide);
+        static void StaticInterruptHandler(Ide *ide);
 
         ///
         /// \brief Write value to IDE register.
@@ -163,7 +163,7 @@ namespace Drivers
         ///
         void WriteRegister(Register reg, unsigned char value);
 
-        unsigned short* m_buffer;
+        unsigned short *m_buffer;
         Kernel::EventRAII m_busy;
         unsigned short m_controlPort;
         Command m_currentOperation;

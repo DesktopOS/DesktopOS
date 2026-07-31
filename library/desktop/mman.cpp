@@ -1,14 +1,14 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Memory management (POSIX)
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Memory management (POSIX)
+ * Desktop Core Library
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 void *mmap(void *addr, size_t len, int prot, int flags, int fildes, off_t off)
 {

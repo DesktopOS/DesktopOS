@@ -1,22 +1,22 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Fixed disk partition manager
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Fixed disk partition manager
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 void Display(int num);
-Device* c;
-char* mbr;
+Device *c;
+char *mbr;
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
-	c = (Device*)Open("/System/Devices/Console");
+	c = (Device *)Open("/System/Devices/Console");
 	if (argc < 2)
 	{
 		c->Write("Usage: fdisk drive\n");
@@ -24,7 +24,7 @@ int main(int argc, char* argv[])
 	}
 	else
 	{
-		Object* drive = Open(argv[1]);
+		Object *drive = Open(argv[1]);
 		if (!drive)
 		{
 			c->Write("Could not find drive\n\n");
@@ -57,7 +57,7 @@ void Display(int num)
 	c->Write(buf);
 	c->Write(":        ");
 
-	char* part = (char*)(mbr + 0x1be + num * 0x10);
+	char *part = (char *)(mbr + 0x1be + num * 0x10);
 	unsigned char type = (unsigned char)*(part + 4);
 	switch (type)
 	{

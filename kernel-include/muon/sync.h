@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Synchronization support
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Synchronization support
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <atomic>
 #include <string>
@@ -12,7 +12,7 @@
 #include <muon/syncbase.h>
 #include <muon/types.h>
 
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     class Semaphore;
     typedef boost::intrusive_ptr<Semaphore> SemaphoreRef;

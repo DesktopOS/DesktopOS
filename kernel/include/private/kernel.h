@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Core kernel support (private)
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Core kernel support (private)
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <cerrno>
 #include <cstdint>
@@ -27,19 +27,18 @@
 #include <muon/types.h>
 #define UNW_LOCAL_ONLY
 #include <libunwind.h>
-extern "C" {
+extern "C"
+{
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
 #include "acpi/acpi.h"
 #pragma clang diagnostic pop
 }
 
-
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     struct TrapFrame;
     typedef void (*InterruptHandler)();
-
 
     enum class ApicDeliveryMode
     {
@@ -51,7 +50,6 @@ namespace Muon::Kernel
         ExtInt = 6,
         StartUp = 6
     };
-
 
     enum class ApicRegister
     {
@@ -65,13 +63,11 @@ namespace Muon::Kernel
         DivideConfiguration = 0x3e0
     };
 
-
     enum class IrqTriggerMode
     {
         Edge = 0,
         Level = 1
     };
-
 
     void UnexpectedTrap();
 
@@ -97,7 +93,7 @@ namespace Muon::Kernel
         uint32_t ist : 3;
         uint32_t reserved : 5;
         uint32_t type : 4;
-        uint32_t reserved2: 1;
+        uint32_t reserved2 : 1;
         uint32_t dpl : 2;
         uint32_t p : 1;
         uint32_t offset2 : 16;
@@ -106,20 +102,17 @@ namespace Muon::Kernel
     } Packed(4);
 #pragma clang diagnostic pop
 
-
     struct Interrupt : public boost::intrusive::slist_base_hook<>
     {
         void *Context;
         IsrFunction Isr;
     };
 
-
     struct IoApic
     {
         volatile uint32_t *Address;
         uint_fast32_t IrqBase;
     };
-
 
     struct Tss
     {
@@ -140,7 +133,6 @@ namespace Muon::Kernel
         uint16_t IoMapAddress;
     } Packed(4);
 
-
     struct CompareTimersMax
     {
         inline constexpr bool operator()(const Timer &lhs, const Timer &rhs) const
@@ -149,7 +141,6 @@ namespace Muon::Kernel
         }
     };
 
-
     struct CompareTimersMin
     {
         inline constexpr bool operator()(const Timer &lhs, const Timer &rhs) const
@@ -157,7 +148,6 @@ namespace Muon::Kernel
             return lhs.GetMinExpiration() < rhs.GetMinExpiration();
         }
     };
-
 
     void Exception00();
     void Exception01();
@@ -223,14 +213,15 @@ namespace Muon::Kernel
     void WriteMsr(uint32_t reg, uint64_t value);
     void X87FpuFloatingPointError();
 
-
     typedef boost::intrusive::multiset<Timer,
                                        boost::intrusive::base_hook<TimerMaxHook>,
-                                       boost::intrusive::compare<CompareTimersMax>> MaxTimerQueue;
+                                       boost::intrusive::compare<CompareTimersMax>>
+        MaxTimerQueue;
 
     typedef boost::intrusive::multiset<Timer,
                                        boost::intrusive::base_hook<TimerMinHook>,
-                                       boost::intrusive::compare<CompareTimersMin>> MinTimerQueue;
+                                       boost::intrusive::compare<CompareTimersMin>>
+        MinTimerQueue;
 
     extern volatile uint32_t *ApicBase;
     extern uint32_t ApicCyclesInOneMillisecond;

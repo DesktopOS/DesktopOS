@@ -1,18 +1,17 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Core kernel support (base layer)
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Core kernel support (base layer)
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <cstdint>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
 #include <muon/types.h>
 
-
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     enum class Irql : uint64_t
     {
@@ -24,7 +23,6 @@ namespace Muon::Kernel
         High = 0xf
     };
 
-
     struct NvContext
     {
         uint64_t Rbx;
@@ -34,7 +32,6 @@ namespace Muon::Kernel
         uint64_t R14;
         uint64_t R15;
     };
-
 
     struct TrapFrame
     {
@@ -76,9 +73,7 @@ namespace Muon::Kernel
         uint64_t Ss;
     } Packed(8);
 
-
     typedef bool (*IsrFunction)(void *context);
-
 
     Export uint64_t GetMonotonicTicks();
     Export void InstallInterruptHandler(int irq, IsrFunction isr, void *context);

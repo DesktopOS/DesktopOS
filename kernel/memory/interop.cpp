@@ -1,23 +1,21 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Memory management interoperability and stubs
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Memory management interoperability and stubs
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #include <private/memory.h>
 
 extern "C" void MallocAbort()
 {
-    Muon::Kernel::Panic("Kernel heap is corrupt");
+    Desktop::Kernel::Panic("Kernel heap is corrupt");
 }
-
 
 extern "C" const char unsigned *__map_file(const char *pathname, size_t *size)
 {
     return nullptr;
 }
-
 
 extern "C" void *__mmap(void *addr, size_t len, int prot, int flags, int fildes, off_t off)
 {
@@ -32,27 +30,26 @@ extern "C" void *__mmap(void *addr, size_t len, int prot, int flags, int fildes,
         return MAP_FAILED;
     }
 
-    Muon::MemoryPermissions permissions = Muon::MemoryPermissions::Read;
+    Desktop::MemoryPermissions permissions = Desktop::MemoryPermissions::Read;
     if (prot & PROT_WRITE)
     {
-        permissions = Muon::MemoryPermissions::ReadWrite;
+        permissions = Desktop::MemoryPermissions::ReadWrite;
     }
 
     try
     {
-        return Muon::Kernel::AllocatePool(len, permissions);
+        return Desktop::Kernel::AllocatePool(len, permissions);
     }
-    catch (Muon::OutOfMemoryException &e)
+    catch (Desktop::OutOfMemoryException &e)
     {
         return MAP_FAILED;
     }
 }
 WeakAlias(__mmap, mmap);
 
-
 extern "C" int __munmap(void *addr, size_t len)
 {
-    Muon::Kernel::FreePool(addr, len);
+    Desktop::Kernel::FreePool(addr, len);
     return 0;
 }
 WeakAlias(__munmap, munmap);

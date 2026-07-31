@@ -1,73 +1,72 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Semaphore class
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Semaphore class
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #include <private/sync.h>
 
-namespace Muon::Kernel {
-
-Semaphore::Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags)
-    : Object(path, flags, initialCount), m_maxCount(maxCount)
+namespace Desktop::Kernel
 {
-    InitializationComplete();
-}
 
-
-SemaphoreRef Semaphore::Create(int initialCount,
-                               int maxCount,
-                               const std::string &path,
-                               CreateFlags flags)
-{
-    if ((initialCount < 0) || (maxCount <= 0) || (initialCount > maxCount) ||
-        IsSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly) ||
-        IsSet(flags, CreateFlags::Directory))
+    Semaphore::Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags)
+        : Object(path, flags, initialCount), m_maxCount(maxCount)
     {
-        throw InvalidParameterException();
+        InitializationComplete();
     }
 
-    InternalFlags internal = InternalFlags::WaitableSync;
-    if (IsSet(flags, CreateFlags::Persistent))
+    SemaphoreRef Semaphore::Create(int initialCount,
+                                   int maxCount,
+                                   const std::string &path,
+                                   CreateFlags flags)
     {
-        internal |= InternalFlags::Persistent;
-    }
-
-    if (path.empty())
-    {
-        if (IsSet(flags, CreateFlags::OpenOnly))
+        if ((initialCount < 0) || (maxCount <= 0) || (initialCount > maxCount) ||
+            IsSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly) ||
+            IsSet(flags, CreateFlags::Directory))
         {
             throw InvalidParameterException();
         }
 
-        return (new Semaphore(initialCount, maxCount, path, internal))->MakeShared<Semaphore>();
-    }
-
-    if (IsSet(flags, CreateFlags::CreateOnly))
-    {
-        return (new Semaphore(initialCount, maxCount, path, internal))->MakeShared<Semaphore>();
-    }
-    else if (IsSet(flags, CreateFlags::OpenOnly))
-    {
-        return Open<Semaphore>(path);
-    }
-    else
-    {
-        try
+        InternalFlags internal = InternalFlags::WaitableSync;
+        if (IsSet(flags, CreateFlags::Persistent))
         {
-            return Open<Semaphore>(path);
+            internal |= InternalFlags::Persistent;
         }
-        catch (NotFoundException)
+
+        if (path.empty())
+        {
+            if (IsSet(flags, CreateFlags::OpenOnly))
+            {
+                throw InvalidParameterException();
+            }
+
+            return (new Semaphore(initialCount, maxCount, path, internal))->MakeShared<Semaphore>();
+        }
+
+        if (IsSet(flags, CreateFlags::CreateOnly))
         {
             return (new Semaphore(initialCount, maxCount, path, internal))->MakeShared<Semaphore>();
         }
+        else if (IsSet(flags, CreateFlags::OpenOnly))
+        {
+            return Open<Semaphore>(path);
+        }
+        else
+        {
+            try
+            {
+                return Open<Semaphore>(path);
+            }
+            catch (NotFoundException)
+            {
+                return (new Semaphore(initialCount, maxCount, path, internal))->MakeShared<Semaphore>();
+            }
+        }
     }
-}
 
-
-int Semaphore::Release(int count)
-{
-    return Signal(count, m_maxCount);
-}
+    int Semaphore::Release(int count)
+    {
+        return Signal(count, m_maxCount);
+    }
 }

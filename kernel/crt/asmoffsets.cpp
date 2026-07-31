@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Offset header generation
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Offset header generation
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #include <internal/boot.h>
 #include <internal/kernel.h>
 #include <muon/kernel.h>
@@ -12,9 +12,9 @@
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
 
 #define DEFINE(sym, val) \
-    asm volatile("\n-> " #sym " %0 " #val : : "i" (val))
+    asm volatile("\n-> " #sym " %0 " #val : : "i"(val))
 
-#define BLANK() asm volatile("\n->" : : )
+#define BLANK() asm volatile("\n->" : :)
 
 #define OFFSET(sym, str, mem) \
     DEFINE(sym, offsetof(str, mem));
@@ -22,12 +22,12 @@
 #define SIZE(sym, str) \
     DEFINE(sym, sizeof(str));
 
-void Muon::Kernel::asmoffsets()
+void Desktop::Kernel::asmoffsets()
 {
     //
     // ApStartupData
     //
-#define ENTRY(entry) OFFSET(Sap ## entry, Muon::Kernel::Boot::ApStartupData, entry)
+#define ENTRY(entry) OFFSET(Sap##entry, Desktop::Kernel::Boot::ApStartupData, entry)
     ENTRY(Gdt);
     ENTRY(Gdtr);
     ENTRY(InitializeProcessor);
@@ -37,7 +37,7 @@ void Muon::Kernel::asmoffsets()
     //
     // NvContext
     //
-#define ENTRY(entry) OFFSET(Nv ## entry, Muon::Kernel::NvContext, entry)
+#define ENTRY(entry) OFFSET(Nv##entry, Desktop::Kernel::NvContext, entry)
     ENTRY(Rbx);
     ENTRY(Rbp);
     ENTRY(R12);
@@ -49,25 +49,25 @@ void Muon::Kernel::asmoffsets()
     //
     // ProcessorControlBlock
     //
-#define ENTRY(entry) OFFSET(Pcb ## entry, Muon::Kernel::ProcessorControlBlock, entry)
+#define ENTRY(entry) OFFSET(Pcb##entry, Desktop::Kernel::ProcessorControlBlock, entry)
     ENTRY(CurrentThread);
 #undef ENTRY
 
     //
     // Thread
     //
-    OFFSET(ThContext, Muon::Kernel::Thread, m_context);
-    OFFSET(ThFunction, Muon::Kernel::Thread, m_function);
-    OFFSET(ThKernelStackPointer, Muon::Kernel::Thread, m_kernelStackPointer);
-    OFFSET(ThNvContext, Muon::Kernel::Thread, m_nvContext);
-    OFFSET(ThReturnCode, Muon::Kernel::Thread, m_returnCode);
-    OFFSET(ThState, Muon::Kernel::Thread, m_state);
+    OFFSET(ThContext, Desktop::Kernel::Thread, m_context);
+    OFFSET(ThFunction, Desktop::Kernel::Thread, m_function);
+    OFFSET(ThKernelStackPointer, Desktop::Kernel::Thread, m_kernelStackPointer);
+    OFFSET(ThNvContext, Desktop::Kernel::Thread, m_nvContext);
+    OFFSET(ThReturnCode, Desktop::Kernel::Thread, m_returnCode);
+    OFFSET(ThState, Desktop::Kernel::Thread, m_state);
 
     //
     // TrapFrame
     //
-    SIZE(SizeofTr, Muon::Kernel::TrapFrame);
-#define ENTRY(entry) OFFSET(Tr ## entry, Muon::Kernel::TrapFrame, entry)
+    SIZE(SizeofTr, Desktop::Kernel::TrapFrame);
+#define ENTRY(entry) OFFSET(Tr##entry, Desktop::Kernel::TrapFrame, entry)
     ENTRY(Rax);
     ENTRY(Rcx);
     ENTRY(Rdx);

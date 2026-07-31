@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Boot and early initialization (internal)
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Boot and early initialization (internal)
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <cassert>
 #include <internal/kernel.h>
@@ -15,7 +15,7 @@
 extern void *__executable_start Weak;
 extern void *__kernel_mapping_start Weak;
 
-namespace Muon::Kernel::Boot
+namespace Desktop::Kernel::Boot
 {
     struct GdtRegister
     {
@@ -54,7 +54,8 @@ namespace Muon::Kernel::Boot
     void MarkPageRangeInUse(physaddr_t address, size_t size);
     void *PhysicalAddressToVirtual(physaddr_t address);
 
-    template <class T> physaddr_t VirtualAddressToPhysical(T address)
+    template <class T>
+    physaddr_t VirtualAddressToPhysical(T address)
     {
         auto addr = reinterpret_cast<uintptr_t>(address);
         auto start = reinterpret_cast<uintptr_t>(&__kernel_mapping_start);

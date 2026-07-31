@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Disk partition driver
-*   Muon Core Driver
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Disk partition driver
+ *   Desktop Core Driver
+ **********************************************************/
 #pragma once
 
 namespace Drivers
@@ -23,20 +23,20 @@ namespace Drivers
 
         static void Notify(Kernel::DeviceRAII disk);
 
-        long long Read(Kernel::IoRequest& request,
-                       char* buffer,
+        long long Read(Kernel::IoRequest &request,
+                       char *buffer,
                        long long length,
                        long long start);
 
-        long long Write(Kernel::IoRequest& request,
-                        const char* buffer,
+        long long Write(Kernel::IoRequest &request,
+                        const char *buffer,
                         long long length,
                         long long start);
 
         static Kernel::DriverRAII m_driver;
 
     private:
-        static char* m_bootSector;
+        static char *m_bootSector;
         static int m_bootSectorOffset;
         Kernel::DeviceRAII m_disk;
         long long m_size;

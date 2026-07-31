@@ -1,97 +1,94 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Physical memory routines
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Physical memory routines
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #include <private/memory.h>
 
-namespace Muon::Kernel {
-
-PageList freePageList;
-PageList zeroPageList;
-static Spinlock pageListLock;
-PageDatabaseEntry *pageDatabase;
-PageDatabaseEntry *pageDatabaseEnd;
-
-static void ZeroPage(physaddr_t physical);
-
-
-physaddr_t AllocatePage(bool zeroed)
+namespace Desktop::Kernel
 {
-    Lock::Region lock(pageListLock);
 
-    if (zeroed)
+    PageList freePageList;
+    PageList zeroPageList;
+    static Spinlock pageListLock;
+    PageDatabaseEntry *pageDatabase;
+    PageDatabaseEntry *pageDatabaseEnd;
+
+    static void ZeroPage(physaddr_t physical);
+
+    physaddr_t AllocatePage(bool zeroed)
     {
-        if (zeroPageList.empty())
+        Lock::Region lock(pageListLock);
+
+        if (zeroed)
         {
-            if (freePageList.empty())
+            if (zeroPageList.empty())
+            {
+                if (freePageList.empty())
+                {
+                    throw OutOfMemoryException();
+                }
+
+                auto &entry = freePageList.front();
+                freePageList.pop_front();
+                ZeroPage(entry.PhysicalAddress());
+                return entry.PhysicalAddress();
+            }
+
+            auto &entry = zeroPageList.front();
+            zeroPageList.pop_front();
+            return entry.PhysicalAddress();
+        }
+
+        if (freePageList.empty())
+        {
+            if (zeroPageList.empty())
             {
                 throw OutOfMemoryException();
             }
 
-            auto &entry = freePageList.front();
-            freePageList.pop_front();
-            ZeroPage(entry.PhysicalAddress());
+            auto &entry = zeroPageList.front();
+            zeroPageList.pop_front();
             return entry.PhysicalAddress();
         }
 
-        auto &entry = zeroPageList.front();
-        zeroPageList.pop_front();
+        auto &entry = freePageList.front();
+        freePageList.pop_front();
         return entry.PhysicalAddress();
     }
 
-    if (freePageList.empty())
+    void FreePage(physaddr_t address)
     {
-        if (zeroPageList.empty())
+        auto entry = GetPageEntry(address);
+        if (!entry)
         {
-            throw OutOfMemoryException();
+            throw AccessViolationException();
         }
 
-        auto &entry = zeroPageList.front();
-        zeroPageList.pop_front();
-        return entry.PhysicalAddress();
+        entry->Type(PageDatabaseEntry::Type::Free);
+
+        Lock::Region lock(pageListLock);
+        freePageList.push_front(*entry);
     }
 
-    auto &entry = freePageList.front();
-    freePageList.pop_front();
-    return entry.PhysicalAddress();
-}
-
-
-void FreePage(physaddr_t address)
-{
-    auto entry = GetPageEntry(address);
-    if (!entry)
+    PageDatabaseEntry *GetPageEntry(physaddr_t address)
     {
-        throw AccessViolationException();
+        auto entry = &pageDatabase[address / PageSize];
+        if (entry < pageDatabaseEnd)
+        {
+            return entry;
+        }
+        else
+        {
+            return nullptr;
+        }
     }
 
-    entry->Type(PageDatabaseEntry::Type::Free);
-
-    Lock::Region lock(pageListLock);
-    freePageList.push_front(*entry);
-}
-
-
-PageDatabaseEntry *GetPageEntry(physaddr_t address)
-{
-    auto entry = &pageDatabase[address / PageSize];
-    if (entry < pageDatabaseEnd)
+    void ZeroPage(physaddr_t physical)
     {
-        return entry;
+        HyperspaceMapping mapping(physical, MemoryPermissions::ReadWrite);
+        memset(mapping.Address(), 0, PageSize);
     }
-    else
-    {
-        return nullptr;
-    }
-}
-
-
-void ZeroPage(physaddr_t physical)
-{
-    HyperspaceMapping mapping(physical, MemoryPermissions::ReadWrite);
-    memset(mapping.Address(), 0, PageSize);
-}
 }

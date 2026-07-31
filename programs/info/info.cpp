@@ -1,22 +1,22 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* View object information
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * View object information
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
-	Object* c = Open("/System/Devices/Console");
+	Object *c = Open("/System/Devices/Console");
 	char buf[256];
-	char* buf2 = new char[1024];
+	char *buf2 = new char[1024];
 	char buf3[256];
-	char* oldBuf2 = buf2;
+	char *oldBuf2 = buf2;
 
 	if (argc < 2)
 	{
@@ -25,9 +25,9 @@ int main(int argc, char* argv[])
 	}
 	else
 	{
-		for (int i=1; i<argc; i++)
+		for (int i = 1; i < argc; i++)
 		{
-			Object* obj = Open(argv[i]);
+			Object *obj = Open(argv[i]);
 			if (!obj)
 				c->Write("File not found\n\n");
 			else
@@ -49,10 +49,10 @@ int main(int argc, char* argv[])
 				case PROCESS:
 					PadString("Image name:  ", buf3, 20);
 					c->Write(buf3);
-					((Process*)obj)->GetProcessName(buf);
+					((Process *)obj)->GetProcessName(buf);
 					c->Write(buf);
 					c->Write("\nPriority:           ");
-					switch (((Process*)obj)->GetPriority())
+					switch (((Process *)obj)->GetPriority())
 					{
 					case 0:
 					case 1:
@@ -83,17 +83,17 @@ int main(int argc, char* argv[])
 						c->Write("High");
 					}
 					c->Write("\nProcessing time:    ");
-					ToString(((Process*)obj)->GetProcessingTime(), buf);
+					ToString(((Process *)obj)->GetProcessingTime(), buf);
 					c->Write(buf);
 					c->Write(" milliseconds");
 					c->Write("\nMemory Usage:       ");
-					ToString((((Process*)obj)->GetMemoryUsage())/1024, buf);
+					ToString((((Process *)obj)->GetMemoryUsage()) / 1024, buf);
 					c->Write(buf);
 					c->Write(" kb\n");
 					break;
 				case THREAD:
 					c->Write("Priority:           ");
-					switch(((Thread*)obj)->GetPriority())
+					switch (((Thread *)obj)->GetPriority())
 					{
 					case -31:
 						c->Write("Idle");
@@ -119,13 +119,13 @@ int main(int argc, char* argv[])
 						break;
 					}
 					c->Write("\nProcessing time:   ");
-					ToString(((Thread*)obj)->GetProcessingTime(), buf);
+					ToString(((Thread *)obj)->GetProcessingTime(), buf);
 					c->Write(buf);
 					c->Write(" milliseconds\n");
 					break;
 				case TIMER:
 					c->Write("Time remaining:   ");
-					ToString(((Timer*)obj)->GetTimeRemaining(), buf);
+					ToString(((Timer *)obj)->GetTimeRemaining(), buf);
 					c->Write(buf);
 					c->Write(" milliseconds\n");
 					break;
@@ -147,7 +147,7 @@ int main(int argc, char* argv[])
 				type = obj->GetNextAttribute(buf, buf2, 1024);
 				while (type != ATTR_NOT_FOUND)
 				{
-					//if (buf[0] != '$')
+					// if (buf[0] != '$')
 					{
 						ConcatenateString(buf, ": ", 256);
 						PadString(buf, buf3, 20);

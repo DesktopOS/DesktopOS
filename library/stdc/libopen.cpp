@@ -11,11 +11,14 @@
 
 extern "C" int _open_r(struct _reent *rptr, char *file, int flags, int mode)
 {
-	Muon::Object *handle = Muon::Open(file);
-	if (handle == 0) {
+	Desktop::Object *handle = Desktop::Open(file);
+	if (handle == 0)
+	{
 		rptr->_errno = ENOENT;
 		return -1;
-	} else {
+	}
+	else
+	{
 		return (int)handle->GetID();
 	}
 }

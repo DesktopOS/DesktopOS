@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Runtime library (private)
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Runtime library (private)
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 
 #include <algorithm>

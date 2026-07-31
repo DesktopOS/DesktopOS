@@ -11,13 +11,15 @@
 
 extern "C" int _close_r(struct _reent *rptr, int fildes)
 {
-	Muon::Object obj(fildes);
-	Muon::Status ret = obj.Close();
-	if (ret == Muon::STATUS_INVALID_HANDLE) {
+	Desktop::Object obj(fildes);
+	Desktop::Status ret = obj.Close();
+	if (ret == Desktop::STATUS_INVALID_HANDLE)
+	{
 		rptr->_errno = EBADF;
 		return -1;
 	}
-	else {
+	else
+	{
 		return 0;
 	}
 }

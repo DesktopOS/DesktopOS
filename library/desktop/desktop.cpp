@@ -1,46 +1,45 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* System call
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * System call
+ * Desktop Core Library
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 unsigned long param[8];
 unsigned long retval;
 
-
-Status Muon::Delete(char* filename)
+Status Desktop::Delete(char *filename)
 {
 	param[0] = (unsigned)filename;
 	SYSCALL(OB_DELETE);
 	return (Status)retval;
 }
 
-void Muon::Debug(const char* message, unsigned num)
+void Desktop::Debug(const char *message, unsigned num)
 {
 	param[0] = (unsigned)message;
 	param[1] = num;
 	SYSCALL(DEBUG);
 }
 
-Status Muon::GetError()
+Status Desktop::GetError()
 {
 	SYSCALL(PS_GET_ERROR);
 	return (Status)retval;
 }
 
-unsigned Muon::GetUptime()
+unsigned Desktop::GetUptime()
 {
 	SYSCALL(KE_GET_UPTIME);
 	return retval;
 }
 
-Status Muon::Mount(Object* image, const char* directory, const char* filesystem)
+Status Desktop::Mount(Object *image, const char *directory, const char *filesystem)
 {
 	param[0] = (unsigned)(image ? image->handle : 0);
 	param[1] = (unsigned)directory;
@@ -49,7 +48,7 @@ Status Muon::Mount(Object* image, const char* directory, const char* filesystem)
 	return (Status)retval;
 }
 
-Object* Muon::Open(const char* path, int mode, int flags)
+Object *Desktop::Open(const char *path, int mode, int flags)
 {
 	int handle, type;
 	param[0] = (unsigned)path;
@@ -59,7 +58,8 @@ Object* Muon::Open(const char* path, int mode, int flags)
 	SYSCALL(OB_OPEN);
 	handle = retval;
 
-	if (FAILURE(handle)) {
+	if (FAILURE(handle))
+	{
 		SetError((Status)handle);
 		return 0;
 	}
@@ -85,9 +85,9 @@ Object* Muon::Open(const char* path, int mode, int flags)
 	}
 }
 
-void* Muon::AllocateVirtualMemory(unsigned size, Flags flags, void* preferredBase, void* physicalBacking, Process* process)
+void *Desktop::AllocateVirtualMemory(unsigned size, Flags flags, void *preferredBase, void *physicalBacking, Process *process)
 {
-	void* address;
+	void *address;
 	param[0] = size;
 	param[1] = flags;
 	param[2] = (unsigned)preferredBase;
@@ -98,7 +98,7 @@ void* Muon::AllocateVirtualMemory(unsigned size, Flags flags, void* preferredBas
 	return address;
 }
 
-int Muon::FreeVirtualMemory(void* address, unsigned size, Process* process)
+int Desktop::FreeVirtualMemory(void *address, unsigned size, Process *process)
 {
 	param[0] = (unsigned)address;
 	param[1] = size;
@@ -107,7 +107,7 @@ int Muon::FreeVirtualMemory(void* address, unsigned size, Process* process)
 	return retval;
 }
 
-Status Muon::LoadLibrary(char* name)
+Status Desktop::LoadLibrary(char *name)
 {
 	param[0] = (unsigned)name;
 	param[1] = LIBRARY;
@@ -115,79 +115,79 @@ Status Muon::LoadLibrary(char* name)
 	return (Status)retval;
 }
 
-void Muon::Sleep(unsigned time)
+void Desktop::Sleep(unsigned time)
 {
 	param[0] = time;
 	SYSCALL(PS_SLEEP);
 }
 
-void Muon::GetCurrentDirectory(char* path)
+void Desktop::GetCurrentDirectory(char *path)
 {
 	param[0] = (unsigned)path;
 	SYSCALL(OB_GET_CURRENT_DIRECTORY);
 }
 
-void Muon::GetCurrentTime(Time* time)
+void Desktop::GetCurrentTime(Time *time)
 {
 	throw Exception();
 	param[0] = (unsigned)time;
 	SYSCALL(KE_GET_CURRENT_TIME);
 }
 
-void Muon::GetFullPath(char* fullPath, const char* relativePath)
+void Desktop::GetFullPath(char *fullPath, const char *relativePath)
 {
 	param[0] = (unsigned)fullPath;
 	param[1] = (unsigned)relativePath;
 	SYSCALL(OB_GET_FULL_PATH);
 }
 
-void Muon::GetSystemInformation(SystemInfo* info)
+void Desktop::GetSystemInformation(SystemInfo *info)
 {
 	param[0] = (unsigned)info;
 	SYSCALL(KE_GET_SYSTEM_INFORMATION);
 }
 
-unsigned Muon::GetVersion(Version* version)
+unsigned Desktop::GetVersion(Version *version)
 {
 	param[0] = (unsigned)version;
 	SYSCALL(KE_GET_VERSION);
 	return retval;
 }
 
-Status Muon::ChangeDirectory(char* path)
+Status Desktop::ChangeDirectory(char *path)
 {
 	param[0] = (unsigned)path;
 	SYSCALL(OB_CHANGE_DIRECTORY);
 	return (Status)retval;
 }
 
-void* Muon::ResolveSymbol(char* name)
+void *Desktop::ResolveSymbol(char *name)
 {
 	param[0] = (unsigned)name;
 	SYSCALL(PS_RESOLVE_SYMBOL_BY_NAME);
-	return (void*)retval;
+	return (void *)retval;
 }
 
-Status Muon::SetError(Status error)
+Status Desktop::SetError(Status error)
 {
 	param[0] = error;
 	SYSCALL(PS_SET_ERROR);
 	return (Status)retval;
 }
 
-Status Muon::Shutdown()
+Status Desktop::Shutdown()
 {
 	SYSCALL(KE_SHUTDOWN);
 	return (Status)retval;
 }
 
-void Muon::ThreadStartup(void (*main)())
+void Desktop::ThreadStartup(void (*main)())
 {
 	main();
 	GetCurrentThread()->Terminate();
 }
 
-char* Muon::ToUppercase(char* dest, const char* src)
+char *Desktop::ToUppercase(char *dest, const char *src)
 {
 	int i = 0;
 	while (src[i])
@@ -202,9 +202,9 @@ char* Muon::ToUppercase(char* dest, const char* src)
 	return dest;
 }
 
-int Muon::WaitForMultipleObjects(int num, Object* objs[], bool waitAll, int timeout)
+int Desktop::WaitForMultipleObjects(int num, Object *objs[], bool waitAll, int timeout)
 {
-	unsigned* objectHandles = new unsigned[num];
+	unsigned *objectHandles = new unsigned[num];
 	for (int i = 0; i < num; i++)
 		objectHandles[i] = objs[i]->handle;
 	param[0] = num;
@@ -212,11 +212,11 @@ int Muon::WaitForMultipleObjects(int num, Object* objs[], bool waitAll, int time
 	param[2] = waitAll;
 	param[3] = timeout;
 	SYSCALL(OB_WAIT_FOR_MULTIPLE_OBJECTS);
-	delete [] objectHandles;
+	delete[] objectHandles;
 	return retval;
 }
 
-void Muon::Yield()
+void Desktop::Yield()
 {
 	SYSCALL(PS_YIELD);
 }

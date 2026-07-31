@@ -11,16 +11,19 @@
 
 extern "C" int _unlink_r(struct _reent *rptr, char *name)
 {
-	Muon::Status ret = Muon::Delete(name);
-	if (ret == Muon::STATUS_NOT_FOUND) {
+	Desktop::Status ret = Desktop::Delete(name);
+	if (ret == Desktop::STATUS_NOT_FOUND)
+	{
 		rptr->_errno = ENOENT;
 		return -1;
 	}
-	else if (ret == Muon::DIRECTORY_NOT_EMPTY) {
+	else if (ret == Desktop::DIRECTORY_NOT_EMPTY)
+	{
 		rptr->_errno = EBUSY;
 		return -1;
 	}
-	else {
+	else
+	{
 		return 0;
 	}
 }

@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   IDE controller driver
-*   Muon Core Driver
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   IDE controller driver
+ *   Desktop Core Driver
+ **********************************************************/
 #include <driver.h>
 #include <exceptions.h>
 #include <io.h>
@@ -24,7 +24,6 @@ DriverDefaultInitialize;
 
 int Ide::m_hardDriveNum = 1;
 int Ide::m_removableDriveNum = 1;
-
 
 ///
 /// \brief Construct an IDE controller.
@@ -64,7 +63,7 @@ Ide::Ide(DeviceRAII device)
     }
 }
 
-void Ide::AsciiCopy(char* dest, const unsigned short* src, int size)
+void Ide::AsciiCopy(char *dest, const unsigned short *src, int size)
 {
     int n = 0;
     for (int i = 0; i < size; i++)
@@ -92,12 +91,12 @@ void Ide::CheckBusy()
     }
 }
 
-void* Ide::Control(IoRequest& request, unsigned operation, long long value, void* buffer)
+void *Ide::Control(IoRequest &request, unsigned operation, long long value, void *buffer)
 {
     switch (operation)
     {
     case static_cast<unsigned>(Command::ReadSectors):
-        ReadSectors(static_cast<int>(value), reinterpret_cast<ReadRequest*>(buffer));
+        ReadSectors(static_cast<int>(value), reinterpret_cast<ReadRequest *>(buffer));
         break;
     default:
         throw NotImplementedException();
@@ -125,7 +124,7 @@ void Ide::IdentifyDevice(int drive)
 
         // Determine drive name based on characteristics.
         std::string path("/System/Devices/");
-        int* num;
+        int *num;
         if (buffer[0] & 0x80)
         {
             path += "Removable Drive";
@@ -149,7 +148,7 @@ void Ide::IdentifyDevice(int drive)
         auto diskDevice = Device::Create(path,
                                          info,
                                          CreateObjectFlags::Directory |
-                                         Device::Flags::DelayInitialization);
+                                             Device::Flags::DelayInitialization);
 
         // Pass our path to the disk driver and allow it to initialize the device.
         diskDevice->SetAttribute("Controller", m_device->GetPath());
@@ -178,13 +177,13 @@ void Ide::InterruptHandler()
 
     case Command::IdentifyDevice:
     case Command::ReadSectors:
+    {
+        DbgPrintf("this=%x", this);
+        for (size_t i = 0; i < 256; i++)
         {
-            DbgPrintf("this=%x", this);
-            for (size_t i = 0; i < 256; i++)
-            {
-                m_buffer[i] = ReadRegister(Register::Data);
-            }
+            m_buffer[i] = ReadRegister(Register::Data);
         }
+    }
     }
 
     m_currentOperation = Command::None;
@@ -206,7 +205,7 @@ unsigned short Ide::ReadRegister(Register reg)
     }
 }
 
-void Ide::ReadSectors(int drive, ReadRequest* request)
+void Ide::ReadSectors(int drive, ReadRequest *request)
 {
     DbgPrintf("IdeRead head, numSectors=%u, start=%u", request->NumSectors, request->StartSector);
     if ((request->NumSectors * 512) > request->BufferSize)
@@ -217,12 +216,12 @@ void Ide::ReadSectors(int drive, ReadRequest* request)
     Lock lock(m_lock);
 
     auto deviceHead = DeviceHead::LBA |
-                  (drive ? DeviceHead::DEV : 0) |
-                  (request->StartSector >> 24 & 0xf);
+                      (drive ? DeviceHead::DEV : 0) |
+                      (request->StartSector >> 24 & 0xf);
     WriteRegister(Register::DeviceHead, deviceHead);
     CheckBusy();
 
-    m_buffer = reinterpret_cast<unsigned short*>(request->Buffer);
+    m_buffer = reinterpret_cast<unsigned short *>(request->Buffer);
     m_currentOperation = Command::ReadSectors;
     m_numSectors = request->NumSectors;
     m_busy->SetStatus(false);
@@ -242,7 +241,7 @@ void Ide::SendCommand(Command command)
     WriteRegister(Register::Command, static_cast<unsigned char>(command));
 }
 
-void Ide::StaticInterruptHandler(Ide* ide)
+void Ide::StaticInterruptHandler(Ide *ide)
 {
     ide->InterruptHandler();
 }

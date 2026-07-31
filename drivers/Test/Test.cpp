@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Kernel-mode test suite
-*   Muon Core Driver
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Kernel-mode test suite
+ *   Desktop Core Driver
+ **********************************************************/
 #include <driver.h>
 #include <process.h>
 #include <sync.h>
@@ -18,7 +18,6 @@ MutexRAII Test::m_mutex;
 #define DriverDefaultClass Test
 DriverDefaultInitialize;
 //-------------------------------//
-
 
 void Test::InitializeDriver(DriverRAII driver)
 {
@@ -47,7 +46,7 @@ void Test::AttributeTest()
 
     try
     {
-        object->GetAttribute<void*>("Not present");
+        object->GetAttribute<void *>("Not present");
         DbgPrintf("FAILED: Invalid type attribute should throw");
     }
     catch (IncorrectTypeException)
@@ -70,9 +69,9 @@ void Test::EventTest()
     event->Wait();
 }
 
-void Test::EventThread(void* context)
+void Test::EventThread(void *context)
 {
-    auto event = reinterpret_cast<Event*>(context);
+    auto event = reinterpret_cast<Event *>(context);
     Scheduler::Yield();
     event->SetStatus(true);
 }
@@ -114,7 +113,7 @@ void Test::MutexTest()
     thread->Wait();
 }
 
-void Test::MutexThread(void* context)
+void Test::MutexThread(void *context)
 {
     for (int i = 0; i < 20000; i++)
     {

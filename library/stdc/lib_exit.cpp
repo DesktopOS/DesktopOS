@@ -7,9 +7,10 @@
 #include "desktop.h"
 
 extern "C" _VOID
-_DEFUN (_exit, (rc),
-	int rc)
+_DEFUN(_exit, (rc),
+	   int rc)
 {
-	Muon::GetCurrentProcess()->Terminate();
-	while (1);
+	Desktop::GetCurrentProcess()->Terminate();
+	while (1)
+		;
 }

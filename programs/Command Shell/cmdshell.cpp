@@ -1,26 +1,26 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Command-line Shell
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Command-line Shell
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
 #include <string.h>
-using namespace Muon;
+using namespace Desktop;
 
 int main()
 {
-	Device* c = (Device*)Open("/System/Devices/Console");
-	Object* k = Open("/System/Devices/Keyboard");
+	Device *c = (Device *)Open("/System/Devices/Console");
+	Object *k = Open("/System/Devices/Keyboard");
 
-	char* buf = new char[256];
-	char* buf2 = new char[1024];
+	char *buf = new char[256];
+	char *buf2 = new char[1024];
 	bool quote, escape;
 	int i, x, y, wait = WAIT;
-	char** args = new char*[256];
+	char **args = new char *[256];
 
 	while (true)
 	{
@@ -30,7 +30,7 @@ int main()
 		k->Read(buf, 256);
 		if (buf[0] == 'c' && buf[1] == 'd' && buf[2] == ' ')
 		{
-			Status err = ChangeDirectory(buf+3);
+			Status err = ChangeDirectory(buf + 3);
 			if (err == STATUS_NOT_FOUND)
 				c->Write("The specified directory could not be found.\n\n");
 			if (err == NOT_A_DIRECTORY)
@@ -49,11 +49,11 @@ int main()
 			quote = false;
 			escape = false;
 			wait = WAIT;
-			CopyString(buf2, "/Boot Disk/Muon/Utilities/", 1024);
+			CopyString(buf2, "/Boot Disk/Desktop/Utilities/", 1024);
 			i = 0, x = 0, y = 0;
-			if (buf[StringLength(buf)-1] == '&')
+			if (buf[StringLength(buf) - 1] == '&')
 				wait = 0;
-			char* arg1 = new char[256];
+			char *arg1 = new char[256];
 			while (buf[i])
 			{
 				if (escape)
@@ -108,13 +108,13 @@ int main()
 			}
 			else
 			{
-				for (int y=0; y<x; y++)
+				for (int y = 0; y < x; y++)
 				{
-					args[y] = args[y+1];
+					args[y] = args[y + 1];
 				}
 				CreateProcess(buf2, wait, args);
 			}
-			
+
 			if (GetError() != STATUS_OK)
 				c->Write("The specified program could not be found.\n\n");
 			delete[] arg1;

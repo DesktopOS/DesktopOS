@@ -1,27 +1,27 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* Commandline Shell
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Commandline Shell
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 void FastLights();
 void Lights();
 void SlowLights();
 void WigWag();
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
 	Thread l, nl, sl;
 	if (argc == 3)
 	{
 
-		Device* c = (Device*)Open("/System/Devices/Console");
+		Device *c = (Device *)Open("/System/Devices/Console");
 		c->Control(CONSOLE_CLEAR_SCREEN);
 		c->Control(CONSOLE_SET_BACKGROUND_COLOR, Grey);
 		c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"                    ", 30, 18);
@@ -37,7 +37,7 @@ int main(int argc, char* argv[])
 	{
 		GetCurrentProcess()->Terminate();
 	}
-	Device* k = (Device*)Open("/System/Devices/Keyboard");
+	Device *k = (Device *)Open("/System/Devices/Keyboard");
 	k->Control(KEYBOARD_GET_CHARACTER);
 	if (argc == 1)
 	{
@@ -51,13 +51,13 @@ int main(int argc, char* argv[])
 
 void FastLights()
 {
-	Device* c = (Device*)Open("/System/Devices/Console");
-	Device* k = (Device*)Open("/System/Devices/Keyboard");
-	Device* port = (Device*)Open("/System/Devices/Parallel Port");
+	Device *c = (Device *)Open("/System/Devices/Console");
+	Device *k = (Device *)Open("/System/Devices/Keyboard");
+	Device *port = (Device *)Open("/System/Devices/Parallel Port");
 	if (!port)
 	{
-		CreateDriver("/Boot Disk/Muon/Drivers/ParallelPort");
-		port = (Device*)Open("/System/Devices/Parallel Port");
+		CreateDriver("/Boot Disk/Desktop/Drivers/ParallelPort");
+		port = (Device *)Open("/System/Devices/Parallel Port");
 	}
 	bool left = true, alt = false;
 	int count = 0, total = 0;
@@ -80,7 +80,7 @@ void FastLights()
 
 		if (total == 8)
 		{
-			for (int i=0; i<4; i++)
+			for (int i = 0; i < 4; i++)
 			{
 				c->Control(CONSOLE_SET_BACKGROUND_COLOR, Blue);
 				c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"   ", 34, 12);
@@ -169,13 +169,13 @@ void FastLights()
 
 void Lights()
 {
-	Device* c = (Device*)Open("/System/Devices/Console");
-	Device* k = (Device*)Open("/System/Devices/Keyboard");
-	Device* port = (Device*)Open("/System/Devices/Parallel Port");
+	Device *c = (Device *)Open("/System/Devices/Console");
+	Device *k = (Device *)Open("/System/Devices/Keyboard");
+	Device *port = (Device *)Open("/System/Devices/Parallel Port");
 	if (!port)
 	{
-		CreateDriver("/Boot Disk/Muon/Drivers/ParallelPort");
-		port = (Device*)Open("/System/Devices/Parallel Port");
+		CreateDriver("/Boot Disk/Desktop/Drivers/ParallelPort");
+		port = (Device *)Open("/System/Devices/Parallel Port");
 	}
 	bool left = true, alt = false;
 	int count = 0, total = 0;
@@ -197,7 +197,7 @@ void Lights()
 
 		if (total == 8)
 		{
-			for (int i=0; i<4; i++)
+			for (int i = 0; i < 4; i++)
 			{
 				c->Control(CONSOLE_SET_BACKGROUND_COLOR, Blue);
 				c->Control(CONSOLE_WRITE_AT_POSITION, (unsigned)"   ", 29, 15);
@@ -270,7 +270,7 @@ void Lights()
 
 void SlowLights()
 {
-	Device* c = (Device*)Open("/System/Devices/Console");
+	Device *c = (Device *)Open("/System/Devices/Console");
 	bool left = true, alt = false;
 	int count = 0;
 	while (1)
@@ -322,7 +322,7 @@ void SlowLights()
 
 void WigWag()
 {
-	Device* c = (Device*)Open("/System/Devices/Console");
+	Device *c = (Device *)Open("/System/Devices/Console");
 	bool left = true;
 	while (1)
 	{

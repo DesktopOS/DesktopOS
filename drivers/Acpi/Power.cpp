@@ -1,43 +1,42 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Acpi driver
-*   Muon Core Driver
-**********************************************************/
-#include "AcpiMuon.h"
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Acpi driver
+ *   Desktop Core Driver
+ **********************************************************/
+#include "AcpiDesktop.h"
 
-namespace Muon::Drivers {
-
-
-Power::Power()
-    : Object("/System/Devices/Acpi/Power", InternalFlags::Persistent)
+namespace Desktop::Drivers
 {
-    InitializationComplete();
-}
 
-
-void Power::SetAttribute(const std::string &name,
-                         const void *buffer,
-                         size_t length,
-                         AttributeFlags flags)
-{
-    auto attr = ParseAttributeName(name);
-    if (attr.first != AttributeNamespace::Device)
+    Power::Power()
+        : Object("/System/Devices/Acpi/Power", InternalFlags::Persistent)
     {
-        Object::SetAttribute(name, buffer, length, flags);
+        InitializationComplete();
     }
 
-    if (attr.second == "Shutdown")
+    void Power::SetAttribute(const std::string &name,
+                             const void *buffer,
+                             size_t length,
+                             AttributeFlags flags)
     {
-        DbgPrintf("Shutting down");
-        asm volatile("cli");
-        AcpiEnterSleepStatePrep(5);
-        AcpiEnterSleepState(5);
+        auto attr = ParseAttributeName(name);
+        if (attr.first != AttributeNamespace::Device)
+        {
+            Object::SetAttribute(name, buffer, length, flags);
+        }
+
+        if (attr.second == "Shutdown")
+        {
+            DbgPrintf("Shutting down");
+            asm volatile("cli");
+            AcpiEnterSleepStatePrep(5);
+            AcpiEnterSleepState(5);
+        }
+        else
+        {
+            throw NotFoundException();
+        }
     }
-    else
-    {
-        throw NotFoundException();
-    }
-}
 }

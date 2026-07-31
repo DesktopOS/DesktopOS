@@ -1,26 +1,26 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Event object
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Event object
+ * Desktop Core Library
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 extern unsigned long param[8];
 extern unsigned long retval;
 
 Event::Event(unsigned handle)
-: Object(handle)
+	: Object(handle)
 {
 	type = EVENT;
 }
 
-Event::Event(const Event& rhs)
-: Object(rhs)
+Event::Event(const Event &rhs)
+	: Object(rhs)
 {
 }
 

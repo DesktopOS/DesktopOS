@@ -1,19 +1,19 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* System call
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * System call
+ * Desktop Core Library
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Object Muon::CreateObject(const std::string& name, int flags, CreateObjectMode createMode)
+Object Desktop::CreateObject(const std::string &name, int flags, CreateObjectMode createMode)
 {
 	unsigned handle;
 	param[0] = reinterpret_cast<unsigned>(name.c_str());
@@ -25,14 +25,14 @@ Object Muon::CreateObject(const std::string& name, int flags, CreateObjectMode c
 }
 
 Object::Object(unsigned h)
-: handle(h)
+	: handle(h)
 {
 	reference = new Reference();
 	reference->AddRef();
 }
 
-Object::Object(const Object& rhs)
-: handle(rhs.handle), type(rhs.type)
+Object::Object(const Object &rhs)
+	: handle(rhs.handle), type(rhs.type)
 {
 	reference->AddRef();
 }
@@ -61,7 +61,7 @@ Status Object::Delete()
 	return (Status)retval;
 }
 
-AttributeType Object::GetAttribute(char* name, void* buffer)
+AttributeType Object::GetAttribute(char *name, void *buffer)
 {
 	param[0] = handle;
 	param[1] = (unsigned)name;
@@ -70,7 +70,7 @@ AttributeType Object::GetAttribute(char* name, void* buffer)
 	return (AttributeType)retval;
 }
 
-unsigned Object::GetAttributeSize(char* name)
+unsigned Object::GetAttributeSize(char *name)
 {
 	param[0] = handle;
 	param[1] = (unsigned)name;
@@ -85,7 +85,7 @@ unsigned Object::GetID()
 	return retval;
 }
 
-unsigned Object::GetName(char* name)
+unsigned Object::GetName(char *name)
 {
 	param[0] = handle;
 	param[1] = (unsigned)name;
@@ -93,7 +93,7 @@ unsigned Object::GetName(char* name)
 	return retval;
 }
 
-AttributeType Object::GetNextAttribute(char* name, void* buffer, unsigned size)
+AttributeType Object::GetNextAttribute(char *name, void *buffer, unsigned size)
 {
 	param[0] = handle;
 	param[1] = (unsigned)name;
@@ -126,7 +126,7 @@ fileoffset Object::Seek(fileoffset position, int mode)
 	return retval;
 }
 
-void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned size)
+void Object::SetAttribute(char *name, void *buffer, AttributeType type, unsigned size)
 {
 	param[0] = handle;
 	param[1] = (unsigned)name;
@@ -136,7 +136,7 @@ void Object::SetAttribute(char* name, void* buffer, AttributeType type, unsigned
 	SYSCALL(OBJECT_SET_ATTRIBUTE);
 }
 
-Status Object::SetName(const char* name)
+Status Object::SetName(const char *name)
 {
 	param[0] = handle;
 	param[1] = (unsigned)name;
@@ -144,7 +144,7 @@ Status Object::SetName(const char* name)
 	return (Status)retval;
 }
 
-bool Object::GetNextChild(ObjectInfo* info)
+bool Object::GetNextChild(ObjectInfo *info)
 {
 	param[0] = handle;
 	param[1] = (unsigned)info;
@@ -157,7 +157,7 @@ ObjectType Object::GetType()
 	return type;
 }
 
-fileoffset Object::Write(const char* buffer, fileoffset length, fileoffset start)
+fileoffset Object::Write(const char *buffer, fileoffset length, fileoffset start)
 {
 	fileoffset ret = 0;
 	param[0] = handle;
@@ -171,7 +171,7 @@ fileoffset Object::Write(const char* buffer, fileoffset length, fileoffset start
 	return ret;
 }
 
-fileoffset Object::Read(char* buffer, fileoffset length, fileoffset start)
+fileoffset Object::Read(char *buffer, fileoffset length, fileoffset start)
 {
 	fileoffset ret = 0;
 	param[0] = handle;

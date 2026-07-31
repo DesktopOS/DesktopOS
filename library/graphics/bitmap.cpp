@@ -1,25 +1,24 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Bitmap graphics support
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Bitmap graphics support
+ * Desktop Core Library
+ ****************************************/
 
 #include <graphics.h>
 #include <stdlib.h>
 #include <stdio.h>
-using namespace Muon;
+using namespace Desktop;
 
-#define PLOT(x,y,c)		fb[y*width + x] = c
+#define PLOT(x, y, c) fb[y * width + x] = c
 
-extern Device* fbdev;
-extern unsigned* fb;
+extern Device *fbdev;
+extern unsigned *fb;
 extern int width, height;
 
-
-Status Muon::DrawBitmap(const char* bitmap, unsigned size, int x, int y)
+Status Desktop::DrawBitmap(const char *bitmap, unsigned size, int x, int y)
 {
 	if (size < 58)
 		return INVALID_IMAGE;
@@ -36,7 +35,7 @@ Status Muon::DrawBitmap(const char* bitmap, unsigned size, int x, int y)
 	int depth = EndianFlip16(bitmap + 28);
 
 	if (((x + w) > width) || ((y + h) > height))
-		return OUT_OF_RANGE;		
+		return OUT_OF_RANGE;
 
 	int i = 54;
 	if (depth == 24)

@@ -1,11 +1,11 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* Null driver
-* Muon Core Driver
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Null driver
+ * Desktop Core Driver
+ ****************************************/
 
 #include <const.h>
 #include <io.h>
@@ -22,43 +22,44 @@ struct CacheInfo
 };
 
 Device *layer;
-volatile CacheInfo* info;
+volatile CacheInfo *info;
 
-
-DriverExport Status InitializeDriver(Driver* drv)
+DriverExport Status InitializeDriver(Driver *drv)
 {
 	layer = new Device("/System/Devices/Layered/Cache", drv);
 	if (!layer)
 		return GetError();
 	layer->extra = new CacheInfo;
-	info = (CacheInfo*)(layer->extra);
-	for (int i=0; i<2847; i++)
+	info = (CacheInfo *)(layer->extra);
+	for (int i = 0; i < 2847; i++)
 		info->hasRead[i] = false;
 	return STATUS_OK;
 }
 
-DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Read(IoRequest *ioreq, char *buffer, fileoffset length, fileoffset start)
 {
-	if (!buffer || start < 0 || length < 0) {
+	if (!buffer || start < 0 || length < 0)
+	{
 		return STATUS_INVALID_PARAMETER;
 	}
 
-	if (((start % 512) != 0) || ((length % 512) != 0) || (start/512 + length/512) >= 2847)
+	if (((start % 512) != 0) || ((length % 512) != 0) || (start / 512 + length / 512) >= 2847)
 		return IoReadNextDevice(ioreq, buffer, length, start);
 
 	int bufoffset = 0;
-	for (fileoffset i = start/512; i < start/512 + length/512; i++)
+	for (fileoffset i = start / 512; i < start / 512 + length / 512; i++)
 	{
 		if (info->hasRead[i])
-			memcpy(buffer + bufoffset, (void*)(info->buffer + start + bufoffset), 512);
+			memcpy(buffer + bufoffset, (void *)(info->buffer + start + bufoffset), 512);
 		else
 		{
 			fileoffset ret = IoReadNextDevice(ioreq, buffer + bufoffset, 512, start + bufoffset);
-			if (FAILURE(ret)) {
+			if (FAILURE(ret))
+			{
 				buffer[0] = 0;
 				return ret;
 			}
-			memcpy((void*)(info->buffer + start + bufoffset), buffer + bufoffset, 512);
+			memcpy((void *)(info->buffer + start + bufoffset), buffer + bufoffset, 512);
 			info->hasRead[i] = true;
 		}
 		bufoffset += 512;
@@ -66,20 +67,21 @@ DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, 
 	return length;
 }
 
-DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length, fileoffset start)
 {
-	if (!buffer || start < 0 || length < -1) {
+	if (!buffer || start < 0 || length < -1)
+	{
 		return STATUS_INVALID_PARAMETER;
 	}
 
-	if (((start % 512) != 0) || ((length % 512) != 0) || (start/512 + length/512) >= 2847)
+	if (((start % 512) != 0) || ((length % 512) != 0) || (start / 512 + length / 512) >= 2847)
 		return IoWriteNextDevice(ioreq, buffer, length, start);
 
 	int bufoffset = 0;
-	for (fileoffset i = start/512; i < start/512 + length/512; i++)
+	for (fileoffset i = start / 512; i < start / 512 + length / 512; i++)
 	{
 		info->hasRead[i] = true;
-			memcpy((void*)(info->buffer + start + bufoffset), buffer + bufoffset, 512);
+		memcpy((void *)(info->buffer + start + bufoffset), buffer + bufoffset, 512);
 		bufoffset += 512;
 	}
 	return IoWriteNextDevice(ioreq, buffer, length, start);
@@ -87,12 +89,12 @@ DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset l
 
 Status Reset()
 {
-	for (int i=0; i<2847; i++)
+	for (int i = 0; i < 2847; i++)
 		info->hasRead[i] = false;
 	return STATUS_OK;
 }
 
-DriverExport int Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
+DriverExport int Control(IoRequest *ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
 	int ret = IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
 	if (ret == STATUS_NOT_IMPLEMENTED)

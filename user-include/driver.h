@@ -1,16 +1,16 @@
 /****************************************
-* Muon Operating System
+* Desktop Operating System
 * Version 1.0 Alpha
 * Copyright Andrew Harper
 * 
 * Driver constants and structures
-* Muon Core Component
+* Desktop Core Component
 ****************************************/
 
 #ifndef DRIVER_H_1321840
 #define DRIVER_H_1321840
 
-namespace Muon
+namespace Desktop
 {
 	struct DriveInformation
 	{

@@ -1,15 +1,14 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* Loader
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Loader
+ * Desktop Core Library
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
-
+using namespace Desktop;
 
 ///
 /// \brief Entry point for all processes.
@@ -19,5 +18,4 @@ using namespace Muon;
 ///
 void _start()
 {
-    
 }

@@ -1,9 +1,9 @@
 export
 store := $(CURDIR)/binaries
-store_system := $(store)/Muon/System
-store_drivers := $(store)/Muon/Drivers
-store_library := $(store)/Muon/Libraries
-store_programs := $(store)/Muon/Utilities
+store_system := $(store)/Desktop/System
+store_drivers := $(store)/Desktop/Drivers
+store_library := $(store)/Desktop/Libraries
+store_programs := $(store)/Desktop/Utilities
 
 kernel_include := -I../kernel-include -I../common-include -I../common-include/libcxx -I../common-include/musl -I../common-include/musl/x86_64
 user_include := -I../user-include -I../common-include
@@ -29,8 +29,8 @@ hd:
 #	@make --directory=library -s
 #	@make --directory=programs -s
 	@hdid -section 2048 -imagekey diskimage-class=CRawDiskImage hd.img
-	@cp -R binaries/* /Volumes/MuonHD/
-	@hdiutil detach /Volumes/MuonHD
+	@cp -R binaries/* /Volumes/DesktopHD/
+	@hdiutil detach /Volumes/DesktopHD
 
 grubhd:
 	sudo grub-mkimage --output=desktopcore.img --format=i386-pc biosdisk fat part_msdos
@@ -38,7 +38,7 @@ grubhd:
 	sudo grub-setup --core-image=desktopcore.img /dev/loop3
 	sudo losetup -d /dev/loop3
 	sudo mv ~/flat-flat.vmdk /mnt/hgfs/VM/
-	sudo cp /usr/lib/grub/i386-pc/*.mod /mnt/MuonHD/boot/grub/
+	sudo cp /usr/lib/grub/i386-pc/*.mod /mnt/DesktopHD/boot/grub/
 
 build:
 	@make --directory=kernel

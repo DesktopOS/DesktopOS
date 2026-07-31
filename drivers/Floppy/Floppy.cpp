@@ -1,11 +1,11 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* Floppy disk driver
-* Muon Core Driver
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Floppy disk driver
+ * Desktop Core Driver
+ ****************************************/
 
 #include <debug.h>
 #include <kernel.h>
@@ -24,9 +24,9 @@ void MotorOff();
 void Recalibrate();
 void FloppyTimer();
 void FloppyDone();
-bool ReadWrite(int block, char* buffer, bool read);
+bool ReadWrite(int block, char *buffer, bool read);
 void DMAtransfer(int channel, long physaddr, int length, bool read);
-void BlockToHTS(int block, int* head, int* track, int* sector);
+void BlockToHTS(int block, int *head, int *track, int *sector);
 
 typedef struct
 {
@@ -37,26 +37,26 @@ typedef struct
 
 typedef struct
 {
-	void* dma;
+	void *dma;
 	volatile bool ioDone;
 	bool motor, dchange;
 	int mtick, tmout;
 	unsigned char status[7];
 	unsigned char statsz, sr0, fdc_track;
-	Semaphore* lock;
+	Semaphore *lock;
 } FloppyInfo;
 
-Driver* driver;
-volatile FloppyInfo* info;
+Driver *driver;
+volatile FloppyInfo *info;
 
-DriverExport Status InitializeDriver(Driver* drv)
+DriverExport Status InitializeDriver(Driver *drv)
 {
 	driver = drv;
-	Device* flp = new Device("/System/Devices/Floppy", driver);
+	Device *flp = new Device("/System/Devices/Floppy", driver);
 	if (!flp)
 		return GetError();
 	flp->extra = new FloppyInfo;
-	info = (FloppyInfo*)(flp->extra);
+	info = (FloppyInfo *)(flp->extra);
 
 	IoRegisterInterrupt(38, &FloppyDone);
 	info->dma = AllocateLowMemory(512);
@@ -118,10 +118,11 @@ void Reset()
 bool Wait(bool sense)
 {
 	info->tmout = 18;
-	while (!info->ioDone && info->tmout);
+	while (!info->ioDone && info->tmout)
+		;
 
 	info->statsz = 0;
-	while ((info->statsz < 7) && (IoReadPort(0x3f4) & (1<<4)))
+	while ((info->statsz < 7) && (IoReadPort(0x3f4) & (1 << 4)))
 		info->status[info->statsz++] = Get();
 
 	if (sense)
@@ -147,7 +148,7 @@ void Send(int byte)
 	volatile int msr;
 	int tmo;
 
-	for (tmo=0; tmo<128; tmo++)
+	for (tmo = 0; tmo < 128; tmo++)
 	{
 		msr = IoReadPort(0x3f4);
 		if ((msr & 0xc0) == 0x80)
@@ -164,7 +165,7 @@ int Get()
 	volatile int msr;
 	int tmo;
 
-	for (tmo=0; tmo<128; tmo++)
+	for (tmo = 0; tmo < 128; tmo++)
 	{
 		msr = IoReadPort(0x3f4);
 		if ((msr & 0xd0) == 0xd0)
@@ -220,7 +221,7 @@ void Recalibrate()
 	MotorOff();
 }
 
-DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Read(IoRequest *ioreq, char *buffer, fileoffset length, fileoffset start)
 {
 	if (length % 512)
 		return STATUS_INVALID_PARAMETER;
@@ -228,7 +229,7 @@ DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, 
 
 	int i = start / 512;
 	int bufoffset = 0;
-	for (int x=0; x < length/512; x++)
+	for (int x = 0; x < length / 512; x++)
 	{
 		if (!ReadWrite(i++, buffer + bufoffset, true))
 		{
@@ -239,7 +240,7 @@ DriverExport fileoffset Read(IoRequest* ioreq, char* buffer, fileoffset length, 
 	return length;
 }
 
-DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length, fileoffset start)
 {
 	if (length % 512)
 		return STATUS_INVALID_PARAMETER;
@@ -247,9 +248,9 @@ DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset l
 
 	int i = start / 512;
 	int bufoffset = 0;
-	for (int x=0; x < length/512; x++)
+	for (int x = 0; x < length / 512; x++)
 	{
-		if (!ReadWrite(i++, const_cast<char*>(buffer) + bufoffset, false))
+		if (!ReadWrite(i++, const_cast<char *>(buffer) + bufoffset, false))
 		{
 			return STATUS_WRITE_ERROR;
 		}
@@ -258,7 +259,7 @@ DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset l
 	return length;
 }
 
-bool ReadWrite(int block, char* buffer, bool read)
+bool ReadWrite(int block, char *buffer, bool read)
 {
 	int head, track, sector, tries;
 
@@ -269,7 +270,7 @@ bool ReadWrite(int block, char* buffer, bool read)
 	if (!read && buffer)
 		memcpy(info->dma, buffer, 512);
 
-	for (tries=0; tries<3; tries++)
+	for (tries = 0; tries < 3; tries++)
 	{
 		if (IoReadPort(0x3f7) & 0x80)
 		{
@@ -331,22 +332,21 @@ bool ReadWrite(int block, char* buffer, bool read)
 	return (tries != 3);
 }
 
-void BlockToHTS(int block, int* head, int* track, int* sector)
+void BlockToHTS(int block, int *head, int *track, int *sector)
 {
-   *head = (block % (18 * 2)) / (18);
-   *track = block / (18 * 2);
-   *sector = block % 18 + 1;
+	*head = (block % (18 * 2)) / (18);
+	*track = block / (18 * 2);
+	*sector = block % 18 + 1;
 }
 
 void DMAtransfer(int channel, long physaddr, int length, bool read)
 {
 	long page, offset;
 	const static DmaChannel dmainfo[] = {
-	{ 0x87, 0x00, 0x01 },
-	{ 0x83, 0x02, 0x03 },
-	{ 0x81, 0x04, 0x05 },
-	{ 0x82, 0x06, 0x07 }
-	};
+		{0x87, 0x00, 0x01},
+		{0x83, 0x02, 0x03},
+		{0x81, 0x04, 0x05},
+		{0x82, 0x06, 0x07}};
 
 	page = physaddr >> 16;
 	offset = physaddr & 0xffff;

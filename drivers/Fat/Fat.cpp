@@ -1,9 +1,9 @@
 /**********************************************************
- *   Muon Operating System
+ *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
  *   FAT file system
- *   Muon Core Driver
+ *   Desktop Core Driver
  **********************************************************/
 #include <driver.h>
 #include <io.h>
@@ -21,14 +21,13 @@ DriverDefaultNotify;
 DriverDefaultQuery;
 //-------------------------------//
 
-
 Fat::Fat(DeviceRAII device)
 {
     m_volume = Open<Device>(Path::GetParentPath(device->GetPath()));
     m_info.Parse(m_volume);
 }
 
-int Fat::ClusterToSector(const Info& info, int N)
+int Fat::ClusterToSector(const Info &info, int N)
 {
     return (N - 2) * info.BPB_SecPerClus + info.FirstDataSector;
 }
@@ -41,14 +40,14 @@ void Fat::InitializeDriver(DriverRAII driver)
 void Fat::Notify(DeviceRAII volume)
 {
     auto name = volume->GetPath();
-    
+
     try
     {
         Info info;
         info.Parse(volume);
 
         DbgPrintf("'%s' is a valid FAT volume", name.c_str());
-        
+
         name += "/Fat";
 
         Device::Info deviceInfo;
@@ -64,28 +63,28 @@ void Fat::Notify(DeviceRAII volume)
     }
 }
 
-long long Fat::Query(IoRequest& request,
-                     void* object,
+long long Fat::Query(IoRequest &request,
+                     void *object,
                      Object::QueryType type,
-                     void* buffer,
+                     void *buffer,
                      long long length,
                      long long start)
 {
     switch (type)
     {
     case Object::QueryType::Open:
-        {
-            auto returnObject = reinterpret_cast<ObjectRAII*>(buffer);
-            *returnObject = QueryOpen(reinterpret_cast<char*>(object));
-            return 0;
-        }
+    {
+        auto returnObject = reinterpret_cast<ObjectRAII *>(buffer);
+        *returnObject = QueryOpen(reinterpret_cast<char *>(object));
+        return 0;
+    }
 
     default:
         throw NotImplementedException();
     }
 }
 
-ObjectRAII Fat::QueryOpen(const char* path)
+ObjectRAII Fat::QueryOpen(const char *path)
 {
     DbgPrintf("FAT query open for '%s'", path);
     throw NotImplementedException();
@@ -96,10 +95,10 @@ void Fat::Info::Parse(DeviceRAII volume)
     std::vector<char> bpb(512);
     volume->Read(&bpb[0], 512, 0);
 
-    auto shortptr = reinterpret_cast<unsigned short*>(&bpb[17]);
+    auto shortptr = reinterpret_cast<unsigned short *>(&bpb[17]);
     BPB_RootEntCnt = *shortptr;
 
-    shortptr = reinterpret_cast<unsigned short*>(&bpb[11]);
+    shortptr = reinterpret_cast<unsigned short *>(&bpb[11]);
     BPB_BytsPerSec = *shortptr;
 
     if (!IsPowerOf2(BPB_BytsPerSec) || (BPB_BytsPerSec < 512) || (BPB_BytsPerSec > 4096))
@@ -109,10 +108,10 @@ void Fat::Info::Parse(DeviceRAII volume)
 
     RootDirSectors = ((BPB_RootEntCnt * 32) + (BPB_BytsPerSec - 1)) / BPB_BytsPerSec;
 
-    shortptr = reinterpret_cast<unsigned short*>(&bpb[22]);
+    shortptr = reinterpret_cast<unsigned short *>(&bpb[22]);
     BPB_FATSz16 = *shortptr;
 
-    auto intptr = reinterpret_cast<unsigned*>(&bpb[36]);
+    auto intptr = reinterpret_cast<unsigned *>(&bpb[36]);
     BPB_FATSz32 = *intptr;
 
     if (BPB_FATSz16)
@@ -124,7 +123,7 @@ void Fat::Info::Parse(DeviceRAII volume)
         FATSz = BPB_FATSz32;
     }
 
-    shortptr = reinterpret_cast<unsigned short*>(&bpb[14]);
+    shortptr = reinterpret_cast<unsigned short *>(&bpb[14]);
     BPB_ResvdSecCnt = *shortptr;
     BPB_NumFATs = bpb[16];
     FirstDataSector = BPB_ResvdSecCnt + (BPB_NumFATs * FATSz) + RootDirSectors;
@@ -135,7 +134,7 @@ void Fat::Info::Parse(DeviceRAII volume)
         throw InvalidFormatException();
     }
 
-    shortptr = reinterpret_cast<unsigned short*>(&bpb[19]);
+    shortptr = reinterpret_cast<unsigned short *>(&bpb[19]);
     BPB_TotSec16 = *shortptr;
 
     auto BPB_Media = static_cast<unsigned char>(bpb[21]);
@@ -144,7 +143,7 @@ void Fat::Info::Parse(DeviceRAII volume)
         throw InvalidFormatException();
     }
 
-    intptr = reinterpret_cast<unsigned*>(&bpb[32]);
+    intptr = reinterpret_cast<unsigned *>(&bpb[32]);
     BPB_TotSec32 = *intptr;
 
     if (BPB_TotSec16)
@@ -171,7 +170,7 @@ void Fat::Info::Parse(DeviceRAII volume)
         FatType = 32;
     }
 
-    intptr = reinterpret_cast<unsigned*>(&bpb[44]);
+    intptr = reinterpret_cast<unsigned *>(&bpb[44]);
     BPB_RootClus = *intptr;
 
     if (FatType != 32)
@@ -183,7 +182,6 @@ void Fat::Info::Parse(DeviceRAII volume)
         FirstRootDirSecNum = ClusterToSector(*this, BPB_RootClus);
     }
 }
-
 
 /*
 struct FileInfo

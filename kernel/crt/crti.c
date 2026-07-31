@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   CRT initialization
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   CRT initialization
+ *   Desktop Kernel Core Component
+ **********************************************************/
 
 typedef void (*func_ptr)();
 
@@ -13,7 +13,7 @@ extern func_ptr __init_array_end __attribute__((weak));
 
 static void __do_global_ctors_aux()
 {
-    for (func_ptr* p = &__init_array_start; p != &__init_array_end; ++p)
+    for (func_ptr *p = &__init_array_start; p != &__init_array_end; ++p)
     {
         (*p)();
     }

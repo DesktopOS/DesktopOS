@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Core kernel support
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Core kernel support
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <cstdint>
 #include <string>
@@ -13,12 +13,10 @@
 #include <muon/object.h>
 #include <muon/types.h>
 
-
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     class Timer;
     typedef boost::intrusive_ptr<Timer> TimerRef;
-
 
     class ExportType Dpc : public boost::intrusive::slist_base_hook<>, private boost::noncopyable
     {
@@ -35,12 +33,10 @@ namespace Muon::Kernel
         Spinlock m_lock;
     };
 
-
     struct TimerMaxTag;
     struct TimerMinTag;
     typedef boost::intrusive::set_base_hook<boost::intrusive::tag<TimerMaxTag>> TimerMaxHook;
     typedef boost::intrusive::set_base_hook<boost::intrusive::tag<TimerMinTag>> TimerMinHook;
-
 
     class ExportType Timer : public Object, public TimerMaxHook, public TimerMinHook
     {

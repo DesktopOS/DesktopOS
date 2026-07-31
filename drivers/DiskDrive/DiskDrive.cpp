@@ -1,9 +1,9 @@
 /**********************************************************
- *   Muon Operating System
+ *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
  *   IDE controller driver
- *   Muon Core Driver
+ *   Desktop Core Driver
  **********************************************************/
 #include <driver.h>
 #include <io.h>
@@ -19,7 +19,6 @@ DriverDefaultAddDevice;
 DriverDefaultInitialize;
 DriverDefaultRead;
 //-------------------------------//
-
 
 ///
 /// \brief Construct a disk drive.
@@ -47,7 +46,7 @@ void DiskDrive::InitializeDriver(DriverRAII driver)
 ///
 /// \return Number of bytes read.
 ///
-long long DiskDrive::Read(IoRequest& request, char* buffer, long long length, long long start)
+long long DiskDrive::Read(IoRequest &request, char *buffer, long long length, long long start)
 {
     Ide::ReadRequest readRequest;
     readRequest.Buffer = buffer;
@@ -59,6 +58,6 @@ long long DiskDrive::Read(IoRequest& request, char* buffer, long long length, lo
                         0,
                         &readRequest,
                         IoRequest::Flags::Required);
-    
+
     return length / 512 * 512;
 }

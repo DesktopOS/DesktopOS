@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Process manager
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Process manager
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <memory>
 #include <set>
@@ -12,7 +12,7 @@
 #include <vector>
 #include <muon/object.h>
 
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     class Process;
     class Thread;
@@ -41,7 +41,7 @@ namespace Muon::Kernel
         };
 
         ~Process();
-        static ProcessRef Create(const std::string& name,
+        static ProcessRef Create(const std::string &name,
                                  std::vector<std::string> args = std::vector<std::string>());
 
         handle GetId();
@@ -74,8 +74,8 @@ namespace Muon::Kernel
 
         enum State
         {
-            WaitCommitted = 0,  // Referenced in asm
-            Waiting = 1,        // Referenced in asm
+            WaitCommitted = 0, // Referenced in asm
+            Waiting = 1,       // Referenced in asm
             Creating,
             Ready,
             Running,

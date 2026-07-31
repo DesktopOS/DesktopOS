@@ -1,23 +1,23 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* List directory contents
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * List directory contents
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
 #include <stdio.h>
-using namespace Muon;
+using namespace Desktop;
 
 void ListDirectory();
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
 	if (argc > 1)
 	{
-		for (int i=1; i<argc; i++)
+		for (int i = 1; i < argc; i++)
 		{
 			Status ret = ChangeDirectory(argv[i]);
 			if (ret == STATUS_NOT_FOUND)
@@ -38,7 +38,7 @@ void ListDirectory()
 	char buf[256];
 	GetCurrentDirectory(buf);
 
-	Object* dir = Open(buf);
+	Object *dir = Open(buf);
 	printf("\nListing of files in '%s'\n\n", buf);
 	ObjectInfo info;
 	unsigned displaySize = 0;

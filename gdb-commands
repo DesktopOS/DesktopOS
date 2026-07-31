@@ -1,4 +1,4 @@
-directory ~/Muon/kernel
+directory ~/Desktop/kernel
 file symbols/Kernel.dbg
 target remote localhost:1234
 set output-radix 16

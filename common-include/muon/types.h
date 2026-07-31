@@ -1,29 +1,33 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Muon types
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Desktop types
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 
-#define Aligned(x)          __attribute__((aligned(x)))
-#define Export              __attribute__((visibility("default")))
-#define Flags(x)            template<> struct enable_bitmask_operators<x> \
-                            { static constexpr bool enable = true; };
-#define Hidden              __attribute__((__visibility__("hidden")))
-#define ExportType          __attribute__((__type_visibility__("default")))
-#define NoReturn            __attribute__((noreturn))
-#define Packed(x)           __attribute__((packed, aligned(x)))
-#define Section(x, y)       __attribute__((section(x), aligned(y)))
-#define Used                __attribute__((used))
-#define Weak                __attribute__((weak))
+#define Aligned(x) __attribute__((aligned(x)))
+#define Export __attribute__((visibility("default")))
+#define Flags(x)                             \
+    template <>                              \
+    struct enable_bitmask_operators<x>       \
+    {                                        \
+        static constexpr bool enable = true; \
+    };
+#define Hidden __attribute__((__visibility__("hidden")))
+#define ExportType __attribute__((__type_visibility__("default")))
+#define NoReturn __attribute__((noreturn))
+#define Packed(x) __attribute__((packed, aligned(x)))
+#define Section(x, y) __attribute__((section(x), aligned(y)))
+#define Used __attribute__((used))
+#define Weak __attribute__((weak))
 #define WeakAlias(old, new) extern __typeof(old) new __attribute__((weak, alias(#old)))
 
-namespace Muon
+namespace Desktop
 {
     struct uint128_t
     {
@@ -31,40 +35,46 @@ namespace Muon
         uint64_t High;
     };
 
-    template<typename T> struct enable_bitmask_operators
+    template <typename T>
+    struct enable_bitmask_operators
     {
         static const bool enable = false;
     };
 
-    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T>::type
+    template <typename T>
+    typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type
     operator|(T lhs, T rhs)
     {
         typedef typename std::underlying_type<T>::type underlying;
         return static_cast<T>(static_cast<underlying>(lhs) | static_cast<underlying>(rhs));
     }
 
-    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T>::type
+    template <typename T>
+    typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type
     operator&(T lhs, T rhs)
     {
         typedef typename std::underlying_type<T>::type underlying;
         return static_cast<T>(static_cast<underlying>(lhs) & static_cast<underlying>(rhs));
     }
 
-    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T>::type
+    template <typename T>
+    typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type
     operator^(T lhs, T rhs)
     {
         typedef typename std::underlying_type<T>::type underlying;
         return static_cast<T>(static_cast<underlying>(lhs) ^ static_cast<underlying>(rhs));
     }
 
-    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T>::type
+    template <typename T>
+    typename std::enable_if<enable_bitmask_operators<T>::enable, T>::type
     operator~(T lhs)
     {
         typedef typename std::underlying_type<T>::type underlying;
         return static_cast<T>(~static_cast<underlying>(lhs));
     }
 
-    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T &>::type
+    template <typename T>
+    typename std::enable_if<enable_bitmask_operators<T>::enable, T &>::type
     operator|=(T &lhs, T rhs)
     {
         typedef typename std::underlying_type<T>::type underlying;
@@ -72,7 +82,8 @@ namespace Muon
         return lhs;
     }
 
-    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T &>::type
+    template <typename T>
+    typename std::enable_if<enable_bitmask_operators<T>::enable, T &>::type
     operator&=(T &lhs, T rhs)
     {
         typedef typename std::underlying_type<T>::type underlying;
@@ -80,7 +91,8 @@ namespace Muon
         return lhs;
     }
 
-    template<typename T> typename std::enable_if<enable_bitmask_operators<T>::enable,T &>::type
+    template <typename T>
+    typename std::enable_if<enable_bitmask_operators<T>::enable, T &>::type
     operator^=(T &lhs, T rhs)
     {
         typedef typename std::underlying_type<T>::type underlying;
@@ -88,7 +100,7 @@ namespace Muon
         return lhs;
     }
 
-    template<typename T, typename = std::enable_if_t<enable_bitmask_operators<T>::enable>>
+    template <typename T, typename = std::enable_if_t<enable_bitmask_operators<T>::enable>>
     bool IsSet(T lhs, T rhs)
     {
         typedef typename std::underlying_type<T>::type underlying;
@@ -96,7 +108,7 @@ namespace Muon
                static_cast<underlying>(rhs);
     }
 
-    template<typename T, typename = std::enable_if_t<enable_bitmask_operators<T>::enable>>
+    template <typename T, typename = std::enable_if_t<enable_bitmask_operators<T>::enable>>
     bool IsSetAny(T lhs, T rhs)
     {
         typedef typename std::underlying_type<T>::type underlying;

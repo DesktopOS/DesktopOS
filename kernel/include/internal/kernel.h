@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Core kernel support (internal)
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Core kernel support (internal)
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <cstdint>
 #include <boost/core/noncopyable.hpp>
@@ -14,8 +14,7 @@
 #include <muon/process.h>
 #include <muon/types.h>
 
-
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     typedef void (*IpiFunction)(void *);
 
@@ -36,7 +35,6 @@ namespace Muon::Kernel
         static void Lower(Irql irql);
         static Irql Raise(Irql irql);
     };
-
 
     struct ProcessorControlBlock
     {
@@ -61,7 +59,6 @@ namespace Muon::Kernel
         unsigned Number;
         uint8_t ApicId;
     };
-
 
     ProcessorControlBlock *CurrentPcb();
     int IdleThread(void *context);

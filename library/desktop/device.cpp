@@ -1,29 +1,29 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* Device object
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Device object
+ * Desktop Core Library
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 extern unsigned long param[8];
 extern unsigned long retval;
 
 Device::Device(unsigned handle)
-: Object(handle)
+	: Object(handle)
 {
 }
 
-Device::Device(const Device& rhs)
-: Object(rhs)
+Device::Device(const Device &rhs)
+	: Object(rhs)
 {
 }
 
-Status Device::Attach(Device* filter, AttachPosition position)
+Status Device::Attach(Device *filter, AttachPosition position)
 {
 	param[0] = handle;
 	param[1] = (filter ? filter->handle : 0);

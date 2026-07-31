@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Object manager (internal)
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Object manager (internal)
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <cstdint>
 #include <memory>
@@ -12,7 +12,7 @@
 #include <muon/process.h>
 #include <muon/types.h>
 
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     struct WaitBlock
     {

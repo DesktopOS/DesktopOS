@@ -1,33 +1,30 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Acpi OS interface layer
-*   Muon Core Driver
-**********************************************************/
-#include "AcpiMuon.h"
-
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Acpi OS interface layer
+ *   Desktop Core Driver
+ **********************************************************/
+#include "AcpiDesktop.h"
 
 ACPI_CPU_FLAGS
-AcpiOsAcquireLock (
-    ACPI_SPINLOCK           Handle)
+AcpiOsAcquireLock(
+    ACPI_SPINLOCK Handle)
 {
     reinterpret_cast<Spinlock *>(Handle)->Acquire();
     return 0;
 }
 
-
 void *
-AcpiOsAllocate (
-    ACPI_SIZE               Size)
+AcpiOsAllocate(
+    ACPI_SIZE Size)
 {
     return malloc(Size);
 }
 
-
 ACPI_STATUS
-AcpiOsCreateLock (
-    ACPI_SPINLOCK           *OutHandle)
+AcpiOsCreateLock(
+    ACPI_SPINLOCK *OutHandle)
 {
     try
     {
@@ -41,12 +38,11 @@ AcpiOsCreateLock (
     return AE_OK;
 }
 
-
 ACPI_STATUS
-AcpiOsCreateSemaphore (
-    UINT32                  MaxUnits,
-    UINT32                  InitialUnits,
-    ACPI_SEMAPHORE          *OutHandle)
+AcpiOsCreateSemaphore(
+    UINT32 MaxUnits,
+    UINT32 InitialUnits,
+    ACPI_SEMAPHORE *OutHandle)
 {
     try
     {
@@ -64,29 +60,25 @@ AcpiOsCreateSemaphore (
     return AE_OK;
 }
 
-
-void
-AcpiOsDeleteLock (
-    ACPI_SPINLOCK           Handle)
+void AcpiOsDeleteLock(
+    ACPI_SPINLOCK Handle)
 {
     delete reinterpret_cast<Spinlock *>(Handle);
 }
 
-
 ACPI_STATUS
-AcpiOsDeleteSemaphore (
-    ACPI_SEMAPHORE          Handle)
+AcpiOsDeleteSemaphore(
+    ACPI_SEMAPHORE Handle)
 {
     reinterpret_cast<Semaphore *>(Handle)->Close();
     return AE_OK;
 }
 
-
 ACPI_STATUS
-AcpiOsExecute (
-    ACPI_EXECUTE_TYPE       Type,
-    ACPI_OSD_EXEC_CALLBACK  Function,
-    void                    *Context)
+AcpiOsExecute(
+    ACPI_EXECUTE_TYPE Type,
+    ACPI_OSD_EXEC_CALLBACK Function,
+    void *Context)
 {
     if (!Function)
     {
@@ -105,17 +97,14 @@ AcpiOsExecute (
     return AE_OK;
 }
 
-
-void
-AcpiOsFree (
-    void *                  Memory)
+void AcpiOsFree(
+    void *Memory)
 {
     free(Memory);
 }
 
-
 ACPI_PHYSICAL_ADDRESS
-AcpiOsGetRootPointer (
+AcpiOsGetRootPointer(
     void)
 {
     ACPI_PHYSICAL_ADDRESS address;
@@ -124,36 +113,32 @@ AcpiOsGetRootPointer (
     return address;
 }
 
-
 ACPI_THREAD_ID
-AcpiOsGetThreadId (
+AcpiOsGetThreadId(
     void)
 {
     return Thread::Current()->GetId();
 }
 
-
 UINT64
-AcpiOsGetTimer (
+AcpiOsGetTimer(
     void)
 {
     return GetMonotonicTicks() * 10;
 }
 
-
 ACPI_STATUS
-AcpiOsInitialize (
+AcpiOsInitialize(
     void)
 {
     return AE_OK;
 }
 
-
 ACPI_STATUS
-AcpiOsInstallInterruptHandler (
-    UINT32                  InterruptNumber,
-    ACPI_OSD_HANDLER        ServiceRoutine,
-    void                    *Context)
+AcpiOsInstallInterruptHandler(
+    UINT32 InterruptNumber,
+    ACPI_OSD_HANDLER ServiceRoutine,
+    void *Context)
 {
     DbgPrintf("ACPI installing interrupt handler %u", InterruptNumber);
     InstallInterruptHandler(InterruptNumber,
@@ -163,11 +148,10 @@ AcpiOsInstallInterruptHandler (
     return AE_OK;
 }
 
-
 void *
-AcpiOsMapMemory (
-    ACPI_PHYSICAL_ADDRESS   Where,
-    ACPI_SIZE               Length)
+AcpiOsMapMemory(
+    ACPI_PHYSICAL_ADDRESS Where,
+    ACPI_SIZE Length)
 {
     try
     {
@@ -179,32 +163,29 @@ AcpiOsMapMemory (
     }
 }
 
-
 ACPI_STATUS
-AcpiOsPhysicalTableOverride (
-    ACPI_TABLE_HEADER       *ExistingTable,
-    ACPI_PHYSICAL_ADDRESS   *NewAddress,
-    UINT32                  *NewTableLength)
+AcpiOsPhysicalTableOverride(
+    ACPI_TABLE_HEADER *ExistingTable,
+    ACPI_PHYSICAL_ADDRESS *NewAddress,
+    UINT32 *NewTableLength)
 {
     *NewAddress = 0;
     *NewTableLength = 0;
     return AE_OK;
 }
 
-
 ACPI_STATUS
-AcpiOsPredefinedOverride (
+AcpiOsPredefinedOverride(
     const ACPI_PREDEFINED_NAMES *InitVal,
-    ACPI_STRING                 *NewVal)
+    ACPI_STRING *NewVal)
 {
     *NewVal = nullptr;
     return AE_OK;
 }
 
-
 void ACPI_INTERNAL_VAR_XFACE
-AcpiOsPrintf (
-    const char              *Format,
+AcpiOsPrintf(
+    const char *Format,
     ...)
 {
     std::va_list args;
@@ -212,12 +193,11 @@ AcpiOsPrintf (
     va_end(args);
 }
 
-
 ACPI_STATUS
-AcpiOsReadMemory (
-    ACPI_PHYSICAL_ADDRESS   Address,
-    UINT64                  *Value,
-    UINT32                  Width)
+AcpiOsReadMemory(
+    ACPI_PHYSICAL_ADDRESS Address,
+    UINT64 *Value,
+    UINT32 Width)
 {
     *Value = 0;
 
@@ -258,13 +238,12 @@ AcpiOsReadMemory (
     return AE_OK;
 }
 
-
 ACPI_STATUS
-AcpiOsReadPciConfiguration (
-    ACPI_PCI_ID             *PciId,
-    UINT32                  Reg,
-    UINT64                  *Value,
-    UINT32                  Width)
+AcpiOsReadPciConfiguration(
+    ACPI_PCI_ID *PciId,
+    UINT32 Reg,
+    UINT64 *Value,
+    UINT32 Width)
 {
     *Value = 0;
 
@@ -313,12 +292,11 @@ AcpiOsReadPciConfiguration (
     return AE_OK;
 }
 
-
 ACPI_STATUS
-AcpiOsReadPort (
-    ACPI_IO_ADDRESS         Address,
-    UINT32                  *Value,
-    UINT32                  Width)
+AcpiOsReadPort(
+    ACPI_IO_ADDRESS Address,
+    UINT32 *Value,
+    UINT32 Width)
 {
     *Value = 0;
 
@@ -344,38 +322,34 @@ AcpiOsReadPort (
     return AE_OK;
 }
 
-
-void
-AcpiOsReleaseLock (
-    ACPI_SPINLOCK           Handle,
-    ACPI_CPU_FLAGS          Flags)
+void AcpiOsReleaseLock(
+    ACPI_SPINLOCK Handle,
+    ACPI_CPU_FLAGS Flags)
 {
     reinterpret_cast<Spinlock *>(Handle)->Release();
 }
 
-
 ACPI_STATUS
-AcpiOsRemoveInterruptHandler (
-    UINT32                  InterruptNumber,
-    ACPI_OSD_HANDLER        ServiceRoutine)
+AcpiOsRemoveInterruptHandler(
+    UINT32 InterruptNumber,
+    ACPI_OSD_HANDLER ServiceRoutine)
 {
     throw NotImplementedException();
 }
 
-
 ACPI_STATUS
-AcpiOsSignal (
-    UINT32                  Function,
-    void                    *Info)
+AcpiOsSignal(
+    UINT32 Function,
+    void *Info)
 {
     switch (Function)
     {
     case ACPI_SIGNAL_FATAL:
-        {
-            auto info = reinterpret_cast<ACPI_SIGNAL_FATAL_INFO *>(Info);
-            DbgPrintf("AML fatal error of type %x, code %x, argument %x", info->Type, info->Code, info->Argument);
-            Panic("Fatal AML error");
-        }
+    {
+        auto info = reinterpret_cast<ACPI_SIGNAL_FATAL_INFO *>(Info);
+        DbgPrintf("AML fatal error of type %x, code %x, argument %x", info->Type, info->Code, info->Argument);
+        Panic("Fatal AML error");
+    }
 
     case ACPI_SIGNAL_BREAKPOINT:
         DbgPrintf("AML breakpoint '%s'", Info);
@@ -389,11 +363,10 @@ AcpiOsSignal (
     return AE_OK;
 }
 
-
 ACPI_STATUS
-AcpiOsSignalSemaphore (
-    ACPI_SEMAPHORE          Handle,
-    UINT32                  Units)
+AcpiOsSignalSemaphore(
+    ACPI_SEMAPHORE Handle,
+    UINT32 Units)
 {
     try
     {
@@ -408,62 +381,51 @@ AcpiOsSignalSemaphore (
     return AE_OK;
 }
 
-
-void
-AcpiOsSleep (
-    UINT64                  Milliseconds)
+void AcpiOsSleep(
+    UINT64 Milliseconds)
 {
     Sleep(Milliseconds * 1000);
 }
 
-
-void
-AcpiOsStall (
-    UINT32                  Microseconds)
+void AcpiOsStall(
+    UINT32 Microseconds)
 {
     Stall(Microseconds);
 }
 
-
 ACPI_STATUS
-AcpiOsTableOverride (
-    ACPI_TABLE_HEADER       *ExistingTable,
-    ACPI_TABLE_HEADER       **NewTable)
+AcpiOsTableOverride(
+    ACPI_TABLE_HEADER *ExistingTable,
+    ACPI_TABLE_HEADER **NewTable)
 {
     *NewTable = nullptr;
     return AE_OK;
 }
 
-
 ACPI_STATUS
-AcpiOsTerminate (
+AcpiOsTerminate(
     void)
 {
     return AE_OK;
 }
 
-
-void
-AcpiOsUnmapMemory (
-    void                    *LogicalAddress,
-    ACPI_SIZE               Size)
+void AcpiOsUnmapMemory(
+    void *LogicalAddress,
+    ACPI_SIZE Size)
 {
     UnmapIoSpace(LogicalAddress, Size);
 }
 
-
-void
-AcpiOsWaitEventsComplete (
+void AcpiOsWaitEventsComplete(
     void)
 {
 }
 
-
 ACPI_STATUS
-AcpiOsWaitSemaphore (
-    ACPI_SEMAPHORE          Handle,
-    UINT32                  Units,
-    UINT16                  Timeout)
+AcpiOsWaitSemaphore(
+    ACPI_SEMAPHORE Handle,
+    UINT32 Units,
+    UINT16 Timeout)
 {
     try
     {
@@ -485,12 +447,11 @@ AcpiOsWaitSemaphore (
     return AE_OK;
 }
 
-
 ACPI_STATUS
-AcpiOsWriteMemory (
-    ACPI_PHYSICAL_ADDRESS   Address,
-    UINT64                  Value,
-    UINT32                  Width)
+AcpiOsWriteMemory(
+    ACPI_PHYSICAL_ADDRESS Address,
+    UINT64 Value,
+    UINT32 Width)
 {
     try
     {
@@ -529,13 +490,12 @@ AcpiOsWriteMemory (
     return AE_OK;
 }
 
-
 ACPI_STATUS
-AcpiOsWritePciConfiguration (
-    ACPI_PCI_ID             *PciId,
-    UINT32                  Reg,
-    UINT64                  Value,
-    UINT32                  Width)
+AcpiOsWritePciConfiguration(
+    ACPI_PCI_ID *PciId,
+    UINT32 Reg,
+    UINT64 Value,
+    UINT32 Width)
 {
     if (PciId->Segment)
     {
@@ -586,12 +546,11 @@ AcpiOsWritePciConfiguration (
     return AE_OK;
 }
 
-
 ACPI_STATUS
-AcpiOsWritePort (
-    ACPI_IO_ADDRESS         Address,
-    UINT32                  Value,
-    UINT32                  Width)
+AcpiOsWritePort(
+    ACPI_IO_ADDRESS Address,
+    UINT32 Value,
+    UINT32 Width)
 {
     switch (Width)
     {

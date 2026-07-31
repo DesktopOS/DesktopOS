@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Acpi driver
-*   Muon Core Driver
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Acpi driver
+ *   Desktop Core Driver
+ **********************************************************/
 #include <cstdarg>
 #include <x86intrin.h>
 #include <muon/debug.h>
@@ -15,20 +15,25 @@
 #include <muon/process.h>
 #include <muon/sync.h>
 
-extern "C" {
+extern "C"
+{
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
 #include "acpi.h"
 #pragma clang diagnostic pop
 }
 
-using namespace Muon;
-using namespace Muon::Kernel;
+using namespace Desktop;
+using namespace Desktop::Kernel;
 
-#define THROW_ON_FAILURE(x) if (x != AE_OK) { DbgPrintf("Acpi failure: %x", x); throw InvalidOperationException(); }
+#define THROW_ON_FAILURE(x)                \
+    if (x != AE_OK)                        \
+    {                                      \
+        DbgPrintf("Acpi failure: %x", x);  \
+        throw InvalidOperationException(); \
+    }
 
-
-namespace Muon::Drivers
+namespace Desktop::Drivers
 {
     class Device : public Object
     {
@@ -47,7 +52,6 @@ namespace Muon::Drivers
         const ACPI_TABLE_FACS *m_header;
     };
 
-
     class Power : public Object
     {
     public:
@@ -57,7 +61,6 @@ namespace Muon::Drivers
                           size_t length,
                           AttributeFlags flags) override;
     };
-
 
     class Rsdp : public Object
     {
@@ -69,7 +72,6 @@ namespace Muon::Drivers
     private:
         const ACPI_TABLE_RSDP *m_header;
     };
-
 
     class Table : public Object
     {

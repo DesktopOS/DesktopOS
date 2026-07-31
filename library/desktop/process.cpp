@@ -1,19 +1,19 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Thread object
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Thread object
+ * Desktop Core Library
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Process Muon::CreateProcess(const std::string& name, int flags , char** args , Priority priority)
+Process Desktop::CreateProcess(const std::string &name, int flags, char **args, Priority priority)
 {
 	unsigned handle;
 	param[0] = reinterpret_cast<unsigned>(name.c_str());
@@ -26,13 +26,13 @@ Process Muon::CreateProcess(const std::string& name, int flags , char** args , P
 }
 
 Process::Process(unsigned handle)
-: Object(handle)
+	: Object(handle)
 {
 	type = PROCESS;
 }
 
-Process::Process(const Process& rhs)
-: Object(rhs)
+Process::Process(const Process &rhs)
+	: Object(rhs)
 {
 }
 
@@ -71,7 +71,7 @@ Status Process::Terminate()
 	return (Status)retval;
 }
 
-int Process::GetArguments(char* args[])
+int Process::GetArguments(char *args[])
 {
 	param[0] = handle;
 	param[1] = (unsigned)args;
@@ -79,27 +79,27 @@ int Process::GetArguments(char* args[])
 	return retval;
 }
 
-Process* Muon::GetCurrentProcess()
+Process *Desktop::GetCurrentProcess()
 {
 	SYSCALL(PS_GET_CURRENT_PROCESS);
 	return new Process(retval);
 }
 
-Process* Process::GetParentProcess()
+Process *Process::GetParentProcess()
 {
 	param[0] = handle;
 	SYSCALL(PROCESS_GET_PARENT_PROCESS);
 	return new Process(retval);
 }
 
-void Process::GetProcessName(char* name)
+void Process::GetProcessName(char *name)
 {
 	param[0] = handle;
 	param[1] = (unsigned)name;
 	SYSCALL(PROCESS_GET_PROCESS_NAME);
 }
 
-void Process::GetWorkingDirectory(char* path)
+void Process::GetWorkingDirectory(char *path)
 {
 	param[0] = handle;
 	param[1] = (unsigned)path;

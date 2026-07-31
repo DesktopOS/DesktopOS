@@ -1,22 +1,22 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* Program startup
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Program startup
+ * Desktop Core Library
+ ****************************************/
 
 #include <desktop.h>
 #include <sys/reent.h>
 #include <string.h>
-using namespace Muon;
+using namespace Desktop;
 
-Object* Muon::input;
-Object* Muon::output;
-Object* Muon::error;
+Object *Desktop::input;
+Object *Desktop::output;
+Object *Desktop::error;
 
-int main(int argc, char* argv[]);
+int main(int argc, char *argv[]);
 extern "C" void _init();
 extern "C" void _fini();
 
@@ -27,7 +27,7 @@ extern "C" int _start()
 	output = new Object(1);
 	error = new Object(2);
 	_init();
-	char** args = new char*[256];
+	char **args = new char *[256];
 	int num = GetCurrentProcess()->GetArguments(args);
 	int ret = main(num, args);
 	_fini();

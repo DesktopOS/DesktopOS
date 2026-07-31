@@ -1,16 +1,16 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Memory manager (internal)
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Memory manager (internal)
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <cstdint>
 #include <muon/memory.h>
 #include <muon/types.h>
 
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     constexpr unsigned PageSize = 0x1000;
 

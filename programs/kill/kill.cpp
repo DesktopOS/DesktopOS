@@ -1,19 +1,19 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* View object information
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * View object information
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
-	Object* c = Open("/System/Devices/Console");
-	char* path = new char[1024];
+	Object *c = Open("/System/Devices/Console");
+	char *path = new char[1024];
 
 	if (argc < 2)
 	{
@@ -22,12 +22,12 @@ int main(int argc, char* argv[])
 	}
 	else
 	{
-		for (int i=1; i<argc; i++)
+		for (int i = 1; i < argc; i++)
 		{
 			char path[256];
 			CopyString(path, "/System/Processes/", 1024);
 			ConcatenateString(path, argv[i], 1024);
-			Process* obj = (Process*)Open(path);
+			Process *obj = (Process *)Open(path);
 			if (!obj)
 				c->Write("Invalid process specified\n\n");
 			else if (obj->GetType() != PROCESS)

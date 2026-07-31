@@ -1,10 +1,10 @@
 /****************************************
-* Muon Operating System
+* Desktop Operating System
 * Version 1.0 Alpha
 * Copyright Andrew Harper
 *
-* Muon Standard Library
-* Muon Core Library
+* Desktop Standard Library
+* Desktop Core Library
 ****************************************/
 
 #ifndef DESKTOP_H_131F1E7
@@ -22,7 +22,7 @@ typedef unsigned long size_t;
 typedef unsigned long Handle, Size;
 typedef long long fileoffset;
 
-namespace Muon
+namespace Desktop
 {
 	class Exception {};
 

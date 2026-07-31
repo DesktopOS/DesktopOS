@@ -12,7 +12,7 @@
 
 extern "C" clock_t _times_r(struct _reent *rptr, struct tms *buf)
 {
-	Muon::Process* p = (Muon::Process*)Muon::GetCurrentProcess();
+	Desktop::Process *p = (Desktop::Process *)Desktop::GetCurrentProcess();
 	buf->tms_utime = p->GetProcessingTime();
 	buf->tms_stime = 0;
 	buf->tms_cutime = 0;

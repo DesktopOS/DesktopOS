@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Process manager (private)
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Process manager (private)
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <deque>
 #include <list>
@@ -16,8 +16,7 @@
 #include <muon/process.h>
 #include <muon/runtime.h>
 
-
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     constexpr ptrdiff_t MaxPriority = 8;
     extern std::atomic<unsigned> NextId;

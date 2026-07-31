@@ -1,10 +1,10 @@
 /****************************************
-* Muon Operating System
+* Desktop Operating System
 * Version 1.0 Alpha
 * Copyright Andrew Harper
 *
 * Kernel constants
-* Muon Core Component
+* Desktop Core Component
 ****************************************/
 
 #ifndef CONST_H_131F182
@@ -20,7 +20,7 @@ typedef int Flags;
 #define MAX(x,y)			((x) > (y) ? (x) : (y))
 
 
-namespace Muon
+namespace Desktop
 {
 	enum Status
 	{

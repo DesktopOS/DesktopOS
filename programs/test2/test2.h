@@ -6,9 +6,9 @@ class Coordinator
 {
 public:
 	int BUFFER_SIZE;
-	int* buffer;
+	int *buffer;
 	int in, out;
-	Muon::Semaphore empty, full, mutex;
+	Desktop::Semaphore empty, full, mutex;
 
 	Coordinator(int max);
 	int getInLine();
@@ -19,10 +19,10 @@ class Rider
 {
 public:
 	int id;
-	Coordinator* c;
+	Coordinator *c;
 
-	Rider (Coordinator* coord, int threadid);
-	void run ();
+	Rider(Coordinator *coord, int threadid);
+	void run();
 };
 
 #endif /*TEST2_H_*/

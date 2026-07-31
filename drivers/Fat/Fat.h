@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   FAT file system
-*   Muon Core Driver
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   FAT file system
+ *   Desktop Core Driver
+ **********************************************************/
 #pragma once
 
 namespace Drivers
@@ -23,22 +23,22 @@ namespace Drivers
 
         static void Notify(Kernel::DeviceRAII volume);
 
-        long long Query(Kernel::IoRequest& request,
-                        void* object,
+        long long Query(Kernel::IoRequest &request,
+                        void *object,
                         Kernel::Object::QueryType type,
-                        void* buffer,
+                        void *buffer,
                         long long length,
                         long long start);
 
     private:
-        Kernel::ObjectRAII QueryOpen(const char* path);
+        Kernel::ObjectRAII QueryOpen(const char *path);
 
         static Kernel::DriverRAII m_driver;
 
         struct Info
         {
             void Parse(Kernel::DeviceRAII volume);
-            
+
             unsigned short BPB_BytsPerSec;
             unsigned short BPB_FATSz16;
             unsigned BPB_FATSz32;
@@ -59,7 +59,7 @@ namespace Drivers
             unsigned TotSec;
         };
 
-        static int ClusterToSector(const Info& info, int N);
+        static int ClusterToSector(const Info &info, int N);
 
         Kernel::DeviceRAII m_volume;
         Info m_info;

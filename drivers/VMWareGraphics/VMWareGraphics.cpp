@@ -1,47 +1,48 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* Console driver
-* Muon Core Driver
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Console driver
+ * Desktop Core Driver
+ ****************************************/
 
 #include <kernel.h>
 #include <io.h>
 #include <process.h>
 using namespace Kernel;
 
-#define WRITE_PORT_ULONG	IoWritePort32
-#define BYTE				unsigned char
-#define UCHAR				unsigned char
-#define USHORT				unsigned short
-#define DWORD				unsigned
-#define VOID				void
-#define PULONG				unsigned long*
-#define BOOL				int
-#define ULONG				unsigned long
-#define PVOID				void*
-#define TRUE				1
-#define FALSE				0
-#define READ_PORT_ULONG		IoReadPort32
+#define WRITE_PORT_ULONG IoWritePort32
+#define BYTE unsigned char
+#define UCHAR unsigned char
+#define USHORT unsigned short
+#define DWORD unsigned
+#define VOID void
+#define PULONG unsigned long *
+#define BOOL int
+#define ULONG unsigned long
+#define PVOID void *
+#define TRUE 1
+#define FALSE 0
+#define READ_PORT_ULONG IoReadPort32
 
 #define PCI_CONFIG_ADDRESS 0xcf8
-#define PCI_CONFIG_DATA    0xcfc
-#define PCI_IO  1
+#define PCI_CONFIG_DATA 0xcfc
+#define PCI_IO 1
 #define PCI_MEM 2
-#define SVGA_INDEX_PORT      0x0
-#define SVGA_VALUE_PORT      0x1
+#define SVGA_INDEX_PORT 0x0
+#define SVGA_VALUE_PORT 0x1
 #define VMWARE_VENDOR_ID 0x15AD
-#define SVGA_VERSION_2     2
-#define SVGA_ID_2          SVGA_MAKE_ID(SVGA_VERSION_2)
-#define SVGA_VERSION_1     1
-#define SVGA_ID_1          SVGA_MAKE_ID(SVGA_VERSION_1)
-#define SVGA_MAGIC         0x900000
-#define SVGA_MAKE_ID(ver)  (unsigned)(SVGA_MAGIC << 8 | (ver))
-#define SVGA_VERSION_0     0
-#define SVGA_ID_0          SVGA_MAKE_ID(SVGA_VERSION_0)
-enum {
+#define SVGA_VERSION_2 2
+#define SVGA_ID_2 SVGA_MAKE_ID(SVGA_VERSION_2)
+#define SVGA_VERSION_1 1
+#define SVGA_ID_1 SVGA_MAKE_ID(SVGA_VERSION_1)
+#define SVGA_MAGIC 0x900000
+#define SVGA_MAKE_ID(ver) (unsigned)(SVGA_MAGIC << 8 | (ver))
+#define SVGA_VERSION_0 0
+#define SVGA_ID_0 SVGA_MAKE_ID(SVGA_VERSION_0)
+enum
+{
    SVGA_REG_ID = 0,
    SVGA_REG_ENABLE = 1,
    SVGA_REG_WIDTH = 2,
@@ -76,75 +77,75 @@ enum {
    SVGA_PALETTE_BASE = 1024
 };
 #define PCI_SPACE_MEMORY 0
-#define PCI_SPACE_IO     1
-#define    SVGA_CMD_INVALID_CMD         0
-#define    SVGA_CMD_UPDATE         1
-#define    SVGA_CMD_RECT_FILL         2
-#define    SVGA_CMD_RECT_COPY         3
-#define    SVGA_CMD_DEFINE_BITMAP         4
-#define    SVGA_CMD_DEFINE_BITMAP_SCANLINE   5
-#define    SVGA_CMD_DEFINE_PIXMAP         6
-#define    SVGA_CMD_DEFINE_PIXMAP_SCANLINE   7
-#define    SVGA_CMD_RECT_BITMAP_FILL      8
-#define    SVGA_CMD_RECT_PIXMAP_FILL      9
-#define    SVGA_CMD_RECT_BITMAP_COPY     10
-#define    SVGA_CMD_RECT_PIXMAP_COPY     11
-#define    SVGA_CMD_FREE_OBJECT        12
-#define    SVGA_CMD_RECT_ROP_FILL           13
-#define    SVGA_CMD_RECT_ROP_COPY           14
-#define    SVGA_CMD_RECT_ROP_BITMAP_FILL    15
-#define    SVGA_CMD_RECT_ROP_PIXMAP_FILL    16
-#define    SVGA_CMD_RECT_ROP_BITMAP_COPY    17
-#define    SVGA_CMD_RECT_ROP_PIXMAP_COPY    18
-#define   SVGA_CMD_DEFINE_CURSOR        19
-#define   SVGA_CMD_DISPLAY_CURSOR        20
-#define   SVGA_CMD_MOVE_CURSOR        21
-#define SVGA_CMD_DEFINE_ALPHA_CURSOR      22
-#define SVGA_CMD_DRAW_GLYPH               23
-#define SVGA_CMD_DRAW_GLYPH_CLIPPED       24
-#define   SVGA_CMD_UPDATE_VERBOSE             25
-#define SVGA_CMD_SURFACE_FILL             26
-#define SVGA_CMD_SURFACE_COPY             27
-#define SVGA_CMD_SURFACE_ALPHA_BLEND      28
-#define   SVGA_CMD_MAX           29
-#define SVGA_CMD_MAX_ARGS                 12
-#define    SVGA_FIFO_MIN         0
-#define    SVGA_FIFO_MAX         1
-#define    SVGA_FIFO_NEXT_CMD   2
-#define    SVGA_FIFO_STOP         3
+#define PCI_SPACE_IO 1
+#define SVGA_CMD_INVALID_CMD 0
+#define SVGA_CMD_UPDATE 1
+#define SVGA_CMD_RECT_FILL 2
+#define SVGA_CMD_RECT_COPY 3
+#define SVGA_CMD_DEFINE_BITMAP 4
+#define SVGA_CMD_DEFINE_BITMAP_SCANLINE 5
+#define SVGA_CMD_DEFINE_PIXMAP 6
+#define SVGA_CMD_DEFINE_PIXMAP_SCANLINE 7
+#define SVGA_CMD_RECT_BITMAP_FILL 8
+#define SVGA_CMD_RECT_PIXMAP_FILL 9
+#define SVGA_CMD_RECT_BITMAP_COPY 10
+#define SVGA_CMD_RECT_PIXMAP_COPY 11
+#define SVGA_CMD_FREE_OBJECT 12
+#define SVGA_CMD_RECT_ROP_FILL 13
+#define SVGA_CMD_RECT_ROP_COPY 14
+#define SVGA_CMD_RECT_ROP_BITMAP_FILL 15
+#define SVGA_CMD_RECT_ROP_PIXMAP_FILL 16
+#define SVGA_CMD_RECT_ROP_BITMAP_COPY 17
+#define SVGA_CMD_RECT_ROP_PIXMAP_COPY 18
+#define SVGA_CMD_DEFINE_CURSOR 19
+#define SVGA_CMD_DISPLAY_CURSOR 20
+#define SVGA_CMD_MOVE_CURSOR 21
+#define SVGA_CMD_DEFINE_ALPHA_CURSOR 22
+#define SVGA_CMD_DRAW_GLYPH 23
+#define SVGA_CMD_DRAW_GLYPH_CLIPPED 24
+#define SVGA_CMD_UPDATE_VERBOSE 25
+#define SVGA_CMD_SURFACE_FILL 26
+#define SVGA_CMD_SURFACE_COPY 27
+#define SVGA_CMD_SURFACE_ALPHA_BLEND 28
+#define SVGA_CMD_MAX 29
+#define SVGA_CMD_MAX_ARGS 12
+#define SVGA_FIFO_MIN 0
+#define SVGA_FIFO_MAX 1
+#define SVGA_FIFO_NEXT_CMD 2
+#define SVGA_FIFO_STOP 3
 
 typedef struct PCI_BASE
 {
-   BYTE  Space;
-   BYTE  Type;
-   BYTE  Prefetch;
+   BYTE Space;
+   BYTE Type;
+   BYTE Prefetch;
    DWORD Address;
-}PCI_BASE, *PPCI_BASE;
+} PCI_BASE, *PPCI_BASE;
 
 typedef struct PCI_DEVICE_INFO
 {
    USHORT DeviceId;
    USHORT VendorId;
-   int      ClassCode;
-   int      SubClass;
-   int    Bus;
-   int    Device;
-   int    Function;
+   int ClassCode;
+   int SubClass;
+   int Bus;
+   int Device;
+   int Function;
    PCI_BASE Bases[6];
-}PCI_DEVICE_INFO, *PPCI_DEVICE_INFO;
+} PCI_DEVICE_INFO, *PPCI_DEVICE_INFO;
 
 typedef struct PCI_CONFIG
 {
-  UCHAR Reg    : 8;
-  UCHAR Func   : 3;
-  UCHAR Dev    : 5;
-  UCHAR Bus    : 8;
-  UCHAR Rsvd   : 7;
-  UCHAR Enable : 1;
-}PCI_CONFIG, *PPCI_CONFIG;
+   UCHAR Reg : 8;
+   UCHAR Func : 3;
+   UCHAR Dev : 5;
+   UCHAR Bus : 8;
+   UCHAR Rsvd : 7;
+   UCHAR Enable : 1;
+} PCI_CONFIG, *PPCI_CONFIG;
 
 ULONG PciReadConfig(ULONG bus, ULONG device,
-               ULONG function, ULONG reg)
+                    ULONG function, ULONG reg)
 {
    PCI_CONFIG c;
    PULONG n;
@@ -161,10 +162,9 @@ ULONG PciReadConfig(ULONG bus, ULONG device,
    return READ_PORT_ULONG(base);
 }
 
-
 VOID PciWriteConfig(ULONG bus, ULONG device,
-                 ULONG function, ULONG reg,
-                 ULONG value)
+                    ULONG function, ULONG reg,
+                    ULONG value)
 {
    PCI_CONFIG c;
    PULONG n;
@@ -182,9 +182,9 @@ VOID PciWriteConfig(ULONG bus, ULONG device,
 }
 
 VOID PciGetDeviceInfo(PPCI_DEVICE_INFO info,
-                 ULONG bus,
-                 ULONG device,
-                 ULONG function)
+                      ULONG bus,
+                      ULONG device,
+                      ULONG function)
 {
    ULONG r;
 
@@ -193,7 +193,7 @@ VOID PciGetDeviceInfo(PPCI_DEVICE_INFO info,
    info->DeviceId = (r >> 16) & 0xffff;
    r = PciReadConfig(bus, device, function, 8);
    info->ClassCode = r >> 24;
-   info->SubClass  = (r >> 16) & 0xff;
+   info->SubClass = (r >> 16) & 0xff;
    info->Bus = bus;
    info->Device = device;
    info->Function = function;
@@ -204,39 +204,46 @@ VOID PciReadBases(PPCI_DEVICE_INFO Info)
    int i;
    ULONG l;
 
-   for (i = 0; i < 6; i++) {
-      l = PciReadConfig(Info->Bus, Info->Device, Info->Function, 0x10 + i*4);
-      if (l & 0x01) {
-         Info->Bases[i].Space    = PCI_SPACE_IO;
-         Info->Bases[i].Type     = 0;
+   for (i = 0; i < 6; i++)
+   {
+      l = PciReadConfig(Info->Bus, Info->Device, Info->Function, 0x10 + i * 4);
+      if (l & 0x01)
+      {
+         Info->Bases[i].Space = PCI_SPACE_IO;
+         Info->Bases[i].Type = 0;
          Info->Bases[i].Prefetch = 0;
-         Info->Bases[i].Address  = l & (~0x03);
+         Info->Bases[i].Address = l & (~0x03);
       }
-      else {
-         Info->Bases[i].Space    = PCI_SPACE_MEMORY;
-         Info->Bases[i].Type     = (l >> 1)&0x03;
-         Info->Bases[i].Prefetch = (l >> 3)&0x01;
-         Info->Bases[i].Address  = l & (~0x0f);
+      else
+      {
+         Info->Bases[i].Space = PCI_SPACE_MEMORY;
+         Info->Bases[i].Type = (l >> 1) & 0x03;
+         Info->Bases[i].Prefetch = (l >> 3) & 0x01;
+         Info->Bases[i].Address = l & (~0x0f);
       }
    }
 }
 
-
 BOOL PciFindDeviceByVendorId(USHORT VendorId,
-                      int index,
-                      PPCI_DEVICE_INFO Info)
+                             int index,
+                             PPCI_DEVICE_INFO Info)
 {
    PCI_DEVICE_INFO info;
    int bus;
    int fun;
    int dev;
 
-   for (bus = 0; bus < 256; bus++) {
-      for (dev = 0; dev < 32; dev++) {
-         for (fun = 0; fun < 8; fun++) {
+   for (bus = 0; bus < 256; bus++)
+   {
+      for (dev = 0; dev < 32; dev++)
+      {
+         for (fun = 0; fun < 8; fun++)
+         {
             PciGetDeviceInfo(&info, bus, dev, fun);
-            if (info.VendorId == VendorId) {
-               if (!index) {
+            if (info.VendorId == VendorId)
+            {
+               if (!index)
+               {
                   Info->Bus = bus;
                   Info->Device = dev;
                   Info->Function = fun;
@@ -257,19 +264,22 @@ BOOL PciFindDeviceByVendorId(USHORT VendorId,
 
 USHORT VmwSvgaIndex;
 USHORT VmwSvgaValue;
-PULONG  VmwFramebuffer;
-PULONG  VmwFifo;
+PULONG VmwFramebuffer;
+PULONG VmwFifo;
 
 BOOL DetectVmwareVideoAdapter(PPCI_DEVICE_INFO Info)
 {
    PCI_DEVICE_INFO dev;
    int index = 0;
 
-   while (1) {
+   while (1)
+   {
       if (!PciFindDeviceByVendorId(VMWARE_VENDOR_ID, index, &dev))
          break;
-      else {
-         if (dev.DeviceId == 0x405) {
+      else
+      {
+         if (dev.DeviceId == 0x405)
+         {
             if (Info != NULL)
                memcpy(Info, &dev, sizeof(PCI_DEVICE_INFO));
             return TRUE;
@@ -279,7 +289,6 @@ BOOL DetectVmwareVideoAdapter(PPCI_DEVICE_INFO Info)
    }
    return FALSE;
 }
-
 
 VOID VmwSvgaOut(USHORT Index, ULONG Value)
 {
@@ -294,11 +303,11 @@ ULONG VmwSvgaIn(USHORT Index)
 }
 
 unsigned fbWidth, fbHeight;
-unsigned* fbBase;
+unsigned *fbBase;
 
 Status VmwSetVideoMode(ULONG Width, ULONG Height)
 {
-	ULONG Bpp = 32;
+   ULONG Bpp = 32;
    PCI_DEVICE_INFO dev;
    if (DetectVmwareVideoAdapter(&dev))
    {
@@ -306,9 +315,8 @@ Status VmwSetVideoMode(ULONG Width, ULONG Height)
       VmwSvgaIndex = dev.Bases[0].Address + SVGA_INDEX_PORT;
       VmwSvgaValue = dev.Bases[0].Address + SVGA_VALUE_PORT;
 
-
       VmwSvgaOut(SVGA_REG_ID, SVGA_ID_2);
-      if (VmwSvgaIn(SVGA_REG_ID) !=  SVGA_ID_2)
+      if (VmwSvgaIn(SVGA_REG_ID) != SVGA_ID_2)
       {
          VmwSvgaOut(SVGA_REG_ID, SVGA_ID_1);
          if (VmwSvgaIn(SVGA_REG_ID) != SVGA_ID_1)
@@ -327,7 +335,6 @@ Status VmwSetVideoMode(ULONG Width, ULONG Height)
       VmwFifo = (PULONG)VmwSvgaIn(SVGA_REG_MEM_START);
       VmwSvgaIn(SVGA_REG_MEM_SIZE);
 
-
       VmwSvgaOut(SVGA_REG_WIDTH, Width);
       VmwSvgaOut(SVGA_REG_HEIGHT, Height);
       VmwSvgaOut(SVGA_REG_BITS_PER_PIXEL, Bpp);
@@ -343,12 +350,11 @@ Status VmwSetVideoMode(ULONG Width, ULONG Height)
       VmwSvgaIn(SVGA_REG_GREEN_MASK);
       VmwSvgaIn(SVGA_REG_BLUE_MASK);
 
-
       VmwSvgaOut(SVGA_REG_ENABLE, 1);
 
-	  fbWidth = Width;
-	  fbHeight = Height;
-	  //fbBase = MmAllocateVirtualKernelMemory(0x400000, ALLOW_USERMODE, (void*)0xC0000000, (void*)VmwFramebuffer);
+      fbWidth = Width;
+      fbHeight = Height;
+      // fbBase = MmAllocateVirtualKernelMemory(0x400000, ALLOW_USERMODE, (void*)0xC0000000, (void*)VmwFramebuffer);
 
       return STATUS_OK;
    }
@@ -358,71 +364,70 @@ Status VmwSetVideoMode(ULONG Width, ULONG Height)
    }
 }
 
-
-DriverExport Status InitializeDriver(Driver* drv)
+DriverExport Status InitializeDriver(Driver *drv)
 {
-	Device* port = new Device("/System/Devices/Framebuffer", drv);
-	if (!port)
-		return GetError();
-	fbWidth = 0;
-	fbHeight = 0;
-	fbBase = 0;
-	return STATUS_OK;
+   Device *port = new Device("/System/Devices/Framebuffer", drv);
+   if (!port)
+      return GetError();
+   fbWidth = 0;
+   fbHeight = 0;
+   fbBase = 0;
+   return STATUS_OK;
 }
 
 Status FillScreen(unsigned value)
 {
-	unsigned* fb = fbBase;
-	for (unsigned i=0; i<(unsigned)(fbWidth*fbHeight); i++)
-		fb[i] = value;
-	return STATUS_OK;
+   unsigned *fb = fbBase;
+   for (unsigned i = 0; i < (unsigned)(fbWidth * fbHeight); i++)
+      fb[i] = value;
+   return STATUS_OK;
 }
 
 Status GetMemoryAddress()
 {
-	return (Status)((unsigned)fbBase);
+   return (Status)((unsigned)fbBase);
 }
 
 Status SetPixel(unsigned x, unsigned y, unsigned value)
 {
-	if (x >= fbWidth || y >= fbHeight)
-		return OUT_OF_RANGE;
-	if (!fbBase)
-		return DEVICE_ERROR;
-	unsigned* fb = fbBase + y * fbWidth + x;
-	*fb = value;
-	return STATUS_OK;
+   if (x >= fbWidth || y >= fbHeight)
+      return OUT_OF_RANGE;
+   if (!fbBase)
+      return DEVICE_ERROR;
+   unsigned *fb = fbBase + y * fbWidth + x;
+   *fb = value;
+   return STATUS_OK;
 }
 
-DriverExport fileoffset Write(IoRequest* ioreq, const char* buffer, fileoffset length, fileoffset start)
+DriverExport fileoffset Write(IoRequest *ioreq, const char *buffer, fileoffset length, fileoffset start)
 {
-	if (length <= 0)
-		return OUT_OF_RANGE;
+   if (length <= 0)
+      return OUT_OF_RANGE;
 
-	if ((unsigned)start >= (fbHeight * fbWidth * 4))
-		return OUT_OF_RANGE;
-	if ((unsigned)(length + start) > (fbHeight * fbWidth * 4))
-		length = fbHeight * fbWidth * 4 - start;
+   if ((unsigned)start >= (fbHeight * fbWidth * 4))
+      return OUT_OF_RANGE;
+   if ((unsigned)(length + start) > (fbHeight * fbWidth * 4))
+      length = fbHeight * fbWidth * 4 - start;
 
-	memcpy(fbBase + start, buffer, length);
-	IoWriteNextDevice(ioreq, buffer, length, start);
-	return length;
+   memcpy(fbBase + start, buffer, length);
+   IoWriteNextDevice(ioreq, buffer, length, start);
+   return length;
 }
 
-DriverExport int Control(IoRequest* ioreq, int code, int param1, int param2, int param3, int param4, int param5)
+DriverExport int Control(IoRequest *ioreq, int code, int param1, int param2, int param3, int param4, int param5)
 {
-	IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
-	switch (code)
-	{
-	case VIDEO_FILL_SCREEN:
-		return FillScreen(param1);
-	case VIDEO_GET_FRAMEBUFFER_ADDRESS:
-		return GetMemoryAddress();
-	case VIDEO_SET_GRAPHICS_MODE:
-		return VmwSetVideoMode(param1, param2);
-	case VIDEO_SET_PIXEL:
-		return SetPixel(param1, param2, param3);
-	default:
-		return STATUS_NOT_IMPLEMENTED;
-	}
+   IoControlNextDevice(ioreq, code, param1, param2, param3, param4, param5);
+   switch (code)
+   {
+   case VIDEO_FILL_SCREEN:
+      return FillScreen(param1);
+   case VIDEO_GET_FRAMEBUFFER_ADDRESS:
+      return GetMemoryAddress();
+   case VIDEO_SET_GRAPHICS_MODE:
+      return VmwSetVideoMode(param1, param2);
+   case VIDEO_SET_PIXEL:
+      return SetPixel(param1, param2, param3);
+   default:
+      return STATUS_NOT_IMPLEMENTED;
+   }
 }

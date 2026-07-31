@@ -11,22 +11,28 @@
 
 extern "C" int _read_r(struct _reent *rptr, int file, char *ptr, int len)
 {
-	Muon::Object obj(file);
+	Desktop::Object obj(file);
 	fileoffset ret = obj.Read(ptr, len);
-	if (FAILURE(ret)) {
-		if (ret == Muon::STATUS_INVALID_HANDLE) {
+	if (FAILURE(ret))
+	{
+		if (ret == Desktop::STATUS_INVALID_HANDLE)
+		{
 			rptr->_errno = EBADF;
 			return -1;
 		}
-		else if (ret == Muon::STATUS_NOT_IMPLEMENTED) {
+		else if (ret == Desktop::STATUS_NOT_IMPLEMENTED)
+		{
 			rptr->_errno = ENXIO;
 			return -1;
 		}
-		else {
+		else
+		{
 			rptr->_errno = EINVAL;
 			return -1;
 		}
-	} else {
+	}
+	else
+	{
 		return ret;
 	}
 }

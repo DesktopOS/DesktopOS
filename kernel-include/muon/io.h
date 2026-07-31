@@ -1,18 +1,17 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   I/O manager
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   I/O manager
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <memory>
 #include <vector>
 #include <muon/object.h>
 #include <muon/runtime.h>
 
-
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     class Driver;
 
@@ -50,34 +49,33 @@ namespace Muon::Kernel
     Export uint32_t ReadPort32(uint16_t port);
     Export void StartDevice(const std::string &acpiId, ObjectRef device);
     Export void StartDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode,
-        uint8_t subclass, uint8_t revisionId, uint8_t progIf, ObjectRef device);
+                            uint8_t subclass, uint8_t revisionId, uint8_t progIf, ObjectRef device);
 
     Export void WritePort8(uint16_t port, uint8_t val);
     Export void WritePort16(uint16_t port, uint16_t val);
     Export void WritePort32(uint16_t port, uint32_t val);
 
-  
-/*    class DriverDatabase
-    {
-    public:
-        static void FindMatchingDriver(Device::Info& info);
+    /*    class DriverDatabase
+        {
+        public:
+            static void FindMatchingDriver(Device::Info& info);
 
-        static void NotifyDrivers(DeviceRAII device);
-        static void ParseConfiguration(const char* configuration);
+            static void NotifyDrivers(DeviceRAII device);
+            static void ParseConfiguration(const char* configuration);
 
-    private:
-        static json::Object* m_bootDrivers;
-    };
--
--    class Power
--    {
--    public:
--        ///
--        /// \brief Power off the computer.
--        ///
--        /// \return Does not return.
--        ///
--        static void Shutdown();
--    };
--}*/
+        private:
+            static json::Object* m_bootDrivers;
+        };
+    -
+    -    class Power
+    -    {
+    -    public:
+    -        ///
+    -        /// \brief Power off the computer.
+    -        ///
+    -        /// \return Does not return.
+    -        ///
+    -        static void Shutdown();
+    -    };
+    -}*/
 }

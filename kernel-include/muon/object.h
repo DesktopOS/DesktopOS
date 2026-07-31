@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Object manager
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Object manager
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <atomic>
 #include <cstdint>
@@ -19,7 +19,7 @@
 #include <muon/syncbase.h>
 #include <muon/types.h>
 
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     class Object;
     class Thread;
@@ -62,7 +62,8 @@ namespace Muon::Kernel
         Export friend void intrusive_ptr_release(Object *p);
         Export bool IsDirectory() const;
         Export static ObjectRef Open(const std::string &path);
-        template<typename T> static boost::intrusive_ptr<T> Open(const std::string &path)
+        template <typename T>
+        static boost::intrusive_ptr<T> Open(const std::string &path)
         {
             auto object = boost::dynamic_pointer_cast<T>(Open(path));
             if (object)
@@ -113,13 +114,14 @@ namespace Muon::Kernel
         Export std::vector<std::string> &GetAttributeList(std::vector<std::string> &list);
         Export void InitializationComplete();
 
-        template <typename T = Object> boost::intrusive_ptr<T> MakeShared()
+        template <typename T = Object>
+        boost::intrusive_ptr<T> MakeShared()
         {
             return boost::intrusive_ptr<T>(static_cast<T *>(this));
         }
 
         Export std::pair<AttributeNamespace, std::string> ParseAttributeName(
-                                                              const std::string &name);
+            const std::string &name);
 
         Export int Signal(int count = 1, int maxCount = INT_MAX);
         Export void Unsignal();
@@ -142,7 +144,7 @@ namespace Muon::Kernel
     };
 }
 
-namespace Muon
+namespace Desktop
 {
     Flags(Kernel::Object::AttributeFlags);
     Flags(Kernel::Object::CreateFlags);

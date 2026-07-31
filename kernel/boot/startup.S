@@ -34,9 +34,9 @@
 #define TSS 0x20
 
 .extern _init
-.extern _ZN4Muon6Kernel4Boot12InitialStackE
-.extern _ZN4Muon6Kernel6GdtBspE
-.extern _ZN4Muon6Kernel4Boot7StartupEjPK13multiboot_tag
+.extern _ZN7Desktop6Kernel4Boot12InitialStackE
+.extern _ZN7Desktop6Kernel6GdtBspE
+.extern _ZN7Desktop6Kernel4Boot7StartupEjPK13multiboot_tag
 .global starthigh
 starthigh:
 .cfi_startproc
@@ -57,14 +57,14 @@ starthigh:
     out 0x21, al
 
     # Initialize stack
-    lea rsp, _ZN4Muon6Kernel4Boot12InitialStackE
+    lea rsp, _ZN7Desktop6Kernel4Boot12InitialStackE
     add rsp, 0x2ff0
 .cfi_def_cfa rsp, 8
     mov rbp, rsp
 
     # Reload GDT at high address
-    lea rax, _ZN4Muon6Kernel4Boot11GdtRegisterE
-    lea rdi, _ZN4Muon6Kernel6GdtBspE
+    lea rax, _ZN7Desktop6Kernel4Boot11GdtRegisterE
+    lea rdi, _ZN7Desktop6Kernel6GdtBspE
     mov qword ptr [rax+2], rdi
     lgdt [rax]
 
@@ -80,7 +80,7 @@ starthigh:
     mov esi, ebx
     mov rax, 0xffffffff80000000
     or rsi, rax
-    call _ZN4Muon6Kernel4Boot7StartupEjPK13multiboot_tag
+    call _ZN7Desktop6Kernel4Boot7StartupEjPK13multiboot_tag
 .cfi_endproc
 
 
@@ -158,7 +158,7 @@ StartAp32:
 StartAp64:
 .cfi_startproc
     # Initialize stack
-    lea rsp, _ZN4Muon6Kernel4Boot12InitialStackE
+    lea rsp, _ZN7Desktop6Kernel4Boot12InitialStackE
     add rsp, 0x2ff0
 .cfi_def_cfa rsp, 8
     mov rbp, rsp

@@ -1,19 +1,19 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Delete object
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Delete object
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
 #include <string.h>
-using namespace Muon;
+using namespace Desktop;
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
-	Object* c = Open("/System/Devices/Console");
+	Object *c = Open("/System/Devices/Console");
 	char buf[256];
 
 	if (argc < 2)
@@ -23,9 +23,9 @@ int main(int argc, char* argv[])
 	}
 	else
 	{
-		for (int i=1; i<argc; i++)
+		for (int i = 1; i < argc; i++)
 		{
-			Object* keyb = Open("/System/Devices/Keyboard");
+			Object *keyb = Open("/System/Devices/Keyboard");
 			c->Write("Are you sure you want to delete '");
 			c->Write(argv[i]);
 			c->Write("'? ");

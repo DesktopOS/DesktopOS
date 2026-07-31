@@ -1,17 +1,17 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* View file contents
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * View file contents
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
 #include <stdio.h>
-using namespace Muon;
+using namespace Desktop;
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
 	if (argc < 2)
 	{
@@ -20,20 +20,24 @@ int main(int argc, char* argv[])
 	}
 	else
 	{
-		for (int i=1; i<argc; i++)
+		for (int i = 1; i < argc; i++)
 		{
-			Object* file = Open(argv[i], FILE_READ, FILE_OPEN_ONLY);
-			if (!file) {
+			Object *file = Open(argv[i], FILE_READ, FILE_OPEN_ONLY);
+			if (!file)
+			{
 				Status error = GetError();
-				if (error == STATUS_NOT_FOUND) {
+				if (error == STATUS_NOT_FOUND)
+				{
 					puts("File not found\n");
-				} else {
+				}
+				else
+				{
 					printf("Unknown error: code %d\n\n", error);
 				}
 			}
 			else
 			{
-				char* buffer = 0;
+				char *buffer = 0;
 				int size = 0;
 				if (file->GetSize() == -1)
 				{
@@ -48,7 +52,7 @@ int main(int argc, char* argv[])
 				else
 				{
 					size = file->GetSize();
-					buffer = new char[file->GetSize()+1];
+					buffer = new char[file->GetSize() + 1];
 					buffer[file->GetSize()] = 0;
 				}
 				if (FAILURE(file->Read(buffer, size)))

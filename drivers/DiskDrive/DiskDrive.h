@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   IDE disk driver
-*   Muon Core Driver
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   IDE disk driver
+ *   Desktop Core Driver
+ **********************************************************/
 #pragma once
 
 namespace Drivers
@@ -21,8 +21,8 @@ namespace Drivers
         ///
         static void InitializeDriver(Kernel::DriverRAII driver);
 
-        long long Read(Kernel::IoRequest& request,
-                       char* buffer,
+        long long Read(Kernel::IoRequest &request,
+                       char *buffer,
                        long long length,
                        long long start);
     };

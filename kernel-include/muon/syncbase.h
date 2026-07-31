@@ -1,17 +1,17 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Synchronization support (base layer)
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Synchronization support (base layer)
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <atomic>
 #include <boost/core/noncopyable.hpp>
 #include <muon/kernelbase.h>
 #include <muon/types.h>
 
-namespace Muon::Kernel
+namespace Desktop::Kernel
 {
     class ExportType Lock : private boost::noncopyable
     {

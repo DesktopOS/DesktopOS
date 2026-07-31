@@ -1,18 +1,18 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Mount filesystem
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Mount filesystem
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
-	Object* c = Open("/System/Devices/Console");	
+	Object *c = Open("/System/Devices/Console");
 	if (argc < 4)
 	{
 		c->Write("Usage: mount drive directory filesystem\n");
@@ -20,7 +20,7 @@ int main(int argc, char* argv[])
 	}
 	else
 	{
-		Device* drive = (Device*)Open(argv[1]);
+		Device *drive = (Device *)Open(argv[1]);
 		Status ret = Mount(drive, argv[2], argv[3]);
 		if (ret == STATUS_NOT_FOUND)
 			c->Write("Could not find drive, directory, and/or filesystem\n\n");

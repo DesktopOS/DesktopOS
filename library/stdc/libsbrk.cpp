@@ -6,17 +6,17 @@
 #include <desktop.h>
 
 extern "C" void *_sbrk_r(struct _reent *rptr, int incr)
-{ 
-	Muon::Debug("sbrk", incr);
-   extern char   end; /* Set by linker.  */
-   static char * heap_end; 
-   char *        prev_heap_end; 
+{
+  Desktop::Debug("sbrk", incr);
+  extern char end; /* Set by linker.  */
+  static char *heap_end;
+  char *prev_heap_end;
 
-   if (heap_end == 0)
-     heap_end = & end; 
+  if (heap_end == 0)
+    heap_end = &end;
 
-   prev_heap_end = heap_end; 
-   heap_end += incr; 
+  prev_heap_end = heap_end;
+  heap_end += incr;
 
-   return (void *) prev_heap_end; 
-} 
+  return (void *)prev_heap_end;
+}

@@ -1,10 +1,10 @@
 /**********************************************************
-*   Muon Operating System
-*   Copyright (C) Andrew Harper
-*
-*   Kernel debug support (private)
-*   Muon Kernel Core Component
-**********************************************************/
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Kernel debug support (private)
+ *   Desktop Kernel Core Component
+ **********************************************************/
 #pragma once
 #include <cstdarg>
 #include <cstdio>

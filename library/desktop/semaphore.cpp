@@ -1,19 +1,19 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Semaphore synchronization object
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Semaphore synchronization object
+ * Desktop Core Library
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 extern unsigned long param[8];
 extern unsigned long retval;
 
-Semaphore Muon::CreateSemaphore(const std::string& name, int flags, CreateObjectMode createMode, int signaled)
+Semaphore Desktop::CreateSemaphore(const std::string &name, int flags, CreateObjectMode createMode, int signaled)
 {
 	unsigned handle;
 	param[0] = reinterpret_cast<unsigned>(name.c_str());
@@ -26,13 +26,13 @@ Semaphore Muon::CreateSemaphore(const std::string& name, int flags, CreateObject
 }
 
 Semaphore::Semaphore(unsigned handle)
-: Object(handle)
+	: Object(handle)
 {
 	type = SEMAPHORE;
 }
 
-Semaphore::Semaphore(const Semaphore& rhs)
-: Object(rhs)
+Semaphore::Semaphore(const Semaphore &rhs)
+	: Object(rhs)
 {
 }
 

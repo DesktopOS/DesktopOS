@@ -1,15 +1,15 @@
 /****************************************
-* Muon Operating System
+* Desktop Operating System
 * Version 1.0 Alpha
 * Copyright Andrew Harper
 * 
 * Fine-grained memory allocator
-* Muon Core Library
+* Desktop Core Library
 ****************************************/
 
 #include <desktop.h>
 #include <string.h>
-using namespace Muon;
+using namespace Desktop;
 
 /*
   This is a version (aka dlmalloc) of malloc/free/realloc written by

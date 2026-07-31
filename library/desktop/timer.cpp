@@ -1,26 +1,26 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Timer object
-* Muon Core Library
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Timer object
+ * Desktop Core Library
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 extern unsigned long param[8];
 extern unsigned long retval;
 
 Timer::Timer(unsigned handle)
-: Object(handle)
+	: Object(handle)
 {
 	type = TIMER;
 }
 
-Timer::Timer(const Timer& rhs)
-: Object(rhs)
+Timer::Timer(const Timer &rhs)
+	: Object(rhs)
 {
 }
 

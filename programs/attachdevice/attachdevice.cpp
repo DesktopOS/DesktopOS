@@ -1,18 +1,18 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Attach device to another device
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Attach device to another device
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
 #include <string.h>
 #include <stdio.h>
-using namespace Muon;
+using namespace Desktop;
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
 	if (argc < 3)
 	{
@@ -22,8 +22,8 @@ int main(int argc, char* argv[])
 	else
 	{
 		char buf[256];
-		Device* attachTo = (Device*)Open(argv[1]);
-		Device* filter = (Device*)Open(argv[2]);
+		Device *attachTo = (Device *)Open(argv[1]);
+		Device *filter = (Device *)Open(argv[2]);
 		if (!attachTo)
 		{
 			puts("Could not find device to attach\n");

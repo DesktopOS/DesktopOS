@@ -1,24 +1,24 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-*
-* Test suite
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Test suite
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
 #include <list>
-using namespace Muon;
+using namespace Desktop;
 using namespace std;
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
 	printf("Kernel-mode test suite:\n");
-	CreateDriver("/Boot Disk/Muon/Drivers/Test");
+	CreateDriver("/Boot Disk/Desktop/Drivers/Test");
 
 	printf("User-mode test suite:\n");
 
@@ -32,7 +32,7 @@ int main(int argc, char* argv[])
 
 	b.push_back(3);
 
-	//b = a;
+	// b = a;
 
 	printf("Test-suite complete!");
 }

@@ -1,21 +1,21 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Mount filesystem
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Mount filesystem
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
-	Object* c = Open("/System/Devices/Console");
+	Object *c = Open("/System/Devices/Console");
 	if (argc <= 1)
 	{
-		Device* drive = (Device*)Open("/System/Devices/CD-ROM");
+		Device *drive = (Device *)Open("/System/Devices/CD-ROM");
 		if (drive)
 		{
 			if (drive->Control(ATAPI_EJECT) != STATUS_OK)
@@ -26,9 +26,9 @@ int main(int argc, char* argv[])
 	}
 	else
 	{
-		for (int i=1; i<argc; i++)
+		for (int i = 1; i < argc; i++)
 		{
-			Device* drive = (Device*)Open(argv[i]);
+			Device *drive = (Device *)Open(argv[i]);
 			if (drive)
 			{
 				if (drive->Control(ATAPI_EJECT) != STATUS_OK)

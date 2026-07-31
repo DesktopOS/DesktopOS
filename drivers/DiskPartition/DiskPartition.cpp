@@ -1,9 +1,9 @@
 /**********************************************************
- *   Muon Operating System
+ *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
  *   Disk partition driver
- *   Muon Core Driver
+ *   Desktop Core Driver
  **********************************************************/
 #include <driver.h>
 #include <io.h>
@@ -13,7 +13,7 @@
 using namespace Drivers;
 using namespace Kernel;
 
-char* DiskPartition::m_bootSector = nullptr;
+char *DiskPartition::m_bootSector = nullptr;
 int DiskPartition::m_bootSectorOffset = 0;
 DriverRAII DiskPartition::m_driver;
 
@@ -25,7 +25,6 @@ DriverDefaultNotify;
 DriverDefaultRead;
 DriverDefaultWrite;
 //-------------------------------//
-
 
 ///
 /// \brief Construct a disk partition.
@@ -62,7 +61,7 @@ void DiskPartition::Notify(DeviceRAII disk)
             info.Driver = m_driver;
             info.FullId = "DiskPartition";
             auto partition = Device::Create(name, info,
-                                Device::Flags::DelayInitialization | CreateObjectFlags::Directory);
+                                            Device::Flags::DelayInitialization | CreateObjectFlags::Directory);
 
             auto s4 = bootSector[offset + 0xf];
             auto s3 = bootSector[offset + 0xe];
@@ -95,7 +94,7 @@ void DiskPartition::Notify(DeviceRAII disk)
 ///
 /// \return Number of bytes read.
 ///
-long long DiskPartition::Read(IoRequest& request, char* buffer, long long length, long long start)
+long long DiskPartition::Read(IoRequest &request, char *buffer, long long length, long long start)
 {
     if (length > (m_size - start))
     {
@@ -117,8 +116,8 @@ long long DiskPartition::Read(IoRequest& request, char* buffer, long long length
 ///
 /// \return Number of bytes read.
 ///
-long long DiskPartition::Write(IoRequest& request,
-                               const char* buffer,
+long long DiskPartition::Write(IoRequest &request,
+                               const char *buffer,
                                long long length,
                                long long start)
 {

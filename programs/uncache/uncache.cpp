@@ -1,17 +1,17 @@
 /****************************************
-* Muon Operating System
-* Version 1.0 Alpha
-* Copyright Andrew Harper
-* 
-* Reset cache
-* Muon Core Application
-****************************************/
+ * Desktop Operating System
+ * Version 1.0 Alpha
+ * Copyright Andrew Harper
+ *
+ * Reset cache
+ * Desktop Core Application
+ ****************************************/
 
 #include <desktop.h>
-using namespace Muon;
+using namespace Desktop;
 
 int main()
 {
-	Device* cache = (Device*)Open("/System/Devices/Layered/Cache");
+	Device *cache = (Device *)Open("/System/Devices/Layered/Cache");
 	cache->Control(CACHE_RESET);
 }
