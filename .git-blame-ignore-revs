@@ -1,0 +1,18 @@
+#############################################################
+#   Desktop Operating System
+#
+#   Commits that git blame should look straight through.
+#
+#   Only bulk mechanical reformatting belongs here -- never a commit that
+#   changed behaviour, or blame will point at the wrong author for real code.
+#
+#   Enabled per clone (tools/setup-hooks.sh does this for you):
+#
+#       git config blame.ignoreRevsFile .git-blame-ignore-revs
+#
+#   GitHub, GitLab and `git blame` all honour the file once configured.
+#############################################################
+
+# Reformat the first-party tree to LLVM style
+# 157 C/C++ files + 5 meson files; clang-format and meson format output only.
+feaea1dc2068d630fc9ed5a586d0fc4e5a3a07e8

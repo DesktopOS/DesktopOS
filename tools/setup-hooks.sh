@@ -16,7 +16,13 @@ set -e
 root=$(git rev-parse --show-toplevel)
 git -C "$root" config core.hooksPath .githooks
 
+# The bulk reformat would otherwise sit on top of every line in the tree and
+# make `git blame` useless. Both settings live in .git/config, which is not
+# version controlled, which is why this script exists at all.
+git -C "$root" config blame.ignoreRevsFile .git-blame-ignore-revs
+
 echo "hooks: core.hooksPath -> .githooks"
+echo "hooks: blame.ignoreRevsFile -> .git-blame-ignore-revs"
 echo "hooks: staged files will be formatted on commit (bypass with --no-verify)"
 
 missing=""
