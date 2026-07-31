@@ -85,8 +85,28 @@ HeaderFilterRegex: 'DesktopOS/(kernel|kernel-include|drivers|programs|library|us
 # exclusion has to be a separate pattern rather than part of HeaderFilterRegex.
 ExcludeHeaderFilterRegex: '(common-include/(boost|musl|libcxx|json|acpi)|kernel/(libcxx|libcxxabi|unwind|stdc)|library/stdc|drivers/Acpi/components)/'
 
-# Nothing is fatal yet. Tighten this once the existing findings are burned
-# down -- see tools/format.py --lint for the current count.
+# Nothing is fatal yet, because the tree does not start from zero. Baseline at
+# the time this config landed, from `tools/format.py --lint --all`:
+#
+#     503 total
+#     237  readability-braces-around-statements
+#     107  bugprone-casting-through-void
+#      38  bugprone-assignment-in-if-condition
+#      24  bugprone-throwing-static-initialization
+#      16  bugprone-implicit-widening-of-multiplication-result
+#      81  everything else
+#
+# The first one is stylistic and auto-fixable in bulk:
+#
+#     clang-tidy -p build --checks='-*,readability-braces-around-statements' \
+#         --fix <files>
+#
+# The second is worth reading rather than fixing mechanically -- casting through
+# void* is how a lot of the driver interop works, and some of those 107 are load
+# bearing while others are genuine type confusion.
+#
+# Set this to a specific check once its count reaches zero, so it cannot
+# regress. Do not set it to '*' while the baseline is non-zero.
 WarningsAsErrors: ''
 
 # Apply .clang-format to any code clang-tidy rewrites with --fix.
