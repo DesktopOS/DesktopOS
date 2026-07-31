@@ -1,0 +1,27 @@
+#!/bin/sh
+#############################################################
+#   Desktop Operating System
+#
+#   Pre-commit hook: reformat staged files, then restage them.
+#
+#   Enabled by pointing git at this directory:
+#
+#       git config core.hooksPath .githooks
+#
+#   That is a per-clone setting -- it is not carried in the repository -- so a
+#   fresh clone has to run it once. tools/setup-hooks.sh does exactly that.
+#
+#   To commit without the hook, for a merge or a deliberately unformatted
+#   import:  git commit --no-verify
+#############################################################
+set -e
+
+root=$(git rev-parse --show-toplevel)
+
+# Nothing to do for a merge commit; the content came from elsewhere and
+# reformatting it here would only make the merge harder to read.
+if [ -e "$root/.git/MERGE_HEAD" ]; then
+    exit 0
+fi
+
+exec "$root/tools/format.py" --staged

@@ -4,7 +4,10 @@
   "clangd.arguments": [
     "--compile-commands-dir=${workspaceFolder}/build",
     "--background-index",
-    "--header-insertion=never"
+    "--header-insertion=never",
+    // Surfaces .clang-tidy findings inline as you type, for the open file only.
+    // The whole-tree run is tools/format.py --lint.
+    "--clang-tidy"
   ],
 
   // clangd and the C/C++ extension both provide IntelliSense and will fight
@@ -13,6 +16,21 @@
 
   "mesonbuild.buildFolder": "build",
   "mesonbuild.configureOnOpen": false,
+
+  // Format on save. clangd applies .clang-format, which includes the
+  // `DisableFormat: true` sentinels sitting in each vendored tree -- so saving
+  // a file under common-include/boost or kernel/stdc will not reformat it.
+  "editor.formatOnSave": true,
+  "[c]": { "editor.defaultFormatter": "llvm-vs-code-extensions.vscode-clangd" },
+  "[cpp]": { "editor.defaultFormatter": "llvm-vs-code-extensions.vscode-clangd" },
+  "[python]": {
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.codeActionsOnSave": { "source.fixAll.ruff": "explicit" }
+  },
+
+  // Used for files that have no compile_commands.json entry yet (a source file
+  // added but not yet wired into meson.build).
+  "clangd.fallbackFlags": ["-std=gnu++1z"],
 
   "files.associations": {
     "meson.build": "meson",

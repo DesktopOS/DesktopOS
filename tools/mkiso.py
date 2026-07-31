@@ -42,8 +42,8 @@ def find_mkrescue() -> str:
         if path:
             return path
     sys.stderr.write(
-        "mkiso: no grub-mkrescue found (looked for: %s).\n"
-        "Install it with:  brew install i686-elf-grub\n" % ", ".join(MKRESCUE_NAMES)
+        f"mkiso: no grub-mkrescue found (looked for: {', '.join(MKRESCUE_NAMES)}).\n"
+        "Install it with:  brew install i686-elf-grub\n"
     )
     raise SystemExit(1)
 
@@ -80,7 +80,7 @@ def stage(options: argparse.Namespace) -> None:
 
     for relative, source in layout.items():
         if not os.path.isfile(source):
-            sys.stderr.write("mkiso: missing input: %s\n" % source)
+            sys.stderr.write(f"mkiso: missing input: {source}\n")
             raise SystemExit(1)
         destination = os.path.join(staging, relative)
         os.makedirs(os.path.dirname(destination), exist_ok=True)
@@ -110,14 +110,10 @@ def main() -> int:
 
     result = subprocess.run(command)
     if result.returncode != 0:
-        sys.stderr.write(
-            "mkiso: %s failed with exit code %d\n"
-            % (os.path.basename(mkrescue), result.returncode)
-        )
+        sys.stderr.write(f"mkiso: {os.path.basename(mkrescue)} failed with exit code {result.returncode:d}\n")
         if not module_dir:
             sys.stderr.write(
-                "mkiso: no i386-pc module directory was found for this GRUB "
-                "install, which is the usual cause.\n"
+                "mkiso: no i386-pc module directory was found for this GRUB install, which is the usual cause.\n"
             )
         return result.returncode
 

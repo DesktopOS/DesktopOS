@@ -36,10 +36,7 @@ import sys
 def run(command: list[str]) -> None:
     result = subprocess.run(command)
     if result.returncode != 0:
-        sys.stderr.write(
-            "link-and-split: command failed (%d): %s\n"
-            % (result.returncode, " ".join(command))
-        )
+        sys.stderr.write(f"link-and-split: command failed ({result.returncode:d}): {' '.join(command)}\n")
         raise SystemExit(result.returncode)
 
 
@@ -55,9 +52,7 @@ def main() -> int:
         required=True,
         help="which objcopy sequence to use",
     )
-    parser.add_argument(
-        "args", nargs=argparse.REMAINDER, help="linker arguments (after --)"
-    )
+    parser.add_argument("args", nargs=argparse.REMAINDER, help="linker arguments (after --)")
     options = parser.parse_args()
 
     ld_args = options.args
@@ -71,7 +66,7 @@ def main() -> int:
         if directory:
             os.makedirs(directory, exist_ok=True)
 
-    run([options.ld] + ld_args + ["-o", options.output])
+    run([options.ld, *ld_args, "-o", options.output])
 
     # objcopy embeds only the basename of the path given to --add-gnu-debuglink;
     # gdb then resolves it relative to the stripped binary.

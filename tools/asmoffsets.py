@@ -56,9 +56,7 @@ def main() -> int:
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
         sys.stderr.write(result.stderr)
-        sys.stderr.write(
-            "\nasmoffsets: compiler failed with exit code %d\n" % result.returncode
-        )
+        sys.stderr.write(f"\nasmoffsets: compiler failed with exit code {result.returncode:d}\n")
         return result.returncode
 
     lines = []
@@ -66,7 +64,7 @@ def main() -> int:
         fields = line.split()
         # A bare "->" (from BLANK()) has no symbol and is skipped.
         if len(fields) >= 3 and fields[0] == "->":
-            lines.append("#define %s %s" % (fields[1], fields[2][1:]))
+            lines.append(f"#define {fields[1]} {fields[2][1:]}")
 
     if not lines:
         sys.stderr.write(

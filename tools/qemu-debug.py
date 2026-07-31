@@ -54,11 +54,13 @@ def main() -> int:
 
     if not os.path.isfile(options.iso):
         sys.stderr.write(
-            "qemu-debug: %s not found -- build it first with:\n"
-            "    meson compile -C build iso\n" % options.iso
+            f"qemu-debug: {options.iso} not found -- build it first with:\n    meson compile -C build iso\n"
         )
         return 1
 
+    # fmt: off
+    # Kept as flag/value pairs -- one QEMU option per line reads far better than
+    # the one-token-per-line the formatter would otherwise produce here.
     command = [
         options.qemu,
         "-cdrom", options.iso,
@@ -66,8 +68,9 @@ def main() -> int:
         "-m", options.memory,
         "-serial", "stdio",
         "-no-reboot",
-        "-gdb", "tcp::%d" % options.port,
+        "-gdb", f"tcp::{options.port:d}",
     ]
+    # fmt: on
     if not options.no_wait:
         command.append("-S")
     command += options.extra
@@ -77,7 +80,7 @@ def main() -> int:
     def terminate_qemu(signum, frame):
         """Forward SIGTERM/SIGINT (e.g. VS Code stopping the task) to QEMU."""
         del frame  # part of the handler signature, unused
-        sys.stderr.write("qemu-debug: signal %d, stopping QEMU\n" % signum)
+        sys.stderr.write(f"qemu-debug: signal {signum:d}, stopping QEMU\n")
         process.terminate()
 
     signal.signal(signal.SIGTERM, terminate_qemu)
@@ -85,17 +88,13 @@ def main() -> int:
 
     if wait_for_port("127.0.0.1", options.port, process, options.timeout):
         # Matched by the background problemMatcher in .vscode/tasks.json.
-        print("%s on localhost:%d" % (READY_MARKER, options.port), flush=True)
+        print(f"{READY_MARKER} on localhost:{options.port:d}", flush=True)
     else:
         if process.poll() is None:
-            sys.stderr.write(
-                "qemu-debug: stub did not come up within %.0fs\n" % options.timeout
-            )
+            sys.stderr.write(f"qemu-debug: stub did not come up within {options.timeout:.0f}s\n")
             process.terminate()
         else:
-            sys.stderr.write(
-                "qemu-debug: QEMU exited early (%d)\n" % process.returncode
-            )
+            sys.stderr.write(f"qemu-debug: QEMU exited early ({process.returncode:d})\n")
 
     return process.wait()
 

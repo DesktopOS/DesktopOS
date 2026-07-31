@@ -1,0 +1,68 @@
+#############################################################
+#   Desktop Operating System
+#
+#   Formatting and lint rules for the build tooling in tools/.
+#
+#   Run with:  tools/format.py            (fix)
+#              tools/format.py --check    (report only, for CI)
+#
+#   These scripts are developer-machine build tooling, not part of the OS --
+#   nothing here is cross-compiled or ships in the image. They only have to run
+#   on whatever Python the person building the tree has.
+#############################################################
+
+# The build scripts already use `from __future__ import annotations`, so the
+# floor is low. Keep it conservative: this only needs to run wherever meson
+# runs, and there is no reason to require a recent interpreter.
+target-version = "py39"
+
+# Matches the 120-column limit in .clang-format. Ruff's own default is 88, but
+# one width across the whole repository beats each language having its own.
+line-length = 120
+
+# Vendored trees contain no Python today, but exclude them so a future import
+# that happens to ship .py helpers does not start failing the hook.
+extend-exclude = [
+    "build",
+    "binaries",
+    "common-include/boost",
+    "common-include/musl",
+    "common-include/libcxx",
+    "common-include/json",
+    "common-include/acpi",
+    "kernel/libcxx",
+    "kernel/libcxxabi",
+    "kernel/unwind",
+    "kernel/stdc",
+    "library/stdc",
+    "drivers/Acpi/components",
+]
+
+[lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes
+    "W",    # pycodestyle warnings
+    "I",    # import sorting
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "SIM",  # flake8-simplify
+    "RUF",  # ruff-specific
+]
+
+# Deliberately NOT enabled:
+#   PTH  -- would flag 22 os.path calls across tools/ and demand a wholesale
+#           pathlib migration of working build scripts. A linter that ships
+#           with a permanent backlog trains people to ignore it.
+
+ignore = [
+    # subprocess calls are the entire point of these scripts.
+    "S603",
+    "S607",
+]
+
+[format]
+# Ruff's defaults are Black's: double quotes, spaces, magic trailing comma
+# respected. Left alone deliberately -- see the note in .clang-format about
+# not accumulating knobs.
+docstring-code-format = true

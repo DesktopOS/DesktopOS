@@ -1,3 +1,5 @@
+/* clang-format off */
+/* Vendored from the GNU C Library -- kept verbatim, do not reformat. */
 /* Special .init and .fini section support.
    Copyright (C) 1995, 1996, 1997, 2000 Free Software Foundation, Inc.
    This file is part of the GNU C Library.

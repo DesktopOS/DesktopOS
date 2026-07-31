@@ -6,6 +6,8 @@
     "llvm-vs-code-extensions.vscode-clangd",
     // Kept for its debug adapter only -- IntelliSense is disabled in
     // settings.json so it does not conflict with clangd.
-    "ms-vscode.cpptools"
+    "ms-vscode.cpptools",
+    // Formats and lints tools/*.py on save, per ruff.toml.
+    "charliermarsh.ruff"
   ]
 }

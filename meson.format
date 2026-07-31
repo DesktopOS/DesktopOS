@@ -1,0 +1,31 @@
+#############################################################
+#   Desktop Operating System
+#
+#   Formatting rules for meson.build / meson.options.
+#
+#   Run with:  tools/format.py            (fix)
+#              tools/format.py --check    (report only, for CI)
+#
+#   NOTE: meson format puts one array element per line once an array wraps, and
+#   has no fmt:off escape hatch. That splits flag/value pairs -- what used to
+#   read as
+#
+#       '-target', 'x86_64-pc-elf',
+#
+#   becomes two lines. There is no way to keep the pairing; it is the price of
+#   having these files formatted automatically at all. The flags themselves are
+#   untouched, which is what the warning at the top of meson.build is about.
+#############################################################
+
+# Matches .clang-format and ruff.toml. The default is 80, which reflows almost
+# every line in this tree.
+max_line_length = 120
+
+indent_by = '  '
+
+# Leave the remaining knobs at their defaults for the same reason the other
+# configs do: an off-the-shelf style is only worth having if it stays one.
+space_array = false
+kwargs_force_multiline = false
+wide_colon = false
+no_single_comma_function = false
