@@ -74,11 +74,14 @@ def main() -> int:
 
     process = subprocess.Popen(command)
 
-    def forward(signum, _frame):
+    def terminate_qemu(signum, frame):
+        """Forward SIGTERM/SIGINT (e.g. VS Code stopping the task) to QEMU."""
+        del frame  # part of the handler signature, unused
+        sys.stderr.write("qemu-debug: signal %d, stopping QEMU\n" % signum)
         process.terminate()
 
-    signal.signal(signal.SIGTERM, forward)
-    signal.signal(signal.SIGINT, forward)
+    signal.signal(signal.SIGTERM, terminate_qemu)
+    signal.signal(signal.SIGINT, terminate_qemu)
 
     if wait_for_port("127.0.0.1", options.port, process, options.timeout):
         # Matched by the background problemMatcher in .vscode/tasks.json.

@@ -34,38 +34,27 @@ kernel_file_prefix = ['-fmacro-prefix-map=../kernel/=']
 # `make -j`: nothing else ordered it before the assembler ran. Expressing it as
 # a custom_target gives Ninja a real ordering edge.
 #
-# It lands in the *build* tree. A stale generated copy is still committed at
-# kernel/include/internal/asmoffsets.h, so the build directory must come first
-# on the include path (see kernel_asm_include below) for the fresh one to win.
+# It is written only into the *build* tree, as build/kernel/internal/asmoffsets.h
+# (a generated copy used to be committed at kernel/include/internal/asmoffsets.h;
+# that is now removed and gitignored). Since it is included as
+# <internal/asmoffsets.h> and Meson custom_target outputs cannot contain a path
+# separator, the target declares the "internal" *directory* as its output and
+# tools/asmoffsets.py writes the header inside it.
 #############################################################
 
-asmoffsets_h = custom_target(
+asmoffsets = custom_target(
   'asmoffsets.h',
-  output: 'asmoffsets.h',
+  output: 'internal',
   input: 'crt/asmoffsets.cpp',
   command: [
     asmoffsets_tool,
-    '--output', '@OUTPUT@',
+    '--output-dir', '@OUTPUT@',
     '--',
     meson.get_compiler('cpp').cmd_array()[0],
     c_flags, cxx_flags,
     '-no-integrated-as',
     kernel_local_include, kernel_include,
     '-S', '@INPUT@', '-o', '-',
-  ],
-)
-
-# The generated header is included as <internal/asmoffsets.h>, so the directory
-# that must be on the search path is the parent of an "internal" directory.
-asmoffsets_dir = custom_target(
-  'asmoffsets-include',
-  output: 'internal',
-  input: asmoffsets_h,
-  command: [
-    python, '-c',
-    'import os, shutil, sys; os.makedirs(sys.argv[2], exist_ok=True); ' +
-    'shutil.copy2(sys.argv[1], os.path.join(sys.argv[2], "asmoffsets.h"))',
-    '@INPUT@', '@OUTPUT@',
   ],
 )
 
@@ -210,23 +199,24 @@ kernel_musl = static_library(
 
 # Makefile: $(AS) $(kernel_flags) -Iunwind -Iinclude
 #
-# Deliberately preserved oddity: this group uses preproc_flags, NOT c_flags, so
-# these six files get neither -nostdlibinc nor -fvisibility=hidden and the host
-# /usr/include stays on their search path. Faithful to the old build; worth
-# revisiting separately.
+# The old build used `AS` here, which was built from preproc_flags rather than
+# c_flags, so these six files were assembled WITHOUT -nostdlibinc -- leaving the
+# host macOS /usr/include on the search path of a freestanding cross build. They
+# now use c_flags like every other group. (-fvisibility=hidden comes along with
+# it and is inert for assembly.)
 kernel_asm_include = [
-  '-I' + kernel_build,          # generated internal/asmoffsets.h wins ...
+  '-I' + kernel_build,           # generated internal/asmoffsets.h lives here
   '-I' + kernel_src / 'unwind',
-  '-I' + kernel_src / 'include', # ... over the stale committed copy here
+  '-I' + kernel_src / 'include',
 ]
 
 kernel_asm = static_library(
   'kernel_asm',
   kernel_asm_sources,
-  c_args: preproc_flags + kernel_flags + kernel_file_prefix + kernel_asm_include,
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_asm_include,
   # Forces asmoffsets.h to exist before any .S is assembled -- this is what
   # removes the old `make -j` race.
-  sources: [asmoffsets_dir],
+  sources: [asmoffsets],
 )
 
 # Makefile: nasm -f elf64 -Fdwarf  (Meson supplies -f elf64 from cpu_family)

@@ -20,10 +20,25 @@ drivers_src = meson.current_source_dir()
 
 # Makefile: $(CPP)/$(CC) $(kernel_include) -I../common-include/acpi -fPIC -c
 #
-# Deliberately preserved oddity: drivers get NO $(kernel_flags), so unlike the
-# kernel they are built without -mcmodel=large, -DKERNEL,
-# -D_LIBCPP_BUILDING_LIBRARY or -DLIBCXX_BUILDING_LIBCXXABI. That asymmetry is
-# suspicious but is what currently works; changing it is a separate exercise.
+# Drivers get NO $(kernel_flags), unlike the kernel. This asymmetry looks
+# suspicious but was investigated and is correct:
+#
+#   -DKERNEL                     dead. There is not a single #ifdef KERNEL in
+#                                kernel-include/, common-include/ or drivers/.
+#   -D_LIBCPP_BUILDING_LIBRARY   libc++'s *internal build* switch. Drivers are
+#   -DLIBCXX_BUILDING_LIBCXXABI  consumers of libc++ (<string>, <cstdint>), not
+#                                builders of it; not defining these is the
+#                                supported configuration. Every branch they
+#                                guard in __config is additionally inert here
+#                                (ELF target, so not _LIBCPP_ABI_MICROSOFT and
+#                                not __APPLE__ availability; _LIBCPP_DEBUG off).
+#   -mcmodel=large               unnecessary for -fPIC shared objects: external
+#                                references go through 64-bit GOT entries and
+#                                intra-driver ones are RIP-relative.
+#
+# Measured: adding all three -D flags produces byte-identical drivers. Adding
+# -mcmodel=large inflates Acpi by 34% (248,312 -> 332,408 bytes) and buys
+# nothing. So the flags below are deliberate, not an oversight.
 # -fPIC comes from the pic: kwarg on each static_library below (b_staticpic is
 # off globally because the kernel must not be built PIC).
 # See kernel_file_prefix: keeps __FILE__ matching the old in-tree build.

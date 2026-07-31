@@ -62,8 +62,6 @@ foreach tool, formula : cross_tool_help
   cross_tools += {tool: prog}
 endforeach
 
-python = find_program('python3')
-
 asmoffsets_tool = find_program(meson.project_source_root() / 'tools' / 'asmoffsets.py')
 link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split.py')
 mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
