@@ -73,6 +73,17 @@ SECTIONS
   .eh_frame       : ONLY_IF_RO { KEEP (*(.eh_frame)) } : rodata
   .gcc_except_table   : ONLY_IF_RO { *(.gcc_except_table .gcc_except_table.*) } : rodata
 
+  /* Large-model read-only data (-mcmodel=large).  The stock GNU script emits
+     this down between .data and .bss, which is harmless there only because that
+     script lets ld synthesise segments from section flags.  Here the section is
+     assigned to the `rodata` phdr explicitly, so leaving it below would stretch
+     that PT_LOAD across the whole image and make it overlap `text` and `data`.
+     Keep it with the rest of the read-only data.  */
+  .lrodata   ALIGN(CONSTANT (MAXPAGESIZE)) + (. & (CONSTANT (MAXPAGESIZE) - 1)) :
+  {
+    *(.lrodata .lrodata.* .gnu.linkonce.lr.*)
+  } : rodata
+
   /* Code */
   . = ALIGN(4096);
   .init           :
@@ -163,10 +174,6 @@ SECTIONS
   _edata = .;
   PROVIDE (edata = .);
   . = ALIGN(64 / 8);
-  .lrodata   ALIGN(CONSTANT (MAXPAGESIZE)) + (. & (CONSTANT (MAXPAGESIZE) - 1)) :
-  {
-    *(.lrodata .lrodata.* .gnu.linkonce.lr.*)
-  } : rodata
   .ldata   ALIGN(CONSTANT (MAXPAGESIZE)) + (. & (CONSTANT (MAXPAGESIZE) - 1)) :
   {
     *(.ldata .ldata.* .gnu.linkonce.l.*)
