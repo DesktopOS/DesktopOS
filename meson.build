@@ -134,7 +134,11 @@ kernel_flags = [
   '-DKERNEL',
 ]
 
-cxx_flags = ['-std=gnu++1z', '-Wall']
+# C++23 for the kernel and drivers. libc++/libc++abi already build at gnu++23
+# in this tree (see kernel/meson.build), so the standard library side was
+# already proven; this brings first-party code up to the same level and is what
+# the constexpr page table construction in kernel/memory depends on.
+cxx_flags = ['-std=gnu++23', '-Wall']
 
 src_root = meson.project_source_root()
 

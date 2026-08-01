@@ -9,6 +9,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+// std::enable_if / std::underlying_type, for the bitmask operators below. Under
+// C++17 libc++ pulled this in transitively via <exception>; C++23 trimmed those
+// transitive includes, so it has to be named.
+#include <type_traits>
 
 #define Aligned(x) __attribute__((aligned(x)))
 #define Export __attribute__((visibility("default")))
