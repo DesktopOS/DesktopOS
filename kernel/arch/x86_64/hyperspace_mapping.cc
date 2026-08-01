@@ -10,7 +10,7 @@
 namespace desktop::kernel {
 
 HyperspaceMapping::HyperspaceMapping(physaddr_t address, MemoryPermissions permissions)
-    : m_ipr(Irql::kDispatch) {
+    : ipr_(Irql::kDispatch) {
   Pte *pte;
 
   //
@@ -20,13 +20,13 @@ HyperspaceMapping::HyperspaceMapping(physaddr_t address, MemoryPermissions permi
     pte = getPte(reinterpret_cast<void *>(kHyperspaceBase), 1);
   } else {
     ProcessorControlBlock *pcb = currentPcb();
-    auto base = kHyperspaceBase + pcb->Number * kHyperspacePagesPerProc * kPageSize;
+    auto base = kHyperspaceBase + pcb->number * kHyperspacePagesPerProc * kPageSize;
 
     //
     // If there are no flushed pages available, flush the TLB.
     //
-    if (!pcb->HyperspaceFlushed) {
-      if (!pcb->HyperspaceFree) {
+    if (!pcb->hyperspaceFlushed) {
+      if (!pcb->hyperspaceFree) {
         throw OutOfMemoryException();
       }
 
@@ -39,9 +39,9 @@ HyperspaceMapping::HyperspaceMapping(physaddr_t address, MemoryPermissions permi
     //
     // Get a PTE for the first page that has already been flushed.
     //
-    m_index = __builtin_ctzl(pcb->HyperspaceFlushed);
-    pte = getPte(reinterpret_cast<void *>(base + m_index * kPageSize), 1);
-    pcb->HyperspaceFlushed.fetch_xor(1L << m_index);
+    index_ = __builtin_ctzl(pcb->hyperspaceFlushed);
+    pte = getPte(reinterpret_cast<void *>(base + index_ * kPageSize), 1);
+    pcb->hyperspaceFlushed.fetch_xor(1L << index_);
   }
 
   assert(!pte->present());
@@ -59,13 +59,13 @@ HyperspaceMapping::~HyperspaceMapping() {
   }
 
   ProcessorControlBlock *pcb = currentPcb();
-  auto base = kHyperspaceBase + (pcb->Number * kHyperspacePagesPerProc + m_index) * kPageSize;
+  auto base = kHyperspaceBase + (pcb->number * kHyperspacePagesPerProc + index_) * kPageSize;
 
   auto pte = getPte(reinterpret_cast<void *>(base), 1);
   assert(pte->present());
 
   pte->update(Pte(Pte::Type::kReserved));
-  currentPcb()->HyperspaceFree.fetch_or(1L << m_index, std::memory_order_release);
+  currentPcb()->hyperspaceFree.fetch_or(1L << index_, std::memory_order_release);
 }
 
 void *HyperspaceMapping::address() {
@@ -74,6 +74,6 @@ void *HyperspaceMapping::address() {
   }
 
   return reinterpret_cast<void *>(
-      kHyperspaceBase + (currentPcb()->Number * kHyperspacePagesPerProc + m_index) * kPageSize);
+      kHyperspaceBase + (currentPcb()->number * kHyperspacePagesPerProc + index_) * kPageSize);
 }
 } // namespace desktop::kernel

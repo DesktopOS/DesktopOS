@@ -33,7 +33,7 @@ static void invalidateTlbGlobalIpiWorker(void *context) {
   // Now that the entire TLB has been flushed, any page currently free in the hyperspace bitmap is
   // also flushed.
   //
-  currentPcb()->HyperspaceFlushed.store(currentPcb()->HyperspaceFree);
+  currentPcb()->hyperspaceFlushed.store(currentPcb()->hyperspaceFree);
 }
 
 void freePte(void *address) {
@@ -79,7 +79,7 @@ void invalidateLocalTlb() {
   // invalidate hyperspace pages (which are not global).
   //
   asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax");
-  currentPcb()->HyperspaceFlushed.store(currentPcb()->HyperspaceFree);
+  currentPcb()->hyperspaceFlushed.store(currentPcb()->hyperspaceFree);
 }
 
 void invalidateTlb(void *address, void *process) {

@@ -82,12 +82,12 @@ void writeIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
     //
     // The IO APIC vector is sorted from highest base IRQ to lowest.
     //
-    if (itr->IrqBase <= irq) {
+    if (itr->irqBase <= irq) {
       //
       // Program the high dword with the BSP as the destination.
       //
-      *(itr->Address) = 0x11 + irq * 2;
-      *(itr->Address + 4) = 0;
+      *(itr->address) = 0x11 + irq * 2;
+      *(itr->address + 4) = 0;
 
       //
       // Program the low dword of the IRQ register.
@@ -99,8 +99,8 @@ void writeIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
         value |= 1 << 13;
       }
 
-      *(itr->Address) = 0x10 + irq * 2;
-      *(itr->Address + 4) = value;
+      *(itr->address) = 0x10 + irq * 2;
+      *(itr->address + 4) = value;
 
       DbgPrintf("Programming IRQ %d, active %d, trigger %d", irq, static_cast<int>(activeHigh),
                 static_cast<int>(mode));

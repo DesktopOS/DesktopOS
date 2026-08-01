@@ -101,7 +101,7 @@ protected:
   Export int signal(int count = 1, int maxCount = INT_MAX);
   Export void unsignal();
 
-  Spinlock m_lock;
+  Spinlock lock_;
 
 private:
   void addChild(Object *object);
@@ -109,13 +109,13 @@ private:
   void removeChild(Object *object);
   void wake(int count);
 
-  std::map<std::string, Object *> m_children;
-  std::atomic<std::underlying_type<InternalFlags>::type> m_flags;
-  std::string m_name;
-  ObjectRef m_parent;
-  std::atomic<int> m_refCount;
-  int m_signal;
-  std::set<WaitBlockRef> m_waiters;
+  std::map<std::string, Object *> children_;
+  std::atomic<std::underlying_type<InternalFlags>::type> flags_;
+  std::string name_;
+  ObjectRef parent_;
+  std::atomic<int> refCount_;
+  int signal_;
+  std::set<WaitBlockRef> waiters_;
 };
 } // namespace desktop::kernel
 

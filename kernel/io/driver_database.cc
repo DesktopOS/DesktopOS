@@ -67,8 +67,8 @@ void startDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_
 /*
 void DriverDatabase::NotifyDrivers(DeviceRAII device)
 {
-    const Device::Info& info = device->m_info;
-    const json::Array& matches = (*m_bootDrivers)["Notify"];
+    const Device::Info& info = device->info_;
+    const json::Array& matches = (*bootDrivers_)["Notify"];
 
     for (auto it = matches.Begin(); it != matches.End(); ++it)
     {
@@ -84,9 +84,9 @@ void DriverDatabase::NotifyDrivers(DeviceRAII device)
                     const json::String& name = element["Name"];
 
                     auto driver = Object::Open<Driver>("/System/Drivers/" + name.Value());
-                    if (driver->m_notify)
+                    if (driver->notify_)
                     {
-                        driver->m_notify(device);
+                        driver->notify_(device);
                         DbgPrintf("Notified '%s' for device '%s'", name.Value().c_str(),
 device->GetPath().c_str());
                     }
@@ -120,9 +120,9 @@ device->GetPath().c_str());
                     const json::String& name = element["Name"];
 
                     auto driver = Object::Open<Driver>("/System/Drivers/" + name.Value());
-                    if (driver->m_notify)
+                    if (driver->notify_)
                     {
-                        driver->m_notify(device);
+                        driver->notify_(device);
                         DbgPrintf("Notified '%s' for device '%s'", name.Value().c_str(),
 device->GetPath().c_str());
                     }

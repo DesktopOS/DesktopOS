@@ -17,21 +17,21 @@ extern void *__kernel_mapping_start Weak;
 
 namespace desktop::kernel::boot {
 struct GdtRegister {
-  uint16_t Limit;
-  uint64_t Base;
+  uint16_t limit;
+  uint64_t base;
 } Packed(2);
 
 struct ApStartupData {
   //
-  // TempGdt must be 16 byte-aligned, and ApStartupData is page-aligned.
+  // tempGdt must be 16 byte-aligned, and ApStartupData is page-aligned.
   //
-  uint32_t TempGdt[12];
-  uint32_t *Gdt;
-  void (*InitializeProcessor)();
-  ProcessorControlBlock *Pcb;
-  uint32_t PageDirectory;
-  GdtRegister Gdtr;
-  volatile bool InitFinished;
+  uint32_t tempGdt[12];
+  uint32_t *gdt;
+  void (*initializeProcessor)();
+  ProcessorControlBlock *pcb;
+  uint32_t pageDirectory;
+  GdtRegister gdtr;
+  volatile bool initFinished;
 };
 
 int initializationThread(void *context);

@@ -23,10 +23,10 @@ void initializeProcessManager() {
   //
   Process::Create("");
 
-  currentPcb()->IdleThread =
-      Thread::Create(idleThread, const_cast<bool *>(&StartApData->InitFinished));
+  currentPcb()->idleThread =
+      Thread::Create(idleThread, const_cast<bool *>(&StartApData->initFinished));
 
-  currentPcb()->IdleThread->setPriority(Thread::Priority::kIdle);
+  currentPcb()->idleThread->setPriority(Thread::Priority::kIdle);
   auto initThread = Thread::Create(initializationThread);
 
   //

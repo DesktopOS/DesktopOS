@@ -30,7 +30,7 @@ int idleThread(void *context) {
   }
 }
 
-void invokeScheduler(int number) { sendIpi(kSchedulerVector, pcb(number)->ApicId); }
+void invokeScheduler(int number) { sendIpi(kSchedulerVector, pcb(number)->apicId); }
 
 ProcessorControlBlock *pcb(int number) {
   if (number == -1) {
@@ -52,17 +52,17 @@ void ipiCall(IpiFunction function, void *context) {
 
   InterruptProtection::Region ipr(Irql::kSync);
 
-  currentPcb()->IpiContext = context;
-  currentPcb()->IpiFunction = function;
-  currentPcb()->IpiOutstandingProcessors = 0;
+  currentPcb()->ipiContext = context;
+  currentPcb()->ipiFunction = function;
+  currentPcb()->ipiOutstandingProcessors = 0;
 
   for (int i = 0; i < NumProcessors; ++i) {
-    ++currentPcb()->IpiOutstandingProcessors;
+    ++currentPcb()->ipiOutstandingProcessors;
 
     //
     // Inform the target processor that this processor is requesting an IPI.
     //
-    pcb(i)->IpiRequesters.fetch_or(1L << i, std::memory_order_relaxed);
+    pcb(i)->ipiRequesters.fetch_or(1L << i, std::memory_order_relaxed);
   }
 
   sendIpiToAll(kIpiVector);
@@ -70,31 +70,31 @@ void ipiCall(IpiFunction function, void *context) {
   //
   // Wait until all processors have finished processing the IPI.
   //
-  while (currentPcb()->IpiOutstandingProcessors.load(std::memory_order_acquire) != 0) {
+  while (currentPcb()->ipiOutstandingProcessors.load(std::memory_order_acquire) != 0) {
     _mm_pause();
   }
 
-  currentPcb()->IpiContext = nullptr;
-  currentPcb()->IpiFunction = nullptr;
+  currentPcb()->ipiContext = nullptr;
+  currentPcb()->ipiFunction = nullptr;
 }
 
 void ipiHandler(TrapFrame *frame) {
-  while (currentPcb()->IpiRequesters) {
+  while (currentPcb()->ipiRequesters) {
     //
     // Find the first set bit. The index of each set bit represents a requesting processor.
     //
-    auto i = __builtin_ctzl(currentPcb()->IpiRequesters);
+    auto i = __builtin_ctzl(currentPcb()->ipiRequesters);
 
     //
     // Clear the requesting bit.
     //
-    currentPcb()->IpiRequesters.fetch_xor(1L << i, std::memory_order_relaxed);
+    currentPcb()->ipiRequesters.fetch_xor(1L << i, std::memory_order_relaxed);
 
     //
     // Call the IPI function and then notify the requesting processor that we are done.
     //
-    (*pcb(i)->IpiFunction)(pcb(i)->IpiContext);
-    --pcb(i)->IpiOutstandingProcessors;
+    (*pcb(i)->ipiFunction)(pcb(i)->ipiContext);
+    --pcb(i)->ipiOutstandingProcessors;
   }
 }
 
@@ -121,6 +121,6 @@ void writeMsr(uint32_t reg, uint64_t value) {
 }
 
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
-    : Self(this), CurrentProcess(nullptr), CurrentThread(nullptr), DpcLock(Irql::kHigh),
-      HyperspaceFlushed(UINT64_MAX), HyperspaceFree(UINT64_MAX), IpiRequesters(0), Number(number) {}
+    : self(this), currentProcess(nullptr), currentThread(nullptr), dpcLock(Irql::kHigh),
+      hyperspaceFlushed(UINT64_MAX), hyperspaceFree(UINT64_MAX), ipiRequesters(0), number(number) {}
 } // namespace desktop::kernel

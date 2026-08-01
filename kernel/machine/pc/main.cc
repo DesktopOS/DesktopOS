@@ -12,45 +12,45 @@ char **__environ;
 namespace desktop::kernel::boot {
 
 struct MultibootHeader {
-  multiboot_uint32_t Magic;
-  multiboot_uint32_t Architecture;
-  multiboot_uint32_t Size;
-  multiboot_uint32_t Checksum;
+  multiboot_uint32_t magic;
+  multiboot_uint32_t architecture;
+  multiboot_uint32_t size;
+  multiboot_uint32_t checksum;
 
   struct {
-    multiboot_uint16_t Type;
-    multiboot_uint16_t Flags;
-    multiboot_uint32_t Size;
-    multiboot_uint32_t TagTypes[4];
-  } Information;
+    multiboot_uint16_t type;
+    multiboot_uint16_t flags;
+    multiboot_uint32_t size;
+    multiboot_uint32_t tagTypes[4];
+  } information;
 
   struct {
-    multiboot_uint16_t Type;
-    multiboot_uint16_t Flags;
-    multiboot_uint32_t Size;
-  } End;
+    multiboot_uint16_t type;
+    multiboot_uint16_t flags;
+    multiboot_uint32_t size;
+  } end;
 } Packed(4);
 
 static const multiboot_tag *Multiboot;
 static size_t MultibootSize;
 
 static const MultibootHeader kMultibootHeader Section(".multiboot", MULTIBOOT_HEADER_ALIGN) Used = {
-    .Magic = MULTIBOOT2_HEADER_MAGIC,
-    .Architecture = MULTIBOOT_ARCHITECTURE_I386,
-    .Size = sizeof(kMultibootHeader),
-    .Checksum = -static_cast<multiboot_uint32_t>(MULTIBOOT2_HEADER_MAGIC +
+    .magic = MULTIBOOT2_HEADER_MAGIC,
+    .architecture = MULTIBOOT_ARCHITECTURE_I386,
+    .size = sizeof(kMultibootHeader),
+    .checksum = -static_cast<multiboot_uint32_t>(MULTIBOOT2_HEADER_MAGIC +
                                                  MULTIBOOT_ARCHITECTURE_I386 +
                                                  sizeof(kMultibootHeader)),
 
-    .Information.Type = MULTIBOOT_HEADER_TAG_INFORMATION_REQUEST,
-    .Information.Size = sizeof(MultibootHeader::Information),
-    .Information.TagTypes = {MULTIBOOT_TAG_TYPE_MODULE, MULTIBOOT_TAG_TYPE_BOOTDEV,
+    .information.type = MULTIBOOT_HEADER_TAG_INFORMATION_REQUEST,
+    .information.size = sizeof(MultibootHeader::information),
+    .information.tagTypes = {MULTIBOOT_TAG_TYPE_MODULE, MULTIBOOT_TAG_TYPE_BOOTDEV,
                              MULTIBOOT_TAG_TYPE_MMAP, MULTIBOOT_TAG_TYPE_END},
 
-    .End.Type = MULTIBOOT_HEADER_TAG_END,
-    .End.Size = sizeof(MultibootHeader::End)};
+    .end.type = MULTIBOOT_HEADER_TAG_END,
+    .end.size = sizeof(MultibootHeader::end)};
 
-static_assert(countof(kMultibootHeader.Information.TagTypes) % 2 == 0,
+static_assert(countof(kMultibootHeader.information.tagTypes) % 2 == 0,
               "Even number of tag types required (null is acceptable)");
 
 static void parseMultibootMmap(const multiboot_tag_mmap *mmap);
@@ -66,9 +66,9 @@ static void markDriverPages() {
     }
 
     auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
-    DbgPrintf("Marking driver '%s' at %p, size %x", module->cmdline, module->mod_start,
-              module->mod_end - module->mod_start);
-    markPageRangeInUse(module->mod_start, module->mod_end - module->mod_start);
+    DbgPrintf("Marking driver '%s' at %p, size %x", module->cmdline, module->modStart,
+              module->modEnd - module->modStart);
+    markPageRangeInUse(module->modStart, module->modEnd - module->modStart);
   }
 }
 
@@ -109,7 +109,7 @@ static void parseMultibootMmap(const multiboot_tag_mmap *mmap) {
 
   for (auto entry = reinterpret_cast<const multiboot_mmap_entry *>(mmap->entries);
        entry < reinterpret_cast<const multiboot_mmap_entry *>(addPtr(mmap, mmap->size));
-       entry = addPtr(entry, mmap->entry_size)) {
+       entry = addPtr(entry, mmap->entrySize)) {
     if (entry->type == MULTIBOOT_MEMORY_AVAILABLE) {
       highestAvailable = std::max(highestAvailable, entry->addr + entry->len);
       if (entry->addr == 0x100000) {
@@ -150,7 +150,7 @@ static void parseMultibootMmap(const multiboot_tag_mmap *mmap) {
 
   for (auto entry = reinterpret_cast<const multiboot_mmap_entry *>(mmap->entries);
        entry < reinterpret_cast<const multiboot_mmap_entry *>(addPtr(mmap, mmap->size));
-       entry = addPtr(entry, mmap->entry_size)) {
+       entry = addPtr(entry, mmap->entrySize)) {
     switch (entry->type) {
     case MULTIBOOT_MEMORY_AVAILABLE:
       markPageRangeFree(entry->addr, entry->len);
@@ -186,8 +186,8 @@ int initializationThread(void *context) {
     }
 
     auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
-    void *address = mapIoSpace(module->mod_start, module->mod_end - module->mod_start,
-                               MemoryPermissions::kRead);
+    void *address =
+        mapIoSpace(module->modStart, module->modEnd - module->modStart, MemoryPermissions::kRead);
 
     if (!strcmp(module->cmdline, "DriverDatabase")) {
       initializeDriverDatabase(reinterpret_cast<char *>(address));
@@ -198,8 +198,8 @@ int initializationThread(void *context) {
     //
     // Unmap the image mapping created by the boot loader and free the backing pages.
     //
-    unmapIoSpace(address, module->mod_end - module->mod_start);
-    markPageRangeFree(module->mod_start, alignUp(module->mod_end - module->mod_start, kPageSize));
+    unmapIoSpace(address, module->modEnd - module->modStart);
+    markPageRangeFree(module->modStart, alignUp(module->modEnd - module->modStart, kPageSize));
   }
 
   //

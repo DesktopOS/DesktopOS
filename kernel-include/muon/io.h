@@ -28,12 +28,12 @@ private:
 
   void initialize();
 
-  void (*m_addDevice)(ObjectRef);
-  std::shared_ptr<ElfExecutable> m_elf;
-  std::vector<ElfW(Phdr)> m_phdrs;
-  size_t m_size;
-  State m_state;
-  void (*m_unload)();
+  void (*addDevice_)(ObjectRef);
+  std::shared_ptr<ElfExecutable> elf_;
+  std::vector<ElfW(Phdr)> phdrs_;
+  size_t size_;
+  State state_;
+  void (*unload_)();
 };
 
 Export uint8_t readPort8(uint16_t port);
@@ -56,7 +56,7 @@ Export void writePort32(uint16_t port, uint32_t val);
         static void ParseConfiguration(const char* configuration);
 
     private:
-        static json::Object* m_bootDrivers;
+        static json::Object* bootDrivers_;
     };
 -
 -    class Power

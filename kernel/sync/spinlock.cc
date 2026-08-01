@@ -9,28 +9,28 @@
 
 namespace desktop::kernel {
 
-Spinlock::Spinlock(Irql irql) : m_requiredIrql(irql), m_value(0) {
+Spinlock::Spinlock(Irql irql) : requiredIrql_(irql), value_(0) {
   if ((irql < Irql::kDispatch) || (irql > Irql::kHigh)) {
     panic("Invalid interrupt protection level supplied to spinlock");
   }
 }
 
 void Spinlock::acquire(Access access) {
-  m_previousIrql = InterruptProtection::raise(m_requiredIrql);
+  previousIrql_ = InterruptProtection::raise(requiredIrql_);
 
   if (access == Access::kExclusive) {
     //
     // Compare until the lock has no holders, then set the exclusive value.
     //
     uintptr_t uncontended = 0;
-    while (!m_value.compare_exchange_weak(uncontended, kMExclusive, std::memory_order_acquire,
-                                          std::memory_order_relaxed)) {
+    while (!value_.compare_exchange_weak(uncontended, kMExclusive, std::memory_order_acquire,
+                                         std::memory_order_relaxed)) {
       uncontended = 0;
       _mm_pause();
     }
   } else {
     for (;;) {
-      auto previous = m_value.load();
+      auto previous = value_.load();
       if (previous == kMExclusive) {
         continue;
       }
@@ -47,8 +47,8 @@ void Spinlock::acquire(Access access) {
       //
       // Attempt to set the incremented lock value.
       //
-      if (m_value.compare_exchange_weak(previous, newValue, std::memory_order_acquire,
-                                        std::memory_order_relaxed)) {
+      if (value_.compare_exchange_weak(previous, newValue, std::memory_order_acquire,
+                                       std::memory_order_relaxed)) {
         break;
       }
 
@@ -59,27 +59,27 @@ void Spinlock::acquire(Access access) {
 
 void Spinlock::release() {
   for (;;) {
-    auto previous = m_value.load();
+    auto previous = value_.load();
     if (!previous) {
       panic("Spinlock released too many times");
     }
 
     if (previous == kMExclusive) {
-      m_value.store(0);
+      value_.store(0);
       break;
     }
 
     //
     // Attempt to set the decremented lock value.
     //
-    if (m_value.compare_exchange_weak(previous, previous - 1, std::memory_order_release,
-                                      std::memory_order_relaxed)) {
+    if (value_.compare_exchange_weak(previous, previous - 1, std::memory_order_release,
+                                     std::memory_order_relaxed)) {
       break;
     }
 
     _mm_pause();
   }
 
-  InterruptProtection::lower(m_previousIrql);
+  InterruptProtection::lower(previousIrql_);
 }
 } // namespace desktop::kernel

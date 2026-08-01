@@ -15,11 +15,11 @@ static Process *SystemProcess;
 Process::Process(unsigned id, const std::string &path, std::vector<std::string> &args)
     : Object("/System/Processes/" + std::to_string(id),
              InternalFlags::kDirectory | InternalFlags::kWaitableNotify),
-      m_args(args), m_id(id), m_priority(Priority::kNormal) {
+      args_(args), id_(id), priority_(Priority::kNormal) {
   if (id) {
     load(path);
   } else {
-    currentPcb()->CurrentProcess = this;
+    currentPcb()->currentProcess = this;
     SystemProcess = this;
     reference();
   }
@@ -40,16 +40,16 @@ ProcessRef Process::Create(const std::string &path, std::vector<std::string> arg
   return (new Process(NextId++, path, args))->makeShared<Process>();
 }
 
-unsigned Process::getId() { return m_id; }
+unsigned Process::getId() { return id_; }
 
-Process::Priority Process::getPriority() { return m_priority; }
+Process::Priority Process::getPriority() { return priority_; }
 
-bool Process::isSystem() { return !m_id; }
+bool Process::isSystem() { return !id_; }
 
 void Process::load(const std::string &path) { throw NotImplementedException(); }
 
 void Process::setPriority(Priority priority) {
-  m_priority = priority;
+  priority_ = priority;
 
   /// \todo Reschedule threads.
   throw NotImplementedException();

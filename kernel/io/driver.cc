@@ -14,16 +14,16 @@ ModuleList Modules;
 Spinlock ModulesLock(Irql::kHigh);
 
 Driver::Driver(const std::string &path, void *address)
-    : Object("/System/Drivers/" + path.substr(path.find_last_of('/') + 1)), m_addDevice(nullptr),
-      m_elf(new ElfExecutable(getName().c_str(), address, &KernelExecutable)),
-      m_state(State::kUninitialized), m_unload(nullptr) {
+    : Object("/System/Drivers/" + path.substr(path.find_last_of('/') + 1)), addDevice_(nullptr),
+      elf_(new ElfExecutable(getName().c_str(), address, &KernelExecutable)),
+      state_(State::kUninitialized), unload_(nullptr) {
   //
   // Determine the span of memory needed to load the driver.
   //
   uintptr_t lowest = -1;
   uintptr_t highest = 0;
-  for (uint16_t i = 0; i < m_elf->ehdr()->e_phnum; ++i) {
-    auto phdr = m_elf->phdr(i);
+  for (uint16_t i = 0; i < elf_->ehdr()->e_phnum; ++i) {
+    auto phdr = elf_->phdr(i);
     if (phdr->p_type != PT_LOAD) {
       continue;
     }
@@ -33,7 +33,7 @@ Driver::Driver(const std::string &path, void *address)
       // Create a local copy of the PT_LOAD headers which reference accessible memory. This is
       // important during driver unload when the driver backing memory may not be available.
       //
-      m_phdrs.push_back(*phdr);
+      phdrs_.push_back(*phdr);
     }
 
     lowest = std::min(lowest, phdr->p_vaddr);
@@ -43,22 +43,22 @@ Driver::Driver(const std::string &path, void *address)
   //
   // Reserve a memory range for the driver.
   //
-  m_size = highest - lowest;
-  auto base = reserveMapping(m_size);
+  size_ = highest - lowest;
+  auto base = reserveMapping(size_);
 
   //
   // Keep the driver object alive as long as the driver is loaded.
   //
   reference();
 
-  m_state = State::kReserved;
+  state_ = State::kReserved;
   DbgPrintf("Driver '%s' loaded at %p", getName().c_str(), base);
 
   try {
     //
     // Commit pages and copy driver content into them.
     //
-    for (auto phdr = m_phdrs.cbegin(); phdr != m_phdrs.cend(); ++phdr) {
+    for (auto phdr = phdrs_.cbegin(); phdr != phdrs_.cend(); ++phdr) {
       commitPages(addPtr(base, phdr->p_vaddr), phdr->p_memsz, MemoryPermissions::kReadWrite);
 
       //
@@ -97,23 +97,23 @@ Driver::Driver(const std::string &path, void *address)
     //
     // Set the new base address of the image. The original mapping is not used beyond this point.
     //
-    m_elf->base(base);
+    elf_->base(base);
 
     //
     // Process the dynamic segment and relocations. After this, the image can be executed.
     //
-    m_elf->processDynamic();
-    m_elf->processRelocations();
+    elf_->processDynamic();
+    elf_->processRelocations();
 
     //
     // Resolve driver exports.
     //
     auto initializeDriver =
-        reinterpret_cast<void (*)(DriverRef)>(m_elf->getSymbolAddress("initializeDriver"));
+        reinterpret_cast<void (*)(DriverRef)>(elf_->getSymbolAddress("initializeDriver"));
 
     try {
-      m_addDevice = reinterpret_cast<void (*)(ObjectRef)>(m_elf->getSymbolAddress("addDevice"));
-      m_unload = reinterpret_cast<void (*)()>(m_elf->getSymbolAddress("unloadDriver"));
+      addDevice_ = reinterpret_cast<void (*)(ObjectRef)>(elf_->getSymbolAddress("addDevice"));
+      unload_ = reinterpret_cast<void (*)()>(elf_->getSymbolAddress("unloadDriver"));
     } catch (UnresolvedSymbolException) {
       //
       // These functions are not required.
@@ -125,14 +125,14 @@ Driver::Driver(const std::string &path, void *address)
     //
     {
       Lock::Region lock(ModulesLock);
-      Modules.push_back(*m_elf.get());
+      Modules.push_back(*elf_.get());
     }
 
     //
     // Call the initialization routine specified in the dynamic segment.
     //
-    m_elf->initializeModule();
-    m_state = State::kInitCalled;
+    elf_->initializeModule();
+    state_ = State::kInitCalled;
 
     //
     // Call the driver initialization function.
@@ -143,20 +143,20 @@ Driver::Driver(const std::string &path, void *address)
     throw;
   }
 
-  m_state = State::kInitialized;
+  state_ = State::kInitialized;
   initializationComplete();
 }
 
 void Driver::addDevice(ObjectRef device) {
-  if (m_state < State::kInitialized) {
+  if (state_ < State::kInitialized) {
     throw NotReadyException();
   }
 
-  if (!m_addDevice) {
+  if (!addDevice_) {
     throw NotImplementedException();
   }
 
-  m_addDevice(device);
+  addDevice_(device);
 }
 
 DriverRef Driver::load(const std::string &path, void *address) {
@@ -164,24 +164,24 @@ DriverRef Driver::load(const std::string &path, void *address) {
 }
 
 void Driver::unload() {
-  if (m_state >= State::kInitialized) {
-    if (m_unload) {
-      m_unload();
+  if (state_ >= State::kInitialized) {
+    if (unload_) {
+      unload_();
     }
   }
 
-  if (m_state >= State::kInitCalled) {
-    m_elf->uninitializeModule();
+  if (state_ >= State::kInitCalled) {
+    elf_->uninitializeModule();
   }
 
-  if (m_state >= State::kReserved) {
-    if (m_elf->is_linked()) {
+  if (state_ >= State::kReserved) {
+    if (elf_->is_linked()) {
       Lock::Region lock(ModulesLock);
-      Modules.erase(ModuleList::s_iterator_to(*m_elf.get()));
+      Modules.erase(ModuleList::s_iterator_to(*elf_.get()));
     }
 
-    for (auto phdr = m_phdrs.cbegin(); phdr != m_phdrs.cend(); ++phdr) {
-      decommitPages(addPtr(m_elf->base(), phdr->p_vaddr), phdr->p_memsz);
+    for (auto phdr = phdrs_.cbegin(); phdr != phdrs_.cend(); ++phdr) {
+      decommitPages(addPtr(elf_->base(), phdr->p_vaddr), phdr->p_memsz);
     }
   }
 }

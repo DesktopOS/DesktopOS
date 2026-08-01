@@ -10,7 +10,7 @@
 namespace desktop::kernel {
 
 Timer::Timer(const std::string &path, InternalFlags flags)
-    : Object(path, flags), m_maxExpiration(0), m_minExpiration(0) {
+    : Object(path, flags), maxExpiration_(0), minExpiration_(0) {
   initializationComplete();
 }
 
@@ -48,9 +48,9 @@ TimerRef Timer::Create(const std::string &path, CreateFlags flags) {
   }
 }
 
-uint64_t Timer::getMaxExpiration() const { return m_maxExpiration; }
+uint64_t Timer::getMaxExpiration() const { return maxExpiration_; }
 
-uint64_t Timer::getMinExpiration() const { return m_minExpiration; }
+uint64_t Timer::getMinExpiration() const { return minExpiration_; }
 
 void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   if (!maxExpiration) {
@@ -64,7 +64,7 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   //
   // If an expiration time is non-zero, the timer is active. Active timers cannot be set.
   //
-  if ((m_minExpiration != 0) || (m_maxExpiration != 0)) {
+  if ((minExpiration_ != 0) || (maxExpiration_ != 0)) {
     throw InvalidOperationException();
   }
 
@@ -80,21 +80,21 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   {
     Lock::Region lock(TimerQueueLock);
 
-    m_creationTime = getMonotonicTicks();
-    m_type = type;
+    creationTime_ = getMonotonicTicks();
+    type_ = type;
 
     switch (type) {
     case Type::kAbsolute:
-      m_minExpiration = minExpiration;
-      m_maxExpiration = maxExpiration;
+      minExpiration_ = minExpiration;
+      maxExpiration_ = maxExpiration;
       break;
 
     case Type::kRelative:
       //
       // Expiration times are always tracked as absolute times.
       //
-      m_minExpiration = m_creationTime + minExpiration;
-      m_maxExpiration = m_creationTime + maxExpiration;
+      minExpiration_ = creationTime_ + minExpiration;
+      maxExpiration_ = creationTime_ + maxExpiration;
       break;
 
     default:
@@ -105,9 +105,9 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   //
   // If the timer expiration is before the current time, signal the timer.
   //
-  if (m_minExpiration <= m_creationTime) {
-    m_minExpiration = 0;
-    m_maxExpiration = 0;
+  if (minExpiration_ <= creationTime_) {
+    minExpiration_ = 0;
+    maxExpiration_ = 0;
     signal();
     return;
   }
@@ -127,6 +127,6 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   //
   // Make sure the CPU will fire its timer no later than the maximum expiration time.
   //
-  requestTimer(m_maxExpiration);
+  requestTimer(maxExpiration_);
 }
 } // namespace desktop::kernel

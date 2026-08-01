@@ -55,11 +55,11 @@ void panic(const char *message, TrapFrame *frame) {
   DbgPrintf("Kernel panic: '%s'", message);
 
   if (frame) {
-    DbgPrintf("Instruction pointer: %p", frame->Rip);
-    DbgPrintf("Error code: %llx", frame->ErrorCode);
-    DbgPrintf("Code segment: %llx", frame->Cs);
-    DbgPrintf("Flags: %llx", frame->Rflags);
-    DbgPrintf("Stack pointer: %p", frame->Rsp);
+    DbgPrintf("Instruction pointer: %p", frame->rip);
+    DbgPrintf("Error code: %llx", frame->errorCode);
+    DbgPrintf("Code segment: %llx", frame->cs);
+    DbgPrintf("Flags: %llx", frame->rflags);
+    DbgPrintf("Stack pointer: %p", frame->rsp);
   }
 
   if (!PanicInProgress) {

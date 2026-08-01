@@ -47,7 +47,7 @@ ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 void initializeHyperspace(ProcessorControlBlock *pcb) {
   for (int i = 0; i < kHyperspacePagesPerProc; ++i) {
     reservePte(reinterpret_cast<void *>(kHyperspaceBase +
-                                        (pcb->Number * kHyperspacePagesPerProc + i) * kPageSize));
+                                        (pcb->number * kHyperspacePagesPerProc + i) * kPageSize));
   }
 }
 

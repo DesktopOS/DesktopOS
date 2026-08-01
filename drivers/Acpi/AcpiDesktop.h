@@ -44,7 +44,7 @@ public:
   std::vector<std::string> getAttributeList() override;
 
 private:
-  const ACPI_TABLE_FACS *m_header;
+  const ACPI_TABLE_FACS *header_;
 };
 
 class Power : public Object {
@@ -61,7 +61,7 @@ public:
   std::vector<std::string> getAttributeList() override;
 
 private:
-  const ACPI_TABLE_RSDP *m_header;
+  const ACPI_TABLE_RSDP *header_;
 };
 
 class Table : public Object {
@@ -75,7 +75,7 @@ public:
                     AttributeFlags flags) override;
 
 private:
-  const ACPI_TABLE_HEADER *m_header;
+  const ACPI_TABLE_HEADER *header_;
 };
 
 void FinalInitialization();

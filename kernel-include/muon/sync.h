@@ -26,6 +26,6 @@ public:
 private:
   Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags);
 
-  int m_maxCount;
+  int maxCount_;
 };
 } // namespace desktop::kernel

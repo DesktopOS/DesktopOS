@@ -73,46 +73,46 @@ public:
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-private-field"
 private:
-  uint32_t offset : 16;
-  uint32_t segment : 16;
-  uint32_t ist : 3;
-  uint32_t reserved : 5;
-  uint32_t type : 4;
-  uint32_t reserved2 : 1;
-  uint32_t dpl : 2;
-  uint32_t p : 1;
-  uint32_t offset2 : 16;
-  uint32_t offset3;
-  uint32_t reserved3;
+  uint32_t offset_ : 16;
+  uint32_t segment_ : 16;
+  uint32_t ist_ : 3;
+  uint32_t reserved_ : 5;
+  uint32_t type_ : 4;
+  uint32_t reserved2_ : 1;
+  uint32_t dpl_ : 2;
+  uint32_t p_ : 1;
+  uint32_t offset2_ : 16;
+  uint32_t offset3_;
+  uint32_t reserved3_;
 } Packed(4);
 #pragma clang diagnostic pop
 
 struct Interrupt : public boost::intrusive::slist_base_hook<> {
-  void *Context;
-  IsrFunction Isr;
+  void *context;
+  IsrFunction isr;
 };
 
 struct IoApic {
-  volatile uint32_t *Address;
-  uint_fast32_t IrqBase;
+  volatile uint32_t *address;
+  uint_fast32_t irqBase;
 };
 
 struct Tss {
-  uint32_t Reserved;
-  void *Rsp0;
-  uint64_t Rsp1;
-  uint64_t Rsp2;
-  uint64_t Reserved2;
-  void *Ist1;
-  void *Ist2;
-  void *Ist3;
-  void *Ist4;
-  void *Ist5;
-  void *Ist6;
-  void *Ist7;
-  uint64_t Reserved3;
-  uint16_t Reserved4;
-  uint16_t IoMapAddress;
+  uint32_t reserved;
+  void *rsp0;
+  uint64_t rsp1;
+  uint64_t rsp2;
+  uint64_t reserved2;
+  void *ist1;
+  void *ist2;
+  void *ist3;
+  void *ist4;
+  void *ist5;
+  void *ist6;
+  void *ist7;
+  uint64_t reserved3;
+  uint16_t reserved4;
+  uint16_t ioMapAddress;
 } Packed(4);
 
 struct CompareTimersMax {
@@ -172,7 +172,7 @@ uint32_t readApicRegister(ApicRegister reg);
 uint64_t readMsr(uint32_t reg);
 void schedulerInterrupt();
 void segmentNotPresent();
-void sendIpi(uint8_t vector, uint8_t apicId = currentPcb()->ApicId,
+void sendIpi(uint8_t vector, uint8_t apicId = currentPcb()->apicId,
              ApicDeliveryMode mode = ApicDeliveryMode::kFixed);
 
 void sendIpiToAll(uint8_t vector);

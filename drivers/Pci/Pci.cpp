@@ -24,15 +24,15 @@ public:
   std::vector<std::string> getAttributeList() override;
 
 private:
-  uint8_t m_bus;
-  uint8_t m_classCode;
-  uint8_t m_device;
-  uint16_t m_deviceId;
-  uint8_t m_function;
-  uint8_t m_progIf;
-  uint8_t m_revisionId;
-  uint8_t m_subclass;
-  uint16_t m_vendorId;
+  uint8_t bus_;
+  uint8_t classCode_;
+  uint8_t device_;
+  uint16_t deviceId_;
+  uint8_t function_;
+  uint8_t progIf_;
+  uint8_t revisionId_;
+  uint8_t subclass_;
+  uint16_t vendorId_;
 };
 
 static uint32_t readRegister(uint8_t bus, uint8_t device, uint8_t function, uint8_t reg) {
@@ -50,20 +50,20 @@ static void writeRegister(uint8_t bus, uint8_t device, uint8_t function, uint8_t
 
 Pci::Pci(const std::string &path, uint8_t bus, uint8_t device, uint8_t function, uint16_t vendorId,
          uint16_t deviceId)
-    : Object(path, InternalFlags::kDirectory | InternalFlags::kPersistent), m_bus(bus),
-      m_device(device), m_deviceId(deviceId), m_function(function), m_vendorId(vendorId) {
+    : Object(path, InternalFlags::kDirectory | InternalFlags::kPersistent), bus_(bus),
+      device_(device), deviceId_(deviceId), function_(function), vendorId_(vendorId) {
   auto data = readRegister(bus, device, function, 8);
-  m_revisionId = data;
-  m_progIf = data >> 8;
-  m_subclass = data >> 16;
-  m_classCode = data >> 24;
+  revisionId_ = data;
+  progIf_ = data >> 8;
+  subclass_ = data >> 16;
+  classCode_ = data >> 24;
 
   data = readRegister(bus, device, function, 0x3c);
   data = (data & 0xffffff00) | 0xfe;
   writeRegister(bus, device, function, 0x3c, data);
 
   initializationComplete();
-  startDevice(vendorId, deviceId, m_classCode, m_subclass, m_revisionId, m_progIf, makeShared());
+  startDevice(vendorId, deviceId, classCode_, subclass_, revisionId_, progIf_, makeShared());
 }
 
 size_t Pci::getAttribute(const std::string &name, void *buffer, size_t length) {
@@ -74,7 +74,7 @@ size_t Pci::getAttribute(const std::string &name, void *buffer, size_t length) {
 
   if (attr.second == "BAR0") {
     if (length >= sizeof(uint32_t)) {
-      *reinterpret_cast<uint32_t *>(buffer) = readRegister(m_bus, m_device, m_function, 0x10);
+      *reinterpret_cast<uint32_t *>(buffer) = readRegister(bus_, device_, function_, 0x10);
     }
 
     return sizeof(uint32_t);

@@ -136,15 +136,15 @@ private:
   ///
   void WriteRegister(Register reg, unsigned char value);
 
-  unsigned short *m_buffer;
-  Kernel::EventRAII m_busy;
-  unsigned short m_controlPort;
-  Command m_currentOperation;
-  unsigned short m_dataPort;
-  Kernel::DeviceRAII m_device;
-  static int m_hardDriveNum;
-  Kernel::Lock::Standard m_lock;
-  unsigned m_numSectors;
-  static int m_removableDriveNum;
+  unsigned short *buffer_;
+  Kernel::EventRAII busy_;
+  unsigned short controlPort_;
+  Command currentOperation_;
+  unsigned short dataPort_;
+  Kernel::DeviceRAII device_;
+  static int hardDriveNum_;
+  Kernel::Lock::Standard lock_;
+  unsigned numSectors_;
+  static int removableDriveNum_;
 };
 } // namespace Drivers

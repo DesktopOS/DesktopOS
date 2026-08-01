@@ -22,7 +22,7 @@ namespace desktop::kernel {
 // makes the class correct on a weakly ordered architecture.
 //
 void Pte::update(Pte pte) {
-  static_cast<volatile Pte *>(this)->m_asInt = pte.m_asInt;
+  static_cast<volatile Pte *>(this)->mAsInt = pte.mAsInt;
   std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 } // namespace desktop::kernel

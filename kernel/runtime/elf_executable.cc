@@ -10,12 +10,11 @@
 namespace desktop {
 
 ElfExecutable::ElfExecutable(const char *name, const void *image, ElfExecutable *library)
-    : m_base(nullptr), m_ehdr(reinterpret_cast<const ElfW(Ehdr) *>(image)), m_fini(nullptr),
-      m_finiArray(nullptr), m_finiArraySize(0), m_hash(nullptr), m_init(nullptr),
-      m_initArray(nullptr), m_initArraySize(0), m_jmprel(nullptr), m_library(library), m_name(name),
-      m_pltgot(nullptr), m_pltrel(0), m_pltrelSize(0), m_rel(nullptr), m_rela(nullptr),
-      m_relaEnt(0), m_relaSize(0), m_relEnt(0), m_relSize(0), m_strtab(nullptr), m_strtabSize(0),
-      m_symEnt(0), m_symtab(nullptr) {
+    : base_(nullptr), ehdr_(reinterpret_cast<const ElfW(Ehdr) *>(image)), fini_(nullptr),
+      finiArray_(nullptr), finiArraySize_(0), hash_(nullptr), init_(nullptr), initArray_(nullptr),
+      initArraySize_(0), jmprel_(nullptr), library_(library), name_(name), pltgot_(nullptr),
+      pltrel_(0), pltrelSize_(0), rel_(nullptr), rela_(nullptr), relaEnt_(0), relaSize_(0),
+      relEnt_(0), relSize_(0), strtab_(nullptr), strtabSize_(0), symEnt_(0), symtab_(nullptr) {
   if ((ehdr()->e_ident[EI_MAG0] != ELFMAG0) || (ehdr()->e_ident[EI_MAG1] != ELFMAG1) ||
       (ehdr()->e_ident[EI_MAG2] != ELFMAG2) || (ehdr()->e_ident[EI_MAG3] != ELFMAG3) ||
       (ehdr()->e_ident[EI_CLASS] != kMClass) || (ehdr()->e_ident[EI_DATA] != ELFDATA2LSB) ||
@@ -26,14 +25,14 @@ ElfExecutable::ElfExecutable(const char *name, const void *image, ElfExecutable 
   }
 }
 
-void *ElfExecutable::base() const { return m_base; }
+void *ElfExecutable::base() const { return base_; }
 
 void ElfExecutable::base(void *base) {
-  m_base = base;
-  m_ehdr = reinterpret_cast<const ElfW(Ehdr) *>(base);
+  base_ = base;
+  ehdr_ = reinterpret_cast<const ElfW(Ehdr) *>(base);
 }
 
-const ElfW(Ehdr) * ElfExecutable::ehdr() const { return m_ehdr; }
+const ElfW(Ehdr) * ElfExecutable::ehdr() const { return ehdr_; }
 
 void *ElfExecutable::getSymbolAddress(const std::string &name) const {
   auto s = reinterpret_cast<const unsigned char *>(name.c_str());
@@ -42,35 +41,35 @@ void *ElfExecutable::getSymbolAddress(const std::string &name) const {
     h1 = h1 * 33 + c;
   }
 
-  uint32_t numBitmasks = m_hash[2];
-  auto bitmasks = reinterpret_cast<const uintptr_t *>(&m_hash[4]);
+  uint32_t numBitmasks = hash_[2];
+  auto bitmasks = reinterpret_cast<const uintptr_t *>(&hash_[4]);
   uint32_t c = sizeof(uintptr_t) * 8;
   auto bitmask_word = bitmasks[(h1 / c) & (numBitmasks - 1)];
   auto hashbit1 = h1 & (c - 1);
-  auto hashbit2 = ((h1 >> m_hash[3]) & (c - 1));
+  auto hashbit2 = ((h1 >> hash_[3]) & (c - 1));
   if (!((bitmask_word >> hashbit1) & (bitmask_word >> hashbit2) & 1)) {
     DbgPrintf("Missing symbol: '%s'", name.c_str());
     throw UnresolvedSymbolException();
   }
 
   auto buckets = reinterpret_cast<const uint32_t *>(&bitmasks[numBitmasks]);
-  uint32_t numBuckets = m_hash[0];
+  uint32_t numBuckets = hash_[0];
   auto n = buckets[h1 % numBuckets];
   if (n == 0) {
     DbgPrintf("Missing symbol: '%s'", name.c_str());
     throw UnresolvedSymbolException();
   }
 
-  auto sym = addPtr(m_symtab, n * m_symEnt);
+  auto sym = addPtr(symtab_, n * symEnt_);
   auto hashvals = &buckets[numBuckets];
-  auto hashval = &hashvals[n - m_hash[1]];
-  for (h1 &= ~1;; sym = addPtr(sym, m_symEnt)) {
+  auto hashval = &hashvals[n - hash_[1]];
+  for (h1 &= ~1;; sym = addPtr(sym, symEnt_)) {
     auto h2 = *hashval++;
-    if ((h1 == (h2 & ~1)) && !strcmp(name.c_str(), m_strtab + sym->st_name)) {
+    if ((h1 == (h2 & ~1)) && !strcmp(name.c_str(), strtab_ + sym->st_name)) {
       if (ehdr()->e_type == ET_EXEC) {
         return reinterpret_cast<void *>(sym->st_value);
       } else {
-        return addPtr(m_base, sym->st_value);
+        return addPtr(base_, sym->st_value);
       }
     }
 
@@ -82,12 +81,12 @@ void *ElfExecutable::getSymbolAddress(const std::string &name) const {
 }
 
 void ElfExecutable::initializeModule() {
-  if (m_init) {
-    m_init();
+  if (init_) {
+    init_();
   }
 }
 
-const char *ElfExecutable::name() const { return m_name; }
+const char *ElfExecutable::name() const { return name_; }
 
 const ElfW(Phdr) * ElfExecutable::phdr(ElfW(Half) index) const {
   return reinterpret_cast<const ElfW(Phdr) *>(
@@ -99,7 +98,7 @@ void ElfExecutable::processDynamic() {
   for (ElfW(Half) i = 0; i < ehdr()->e_phnum; ++i) {
     auto header = phdr(i);
     if (header->p_type == PT_DYNAMIC) {
-      dynamic = reinterpret_cast<ElfW(Dyn) *>(addPtr(m_base, header->p_vaddr));
+      dynamic = reinterpret_cast<ElfW(Dyn) *>(addPtr(base_, header->p_vaddr));
       break;
     }
   }
@@ -111,75 +110,75 @@ void ElfExecutable::processDynamic() {
   for (; dynamic->d_tag != DT_NULL; ++dynamic) {
     switch (dynamic->d_tag) {
     case DT_PLTRELSZ:
-      m_pltrelSize = dynamic->d_un.d_val;
+      pltrelSize_ = dynamic->d_un.d_val;
       break;
 
     case DT_PLTGOT:
-      m_pltgot = reinterpret_cast<uintptr_t *>(addPtr(m_base, dynamic->d_un.d_ptr));
+      pltgot_ = reinterpret_cast<uintptr_t *>(addPtr(base_, dynamic->d_un.d_ptr));
       break;
 
     case DT_STRTAB:
-      m_strtab = reinterpret_cast<char *>(addPtr(m_base, dynamic->d_un.d_ptr));
+      strtab_ = reinterpret_cast<char *>(addPtr(base_, dynamic->d_un.d_ptr));
       break;
 
     case DT_SYMTAB:
-      m_symtab = reinterpret_cast<ElfW(Sym) *>(addPtr(m_base, dynamic->d_un.d_ptr));
+      symtab_ = reinterpret_cast<ElfW(Sym) *>(addPtr(base_, dynamic->d_un.d_ptr));
       break;
 
     case DT_RELA:
-      m_rela = reinterpret_cast<ElfW(Rela) *>(addPtr(m_base, dynamic->d_un.d_ptr));
+      rela_ = reinterpret_cast<ElfW(Rela) *>(addPtr(base_, dynamic->d_un.d_ptr));
       break;
 
     case DT_RELAENT:
-      m_relaEnt = dynamic->d_un.d_val;
+      relaEnt_ = dynamic->d_un.d_val;
       break;
 
     case DT_RELASZ:
-      m_relaSize = dynamic->d_un.d_val;
+      relaSize_ = dynamic->d_un.d_val;
       break;
 
     case DT_STRSZ:
-      m_strtabSize = dynamic->d_un.d_val;
+      strtabSize_ = dynamic->d_un.d_val;
       break;
 
     case DT_SYMENT:
-      m_symEnt = dynamic->d_un.d_val;
+      symEnt_ = dynamic->d_un.d_val;
       break;
 
     case DT_INIT:
-      m_init = reinterpret_cast<InitFini>(addPtr(m_base, dynamic->d_un.d_ptr));
+      init_ = reinterpret_cast<InitFini>(addPtr(base_, dynamic->d_un.d_ptr));
       break;
 
     case DT_FINI:
-      m_fini = reinterpret_cast<InitFini>(addPtr(m_base, dynamic->d_un.d_ptr));
+      fini_ = reinterpret_cast<InitFini>(addPtr(base_, dynamic->d_un.d_ptr));
       break;
 
     case DT_PLTREL:
-      m_pltrel = dynamic->d_un.d_val;
+      pltrel_ = dynamic->d_un.d_val;
       break;
 
     case DT_JMPREL:
-      m_jmprel = reinterpret_cast<ElfW(Rel) *>(addPtr(m_base, dynamic->d_un.d_ptr));
+      jmprel_ = reinterpret_cast<ElfW(Rel) *>(addPtr(base_, dynamic->d_un.d_ptr));
       break;
 
     case DT_INIT_ARRAY:
-      m_initArray = reinterpret_cast<InitFini *>(addPtr(m_base, dynamic->d_un.d_ptr));
+      initArray_ = reinterpret_cast<InitFini *>(addPtr(base_, dynamic->d_un.d_ptr));
       break;
 
     case DT_FINI_ARRAY:
-      m_finiArray = reinterpret_cast<InitFini *>(addPtr(m_base, dynamic->d_un.d_ptr));
+      finiArray_ = reinterpret_cast<InitFini *>(addPtr(base_, dynamic->d_un.d_ptr));
       break;
 
     case DT_INIT_ARRAYSZ:
-      m_initArraySize = dynamic->d_un.d_val;
+      initArraySize_ = dynamic->d_un.d_val;
       break;
 
     case DT_FINI_ARRAYSZ:
-      m_finiArraySize = dynamic->d_un.d_val;
+      finiArraySize_ = dynamic->d_un.d_val;
       break;
 
     case DT_GNU_HASH:
-      m_hash = reinterpret_cast<uint32_t *>(addPtr(m_base, dynamic->d_un.d_ptr));
+      hash_ = reinterpret_cast<uint32_t *>(addPtr(base_, dynamic->d_un.d_ptr));
       break;
 
     case DT_NEEDED:
@@ -195,29 +194,29 @@ void ElfExecutable::processDynamic() {
     }
   }
 
-  if (!m_hash || !m_strtab || !m_symtab || !m_strtabSize || !m_symEnt) {
+  if (!hash_ || !strtab_ || !symtab_ || !strtabSize_ || !symEnt_) {
     throw InvalidFormatException();
   }
 
-  if (m_jmprel && (!m_pltrelSize || ((m_pltrel != DT_REL) && (m_pltrel != DT_RELA)))) {
+  if (jmprel_ && (!pltrelSize_ || ((pltrel_ != DT_REL) && (pltrel_ != DT_RELA)))) {
     throw InvalidFormatException();
   }
 
-  if (m_rela && (!m_relaEnt || !m_relaSize)) {
+  if (rela_ && (!relaEnt_ || !relaSize_)) {
     throw InvalidFormatException();
   }
 }
 
 void ElfExecutable::processRelocation(const ElfW(Rel) * rel, ElfW(Addr) type) {
-  auto entry = reinterpret_cast<void **>(addPtr(m_base, rel->r_offset));
+  auto entry = reinterpret_cast<void **>(addPtr(base_, rel->r_offset));
   void *address;
 
   if (ELF64_R_TYPE(rel->r_info) != R_X86_64_RELATIVE) {
-    auto offset = ELF64_R_SYM(rel->r_info) * m_symEnt;
-    auto symbol = addPtr(m_symtab, offset);
+    auto offset = ELF64_R_SYM(rel->r_info) * symEnt_;
+    auto symbol = addPtr(symtab_, offset);
     if (symbol->st_shndx == STN_UNDEF) {
       try {
-        address = m_library->getSymbolAddress(m_strtab + symbol->st_name);
+        address = library_->getSymbolAddress(strtab_ + symbol->st_name);
       } catch (UnresolvedSymbolException) {
         //
         // Weak symbols may remain unbound.
@@ -229,7 +228,7 @@ void ElfExecutable::processRelocation(const ElfW(Rel) * rel, ElfW(Addr) type) {
         }
       }
     } else {
-      address = addPtr(m_base, symbol->st_value);
+      address = addPtr(base_, symbol->st_value);
     }
   }
 
@@ -241,7 +240,7 @@ void ElfExecutable::processRelocation(const ElfW(Rel) * rel, ElfW(Addr) type) {
     break;
 
   case REL_RELATIVE:
-    *entry = m_base;
+    *entry = base_;
     break;
 
   default:
@@ -255,30 +254,30 @@ void ElfExecutable::processRelocation(const ElfW(Rel) * rel, ElfW(Addr) type) {
 }
 
 void ElfExecutable::processRelocations() {
-  if (!m_relEnt) {
-    m_relEnt = sizeof(ElfW(Rel));
+  if (!relEnt_) {
+    relEnt_ = sizeof(ElfW(Rel));
   }
 
-  for (size_t i = 0; i < m_relSize; i += m_relEnt) {
-    processRelocation(addPtr(m_rel, i), DT_REL);
+  for (size_t i = 0; i < relSize_; i += relEnt_) {
+    processRelocation(addPtr(rel_, i), DT_REL);
   }
 
-  if (!m_relaEnt) {
-    m_relaEnt = sizeof(ElfW(Rela));
+  if (!relaEnt_) {
+    relaEnt_ = sizeof(ElfW(Rela));
   }
 
-  for (size_t i = 0; i < m_relaSize; i += m_relaEnt) {
-    processRelocation(reinterpret_cast<const ElfW(Rel) *>(addPtr(m_rela, i)), DT_RELA);
+  for (size_t i = 0; i < relaSize_; i += relaEnt_) {
+    processRelocation(reinterpret_cast<const ElfW(Rel) *>(addPtr(rela_, i)), DT_RELA);
   }
 
-  for (size_t i = 0; i < m_pltrelSize; i += (m_pltrel == DT_REL ? m_relEnt : m_relaEnt)) {
-    processRelocation(addPtr(m_jmprel, i), m_pltrel);
+  for (size_t i = 0; i < pltrelSize_; i += (pltrel_ == DT_REL ? relEnt_ : relaEnt_)) {
+    processRelocation(addPtr(jmprel_, i), pltrel_);
   }
 }
 
 void ElfExecutable::uninitializeModule() {
-  if (m_fini) {
-    m_fini();
+  if (fini_) {
+    fini_();
   }
 }
 } // namespace desktop

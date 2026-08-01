@@ -26,9 +26,9 @@ public:
 private:
   static void handler(TrapFrame *frame);
 
-  void *m_context;
-  DpcFunction m_function;
-  Spinlock m_lock;
+  void *context_;
+  DpcFunction function_;
+  Spinlock lock_;
 };
 
 struct TimerMaxTag;
@@ -52,9 +52,9 @@ public:
 private:
   Timer(const std::string &path, InternalFlags flags);
 
-  uint64_t m_creationTime;
-  uint64_t m_maxExpiration;
-  uint64_t m_minExpiration;
-  Type m_type;
+  uint64_t creationTime_;
+  uint64_t maxExpiration_;
+  uint64_t minExpiration_;
+  Type type_;
 };
 } // namespace desktop::kernel

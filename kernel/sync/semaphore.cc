@@ -10,7 +10,7 @@
 namespace desktop::kernel {
 
 Semaphore::Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags)
-    : Object(path, flags, initialCount), m_maxCount(maxCount) {
+    : Object(path, flags, initialCount), maxCount_(maxCount) {
   initializationComplete();
 }
 
@@ -48,5 +48,5 @@ SemaphoreRef Semaphore::Create(int initialCount, int maxCount, const std::string
   }
 }
 
-int Semaphore::release(int count) { return signal(count, m_maxCount); }
+int Semaphore::release(int count) { return signal(count, maxCount_); }
 } // namespace desktop::kernel

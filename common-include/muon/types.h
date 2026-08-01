@@ -31,8 +31,8 @@
 
 namespace desktop {
 struct uint128_t {
-  uint64_t Low;
-  uint64_t High;
+  uint64_t low;
+  uint64_t high;
 };
 
 template <typename T> struct enable_bitmask_operators {
@@ -119,8 +119,8 @@ enum class Color {
 };
 
 struct CursorPosition {
-  uint32_t X;
-  uint32_t Y;
+  uint32_t x;
+  uint32_t y;
 };
 
 enum class MemoryCache {

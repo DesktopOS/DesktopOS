@@ -33,18 +33,17 @@ private:
   void setForegroundColor(Color backColor);
   void writeChar(char chr);
 
-  uint16_t m_backgroundColor;
-  Color m_foregroundColor;
-  uint16_t *m_frameBuffer;
-  unsigned m_x;
-  unsigned m_y;
+  uint16_t backgroundColor_;
+  Color foregroundColor_;
+  uint16_t *frameBuffer_;
+  unsigned x_;
+  unsigned y_;
 };
 
 Console::Console()
     : Object("/System/Devices/Console", InternalFlags::kPersistent),
-      m_backgroundColor(static_cast<uint16_t>(Color::kBlack) << 4),
-      m_foregroundColor(Color::kWhite),
-      m_frameBuffer(reinterpret_cast<uint16_t *>(0xffffffff800b8000)), m_x(0), m_y(0) {
+      backgroundColor_(static_cast<uint16_t>(Color::kBlack) << 4), foregroundColor_(Color::kWhite),
+      frameBuffer_(reinterpret_cast<uint16_t *>(0xffffffff800b8000)), x_(0), y_(0) {
   clearScreen();
   initializationComplete();
 }
@@ -53,9 +52,9 @@ void Console::clearScreen() {
   setBackgroundColor(Color::kBlack);
   setForegroundColor(Color::kWhite);
 
-  auto filler = static_cast<uint16_t>(' ') | m_backgroundColor;
+  auto filler = static_cast<uint16_t>(' ') | backgroundColor_;
   for (int i = 0; i < 2000; ++i) {
-    m_frameBuffer[i] = filler;
+    frameBuffer_[i] = filler;
   }
 
   setCursorPosition(0, 0);
@@ -69,21 +68,21 @@ size_t Console::getAttribute(const std::string &name, void *buffer, size_t lengt
 
   if (attr.second == "BackgroundColor") {
     if (length >= sizeof(Color)) {
-      *reinterpret_cast<uint16_t *>(buffer) = m_backgroundColor >> 4;
+      *reinterpret_cast<uint16_t *>(buffer) = backgroundColor_ >> 4;
     }
 
     return sizeof(Color);
   } else if (attr.second == "CursorPosition") {
     if (length >= sizeof(CursorPosition)) {
       auto position = reinterpret_cast<CursorPosition *>(buffer);
-      position->X = m_x;
-      position->Y = m_y;
+      position->x = x_;
+      position->y = y_;
     }
 
     return sizeof(CursorPosition);
   } else if (attr.second == "ForegroundColor") {
     if (length >= sizeof(Color)) {
-      *reinterpret_cast<Color *>(buffer) = m_foregroundColor;
+      *reinterpret_cast<Color *>(buffer) = foregroundColor_;
     }
 
     return sizeof(Color);
@@ -111,7 +110,7 @@ uint64_t Console::read(void *value, uint64_t length, uint64_t start) {
   length = std::min(2000 - start, length);
 
   for (auto i = start; i < length; ++i) {
-    buffer[i] = m_frameBuffer[i] & 0xFF;
+    buffer[i] = frameBuffer_[i] & 0xFF;
   }
 
   return length;
@@ -150,7 +149,7 @@ void Console::setAttribute(const std::string &name, const void *buffer, size_t l
     }
 
     auto position = reinterpret_cast<const CursorPosition *>(buffer);
-    setCursorPosition(position->X, position->Y);
+    setCursorPosition(position->x, position->y);
   } else if (attr.second == "ForegroundColor") {
     if (isSet(flags, AttributeFlags::kCreateOnly)) {
       throw AlreadyExistsException();
@@ -167,18 +166,18 @@ void Console::setAttribute(const std::string &name, const void *buffer, size_t l
 }
 
 void Console::setBackgroundColor(Color color) {
-  m_backgroundColor = static_cast<unsigned>(color) << 4;
+  backgroundColor_ = static_cast<unsigned>(color) << 4;
 }
 
-void Console::setForegroundColor(Color color) { m_foregroundColor = color; }
+void Console::setForegroundColor(Color color) { foregroundColor_ = color; }
 
 void Console::setCursorPosition(unsigned x, unsigned y) {
   if ((x > 79) || (y > 24)) {
     throw OutOfBoundsException();
   }
 
-  m_x = x;
-  m_y = y;
+  x_ = x;
+  y_ = y;
 
   uint16_t position = y * 80 + x;
 
@@ -198,56 +197,56 @@ uint64_t Console::write(const void *value, uint64_t length, uint64_t start) {
 }
 
 void Console::writeChar(char chr) {
-  auto pChar = m_frameBuffer + (m_y * 80 + m_x);
+  auto pChar = frameBuffer_ + (y_ * 80 + x_);
 
   switch (chr) {
   case '\n':
-    m_x = 0;
-    ++m_y;
+    x_ = 0;
+    ++y_;
     break;
 
   case '\r':
-    m_x = 0;
+    x_ = 0;
     break;
 
   case 8:
-    if (m_x == 0) {
-      if (m_y > 0) {
-        --m_y;
-        m_x = 79;
-        *(pChar - 1) = static_cast<uint16_t>(m_backgroundColor) |
-                       static_cast<uint16_t>(m_foregroundColor) | ' ';
+    if (x_ == 0) {
+      if (y_ > 0) {
+        --y_;
+        x_ = 79;
+        *(pChar - 1) =
+            static_cast<uint16_t>(backgroundColor_) | static_cast<uint16_t>(foregroundColor_) | ' ';
       }
     } else {
-      --m_x;
+      --x_;
       *(pChar - 1) =
-          static_cast<uint16_t>(m_backgroundColor) | static_cast<uint16_t>(m_foregroundColor) | ' ';
+          static_cast<uint16_t>(backgroundColor_) | static_cast<uint16_t>(foregroundColor_) | ' ';
     }
     break;
 
   default:
-    ++m_x;
+    ++x_;
     *pChar =
-        static_cast<uint16_t>(m_backgroundColor) | static_cast<uint16_t>(m_foregroundColor) | chr;
+        static_cast<uint16_t>(backgroundColor_) | static_cast<uint16_t>(foregroundColor_) | chr;
   }
 
   // Wrap to the next line.
-  if (m_x > 79) {
-    m_x = 0;
-    ++m_y;
+  if (x_ > 79) {
+    x_ = 0;
+    ++y_;
   }
 
   // Shift the screen up and clear the last line.
-  if (m_y > 24) {
-    m_y = 24;
+  if (y_ > 24) {
+    y_ = 24;
     for (int i = 0; i < 1920; ++i) {
-      m_frameBuffer[i] = m_frameBuffer[i + 80];
+      frameBuffer_[i] = frameBuffer_[i + 80];
     }
     for (int i = 1920; i < 2000; ++i) {
-      m_frameBuffer[i] = ' ';
+      frameBuffer_[i] = ' ';
     }
   }
 
-  setCursorPosition(m_x, m_y);
+  setCursorPosition(x_, y_);
 }
 } // namespace desktop::drivers

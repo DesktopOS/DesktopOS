@@ -12,7 +12,7 @@ namespace desktop::kernel {
 ObjectRef Root;
 
 Object::Object(const std::string &path, InternalFlags flags, int signal)
-    : m_flags(flags), m_refCount(0), m_signal(signal) {
+    : flags_(flags), refCount_(0), signal_(signal) {
   if (isSet(flags, InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync) || (signal < 0)) {
     throw InvalidParameterException();
   }
@@ -20,16 +20,16 @@ Object::Object(const std::string &path, InternalFlags flags, int signal)
   //
   // Prevent the object from being opened until construction is complete.
   //
-  m_flags |= InternalFlags::kDeletionInProgress;
+  flags_ |= InternalFlags::kDeletionInProgress;
 
   if (!path.empty()) {
     if (path[0] != '/') {
       throw InvalidParameterException();
     }
 
-    m_name = path.substr(path.find_last_of('/') + 1);
-    m_parent = internalOpen(path.substr(0, path.find_last_of('/')));
-    m_parent->addChild(this);
+    name_ = path.substr(path.find_last_of('/') + 1);
+    parent_ = internalOpen(path.substr(0, path.find_last_of('/')));
+    parent_->addChild(this);
   }
 }
 
@@ -40,21 +40,21 @@ void Object::addChild(Object *object) {
     throw NotADirectoryException();
   }
 
-  Lock::Region lock(m_lock);
+  Lock::Region lock(lock_);
 
-  if (m_children.count(object->m_name)) {
+  if (children_.count(object->name_)) {
     throw AlreadyExistsException();
   }
 
-  m_children[object->m_name] = object;
+  children_[object->name_] = object;
 }
 
 void Object::close() {
-  int newRefCount = --m_refCount;
+  int newRefCount = --refCount_;
   if (!newRefCount &&
-      ((m_flags & InternalFlags::kDeletionInProgress) || !(m_flags & InternalFlags::kPersistent))) {
-    if (!m_name.empty()) {
-      m_parent->removeChild(this);
+      ((flags_ & InternalFlags::kDeletionInProgress) || !(flags_ & InternalFlags::kPersistent))) {
+    if (!name_.empty()) {
+      parent_->removeChild(this);
     }
 
     delete this;
@@ -102,7 +102,7 @@ Construct:
   return object->makeShared();
 }
 
-void Object::Delete() { m_flags |= InternalFlags::kDeletionInProgress; }
+void Object::Delete() { flags_ |= InternalFlags::kDeletionInProgress; }
 
 size_t Object::getAttribute(const std::string &name, void *buffer, size_t length) {
   throw NotFoundException();
@@ -115,13 +115,13 @@ std::vector<std::string> Object::getAttributeList() {
 
 std::vector<std::string> &Object::getAttributeList(std::vector<std::string> &list) { return list; }
 
-const std::string &Object::getName() const { return m_name; }
+const std::string &Object::getName() const { return name_; }
 
 std::string Object::getPath() const {
-  std::string path = "/" + m_name;
+  std::string path = "/" + name_;
 
-  for (auto parent = m_parent; parent && parent->m_parent; parent = parent->m_parent) {
-    path = "/" + parent->m_name + path;
+  for (auto parent = parent_; parent && parent->parent_; parent = parent->parent_) {
+    path = "/" + parent->name_ + path;
   }
 
   return path;
@@ -129,7 +129,7 @@ std::string Object::getPath() const {
 
 uint64_t Object::getSize() const { return 0; }
 
-void Object::initializationComplete() { m_flags ^= InternalFlags::kDeletionInProgress; }
+void Object::initializationComplete() { flags_ ^= InternalFlags::kDeletionInProgress; }
 
 ObjectRef Object::internalOpen(const std::string &path) {
   if (path.empty()) {
@@ -148,12 +148,12 @@ ObjectRef Object::internalOpen(const std::string &path) {
 
     std::string component = path.substr(position, nextPosition - position);
 
-    Lock::Region lock(object->m_lock, Lock::Access::kShared);
-    if (!object->m_children.count(component)) {
+    Lock::Region lock(object->lock_, Lock::Access::kShared);
+    if (!object->children_.count(component)) {
       throw NotFoundException();
     }
 
-    object = object->m_children[component];
+    object = object->children_[component];
     position = nextPosition + 1;
   }
 
@@ -162,16 +162,16 @@ ObjectRef Object::internalOpen(const std::string &path) {
     throw InvalidParameterException();
   }
 
-  Lock::Region lock(object->m_lock, Lock::Access::kShared);
-  if (!object->m_children.count(name)) {
+  Lock::Region lock(object->lock_, Lock::Access::kShared);
+  if (!object->children_.count(name)) {
     throw NotFoundException();
   }
 
   //
   // If the object is being deleted (or constructed), act as if it does not exist.
   //
-  object = object->m_children[name];
-  if (object->m_flags & InternalFlags::kDeletionInProgress) {
+  object = object->children_[name];
+  if (object->flags_ & InternalFlags::kDeletionInProgress) {
     throw NotFoundException();
   }
 
@@ -182,7 +182,7 @@ void intrusivePtrAddRef(Object *object) { object->reference(); }
 
 void intrusivePtrRelease(Object *object) { object->close(); }
 
-bool Object::isDirectory() const { return (m_flags & InternalFlags::kDirectory); }
+bool Object::isDirectory() const { return (flags_ & InternalFlags::kDirectory); }
 
 ObjectRef Object::open(const std::string &path) {
   if (path[0] != '/') {
@@ -223,11 +223,11 @@ uint64_t Object::read(void *buffer, uint64_t length, uint64_t start) {
   throw NotImplementedException();
 }
 
-void Object::reference() { ++m_refCount; }
+void Object::reference() { ++refCount_; }
 
 void Object::removeChild(Object *object) {
-  Lock::Region lock(m_lock);
-  m_children.erase(object->m_name);
+  Lock::Region lock(lock_);
+  children_.erase(object->name_);
 }
 
 void Object::setAttribute(const std::string &name, const void *buffer, size_t length,
@@ -236,60 +236,60 @@ void Object::setAttribute(const std::string &name, const void *buffer, size_t le
 }
 
 int Object::signal(int count, int maxCount) {
-  if ((m_flags & (InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync)) == 0) {
+  if ((flags_ & (InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync)) == 0) {
     throw InvalidOperationException();
   }
 
-  Lock::Region lock(m_lock);
-  int oldCount = m_signal;
+  Lock::Region lock(lock_);
+  int oldCount = signal_;
 
   //
   // WaitableNotify objects wake all waiters (and further attempts to wait succeed without
   // blocking). A signal of 1 represents a signalled object, and 0 represents non-signalled.
   //
-  if (m_flags & InternalFlags::kWaitableNotify) {
+  if (flags_ & InternalFlags::kWaitableNotify) {
     if (count != 1) {
       throw InvalidParameterException();
     }
 
-    m_signal = 1;
+    signal_ = 1;
     wake(INT_MAX);
   } else {
     //
     // WaitableSync objects wake up to as many waiters as specified by count. The signal is
     // incremented by count as well.
     //
-    if ((count < 1) || ((m_signal + count) > maxCount)) {
+    if ((count < 1) || ((signal_ + count) > maxCount)) {
       throw InvalidParameterException();
     }
 
-    m_signal += count;
+    signal_ += count;
 
     //
     // Check for overflow.
     //
-    if (m_signal <= 0) {
+    if (signal_ <= 0) {
       assert(false);
-      m_signal = INT_MAX;
+      signal_ = INT_MAX;
     }
 
     //
     // Any count above zero must be discarded, since only threads which caused the count to
     // decrement below zero were blocked.
     //
-    wake(count - std::max(m_signal, 0));
+    wake(count - std::max(signal_, 0));
   }
 
   return oldCount;
 }
 
 void Object::unsignal() {
-  if ((m_flags & InternalFlags::kWaitableNotify) == 0) {
+  if ((flags_ & InternalFlags::kWaitableNotify) == 0) {
     throw InvalidOperationException();
   }
 
-  Lock::Region lock(m_lock);
-  m_signal = 0;
+  Lock::Region lock(lock_);
+  signal_ = 0;
 }
 
 bool Object::wait(int64_t timeout) {
@@ -311,14 +311,14 @@ bool Object::wait(int64_t timeout) {
 
 int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   for (int i = 0; i < number; ++i) {
-    if ((objects[i]->m_flags & (InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync)) ==
+    if ((objects[i]->flags_ & (InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync)) ==
         0) {
       throw InvalidOperationException();
     }
   }
 
-  auto thread = currentPcb()->CurrentThread;
-  assert(thread->m_state == Thread::State::kRunning);
+  auto thread = currentPcb()->currentThread;
+  assert(thread->state_ == Thread::State::kRunning);
 
   //
   // Place the thread into the first wait state: WaitProcessing. In this state, the wait can be
@@ -326,7 +326,7 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   // block has already been constructed is signalled. A thread in WaitProcessing may be preempted
   // and placed on the ready queue, but its state will not change to Ready.
   //
-  thread->m_state = Thread::State::kWaitProcessing;
+  thread->state_ = Thread::State::kWaitProcessing;
 
   int earlyAbort = -1;
   for (int i = 0; i < number; ++i) {
@@ -335,7 +335,7 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     // being signalled), do not process further objects. There is no particular synchronization
     // requirement here -- aborting early is an optimization.
     //
-    if (thread->m_state == Thread::State::kWaitAborted) {
+    if (thread->state_ == Thread::State::kWaitAborted) {
       break;
     }
 
@@ -344,24 +344,24 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     // The thread does not require a lock, as the thread itself (while running) is the only
     // actor to modify its awaiting list.
     //
-    Lock::Region lock(objects[i]->m_lock);
+    Lock::Region lock(objects[i]->lock_);
 
-    if (((objects[i]->m_flags & InternalFlags::kWaitableNotify) && (objects[i]->m_signal)) ||
-        ((objects[i]->m_flags & InternalFlags::kWaitableSync) && (--objects[i]->m_signal >= 0))) {
+    if (((objects[i]->flags_ & InternalFlags::kWaitableNotify) && (objects[i]->signal_)) ||
+        ((objects[i]->flags_ & InternalFlags::kWaitableSync) && (--objects[i]->signal_ >= 0))) {
       //
       // The object is signalled (with decremented signal count if needed), so the wait is
       // satisfied.
       //
       earlyAbort = i;
-      thread->m_state = Thread::State::kWaitAborted;
+      thread->state_ = Thread::State::kWaitAborted;
     } else {
       //
       // Construct a wait block and insert it in the object's waiters list and the thread's
       // awaiting list.
       //
       auto block = std::make_shared<WaitBlock>(objects[i], thread, i);
-      objects[i]->m_waiters.insert(block);
-      thread->m_awaiting.push_back(block);
+      objects[i]->waiters_.insert(block);
+      thread->awaiting_.push_back(block);
     }
   }
 
@@ -369,7 +369,7 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   // If a timeout of 0 is specified and the wait has not been aborted, no signalled objects were
   // found. Clear all wait blocks and return -1, representing a timeout.
   //
-  if ((timeout == 0) && (thread->m_state != Thread::State::kWaitAborted)) {
+  if ((timeout == 0) && (thread->state_ != Thread::State::kWaitAborted)) {
     thread->processWaitBlocks(true);
     return -1;
   }
@@ -379,14 +379,14 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   // up a wait block and then set the thread's timer to the requested timeout value. The order is
   // important to ensure that the wait will be satisfied even if the timer expires immediately.
   //
-  if ((timeout > 0) && (timeout != -1) && (thread->m_state != Thread::State::kWaitAborted)) {
-    auto timer = thread->m_timer;
+  if ((timeout > 0) && (timeout != -1) && (thread->state_ != Thread::State::kWaitAborted)) {
+    auto timer = thread->timer_;
 
     {
-      Lock::Region lock(timer->m_lock);
+      Lock::Region lock(timer->lock_);
       auto block = std::make_shared<WaitBlock>(timer, thread, -1);
-      timer->m_waiters.insert(block);
-      thread->m_awaiting.push_back(block);
+      timer->waiters_.insert(block);
+      thread->awaiting_.push_back(block);
     }
 
     timer->set(Timer::Type::kRelative, timeout);
@@ -402,7 +402,7 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     InterruptProtection::Region ipr(Irql::kDispatch);
 
     std::underlying_type<Thread::State>::type expected = Thread::State::kWaitProcessing;
-    if (!thread->m_state.compare_exchange_strong(expected, Thread::State::kWaitCommitted)) {
+    if (!thread->state_.compare_exchange_strong(expected, Thread::State::kWaitCommitted)) {
       ipr.lower();
 
       //
@@ -442,25 +442,25 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
 void Object::wake(int count) {
   assert(count >= 0);
 
-  while (count && m_waiters.size()) {
+  while (count && waiters_.size()) {
     --count;
 
     //
     // Find a waiter to wake.
     //
-    auto itr = m_waiters.begin();
+    auto itr = waiters_.begin();
     auto block = *itr;
-    auto thread = block->Thread;
+    auto thread = block->thread;
 
     //
     // Remove wait block from waiters list and mark it as signalled.
     //
-    m_waiters.erase(itr);
-    block->Signalled = true;
+    waiters_.erase(itr);
+    block->signalled = true;
 
   retry:
     std::underlying_type<Thread::State>::type expected = Thread::State::kWaitProcessing;
-    if (thread->m_state.compare_exchange_strong(expected, Thread::State::kWaitAborted) ||
+    if (thread->state_.compare_exchange_strong(expected, Thread::State::kWaitAborted) ||
         (expected == Thread::State::kWaitAborted) || (expected == Thread::State::kReady)) {
       //
       // If the thread is still processing the wait, abort its wait so that it can complete
@@ -478,7 +478,7 @@ void Object::wake(int count) {
     }
 
     expected = Thread::State::kWaiting;
-    if (thread->m_state.compare_exchange_strong(expected, Thread::State::kReady)) {
+    if (thread->state_.compare_exchange_strong(expected, Thread::State::kReady)) {
       //
       // Attempt to transition the thread from the Waiting state to Ready. If this is
       // successful, place the thread on the ready queue.
@@ -498,5 +498,5 @@ uint64_t Object::write(const void *buffer, uint64_t length, uint64_t start) {
 }
 
 WaitBlock::WaitBlock(ObjectRef object, class Thread *thread, int number)
-    : Object(object), Thread(thread), Number(number), Signalled(false) {}
+    : object(object), thread(thread), number(number), signalled(false) {}
 } // namespace desktop::kernel

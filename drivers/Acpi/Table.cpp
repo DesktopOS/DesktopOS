@@ -10,7 +10,7 @@
 namespace desktop::drivers {
 
 Facs::Facs(const ACPI_TABLE_FACS *header)
-    : Object("/System/Devices/Acpi/FACS", InternalFlags::kPersistent), m_header(header) {
+    : Object("/System/Devices/Acpi/FACS", InternalFlags::kPersistent), header_(header) {
   initializationComplete();
 }
 
@@ -22,7 +22,7 @@ size_t Facs::getAttribute(const std::string &name, void *buffer, size_t length) 
 
   if (attr.second == "HardwareSignature") {
     if (length >= sizeof(UINT32)) {
-      *reinterpret_cast<UINT32 *>(buffer) = m_header->HardwareSignature;
+      *reinterpret_cast<UINT32 *>(buffer) = header_->HardwareSignature;
     }
 
     return sizeof(UINT32);
@@ -38,7 +38,7 @@ std::vector<std::string> Facs::getAttributeList() {
 }
 
 Rsdp::Rsdp(const ACPI_TABLE_RSDP *header)
-    : Object("/System/Devices/Acpi/RSDP", InternalFlags::kPersistent), m_header(header) {
+    : Object("/System/Devices/Acpi/RSDP", InternalFlags::kPersistent), header_(header) {
   initializationComplete();
 }
 
@@ -50,7 +50,7 @@ size_t Rsdp::getAttribute(const std::string &name, void *buffer, size_t length) 
 
   if (attr.second == "Checksum") {
     if (length >= sizeof(UINT8)) {
-      *reinterpret_cast<UINT8 *>(buffer) = m_header->Checksum;
+      *reinterpret_cast<UINT8 *>(buffer) = header_->Checksum;
     }
 
     return sizeof(UINT8);
@@ -67,7 +67,7 @@ std::vector<std::string> Rsdp::getAttributeList() {
 
 Table::Table(const char *name, const ACPI_TABLE_HEADER *header)
     : Object(std::string("/System/Devices/Acpi/") + name, InternalFlags::kPersistent),
-      m_header(header) {
+      header_(header) {
   initializationComplete();
 }
 
@@ -79,7 +79,7 @@ size_t Table::getAttribute(const std::string &name, void *buffer, size_t length)
 
   if (attr.second == "Revision") {
     if (length >= sizeof(UINT8)) {
-      *reinterpret_cast<UINT8 *>(buffer) = m_header->Revision;
+      *reinterpret_cast<UINT8 *>(buffer) = header_->Revision;
     }
 
     return sizeof(UINT8);
@@ -94,16 +94,16 @@ std::vector<std::string> Table::getAttributeList() {
   return Object::getAttributeList(list);
 }
 
-uint64_t Table::getSize() const { return m_header->Length; }
+uint64_t Table::getSize() const { return header_->Length; }
 
 uint64_t Table::read(void *value, uint64_t length, uint64_t start) {
-  auto size = m_header->Length;
+  auto size = header_->Length;
   if (start >= size) {
     return 0;
   }
 
   length = std::min(size - start, length);
-  memcpy(value, addPtr(m_header, start), length);
+  memcpy(value, addPtr(header_, start), length);
   return length;
 }
 

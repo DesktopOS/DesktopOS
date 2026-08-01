@@ -23,7 +23,7 @@ public:
     void release();
 
   private:
-    Lock *m_lock;
+    Lock *lock_;
   };
 
   Export virtual ~Lock();
@@ -39,8 +39,8 @@ public:
 
 private:
   static constexpr uintptr_t kMExclusive = 0x8000000000000000UL;
-  Irql m_previousIrql;
-  Irql m_requiredIrql;
-  std::atomic_uintptr_t m_value;
+  Irql previousIrql_;
+  Irql requiredIrql_;
+  std::atomic_uintptr_t value_;
 };
 } // namespace desktop::kernel

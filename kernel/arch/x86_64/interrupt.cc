@@ -17,19 +17,19 @@ IdtEntry::IdtEntry(enum Type type, InterruptHandler handler, int dpl, int ist) {
   memset(this, 0, sizeof(*this));
 
   if (type == IdtEntry::Type::kInterrupt) {
-    this->type = 0xe;
+    this->type_ = 0xe;
   } else {
-    this->type = 0xf;
+    this->type_ = 0xf;
   }
 
   auto address = reinterpret_cast<uintptr_t>(handler);
-  offset = address;
-  segment = 8;
-  this->dpl = dpl;
-  this->ist = ist;
-  p = 1;
-  offset2 = address >> 16;
-  offset3 = address >> 32;
+  offset_ = address;
+  segment_ = 8;
+  this->dpl_ = dpl;
+  this->ist_ = ist;
+  p_ = 1;
+  offset2_ = address >> 16;
+  offset3_ = address >> 32;
 }
 
 void installInterruptHandler(int irq, IsrFunction isr, void *context) {
@@ -38,8 +38,8 @@ void installInterruptHandler(int irq, IsrFunction isr, void *context) {
   }
 
   auto interrupt = new Interrupt();
-  interrupt->Context = context;
-  interrupt->Isr = isr;
+  interrupt->context = context;
+  interrupt->isr = isr;
 
   Lock::Region lock(IsrListLock[irq]);
   IsrList[irq].push_front(*interrupt);
@@ -50,7 +50,7 @@ void isrDispatch(TrapFrame *frame, int vector) {
 
   Lock::Region lock(IsrListLock[irq], Lock::Access::kShared);
   for (auto itr = IsrList[irq].cbegin(); itr != IsrList[irq].cend(); ++itr) {
-    if (itr->Isr(itr->Context)) {
+    if (itr->isr(itr->context)) {
       DbgPrintf("IRQ %d handled", irq);
       return;
     }

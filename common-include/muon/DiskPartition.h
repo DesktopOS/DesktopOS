@@ -26,13 +26,13 @@ public:
   long long Write(Kernel::IoRequest &request, const char *buffer, long long length,
                   long long start);
 
-  static Kernel::DriverRAII m_driver;
+  static Kernel::DriverRAII driver_;
 
 private:
-  static char *m_bootSector;
-  static int m_bootSectorOffset;
-  Kernel::DeviceRAII m_disk;
-  long long m_size;
-  long long m_start;
+  static char *bootSector_;
+  static int bootSectorOffset_;
+  Kernel::DeviceRAII disk_;
+  long long size_;
+  long long start_;
 };
 } // namespace Drivers

@@ -16,10 +16,10 @@ namespace desktop::kernel {
 struct WaitBlock {
   WaitBlock(ObjectRef object, Thread *thread, int number);
 
-  ObjectRef Object;
-  Thread *Thread;
-  int Number;
-  bool Signalled;
+  ObjectRef object;
+  Thread *thread;
+  int number;
+  bool signalled;
 };
 
 typedef std::shared_ptr<WaitBlock> WaitBlockRef;

@@ -89,7 +89,7 @@ struct multiboot_header {
   multiboot_uint32_t architecture;
 
   /* Total header length.  */
-  multiboot_uint32_t header_length;
+  multiboot_uint32_t headerLength;
 
   /* The above fields plus this one must equal 0 mod 2^32. */
   multiboot_uint32_t checksum;
@@ -112,24 +112,24 @@ struct multiboot_header_tag_address {
   multiboot_uint16_t type;
   multiboot_uint16_t flags;
   multiboot_uint32_t size;
-  multiboot_uint32_t header_addr;
-  multiboot_uint32_t load_addr;
-  multiboot_uint32_t load_end_addr;
-  multiboot_uint32_t bss_end_addr;
+  multiboot_uint32_t headerAddr;
+  multiboot_uint32_t loadAddr;
+  multiboot_uint32_t loadEndAddr;
+  multiboot_uint32_t bssEndAddr;
 };
 
 struct multiboot_header_tag_entry_address {
   multiboot_uint16_t type;
   multiboot_uint16_t flags;
   multiboot_uint32_t size;
-  multiboot_uint32_t entry_addr;
+  multiboot_uint32_t entryAddr;
 };
 
 struct multiboot_header_tag_console_flags {
   multiboot_uint16_t type;
   multiboot_uint16_t flags;
   multiboot_uint32_t size;
-  multiboot_uint32_t console_flags;
+  multiboot_uint32_t consoleFlags;
 };
 
 struct multiboot_header_tag_framebuffer {
@@ -183,16 +183,16 @@ struct multiboot_tag_string {
 struct multiboot_tag_module {
   multiboot_uint32_t type;
   multiboot_uint32_t size;
-  multiboot_uint32_t mod_start;
-  multiboot_uint32_t mod_end;
+  multiboot_uint32_t modStart;
+  multiboot_uint32_t modEnd;
   char cmdline[0];
 };
 
 struct multiboot_tag_basic_meminfo {
   multiboot_uint32_t type;
   multiboot_uint32_t size;
-  multiboot_uint32_t mem_lower;
-  multiboot_uint32_t mem_upper;
+  multiboot_uint32_t memLower;
+  multiboot_uint32_t memUpper;
 };
 
 struct multiboot_tag_bootdev {
@@ -206,45 +206,45 @@ struct multiboot_tag_bootdev {
 struct multiboot_tag_mmap {
   multiboot_uint32_t type;
   multiboot_uint32_t size;
-  multiboot_uint32_t entry_size;
-  multiboot_uint32_t entry_version;
+  multiboot_uint32_t entrySize;
+  multiboot_uint32_t entryVersion;
   struct multiboot_mmap_entry entries[0];
 };
 
 struct multiboot_vbe_info_block {
-  multiboot_uint8_t external_specification[512];
+  multiboot_uint8_t externalSpecification[512];
 };
 
 struct multiboot_vbe_mode_info_block {
-  multiboot_uint8_t external_specification[256];
+  multiboot_uint8_t externalSpecification[256];
 };
 
 struct multiboot_tag_vbe {
   multiboot_uint32_t type;
   multiboot_uint32_t size;
 
-  multiboot_uint16_t vbe_mode;
-  multiboot_uint16_t vbe_interface_seg;
-  multiboot_uint16_t vbe_interface_off;
-  multiboot_uint16_t vbe_interface_len;
+  multiboot_uint16_t vbeMode;
+  multiboot_uint16_t vbeInterfaceSeg;
+  multiboot_uint16_t vbeInterfaceOff;
+  multiboot_uint16_t vbeInterfaceLen;
 
-  struct multiboot_vbe_info_block vbe_control_info;
-  struct multiboot_vbe_mode_info_block vbe_mode_info;
+  struct multiboot_vbe_info_block vbeControlInfo;
+  struct multiboot_vbe_mode_info_block vbeModeInfo;
 };
 
 struct multiboot_tag_framebuffer_common {
   multiboot_uint32_t type;
   multiboot_uint32_t size;
 
-  multiboot_uint64_t framebuffer_addr;
-  multiboot_uint32_t framebuffer_pitch;
-  multiboot_uint32_t framebuffer_width;
-  multiboot_uint32_t framebuffer_height;
-  multiboot_uint8_t framebuffer_bpp;
+  multiboot_uint64_t framebufferAddr;
+  multiboot_uint32_t framebufferPitch;
+  multiboot_uint32_t framebufferWidth;
+  multiboot_uint32_t framebufferHeight;
+  multiboot_uint8_t framebufferBpp;
 #define MULTIBOOT_FRAMEBUFFER_TYPE_INDEXED 0
 #define MULTIBOOT_FRAMEBUFFER_TYPE_RGB 1
 #define MULTIBOOT_FRAMEBUFFER_TYPE_EGA_TEXT 2
-  multiboot_uint8_t framebuffer_type;
+  multiboot_uint8_t framebufferType;
   multiboot_uint16_t reserved;
 };
 
@@ -253,16 +253,16 @@ struct multiboot_tag_framebuffer {
 
   union {
     struct {
-      multiboot_uint16_t framebuffer_palette_num_colors;
-      struct multiboot_color framebuffer_palette[0];
+      multiboot_uint16_t framebufferPaletteNumColors;
+      struct multiboot_color framebufferPalette[0];
     };
     struct {
-      multiboot_uint8_t framebuffer_red_field_position;
-      multiboot_uint8_t framebuffer_red_mask_size;
-      multiboot_uint8_t framebuffer_green_field_position;
-      multiboot_uint8_t framebuffer_green_mask_size;
-      multiboot_uint8_t framebuffer_blue_field_position;
-      multiboot_uint8_t framebuffer_blue_mask_size;
+      multiboot_uint8_t framebufferRedFieldPosition;
+      multiboot_uint8_t framebufferRedMaskSize;
+      multiboot_uint8_t framebufferGreenFieldPosition;
+      multiboot_uint8_t framebufferGreenMaskSize;
+      multiboot_uint8_t framebufferBlueFieldPosition;
+      multiboot_uint8_t framebufferBlueMaskSize;
     };
   };
 };
@@ -282,12 +282,12 @@ struct multiboot_tag_apm {
   multiboot_uint16_t version;
   multiboot_uint16_t cseg;
   multiboot_uint32_t offset;
-  multiboot_uint16_t cseg_16;
+  multiboot_uint16_t cseg16;
   multiboot_uint16_t dseg;
   multiboot_uint16_t flags;
-  multiboot_uint16_t cseg_len;
-  multiboot_uint16_t cseg_16_len;
-  multiboot_uint16_t dseg_len;
+  multiboot_uint16_t csegLen;
+  multiboot_uint16_t cseg16Len;
+  multiboot_uint16_t dsegLen;
 };
 
 struct multiboot_tag_efi32 {

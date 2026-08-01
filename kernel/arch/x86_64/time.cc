@@ -17,7 +17,7 @@ Spinlock TimerQueueLock(Irql::kTimer);
 uint64_t TscCyclesInOneMicrosecond;
 
 void processTimers(void *context) {
-  assert(currentPcb()->Number == 0);
+  assert(currentPcb()->number == 0);
 
   auto now = getMonotonicTicks();
 
@@ -49,8 +49,8 @@ void processTimers(void *context) {
     //
     // Reset the timer to its initial state.
     //
-    timer->m_maxExpiration = 0;
-    timer->m_minExpiration = 0;
+    timer->maxExpiration_ = 0;
+    timer->minExpiration_ = 0;
 
     //
     // Signal the timer, thereby awakening all waiters.
@@ -68,7 +68,7 @@ void processTimers(void *context) {
 }
 
 static void setTimer(void *context) {
-  assert(currentPcb()->Number == 0);
+  assert(currentPcb()->number == 0);
 
   auto next = NextDueTime.load();
   auto now = getMonotonicTicks();
@@ -122,7 +122,7 @@ void requestTimer(uint64_t microseconds) {
 }
 
 void sleep(uint64_t minTime, uint64_t maxTime) {
-  auto timer = currentPcb()->CurrentThread->m_timer;
+  auto timer = currentPcb()->currentThread->timer_;
   timer->set(Timer::Type::kRelative, minTime, maxTime);
   timer->wait();
 }
@@ -135,7 +135,7 @@ void stall(uint64_t microseconds) {
 }
 
 void timerHandler(TrapFrame *frame) {
-  assert(currentPcb()->Number == 0);
+  assert(currentPcb()->number == 0);
 
   auto now = getMonotonicTicks();
 
@@ -168,18 +168,18 @@ void updateQuantum(ProcessorControlBlock *pcb) {
   //
   // The quantum may be updated while this handler is in progress.
   //
-  auto lastTick = pcb->LastQuantumTick.load();
+  auto lastTick = pcb->lastQuantumTick.load();
   auto now = getMonotonicTicks();
-  auto quantum = pcb->Quantum.load();
+  auto quantum = pcb->quantum.load();
 
   if (now < lastTick) {
     return;
   }
 
-  if (!pcb->Quantum.compare_exchange_strong(quantum, quantum + now - lastTick)) {
+  if (!pcb->quantum.compare_exchange_strong(quantum, quantum + now - lastTick)) {
     return;
   }
 
-  pcb->LastQuantumTick.compare_exchange_strong(lastTick, now);
+  pcb->lastQuantumTick.compare_exchange_strong(lastTick, now);
 }
 } // namespace desktop::kernel

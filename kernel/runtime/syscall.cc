@@ -47,10 +47,10 @@ extern "C" long syscall(long number, ...) {
     // scheduler exists: at that point there is only one thread of control, so
     // no guard can be contended and the value is never compared against.
     const desktop::kernel::ProcessorControlBlock *pcb = desktop::kernel::currentPcb();
-    if (pcb == nullptr || pcb->CurrentThread == nullptr) {
+    if (pcb == nullptr || pcb->currentThread == nullptr) {
       return 0;
     }
-    return static_cast<long>(pcb->CurrentThread->getId());
+    return static_cast<long>(pcb->currentThread->getId());
   }
 
   default:

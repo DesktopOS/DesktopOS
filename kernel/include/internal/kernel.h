@@ -26,7 +26,7 @@ public:
     void lower();
 
   private:
-    Irql previous;
+    Irql previous_;
   };
 
   static void lower(Irql irql);
@@ -36,24 +36,24 @@ public:
 struct ProcessorControlBlock {
   ProcessorControlBlock(unsigned number);
 
-  ProcessorControlBlock *Self;
-  Process *CurrentProcess;
-  Thread *CurrentThread;
-  Spinlock DpcLock;
-  boost::intrusive::slist<Dpc> DpcQueue;
-  std::atomic<uint64_t> HyperspaceFlushed;
-  std::atomic<uint64_t> HyperspaceFree;
-  ThreadRef IdleThread;
-  void *IpiContext;
-  IpiFunction IpiFunction;
-  std::atomic_int IpiOutstandingProcessors;
-  std::atomic_uint_fast64_t IpiRequesters;
-  std::atomic_uint_fast64_t LastQuantumTick;
-  physaddr_t PageDirectory;
-  std::atomic_uint_fast64_t Quantum;
-  void *Tss;
-  unsigned Number;
-  uint8_t ApicId;
+  ProcessorControlBlock *self;
+  Process *currentProcess;
+  Thread *currentThread;
+  Spinlock dpcLock;
+  boost::intrusive::slist<Dpc> dpcQueue;
+  std::atomic<uint64_t> hyperspaceFlushed;
+  std::atomic<uint64_t> hyperspaceFree;
+  ThreadRef idleThread;
+  void *ipiContext;
+  IpiFunction ipiFunction;
+  std::atomic_int ipiOutstandingProcessors;
+  std::atomic_uint_fast64_t ipiRequesters;
+  std::atomic_uint_fast64_t lastQuantumTick;
+  physaddr_t pageDirectory;
+  std::atomic_uint_fast64_t quantum;
+  void *tss;
+  unsigned number;
+  uint8_t apicId;
 };
 
 ProcessorControlBlock *currentPcb();

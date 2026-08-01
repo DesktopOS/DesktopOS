@@ -19,14 +19,14 @@ struct CpuidRegisters {
   uint32_t edx;
 };
 
-GdtRegister GdtRegister = {.Limit = sizeof(GdtBsp) - 1};
+GdtRegister GdtRegister = {.limit = sizeof(GdtBsp) - 1};
 
 struct IdtRegister {
-  uint16_t Limit;
-  uint64_t Base;
+  uint16_t limit;
+  uint64_t base;
 } Packed(2);
 
-IdtRegister IdtRegister = {.Base = reinterpret_cast<uint64_t>(Idt), .Limit = sizeof(Idt) - 1};
+IdtRegister IdtRegister = {.base = reinterpret_cast<uint64_t>(Idt), .limit = sizeof(Idt) - 1};
 
 uintptr_t InitialStack[0x600] Aligned(kPageSize);
 
@@ -110,20 +110,20 @@ static void initializeProcessor() {
   //
   writeMsr(0xc0000277, 0x0007040100070406);
 
-  if (StartApData->Pcb->Number != 0) {
+  if (StartApData->pcb->number != 0) {
     asm volatile("lidtq %0" ::"m"(IdtRegister));
   }
 
-  DbgPrintf("Processor %u (apic id %hhu) initialized", StartApData->Pcb->Number,
-            StartApData->Pcb->ApicId);
+  DbgPrintf("Processor %u (apic id %hhu) initialized", StartApData->pcb->number,
+            StartApData->pcb->apicId);
 
   //
   // Set up the GS segment to point to the PCB.
   //
   constexpr uint32_t kIA32GsBase = 0xc0000101;
   constexpr uint32_t kIA32KernelGsBase = 0xc0000102;
-  writeMsr(kIA32GsBase, reinterpret_cast<uint64_t>(StartApData->Pcb));
-  writeMsr(kIA32KernelGsBase, reinterpret_cast<uint64_t>(StartApData->Pcb));
+  writeMsr(kIA32GsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
+  writeMsr(kIA32KernelGsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
 
   //
   // Enable the APIC.
@@ -141,7 +141,7 @@ static void initializeProcessor() {
   //
   writeApicRegister(ApicRegister::kDivideConfiguration, 3);
 
-  if (currentPcb()->Number == 0) {
+  if (currentPcb()->number == 0) {
     calibrateTimer();
     initializeRealtimeClock();
   }
@@ -154,11 +154,11 @@ static void initializeProcessor() {
   //
   // Create the idle thread (if this is an AP) and invoke the scheduler.
   //
-  if (currentPcb()->Number != 0) {
-    currentPcb()->IdleThread =
-        Thread::Create(idleThread, const_cast<bool *>(&StartApData->InitFinished));
+  if (currentPcb()->number != 0) {
+    currentPcb()->idleThread =
+        Thread::Create(idleThread, const_cast<bool *>(&StartApData->initFinished));
 
-    currentPcb()->IdleThread->setPriority(Thread::Priority::kIdle);
+    currentPcb()->idleThread->setPriority(Thread::Priority::kIdle);
     invokeScheduler(-1);
   }
 }
@@ -245,40 +245,40 @@ static void initializeRealtimeClock() {
 static void startProcessor(uint8_t apicId) {
   sendIpi(0, apicId, ApicDeliveryMode::kInit);
 
-  StartApData->InitFinished = false;
+  StartApData->initFinished = false;
 
   //
   // Allocate a PCB for the processor.
   //
-  StartApData->Pcb = new ProcessorControlBlock(NumProcessors++);
-  Processors->push_back(StartApData->Pcb);
-  StartApData->Pcb->ApicId = apicId;
-  StartApData->Pcb->CurrentProcess = currentPcb()->CurrentProcess;
-  StartApData->Pcb->PageDirectory = StartApData->PageDirectory;
+  StartApData->pcb = new ProcessorControlBlock(NumProcessors++);
+  Processors->push_back(StartApData->pcb);
+  StartApData->pcb->apicId = apicId;
+  StartApData->pcb->currentProcess = currentPcb()->currentProcess;
+  StartApData->pcb->pageDirectory = StartApData->pageDirectory;
 
   //
   // Initialize hyperspace.
   //
-  initializeHyperspace(StartApData->Pcb);
+  initializeHyperspace(StartApData->pcb);
 
   //
   // Allocate the TSS and panic stack.
   //
   auto tss = new Tss();
-  tss->Ist1 = addPtr(allocatePool(3 * kPageSize, MemoryPermissions::kReadWrite), 0x2ff0);
-  StartApData->Pcb->Tss = tss;
+  tss->ist1 = addPtr(allocatePool(3 * kPageSize, MemoryPermissions::kReadWrite), 0x2ff0);
+  StartApData->pcb->tss = tss;
 
   //
   // Create a GDT based on the BSP GDT, and set up the TSS descriptor.
   //
-  StartApData->Gdtr.Base = offsetof(ApStartupData, TempGdt) + 0x9000;
-  StartApData->Gdt = reinterpret_cast<uint32_t *>(memalign(16, sizeof(GdtBsp)));
+  StartApData->gdtr.base = offsetof(ApStartupData, tempGdt) + 0x9000;
+  StartApData->gdt = reinterpret_cast<uint32_t *>(memalign(16, sizeof(GdtBsp)));
   auto tssAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(tss));
-  StartApData->TempGdt[8] = (tssAddr << 16) | 0x67;
-  StartApData->TempGdt[9] = ((tssAddr >> 16) & 0xff) | 0x8900 | (tssAddr & 0xff000000);
-  StartApData->TempGdt[10] = static_cast<uint32_t>(reinterpret_cast<uint64_t>(tss) >> 32);
-  StartApData->TempGdt[11] = 0;
-  memcpy(StartApData->Gdt, StartApData->TempGdt, sizeof(StartApData->TempGdt));
+  StartApData->tempGdt[8] = (tssAddr << 16) | 0x67;
+  StartApData->tempGdt[9] = ((tssAddr >> 16) & 0xff) | 0x8900 | (tssAddr & 0xff000000);
+  StartApData->tempGdt[10] = static_cast<uint32_t>(reinterpret_cast<uint64_t>(tss) >> 32);
+  StartApData->tempGdt[11] = 0;
+  memcpy(StartApData->gdt, StartApData->tempGdt, sizeof(StartApData->tempGdt));
 
   //
   // TODO: Sleep 10 ms.
@@ -286,7 +286,7 @@ static void startProcessor(uint8_t apicId) {
 
   sendIpi(reinterpret_cast<uintptr_t>(StartApCode) / kPageSize, apicId, ApicDeliveryMode::kStartUp);
 
-  while (!StartApData->InitFinished) {
+  while (!StartApData->initFinished) {
     _mm_pause();
   }
 }
@@ -370,33 +370,33 @@ void initializeKernel() {
   //
   // Allocate a PCB for the processor and set up initial information.
   //
-  StartApData->Pcb = new ProcessorControlBlock(NumProcessors++);
-  Processors->push_back(StartApData->Pcb);
-  StartApData->Pcb->ApicId = readApicRegister(ApicRegister::kLocalApicId) >> 24;
-  StartApData->Pcb->Tss = &TssBsp;
-  asm volatile("mov %%cr3, %0" : "=r"(StartApData->Pcb->PageDirectory));
+  StartApData->pcb = new ProcessorControlBlock(NumProcessors++);
+  Processors->push_back(StartApData->pcb);
+  StartApData->pcb->apicId = readApicRegister(ApicRegister::kLocalApicId) >> 24;
+  StartApData->pcb->tss = &TssBsp;
+  asm volatile("mov %%cr3, %0" : "=r"(StartApData->pcb->pageDirectory));
 
   //
   // Initialize hyperspace for the BSP.
   //
-  initializeHyperspace(StartApData->Pcb);
+  initializeHyperspace(StartApData->pcb);
 
   //
   // Copy the page directory (which must be below 4 GB) to the AP startup data.
   //
-  assert(StartApData->Pcb->PageDirectory < UINT_MAX);
-  StartApData->PageDirectory = static_cast<uint32_t>(StartApData->Pcb->PageDirectory);
+  assert(StartApData->pcb->pageDirectory < UINT_MAX);
+  StartApData->pageDirectory = static_cast<uint32_t>(StartApData->pcb->pageDirectory);
 
   //
   // Set up a temporary GDT that can be accessed from real and protected mode.
   //
-  memcpy(StartApData->TempGdt, GdtBsp, sizeof(GdtBsp));
-  StartApData->Gdtr.Limit = sizeof(StartApData->TempGdt) - 1;
+  memcpy(StartApData->tempGdt, GdtBsp, sizeof(GdtBsp));
+  StartApData->gdtr.limit = sizeof(StartApData->tempGdt) - 1;
 
   //
   // Initialize other startup data.
   //
-  StartApData->InitializeProcessor = initializeProcessor;
+  StartApData->initializeProcessor = initializeProcessor;
 
   //
   // Perform non-BSP-specific processor initialization.
@@ -455,16 +455,16 @@ void initializeProcessors() {
 
       auto itr = IoApics.begin();
       for (; itr != IoApics.end(); ++itr) {
-        if (itr->IrqBase < table->GlobalIrqBase) {
+        if (itr->irqBase < table->GlobalIrqBase) {
           break;
         }
       }
 
-      IoApic ioapic = {.Address = reinterpret_cast<volatile uint32_t *>(
+      IoApic ioapic = {.address = reinterpret_cast<volatile uint32_t *>(
                            mapIoSpace(table->Address, kPageSize, MemoryPermissions::kReadWrite,
                                       MemoryCache::kStrongUncacheable)),
 
-                       .IrqBase = table->GlobalIrqBase};
+                       .irqBase = table->GlobalIrqBase};
 
       IoApics.insert(itr, ioapic);
       break;

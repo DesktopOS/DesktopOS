@@ -32,9 +32,9 @@ Irql InterruptProtection::raise(Irql irql) {
   return previous;
 }
 
-InterruptProtection::Region::Region(Irql irql) { previous = raise(irql); }
+InterruptProtection::Region::Region(Irql irql) { previous_ = raise(irql); }
 
 InterruptProtection::Region::~Region() { lower(); }
 
-void InterruptProtection::Region::lower() { InterruptProtection::lower(previous); }
+void InterruptProtection::Region::lower() { InterruptProtection::lower(previous_); }
 } // namespace desktop::kernel

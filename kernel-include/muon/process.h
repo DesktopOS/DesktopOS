@@ -42,9 +42,9 @@ private:
   void load(const std::string &path);
   void initializePageDirectory();
 
-  std::vector<std::string> m_args;
-  unsigned m_id;
-  Priority m_priority;
+  std::vector<std::string> args_;
+  unsigned id_;
+  Priority priority_;
 };
 
 class ExportType Thread : public Object {
@@ -87,22 +87,22 @@ private:
   void terminate();
   void terminateSelf();
 
-  std::list<WaitBlockRef> m_awaiting;
-  void *m_context;
-  ThreadFunction m_function;
-  unsigned m_id;
-  uintptr_t *m_kernelStackBase;
-  uintptr_t *m_kernelStackPointer;
+  std::list<WaitBlockRef> awaiting_;
+  void *context_;
+  ThreadFunction function_;
+  unsigned id_;
+  uintptr_t *kernelStackBase_;
+  uintptr_t *kernelStackPointer_;
   static constexpr unsigned kMKernelStackPages = 4;
-  std::shared_ptr<NvContext> m_nvContext;
-  Priority m_priority;
-  ProcessRef m_process;
-  int m_queuedPriority;
-  int m_returnCode;
-  TimerRef m_timer;
-  void *m_userStackBase;
-  void *m_userStackPointer;
-  std::atomic<uint32_t> m_state;
-  bool m_terminate;
+  std::shared_ptr<NvContext> nvContext_;
+  Priority priority_;
+  ProcessRef process_;
+  int queuedPriority_;
+  int returnCode_;
+  TimerRef timer_;
+  void *userStackBase_;
+  void *userStackPointer_;
+  std::atomic<uint32_t> state_;
+  bool terminate_;
 };
 } // namespace desktop::kernel

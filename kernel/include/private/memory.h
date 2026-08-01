@@ -33,8 +33,8 @@ public:
   void *address();
 
 private:
-  int m_index;
-  InterruptProtection::Region m_ipr;
+  int index_;
+  InterruptProtection::Region ipr_;
 };
 
 class PageDatabaseEntry : public boost::intrusive::slist_base_hook<>, private boost::noncopyable {
@@ -77,7 +77,7 @@ public:
   // as long as nobody gave the class a real one. constinit turns that standing
   // hazard into a compile error instead of a comment.
   //
-  constexpr Pte() : m_asInt(0) {}
+  constexpr Pte() : mAsInt(0) {}
 
   //
   // Builds a complete entry in one expression. Attributes that are not part of
@@ -91,16 +91,16 @@ public:
   constexpr explicit Pte(enum Type type, physaddr_t address = 0,
                          MemoryPermissions perm = MemoryPermissions::kRead,
                          MemoryCache cacheType = MemoryCache::kWriteBack)
-      : m_asInt(0) {
+      : mAsInt(0) {
     if (type != Type::kPhysical) {
-      Software = {};
-      Software.m_type = static_cast<uint64_t>(type);
+      software = {};
+      software.mType = static_cast<uint64_t>(type);
       return;
     }
 
-    Hardware = {};
-    Hardware.m_present = 1;
-    Hardware.m_xd = 1;
+    hardware = {};
+    hardware.mPresent = 1;
+    hardware.mXd = 1;
     physicalAddress(address);
     permissions(perm);
     cache(cacheType);
@@ -122,8 +122,8 @@ public:
     assert(cache != MemoryCache::kWriteCombining);
 
     Pte pte(Type::kPhysical, 0, permissions, cache);
-    pte.Hardware.m_pfn = address / kPageSize;
-    pte.Hardware.m_pat = 1;
+    pte.hardware.mPfn = address / kPageSize;
+    pte.hardware.mPat = 1;
     return pte;
   }
 
@@ -135,20 +135,20 @@ public:
       break;
 
     case MemoryCache::kWriteThrough:
-      Hardware.m_wt = 1;
+      hardware.mWt = 1;
       break;
 
     case MemoryCache::kUncacheable:
-      Hardware.m_cd = 1;
+      hardware.mCd = 1;
       break;
 
     case MemoryCache::kStrongUncacheable:
-      Hardware.m_wt = 1;
-      Hardware.m_cd = 1;
+      hardware.mWt = 1;
+      hardware.mCd = 1;
       break;
 
     case MemoryCache::kWriteCombining:
-      Hardware.m_pat = 1;
+      hardware.mPat = 1;
       break;
     }
 
@@ -157,43 +157,41 @@ public:
 
   constexpr Pte &global(bool global) {
     assert(present());
-    Hardware.m_global = global;
+    hardware.mGlobal = global;
     return *this;
   }
 
-  constexpr bool invalid() const {
-    return Software.m_type == static_cast<uint64_t>(Type::kInvalid);
-  }
+  constexpr bool invalid() const { return software.mType == static_cast<uint64_t>(Type::kInvalid); }
 
   constexpr Pte &permissions(MemoryPermissions permissions) {
     assert(present());
     assert(permissions != MemoryPermissions::kNoAccess);
 
-    Hardware.m_xd = (permissions != MemoryPermissions::kReadExecute) &&
-                    (permissions != MemoryPermissions::kReadWriteExecute);
+    hardware.mXd = (permissions != MemoryPermissions::kReadExecute) &&
+                   (permissions != MemoryPermissions::kReadWriteExecute);
 
-    Hardware.m_write = (permissions == MemoryPermissions::kReadWrite) ||
-                       (permissions == MemoryPermissions::kReadWriteExecute);
+    hardware.mWrite = (permissions == MemoryPermissions::kReadWrite) ||
+                      (permissions == MemoryPermissions::kReadWriteExecute);
 
     return *this;
   }
 
   constexpr physaddr_t physicalAddress() const {
     assert(present());
-    return Hardware.m_pfn * kPageSize;
+    return hardware.mPfn * kPageSize;
   }
 
   constexpr Pte &physicalAddress(physaddr_t address) {
     assert(present());
     assert(address % kPageSize == 0);
-    Hardware.m_pfn = address / kPageSize;
+    hardware.mPfn = address / kPageSize;
     return *this;
   }
 
-  constexpr bool present() const { return Hardware.m_present; }
+  constexpr bool present() const { return hardware.mPresent; }
 
   constexpr bool reserved() const {
-    return Software.m_type == static_cast<uint64_t>(Type::kReserved);
+    return software.mType == static_cast<uint64_t>(Type::kReserved);
   }
 
   void update(Pte pte);
@@ -201,28 +199,28 @@ public:
 private:
   union {
     struct {
-      uint64_t m_present : 1;
-      uint64_t m_write : 1;
-      uint64_t m_user : 1;
-      uint64_t m_wt : 1;
-      uint64_t m_cd : 1;
-      uint64_t m_accessed : 1;
-      uint64_t m_dirty : 1;
-      uint64_t m_pat : 1;
-      uint64_t m_global : 1;
-      uint64_t m_ignored : 3;
-      uint64_t m_pfn : 40;
-      uint64_t m_ignored2 : 7;
-      uint64_t m_key : 4;
-      uint64_t m_xd : 1;
-    } Hardware;
+      uint64_t mPresent : 1;
+      uint64_t mWrite : 1;
+      uint64_t mUser : 1;
+      uint64_t mWt : 1;
+      uint64_t mCd : 1;
+      uint64_t mAccessed : 1;
+      uint64_t mDirty : 1;
+      uint64_t mPat : 1;
+      uint64_t mGlobal : 1;
+      uint64_t mIgnored : 3;
+      uint64_t mPfn : 40;
+      uint64_t mIgnored2 : 7;
+      uint64_t mKey : 4;
+      uint64_t mXd : 1;
+    } hardware;
 
     struct {
-      uint64_t m_type : 2;
-      uint64_t m_ignored : 62;
-    } Software;
+      uint64_t mType : 2;
+      uint64_t mIgnored : 62;
+    } software;
 
-    uint64_t m_asInt;
+    uint64_t mAsInt;
   };
 } Packed(8);
 

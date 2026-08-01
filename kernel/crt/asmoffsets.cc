@@ -23,74 +23,86 @@ void desktop::kernel::asmoffsets() {
   //
   // ApStartupData
   //
-#define ENTRY(entry) OFFSET(Sap##entry, desktop::kernel::boot::ApStartupData, entry)
-  ENTRY(Gdt);
-  ENTRY(Gdtr);
-  ENTRY(InitializeProcessor);
-  ENTRY(PageDirectory);
+// The first argument names the generated assembly symbol and the second
+// names the C++ member. They were one token until the members were
+// renamed; the symbols are referenced from .S files and must not move.
+#define ENTRY(sym, mem) OFFSET(Sap##sym, desktop::kernel::boot::ApStartupData, mem)
+  ENTRY(Gdt, gdt);
+  ENTRY(Gdtr, gdtr);
+  ENTRY(InitializeProcessor, initializeProcessor);
+  ENTRY(PageDirectory, pageDirectory);
 #undef ENTRY
 
   //
   // NvContext
   //
-#define ENTRY(entry) OFFSET(Nv##entry, desktop::kernel::NvContext, entry)
-  ENTRY(Rbx);
-  ENTRY(Rbp);
-  ENTRY(R12);
-  ENTRY(R13);
-  ENTRY(R14);
-  ENTRY(R15);
+// The first argument names the generated assembly symbol and the second
+// names the C++ member. They were one token until the members were
+// renamed; the symbols are referenced from .S files and must not move.
+#define ENTRY(sym, mem) OFFSET(Nv##sym, desktop::kernel::NvContext, mem)
+  ENTRY(Rbx, rbx);
+  ENTRY(Rbp, rbp);
+  ENTRY(R12, r12);
+  ENTRY(R13, r13);
+  ENTRY(R14, r14);
+  ENTRY(R15, r15);
 #undef ENTRY
 
   //
   // ProcessorControlBlock
   //
-#define ENTRY(entry) OFFSET(Pcb##entry, desktop::kernel::ProcessorControlBlock, entry)
-  ENTRY(CurrentThread);
+// The first argument names the generated assembly symbol and the second
+// names the C++ member. They were one token until the members were
+// renamed; the symbols are referenced from .S files and must not move.
+#define ENTRY(sym, mem) OFFSET(Pcb##sym, desktop::kernel::ProcessorControlBlock, mem)
+  ENTRY(CurrentThread, currentThread);
 #undef ENTRY
 
   //
   // Thread
   //
-  OFFSET(ThContext, desktop::kernel::Thread, m_context);
-  OFFSET(ThFunction, desktop::kernel::Thread, m_function);
-  OFFSET(ThKernelStackPointer, desktop::kernel::Thread, m_kernelStackPointer);
-  OFFSET(ThNvContext, desktop::kernel::Thread, m_nvContext);
-  OFFSET(ThReturnCode, desktop::kernel::Thread, m_returnCode);
-  OFFSET(ThState, desktop::kernel::Thread, m_state);
+  OFFSET(ThContext, desktop::kernel::Thread, context_);
+  OFFSET(ThFunction, desktop::kernel::Thread, function_);
+  OFFSET(ThKernelStackPointer, desktop::kernel::Thread, kernelStackPointer_);
+  OFFSET(ThNvContext, desktop::kernel::Thread, nvContext_);
+  OFFSET(ThReturnCode, desktop::kernel::Thread, returnCode_);
+  OFFSET(ThState, desktop::kernel::Thread, state_);
 
   //
   // TrapFrame
   //
   SIZE(SizeofTr, desktop::kernel::TrapFrame);
-#define ENTRY(entry) OFFSET(Tr##entry, desktop::kernel::TrapFrame, entry)
-  ENTRY(Rax);
-  ENTRY(Rcx);
-  ENTRY(Rdx);
-  ENTRY(Rsi);
-  ENTRY(Rdi);
-  ENTRY(R8);
-  ENTRY(R9);
-  ENTRY(R10);
-  ENTRY(R11);
-  ENTRY(Xmm0);
-  ENTRY(Xmm1);
-  ENTRY(Xmm2);
-  ENTRY(Xmm3);
-  ENTRY(Xmm4);
-  ENTRY(Xmm5);
-  ENTRY(Xmm6);
-  ENTRY(Xmm7);
-  ENTRY(Xmm8);
-  ENTRY(Xmm9);
-  ENTRY(Xmm10);
-  ENTRY(Xmm11);
-  ENTRY(Xmm12);
-  ENTRY(Xmm13);
-  ENTRY(Xmm14);
-  ENTRY(Xmm15);
-  ENTRY(PreviousIrql);
-  ENTRY(Rip);
-  ENTRY(Rsp);
+// The first argument names the generated assembly symbol and the second
+// names the C++ member. They were one token until the members were
+// renamed; the symbols are referenced from .S files and must not move.
+#define ENTRY(sym, mem) OFFSET(Tr##sym, desktop::kernel::TrapFrame, mem)
+  ENTRY(Rax, rax);
+  ENTRY(Rcx, rcx);
+  ENTRY(Rdx, rdx);
+  ENTRY(Rsi, rsi);
+  ENTRY(Rdi, rdi);
+  ENTRY(R8, r8);
+  ENTRY(R9, r9);
+  ENTRY(R10, r10);
+  ENTRY(R11, r11);
+  ENTRY(Xmm0, xmm0);
+  ENTRY(Xmm1, xmm1);
+  ENTRY(Xmm2, xmm2);
+  ENTRY(Xmm3, xmm3);
+  ENTRY(Xmm4, xmm4);
+  ENTRY(Xmm5, xmm5);
+  ENTRY(Xmm6, xmm6);
+  ENTRY(Xmm7, xmm7);
+  ENTRY(Xmm8, xmm8);
+  ENTRY(Xmm9, xmm9);
+  ENTRY(Xmm10, xmm10);
+  ENTRY(Xmm11, xmm11);
+  ENTRY(Xmm12, xmm12);
+  ENTRY(Xmm13, xmm13);
+  ENTRY(Xmm14, xmm14);
+  ENTRY(Xmm15, xmm15);
+  ENTRY(PreviousIrql, previousIrql);
+  ENTRY(Rip, rip);
+  ENTRY(Rsp, rsp);
 #undef ENTRY
 }
