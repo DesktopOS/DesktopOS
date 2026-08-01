@@ -13,7 +13,7 @@ static std::atomic<uint64_t> NextDueTime(-1);
 uint64_t RealtimeClockOffset;
 MaxTimerQueue TimerQueueMax;
 MinTimerQueue TimerQueueMin;
-Spinlock TimerQueueLock(Irql::Timer);
+Spinlock TimerQueueLock(Irql::kTimer);
 uint64_t TscCyclesInOneMicrosecond;
 
 void processTimers(void *context) {
@@ -123,7 +123,7 @@ void requestTimer(uint64_t microseconds) {
 
 void sleep(uint64_t minTime, uint64_t maxTime) {
   auto timer = currentPcb()->CurrentThread->m_timer;
-  timer->set(Timer::Type::Relative, minTime, maxTime);
+  timer->set(Timer::Type::kRelative, minTime, maxTime);
   timer->wait();
 }
 

@@ -104,7 +104,7 @@ extern "C" Export void initializeDriver(DriverRef driver) {
   DbgPrintf("Loading ACPI tables");
   THROW_ON_FAILURE(AcpiLoadTables());
 
-  auto acpiDir = Object::create("/System/Devices/Acpi", Object::CreateFlags::Directory);
+  auto acpiDir = Object::create("/System/Devices/Acpi", Object::CreateFlags::kDirectory);
 
   bool facs = false;
   ACPI_TABLE_HEADER *header;

@@ -17,7 +17,7 @@
 #include <muon/runtime.h>
 
 namespace desktop::kernel {
-constexpr ptrdiff_t MaxPriority = 8;
+constexpr ptrdiff_t kMaxPriority = 8;
 extern std::atomic<unsigned> NextId;
-extern std::deque<Thread *> *RunQueue[MaxPriority + 1];
+extern std::deque<Thread *> *RunQueue[kMaxPriority + 1];
 } // namespace desktop::kernel

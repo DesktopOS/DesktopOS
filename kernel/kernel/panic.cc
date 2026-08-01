@@ -11,7 +11,7 @@ namespace desktop::kernel {
 
 volatile bool PanicInProgress;
 static void panicWriteCharacter(char c);
-static uint16_t *const framebuffer = reinterpret_cast<uint16_t *>(0xffffffff800b8000);
+static uint16_t *const kFramebuffer = reinterpret_cast<uint16_t *>(0xffffffff800b8000);
 
 static void panicWrite(const char *message) {
   for (int i = 0; message[i]; i++) {
@@ -23,7 +23,7 @@ void panicWriteCharacter(char c) {
   static int x;
   static int y;
 
-  auto pChar = framebuffer + y * 80 + x;
+  auto pChar = kFramebuffer + y * 80 + x;
   switch (c) {
   case '\n':
     x = 0;
@@ -51,7 +51,7 @@ void panicWriteCharacter(char c) {
 }
 
 void panic(const char *message, TrapFrame *frame) {
-  InterruptProtection::raise(Irql::High);
+  InterruptProtection::raise(Irql::kHigh);
   DbgPrintf("Kernel panic: '%s'", message);
 
   if (frame) {
@@ -84,7 +84,7 @@ void panic(const char *message, TrapFrame *frame) {
 
   // Clear screen and initialize to a red background.
   for (int i = 0; i < 2000; i++) {
-    framebuffer[i] = ' ' | 0x4000;
+    kFramebuffer[i] = ' ' | 0x4000;
   }
 
   panicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all "

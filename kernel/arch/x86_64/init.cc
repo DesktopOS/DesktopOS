@@ -28,7 +28,7 @@ struct IdtRegister {
 
 IdtRegister IdtRegister = {.Base = reinterpret_cast<uint64_t>(Idt), .Limit = sizeof(Idt) - 1};
 
-uintptr_t InitialStack[0x600] Aligned(PageSize);
+uintptr_t InitialStack[0x600] Aligned(kPageSize);
 
 static void initializeRealtimeClock();
 
@@ -39,42 +39,42 @@ static void calibrateTimer() {
   //
   // Disable speaker and enable timer 2.
   //
-  constexpr uint16_t controlPortB = 0x61;
-  writePort8(controlPortB, (readPort8(controlPortB) & ~2) | 1);
+  constexpr uint16_t kControlPortB = 0x61;
+  writePort8(kControlPortB, (readPort8(kControlPortB) & ~2) | 1);
 
   //
   // Disable timer 0.
   //
-  constexpr uint16_t counter0 = 0x40;
-  constexpr uint16_t picControl = 0x43;
-  writePort8(picControl, 0x30);
-  writePort8(counter0, 0);
-  writePort8(counter0, 0);
+  constexpr uint16_t kCounter0 = 0x40;
+  constexpr uint16_t kPicControl = 0x43;
+  writePort8(kPicControl, 0x30);
+  writePort8(kCounter0, 0);
+  writePort8(kCounter0, 0);
 
   //
   // Set PIT to use counter 2 in binary counter mode with 2x read/write, in one-shot mode.
   //
-  writePort8(picControl, 0xb0);
+  writePort8(kPicControl, 0xb0);
 
   //
   // 32 ms is represented by 1193181.7 Hz/(1000 ms / 32 ms) = 38182. Setting this value starts the
   // timer.
   //
-  constexpr uint16_t counter2 = 0x42;
-  writePort8(counter2, 0x26);
-  writePort8(counter2, 0x95);
+  constexpr uint16_t kCounter2 = 0x42;
+  writePort8(kCounter2, 0x26);
+  writePort8(kCounter2, 0x95);
 
   auto start = __rdtsc();
 
   //
   // Start the APIC timer.
   //
-  writeApicRegister(ApicRegister::InitialCount, 0xffffffff);
+  writeApicRegister(ApicRegister::kInitialCount, 0xffffffff);
 
   //
   // Loop until PIT triggers.
   //
-  while ((readPort8(controlPortB) & 0x20) == 0)
+  while ((readPort8(kControlPortB) & 0x20) == 0)
     ;
 
   TscCyclesInOneMicrosecond = __rdtsc() - start;
@@ -83,8 +83,8 @@ static void calibrateTimer() {
   //
   // Capture the current count and turn off the timer.
   //
-  ApicCyclesInOneMillisecond = (0xffffffff - readApicRegister(ApicRegister::CurrentCount)) / 32;
-  writeApicRegister(ApicRegister::InitialCount, 0);
+  ApicCyclesInOneMillisecond = (0xffffffff - readApicRegister(ApicRegister::kCurrentCount)) / 32;
+  writeApicRegister(ApicRegister::kInitialCount, 0);
   DbgPrintf("1 ms: %u APIC cycles (divided by 16)", ApicCyclesInOneMillisecond);
   DbgPrintf("1 us: %lu TSC cycles", TscCyclesInOneMicrosecond);
 }
@@ -120,26 +120,26 @@ static void initializeProcessor() {
   //
   // Set up the GS segment to point to the PCB.
   //
-  constexpr uint32_t IA32_GS_BASE = 0xc0000101;
-  constexpr uint32_t IA32_KERNEL_GS_BASE = 0xc0000102;
-  writeMsr(IA32_GS_BASE, reinterpret_cast<uint64_t>(StartApData->Pcb));
-  writeMsr(IA32_KERNEL_GS_BASE, reinterpret_cast<uint64_t>(StartApData->Pcb));
+  constexpr uint32_t kIA32GsBase = 0xc0000101;
+  constexpr uint32_t kIA32KernelGsBase = 0xc0000102;
+  writeMsr(kIA32GsBase, reinterpret_cast<uint64_t>(StartApData->Pcb));
+  writeMsr(kIA32KernelGsBase, reinterpret_cast<uint64_t>(StartApData->Pcb));
 
   //
   // Enable the APIC.
   //
-  writeApicRegister(ApicRegister::SpuriousInterruptVector,
-                    readApicRegister(ApicRegister::SpuriousInterruptVector) | 0x100);
+  writeApicRegister(ApicRegister::kSpuriousInterruptVector,
+                    readApicRegister(ApicRegister::kSpuriousInterruptVector) | 0x100);
 
   //
   // Unmask the timer, set to one-shot mode, and specify vector d0.
   //
-  writeApicRegister(ApicRegister::LvtTimer, 0xd0);
+  writeApicRegister(ApicRegister::kLvtTimer, 0xd0);
 
   //
   // Set the timer divide register to divide by 16.
   //
-  writeApicRegister(ApicRegister::DivideConfiguration, 3);
+  writeApicRegister(ApicRegister::kDivideConfiguration, 3);
 
   if (currentPcb()->Number == 0) {
     calibrateTimer();
@@ -158,14 +158,14 @@ static void initializeProcessor() {
     currentPcb()->IdleThread =
         Thread::Create(idleThread, const_cast<bool *>(&StartApData->InitFinished));
 
-    currentPcb()->IdleThread->setPriority(Thread::Priority::Idle);
+    currentPcb()->IdleThread->setPriority(Thread::Priority::kIdle);
     invokeScheduler(-1);
   }
 }
 
 static void initializeRealtimeClock() {
-  constexpr uint16_t cmosControl = 0x70;
-  constexpr uint16_t cmosData = 0x71;
+  constexpr uint16_t kCmosControl = 0x70;
+  constexpr uint16_t kCmosData = 0x71;
 
   tm now;
   tm prev = {};
@@ -176,26 +176,26 @@ static void initializeRealtimeClock() {
     // Loop until there is no update in progress.
     //
     do {
-      writePort8(cmosControl, 0x8a);
-    } while (readPort8(cmosData) & 0x80);
+      writePort8(kCmosControl, 0x8a);
+    } while (readPort8(kCmosData) & 0x80);
 
-    writePort8(cmosControl, 0x80);
-    now.tm_sec = readPort8(cmosData);
+    writePort8(kCmosControl, 0x80);
+    now.tm_sec = readPort8(kCmosData);
 
-    writePort8(cmosControl, 0x82);
-    now.tm_min = readPort8(cmosData);
+    writePort8(kCmosControl, 0x82);
+    now.tm_min = readPort8(kCmosData);
 
-    writePort8(cmosControl, 0x84);
-    now.tm_hour = readPort8(cmosData);
+    writePort8(kCmosControl, 0x84);
+    now.tm_hour = readPort8(kCmosData);
 
-    writePort8(cmosControl, 0x87);
-    now.tm_mday = readPort8(cmosData);
+    writePort8(kCmosControl, 0x87);
+    now.tm_mday = readPort8(kCmosData);
 
-    writePort8(cmosControl, 0x88);
-    now.tm_mon = readPort8(cmosData);
+    writePort8(kCmosControl, 0x88);
+    now.tm_mon = readPort8(kCmosData);
 
-    writePort8(cmosControl, 0x89);
-    now.tm_year = readPort8(cmosData);
+    writePort8(kCmosControl, 0x89);
+    now.tm_year = readPort8(kCmosData);
 
     //
     // Data can change between register reads and become inconsistent, so ensure that the same
@@ -215,8 +215,8 @@ static void initializeRealtimeClock() {
     prev.tm_year = now.tm_year;
   }
 
-  writePort8(cmosControl, 0xb);
-  auto statusB = readPort8(cmosData);
+  writePort8(kCmosControl, 0xb);
+  auto statusB = readPort8(kCmosData);
   if (!(statusB & 4)) {
     //
     // Convert from BCD.
@@ -243,7 +243,7 @@ static void initializeRealtimeClock() {
 }
 
 static void startProcessor(uint8_t apicId) {
-  sendIpi(0, apicId, ApicDeliveryMode::Init);
+  sendIpi(0, apicId, ApicDeliveryMode::kInit);
 
   StartApData->InitFinished = false;
 
@@ -265,7 +265,7 @@ static void startProcessor(uint8_t apicId) {
   // Allocate the TSS and panic stack.
   //
   auto tss = new Tss();
-  tss->Ist1 = addPtr(allocatePool(3 * PageSize, MemoryPermissions::ReadWrite), 0x2ff0);
+  tss->Ist1 = addPtr(allocatePool(3 * kPageSize, MemoryPermissions::kReadWrite), 0x2ff0);
   StartApData->Pcb->Tss = tss;
 
   //
@@ -284,7 +284,7 @@ static void startProcessor(uint8_t apicId) {
   // TODO: Sleep 10 ms.
   //
 
-  sendIpi(reinterpret_cast<uintptr_t>(StartApCode) / PageSize, apicId, ApicDeliveryMode::StartUp);
+  sendIpi(reinterpret_cast<uintptr_t>(StartApCode) / kPageSize, apicId, ApicDeliveryMode::kStartUp);
 
   while (!StartApData->InitFinished) {
     _mm_pause();
@@ -292,52 +292,52 @@ static void startProcessor(uint8_t apicId) {
 }
 
 void initializeExceptionHandling() {
-  new (&Idt[0]) IdtEntry(IdtEntry::Type::Trap, exception00);
-  new (&Idt[1]) IdtEntry(IdtEntry::Type::Trap, exception01);
-  new (&Idt[2]) IdtEntry(IdtEntry::Type::Interrupt, nmiInterrupt, 0, 1);
-  new (&Idt[3]) IdtEntry(IdtEntry::Type::Trap, exception03);
-  new (&Idt[4]) IdtEntry(IdtEntry::Type::Trap, exception04);
-  new (&Idt[5]) IdtEntry(IdtEntry::Type::Trap, exception05);
-  new (&Idt[6]) IdtEntry(IdtEntry::Type::Trap, exception06);
-  new (&Idt[7]) IdtEntry(IdtEntry::Type::Trap, exception07);
-  new (&Idt[8]) IdtEntry(IdtEntry::Type::Interrupt, exception08, 0, 1);
-  new (&Idt[0xa]) IdtEntry(IdtEntry::Type::Trap, exception0a);
-  new (&Idt[0xb]) IdtEntry(IdtEntry::Type::Trap, exception0b);
-  new (&Idt[0xc]) IdtEntry(IdtEntry::Type::Trap, exception0c);
-  new (&Idt[0xd]) IdtEntry(IdtEntry::Type::Trap, exception0d);
-  new (&Idt[0xe]) IdtEntry(IdtEntry::Type::Trap, exception0e);
-  new (&Idt[0x10]) IdtEntry(IdtEntry::Type::Trap, exception10);
-  new (&Idt[0x11]) IdtEntry(IdtEntry::Type::Trap, exception11);
-  new (&Idt[0x12]) IdtEntry(IdtEntry::Type::Interrupt, exception12, 0, 1);
-  new (&Idt[0x13]) IdtEntry(IdtEntry::Type::Trap, exception13);
-  new (&Idt[0x14]) IdtEntry(IdtEntry::Type::Trap, exception14);
-  new (&Idt[DpcVector]) IdtEntry(IdtEntry::Type::Interrupt, interrupt20);
-  new (&Idt[SchedulerVector]) IdtEntry(IdtEntry::Type::Interrupt, schedulerInterrupt);
-  new (&Idt[Irq0Vector]) IdtEntry(IdtEntry::Type::Interrupt, interrupt30);
-  new (&Idt[Irq0Vector + 1]) IdtEntry(IdtEntry::Type::Interrupt, interrupt31);
-  new (&Idt[Irq0Vector + 2]) IdtEntry(IdtEntry::Type::Interrupt, interrupt32);
-  new (&Idt[Irq0Vector + 3]) IdtEntry(IdtEntry::Type::Interrupt, interrupt33);
-  new (&Idt[Irq0Vector + 4]) IdtEntry(IdtEntry::Type::Interrupt, interrupt34);
-  new (&Idt[Irq0Vector + 5]) IdtEntry(IdtEntry::Type::Interrupt, interrupt35);
-  new (&Idt[Irq0Vector + 6]) IdtEntry(IdtEntry::Type::Interrupt, interrupt36);
-  new (&Idt[Irq0Vector + 7]) IdtEntry(IdtEntry::Type::Interrupt, interrupt37);
-  new (&Idt[Irq0Vector + 8]) IdtEntry(IdtEntry::Type::Interrupt, interrupt38);
-  new (&Idt[Irq0Vector + 9]) IdtEntry(IdtEntry::Type::Interrupt, interrupt39);
-  new (&Idt[Irq0Vector + 0xa]) IdtEntry(IdtEntry::Type::Interrupt, interrupt3a);
-  new (&Idt[Irq0Vector + 0xb]) IdtEntry(IdtEntry::Type::Interrupt, interrupt3b);
-  new (&Idt[Irq0Vector + 0xc]) IdtEntry(IdtEntry::Type::Interrupt, interrupt3c);
-  new (&Idt[Irq0Vector + 0xd]) IdtEntry(IdtEntry::Type::Interrupt, interrupt3d);
-  new (&Idt[Irq0Vector + 0xe]) IdtEntry(IdtEntry::Type::Interrupt, interrupt3e);
-  new (&Idt[Irq0Vector + 0xf]) IdtEntry(IdtEntry::Type::Interrupt, interrupt3f);
-  new (&Idt[0xd0]) IdtEntry(IdtEntry::Type::Interrupt, interruptd0);
-  new (&Idt[IpiVector]) IdtEntry(IdtEntry::Type::Interrupt, interrupte0);
-  new (&Idt[0xff]) IdtEntry(IdtEntry::Type::Interrupt, spuriousInterrupt);
+  new (&Idt[0]) IdtEntry(IdtEntry::Type::kTrap, exception00);
+  new (&Idt[1]) IdtEntry(IdtEntry::Type::kTrap, exception01);
+  new (&Idt[2]) IdtEntry(IdtEntry::Type::kInterrupt, nmiInterrupt, 0, 1);
+  new (&Idt[3]) IdtEntry(IdtEntry::Type::kTrap, exception03);
+  new (&Idt[4]) IdtEntry(IdtEntry::Type::kTrap, exception04);
+  new (&Idt[5]) IdtEntry(IdtEntry::Type::kTrap, exception05);
+  new (&Idt[6]) IdtEntry(IdtEntry::Type::kTrap, exception06);
+  new (&Idt[7]) IdtEntry(IdtEntry::Type::kTrap, exception07);
+  new (&Idt[8]) IdtEntry(IdtEntry::Type::kInterrupt, exception08, 0, 1);
+  new (&Idt[0xa]) IdtEntry(IdtEntry::Type::kTrap, exception0a);
+  new (&Idt[0xb]) IdtEntry(IdtEntry::Type::kTrap, exception0b);
+  new (&Idt[0xc]) IdtEntry(IdtEntry::Type::kTrap, exception0c);
+  new (&Idt[0xd]) IdtEntry(IdtEntry::Type::kTrap, exception0d);
+  new (&Idt[0xe]) IdtEntry(IdtEntry::Type::kTrap, exception0e);
+  new (&Idt[0x10]) IdtEntry(IdtEntry::Type::kTrap, exception10);
+  new (&Idt[0x11]) IdtEntry(IdtEntry::Type::kTrap, exception11);
+  new (&Idt[0x12]) IdtEntry(IdtEntry::Type::kInterrupt, exception12, 0, 1);
+  new (&Idt[0x13]) IdtEntry(IdtEntry::Type::kTrap, exception13);
+  new (&Idt[0x14]) IdtEntry(IdtEntry::Type::kTrap, exception14);
+  new (&Idt[kDpcVector]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt20);
+  new (&Idt[kSchedulerVector]) IdtEntry(IdtEntry::Type::kInterrupt, schedulerInterrupt);
+  new (&Idt[kIrq0Vector]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt30);
+  new (&Idt[kIrq0Vector + 1]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt31);
+  new (&Idt[kIrq0Vector + 2]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt32);
+  new (&Idt[kIrq0Vector + 3]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt33);
+  new (&Idt[kIrq0Vector + 4]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt34);
+  new (&Idt[kIrq0Vector + 5]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt35);
+  new (&Idt[kIrq0Vector + 6]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt36);
+  new (&Idt[kIrq0Vector + 7]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt37);
+  new (&Idt[kIrq0Vector + 8]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt38);
+  new (&Idt[kIrq0Vector + 9]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt39);
+  new (&Idt[kIrq0Vector + 0xa]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3a);
+  new (&Idt[kIrq0Vector + 0xb]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3b);
+  new (&Idt[kIrq0Vector + 0xc]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3c);
+  new (&Idt[kIrq0Vector + 0xd]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3d);
+  new (&Idt[kIrq0Vector + 0xe]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3e);
+  new (&Idt[kIrq0Vector + 0xf]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3f);
+  new (&Idt[0xd0]) IdtEntry(IdtEntry::Type::kInterrupt, interruptd0);
+  new (&Idt[kIpiVector]) IdtEntry(IdtEntry::Type::kInterrupt, interrupte0);
+  new (&Idt[0xff]) IdtEntry(IdtEntry::Type::kInterrupt, spuriousInterrupt);
   asm volatile("lidtq %0" ::"m"(IdtRegister));
 
   std::set_terminate(&terminateHandler);
 
   for (int i = 0; i < countof(IsrListLock); ++i) {
-    new (&IsrListLock[i]) Spinlock(static_cast<Irql>((Irq0Vector + i) >> 4));
+    new (&IsrListLock[i]) Spinlock(static_cast<Irql>((kIrq0Vector + i) >> 4));
   }
 }
 
@@ -351,7 +351,7 @@ void initializeKernel() {
   // Map the APIC base address (same for each processor).
   //
   ApicBase = reinterpret_cast<volatile uint32_t *>(mapIoSpace(
-      0xfee00000, PageSize, MemoryPermissions::ReadWrite, MemoryCache::StrongUncacheable));
+      0xfee00000, kPageSize, MemoryPermissions::kReadWrite, MemoryCache::kStrongUncacheable));
 
   //
   // Copy the AP startup code into the low page.
@@ -359,20 +359,20 @@ void initializeKernel() {
   auto apCodeSize =
       reinterpret_cast<uintptr_t>(&StartApEnd) - reinterpret_cast<uintptr_t>(&StartAp16);
 
-  assert(apCodeSize <= PageSize);
+  assert(apCodeSize <= kPageSize);
   memcpy(StartApCode, &StartAp16, apCodeSize);
 
   //
   // Apply proper protections to the AP startup code page.
   //
-  protectPages(StartApCode, PageSize, MemoryPermissions::ReadExecute);
+  protectPages(StartApCode, kPageSize, MemoryPermissions::kReadExecute);
 
   //
   // Allocate a PCB for the processor and set up initial information.
   //
   StartApData->Pcb = new ProcessorControlBlock(NumProcessors++);
   Processors->push_back(StartApData->Pcb);
-  StartApData->Pcb->ApicId = readApicRegister(ApicRegister::LocalApicId) >> 24;
+  StartApData->Pcb->ApicId = readApicRegister(ApicRegister::kLocalApicId) >> 24;
   StartApData->Pcb->Tss = &TssBsp;
   asm volatile("mov %%cr3, %0" : "=r"(StartApData->Pcb->PageDirectory));
 
@@ -461,8 +461,8 @@ void initializeProcessors() {
       }
 
       IoApic ioapic = {.Address = reinterpret_cast<volatile uint32_t *>(
-                           mapIoSpace(table->Address, PageSize, MemoryPermissions::ReadWrite,
-                                      MemoryCache::StrongUncacheable)),
+                           mapIoSpace(table->Address, kPageSize, MemoryPermissions::kReadWrite,
+                                      MemoryCache::kStrongUncacheable)),
 
                        .IrqBase = table->GlobalIrqBase};
 
@@ -480,9 +480,9 @@ void initializeProcessors() {
         activeHigh = false;
       }
 
-      IrqTriggerMode mode = IrqTriggerMode::Edge;
+      IrqTriggerMode mode = IrqTriggerMode::kEdge;
       if ((intover->IntiFlags & 0xc) == 0xc) {
-        mode = IrqTriggerMode::Level;
+        mode = IrqTriggerMode::kLevel;
       }
 
       writeIoApicIrq(intover->GlobalIrq, activeHigh, mode);

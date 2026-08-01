@@ -25,7 +25,7 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t
                                void *data) noexcept {
   int value = 0;
 
-  Lock::Region lock(ModulesLock, Lock::Access::Shared);
+  Lock::Region lock(ModulesLock, Lock::Access::kShared);
 
   for (auto elf = Modules.begin(); elf != Modules.end(); ++elf) {
     struct dl_phdr_info info = {};

@@ -23,16 +23,16 @@ typedef boost::intrusive_ptr<Thread> ThreadRef;
 
 class Process : public Object {
 public:
-  enum class PageDirectoryType : int_fast8_t { Physical, Virtual };
+  enum class PageDirectoryType : int_fast8_t { kPhysical, kVirtual };
 
-  enum class Priority : int_fast8_t { Idle = 0, Low = 2, Normal = 4, High = 6, Critical = 8 };
+  enum class Priority : int_fast8_t { kIdle = 0, kLow = 2, kNormal = 4, kHigh = 6, kCritical = 8 };
 
   ~Process();
   static ProcessRef Create(const std::string &name,
                            std::vector<std::string> args = std::vector<std::string>());
 
   handle getId();
-  volatile unsigned *getPageDirectory(PageDirectoryType type = PageDirectoryType::Virtual);
+  volatile unsigned *getPageDirectory(PageDirectoryType type = PageDirectoryType::kVirtual);
   Priority getPriority();
   bool isSystem();
   void setPriority(Priority priority);
@@ -49,18 +49,18 @@ private:
 
 class ExportType Thread : public Object {
 public:
-  enum class Priority { Idle = -8, Low = -3, Normal = 0, High = 3, Critical = 8 };
+  enum class Priority { kIdle = -8, kLow = -3, kNormal = 0, kHigh = 3, kCritical = 8 };
 
   enum State {
-    WaitCommitted = 0, // Referenced in asm
-    Waiting = 1,       // Referenced in asm
-    Creating,
-    Ready,
-    Running,
-    Suspended,
-    Terminated,
-    WaitAborted,
-    WaitProcessing,
+    kWaitCommitted = 0, // Referenced in asm
+    kWaiting = 1,       // Referenced in asm
+    kCreating,
+    kReady,
+    kRunning,
+    kSuspended,
+    kTerminated,
+    kWaitAborted,
+    kWaitProcessing,
   };
 
   Export ~Thread();
@@ -93,7 +93,7 @@ private:
   unsigned m_id;
   uintptr_t *m_kernelStackBase;
   uintptr_t *m_kernelStackPointer;
-  static constexpr unsigned m_kernelStackPages = 4;
+  static constexpr unsigned kMKernelStackPages = 4;
   std::shared_ptr<NvContext> m_nvContext;
   Priority m_priority;
   ProcessRef m_process;

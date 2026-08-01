@@ -10,7 +10,7 @@
 namespace desktop::kernel {
 
 Spinlock::Spinlock(Irql irql) : m_requiredIrql(irql), m_value(0) {
-  if ((irql < Irql::Dispatch) || (irql > Irql::High)) {
+  if ((irql < Irql::kDispatch) || (irql > Irql::kHigh)) {
     panic("Invalid interrupt protection level supplied to spinlock");
   }
 }
@@ -18,12 +18,12 @@ Spinlock::Spinlock(Irql irql) : m_requiredIrql(irql), m_value(0) {
 void Spinlock::acquire(Access access) {
   m_previousIrql = InterruptProtection::raise(m_requiredIrql);
 
-  if (access == Access::Exclusive) {
+  if (access == Access::kExclusive) {
     //
     // Compare until the lock has no holders, then set the exclusive value.
     //
     uintptr_t uncontended = 0;
-    while (!m_value.compare_exchange_weak(uncontended, m_exclusive, std::memory_order_acquire,
+    while (!m_value.compare_exchange_weak(uncontended, kMExclusive, std::memory_order_acquire,
                                           std::memory_order_relaxed)) {
       uncontended = 0;
       _mm_pause();
@@ -31,7 +31,7 @@ void Spinlock::acquire(Access access) {
   } else {
     for (;;) {
       auto previous = m_value.load();
-      if (previous == m_exclusive) {
+      if (previous == kMExclusive) {
         continue;
       }
 
@@ -40,7 +40,7 @@ void Spinlock::acquire(Access access) {
       // value, continue waiting until other lock holders release.
       //
       auto newValue = previous + 1;
-      if (newValue == m_exclusive) {
+      if (newValue == kMExclusive) {
         continue;
       }
 
@@ -64,7 +64,7 @@ void Spinlock::release() {
       panic("Spinlock released too many times");
     }
 
-    if (previous == m_exclusive) {
+    if (previous == kMExclusive) {
       m_value.store(0);
       break;
     }

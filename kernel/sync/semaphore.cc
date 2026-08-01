@@ -17,27 +17,27 @@ Semaphore::Semaphore(int initialCount, int maxCount, const std::string &path, In
 SemaphoreRef Semaphore::Create(int initialCount, int maxCount, const std::string &path,
                                CreateFlags flags) {
   if ((initialCount < 0) || (maxCount <= 0) || (initialCount > maxCount) ||
-      isSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly) ||
-      isSet(flags, CreateFlags::Directory)) {
+      isSet(flags, CreateFlags::kCreateOnly | CreateFlags::kOpenOnly) ||
+      isSet(flags, CreateFlags::kDirectory)) {
     throw InvalidParameterException();
   }
 
-  InternalFlags internal = InternalFlags::WaitableSync;
-  if (isSet(flags, CreateFlags::Persistent)) {
-    internal |= InternalFlags::Persistent;
+  InternalFlags internal = InternalFlags::kWaitableSync;
+  if (isSet(flags, CreateFlags::kPersistent)) {
+    internal |= InternalFlags::kPersistent;
   }
 
   if (path.empty()) {
-    if (isSet(flags, CreateFlags::OpenOnly)) {
+    if (isSet(flags, CreateFlags::kOpenOnly)) {
       throw InvalidParameterException();
     }
 
     return (new Semaphore(initialCount, maxCount, path, internal))->makeShared<Semaphore>();
   }
 
-  if (isSet(flags, CreateFlags::CreateOnly)) {
+  if (isSet(flags, CreateFlags::kCreateOnly)) {
     return (new Semaphore(initialCount, maxCount, path, internal))->makeShared<Semaphore>();
-  } else if (isSet(flags, CreateFlags::OpenOnly)) {
+  } else if (isSet(flags, CreateFlags::kOpenOnly)) {
     return open<Semaphore>(path);
   } else {
     try {

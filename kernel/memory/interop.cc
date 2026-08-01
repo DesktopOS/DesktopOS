@@ -26,9 +26,9 @@ extern "C" void *__mmap(void *addr, size_t len, int prot, int flags, int fildes,
     return MAP_FAILED;
   }
 
-  desktop::MemoryPermissions permissions = desktop::MemoryPermissions::Read;
+  desktop::MemoryPermissions permissions = desktop::MemoryPermissions::kRead;
   if (prot & PROT_WRITE) {
-    permissions = desktop::MemoryPermissions::ReadWrite;
+    permissions = desktop::MemoryPermissions::kReadWrite;
   }
 
   try {

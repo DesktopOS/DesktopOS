@@ -63,36 +63,36 @@ const char *UnresolvedSymbolException::what() const throw() {
 
 Status exceptionToStatus(std::exception *e) {
   if (dynamic_cast<AlreadyExistsException *>(e)) {
-    return Status::AlreadyExists;
+    return Status::kAlreadyExists;
   }
   if (dynamic_cast<IncorrectTypeException *>(e)) {
-    return Status::IncorrectType;
+    return Status::kIncorrectType;
   }
   if (dynamic_cast<InvalidFormatException *>(e)) {
-    return Status::InvalidFormat;
+    return Status::kInvalidFormat;
   }
   if (dynamic_cast<InvalidParameterException *>(e)) {
-    return Status::InvalidParameter;
+    return Status::kInvalidParameter;
   }
   if (dynamic_cast<NotADirectoryException *>(e)) {
-    return Status::NotADirectory;
+    return Status::kNotADirectory;
   }
   if (dynamic_cast<NotFoundException *>(e)) {
-    return Status::NotFound;
+    return Status::kNotFound;
   }
   if (dynamic_cast<NotImplementedException *>(e)) {
-    return Status::NotImplemented;
+    return Status::kNotImplemented;
   }
   if (dynamic_cast<OutOfBoundsException *>(e)) {
-    return Status::OutOfBounds;
+    return Status::kOutOfBounds;
   }
   if (dynamic_cast<OutOfMemoryException *>(e)) {
-    return Status::OutOfMemory;
+    return Status::kOutOfMemory;
   }
   if (dynamic_cast<UnresolvedSymbolException *>(e)) {
-    return Status::UnresolvedSymbol;
+    return Status::kUnresolvedSymbol;
   }
 
-  return Status::Unexpected;
+  return Status::kUnexpected;
 }
 } // namespace desktop

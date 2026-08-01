@@ -24,7 +24,7 @@ public:
   void unload();
 
 private:
-  enum class State { Uninitialized, Reserved, InitCalled, Initialized };
+  enum class State { kUninitialized, kReserved, kInitCalled, kInitialized };
 
   void initialize();
 

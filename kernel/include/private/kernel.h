@@ -39,36 +39,36 @@ struct TrapFrame;
 typedef void (*InterruptHandler)();
 
 enum class ApicDeliveryMode {
-  Fixed = 0,
-  LowestPriority = 1,
-  Smi = 2,
-  Nmi = 4,
-  Init = 5,
-  ExtInt = 6,
-  StartUp = 6
+  kFixed = 0,
+  kLowestPriority = 1,
+  kSmi = 2,
+  kNmi = 4,
+  kInit = 5,
+  kExtInt = 6,
+  kStartUp = 6
 };
 
 enum class ApicRegister {
-  LocalApicId = 0x20,
-  SpuriousInterruptVector = 0xf0,
-  IcrLow = 0x300,
-  IcrHigh = 0x310,
-  LvtTimer = 0x320,
-  InitialCount = 0x380,
-  CurrentCount = 0x390,
-  DivideConfiguration = 0x3e0
+  kLocalApicId = 0x20,
+  kSpuriousInterruptVector = 0xf0,
+  kIcrLow = 0x300,
+  kIcrHigh = 0x310,
+  kLvtTimer = 0x320,
+  kInitialCount = 0x380,
+  kCurrentCount = 0x390,
+  kDivideConfiguration = 0x3e0
 };
 
-enum class IrqTriggerMode { Edge = 0, Level = 1 };
+enum class IrqTriggerMode { kEdge = 0, kLevel = 1 };
 
 void unexpectedTrap();
 
 class IdtEntry {
 public:
-  enum class Type { Interrupt, Trap };
+  enum class Type { kInterrupt, kTrap };
 
-  IdtEntry(enum Type type = Type::Interrupt, InterruptHandler handler = unexpectedTrap, int dpl = 0,
-           int ist = 0);
+  IdtEntry(enum Type type = Type::kInterrupt, InterruptHandler handler = unexpectedTrap,
+           int dpl = 0, int ist = 0);
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-private-field"
@@ -173,7 +173,7 @@ uint64_t readMsr(uint32_t reg);
 void schedulerInterrupt();
 void segmentNotPresent();
 void sendIpi(uint8_t vector, uint8_t apicId = currentPcb()->ApicId,
-             ApicDeliveryMode mode = ApicDeliveryMode::Fixed);
+             ApicDeliveryMode mode = ApicDeliveryMode::kFixed);
 
 void sendIpiToAll(uint8_t vector);
 void sendNmi();
@@ -183,7 +183,7 @@ void spuriousInterrupt();
 void terminateHandler();
 void virtualizationException();
 void writeApicRegister(ApicRegister reg, uint32_t value);
-void writeIoApicIrq(int irq, bool activeHigh = true, IrqTriggerMode mode = IrqTriggerMode::Edge);
+void writeIoApicIrq(int irq, bool activeHigh = true, IrqTriggerMode mode = IrqTriggerMode::kEdge);
 
 void writeMsr(uint32_t reg, uint64_t value);
 void x87FpuFloatingPointError();
@@ -198,14 +198,14 @@ typedef boost::intrusive::multiset<Timer, boost::intrusive::base_hook<TimerMinHo
 
 extern volatile uint32_t *ApicBase;
 extern uint32_t ApicCyclesInOneMillisecond;
-constexpr uint8_t DpcVector = 0x20;
+constexpr uint8_t kDpcVector = 0x20;
 extern std::vector<IoApic> IoApics;
-constexpr uint8_t IpiVector = 0xe0;
-constexpr uint8_t Irq0Vector = 0x30;
+constexpr uint8_t kIpiVector = 0xe0;
+constexpr uint8_t kIrq0Vector = 0x30;
 extern uint_fast32_t NumProcessors;
 extern volatile bool PanicInProgress;
 extern uint64_t RealtimeClockOffset;
-constexpr uint8_t SchedulerVector = 0x21;
+constexpr uint8_t kSchedulerVector = 0x21;
 extern uint32_t GdtBsp[12] Aligned(16);
 extern IdtEntry Idt[256] Aligned(8);
 extern Spinlock IsrListLock[16];

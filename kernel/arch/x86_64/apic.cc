@@ -9,11 +9,11 @@
 
 namespace desktop::kernel {
 
-enum class IpiShorthand { None, Self, All, AllExcludingSelf };
+enum class IpiShorthand { kNone, kSelf, kAll, kAllExcludingSelf };
 
 volatile uint32_t *ApicBase;
 uint32_t ApicCyclesInOneMillisecond;
-static Spinlock IoApicLock(Irql::High);
+static Spinlock IoApicLock(Irql::kHigh);
 std::vector<IoApic> IoApics;
 
 uint32_t readApicRegister(ApicRegister reg) {
@@ -21,50 +21,50 @@ uint32_t readApicRegister(ApicRegister reg) {
 }
 
 void sendIpi(uint8_t vector, uint8_t apicId, ApicDeliveryMode mode) {
-  InterruptProtection::Region ipr(Irql::High);
+  InterruptProtection::Region ipr(Irql::kHigh);
 
   //
   // Wait until the ICR status is clear.
   //
-  while (readApicRegister(ApicRegister::IcrLow) & 0x1000) {
+  while (readApicRegister(ApicRegister::kIcrLow) & 0x1000) {
     _mm_pause();
   }
 
-  writeApicRegister(ApicRegister::IcrHigh, static_cast<uint32_t>(apicId) << 24);
-  writeApicRegister(ApicRegister::IcrLow, (static_cast<uint32_t>(mode) << 8) | 0x4000 | vector);
+  writeApicRegister(ApicRegister::kIcrHigh, static_cast<uint32_t>(apicId) << 24);
+  writeApicRegister(ApicRegister::kIcrLow, (static_cast<uint32_t>(mode) << 8) | 0x4000 | vector);
 }
 
 void sendIpiToAll(uint8_t vector) {
-  InterruptProtection::Region ipr(Irql::High);
+  InterruptProtection::Region ipr(Irql::kHigh);
 
   //
   // Wait until the ICR status is clear.
   //
-  while (readApicRegister(ApicRegister::IcrLow) & 0x1000) {
+  while (readApicRegister(ApicRegister::kIcrLow) & 0x1000) {
     _mm_pause();
   }
 
-  writeApicRegister(ApicRegister::IcrLow,
-                    (static_cast<uint32_t>(IpiShorthand::All) << 18) | 0x4000 | vector);
+  writeApicRegister(ApicRegister::kIcrLow,
+                    (static_cast<uint32_t>(IpiShorthand::kAll) << 18) | 0x4000 | vector);
 }
 
 void sendNmi() {
-  InterruptProtection::Region ipr(Irql::High);
+  InterruptProtection::Region ipr(Irql::kHigh);
 
   //
   // Wait until the ICR status is clear.
   //
-  while (readApicRegister(ApicRegister::IcrLow) & 0x1000) {
+  while (readApicRegister(ApicRegister::kIcrLow) & 0x1000) {
     _mm_pause();
   }
 
-  writeApicRegister(ApicRegister::IcrLow,
-                    (static_cast<uint32_t>(IpiShorthand::AllExcludingSelf) << 18) |
-                        (static_cast<uint32_t>(ApicDeliveryMode::Nmi) << 8) | 0x4000);
+  writeApicRegister(ApicRegister::kIcrLow,
+                    (static_cast<uint32_t>(IpiShorthand::kAllExcludingSelf) << 18) |
+                        (static_cast<uint32_t>(ApicDeliveryMode::kNmi) << 8) | 0x4000);
 }
 
 void setApicTimer(unsigned timeMs) {
-  writeApicRegister(ApicRegister::InitialCount,
+  writeApicRegister(ApicRegister::kInitialCount,
                     std::max(static_cast<unsigned>(1), timeMs * ApicCyclesInOneMillisecond));
 }
 
@@ -92,7 +92,7 @@ void writeIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
       //
       // Program the low dword of the IRQ register.
       //
-      uint32_t value = irq + Irq0Vector + (static_cast<uint32_t>(ApicDeliveryMode::Fixed) << 8) +
+      uint32_t value = irq + kIrq0Vector + (static_cast<uint32_t>(ApicDeliveryMode::kFixed) << 8) +
                        (static_cast<uint32_t>(mode) << 15);
 
       if (!activeHigh) {

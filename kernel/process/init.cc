@@ -14,9 +14,9 @@ void initializeProcessManager() {
     RunQueue[i] = new std::deque<Thread *>();
   }
 
-  Object::create("/System/Processes", Object::CreateFlags::Directory |
-                                          Object::CreateFlags::Persistent |
-                                          Object::CreateFlags::CreateOnly);
+  Object::create("/System/Processes", Object::CreateFlags::kDirectory |
+                                          Object::CreateFlags::kPersistent |
+                                          Object::CreateFlags::kCreateOnly);
 
   //
   // Create the system process.
@@ -26,7 +26,7 @@ void initializeProcessManager() {
   currentPcb()->IdleThread =
       Thread::Create(idleThread, const_cast<bool *>(&StartApData->InitFinished));
 
-  currentPcb()->IdleThread->setPriority(Thread::Priority::Idle);
+  currentPcb()->IdleThread->setPriority(Thread::Priority::kIdle);
   auto initThread = Thread::Create(initializationThread);
 
   //

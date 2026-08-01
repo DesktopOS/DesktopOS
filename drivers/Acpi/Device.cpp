@@ -11,7 +11,7 @@ namespace desktop::drivers {
 
 Device::Device(const char *name, const ACPI_DEVICE_INFO *info)
     : Object(std::string("/System/Devices/") + name,
-             InternalFlags::Directory | InternalFlags::Persistent) {
+             InternalFlags::kDirectory | InternalFlags::kPersistent) {
   initializationComplete();
   startDevice(info->HardwareId.String, makeShared());
 }

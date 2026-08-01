@@ -9,9 +9,9 @@
 
 namespace desktop::kernel {
 
-constexpr uint_fast64_t MinQuantum = 10000;
-constexpr uint_fast64_t MaxQuantum = 50000;
-std::deque<Thread *> *RunQueue[MaxPriority + 1];
+constexpr uint_fast64_t kMinQuantum = 10000;
+constexpr uint_fast64_t kMaxQuantum = 50000;
+std::deque<Thread *> *RunQueue[kMaxPriority + 1];
 static Spinlock SchedulerLock;
 
 static void schedule() {
@@ -29,7 +29,7 @@ static void schedule() {
 
   Lock::Region lock(SchedulerLock);
 
-  for (auto priority = MaxPriority; priority >= 0; --priority) {
+  for (auto priority = kMaxPriority; priority >= 0; --priority) {
     if (RunQueue[priority]->empty()) {
       continue;
     }
@@ -66,7 +66,7 @@ static void schedule() {
   //
   // No thread has run long enough to be preempted.
   //
-  if (highestQuantum < MinQuantum) {
+  if (highestQuantum < kMinQuantum) {
     return;
   }
 
@@ -76,11 +76,11 @@ static void schedule() {
 Thread::Thread(unsigned id, ThreadFunction address, void *context)
     : Object("/System/Processes/" + std::to_string(currentPcb()->CurrentProcess->getId()) + "/" +
                  std::to_string(id),
-             InternalFlags::WaitableNotify),
+             InternalFlags::kWaitableNotify),
       m_context(context), m_function(address), m_id(id), m_kernelStackBase(nullptr),
-      m_kernelStackPointer(nullptr), m_nvContext(new NvContext()), m_priority(Priority::Normal),
+      m_kernelStackPointer(nullptr), m_nvContext(new NvContext()), m_priority(Priority::kNormal),
       m_process(currentPcb()->CurrentProcess), m_queuedPriority(0), m_timer(Timer::Create()),
-      m_userStackBase(nullptr), m_userStackPointer(nullptr), m_state(State::Creating),
+      m_userStackBase(nullptr), m_userStackPointer(nullptr), m_state(State::kCreating),
       m_terminate(false) {
   //
   // The process reference is released when the thread is destructed.
@@ -88,12 +88,12 @@ Thread::Thread(unsigned id, ThreadFunction address, void *context)
   m_process->reference();
 
   m_kernelStackBase =
-      reinterpret_cast<uintptr_t *>(reserveMapping((m_kernelStackPages + 1) * PageSize));
+      reinterpret_cast<uintptr_t *>(reserveMapping((kMKernelStackPages + 1) * kPageSize));
 
-  commitPages(addPtr(m_kernelStackBase, PageSize), m_kernelStackPages * PageSize,
-              MemoryPermissions::ReadWrite);
+  commitPages(addPtr(m_kernelStackBase, kPageSize), kMKernelStackPages * kPageSize,
+              MemoryPermissions::kReadWrite);
 
-  m_kernelStackPointer = addPtr(m_kernelStackBase, (m_kernelStackPages + 1) * PageSize - 8);
+  m_kernelStackPointer = addPtr(m_kernelStackBase, (kMKernelStackPages + 1) * kPageSize - 8);
   prepareKernelStack();
 
   m_queuedPriority = getAbsolutePriority();
@@ -102,9 +102,9 @@ Thread::Thread(unsigned id, ThreadFunction address, void *context)
     //
     // The idle thread is never explicitly started.
     //
-    m_state = State::Ready;
+    m_state = State::kReady;
   } else {
-    m_state = State::Suspended;
+    m_state = State::kSuspended;
   }
 
   initializationComplete();
@@ -112,17 +112,17 @@ Thread::Thread(unsigned id, ThreadFunction address, void *context)
 
 Thread::~Thread() {
   if (m_kernelStackPointer) {
-    decommitPages(addPtr(m_kernelStackBase, PageSize), m_kernelStackPages * PageSize);
+    decommitPages(addPtr(m_kernelStackBase, kPageSize), kMKernelStackPages * kPageSize);
   }
 
   if (m_kernelStackBase) {
-    freeReservation(m_kernelStackBase, (m_kernelStackPages + 1) * PageSize);
+    freeReservation(m_kernelStackBase, (kMKernelStackPages + 1) * kPageSize);
   }
 }
 
 void Thread::addToRunQueue() {
   auto priority = getAbsolutePriority();
-  m_state = State::Ready;
+  m_state = State::kReady;
 
   {
     Lock::Region lock(SchedulerLock);
@@ -226,7 +226,7 @@ int Thread::processWaitBlocks(bool aborted) {
       // can be released. If not signalled, this thread had no ownership, so simply increment
       // the signal count.
       //
-      if (aborted && (object->m_flags & InternalFlags::WaitableSync)) {
+      if (aborted && (object->m_flags & InternalFlags::kWaitableSync)) {
         if (block->Signalled) {
           object->signal();
         } else {
@@ -250,7 +250,7 @@ int Thread::processWaitBlocks(bool aborted) {
   //
   // The state may have been WaitAborted.
   //
-  m_state = State::Running;
+  m_state = State::kRunning;
   return ret;
 }
 
@@ -260,7 +260,7 @@ void Thread::selectThread() {
   bool timerNeeded = false;
 
   Lock::Region lock(SchedulerLock);
-  for (int i = MaxPriority; i >= 0; --i) {
+  for (int i = kMaxPriority; i >= 0; --i) {
     if (RunQueue[i]->empty()) {
       continue;
     }
@@ -284,11 +284,11 @@ void Thread::selectThread() {
     oldPriority = current->getAbsolutePriority();
   }
 
-  if (!selected && current && (current->m_state == State::Running)) {
+  if (!selected && current && (current->m_state == State::kRunning)) {
     return;
   } else if (selected) {
-    assert((selected->m_state == State::Ready) || (current->m_state == State::WaitAborted) ||
-           (current->m_state == State::WaitProcessing));
+    assert((selected->m_state == State::kReady) || (current->m_state == State::kWaitAborted) ||
+           (current->m_state == State::kWaitProcessing));
   } else {
     selected = currentPcb()->IdleThread.get();
   }
@@ -304,23 +304,23 @@ void Thread::selectThread() {
   //
   // Do not transition special states (such as wait) to running.
   //
-  if (selected->m_state == State::Ready) {
-    selected->m_state = State::Running;
+  if (selected->m_state == State::kReady) {
+    selected->m_state = State::kRunning;
   }
 
   currentPcb()->CurrentThread = selected;
   lock.release();
 
   if (current) {
-    if (current->m_state == State::Running) {
+    if (current->m_state == State::kRunning) {
       //
       // Set the previous thread to the Ready state and add it to the queue so that it can run
       // again.
       //
-      current->m_state = State::Ready;
+      current->m_state = State::kReady;
       RunQueue[oldPriority]->push_back(current);
-    } else if ((current->m_state == State::WaitAborted) ||
-               (current->m_state == State::WaitProcessing)) {
+    } else if ((current->m_state == State::kWaitAborted) ||
+               (current->m_state == State::kWaitProcessing)) {
       //
       // Threads that are processing or aborting a wait may be preempted and rescheduled, but
       // their state must not change.
@@ -333,13 +333,14 @@ void Thread::selectThread() {
       //
       // A Terminated thread is not added to the ready queue.
       //
-      assert((current->m_state == State::WaitCommitted) || (current->m_state == State::Terminated));
+      assert((current->m_state == State::kWaitCommitted) ||
+             (current->m_state == State::kTerminated));
     }
   }
 
   if (timerNeeded) {
-    DbgPrintf("Requesting thread quantum timer %lu", now + MaxQuantum);
-    requestTimer(now + MaxQuantum);
+    DbgPrintf("Requesting thread quantum timer %lu", now + kMaxQuantum);
+    requestTimer(now + kMaxQuantum);
   }
 }
 
@@ -352,7 +353,7 @@ void Thread::setPriority(Priority priority) {
 }
 
 void Thread::start() {
-  if (m_state != State::Suspended) {
+  if (m_state != State::kSuspended) {
     throw InvalidOperationException();
   }
 
@@ -363,7 +364,7 @@ void Thread::start() {
 void Thread::terminate() {
   m_terminate = true;
 
-  assert(m_state != State::Creating);
+  assert(m_state != State::kCreating);
 }
 
 void Thread::terminateSelf() {
@@ -384,7 +385,7 @@ void Thread::terminateSelf() {
   // Now that all termination tasks are complete, set the state to terminated. When the thread is
   // descheduled, the thread will not be added to a ready queue.
   //
-  m_state.store(State::Terminated, std::memory_order_release);
+  m_state.store(State::kTerminated, std::memory_order_release);
   invokeScheduler(-1);
 }
 } // namespace desktop::kernel

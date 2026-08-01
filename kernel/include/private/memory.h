@@ -39,7 +39,7 @@ private:
 
 class PageDatabaseEntry : public boost::intrusive::slist_base_hook<>, private boost::noncopyable {
 public:
-  enum class Type { Reserved, Free, InUse };
+  enum class Type { kReserved, kFree, kInUse };
 
   PageDatabaseEntry(enum Type type, Pte *mappingPte);
   Pte *mappingPte();
@@ -61,12 +61,12 @@ public:
   //
   // The numeric values are load bearing. Bit 0 of a page table entry is the
   // hardware present bit, so only a type the hardware should walk may have it
-  // set -- Physical is 1, and every software-only type must be even. The
+  // set -- kPhysical is 1, and every software-only type must be even. The
   // software types deliberately occupy encodings the hardware never inspects,
   // because it stops at the present bit. Do not add an odd-valued type that is
   // not a real hardware mapping.
   //
-  enum class Type { Invalid = 0, Physical = 1, Reserved = 2 };
+  enum class Type { kInvalid = 0, kPhysical = 1, kReserved = 2 };
 
   //
   // Produces an invalid entry, and is constexpr so that the page table arrays
@@ -83,16 +83,16 @@ public:
   // Builds a complete entry in one expression. Attributes that are not part of
   // every mapping (Global) chain off the result:
   //
-  //     Pte(Pte::Type::Physical, physical, permissions, cache).Global(true)
+  //     Pte(Pte::Type::kPhysical, physical, permissions, cache).global(true)
   //
   // The parameters are named perm and cacheType rather than permissions and
   // cache because the setters they feed carry those names, and a parameter
   // would hide the member function it is trying to call.
   constexpr explicit Pte(enum Type type, physaddr_t address = 0,
-                         MemoryPermissions perm = MemoryPermissions::Read,
-                         MemoryCache cacheType = MemoryCache::WriteBack)
+                         MemoryPermissions perm = MemoryPermissions::kRead,
+                         MemoryCache cacheType = MemoryCache::kWriteBack)
       : m_asInt(0) {
-    if (type != Type::Physical) {
+    if (type != Type::kPhysical) {
       Software = {};
       Software.m_type = static_cast<uint64_t>(type);
       return;
@@ -107,22 +107,22 @@ public:
   }
 
   //
-  // A level 3 entry that maps LargePageSize bytes directly rather than pointing
+  // A level 3 entry that maps kLargePageSize bytes directly rather than pointing
   // at a level 2 table.
   //
   // The page size bit is bit 7, which in a leaf entry is PAT. That aliasing is
   // why this is a named factory rather than another Type: the two meanings of
-  // the bit cannot coexist, so a large page cannot express WriteCombining, and
-  // Cache() has no way to tell which kind of entry it is looking at. Callers
+  // the bit cannot coexist, so a large page cannot express kWriteCombining, and
+  // cache() has no way to tell which kind of entry it is looking at. Callers
   // that need a write-combining large mapping have to build a level 2 table.
   //
   static constexpr Pte largePage(physaddr_t address, MemoryPermissions permissions,
-                                 MemoryCache cache = MemoryCache::WriteBack) {
-    assert(address % LargePageSize == 0);
-    assert(cache != MemoryCache::WriteCombining);
+                                 MemoryCache cache = MemoryCache::kWriteBack) {
+    assert(address % kLargePageSize == 0);
+    assert(cache != MemoryCache::kWriteCombining);
 
-    Pte pte(Type::Physical, 0, permissions, cache);
-    pte.Hardware.m_pfn = address / PageSize;
+    Pte pte(Type::kPhysical, 0, permissions, cache);
+    pte.Hardware.m_pfn = address / kPageSize;
     pte.Hardware.m_pat = 1;
     return pte;
   }
@@ -131,23 +131,23 @@ public:
     assert(present());
 
     switch (cache) {
-    case MemoryCache::WriteBack:
+    case MemoryCache::kWriteBack:
       break;
 
-    case MemoryCache::WriteThrough:
+    case MemoryCache::kWriteThrough:
       Hardware.m_wt = 1;
       break;
 
-    case MemoryCache::Uncacheable:
+    case MemoryCache::kUncacheable:
       Hardware.m_cd = 1;
       break;
 
-    case MemoryCache::StrongUncacheable:
+    case MemoryCache::kStrongUncacheable:
       Hardware.m_wt = 1;
       Hardware.m_cd = 1;
       break;
 
-    case MemoryCache::WriteCombining:
+    case MemoryCache::kWriteCombining:
       Hardware.m_pat = 1;
       break;
     }
@@ -161,37 +161,39 @@ public:
     return *this;
   }
 
-  constexpr bool invalid() const { return Software.m_type == static_cast<uint64_t>(Type::Invalid); }
+  constexpr bool invalid() const {
+    return Software.m_type == static_cast<uint64_t>(Type::kInvalid);
+  }
 
   constexpr Pte &permissions(MemoryPermissions permissions) {
     assert(present());
-    assert(permissions != MemoryPermissions::NoAccess);
+    assert(permissions != MemoryPermissions::kNoAccess);
 
-    Hardware.m_xd = (permissions != MemoryPermissions::ReadExecute) &&
-                    (permissions != MemoryPermissions::ReadWriteExecute);
+    Hardware.m_xd = (permissions != MemoryPermissions::kReadExecute) &&
+                    (permissions != MemoryPermissions::kReadWriteExecute);
 
-    Hardware.m_write = (permissions == MemoryPermissions::ReadWrite) ||
-                       (permissions == MemoryPermissions::ReadWriteExecute);
+    Hardware.m_write = (permissions == MemoryPermissions::kReadWrite) ||
+                       (permissions == MemoryPermissions::kReadWriteExecute);
 
     return *this;
   }
 
   constexpr physaddr_t physicalAddress() const {
     assert(present());
-    return Hardware.m_pfn * PageSize;
+    return Hardware.m_pfn * kPageSize;
   }
 
   constexpr Pte &physicalAddress(physaddr_t address) {
     assert(present());
-    assert(address % PageSize == 0);
-    Hardware.m_pfn = address / PageSize;
+    assert(address % kPageSize == 0);
+    Hardware.m_pfn = address / kPageSize;
     return *this;
   }
 
   constexpr bool present() const { return Hardware.m_present; }
 
   constexpr bool reserved() const {
-    return Software.m_type == static_cast<uint64_t>(Type::Reserved);
+    return Software.m_type == static_cast<uint64_t>(Type::kReserved);
   }
 
   void update(Pte pte);
@@ -236,12 +238,12 @@ static_assert(sizeof(Pte) == sizeof(uint64_t));
 // the encoding: a hardware type must set the present bit, a software type must
 // not, and the frame number has to survive a round trip.
 //
-static_assert(Pte(Pte::Type::Physical, 0x1000, MemoryPermissions::ReadWrite).present());
-static_assert(Pte(Pte::Type::Physical, 0x1000, MemoryPermissions::ReadWrite).physicalAddress() ==
+static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).present());
+static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).physicalAddress() ==
               0x1000);
-static_assert(Pte(Pte::Type::Reserved).reserved());
-static_assert(Pte(Pte::Type::Invalid).invalid());
-static_assert(!Pte(Pte::Type::Reserved).invalid());
+static_assert(Pte(Pte::Type::kReserved).reserved());
+static_assert(Pte(Pte::Type::kInvalid).invalid());
+static_assert(!Pte(Pte::Type::kReserved).invalid());
 
 physaddr_t allocatePage(bool zeroed);
 void freePage(physaddr_t address);
@@ -253,7 +255,7 @@ void invalidateTlb(void *address = nullptr, void *process = nullptr);
 PageDatabaseEntry *getPageEntry(physaddr_t address);
 Pte *getPte(void *address, int level);
 void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions,
-             MemoryCache cache = MemoryCache::WriteBack);
+             MemoryCache cache = MemoryCache::kWriteBack);
 
 void reservePte(void *address);
 void switchPageTables(physaddr_t address);
@@ -261,21 +263,22 @@ void unmapPage(void *address, bool freePage);
 
 template <class T> T pageAlign(T address) {
   return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(address) &
-                             ~static_cast<uintptr_t>(PageSize - 1));
+                             ~static_cast<uintptr_t>(kPageSize - 1));
 }
 
 template <class T> size_t pagesInSpan(T address, size_t size) {
-  return ((reinterpret_cast<uintptr_t>(address) & (PageSize - 1)) + size + PageSize - 1) / PageSize;
+  return ((reinterpret_cast<uintptr_t>(address) & (kPageSize - 1)) + size + kPageSize - 1) /
+         kPageSize;
 }
 
 template <class T> T pageOffset(T address) {
   return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(address) &
-                             static_cast<uintptr_t>(PageSize - 1));
+                             static_cast<uintptr_t>(kPageSize - 1));
 }
 
 extern PageList freePageList;
-constexpr uintptr_t HyperspaceBase = 0xffffff0000000000;
-constexpr int HyperspacePagesPerProc = 64;
+constexpr uintptr_t kHyperspaceBase = 0xffffff0000000000;
+constexpr int kHyperspacePagesPerProc = 64;
 extern Pte KernelPageDirectory[512];
 extern PageDatabaseEntry *pageDatabase;
 extern PageDatabaseEntry *pageDatabaseEnd;

@@ -10,13 +10,13 @@
 namespace desktop::drivers {
 
 Facs::Facs(const ACPI_TABLE_FACS *header)
-    : Object("/System/Devices/Acpi/FACS", InternalFlags::Persistent), m_header(header) {
+    : Object("/System/Devices/Acpi/FACS", InternalFlags::kPersistent), m_header(header) {
   initializationComplete();
 }
 
 size_t Facs::getAttribute(const std::string &name, void *buffer, size_t length) {
   auto attr = parseAttributeName(name);
-  if (attr.first != AttributeNamespace::Device) {
+  if (attr.first != AttributeNamespace::kDevice) {
     return Object::getAttribute(name, buffer, length);
   }
 
@@ -38,13 +38,13 @@ std::vector<std::string> Facs::getAttributeList() {
 }
 
 Rsdp::Rsdp(const ACPI_TABLE_RSDP *header)
-    : Object("/System/Devices/Acpi/RSDP", InternalFlags::Persistent), m_header(header) {
+    : Object("/System/Devices/Acpi/RSDP", InternalFlags::kPersistent), m_header(header) {
   initializationComplete();
 }
 
 size_t Rsdp::getAttribute(const std::string &name, void *buffer, size_t length) {
   auto attr = parseAttributeName(name);
-  if (attr.first != AttributeNamespace::Device) {
+  if (attr.first != AttributeNamespace::kDevice) {
     return Object::getAttribute(name, buffer, length);
   }
 
@@ -66,14 +66,14 @@ std::vector<std::string> Rsdp::getAttributeList() {
 }
 
 Table::Table(const char *name, const ACPI_TABLE_HEADER *header)
-    : Object(std::string("/System/Devices/Acpi/") + name, InternalFlags::Persistent),
+    : Object(std::string("/System/Devices/Acpi/") + name, InternalFlags::kPersistent),
       m_header(header) {
   initializationComplete();
 }
 
 size_t Table::getAttribute(const std::string &name, void *buffer, size_t length) {
   auto attr = parseAttributeName(name);
-  if (attr.first != AttributeNamespace::Device) {
+  if (attr.first != AttributeNamespace::kDevice) {
     return Object::getAttribute(name, buffer, length);
   }
 
@@ -110,7 +110,7 @@ uint64_t Table::read(void *value, uint64_t length, uint64_t start) {
 void Table::setAttribute(const std::string &name, const void *buffer, size_t length,
                          AttributeFlags flags) {
   auto attr = parseAttributeName(name);
-  if (attr.first != AttributeNamespace::Device) {
+  if (attr.first != AttributeNamespace::kDevice) {
     Object::setAttribute(name, buffer, length, flags);
   }
 

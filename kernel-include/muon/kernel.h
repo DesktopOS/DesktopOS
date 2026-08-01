@@ -38,11 +38,11 @@ typedef boost::intrusive::set_base_hook<boost::intrusive::tag<TimerMinTag>> Time
 
 class ExportType Timer : public Object, public TimerMaxHook, public TimerMinHook {
 public:
-  enum class Type { Absolute, Relative };
+  enum class Type { kAbsolute, kRelative };
 
   ~Timer();
   Export static TimerRef Create(const std::string &path = "",
-                                CreateFlags flags = CreateFlags::None);
+                                CreateFlags flags = CreateFlags::kNone);
 
   Export uint64_t getMaxExpiration() const;
   Export uint64_t getMinExpiration() const;

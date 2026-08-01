@@ -36,7 +36,7 @@ struct uint128_t {
 };
 
 template <typename T> struct enable_bitmask_operators {
-  static const bool enable = false;
+  static const bool kEnable = false;
 };
 
 template <typename T>
@@ -100,22 +100,22 @@ bool isSetAny(T lhs, T rhs) {
 typedef unsigned handle;
 
 enum class Color {
-  Black = 0,
-  Blue = 0x0100,
-  Green = 0x0200,
-  Cyan = 0x0300,
-  Red = 0x0400,
-  Magenta = 0x0500,
-  Brown = 0x0600,
-  White = 0x0700,
-  Grey = 0x0800,
-  LightBlue = 0x0900,
-  LightGreen = 0x0A00,
-  LightCyan = 0x0B00,
-  LightRed = 0x0C00,
-  LightMagenta = 0x0D00,
-  Yellow = 0x0E00,
-  BrightWhite = 0x0F00
+  kBlack = 0,
+  kBlue = 0x0100,
+  kGreen = 0x0200,
+  kCyan = 0x0300,
+  kRed = 0x0400,
+  kMagenta = 0x0500,
+  kBrown = 0x0600,
+  kWhite = 0x0700,
+  kGrey = 0x0800,
+  kLightBlue = 0x0900,
+  kLightGreen = 0x0A00,
+  kLightCyan = 0x0B00,
+  kLightRed = 0x0C00,
+  kLightMagenta = 0x0D00,
+  kYellow = 0x0E00,
+  kBrightWhite = 0x0F00
 };
 
 struct CursorPosition {
@@ -123,23 +123,29 @@ struct CursorPosition {
   uint32_t Y;
 };
 
-enum class MemoryCache { StrongUncacheable, Uncacheable, WriteCombining, WriteThrough, WriteBack };
+enum class MemoryCache {
+  kStrongUncacheable,
+  kUncacheable,
+  kWriteCombining,
+  kWriteThrough,
+  kWriteBack
+};
 
-enum class MemoryPermissions { NoAccess, Read, ReadWrite, ReadExecute, ReadWriteExecute };
+enum class MemoryPermissions { kNoAccess, kRead, kReadWrite, kReadExecute, kReadWriteExecute };
 
 enum class Status {
-  Success,
-  AlreadyExists,
-  IncorrectType,
-  InvalidFormat,
-  InvalidParameter,
-  NotADirectory,
-  NotFound,
-  NotImplemented,
-  OutOfBounds,
-  OutOfMemory,
-  Unexpected,
-  UnresolvedSymbol
+  kSuccess,
+  kAlreadyExists,
+  kIncorrectType,
+  kInvalidFormat,
+  kInvalidParameter,
+  kNotADirectory,
+  kNotFound,
+  kNotImplemented,
+  kOutOfBounds,
+  kOutOfMemory,
+  kUnexpected,
+  kUnresolvedSymbol
 };
 
 class ExportType AccessViolationException : public std::exception {

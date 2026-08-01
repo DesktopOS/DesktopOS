@@ -36,7 +36,7 @@ private:
   void validate();
 
   void *m_base;
-  static constexpr unsigned char m_class = ELFCLASS64;
+  static constexpr unsigned char kMClass = ELFCLASS64;
   const ElfW(Ehdr) * m_ehdr;
   InitFini m_fini;
   InitFini *m_finiArray;
@@ -47,7 +47,7 @@ private:
   ElfW(Addr) m_initArraySize;
   const ElfW(Rel) * m_jmprel;
   const ElfExecutable *m_library;
-  static constexpr ElfW(Half) m_machine = EM_X86_64;
+  static constexpr ElfW(Half) kMMachine = EM_X86_64;
   const char *m_name;
   uintptr_t *m_pltgot;
   ElfW(Addr) m_pltrel;

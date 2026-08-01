@@ -17,27 +17,27 @@ Timer::Timer(const std::string &path, InternalFlags flags)
 Timer::~Timer() {}
 
 TimerRef Timer::Create(const std::string &path, CreateFlags flags) {
-  if (isSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly) ||
-      isSet(flags, CreateFlags::Directory)) {
+  if (isSet(flags, CreateFlags::kCreateOnly | CreateFlags::kOpenOnly) ||
+      isSet(flags, CreateFlags::kDirectory)) {
     throw InvalidParameterException();
   }
 
-  InternalFlags internal = InternalFlags::WaitableNotify;
-  if (isSet(flags, CreateFlags::Persistent)) {
-    internal |= InternalFlags::Persistent;
+  InternalFlags internal = InternalFlags::kWaitableNotify;
+  if (isSet(flags, CreateFlags::kPersistent)) {
+    internal |= InternalFlags::kPersistent;
   }
 
   if (path.empty()) {
-    if (isSet(flags, CreateFlags::OpenOnly)) {
+    if (isSet(flags, CreateFlags::kOpenOnly)) {
       throw InvalidParameterException();
     }
 
     return (new Timer(path, internal))->makeShared<Timer>();
   }
 
-  if (isSet(flags, CreateFlags::CreateOnly)) {
+  if (isSet(flags, CreateFlags::kCreateOnly)) {
     return (new Timer(path, internal))->makeShared<Timer>();
-  } else if (isSet(flags, CreateFlags::OpenOnly)) {
+  } else if (isSet(flags, CreateFlags::kOpenOnly)) {
     return open<Timer>(path);
   } else {
     try {
@@ -84,12 +84,12 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
     m_type = type;
 
     switch (type) {
-    case Type::Absolute:
+    case Type::kAbsolute:
       m_minExpiration = minExpiration;
       m_maxExpiration = maxExpiration;
       break;
 
-    case Type::Relative:
+    case Type::kRelative:
       //
       // Expiration times are always tracked as absolute times.
       //

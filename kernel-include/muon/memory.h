@@ -13,7 +13,7 @@ namespace desktop::kernel {
 typedef uint64_t physaddr_t;
 
 Export void *mapIoSpace(physaddr_t address, size_t size, MemoryPermissions permissions,
-                        MemoryCache cache = MemoryCache::WriteBack);
+                        MemoryCache cache = MemoryCache::kWriteBack);
 
 Export void unmapIoSpace(void *address, size_t size);
 } // namespace desktop::kernel

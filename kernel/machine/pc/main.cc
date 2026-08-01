@@ -34,13 +34,13 @@ struct MultibootHeader {
 static const multiboot_tag *Multiboot;
 static size_t MultibootSize;
 
-static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEADER_ALIGN) Used = {
+static const MultibootHeader kMultibootHeader Section(".multiboot", MULTIBOOT_HEADER_ALIGN) Used = {
     .Magic = MULTIBOOT2_HEADER_MAGIC,
     .Architecture = MULTIBOOT_ARCHITECTURE_I386,
-    .Size = sizeof(multibootHeader),
+    .Size = sizeof(kMultibootHeader),
     .Checksum = -static_cast<multiboot_uint32_t>(MULTIBOOT2_HEADER_MAGIC +
                                                  MULTIBOOT_ARCHITECTURE_I386 +
-                                                 sizeof(multibootHeader)),
+                                                 sizeof(kMultibootHeader)),
 
     .Information.Type = MULTIBOOT_HEADER_TAG_INFORMATION_REQUEST,
     .Information.Size = sizeof(MultibootHeader::Information),
@@ -50,7 +50,7 @@ static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEA
     .End.Type = MULTIBOOT_HEADER_TAG_END,
     .End.Size = sizeof(MultibootHeader::End)};
 
-static_assert(countof(multibootHeader.Information.TagTypes) % 2 == 0,
+static_assert(countof(kMultibootHeader.Information.TagTypes) % 2 == 0,
               "Even number of tag types required (null is acceptable)");
 
 static void parseMultibootMmap(const multiboot_tag_mmap *mmap);
@@ -76,7 +76,7 @@ static void markKernelPages() {
   for (int i = 0; i < KernelExecutable.ehdr()->e_phnum; ++i) {
     auto phdr = KernelExecutable.phdr(i);
     if (phdr->p_type == PT_LOAD) {
-      if (phdr->p_paddr % PageSize) {
+      if (phdr->p_paddr % kPageSize) {
         panic("The Desktop kernel is corrupt");
       }
 
@@ -174,7 +174,7 @@ int initializationThread(void *context) {
   // valid.
   //
   Multiboot = reinterpret_cast<multiboot_tag *>(
-      mapIoSpace(virtualAddressToPhysical(Multiboot), MultibootSize, MemoryPermissions::Read));
+      mapIoSpace(virtualAddressToPhysical(Multiboot), MultibootSize, MemoryPermissions::kRead));
 
   //
   // The first tag-sized structure is a header.
@@ -186,8 +186,8 @@ int initializationThread(void *context) {
     }
 
     auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
-    void *address =
-        mapIoSpace(module->mod_start, module->mod_end - module->mod_start, MemoryPermissions::Read);
+    void *address = mapIoSpace(module->mod_start, module->mod_end - module->mod_start,
+                               MemoryPermissions::kRead);
 
     if (!strcmp(module->cmdline, "DriverDatabase")) {
       initializeDriverDatabase(reinterpret_cast<char *>(address));
@@ -199,7 +199,7 @@ int initializationThread(void *context) {
     // Unmap the image mapping created by the boot loader and free the backing pages.
     //
     unmapIoSpace(address, module->mod_end - module->mod_start);
-    markPageRangeFree(module->mod_start, alignUp(module->mod_end - module->mod_start, PageSize));
+    markPageRangeFree(module->mod_start, alignUp(module->mod_end - module->mod_start, kPageSize));
   }
 
   //
@@ -220,22 +220,22 @@ int initializationThread(void *context) {
   //
   initializeProcessors();
 
-  auto color = Color::BrightWhite;
+  auto color = Color::kBrightWhite;
   Console->setAttribute("Device.ForegroundColor", &color, sizeof(color));
   DbgPrintf("Desktop has booted");
 
   for (int i = 0; i < 6; ++i) {
     switch (i % 3) {
     case 0:
-      color = Color::Green;
+      color = Color::kGreen;
       break;
 
     case 1:
-      color = Color::Red;
+      color = Color::kRed;
       break;
 
     case 2:
-      color = Color::Blue;
+      color = Color::kBlue;
       break;
     }
 

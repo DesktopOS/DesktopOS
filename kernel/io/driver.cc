@@ -11,12 +11,12 @@ namespace desktop::kernel {
 
 ElfExecutable KernelExecutable("Kernel", &__executable_start);
 ModuleList Modules;
-Spinlock ModulesLock(Irql::High);
+Spinlock ModulesLock(Irql::kHigh);
 
 Driver::Driver(const std::string &path, void *address)
     : Object("/System/Drivers/" + path.substr(path.find_last_of('/') + 1)), m_addDevice(nullptr),
       m_elf(new ElfExecutable(getName().c_str(), address, &KernelExecutable)),
-      m_state(State::Uninitialized), m_unload(nullptr) {
+      m_state(State::kUninitialized), m_unload(nullptr) {
   //
   // Determine the span of memory needed to load the driver.
   //
@@ -51,7 +51,7 @@ Driver::Driver(const std::string &path, void *address)
   //
   reference();
 
-  m_state = State::Reserved;
+  m_state = State::kReserved;
   DbgPrintf("Driver '%s' loaded at %p", getName().c_str(), base);
 
   try {
@@ -59,7 +59,7 @@ Driver::Driver(const std::string &path, void *address)
     // Commit pages and copy driver content into them.
     //
     for (auto phdr = m_phdrs.cbegin(); phdr != m_phdrs.cend(); ++phdr) {
-      commitPages(addPtr(base, phdr->p_vaddr), phdr->p_memsz, MemoryPermissions::ReadWrite);
+      commitPages(addPtr(base, phdr->p_vaddr), phdr->p_memsz, MemoryPermissions::kReadWrite);
 
       //
       // Copy the driver contents into the new pages.
@@ -84,9 +84,9 @@ Driver::Driver(const std::string &path, void *address)
         //
         continue;
       } else if ((phdr->p_flags & (PF_W | PF_X)) == PF_X) {
-        permissions = MemoryPermissions::ReadExecute;
+        permissions = MemoryPermissions::kReadExecute;
       } else if ((phdr->p_flags & (PF_R | PF_W | PF_X)) == PF_R) {
-        permissions = MemoryPermissions::Read;
+        permissions = MemoryPermissions::kRead;
       } else {
         throw InvalidFormatException();
       }
@@ -132,7 +132,7 @@ Driver::Driver(const std::string &path, void *address)
     // Call the initialization routine specified in the dynamic segment.
     //
     m_elf->initializeModule();
-    m_state = State::InitCalled;
+    m_state = State::kInitCalled;
 
     //
     // Call the driver initialization function.
@@ -143,12 +143,12 @@ Driver::Driver(const std::string &path, void *address)
     throw;
   }
 
-  m_state = State::Initialized;
+  m_state = State::kInitialized;
   initializationComplete();
 }
 
 void Driver::addDevice(ObjectRef device) {
-  if (m_state < State::Initialized) {
+  if (m_state < State::kInitialized) {
     throw NotReadyException();
   }
 
@@ -164,17 +164,17 @@ DriverRef Driver::load(const std::string &path, void *address) {
 }
 
 void Driver::unload() {
-  if (m_state >= State::Initialized) {
+  if (m_state >= State::kInitialized) {
     if (m_unload) {
       m_unload();
     }
   }
 
-  if (m_state >= State::InitCalled) {
+  if (m_state >= State::kInitCalled) {
     m_elf->uninitializeModule();
   }
 
-  if (m_state >= State::Reserved) {
+  if (m_state >= State::kReserved) {
     if (m_elf->is_linked()) {
       Lock::Region lock(ModulesLock);
       Modules.erase(ModuleList::s_iterator_to(*m_elf.get()));

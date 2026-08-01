@@ -13,12 +13,12 @@
 
 namespace desktop::kernel {
 enum class Irql : uint64_t {
-  Normal = 0,
-  Dispatch = 2,
-  Sync = 0xc,
-  Timer = 0xd,
-  Ipi = 0xe,
-  High = 0xf
+  kNormal = 0,
+  kDispatch = 2,
+  kSync = 0xc,
+  kTimer = 0xd,
+  kIpi = 0xe,
+  kHigh = 0xf
 };
 
 struct NvContext {

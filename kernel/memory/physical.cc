@@ -58,14 +58,14 @@ void freePage(physaddr_t address) {
     throw AccessViolationException();
   }
 
-  entry->type(PageDatabaseEntry::Type::Free);
+  entry->type(PageDatabaseEntry::Type::kFree);
 
   Lock::Region lock(pageListLock);
   freePageList.push_front(*entry);
 }
 
 PageDatabaseEntry *getPageEntry(physaddr_t address) {
-  auto entry = &pageDatabase[address / PageSize];
+  auto entry = &pageDatabase[address / kPageSize];
   if (entry < pageDatabaseEnd) {
     return entry;
   } else {
@@ -74,7 +74,7 @@ PageDatabaseEntry *getPageEntry(physaddr_t address) {
 }
 
 void zeroPage(physaddr_t physical) {
-  HyperspaceMapping mapping(physical, MemoryPermissions::ReadWrite);
-  memset(mapping.address(), 0, PageSize);
+  HyperspaceMapping mapping(physical, MemoryPermissions::kReadWrite);
+  memset(mapping.address(), 0, kPageSize);
 }
 } // namespace desktop::kernel

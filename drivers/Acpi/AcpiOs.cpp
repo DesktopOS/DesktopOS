@@ -18,7 +18,7 @@ void *AcpiOsAllocate(ACPI_SIZE Size) { return malloc(Size); }
 ACPI_STATUS
 AcpiOsCreateLock(ACPI_SPINLOCK *OutHandle) {
   try {
-    *OutHandle = new Spinlock(Irql::High);
+    *OutHandle = new Spinlock(Irql::kHigh);
   } catch (OutOfMemoryException) {
     return AE_NO_MEMORY;
   }
@@ -92,7 +92,7 @@ AcpiOsInstallInterruptHandler(UINT32 InterruptNumber, ACPI_OSD_HANDLER ServiceRo
 
 void *AcpiOsMapMemory(ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length) {
   try {
-    return mapIoSpace(Where, Length, MemoryPermissions::ReadWrite);
+    return mapIoSpace(Where, Length, MemoryPermissions::kReadWrite);
   } catch (OutOfMemoryException) {
     return nullptr;
   }
@@ -123,7 +123,7 @@ AcpiOsReadMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 *Value, UINT32 Width) {
   *Value = 0;
 
   try {
-    auto memory = mapIoSpace(Address, Width / 8, MemoryPermissions::Read);
+    auto memory = mapIoSpace(Address, Width / 8, MemoryPermissions::kRead);
 
     switch (Width) {
     case 64:
@@ -302,7 +302,7 @@ AcpiOsWaitSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units, UINT16 Timeout) {
 ACPI_STATUS
 AcpiOsWriteMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 Value, UINT32 Width) {
   try {
-    auto memory = mapIoSpace(Address, Width / 8, MemoryPermissions::ReadWrite);
+    auto memory = mapIoSpace(Address, Width / 8, MemoryPermissions::kReadWrite);
 
     switch (Width) {
     case 64:

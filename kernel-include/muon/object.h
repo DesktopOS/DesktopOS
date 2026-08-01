@@ -29,14 +29,20 @@ typedef std::shared_ptr<WaitBlock> WaitBlockRef;
 
 class ExportType Object : private boost::noncopyable {
 public:
-  enum class AttributeFlags { None = 0, CreateOnly = 1, ReplaceOnly = 2 };
+  enum class AttributeFlags { kNone = 0, kCreateOnly = 1, kReplaceOnly = 2 };
 
-  enum class CreateFlags { None = 0, CreateOnly = 1, OpenOnly = 2, Persistent = 4, Directory = 8 };
+  enum class CreateFlags {
+    kNone = 0,
+    kCreateOnly = 1,
+    kOpenOnly = 2,
+    kPersistent = 4,
+    kDirectory = 8
+  };
 
   Export virtual ~Object();
   Export void close();
   Export static ObjectRef create(const std::string &name = "",
-                                 CreateFlags flags = CreateFlags::None);
+                                 CreateFlags flags = CreateFlags::kNone);
 
   Export void Delete();
   Export virtual size_t getAttribute(const std::string &name, void *buffer, size_t length);
@@ -60,7 +66,7 @@ public:
   Export virtual uint64_t read(void *buffer, uint64_t length, uint64_t start = 0);
   Export void reference();
   Export virtual void setAttribute(const std::string &name, const void *buffer = nullptr,
-                                   size_t length = 0, AttributeFlags flags = AttributeFlags::None);
+                                   size_t length = 0, AttributeFlags flags = AttributeFlags::kNone);
 
   Export bool wait(int64_t timeout = -1);
   Export static int waitMultiple(int number, ObjectRef objects[], int64_t timeout = -1);
@@ -69,18 +75,18 @@ public:
   friend class Thread;
 
 protected:
-  enum class AttributeNamespace { Device, System, User };
+  enum class AttributeNamespace { kDevice, kSystem, kUser };
 
   enum InternalFlags {
-    None = 0,
-    DeletionInProgress = 1,
-    Directory = 2,
-    Persistent = 4,
-    WaitableNotify = 8,
-    WaitableSync = 0x10,
+    kNone = 0,
+    kDeletionInProgress = 1,
+    kDirectory = 2,
+    kPersistent = 4,
+    kWaitableNotify = 8,
+    kWaitableSync = 0x10,
   };
 
-  Export explicit Object(const std::string &path = "", InternalFlags flags = InternalFlags::None,
+  Export explicit Object(const std::string &path = "", InternalFlags flags = InternalFlags::kNone,
                          int signal = 0);
 
   Export std::vector<std::string> &getAttributeList(std::vector<std::string> &list);

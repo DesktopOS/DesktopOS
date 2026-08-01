@@ -19,7 +19,7 @@ Pte *PageDatabaseEntry::mappingPte() {
   return reinterpret_cast<Pte *>(reinterpret_cast<uintptr_t>(mappingPte_) & ~3UL);
 }
 
-physaddr_t PageDatabaseEntry::physicalAddress() { return (this - pageDatabase) * PageSize; }
+physaddr_t PageDatabaseEntry::physicalAddress() { return (this - pageDatabase) * kPageSize; }
 
 enum PageDatabaseEntry::Type PageDatabaseEntry::type() { return type_; }
 

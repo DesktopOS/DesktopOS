@@ -11,14 +11,14 @@
 #include <muon/types.h>
 
 namespace desktop::kernel {
-constexpr unsigned PageSize = 0x1000;
+constexpr unsigned kPageSize = 0x1000;
 
 //
 // A level 3 entry with the page size bit set maps this much memory directly
 // instead of pointing at a level 2 table. Only boot uses these, to cover
 // physical memory before there is an allocator to build real tables with.
 //
-constexpr uint64_t LargePageSize = 0x40000000;
+constexpr uint64_t kLargePageSize = 0x40000000;
 
 void *allocatePool(size_t size, MemoryPermissions permissions);
 void commitPages(void *start, size_t size, MemoryPermissions permissions);

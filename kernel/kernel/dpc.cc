@@ -10,7 +10,7 @@
 namespace desktop::kernel {
 
 Dpc::Dpc(DpcFunction function, void *context)
-    : m_context(context), m_function(function), m_lock(Irql::High) {}
+    : m_context(context), m_function(function), m_lock(Irql::kHigh) {}
 
 void Dpc::handler(TrapFrame *frame) {
   auto &DpcLock = currentPcb()->DpcLock;
@@ -41,7 +41,7 @@ bool Dpc::queue(int number) {
   }
 
   pcb(number)->DpcQueue.push_front(*this);
-  sendIpi(DpcVector, pcb(number)->ApicId);
+  sendIpi(kDpcVector, pcb(number)->ApicId);
   return true;
 }
 } // namespace desktop::kernel

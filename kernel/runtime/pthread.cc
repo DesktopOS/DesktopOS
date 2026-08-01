@@ -235,17 +235,17 @@ int pthread_rwlock_unlock(pthread_rwlock_t *lock) {
 //
 
 int pthread_once(pthread_once_t *control, void (*routine)(void)) {
-  enum { NotRun = 0, Running = 1, Complete = 2 };
+  enum { kNotRun = 0, kRunning = 1, kComplete = 2 };
 
-  int expected = NotRun;
-  if (__atomic_compare_exchange_n(control, &expected, Running, false, __ATOMIC_ACQUIRE,
+  int expected = kNotRun;
+  if (__atomic_compare_exchange_n(control, &expected, kRunning, false, __ATOMIC_ACQUIRE,
                                   __ATOMIC_RELAXED)) {
     routine();
-    __atomic_store_n(control, Complete, __ATOMIC_RELEASE);
+    __atomic_store_n(control, kComplete, __ATOMIC_RELEASE);
     return 0;
   }
 
-  while (__atomic_load_n(control, __ATOMIC_ACQUIRE) != Complete) {
+  while (__atomic_load_n(control, __ATOMIC_ACQUIRE) != kComplete) {
     yield();
   }
 
@@ -284,17 +284,17 @@ int pthread_detach(pthread_t) { return ENOSYS; }
 
 namespace {
 
-constexpr unsigned MaxKeys = 64;
+constexpr unsigned kMaxKeys = 64;
 
-void *KeyValues[MaxKeys];
-void (*KeyDestructors[MaxKeys])(void *);
+void *KeyValues[kMaxKeys];
+void (*KeyDestructors[kMaxKeys])(void *);
 unsigned NextKey;
 
 } // namespace
 
 int pthread_key_create(pthread_key_t *key, void (*destructor)(void *)) {
   unsigned index = __atomic_fetch_add(&NextKey, 1U, __ATOMIC_RELAXED);
-  if (index >= MaxKeys) {
+  if (index >= kMaxKeys) {
     return EAGAIN;
   }
 
@@ -305,7 +305,7 @@ int pthread_key_create(pthread_key_t *key, void (*destructor)(void *)) {
 }
 
 int pthread_key_delete(pthread_key_t key) {
-  if (key >= MaxKeys) {
+  if (key >= kMaxKeys) {
     return EINVAL;
   }
 
@@ -314,10 +314,10 @@ int pthread_key_delete(pthread_key_t key) {
   return 0;
 }
 
-void *pthread_getspecific(pthread_key_t key) { return (key < MaxKeys) ? KeyValues[key] : nullptr; }
+void *pthread_getspecific(pthread_key_t key) { return (key < kMaxKeys) ? KeyValues[key] : nullptr; }
 
 int pthread_setspecific(pthread_key_t key, const void *value) {
-  if (key >= MaxKeys) {
+  if (key >= kMaxKeys) {
     return EINVAL;
   }
 

@@ -9,7 +9,7 @@
 
 namespace desktop::kernel {
 
-uintptr_t PanicStackBsp[0x600] Aligned(PageSize);
+uintptr_t PanicStackBsp[0x600] Aligned(kPageSize);
 
 uint32_t GdtBsp[12] Aligned(16) = {
     0,          0,

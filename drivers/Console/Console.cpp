@@ -41,16 +41,17 @@ private:
 };
 
 Console::Console()
-    : Object("/System/Devices/Console", InternalFlags::Persistent),
-      m_backgroundColor(static_cast<uint16_t>(Color::Black) << 4), m_foregroundColor(Color::White),
+    : Object("/System/Devices/Console", InternalFlags::kPersistent),
+      m_backgroundColor(static_cast<uint16_t>(Color::kBlack) << 4),
+      m_foregroundColor(Color::kWhite),
       m_frameBuffer(reinterpret_cast<uint16_t *>(0xffffffff800b8000)), m_x(0), m_y(0) {
   clearScreen();
   initializationComplete();
 }
 
 void Console::clearScreen() {
-  setBackgroundColor(Color::Black);
-  setForegroundColor(Color::White);
+  setBackgroundColor(Color::kBlack);
+  setForegroundColor(Color::kWhite);
 
   auto filler = static_cast<uint16_t>(' ') | m_backgroundColor;
   for (int i = 0; i < 2000; ++i) {
@@ -62,7 +63,7 @@ void Console::clearScreen() {
 
 size_t Console::getAttribute(const std::string &name, void *buffer, size_t length) {
   auto attr = parseAttributeName(name);
-  if (attr.first != AttributeNamespace::Device) {
+  if (attr.first != AttributeNamespace::kDevice) {
     return Object::getAttribute(name, buffer, length);
   }
 
@@ -119,12 +120,12 @@ uint64_t Console::read(void *value, uint64_t length, uint64_t start) {
 void Console::setAttribute(const std::string &name, const void *buffer, size_t length,
                            AttributeFlags flags) {
   auto attr = parseAttributeName(name);
-  if (attr.first != AttributeNamespace::Device) {
+  if (attr.first != AttributeNamespace::kDevice) {
     Object::setAttribute(name, buffer, length, flags);
   }
 
   if (attr.second == "BackgroundColor") {
-    if (isSet(flags, AttributeFlags::CreateOnly)) {
+    if (isSet(flags, AttributeFlags::kCreateOnly)) {
       throw InvalidParameterException();
     }
 
@@ -134,13 +135,13 @@ void Console::setAttribute(const std::string &name, const void *buffer, size_t l
 
     setBackgroundColor(*reinterpret_cast<const Color *>(buffer));
   } else if (attr.second == "ClearScreen") {
-    if (isSet(flags, AttributeFlags::ReplaceOnly)) {
+    if (isSet(flags, AttributeFlags::kReplaceOnly)) {
       throw InvalidParameterException();
     }
 
     clearScreen();
   } else if (attr.second == "CursorPosition") {
-    if (isSet(flags, AttributeFlags::CreateOnly)) {
+    if (isSet(flags, AttributeFlags::kCreateOnly)) {
       throw InvalidParameterException();
     }
 
@@ -151,7 +152,7 @@ void Console::setAttribute(const std::string &name, const void *buffer, size_t l
     auto position = reinterpret_cast<const CursorPosition *>(buffer);
     setCursorPosition(position->X, position->Y);
   } else if (attr.second == "ForegroundColor") {
-    if (isSet(flags, AttributeFlags::CreateOnly)) {
+    if (isSet(flags, AttributeFlags::kCreateOnly)) {
       throw AlreadyExistsException();
     }
 

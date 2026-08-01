@@ -50,7 +50,7 @@ static void writeRegister(uint8_t bus, uint8_t device, uint8_t function, uint8_t
 
 Pci::Pci(const std::string &path, uint8_t bus, uint8_t device, uint8_t function, uint16_t vendorId,
          uint16_t deviceId)
-    : Object(path, InternalFlags::Directory | InternalFlags::Persistent), m_bus(bus),
+    : Object(path, InternalFlags::kDirectory | InternalFlags::kPersistent), m_bus(bus),
       m_device(device), m_deviceId(deviceId), m_function(function), m_vendorId(vendorId) {
   auto data = readRegister(bus, device, function, 8);
   m_revisionId = data;
@@ -68,7 +68,7 @@ Pci::Pci(const std::string &path, uint8_t bus, uint8_t device, uint8_t function,
 
 size_t Pci::getAttribute(const std::string &name, void *buffer, size_t length) {
   auto attr = parseAttributeName(name);
-  if (attr.first != AttributeNamespace::Device) {
+  if (attr.first != AttributeNamespace::kDevice) {
     return Object::getAttribute(name, buffer, length);
   }
 
@@ -108,6 +108,6 @@ extern "C" Export void addDevice(ObjectRef parent) {
 }
 
 extern "C" Export void initializeDriver(DriverRef driver) {
-  Object::create("/System/Devices/Acpi", Object::CreateFlags::Directory);
+  Object::create("/System/Devices/Acpi", Object::CreateFlags::kDirectory);
 }
 } // namespace desktop::drivers

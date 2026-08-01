@@ -16,7 +16,7 @@ static_assert(countof(IsrList) == countof(IsrListLock));
 IdtEntry::IdtEntry(enum Type type, InterruptHandler handler, int dpl, int ist) {
   memset(this, 0, sizeof(*this));
 
-  if (type == IdtEntry::Type::Interrupt) {
+  if (type == IdtEntry::Type::kInterrupt) {
     this->type = 0xe;
   } else {
     this->type = 0xf;
@@ -46,9 +46,9 @@ void installInterruptHandler(int irq, IsrFunction isr, void *context) {
 }
 
 void isrDispatch(TrapFrame *frame, int vector) {
-  auto irq = vector - Irq0Vector;
+  auto irq = vector - kIrq0Vector;
 
-  Lock::Region lock(IsrListLock[irq], Lock::Access::Shared);
+  Lock::Region lock(IsrListLock[irq], Lock::Access::kShared);
   for (auto itr = IsrList[irq].cbegin(); itr != IsrList[irq].cend(); ++itr) {
     if (itr->Isr(itr->Context)) {
       DbgPrintf("IRQ %d handled", irq);

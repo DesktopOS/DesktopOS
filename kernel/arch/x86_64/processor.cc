@@ -30,7 +30,7 @@ int idleThread(void *context) {
   }
 }
 
-void invokeScheduler(int number) { sendIpi(SchedulerVector, pcb(number)->ApicId); }
+void invokeScheduler(int number) { sendIpi(kSchedulerVector, pcb(number)->ApicId); }
 
 ProcessorControlBlock *pcb(int number) {
   if (number == -1) {
@@ -45,12 +45,12 @@ void ipiCall(IpiFunction function, void *context) {
   // When only one processor is active, call the IPI routine directly.
   //
   if (NumProcessors <= 1) {
-    InterruptProtection::Region ipr(Irql::Ipi);
+    InterruptProtection::Region ipr(Irql::kIpi);
     (*function)(context);
     return;
   }
 
-  InterruptProtection::Region ipr(Irql::Sync);
+  InterruptProtection::Region ipr(Irql::kSync);
 
   currentPcb()->IpiContext = context;
   currentPcb()->IpiFunction = function;
@@ -65,7 +65,7 @@ void ipiCall(IpiFunction function, void *context) {
     pcb(i)->IpiRequesters.fetch_or(1L << i, std::memory_order_relaxed);
   }
 
-  sendIpiToAll(IpiVector);
+  sendIpiToAll(kIpiVector);
 
   //
   // Wait until all processors have finished processing the IPI.
@@ -121,6 +121,6 @@ void writeMsr(uint32_t reg, uint64_t value) {
 }
 
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
-    : Self(this), CurrentProcess(nullptr), CurrentThread(nullptr), DpcLock(Irql::High),
+    : Self(this), CurrentProcess(nullptr), CurrentThread(nullptr), DpcLock(Irql::kHigh),
       HyperspaceFlushed(UINT64_MAX), HyperspaceFree(UINT64_MAX), IpiRequesters(0), Number(number) {}
 } // namespace desktop::kernel

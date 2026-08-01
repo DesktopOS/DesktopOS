@@ -18,8 +18,8 @@ ElfExecutable::ElfExecutable(const char *name, const void *image, ElfExecutable 
       m_symEnt(0), m_symtab(nullptr) {
   if ((ehdr()->e_ident[EI_MAG0] != ELFMAG0) || (ehdr()->e_ident[EI_MAG1] != ELFMAG1) ||
       (ehdr()->e_ident[EI_MAG2] != ELFMAG2) || (ehdr()->e_ident[EI_MAG3] != ELFMAG3) ||
-      (ehdr()->e_ident[EI_CLASS] != m_class) || (ehdr()->e_ident[EI_DATA] != ELFDATA2LSB) ||
-      (ehdr()->e_ident[EI_VERSION] != EV_CURRENT) || (ehdr()->e_machine != m_machine) ||
+      (ehdr()->e_ident[EI_CLASS] != kMClass) || (ehdr()->e_ident[EI_DATA] != ELFDATA2LSB) ||
+      (ehdr()->e_ident[EI_VERSION] != EV_CURRENT) || (ehdr()->e_machine != kMMachine) ||
       (ehdr()->e_version != EV_CURRENT) || !ehdr()->e_phoff || !ehdr()->e_phentsize ||
       !ehdr()->e_phnum || !ehdr()->e_shnum) {
     throw InvalidFormatException();
