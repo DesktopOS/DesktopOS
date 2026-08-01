@@ -9,8 +9,38 @@
 
 namespace Desktop::Kernel::Boot {
 
-Pte Identity3[512] Aligned(PageSize);
-Pte Initial4[512] Aligned(PageSize);
+//
+// The level 3 table boot runs on, built at compile time because both of its
+// entries are literals. Entry 0 identity maps the first LargePageSize bytes so
+// the 32-bit code keeps executing after paging comes on; entry 510 maps the
+// same physical memory again at kernel_mapping_addr, which is what start64
+// jumps through. Everything is global, because these mappings outlive every
+// address space switch.
+//
+// Read-execute for the identity mapping and read-write-execute for the kernel
+// one matches what boot.asm set when it built this table by hand: P|PS|G and
+// P|PS|RW|G respectively. Neither sets NX, because the kernel image is in here.
+//
+// std::array rather than a plain array only because C++ has no array
+// designated initializers and this table is sparse. The mangled symbol name is
+// unchanged either way -- variable manglings do not encode the type -- so
+// boot.asm still resolves it, and nothing in C++ indexes this table.
+constinit std::array<Pte, 512> Identity3 Aligned(PageSize) = [] {
+  std::array<Pte, 512> table{};
+  table[0] = Pte::LargePage(0, MemoryPermissions::ReadExecute).Global(true);
+  table[510] = Pte::LargePage(0, MemoryPermissions::ReadWriteExecute).Global(true);
+  return table;
+}();
+
+//
+// The remaining boot tables cannot be built this way. Every one of their
+// entries holds the physical address of another table, which is a linker
+// resolved symbol, and reinterpret_cast is not allowed in a constant
+// expression -- so boot.asm still fills these three in. They are constinit so
+// that they are guaranteed to reach .bss by static initialization: a dynamic
+// initializer would run after boot.asm had already filled them.
+//
+constinit Pte Initial4[512] Aligned(PageSize) = {};
 void *StartApCode = reinterpret_cast<void *>(0x8000);
 ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 

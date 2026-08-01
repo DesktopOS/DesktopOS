@@ -9,10 +9,15 @@
 
 namespace Desktop::Kernel {
 
-Pte Hyperspace1[512] Aligned(PageSize);
-Pte Hyperspace2[512] Aligned(PageSize);
-Pte Hyperspace3[512] Aligned(PageSize);
-Pte KernelPageDirectory[512] Aligned(PageSize);
+//
+// constinit for the same reason as the boot tables in memory/init.cpp: these
+// are filled by boot.asm before any C++ runs, so they must reach .bss by static
+// initialization. A dynamic initializer would run afterwards and wipe them.
+//
+constinit Pte Hyperspace1[512] Aligned(PageSize) = {};
+constinit Pte Hyperspace2[512] Aligned(PageSize) = {};
+constinit Pte Hyperspace3[512] Aligned(PageSize) = {};
+constinit Pte KernelPageDirectory[512] Aligned(PageSize) = {};
 static constexpr int TlbFlushThreshold = 33;
 
 static void InvalidateTlbAddressIpiWorker(void *address) {

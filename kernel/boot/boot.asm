@@ -25,7 +25,6 @@
 ;; PTE flags
 %define P 0x1
 %define RW 0x2
-%define PS 0x80
 %define G 0x100
 
 [extern __bss_start]
@@ -88,10 +87,9 @@ start32:
     or edx, G | RW | P                                  ; add attributes
     mov dword [esi], edx                                ; set PDPTE to point to PD
 
-    ;; Initialize identity mapping PDPT
+    ;; Identity mapping PDPT. Its two entries are compile-time constants and are
+    ;; built in memory/init.cpp, so only its address is needed here.
     mov edx, (_ZN7Desktop6Kernel4Boot9Identity3E - OFFSET) ; load physical address of PDPT
-    mov dword [edx], G | PS | P                         ; 1 GB page starting at PFN 0
-    mov dword [edx+0xff0], G | PS | RW | P              ; 1 GB page starting at PFN 0
 
     ;; Initialize initial PML4
     mov eax, (_ZN7Desktop6Kernel4Boot8Initial4E - OFFSET)  ; load physical address of PML4

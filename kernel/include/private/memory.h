@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bitset>
 #include <boost/core/noncopyable.hpp>
@@ -68,11 +69,15 @@ public:
   enum class Type { Invalid = 0, Physical = 1, Reserved = 2 };
 
   //
-  // Important: the default constructor must not perform any initialization, as
-  // it will be called early in boot to initialize the Pte arrays that represent
-  // the top level page tables that are already in use.
+  // Produces an invalid entry, and is constexpr so that the page table arrays
+  // boot fills from assembly can be declared constinit. That matters: those
+  // arrays are written before any C++ runs, so a dynamic initializer would run
+  // afterwards from .init_array and wipe live page tables. This constructor
+  // used to be deliberately empty to avoid exactly that, which worked only for
+  // as long as nobody gave the class a real one. constinit turns that standing
+  // hazard into a compile error instead of a comment.
   //
-  Pte() {}
+  constexpr Pte() : m_asInt(0) {}
 
   //
   // Builds a complete entry in one expression. Attributes that are not part of
@@ -96,6 +101,27 @@ public:
     PhysicalAddress(address);
     Permissions(permissions);
     Cache(cache);
+  }
+
+  //
+  // A level 3 entry that maps LargePageSize bytes directly rather than pointing
+  // at a level 2 table.
+  //
+  // The page size bit is bit 7, which in a leaf entry is PAT. That aliasing is
+  // why this is a named factory rather than another Type: the two meanings of
+  // the bit cannot coexist, so a large page cannot express WriteCombining, and
+  // Cache() has no way to tell which kind of entry it is looking at. Callers
+  // that need a write-combining large mapping have to build a level 2 table.
+  //
+  static constexpr Pte LargePage(physaddr_t address, MemoryPermissions permissions,
+                                 MemoryCache cache = MemoryCache::WriteBack) {
+    assert(address % LargePageSize == 0);
+    assert(cache != MemoryCache::WriteCombining);
+
+    Pte pte(Type::Physical, 0, permissions, cache);
+    pte.Hardware.m_pfn = address / PageSize;
+    pte.Hardware.m_pat = 1;
+    return pte;
   }
 
   constexpr Pte &Cache(MemoryCache cache) {
