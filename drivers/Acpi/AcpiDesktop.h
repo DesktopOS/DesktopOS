@@ -22,8 +22,8 @@ extern "C" {
 #pragma clang diagnostic pop
 }
 
-using namespace Desktop;
-using namespace Desktop::Kernel;
+using namespace desktop;
+using namespace desktop::kernel;
 
 #define THROW_ON_FAILURE(x)                                                                        \
   if (x != AE_OK) {                                                                                \
@@ -31,7 +31,7 @@ using namespace Desktop::Kernel;
     throw InvalidOperationException();                                                             \
   }
 
-namespace Desktop::Drivers {
+namespace desktop::drivers {
 class Device : public Object {
 public:
   Device(const char *name, const ACPI_DEVICE_INFO *info);
@@ -79,4 +79,4 @@ private:
 };
 
 void FinalInitialization();
-} // namespace Desktop::Drivers
+} // namespace desktop::drivers

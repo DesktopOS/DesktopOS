@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/process.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 std::atomic<unsigned> NextId(0);
 static Process *SystemProcess;
@@ -54,4 +54,4 @@ void Process::SetPriority(Priority priority) {
   /// \todo Reschedule threads.
   throw NotImplementedException();
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

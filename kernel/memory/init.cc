@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/memory.h>
 
-namespace Desktop::Kernel::Boot {
+namespace desktop::kernel::boot {
 
 //
 // The level 3 table boot runs on, built at compile time because both of its
@@ -267,4 +267,4 @@ void *PhysicalAddressToVirtual(physaddr_t address) {
   assert(address < 0x40000000UL);
   return AddPtr(&__kernel_mapping_start, address);
 }
-} // namespace Desktop::Kernel::Boot
+} // namespace desktop::kernel::boot

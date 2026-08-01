@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/io.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 ObjectRef Console;
 
@@ -51,7 +51,7 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t
   return value;
 }
 
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel
 
 /*
  * The stdio backend llvm-libc's baremetal build expects, and the replacement for
@@ -94,11 +94,11 @@ ssize_t __llvm_libc_stdio_write(void *, const char *buffer, size_t size) {
   // point; dropping the output is no worse and cannot take the kernel down.
   // Early boot has DbgPrintf, which does not depend on any of this.
   //
-  if (!Desktop::Kernel::Console) {
+  if (!desktop::kernel::Console) {
     return 0;
   }
 
-  return static_cast<ssize_t>(Desktop::Kernel::Console->Write(buffer, size));
+  return static_cast<ssize_t>(desktop::kernel::Console->Write(buffer, size));
 }
 
 } // extern "C"

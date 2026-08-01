@@ -12,7 +12,7 @@
 #include <muon/types.h>
 #include <string>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 class Semaphore;
 typedef boost::intrusive_ptr<Semaphore> SemaphoreRef;
 
@@ -28,4 +28,4 @@ private:
 
   int m_maxCount;
 };
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

@@ -10,7 +10,7 @@
 #include <muon/memory.h>
 #include <muon/types.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 constexpr unsigned PageSize = 0x1000;
 
 //
@@ -26,4 +26,4 @@ void DecommitPages(void *address, size_t size);
 void FreeReservation(void *address, size_t size);
 void ProtectPages(void *start, size_t size, MemoryPermissions permissions);
 void *ReserveMapping(size_t size);
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

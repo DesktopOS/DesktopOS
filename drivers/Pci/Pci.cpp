@@ -11,9 +11,9 @@
 #include <muon/io.h>
 #include <muon/object.h>
 #include <muon/types.h>
-using namespace Desktop::Kernel;
+using namespace desktop::kernel;
 
-namespace Desktop::Drivers {
+namespace desktop::drivers {
 
 class Pci : public Object {
 public:
@@ -110,4 +110,4 @@ extern "C" Export void AddDevice(ObjectRef parent) {
 extern "C" Export void InitializeDriver(DriverRef driver) {
   Object::Create("/System/Devices/Acpi", Object::CreateFlags::Directory);
 }
-} // namespace Desktop::Drivers
+} // namespace desktop::drivers

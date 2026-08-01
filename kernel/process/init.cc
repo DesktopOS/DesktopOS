@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/process.h>
 
-namespace Desktop::Kernel::Boot {
+namespace desktop::kernel::boot {
 
 void InitializeProcessManager() {
   for (int i = 0; i < countof(RunQueue); ++i) {
@@ -35,4 +35,4 @@ void InitializeProcessManager() {
   initThread->Start();
   Panic("Scheduler error");
 }
-} // namespace Desktop::Kernel::Boot
+} // namespace desktop::kernel::boot

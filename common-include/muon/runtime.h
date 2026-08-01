@@ -14,7 +14,7 @@
 #include <link.h>
 #include <string>
 
-namespace Desktop {
+namespace desktop {
 class ElfExecutable : public boost::intrusive::list_base_hook<>, private boost::noncopyable {
 public:
   ElfExecutable(const char *name, const void *image, ElfExecutable *library = nullptr);
@@ -81,4 +81,4 @@ template <class T> T AlignUp(T value, unsigned alignment) {
   assert(IsPowerOf2(alignment));
   return (value + alignment - 1) & -alignment;
 }
-} // namespace Desktop
+} // namespace desktop

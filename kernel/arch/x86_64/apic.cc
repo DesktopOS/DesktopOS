@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/kernel.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 enum class IpiShorthand { None, Self, All, AllExcludingSelf };
 
@@ -110,4 +110,4 @@ void WriteIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
 
   throw InvalidOperationException();
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

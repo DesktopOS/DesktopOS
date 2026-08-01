@@ -11,9 +11,9 @@
 #include <muon/object.h>
 #include <muon/types.h>
 #include <string>
-using namespace Desktop::Kernel;
+using namespace desktop::kernel;
 
-namespace Desktop::Drivers {
+namespace desktop::drivers {
 
 class Console : public Object {
 public:
@@ -249,4 +249,4 @@ void Console::WriteChar(char chr) {
 
   SetCursorPosition(m_x, m_y);
 }
-} // namespace Desktop::Drivers
+} // namespace desktop::drivers

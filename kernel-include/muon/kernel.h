@@ -13,7 +13,7 @@
 #include <muon/types.h>
 #include <string>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 class Timer;
 typedef boost::intrusive_ptr<Timer> TimerRef;
 
@@ -57,4 +57,4 @@ private:
   uint64_t m_minExpiration;
   Type m_type;
 };
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

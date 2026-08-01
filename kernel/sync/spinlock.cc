@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/sync.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 Spinlock::Spinlock(Irql irql) : m_requiredIrql(irql), m_value(0) {
   if ((irql < Irql::Dispatch) || (irql > Irql::High)) {
@@ -82,4 +82,4 @@ void Spinlock::Release() {
 
   InterruptProtection::Lower(m_previousIrql);
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

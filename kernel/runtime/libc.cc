@@ -30,7 +30,7 @@ extern "C" {
 // kernel's cheapest deschedule-and-requeue. The same primitive backs the
 // contended paths in pthread.cpp.
 int sched_yield(void) noexcept {
-  Desktop::Kernel::Sleep(0);
+  desktop::kernel::Sleep(0);
   return 0;
 }
 
@@ -41,7 +41,7 @@ int sysconf(int name) noexcept {
 
   case _SC_NPROCESSORS_CONF:
   case _SC_NPROCESSORS_ONLN:
-    return static_cast<int>(Desktop::Kernel::ProcessorCount());
+    return static_cast<int>(desktop::kernel::ProcessorCount());
 
   default:
     // Unknown names are "no limit / not supported" rather than an error. The
@@ -74,7 +74,7 @@ int fflush(FILE *) noexcept { return 0; }
 // failure report rather than a shutdown. Panic does not return, which is what
 // [[noreturn]] here promises.
 [[noreturn]] void __llvm_libc_exit(int status) {
-  Desktop::Kernel::Panic("llvm-libc called exit");
+  desktop::kernel::Panic("llvm-libc called exit");
   __builtin_unreachable();
 }
 
@@ -83,7 +83,7 @@ int fflush(FILE *) noexcept { return 0; }
 // _LIBCPP_HAS_TIMESPEC_GET. GetRealtimeClock is in microseconds, the same
 // source clock_gettime(CLOCK_REALTIME) reads in kernel/kernel/interop.cpp.
 bool __llvm_libc_timespec_get_utc(struct timespec *ts) {
-  uint64_t microseconds = Desktop::Kernel::GetRealtimeClock();
+  uint64_t microseconds = desktop::kernel::GetRealtimeClock();
   ts->tv_sec = static_cast<time_t>(microseconds / 1000000);
   ts->tv_nsec = static_cast<long>((microseconds % 1000000) * 1000);
   return true;

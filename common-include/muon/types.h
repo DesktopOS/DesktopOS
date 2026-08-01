@@ -29,7 +29,7 @@
 #define Weak __attribute__((weak))
 #define WeakAlias(old, new) extern __typeof(old) new __attribute__((weak, alias(#old)))
 
-namespace Desktop {
+namespace desktop {
 struct uint128_t {
   uint64_t Low;
   uint64_t High;
@@ -216,4 +216,4 @@ class ExportType UnresolvedSymbolException : public std::exception {
 public:
   const char *what() const throw() override;
 };
-} // namespace Desktop
+} // namespace desktop

@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/kernel.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 uint_fast32_t NumProcessors;
 std::vector<ProcessorControlBlock *> *Processors;
@@ -123,4 +123,4 @@ void WriteMsr(uint32_t reg, uint64_t value) {
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : Self(this), CurrentProcess(nullptr), CurrentThread(nullptr), DpcLock(Irql::High),
       HyperspaceFlushed(UINT64_MAX), HyperspaceFree(UINT64_MAX), IpiRequesters(0), Number(number) {}
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

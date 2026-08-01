@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/memory.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 //
 // constinit for the same reason as the boot tables in memory/init.cpp: these
@@ -167,4 +167,4 @@ void UnmapPage(void *address, bool freePage) {
     FreePage(physical);
   }
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

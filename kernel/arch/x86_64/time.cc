@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/kernel.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 static std::atomic<uint64_t> NextDueTime(-1);
 uint64_t RealtimeClockOffset;
@@ -182,4 +182,4 @@ void UpdateQuantum(ProcessorControlBlock *pcb) {
 
   pcb->LastQuantumTick.compare_exchange_strong(lastTick, now);
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

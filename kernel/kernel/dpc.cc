@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/kernel.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 Dpc::Dpc(DpcFunction function, void *context)
     : m_context(context), m_function(function), m_lock(Irql::High) {}
@@ -44,4 +44,4 @@ bool Dpc::Queue(int number) {
   SendIpi(DpcVector, Pcb(number)->ApicId);
   return true;
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

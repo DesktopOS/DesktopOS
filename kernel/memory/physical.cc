@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/memory.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 PageList freePageList;
 PageList zeroPageList;
@@ -77,4 +77,4 @@ void ZeroPage(physaddr_t physical) {
   HyperspaceMapping mapping(physical, MemoryPermissions::ReadWrite);
   memset(mapping.Address(), 0, PageSize);
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

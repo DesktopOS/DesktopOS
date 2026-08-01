@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/sync.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 Semaphore::Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags)
     : Object(path, flags, initialCount), m_maxCount(maxCount) {
@@ -49,4 +49,4 @@ SemaphoreRef Semaphore::Create(int initialCount, int maxCount, const std::string
 }
 
 int Semaphore::Release(int count) { return Signal(count, m_maxCount); }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

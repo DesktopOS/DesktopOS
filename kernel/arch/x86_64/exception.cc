@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/kernel.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 void AlignmentCheckHandler(TrapFrame *frame) { Panic("Alignment check exception", frame); }
 
@@ -71,4 +71,4 @@ void VirtualizationExceptionHandler(TrapFrame *frame) { Panic("Virtualization ex
 void X87FpuFloatingPointErrorHandler(TrapFrame *frame) {
   Panic("X87 FPU floating point error", frame);
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

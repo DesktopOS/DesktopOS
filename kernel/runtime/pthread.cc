@@ -19,7 +19,7 @@
  *
  * Two rules shape everything below:
  *
- *   No allocation, no exceptions, no kernel Objects. Kernel::Semaphore is a
+ *   No allocation, no exceptions, no kernel Objects. kernel::Semaphore is a
  *   named, refcounted Object built on std::string, so reaching for one here
  *   would make libc++'s static initialisation depend on libc++ being
  *   initialised. Everything is therefore a plain word plus atomic builtins,
@@ -40,14 +40,14 @@
 namespace {
 
 // Hand the CPU back while waiting for another thread to make progress.
-void Yield() { Desktop::Kernel::Sleep(0); }
+void Yield() { desktop::kernel::Sleep(0); }
 
 unsigned long CurrentThreadId() {
   // Thread::Current() is null before the process manager is up -- static
   // initialisers run in that window and do take locks. Zero is fine as an
   // owner id there: it is single-threaded by construction, so no two callers
   // can disagree about it.
-  auto thread = Desktop::Kernel::Thread::Current();
+  auto thread = desktop::kernel::Thread::Current();
   return thread ? thread->GetId() : 0;
 }
 
@@ -138,7 +138,7 @@ int pthread_mutexattr_settype(pthread_mutexattr_t *__restrict attr, int type) {
 // in the archive and the kernel is linked --whole-archive. They are implemented
 // properly rather than stubbed so that the first real user gets working
 // behaviour instead of silent corruption, but a real user is also the point at
-// which this should become a proper wait queue on Kernel::Semaphore.
+// which this should become a proper wait queue on kernel::Semaphore.
 //
 
 int pthread_cond_init(pthread_cond_t *__restrict cond, const pthread_condattr_t *__restrict) {
@@ -259,7 +259,7 @@ int pthread_once(pthread_once_t *control, void (*routine)(void)) {
 // its pthread_create.c was not in the old source list -- so nothing has ever
 // been able to call it, and libc++'s std::thread constructor is a template that
 // is never instantiated. Adding it means deciding how a libc++ thread maps onto
-// Kernel::Thread, which is a real design question and not a shim.
+// kernel::Thread, which is a real design question and not a shim.
 //
 
 pthread_t pthread_self(void) { return CurrentThreadId(); }

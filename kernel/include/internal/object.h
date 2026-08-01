@@ -12,7 +12,7 @@
 #include <muon/process.h>
 #include <muon/types.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 struct WaitBlock {
   WaitBlock(ObjectRef object, Thread *thread, int number);
 
@@ -23,4 +23,4 @@ struct WaitBlock {
 };
 
 typedef std::shared_ptr<WaitBlock> WaitBlockRef;
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

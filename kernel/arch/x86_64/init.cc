@@ -10,7 +10,7 @@
 extern void *StartAp16;
 extern void *StartApEnd;
 
-namespace Desktop::Kernel::Boot {
+namespace desktop::kernel::boot {
 
 struct CpuidRegisters {
   uint32_t eax;
@@ -512,4 +512,4 @@ void InitializeProcessors() {
   //
   madtObject->SetAttribute("Device.InitializationComplete");
 }
-} // namespace Desktop::Kernel::Boot
+} // namespace desktop::kernel::boot

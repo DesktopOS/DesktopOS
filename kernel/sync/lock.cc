@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/sync.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 Lock::~Lock() {}
 
@@ -23,4 +23,4 @@ void Lock::Region::Release() {
   m_lock->Release();
   m_lock = nullptr;
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

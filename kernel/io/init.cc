@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/io.h>
 
-namespace Desktop::Kernel::Boot {
+namespace desktop::kernel::boot {
 
 void InitializeConsole() { Console = Object::Open("/System/Devices/Console"); }
 
@@ -21,4 +21,4 @@ void InitializeIo() {
   KernelExecutable.ProcessDynamic();
   Modules.push_back(KernelExecutable);
 }
-} // namespace Desktop::Kernel::Boot
+} // namespace desktop::kernel::boot

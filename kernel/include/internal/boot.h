@@ -15,7 +15,7 @@
 extern void *__executable_start Weak;
 extern void *__kernel_mapping_start Weak;
 
-namespace Desktop::Kernel::Boot {
+namespace desktop::kernel::boot {
 struct GdtRegister {
   uint16_t Limit;
   uint64_t Base;
@@ -61,4 +61,4 @@ template <class T> physaddr_t VirtualAddressToPhysical(T address) {
 extern uintptr_t InitialStack[0x600];
 extern void *StartApCode;
 extern ApStartupData *StartApData;
-} // namespace Desktop::Kernel::Boot
+} // namespace desktop::kernel::boot

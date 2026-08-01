@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/memory.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 HyperspaceMapping::HyperspaceMapping(physaddr_t address, MemoryPermissions permissions)
     : m_ipr(Irql::Dispatch) {
@@ -76,4 +76,4 @@ void *HyperspaceMapping::Address() {
   return reinterpret_cast<void *>(
       HyperspaceBase + (CurrentPcb()->Number * HyperspacePagesPerProc + m_index) * PageSize);
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

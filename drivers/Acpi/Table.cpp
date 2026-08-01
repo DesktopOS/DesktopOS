@@ -7,7 +7,7 @@
  **********************************************************/
 #include "AcpiDesktop.h"
 
-namespace Desktop::Drivers {
+namespace desktop::drivers {
 
 Facs::Facs(const ACPI_TABLE_FACS *header)
     : Object("/System/Devices/Acpi/FACS", InternalFlags::Persistent), m_header(header) {
@@ -120,4 +120,4 @@ void Table::SetAttribute(const std::string &name, const void *buffer, size_t len
     throw NotFoundException();
   }
 }
-} // namespace Desktop::Drivers
+} // namespace desktop::drivers

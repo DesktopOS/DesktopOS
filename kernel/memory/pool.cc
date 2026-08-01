@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/memory.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 static constexpr size_t numPages = 0x40000;
 static std::bitset<numPages> pageBitmap;
@@ -175,4 +175,4 @@ void UnmapIoSpace(void *address, size_t size) {
 
   FreeReservation(address, size);
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

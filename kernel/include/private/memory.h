@@ -23,7 +23,7 @@
 #include <muon/types.h>
 #include <sys/mman.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 class Pte;
 
 class HyperspaceMapping : private boost::noncopyable {
@@ -276,4 +276,4 @@ constexpr int HyperspacePagesPerProc = 64;
 extern Pte KernelPageDirectory[512];
 extern PageDatabaseEntry *pageDatabase;
 extern PageDatabaseEntry *pageDatabaseEnd;
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

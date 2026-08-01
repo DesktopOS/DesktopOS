@@ -19,11 +19,11 @@
 
 #define SIZE(sym, str) DEFINE(sym, sizeof(str));
 
-void Desktop::Kernel::asmoffsets() {
+void desktop::kernel::asmoffsets() {
   //
   // ApStartupData
   //
-#define ENTRY(entry) OFFSET(Sap##entry, Desktop::Kernel::Boot::ApStartupData, entry)
+#define ENTRY(entry) OFFSET(Sap##entry, desktop::kernel::boot::ApStartupData, entry)
   ENTRY(Gdt);
   ENTRY(Gdtr);
   ENTRY(InitializeProcessor);
@@ -33,7 +33,7 @@ void Desktop::Kernel::asmoffsets() {
   //
   // NvContext
   //
-#define ENTRY(entry) OFFSET(Nv##entry, Desktop::Kernel::NvContext, entry)
+#define ENTRY(entry) OFFSET(Nv##entry, desktop::kernel::NvContext, entry)
   ENTRY(Rbx);
   ENTRY(Rbp);
   ENTRY(R12);
@@ -45,25 +45,25 @@ void Desktop::Kernel::asmoffsets() {
   //
   // ProcessorControlBlock
   //
-#define ENTRY(entry) OFFSET(Pcb##entry, Desktop::Kernel::ProcessorControlBlock, entry)
+#define ENTRY(entry) OFFSET(Pcb##entry, desktop::kernel::ProcessorControlBlock, entry)
   ENTRY(CurrentThread);
 #undef ENTRY
 
   //
   // Thread
   //
-  OFFSET(ThContext, Desktop::Kernel::Thread, m_context);
-  OFFSET(ThFunction, Desktop::Kernel::Thread, m_function);
-  OFFSET(ThKernelStackPointer, Desktop::Kernel::Thread, m_kernelStackPointer);
-  OFFSET(ThNvContext, Desktop::Kernel::Thread, m_nvContext);
-  OFFSET(ThReturnCode, Desktop::Kernel::Thread, m_returnCode);
-  OFFSET(ThState, Desktop::Kernel::Thread, m_state);
+  OFFSET(ThContext, desktop::kernel::Thread, m_context);
+  OFFSET(ThFunction, desktop::kernel::Thread, m_function);
+  OFFSET(ThKernelStackPointer, desktop::kernel::Thread, m_kernelStackPointer);
+  OFFSET(ThNvContext, desktop::kernel::Thread, m_nvContext);
+  OFFSET(ThReturnCode, desktop::kernel::Thread, m_returnCode);
+  OFFSET(ThState, desktop::kernel::Thread, m_state);
 
   //
   // TrapFrame
   //
-  SIZE(SizeofTr, Desktop::Kernel::TrapFrame);
-#define ENTRY(entry) OFFSET(Tr##entry, Desktop::Kernel::TrapFrame, entry)
+  SIZE(SizeofTr, desktop::kernel::TrapFrame);
+#define ENTRY(entry) OFFSET(Tr##entry, desktop::kernel::TrapFrame, entry)
   ENTRY(Rax);
   ENTRY(Rcx);
   ENTRY(Rdx);

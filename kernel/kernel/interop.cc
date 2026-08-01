@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/kernel.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 // noexcept matches llvm-libc's <assert.h>, which marks every entry point
 // __NOEXCEPT. musl's headers did not.
@@ -62,4 +62,4 @@ extern "C" int __clock_gettime(clockid_t clk_id, struct timespec *tp) noexcept {
 }
 
 extern "C" __typeof(__clock_gettime) clock_gettime __attribute__((weak, alias("__clock_gettime")));
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

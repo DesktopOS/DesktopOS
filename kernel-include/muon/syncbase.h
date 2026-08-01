@@ -11,7 +11,7 @@
 #include <muon/kernelbase.h>
 #include <muon/types.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 class ExportType Lock : private boost::noncopyable {
 public:
   enum class Access { Shared, Exclusive };
@@ -43,4 +43,4 @@ private:
   Irql m_requiredIrql;
   std::atomic_uintptr_t m_value;
 };
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

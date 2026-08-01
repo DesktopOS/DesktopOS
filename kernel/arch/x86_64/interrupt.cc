@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/kernel.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 static boost::intrusive::slist<Interrupt> IsrList[16];
 Spinlock IsrListLock[16];
@@ -58,4 +58,4 @@ void IsrDispatch(TrapFrame *frame, int vector) {
 
   DbgPrintf("IRQ %d unhandled", irq);
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

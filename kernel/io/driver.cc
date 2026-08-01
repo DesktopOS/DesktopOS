@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/io.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 ElfExecutable KernelExecutable("Kernel", &__executable_start);
 ModuleList Modules;
@@ -185,4 +185,4 @@ void Driver::Unload() {
     }
   }
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

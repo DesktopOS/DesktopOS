@@ -9,7 +9,7 @@
 
 char **__environ;
 
-namespace Desktop::Kernel::Boot {
+namespace desktop::kernel::boot {
 
 struct MultibootHeader {
   multiboot_uint32_t Magic;
@@ -274,4 +274,4 @@ void Startup(multiboot_uint32_t magic, const multiboot_tag *multiboot) {
   //
   InitializeProcessManager();
 }
-} // namespace Desktop::Kernel::Boot
+} // namespace desktop::kernel::boot

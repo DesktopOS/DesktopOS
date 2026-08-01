@@ -24,10 +24,10 @@
 #define UNW_LOCAL_ONLY
 #include <libunwind.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 typedef boost::intrusive::list<ElfExecutable> ModuleList;
 
 extern json::Object *DriverDatabase;
 extern ModuleList Modules;
 extern Spinlock ModulesLock;
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

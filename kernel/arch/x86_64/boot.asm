@@ -29,14 +29,14 @@
 
 [extern __bss_start]
 [extern _end]
-[extern _ZN7Desktop6Kernel4Boot11GdtRegisterE]
-[extern _ZN7Desktop6Kernel4Boot9Identity3E]
-[extern _ZN7Desktop6Kernel4Boot8Initial4E]
-[extern _ZN7Desktop6Kernel6GdtBspE]
-[extern _ZN7Desktop6Kernel11Hyperspace1E]
-[extern _ZN7Desktop6Kernel11Hyperspace2E]
-[extern _ZN7Desktop6Kernel11Hyperspace3E]
-[extern _ZN7Desktop6Kernel6TssBspE]
+[extern _ZN7desktop6kernel4boot11GdtRegisterE]
+[extern _ZN7desktop6kernel4boot9Identity3E]
+[extern _ZN7desktop6kernel4boot8Initial4E]
+[extern _ZN7desktop6kernel6GdtBspE]
+[extern _ZN7desktop6kernel11Hyperspace1E]
+[extern _ZN7desktop6kernel11Hyperspace2E]
+[extern _ZN7desktop6kernel11Hyperspace3E]
+[extern _ZN7desktop6kernel6TssBspE]
 [global start32]
 start32:
     ;; Preserve multiboot magic number
@@ -54,20 +54,20 @@ start32:
     rep stosd
 
     ;; Initialize the GDT
-    mov edx, (_ZN7Desktop6Kernel6GdtBspE - OFFSET) ; load physical address of GDT
-    mov ecx, (_ZN7Desktop6Kernel6TssBspE - OFFSET) ; load physical address of TSS
+    mov edx, (_ZN7desktop6kernel6GdtBspE - OFFSET) ; load physical address of GDT
+    mov ecx, (_ZN7desktop6kernel6TssBspE - OFFSET) ; load physical address of TSS
     shl ecx, 16                                 ; low word is stored in upper half of dword
     or dword [edx+0x20], ecx                    ; TSS descriptor
-    mov ecx, (_ZN7Desktop6Kernel6TssBspE - OFFSET) ; load physical address of TSS
+    mov ecx, (_ZN7desktop6kernel6TssBspE - OFFSET) ; load physical address of TSS
     shr ecx, 16
     and ecx, 0xff
     or dword [edx+0x24], ecx
-    mov ecx, (_ZN7Desktop6Kernel6TssBspE - OFFSET) ; load physical address of TSS
+    mov ecx, (_ZN7desktop6kernel6TssBspE - OFFSET) ; load physical address of TSS
     and ecx, 0xff000000
     or dword [edx+0x24], ecx
 
     ;; Load the GDT
-    mov eax, (_ZN7Desktop6Kernel4Boot11GdtRegisterE - OFFSET)  ; load physical address of GDTR
+    mov eax, (_ZN7desktop6kernel4boot11GdtRegisterE - OFFSET)  ; load physical address of GDTR
     mov dword [eax+2], edx                                  ; physical address of GDT
     lgdt [eax]                                              ; limit is already set in GDTR
 
@@ -77,22 +77,22 @@ start32:
     mov cr4, eax
 
     ;; Initialize hyperspace PD
-    mov eax, (_ZN7Desktop6Kernel11Hyperspace1E - OFFSET)   ; load physical address of PT
+    mov eax, (_ZN7desktop6kernel11Hyperspace1E - OFFSET)   ; load physical address of PT
     or eax, G | RW | P                                  ; add attributes
-    mov edx, (_ZN7Desktop6Kernel11Hyperspace2E - OFFSET)   ; load physical address of PD
+    mov edx, (_ZN7desktop6kernel11Hyperspace2E - OFFSET)   ; load physical address of PD
     mov dword [edx], eax                                ; set PDE to point to PT
 
     ;; Initialize hyperspace PDPT
-    mov esi, (_ZN7Desktop6Kernel11Hyperspace3E - OFFSET)   ; load physical address of PDPT
+    mov esi, (_ZN7desktop6kernel11Hyperspace3E - OFFSET)   ; load physical address of PDPT
     or edx, G | RW | P                                  ; add attributes
     mov dword [esi], edx                                ; set PDPTE to point to PD
 
     ;; Identity mapping PDPT. Its two entries are compile-time constants and are
     ;; built in memory/init.cpp, so only its address is needed here.
-    mov edx, (_ZN7Desktop6Kernel4Boot9Identity3E - OFFSET) ; load physical address of PDPT
+    mov edx, (_ZN7desktop6kernel4boot9Identity3E - OFFSET) ; load physical address of PDPT
 
     ;; Initialize initial PML4
-    mov eax, (_ZN7Desktop6Kernel4Boot8Initial4E - OFFSET)  ; load physical address of PML4
+    mov eax, (_ZN7desktop6kernel4boot8Initial4E - OFFSET)  ; load physical address of PML4
     or edx, G | RW | P                                  ; set attributes for identity PDPT
     mov dword [eax], edx                                ; set PML4E to point to identity PDPT
     mov dword [eax+0x800], eax                          ; set PML4E to point to PML

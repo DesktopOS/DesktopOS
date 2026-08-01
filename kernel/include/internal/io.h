@@ -12,7 +12,7 @@
 #include <muon/object.h>
 #include <muon/runtime.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 extern ObjectRef Console;
 extern ElfExecutable KernelExecutable;
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

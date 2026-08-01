@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/io.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 json::Object *DriverDatabase;
 
@@ -140,4 +140,4 @@ device->GetPath().c_str());
         }
     }
 }*/
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

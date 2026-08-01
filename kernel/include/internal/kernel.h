@@ -14,7 +14,7 @@
 #include <muon/process.h>
 #include <muon/types.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 typedef void (*IpiFunction)(void *);
 
 class InterruptProtection {
@@ -64,4 +64,4 @@ void KernelThreadStart();
 ProcessorControlBlock *Pcb(int number);
 void RequestTimer(uint64_t microseconds);
 void UpdateQuantum(ProcessorControlBlock *pcb);
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

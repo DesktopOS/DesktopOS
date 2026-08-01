@@ -7,7 +7,7 @@
  **********************************************************/
 #include "AcpiDesktop.h"
 
-namespace Desktop::Drivers {
+namespace desktop::drivers {
 
 #if 0
 void* Acpi::Control(IoRequest& request, unsigned operation, long long value, void* buffer)
@@ -131,4 +131,4 @@ extern "C" Export void InitializeDriver(DriverRef driver) {
     }
   }
 }
-} // namespace Desktop::Drivers
+} // namespace desktop::drivers

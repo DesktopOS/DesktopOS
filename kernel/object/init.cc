@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/object.h>
 
-namespace Desktop::Kernel::Boot {
+namespace desktop::kernel::boot {
 
 void InitializeObjectManager() {
   Root = Object::Create("", Object::CreateFlags::Directory | Object::CreateFlags::Persistent |
@@ -24,4 +24,4 @@ void InitializeObjectManager() {
                                         Object::CreateFlags::Persistent |
                                         Object::CreateFlags::CreateOnly);
 }
-} // namespace Desktop::Kernel::Boot
+} // namespace desktop::kernel::boot

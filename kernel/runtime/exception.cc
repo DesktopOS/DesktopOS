@@ -7,7 +7,7 @@
  **********************************************************/
 #include <muon/types.h>
 
-namespace Desktop {
+namespace desktop {
 
 const char *AccessViolationException::what() const throw() {
   return "An invalid memory access was attempted";
@@ -95,4 +95,4 @@ Status ExceptionToStatus(std::exception *e) {
 
   return Status::Unexpected;
 }
-} // namespace Desktop
+} // namespace desktop

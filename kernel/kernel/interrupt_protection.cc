@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/kernel.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 void InterruptProtection::Lower(Irql irql) {
   Irql previous;
@@ -37,4 +37,4 @@ InterruptProtection::Region::Region(Irql irql) { previous = Raise(irql); }
 InterruptProtection::Region::~Region() { Lower(); }
 
 void InterruptProtection::Region::Lower() { InterruptProtection::Lower(previous); }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

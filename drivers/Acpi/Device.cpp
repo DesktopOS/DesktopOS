@@ -7,7 +7,7 @@
  **********************************************************/
 #include "AcpiDesktop.h"
 
-namespace Desktop::Drivers {
+namespace desktop::drivers {
 
 Device::Device(const char *name, const ACPI_DEVICE_INFO *info)
     : Object(std::string("/System/Devices/") + name,
@@ -15,4 +15,4 @@ Device::Device(const char *name, const ACPI_DEVICE_INFO *info)
   InitializationComplete();
   StartDevice(info->HardwareId.String, MakeShared());
 }
-} // namespace Desktop::Drivers
+} // namespace desktop::drivers

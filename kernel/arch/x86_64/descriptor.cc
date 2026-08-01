@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/kernel.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 uintptr_t PanicStackBsp[0x600] Aligned(PageSize);
 
@@ -27,4 +27,4 @@ uint32_t GdtBsp[12] Aligned(16) = {
 IdtEntry Idt[256] Aligned(8);
 
 Tss TssBsp = {.Ist1 = PanicStackBsp + 0x5fe};
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 class Process;
 class Thread;
 struct WaitBlock;
@@ -105,4 +105,4 @@ private:
   std::atomic<uint32_t> m_state;
   bool m_terminate;
 };
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

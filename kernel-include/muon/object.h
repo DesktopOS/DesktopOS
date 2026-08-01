@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 class Object;
 class Thread;
 struct WaitBlock;
@@ -111,10 +111,10 @@ private:
   int m_signal;
   std::set<WaitBlockRef> m_waiters;
 };
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel
 
-namespace Desktop {
-Flags(Kernel::Object::AttributeFlags);
-Flags(Kernel::Object::CreateFlags);
-Flags(Kernel::Object::InternalFlags);
-} // namespace Desktop
+namespace desktop {
+Flags(kernel::Object::AttributeFlags);
+Flags(kernel::Object::CreateFlags);
+Flags(kernel::Object::InternalFlags);
+} // namespace desktop

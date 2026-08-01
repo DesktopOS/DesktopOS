@@ -46,7 +46,7 @@ extern "C" long syscall(long number, ...) {
     // can run before the heap is up. Zero is the right answer before the
     // scheduler exists: at that point there is only one thread of control, so
     // no guard can be contended and the value is never compared against.
-    const Desktop::Kernel::ProcessorControlBlock *pcb = Desktop::Kernel::CurrentPcb();
+    const desktop::kernel::ProcessorControlBlock *pcb = desktop::kernel::CurrentPcb();
     if (pcb == nullptr || pcb->CurrentThread == nullptr) {
       return 0;
     }

@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/process.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 constexpr uint_fast64_t MinQuantum = 10000;
 constexpr uint_fast64_t MaxQuantum = 50000;
@@ -387,4 +387,4 @@ void Thread::TerminateSelf() {
   m_state.store(State::Terminated, std::memory_order_release);
   InvokeScheduler(-1);
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

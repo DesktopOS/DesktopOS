@@ -34,7 +34,7 @@ extern "C" {
 #pragma clang diagnostic pop
 }
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 struct TrapFrame;
 typedef void (*InterruptHandler)();
 
@@ -215,4 +215,4 @@ extern MinTimerQueue TimerQueueMin;
 extern Spinlock TimerQueueLock;
 extern uint64_t TscCyclesInOneMicrosecond;
 extern Tss TssBsp;
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

@@ -11,9 +11,9 @@
 #include <muon/object.h>
 #include <muon/types.h>
 #include <string>
-using namespace Desktop::Kernel;
+using namespace desktop::kernel;
 
-namespace Desktop::Drivers {
+namespace desktop::drivers {
 
 #define VBE_DISPI_TOTAL_VIDEO_MEMORY_MB 16
 #define VBE_DISPI_4BPP_PLANE_SHIFT 22
@@ -93,4 +93,4 @@ extern "C" Export void AddDevice(ObjectRef parent) {
 }
 
 extern "C" Export void InitializeDriver(DriverRef driver) {}
-} // namespace Desktop::Drivers
+} // namespace desktop::drivers

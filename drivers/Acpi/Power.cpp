@@ -7,7 +7,7 @@
  **********************************************************/
 #include "AcpiDesktop.h"
 
-namespace Desktop::Drivers {
+namespace desktop::drivers {
 
 Power::Power() : Object("/System/Devices/Acpi/Power", InternalFlags::Persistent) {
   InitializationComplete();
@@ -29,4 +29,4 @@ void Power::SetAttribute(const std::string &name, const void *buffer, size_t len
     throw NotFoundException();
   }
 }
-} // namespace Desktop::Drivers
+} // namespace desktop::drivers

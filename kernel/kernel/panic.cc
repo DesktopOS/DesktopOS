@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/kernel.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 volatile bool PanicInProgress;
 static void PanicWriteCharacter(char c);
@@ -98,4 +98,4 @@ void Panic(const char *message, TrapFrame *frame) {
     asm("hlt");
   }
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

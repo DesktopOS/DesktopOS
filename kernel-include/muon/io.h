@@ -11,7 +11,7 @@
 #include <muon/runtime.h>
 #include <vector>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 class Driver;
 
 typedef boost::intrusive_ptr<Driver> DriverRef;
@@ -70,4 +70,4 @@ Export void WritePort32(uint16_t port, uint32_t val);
 -        static void Shutdown();
 -    };
 -}*/
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

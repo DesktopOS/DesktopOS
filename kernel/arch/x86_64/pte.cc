@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/memory.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 //
 // The rest of Pte is constexpr and therefore defined in private/memory.h. Only
@@ -25,4 +25,4 @@ void Pte::Update(Pte pte) {
   static_cast<volatile Pte *>(this)->m_asInt = pte.m_asInt;
   std::atomic_thread_fence(std::memory_order_seq_cst);
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

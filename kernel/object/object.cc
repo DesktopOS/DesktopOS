@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/object.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 ObjectRef Root;
 
@@ -499,4 +499,4 @@ uint64_t Object::Write(const void *buffer, uint64_t length, uint64_t start) {
 
 WaitBlock::WaitBlock(ObjectRef object, class Thread *thread, int number)
     : Object(object), Thread(thread), Number(number), Signalled(false) {}
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

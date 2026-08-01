@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/memory.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 PageDatabaseEntry::PageDatabaseEntry(enum Type type, Pte *mappingPte) {
   assert((reinterpret_cast<uintptr_t>(mappingPte) & 3) == 0);
@@ -24,4 +24,4 @@ physaddr_t PageDatabaseEntry::PhysicalAddress() { return (this - pageDatabase) *
 enum PageDatabaseEntry::Type PageDatabaseEntry::Type() { return type; }
 
 void PageDatabaseEntry::Type(enum Type type) { this->type = type; }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel

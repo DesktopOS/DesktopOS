@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/runtime.h>
 
-namespace Desktop {
+namespace desktop {
 
 ElfExecutable::ElfExecutable(const char *name, const void *image, ElfExecutable *library)
     : m_base(nullptr), m_ehdr(reinterpret_cast<const ElfW(Ehdr) *>(image)), m_fini(nullptr),
@@ -281,4 +281,4 @@ void ElfExecutable::UninitializeModule() {
     m_fini();
   }
 }
-} // namespace Desktop
+} // namespace desktop

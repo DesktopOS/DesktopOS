@@ -7,16 +7,16 @@
  **********************************************************/
 #include <private/debug.h>
 
-namespace Desktop {
+namespace desktop {
 
 #ifdef DBG
 
 static void SerialWrite(char c) {
   // Wait for port to be ready.
-  while (!(Kernel::ReadPort8(0x3f8 + 5) & 0x20))
+  while (!(kernel::ReadPort8(0x3f8 + 5) & 0x20))
     ;
 
-  Kernel::WritePort8(0x3f8, c);
+  kernel::WritePort8(0x3f8, c);
 }
 
 Export void DebugPrintf(const char *filename, int line, const char *text, ...) {
@@ -47,4 +47,4 @@ Export void DebugPrintf(const char *filename, int line, const char *text, ...) {
 void DebugPrintf(const char *filename, int line, const char *text, ...) {}
 
 #endif
-} // namespace Desktop
+} // namespace desktop

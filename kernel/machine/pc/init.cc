@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/debug.h>
 
-namespace Desktop::Kernel::Boot {
+namespace desktop::kernel::boot {
 
 #ifdef DBG
 
@@ -26,4 +26,4 @@ void InitializeDebugging() {
 void InitializeDebugging() {}
 
 #endif
-} // namespace Desktop::Kernel::Boot
+} // namespace desktop::kernel::boot

@@ -13,6 +13,6 @@
 #include <muon/debug.h>
 #include <string>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 extern ObjectRef Root;
 }

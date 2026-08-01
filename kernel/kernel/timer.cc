@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/kernel.h>
 
-namespace Desktop::Kernel {
+namespace desktop::kernel {
 
 Timer::Timer(const std::string &path, InternalFlags flags)
     : Object(path, flags), m_maxExpiration(0), m_minExpiration(0) {
@@ -129,4 +129,4 @@ void Timer::Set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   //
   RequestTimer(m_maxExpiration);
 }
-} // namespace Desktop::Kernel
+} // namespace desktop::kernel
