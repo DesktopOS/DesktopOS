@@ -25,13 +25,12 @@ line-length = 120
 extend-exclude = [
     "build",
     "binaries",
+    # The llvm-project submodule ships a great deal of Python of its own.
+    "external",
     "common-include/boost",
     "common-include/musl",
-    "common-include/libcxx",
     "common-include/json",
     "common-include/acpi",
-    "kernel/libcxx",
-    "kernel/libcxxabi",
     "kernel/unwind",
     "kernel/stdc",
     "library/stdc",

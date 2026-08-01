@@ -1,5 +1,0 @@
-# Vendored third-party source -- imported verbatim from upstream.
-# Reformatting would destroy the diff against upstream and make re-imports
-# painful, so clang-format is switched off for this entire tree.
-DisableFormat: true
-SortIncludes: Never

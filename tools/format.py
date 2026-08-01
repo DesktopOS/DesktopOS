@@ -43,13 +43,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VENDORED = (
     "build/",
     "binaries/",
+    # The llvm-project submodule. `git ls-files` does not descend into a
+    # submodule, so --all never reaches it anyway; this entry is what stops an
+    # explicit `tools/format.py external/llvm-project/...` from reformatting
+    # tens of thousands of upstream files. It carries no sentinel
+    # .clang-format of its own, because writing one would dirty the submodule
+    # working tree and be reverted by the next `git submodule update`.
+    # external/meson.build is ours and is still checked -- classify() tests for
+    # meson.build by name before it consults this list.
+    "external/",
     "common-include/boost/",
     "common-include/musl/",
-    "common-include/libcxx/",
     "common-include/json/",
     "common-include/acpi/",
-    "kernel/libcxx/",
-    "kernel/libcxxabi/",
     "kernel/unwind/",
     "kernel/stdc/",
     "library/stdc/",
@@ -59,9 +65,21 @@ VENDORED = (
 # Individual vendored files that sit inside otherwise first-party directories.
 # These also carry a `/* clang-format off */` marker, since a directory-level
 # sentinel would wrongly capture their first-party neighbours.
+#
+# The libunwind public headers below are the reason this list is not just the
+# two crt files: they live in kernel/include alongside first-party headers, and
+# their absence here is what let commit b7bb5084 reformat them by mistake. They
+# carry no `/* clang-format off */` marker, unlike the crt files, because a
+# marker would be a local edit to files whose whole value is being pristine --
+# so an editor formatting on save can still reach them. They stop being a
+# problem entirely when libunwind moves to the submodule alongside libc++.
 VENDORED_FILES = (
     "library/crt/initfini.c",
     "library/crt/defs.h",
+    "kernel/include/unwind.h",
+    "kernel/include/libunwind.h",
+    "kernel/include/__libunwind_config.h",
+    "kernel/include/mach-o/compact_unwind_encoding.h",
 )
 
 C_FAMILY = (".c", ".cpp", ".h", ".hpp", ".ipp", ".inl")

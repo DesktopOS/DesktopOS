@@ -23,7 +23,17 @@ kernel_local_include = [
 # "../kernel/boot/main.cpp", which would otherwise show up in every serial debug
 # line (kernel/debug/ uses __FILE__). Rewrite just the macro, not the debug info
 # paths -- gdb and clangd still need the real ones.
-kernel_file_prefix = ['-fmacro-prefix-map=../kernel/=']
+# The two libcxx* entries keep __FILE__ at the values it had while these
+# sources still lived under kernel/ -- "libcxx/locale.cpp" rather than
+# "../external/llvm-project/libcxx/src/locale.cpp". Without them the move to
+# the submodule would rewrite every assert() string in libc++ and libc++abi,
+# which is a real change to the linked image for something that is meant to be
+# a pure relocation of source files.
+kernel_file_prefix = [
+  '-fmacro-prefix-map=../kernel/=',
+  '-fmacro-prefix-map=../external/llvm-project/libcxx/src/=libcxx/',
+  '-fmacro-prefix-map=../external/llvm-project/libcxxabi/src/=libcxxabi/',
+]
 
 #############################################################
 # Generated offsets header
@@ -66,6 +76,16 @@ asmoffsets = custom_target(
 
 #############################################################
 # Source lists
+#
+# libcxx_sources and libcxxabi_sources (external/meson.build, out of the
+# llvm-project submodule) are spliced into the middle of kernel_cpp_sources
+# rather than appended, because that is where kernel/libcxx/*.cpp and
+# kernel/libcxxabi/*.cpp used to sort. Meson preserves this order into the
+# archive, ld consumes the archive in order, and -ffunction-sections means the
+# order decides the section layout of the linked image. Appending instead of
+# splicing produces a working kernel with a different layout; splicing produces
+# a byte-identical one, which is what makes the move to the submodule
+# verifiable.
 #############################################################
 
 subdir('stdc')
@@ -90,51 +110,7 @@ kernel_cpp_sources = files(
   'kernel/panic.cpp',
   'kernel/processor.cpp',
   'kernel/time.cpp',
-  'libcxx/algorithm.cpp',
-  'libcxx/any.cpp',
-  'libcxx/bind.cpp',
-  'libcxx/chrono.cpp',
-  'libcxx/condition_variable.cpp',
-  'libcxx/debug.cpp',
-  'libcxx/exception.cpp',
-  'libcxx/future.cpp',
-  'libcxx/hash.cpp',
-  'libcxx/ios.cpp',
-  'libcxx/locale.cpp',
-  'libcxx/memory.cpp',
-  'libcxx/mutex.cpp',
-  'libcxx/new.cpp',
-  'libcxx/optional.cpp',
-  'libcxx/regex.cpp',
-  'libcxx/shared_mutex.cpp',
-  'libcxx/stdexcept.cpp',
-  'libcxx/string.cpp',
-  'libcxx/strstream.cpp',
-  'libcxx/system_error.cpp',
-  'libcxx/thread.cpp',
-  'libcxx/typeinfo.cpp',
-  'libcxx/utility.cpp',
-  'libcxx/valarray.cpp',
-  'libcxx/vector.cpp',
-  'libcxxabi/abort_message.cpp',
-  'libcxxabi/cxa_aux_runtime.cpp',
-  'libcxxabi/cxa_default_handlers.cpp',
-  'libcxxabi/cxa_demangle.cpp',
-  'libcxxabi/cxa_exception.cpp',
-  'libcxxabi/cxa_exception_storage.cpp',
-  'libcxxabi/cxa_guard.cpp',
-  'libcxxabi/cxa_handlers.cpp',
-  'libcxxabi/cxa_personality.cpp',
-  'libcxxabi/cxa_thread_atexit.cpp',
-  'libcxxabi/cxa_unexpected.cpp',
-  'libcxxabi/cxa_vector.cpp',
-  'libcxxabi/cxa_virtual.cpp',
-  'libcxxabi/fallback_malloc.cpp',
-  'libcxxabi/private_typeinfo.cpp',
-  'libcxxabi/stdlib_exception.cpp',
-  'libcxxabi/stdlib_new_delete.cpp',
-  'libcxxabi/stdlib_stdexcept.cpp',
-  'libcxxabi/stdlib_typeinfo.cpp',
+) + libcxx_sources + libcxxabi_sources + files(
   'memory/HyperspaceMapping.cpp',
   'memory/PageDatabaseEntry.cpp',
   'memory/Pte.cpp',

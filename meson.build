@@ -108,10 +108,17 @@ cxx_flags = ['-std=gnu++1z', '-Wall']
 
 src_root = meson.project_source_root()
 
+# libcxx_include / libcxxabi_include point into the llvm-project submodule; see
+# external/meson.build. libcxxabi's two public headers (cxxabi.h,
+# __cxxabi_config.h) used to sit in kernel/include, where they were reachable
+# via -Iinclude; they now come from upstream directly.
+subdir('external')
+
 kernel_include = [
   '-I' + src_root / 'kernel-include',
   '-I' + src_root / 'common-include',
-  '-I' + src_root / 'common-include' / 'libcxx',
+  '-I' + libcxx_include,
+  '-I' + libcxxabi_include,
   '-I' + src_root / 'common-include' / 'musl',
   '-I' + src_root / 'common-include' / 'musl' / 'x86_64',
 ]
