@@ -46,18 +46,14 @@ HyperspaceMapping::HyperspaceMapping(physaddr_t address, MemoryPermissions permi
 
   assert(!pte->Present());
 
-  Pte temp(Pte::Type::Physical);
-  temp.Permissions(permissions);
-  temp.PhysicalAddress(address);
-  pte->Update(temp);
+  pte->Update(Pte(Pte::Type::Physical, address, permissions));
 }
 
 HyperspaceMapping::~HyperspaceMapping() {
   if (ProcessorCount() == 0) {
     auto pte = GetPte(reinterpret_cast<void *>(HyperspaceBase), 1);
     assert(pte->Present());
-    Pte temp(Pte::Type::Invalid);
-    pte->Update(temp);
+    pte->Update(Pte(Pte::Type::Invalid));
     InvalidateTlb(reinterpret_cast<void *>(HyperspaceBase));
     return;
   }
@@ -68,8 +64,7 @@ HyperspaceMapping::~HyperspaceMapping() {
   auto pte = GetPte(reinterpret_cast<void *>(base), 1);
   assert(pte->Present());
 
-  Pte temp(Pte::Type::Reserved);
-  pte->Update(temp);
+  pte->Update(Pte(Pte::Type::Reserved));
   CurrentPcb()->HyperspaceFree.fetch_or(1L << m_index, std::memory_order_release);
 }
 

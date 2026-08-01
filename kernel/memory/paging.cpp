@@ -35,8 +35,7 @@ void FreePte(void *address) {
   auto pte = GetPte(address, 1);
   assert(pte->Reserved());
 
-  Pte temp(Pte::Type::Invalid);
-  pte->Update(temp);
+  pte->Update(Pte(Pte::Type::Invalid));
 }
 
 Pte *GetPte(void *address, int level) {
@@ -100,12 +99,7 @@ void MapPage(void *address, physaddr_t physical, MemoryPermissions permissions, 
   auto pte = GetPte(address, 1);
   assert(pte->Reserved());
 
-  Pte temp(Pte::Type::Physical);
-  temp.Cache(cache);
-  temp.Global(true);
-  temp.Permissions(permissions);
-  temp.PhysicalAddress(physical);
-  pte->Update(temp);
+  pte->Update(Pte(Pte::Type::Physical, physical, permissions, cache).Global(true));
 }
 
 void PageFaultHandler(TrapFrame *frame) { Panic("Page fault", frame); }
@@ -138,17 +132,13 @@ void ReservePte(void *address) {
       continue;
     }
 
-    Pte temp(Pte::Type::Physical);
-    temp.Global(true);
-    temp.Permissions(MemoryPermissions::ReadWriteExecute);
-    temp.PhysicalAddress(AllocatePage(true));
-    pte->Update(temp);
+    pte->Update(Pte(Pte::Type::Physical, AllocatePage(true), MemoryPermissions::ReadWriteExecute)
+                    .Global(true));
   }
 
-  Pte temp(Pte::Type::Reserved);
   auto pte = GetPte(address, 1);
   assert(pte->Invalid());
-  pte->Update(temp);
+  pte->Update(Pte(Pte::Type::Reserved));
 }
 
 void SwitchPageTables(physaddr_t address) {
@@ -163,9 +153,8 @@ void UnmapPage(void *address, bool freePage) {
     freePage = false;
   }
 
-  Pte temp(Pte::Type::Reserved);
   auto physical = pte->PhysicalAddress();
-  pte->Update(temp);
+  pte->Update(Pte(Pte::Type::Reserved));
 
   InvalidateTlb(address);
 

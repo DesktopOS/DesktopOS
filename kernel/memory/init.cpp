@@ -80,10 +80,9 @@ static void AllocateTopLevelPageTable() {
   //
   // Allocate a new level 4 page table.
   //
-  Pte level4(Pte::Type::Physical);
-  level4.Global(true);
-  level4.Permissions(MemoryPermissions::ReadWriteExecute);
-  level4.PhysicalAddress(VirtualAddressToPhysical(KernelPageDirectory));
+  Pte level4 = Pte(Pte::Type::Physical, VirtualAddressToPhysical(KernelPageDirectory),
+                   MemoryPermissions::ReadWriteExecute)
+                   .Global(true);
 
   //
   // Add self-map and hyperspace entries to the new page table.
