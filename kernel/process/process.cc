@@ -29,7 +29,7 @@ Process::Process(unsigned id, const std::string &path, std::vector<std::string> 
 
 Process::~Process() {}
 
-ProcessRef Process::Create(const std::string &path, std::vector<std::string> args) {
+ProcessRef Process::create(const std::string &path, std::vector<std::string> args) {
   //
   // Only the initial system process may have an empty path.
   //

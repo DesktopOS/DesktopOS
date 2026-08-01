@@ -21,13 +21,13 @@ void initializeProcessManager() {
   //
   // Create the system process.
   //
-  Process::Create("");
+  Process::create("");
 
   currentPcb()->idleThread =
-      Thread::Create(idleThread, const_cast<bool *>(&StartApData->initFinished));
+      Thread::create(idleThread, const_cast<bool *>(&StartApData->initFinished));
 
   currentPcb()->idleThread->setPriority(Thread::Priority::kIdle);
-  auto initThread = Thread::Create(initializationThread);
+  auto initThread = Thread::create(initializationThread);
 
   //
   // Start the system initialization thread. There is no return from this function.

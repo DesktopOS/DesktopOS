@@ -79,7 +79,7 @@ Thread::Thread(unsigned id, ThreadFunction address, void *context)
              InternalFlags::kWaitableNotify),
       context_(context), function_(address), id_(id), kernelStackBase_(nullptr),
       kernelStackPointer_(nullptr), nvContext_(new NvContext()), priority_(Priority::kNormal),
-      process_(currentPcb()->currentProcess), queuedPriority_(0), timer_(Timer::Create()),
+      process_(currentPcb()->currentProcess), queuedPriority_(0), timer_(Timer::create()),
       userStackBase_(nullptr), userStackPointer_(nullptr), state_(State::kCreating),
       terminate_(false) {
   //
@@ -132,7 +132,7 @@ void Thread::addToRunQueue() {
   schedule();
 }
 
-ThreadRef Thread::Create(ThreadFunction address, void *context) {
+ThreadRef Thread::create(ThreadFunction address, void *context) {
   if (!address) {
     throw InvalidParameterException();
   }

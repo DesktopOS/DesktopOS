@@ -45,6 +45,7 @@ Checks: >
   readability-redundant-string-cstr,
   readability-simplify-boolean-expr,
   readability-static-definition-in-anonymous-namespace,
+  readability-identifier-naming,
 
   misc-definitions-in-headers,
   misc-misplaced-const,
@@ -76,6 +77,53 @@ Checks: >
 #   performance-no-int-to-ptr
 #       Physical-address-to-pointer casts are the entire memory subsystem.
 
+# The naming convention, adopted from the aarch64 kernel in ~/Developer/DesktopRPI
+# and applied to the tree in four mechanical passes. Recorded here so it is
+# enforced rather than remembered.
+#
+#   namespace          desktop::kernel::boot
+#   type               PageDatabaseEntry
+#   function/method    allocatePage
+#   constant/enum      kPageSize, MemoryPermissions::kRead
+#   member             refCount_, currentThread
+#
+# Two things this cannot know about, both learned the hard way:
+#
+#   Names with C language linkage are ABI, not style. __cxa_atexit,
+#   __llvm_libc_stdio_write, __map_file, __mmap, __munmap and MallocAbort are
+#   called from the Itanium ABI, llvm-libc and the vendored dlmalloc
+#   respectively, and must keep their spelling. --fix will happily rename them.
+#
+#   Macro arguments are tokens rather than AST nodes, so ENTRY() in
+#   crt/asmoffsets.cc, offsetof() and the DbgPrintf macro body are all
+#   invisible to it, as is anything inside a preprocessor-disabled branch.
+#
+# The 17 dormant drivers, common-include/muon/ide.h and
+# common-include/muon/DiskPartition.h are deliberately still in the old
+# convention. Nothing that is built includes them.
+CheckOptions:
+  readability-identifier-naming.NamespaceCase: lower_case
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.FunctionCase: camelBack
+  readability-identifier-naming.MethodCase: camelBack
+  readability-identifier-naming.EnumConstantCase: CamelCase
+  readability-identifier-naming.EnumConstantPrefix: k
+  readability-identifier-naming.GlobalConstantCase: CamelCase
+  readability-identifier-naming.GlobalConstantPrefix: k
+  readability-identifier-naming.StaticConstantCase: CamelCase
+  readability-identifier-naming.StaticConstantPrefix: k
+  readability-identifier-naming.ClassConstantCase: CamelCase
+  readability-identifier-naming.ClassConstantPrefix: k
+  readability-identifier-naming.ConstexprVariableCase: CamelCase
+  readability-identifier-naming.ConstexprVariablePrefix: k
+  readability-identifier-naming.PublicMemberCase: camelBack
+  readability-identifier-naming.ProtectedMemberCase: camelBack
+  readability-identifier-naming.ProtectedMemberSuffix: _
+  readability-identifier-naming.PrivateMemberCase: camelBack
+  readability-identifier-naming.PrivateMemberSuffix: _
+
 # Only diagnose our own headers. Without this, every translation unit that
 # includes <boost/...> or <acpi/...> reports thousands of upstream findings.
 HeaderFilterRegex: 'DesktopOS/(kernel|kernel-include|drivers|programs|library|user-include|common-include/muon)/'
@@ -83,7 +131,7 @@ HeaderFilterRegex: 'DesktopOS/(kernel|kernel-include|drivers|programs|library|us
 # clang-tidy 19+ -- subtracts the vendored trees that sit underneath the
 # directories matched above. POSIX ERE has no negative lookahead, so the
 # exclusion has to be a separate pattern rather than part of HeaderFilterRegex.
-ExcludeHeaderFilterRegex: '(external|common-include/(boost|musl|json|acpi)|kernel/(unwind|stdc)|library/stdc|drivers/Acpi/components)/'
+ExcludeHeaderFilterRegex: '(external|common-include/(boost|musl|json|acpi)|kernel/(unwind|stdc)|library/stdc|drivers/Acpi/components)/|kernel/machine/pc/multiboot2\.h'
 
 # Nothing is fatal yet, because the tree does not start from zero. Baseline at
 # the time this config landed, from `tools/format.py --lint --all`:
@@ -104,6 +152,27 @@ ExcludeHeaderFilterRegex: '(external|common-include/(boost|musl|json|acpi)|kerne
 # The second is worth reading rather than fixing mechanically -- casting through
 # void* is how a lot of the driver interop works, and some of those 107 are load
 # bearing while others are genuine type confusion.
+#
+# readability-identifier-naming reports 16 distinct findings, and every one is
+# a deliberate exception rather than something left to do. Anything new is a
+# real finding.
+#
+#   10  C linkage, so the name is an ABI contract: __cxa_atexit, __map_file,
+#       __mmap, __munmap, __clock_gettime, MallocAbort and the four
+#       __llvm_libc_* hooks. Renaming any of them breaks the link or, worse,
+#       links against the wrong thing.
+#    1  __llvm_libc_stdio_cookie -- same, but a type rather than a function.
+#    1  Object::Delete. The convention wants 'delete', which is a keyword;
+#       clang-tidy says so itself and declines to fix it.
+#    2  PageDatabaseEntry::mappingPte_ and type_. They sit in an anonymous
+#       union, which clang-tidy treats as public, so the trailing underscore
+#       reads as a violation. It is not optional -- both share a name with the
+#       accessor that reads them, and dropping it makes the constructor
+#       self-assign its parameters. That bug shipped once already; see the
+#       commit that renamed members.
+#    1  enable_bitmask_operators -- a trait template, conventionally lower
+#       case, and named by the Flags() macro in muon/types.h.
+#    1  uint128_t -- deliberately spelled like the C type it stands in for.
 #
 # Set this to a specific check once its count reaches zero, so it cannot
 # regress. Do not set it to '*' while the baseline is non-zero.

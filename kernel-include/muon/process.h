@@ -28,7 +28,7 @@ public:
   enum class Priority : int_fast8_t { kIdle = 0, kLow = 2, kNormal = 4, kHigh = 6, kCritical = 8 };
 
   ~Process();
-  static ProcessRef Create(const std::string &name,
+  static ProcessRef create(const std::string &name,
                            std::vector<std::string> args = std::vector<std::string>());
 
   handle getId();
@@ -64,7 +64,7 @@ public:
   };
 
   Export ~Thread();
-  Export static ThreadRef Create(ThreadFunction address, void *context = nullptr);
+  Export static ThreadRef create(ThreadFunction address, void *context = nullptr);
   Export static ThreadRef current();
   Export uint_fast8_t getAbsolutePriority();
   Export unsigned getId();

@@ -16,7 +16,7 @@ Timer::Timer(const std::string &path, InternalFlags flags)
 
 Timer::~Timer() {}
 
-TimerRef Timer::Create(const std::string &path, CreateFlags flags) {
+TimerRef Timer::create(const std::string &path, CreateFlags flags) {
   if (isSet(flags, CreateFlags::kCreateOnly | CreateFlags::kOpenOnly) ||
       isSet(flags, CreateFlags::kDirectory)) {
     throw InvalidParameterException();

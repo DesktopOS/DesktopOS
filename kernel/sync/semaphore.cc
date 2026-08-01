@@ -14,7 +14,7 @@ Semaphore::Semaphore(int initialCount, int maxCount, const std::string &path, In
   initializationComplete();
 }
 
-SemaphoreRef Semaphore::Create(int initialCount, int maxCount, const std::string &path,
+SemaphoreRef Semaphore::create(int initialCount, int maxCount, const std::string &path,
                                CreateFlags flags) {
   if ((initialCount < 0) || (maxCount <= 0) || (initialCount > maxCount) ||
       isSet(flags, CreateFlags::kCreateOnly | CreateFlags::kOpenOnly) ||

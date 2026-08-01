@@ -156,7 +156,7 @@ static void initializeProcessor() {
   //
   if (currentPcb()->number != 0) {
     currentPcb()->idleThread =
-        Thread::Create(idleThread, const_cast<bool *>(&StartApData->initFinished));
+        Thread::create(idleThread, const_cast<bool *>(&StartApData->initFinished));
 
     currentPcb()->idleThread->setPriority(Thread::Priority::kIdle);
     invokeScheduler(-1);

@@ -18,7 +18,7 @@ typedef boost::intrusive_ptr<Semaphore> SemaphoreRef;
 
 class ExportType Semaphore : public Object {
 public:
-  Export static SemaphoreRef Create(int initialCount, int maxCount, const std::string &path = "",
+  Export static SemaphoreRef create(int initialCount, int maxCount, const std::string &path = "",
                                     CreateFlags flags = CreateFlags::kNone);
 
   Export int release(int count = 1);

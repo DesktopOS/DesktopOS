@@ -29,7 +29,7 @@ AcpiOsCreateLock(ACPI_SPINLOCK *OutHandle) {
 ACPI_STATUS
 AcpiOsCreateSemaphore(UINT32 MaxUnits, UINT32 InitialUnits, ACPI_SEMAPHORE *OutHandle) {
   try {
-    *OutHandle = Semaphore::Create(InitialUnits, MaxUnits).detach();
+    *OutHandle = Semaphore::create(InitialUnits, MaxUnits).detach();
   } catch (InvalidParameterException) {
     return AE_BAD_PARAMETER;
   } catch (OutOfMemoryException) {
@@ -54,7 +54,7 @@ AcpiOsExecute(ACPI_EXECUTE_TYPE Type, ACPI_OSD_EXEC_CALLBACK Function, void *Con
   }
 
   try {
-    Thread::Create(reinterpret_cast<ThreadFunction>(Function), Context)->start();
+    Thread::create(reinterpret_cast<ThreadFunction>(Function), Context)->start();
   } catch (OutOfMemoryException) {
     return AE_NO_MEMORY;
   }

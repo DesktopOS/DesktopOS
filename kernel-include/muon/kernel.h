@@ -41,7 +41,7 @@ public:
   enum class Type { kAbsolute, kRelative };
 
   ~Timer();
-  Export static TimerRef Create(const std::string &path = "",
+  Export static TimerRef create(const std::string &path = "",
                                 CreateFlags flags = CreateFlags::kNone);
 
   Export uint64_t getMaxExpiration() const;
