@@ -40,15 +40,15 @@
 namespace {
 
 // Hand the CPU back while waiting for another thread to make progress.
-void Yield() { desktop::kernel::Sleep(0); }
+void yield() { desktop::kernel::sleep(0); }
 
-unsigned long CurrentThreadId() {
+unsigned long currentThreadId() {
   // Thread::Current() is null before the process manager is up -- static
   // initialisers run in that window and do take locks. Zero is fine as an
   // owner id there: it is single-threaded by construction, so no two callers
   // can disagree about it.
-  auto thread = desktop::kernel::Thread::Current();
-  return thread ? thread->GetId() : 0;
+  auto thread = desktop::kernel::Thread::current();
+  return thread ? thread->getId() : 0;
 }
 
 } // namespace
@@ -74,7 +74,7 @@ int pthread_mutex_destroy(pthread_mutex_t *mutex) {
 }
 
 int pthread_mutex_trylock(pthread_mutex_t *mutex) {
-  unsigned long self = CurrentThreadId();
+  unsigned long self = currentThreadId();
 
   if (mutex->__recursive && (mutex->__state != 0) &&
       (__atomic_load_n(&mutex->__owner, __ATOMIC_RELAXED) == self)) {
@@ -95,7 +95,7 @@ int pthread_mutex_trylock(pthread_mutex_t *mutex) {
 
 int pthread_mutex_lock(pthread_mutex_t *mutex) {
   while (pthread_mutex_trylock(mutex) != 0) {
-    Yield();
+    yield();
   }
 
   return 0;
@@ -159,7 +159,7 @@ int pthread_cond_wait(pthread_cond_t *__restrict cond, pthread_mutex_t *__restri
   pthread_mutex_unlock(mutex);
 
   while (__atomic_load_n(&cond->__sequence, __ATOMIC_ACQUIRE) == seen) {
-    Yield();
+    yield();
   }
 
   __atomic_fetch_sub(&cond->__waiters, 1, __ATOMIC_RELAXED);
@@ -200,7 +200,7 @@ int pthread_rwlock_rdlock(pthread_rwlock_t *lock) {
       return 0;
     }
 
-    Yield();
+    yield();
   }
 }
 
@@ -212,7 +212,7 @@ int pthread_rwlock_wrlock(pthread_rwlock_t *lock) {
       return 0;
     }
 
-    Yield();
+    yield();
   }
 }
 
@@ -246,7 +246,7 @@ int pthread_once(pthread_once_t *control, void (*routine)(void)) {
   }
 
   while (__atomic_load_n(control, __ATOMIC_ACQUIRE) != Complete) {
-    Yield();
+    yield();
   }
 
   return 0;
@@ -262,7 +262,7 @@ int pthread_once(pthread_once_t *control, void (*routine)(void)) {
 // kernel::Thread, which is a real design question and not a shim.
 //
 
-pthread_t pthread_self(void) { return CurrentThreadId(); }
+pthread_t pthread_self(void) { return currentThreadId(); }
 
 int pthread_join(pthread_t, void **) { return ENOSYS; }
 

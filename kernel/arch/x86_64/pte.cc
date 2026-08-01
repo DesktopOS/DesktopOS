@@ -21,7 +21,7 @@ namespace desktop::kernel {
 // store ordering rules already give most of this, but stating it here is what
 // makes the class correct on a weakly ordered architecture.
 //
-void Pte::Update(Pte pte) {
+void Pte::update(Pte pte) {
   static_cast<volatile Pte *>(this)->m_asInt = pte.m_asInt;
   std::atomic_thread_fence(std::memory_order_seq_cst);
 }

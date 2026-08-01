@@ -7,7 +7,7 @@
  **********************************************************/
 #include <private/memory.h>
 
-extern "C" void MallocAbort() { desktop::kernel::Panic("Kernel heap is corrupt"); }
+extern "C" void MallocAbort() { desktop::kernel::panic("Kernel heap is corrupt"); }
 
 extern "C" const char unsigned *__map_file(const char *pathname, size_t *size) { return nullptr; }
 
@@ -32,7 +32,7 @@ extern "C" void *__mmap(void *addr, size_t len, int prot, int flags, int fildes,
   }
 
   try {
-    return desktop::kernel::AllocatePool(len, permissions);
+    return desktop::kernel::allocatePool(len, permissions);
   } catch (desktop::OutOfMemoryException &e) {
     return MAP_FAILED;
   }
@@ -40,7 +40,7 @@ extern "C" void *__mmap(void *addr, size_t len, int prot, int flags, int fildes,
 WeakAlias(__mmap, mmap);
 
 extern "C" int __munmap(void *addr, size_t len) noexcept {
-  desktop::kernel::FreePool(addr, len);
+  desktop::kernel::freePool(addr, len);
   return 0;
 }
 WeakAlias(__munmap, munmap);

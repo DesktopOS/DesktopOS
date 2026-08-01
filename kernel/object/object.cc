@@ -13,7 +13,7 @@ ObjectRef Root;
 
 Object::Object(const std::string &path, InternalFlags flags, int signal)
     : m_flags(flags), m_refCount(0), m_signal(signal) {
-  if (IsSet(flags, InternalFlags::WaitableNotify | InternalFlags::WaitableSync) || (signal < 0)) {
+  if (isSet(flags, InternalFlags::WaitableNotify | InternalFlags::WaitableSync) || (signal < 0)) {
     throw InvalidParameterException();
   }
 
@@ -28,15 +28,15 @@ Object::Object(const std::string &path, InternalFlags flags, int signal)
     }
 
     m_name = path.substr(path.find_last_of('/') + 1);
-    m_parent = InternalOpen(path.substr(0, path.find_last_of('/')));
-    m_parent->AddChild(this);
+    m_parent = internalOpen(path.substr(0, path.find_last_of('/')));
+    m_parent->addChild(this);
   }
 }
 
 Object::~Object() {}
 
-void Object::AddChild(Object *object) {
-  if (!IsDirectory()) {
+void Object::addChild(Object *object) {
+  if (!isDirectory()) {
     throw NotADirectoryException();
   }
 
@@ -49,48 +49,48 @@ void Object::AddChild(Object *object) {
   m_children[object->m_name] = object;
 }
 
-void Object::Close() {
+void Object::close() {
   int newRefCount = --m_refCount;
   if (!newRefCount &&
       ((m_flags & InternalFlags::DeletionInProgress) || !(m_flags & InternalFlags::Persistent))) {
     if (!m_name.empty()) {
-      m_parent->RemoveChild(this);
+      m_parent->removeChild(this);
     }
 
     delete this;
   } else if (newRefCount < 0) {
-    Panic("Object closed when there are no outstanding references");
+    panic("Object closed when there are no outstanding references");
   }
 }
 
-ObjectRef Object::Create(const std::string &path, CreateFlags flags) {
-  if (IsSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly)) {
+ObjectRef Object::create(const std::string &path, CreateFlags flags) {
+  if (isSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly)) {
     throw InvalidParameterException();
   }
 
   InternalFlags internal = InternalFlags::None;
-  if (IsSet(flags, CreateFlags::Directory)) {
+  if (isSet(flags, CreateFlags::Directory)) {
     internal |= InternalFlags::Directory;
   }
-  if (IsSet(flags, CreateFlags::Persistent)) {
+  if (isSet(flags, CreateFlags::Persistent)) {
     internal |= InternalFlags::Persistent;
   }
 
   if (path.empty()) {
-    if (IsSet(flags, CreateFlags::OpenOnly)) {
+    if (isSet(flags, CreateFlags::OpenOnly)) {
       throw InvalidParameterException();
     }
 
     goto Construct;
   }
 
-  if (IsSet(flags, CreateFlags::CreateOnly)) {
+  if (isSet(flags, CreateFlags::CreateOnly)) {
     goto Construct;
-  } else if (IsSet(flags, CreateFlags::OpenOnly)) {
-    return Open(path);
+  } else if (isSet(flags, CreateFlags::OpenOnly)) {
+    return open(path);
   } else {
     try {
-      return Open(path);
+      return open(path);
     } catch (NotFoundException) {
       goto Construct;
     }
@@ -98,26 +98,26 @@ ObjectRef Object::Create(const std::string &path, CreateFlags flags) {
 
 Construct:
   auto object = new Object(path, internal);
-  object->InitializationComplete();
-  return object->MakeShared();
+  object->initializationComplete();
+  return object->makeShared();
 }
 
 void Object::Delete() { m_flags |= InternalFlags::DeletionInProgress; }
 
-size_t Object::GetAttribute(const std::string &name, void *buffer, size_t length) {
+size_t Object::getAttribute(const std::string &name, void *buffer, size_t length) {
   throw NotFoundException();
 }
 
-std::vector<std::string> Object::GetAttributeList() {
+std::vector<std::string> Object::getAttributeList() {
   std::vector<std::string> list;
-  return GetAttributeList(list);
+  return getAttributeList(list);
 }
 
-std::vector<std::string> &Object::GetAttributeList(std::vector<std::string> &list) { return list; }
+std::vector<std::string> &Object::getAttributeList(std::vector<std::string> &list) { return list; }
 
-const std::string &Object::GetName() const { return m_name; }
+const std::string &Object::getName() const { return m_name; }
 
-std::string Object::GetPath() const {
+std::string Object::getPath() const {
   std::string path = "/" + m_name;
 
   for (auto parent = m_parent; parent && parent->m_parent; parent = parent->m_parent) {
@@ -127,11 +127,11 @@ std::string Object::GetPath() const {
   return path;
 }
 
-uint64_t Object::GetSize() const { return 0; }
+uint64_t Object::getSize() const { return 0; }
 
-void Object::InitializationComplete() { m_flags ^= InternalFlags::DeletionInProgress; }
+void Object::initializationComplete() { m_flags ^= InternalFlags::DeletionInProgress; }
 
-ObjectRef Object::InternalOpen(const std::string &path) {
+ObjectRef Object::internalOpen(const std::string &path) {
   if (path.empty()) {
     return Root;
   }
@@ -175,25 +175,25 @@ ObjectRef Object::InternalOpen(const std::string &path) {
     throw NotFoundException();
   }
 
-  return object->MakeShared();
+  return object->makeShared();
 }
 
-void intrusive_ptr_add_ref(Object *object) { object->Reference(); }
+void intrusivePtrAddRef(Object *object) { object->reference(); }
 
-void intrusive_ptr_release(Object *object) { object->Close(); }
+void intrusivePtrRelease(Object *object) { object->close(); }
 
-bool Object::IsDirectory() const { return (m_flags & InternalFlags::Directory); }
+bool Object::isDirectory() const { return (m_flags & InternalFlags::Directory); }
 
-ObjectRef Object::Open(const std::string &path) {
+ObjectRef Object::open(const std::string &path) {
   if (path[0] != '/') {
     throw InvalidParameterException();
   }
 
-  return InternalOpen(path);
+  return internalOpen(path);
 }
 
 std::pair<Object::AttributeNamespace, std::string>
-Object::ParseAttributeName(const std::string &name) {
+Object::parseAttributeName(const std::string &name) {
   std::pair<AttributeNamespace, std::string> ret;
 
   if (name.substr(0, 7) == "Device.") {
@@ -219,23 +219,23 @@ Object::ParseAttributeName(const std::string &name) {
   return ret;
 }
 
-uint64_t Object::Read(void *buffer, uint64_t length, uint64_t start) {
+uint64_t Object::read(void *buffer, uint64_t length, uint64_t start) {
   throw NotImplementedException();
 }
 
-void Object::Reference() { ++m_refCount; }
+void Object::reference() { ++m_refCount; }
 
-void Object::RemoveChild(Object *object) {
+void Object::removeChild(Object *object) {
   Lock::Region lock(m_lock);
   m_children.erase(object->m_name);
 }
 
-void Object::SetAttribute(const std::string &name, const void *buffer, size_t length,
+void Object::setAttribute(const std::string &name, const void *buffer, size_t length,
                           AttributeFlags flags) {
   throw NotImplementedException();
 }
 
-int Object::Signal(int count, int maxCount) {
+int Object::signal(int count, int maxCount) {
   if ((m_flags & (InternalFlags::WaitableNotify | InternalFlags::WaitableSync)) == 0) {
     throw InvalidOperationException();
   }
@@ -253,7 +253,7 @@ int Object::Signal(int count, int maxCount) {
     }
 
     m_signal = 1;
-    Wake(INT_MAX);
+    wake(INT_MAX);
   } else {
     //
     // WaitableSync objects wake up to as many waiters as specified by count. The signal is
@@ -277,13 +277,13 @@ int Object::Signal(int count, int maxCount) {
     // Any count above zero must be discarded, since only threads which caused the count to
     // decrement below zero were blocked.
     //
-    Wake(count - std::max(m_signal, 0));
+    wake(count - std::max(m_signal, 0));
   }
 
   return oldCount;
 }
 
-void Object::Unsignal() {
+void Object::unsignal() {
   if ((m_flags & InternalFlags::WaitableNotify) == 0) {
     throw InvalidOperationException();
   }
@@ -292,11 +292,11 @@ void Object::Unsignal() {
   m_signal = 0;
 }
 
-bool Object::Wait(int64_t timeout) {
+bool Object::wait(int64_t timeout) {
   ObjectRef objects[1];
-  objects[0] = MakeShared();
+  objects[0] = makeShared();
 
-  if (WaitMultiple(1, objects, timeout) == 0) {
+  if (waitMultiple(1, objects, timeout) == 0) {
     //
     // The specified object was signalled.
     //
@@ -309,7 +309,7 @@ bool Object::Wait(int64_t timeout) {
   return false;
 }
 
-int Object::WaitMultiple(int number, ObjectRef objects[], int64_t timeout) {
+int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   for (int i = 0; i < number; ++i) {
     if ((objects[i]->m_flags & (InternalFlags::WaitableNotify | InternalFlags::WaitableSync)) ==
         0) {
@@ -317,7 +317,7 @@ int Object::WaitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     }
   }
 
-  auto thread = CurrentPcb()->CurrentThread;
+  auto thread = currentPcb()->CurrentThread;
   assert(thread->m_state == Thread::State::Running);
 
   //
@@ -370,7 +370,7 @@ int Object::WaitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   // found. Clear all wait blocks and return -1, representing a timeout.
   //
   if ((timeout == 0) && (thread->m_state != Thread::State::WaitAborted)) {
-    thread->ProcessWaitBlocks(true);
+    thread->processWaitBlocks(true);
     return -1;
   }
 
@@ -389,7 +389,7 @@ int Object::WaitMultiple(int number, ObjectRef objects[], int64_t timeout) {
       thread->m_awaiting.push_back(block);
     }
 
-    timer->Set(Timer::Type::Relative, timeout);
+    timer->set(Timer::Type::Relative, timeout);
   }
 
   //
@@ -403,7 +403,7 @@ int Object::WaitMultiple(int number, ObjectRef objects[], int64_t timeout) {
 
     std::underlying_type<Thread::State>::type expected = Thread::State::WaitProcessing;
     if (!thread->m_state.compare_exchange_strong(expected, Thread::State::WaitCommitted)) {
-      ipr.Lower();
+      ipr.lower();
 
       //
       // If the thread was not in WaitProcessing, the wait must have been aborted.
@@ -415,7 +415,7 @@ int Object::WaitMultiple(int number, ObjectRef objects[], int64_t timeout) {
       // earlier processing loop, there will not be a wait block for that object, so the
       // object index stored at that time must be returned to the caller.
       //
-      int ret = thread->ProcessWaitBlocks(true);
+      int ret = thread->processWaitBlocks(true);
       if (earlyAbort != -1) {
         ret = earlyAbort;
       }
@@ -426,20 +426,20 @@ int Object::WaitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     //
     // Deschedule the thread and transition to Waiting.
     //
-    InvokeScheduler(-1);
+    invokeScheduler(-1);
   }
 
   //
   // At this point, the thread has exited the Waiting state and is now running again. Clear the
   // wait blocks.
   //
-  return thread->ProcessWaitBlocks(false);
+  return thread->processWaitBlocks(false);
 }
 
 //
 // Object lock must already be held when calling this function!
 //
-void Object::Wake(int count) {
+void Object::wake(int count) {
   assert(count >= 0);
 
   while (count && m_waiters.size()) {
@@ -483,7 +483,7 @@ void Object::Wake(int count) {
       // Attempt to transition the thread from the Waiting state to Ready. If this is
       // successful, place the thread on the ready queue.
       //
-      thread->AddToRunQueue();
+      thread->addToRunQueue();
     } else {
       //
       // Someone else got to it first.
@@ -493,7 +493,7 @@ void Object::Wake(int count) {
   }
 }
 
-uint64_t Object::Write(const void *buffer, uint64_t length, uint64_t start) {
+uint64_t Object::write(const void *buffer, uint64_t length, uint64_t start) {
   throw NotImplementedException();
 }
 

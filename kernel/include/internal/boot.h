@@ -34,24 +34,24 @@ struct ApStartupData {
   volatile bool InitFinished;
 };
 
-int InitializationThread(void *context);
-void InitializeConsole();
-void InitializeDebugging();
-void InitializeDriverDatabase(const char *configuration);
-void InitializeExceptionHandling();
-void InitializeHyperspace(ProcessorControlBlock *pcb);
-void InitializeIo();
-void InitializeKernel();
-void InitializeMemory();
-void InitializeObjectManager();
-void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange);
-void InitializeProcessManager();
-void InitializeProcessors();
-void MarkPageRangeFree(physaddr_t address, size_t size);
-void MarkPageRangeInUse(physaddr_t address, size_t size);
-void *PhysicalAddressToVirtual(physaddr_t address);
+int initializationThread(void *context);
+void initializeConsole();
+void initializeDebugging();
+void initializeDriverDatabase(const char *configuration);
+void initializeExceptionHandling();
+void initializeHyperspace(ProcessorControlBlock *pcb);
+void initializeIo();
+void initializeKernel();
+void initializeMemory();
+void initializeObjectManager();
+void initializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange);
+void initializeProcessManager();
+void initializeProcessors();
+void markPageRangeFree(physaddr_t address, size_t size);
+void markPageRangeInUse(physaddr_t address, size_t size);
+void *physicalAddressToVirtual(physaddr_t address);
 
-template <class T> physaddr_t VirtualAddressToPhysical(T address) {
+template <class T> physaddr_t virtualAddressToPhysical(T address) {
   auto addr = reinterpret_cast<uintptr_t>(address);
   auto start = reinterpret_cast<uintptr_t>(&__kernel_mapping_start);
   assert(addr >= start);

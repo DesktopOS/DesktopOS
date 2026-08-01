@@ -9,12 +9,12 @@
 
 namespace desktop::kernel::boot {
 
-void InitializeProcessManager() {
+void initializeProcessManager() {
   for (int i = 0; i < countof(RunQueue); ++i) {
     RunQueue[i] = new std::deque<Thread *>();
   }
 
-  Object::Create("/System/Processes", Object::CreateFlags::Directory |
+  Object::create("/System/Processes", Object::CreateFlags::Directory |
                                           Object::CreateFlags::Persistent |
                                           Object::CreateFlags::CreateOnly);
 
@@ -23,16 +23,16 @@ void InitializeProcessManager() {
   //
   Process::Create("");
 
-  CurrentPcb()->IdleThread =
-      Thread::Create(IdleThread, const_cast<bool *>(&StartApData->InitFinished));
+  currentPcb()->IdleThread =
+      Thread::Create(idleThread, const_cast<bool *>(&StartApData->InitFinished));
 
-  CurrentPcb()->IdleThread->SetPriority(Thread::Priority::Idle);
-  auto initThread = Thread::Create(InitializationThread);
+  currentPcb()->IdleThread->setPriority(Thread::Priority::Idle);
+  auto initThread = Thread::Create(initializationThread);
 
   //
   // Start the system initialization thread. There is no return from this function.
   //
-  initThread->Start();
-  Panic("Scheduler error");
+  initThread->start();
+  panic("Scheduler error");
 }
 } // namespace desktop::kernel::boot

@@ -9,18 +9,18 @@
 
 namespace desktop::kernel::boot {
 
-void InitializeObjectManager() {
-  Root = Object::Create("", Object::CreateFlags::Directory | Object::CreateFlags::Persistent |
+void initializeObjectManager() {
+  Root = Object::create("", Object::CreateFlags::Directory | Object::CreateFlags::Persistent |
                                 Object::CreateFlags::CreateOnly);
 
-  Object::Create("/System", Object::CreateFlags::Directory | Object::CreateFlags::Persistent |
+  Object::create("/System", Object::CreateFlags::Directory | Object::CreateFlags::Persistent |
                                 Object::CreateFlags::CreateOnly);
 
-  Object::Create("/System/Devices", Object::CreateFlags::Directory |
+  Object::create("/System/Devices", Object::CreateFlags::Directory |
                                         Object::CreateFlags::Persistent |
                                         Object::CreateFlags::CreateOnly);
 
-  Object::Create("/System/Drivers", Object::CreateFlags::Directory |
+  Object::create("/System/Drivers", Object::CreateFlags::Directory |
                                         Object::CreateFlags::Persistent |
                                         Object::CreateFlags::CreateOnly);
 }

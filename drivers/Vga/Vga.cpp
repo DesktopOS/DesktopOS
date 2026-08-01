@@ -67,30 +67,30 @@ namespace desktop::drivers {
 #define VBE_DISPI_TOTAL_VIDEO_MEMORY_KB (VBE_DISPI_TOTAL_VIDEO_MEMORY_MB * 1024)
 #define VBE_DISPI_TOTAL_VIDEO_MEMORY_BYTES (VBE_DISPI_TOTAL_VIDEO_MEMORY_KB * 1024)
 
-static uint16_t BgaReadRegister(uint16_t index) {
-  WritePort16(VBE_DISPI_IOPORT_INDEX, index);
-  return ReadPort16(VBE_DISPI_IOPORT_DATA);
+static uint16_t bgaReadRegister(uint16_t index) {
+  writePort16(VBE_DISPI_IOPORT_INDEX, index);
+  return readPort16(VBE_DISPI_IOPORT_DATA);
 }
 
-static void BgaWriteRegister(uint16_t index, uint16_t data) {
-  WritePort16(VBE_DISPI_IOPORT_INDEX, index);
-  WritePort16(VBE_DISPI_IOPORT_DATA, data);
+static void bgaWriteRegister(uint16_t index, uint16_t data) {
+  writePort16(VBE_DISPI_IOPORT_INDEX, index);
+  writePort16(VBE_DISPI_IOPORT_DATA, data);
 }
 
-static void BgaSetVideoMode(uint16_t width, uint16_t height, uint16_t bpp) {
-  BgaWriteRegister(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
-  BgaWriteRegister(VBE_DISPI_INDEX_XRES, width);
-  BgaWriteRegister(VBE_DISPI_INDEX_YRES, height);
-  BgaWriteRegister(VBE_DISPI_INDEX_BPP, bpp);
-  BgaWriteRegister(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
+static void bgaSetVideoMode(uint16_t width, uint16_t height, uint16_t bpp) {
+  bgaWriteRegister(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
+  bgaWriteRegister(VBE_DISPI_INDEX_XRES, width);
+  bgaWriteRegister(VBE_DISPI_INDEX_YRES, height);
+  bgaWriteRegister(VBE_DISPI_INDEX_BPP, bpp);
+  bgaWriteRegister(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
 }
 
-extern "C" Export void AddDevice(ObjectRef parent) {
+extern "C" Export void addDevice(ObjectRef parent) {
   uint32_t baseAddress;
-  parent->GetAttribute("Device.BAR0", &baseAddress, sizeof(baseAddress));
+  parent->getAttribute("Device.BAR0", &baseAddress, sizeof(baseAddress));
   DbgPrintf("BAR0 %p", baseAddress);
-  BgaSetVideoMode(1024, 768, 32);
+  bgaSetVideoMode(1024, 768, 32);
 }
 
-extern "C" Export void InitializeDriver(DriverRef driver) {}
+extern "C" Export void initializeDriver(DriverRef driver) {}
 } // namespace desktop::drivers

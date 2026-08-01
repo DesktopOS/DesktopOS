@@ -9,16 +9,16 @@
 
 namespace desktop::kernel::boot {
 
-void InitializeConsole() { Console = Object::Open("/System/Devices/Console"); }
+void initializeConsole() { Console = Object::open("/System/Devices/Console"); }
 
-void InitializeDriverDatabase(const char *configuration) {
+void initializeDriverDatabase(const char *configuration) {
   DriverDatabase = new json::Object();
   std::istringstream text(configuration);
   json::Reader::Read(*DriverDatabase, text);
 }
 
-void InitializeIo() {
-  KernelExecutable.ProcessDynamic();
+void initializeIo() {
+  KernelExecutable.processDynamic();
   Modules.push_back(KernelExecutable);
 }
 } // namespace desktop::kernel::boot

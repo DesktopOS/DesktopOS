@@ -36,7 +36,7 @@ void* Acpi::Control(IoRequest& request, unsigned operation, long long value, voi
 }
 #endif
 
-static ACPI_STATUS DeviceCallback(ACPI_HANDLE ObjHandle, UINT32 Level, void *Context,
+static ACPI_STATUS deviceCallback(ACPI_HANDLE ObjHandle, UINT32 Level, void *Context,
                                   void **ReturnValue) {
   ACPI_DEVICE_INFO *info;
   THROW_ON_FAILURE(AcpiGetObjectInfo(ObjHandle, &info));
@@ -91,10 +91,10 @@ void FinalInitialization() {
   //
   // Enumerate devices and initialize each one.
   //
-  THROW_ON_FAILURE(AcpiGetDevices(nullptr, &DeviceCallback, nullptr, nullptr));
+  THROW_ON_FAILURE(AcpiGetDevices(nullptr, &deviceCallback, nullptr, nullptr));
 }
 
-extern "C" Export void InitializeDriver(DriverRef driver) {
+extern "C" Export void initializeDriver(DriverRef driver) {
   DbgPrintf("Initializing ACPI subsystem");
   THROW_ON_FAILURE(AcpiInitializeSubsystem());
 
@@ -104,7 +104,7 @@ extern "C" Export void InitializeDriver(DriverRef driver) {
   DbgPrintf("Loading ACPI tables");
   THROW_ON_FAILURE(AcpiLoadTables());
 
-  auto acpiDir = Object::Create("/System/Devices/Acpi", Object::CreateFlags::Directory);
+  auto acpiDir = Object::create("/System/Devices/Acpi", Object::CreateFlags::Directory);
 
   bool facs = false;
   ACPI_TABLE_HEADER *header;

@@ -21,10 +21,10 @@ class ExportType Dpc : public boost::intrusive::slist_base_hook<>, private boost
 public:
   typedef void (*DpcFunction)(void *context);
   Export Dpc(DpcFunction function, void *context = nullptr);
-  Export bool Queue(int number = -1);
+  Export bool queue(int number = -1);
 
 private:
-  static void Handler(TrapFrame *frame);
+  static void handler(TrapFrame *frame);
 
   void *m_context;
   DpcFunction m_function;
@@ -44,10 +44,10 @@ public:
   Export static TimerRef Create(const std::string &path = "",
                                 CreateFlags flags = CreateFlags::None);
 
-  Export uint64_t GetMaxExpiration() const;
-  Export uint64_t GetMinExpiration() const;
-  friend void ProcessTimers(void *context);
-  void Set(Type type, uint64_t minExpiration, uint64_t maxExpiration = 0);
+  Export uint64_t getMaxExpiration() const;
+  Export uint64_t getMinExpiration() const;
+  friend void processTimers(void *context);
+  void set(Type type, uint64_t minExpiration, uint64_t maxExpiration = 0);
 
 private:
   Timer(const std::string &path, InternalFlags flags);

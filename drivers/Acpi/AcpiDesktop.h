@@ -40,8 +40,8 @@ public:
 class Facs : public Object {
 public:
   Facs(const ACPI_TABLE_FACS *header);
-  size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
-  std::vector<std::string> GetAttributeList() override;
+  size_t getAttribute(const std::string &name, void *buffer, size_t length) override;
+  std::vector<std::string> getAttributeList() override;
 
 private:
   const ACPI_TABLE_FACS *m_header;
@@ -50,15 +50,15 @@ private:
 class Power : public Object {
 public:
   Power();
-  void SetAttribute(const std::string &name, const void *buffer, size_t length,
+  void setAttribute(const std::string &name, const void *buffer, size_t length,
                     AttributeFlags flags) override;
 };
 
 class Rsdp : public Object {
 public:
   Rsdp(const ACPI_TABLE_RSDP *header);
-  size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
-  std::vector<std::string> GetAttributeList() override;
+  size_t getAttribute(const std::string &name, void *buffer, size_t length) override;
+  std::vector<std::string> getAttributeList() override;
 
 private:
   const ACPI_TABLE_RSDP *m_header;
@@ -67,11 +67,11 @@ private:
 class Table : public Object {
 public:
   Table(const char *name, const ACPI_TABLE_HEADER *header);
-  size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
-  std::vector<std::string> GetAttributeList() override;
-  uint64_t GetSize() const override;
-  uint64_t Read(void *buffer, uint64_t length, uint64_t start) override;
-  void SetAttribute(const std::string &name, const void *buffer, size_t length,
+  size_t getAttribute(const std::string &name, void *buffer, size_t length) override;
+  std::vector<std::string> getAttributeList() override;
+  uint64_t getSize() const override;
+  uint64_t read(void *buffer, uint64_t length, uint64_t start) override;
+  void setAttribute(const std::string &name, const void *buffer, size_t length,
                     AttributeFlags flags) override;
 
 private:

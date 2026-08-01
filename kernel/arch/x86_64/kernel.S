@@ -110,7 +110,7 @@
 
 #define define_exception(num, handler) \
 .extern handler; \
-start_function _ZN7desktop6kernel11Exception ## num ## Ev; \
+start_function _ZN7desktop6kernel11exception ## num ## Ev; \
     start_exception; \
     call handler; \
     end_exception
@@ -118,7 +118,7 @@ start_function _ZN7desktop6kernel11Exception ## num ## Ev; \
 
 #define define_interrupt(num, handler) \
 .extern handler; \
-start_function _ZN7desktop6kernel11Interrupt ## num ## Ev; \
+start_function _ZN7desktop6kernel11interrupt ## num ## Ev; \
     start_exception; \
     mov rax, cr8; \
     mov qword ptr [rsp+TrPreviousIrql], rax; \
@@ -137,59 +137,59 @@ start_function _ZN7desktop6kernel11Interrupt ## num ## Ev; \
     end_exception
 
 
-define_exception(00, _ZN7desktop6kernel18DivideErrorHandlerEPNS0_9TrapFrameE)
-define_exception(01, _ZN7desktop6kernel12DebugHandlerEPNS0_9TrapFrameE)
-define_exception(03, _ZN7desktop6kernel17BreakpointHandlerEPNS0_9TrapFrameE)
-define_exception(04, _ZN7desktop6kernel15OverflowHandlerEPNS0_9TrapFrameE)
-define_exception(05, _ZN7desktop6kernel25BoundRangeExceededHandlerEPNS0_9TrapFrameE)
-define_exception(06, _ZN7desktop6kernel20InvalidOpcodeHandlerEPNS0_9TrapFrameE)
-define_exception(07, _ZN7desktop6kernel25DeviceNotAvailableHandlerEPNS0_9TrapFrameE)
-define_exception(08, _ZN7desktop6kernel18DoubleFaultHandlerEPNS0_9TrapFrameE)
-define_exception(0a, _ZN7desktop6kernel17InvalidTssHandlerEPNS0_9TrapFrameE)
-define_exception(0b, _ZN7desktop6kernel24SegmentNotPresentHandlerEPNS0_9TrapFrameE)
-define_exception(0c, _ZN7desktop6kernel17StackFaultHandlerEPNS0_9TrapFrameE)
-define_exception(0d, _ZN7desktop6kernel24GeneralProtectionHandlerEPNS0_9TrapFrameE)
-define_exception(0e, _ZN7desktop6kernel16PageFaultHandlerEPNS0_9TrapFrameE)
-define_exception(10, _ZN7desktop6kernel31X87FpuFloatingPointErrorHandlerEPNS0_9TrapFrameE)
-define_exception(11, _ZN7desktop6kernel21AlignmentCheckHandlerEPNS0_9TrapFrameE)
-define_exception(12, _ZN7desktop6kernel19MachineCheckHandlerEPNS0_9TrapFrameE)
-define_exception(13, _ZN7desktop6kernel33SimdFloatingPointExceptionHandlerEPNS0_9TrapFrameE)
-define_exception(14, _ZN7desktop6kernel30VirtualizationExceptionHandlerEPNS0_9TrapFrameE)
-define_interrupt(20, _ZN7desktop6kernel3Dpc7HandlerEPNS0_9TrapFrameE)
-define_interrupt(30, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(31, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(32, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(33, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(34, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(35, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(36, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(37, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(38, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(39, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3a, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3b, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3c, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3d, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3e, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(3f, _ZN7desktop6kernel11IsrDispatchEPNS0_9TrapFrameEi)
-define_interrupt(d0, _ZN7desktop6kernel12TimerHandlerEPNS0_9TrapFrameE)
-define_interrupt(e0, _ZN7desktop6kernel10IpiHandlerEPNS0_9TrapFrameE)
+define_exception(00, _ZN7desktop6kernel18divideErrorHandlerEPNS0_9TrapFrameE)
+define_exception(01, _ZN7desktop6kernel12debugHandlerEPNS0_9TrapFrameE)
+define_exception(03, _ZN7desktop6kernel17breakpointHandlerEPNS0_9TrapFrameE)
+define_exception(04, _ZN7desktop6kernel15overflowHandlerEPNS0_9TrapFrameE)
+define_exception(05, _ZN7desktop6kernel25boundRangeExceededHandlerEPNS0_9TrapFrameE)
+define_exception(06, _ZN7desktop6kernel20invalidOpcodeHandlerEPNS0_9TrapFrameE)
+define_exception(07, _ZN7desktop6kernel25deviceNotAvailableHandlerEPNS0_9TrapFrameE)
+define_exception(08, _ZN7desktop6kernel18doubleFaultHandlerEPNS0_9TrapFrameE)
+define_exception(0a, _ZN7desktop6kernel17invalidTssHandlerEPNS0_9TrapFrameE)
+define_exception(0b, _ZN7desktop6kernel24segmentNotPresentHandlerEPNS0_9TrapFrameE)
+define_exception(0c, _ZN7desktop6kernel17stackFaultHandlerEPNS0_9TrapFrameE)
+define_exception(0d, _ZN7desktop6kernel24generalProtectionHandlerEPNS0_9TrapFrameE)
+define_exception(0e, _ZN7desktop6kernel16pageFaultHandlerEPNS0_9TrapFrameE)
+define_exception(10, _ZN7desktop6kernel31x87FpuFloatingPointErrorHandlerEPNS0_9TrapFrameE)
+define_exception(11, _ZN7desktop6kernel21alignmentCheckHandlerEPNS0_9TrapFrameE)
+define_exception(12, _ZN7desktop6kernel19machineCheckHandlerEPNS0_9TrapFrameE)
+define_exception(13, _ZN7desktop6kernel33simdFloatingPointExceptionHandlerEPNS0_9TrapFrameE)
+define_exception(14, _ZN7desktop6kernel30virtualizationExceptionHandlerEPNS0_9TrapFrameE)
+define_interrupt(20, _ZN7desktop6kernel3Dpc7handlerEPNS0_9TrapFrameE)
+define_interrupt(30, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(31, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(32, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(33, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(34, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(35, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(36, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(37, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(38, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(39, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3a, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3b, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3c, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3d, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3e, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(3f, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)
+define_interrupt(d0, _ZN7desktop6kernel12timerHandlerEPNS0_9TrapFrameE)
+define_interrupt(e0, _ZN7desktop6kernel10ipiHandlerEPNS0_9TrapFrameE)
 
 
-.extern _ZN7desktop6kernel10NmiHandlerEPNS0_9TrapFrameE
-start_function _ZN7desktop6kernel12NmiInterruptEv
+.extern _ZN7desktop6kernel10nmiHandlerEPNS0_9TrapFrameE
+start_function _ZN7desktop6kernel12nmiInterruptEv
     start_exception
     mov rax, cr8
     mov qword ptr [rsp+TrPreviousIrql], rax
     mov eax, 0xf
     mov cr8, rax
-    call _ZN7desktop6kernel10NmiHandlerEPNS0_9TrapFrameE
+    call _ZN7desktop6kernel10nmiHandlerEPNS0_9TrapFrameE
     mov rax, qword ptr [rsp+TrPreviousIrql]
     mov cr8, rax
     end_exception
 
 
-start_function _ZN7desktop6kernel17KernelThreadStartEv
+start_function _ZN7desktop6kernel17kernelThreadStartEv
 .cfi_startproc
 .cfi_def_cfa rsp, 8
 
@@ -203,11 +203,11 @@ start_function _ZN7desktop6kernel17KernelThreadStartEv
 
     # Terminate thread
     mov rdi, rbx
-    call _ZN7desktop6kernel6Thread13TerminateSelfEv
+    call _ZN7desktop6kernel6Thread13terminateSelfEv
 .cfi_endproc
 
 
-start_function _ZN7desktop6kernel18SchedulerInterruptEv
+start_function _ZN7desktop6kernel18schedulerInterruptEv
     start_exception
 
     # Raise IRQL to dispatch
@@ -236,7 +236,7 @@ start_function _ZN7desktop6kernel18SchedulerInterruptEv
     mov qword ptr [rax+ThKernelStackPointer], rsp
 
 select_thread:
-    call _ZN7desktop6kernel6Thread12SelectThreadEv
+    call _ZN7desktop6kernel6Thread12selectThreadEv
 
     # Current thread is now the new thread to run
     mov rax, qword ptr gs:PcbCurrentThread
@@ -275,15 +275,15 @@ restore_thread:
     end_exception
 
 
-.global _ZN7desktop6kernel17SpuriousInterruptEv
-_ZN7desktop6kernel17SpuriousInterruptEv:
+.global _ZN7desktop6kernel17spuriousInterruptEv
+_ZN7desktop6kernel17spuriousInterruptEv:
     iretq
 
 
-.extern _ZN7desktop6kernel21UnexpectedTrapHandlerEPNS0_9TrapFrameE
-start_function _ZN7desktop6kernel14UnexpectedTrapEv
+.extern _ZN7desktop6kernel21unexpectedTrapHandlerEPNS0_9TrapFrameE
+start_function _ZN7desktop6kernel14unexpectedTrapEv
     start_exception
     mov rax, cr8
     mov qword ptr [rsp+TrPreviousIrql], rax
-    call _ZN7desktop6kernel21UnexpectedTrapHandlerEPNS0_9TrapFrameE
+    call _ZN7desktop6kernel21unexpectedTrapHandlerEPNS0_9TrapFrameE
     end_exception

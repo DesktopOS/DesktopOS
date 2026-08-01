@@ -9,66 +9,66 @@
 
 namespace desktop::kernel {
 
-void AlignmentCheckHandler(TrapFrame *frame) { Panic("Alignment check exception", frame); }
+void alignmentCheckHandler(TrapFrame *frame) { panic("Alignment check exception", frame); }
 
-void BoundRangeExceededHandler(TrapFrame *frame) { Panic("Bound range exceeded exception", frame); }
+void boundRangeExceededHandler(TrapFrame *frame) { panic("Bound range exceeded exception", frame); }
 
-void BreakpointHandler(TrapFrame *frame) { Panic("Breakpoint exception", frame); }
+void breakpointHandler(TrapFrame *frame) { panic("Breakpoint exception", frame); }
 
-void DebugHandler(TrapFrame *frame) { Panic("Debug exception", frame); }
+void debugHandler(TrapFrame *frame) { panic("Debug exception", frame); }
 
-void DeviceNotAvailableHandler(TrapFrame *frame) { Panic("Device not available exception", frame); }
+void deviceNotAvailableHandler(TrapFrame *frame) { panic("Device not available exception", frame); }
 
-void DivideErrorHandler(TrapFrame *frame) { Panic("Divide error exception", frame); }
+void divideErrorHandler(TrapFrame *frame) { panic("Divide error exception", frame); }
 
-void DoubleFaultHandler(TrapFrame *frame) { Panic("Double fault exception", frame); }
+void doubleFaultHandler(TrapFrame *frame) { panic("Double fault exception", frame); }
 
-void GeneralProtectionHandler(TrapFrame *frame) { Panic("General protection exception", frame); }
+void generalProtectionHandler(TrapFrame *frame) { panic("General protection exception", frame); }
 
-void InvalidOpcodeHandler(TrapFrame *frame) { Panic("Invalid opcode exception", frame); }
+void invalidOpcodeHandler(TrapFrame *frame) { panic("Invalid opcode exception", frame); }
 
-void InvalidTssHandler(TrapFrame *frame) { Panic("Invalid TSS exception", frame); }
+void invalidTssHandler(TrapFrame *frame) { panic("Invalid TSS exception", frame); }
 
-void MachineCheckHandler(TrapFrame *frame) { Panic("Machine check exception", frame); }
+void machineCheckHandler(TrapFrame *frame) { panic("Machine check exception", frame); }
 
-void NmiHandler(TrapFrame *frame) {
+void nmiHandler(TrapFrame *frame) {
   if (PanicInProgress) {
     for (;;) {
       asm("hlt");
     }
   }
 
-  Panic("Non-maskable interrupt", frame);
+  panic("Non-maskable interrupt", frame);
 }
 
-void OverflowHandler(TrapFrame *frame) { Panic("Overflow exception", frame); }
+void overflowHandler(TrapFrame *frame) { panic("Overflow exception", frame); }
 
-void SegmentNotPresentHandler(TrapFrame *frame) { Panic("Segment not present", frame); }
+void segmentNotPresentHandler(TrapFrame *frame) { panic("Segment not present", frame); }
 
-void SimdFloatingPointExceptionHandler(TrapFrame *frame) {
-  Panic("SIMD floating point exception", frame);
+void simdFloatingPointExceptionHandler(TrapFrame *frame) {
+  panic("SIMD floating point exception", frame);
 }
 
-void StackFaultHandler(TrapFrame *frame) { Panic("Stack fault exception", frame); }
+void stackFaultHandler(TrapFrame *frame) { panic("Stack fault exception", frame); }
 
-void TerminateHandler() {
+void terminateHandler() {
   static int tried_throw = 0;
   try {
     if (!tried_throw++) {
       throw;
     }
   } catch (const std::exception &e) {
-    Panic(e.what());
+    panic(e.what());
   }
 
-  Panic("An unexpected exception has occurred");
+  panic("An unexpected exception has occurred");
 }
 
-void UnexpectedTrapHandler(TrapFrame *frame) { Panic("Unexpected trap", frame); }
+void unexpectedTrapHandler(TrapFrame *frame) { panic("Unexpected trap", frame); }
 
-void VirtualizationExceptionHandler(TrapFrame *frame) { Panic("Virtualization exception", frame); }
+void virtualizationExceptionHandler(TrapFrame *frame) { panic("Virtualization exception", frame); }
 
-void X87FpuFloatingPointErrorHandler(TrapFrame *frame) {
-  Panic("X87 FPU floating point error", frame);
+void x87FpuFloatingPointErrorHandler(TrapFrame *frame) {
+  panic("X87 FPU floating point error", frame);
 }
 } // namespace desktop::kernel

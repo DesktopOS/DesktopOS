@@ -47,15 +47,15 @@ namespace {
 std::__libcpp_tls_key key_;
 constinit std::__libcpp_exec_once_flag flag_ = _LIBCPP_EXEC_ONCE_INITIALIZER;
 
-void _LIBCPP_TLS_DESTRUCTOR_CC destruct_(void *p) {
+void _LIBCPP_TLS_DESTRUCTOR_CC destruct(void *p) {
   __free_with_fallback(p);
   if (std::__libcpp_tls_set(key_, nullptr) != 0) {
     __abort_message("cannot zero out thread value for __cxa_get_globals()");
   }
 }
 
-void construct_() {
-  if (std::__libcpp_tls_create(&key_, destruct_) != 0) {
+void construct() {
+  if (std::__libcpp_tls_create(&key_, destruct) != 0) {
     __abort_message("cannot create thread specific key for __cxa_get_globals()");
   }
 }
@@ -86,7 +86,7 @@ __cxa_eh_globals *__cxa_get_globals() {
 // is an extension to the Itanium ABI which libc++abi itself relies on in
 // several places, so it must be preserved here.
 __cxa_eh_globals *__cxa_get_globals_fast() {
-  if (std::__libcpp_execute_once(&flag_, construct_) != 0) {
+  if (std::__libcpp_execute_once(&flag_, construct) != 0) {
     __abort_message("execute once failure in __cxa_get_globals_fast()");
   }
   return static_cast<__cxa_eh_globals *>(std::__libcpp_tls_get(key_));

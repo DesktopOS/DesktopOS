@@ -20,10 +20,10 @@ constexpr unsigned PageSize = 0x1000;
 //
 constexpr uint64_t LargePageSize = 0x40000000;
 
-void *AllocatePool(size_t size, MemoryPermissions permissions);
-void CommitPages(void *start, size_t size, MemoryPermissions permissions);
-void DecommitPages(void *address, size_t size);
-void FreeReservation(void *address, size_t size);
-void ProtectPages(void *start, size_t size, MemoryPermissions permissions);
-void *ReserveMapping(size_t size);
+void *allocatePool(size_t size, MemoryPermissions permissions);
+void commitPages(void *start, size_t size, MemoryPermissions permissions);
+void decommitPages(void *address, size_t size);
+void freeReservation(void *address, size_t size);
+void protectPages(void *start, size_t size, MemoryPermissions permissions);
+void *reserveMapping(size_t size);
 } // namespace desktop::kernel

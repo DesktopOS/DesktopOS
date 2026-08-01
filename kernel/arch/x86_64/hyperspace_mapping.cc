@@ -16,10 +16,10 @@ HyperspaceMapping::HyperspaceMapping(physaddr_t address, MemoryPermissions permi
   //
   // During early boot, there is no PCB.
   //
-  if (ProcessorCount() == 0) {
-    pte = GetPte(reinterpret_cast<void *>(HyperspaceBase), 1);
+  if (processorCount() == 0) {
+    pte = getPte(reinterpret_cast<void *>(HyperspaceBase), 1);
   } else {
-    ProcessorControlBlock *pcb = CurrentPcb();
+    ProcessorControlBlock *pcb = currentPcb();
     auto base = HyperspaceBase + pcb->Number * HyperspacePagesPerProc * PageSize;
 
     //
@@ -33,47 +33,47 @@ HyperspaceMapping::HyperspaceMapping(physaddr_t address, MemoryPermissions permi
       //
       // TLB flush-entire sets the hyperspace flushed bitmap to match the free bitmap.
       //
-      InvalidateLocalTlb();
+      invalidateLocalTlb();
     }
 
     //
     // Get a PTE for the first page that has already been flushed.
     //
     m_index = __builtin_ctzl(pcb->HyperspaceFlushed);
-    pte = GetPte(reinterpret_cast<void *>(base + m_index * PageSize), 1);
+    pte = getPte(reinterpret_cast<void *>(base + m_index * PageSize), 1);
     pcb->HyperspaceFlushed.fetch_xor(1L << m_index);
   }
 
-  assert(!pte->Present());
+  assert(!pte->present());
 
-  pte->Update(Pte(Pte::Type::Physical, address, permissions));
+  pte->update(Pte(Pte::Type::Physical, address, permissions));
 }
 
 HyperspaceMapping::~HyperspaceMapping() {
-  if (ProcessorCount() == 0) {
-    auto pte = GetPte(reinterpret_cast<void *>(HyperspaceBase), 1);
-    assert(pte->Present());
-    pte->Update(Pte(Pte::Type::Invalid));
-    InvalidateTlb(reinterpret_cast<void *>(HyperspaceBase));
+  if (processorCount() == 0) {
+    auto pte = getPte(reinterpret_cast<void *>(HyperspaceBase), 1);
+    assert(pte->present());
+    pte->update(Pte(Pte::Type::Invalid));
+    invalidateTlb(reinterpret_cast<void *>(HyperspaceBase));
     return;
   }
 
-  ProcessorControlBlock *pcb = CurrentPcb();
+  ProcessorControlBlock *pcb = currentPcb();
   auto base = HyperspaceBase + (pcb->Number * HyperspacePagesPerProc + m_index) * PageSize;
 
-  auto pte = GetPte(reinterpret_cast<void *>(base), 1);
-  assert(pte->Present());
+  auto pte = getPte(reinterpret_cast<void *>(base), 1);
+  assert(pte->present());
 
-  pte->Update(Pte(Pte::Type::Reserved));
-  CurrentPcb()->HyperspaceFree.fetch_or(1L << m_index, std::memory_order_release);
+  pte->update(Pte(Pte::Type::Reserved));
+  currentPcb()->HyperspaceFree.fetch_or(1L << m_index, std::memory_order_release);
 }
 
-void *HyperspaceMapping::Address() {
-  if (ProcessorCount() == 0) {
+void *HyperspaceMapping::address() {
+  if (processorCount() == 0) {
     return reinterpret_cast<void *>(HyperspaceBase);
   }
 
   return reinterpret_cast<void *>(
-      HyperspaceBase + (CurrentPcb()->Number * HyperspacePagesPerProc + m_index) * PageSize);
+      HyperspaceBase + (currentPcb()->Number * HyperspacePagesPerProc + m_index) * PageSize);
 }
 } // namespace desktop::kernel

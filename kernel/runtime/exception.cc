@@ -61,7 +61,7 @@ const char *UnresolvedSymbolException::what() const throw() {
   return "The referenced symbol was not found";
 }
 
-Status ExceptionToStatus(std::exception *e) {
+Status exceptionToStatus(std::exception *e) {
   if (dynamic_cast<AlreadyExistsException *>(e)) {
     return Status::AlreadyExists;
   }

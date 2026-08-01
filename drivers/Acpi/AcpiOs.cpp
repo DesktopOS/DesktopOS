@@ -9,7 +9,7 @@
 
 ACPI_CPU_FLAGS
 AcpiOsAcquireLock(ACPI_SPINLOCK Handle) {
-  reinterpret_cast<Spinlock *>(Handle)->Acquire();
+  reinterpret_cast<Spinlock *>(Handle)->acquire();
   return 0;
 }
 
@@ -43,7 +43,7 @@ void AcpiOsDeleteLock(ACPI_SPINLOCK Handle) { delete reinterpret_cast<Spinlock *
 
 ACPI_STATUS
 AcpiOsDeleteSemaphore(ACPI_SEMAPHORE Handle) {
-  reinterpret_cast<Semaphore *>(Handle)->Close();
+  reinterpret_cast<Semaphore *>(Handle)->close();
   return AE_OK;
 }
 
@@ -54,7 +54,7 @@ AcpiOsExecute(ACPI_EXECUTE_TYPE Type, ACPI_OSD_EXEC_CALLBACK Function, void *Con
   }
 
   try {
-    Thread::Create(reinterpret_cast<ThreadFunction>(Function), Context)->Start();
+    Thread::Create(reinterpret_cast<ThreadFunction>(Function), Context)->start();
   } catch (OutOfMemoryException) {
     return AE_NO_MEMORY;
   }
@@ -73,10 +73,10 @@ AcpiOsGetRootPointer(void) {
 }
 
 ACPI_THREAD_ID
-AcpiOsGetThreadId(void) { return Thread::Current()->GetId(); }
+AcpiOsGetThreadId(void) { return Thread::current()->getId(); }
 
 UINT64
-AcpiOsGetTimer(void) { return GetMonotonicTicks() * 10; }
+AcpiOsGetTimer(void) { return getMonotonicTicks() * 10; }
 
 ACPI_STATUS
 AcpiOsInitialize(void) { return AE_OK; }
@@ -85,14 +85,14 @@ ACPI_STATUS
 AcpiOsInstallInterruptHandler(UINT32 InterruptNumber, ACPI_OSD_HANDLER ServiceRoutine,
                               void *Context) {
   DbgPrintf("ACPI installing interrupt handler %u", InterruptNumber);
-  InstallInterruptHandler(InterruptNumber, reinterpret_cast<IsrFunction>(ServiceRoutine), Context);
+  installInterruptHandler(InterruptNumber, reinterpret_cast<IsrFunction>(ServiceRoutine), Context);
 
   return AE_OK;
 }
 
 void *AcpiOsMapMemory(ACPI_PHYSICAL_ADDRESS Where, ACPI_SIZE Length) {
   try {
-    return MapIoSpace(Where, Length, MemoryPermissions::ReadWrite);
+    return mapIoSpace(Where, Length, MemoryPermissions::ReadWrite);
   } catch (OutOfMemoryException) {
     return nullptr;
   }
@@ -123,7 +123,7 @@ AcpiOsReadMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 *Value, UINT32 Width) {
   *Value = 0;
 
   try {
-    auto memory = MapIoSpace(Address, Width / 8, MemoryPermissions::Read);
+    auto memory = mapIoSpace(Address, Width / 8, MemoryPermissions::Read);
 
     switch (Width) {
     case 64:
@@ -147,7 +147,7 @@ AcpiOsReadMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 *Value, UINT32 Width) {
       return AE_BAD_PARAMETER;
     }
 
-    UnmapIoSpace(memory, Width / 8);
+    unmapIoSpace(memory, Width / 8);
   } catch (OutOfMemoryException) {
     return AE_NO_MEMORY;
   }
@@ -168,8 +168,8 @@ AcpiOsReadPciConfiguration(ACPI_PCI_ID *PciId, UINT32 Reg, UINT64 *Value, UINT32
                        (PciId->Function << 8) | (Reg & 0xfc);
 
     uint64_t value;
-    WritePort32(0xcf8, address);
-    value = ReadPort32(0xcfc);
+    writePort32(0xcf8, address);
+    value = readPort32(0xcfc);
 
     uint32_t mask;
     switch (Width) {
@@ -204,15 +204,15 @@ AcpiOsReadPort(ACPI_IO_ADDRESS Address, UINT32 *Value, UINT32 Width) {
 
   switch (Width) {
   case 32:
-    *Value = ReadPort32(Address);
+    *Value = readPort32(Address);
     break;
 
   case 16:
-    *Value = ReadPort16(Address);
+    *Value = readPort16(Address);
     break;
 
   case 8:
-    *Value = ReadPort8(Address);
+    *Value = readPort8(Address);
     break;
 
   default:
@@ -224,7 +224,7 @@ AcpiOsReadPort(ACPI_IO_ADDRESS Address, UINT32 *Value, UINT32 Width) {
 }
 
 void AcpiOsReleaseLock(ACPI_SPINLOCK Handle, ACPI_CPU_FLAGS Flags) {
-  reinterpret_cast<Spinlock *>(Handle)->Release();
+  reinterpret_cast<Spinlock *>(Handle)->release();
 }
 
 ACPI_STATUS
@@ -239,12 +239,12 @@ AcpiOsSignal(UINT32 Function, void *Info) {
     auto info = reinterpret_cast<ACPI_SIGNAL_FATAL_INFO *>(Info);
     DbgPrintf("AML fatal error of type %x, code %x, argument %x", info->Type, info->Code,
               info->Argument);
-    Panic("Fatal AML error");
+    panic("Fatal AML error");
   }
 
   case ACPI_SIGNAL_BREAKPOINT:
     DbgPrintf("AML breakpoint '%s'", Info);
-    Breakpoint();
+    breakpoint();
     break;
 
   default:
@@ -258,7 +258,7 @@ ACPI_STATUS
 AcpiOsSignalSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units) {
   try {
     auto semaphore = reinterpret_cast<Semaphore *>(Handle);
-    semaphore->Release(Units);
+    semaphore->release(Units);
   } catch (InvalidParameterException) {
     return AE_BAD_PARAMETER;
   }
@@ -266,9 +266,9 @@ AcpiOsSignalSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units) {
   return AE_OK;
 }
 
-void AcpiOsSleep(UINT64 Milliseconds) { Sleep(Milliseconds * 1000); }
+void AcpiOsSleep(UINT64 Milliseconds) { sleep(Milliseconds * 1000); }
 
-void AcpiOsStall(UINT32 Microseconds) { Stall(Microseconds); }
+void AcpiOsStall(UINT32 Microseconds) { stall(Microseconds); }
 
 ACPI_STATUS
 AcpiOsTableOverride(ACPI_TABLE_HEADER *ExistingTable, ACPI_TABLE_HEADER **NewTable) {
@@ -279,7 +279,7 @@ AcpiOsTableOverride(ACPI_TABLE_HEADER *ExistingTable, ACPI_TABLE_HEADER **NewTab
 ACPI_STATUS
 AcpiOsTerminate(void) { return AE_OK; }
 
-void AcpiOsUnmapMemory(void *LogicalAddress, ACPI_SIZE Size) { UnmapIoSpace(LogicalAddress, Size); }
+void AcpiOsUnmapMemory(void *LogicalAddress, ACPI_SIZE Size) { unmapIoSpace(LogicalAddress, Size); }
 
 void AcpiOsWaitEventsComplete(void) {}
 
@@ -288,9 +288,9 @@ AcpiOsWaitSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units, UINT16 Timeout) {
   try {
     auto semaphore = reinterpret_cast<Semaphore *>(Handle);
     if (Timeout == ACPI_WAIT_FOREVER) {
-      semaphore->Wait();
+      semaphore->wait();
     } else {
-      semaphore->Wait(static_cast<uint64_t>(Timeout) * 1000);
+      semaphore->wait(static_cast<uint64_t>(Timeout) * 1000);
     }
   } catch (InvalidParameterException) {
     return AE_BAD_PARAMETER;
@@ -302,7 +302,7 @@ AcpiOsWaitSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units, UINT16 Timeout) {
 ACPI_STATUS
 AcpiOsWriteMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 Value, UINT32 Width) {
   try {
-    auto memory = MapIoSpace(Address, Width / 8, MemoryPermissions::ReadWrite);
+    auto memory = mapIoSpace(Address, Width / 8, MemoryPermissions::ReadWrite);
 
     switch (Width) {
     case 64:
@@ -326,7 +326,7 @@ AcpiOsWriteMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 Value, UINT32 Width) {
       return AE_BAD_PARAMETER;
     }
 
-    UnmapIoSpace(memory, Width / 8);
+    unmapIoSpace(memory, Width / 8);
   } catch (OutOfMemoryException) {
     return AE_NO_MEMORY;
   }
@@ -364,13 +364,13 @@ AcpiOsWritePciConfiguration(ACPI_PCI_ID *PciId, UINT32 Reg, UINT64 Value, UINT32
       return AE_BAD_PARAMETER;
     }
 
-    WritePort32(0xcf8, address);
-    auto value = ReadPort32(0xcfc);
-    WritePort32(0xcf8, address);
+    writePort32(0xcf8, address);
+    auto value = readPort32(0xcfc);
+    writePort32(0xcf8, address);
     mask <<= (Reg & 2) * 8;
     value &= ~mask;
     value |= static_cast<uint32_t>(Value) & mask;
-    WritePort32(0xcfc, value);
+    writePort32(0xcfc, value);
 
     Reg += 8;
     Value >>= 32;
@@ -383,15 +383,15 @@ ACPI_STATUS
 AcpiOsWritePort(ACPI_IO_ADDRESS Address, UINT32 Value, UINT32 Width) {
   switch (Width) {
   case 32:
-    WritePort32(Address, Value);
+    writePort32(Address, Value);
     break;
 
   case 16:
-    WritePort16(Address, static_cast<uint16_t>(Value));
+    writePort16(Address, static_cast<uint16_t>(Value));
     break;
 
   case 8:
-    WritePort8(Address, static_cast<uint8_t>(Value));
+    writePort8(Address, static_cast<uint8_t>(Value));
     break;
 
   default:

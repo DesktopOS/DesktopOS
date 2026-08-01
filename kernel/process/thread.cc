@@ -14,7 +14,7 @@ constexpr uint_fast64_t MaxQuantum = 50000;
 std::deque<Thread *> *RunQueue[MaxPriority + 1];
 static Spinlock SchedulerLock;
 
-static void Schedule() {
+static void schedule() {
   uint_fast8_t lowestPriority = UINT_FAST8_MAX;
   uint_fast64_t highestQuantum = 0;
   int selected;
@@ -22,8 +22,8 @@ static void Schedule() {
   //
   // If the current processor does not have a thread, schedule on this processor.
   //
-  if (!CurrentPcb()->CurrentThread) {
-    InvokeScheduler(-1);
+  if (!currentPcb()->CurrentThread) {
+    invokeScheduler(-1);
     return;
   }
 
@@ -37,9 +37,9 @@ static void Schedule() {
     //
     // Find the lowest priority thread currently running on any processor and update all quanta.
     //
-    for (auto i = 0; i < ProcessorCount(); ++i) {
-      lowestPriority = std::min(Pcb(i)->CurrentThread->GetAbsolutePriority(), lowestPriority);
-      UpdateQuantum(Pcb(i));
+    for (auto i = 0; i < processorCount(); ++i) {
+      lowestPriority = std::min(pcb(i)->CurrentThread->getAbsolutePriority(), lowestPriority);
+      updateQuantum(pcb(i));
     }
 
     //
@@ -52,16 +52,16 @@ static void Schedule() {
     //
     // Find the thread with the longest quantum.
     //
-    for (auto i = 0; i < ProcessorCount(); ++i) {
-      if ((Pcb(i)->CurrentThread->GetAbsolutePriority() == lowestPriority) &&
-          (Pcb(i)->Quantum >= highestQuantum)) {
-        highestQuantum = Pcb(i)->Quantum;
+    for (auto i = 0; i < processorCount(); ++i) {
+      if ((pcb(i)->CurrentThread->getAbsolutePriority() == lowestPriority) &&
+          (pcb(i)->Quantum >= highestQuantum)) {
+        highestQuantum = pcb(i)->Quantum;
         selected = i;
       }
     }
   }
 
-  lock.Release();
+  lock.release();
 
   //
   // No thread has run long enough to be preempted.
@@ -70,35 +70,35 @@ static void Schedule() {
     return;
   }
 
-  InvokeScheduler(selected);
+  invokeScheduler(selected);
 }
 
 Thread::Thread(unsigned id, ThreadFunction address, void *context)
-    : Object("/System/Processes/" + std::to_string(CurrentPcb()->CurrentProcess->GetId()) + "/" +
+    : Object("/System/Processes/" + std::to_string(currentPcb()->CurrentProcess->getId()) + "/" +
                  std::to_string(id),
              InternalFlags::WaitableNotify),
       m_context(context), m_function(address), m_id(id), m_kernelStackBase(nullptr),
       m_kernelStackPointer(nullptr), m_nvContext(new NvContext()), m_priority(Priority::Normal),
-      m_process(CurrentPcb()->CurrentProcess), m_queuedPriority(0), m_timer(Timer::Create()),
+      m_process(currentPcb()->CurrentProcess), m_queuedPriority(0), m_timer(Timer::Create()),
       m_userStackBase(nullptr), m_userStackPointer(nullptr), m_state(State::Creating),
       m_terminate(false) {
   //
   // The process reference is released when the thread is destructed.
   //
-  m_process->Reference();
+  m_process->reference();
 
   m_kernelStackBase =
-      reinterpret_cast<uintptr_t *>(ReserveMapping((m_kernelStackPages + 1) * PageSize));
+      reinterpret_cast<uintptr_t *>(reserveMapping((m_kernelStackPages + 1) * PageSize));
 
-  CommitPages(AddPtr(m_kernelStackBase, PageSize), m_kernelStackPages * PageSize,
+  commitPages(addPtr(m_kernelStackBase, PageSize), m_kernelStackPages * PageSize,
               MemoryPermissions::ReadWrite);
 
-  m_kernelStackPointer = AddPtr(m_kernelStackBase, (m_kernelStackPages + 1) * PageSize - 8);
-  PrepareKernelStack();
+  m_kernelStackPointer = addPtr(m_kernelStackBase, (m_kernelStackPages + 1) * PageSize - 8);
+  prepareKernelStack();
 
-  m_queuedPriority = GetAbsolutePriority();
+  m_queuedPriority = getAbsolutePriority();
 
-  if (address == IdleThread) {
+  if (address == idleThread) {
     //
     // The idle thread is never explicitly started.
     //
@@ -107,21 +107,21 @@ Thread::Thread(unsigned id, ThreadFunction address, void *context)
     m_state = State::Suspended;
   }
 
-  InitializationComplete();
+  initializationComplete();
 }
 
 Thread::~Thread() {
   if (m_kernelStackPointer) {
-    DecommitPages(AddPtr(m_kernelStackBase, PageSize), m_kernelStackPages * PageSize);
+    decommitPages(addPtr(m_kernelStackBase, PageSize), m_kernelStackPages * PageSize);
   }
 
   if (m_kernelStackBase) {
-    FreeReservation(m_kernelStackBase, (m_kernelStackPages + 1) * PageSize);
+    freeReservation(m_kernelStackBase, (m_kernelStackPages + 1) * PageSize);
   }
 }
 
-void Thread::AddToRunQueue() {
-  auto priority = GetAbsolutePriority();
+void Thread::addToRunQueue() {
+  auto priority = getAbsolutePriority();
   m_state = State::Ready;
 
   {
@@ -129,7 +129,7 @@ void Thread::AddToRunQueue() {
     RunQueue[priority]->push_back(this);
   }
 
-  Schedule();
+  schedule();
 }
 
 ThreadRef Thread::Create(ThreadFunction address, void *context) {
@@ -137,29 +137,29 @@ ThreadRef Thread::Create(ThreadFunction address, void *context) {
     throw InvalidParameterException();
   }
 
-  return (new Thread(NextId++, address, context))->MakeShared<Thread>();
+  return (new Thread(NextId++, address, context))->makeShared<Thread>();
 }
 
-ThreadRef Thread::Current() { return CurrentPcb()->CurrentThread->MakeShared<Thread>(); }
+ThreadRef Thread::current() { return currentPcb()->CurrentThread->makeShared<Thread>(); }
 
-uint_fast8_t Thread::GetAbsolutePriority() {
+uint_fast8_t Thread::getAbsolutePriority() {
   auto priority =
-      static_cast<int_fast8_t>(m_process->GetPriority()) + static_cast<int_fast8_t>(m_priority);
+      static_cast<int_fast8_t>(m_process->getPriority()) + static_cast<int_fast8_t>(m_priority);
 
   priority = std::max(priority, 0);
   priority = std::min(priority, 8);
   return priority;
 }
 
-handle Thread::GetId() { return m_id; }
+handle Thread::getId() { return m_id; }
 
-Thread::Priority Thread::GetPriority() { return m_priority; }
+Thread::Priority Thread::getPriority() { return m_priority; }
 
-ProcessRef Thread::GetProcess() { return m_process; }
+ProcessRef Thread::getProcess() { return m_process; }
 
-Thread::State Thread::GetState() { return static_cast<State>(m_state.load()); }
+Thread::State Thread::getState() { return static_cast<State>(m_state.load()); }
 
-void Thread::PrepareKernelStack() {
+void Thread::prepareKernelStack() {
   //
   // The top of the stack after returning from the trap is 16 bytes from the top of the stack.
   //
@@ -202,10 +202,10 @@ void Thread::PrepareKernelStack() {
   // Kernel code segment.
   //
   frame->Cs = 8;
-  frame->Rip = reinterpret_cast<uintptr_t>(KernelThreadStart);
+  frame->Rip = reinterpret_cast<uintptr_t>(kernelThreadStart);
 }
 
-int Thread::ProcessWaitBlocks(bool aborted) {
+int Thread::processWaitBlocks(bool aborted) {
   int ret = -1;
   for (auto itr = m_awaiting.begin(); itr != m_awaiting.end(); ++itr) {
     auto block = *itr;
@@ -228,7 +228,7 @@ int Thread::ProcessWaitBlocks(bool aborted) {
       //
       if (aborted && (object->m_flags & InternalFlags::WaitableSync)) {
         if (block->Signalled) {
-          object->Signal();
+          object->signal();
         } else {
           ++object->m_signal;
         }
@@ -254,8 +254,8 @@ int Thread::ProcessWaitBlocks(bool aborted) {
   return ret;
 }
 
-void Thread::SelectThread() {
-  Thread *current = CurrentPcb()->CurrentThread;
+void Thread::selectThread() {
+  Thread *current = currentPcb()->CurrentThread;
   Thread *selected = nullptr;
   bool timerNeeded = false;
 
@@ -281,7 +281,7 @@ void Thread::SelectThread() {
 
   int oldPriority;
   if (current) {
-    oldPriority = current->GetAbsolutePriority();
+    oldPriority = current->getAbsolutePriority();
   }
 
   if (!selected && current && (current->m_state == State::Running)) {
@@ -290,16 +290,16 @@ void Thread::SelectThread() {
     assert((selected->m_state == State::Ready) || (current->m_state == State::WaitAborted) ||
            (current->m_state == State::WaitProcessing));
   } else {
-    selected = CurrentPcb()->IdleThread.get();
+    selected = currentPcb()->IdleThread.get();
   }
 
   //
   // Reset quantum information since a new thread has been selected. The order is very important
   // since this information can be updated externally (e.g. by the timer handler).
   //
-  auto now = GetMonotonicTicks();
-  CurrentPcb()->LastQuantumTick = now;
-  CurrentPcb()->Quantum = 0;
+  auto now = getMonotonicTicks();
+  currentPcb()->LastQuantumTick = now;
+  currentPcb()->Quantum = 0;
 
   //
   // Do not transition special states (such as wait) to running.
@@ -308,8 +308,8 @@ void Thread::SelectThread() {
     selected->m_state = State::Running;
   }
 
-  CurrentPcb()->CurrentThread = selected;
-  lock.Release();
+  currentPcb()->CurrentThread = selected;
+  lock.release();
 
   if (current) {
     if (current->m_state == State::Running) {
@@ -339,11 +339,11 @@ void Thread::SelectThread() {
 
   if (timerNeeded) {
     DbgPrintf("Requesting thread quantum timer %lu", now + MaxQuantum);
-    RequestTimer(now + MaxQuantum);
+    requestTimer(now + MaxQuantum);
   }
 }
 
-void Thread::SetPriority(Priority priority) {
+void Thread::setPriority(Priority priority) {
   m_priority = priority;
 
   //
@@ -351,40 +351,40 @@ void Thread::SetPriority(Priority priority) {
   //
 }
 
-void Thread::Start() {
+void Thread::start() {
   if (m_state != State::Suspended) {
     throw InvalidOperationException();
   }
 
-  Reference();
-  AddToRunQueue();
+  reference();
+  addToRunQueue();
 }
 
-void Thread::Terminate() {
+void Thread::terminate() {
   m_terminate = true;
 
   assert(m_state != State::Creating);
 }
 
-void Thread::TerminateSelf() {
-  assert(CurrentPcb()->CurrentThread == this);
+void Thread::terminateSelf() {
+  assert(currentPcb()->CurrentThread == this);
 
   //
   // Remove all wait blocks as if a wait is being abandoned.
   //
-  ProcessWaitBlocks(true);
+  processWaitBlocks(true);
 
   //
   // Terminated threads are in the signalled state.
   //
-  Signal();
-  Close();
+  signal();
+  close();
 
   //
   // Now that all termination tasks are complete, set the state to terminated. When the thread is
   // descheduled, the thread will not be added to a ready queue.
   //
   m_state.store(State::Terminated, std::memory_order_release);
-  InvokeScheduler(-1);
+  invokeScheduler(-1);
 }
 } // namespace desktop::kernel

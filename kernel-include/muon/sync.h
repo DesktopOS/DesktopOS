@@ -21,7 +21,7 @@ public:
   Export static SemaphoreRef Create(int initialCount, int maxCount, const std::string &path = "",
                                     CreateFlags flags = CreateFlags::None);
 
-  Export int Release(int count = 1);
+  Export int release(int count = 1);
 
 private:
   Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags);

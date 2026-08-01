@@ -27,8 +27,8 @@ namespace desktop::kernel::boot {
 // boot.asm still resolves it, and nothing in C++ indexes this table.
 constinit std::array<Pte, 512> Identity3 Aligned(PageSize) = [] {
   std::array<Pte, 512> table{};
-  table[0] = Pte::LargePage(0, MemoryPermissions::ReadExecute).Global(true);
-  table[510] = Pte::LargePage(0, MemoryPermissions::ReadWriteExecute).Global(true);
+  table[0] = Pte::largePage(0, MemoryPermissions::ReadExecute).global(true);
+  table[510] = Pte::largePage(0, MemoryPermissions::ReadWriteExecute).global(true);
   return table;
 }();
 
@@ -44,16 +44,16 @@ constinit Pte Initial4[512] Aligned(PageSize) = {};
 void *StartApCode = reinterpret_cast<void *>(0x8000);
 ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 
-void InitializeHyperspace(ProcessorControlBlock *pcb) {
+void initializeHyperspace(ProcessorControlBlock *pcb) {
   for (int i = 0; i < HyperspacePagesPerProc; ++i) {
-    ReservePte(reinterpret_cast<void *>(HyperspaceBase +
+    reservePte(reinterpret_cast<void *>(HyperspaceBase +
                                         (pcb->Number * HyperspacePagesPerProc + i) * PageSize));
   }
 }
 
-void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange) {
+void initializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange) {
   if (!highestAvailable || !topOfRange || highestAvailable % PageSize || topOfRange % PageSize) {
-    Panic("The memory map provided by the boot loader is invalid");
+    panic("The memory map provided by the boot loader is invalid");
   }
 
   //
@@ -67,13 +67,13 @@ void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange) 
   // address, and start the database at that distance from the top of the available range.
   //
   auto start = topOfRange - highestAvailable / PageSize * sizeof(PageDatabaseEntry);
-  pageDatabase = reinterpret_cast<PageDatabaseEntry *>(PhysicalAddressToVirtual(start));
+  pageDatabase = reinterpret_cast<PageDatabaseEntry *>(physicalAddressToVirtual(start));
 
   //
   // pageDatabaseEnd is one byte beyond the last entry.
   //
   auto end = topOfRange;
-  pageDatabaseEnd = reinterpret_cast<PageDatabaseEntry *>(PhysicalAddressToVirtual(end));
+  pageDatabaseEnd = reinterpret_cast<PageDatabaseEntry *>(physicalAddressToVirtual(end));
 
   //
   // Initialize each page as reserved, except for the page database pages, which are in use. Some
@@ -81,7 +81,7 @@ void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange) 
   //
   for (auto entry = pageDatabase; entry < pageDatabaseEnd; ++entry) {
     auto type = PageDatabaseEntry::Type::Reserved;
-    if ((entry->PhysicalAddress() >= start) && (entry->PhysicalAddress() < end)) {
+    if ((entry->physicalAddress() >= start) && (entry->physicalAddress() < end)) {
       type = PageDatabaseEntry::Type::InUse;
     }
 
@@ -94,32 +94,32 @@ void InitializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange) 
   DbgPrintf("Page database %p-%p", pageDatabase, pageDatabaseEnd);
 }
 
-static void MapPageRange(void *address, physaddr_t physical, size_t size,
+static void mapPageRange(void *address, physaddr_t physical, size_t size,
                          MemoryPermissions permissions) {
-  auto pages = PagesInSpan(address, size);
-  address = PageAlign(address);
-  physical = PageAlign(physical);
+  auto pages = pagesInSpan(address, size);
+  address = pageAlign(address);
+  physical = pageAlign(physical);
 
   for (size_t i = 0; i < pages; ++i) {
-    ReservePte(AddPtr(address, i * PageSize));
-    MapPage(AddPtr(address, i * PageSize), physical + i * PageSize, permissions);
+    reservePte(addPtr(address, i * PageSize));
+    mapPage(addPtr(address, i * PageSize), physical + i * PageSize, permissions);
   }
 }
 
-static void AllocateTopLevelPageTable() {
+static void allocateTopLevelPageTable() {
   //
   // Allocate a new level 4 page table.
   //
-  Pte level4 = Pte(Pte::Type::Physical, VirtualAddressToPhysical(KernelPageDirectory),
+  Pte level4 = Pte(Pte::Type::Physical, virtualAddressToPhysical(KernelPageDirectory),
                    MemoryPermissions::ReadWriteExecute)
-                   .Global(true);
+                   .global(true);
 
   //
   // Add self-map and hyperspace entries to the new page table.
   //
   {
-    HyperspaceMapping level4Mapping(level4.PhysicalAddress(), MemoryPermissions::ReadWrite);
-    Pte *level4pte = reinterpret_cast<Pte *>(level4Mapping.Address());
+    HyperspaceMapping level4Mapping(level4.physicalAddress(), MemoryPermissions::ReadWrite);
+    Pte *level4pte = reinterpret_cast<Pte *>(level4Mapping.address());
     level4pte[256] = level4;
     level4pte[510] = Initial4[510];
   }
@@ -127,37 +127,37 @@ static void AllocateTopLevelPageTable() {
   //
   // Switch current self-map to point to the new page table.
   //
-  Initial4[256].Update(level4);
-  InvalidateTlb();
+  Initial4[256].update(level4);
+  invalidateTlb();
 }
 
-void InitializeMemory() {
+void initializeMemory() {
   //
   // Mark the page at address 0 as in-use, so that 0 can be used as an invalid physical address.
   //
-  MarkPageRangeInUse(0, PageSize);
+  markPageRangeInUse(0, PageSize);
 
   //
   // Reserve two pages below 1 MB to use for AP startup. These addresses must match those used in
   // startup.S.
   //
-  MarkPageRangeInUse(reinterpret_cast<physaddr_t>(StartApCode), 2 * PageSize);
+  markPageRangeInUse(reinterpret_cast<physaddr_t>(StartApCode), 2 * PageSize);
 
   for (auto entry = pageDatabase; entry != pageDatabaseEnd; ++entry) {
-    if (entry->Type() == PageDatabaseEntry::Type::Free) {
+    if (entry->type() == PageDatabaseEntry::Type::Free) {
       freePageList.push_front(*entry);
     }
   }
 
   DbgPrintf("Free memory: %zu MB", freePageList.size() * PageSize / 0x100000);
-  AllocateTopLevelPageTable();
+  allocateTopLevelPageTable();
 
   //
   // Iterate through the kernel segments and map the ranges with small pages and appropriate
   // permissions.
   //
-  for (ElfW(Half) i = 0; i < KernelExecutable.Ehdr()->e_phnum; ++i) {
-    auto phdr = KernelExecutable.Phdr(i);
+  for (ElfW(Half) i = 0; i < KernelExecutable.ehdr()->e_phnum; ++i) {
+    auto phdr = KernelExecutable.phdr(i);
     if (phdr->p_type == PT_LOAD) {
       MemoryPermissions permissions;
       if ((phdr->p_flags & (PF_W | PF_X)) == PF_W) {
@@ -169,10 +169,10 @@ void InitializeMemory() {
       } else if ((phdr->p_flags & (PF_R | PF_W | PF_X)) == 0) {
         continue;
       } else {
-        Panic("The Desktop kernel is corrupt");
+        panic("The Desktop kernel is corrupt");
       }
 
-      MapPageRange(reinterpret_cast<void *>(phdr->p_vaddr), phdr->p_paddr, phdr->p_memsz,
+      mapPageRange(reinterpret_cast<void *>(phdr->p_vaddr), phdr->p_paddr, phdr->p_memsz,
                    permissions);
     }
   }
@@ -180,7 +180,7 @@ void InitializeMemory() {
   //
   // Map the page database.
   //
-  MapPageRange(pageDatabase, VirtualAddressToPhysical(pageDatabase),
+  mapPageRange(pageDatabase, virtualAddressToPhysical(pageDatabase),
                reinterpret_cast<uintptr_t>(pageDatabaseEnd) -
                    reinterpret_cast<uintptr_t>(pageDatabase),
                MemoryPermissions::ReadWrite);
@@ -188,22 +188,22 @@ void InitializeMemory() {
   //
   // Map the framebuffer.
   //
-  ReservePte(reinterpret_cast<void *>(0xffffffff800b8000));
-  MapPage(reinterpret_cast<void *>(0xffffffff800b8000), 0xb8000, MemoryPermissions::ReadWrite);
+  reservePte(reinterpret_cast<void *>(0xffffffff800b8000));
+  mapPage(reinterpret_cast<void *>(0xffffffff800b8000), 0xb8000, MemoryPermissions::ReadWrite);
 
   //
   // Start using the newly-constructed page tables.
   //
-  SwitchPageTables(Initial4[256].PhysicalAddress());
+  switchPageTables(Initial4[256].physicalAddress());
 
   //
   // Identity map the AP startup pages.
   //
-  MapPageRange(StartApCode, reinterpret_cast<physaddr_t>(StartApCode), 2 * PageSize,
+  mapPageRange(StartApCode, reinterpret_cast<physaddr_t>(StartApCode), 2 * PageSize,
                MemoryPermissions::ReadWrite);
 }
 
-void MarkPageRangeFree(physaddr_t address, size_t size) {
+void markPageRangeFree(physaddr_t address, size_t size) {
   //
   // Do not mark partial pages as available, in case part of the page is reserved for some other
   // use.
@@ -212,59 +212,59 @@ void MarkPageRangeFree(physaddr_t address, size_t size) {
     return;
   }
 
-  auto start = AlignUp(address, PageSize);
-  auto end = AlignDown(address + size, PageSize);
+  auto start = alignUp(address, PageSize);
+  auto end = alignDown(address + size, PageSize);
 
   DbgPrintf("Marking %llx-%llx free", start, end);
 
   for (auto i = start; i < end; i += PageSize) {
-    auto entry = GetPageEntry(i);
+    auto entry = getPageEntry(i);
 
     //
     // The page must exist in the memory map.
     //
     if (!entry) {
-      Panic("The memory map provided by the boot loader is invalid");
-    } else if (entry->Type() == PageDatabaseEntry::Type::InUse) {
+      panic("The memory map provided by the boot loader is invalid");
+    } else if (entry->type() == PageDatabaseEntry::Type::InUse) {
       //
       // The page may have already been marked as in-use.
       //
       continue;
     }
 
-    entry->Type(PageDatabaseEntry::Type::Free);
+    entry->type(PageDatabaseEntry::Type::Free);
   }
 }
 
-void MarkPageRangeInUse(physaddr_t address, size_t size) {
+void markPageRangeInUse(physaddr_t address, size_t size) {
   //
   // Ensure that the entirety of the pages involved are marked, even if the specified range
   // contains partial pages.
   //
-  auto pages = PagesInSpan(address, size);
-  address = PageAlign(address);
+  auto pages = pagesInSpan(address, size);
+  address = pageAlign(address);
 
   DbgPrintf("Marking %llx-%llx in-use", address, address + pages * PageSize);
 
   for (auto i = address; i < address + pages * PageSize; i += PageSize) {
-    auto entry = GetPageEntry(i);
+    auto entry = getPageEntry(i);
 
     //
     // The page must exist in the memory map and not have already been marked in-use.
     //
-    if (!entry || (entry->Type() != PageDatabaseEntry::Type::Free)) {
-      Panic("The memory map provided by the boot loader is invalid");
+    if (!entry || (entry->type() != PageDatabaseEntry::Type::Free)) {
+      panic("The memory map provided by the boot loader is invalid");
     }
 
-    entry->Type(PageDatabaseEntry::Type::InUse);
+    entry->type(PageDatabaseEntry::Type::InUse);
   }
 }
 
-void *PhysicalAddressToVirtual(physaddr_t address) {
+void *physicalAddressToVirtual(physaddr_t address) {
   //
   // Address must be within the first 1 GB of RAM.
   //
   assert(address < 0x40000000UL);
-  return AddPtr(&__kernel_mapping_start, address);
+  return addPtr(&__kernel_mapping_start, address);
 }
 } // namespace desktop::kernel::boot

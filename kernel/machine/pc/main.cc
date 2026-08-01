@@ -53,14 +53,14 @@ static const MultibootHeader multibootHeader Section(".multiboot", MULTIBOOT_HEA
 static_assert(countof(multibootHeader.Information.TagTypes) % 2 == 0,
               "Even number of tag types required (null is acceptable)");
 
-static void ParseMultibootMmap(const multiboot_tag_mmap *mmap);
+static void parseMultibootMmap(const multiboot_tag_mmap *mmap);
 
-static void MarkDriverPages() {
+static void markDriverPages() {
   //
   // The first tag-sized structure is a header.
   //
   for (auto tag = Multiboot + 1; tag->type != MULTIBOOT_TAG_TYPE_END;
-       tag = AddPtr(tag, AlignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
+       tag = addPtr(tag, alignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
     if (tag->type != MULTIBOOT_TAG_TYPE_MODULE) {
       continue;
     }
@@ -68,33 +68,33 @@ static void MarkDriverPages() {
     auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
     DbgPrintf("Marking driver '%s' at %p, size %x", module->cmdline, module->mod_start,
               module->mod_end - module->mod_start);
-    MarkPageRangeInUse(module->mod_start, module->mod_end - module->mod_start);
+    markPageRangeInUse(module->mod_start, module->mod_end - module->mod_start);
   }
 }
 
-static void MarkKernelPages() {
-  for (int i = 0; i < KernelExecutable.Ehdr()->e_phnum; ++i) {
-    auto phdr = KernelExecutable.Phdr(i);
+static void markKernelPages() {
+  for (int i = 0; i < KernelExecutable.ehdr()->e_phnum; ++i) {
+    auto phdr = KernelExecutable.phdr(i);
     if (phdr->p_type == PT_LOAD) {
       if (phdr->p_paddr % PageSize) {
-        Panic("The Desktop kernel is corrupt");
+        panic("The Desktop kernel is corrupt");
       }
 
-      MarkPageRangeInUse(phdr->p_paddr, phdr->p_memsz);
+      markPageRangeInUse(phdr->p_paddr, phdr->p_memsz);
     }
   }
 }
 
-static void ParseMultibootInfo() {
+static void parseMultibootInfo() {
   //
   // The first tag-sized structure is a header.
   //
   const multiboot_tag *tag;
   for (tag = Multiboot + 1; tag->type != MULTIBOOT_TAG_TYPE_END;
-       tag = AddPtr(tag, AlignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
+       tag = addPtr(tag, alignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
     switch (tag->type) {
     case MULTIBOOT_TAG_TYPE_MMAP:
-      ParseMultibootMmap(reinterpret_cast<const multiboot_tag_mmap *>(tag));
+      parseMultibootMmap(reinterpret_cast<const multiboot_tag_mmap *>(tag));
       break;
     }
   }
@@ -103,13 +103,13 @@ static void ParseMultibootInfo() {
       reinterpret_cast<uintptr_t>(tag) + sizeof(*tag) - reinterpret_cast<uintptr_t>(Multiboot);
 }
 
-static void ParseMultibootMmap(const multiboot_tag_mmap *mmap) {
+static void parseMultibootMmap(const multiboot_tag_mmap *mmap) {
   multiboot_uint64_t highestAvailable = 0;
   multiboot_uint64_t topOfRange = 0;
 
   for (auto entry = reinterpret_cast<const multiboot_mmap_entry *>(mmap->entries);
-       entry < reinterpret_cast<const multiboot_mmap_entry *>(AddPtr(mmap, mmap->size));
-       entry = AddPtr(entry, mmap->entry_size)) {
+       entry < reinterpret_cast<const multiboot_mmap_entry *>(addPtr(mmap, mmap->size));
+       entry = addPtr(entry, mmap->entry_size)) {
     if (entry->type == MULTIBOOT_MEMORY_AVAILABLE) {
       highestAvailable = std::max(highestAvailable, entry->addr + entry->len);
       if (entry->addr == 0x100000) {
@@ -146,14 +146,14 @@ static void ParseMultibootMmap(const multiboot_tag_mmap *mmap) {
 #endif
   }
 
-  InitializePageDatabase(highestAvailable, topOfRange);
+  initializePageDatabase(highestAvailable, topOfRange);
 
   for (auto entry = reinterpret_cast<const multiboot_mmap_entry *>(mmap->entries);
-       entry < reinterpret_cast<const multiboot_mmap_entry *>(AddPtr(mmap, mmap->size));
-       entry = AddPtr(entry, mmap->entry_size)) {
+       entry < reinterpret_cast<const multiboot_mmap_entry *>(addPtr(mmap, mmap->size));
+       entry = addPtr(entry, mmap->entry_size)) {
     switch (entry->type) {
     case MULTIBOOT_MEMORY_AVAILABLE:
-      MarkPageRangeFree(entry->addr, entry->len);
+      markPageRangeFree(entry->addr, entry->len);
       break;
 
     case MULTIBOOT_MEMORY_RESERVED:
@@ -168,60 +168,60 @@ static void ParseMultibootMmap(const multiboot_tag_mmap *mmap) {
   }
 }
 
-int InitializationThread(void *context) {
+int initializationThread(void *context) {
   //
   // After switching to the new page tables, the existing multiboot mapping may no longer be
   // valid.
   //
   Multiboot = reinterpret_cast<multiboot_tag *>(
-      MapIoSpace(VirtualAddressToPhysical(Multiboot), MultibootSize, MemoryPermissions::Read));
+      mapIoSpace(virtualAddressToPhysical(Multiboot), MultibootSize, MemoryPermissions::Read));
 
   //
   // The first tag-sized structure is a header.
   //
   for (auto tag = Multiboot + 1; tag->type != MULTIBOOT_TAG_TYPE_END;
-       tag = AddPtr(tag, AlignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
+       tag = addPtr(tag, alignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
     if (tag->type != MULTIBOOT_TAG_TYPE_MODULE) {
       continue;
     }
 
     auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
     void *address =
-        MapIoSpace(module->mod_start, module->mod_end - module->mod_start, MemoryPermissions::Read);
+        mapIoSpace(module->mod_start, module->mod_end - module->mod_start, MemoryPermissions::Read);
 
     if (!strcmp(module->cmdline, "DriverDatabase")) {
-      InitializeDriverDatabase(reinterpret_cast<char *>(address));
+      initializeDriverDatabase(reinterpret_cast<char *>(address));
     } else {
-      Driver::Load(module->cmdline, address);
+      Driver::load(module->cmdline, address);
     }
 
     //
     // Unmap the image mapping created by the boot loader and free the backing pages.
     //
-    UnmapIoSpace(address, module->mod_end - module->mod_start);
-    MarkPageRangeFree(module->mod_start, AlignUp(module->mod_end - module->mod_start, PageSize));
+    unmapIoSpace(address, module->mod_end - module->mod_start);
+    markPageRangeFree(module->mod_start, alignUp(module->mod_end - module->mod_start, PageSize));
   }
 
   //
   // Unmap the multiboot structure. The boot loader may have placed this structure within an
   // already in-use page, so it is not safe to free the physical pages.
   //
-  UnmapIoSpace(const_cast<multiboot_tag *>(Multiboot), MultibootSize);
+  unmapIoSpace(const_cast<multiboot_tag *>(Multiboot), MultibootSize);
 
   //
   // Open the console device.
   //
-  InitializeConsole();
+  initializeConsole();
   printf("Desktop Operating System\n");
   printf("Copyright (C) Andrew Harper\n\n");
 
   //
   // Start additional processors.
   //
-  InitializeProcessors();
+  initializeProcessors();
 
   auto color = Color::BrightWhite;
-  Console->SetAttribute("Device.ForegroundColor", &color, sizeof(color));
+  Console->setAttribute("Device.ForegroundColor", &color, sizeof(color));
   DbgPrintf("Desktop has booted");
 
   for (int i = 0; i < 6; ++i) {
@@ -239,39 +239,39 @@ int InitializationThread(void *context) {
       break;
     }
 
-    Console->SetAttribute("Device.BackgroundColor", &color, sizeof(color));
+    Console->setAttribute("Device.BackgroundColor", &color, sizeof(color));
     CursorPosition position = {20, 10};
-    Console->SetAttribute("Device.CursorPosition", &position, sizeof(position));
+    Console->setAttribute("Device.CursorPosition", &position, sizeof(position));
     printf(" System boot complete \n");
-    Sleep(500000);
+    sleep(500000);
   }
 
-  auto Power = Object::Open("/System/Devices/Acpi/Power");
-  Power->SetAttribute("Device.Shutdown");
+  auto Power = Object::open("/System/Devices/Acpi/Power");
+  Power->setAttribute("Device.Shutdown");
 }
 
-void Startup(multiboot_uint32_t magic, const multiboot_tag *multiboot) {
+void startup(multiboot_uint32_t magic, const multiboot_tag *multiboot) {
   Multiboot = multiboot;
 
-  InitializeExceptionHandling();
-  InitializeDebugging();
+  initializeExceptionHandling();
+  initializeDebugging();
 
   DbgPrintf("magic=%x, multiboot=%p", magic, multiboot);
   if (magic != 0x36d76289) {
-    Panic("Desktop must be loaded by a Multiboot2-compliant boot loader");
+    panic("Desktop must be loaded by a Multiboot2-compliant boot loader");
   }
 
-  ParseMultibootInfo();
-  MarkKernelPages();
-  MarkDriverPages();
-  InitializeMemory();
-  InitializeIo();
-  InitializeKernel();
-  InitializeObjectManager();
+  parseMultibootInfo();
+  markKernelPages();
+  markDriverPages();
+  initializeMemory();
+  initializeIo();
+  initializeKernel();
+  initializeObjectManager();
 
   //
   // The process manager starts the system initialization thread and does not return.
   //
-  InitializeProcessManager();
+  initializeProcessManager();
 }
 } // namespace desktop::kernel::boot

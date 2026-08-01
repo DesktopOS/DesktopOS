@@ -11,16 +11,16 @@ namespace desktop::kernel {
 
 Lock::~Lock() {}
 
-Lock::Region::Region(Lock &lock, Access access) : m_lock(&lock) { m_lock->Acquire(access); }
+Lock::Region::Region(Lock &lock, Access access) : m_lock(&lock) { m_lock->acquire(access); }
 
 Lock::Region::~Region() {
   if (m_lock) {
-    m_lock->Release();
+    m_lock->release();
   }
 }
 
-void Lock::Region::Release() {
-  m_lock->Release();
+void Lock::Region::release() {
+  m_lock->release();
   m_lock = nullptr;
 }
 } // namespace desktop::kernel

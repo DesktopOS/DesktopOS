@@ -19,14 +19,14 @@ typedef boost::intrusive_ptr<Driver> DriverRef;
 class Driver : public Object {
 public:
   Driver(const std::string &name, void *address = nullptr);
-  void AddDevice(ObjectRef device);
-  static DriverRef Load(const std::string &name, void *address = nullptr);
-  void Unload();
+  void addDevice(ObjectRef device);
+  static DriverRef load(const std::string &name, void *address = nullptr);
+  void unload();
 
 private:
   enum class State { Uninitialized, Reserved, InitCalled, Initialized };
 
-  void Initialize();
+  void initialize();
 
   void (*m_addDevice)(ObjectRef);
   std::shared_ptr<ElfExecutable> m_elf;
@@ -36,16 +36,16 @@ private:
   void (*m_unload)();
 };
 
-Export uint8_t ReadPort8(uint16_t port);
-Export uint16_t ReadPort16(uint16_t port);
-Export uint32_t ReadPort32(uint16_t port);
-Export void StartDevice(const std::string &acpiId, ObjectRef device);
-Export void StartDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_t subclass,
+Export uint8_t readPort8(uint16_t port);
+Export uint16_t readPort16(uint16_t port);
+Export uint32_t readPort32(uint16_t port);
+Export void startDevice(const std::string &acpiId, ObjectRef device);
+Export void startDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_t subclass,
                         uint8_t revisionId, uint8_t progIf, ObjectRef device);
 
-Export void WritePort8(uint16_t port, uint8_t val);
-Export void WritePort16(uint16_t port, uint16_t val);
-Export void WritePort32(uint16_t port, uint32_t val);
+Export void writePort8(uint16_t port, uint8_t val);
+Export void writePort16(uint16_t port, uint16_t val);
+Export void writePort32(uint16_t port, uint32_t val);
 
 /*    class DriverDatabase
     {

@@ -12,13 +12,13 @@ namespace desktop::kernel {
 uint_fast32_t NumProcessors;
 std::vector<ProcessorControlBlock *> *Processors;
 
-ProcessorControlBlock *CurrentPcb() {
+ProcessorControlBlock *currentPcb() {
   ProcessorControlBlock *pcb;
   asm volatile("mov %%gs:0, %0" : "=r"(pcb));
   return pcb;
 }
 
-int IdleThread(void *context) {
+int idleThread(void *context) {
   //
   // Release the AP startup lock once this thread is running and the boot stack is no longer
   // needed by this processor.
@@ -30,17 +30,17 @@ int IdleThread(void *context) {
   }
 }
 
-void InvokeScheduler(int number) { SendIpi(SchedulerVector, Pcb(number)->ApicId); }
+void invokeScheduler(int number) { sendIpi(SchedulerVector, pcb(number)->ApicId); }
 
-ProcessorControlBlock *Pcb(int number) {
+ProcessorControlBlock *pcb(int number) {
   if (number == -1) {
-    return CurrentPcb();
+    return currentPcb();
   } else {
     return Processors->at(number);
   }
 }
 
-void IpiCall(IpiFunction function, void *context) {
+void ipiCall(IpiFunction function, void *context) {
   //
   // When only one processor is active, call the IPI routine directly.
   //
@@ -52,55 +52,55 @@ void IpiCall(IpiFunction function, void *context) {
 
   InterruptProtection::Region ipr(Irql::Sync);
 
-  CurrentPcb()->IpiContext = context;
-  CurrentPcb()->IpiFunction = function;
-  CurrentPcb()->IpiOutstandingProcessors = 0;
+  currentPcb()->IpiContext = context;
+  currentPcb()->IpiFunction = function;
+  currentPcb()->IpiOutstandingProcessors = 0;
 
   for (int i = 0; i < NumProcessors; ++i) {
-    ++CurrentPcb()->IpiOutstandingProcessors;
+    ++currentPcb()->IpiOutstandingProcessors;
 
     //
     // Inform the target processor that this processor is requesting an IPI.
     //
-    Pcb(i)->IpiRequesters.fetch_or(1L << i, std::memory_order_relaxed);
+    pcb(i)->IpiRequesters.fetch_or(1L << i, std::memory_order_relaxed);
   }
 
-  SendIpiToAll(IpiVector);
+  sendIpiToAll(IpiVector);
 
   //
   // Wait until all processors have finished processing the IPI.
   //
-  while (CurrentPcb()->IpiOutstandingProcessors.load(std::memory_order_acquire) != 0) {
+  while (currentPcb()->IpiOutstandingProcessors.load(std::memory_order_acquire) != 0) {
     _mm_pause();
   }
 
-  CurrentPcb()->IpiContext = nullptr;
-  CurrentPcb()->IpiFunction = nullptr;
+  currentPcb()->IpiContext = nullptr;
+  currentPcb()->IpiFunction = nullptr;
 }
 
-void IpiHandler(TrapFrame *frame) {
-  while (CurrentPcb()->IpiRequesters) {
+void ipiHandler(TrapFrame *frame) {
+  while (currentPcb()->IpiRequesters) {
     //
     // Find the first set bit. The index of each set bit represents a requesting processor.
     //
-    auto i = __builtin_ctzl(CurrentPcb()->IpiRequesters);
+    auto i = __builtin_ctzl(currentPcb()->IpiRequesters);
 
     //
     // Clear the requesting bit.
     //
-    CurrentPcb()->IpiRequesters.fetch_xor(1L << i, std::memory_order_relaxed);
+    currentPcb()->IpiRequesters.fetch_xor(1L << i, std::memory_order_relaxed);
 
     //
     // Call the IPI function and then notify the requesting processor that we are done.
     //
-    (*Pcb(i)->IpiFunction)(Pcb(i)->IpiContext);
-    --Pcb(i)->IpiOutstandingProcessors;
+    (*pcb(i)->IpiFunction)(pcb(i)->IpiContext);
+    --pcb(i)->IpiOutstandingProcessors;
   }
 }
 
-uint_fast32_t ProcessorCount() { return NumProcessors; }
+uint_fast32_t processorCount() { return NumProcessors; }
 
-uint64_t ReadMsr(uint32_t reg) {
+uint64_t readMsr(uint32_t reg) {
   union {
     struct {
       uint32_t lo;
@@ -114,7 +114,7 @@ uint64_t ReadMsr(uint32_t reg) {
   return u.value;
 }
 
-void WriteMsr(uint32_t reg, uint64_t value) {
+void writeMsr(uint32_t reg, uint64_t value) {
   uint32_t hi = value >> 32;
   uint32_t lo = value & 0xffffffff;
   asm volatile("wrmsr" ::"c"(reg), "d"(hi), "a"(lo));

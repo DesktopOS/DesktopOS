@@ -16,63 +16,63 @@ uint32_t ApicCyclesInOneMillisecond;
 static Spinlock IoApicLock(Irql::High);
 std::vector<IoApic> IoApics;
 
-uint32_t ReadApicRegister(ApicRegister reg) {
-  return *AddPtr(ApicBase, static_cast<unsigned>(reg));
+uint32_t readApicRegister(ApicRegister reg) {
+  return *addPtr(ApicBase, static_cast<unsigned>(reg));
 }
 
-void SendIpi(uint8_t vector, uint8_t apicId, ApicDeliveryMode mode) {
+void sendIpi(uint8_t vector, uint8_t apicId, ApicDeliveryMode mode) {
   InterruptProtection::Region ipr(Irql::High);
 
   //
   // Wait until the ICR status is clear.
   //
-  while (ReadApicRegister(ApicRegister::IcrLow) & 0x1000) {
+  while (readApicRegister(ApicRegister::IcrLow) & 0x1000) {
     _mm_pause();
   }
 
-  WriteApicRegister(ApicRegister::IcrHigh, static_cast<uint32_t>(apicId) << 24);
-  WriteApicRegister(ApicRegister::IcrLow, (static_cast<uint32_t>(mode) << 8) | 0x4000 | vector);
+  writeApicRegister(ApicRegister::IcrHigh, static_cast<uint32_t>(apicId) << 24);
+  writeApicRegister(ApicRegister::IcrLow, (static_cast<uint32_t>(mode) << 8) | 0x4000 | vector);
 }
 
-void SendIpiToAll(uint8_t vector) {
+void sendIpiToAll(uint8_t vector) {
   InterruptProtection::Region ipr(Irql::High);
 
   //
   // Wait until the ICR status is clear.
   //
-  while (ReadApicRegister(ApicRegister::IcrLow) & 0x1000) {
+  while (readApicRegister(ApicRegister::IcrLow) & 0x1000) {
     _mm_pause();
   }
 
-  WriteApicRegister(ApicRegister::IcrLow,
+  writeApicRegister(ApicRegister::IcrLow,
                     (static_cast<uint32_t>(IpiShorthand::All) << 18) | 0x4000 | vector);
 }
 
-void SendNmi() {
+void sendNmi() {
   InterruptProtection::Region ipr(Irql::High);
 
   //
   // Wait until the ICR status is clear.
   //
-  while (ReadApicRegister(ApicRegister::IcrLow) & 0x1000) {
+  while (readApicRegister(ApicRegister::IcrLow) & 0x1000) {
     _mm_pause();
   }
 
-  WriteApicRegister(ApicRegister::IcrLow,
+  writeApicRegister(ApicRegister::IcrLow,
                     (static_cast<uint32_t>(IpiShorthand::AllExcludingSelf) << 18) |
                         (static_cast<uint32_t>(ApicDeliveryMode::Nmi) << 8) | 0x4000);
 }
 
-void SetApicTimer(unsigned timeMs) {
-  WriteApicRegister(ApicRegister::InitialCount,
+void setApicTimer(unsigned timeMs) {
+  writeApicRegister(ApicRegister::InitialCount,
                     std::max(static_cast<unsigned>(1), timeMs * ApicCyclesInOneMillisecond));
 }
 
-void WriteApicRegister(ApicRegister reg, uint32_t value) {
-  *AddPtr(ApicBase, static_cast<unsigned>(reg)) = value;
+void writeApicRegister(ApicRegister reg, uint32_t value) {
+  *addPtr(ApicBase, static_cast<unsigned>(reg)) = value;
 }
 
-void WriteIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
+void writeIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
   //
   // Lock IO APIC access and mask interrupts.
   //

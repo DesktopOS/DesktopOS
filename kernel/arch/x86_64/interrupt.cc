@@ -32,7 +32,7 @@ IdtEntry::IdtEntry(enum Type type, InterruptHandler handler, int dpl, int ist) {
   offset3 = address >> 32;
 }
 
-void InstallInterruptHandler(int irq, IsrFunction isr, void *context) {
+void installInterruptHandler(int irq, IsrFunction isr, void *context) {
   if ((irq >= countof(IsrList)) || !isr) {
     throw InvalidParameterException();
   }
@@ -45,7 +45,7 @@ void InstallInterruptHandler(int irq, IsrFunction isr, void *context) {
   IsrList[irq].push_front(*interrupt);
 }
 
-void IsrDispatch(TrapFrame *frame, int vector) {
+void isrDispatch(TrapFrame *frame, int vector) {
   auto irq = vector - Irq0Vector;
 
   Lock::Region lock(IsrListLock[irq], Lock::Access::Shared);

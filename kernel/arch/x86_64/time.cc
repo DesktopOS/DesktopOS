@@ -16,12 +16,12 @@ MinTimerQueue TimerQueueMin;
 Spinlock TimerQueueLock(Irql::Timer);
 uint64_t TscCyclesInOneMicrosecond;
 
-void ProcessTimers(void *context) {
-  assert(CurrentPcb()->Number == 0);
+void processTimers(void *context) {
+  assert(currentPcb()->Number == 0);
 
-  auto now = GetMonotonicTicks();
+  auto now = getMonotonicTicks();
 
-  TimerQueueLock.Acquire();
+  TimerQueueLock.acquire();
   while (!TimerQueueMin.empty()) {
     auto timer = TimerQueueMin.begin();
 
@@ -29,9 +29,9 @@ void ProcessTimers(void *context) {
     // Stop processing timers once the minimum expiration time is beyond the current time. Set
     // a CPU timer for the earlier max expiration time.
     //
-    if (timer->GetMinExpiration() > now) {
+    if (timer->getMinExpiration() > now) {
       DbgPrintf("Setting max expiration");
-      RequestTimer(TimerQueueMax.begin()->GetMaxExpiration());
+      requestTimer(TimerQueueMax.begin()->getMaxExpiration());
       return;
     }
 
@@ -44,7 +44,7 @@ void ProcessTimers(void *context) {
       }
     }
 
-    TimerQueueLock.Release();
+    TimerQueueLock.release();
 
     //
     // Reset the timer to its initial state.
@@ -55,45 +55,45 @@ void ProcessTimers(void *context) {
     //
     // Signal the timer, thereby awakening all waiters.
     //
-    timer->Signal();
+    timer->signal();
 
     //
     // Release the reference taken when the timer was added to the queue.
     //
-    timer->Close();
+    timer->close();
 
-    TimerQueueLock.Acquire();
+    TimerQueueLock.acquire();
   }
-  TimerQueueLock.Release();
+  TimerQueueLock.release();
 }
 
-static void SetTimer(void *context) {
-  assert(CurrentPcb()->Number == 0);
+static void setTimer(void *context) {
+  assert(currentPcb()->Number == 0);
 
   auto next = NextDueTime.load();
-  auto now = GetMonotonicTicks();
+  auto now = getMonotonicTicks();
 
   if (next < now) {
     //
     // If the timer is due in the past, set the APIC timer to fire immediately.
     //
-    SetApicTimer(0);
+    setApicTimer(0);
   } else {
     //
     // SetApicTimer operates on a millisecond granularity.
     //
-    SetApicTimer((next - now + 999) / 1000);
+    setApicTimer((next - now + 999) / 1000);
   }
 }
 
-static Dpc ProcessTimersDpc(ProcessTimers);
-static Dpc SetTimerDpc(SetTimer);
+static Dpc ProcessTimersDpc(processTimers);
+static Dpc SetTimerDpc(setTimer);
 
-uint64_t GetMonotonicTicks() { return __rdtsc() / TscCyclesInOneMicrosecond; }
+uint64_t getMonotonicTicks() { return __rdtsc() / TscCyclesInOneMicrosecond; }
 
-uint64_t GetRealtimeClock() { return GetMonotonicTicks() + RealtimeClockOffset; }
+uint64_t getRealtimeClock() { return getMonotonicTicks() + RealtimeClockOffset; }
 
-void RequestTimer(uint64_t microseconds) {
+void requestTimer(uint64_t microseconds) {
   for (;;) {
     auto current = NextDueTime.load();
 
@@ -116,28 +116,28 @@ void RequestTimer(uint64_t microseconds) {
     //
     // Set the timer on the BSP.
     //
-    SetTimerDpc.Queue(0);
+    SetTimerDpc.queue(0);
     return;
   }
 }
 
-void Sleep(uint64_t minTime, uint64_t maxTime) {
-  auto timer = CurrentPcb()->CurrentThread->m_timer;
-  timer->Set(Timer::Type::Relative, minTime, maxTime);
-  timer->Wait();
+void sleep(uint64_t minTime, uint64_t maxTime) {
+  auto timer = currentPcb()->CurrentThread->m_timer;
+  timer->set(Timer::Type::Relative, minTime, maxTime);
+  timer->wait();
 }
 
-void Stall(uint64_t microseconds) {
-  auto start = GetMonotonicTicks();
-  while ((GetMonotonicTicks() - start) < microseconds) {
+void stall(uint64_t microseconds) {
+  auto start = getMonotonicTicks();
+  while ((getMonotonicTicks() - start) < microseconds) {
     _mm_pause();
   }
 }
 
-void TimerHandler(TrapFrame *frame) {
-  assert(CurrentPcb()->Number == 0);
+void timerHandler(TrapFrame *frame) {
+  assert(currentPcb()->Number == 0);
 
-  auto now = GetMonotonicTicks();
+  auto now = getMonotonicTicks();
 
   //
   // If the next due time is now or in the past, this handler will process all events up to the
@@ -147,7 +147,7 @@ void TimerHandler(TrapFrame *frame) {
   if (NextDueTime <= now) {
     NextDueTime = -1;
   } else {
-    SetTimer(nullptr);
+    setTimer(nullptr);
   }
 
   //
@@ -155,21 +155,21 @@ void TimerHandler(TrapFrame *frame) {
   // is in progress.
   //
   for (auto pcb = Processors->begin(); pcb != Processors->end(); ++pcb) {
-    UpdateQuantum(*pcb);
+    updateQuantum(*pcb);
   }
 
   //
   // Process expired timers.
   //
-  ProcessTimersDpc.Queue();
+  ProcessTimersDpc.queue();
 }
 
-void UpdateQuantum(ProcessorControlBlock *pcb) {
+void updateQuantum(ProcessorControlBlock *pcb) {
   //
   // The quantum may be updated while this handler is in progress.
   //
   auto lastTick = pcb->LastQuantumTick.load();
-  auto now = GetMonotonicTicks();
+  auto now = getMonotonicTicks();
   auto quantum = pcb->Quantum.load();
 
   if (now < lastTick) {

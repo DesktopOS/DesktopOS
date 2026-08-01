@@ -11,7 +11,7 @@ namespace desktop::kernel {
 
 json::Object *DriverDatabase;
 
-void StartDevice(const std::string &hardwareId, ObjectRef device) {
+void startDevice(const std::string &hardwareId, ObjectRef device) {
   const json::Array &matches = (*DriverDatabase)["Match"];
   for (auto it = matches.Begin(); it != matches.End(); ++it) {
     const json::Object &element = *it;
@@ -20,9 +20,9 @@ void StartDevice(const std::string &hardwareId, ObjectRef device) {
       const json::String &acpiId = element["Acpi"];
       if (acpiId == hardwareId) {
         const json::String &name = element["Name"];
-        auto driver = Object::Open<Driver>("/System/Drivers/" + name.Value());
+        auto driver = Object::open<Driver>("/System/Drivers/" + name.Value());
         DbgPrintf("Matched driver '%s' for device '%s'", name.Value().c_str(), hardwareId.c_str());
-        driver->AddDevice(device);
+        driver->addDevice(device);
         return;
       }
     } catch (json::Exception) {
@@ -33,7 +33,7 @@ void StartDevice(const std::string &hardwareId, ObjectRef device) {
   DbgPrintf("No driver found for device '%s'", hardwareId.c_str());
 }
 
-void StartDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_t subclass,
+void startDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_t subclass,
                  uint8_t revisionId, uint8_t progIf, ObjectRef device) {
   const json::Array &matches = (*DriverDatabase)["Match"];
   for (auto it = matches.Begin(); it != matches.End(); ++it) {
@@ -47,12 +47,12 @@ void StartDevice(uint16_t vendorId, uint16_t deviceId, uint8_t classCode, uint8_
 
       if ((classCode == dbClassCode) && (subclass == dbSubclass)) {
         const json::String &name = element["Name"];
-        auto driver = Object::Open<Driver>("/System/Drivers/" + name.Value());
+        auto driver = Object::open<Driver>("/System/Drivers/" + name.Value());
         DbgPrintf("Matched driver '%s' for device [%04x:%04x] [%02x:%02x:%02x] (rev %x)",
                   name.Value().c_str(), vendorId, deviceId, classCode, subclass, revisionId,
                   progIf);
 
-        driver->AddDevice(device);
+        driver->addDevice(device);
         return;
       }
     } catch (json::Exception) {

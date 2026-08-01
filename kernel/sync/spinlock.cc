@@ -11,12 +11,12 @@ namespace desktop::kernel {
 
 Spinlock::Spinlock(Irql irql) : m_requiredIrql(irql), m_value(0) {
   if ((irql < Irql::Dispatch) || (irql > Irql::High)) {
-    Panic("Invalid interrupt protection level supplied to spinlock");
+    panic("Invalid interrupt protection level supplied to spinlock");
   }
 }
 
-void Spinlock::Acquire(Access access) {
-  m_previousIrql = InterruptProtection::Raise(m_requiredIrql);
+void Spinlock::acquire(Access access) {
+  m_previousIrql = InterruptProtection::raise(m_requiredIrql);
 
   if (access == Access::Exclusive) {
     //
@@ -57,11 +57,11 @@ void Spinlock::Acquire(Access access) {
   }
 }
 
-void Spinlock::Release() {
+void Spinlock::release() {
   for (;;) {
     auto previous = m_value.load();
     if (!previous) {
-      Panic("Spinlock released too many times");
+      panic("Spinlock released too many times");
     }
 
     if (previous == m_exclusive) {
@@ -80,6 +80,6 @@ void Spinlock::Release() {
     _mm_pause();
   }
 
-  InterruptProtection::Lower(m_previousIrql);
+  InterruptProtection::lower(m_previousIrql);
 }
 } // namespace desktop::kernel

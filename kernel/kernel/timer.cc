@@ -11,48 +11,48 @@ namespace desktop::kernel {
 
 Timer::Timer(const std::string &path, InternalFlags flags)
     : Object(path, flags), m_maxExpiration(0), m_minExpiration(0) {
-  InitializationComplete();
+  initializationComplete();
 }
 
 Timer::~Timer() {}
 
 TimerRef Timer::Create(const std::string &path, CreateFlags flags) {
-  if (IsSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly) ||
-      IsSet(flags, CreateFlags::Directory)) {
+  if (isSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly) ||
+      isSet(flags, CreateFlags::Directory)) {
     throw InvalidParameterException();
   }
 
   InternalFlags internal = InternalFlags::WaitableNotify;
-  if (IsSet(flags, CreateFlags::Persistent)) {
+  if (isSet(flags, CreateFlags::Persistent)) {
     internal |= InternalFlags::Persistent;
   }
 
   if (path.empty()) {
-    if (IsSet(flags, CreateFlags::OpenOnly)) {
+    if (isSet(flags, CreateFlags::OpenOnly)) {
       throw InvalidParameterException();
     }
 
-    return (new Timer(path, internal))->MakeShared<Timer>();
+    return (new Timer(path, internal))->makeShared<Timer>();
   }
 
-  if (IsSet(flags, CreateFlags::CreateOnly)) {
-    return (new Timer(path, internal))->MakeShared<Timer>();
-  } else if (IsSet(flags, CreateFlags::OpenOnly)) {
-    return Open<Timer>(path);
+  if (isSet(flags, CreateFlags::CreateOnly)) {
+    return (new Timer(path, internal))->makeShared<Timer>();
+  } else if (isSet(flags, CreateFlags::OpenOnly)) {
+    return open<Timer>(path);
   } else {
     try {
-      return Open<Timer>(path);
+      return open<Timer>(path);
     } catch (NotFoundException) {
-      return (new Timer(path, internal))->MakeShared<Timer>();
+      return (new Timer(path, internal))->makeShared<Timer>();
     }
   }
 }
 
-uint64_t Timer::GetMaxExpiration() const { return m_maxExpiration; }
+uint64_t Timer::getMaxExpiration() const { return m_maxExpiration; }
 
-uint64_t Timer::GetMinExpiration() const { return m_minExpiration; }
+uint64_t Timer::getMinExpiration() const { return m_minExpiration; }
 
-void Timer::Set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
+void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   if (!maxExpiration) {
     maxExpiration = minExpiration;
   }
@@ -72,7 +72,7 @@ void Timer::Set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   // Reset timer to unsignalled state. After this point, any thread attempting to wait on this
   // timer will block.
   //
-  Unsignal();
+  unsignal();
 
   //
   // All timer operations are protected by the timer queue lock.
@@ -80,7 +80,7 @@ void Timer::Set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   {
     Lock::Region lock(TimerQueueLock);
 
-    m_creationTime = GetMonotonicTicks();
+    m_creationTime = getMonotonicTicks();
     m_type = type;
 
     switch (type) {
@@ -108,7 +108,7 @@ void Timer::Set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   if (m_minExpiration <= m_creationTime) {
     m_minExpiration = 0;
     m_maxExpiration = 0;
-    Signal();
+    signal();
     return;
   }
 
@@ -116,7 +116,7 @@ void Timer::Set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   // Insert into timer queues and take a reference, which will be closed when the timer is
   // expired.
   //
-  Reference();
+  reference();
 
   {
     Lock::Region lock(TimerQueueLock);
@@ -127,6 +127,6 @@ void Timer::Set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   //
   // Make sure the CPU will fire its timer no later than the maximum expiration time.
   //
-  RequestTimer(m_maxExpiration);
+  requestTimer(m_maxExpiration);
 }
 } // namespace desktop::kernel

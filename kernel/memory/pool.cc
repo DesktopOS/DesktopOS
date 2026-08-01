@@ -15,24 +15,24 @@ static void *const poolBase = reinterpret_cast<void *>(0xfffffe8000000000);
 static size_t searchOffset;
 static Spinlock poolLock;
 
-void *AllocatePool(size_t size, MemoryPermissions permissions) {
+void *allocatePool(size_t size, MemoryPermissions permissions) {
   assert((permissions == MemoryPermissions::Read) || (permissions == MemoryPermissions::ReadWrite));
 
-  void *start = ReserveMapping(size);
+  void *start = reserveMapping(size);
 
   size_t highest = 0;
   size_t pages = size / PageSize;
 
   try {
     for (; highest < pages; ++highest) {
-      MapPage(AddPtr(start, highest * PageSize), AllocatePage(false), permissions);
+      mapPage(addPtr(start, highest * PageSize), allocatePage(false), permissions);
     }
   } catch (OutOfMemoryException &e) {
     for (size_t i = 0; i < highest; ++i) {
-      UnmapPage(AddPtr(start, i * PageSize), true);
+      unmapPage(addPtr(start, i * PageSize), true);
     }
 
-    FreeReservation(start, size);
+    freeReservation(start, size);
     DbgPrintf("Out of physical memory (%zu pages requested)", pages);
     throw;
   }
@@ -40,24 +40,24 @@ void *AllocatePool(size_t size, MemoryPermissions permissions) {
   return start;
 }
 
-void CommitPages(void *start, size_t size, MemoryPermissions permissions) {
+void commitPages(void *start, size_t size, MemoryPermissions permissions) {
   assert(start >= poolBase);
 
   uintptr_t offset =
       (reinterpret_cast<uintptr_t>(start) - reinterpret_cast<uintptr_t>(poolBase)) / PageSize;
 
   size_t highest = 0;
-  size_t pages = PagesInSpan(start, size);
+  size_t pages = pagesInSpan(start, size);
 
   try {
     for (; highest < pages; ++highest) {
       assert(pageBitmap[offset + highest] != false);
-      MapPage(AddPtr(start, highest * PageSize), AllocatePage(false), permissions);
+      mapPage(addPtr(start, highest * PageSize), allocatePage(false), permissions);
     }
   } catch (OutOfMemoryException &e) {
     for (size_t i = 0; i < highest; ++i) {
       assert(pageBitmap[offset + i] != false);
-      UnmapPage(AddPtr(start, i * PageSize), true);
+      unmapPage(addPtr(start, i * PageSize), true);
     }
 
     DbgPrintf("Out of physical memory (%zu pages requested)", pages);
@@ -65,8 +65,8 @@ void CommitPages(void *start, size_t size, MemoryPermissions permissions) {
   }
 }
 
-void DecommitPages(void *address, size_t size) {
-  size = AlignUp(size, PageSize);
+void decommitPages(void *address, size_t size) {
+  size = alignUp(size, PageSize);
   assert(address >= poolBase);
 
   uintptr_t offset =
@@ -76,17 +76,17 @@ void DecommitPages(void *address, size_t size) {
 
   for (size_t i = 0; i < pages; ++i) {
     assert(pageBitmap[offset + i] != false);
-    UnmapPage(AddPtr(address, i * PageSize), true);
+    unmapPage(addPtr(address, i * PageSize), true);
   }
 }
 
-void FreePool(void *address, size_t size) {
-  DecommitPages(address, size);
-  FreeReservation(address, size);
+void freePool(void *address, size_t size) {
+  decommitPages(address, size);
+  freeReservation(address, size);
 }
 
-void FreeReservation(void *address, size_t size) {
-  size = AlignUp(size, PageSize);
+void freeReservation(void *address, size_t size) {
+  size = alignUp(size, PageSize);
   assert(address >= poolBase);
 
   uintptr_t offset =
@@ -97,27 +97,27 @@ void FreeReservation(void *address, size_t size) {
   Lock::Region lock(poolLock);
   for (size_t i = 0; i < pages; ++i) {
     assert(pageBitmap[offset + i] != false);
-    FreePte(AddPtr(address, i * PageSize));
+    freePte(addPtr(address, i * PageSize));
     pageBitmap[offset + i] = false;
   }
 }
 
-void *MapIoSpace(physaddr_t physical, size_t size, MemoryPermissions permissions,
+void *mapIoSpace(physaddr_t physical, size_t size, MemoryPermissions permissions,
                  MemoryCache cache) {
-  size = PagesInSpan(physical, size) * PageSize;
-  auto offset = PageOffset(physical);
-  physical = PageAlign(physical);
+  size = pagesInSpan(physical, size) * PageSize;
+  auto offset = pageOffset(physical);
+  physical = pageAlign(physical);
 
-  void *address = ReserveMapping(size);
+  void *address = reserveMapping(size);
   for (size_t i = 0; i < size; i += PageSize) {
-    MapPage(AddPtr(address, i), physical + i, permissions, cache);
+    mapPage(addPtr(address, i), physical + i, permissions, cache);
   }
 
-  return AddPtr(address, offset);
+  return addPtr(address, offset);
 }
 
-void *ReserveMapping(size_t size) {
-  size = AlignUp(size, PageSize);
+void *reserveMapping(size_t size) {
+  size = alignUp(size, PageSize);
 
   Lock::Region lock(poolLock);
 
@@ -143,12 +143,12 @@ void *ReserveMapping(size_t size) {
       ++searchOffset;
       try {
         for (; highest < pages; ++highest) {
-          ReservePte(AddPtr(poolBase, (offset + highest) * PageSize));
+          reservePte(addPtr(poolBase, (offset + highest) * PageSize));
           pageBitmap[offset + highest] = true;
         }
       } catch (OutOfMemoryException &e) {
         for (size_t j = 0; j < highest; ++j) {
-          FreePte(AddPtr(poolBase, (offset + j) * PageSize));
+          freePte(addPtr(poolBase, (offset + j) * PageSize));
           pageBitmap[offset + j] = false;
         }
 
@@ -156,7 +156,7 @@ void *ReserveMapping(size_t size) {
         throw;
       }
 
-      return AddPtr(poolBase, offset * PageSize);
+      return addPtr(poolBase, offset * PageSize);
     }
   }
 
@@ -164,15 +164,15 @@ void *ReserveMapping(size_t size) {
   throw OutOfMemoryException();
 }
 
-void UnmapIoSpace(void *address, size_t size) {
+void unmapIoSpace(void *address, size_t size) {
   assert(address >= poolBase);
-  size = PagesInSpan(address, size) * PageSize;
-  address = PageAlign(address);
+  size = pagesInSpan(address, size) * PageSize;
+  address = pageAlign(address);
 
   for (size_t i = 0; i < size; i += PageSize) {
-    UnmapPage(AddPtr(address, i), false);
+    unmapPage(addPtr(address, i), false);
   }
 
-  FreeReservation(address, size);
+  freeReservation(address, size);
 }
 } // namespace desktop::kernel

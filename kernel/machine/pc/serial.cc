@@ -11,21 +11,21 @@ namespace desktop {
 
 #ifdef DBG
 
-static void SerialWrite(char c) {
+static void serialWrite(char c) {
   // Wait for port to be ready.
-  while (!(kernel::ReadPort8(0x3f8 + 5) & 0x20))
+  while (!(kernel::readPort8(0x3f8 + 5) & 0x20))
     ;
 
-  kernel::WritePort8(0x3f8, c);
+  kernel::writePort8(0x3f8, c);
 }
 
-Export void DebugPrintf(const char *filename, int line, const char *text, ...) {
+Export void debugPrintf(const char *filename, int line, const char *text, ...) {
   char message[256];
   snprintf(message, countof(message), "%s <%d>: ", filename, line);
 
   {
     for (int i = 0; message[i]; i++) {
-      SerialWrite(message[i]);
+      serialWrite(message[i]);
     }
 
     va_list args;
@@ -34,17 +34,17 @@ Export void DebugPrintf(const char *filename, int line, const char *text, ...) {
     va_end(args);
 
     for (int i = 0; message[i]; i++) {
-      SerialWrite(message[i]);
+      serialWrite(message[i]);
     }
 
-    SerialWrite('\r');
-    SerialWrite('\n');
+    serialWrite('\r');
+    serialWrite('\n');
   }
 }
 
 #else // DBG
 
-void DebugPrintf(const char *filename, int line, const char *text, ...) {}
+void debugPrintf(const char *filename, int line, const char *text, ...) {}
 
 #endif
 } // namespace desktop

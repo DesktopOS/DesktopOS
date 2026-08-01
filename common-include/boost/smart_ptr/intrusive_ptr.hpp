@@ -65,7 +65,7 @@ public:
 
     intrusive_ptr( T * p, bool add_ref = true ): px( p )
     {
-        if( px != 0 && add_ref ) intrusive_ptr_add_ref( px );
+        if( px != 0 && add_ref ) intrusivePtrAddRef( px );
     }
 
 #if !defined(BOOST_NO_MEMBER_TEMPLATES) || defined(BOOST_MSVC6_MEMBER_TEMPLATES)
@@ -82,19 +82,19 @@ public:
 #endif
     : px( rhs.get() )
     {
-        if( px != 0 ) intrusive_ptr_add_ref( px );
+        if( px != 0 ) intrusivePtrAddRef( px );
     }
 
 #endif
 
     intrusive_ptr(intrusive_ptr const & rhs): px( rhs.px )
     {
-        if( px != 0 ) intrusive_ptr_add_ref( px );
+        if( px != 0 ) intrusivePtrAddRef( px );
     }
 
     ~intrusive_ptr()
     {
-        if( px != 0 ) intrusive_ptr_release( px );
+        if( px != 0 ) intrusivePtrRelease( px );
     }
 
 #if !defined(BOOST_NO_MEMBER_TEMPLATES) || defined(BOOST_MSVC6_MEMBER_TEMPLATES)

@@ -23,14 +23,14 @@ public:
   public:
     explicit Region(Irql irql);
     ~Region();
-    void Lower();
+    void lower();
 
   private:
     Irql previous;
   };
 
-  static void Lower(Irql irql);
-  static Irql Raise(Irql irql);
+  static void lower(Irql irql);
+  static Irql raise(Irql irql);
 };
 
 struct ProcessorControlBlock {
@@ -56,12 +56,12 @@ struct ProcessorControlBlock {
   uint8_t ApicId;
 };
 
-ProcessorControlBlock *CurrentPcb();
-int IdleThread(void *context);
-void IpiCall(IpiFunction function, void *context = nullptr);
-void InvokeScheduler(int number);
-void KernelThreadStart();
-ProcessorControlBlock *Pcb(int number);
-void RequestTimer(uint64_t microseconds);
-void UpdateQuantum(ProcessorControlBlock *pcb);
+ProcessorControlBlock *currentPcb();
+int idleThread(void *context);
+void ipiCall(IpiFunction function, void *context = nullptr);
+void invokeScheduler(int number);
+void kernelThreadStart();
+ProcessorControlBlock *pcb(int number);
+void requestTimer(uint64_t microseconds);
+void updateQuantum(ProcessorControlBlock *pcb);
 } // namespace desktop::kernel

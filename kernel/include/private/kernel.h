@@ -61,13 +61,13 @@ enum class ApicRegister {
 
 enum class IrqTriggerMode { Edge = 0, Level = 1 };
 
-void UnexpectedTrap();
+void unexpectedTrap();
 
 class IdtEntry {
 public:
   enum class Type { Interrupt, Trap };
 
-  IdtEntry(enum Type type = Type::Interrupt, InterruptHandler handler = UnexpectedTrap, int dpl = 0,
+  IdtEntry(enum Type type = Type::Interrupt, InterruptHandler handler = unexpectedTrap, int dpl = 0,
            int ist = 0);
 
 #pragma clang diagnostic push
@@ -117,76 +117,76 @@ struct Tss {
 
 struct CompareTimersMax {
   inline constexpr bool operator()(const Timer &lhs, const Timer &rhs) const {
-    return lhs.GetMaxExpiration() < rhs.GetMaxExpiration();
+    return lhs.getMaxExpiration() < rhs.getMaxExpiration();
   }
 };
 
 struct CompareTimersMin {
   inline constexpr bool operator()(const Timer &lhs, const Timer &rhs) const {
-    return lhs.GetMinExpiration() < rhs.GetMinExpiration();
+    return lhs.getMinExpiration() < rhs.getMinExpiration();
   }
 };
 
-void Exception00();
-void Exception01();
-void Exception03();
-void Exception04();
-void Exception05();
-void Exception06();
-void Exception07();
-void Exception08();
-void Exception0a();
-void Exception0b();
-void Exception0c();
-void Exception0d();
-void Exception0e();
-void Exception10();
-void Exception11();
-void Exception12();
-void Exception13();
-void Exception14();
-uint64_t GetRealtimeClock();
-void Interrupt20();
-void Interrupt30();
-void Interrupt31();
-void Interrupt32();
-void Interrupt33();
-void Interrupt34();
-void Interrupt35();
-void Interrupt36();
-void Interrupt37();
-void Interrupt38();
-void Interrupt39();
-void Interrupt3a();
-void Interrupt3b();
-void Interrupt3c();
-void Interrupt3d();
-void Interrupt3e();
-void Interrupt3f();
-void Interruptd0();
-void Interrupte0();
-void InvalidTssException();
-void MachineCheckException();
-void NmiInterrupt();
-uint32_t ReadApicRegister(ApicRegister reg);
-uint64_t ReadMsr(uint32_t reg);
-void SchedulerInterrupt();
-void SegmentNotPresent();
-void SendIpi(uint8_t vector, uint8_t apicId = CurrentPcb()->ApicId,
+void exception00();
+void exception01();
+void exception03();
+void exception04();
+void exception05();
+void exception06();
+void exception07();
+void exception08();
+void exception0a();
+void exception0b();
+void exception0c();
+void exception0d();
+void exception0e();
+void exception10();
+void exception11();
+void exception12();
+void exception13();
+void exception14();
+uint64_t getRealtimeClock();
+void interrupt20();
+void interrupt30();
+void interrupt31();
+void interrupt32();
+void interrupt33();
+void interrupt34();
+void interrupt35();
+void interrupt36();
+void interrupt37();
+void interrupt38();
+void interrupt39();
+void interrupt3a();
+void interrupt3b();
+void interrupt3c();
+void interrupt3d();
+void interrupt3e();
+void interrupt3f();
+void interruptd0();
+void interrupte0();
+void invalidTssException();
+void machineCheckException();
+void nmiInterrupt();
+uint32_t readApicRegister(ApicRegister reg);
+uint64_t readMsr(uint32_t reg);
+void schedulerInterrupt();
+void segmentNotPresent();
+void sendIpi(uint8_t vector, uint8_t apicId = currentPcb()->ApicId,
              ApicDeliveryMode mode = ApicDeliveryMode::Fixed);
 
-void SendIpiToAll(uint8_t vector);
-void SendNmi();
-void SetApicTimer(unsigned timeMs);
-void SimdFloatingPointException();
-void SpuriousInterrupt();
-void TerminateHandler();
-void VirtualizationException();
-void WriteApicRegister(ApicRegister reg, uint32_t value);
-void WriteIoApicIrq(int irq, bool activeHigh = true, IrqTriggerMode mode = IrqTriggerMode::Edge);
+void sendIpiToAll(uint8_t vector);
+void sendNmi();
+void setApicTimer(unsigned timeMs);
+void simdFloatingPointException();
+void spuriousInterrupt();
+void terminateHandler();
+void virtualizationException();
+void writeApicRegister(ApicRegister reg, uint32_t value);
+void writeIoApicIrq(int irq, bool activeHigh = true, IrqTriggerMode mode = IrqTriggerMode::Edge);
 
-void WriteMsr(uint32_t reg, uint64_t value);
-void X87FpuFloatingPointError();
+void writeMsr(uint32_t reg, uint64_t value);
+void x87FpuFloatingPointError();
 
 typedef boost::intrusive::multiset<Timer, boost::intrusive::base_hook<TimerMaxHook>,
                                    boost::intrusive::compare<CompareTimersMax>>

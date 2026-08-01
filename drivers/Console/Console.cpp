@@ -18,20 +18,20 @@ namespace desktop::drivers {
 class Console : public Object {
 public:
   Console();
-  size_t GetAttribute(const std::string &name, void *buffer, size_t length) override;
-  std::vector<std::string> GetAttributeList() override;
-  uint64_t Read(void *buffer, uint64_t length, uint64_t start) override;
-  void SetAttribute(const std::string &name, const void *buffer, size_t length,
+  size_t getAttribute(const std::string &name, void *buffer, size_t length) override;
+  std::vector<std::string> getAttributeList() override;
+  uint64_t read(void *buffer, uint64_t length, uint64_t start) override;
+  void setAttribute(const std::string &name, const void *buffer, size_t length,
                     AttributeFlags flags) override;
 
-  uint64_t Write(const void *buffer, uint64_t length, uint64_t start) override;
+  uint64_t write(const void *buffer, uint64_t length, uint64_t start) override;
 
 private:
-  void ClearScreen();
-  void SetBackgroundColor(Color backColor);
-  void SetCursorPosition(unsigned x, unsigned y);
-  void SetForegroundColor(Color backColor);
-  void WriteChar(char chr);
+  void clearScreen();
+  void setBackgroundColor(Color backColor);
+  void setCursorPosition(unsigned x, unsigned y);
+  void setForegroundColor(Color backColor);
+  void writeChar(char chr);
 
   uint16_t m_backgroundColor;
   Color m_foregroundColor;
@@ -44,26 +44,26 @@ Console::Console()
     : Object("/System/Devices/Console", InternalFlags::Persistent),
       m_backgroundColor(static_cast<uint16_t>(Color::Black) << 4), m_foregroundColor(Color::White),
       m_frameBuffer(reinterpret_cast<uint16_t *>(0xffffffff800b8000)), m_x(0), m_y(0) {
-  ClearScreen();
-  InitializationComplete();
+  clearScreen();
+  initializationComplete();
 }
 
-void Console::ClearScreen() {
-  SetBackgroundColor(Color::Black);
-  SetForegroundColor(Color::White);
+void Console::clearScreen() {
+  setBackgroundColor(Color::Black);
+  setForegroundColor(Color::White);
 
   auto filler = static_cast<uint16_t>(' ') | m_backgroundColor;
   for (int i = 0; i < 2000; ++i) {
     m_frameBuffer[i] = filler;
   }
 
-  SetCursorPosition(0, 0);
+  setCursorPosition(0, 0);
 }
 
-size_t Console::GetAttribute(const std::string &name, void *buffer, size_t length) {
-  auto attr = ParseAttributeName(name);
+size_t Console::getAttribute(const std::string &name, void *buffer, size_t length) {
+  auto attr = parseAttributeName(name);
   if (attr.first != AttributeNamespace::Device) {
-    return Object::GetAttribute(name, buffer, length);
+    return Object::getAttribute(name, buffer, length);
   }
 
   if (attr.second == "BackgroundColor") {
@@ -91,17 +91,17 @@ size_t Console::GetAttribute(const std::string &name, void *buffer, size_t lengt
   throw NotFoundException();
 }
 
-std::vector<std::string> Console::GetAttributeList() {
+std::vector<std::string> Console::getAttributeList() {
   std::vector<std::string> list;
   list.push_back("Device.BackgroundColor");
   list.push_back("Device.CursorPosition");
   list.push_back("Device.ForegroundColor");
-  return Object::GetAttributeList(list);
+  return Object::getAttributeList(list);
 }
 
-extern "C" Export void InitializeDriver(DriverRef driver) { new Console(); }
+extern "C" Export void initializeDriver(DriverRef driver) { new Console(); }
 
-uint64_t Console::Read(void *value, uint64_t length, uint64_t start) {
+uint64_t Console::read(void *value, uint64_t length, uint64_t start) {
   auto buffer = reinterpret_cast<char *>(value);
   if (start >= 2000) {
     return 0;
@@ -116,15 +116,15 @@ uint64_t Console::Read(void *value, uint64_t length, uint64_t start) {
   return length;
 }
 
-void Console::SetAttribute(const std::string &name, const void *buffer, size_t length,
+void Console::setAttribute(const std::string &name, const void *buffer, size_t length,
                            AttributeFlags flags) {
-  auto attr = ParseAttributeName(name);
+  auto attr = parseAttributeName(name);
   if (attr.first != AttributeNamespace::Device) {
-    Object::SetAttribute(name, buffer, length, flags);
+    Object::setAttribute(name, buffer, length, flags);
   }
 
   if (attr.second == "BackgroundColor") {
-    if (IsSet(flags, AttributeFlags::CreateOnly)) {
+    if (isSet(flags, AttributeFlags::CreateOnly)) {
       throw InvalidParameterException();
     }
 
@@ -132,15 +132,15 @@ void Console::SetAttribute(const std::string &name, const void *buffer, size_t l
       throw InvalidParameterException();
     }
 
-    SetBackgroundColor(*reinterpret_cast<const Color *>(buffer));
+    setBackgroundColor(*reinterpret_cast<const Color *>(buffer));
   } else if (attr.second == "ClearScreen") {
-    if (IsSet(flags, AttributeFlags::ReplaceOnly)) {
+    if (isSet(flags, AttributeFlags::ReplaceOnly)) {
       throw InvalidParameterException();
     }
 
-    ClearScreen();
+    clearScreen();
   } else if (attr.second == "CursorPosition") {
-    if (IsSet(flags, AttributeFlags::CreateOnly)) {
+    if (isSet(flags, AttributeFlags::CreateOnly)) {
       throw InvalidParameterException();
     }
 
@@ -149,9 +149,9 @@ void Console::SetAttribute(const std::string &name, const void *buffer, size_t l
     }
 
     auto position = reinterpret_cast<const CursorPosition *>(buffer);
-    SetCursorPosition(position->X, position->Y);
+    setCursorPosition(position->X, position->Y);
   } else if (attr.second == "ForegroundColor") {
-    if (IsSet(flags, AttributeFlags::CreateOnly)) {
+    if (isSet(flags, AttributeFlags::CreateOnly)) {
       throw AlreadyExistsException();
     }
 
@@ -159,19 +159,19 @@ void Console::SetAttribute(const std::string &name, const void *buffer, size_t l
       throw InvalidParameterException();
     }
 
-    SetForegroundColor(*reinterpret_cast<const Color *>(buffer));
+    setForegroundColor(*reinterpret_cast<const Color *>(buffer));
   } else {
     throw NotFoundException();
   }
 }
 
-void Console::SetBackgroundColor(Color color) {
+void Console::setBackgroundColor(Color color) {
   m_backgroundColor = static_cast<unsigned>(color) << 4;
 }
 
-void Console::SetForegroundColor(Color color) { m_foregroundColor = color; }
+void Console::setForegroundColor(Color color) { m_foregroundColor = color; }
 
-void Console::SetCursorPosition(unsigned x, unsigned y) {
+void Console::setCursorPosition(unsigned x, unsigned y) {
   if ((x > 79) || (y > 24)) {
     throw OutOfBoundsException();
   }
@@ -181,22 +181,22 @@ void Console::SetCursorPosition(unsigned x, unsigned y) {
 
   uint16_t position = y * 80 + x;
 
-  WritePort8(0x03d4, 0xf);
-  WritePort8(0x03d5, static_cast<uint8_t>(position));
-  WritePort8(0x03d4, 0xe);
-  WritePort8(0x03d5, static_cast<uint8_t>(position >> 8));
+  writePort8(0x03d4, 0xf);
+  writePort8(0x03d5, static_cast<uint8_t>(position));
+  writePort8(0x03d4, 0xe);
+  writePort8(0x03d5, static_cast<uint8_t>(position >> 8));
 }
 
-uint64_t Console::Write(const void *value, uint64_t length, uint64_t start) {
+uint64_t Console::write(const void *value, uint64_t length, uint64_t start) {
   auto buffer = reinterpret_cast<const char *>(value);
   for (uint64_t i = start; i < (start + length); ++i) {
-    WriteChar(buffer[i]);
+    writeChar(buffer[i]);
   }
 
   return length;
 }
 
-void Console::WriteChar(char chr) {
+void Console::writeChar(char chr) {
   auto pChar = m_frameBuffer + (m_y * 80 + m_x);
 
   switch (chr) {
@@ -247,6 +247,6 @@ void Console::WriteChar(char chr) {
     }
   }
 
-  SetCursorPosition(m_x, m_y);
+  setCursorPosition(m_x, m_y);
 }
 } // namespace desktop::drivers

@@ -17,14 +17,14 @@ Process::Process(unsigned id, const std::string &path, std::vector<std::string> 
              InternalFlags::Directory | InternalFlags::WaitableNotify),
       m_args(args), m_id(id), m_priority(Priority::Normal) {
   if (id) {
-    Load(path);
+    load(path);
   } else {
-    CurrentPcb()->CurrentProcess = this;
+    currentPcb()->CurrentProcess = this;
     SystemProcess = this;
-    Reference();
+    reference();
   }
 
-  InitializationComplete();
+  initializationComplete();
 }
 
 Process::~Process() {}
@@ -37,18 +37,18 @@ ProcessRef Process::Create(const std::string &path, std::vector<std::string> arg
     throw InvalidParameterException();
   }
 
-  return (new Process(NextId++, path, args))->MakeShared<Process>();
+  return (new Process(NextId++, path, args))->makeShared<Process>();
 }
 
-unsigned Process::GetId() { return m_id; }
+unsigned Process::getId() { return m_id; }
 
-Process::Priority Process::GetPriority() { return m_priority; }
+Process::Priority Process::getPriority() { return m_priority; }
 
-bool Process::IsSystem() { return !m_id; }
+bool Process::isSystem() { return !m_id; }
 
-void Process::Load(const std::string &path) { throw NotImplementedException(); }
+void Process::load(const std::string &path) { throw NotImplementedException(); }
 
-void Process::SetPriority(Priority priority) {
+void Process::setPriority(Priority priority) {
   m_priority = priority;
 
   /// \todo Reschedule threads.

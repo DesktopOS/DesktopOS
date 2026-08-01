@@ -9,32 +9,32 @@
 
 namespace desktop::kernel {
 
-void InterruptProtection::Lower(Irql irql) {
+void InterruptProtection::lower(Irql irql) {
   Irql previous;
 
   asm volatile("mov %%cr8, %0" : "=r"(previous));
   if (irql > previous) {
-    Panic("Attempt to lower to an elevated interrupt protection level");
+    panic("Attempt to lower to an elevated interrupt protection level");
   }
 
   asm volatile("mov %0, %%cr8" ::"r"(irql));
 }
 
-Irql InterruptProtection::Raise(Irql irql) {
+Irql InterruptProtection::raise(Irql irql) {
   Irql previous;
 
   asm volatile("mov %%cr8, %0" : "=r"(previous));
   if (irql < previous) {
-    Panic("Attempt to raise to a lower interrupt protection level");
+    panic("Attempt to raise to a lower interrupt protection level");
   }
 
   asm volatile("mov %0, %%cr8" ::"r"(irql));
   return previous;
 }
 
-InterruptProtection::Region::Region(Irql irql) { previous = Raise(irql); }
+InterruptProtection::Region::Region(Irql irql) { previous = raise(irql); }
 
-InterruptProtection::Region::~Region() { Lower(); }
+InterruptProtection::Region::~Region() { lower(); }
 
-void InterruptProtection::Region::Lower() { InterruptProtection::Lower(previous); }
+void InterruptProtection::Region::lower() { InterruptProtection::lower(previous); }
 } // namespace desktop::kernel

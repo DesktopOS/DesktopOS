@@ -19,21 +19,21 @@ class ElfExecutable : public boost::intrusive::list_base_hook<>, private boost::
 public:
   ElfExecutable(const char *name, const void *image, ElfExecutable *library = nullptr);
 
-  void *Base() const;
-  void Base(void *base);
-  const ElfW(Ehdr) * Ehdr() const;
-  void *GetSymbolAddress(const std::string &name) const;
-  void InitializeModule();
-  const char *Name() const;
-  const ElfW(Phdr) * Phdr(ElfW(Half) index) const;
-  void ProcessDynamic();
-  void ProcessRelocations();
-  void UninitializeModule();
+  void *base() const;
+  void base(void *base);
+  const ElfW(Ehdr) * ehdr() const;
+  void *getSymbolAddress(const std::string &name) const;
+  void initializeModule();
+  const char *name() const;
+  const ElfW(Phdr) * phdr(ElfW(Half) index) const;
+  void processDynamic();
+  void processRelocations();
+  void uninitializeModule();
 
 private:
   typedef void (*InitFini)();
-  void ProcessRelocation(const ElfW(Rel) * rel, ElfW(Addr) type);
-  void Validate();
+  void processRelocation(const ElfW(Rel) * rel, ElfW(Addr) type);
+  void validate();
 
   void *m_base;
   static constexpr unsigned char m_class = ELFCLASS64;
@@ -64,21 +64,21 @@ private:
   const ElfW(Sym) * m_symtab;
 };
 
-template <class T> T AddPtr(T ptr, size_t offset) {
+template <class T> T addPtr(T ptr, size_t offset) {
   return reinterpret_cast<T>(reinterpret_cast<size_t>(ptr) + offset);
 }
 
 template <typename T, std::size_t N> constexpr std::size_t countof(T const (&)[N]) { return N; }
 
-template <class T> bool IsPowerOf2(T value) { return value && !(value & (value - 1)); }
+template <class T> bool isPowerOf2(T value) { return value && !(value & (value - 1)); }
 
-template <class T> T AlignDown(T value, unsigned alignment) {
-  assert(IsPowerOf2(alignment));
+template <class T> T alignDown(T value, unsigned alignment) {
+  assert(isPowerOf2(alignment));
   return value & ~(alignment - 1);
 }
 
-template <class T> T AlignUp(T value, unsigned alignment) {
-  assert(IsPowerOf2(alignment));
+template <class T> T alignUp(T value, unsigned alignment) {
+  assert(isPowerOf2(alignment));
   return (value + alignment - 1) & -alignment;
 }
 } // namespace desktop

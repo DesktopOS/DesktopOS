@@ -11,17 +11,17 @@ namespace desktop::kernel {
 
 PageDatabaseEntry::PageDatabaseEntry(enum Type type, Pte *mappingPte) {
   assert((reinterpret_cast<uintptr_t>(mappingPte) & 3) == 0);
-  this->mappingPte = mappingPte;
-  this->type = type;
+  mappingPte_ = mappingPte;
+  type_ = type;
 }
 
-Pte *PageDatabaseEntry::MappingPte() {
-  return reinterpret_cast<Pte *>(reinterpret_cast<uintptr_t>(mappingPte) & ~3UL);
+Pte *PageDatabaseEntry::mappingPte() {
+  return reinterpret_cast<Pte *>(reinterpret_cast<uintptr_t>(mappingPte_) & ~3UL);
 }
 
-physaddr_t PageDatabaseEntry::PhysicalAddress() { return (this - pageDatabase) * PageSize; }
+physaddr_t PageDatabaseEntry::physicalAddress() { return (this - pageDatabase) * PageSize; }
 
-enum PageDatabaseEntry::Type PageDatabaseEntry::Type() { return type; }
+enum PageDatabaseEntry::Type PageDatabaseEntry::type() { return type_; }
 
-void PageDatabaseEntry::Type(enum Type type) { this->type = type; }
+void PageDatabaseEntry::type(enum Type type) { type_ = type; }
 } // namespace desktop::kernel

@@ -31,16 +31,16 @@ public:
   static ProcessRef Create(const std::string &name,
                            std::vector<std::string> args = std::vector<std::string>());
 
-  handle GetId();
-  volatile unsigned *GetPageDirectory(PageDirectoryType type = PageDirectoryType::Virtual);
-  Priority GetPriority();
-  bool IsSystem();
-  void SetPriority(Priority priority);
+  handle getId();
+  volatile unsigned *getPageDirectory(PageDirectoryType type = PageDirectoryType::Virtual);
+  Priority getPriority();
+  bool isSystem();
+  void setPriority(Priority priority);
 
 private:
   Process(unsigned id, const std::string &path, std::vector<std::string> &args);
-  void Load(const std::string &path);
-  void InitializePageDirectory();
+  void load(const std::string &path);
+  void initializePageDirectory();
 
   std::vector<std::string> m_args;
   unsigned m_id;
@@ -65,27 +65,27 @@ public:
 
   Export ~Thread();
   Export static ThreadRef Create(ThreadFunction address, void *context = nullptr);
-  Export static ThreadRef Current();
-  Export uint_fast8_t GetAbsolutePriority();
-  Export unsigned GetId();
-  Export Priority GetPriority();
-  Export ProcessRef GetProcess();
-  Export State GetState();
-  Export void SetPriority(Priority priority);
-  Export void Start();
+  Export static ThreadRef current();
+  Export uint_fast8_t getAbsolutePriority();
+  Export unsigned getId();
+  Export Priority getPriority();
+  Export ProcessRef getProcess();
+  Export State getState();
+  Export void setPriority(Priority priority);
+  Export void start();
 
   friend void asmoffsets();
-  friend void Sleep(uint64_t minTime, uint64_t maxTime);
+  friend void sleep(uint64_t minTime, uint64_t maxTime);
   friend class Object;
 
 private:
   Thread(unsigned id, ThreadFunction address, void *context);
-  void AddToRunQueue();
-  void PrepareKernelStack();
-  int ProcessWaitBlocks(bool aborted);
-  static void SelectThread();
-  void Terminate();
-  void TerminateSelf();
+  void addToRunQueue();
+  void prepareKernelStack();
+  int processWaitBlocks(bool aborted);
+  static void selectThread();
+  void terminate();
+  void terminateSelf();
 
   std::list<WaitBlockRef> m_awaiting;
   void *m_context;

@@ -10,14 +10,14 @@
 namespace desktop::drivers {
 
 Power::Power() : Object("/System/Devices/Acpi/Power", InternalFlags::Persistent) {
-  InitializationComplete();
+  initializationComplete();
 }
 
-void Power::SetAttribute(const std::string &name, const void *buffer, size_t length,
+void Power::setAttribute(const std::string &name, const void *buffer, size_t length,
                          AttributeFlags flags) {
-  auto attr = ParseAttributeName(name);
+  auto attr = parseAttributeName(name);
   if (attr.first != AttributeNamespace::Device) {
-    Object::SetAttribute(name, buffer, length, flags);
+    Object::setAttribute(name, buffer, length, flags);
   }
 
   if (attr.second == "Shutdown") {

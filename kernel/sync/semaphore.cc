@@ -11,42 +11,42 @@ namespace desktop::kernel {
 
 Semaphore::Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags)
     : Object(path, flags, initialCount), m_maxCount(maxCount) {
-  InitializationComplete();
+  initializationComplete();
 }
 
 SemaphoreRef Semaphore::Create(int initialCount, int maxCount, const std::string &path,
                                CreateFlags flags) {
   if ((initialCount < 0) || (maxCount <= 0) || (initialCount > maxCount) ||
-      IsSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly) ||
-      IsSet(flags, CreateFlags::Directory)) {
+      isSet(flags, CreateFlags::CreateOnly | CreateFlags::OpenOnly) ||
+      isSet(flags, CreateFlags::Directory)) {
     throw InvalidParameterException();
   }
 
   InternalFlags internal = InternalFlags::WaitableSync;
-  if (IsSet(flags, CreateFlags::Persistent)) {
+  if (isSet(flags, CreateFlags::Persistent)) {
     internal |= InternalFlags::Persistent;
   }
 
   if (path.empty()) {
-    if (IsSet(flags, CreateFlags::OpenOnly)) {
+    if (isSet(flags, CreateFlags::OpenOnly)) {
       throw InvalidParameterException();
     }
 
-    return (new Semaphore(initialCount, maxCount, path, internal))->MakeShared<Semaphore>();
+    return (new Semaphore(initialCount, maxCount, path, internal))->makeShared<Semaphore>();
   }
 
-  if (IsSet(flags, CreateFlags::CreateOnly)) {
-    return (new Semaphore(initialCount, maxCount, path, internal))->MakeShared<Semaphore>();
-  } else if (IsSet(flags, CreateFlags::OpenOnly)) {
-    return Open<Semaphore>(path);
+  if (isSet(flags, CreateFlags::CreateOnly)) {
+    return (new Semaphore(initialCount, maxCount, path, internal))->makeShared<Semaphore>();
+  } else if (isSet(flags, CreateFlags::OpenOnly)) {
+    return open<Semaphore>(path);
   } else {
     try {
-      return Open<Semaphore>(path);
+      return open<Semaphore>(path);
     } catch (NotFoundException) {
-      return (new Semaphore(initialCount, maxCount, path, internal))->MakeShared<Semaphore>();
+      return (new Semaphore(initialCount, maxCount, path, internal))->makeShared<Semaphore>();
     }
   }
 }
 
-int Semaphore::Release(int count) { return Signal(count, m_maxCount); }
+int Semaphore::release(int count) { return signal(count, m_maxCount); }
 } // namespace desktop::kernel

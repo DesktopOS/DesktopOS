@@ -12,11 +12,11 @@ namespace desktop::kernel {
 Dpc::Dpc(DpcFunction function, void *context)
     : m_context(context), m_function(function), m_lock(Irql::High) {}
 
-void Dpc::Handler(TrapFrame *frame) {
-  auto &DpcLock = CurrentPcb()->DpcLock;
-  auto &DpcQueue = CurrentPcb()->DpcQueue;
+void Dpc::handler(TrapFrame *frame) {
+  auto &DpcLock = currentPcb()->DpcLock;
+  auto &DpcQueue = currentPcb()->DpcQueue;
 
-  DpcLock.Acquire();
+  DpcLock.acquire();
   while (!DpcQueue.empty()) {
     auto &dpc = DpcQueue.front();
     {
@@ -24,24 +24,24 @@ void Dpc::Handler(TrapFrame *frame) {
       DpcQueue.pop_front();
     }
 
-    DpcLock.Release();
+    DpcLock.release();
     dpc.m_function(dpc.m_context);
-    DpcLock.Acquire();
+    DpcLock.acquire();
   }
 
-  DpcLock.Release();
+  DpcLock.release();
 }
 
-bool Dpc::Queue(int number) {
-  Lock::Region queueLock(Pcb(number)->DpcLock);
+bool Dpc::queue(int number) {
+  Lock::Region queueLock(pcb(number)->DpcLock);
   Lock::Region dpcLock(m_lock);
 
   if (is_linked()) {
     return false;
   }
 
-  Pcb(number)->DpcQueue.push_front(*this);
-  SendIpi(DpcVector, Pcb(number)->ApicId);
+  pcb(number)->DpcQueue.push_front(*this);
+  sendIpi(DpcVector, pcb(number)->ApicId);
   return true;
 }
 } // namespace desktop::kernel

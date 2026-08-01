@@ -35,12 +35,12 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t
     // GNU_EH_FRAME address.
     //
     if (elf != Modules.begin()) {
-      info.dlpi_addr = reinterpret_cast<ElfW(Addr)>(elf->Base());
+      info.dlpi_addr = reinterpret_cast<ElfW(Addr)>(elf->base());
     }
 
-    info.dlpi_name = elf->Name();
-    info.dlpi_phdr = elf->Phdr(0);
-    info.dlpi_phnum = elf->Ehdr()->e_phnum;
+    info.dlpi_name = elf->name();
+    info.dlpi_phdr = elf->phdr(0);
+    info.dlpi_phnum = elf->ehdr()->e_phnum;
 
     value = callback(&info, sizeof(info), data);
     if (value) {
@@ -98,7 +98,7 @@ ssize_t __llvm_libc_stdio_write(void *, const char *buffer, size_t size) {
     return 0;
   }
 
-  return static_cast<ssize_t>(desktop::kernel::Console->Write(buffer, size));
+  return static_cast<ssize_t>(desktop::kernel::Console->write(buffer, size));
 }
 
 } // extern "C"

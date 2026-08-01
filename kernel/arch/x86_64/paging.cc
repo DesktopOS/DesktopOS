@@ -20,11 +20,11 @@ constinit Pte Hyperspace3[512] Aligned(PageSize) = {};
 constinit Pte KernelPageDirectory[512] Aligned(PageSize) = {};
 static constexpr int TlbFlushThreshold = 33;
 
-static void InvalidateTlbAddressIpiWorker(void *address) {
+static void invalidateTlbAddressIpiWorker(void *address) {
   asm volatile("invlpg (%0)" ::"r"(address));
 }
 
-static void InvalidateTlbGlobalIpiWorker(void *context) {
+static void invalidateTlbGlobalIpiWorker(void *context) {
   asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov "
                "%%rax, %%cr4" ::
                    : "rax");
@@ -33,17 +33,17 @@ static void InvalidateTlbGlobalIpiWorker(void *context) {
   // Now that the entire TLB has been flushed, any page currently free in the hyperspace bitmap is
   // also flushed.
   //
-  CurrentPcb()->HyperspaceFlushed.store(CurrentPcb()->HyperspaceFree);
+  currentPcb()->HyperspaceFlushed.store(currentPcb()->HyperspaceFree);
 }
 
-void FreePte(void *address) {
-  auto pte = GetPte(address, 1);
-  assert(pte->Reserved());
+void freePte(void *address) {
+  auto pte = getPte(address, 1);
+  assert(pte->reserved());
 
-  pte->Update(Pte(Pte::Type::Invalid));
+  pte->update(Pte(Pte::Type::Invalid));
 }
 
-Pte *GetPte(void *address, int level) {
+Pte *getPte(void *address, int level) {
   const uintptr_t addr = reinterpret_cast<uintptr_t>(address);
   constexpr uintptr_t offset1 = 0xffff800000000000;
   constexpr uintptr_t offset2 = offset1 + 0x4000000000;
@@ -73,17 +73,17 @@ Pte *GetPte(void *address, int level) {
   }
 }
 
-void InvalidateLocalTlb() {
+void invalidateLocalTlb() {
   //
   // Reload cr3 on the current processor. This does not invalidate global pages, but does
   // invalidate hyperspace pages (which are not global).
   //
   asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax");
-  CurrentPcb()->HyperspaceFlushed.store(CurrentPcb()->HyperspaceFree);
+  currentPcb()->HyperspaceFlushed.store(currentPcb()->HyperspaceFree);
 }
 
-void InvalidateTlb(void *address, void *process) {
-  if (ProcessorCount() == 0) {
+void invalidateTlb(void *address, void *process) {
+  if (processorCount() == 0) {
     asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov "
                  "%%rax, %%cr4" ::
                      : "rax");
@@ -94,77 +94,77 @@ void InvalidateTlb(void *address, void *process) {
     asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax");
     assert(false);
   } else if (address) {
-    IpiCall(InvalidateTlbAddressIpiWorker, address);
+    ipiCall(invalidateTlbAddressIpiWorker, address);
   } else {
-    IpiCall(InvalidateTlbGlobalIpiWorker);
+    ipiCall(invalidateTlbGlobalIpiWorker);
   }
 }
 
-void MapPage(void *address, physaddr_t physical, MemoryPermissions permissions, MemoryCache cache) {
-  auto pte = GetPte(address, 1);
-  assert(pte->Reserved());
+void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions, MemoryCache cache) {
+  auto pte = getPte(address, 1);
+  assert(pte->reserved());
 
-  pte->Update(Pte(Pte::Type::Physical, physical, permissions, cache).Global(true));
+  pte->update(Pte(Pte::Type::Physical, physical, permissions, cache).global(true));
 }
 
-void PageFaultHandler(TrapFrame *frame) { Panic("Page fault", frame); }
+void pageFaultHandler(TrapFrame *frame) { panic("Page fault", frame); }
 
-void ProtectPages(void *start, size_t size, MemoryPermissions permissions) {
-  auto pages = PagesInSpan(start, size);
+void protectPages(void *start, size_t size, MemoryPermissions permissions) {
+  auto pages = pagesInSpan(start, size);
 
   for (size_t i = 0; i < pages; ++i) {
-    auto pte = GetPte(AddPtr(start, i * PageSize), 1);
-    assert(pte->Present());
+    auto pte = getPte(addPtr(start, i * PageSize), 1);
+    assert(pte->present());
 
     Pte temp = *pte;
-    temp.Permissions(permissions);
-    pte->Update(temp);
+    temp.permissions(permissions);
+    pte->update(temp);
 
     if (pages <= TlbFlushThreshold) {
-      InvalidateTlb(AddPtr(start, i * PageSize));
+      invalidateTlb(addPtr(start, i * PageSize));
     }
   }
 
   if (pages > TlbFlushThreshold) {
-    InvalidateTlb();
+    invalidateTlb();
   }
 }
 
-void ReservePte(void *address) {
+void reservePte(void *address) {
   for (int i = 4; i >= 2; --i) {
-    auto pte = GetPte(address, i);
-    if (pte->Present()) {
+    auto pte = getPte(address, i);
+    if (pte->present()) {
       continue;
     }
 
-    pte->Update(Pte(Pte::Type::Physical, AllocatePage(true), MemoryPermissions::ReadWriteExecute)
-                    .Global(true));
+    pte->update(Pte(Pte::Type::Physical, allocatePage(true), MemoryPermissions::ReadWriteExecute)
+                    .global(true));
   }
 
-  auto pte = GetPte(address, 1);
-  assert(pte->Invalid());
-  pte->Update(Pte(Pte::Type::Reserved));
+  auto pte = getPte(address, 1);
+  assert(pte->invalid());
+  pte->update(Pte(Pte::Type::Reserved));
 }
 
-void SwitchPageTables(physaddr_t address) {
+void switchPageTables(physaddr_t address) {
   asm volatile("mov %0, %%rax; mov %%rax, %%cr3" ::"r"(address) : "rax");
 }
 
-void UnmapPage(void *address, bool freePage) {
-  auto pte = GetPte(address, 1);
-  assert(pte->Present() || pte->Reserved());
+void unmapPage(void *address, bool shouldFreePage) {
+  auto pte = getPte(address, 1);
+  assert(pte->present() || pte->reserved());
 
-  if (!pte->Present()) {
-    freePage = false;
+  if (!pte->present()) {
+    shouldFreePage = false;
   }
 
-  auto physical = pte->PhysicalAddress();
-  pte->Update(Pte(Pte::Type::Reserved));
+  auto physical = pte->physicalAddress();
+  pte->update(Pte(Pte::Type::Reserved));
 
-  InvalidateTlb(address);
+  invalidateTlb(address);
 
-  if (freePage) {
-    FreePage(physical);
+  if (shouldFreePage) {
+    freePage(physical);
   }
 }
 } // namespace desktop::kernel

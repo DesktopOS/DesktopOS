@@ -9,12 +9,12 @@
 #include <muon/types.h>
 
 #ifdef DBG
-#define DbgPrintf(...) DebugPrintf(__FILE__, __LINE__, __VA_ARGS__);
+#define DbgPrintf(...) debugPrintf(__FILE__, __LINE__, __VA_ARGS__);
 #else
 #define DbgPrintf(...)
 #endif
 
 namespace desktop {
-void Breakpoint();
-void DebugPrintf(const char *filename, int line, const char *message, ...);
+void breakpoint();
+void debugPrintf(const char *filename, int line, const char *message, ...);
 } // namespace desktop

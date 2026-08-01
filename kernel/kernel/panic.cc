@@ -10,16 +10,16 @@
 namespace desktop::kernel {
 
 volatile bool PanicInProgress;
-static void PanicWriteCharacter(char c);
+static void panicWriteCharacter(char c);
 static uint16_t *const framebuffer = reinterpret_cast<uint16_t *>(0xffffffff800b8000);
 
-static void PanicWrite(const char *message) {
+static void panicWrite(const char *message) {
   for (int i = 0; message[i]; i++) {
-    PanicWriteCharacter(message[i]);
+    panicWriteCharacter(message[i]);
   }
 }
 
-void PanicWriteCharacter(char c) {
+void panicWriteCharacter(char c) {
   static int x;
   static int y;
 
@@ -50,8 +50,8 @@ void PanicWriteCharacter(char c) {
   }
 }
 
-void Panic(const char *message, TrapFrame *frame) {
-  InterruptProtection::Raise(Irql::High);
+void panic(const char *message, TrapFrame *frame) {
+  InterruptProtection::raise(Irql::High);
   DbgPrintf("Kernel panic: '%s'", message);
 
   if (frame) {
@@ -64,7 +64,7 @@ void Panic(const char *message, TrapFrame *frame) {
 
   if (!PanicInProgress) {
     PanicInProgress = true;
-    SendNmi();
+    sendNmi();
 
     unw_cursor_t cursor;
     unw_context_t uc;
@@ -87,12 +87,12 @@ void Panic(const char *message, TrapFrame *frame) {
     framebuffer[i] = ' ' | 0x4000;
   }
 
-  PanicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all "
+  panicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n all "
              "programs have been "
              "stopped.\n\n   ");
-  PanicWrite(message);
-  PanicWrite("\n\n Desktop Operating System\n");
-  PanicWrite(" Copyright (C) Andrew Harper");
+  panicWrite(message);
+  panicWrite("\n\n Desktop Operating System\n");
+  panicWrite(" Copyright (C) Andrew Harper");
 
   for (;;) {
     asm("hlt");
