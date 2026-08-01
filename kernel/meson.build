@@ -12,17 +12,22 @@
 kernel_src = meson.current_source_dir()
 kernel_build = meson.current_build_dir()
 
-# Shared by every kernel translation unit (old Makefile: -I. -Iinclude).
+# Shared by every kernel translation unit (old Makefile: -I. -Iinclude). The
+# machine directory is on the list so a board can carry its own headers --
+# machine/pc/multiboot2.h is the firmware handoff format and means nothing to
+# any other target. The path is built from the same `machine` option that
+# selects the sources, further down.
 kernel_local_include = [
   '-I' + kernel_src,
   '-I' + kernel_src / 'include',
+  '-I' + kernel_src / 'machine' / get_option('machine'),
 ]
 
 # The old build ran the compiler from inside kernel/, so __FILE__ expanded to
-# e.g. "boot/main.cpp". Meson compiles from the build directory and passes
-# "../kernel/boot/main.cpp", which would otherwise show up in every serial debug
-# line (kernel/debug/ uses __FILE__). Rewrite just the macro, not the debug info
-# paths -- gdb and clangd still need the real ones.
+# e.g. "machine/pc/main.cc". Meson compiles from the build directory and passes
+# "../kernel/machine/pc/main.cc", which would otherwise show up in every serial
+# debug line (DbgPrintf uses __FILE__). Rewrite just the macro, not the debug
+# info paths -- gdb and clangd still need the real ones.
 # The submodule entries do the same job for the runtime libraries, keeping
 # assert() and __libcpp_verbose_abort strings at "libcxx/locale.cpp" rather
 # than "../external/llvm-project/libcxx/src/locale.cpp". These paths are long
@@ -37,7 +42,7 @@ kernel_file_prefix = [
 #############################################################
 # Generated offsets header
 #
-# asmoffsets.h is produced by compiling crt/asmoffsets.cpp to assembly and
+# asmoffsets.h is produced by compiling crt/asmoffsets.cc to assembly and
 # extracting "-> symbol $value" markers. Under the old build this was a plain
 # pattern-rule prerequisite of the .S rule, which made it a genuine race under
 # `make -j`: nothing else ordered it before the assembler ran. Expressing it as
@@ -54,7 +59,7 @@ kernel_file_prefix = [
 asmoffsets = custom_target(
   'asmoffsets.h',
   output: 'internal',
-  input: 'crt/asmoffsets.cpp',
+  input: 'crt/asmoffsets.cc',
   command: [
     asmoffsets_tool,
     '--output-dir',
@@ -75,67 +80,79 @@ asmoffsets = custom_target(
 
 #############################################################
 # Source lists
-#
-# libunwind joins the kernel's own groups because it builds with the same
-# flags the kernel does: it is C and C++17, and its two .S files want the same
-# assembler treatment as kernel/boot and kernel/debug. libc++ and libc++abi do
-# not -- they need -std=gnu++23 -- so they get their own archive below.
 #############################################################
 
+# Portable subsystems. Anything that is specific to the instruction set belongs
+# under arch/, and anything specific to the board or its firmware belongs under
+# machine/; both are appended by the subdir() calls below.
 kernel_cpp_sources = files(
-  'boot/main.cpp',
-  'debug/init.cpp',
-  'debug/serial.cpp',
-  'io/DriverDatabase.cpp',
-  'io/driver.cpp',
-  'io/init.cpp',
-  'io/interop.cpp',
-  'kernel/InterruptProtection.cpp',
-  'kernel/Timer.cpp',
-  'kernel/apic.cpp',
-  'kernel/descriptor.cpp',
-  'kernel/dpc.cpp',
-  'kernel/exception.cpp',
-  'kernel/init.cpp',
-  'kernel/interop.cpp',
-  'kernel/interrupt.cpp',
-  'kernel/panic.cpp',
-  'kernel/processor.cpp',
-  'kernel/time.cpp',
-  'memory/HyperspaceMapping.cpp',
-  'memory/PageDatabaseEntry.cpp',
-  'memory/Pte.cpp',
-  'memory/init.cpp',
-  'memory/interop.cpp',
-  'memory/paging.cpp',
-  'memory/physical.cpp',
-  'memory/pool.cpp',
-  'object/Object.cpp',
-  'object/init.cpp',
-  'process/Process.cpp',
-  'process/Thread.cpp',
-  'process/init.cpp',
-  'runtime/ElfExecutable.cpp',
-  'runtime/exception.cpp',
-  'runtime/libc.cpp',
-  'runtime/pthread.cpp',
-  'runtime/syscall.cpp',
-  'sync/Lock.cpp',
-  'sync/Semaphore.cpp',
-  'sync/Spinlock.cpp',
-) + libunwind_cpp_sources
+  'io/driver.cc',
+  'io/driver_database.cc',
+  'io/init.cc',
+  'io/interop.cc',
+  'kernel/dpc.cc',
+  'kernel/interop.cc',
+  'kernel/interrupt_protection.cc',
+  'kernel/panic.cc',
+  'kernel/timer.cc',
+  'memory/init.cc',
+  'memory/interop.cc',
+  'memory/page_database_entry.cc',
+  'memory/physical.cc',
+  'memory/pool.cc',
+  'object/init.cc',
+  'object/object.cc',
+  'process/init.cc',
+  'process/process.cc',
+  'process/thread.cc',
+  'runtime/elf_executable.cc',
+  'runtime/exception.cc',
+  'runtime/libc.cc',
+  'runtime/pthread.cc',
+  'runtime/syscall.cc',
+  'sync/lock.cc',
+  'sync/semaphore.cc',
+  'sync/spinlock.cc',
+)
 
 kernel_c_sources = files(
   'runtime/aligned_alloc.c',
   'runtime/malloc.c',
 ) + libunwind_c_sources
 
-kernel_asm_sources = files(
-  'boot/startup.S',
-  'debug/debug.S',
-  'io/port.S',
-  'kernel/kernel.S',
-) + libunwind_asm_sources
+kernel_asm_sources = []
+kernel_nasm_sources = []
+
+#############################################################
+# Machine and architecture selection
+#
+# Exactly one machine directory is compiled, chosen by the `machine` option,
+# and it names the architecture that goes with it. Adding a target means adding
+# directories and one entry here rather than editing the source lists above --
+# which is the whole point of the split.
+#
+# Each subdir appends to the four source lists. Meson runs a subdir() in the
+# same variable scope, so `kernel_cpp_sources += files(...)` there does the
+# right thing and the paths stay relative to the file that lists them.
+#############################################################
+
+machine = get_option('machine')
+
+if machine == 'pc'
+  arch = 'x86_64'
+else
+  error('Unknown machine: ' + machine)
+endif
+
+subdir('arch' / arch)
+subdir('machine' / machine)
+
+# libunwind builds with the kernel's own flags -- it is C and C++, and its .S
+# files want the same assembler treatment -- so it joins these groups rather
+# than getting an archive of its own. libc++ and libc++abi do need -std=gnu++23,
+# so they are separate below.
+kernel_cpp_sources += libunwind_cpp_sources
+kernel_asm_sources += libunwind_asm_sources
 
 #############################################################
 # Object groups
@@ -199,12 +216,12 @@ kernel_main = static_library(
 # kernel's -Wall on a freestanding target. Same treatment as kernel_libc.
 #############################################################
 
-# runtime/cxa_exception_storage.cpp is ours, but it belongs in this archive
+# runtime/cxa_exception_storage.cc is ours, but it belongs in this archive
 # rather than kernel_main: it includes libc++abi's private headers and needs
 # exactly the flags below. See the file for why it displaces the upstream one.
 kernel_runtime = static_library(
   'kernel_runtime',
-  libcxx_sources + libcxxabi_sources + files('runtime/cxa_exception_storage.cpp'),
+  libcxx_sources + libcxxabi_sources + files('runtime/cxa_exception_storage.cc'),
   sources: libc_generated_headers,
   cpp_args: c_flags + kernel_flags + kernel_file_prefix + kernel_include + [
     '-std=gnu++23',
@@ -272,7 +289,7 @@ kernel_asm = static_library(
 # Makefile: nasm -f elf64 -Fdwarf  (Meson supplies -f elf64 from cpu_family)
 kernel_nasm = static_library(
   'kernel_nasm',
-  files('boot/boot.asm'),
+  kernel_nasm_sources,
   nasm_args: ['-Fdwarf'],
 )
 

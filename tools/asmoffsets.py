@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Generate internal/asmoffsets.h from crt/asmoffsets.cpp.
+"""Generate internal/asmoffsets.h from crt/asmoffsets.cc.
 
 This replaces the shell pipeline that used to live in kernel/Makefile:
 
     $(CPP) -no-integrated-as -I. -Iinclude $(kernel_include) -S $< -o - \
         | awk '$1 == "->" { print "#define " $2 " " substr($3, 2) }' > $@
 
-asmoffsets.cpp emits markers through inline asm:
+asmoffsets.cc emits markers through inline asm:
 
     asm volatile("\n-> " #sym " %0 " #val : : "i"(val))
 

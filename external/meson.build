@@ -174,7 +174,7 @@ configure_file(
 # include directory verbatim (configure_file ... COPYONLY). Take the stock LLVM
 # one. With _LIBCPP_ASSERTION_SEMANTIC_DEFAULT set to IGNORE above it expands
 # to ((void)0), so this costs nothing; replacing it with a handler that reaches
-# kernel/debug is the natural way to turn hardening on later.
+# kernel/machine is the natural way to turn hardening on later.
 configure_file(
   input: 'llvm-project/libcxx/vendor/llvm/default_assertion_handler.in',
   output: '__assertion_handler',

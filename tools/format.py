@@ -82,7 +82,7 @@ VENDORED_FILES = (
     "kernel/include/mach-o/compact_unwind_encoding.h",
 )
 
-C_FAMILY = (".c", ".cpp", ".h", ".hpp", ".ipp", ".inl")
+C_FAMILY = (".c", ".cc", ".cpp", ".h", ".hpp", ".ipp", ".inl")
 
 # kernel/stdc/meson.build is ours even though the source beside it is not, so
 # meson files are matched by name rather than filtered through VENDORED.
@@ -271,7 +271,7 @@ def run_clang_tidy(tool: str, paths: list[str]) -> int:
 
     # Headers have no entry in compile_commands.json; clang-tidy reaches them
     # through the translation units that include them, via HeaderFilterRegex.
-    sources = [path for path in paths if os.path.splitext(path)[1] in (".c", ".cpp")]
+    sources = [path for path in paths if os.path.splitext(path)[1] in (".c", ".cc", ".cpp")]
     if not sources:
         print("format: no C/C++ sources to lint (headers are covered via their includers)")
         return 0

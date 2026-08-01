@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage the built system and produce a bootable GRUB ISO.
 
-`qemu -kernel` cannot boot this kernel: kernel/boot/main.cpp emits only a
+`qemu -kernel` cannot boot this kernel: kernel/machine/pc/main.cc emits only a
 Multiboot2 header and QEMU's -kernel loader implements Multiboot1 only. So the
 run target needs a real bootable medium.
 

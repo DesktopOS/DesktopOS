@@ -13,7 +13,7 @@
       "program": "${workspaceFolder}/build/kernel/Kernel.dbg",
 
       // DWARF comp_dir is the build directory and file names are relative to
-      // it ("../kernel/boot/main.cpp"), so gdb resolves sources from here.
+      // it ("../kernel/machine/pc/main.cc"), so gdb resolves sources from here.
       "cwd": "${workspaceFolder}/build",
 
       "miDebuggerServerAddress": "localhost:1234",

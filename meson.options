@@ -1,4 +1,12 @@
 option(
+  'machine',
+  type: 'combo',
+  choices: ['pc'],
+  value: 'pc',
+  description: 'Target machine. Selects exactly one kernel/machine/ directory, and the kernel/arch/ directory that goes with it',
+)
+
+option(
   'qemu_memory',
   type: 'string',
   value: '512',

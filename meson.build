@@ -29,7 +29,7 @@ if not meson.is_cross_build()
   )
 endif
 
-# boot/boot.asm is the only NASM source in the tree.
+# arch/x86_64/boot.asm is the only NASM source in the tree.
 add_languages('nasm', native: false)
 
 #############################################################
@@ -186,7 +186,7 @@ subdir('drivers')
 #############################################################
 # Bootable ISO + QEMU
 #
-# NOTE: `qemu -kernel` cannot boot this kernel. kernel/boot/main.cpp emits only
+# NOTE: `qemu -kernel` cannot boot this kernel. kernel/machine/pc/main.cc emits only
 # a Multiboot2 header (MULTIBOOT2_HEADER_MAGIC) with no Multiboot1 fallback, and
 # QEMU's -kernel loader implements Multiboot1 only. Hence a real GRUB ISO.
 #############################################################
