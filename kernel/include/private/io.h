@@ -21,8 +21,6 @@
 #include <muon/object.h>
 #include <muon/runtime.h>
 #include <muon/syncbase.h>
-#include <sys/ioctl.h>
-#include <sys/uio.h>
 #define UNW_LOCAL_ONLY
 #include <libunwind.h>
 

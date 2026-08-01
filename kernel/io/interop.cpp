@@ -11,13 +11,18 @@ namespace Desktop::Kernel {
 
 ObjectRef Console;
 
-extern "C" int dladdr(const void *addr, Dl_info *info) {
+//
+// noexcept on these two matches the declarations in llvm-libc's <dlfcn.h> and
+// <link.h>, which mark every entry point __NOEXCEPT. musl's headers did not,
+// which is why the specifiers are new here.
+//
+extern "C" int dladdr(const void *addr, Dl_info *info) noexcept {
   memset(info, 0, sizeof(*info));
   return 0;
 }
 
 extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t size, void *data),
-                               void *data) {
+                               void *data) noexcept {
   int value = 0;
 
   Lock::Region lock(ModulesLock, Lock::Access::Shared);
@@ -46,34 +51,54 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t
   return value;
 }
 
-extern "C" int ioctl(int fd, int cmd, ...) {
-  std::va_list args;
-  va_start(args, cmd);
-
-  int ret = -1;
-
-  switch (cmd) {
-  case TIOCGWINSZ:
-    if ((fd >= 0) && (fd <= 2)) {
-      struct winsize *wsz = va_arg(args, struct winsize *);
-      wsz->ws_row = 25;
-      wsz->ws_col = 80;
-      ret = 0;
-    }
-
-    break;
-  }
-
-  va_end(args);
-  return ret;
-}
-
-extern "C" ssize_t writev(int fd, const struct iovec *iov, int iovcnt) {
-  size_t written = 0;
-  for (auto i = 0; i < iovcnt; ++i) {
-    written += Console->Write(reinterpret_cast<char *>(iov[i].iov_base), iov[i].iov_len);
-  }
-
-  return static_cast<ssize_t>(written);
-}
 } // namespace Desktop::Kernel
+
+/*
+ * The stdio backend llvm-libc's baremetal build expects, and the replacement for
+ * the writev that used to sit above.
+ *
+ * Under musl the chain was printf -> vfprintf -> __stdout_write -> __stdio_write
+ * -> writev, and writev ignored its fd and wrote every stream to the Console
+ * object. So printf has always gone to the screen, and it still does: only the
+ * plumbing in front of Console->Write has changed.
+ *
+ * llvm-libc replaces that chain with two vendor hooks. libc/src/stdio/baremetal/
+ * routes fprintf, printf and vfprintf through __llvm_libc_stdio_write, and
+ * libc/src/__support/OSUtil/baremetal/io.cpp defines stdin, stdout and stderr as
+ * FILE pointers aimed at the three cookies below. The cookies carry no state --
+ * the stream is identified by which one is passed -- but all three symbols have
+ * to exist.
+ *
+ * The fd is ignored here exactly as writev ignored it, so stdout and stderr both
+ * land on the Console. Serial is not involved: that is DbgPrintf's channel, and
+ * kernel/debug/serial.cpp remains the only thing that writes to the port.
+ */
+extern "C" {
+
+struct __llvm_libc_stdio_cookie {
+  int unused;
+};
+
+__llvm_libc_stdio_cookie __llvm_libc_stdin_cookie;
+__llvm_libc_stdio_cookie __llvm_libc_stdout_cookie;
+__llvm_libc_stdio_cookie __llvm_libc_stderr_cookie;
+
+// There is no console input. Reporting end-of-file is the honest answer and is
+// what leaves scanf and friends returning EOF rather than blocking forever.
+ssize_t __llvm_libc_stdio_read(void *, char *, size_t) { return 0; }
+
+ssize_t __llvm_libc_stdio_write(void *, const char *buffer, size_t size) {
+  //
+  // Console is null until InitializeConsole runs, roughly halfway through
+  // boot/main.cpp. The old writev would have faulted on a printf before that
+  // point; dropping the output is no worse and cannot take the kernel down.
+  // Early boot has DbgPrintf, which does not depend on any of this.
+  //
+  if (!Desktop::Kernel::Console) {
+    return 0;
+  }
+
+  return static_cast<ssize_t>(Desktop::Kernel::Console->Write(buffer, size));
+}
+
+} // extern "C"

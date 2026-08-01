@@ -67,6 +67,7 @@ foreach name, source : simple_drivers
       files(source),
       c_args: driver_c_args,
       cpp_args: driver_cpp_args,
+      sources: libc_generated_headers,
       pic: true,
     ),
   }
@@ -251,6 +252,7 @@ driver_libs += {
     acpi_sources,
     c_args: driver_c_args,
     cpp_args: driver_cpp_args,
+    sources: libc_generated_headers,
     pic: true,
   ),
 }

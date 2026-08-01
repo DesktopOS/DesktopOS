@@ -50,8 +50,19 @@ libunwind_src = llvm / 'libunwind' / 'src'
 libcxx_src = llvm / 'libcxx' / 'src'
 libcxxabi_src = llvm / 'libcxxabi' / 'src'
 
-# Root of llvm-libc, for the handful of <shared/...> headers libc++ pulls in.
+# Two different include roots, and mixing them up produces a wall of
+# "file not found" from the generated headers.
+#
+# llvm_libc_include is the root llvm-libc's own sources compile against: they
+# spell their includes "src/__support/...", "hdr/..." and
+# "include/llvm-libc-types/...", all relative to the libc directory itself. It
+# is also where libc++ finds the <shared/...> headers it pulls in.
+#
+# llvm_libc_headers_root is what *consumers* need. The generated public headers
+# include "__llvm-libc-common.h" and "llvm-libc-macros/...", which live one
+# level down in include/.
 llvm_libc_include = llvm / 'libc'
+llvm_libc_headers_root = llvm / 'libc' / 'include'
 
 #############################################################
 # __config_site
@@ -87,10 +98,14 @@ libcxx_config.set('_LIBCPP_HAS_THREAD_API_PTHREAD', 1)
 libcxx_config.set('_LIBCPP_HAS_THREAD_API_EXTERNAL', 0)
 libcxx_config.set('_LIBCPP_HAS_THREAD_API_WIN32', 0)
 
-# C library. This replaces the old -D_LIBCPP_HAS_MUSL_LIBC, which in libc++ 22
-# is a 01 macro and would have been read as "defined, therefore 1" only by
-# accident.
-libcxx_config.set('_LIBCPP_HAS_MUSL_LIBC', 1)
+# C library. Off since the move to llvm-libc: the only things this switch still
+# controls in libc++ 22 are __mbstate_t.h, which reaches for musl's private
+# <bits/alltypes.h>, and config_elast.h. Both have a better answer now --
+# llvm-libc's <wchar.h> provides mbstate_t through the ordinary
+# __has_include_next path, and config_elast.h has an explicit __LLVM_LIBC__
+# branch. That macro comes from __llvm-libc-common.h, which every generated
+# header includes, so libc++ identifies the C library on its own.
+libcxx_config.set('_LIBCPP_HAS_MUSL_LIBC', 0)
 libcxx_config.set('_LIBCPP_LIBC_PICOLIBC', 0)
 libcxx_config.set('_LIBCPP_LIBC_NEWLIB', 0)
 
@@ -102,12 +117,20 @@ libcxx_config.set('_LIBCPP_HAS_RANDOM_DEVICE', 0)
 libcxx_config.set('_LIBCPP_HAS_TIME_ZONE_DATABASE', 0)
 libcxx_config.set('_LIBCPP_HAS_TERMINAL', 0)
 
-# Kept, because the 2018 configuration had them: locale.cpp and ios.cpp were
-# both in the old source list, and kernel code uses the narrow stream and
-# locale machinery they support.
+# Localization is kept, because the 2018 configuration had it: locale.cpp and
+# ios.cpp were both in the old source list, and kernel code uses the narrow
+# stream and locale machinery they support -- kernel objects reference
+# basic_istream<char>, std::locale and ios_base::init directly.
 libcxx_config.set('_LIBCPP_HAS_LOCALIZATION', 1)
 libcxx_config.set('_LIBCPP_HAS_UNICODE', 1)
-libcxx_config.set('_LIBCPP_HAS_WIDE_CHARACTERS', 1)
+
+# Wide characters, on the other hand, are used by nothing: there is not a single
+# wchar_t, std::wstring or wide stream anywhere in kernel/ or drivers/. The only
+# thing that wanted them was libc++'s own locale.cpp, whose wide facets pulled in
+# a dozen *_l entry points (iswspace_l, towupper_l, wcscoll_l, wcsxfrm_l,
+# swprintf, ...) that the C library then had to supply. Turning them off costs
+# nothing here and removes that entire demand.
+libcxx_config.set('_LIBCPP_HAS_WIDE_CHARACTERS', 0)
 
 libcxx_config.set('_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS', 0)
 libcxx_config.set('_LIBCPP_INSTRUMENTED_WITH_ASAN', 0)
@@ -273,3 +296,291 @@ libunwind_asm_sources = files(
   'llvm-project/libunwind/src/UnwindRegistersRestore.S',
   'llvm-project/libunwind/src/UnwindRegistersSave.S',
 )
+
+#############################################################
+#   llvm-libc
+#
+#   Replaces the vendored musl that used to live in kernel/stdc. That copy was
+#   stock, unmodified musl -- it had never been adapted to run in ring 0, and it
+#   showed: kernel/stdc/internal/syscall.c was a zero-byte stub added only to
+#   satisfy the old wildcard build, and thread/__futex.c issued a real Linux
+#   `syscall` instruction. Nothing ever trapped because nothing ever contended a
+#   lock (musl's __lock returns immediately while libc.threads_minus_1 is 0), so
+#   the whole threading layer worked by luck rather than by design.
+#
+#   The split here is the one llvm-libc's baremetal support is built around:
+#   llvm-libc supplies the parts of the C library that are pure computation --
+#   string, stdlib, ctype, locale, strtod, printf, time -- and the kernel
+#   supplies the parts that need an OS underneath them. Those live in
+#   kernel/runtime/ and are listed in the "deliberately not taken" note below.
+#
+#   There is no upstream x86_64 baremetal configuration: libc/config/baremetal
+#   covers arm, aarch64 and riscv only. So this does not go through llvm-libc's
+#   CMake at all. It compiles the sources directly, exactly as the libc++ and
+#   libunwind sections above already do, and sets by hand the few knobs CMake
+#   would otherwise have supplied (LIBC_NAMESPACE, LIBC_COPT_PUBLIC_PACKAGING,
+#   LIBC_ERRNO_MODE). Being an unsupported target combination, a submodule bump
+#   is more likely to break this than the other three libraries.
+#############################################################
+
+#############################################################
+# Public headers
+#
+# llvm-libc does not ship its public headers as files; they are generated from
+# YAML by libc/utils/hdrgen, which needs PyYAML.
+#
+# hdrgen can filter what a header declares down to a list of --entry-point
+# names, which is how upstream keeps a header honest about what its build
+# actually provides. That is deliberately NOT done here, and the reason is worth
+# recording because the filtered version looks obviously better.
+#
+# libc++ imports C names with `using ::isprint _LIBCPP_USING_IF_EXISTS;`. That
+# attribute does not silently skip a name that is missing -- it declares an
+# unresolved placeholder for it. libc++ then declares its own std::isprint(
+# _CharT, const locale&) overload, and the placeholder makes that a hard
+# "declaration conflicts with target of using declaration already in scope".
+# A sparse <ctype.h> therefore breaks <locale>, <cstdio> and <memory_resource>
+# outright, and the same trap is waiting behind every other C name libc++ wraps.
+#
+# So the headers declare everything llvm-libc knows about, and libc_sources
+# below decides what is actually compiled. Declaring costs nothing -- only the
+# source list reaches the --whole-archive link -- and calling something that was
+# declared but not built is an unresolved symbol at link time, which is a clear
+# enough failure.
+#
+# Generating rather than committing the output is the point: a committed copy
+# would recreate the vendored-and-drifting situation this replaces.
+#############################################################
+
+# PyYAML is a genuinely new build prerequisite, and on a Homebrew python it
+# cannot simply be pip-installed: that interpreter is PEP 668 externally
+# managed, and there is no python-pyyaml formula. Hence the hdrgen_python
+# option -- point it at any interpreter that has PyYAML, for instance one from
+#   python3 -m venv .venv && .venv/bin/pip install pyyaml
+# rather than being forced to modify the system interpreter.
+python_module = import('python')
+libc_python = python_module.find_installation(
+  get_option('hdrgen_python'),
+  modules: ['yaml'],
+  required: false,
+)
+
+if not libc_python.found()
+  error(
+    'llvm-libc\'s header generator (libc/utils/hdrgen) needs a python3 with PyYAML,\n' + 'and "' + get_option(
+      'hdrgen_python',
+    ) + '" either was not found or lacks it.\n\n' + 'Homebrew\'s python is externally managed (PEP 668) and has no pyyaml formula,\n' + 'so the least invasive fix is a virtualenv:\n' + '    python3 -m venv .venv && .venv/bin/pip install pyyaml\n' + '    meson configure build -Dhdrgen_python=$PWD/.venv/bin/python3\n\n' + 'To use the system interpreter instead:\n' + '    python3 -m pip install --break-system-packages pyyaml',
+  )
+endif
+
+hdrgen = files('llvm-project/libc/utils/hdrgen/main.py')
+
+# Meson custom_target outputs cannot contain a path separator, so the <sys/...>
+# headers are generated by a nested subdir instead -- see libc-headers/.
+# Three of llvm-libc's headers are deliberately absent, all for the same
+# reason: their types are defined only for Linux and #error out on anything
+# else. This is the sharpest edge of building an unsupported target.
+#
+#   pthread.h   llvm-libc-types/__mutex_type.h and pthread_once_t.h both
+#               #error "not defined for the target platform". The kernel owns
+#               <pthread.h> outright instead -- common-include/libc/pthread.h.
+#   threads.h   same __mutex_type. Nothing includes it: libc++ only reaches
+#               for <threads.h> under _LIBCPP_HAS_THREAD_API_C11, which is 0.
+#   signal.h    llvm-libc-types/sigset_t.h wants __NSIGSET_WORDS, a Linux
+#               macro. Nothing outside dead boost branches includes it, so
+#               there is nothing to replace it with; a call site that appears
+#               later should fail loudly rather than find a stub.
+#
+# Every other header in this list was verified to preprocess cleanly on its own
+# against the kernel's real flags, which is worth re-checking after a bump.
+libc_headers = [
+  'assert',
+  'complex',
+  'ctype',
+  'dirent',
+  'dlfcn',
+  'elf',
+  'endian',
+  'errno',
+  'fcntl',
+  'features',
+  'fenv',
+  'float',
+  'inttypes',
+  'limits',
+  'link',
+  'locale',
+  'malloc',
+  'math',
+  'nl_types',
+  'sched',
+  'setjmp',
+  'stdint',
+  'stdio',
+  'stdlib',
+  'string',
+  'strings',
+  'time',
+  'uchar',
+  'unistd',
+  'wchar',
+  'wctype',
+]
+
+# The generation itself happens one directory down. That subdirectory exists
+# for exactly one reason: a custom_target writes into the build directory of the
+# meson.build that declares it, and these headers need a build directory of
+# their own. Left here, <string.h> and <stdio.h> would land next to the
+# generated __config_site -- which is on the include path early, ahead of
+# common-include/libc, so the supplements there could never shadow anything.
+subdir('libc-headers')
+
+#############################################################
+# Sources
+#
+# One file per entry point, which is llvm-libc's own layout. Deliberately NOT
+# taken, and supplied by kernel/runtime/ instead:
+#
+#   pthread_*     llvm-libc's implementations are futex-based and Linux-only.
+#                 Its portable fallback, LIBC_THREAD_MODE_SINGLE, makes every
+#                 mutex a no-op that guards nothing -- weaker than the musl it
+#                 replaces, and wrong here, because this kernel is genuinely SMP
+#                 with a preemptive scheduler. The kernel's versions are plain
+#                 atomic spin locks, which is what kernel/sync already uses.
+#   sched_yield   only exists as src/sched/linux/, i.e. a syscall.
+#   sysconf       likewise src/unistd/linux/.
+#   getenv        llvm-libc's reads LIBC_NAMESPACE::app, the state its Linux
+#                 startup code fills in from the process's stack. There is no
+#                 environment here at all.
+#
+# nanosleep, abort, clock_gettime and __assert_fail are in the same category but
+# already existed before this migration, in kernel/kernel/interop.cpp.
+#   stderr        the baremetal stdio model has no FILE objects of its own; it
+#                 expects the vendor to supply the three streams as cookies.
+#   fflush        has generic and gpu implementations only, both of which want
+#                 the full __support/File machinery. Console->Write goes straight
+#                 to the device, so the kernel's is a no-op.
+#
+# The stdio entries below take the baremetal variants where they exist: those
+# route through __llvm_libc_stdio_write, which kernel/io/interop.cpp points at
+# the Console object -- the same destination the writev behind musl's stdio
+# wrote to. The generic ones would pull in __support/File instead.
+#
+# Three baremetal files call vendor hooks that the kernel has to answer:
+# OSUtil/baremetal/io.cpp wants __llvm_libc_stdio_read/write and the three
+# stream cookies (kernel/io/interop.cpp), OSUtil/baremetal/exit.cpp wants
+# __llvm_libc_exit, and time/baremetal/timespec_get.cpp wants
+# __llvm_libc_timespec_get_utc (both in kernel/runtime/libc.cpp).
+#############################################################
+
+libc_sources = files(
+  'llvm-project/libc/src/ctype/isalnum.cpp',
+  'llvm-project/libc/src/ctype/isalpha.cpp',
+  'llvm-project/libc/src/ctype/isblank.cpp',
+  'llvm-project/libc/src/ctype/iscntrl.cpp',
+  'llvm-project/libc/src/ctype/isdigit.cpp',
+  'llvm-project/libc/src/ctype/isgraph.cpp',
+  'llvm-project/libc/src/ctype/islower.cpp',
+  'llvm-project/libc/src/ctype/isprint.cpp',
+  'llvm-project/libc/src/ctype/ispunct.cpp',
+  'llvm-project/libc/src/ctype/isspace.cpp',
+  'llvm-project/libc/src/ctype/isupper.cpp',
+  'llvm-project/libc/src/ctype/isxdigit.cpp',
+  'llvm-project/libc/src/ctype/tolower.cpp',
+  'llvm-project/libc/src/ctype/tolower_l.cpp',
+  'llvm-project/libc/src/ctype/toupper.cpp',
+  'llvm-project/libc/src/ctype/toupper_l.cpp',
+  'llvm-project/libc/src/errno/libc_errno.cpp',
+  'llvm-project/libc/src/locale/freelocale.cpp',
+  'llvm-project/libc/src/locale/locale.cpp',
+  'llvm-project/libc/src/locale/localeconv.cpp',
+  'llvm-project/libc/src/locale/newlocale.cpp',
+  'llvm-project/libc/src/locale/setlocale.cpp',
+  'llvm-project/libc/src/locale/uselocale.cpp',
+  'llvm-project/libc/src/stdio/baremetal/fprintf.cpp',
+  'llvm-project/libc/src/stdio/baremetal/printf.cpp',
+  'llvm-project/libc/src/stdio/baremetal/vfprintf.cpp',
+  'llvm-project/libc/src/stdio/snprintf.cpp',
+  'llvm-project/libc/src/stdio/sscanf.cpp',
+  'llvm-project/libc/src/stdio/vasprintf.cpp',
+  'llvm-project/libc/src/stdio/vsnprintf.cpp',
+  'llvm-project/libc/src/stdio/vsprintf.cpp',
+  'llvm-project/libc/src/stdlib/abs.cpp',
+  'llvm-project/libc/src/stdlib/div.cpp',
+  'llvm-project/libc/src/stdlib/labs.cpp',
+  'llvm-project/libc/src/stdlib/ldiv.cpp',
+  'llvm-project/libc/src/stdlib/llabs.cpp',
+  'llvm-project/libc/src/stdlib/lldiv.cpp',
+  'llvm-project/libc/src/stdlib/strtod.cpp',
+  'llvm-project/libc/src/stdlib/strtod_l.cpp',
+  'llvm-project/libc/src/stdlib/strtof.cpp',
+  'llvm-project/libc/src/stdlib/strtof_l.cpp',
+  'llvm-project/libc/src/stdlib/strtol.cpp',
+  'llvm-project/libc/src/stdlib/strtold.cpp',
+  'llvm-project/libc/src/stdlib/strtold_l.cpp',
+  'llvm-project/libc/src/stdlib/strtoll.cpp',
+  'llvm-project/libc/src/stdlib/strtoul.cpp',
+  'llvm-project/libc/src/stdlib/strtoull.cpp',
+  'llvm-project/libc/src/string/memchr.cpp',
+  'llvm-project/libc/src/string/memcmp.cpp',
+  'llvm-project/libc/src/string/memcpy.cpp',
+  'llvm-project/libc/src/string/memmove.cpp',
+  'llvm-project/libc/src/string/memset.cpp',
+  'llvm-project/libc/src/string/strcat.cpp',
+  'llvm-project/libc/src/string/strcmp.cpp',
+  'llvm-project/libc/src/string/strcoll_l.cpp',
+  'llvm-project/libc/src/string/strcpy.cpp',
+  'llvm-project/libc/src/string/strerror_r.cpp',
+  'llvm-project/libc/src/string/strlen.cpp',
+  'llvm-project/libc/src/string/strncmp.cpp',
+  'llvm-project/libc/src/string/strncpy.cpp',
+  'llvm-project/libc/src/string/strxfrm_l.cpp',
+  'llvm-project/libc/src/time/baremetal/timespec_get.cpp',
+  'llvm-project/libc/src/time/mktime.cpp',
+  'llvm-project/libc/src/time/strftime_l.cpp',
+  'llvm-project/libc/src/time/time_utils.cpp',
+  # Support code the above pull in that is not itself an entry point.
+  'llvm-project/libc/src/__support/StringUtil/error_to_string.cpp',
+  'llvm-project/libc/src/__support/OSUtil/baremetal/io.cpp',
+  'llvm-project/libc/src/__support/OSUtil/baremetal/exit.cpp',
+)
+
+#############################################################
+# Compile flags
+#
+# LIBC_NAMESPACE and LIBC_COPT_PUBLIC_PACKAGING are what CMake would pass. The
+# first is the internal namespace everything is defined in; the second is what
+# makes LLVM_LIBC_FUNCTION emit the public C symbol as an alias of it. Without
+# the second, nothing in the archive has an external name and every reference
+# from the kernel goes unresolved.
+#
+# LIBC_ERRNO_MODE_SHARED is the load-bearing one. The default for a full build
+# is LIBC_ERRNO_MODE_THREAD_LOCAL, and this kernel has no TLS runtime -- no
+# PT_TLS, no FS_BASE -- which is the same wall the libc++abi exception globals
+# hit (see kernel/runtime/cxa_exception_storage.cpp). SHARED makes errno a
+# single global int. That is not C-conforming under threads, and it is the
+# honest description of what the musl build did in practice anyway.
+#############################################################
+
+# LIBC_FULL_BUILD selects llvm-libc's own types over an assumed host libc's --
+# hdr/types/FILE.h and the rest of hdr/ switch on it. Without it the sources
+# fall into "overlay mode" and try to include a system <stdio.h>.
+#
+# LLVM_LIBC_FUNCTION_ATTR is what makes the drivers work. Drivers are separate
+# ELF objects that resolve libc symbols out of the kernel's dynamic symbol table
+# at load time, and llvm-libc declares everything inside LIBC_NAMESPACE_DECL,
+# which is [[gnu::visibility("hidden")]]. The public C alias inherits that, so
+# with the build's -fvisibility=hidden on top, memcpy and friends were defined
+# in the image but absent from .dynsym -- the kernel booted as far as loading
+# the Console driver and then panicked with "Missing symbol: 'memmove'".
+# Upstream anticipates this: LLVM_LIBC_FUNCTION_ATTR prefixes the public
+# declaration precisely so a vendor can override its visibility.
+#
+libc_flags = [
+  '-DLIBC_NAMESPACE=__llvm_libc',
+  '-DLIBC_COPT_PUBLIC_PACKAGING',
+  '-DLIBC_FULL_BUILD',
+  '-DLIBC_ERRNO_MODE=LIBC_ERRNO_MODE_SHARED',
+  '-DLLVM_LIBC_FUNCTION_ATTR=[[gnu::visibility("default")]]',
+  '-I' + llvm_libc_include,
+]

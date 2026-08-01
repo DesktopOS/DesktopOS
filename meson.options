@@ -11,3 +11,10 @@ option(
   value: [],
   description: 'Extra arguments appended to the QEMU command line',
 )
+
+option(
+  'hdrgen_python',
+  type: 'string',
+  value: 'python3',
+  description: 'Interpreter used to run llvm-libc\'s header generator; needs PyYAML',
+)

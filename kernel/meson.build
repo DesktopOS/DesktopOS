@@ -4,9 +4,9 @@
 #   Ported from kernel/Makefile. The old build discovered sources with
 #   $(shell find ...) and tracked headers by depending on *every* file under
 #   kernel-include/, common-include/muon/ and kernel/include/ -- so any header
-#   edit rebuilt ~700 objects, while edits under common-include/musl,
-#   common-include/libcxx and kernel/stdc were not tracked at all. Sources are
-#   now listed explicitly and Ninja tracks headers properly.
+#   edit rebuilt ~700 objects, while edits under the vendored libc and libc++
+#   copies were not tracked at all. Sources are now listed explicitly and Ninja
+#   tracks headers properly.
 #############################################################
 
 kernel_src = meson.current_source_dir()
@@ -82,8 +82,6 @@ asmoffsets = custom_target(
 # not -- they need -std=gnu++23 -- so they get their own archive below.
 #############################################################
 
-subdir('stdc')
-
 kernel_cpp_sources = files(
   'boot/main.cpp',
   'debug/init.cpp',
@@ -119,6 +117,8 @@ kernel_cpp_sources = files(
   'process/init.cpp',
   'runtime/ElfExecutable.cpp',
   'runtime/exception.cpp',
+  'runtime/libc.cpp',
+  'runtime/pthread.cpp',
   'runtime/syscall.cpp',
   'sync/Lock.cpp',
   'sync/Semaphore.cpp',
@@ -145,11 +145,31 @@ kernel_asm_sources = files(
 # the objects for the real ld invocation below.
 #############################################################
 
+# dlmalloc defines malloc, free, calloc and realloc, and the drivers resolve
+# them out of the kernel's dynamic symbol table at load time. Under
+# -fvisibility=hidden they need to be told to stay visible.
+#
+# This was invisible until llvm-libc arrived, and not because anything about
+# dlmalloc changed. musl's headers wrapped their declarations in
+#     #pragma GCC visibility push(default)
+# so every libc symbol picked up default visibility from the *declaration*, and
+# the definitions here inherited it. llvm-libc's generated headers have no such
+# pragma -- reasonably, since it is a workaround for exactly the situation this
+# build is in. So the visibility now has to be asked for explicitly, and
+# DLMALLOC_EXPORT is the knob dlmalloc documents for it ("DLMALLOC_EXPORT
+# default: extern"), which keeps runtime/malloc.c a verbatim copy.
+malloc_export = ['-DDLMALLOC_EXPORT=extern __attribute__((visibility("default")))']
+
 # Makefile: $(CPP)/$(CC) $(kernel_flags) -I. -Iinclude $(kernel_include) -c
 kernel_main = static_library(
   'kernel_main',
   kernel_cpp_sources + kernel_c_sources,
-  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include,
+  # Ordering edge only: the generated llvm-libc headers are <string.h> and
+  # friends for every translation unit here, and without this Ninja is free to
+  # start compiling before hdrgen has run. Same hazard the asmoffsets.h comment
+  # above describes, and the same fix.
+  sources: libc_generated_headers,
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + malloc_export,
   cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include,
 )
 
@@ -163,12 +183,11 @@ kernel_main = static_library(
 # ordinary arrangement -- a distribution's libc++.a is built at C++23 and
 # consumed by C++17 programs -- and not something the headers object to.
 #
-# The gnu rather than plain c++23 is load bearing, not stylistic. Strict-ANSI
-# modes define __STRICT_ANSI__, and common-include/musl/features.h only turns
-# on _BSD_SOURCE and _XOPEN_SOURCE when that macro is absent. Under -std=c++23
-# musl hides its entire POSIX surface, and libc++ loses nanosleep, locale_t,
-# uselocale, mbsnrtowcs and wcsnrtombs -- which is why every other group in
-# this build already uses a gnu dialect.
+# The gnu rather than plain c++23 used to be load bearing: musl's features.h
+# only enabled _BSD_SOURCE and _XOPEN_SOURCE when __STRICT_ANSI__ was absent, so
+# a strict-ANSI dialect hid its entire POSIX surface and cost libc++ nanosleep,
+# locale_t and uselocale. llvm-libc has no such gate, so this is now consistency
+# with the rest of the build rather than a requirement.
 #
 # -D_LIBCXXABI_BUILDING_LIBRARY: new since the 2018 copy, which only knew
 # _LIBCPP_BUILDING_LIBRARY and LIBCXX_BUILDING_LIBCXXABI. All three are needed;
@@ -177,7 +196,7 @@ kernel_main = static_library(
 # libc++abi rather than a fallback.
 #
 # -w: these are warning-clean against their own build flags, not against the
-# kernel's -Wall on a freestanding musl target. Same treatment as kernel_musl.
+# kernel's -Wall on a freestanding target. Same treatment as kernel_libc.
 #############################################################
 
 # runtime/cxa_exception_storage.cpp is ours, but it belongs in this archive
@@ -186,6 +205,7 @@ kernel_main = static_library(
 kernel_runtime = static_library(
   'kernel_runtime',
   libcxx_sources + libcxxabi_sources + files('runtime/cxa_exception_storage.cpp'),
+  sources: libc_generated_headers,
   cpp_args: c_flags + kernel_flags + kernel_file_prefix + kernel_include + [
     '-std=gnu++23',
     '-w',
@@ -202,18 +222,29 @@ kernel_runtime = static_library(
   ],
 )
 
-# Makefile: stdc/%.o gets -w -Istdc/internal and, notably, no -Iinclude.
+#############################################################
+# llvm-libc
 #
-# The musl .s files are folded in here too. The old build assembled them with
-# `As` (bare standard_flags) rather than `AS`, but clang treats .s as
-# assembler-with-no-preprocessing, so the extra -D/-I/-w flags are inert.
-kernel_musl = static_library(
-  'kernel_musl',
-  musl_c_sources + musl_asm_sources,
-  c_args: c_flags + kernel_flags + kernel_file_prefix + [
+# Replaces the kernel_musl archive that was built from kernel/stdc. The source
+# list, the entry points and the flags all come from external/meson.build,
+# which documents the choice of each.
+#
+# -std=gnu++23 for the same reason libc++ gets it: llvm-libc is C++ and upstream
+# builds it at C++23. The gnu dialect is no longer load-bearing the way it was
+# for musl -- there is no features.h gating POSIX behind __STRICT_ANSI__ any
+# more -- but there is nothing to gain from diverging from upstream here.
+#
+# -w matches the treatment kernel_runtime already gets: this code
+# is warning-clean against its own build flags, not against -Wall on a target
+# its CMake does not know exists.
+kernel_libc = static_library(
+  'kernel_libc',
+  libc_sources,
+  sources: libc_generated_headers,
+  cpp_args: c_flags + kernel_flags + kernel_file_prefix + kernel_include + libc_flags + [
+    '-std=gnu++23',
     '-w',
-    '-I' + kernel_src / 'stdc' / 'internal',
-  ] + kernel_include,
+  ],
 )
 
 # Makefile: $(AS) $(kernel_flags) -Iunwind -Iinclude
@@ -316,7 +347,7 @@ link_script = kernel_src / 'link.ld'
 kernel_bin = custom_target(
   'Kernel',
   output: ['Kernel', 'Kernel.dbg'],
-  input: [kernel_main, kernel_runtime, kernel_musl, kernel_asm, kernel_nasm],
+  input: [kernel_main, kernel_runtime, kernel_libc, kernel_asm, kernel_nasm],
   depends: [libkernel_stub] + crt_objects,
   depend_files: [link_script],
   build_by_default: true,

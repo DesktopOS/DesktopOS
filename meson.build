@@ -82,13 +82,27 @@ standard_flags = [
 # They are #cmakedefine01 booleans in libc++ 22 and now come from the generated
 # __config_site (external/meson.build) instead; setting them here as well would
 # be a -Wmacro-redefined conflict with it.
+# __LLVM_LIBC__ identifies the C library to libc++, which keys two things on it:
+# _LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE (without which <__locale> stops at
+# "unknown rune table for this platform") and the _LIBCPP_ELAST value in
+# src/include/config_elast.h. llvm-libc defines the macro itself, in
+# __llvm-libc-common.h -- but libc++ tests for it in <__config>, which is
+# included long before any C header, so on its own it is always still undefined
+# at the point that matters. Defining it here is not a claim about the target
+# beyond the one this build already makes everywhere else.
+# -D__CLANG_MAX_ALIGN_T_DEFINED and -D__need_size_t are gone with musl. Both
+# existed to stop clang's own <stddef.h> from defining things musl's headers
+# also defined: the first suppresses max_align_t, the second cuts stddef.h down
+# to size_t alone. llvm-libc does not define either -- it expects the compiler
+# to -- so leaving them in left libc++ with an unresolved max_align_t, which
+# surfaces as "reference to unresolved using declaration" from <memory_resource>
+# rather than as anything that names the real problem.
 preproc_flags = standard_flags + [
   '-mno-red-zone',
   '-ffreestanding',
   '-fexceptions',
-  '-D__CLANG_MAX_ALIGN_T_DEFINED',
-  '-D__need_size_t',
   '-D__ELF__',
+  '-D__LLVM_LIBC__=1',
   '-DDBG',
 ]
 
@@ -130,6 +144,15 @@ src_root = meson.project_source_root()
 # kernel/include, reachable via -Iinclude; they now come from upstream directly.
 subdir('external')
 
+# The last three entries are the C library, and their order matters.
+# common-include/libc holds the headers the kernel owns outright -- currently
+# just <pthread.h>, which llvm-libc cannot supply for a non-Linux target -- and
+# comes first so it wins. Then the headers generated from llvm-libc's YAML, then
+# llvm-libc's own include root, which is where those generated headers find the
+# llvm-libc-types/ and llvm-libc-macros/ fragments they include by name.
+#
+# These replace -Icommon-include/musl and its x86_64 arch directory. See the
+# llvm-libc section of external/meson.build for what the swap involved.
 kernel_include = [
   '-I' + src_root / 'kernel-include',
   '-I' + src_root / 'common-include',
@@ -137,8 +160,16 @@ kernel_include = [
   '-I' + libcxx_include,
   '-I' + libcxxabi_include,
   '-I' + libunwind_include,
-  '-I' + src_root / 'common-include' / 'musl',
-  '-I' + src_root / 'common-include' / 'musl' / 'x86_64',
+  '-I' + src_root / 'common-include' / 'libc',
+  '-I' + libc_headers_include,
+  '-I' + llvm_libc_headers_root,
+  # llvm-libc's <sys/...> headers reach back up with "../__llvm-libc-common.h"
+  # and "../llvm-libc-macros/...", which resolve only from inside a sys/
+  # directory. Upstream gets that for free by installing everything into one
+  # tree; here the generated headers and the fragments they include live in
+  # different trees, so the source-side sys/ directory goes on the path purely
+  # to make those two ".." hops land in include/.
+  '-I' + llvm_libc_headers_root / 'sys',
 ]
 
 #############################################################
@@ -188,10 +219,19 @@ alias_target('iso', iso)
 qemu = find_program('qemu-system-x86_64', dirs: extra_bin_dirs, required: false)
 
 if qemu.found()
+  # -cpu core2duo to match the -march=core2 in standard_flags. QEMU's default
+  # model is qemu64, which is deliberately conservative and stops short of
+  # SSSE3 -- so a build that targets core2 was always entitled to emit
+  # instructions this VM does not implement. Nothing noticed while the C library
+  # was musl, because its string routines were hand-written assembly that never
+  # went past SSE2. llvm-libc's are ordinary C++, and the first memset the
+  # kernel executed died on a pshufb with an invalid opcode exception.
   qemu_common = [
     qemu,
     '-cdrom',
     iso.full_path(),
+    '-cpu',
+    'core2duo',
     '-m',
     get_option('qemu_memory'),
     '-serial',
