@@ -23,16 +23,15 @@ kernel_local_include = [
 # "../kernel/boot/main.cpp", which would otherwise show up in every serial debug
 # line (kernel/debug/ uses __FILE__). Rewrite just the macro, not the debug info
 # paths -- gdb and clangd still need the real ones.
-# The two libcxx* entries keep __FILE__ at the values it had while these
-# sources still lived under kernel/ -- "libcxx/locale.cpp" rather than
-# "../external/llvm-project/libcxx/src/locale.cpp". Without them the move to
-# the submodule would rewrite every assert() string in libc++ and libc++abi,
-# which is a real change to the linked image for something that is meant to be
-# a pure relocation of source files.
+# The submodule entries do the same job for the runtime libraries, keeping
+# assert() and __libcpp_verbose_abort strings at "libcxx/locale.cpp" rather
+# than "../external/llvm-project/libcxx/src/locale.cpp". These paths are long
+# enough that leaving them raw measurably inflates .rodata.
 kernel_file_prefix = [
   '-fmacro-prefix-map=../kernel/=',
   '-fmacro-prefix-map=../external/llvm-project/libcxx/src/=libcxx/',
   '-fmacro-prefix-map=../external/llvm-project/libcxxabi/src/=libcxxabi/',
+  '-fmacro-prefix-map=../external/llvm-project/libunwind/src/=libunwind/',
 ]
 
 #############################################################
@@ -77,15 +76,10 @@ asmoffsets = custom_target(
 #############################################################
 # Source lists
 #
-# libcxx_sources and libcxxabi_sources (external/meson.build, out of the
-# llvm-project submodule) are spliced into the middle of kernel_cpp_sources
-# rather than appended, because that is where kernel/libcxx/*.cpp and
-# kernel/libcxxabi/*.cpp used to sort. Meson preserves this order into the
-# archive, ld consumes the archive in order, and -ffunction-sections means the
-# order decides the section layout of the linked image. Appending instead of
-# splicing produces a working kernel with a different layout; splicing produces
-# a byte-identical one, which is what makes the move to the submodule
-# verifiable.
+# libunwind joins the kernel's own groups because it builds with the same
+# flags the kernel does: it is C and C++17, and its two .S files want the same
+# assembler treatment as kernel/boot and kernel/debug. libc++ and libc++abi do
+# not -- they need -std=gnu++23 -- so they get their own archive below.
 #############################################################
 
 subdir('stdc')
@@ -110,7 +104,6 @@ kernel_cpp_sources = files(
   'kernel/panic.cpp',
   'kernel/processor.cpp',
   'kernel/time.cpp',
-) + libcxx_sources + libcxxabi_sources + files(
   'memory/HyperspaceMapping.cpp',
   'memory/PageDatabaseEntry.cpp',
   'memory/Pte.cpp',
@@ -126,28 +119,23 @@ kernel_cpp_sources = files(
   'process/init.cpp',
   'runtime/ElfExecutable.cpp',
   'runtime/exception.cpp',
+  'runtime/syscall.cpp',
   'sync/Lock.cpp',
   'sync/Semaphore.cpp',
   'sync/Spinlock.cpp',
-  'unwind/Unwind-EHABI.cpp',
-  'unwind/libunwind.cpp',
-)
+) + libunwind_cpp_sources
 
 kernel_c_sources = files(
+  'runtime/aligned_alloc.c',
   'runtime/malloc.c',
-  'unwind/Unwind-sjlj.c',
-  'unwind/UnwindLevel1-gcc-ext.c',
-  'unwind/UnwindLevel1.c',
-)
+) + libunwind_c_sources
 
 kernel_asm_sources = files(
   'boot/startup.S',
   'debug/debug.S',
   'io/port.S',
   'kernel/kernel.S',
-  'unwind/UnwindRegistersRestore.S',
-  'unwind/UnwindRegistersSave.S',
-)
+) + libunwind_asm_sources
 
 #############################################################
 # Object groups
@@ -163,6 +151,55 @@ kernel_main = static_library(
   kernel_cpp_sources + kernel_c_sources,
   c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include,
   cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include,
+)
+
+#############################################################
+# libc++ and libc++abi
+#
+# Their own archive, for two reasons.
+#
+# -std=gnu++23: upstream sets CXX_STANDARD 23 on both libraries, and their
+# sources genuinely use it. The kernel proper stays on gnu++1z. This is the
+# ordinary arrangement -- a distribution's libc++.a is built at C++23 and
+# consumed by C++17 programs -- and not something the headers object to.
+#
+# The gnu rather than plain c++23 is load bearing, not stylistic. Strict-ANSI
+# modes define __STRICT_ANSI__, and common-include/musl/features.h only turns
+# on _BSD_SOURCE and _XOPEN_SOURCE when that macro is absent. Under -std=c++23
+# musl hides its entire POSIX surface, and libc++ loses nanosleep, locale_t,
+# uselocale, mbsnrtowcs and wcsnrtombs -- which is why every other group in
+# this build already uses a gnu dialect.
+#
+# -D_LIBCXXABI_BUILDING_LIBRARY: new since the 2018 copy, which only knew
+# _LIBCPP_BUILDING_LIBRARY and LIBCXX_BUILDING_LIBCXXABI. All three are needed;
+# the first two switch the libraries into build-the-library mode, and the third
+# is what libcxx/src/exception.cpp keys on to route std::exception through
+# libc++abi rather than a fallback.
+#
+# -w: these are warning-clean against their own build flags, not against the
+# kernel's -Wall on a freestanding musl target. Same treatment as kernel_musl.
+#############################################################
+
+# runtime/cxa_exception_storage.cpp is ours, but it belongs in this archive
+# rather than kernel_main: it includes libc++abi's private headers and needs
+# exactly the flags below. See the file for why it displaces the upstream one.
+kernel_runtime = static_library(
+  'kernel_runtime',
+  libcxx_sources + libcxxabi_sources + files('runtime/cxa_exception_storage.cpp'),
+  cpp_args: c_flags + kernel_flags + kernel_file_prefix + kernel_include + [
+    '-std=gnu++23',
+    '-w',
+    '-D_LIBCXXABI_BUILDING_LIBRARY',
+    # libc++'s sources include their own private headers by a path relative to
+    # libcxx/src ("include/ryu/ryu.h", "include/refstring.h"), which upstream
+    # supplies as target_include_directories(... PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}).
+    '-I' + libcxx_src,
+    '-I' + libcxxabi_src,
+    # from_chars_floating_point.h includes <shared/fp_bits.h> from llvm-libc.
+    # Upstream supplies it by linking the llvm-libc-common-utilities interface
+    # target; here it is one -I.
+    '-I' + llvm_libc_include,
+  ],
 )
 
 # Makefile: stdc/%.o gets -w -Istdc/internal and, notably, no -Iinclude.
@@ -188,7 +225,7 @@ kernel_musl = static_library(
 # it and is inert for assembly.)
 kernel_asm_include = [
   '-I' + kernel_build,  # generated internal/asmoffsets.h lives here
-  '-I' + kernel_src / 'unwind',
+  '-I' + libunwind_src,
   '-I' + kernel_src / 'include',
 ]
 
@@ -279,7 +316,7 @@ link_script = kernel_src / 'link.ld'
 kernel_bin = custom_target(
   'Kernel',
   output: ['Kernel', 'Kernel.dbg'],
-  input: [kernel_main, kernel_musl, kernel_asm, kernel_nasm],
+  input: [kernel_main, kernel_runtime, kernel_musl, kernel_asm, kernel_nasm],
   depends: [libkernel_stub] + crt_objects,
   depend_files: [link_script],
   build_by_default: true,

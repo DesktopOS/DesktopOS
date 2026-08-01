@@ -78,12 +78,14 @@ standard_flags = [
   '-g',
 ]
 
+# _LIBCPP_HAS_MUSL_LIBC and _LIBCPP_HAS_THREAD_API_PTHREAD used to be set here.
+# They are #cmakedefine01 booleans in libc++ 22 and now come from the generated
+# __config_site (external/meson.build) instead; setting them here as well would
+# be a -Wmacro-redefined conflict with it.
 preproc_flags = standard_flags + [
   '-mno-red-zone',
   '-ffreestanding',
   '-fexceptions',
-  '-D_LIBCPP_HAS_MUSL_LIBC',
-  '-D_LIBCPP_HAS_THREAD_API_PTHREAD',
   '-D__CLANG_MAX_ALIGN_T_DEFINED',
   '-D__need_size_t',
   '-D__ELF__',
@@ -97,8 +99,22 @@ c_flags = preproc_flags + [
 
 # Applied to the kernel proper. Note the drivers deliberately do NOT get these
 # -- see drivers/meson.build.
+#
+# -D_LIBUNWIND_IS_NATIVE_ONLY is what upstream's libunwind/CMakeLists.txt adds
+# for every real build, and it is not optional here. Without it,
+# _LIBUNWIND_HIGHEST_DWARF_REGISTER is the maximum across every architecture
+# libunwind supports -- 287, from ARM -- rather than x86_64's 32, so
+# CFI_Parser::PrologInfo carries a savedRegisters[288] array and the four
+# frames of the unwind path add up to roughly 18 KB. The kernel stack is four
+# pages, so the first throw ran off the end of it and double-faulted on the
+# guard page. It also has to be defined for every kernel translation unit
+# rather than just libunwind's own, because it changes the size of
+# unw_cursor_t in <libunwind.h>, which kernel/include/private/kernel.h
+# includes. Drivers never see that header, which is why this sits here rather
+# than in preproc_flags.
 kernel_flags = [
   '-mcmodel=large',
+  '-D_LIBUNWIND_IS_NATIVE_ONLY',
   '-D_LIBCPP_BUILDING_LIBRARY',
   '-DLIBCXX_BUILDING_LIBCXXABI',
   '-DKERNEL',
@@ -108,17 +124,19 @@ cxx_flags = ['-std=gnu++1z', '-Wall']
 
 src_root = meson.project_source_root()
 
-# libcxx_include / libcxxabi_include point into the llvm-project submodule; see
-# external/meson.build. libcxxabi's two public headers (cxxabi.h,
-# __cxxabi_config.h) used to sit in kernel/include, where they were reachable
-# via -Iinclude; they now come from upstream directly.
+# The libcxx*/libunwind include variables and the generated __config_site all
+# come from here. The public headers of libc++abi (cxxabi.h) and libunwind
+# (unwind.h, libunwind.h, __libunwind_config.h, mach-o/) used to sit in
+# kernel/include, reachable via -Iinclude; they now come from upstream directly.
 subdir('external')
 
 kernel_include = [
   '-I' + src_root / 'kernel-include',
   '-I' + src_root / 'common-include',
+  '-I' + libcxx_config_include,
   '-I' + libcxx_include,
   '-I' + libcxxabi_include,
+  '-I' + libunwind_include,
   '-I' + src_root / 'common-include' / 'musl',
   '-I' + src_root / 'common-include' / 'musl' / 'x86_64',
 ]
