@@ -26,17 +26,6 @@
 namespace desktop::kernel {
 class Pte;
 
-class HyperspaceMapping : private boost::noncopyable {
-public:
-  HyperspaceMapping(physaddr_t address, MemoryPermissions permissions);
-  ~HyperspaceMapping();
-  void *address();
-
-private:
-  int index_;
-  InterruptProtection::Region ipr_;
-};
-
 class PageDatabaseEntry : public boost::intrusive::slist_base_hook<>, private boost::noncopyable {
 public:
   enum class Type { kReserved, kFree, kInUse };
@@ -275,8 +264,7 @@ template <class T> T pageOffset(T address) {
 }
 
 extern PageList freePageList;
-constexpr uintptr_t kHyperspaceBase = 0xffffff0000000000;
-constexpr int kHyperspacePagesPerProc = 64;
+extern Pte DirectMap3[512];
 extern Pte KernelPageDirectory[512];
 extern PageDatabaseEntry *pageDatabase;
 extern PageDatabaseEntry *pageDatabaseEnd;

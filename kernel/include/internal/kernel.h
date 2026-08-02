@@ -41,8 +41,6 @@ struct ProcessorControlBlock {
   Thread *currentThread;
   Spinlock dpcLock;
   boost::intrusive::slist<Dpc> dpcQueue;
-  std::atomic<uint64_t> hyperspaceFlushed;
-  std::atomic<uint64_t> hyperspaceFree;
   ThreadRef idleThread;
   void *ipiContext;
   IpiFunction ipiFunction;

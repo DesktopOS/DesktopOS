@@ -39,7 +39,6 @@ void initializeConsole();
 void initializeDebugging();
 void initializeDriverDatabase(const char *configuration);
 void initializeExceptionHandling();
-void initializeHyperspace(ProcessorControlBlock *pcb);
 void initializeIo();
 void initializeKernel();
 void initializeMemory();
@@ -49,7 +48,6 @@ void initializeProcessManager();
 void initializeProcessors();
 void markPageRangeFree(physaddr_t address, size_t size);
 void markPageRangeInUse(physaddr_t address, size_t size);
-void *physicalAddressToVirtual(physaddr_t address);
 
 template <class T> physaddr_t virtualAddressToPhysical(T address) {
   auto addr = reinterpret_cast<uintptr_t>(address);

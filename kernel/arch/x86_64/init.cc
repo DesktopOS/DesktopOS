@@ -257,11 +257,6 @@ static void startProcessor(uint8_t apicId) {
   StartApData->pcb->pageDirectory = StartApData->pageDirectory;
 
   //
-  // Initialize hyperspace.
-  //
-  initializeHyperspace(StartApData->pcb);
-
-  //
   // Allocate the TSS and panic stack.
   //
   auto tss = new Tss();
@@ -375,11 +370,6 @@ void initializeKernel() {
   StartApData->pcb->apicId = readApicRegister(ApicRegister::kLocalApicId) >> 24;
   StartApData->pcb->tss = &TssBsp;
   asm volatile("mov %%cr3, %0" : "=r"(StartApData->pcb->pageDirectory));
-
-  //
-  // Initialize hyperspace for the BSP.
-  //
-  initializeHyperspace(StartApData->pcb);
 
   //
   // Copy the page directory (which must be below 4 GB) to the AP startup data.

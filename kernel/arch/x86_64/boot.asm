@@ -33,9 +33,7 @@
 [extern _ZN7desktop6kernel4boot9Identity3E]
 [extern _ZN7desktop6kernel4boot8Initial4E]
 [extern _ZN7desktop6kernel6GdtBspE]
-[extern _ZN7desktop6kernel11Hyperspace1E]
-[extern _ZN7desktop6kernel11Hyperspace2E]
-[extern _ZN7desktop6kernel11Hyperspace3E]
+[extern _ZN7desktop6kernel10DirectMap3E]
 [extern _ZN7desktop6kernel6TssBspE]
 [global start32]
 start32:
@@ -76,16 +74,9 @@ start32:
     or eax, OSFXSR | PGE | PAE | PSE
     mov cr4, eax
 
-    ;; Initialize hyperspace PD
-    mov eax, (_ZN7desktop6kernel11Hyperspace1E - OFFSET)   ; load physical address of PT
-    or eax, G | RW | P                                  ; add attributes
-    mov edx, (_ZN7desktop6kernel11Hyperspace2E - OFFSET)   ; load physical address of PD
-    mov dword [edx], eax                                ; set PDE to point to PT
-
-    ;; Initialize hyperspace PDPT
-    mov esi, (_ZN7desktop6kernel11Hyperspace3E - OFFSET)   ; load physical address of PDPT
-    or edx, G | RW | P                                  ; add attributes
-    mov dword [esi], edx                                ; set PDPTE to point to PD
+    ;; Direct map PDPT. Only its address is needed: the entries are written by
+    ;; initializeDirectMap once the memory map says how much RAM to cover.
+    mov esi, (_ZN7desktop6kernel10DirectMap3E - OFFSET)    ; load physical address of PDPT
 
     ;; Identity mapping PDPT. Its two entries are compile-time constants and are
     ;; built in memory/init.cpp, so only its address is needed here.
@@ -97,8 +88,8 @@ start32:
     mov dword [eax], edx                                ; set PML4E to point to identity PDPT
     mov dword [eax+0x800], eax                          ; set PML4E to point to PML
     or dword [eax+0x800], G | RW | P                    ; set attributes for PML4
-    or esi, G | RW | P                                  ; set attributes for hyperspace PDPT
-    mov dword [eax+0xff0], esi                          ; set PML4E to point to hyperspace PDPT
+    or esi, G | RW | P                                  ; set attributes for direct map PDPT
+    mov dword [eax+0xff0], esi                          ; set PML4E to point to direct map PDPT
     mov dword [eax+0xff8], edx                          ; set PML4E to point to identity PDPT
 
     ;; Load page directory

@@ -11,12 +11,16 @@ namespace desktop::kernel {
 
 //
 // constinit for the same reason as the boot tables in memory/init.cc: these
-// are filled by boot.asm before any C++ runs, so they must reach .bss by static
+// are reachable before any C++ runs -- boot.asm points level 4 entry 510 at
+// DirectMap3 and CR3 at Initial4 -- so they must reach .bss by static
 // initialization. A dynamic initializer would run afterwards and wipe them.
 //
-constinit Pte Hyperspace1[512] Aligned(kPageSize) = {};
-constinit Pte Hyperspace2[512] Aligned(kPageSize) = {};
-constinit Pte Hyperspace3[512] Aligned(kPageSize) = {};
+// DirectMap3 is the level 3 table behind kDirectMapBase. It is left empty
+// here and filled by initializeDirectMap once the memory map is known, so
+// that it stops at the end of RAM rather than mapping 512 GB of mostly
+// nothing.
+//
+constinit Pte DirectMap3[512] Aligned(kPageSize) = {};
 constinit Pte KernelPageDirectory[512] Aligned(kPageSize) = {};
 static constexpr int kTlbFlushThreshold = 33;
 
@@ -28,12 +32,6 @@ static void invalidateTlbGlobalIpiWorker(void *context) {
   asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov "
                "%%rax, %%cr4" ::
                    : "rax");
-
-  //
-  // Now that the entire TLB has been flushed, any page currently free in the hyperspace bitmap is
-  // also flushed.
-  //
-  currentPcb()->hyperspaceFlushed.store(currentPcb()->hyperspaceFree);
 }
 
 void freePte(void *address) {
@@ -75,11 +73,10 @@ Pte *getPte(void *address, int level) {
 
 void invalidateLocalTlb() {
   //
-  // Reload cr3 on the current processor. This does not invalidate global pages, but does
-  // invalidate hyperspace pages (which are not global).
+  // Reload cr3 on the current processor. This does not invalidate global pages, which includes
+  // everything in the direct map.
   //
   asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax");
-  currentPcb()->hyperspaceFlushed.store(currentPcb()->hyperspaceFree);
 }
 
 void invalidateTlb(void *address, void *process) {

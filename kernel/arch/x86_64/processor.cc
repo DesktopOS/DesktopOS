@@ -122,5 +122,5 @@ void writeMsr(uint32_t reg, uint64_t value) {
 
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : self(this), currentProcess(nullptr), currentThread(nullptr), dpcLock(Irql::kHigh),
-      hyperspaceFlushed(UINT64_MAX), hyperspaceFree(UINT64_MAX), ipiRequesters(0), number(number) {}
+      ipiRequesters(0), number(number) {}
 } // namespace desktop::kernel

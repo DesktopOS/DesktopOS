@@ -11,7 +11,6 @@ kernel_cpp_sources += files(
   'apic.cc',
   'descriptor.cc',
   'exception.cc',
-  'hyperspace_mapping.cc',
   'init.cc',
   'interrupt.cc',
   'paging.cc',

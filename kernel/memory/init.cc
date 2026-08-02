@@ -33,22 +33,43 @@ constinit std::array<Pte, 512> Identity3 Aligned(kPageSize) = [] {
 }();
 
 //
-// The remaining boot tables cannot be built this way. Every one of their
-// entries holds the physical address of another table, which is a linker
-// resolved symbol, and reinterpret_cast is not allowed in a constant
-// expression -- so boot.asm still fills these three in. They are constinit so
-// that they are guaranteed to reach .bss by static initialization: a dynamic
-// initializer would run after boot.asm had already filled them.
+// The level 4 table cannot be built this way. Its entries hold the physical
+// addresses of other tables, which are linker-resolved symbols, and
+// reinterpret_cast is not allowed in a constant expression -- so boot.asm
+// still fills it in. It is constinit so that it is guaranteed to reach .bss by
+// static initialization: a dynamic initializer would run afterwards, from
+// .init_array, and wipe what boot.asm wrote.
 //
 constinit Pte Initial4[512] Aligned(kPageSize) = {};
 void *StartApCode = reinterpret_cast<void *>(0x8000);
 ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 
-void initializeHyperspace(ProcessorControlBlock *pcb) {
-  for (int i = 0; i < kHyperspacePagesPerProc; ++i) {
-    reservePte(reinterpret_cast<void *>(kHyperspaceBase +
-                                        (pcb->number * kHyperspacePagesPerProc + i) * kPageSize));
+//
+// Fill in the level 3 table behind kDirectMapBase, one 1 GB page per entry,
+// covering every byte up to the top of physical memory. boot.asm has already
+// pointed level 4 entry 510 at this table, so the map goes live the moment the
+// entries are written.
+//
+// The mappings are global, so they survive every address space switch, and
+// no-execute, because nothing is ever run through the direct map -- the kernel
+// image is separately mapped from its program headers with real permissions.
+//
+// Rounding up means the last entry can extend past the end of RAM into
+// whatever the firmware put above it. That is why physicalAddressToVirtual is
+// only ever called with an address the page database vouched for.
+//
+static void initializeDirectMap(physaddr_t topOfRange) {
+  auto entries = (topOfRange + kLargePageSize - 1) / kLargePageSize;
+  if (entries > std::size(DirectMap3)) {
+    panic("Physical memory exceeds the direct map");
   }
+
+  for (size_t i = 0; i < entries; ++i) {
+    DirectMap3[i].update(
+        Pte::largePage(i * kLargePageSize, MemoryPermissions::kReadWrite).global(true));
+  }
+
+  invalidateTlb();
 }
 
 void initializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange) {
@@ -57,10 +78,10 @@ void initializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange) 
   }
 
   //
-  // The page database ends at the end of the supplied memory region or 1 GB, whichever is first.
-  // At this stage of boot, the first 1 GB of RAM is identity-mapped.
+  // Everything below depends on being able to reach physical memory by address,
+  // so the direct map has to exist first.
   //
-  topOfRange = std::min(topOfRange, 0x40000000UL);
+  initializeDirectMap(topOfRange);
 
   //
   // Calculate the size needed for the page database based on the highest available memory
@@ -115,14 +136,12 @@ static void allocateTopLevelPageTable() {
                    .global(true);
 
   //
-  // Add self-map and hyperspace entries to the new page table.
+  // Add the self-map and the direct map to the new page table. Reaching it is
+  // a plain addition now that the direct map covers all of physical memory.
   //
-  {
-    HyperspaceMapping level4Mapping(level4.physicalAddress(), MemoryPermissions::kReadWrite);
-    Pte *level4pte = reinterpret_cast<Pte *>(level4Mapping.address());
-    level4pte[256] = level4;
-    level4pte[510] = Initial4[510];
-  }
+  auto level4pte = static_cast<Pte *>(physicalAddressToVirtual(level4.physicalAddress()));
+  level4pte[256] = level4;
+  level4pte[510] = Initial4[510];
 
   //
   // Switch current self-map to point to the new page table.
@@ -178,12 +197,10 @@ void initializeMemory() {
   }
 
   //
-  // Map the page database.
+  // The page database needs no mapping of its own. It lives in the direct map,
+  // which the new page table inherits along with the self-map above, and which
+  // is global so the switch below does not disturb it.
   //
-  mapPageRange(pageDatabase, virtualAddressToPhysical(pageDatabase),
-               reinterpret_cast<uintptr_t>(pageDatabaseEnd) -
-                   reinterpret_cast<uintptr_t>(pageDatabase),
-               MemoryPermissions::kReadWrite);
 
   //
   // Map the framebuffer.
@@ -260,11 +277,4 @@ void markPageRangeInUse(physaddr_t address, size_t size) {
   }
 }
 
-void *physicalAddressToVirtual(physaddr_t address) {
-  //
-  // Address must be within the first 1 GB of RAM.
-  //
-  assert(address < 0x40000000UL);
-  return addPtr(&__kernel_mapping_start, address);
-}
 } // namespace desktop::kernel::boot

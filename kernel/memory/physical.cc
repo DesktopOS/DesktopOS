@@ -73,8 +73,5 @@ PageDatabaseEntry *getPageEntry(physaddr_t address) {
   }
 }
 
-void zeroPage(physaddr_t physical) {
-  HyperspaceMapping mapping(physical, MemoryPermissions::kReadWrite);
-  memset(mapping.address(), 0, kPageSize);
-}
+void zeroPage(physaddr_t physical) { memset(physicalAddressToVirtual(physical), 0, kPageSize); }
 } // namespace desktop::kernel
