@@ -131,7 +131,7 @@ HeaderFilterRegex: 'DesktopOS/(kernel|kernel-include|drivers|programs|library|us
 # clang-tidy 19+ -- subtracts the vendored trees that sit underneath the
 # directories matched above. POSIX ERE has no negative lookahead, so the
 # exclusion has to be a separate pattern rather than part of HeaderFilterRegex.
-ExcludeHeaderFilterRegex: '(external|common-include/(boost|musl|json|acpi)|kernel/(unwind|stdc)|library/stdc|drivers/Acpi/components)/|kernel/machine/pc/multiboot2\.h'
+ExcludeHeaderFilterRegex: '(external|common-include/(musl|json|acpi)|kernel/(unwind|stdc)|library/stdc|drivers/Acpi/components)/|kernel/machine/pc/multiboot2\.h'
 
 # Nothing is fatal yet, because the tree does not start from zero. Baseline at
 # the time this config landed, from `tools/format.py --lint --all`:
@@ -153,10 +153,14 @@ ExcludeHeaderFilterRegex: '(external|common-include/(boost|musl|json|acpi)|kerne
 # void* is how a lot of the driver interop works, and some of those 107 are load
 # bearing while others are genuine type confusion.
 #
-# readability-identifier-naming reports 16 distinct findings, and every one is
+# readability-identifier-naming reports 18 distinct findings, and every one is
 # a deliberate exception rather than something left to do. Anything new is a
 # real finding.
 #
+#    2  intrusive_ptr_add_ref and intrusive_ptr_release in muon/object.h.
+#       boost::intrusive_ptr calls them by ADL, so the spelling is an interface
+#       with Boost. The private copy of Boost that used to be vendored here had
+#       been renamed to match the convention instead; the submodule cannot be.
 #   10  C linkage, so the name is an ABI contract: __cxa_atexit, __map_file,
 #       __mmap, __munmap, __clock_gettime, MallocAbort and the four
 #       __llvm_libc_* hooks. Renaming any of them breaks the link or, worse,

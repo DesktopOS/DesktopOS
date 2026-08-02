@@ -176,6 +176,12 @@ kernel_include = [
   '-I' + llvm_libc_headers_root / 'sys',
 ]
 
+# One include root per Boost library, since the superproject has no combined
+# one. Appended rather than listed above because Meson cannot splice an array
+# into a list literal. Order does not matter: no two Boost libraries claim the
+# same header, and none of them shadows anything in the roots above.
+kernel_include += boost_include
+
 #############################################################
 # Subdirectories
 #############################################################

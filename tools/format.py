@@ -52,7 +52,6 @@ VENDORED = (
     # external/meson.build is ours and is still checked -- classify() tests for
     # meson.build by name before it consults this list.
     "external/",
-    "common-include/boost/",
     "common-include/musl/",
     "common-include/json/",
     "common-include/acpi/",

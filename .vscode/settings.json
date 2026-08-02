@@ -19,7 +19,7 @@
 
   // Format on save. clangd applies .clang-format, which includes the
   // `DisableFormat: true` sentinels sitting in each vendored tree -- so saving
-  // a file under common-include/boost or kernel/stdc will not reformat it.
+  // a file under common-include/json or kernel/stdc will not reformat it.
   "editor.formatOnSave": true,
   "[c]": { "editor.defaultFormatter": "llvm-vs-code-extensions.vscode-clangd" },
   "[cpp]": { "editor.defaultFormatter": "llvm-vs-code-extensions.vscode-clangd" },
@@ -46,7 +46,6 @@
 
   "search.exclude": {
     "build/": true,
-    "common-include/boost/": true,
     "symbols/": true
   }
 }

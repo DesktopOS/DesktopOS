@@ -584,3 +584,66 @@ libc_flags = [
   '-DLLVM_LIBC_FUNCTION_ATTR=[[gnu::visibility("default")]]',
   '-I' + llvm_libc_include,
 ]
+
+#############################################################
+#   Boost
+#
+#   Header-only, consumed straight out of the boost submodule. The private copy
+#   this replaced was Boost 1.61 (2016), unpacked as a single installed header
+#   tree under common-include/boost.
+#
+#   It had been imported verbatim, but it did not stay that way: the tree-wide
+#   camelCase rename reached into smart_ptr/intrusive_ptr.hpp and renamed the
+#   two customization points it calls, so the kernel defined
+#   intrusivePtrAddRef/intrusivePtrRelease. Upstream calls
+#   intrusive_ptr_add_ref/intrusive_ptr_release and finds them by ADL, so those
+#   two names in muon/object.h are now an interface with Boost rather than a
+#   style choice -- see the naming exceptions in .clang-tidy.
+#
+#   Boost is a superproject: there is no single include/ directory, and every
+#   library is its own git submodule under libs/ with its own include root.
+#   Only the libraries listed below are initialised. That is what
+#   tools/boostdep computes as the closure of the three the kernel actually
+#   uses -- boost::noncopyable, boost::intrusive and boost::intrusive_ptr:
+#
+#       git -C external/boost submodule update --init tools/boostdep
+#       cd external/boost && for lib in core intrusive smart_ptr; do
+#           python3 tools/boostdep/depinst/depinst.py -X src -X test -u $lib
+#       done
+#
+#   So a new #include <boost/...> does not simply resolve. Re-run the above for
+#   the library it comes from and add whatever it pulls in to the list.
+#############################################################
+
+boost = meson.current_source_dir() / 'boost'
+
+boost_libs = [
+  'assert',
+  'config',
+  'core',
+  'intrusive',
+  'move',
+  'smart_ptr',
+  'throw_exception',
+]
+
+boost_include = []
+boost_missing = []
+
+foreach lib : boost_libs
+  boost_include += '-I' + boost / 'libs' / lib / 'include'
+  # An uninitialised submodule is an empty directory, and the resulting error is
+  # otherwise a wall of "file not found" from the first kernel header that
+  # includes boost.
+  if not fs.exists(boost / 'libs' / lib / 'include' / 'boost')
+    boost_missing += 'libs/' + lib
+  endif
+endforeach
+
+if boost_missing.length() > 0
+  error(
+    'These Boost submodules are empty: ' + ' '.join(boost_missing) + '\n\n' + 'Populate them with:\n' + '    git submodule update --init external/boost\n' + '    git -C external/boost submodule update --init ' + ' '.join(
+      boost_missing,
+    ),
+  )
+endif

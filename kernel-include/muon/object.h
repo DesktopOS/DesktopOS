@@ -50,8 +50,10 @@ public:
   Export const std::string &getName() const;
   Export std::string getPath() const;
   Export virtual uint64_t getSize() const;
-  Export friend void intrusivePtrAddRef(Object *p);
-  Export friend void intrusivePtrRelease(Object *p);
+  // Named by boost::intrusive_ptr, which finds them by ADL. The spelling is an
+  // interface with boost rather than a style choice, so it stays snake_case.
+  Export friend void intrusive_ptr_add_ref(Object *p);
+  Export friend void intrusive_ptr_release(Object *p);
   Export bool isDirectory() const;
   Export static ObjectRef open(const std::string &path);
   template <typename T> static boost::intrusive_ptr<T> open(const std::string &path) {

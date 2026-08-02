@@ -178,9 +178,9 @@ ObjectRef Object::internalOpen(const std::string &path) {
   return object->makeShared();
 }
 
-void intrusivePtrAddRef(Object *object) { object->reference(); }
+void intrusive_ptr_add_ref(Object *object) { object->reference(); }
 
-void intrusivePtrRelease(Object *object) { object->close(); }
+void intrusive_ptr_release(Object *object) { object->close(); }
 
 bool Object::isDirectory() const { return (flags_ & InternalFlags::kDirectory); }
 
