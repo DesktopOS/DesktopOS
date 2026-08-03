@@ -13,7 +13,7 @@ ElfExecutable KernelExecutable("Kernel", &__executable_start);
 ModuleList Modules;
 Spinlock ModulesLock(Irql::kHigh);
 
-Driver::Driver(const std::string &path, void *address)
+Driver::Driver(const std::string &path, const void *address)
     : Object("/System/Drivers/" + path.substr(path.find_last_of('/') + 1)), addDevice_(nullptr),
       elf_(new ElfExecutable(getName().c_str(), address, &KernelExecutable)),
       state_(State::kUninitialized), unload_(nullptr) {
@@ -159,7 +159,7 @@ void Driver::addDevice(ObjectRef device) {
   addDevice_(device);
 }
 
-DriverRef Driver::load(const std::string &path, void *address) {
+DriverRef Driver::load(const std::string &path, const void *address) {
   return (new Driver(path, address))->makeShared<Driver>();
 }
 

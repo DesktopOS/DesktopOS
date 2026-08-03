@@ -105,6 +105,7 @@ kernel_cpp_sources = files(
   'process/init.cc',
   'process/process.cc',
   'process/thread.cc',
+  'runtime/boot_archive.cc',
   'runtime/elf_executable.cc',
   'runtime/exception.cc',
   'runtime/libc.cc',

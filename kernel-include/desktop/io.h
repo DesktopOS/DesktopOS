@@ -18,9 +18,9 @@ typedef boost::intrusive_ptr<Driver> DriverRef;
 
 class Driver : public Object {
 public:
-  Driver(const std::string &name, void *address = nullptr);
+  Driver(const std::string &name, const void *address = nullptr);
   void addDevice(ObjectRef device);
-  static DriverRef load(const std::string &name, void *address = nullptr);
+  static DriverRef load(const std::string &name, const void *address = nullptr);
   void unload();
 
 private:

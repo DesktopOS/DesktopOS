@@ -112,6 +112,10 @@ driver_libs += {
 driver_targets = []
 driver_bins = []
 
+# Keyed by driver name, so the boot archive can be assembled in a chosen load
+# order rather than in whatever order this loop happens to run in.
+driver_bin_map = {}
+
 foreach name, lib : driver_libs
   target = custom_target(
     name,
@@ -150,4 +154,5 @@ foreach name, lib : driver_libs
   )
   driver_targets += target
   driver_bins += target[0]
+  driver_bin_map += {name: target[0]}
 endforeach

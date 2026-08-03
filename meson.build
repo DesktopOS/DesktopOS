@@ -63,6 +63,7 @@ endforeach
 
 asmoffsets_tool = find_program(meson.project_source_root() / 'tools' / 'asmoffsets.py')
 link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split.py')
+mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkbootarchive.py')
 mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
 
 #############################################################
@@ -190,6 +191,45 @@ subdir('kernel')
 subdir('drivers')
 
 #############################################################
+# Boot archive
+#
+# Everything the kernel needs before it can read a file system, packed into one
+# blob by tools/mkbootarchive.py. The PC gets it as a single Multiboot2 module;
+# a machine whose firmware has no module concept gets the same bytes as a
+# ramdisk. See the docstring in that script for the format.
+#
+# The order below is the order the kernel loads them in. DriverDatabase must
+# come first because a driver's initialisation can enumerate devices, and
+# matching a device consults the database. Acpi comes last for the same reason
+# from the other side: its enumeration opens the drivers it matches, so they
+# have to be loaded already.
+#############################################################
+
+driver_db = src_root / 'binaries' / 'Configuration' / 'DriverDatabase.json'
+
+boot_archive_command = [
+  mkbootarchive_tool,
+  '--output',
+  '@OUTPUT@',
+  '--entry',
+  'DriverDatabase',
+  driver_db,
+]
+
+foreach name : ['Console', 'Pci', 'Vga', 'Acpi']
+  boot_archive_command += ['--entry', name, driver_bin_map[name]]
+endforeach
+
+boot_archive = custom_target(
+  'Boot.img',
+  output: 'Boot.img',
+  input: driver_bins,
+  command: boot_archive_command,
+  depend_files: [driver_db],
+  build_by_default: true,
+)
+
+#############################################################
 # Bootable ISO + QEMU
 #
 # NOTE: `qemu -kernel` cannot boot this kernel. kernel/machine/pc/main.cc emits only
@@ -198,12 +238,11 @@ subdir('drivers')
 #############################################################
 
 grub_cfg = src_root / 'binaries' / 'boot' / 'grub' / 'grub.cfg'
-driver_db = src_root / 'binaries' / 'Configuration' / 'DriverDatabase.json'
 
 iso = custom_target(
   'Desktop.iso',
   output: 'Desktop.iso',
-  input: [kernel_image] + driver_bins,
+  input: [kernel_image, boot_archive],
   command: [
     mkiso_tool,
     '--output',
@@ -212,14 +251,12 @@ iso = custom_target(
     meson.current_build_dir() / 'staging',
     '--grub-cfg',
     grub_cfg,
-    '--driver-database',
-    driver_db,
     '--kernel',
     kernel_image,
-    '--drivers',
-    driver_bins,
+    '--boot-archive',
+    boot_archive,
   ],
-  depend_files: [grub_cfg, driver_db],
+  depend_files: [grub_cfg],
   build_by_default: false,
   console: true,
 )

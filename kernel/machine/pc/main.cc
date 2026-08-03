@@ -55,7 +55,7 @@ static_assert(countof(kMultibootHeader.information.tagTypes) % 2 == 0,
 
 static void parseMultibootMmap(const multiboot_tag_mmap *mmap);
 
-static void markDriverPages() {
+static void markModulePages() {
   //
   // The first tag-sized structure is a header.
   //
@@ -66,10 +66,53 @@ static void markDriverPages() {
     }
 
     auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
-    DbgPrintf("Marking driver '%s' at %p, size %x", module->cmdline, module->modStart,
+    DbgPrintf("Marking module '%s' at %p, size %x", module->cmdline, module->modStart,
               module->modEnd - module->modStart);
     markPageRangeInUse(module->modStart, module->modEnd - module->modStart);
   }
+}
+
+//
+// GRUB supplies the boot archive as the sole Multiboot2 module, named by its command line.
+//
+static const multiboot_tag_module *findBootArchiveModule() {
+  //
+  // The first tag-sized structure is a header.
+  //
+  for (auto tag = Multiboot + 1; tag->type != MULTIBOOT_TAG_TYPE_END;
+       tag = addPtr(tag, alignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
+    if (tag->type != MULTIBOOT_TAG_TYPE_MODULE) {
+      continue;
+    }
+
+    auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
+    if (!strcmp(module->cmdline, "BootArchive")) {
+      return module;
+    }
+  }
+
+  panic("The boot loader did not supply a boot archive");
+}
+
+static void loadBootArchive() {
+  auto module = findBootArchiveModule();
+  size_t size = module->modEnd - module->modStart;
+  void *address = mapIoSpace(module->modStart, size, MemoryPermissions::kRead);
+
+  BootArchive archive(address, size);
+  for (auto file : archive) {
+    if (!strcmp(file.name, "DriverDatabase")) {
+      initializeDriverDatabase(reinterpret_cast<const char *>(file.data));
+    } else {
+      Driver::load(file.name, file.data);
+    }
+  }
+
+  //
+  // Unmap the archive mapping created by the boot loader and free the backing pages.
+  //
+  unmapIoSpace(address, size);
+  markPageRangeFree(module->modStart, alignUp(size, kPageSize));
 }
 
 static void markKernelPages() {
@@ -176,31 +219,7 @@ int initializationThread(void *context) {
   Multiboot = reinterpret_cast<multiboot_tag *>(
       mapIoSpace(virtualAddressToPhysical(Multiboot), MultibootSize, MemoryPermissions::kRead));
 
-  //
-  // The first tag-sized structure is a header.
-  //
-  for (auto tag = Multiboot + 1; tag->type != MULTIBOOT_TAG_TYPE_END;
-       tag = addPtr(tag, alignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
-    if (tag->type != MULTIBOOT_TAG_TYPE_MODULE) {
-      continue;
-    }
-
-    auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
-    void *address =
-        mapIoSpace(module->modStart, module->modEnd - module->modStart, MemoryPermissions::kRead);
-
-    if (!strcmp(module->cmdline, "DriverDatabase")) {
-      initializeDriverDatabase(reinterpret_cast<char *>(address));
-    } else {
-      Driver::load(module->cmdline, address);
-    }
-
-    //
-    // Unmap the image mapping created by the boot loader and free the backing pages.
-    //
-    unmapIoSpace(address, module->modEnd - module->modStart);
-    markPageRangeFree(module->modStart, alignUp(module->modEnd - module->modStart, kPageSize));
-  }
+  loadBootArchive();
 
   //
   // Unmap the multiboot structure. The boot loader may have placed this structure within an
@@ -263,7 +282,7 @@ void startup(multiboot_uint32_t magic, const multiboot_tag *multiboot) {
 
   parseMultibootInfo();
   markKernelPages();
-  markDriverPages();
+  markModulePages();
   initializeMemory();
   initializeIo();
   initializeKernel();

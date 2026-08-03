@@ -10,9 +10,11 @@ reused verbatim so the ISO boots the identical kernel+modules configuration as
 the existing hd.img:
 
     <staging>/boot/grub/grub.cfg
-    <staging>/Configuration/DriverDatabase.json
     <staging>/Desktop/System/Kernel
-    <staging>/Desktop/Drivers/{Acpi,Console,Pci,Vga}
+    <staging>/Desktop/System/Boot.img
+
+Boot.img is the boot archive (tools/mkbootarchive.py); the drivers and the
+driver database are inside it rather than staged as separate GRUB modules.
 
 On macOS, Homebrew ships GRUB as i686-elf-grub, whose i386-pc platform modules
 live under <prefix>/lib/i686-elf/grub/i386-pc rather than the <prefix>/lib/grub
@@ -72,11 +74,9 @@ def stage(options: argparse.Namespace) -> None:
 
     layout = {
         os.path.join("boot", "grub", "grub.cfg"): options.grub_cfg,
-        os.path.join("Configuration", "DriverDatabase.json"): options.driver_database,
         os.path.join("Desktop", "System", "Kernel"): options.kernel,
+        os.path.join("Desktop", "System", "Boot.img"): options.boot_archive,
     }
-    for driver in options.drivers:
-        layout[os.path.join("Desktop", "Drivers", os.path.basename(driver))] = driver
 
     for relative, source in layout.items():
         if not os.path.isfile(source):
@@ -92,9 +92,8 @@ def main() -> int:
     parser.add_argument("--output", required=True, help="ISO to produce")
     parser.add_argument("--staging", required=True, help="staging directory")
     parser.add_argument("--grub-cfg", required=True)
-    parser.add_argument("--driver-database", required=True)
     parser.add_argument("--kernel", required=True)
-    parser.add_argument("--drivers", nargs="*", default=[])
+    parser.add_argument("--boot-archive", required=True)
     options = parser.parse_args()
 
     stage(options)
