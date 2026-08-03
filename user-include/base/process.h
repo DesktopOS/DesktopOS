@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *
  *   Process control
- *   Desktop Core Library
+ *   Desktop Base Library
  **********************************************************/
 #pragma once
 
@@ -14,10 +14,10 @@
 // same signature to agree on, and this is it.
 extern "C" int main();
 
-namespace desktop {
+namespace desktop::base {
 
 // Destroys the calling process with the given exit code and does not return. A program that returns
 // from main is exited with its return value, so calling this is only needed to leave from somewhere
 // else.
 [[noreturn]] void exit(long code);
-} // namespace desktop
+} // namespace desktop::base

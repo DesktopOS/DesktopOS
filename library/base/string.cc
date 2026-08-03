@@ -3,11 +3,11 @@
  *   Copyright (C) Andrew Harper
  *
  *   String routines
- *   Desktop Core Library
+ *   Desktop Base Library
  **********************************************************/
-#include <desktop/string.h>
+#include <base/string.h>
 
-namespace desktop {
+namespace desktop::base {
 
 unsigned long stringLength(const char *text) {
   unsigned long length = 0;
@@ -17,4 +17,4 @@ unsigned long stringLength(const char *text) {
 
   return length;
 }
-} // namespace desktop
+} // namespace desktop::base

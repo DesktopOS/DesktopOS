@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *
  *   Process entry point
- *   Desktop Core Library
+ *   Desktop Base Library
  **********************************************************/
 .intel_syntax noprefix
 

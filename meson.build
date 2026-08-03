@@ -132,7 +132,7 @@ kernel_flags = [
   '-DKERNEL',
 ]
 
-# Applied to everything that runs in ring three: the core library in library/
+# Applied to everything that runs in ring three: the base library in library/
 # and the programs in programs/. Deliberately built on standard_flags rather
 # than c_flags, because user mode gets none of what the latter implies -- no
 # libc++, no llvm-libc, no -fexceptions.
@@ -204,10 +204,10 @@ kernel_include = [
 kernel_include += boost_include
 
 # The whole of what user mode sees. common-include supplies the system call
-# interface it shares with the kernel; user-include supplies the core library's
-# own headers. Both hold a desktop/ directory and neither shadows a header in
-# the other. There is no C library here and no kernel_include: from the kernel's
-# side of the trap a program is just an image with an entry point.
+# interface it shares with the kernel, under desktop/; user-include supplies the
+# base library's own headers, under base/. Neither shadows a header in the other.
+# There is no C library here and no kernel_include: from the kernel's side of the
+# trap a program is just an image with an entry point.
 user_include = [
   '-I' + src_root / 'common-include',
   '-I' + src_root / 'user-include',
@@ -220,7 +220,7 @@ user_include = [
 subdir('kernel')
 subdir('drivers')
 
-# Before programs, which link against the core library it builds.
+# Before programs, which link against the base library it builds.
 subdir('library')
 subdir('programs')
 

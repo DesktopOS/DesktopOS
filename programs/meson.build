@@ -6,8 +6,8 @@
 #   the current system call interface by well over a decade and is not built.
 #   Only the entries listed below are.
 #
-#   A program is a statically linked ET_EXEC image whose only import is the core
-#   library in library/desktop. It gets none of kernel_include: it does not see
+#   A program is a statically linked ET_EXEC image whose only import is the base
+#   library in library/base. It gets none of kernel_include: it does not see
 #   kernel headers, libc++, or llvm-libc, because from the kernel's side of the
 #   trap it is just an image with an entry point.
 #############################################################
@@ -32,7 +32,7 @@ foreach name, source : programs
     pic: false,
   )
 
-  # ld defaults its entry point to the symbol _start, which the core library
+  # ld defaults its entry point to the symbol _start, which the base library
   # defines. --undefined is what makes it pull that member out of the archive:
   # nothing in the program itself refers to _start, and leaving the extraction
   # to the entry symbol alone is how an image comes to enter at zero.
@@ -43,7 +43,7 @@ foreach name, source : programs
   target = custom_target(
     name,
     output: [name, name + '.dbg'],
-    input: [lib, desktop_library],
+    input: [lib, base_library],
     build_by_default: true,
     command: [
       link_tool,

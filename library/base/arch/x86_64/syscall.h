@@ -3,14 +3,14 @@
  *   Copyright (C) Andrew Harper
  *
  *   System call stubs
- *   Desktop Core Library
+ *   Desktop Base Library
  **********************************************************/
 #pragma once
 #include <desktop/syscall.h>
 
 // The user mode side of common-include/desktop/syscall.h. These stay inside the library: a program
-// calls desktop::write rather than a stub, so the trap mechanism and the argument registers can
-// change without touching anything linked against it.
+// calls desktop::base::write rather than a stub, so the trap mechanism and the argument registers
+// can change without touching anything linked against it.
 //
 // The number goes in rax and the result comes back in it. Arguments take rdi, rsi, rdx, r10, r8 and
 // r9 -- System V order with r10 standing in for rcx. Memory is clobbered because the kernel reads
@@ -19,7 +19,7 @@
 // The overloads past two arguments have no caller yet. They are here because the register order is
 // the property of the interface rather than of any one call, and an unused inline function costs
 // nothing.
-namespace desktop {
+namespace desktop::base {
 
 inline long systemCall(long number) {
   long result;
@@ -88,4 +88,4 @@ inline long systemCall(long number, long first, long second, long third, long fo
                        : "memory", "cc");
   return result;
 }
-} // namespace desktop
+} // namespace desktop::base

@@ -3,12 +3,12 @@
  *   Copyright (C) Andrew Harper
  *
  *   Process control
- *   Desktop Core Library
+ *   Desktop Base Library
  **********************************************************/
-#include <desktop/process.h>
+#include <base/process.h>
 #include <syscall.h>
 
-namespace desktop {
+namespace desktop::base {
 
 void exit(long code) {
   systemCall(kSystemCallExit, code);
@@ -18,4 +18,4 @@ void exit(long code) {
   for (;;) {
   }
 }
-} // namespace desktop
+} // namespace desktop::base

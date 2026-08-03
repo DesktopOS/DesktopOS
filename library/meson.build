@@ -6,4 +6,4 @@
 #   and is not built. Only the entries listed below are.
 #############################################################
 
-subdir('desktop')
+subdir('base')
