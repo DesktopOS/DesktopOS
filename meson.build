@@ -29,9 +29,6 @@ if not meson.is_cross_build()
   )
 endif
 
-# arch/x86_64/boot.asm is the only NASM source in the tree.
-add_languages('nasm', native: false)
-
 #############################################################
 # Toolchain discovery
 #

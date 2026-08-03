@@ -19,14 +19,11 @@ kernel_cpp_sources += files(
   'time.cc',
 )
 
+# boot.S is the 32-bit entry point GRUB hands control to; the rest is 64-bit.
 kernel_asm_sources += files(
+  'boot.S',
   'debug.S',
   'kernel.S',
   'port.S',
   'startup.S',
 )
-
-# NASM, not the clang integrated assembler: this is the only file in the tree
-# in Intel syntax with NASM directives, and it is the 32-bit entry point GRUB
-# hands control to.
-kernel_nasm_sources += files('boot.asm')

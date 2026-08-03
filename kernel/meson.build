@@ -123,7 +123,6 @@ kernel_c_sources = files(
 ) + libunwind_c_sources
 
 kernel_asm_sources = []
-kernel_nasm_sources = []
 
 #############################################################
 # Machine and architecture selection
@@ -290,13 +289,6 @@ kernel_asm = static_library(
   sources: [asmoffsets],
 )
 
-# Makefile: nasm -f elf64 -Fdwarf  (Meson supplies -f elf64 from cpu_family)
-kernel_nasm = static_library(
-  'kernel_nasm',
-  kernel_nasm_sources,
-  nasm_args: ['-Fdwarf'],
-)
-
 #############################################################
 # crt objects
 #
@@ -368,7 +360,7 @@ link_script = kernel_src / 'link.ld'
 kernel_bin = custom_target(
   'Kernel',
   output: ['Kernel', 'Kernel.dbg'],
-  input: [kernel_main, kernel_runtime, kernel_libc, kernel_asm, kernel_nasm],
+  input: [kernel_main, kernel_runtime, kernel_libc, kernel_asm],
   depends: [libkernel_stub] + crt_objects,
   depend_files: [link_script],
   build_by_default: true,
