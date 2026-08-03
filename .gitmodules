@@ -7,3 +7,6 @@
 [submodule "external/acpica"]
 	path = external/acpica
 	url = https://github.com/acpica/acpica.git
+[submodule "external/mlibc"]
+	path = external/mlibc
+	url = https://github.com/managarm/mlibc.git
