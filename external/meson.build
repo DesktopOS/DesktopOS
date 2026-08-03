@@ -647,3 +647,228 @@ if boost_missing.length() > 0
     ),
   )
 endif
+
+#############################################################
+#   ACPICA
+#
+#   Consumed straight out of the acpica submodule: the sources below build into
+#   the Acpi driver, and source/include is on the include path of both that
+#   driver and the kernel (kernel/include/private/kernel.h includes acpi.h).
+#   The private copy this replaced was ACPICA 20160527, split across
+#   common-include/acpi and drivers/Acpi/components.
+#
+#   That copy was verbatim upstream apart from one edit, which the generated
+#   acenv.h below carries forward: acenv.h ends its chain of host configuration
+#   headers with "#error Unknown target environment", and ACPICA has no hook for
+#   a platform it does not ship a header for. See tools/patch-acenv.py.
+#############################################################
+
+acpica = meson.current_source_dir() / 'acpica'
+
+if not fs.exists(acpica / 'source' / 'include' / 'acpi.h')
+  error(
+    'The acpica submodule is empty. Populate it with:\n' + '    git submodule update --init external/acpica',
+  )
+endif
+
+acenv_tool = find_program(src_root / 'tools' / 'patch-acenv.py')
+
+acpica_acenv = custom_target(
+  'acenv.h',
+  input: files('acpica/source/include/platform/acenv.h'),
+  output: 'acenv.h',
+  command: [acenv_tool, '@INPUT@', '@OUTPUT@'],
+)
+
+# The patched acenv.h is force-included rather than put on the include path
+# ahead of the submodule's: a quoted #include is resolved from the including
+# file's own directory first, so acpi.h always finds the acenv.h sitting beside
+# it and no -I can shadow that. Arriving first, with the same __ACENV_H__
+# guard, is the only way to substitute for it.
+acpica_include = [
+  '-I' + acpica / 'source' / 'include',
+  # The generated acenv.h no longer sits beside the headers it includes by bare
+  # name, so the directory it came from has to be on the path: acgcc.h for the
+  # compiler branch of its chain, and everything the other branches name.
+  '-I' + acpica / 'source' / 'include' / 'platform',
+  # Where the generated acenv.h finds acmuon.h.
+  '-I' + src_root / 'common-include' / 'acpi',
+  '-include',
+  meson.current_build_dir() / 'acenv.h',
+]
+
+# Everything under source/components except debugger/ and disassembler/ -- an
+# interactive AML console the driver does not expose, and a disassembler only
+# iASL needs -- plus the two files that exist to serve them:
+#
+#   rsdump.c        resource descriptor dumps, called from the debugger only.
+#   utresdecode.c   the strings those dumps print, compiled out entirely unless
+#                   ACPI_DEBUG_OUTPUT, ACPI_DISASSEMBLER or ACPI_DEBUGGER is
+#                   set. acmuon.h sets none of the three.
+#
+# To regenerate after a submodule bump:
+#   cd external/acpica/source/components && find . -name '*.c' | sort
+acpica_sources = files(
+  'acpica/source/components/dispatcher/dsargs.c',
+  'acpica/source/components/dispatcher/dscontrol.c',
+  'acpica/source/components/dispatcher/dsdebug.c',
+  'acpica/source/components/dispatcher/dsfield.c',
+  'acpica/source/components/dispatcher/dsinit.c',
+  'acpica/source/components/dispatcher/dsmethod.c',
+  'acpica/source/components/dispatcher/dsmthdat.c',
+  'acpica/source/components/dispatcher/dsobject.c',
+  'acpica/source/components/dispatcher/dsopcode.c',
+  'acpica/source/components/dispatcher/dspkginit.c',
+  'acpica/source/components/dispatcher/dsutils.c',
+  'acpica/source/components/dispatcher/dswexec.c',
+  'acpica/source/components/dispatcher/dswload.c',
+  'acpica/source/components/dispatcher/dswload2.c',
+  'acpica/source/components/dispatcher/dswscope.c',
+  'acpica/source/components/dispatcher/dswstate.c',
+  'acpica/source/components/events/evevent.c',
+  'acpica/source/components/events/evglock.c',
+  'acpica/source/components/events/evgpe.c',
+  'acpica/source/components/events/evgpeblk.c',
+  'acpica/source/components/events/evgpeinit.c',
+  'acpica/source/components/events/evgpeutil.c',
+  'acpica/source/components/events/evhandler.c',
+  'acpica/source/components/events/evmisc.c',
+  'acpica/source/components/events/evregion.c',
+  'acpica/source/components/events/evrgnini.c',
+  'acpica/source/components/events/evsci.c',
+  'acpica/source/components/events/evxface.c',
+  'acpica/source/components/events/evxfevnt.c',
+  'acpica/source/components/events/evxfgpe.c',
+  'acpica/source/components/events/evxfregn.c',
+  'acpica/source/components/executer/exconcat.c',
+  'acpica/source/components/executer/exconfig.c',
+  'acpica/source/components/executer/exconvrt.c',
+  'acpica/source/components/executer/excreate.c',
+  'acpica/source/components/executer/exdebug.c',
+  'acpica/source/components/executer/exdump.c',
+  'acpica/source/components/executer/exfield.c',
+  'acpica/source/components/executer/exfldio.c',
+  'acpica/source/components/executer/exmisc.c',
+  'acpica/source/components/executer/exmutex.c',
+  'acpica/source/components/executer/exnames.c',
+  'acpica/source/components/executer/exoparg1.c',
+  'acpica/source/components/executer/exoparg2.c',
+  'acpica/source/components/executer/exoparg3.c',
+  'acpica/source/components/executer/exoparg6.c',
+  'acpica/source/components/executer/exprep.c',
+  'acpica/source/components/executer/exregion.c',
+  'acpica/source/components/executer/exresnte.c',
+  'acpica/source/components/executer/exresolv.c',
+  'acpica/source/components/executer/exresop.c',
+  'acpica/source/components/executer/exserial.c',
+  'acpica/source/components/executer/exstore.c',
+  'acpica/source/components/executer/exstoren.c',
+  'acpica/source/components/executer/exstorob.c',
+  'acpica/source/components/executer/exsystem.c',
+  'acpica/source/components/executer/extrace.c',
+  'acpica/source/components/executer/exutils.c',
+  'acpica/source/components/hardware/hwacpi.c',
+  'acpica/source/components/hardware/hwesleep.c',
+  'acpica/source/components/hardware/hwgpe.c',
+  'acpica/source/components/hardware/hwpci.c',
+  'acpica/source/components/hardware/hwregs.c',
+  'acpica/source/components/hardware/hwsleep.c',
+  'acpica/source/components/hardware/hwtimer.c',
+  'acpica/source/components/hardware/hwvalid.c',
+  'acpica/source/components/hardware/hwxface.c',
+  'acpica/source/components/hardware/hwxfsleep.c',
+  'acpica/source/components/namespace/nsaccess.c',
+  'acpica/source/components/namespace/nsalloc.c',
+  'acpica/source/components/namespace/nsarguments.c',
+  'acpica/source/components/namespace/nsconvert.c',
+  'acpica/source/components/namespace/nsdump.c',
+  'acpica/source/components/namespace/nsdumpdv.c',
+  'acpica/source/components/namespace/nseval.c',
+  'acpica/source/components/namespace/nsinit.c',
+  'acpica/source/components/namespace/nsload.c',
+  'acpica/source/components/namespace/nsnames.c',
+  'acpica/source/components/namespace/nsobject.c',
+  'acpica/source/components/namespace/nsparse.c',
+  'acpica/source/components/namespace/nspredef.c',
+  'acpica/source/components/namespace/nsprepkg.c',
+  'acpica/source/components/namespace/nsrepair.c',
+  'acpica/source/components/namespace/nsrepair2.c',
+  'acpica/source/components/namespace/nssearch.c',
+  'acpica/source/components/namespace/nsutils.c',
+  'acpica/source/components/namespace/nswalk.c',
+  'acpica/source/components/namespace/nsxfeval.c',
+  'acpica/source/components/namespace/nsxfname.c',
+  'acpica/source/components/namespace/nsxfobj.c',
+  'acpica/source/components/parser/psargs.c',
+  'acpica/source/components/parser/psloop.c',
+  'acpica/source/components/parser/psobject.c',
+  'acpica/source/components/parser/psopcode.c',
+  'acpica/source/components/parser/psopinfo.c',
+  'acpica/source/components/parser/psparse.c',
+  'acpica/source/components/parser/psscope.c',
+  'acpica/source/components/parser/pstree.c',
+  'acpica/source/components/parser/psutils.c',
+  'acpica/source/components/parser/pswalk.c',
+  'acpica/source/components/parser/psxface.c',
+  'acpica/source/components/resources/rsaddr.c',
+  'acpica/source/components/resources/rscalc.c',
+  'acpica/source/components/resources/rscreate.c',
+  'acpica/source/components/resources/rsdumpinfo.c',
+  'acpica/source/components/resources/rsinfo.c',
+  'acpica/source/components/resources/rsio.c',
+  'acpica/source/components/resources/rsirq.c',
+  'acpica/source/components/resources/rslist.c',
+  'acpica/source/components/resources/rsmemory.c',
+  'acpica/source/components/resources/rsmisc.c',
+  'acpica/source/components/resources/rsserial.c',
+  'acpica/source/components/resources/rsutils.c',
+  'acpica/source/components/resources/rsxface.c',
+  'acpica/source/components/tables/tbdata.c',
+  'acpica/source/components/tables/tbfadt.c',
+  'acpica/source/components/tables/tbfind.c',
+  'acpica/source/components/tables/tbinstal.c',
+  'acpica/source/components/tables/tbprint.c',
+  'acpica/source/components/tables/tbutils.c',
+  'acpica/source/components/tables/tbxface.c',
+  'acpica/source/components/tables/tbxfload.c',
+  'acpica/source/components/tables/tbxfroot.c',
+  'acpica/source/components/utilities/utaddress.c',
+  'acpica/source/components/utilities/utalloc.c',
+  'acpica/source/components/utilities/utascii.c',
+  'acpica/source/components/utilities/utbuffer.c',
+  'acpica/source/components/utilities/utcache.c',
+  'acpica/source/components/utilities/utcksum.c',
+  'acpica/source/components/utilities/utclib.c',
+  'acpica/source/components/utilities/utcopy.c',
+  'acpica/source/components/utilities/utdebug.c',
+  'acpica/source/components/utilities/utdecode.c',
+  'acpica/source/components/utilities/utdelete.c',
+  'acpica/source/components/utilities/uterror.c',
+  'acpica/source/components/utilities/uteval.c',
+  'acpica/source/components/utilities/utexcep.c',
+  'acpica/source/components/utilities/utglobal.c',
+  'acpica/source/components/utilities/uthex.c',
+  'acpica/source/components/utilities/utids.c',
+  'acpica/source/components/utilities/utinit.c',
+  'acpica/source/components/utilities/utlock.c',
+  'acpica/source/components/utilities/utmath.c',
+  'acpica/source/components/utilities/utmisc.c',
+  'acpica/source/components/utilities/utmutex.c',
+  'acpica/source/components/utilities/utnonansi.c',
+  'acpica/source/components/utilities/utobject.c',
+  'acpica/source/components/utilities/utosi.c',
+  'acpica/source/components/utilities/utownerid.c',
+  'acpica/source/components/utilities/utpredef.c',
+  'acpica/source/components/utilities/utprint.c',
+  'acpica/source/components/utilities/utresrc.c',
+  'acpica/source/components/utilities/utstate.c',
+  'acpica/source/components/utilities/utstring.c',
+  'acpica/source/components/utilities/utstrsuppt.c',
+  'acpica/source/components/utilities/utstrtoul64.c',
+  'acpica/source/components/utilities/uttrack.c',
+  'acpica/source/components/utilities/utuuid.c',
+  'acpica/source/components/utilities/utxface.c',
+  'acpica/source/components/utilities/utxferror.c',
+  'acpica/source/components/utilities/utxfinit.c',
+  'acpica/source/components/utilities/utxfmutex.c',
+)

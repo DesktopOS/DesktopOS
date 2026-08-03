@@ -30,11 +30,9 @@ extend-exclude = [
     "common-include/boost",
     "common-include/musl",
     "common-include/json",
-    "common-include/acpi",
     "kernel/unwind",
     "kernel/stdc",
     "library/stdc",
-    "drivers/Acpi/components",
 ]
 
 [lint]

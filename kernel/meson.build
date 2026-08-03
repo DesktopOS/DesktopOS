@@ -185,9 +185,11 @@ kernel_main = static_library(
   # friends for every translation unit here, and without this Ninja is free to
   # start compiling before hdrgen has run. Same hazard the asmoffsets.h comment
   # above describes, and the same fix.
-  sources: libc_generated_headers,
-  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + malloc_export,
-  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include,
+  # acpica_acenv is the same kind of edge: kernel/include/private/kernel.h
+  # includes acpi.h, and the -include in acpica_include has to exist first.
+  sources: [libc_generated_headers, acpica_acenv],
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + malloc_export,
+  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include,
 )
 
 #############################################################

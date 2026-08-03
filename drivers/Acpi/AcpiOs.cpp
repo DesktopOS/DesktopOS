@@ -47,6 +47,12 @@ AcpiOsDeleteSemaphore(ACPI_SEMAPHORE Handle) {
   return AE_OK;
 }
 
+// Last chance to act before the PM1 control registers are written, once the
+// values are known. Nothing here needs it; returning AE_CTRL_TERMINATE would
+// abort the sleep instead.
+ACPI_STATUS
+AcpiOsEnterSleep(UINT8 SleepState, UINT32 RegaValue, UINT32 RegbValue) { return AE_OK; }
+
 ACPI_STATUS
 AcpiOsExecute(ACPI_EXECUTE_TYPE Type, ACPI_OSD_EXEC_CALLBACK Function, void *Context) {
   if (!Function) {

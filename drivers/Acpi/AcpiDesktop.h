@@ -18,6 +18,9 @@
 extern "C" {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
+// ACPI_MADT_OEM_DATA is an empty struct: trailing OEM bytes with no fixed
+// length. Sizing it 0 in C and 1 here is exactly what upstream intends.
+#pragma clang diagnostic ignored "-Wextern-c-compat"
 #include "acpi.h"
 #pragma clang diagnostic pop
 }

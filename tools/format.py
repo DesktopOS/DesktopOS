@@ -54,11 +54,9 @@ VENDORED = (
     "external/",
     "common-include/musl/",
     "common-include/json/",
-    "common-include/acpi/",
     "kernel/unwind/",
     "kernel/stdc/",
     "library/stdc/",
-    "drivers/Acpi/components/",
 )
 
 # Individual vendored files that sit inside otherwise first-party directories.
