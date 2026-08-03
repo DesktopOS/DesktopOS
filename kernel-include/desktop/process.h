@@ -6,9 +6,9 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <desktop/kernel.h>
 #include <desktop/object.h>
 #include <memory>
-#include <set>
 #include <string>
 #include <vector>
 
