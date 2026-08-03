@@ -72,12 +72,10 @@ template <typename T, std::size_t N> constexpr std::size_t countof(T const (&)[N
 
 template <class T> bool isPowerOf2(T value) { return value && !(value & (value - 1)); }
 
-//
 // The mask is widened to T before it is applied. Built from `alignment` alone it would be an
 // unsigned int, and masking a 64-bit value with it silently discards everything above bit 31 --
 // alignUp(0x7ffffffff000, 0x1000) came back as 0xfffff000. Every caller happened to pass a value
 // below 4 GB until user stacks turned up at the top of the lower half.
-//
 template <class T> T alignDown(T value, unsigned alignment) {
   assert(isPowerOf2(alignment));
   return value & ~static_cast<T>(alignment - 1);

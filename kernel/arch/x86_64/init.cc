@@ -36,53 +36,39 @@ static void calibrateTimer() {
   assert(!ApicCyclesInOneMillisecond);
   assert(!TscCyclesInOneMicrosecond);
 
-  //
   // Disable speaker and enable timer 2.
-  //
   constexpr uint16_t kControlPortB = 0x61;
   writePort8(kControlPortB, (readPort8(kControlPortB) & ~2) | 1);
 
-  //
   // Disable timer 0.
-  //
   constexpr uint16_t kCounter0 = 0x40;
   constexpr uint16_t kPicControl = 0x43;
   writePort8(kPicControl, 0x30);
   writePort8(kCounter0, 0);
   writePort8(kCounter0, 0);
 
-  //
   // Set PIT to use counter 2 in binary counter mode with 2x read/write, in one-shot mode.
-  //
   writePort8(kPicControl, 0xb0);
 
-  //
   // 32 ms is represented by 1193181.7 Hz/(1000 ms / 32 ms) = 38182. Setting this value starts the
   // timer.
-  //
   constexpr uint16_t kCounter2 = 0x42;
   writePort8(kCounter2, 0x26);
   writePort8(kCounter2, 0x95);
 
   auto start = __rdtsc();
 
-  //
   // Start the APIC timer.
-  //
   writeApicRegister(ApicRegister::kInitialCount, 0xffffffff);
 
-  //
   // Loop until PIT triggers.
-  //
   while ((readPort8(kControlPortB) & 0x20) == 0)
     ;
 
   TscCyclesInOneMicrosecond = __rdtsc() - start;
   TscCyclesInOneMicrosecond /= 32000;
 
-  //
   // Capture the current count and turn off the timer.
-  //
   ApicCyclesInOneMillisecond = (0xffffffff - readApicRegister(ApicRegister::kCurrentCount)) / 32;
   writeApicRegister(ApicRegister::kInitialCount, 0);
   DbgPrintf("1 ms: %u APIC cycles (divided by 16)", ApicCyclesInOneMillisecond);
@@ -96,7 +82,6 @@ static void cpuid(unsigned code, CpuidRegisters *cpuid) {
 }
 
 static void initializeProcessor() {
-  //
   // Initialize the PAT as follows:
   //
   // PAT0 = write-back
@@ -107,7 +92,6 @@ static void initializeProcessor() {
   // PAT5 = write-through
   // PAT6 = uncacheable
   // PAT7 = strong-uncacheable
-  //
   writeMsr(0xc0000277, 0x0007040100070406);
 
   if (StartApData->pcb->number != 0) {
@@ -117,28 +101,20 @@ static void initializeProcessor() {
   DbgPrintf("Processor %u (apic id %hhu) initialized", StartApData->pcb->number,
             StartApData->pcb->apicId);
 
-  //
   // Set up the GS segment to point to the PCB.
-  //
   constexpr uint32_t kIA32GsBase = 0xc0000101;
   constexpr uint32_t kIA32KernelGsBase = 0xc0000102;
   writeMsr(kIA32GsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
   writeMsr(kIA32KernelGsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
 
-  //
   // Enable the APIC.
-  //
   writeApicRegister(ApicRegister::kSpuriousInterruptVector,
                     readApicRegister(ApicRegister::kSpuriousInterruptVector) | 0x100);
 
-  //
   // Unmask the timer, set to one-shot mode, and specify vector d0.
-  //
   writeApicRegister(ApicRegister::kLvtTimer, 0xd0);
 
-  //
   // Set the timer divide register to divide by 16.
-  //
   writeApicRegister(ApicRegister::kDivideConfiguration, 3);
 
   if (currentPcb()->number == 0) {
@@ -146,14 +122,10 @@ static void initializeProcessor() {
     initializeRealtimeClock();
   }
 
-  //
   // Enable interrupts.
-  //
   asm volatile("sti");
 
-  //
   // Create the idle thread (if this is an AP) and invoke the scheduler.
-  //
   if (currentPcb()->number != 0) {
     currentPcb()->idleThread =
         Thread::create(idleThread, const_cast<bool *>(&StartApData->initFinished));
@@ -172,9 +144,7 @@ static void initializeRealtimeClock() {
   now.tm_isdst = -1;
 
   for (;;) {
-    //
     // Loop until there is no update in progress.
-    //
     do {
       writePort8(kCmosControl, 0x8a);
     } while (readPort8(kCmosData) & 0x80);
@@ -197,10 +167,8 @@ static void initializeRealtimeClock() {
     writePort8(kCmosControl, 0x89);
     now.tm_year = readPort8(kCmosData);
 
-    //
     // Data can change between register reads and become inconsistent, so ensure that the same
     // information has been read twice before proceeding.
-    //
     if ((prev.tm_sec == now.tm_sec) && (prev.tm_min == now.tm_min) &&
         (prev.tm_hour == now.tm_hour) && (prev.tm_mday == now.tm_mday) &&
         (prev.tm_mon == now.tm_mon) && (prev.tm_year == now.tm_year)) {
@@ -218,9 +186,7 @@ static void initializeRealtimeClock() {
   writePort8(kCmosControl, 0xb);
   auto statusB = readPort8(kCmosData);
   if (!(statusB & 4)) {
-    //
     // Convert from BCD.
-    //
     now.tm_sec = (now.tm_sec & 0xf) + ((now.tm_sec / 16) * 10);
     now.tm_min = (now.tm_min & 0xf) + ((now.tm_min / 16) * 10);
     now.tm_hour = ((now.tm_hour & 0xf) + (((now.tm_hour & 0x70) / 16) * 10)) | (now.tm_hour & 0x80);
@@ -230,9 +196,7 @@ static void initializeRealtimeClock() {
   }
 
   if (!(statusB & 2) && (now.tm_hour & 0x80)) {
-    //
     // Convert from 12 hour clock.
-    //
     now.tm_hour = ((now.tm_hour & 0x7f) + 12) % 24;
   }
 
@@ -247,25 +211,19 @@ static void startProcessor(uint8_t apicId) {
 
   StartApData->initFinished = false;
 
-  //
   // Allocate a PCB for the processor.
-  //
   StartApData->pcb = new ProcessorControlBlock(NumProcessors++);
   Processors->push_back(StartApData->pcb);
   StartApData->pcb->apicId = apicId;
   StartApData->pcb->currentProcess = currentPcb()->currentProcess;
   StartApData->pcb->pageDirectory = StartApData->pageDirectory;
 
-  //
   // Allocate the TSS and panic stack.
-  //
   auto tss = new Tss();
   tss->ist1 = addPtr(allocatePool(3 * kPageSize, MemoryPermissions::kReadWrite), 0x2ff0);
   StartApData->pcb->tss = tss;
 
-  //
   // Create a GDT based on the BSP GDT, and set up the TSS descriptor.
-  //
   StartApData->gdtr.base = offsetof(ApStartupData, tempGdt) + 0x9000;
   StartApData->gdt = reinterpret_cast<uint32_t *>(memalign(16, sizeof(GdtBsp)));
   auto tssAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(tss));
@@ -275,9 +233,7 @@ static void startProcessor(uint8_t apicId) {
   StartApData->tempGdt[11] = 0;
   memcpy(StartApData->gdt, StartApData->tempGdt, sizeof(StartApData->tempGdt));
 
-  //
   // TODO: Sleep 10 ms.
-  //
 
   sendIpi(reinterpret_cast<uintptr_t>(StartApCode) / kPageSize, apicId, ApicDeliveryMode::kStartUp);
 
@@ -324,11 +280,9 @@ void initializeExceptionHandling() {
   new (&Idt[kIrq0Vector + 0xd]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3d);
   new (&Idt[kIrq0Vector + 0xe]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3e);
   new (&Idt[kIrq0Vector + 0xf]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3f);
-  //
   // The only gate reachable from ring three. Descriptor privilege level 3 is what makes int 0x80
   // legal for user code; every other vector stays at 0, so a program that tries one gets a general
   // protection fault instead of entering the kernel.
-  //
   new (&Idt[kSystemCallVector]) IdtEntry(IdtEntry::Type::kTrap, systemCallEntry, 3);
   new (&Idt[0xd0]) IdtEntry(IdtEntry::Type::kInterrupt, interruptd0);
   new (&Idt[kIpiVector]) IdtEntry(IdtEntry::Type::kInterrupt, interrupte0);
@@ -348,55 +302,39 @@ void initializeKernel() {
 
   Processors = new std::vector<ProcessorControlBlock *>;
 
-  //
   // Map the APIC base address (same for each processor).
-  //
   ApicBase = reinterpret_cast<volatile uint32_t *>(mapIoSpace(
       0xfee00000, kPageSize, MemoryPermissions::kReadWrite, MemoryCache::kStrongUncacheable));
 
-  //
   // Copy the AP startup code into the low page.
-  //
   auto apCodeSize =
       reinterpret_cast<uintptr_t>(&StartApEnd) - reinterpret_cast<uintptr_t>(&StartAp16);
 
   assert(apCodeSize <= kPageSize);
   memcpy(StartApCode, &StartAp16, apCodeSize);
 
-  //
   // Apply proper protections to the AP startup code page.
-  //
   protectPages(StartApCode, kPageSize, MemoryPermissions::kReadExecute);
 
-  //
   // Allocate a PCB for the processor and set up initial information.
-  //
   StartApData->pcb = new ProcessorControlBlock(NumProcessors++);
   Processors->push_back(StartApData->pcb);
   StartApData->pcb->apicId = readApicRegister(ApicRegister::kLocalApicId) >> 24;
   StartApData->pcb->tss = &TssBsp;
   asm volatile("mov %%cr3, %0" : "=r"(StartApData->pcb->pageDirectory));
 
-  //
   // Copy the page directory (which must be below 4 GB) to the AP startup data.
-  //
   assert(StartApData->pcb->pageDirectory < UINT_MAX);
   StartApData->pageDirectory = static_cast<uint32_t>(StartApData->pcb->pageDirectory);
 
-  //
   // Set up a temporary GDT that can be accessed from real and protected mode.
-  //
   memcpy(StartApData->tempGdt, GdtBsp, sizeof(GdtBsp));
   StartApData->gdtr.limit = sizeof(StartApData->tempGdt) - 1;
 
-  //
   // Initialize other startup data.
-  //
   StartApData->initializeProcessor = initializeProcessor;
 
-  //
   // Perform non-BSP-specific processor initialization.
-  //
   initializeProcessor();
 }
 
@@ -406,23 +344,17 @@ void initializeProcessors() {
   try {
     madtObject = Object::open("/System/Devices/Acpi/APIC");
   } catch (NotFoundException) {
-    //
     // This system does not have an MADT.
-    //
     return;
   }
 
-  //
   // Initialize processor startup data.
-  //
 
   std::vector<uint8_t> madt(madtObject->getSize());
   madtObject->read(&madt[0], madt.size());
 
-  //
   // Initialize a bitmask to represent legacy IRQs that have been hooked up to the IO APIC. IRQ 2
   // is the cascade interrupt and is not to be connected to the IO APIC.
-  //
   int legacyIrq = 1 << 2;
 
   bool bspProcessed = false;
@@ -492,9 +424,7 @@ void initializeProcessors() {
     i += subheader->Length;
   }
 
-  //
   // Program remaining legacy IRQs.
-  //
   for (int i = 0; i < 16; ++i) {
     if (legacyIrq & (1 << i)) {
       continue;
@@ -503,9 +433,7 @@ void initializeProcessors() {
     writeIoApicIrq(i);
   }
 
-  //
   // Tell the ACPI driver to proceed with initialization.
-  //
   madtObject->setAttribute("Device.InitializationComplete");
 }
 } // namespace desktop::kernel::boot

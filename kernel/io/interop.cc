@@ -11,11 +11,9 @@ namespace desktop::kernel {
 
 ObjectRef Console;
 
-//
 // noexcept on these two matches the declarations in llvm-libc's <dlfcn.h> and
 // <link.h>, which mark every entry point __NOEXCEPT. musl's headers did not,
 // which is why the specifiers are new here.
-//
 extern "C" int dladdr(const void *addr, Dl_info *info) noexcept {
   memset(info, 0, sizeof(*info));
   return 0;
@@ -30,10 +28,8 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t
   for (auto elf = Modules.begin(); elf != Modules.end(); ++elf) {
     struct dl_phdr_info info = {};
 
-    //
     // All modules except the kernel need to supply a base address in order to fix up the
     // GNU_EH_FRAME address.
-    //
     if (elf != Modules.begin()) {
       info.dlpi_addr = reinterpret_cast<ElfW(Addr)>(elf->base());
     }
@@ -88,12 +84,10 @@ __llvm_libc_stdio_cookie __llvm_libc_stderr_cookie;
 ssize_t __llvm_libc_stdio_read(void *, char *, size_t) { return 0; }
 
 ssize_t __llvm_libc_stdio_write(void *, const char *buffer, size_t size) {
-  //
   // Console is null until InitializeConsole runs, roughly halfway through
   // boot/main.cpp. The old writev would have faulted on a printf before that
   // point; dropping the output is no worse and cannot take the kernel down.
   // Early boot has DbgPrintf, which does not depend on any of this.
-  //
   if (!desktop::kernel::Console) {
     return 0;
   }

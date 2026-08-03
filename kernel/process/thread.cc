@@ -19,9 +19,7 @@ static void schedule() {
   uint_fast64_t highestQuantum = 0;
   int selected;
 
-  //
   // If the current processor does not have a thread, schedule on this processor.
-  //
   if (!currentPcb()->currentThread) {
     invokeScheduler(-1);
     return;
@@ -34,24 +32,18 @@ static void schedule() {
       continue;
     }
 
-    //
     // Find the lowest priority thread currently running on any processor and update all quanta.
-    //
     for (auto i = 0; i < processorCount(); ++i) {
       lowestPriority = std::min(pcb(i)->currentThread->getAbsolutePriority(), lowestPriority);
       updateQuantum(pcb(i));
     }
 
-    //
     // If all processors are running higher priority threads, there is nothing left to do.
-    //
     if (lowestPriority > priority) {
       return;
     }
 
-    //
     // Find the thread with the longest quantum.
-    //
     for (auto i = 0; i < processorCount(); ++i) {
       if ((pcb(i)->currentThread->getAbsolutePriority() == lowestPriority) &&
           (pcb(i)->quantum >= highestQuantum)) {
@@ -63,9 +55,7 @@ static void schedule() {
 
   lock.release();
 
-  //
   // No thread has run long enough to be preempted.
-  //
   if (highestQuantum < kMinQuantum) {
     return;
   }
@@ -80,9 +70,7 @@ Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *cont
       kernelStackPointer_(nullptr), nvContext_(new NvContext()), priority_(Priority::kNormal),
       process_(process), queuedPriority_(0), timer_(Timer::create()), userStackBase_(nullptr),
       userStackPointer_(nullptr), state_(State::kCreating), terminate_(false) {
-  //
   // The process reference is released when the thread is destructed.
-  //
   process_->reference();
 
   kernelStackBase_ =
@@ -97,9 +85,7 @@ Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *cont
   queuedPriority_ = getAbsolutePriority();
 
   if (address == idleThread) {
-    //
     // The idle thread is never explicitly started.
-    //
     state_ = State::kReady;
   } else {
     state_ = State::kSuspended;
@@ -160,10 +146,8 @@ uint_fast8_t Thread::getAbsolutePriority() {
 
 handle Thread::getId() { return id_; }
 
-//
 // The fixed top of the kernel stack, which is where a trap from user mode has to land. This is not
 // kernelStackPointer_: that tracks where the thread is currently suspended and moves as it runs.
-//
 void *Thread::kernelStackTop() const {
   return addPtr(kernelStackBase_, (kMKernelStackPages + 1) * kPageSize);
 }
@@ -175,53 +159,37 @@ ProcessRef Thread::getProcess() { return process_; }
 Thread::State Thread::getState() { return static_cast<State>(state_.load()); }
 
 void Thread::prepareKernelStack() {
-  //
   // The top of the stack after returning from the trap is 16 bytes from the top of the stack.
-  //
   uintptr_t top = reinterpret_cast<uintptr_t>(kernelStackPointer_ - 1);
 
-  //
   // Erase top of stack where execution will begin.
-  //
   *kernelStackPointer_-- = 0;
   *kernelStackPointer_-- = 0;
 
-  //
   // Align stack pointer down to 16 byte alignment.
-  //
   --kernelStackPointer_;
 
-  //
   // Allocate trap frame on stack.
-  //
   TrapFrame *frame;
   kernelStackPointer_ -= sizeof(*frame) / sizeof(uintptr_t);
 
-  //
   // Clear trap frame.
-  //
   frame = reinterpret_cast<TrapFrame *>(kernelStackPointer_);
   memset(frame, 0, sizeof(*frame));
 
-  //
   // CPUID, IF, and reserved 1 in bit 1. IOPL stays at zero, so a user thread cannot touch the I/O
   // ports or the interrupt flag.
-  //
   frame->rflags = 0x200202;
 
   if (process_->isSystem()) {
-    //
     // Thread execution begins with rsp 16 bytes from the top of the stack.
-    //
     frame->rsp = top;
     frame->cs = kKernelCodeSelector;
     frame->ss = kKernelDataSelector;
     frame->rip = reinterpret_cast<uintptr_t>(kernelThreadStart);
   } else {
-    //
     // A user thread needs no entry trampoline: the iretq that ends every trap return already pops
     // cs and ss, so giving it ring three selectors is the whole of the privilege change.
-    //
     frame->rsp = reinterpret_cast<uintptr_t>(process_->getStackTop());
     frame->cs = kUserCodeSelector;
     frame->ss = kUserDataSelector;
@@ -238,18 +206,14 @@ int Thread::processWaitBlocks(bool aborted) {
     {
       Lock::Region lock(object->lock_);
 
-      //
       // Erase the wait block from the object waiters list (if it hasn't been already).
-      //
       object->waiters_.erase(block);
 
-      //
       // If this is an aborted wait (meaning we will not be acquiring the object), increment
       // the signal. If the object signalled this wait block (and this can be examined
       // atomically since the object lock is held), call Signal so that an additional waiter
       // can be released. If not signalled, this thread had no ownership, so simply increment
       // the signal count.
-      //
       if (aborted && (object->flags_ & InternalFlags::kWaitableSync)) {
         if (block->signalled) {
           object->signal();
@@ -259,10 +223,8 @@ int Thread::processWaitBlocks(bool aborted) {
       }
     }
 
-    //
     // If this is the lowest index signalled object, it is the one for which the wait will be
     // satisfied. Set aborted to true to signify that all other object waits must be abandoned.
-    //
     if (block->signalled && (ret == -1)) {
       ret = block->number;
       aborted = true;
@@ -271,9 +233,7 @@ int Thread::processWaitBlocks(bool aborted) {
 
   awaiting_.clear();
 
-  //
   // The state may have been WaitAborted.
-  //
   state_ = State::kRunning;
   return ret;
 }
@@ -292,10 +252,8 @@ void Thread::selectThread() {
     selected = RunQueue[i]->front();
     RunQueue[i]->pop_front();
 
-    //
     // If there are other threads at the current priority waiting to run, set a timer to
     // ensure that the thread is preempted.
-    //
     if (RunQueue[i]->size()) {
       timerNeeded = true;
     }
@@ -317,34 +275,26 @@ void Thread::selectThread() {
     selected = currentPcb()->idleThread.get();
   }
 
-  //
   // Reset quantum information since a new thread has been selected. The order is very important
   // since this information can be updated externally (e.g. by the timer handler).
-  //
   auto now = getMonotonicTicks();
   currentPcb()->lastQuantumTick = now;
   currentPcb()->quantum = 0;
 
-  //
   // Do not transition special states (such as wait) to running.
-  //
   if (selected->state_ == State::kReady) {
     selected->state_ = State::kRunning;
   }
 
   currentPcb()->currentThread = selected;
 
-  //
   // Point the task state segment at the incoming thread's kernel stack, so that a later trap out of
   // user mode lands on the right one.
-  //
   setKernelStack(selected->kernelStackTop());
 
-  //
   // Load the incoming thread's address space. The upper half is shared and global, so the switch
   // only costs the outgoing process's user translations -- and nothing at all when the two threads
   // belong to the same process, which is the common case.
-  //
   auto process = selected->process_.get();
   if (process != currentPcb()->currentProcess) {
     currentPcb()->currentProcess = process;
@@ -356,26 +306,20 @@ void Thread::selectThread() {
 
   if (current) {
     if (current->state_ == State::kRunning) {
-      //
       // Set the previous thread to the Ready state and add it to the queue so that it can run
       // again.
-      //
       current->state_ = State::kReady;
       RunQueue[oldPriority]->push_back(current);
     } else if ((current->state_ == State::kWaitAborted) ||
                (current->state_ == State::kWaitProcessing)) {
-      //
       // Threads that are processing or aborting a wait may be preempted and rescheduled, but
       // their state must not change.
-      //
       RunQueue[oldPriority]->push_back(current);
     } else {
-      //
       // A WaitCommitted thread transitions to Waiting once it is fully descheduled. This must
       // happen in the interrupt handler once the stack has been switched.
       //
       // A Terminated thread is not added to the ready queue.
-      //
       assert((current->state_ == State::kWaitCommitted) || (current->state_ == State::kTerminated));
     }
   }
@@ -389,9 +333,7 @@ void Thread::selectThread() {
 void Thread::setPriority(Priority priority) {
   priority_ = priority;
 
-  //
   // TODO: Deal with rescheduling.
-  //
 }
 
 void Thread::start() {
@@ -414,21 +356,15 @@ void terminateCurrentThread() { currentPcb()->currentThread->terminateSelf(); }
 void Thread::terminateSelf() {
   assert(currentPcb()->currentThread == this);
 
-  //
   // Remove all wait blocks as if a wait is being abandoned.
-  //
   processWaitBlocks(true);
 
-  //
   // Terminated threads are in the signalled state.
-  //
   signal();
   close();
 
-  //
   // Now that all termination tasks are complete, set the state to terminated. When the thread is
   // descheduled, the thread will not be added to a ready queue.
-  //
   state_.store(State::kTerminated, std::memory_order_release);
   invokeScheduler(-1);
 }

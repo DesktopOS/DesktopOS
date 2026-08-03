@@ -19,10 +19,8 @@ ProcessorControlBlock *currentPcb() {
 }
 
 int idleThread(void *context) {
-  //
   // Release the AP startup lock once this thread is running and the boot stack is no longer
   // needed by this processor.
-  //
   *reinterpret_cast<bool *>(context) = true;
 
   for (;;) {
@@ -41,9 +39,7 @@ ProcessorControlBlock *pcb(int number) {
 }
 
 void ipiCall(IpiFunction function, void *context) {
-  //
   // When only one processor is active, call the IPI routine directly.
-  //
   if (NumProcessors <= 1) {
     InterruptProtection::Region ipr(Irql::kIpi);
     (*function)(context);
@@ -59,17 +55,13 @@ void ipiCall(IpiFunction function, void *context) {
   for (int i = 0; i < NumProcessors; ++i) {
     ++currentPcb()->ipiOutstandingProcessors;
 
-    //
     // Inform the target processor that this processor is requesting an IPI.
-    //
     pcb(i)->ipiRequesters.fetch_or(1L << i, std::memory_order_relaxed);
   }
 
   sendIpiToAll(kIpiVector);
 
-  //
   // Wait until all processors have finished processing the IPI.
-  //
   while (currentPcb()->ipiOutstandingProcessors.load(std::memory_order_acquire) != 0) {
     _mm_pause();
   }
@@ -80,19 +72,13 @@ void ipiCall(IpiFunction function, void *context) {
 
 void ipiHandler(TrapFrame *frame) {
   while (currentPcb()->ipiRequesters) {
-    //
     // Find the first set bit. The index of each set bit represents a requesting processor.
-    //
     auto i = __builtin_ctzl(currentPcb()->ipiRequesters);
 
-    //
     // Clear the requesting bit.
-    //
     currentPcb()->ipiRequesters.fetch_xor(1L << i, std::memory_order_relaxed);
 
-    //
     // Call the IPI function and then notify the requesting processor that we are done.
-    //
     (*pcb(i)->ipiFunction)(pcb(i)->ipiContext);
     --pcb(i)->ipiOutstandingProcessors;
   }

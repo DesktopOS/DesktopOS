@@ -53,9 +53,7 @@ unsigned long currentThreadId() {
 
 extern "C" {
 
-//
 // Mutexes
-//
 
 int pthread_mutex_init(pthread_mutex_t *__restrict mutex,
                        const pthread_mutexattr_t *__restrict attr) {
@@ -122,7 +120,6 @@ int pthread_mutexattr_settype(pthread_mutexattr_t *__restrict attr, int type) {
   return 0;
 }
 
-//
 // Condition variables
 //
 // A waiter samples __sequence, releases the mutex, and waits for the counter to
@@ -137,7 +134,6 @@ int pthread_mutexattr_settype(pthread_mutexattr_t *__restrict attr, int type) {
 // properly rather than stubbed so that the first real user gets working
 // behaviour instead of silent corruption, but a real user is also the point at
 // which this should become a proper wait queue on kernel::Semaphore.
-//
 
 int pthread_cond_init(pthread_cond_t *__restrict cond, const pthread_condattr_t *__restrict) {
   cond->__sequence = 0;
@@ -181,14 +177,12 @@ int pthread_cond_signal(pthread_cond_t *cond) {
 
 int pthread_cond_broadcast(pthread_cond_t *cond) { return pthread_cond_signal(cond); }
 
-//
 // Reader/writer locks
 //
 // __state is 0 when free, -1 when held for writing, and n when held by n
 // readers. Writers are not given priority, so a steady stream of readers can
 // starve one; libc++ uses these only for std::shared_mutex, which nothing here
 // instantiates.
-//
 
 int pthread_rwlock_rdlock(pthread_rwlock_t *lock) {
   for (;;) {
@@ -225,12 +219,10 @@ int pthread_rwlock_unlock(pthread_rwlock_t *lock) {
   return 0;
 }
 
-//
 // One-time initialisation
 //
 // This is what libc++ drives std::call_once with, and it is the one primitive
 // here that genuinely runs during boot.
-//
 
 int pthread_once(pthread_once_t *control, void (*routine)(void)) {
   enum { kNotRun = 0, kRunning = 1, kComplete = 2 };
@@ -250,7 +242,6 @@ int pthread_once(pthread_once_t *control, void (*routine)(void)) {
   return 0;
 }
 
-//
 // Thread identity and lifetime
 //
 // pthread_create is deliberately absent. musl never provided it here either --
@@ -258,7 +249,6 @@ int pthread_once(pthread_once_t *control, void (*routine)(void)) {
 // been able to call it, and libc++'s std::thread constructor is a template that
 // is never instantiated. Adding it means deciding how a libc++ thread maps onto
 // kernel::Thread, which is a real design question and not a shim.
-//
 
 pthread_t pthread_self(void) { return currentThreadId(); }
 
@@ -266,7 +256,6 @@ int pthread_join(pthread_t, void **) { return ENOSYS; }
 
 int pthread_detach(pthread_t) { return ENOSYS; }
 
-//
 // Thread-specific storage
 //
 // This kernel has no TLS runtime at all: no PT_TLS segment, no FS_BASE setup.
@@ -278,7 +267,6 @@ int pthread_detach(pthread_t) { return ENOSYS; }
 //
 // If kernel TLS is ever implemented, this and cxa_exception_storage.cpp are the
 // two places that have to change together.
-//
 
 namespace {
 

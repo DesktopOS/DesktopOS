@@ -19,9 +19,7 @@ void Spinlock::acquire(Access access) {
   previousIrql_ = InterruptProtection::raise(requiredIrql_);
 
   if (access == Access::kExclusive) {
-    //
     // Compare until the lock has no holders, then set the exclusive value.
-    //
     uintptr_t uncontended = 0;
     while (!value_.compare_exchange_weak(uncontended, kMExclusive, std::memory_order_acquire,
                                          std::memory_order_relaxed)) {
@@ -35,18 +33,14 @@ void Spinlock::acquire(Access access) {
         continue;
       }
 
-      //
       // Increment the shared count. If the count rolls over to be equivalent to the exclusive
       // value, continue waiting until other lock holders release.
-      //
       auto newValue = previous + 1;
       if (newValue == kMExclusive) {
         continue;
       }
 
-      //
       // Attempt to set the incremented lock value.
-      //
       if (value_.compare_exchange_weak(previous, newValue, std::memory_order_acquire,
                                        std::memory_order_relaxed)) {
         break;
@@ -69,9 +63,7 @@ void Spinlock::release() {
       break;
     }
 
-    //
     // Attempt to set the decremented lock value.
-    //
     if (value_.compare_exchange_weak(previous, previous - 1, std::memory_order_release,
                                      std::memory_order_relaxed)) {
       break;

@@ -184,9 +184,7 @@ void ElfExecutable::processDynamic() {
     case DT_NEEDED:
     case DT_DEBUG:
     case DT_RELACOUNT:
-      //
       // Purposely ignored.
-      //
       break;
 
     default:
@@ -218,9 +216,7 @@ void ElfExecutable::processRelocation(const ElfW(Rel) * rel, ElfW(Addr) type) {
       try {
         address = library_->getSymbolAddress(strtab_ + symbol->st_name);
       } catch (UnresolvedSymbolException) {
-        //
         // Weak symbols may remain unbound.
-        //
         if (ELF64_ST_BIND(symbol->st_info) == STB_WEAK) {
           address = nullptr;
         } else {

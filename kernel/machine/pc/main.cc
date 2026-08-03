@@ -56,9 +56,7 @@ static_assert(countof(kMultibootHeader.information.tagTypes) % 2 == 0,
 static void parseMultibootMmap(const multiboot_tag_mmap *mmap);
 
 static void markModulePages() {
-  //
   // The first tag-sized structure is a header.
-  //
   for (auto tag = Multiboot + 1; tag->type != MULTIBOOT_TAG_TYPE_END;
        tag = addPtr(tag, alignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
     if (tag->type != MULTIBOOT_TAG_TYPE_MODULE) {
@@ -72,13 +70,9 @@ static void markModulePages() {
   }
 }
 
-//
 // GRUB supplies the boot archive as the sole Multiboot2 module, named by its command line.
-//
 static const multiboot_tag_module *findBootArchiveModule() {
-  //
   // The first tag-sized structure is a header.
-  //
   for (auto tag = Multiboot + 1; tag->type != MULTIBOOT_TAG_TYPE_END;
        tag = addPtr(tag, alignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
     if (tag->type != MULTIBOOT_TAG_TYPE_MODULE) {
@@ -106,20 +100,16 @@ static void loadBootArchive() {
     if (!strcmp(file.name, "DriverDatabase")) {
       initializeDriverDatabase(reinterpret_cast<const char *>(file.data));
     } else if (!strcmp(file.name, "Init")) {
-      //
       // Build the process here rather than remembering the image: loading copies every segment
       // into the new address space, so the archive can be released below as usual. The process
       // has no thread yet -- it is started once the console it will write to exists.
-      //
       InitProcess = Process::create(file.name, file.data);
     } else {
       Driver::load(file.name, file.data);
     }
   }
 
-  //
   // Unmap the archive mapping created by the boot loader and free the backing pages.
-  //
   unmapIoSpace(address, size);
   markPageRangeFree(module->modStart, alignUp(size, kPageSize));
 }
@@ -138,9 +128,7 @@ static void markKernelPages() {
 }
 
 static void parseMultibootInfo() {
-  //
   // The first tag-sized structure is a header.
-  //
   const multiboot_tag *tag;
   for (tag = Multiboot + 1; tag->type != MULTIBOOT_TAG_TYPE_END;
        tag = addPtr(tag, alignUp(tag->size, MULTIBOOT_TAG_ALIGN))) {
@@ -212,49 +200,37 @@ static void parseMultibootMmap(const multiboot_tag_mmap *mmap) {
     case MULTIBOOT_MEMORY_ACPI_RECLAIMABLE:
     case MULTIBOOT_MEMORY_NVS:
     case MULTIBOOT_MEMORY_BADRAM:
-      //
       // These ranges remain reserved, as configured by InitializePageDatabase.
-      //
       break;
     }
   }
 }
 
 int initializationThread(void *context) {
-  //
   // After switching to the new page tables, the existing multiboot mapping may no longer be
   // valid.
-  //
   Multiboot = reinterpret_cast<multiboot_tag *>(
       mapIoSpace(virtualAddressToPhysical(Multiboot), MultibootSize, MemoryPermissions::kRead));
 
   loadBootArchive();
 
-  //
   // Unmap the multiboot structure. The boot loader may have placed this structure within an
   // already in-use page, so it is not safe to free the physical pages.
-  //
   unmapIoSpace(const_cast<multiboot_tag *>(Multiboot), MultibootSize);
 
-  //
   // Open the console device.
-  //
   initializeConsole();
   printf("Desktop Operating System\n");
   printf("Copyright (C) Andrew Harper\n\n");
 
-  //
   // Start additional processors.
-  //
   initializeProcessors();
 
   auto color = Color::kBrightWhite;
   Console->setAttribute("Device.ForegroundColor", &color, sizeof(color));
   DbgPrintf("Desktop has booted");
 
-  //
   // Hand control to user mode. The console exists now, which is what the process writes through.
-  //
   if (InitProcess) {
     DbgPrintf("Starting the init process");
     Thread::create(InitProcess)->start();
@@ -305,9 +281,7 @@ void startup(multiboot_uint32_t magic, const multiboot_tag *multiboot) {
   initializeKernel();
   initializeObjectManager();
 
-  //
   // The process manager starts the system initialization thread and does not return.
-  //
   initializeProcessManager();
 }
 } // namespace desktop::kernel::boot

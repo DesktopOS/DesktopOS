@@ -20,7 +20,6 @@
 #define SIZE(sym, str) DEFINE(sym, sizeof(str));
 
 void desktop::kernel::asmoffsets() {
-  //
   // ApStartupData
   //
 // The first argument names the generated assembly symbol and the second
@@ -33,7 +32,6 @@ void desktop::kernel::asmoffsets() {
   ENTRY(PageDirectory, pageDirectory);
 #undef ENTRY
 
-  //
   // NvContext
   //
 // The first argument names the generated assembly symbol and the second
@@ -48,7 +46,6 @@ void desktop::kernel::asmoffsets() {
   ENTRY(R15, r15);
 #undef ENTRY
 
-  //
   // ProcessorControlBlock
   //
 // The first argument names the generated assembly symbol and the second
@@ -58,9 +55,7 @@ void desktop::kernel::asmoffsets() {
   ENTRY(CurrentThread, currentThread);
 #undef ENTRY
 
-  //
   // Thread
-  //
   OFFSET(ThContext, desktop::kernel::Thread, context_);
   OFFSET(ThFunction, desktop::kernel::Thread, function_);
   OFFSET(ThKernelStackPointer, desktop::kernel::Thread, kernelStackPointer_);
@@ -68,9 +63,7 @@ void desktop::kernel::asmoffsets() {
   OFFSET(ThReturnCode, desktop::kernel::Thread, returnCode_);
   OFFSET(ThState, desktop::kernel::Thread, state_);
 
-  //
   // TrapFrame
-  //
   SIZE(SizeofTr, desktop::kernel::TrapFrame);
 // The first argument names the generated assembly symbol and the second
 // names the C++ member. They were one token until the members were

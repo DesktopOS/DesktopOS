@@ -18,9 +18,7 @@ void initializeProcessManager() {
                                           Object::CreateFlags::kPersistent |
                                           Object::CreateFlags::kCreateOnly);
 
-  //
   // Create the system process.
-  //
   Process::createSystemProcess();
 
   currentPcb()->idleThread =
@@ -29,9 +27,7 @@ void initializeProcessManager() {
   currentPcb()->idleThread->setPriority(Thread::Priority::kIdle);
   auto initThread = Thread::create(initializationThread);
 
-  //
   // Start the system initialization thread. There is no return from this function.
-  //
   initThread->start();
   panic("Scheduler error");
 }

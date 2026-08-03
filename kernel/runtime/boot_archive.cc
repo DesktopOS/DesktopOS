@@ -38,9 +38,7 @@ BootArchive::BootArchive(const void *base, size_t size) : base_(base) {
     panic("The boot archive is corrupt");
   }
 
-  //
   // The entry table follows the header, and all of it must fall inside the archive.
-  //
   if (header->entryCount > (header->archiveSize - header->headerSize) / header->entrySize) {
     panic("The boot archive is corrupt");
   }

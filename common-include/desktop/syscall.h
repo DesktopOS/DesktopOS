@@ -7,7 +7,6 @@
  **********************************************************/
 #pragma once
 
-//
 // The kernel dispatcher and every user program share this file, so it stays plain C: a program is
 // freestanding and cannot include anything the rest of common-include depends on.
 //
@@ -20,30 +19,21 @@
 // r10, r8, r9 -- the ordinary System V order except that r10 stands in for rcx. Nothing needs a
 // fourth argument yet, but the substitution is free now and will matter if this ever moves to the
 // syscall instruction, which clobbers rcx and r11.
-//
 
 enum SystemCall {
-  //
   // Writes to the console. Arguments are a buffer and a length; the result is the number of bytes
   // written, or a negative SystemCallError.
-  //
   kSystemCallWrite = 1,
 
-  //
   // Destroys the calling thread. Takes an exit code and does not return.
-  //
   kSystemCallExit = 2
 };
 
 enum SystemCallError {
-  //
   // A pointer argument was outside the calling process's half of the address space, or named a page
   // that is not mapped.
-  //
   kSystemCallErrorAccess = -1,
 
-  //
   // No such call number.
-  //
   kSystemCallErrorNoCall = -2
 };

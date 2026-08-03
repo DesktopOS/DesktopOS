@@ -11,11 +11,9 @@ namespace desktop::kernel {
 
 uintptr_t PanicStackBsp[0x600] Aligned(kPageSize);
 
-//
 // The user descriptors are appended rather than inserted. The application processor startup path
 // patches the TSS descriptor by index (see startProcessor), and boot.asm and startup.S name the
 // kernel selectors numerically, so nothing above the TSS may move.
-//
 uint32_t GdtBsp[16] Aligned(16) = {
     0,          0,
     0,          // Kernel code (kKernelCodeSelector)

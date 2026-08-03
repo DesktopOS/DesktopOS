@@ -25,10 +25,8 @@ void processTimers(void *context) {
   while (!TimerQueueMin.empty()) {
     auto timer = TimerQueueMin.begin();
 
-    //
     // Stop processing timers once the minimum expiration time is beyond the current time. Set
     // a CPU timer for the earlier max expiration time.
-    //
     if (timer->getMinExpiration() > now) {
       DbgPrintf("Setting max expiration");
       requestTimer(TimerQueueMax.begin()->getMaxExpiration());
@@ -46,20 +44,14 @@ void processTimers(void *context) {
 
     TimerQueueLock.release();
 
-    //
     // Reset the timer to its initial state.
-    //
     timer->maxExpiration_ = 0;
     timer->minExpiration_ = 0;
 
-    //
     // Signal the timer, thereby awakening all waiters.
-    //
     timer->signal();
 
-    //
     // Release the reference taken when the timer was added to the queue.
-    //
     timer->close();
 
     TimerQueueLock.acquire();
@@ -74,14 +66,10 @@ static void setTimer(void *context) {
   auto now = getMonotonicTicks();
 
   if (next < now) {
-    //
     // If the timer is due in the past, set the APIC timer to fire immediately.
-    //
     setApicTimer(0);
   } else {
-    //
     // SetApicTimer operates on a millisecond granularity.
-    //
     setApicTimer((next - now + 999) / 1000);
   }
 }
@@ -97,25 +85,19 @@ void requestTimer(uint64_t microseconds) {
   for (;;) {
     auto current = NextDueTime.load();
 
-    //
     // If the timer is already set to fire before the desired time, there is no action needed.
-    //
     if (current <= microseconds) {
       DbgPrintf("Early return: current %lu, new %lu", current, microseconds);
       return;
     }
 
-    //
     // Attempt to update the next due time.
-    //
     if (!NextDueTime.compare_exchange_weak(current, microseconds)) {
       _mm_pause();
       continue;
     }
 
-    //
     // Set the timer on the BSP.
-    //
     SetTimerDpc.queue(0);
     return;
   }
@@ -139,35 +121,27 @@ void timerHandler(TrapFrame *frame) {
 
   auto now = getMonotonicTicks();
 
-  //
   // If the next due time is now or in the past, this handler will process all events up to the
   // present time, and the next due time is reset to infinity. Otherwise, set the APIC timer again
   // in case we woke early (i.e. the APIC timer ran fast).
-  //
   if (NextDueTime <= now) {
     NextDueTime = -1;
   } else {
     setTimer(nullptr);
   }
 
-  //
   // Update the quantum counters for each processor. The quantum may be updated while this handler
   // is in progress.
-  //
   for (auto pcb = Processors->begin(); pcb != Processors->end(); ++pcb) {
     updateQuantum(*pcb);
   }
 
-  //
   // Process expired timers.
-  //
   ProcessTimersDpc.queue();
 }
 
 void updateQuantum(ProcessorControlBlock *pcb) {
-  //
   // The quantum may be updated while this handler is in progress.
-  //
   auto lastTick = pcb->lastQuantumTick.load();
   auto now = getMonotonicTicks();
   auto quantum = pcb->quantum.load();

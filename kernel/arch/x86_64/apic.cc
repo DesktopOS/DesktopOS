@@ -23,9 +23,7 @@ uint32_t readApicRegister(ApicRegister reg) {
 void sendIpi(uint8_t vector, uint8_t apicId, ApicDeliveryMode mode) {
   InterruptProtection::Region ipr(Irql::kHigh);
 
-  //
   // Wait until the ICR status is clear.
-  //
   while (readApicRegister(ApicRegister::kIcrLow) & 0x1000) {
     _mm_pause();
   }
@@ -37,9 +35,7 @@ void sendIpi(uint8_t vector, uint8_t apicId, ApicDeliveryMode mode) {
 void sendIpiToAll(uint8_t vector) {
   InterruptProtection::Region ipr(Irql::kHigh);
 
-  //
   // Wait until the ICR status is clear.
-  //
   while (readApicRegister(ApicRegister::kIcrLow) & 0x1000) {
     _mm_pause();
   }
@@ -51,9 +47,7 @@ void sendIpiToAll(uint8_t vector) {
 void sendNmi() {
   InterruptProtection::Region ipr(Irql::kHigh);
 
-  //
   // Wait until the ICR status is clear.
-  //
   while (readApicRegister(ApicRegister::kIcrLow) & 0x1000) {
     _mm_pause();
   }
@@ -73,25 +67,17 @@ void writeApicRegister(ApicRegister reg, uint32_t value) {
 }
 
 void writeIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
-  //
   // Lock IO APIC access and mask interrupts.
-  //
   Lock::Region lock(IoApicLock);
 
   for (auto itr = IoApics.cbegin(); itr != IoApics.cend(); ++itr) {
-    //
     // The IO APIC vector is sorted from highest base IRQ to lowest.
-    //
     if (itr->irqBase <= irq) {
-      //
       // Program the high dword with the BSP as the destination.
-      //
       *(itr->address) = 0x11 + irq * 2;
       *(itr->address + 4) = 0;
 
-      //
       // Program the low dword of the IRQ register.
-      //
       uint32_t value = irq + kIrq0Vector + (static_cast<uint32_t>(ApicDeliveryMode::kFixed) << 8) +
                        (static_cast<uint32_t>(mode) << 15);
 

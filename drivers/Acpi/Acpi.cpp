@@ -68,9 +68,7 @@ void FinalInitialization() {
   DbgPrintf("Initializing ACPI objects");
   THROW_ON_FAILURE(AcpiInitializeObjects(ACPI_FULL_INITIALIZATION));
 
-  //
   // Enable APIC mode.
-  //
   ACPI_OBJECT_LIST params;
   ACPI_OBJECT obj;
   params.Count = 1;
@@ -83,14 +81,10 @@ void FinalInitialization() {
     THROW_ON_FAILURE(status);
   }
 
-  //
   // Create power device.
-  //
   new Power();
 
-  //
   // Enumerate devices and initialize each one.
-  //
   THROW_ON_FAILURE(AcpiGetDevices(nullptr, &deviceCallback, nullptr, nullptr));
 }
 
@@ -116,9 +110,7 @@ extern "C" Export void initializeDriver(DriverRef driver) {
     } else if (!strncmp(ACPI_SIG_FACS, header->Signature, 4)) {
       DbgPrintf("ACPI table: 'FACS'");
 
-      //
       // ACPI may contain two FACS tables. Use the first one.
-      //
       if (!facs) {
         new Facs(reinterpret_cast<const ACPI_TABLE_FACS *>(header));
         facs = true;

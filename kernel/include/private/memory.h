@@ -47,17 +47,14 @@ typedef boost::intrusive::slist<PageDatabaseEntry> PageList;
 
 class Pte {
 public:
-  //
   // The numeric values are load bearing. Bit 0 of a page table entry is the
   // hardware present bit, so only a type the hardware should walk may have it
   // set -- kPhysical is 1, and every software-only type must be even. The
   // software types deliberately occupy encodings the hardware never inspects,
   // because it stops at the present bit. Do not add an odd-valued type that is
   // not a real hardware mapping.
-  //
   enum class Type { kInvalid = 0, kPhysical = 1, kReserved = 2 };
 
-  //
   // Produces an invalid entry, and is constexpr so that the page table arrays
   // boot fills from assembly can be declared constinit. That matters: those
   // arrays are written before any C++ runs, so a dynamic initializer would run
@@ -65,10 +62,8 @@ public:
   // used to be deliberately empty to avoid exactly that, which worked only for
   // as long as nobody gave the class a real one. constinit turns that standing
   // hazard into a compile error instead of a comment.
-  //
   constexpr Pte() : mAsInt(0) {}
 
-  //
   // Builds a complete entry in one expression. Attributes that are not part of
   // every mapping (Global) chain off the result:
   //
@@ -95,7 +90,6 @@ public:
     cache(cacheType);
   }
 
-  //
   // A level 3 entry that maps kLargePageSize bytes directly rather than pointing
   // at a level 2 table.
   //
@@ -104,7 +98,6 @@ public:
   // the bit cannot coexist, so a large page cannot express kWriteCombining, and
   // cache() has no way to tell which kind of entry it is looking at. Callers
   // that need a write-combining large mapping have to build a level 2 table.
-  //
   static constexpr Pte largePage(physaddr_t address, MemoryPermissions permissions,
                                  MemoryCache cache = MemoryCache::kWriteBack) {
     assert(address % kLargePageSize == 0);
@@ -150,13 +143,11 @@ public:
     return *this;
   }
 
-  //
   // Grants ring three access. The processor demands this bit at every level of the walk, not just
   // on the leaf, so an intermediate table on the path to a user page needs it too.
   //
   // A user mapping must never also be global: global entries survive the cr3 reload that switches
   // address spaces, so one left behind would stay visible to the next process.
-  //
   constexpr Pte &user(bool user) {
     assert(present());
     assert(!user || !hardware.mGlobal);
@@ -229,18 +220,14 @@ private:
   };
 } Packed(8);
 
-//
 // The whole class is a view onto one hardware page table entry. Anything that
 // changes the size silently corrupts every page table in the system.
-//
 static_assert(sizeof(Pte) == sizeof(uint64_t));
 
-//
 // Constant-evaluate the constructor, which is what lets boot build page tables
 // at compile time rather than poking them from assembly. These also pin down
 // the encoding: a hardware type must set the present bit, a software type must
 // not, and the frame number has to survive a round trip.
-//
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).present());
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).physicalAddress() ==
               0x1000);
@@ -248,9 +235,7 @@ static_assert(Pte(Pte::Type::kReserved).reserved());
 static_assert(Pte(Pte::Type::kInvalid).invalid());
 static_assert(!Pte(Pte::Type::kReserved).invalid());
 
-//
 // The user bit is off unless asked for, and asking for it does not disturb the rest of the entry.
-//
 static_assert(!Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user());
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user(true).user());
 static_assert(
@@ -259,12 +244,10 @@ static_assert(
 
 physaddr_t allocatePage(bool zeroed);
 
-//
 // Walks `root` -- the physical address of a level 4 table, which need not be the loaded one -- to
 // the level 1 entry covering `address`, or nullptr if no table on the way exists. The walk goes
 // through the direct map rather than through getPte, which reads the recursive self map and so can
 // only reach the address space that is currently loaded.
-//
 Pte *findUserPte(physaddr_t root, void *address);
 
 void freePage(physaddr_t address);

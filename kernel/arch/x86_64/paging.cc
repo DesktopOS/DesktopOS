@@ -9,7 +9,6 @@
 
 namespace desktop::kernel {
 
-//
 // constinit for the same reason as the boot tables in memory/init.cc: these
 // are reachable before any C++ runs -- boot.asm points level 4 entry 510 at
 // DirectMap3 and CR3 at Initial4 -- so they must reach .bss by static
@@ -19,7 +18,6 @@ namespace desktop::kernel {
 // here and filled by initializeDirectMap once the memory map is known, so
 // that it stops at the end of RAM rather than mapping 512 GB of mostly
 // nothing.
-//
 constinit Pte DirectMap3[512] Aligned(kPageSize) = {};
 constinit Pte KernelPageDirectory[512] Aligned(kPageSize) = {};
 static constexpr int kTlbFlushThreshold = 33;
@@ -72,10 +70,8 @@ Pte *getPte(void *address, int level) {
 }
 
 void invalidateLocalTlb() {
-  //
   // Reload cr3 on the current processor. This does not invalidate global pages, which includes
   // everything in the direct map.
-  //
   asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax");
 }
 
@@ -104,16 +100,12 @@ void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions, 
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).global(true));
 }
 
-//
 // The table one level down from `entry`, reached through the direct map.
-//
 static Pte *tableBelow(const Pte *entry) {
   return reinterpret_cast<Pte *>(physicalAddressToVirtual(entry->physicalAddress()));
 }
 
-//
 // The index `address` selects at the given level, where level 4 is the top.
-//
 static constexpr unsigned tableIndex(const void *address, int level) {
   return (reinterpret_cast<uintptr_t>(address) >> (12 + 9 * (level - 1))) & 0x1ff;
 }
@@ -122,19 +114,15 @@ physaddr_t createUserAddressSpace() {
   auto root = allocatePage(true);
   auto level4 = reinterpret_cast<Pte *>(physicalAddressToVirtual(root));
 
-  //
   // Share the kernel half wholesale. The kernel image, the pool and the direct map are identical in
   // every address space and are mapped global, so nothing here needs shooting down on a switch.
-  //
   for (unsigned i = 256; i < 512; ++i) {
     level4[i] = KernelPageDirectory[i];
   }
 
-  //
   // Except the recursive self map, which by definition names the table it lives in. Inheriting the
   // kernel's copy would leave getPte editing the kernel's tables while this address space is
   // loaded, which is the opposite of what it is for.
-  //
   level4[256] = Pte(Pte::Type::kPhysical, root, MemoryPermissions::kReadWriteExecute).global(true);
   return root;
 }
@@ -171,11 +159,9 @@ void mapUserPage(physaddr_t root, void *address, physaddr_t physical,
 
   auto table = reinterpret_cast<Pte *>(physicalAddressToVirtual(root));
 
-  //
   // Walk down to the level 1 table, creating any table that does not exist yet. Intermediate
   // entries are permissive: the leaf is what actually restricts the access, and an intermediate
   // entry can only ever remove permissions that a leaf below it grants.
-  //
   for (int level = 4; level > 1; --level) {
     auto entry = &table[tableIndex(address, level)];
 
@@ -201,10 +187,8 @@ void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermis
   for (auto va = start; va < end; va += kPageSize) {
     auto page = reinterpret_cast<void *>(va);
 
-    //
     // A segment can begin part way into a page that the previous one already backed. Reusing that
     // page is the only correct answer: mapping a second one over it would discard what is there.
-    //
     if (userPhysicalAddress(root, page)) {
       continue;
     }
@@ -215,10 +199,8 @@ void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermis
 
 bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address,
                               size_t size) {
-  //
   // Prove the whole range is there before copying any of it, so that a caller which gets false
   // never has to wonder how much of its buffer was touched.
-  //
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
 
@@ -246,10 +228,8 @@ void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, 
     auto physical = userPhysicalAddress(root, address);
     assert(physical);
 
-    //
     // Stop at the end of the destination page: consecutive user pages are not consecutive physical
     // ones, so a copy that ran past the boundary would land in the wrong place.
-    //
     auto chunk = std::min(size, kPageSize - pageOffset(reinterpret_cast<uintptr_t>(address)));
     memcpy(physicalAddressToVirtual(physical), source, chunk);
 
@@ -259,10 +239,8 @@ void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, 
   }
 }
 
-//
 // Releases an address space: every user page, every table that led to one, and the level 4 table
 // itself. Only the lower half is walked, since the upper half is the kernel's and is shared.
-//
 void destroyUserAddressSpace(physaddr_t root) {
   auto level4 = reinterpret_cast<Pte *>(physicalAddressToVirtual(root));
 
@@ -303,16 +281,12 @@ void destroyUserAddressSpace(physaddr_t root) {
 }
 
 void pageFaultHandler(TrapFrame *frame) {
-  //
   // The faulting address has to come out of cr2 before anything else can fault and overwrite it.
-  //
   uintptr_t address;
   asm volatile("mov %%cr2, %0" : "=r"(address));
 
-  //
   // A fault in ring three is the process's problem. Report it and destroy the thread rather than
   // bringing the system down with it.
-  //
   if (frame->cs & 3) {
     DbgPrintf("Page fault in process %u (%s) at %p (rip %p, error %lx)",
               currentPcb()->currentProcess->getId(),

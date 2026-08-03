@@ -17,9 +17,7 @@ Object::Object(const std::string &path, InternalFlags flags, int signal)
     throw InvalidParameterException();
   }
 
-  //
   // Prevent the object from being opened until construction is complete.
-  //
   flags_ |= InternalFlags::kDeletionInProgress;
 
   if (!path.empty()) {
@@ -167,9 +165,7 @@ ObjectRef Object::internalOpen(const std::string &path) {
     throw NotFoundException();
   }
 
-  //
   // If the object is being deleted (or constructed), act as if it does not exist.
-  //
   object = object->children_[name];
   if (object->flags_ & InternalFlags::kDeletionInProgress) {
     throw NotFoundException();
@@ -243,10 +239,8 @@ int Object::signal(int count, int maxCount) {
   Lock::Region lock(lock_);
   int oldCount = signal_;
 
-  //
   // WaitableNotify objects wake all waiters (and further attempts to wait succeed without
   // blocking). A signal of 1 represents a signalled object, and 0 represents non-signalled.
-  //
   if (flags_ & InternalFlags::kWaitableNotify) {
     if (count != 1) {
       throw InvalidParameterException();
@@ -255,28 +249,22 @@ int Object::signal(int count, int maxCount) {
     signal_ = 1;
     wake(INT_MAX);
   } else {
-    //
     // WaitableSync objects wake up to as many waiters as specified by count. The signal is
     // incremented by count as well.
-    //
     if ((count < 1) || ((signal_ + count) > maxCount)) {
       throw InvalidParameterException();
     }
 
     signal_ += count;
 
-    //
     // Check for overflow.
-    //
     if (signal_ <= 0) {
       assert(false);
       signal_ = INT_MAX;
     }
 
-    //
     // Any count above zero must be discarded, since only threads which caused the count to
     // decrement below zero were blocked.
-    //
     wake(count - std::max(signal_, 0));
   }
 
@@ -297,15 +285,11 @@ bool Object::wait(int64_t timeout) {
   objects[0] = makeShared();
 
   if (waitMultiple(1, objects, timeout) == 0) {
-    //
     // The specified object was signalled.
-    //
     return true;
   }
 
-  //
   // The timeout was reached.
-  //
   return false;
 }
 
@@ -320,65 +304,51 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   auto thread = currentPcb()->currentThread;
   assert(thread->state_ == Thread::State::kRunning);
 
-  //
   // Place the thread into the first wait state: WaitProcessing. In this state, the wait can be
   // aborted by finding a signalled object. It can also be aborted if an object for which a wait
   // block has already been constructed is signalled. A thread in WaitProcessing may be preempted
   // and placed on the ready queue, but its state will not change to Ready.
-  //
   thread->state_ = Thread::State::kWaitProcessing;
 
   int earlyAbort = -1;
   for (int i = 0; i < number; ++i) {
-    //
     // If the wait has been aborted (due to an object that the thread is attempting to wait on
     // being signalled), do not process further objects. There is no particular synchronization
     // requirement here -- aborting early is an optimization.
-    //
     if (thread->state_ == Thread::State::kWaitAborted) {
       break;
     }
 
-    //
     // All operations on object signal and waiter lists requires the object lock to be held.
     // The thread does not require a lock, as the thread itself (while running) is the only
     // actor to modify its awaiting list.
-    //
     Lock::Region lock(objects[i]->lock_);
 
     if (((objects[i]->flags_ & InternalFlags::kWaitableNotify) && (objects[i]->signal_)) ||
         ((objects[i]->flags_ & InternalFlags::kWaitableSync) && (--objects[i]->signal_ >= 0))) {
-      //
       // The object is signalled (with decremented signal count if needed), so the wait is
       // satisfied.
-      //
       earlyAbort = i;
       thread->state_ = Thread::State::kWaitAborted;
     } else {
-      //
       // Construct a wait block and insert it in the object's waiters list and the thread's
       // awaiting list.
-      //
       auto block = std::make_shared<WaitBlock>(objects[i], thread, i);
       objects[i]->waiters_.insert(block);
       thread->awaiting_.push_back(block);
     }
   }
 
-  //
   // If a timeout of 0 is specified and the wait has not been aborted, no signalled objects were
   // found. Clear all wait blocks and return -1, representing a timeout.
-  //
   if ((timeout == 0) && (thread->state_ != Thread::State::kWaitAborted)) {
     thread->processWaitBlocks(true);
     return -1;
   }
 
-  //
   // If a non-infinite, non-zero timeout is specified and no signalled object has been found, set
   // up a wait block and then set the thread's timer to the requested timeout value. The order is
   // important to ensure that the wait will be satisfied even if the timer expires immediately.
-  //
   if ((timeout > 0) && (timeout != -1) && (thread->state_ != Thread::State::kWaitAborted)) {
     auto timer = thread->timer_;
 
@@ -392,12 +362,10 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     timer->set(Timer::Type::kRelative, timeout);
   }
 
-  //
   // It is now time to commit to the wait. Once the wait is committed, the scheduler must
   // deschedule the thread, and the wait cannot abort. Additionally, this must occur at dispatch
   // level because any signalling objects will spin waiting for the state to change from
   // WaitCommitted to Waiting (which the scheduler sets after the thread is descheduled).
-  //
   {
     InterruptProtection::Region ipr(Irql::kDispatch);
 
@@ -405,16 +373,12 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     if (!thread->state_.compare_exchange_strong(expected, Thread::State::kWaitCommitted)) {
       ipr.lower();
 
-      //
       // If the thread was not in WaitProcessing, the wait must have been aborted.
-      //
       assert(expected == Thread::State::kWaitAborted);
 
-      //
       // Since the wait has aborted, clear all wait blocks. If the abort happened in the
       // earlier processing loop, there will not be a wait block for that object, so the
       // object index stored at that time must be returned to the caller.
-      //
       int ret = thread->processWaitBlocks(true);
       if (earlyAbort != -1) {
         ret = earlyAbort;
@@ -423,38 +387,28 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
       return ret;
     }
 
-    //
     // Deschedule the thread and transition to Waiting.
-    //
     invokeScheduler(-1);
   }
 
-  //
   // At this point, the thread has exited the Waiting state and is now running again. Clear the
   // wait blocks.
-  //
   return thread->processWaitBlocks(false);
 }
 
-//
 // Object lock must already be held when calling this function!
-//
 void Object::wake(int count) {
   assert(count >= 0);
 
   while (count && waiters_.size()) {
     --count;
 
-    //
     // Find a waiter to wake.
-    //
     auto itr = waiters_.begin();
     auto block = *itr;
     auto thread = block->thread;
 
-    //
     // Remove wait block from waiters list and mark it as signalled.
-    //
     waiters_.erase(itr);
     block->signalled = true;
 
@@ -462,32 +416,24 @@ void Object::wake(int count) {
     std::underlying_type<Thread::State>::type expected = Thread::State::kWaitProcessing;
     if (thread->state_.compare_exchange_strong(expected, Thread::State::kWaitAborted) ||
         (expected == Thread::State::kWaitAborted) || (expected == Thread::State::kReady)) {
-      //
       // If the thread is still processing the wait, abort its wait so that it can complete
       // early. If the thread is already aborted or ready (meaning someone else got to it
       // first), continue processing the waiters list.
-      //
       continue;
     } else if (expected == Thread::State::kWaitCommitted) {
-      //
       // If the wait is committed but the thread is still running, spin until the state
       // changes.
-      //
       _mm_pause();
       goto retry;
     }
 
     expected = Thread::State::kWaiting;
     if (thread->state_.compare_exchange_strong(expected, Thread::State::kReady)) {
-      //
       // Attempt to transition the thread from the Waiting state to Ready. If this is
       // successful, place the thread on the ready queue.
-      //
       thread->addToRunQueue();
     } else {
-      //
       // Someone else got to it first.
-      //
       assert(expected == Thread::State::kReady);
     }
   }

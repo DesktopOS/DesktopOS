@@ -9,7 +9,6 @@
 
 namespace desktop::kernel {
 
-//
 // The rest of Pte is constexpr and therefore defined in private/memory.h. Only
 // the store to a live entry is left here, because it is the one operation that
 // is never a constant expression.
@@ -20,7 +19,6 @@ namespace desktop::kernel {
 // entry from being reordered against the memory it describes -- on x86 the
 // store ordering rules already give most of this, but stating it here is what
 // makes the class correct on a weakly ordered architecture.
-//
 void Pte::update(Pte pte) {
   static_cast<volatile Pte *>(this)->mAsInt = pte.mAsInt;
   std::atomic_thread_fence(std::memory_order_seq_cst);

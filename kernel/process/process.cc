@@ -24,10 +24,8 @@ Process::Process(unsigned id, const std::string &name, const void *image,
     try {
       load(image);
     } catch (...) {
-      //
       // The address space is half built. Release it here rather than leaving the destructor to run
       // against a process that was never in the namespace.
-      //
       destroyUserAddressSpace(pageDirectory_);
       pageDirectory_ = 0;
       throw;
@@ -42,9 +40,7 @@ Process::Process(unsigned id, const std::string &name, const void *image,
 }
 
 Process::~Process() {
-  //
   // The system process shares the kernel's address space and never owns one to release.
-  //
   if (id_ && pageDirectory_) {
     destroyUserAddressSpace(pageDirectory_);
   }
@@ -82,10 +78,8 @@ void *Process::getStackTop() const { return stackTop_; }
 
 void Process::initializePageDirectory() {
   if (!id_) {
-    //
     // The system process is the kernel: it runs in the address space boot built, and its threads
     // never leave the upper half.
-    //
     pageDirectory_ = currentPageDirectory();
     return;
   }
@@ -95,14 +89,12 @@ void Process::initializePageDirectory() {
 
 bool Process::isSystem() { return !id_; }
 
-//
 // Places a statically linked executable into this process's address space.
 //
 // Static and ET_EXEC only: every segment goes at the address it was linked for, so there is nothing
 // to relocate and no interpreter to run. A dynamic user image would need the whole of
 // ElfExecutable's relocation machinery pointed at user memory, which is a separate problem from
 // getting to ring three.
-//
 void Process::load(const void *image) {
   ElfExecutable elf(getName().c_str(), image);
 
@@ -137,10 +129,8 @@ void Process::load(const void *image) {
 
     auto address = reinterpret_cast<void *>(phdr->p_vaddr);
 
-    //
     // The pages arrive zeroed, which is what a segment whose memory size exceeds its file size
     // wants for the remainder.
-    //
     allocateUserPages(pageDirectory_, address, phdr->p_memsz, permissions);
     copyToUserAddressSpace(pageDirectory_, address, addPtr(image, phdr->p_offset), phdr->p_filesz);
 
@@ -154,10 +144,8 @@ void Process::load(const void *image) {
 
   entryPoint_ = reinterpret_cast<void *>(elf.ehdr()->e_entry);
 
-  //
   // One stack for the initial thread. A second user thread would need its own; nothing creates one
   // yet.
-  //
   allocateUserPages(pageDirectory_, reinterpret_cast<void *>(kUserStackTop - kUserStackSize),
                     kUserStackSize, MemoryPermissions::kReadWrite);
 

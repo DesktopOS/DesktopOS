@@ -23,7 +23,6 @@ enum floppy_commands {
    CMD_SEEK = 15,              // SEEK 
 }; 
 
-// 
 // The MSR byte: [read-only] 
 // ------------- 
 // 
@@ -37,7 +36,6 @@ enum floppy_commands {
 // BUSY tells if controller is executing a command (1=busy) 
 // 
 // ACTA, ACTB, ACTC, ACTD tell which drives position/calibrate (1=yes) 
-// 
 // 
 
 void floppy_write_cmd(int base, char cmd) { 
@@ -121,7 +119,6 @@ int floppy_reset(int base) {
     //  steprate    = (8.0ms - entry*0.5ms)*(1MB/s / xfer_rate) 
     //  head_unload = 8ms * entry * (1MB/s / xfer_rate), where entry 0 -> 16 
     //  head_load   = 1ms * entry * (1MB/s / xfer_rate), where entry 0 -> 128 
-    // 
     floppy_write_cmd(base, CMD_SPECIFY); 
     floppy_write_cmd(base, 0xdf); /* steprate = 3ms, unload time = 240ms */ 
     floppy_write_cmd(base, 0x02); /* load time = 16ms, no-DMA = 0 */ 
@@ -131,7 +128,6 @@ int floppy_reset(int base) {
     
 } 
 
-// 
 // The DOR byte: [write-only] 
 // ------------- 
 // 
@@ -143,7 +139,6 @@ int floppy_reset(int base) {
 // 
 // DMA line enables (1 = enable) interrupts and DMA 
 // NRST is "not reset" so controller is enabled when it's 1 
-// 
 enum { floppy_motor_off = 0, floppy_motor_on, floppy_motor_wait }; 
 static volatile int floppy_motor_ticks = 0; 
 static volatile int floppy_motor_state = 0; 
@@ -168,9 +163,7 @@ void floppy_motor_kill(int base) {
     floppy_motor_state = floppy_motor_off; 
 } 
 
-// 
 // THIS SHOULD BE STARTED IN A SEPARATE THREAD. 
-// 
 // 
 void floppy_timer() { 
     while(1) { 

@@ -12,14 +12,12 @@
 #include <desktop/types.h>
 
 namespace desktop::kernel {
-//
 // The boot archive is the single blob of named files a boot loader hands to the kernel: the
 // driver database and every driver needed before a file system is available. The layout is
 // fixed and little-endian so that one parser serves every machine, and only the delivery of
 // the blob is machine-specific.
 //
 // tools/mkbootarchive.py writes it, and is the authoritative description of the format.
-//
 class BootArchive : private boost::noncopyable {
 public:
   static constexpr char kMagic[8] = {'D', 'T', 'O', 'P', 'A', 'R', 'C', 'H'};
@@ -30,19 +28,15 @@ public:
     char magic[8];
     uint32_t version;
 
-    //
     // Sizes of the two structures as the writer knows them. Both are lower bounds: a later
     // version may append fields, so a reader must step by these rather than by sizeof.
-    //
     uint32_t headerSize;
     uint32_t entrySize;
 
     uint32_t entryCount;
 
-    //
     // Power of two that every payload offset is a multiple of, so that images can be mapped
     // rather than copied when it matches the page size.
-    //
     uint32_t payloadAlignment;
 
     uint32_t reserved;
@@ -50,15 +44,11 @@ public:
   } Packed(8);
 
   struct Entry {
-    //
     // NUL-terminated, so at most kNameSize - 1 characters.
-    //
     char name[kNameSize];
 
-    //
     // From the start of the archive. Payload padding is zeroed, and every payload is followed
     // by at least one zero byte, so a text entry can be used as a C string in place.
-    //
     uint64_t offset;
     uint64_t size;
   } Packed(8);
@@ -88,10 +78,8 @@ public:
     uint32_t index_;
   };
 
-  //
   // Validates the archive and panics if it is malformed. size is the extent the boot loader
   // reported, which may be larger than the archive's own recorded size.
-  //
   BootArchive(const void *base, size_t size);
 
   Iterator begin() const { return Iterator(this, 0); }

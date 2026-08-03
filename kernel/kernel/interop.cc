@@ -29,9 +29,7 @@ extern "C" int nanosleep(const struct timespec *req, struct timespec *rem) noexc
     return -EINVAL;
   }
 
-  //
   // Sleep operates in microsecond units.
-  //
   uint64_t time = req->tv_sec * 1000000 + req->tv_nsec / 1000;
   sleep(time, time);
   return 0;

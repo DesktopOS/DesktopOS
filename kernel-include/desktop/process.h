@@ -28,37 +28,27 @@ public:
 
   ~Process();
 
-  //
   // Creates the system process, which owns no image and shares the kernel's address space. Only
   // the first process may be created this way.
-  //
   static ProcessRef createSystemProcess();
 
-  //
   // Creates a user process from an ELF image already in memory, in the manner of Driver::load.
   // There is no file system yet, so the image comes from the boot archive.
-  //
   static ProcessRef create(const std::string &name, const void *image,
                            std::vector<std::string> args = std::vector<std::string>());
 
   handle getId();
 
-  //
   // The name of the image this process was built from, for diagnostics. The object's own name is
   // the process id, which identifies it but does not say what it is running.
-  //
   const std::string &getImageName() const;
 
-  //
   // The physical address of this process's level 4 page table, which is what the scheduler loads
   // into cr3 when it switches to one of its threads.
-  //
   physaddr_t getPageDirectory() const;
 
-  //
   // Where a new thread of this process starts executing, and the top of the user stack the loader
   // set up for it. Both are zero in the system process, which has no user half.
-  //
   void *getEntryPoint() const;
   void *getStackTop() const;
 
@@ -99,10 +89,8 @@ public:
   Export ~Thread();
   Export static ThreadRef create(ThreadFunction address, void *context = nullptr);
 
-  //
   // Creates the initial thread of a user process. It begins at the process's entry point in ring
   // three rather than at a kernel function, so it takes no address of its own.
-  //
   Export static ThreadRef create(ProcessRef process);
 
   Export static ThreadRef current();
