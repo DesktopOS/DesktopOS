@@ -218,7 +218,7 @@ boot_archive_command = [
   driver_db,
 ]
 
-foreach name : ['Console', 'Pci', 'Vga', 'Acpi']
+foreach name : ['Console', 'Pci', 'Acpi']
   boot_archive_command += ['--entry', name, driver_bin_map[name]]
 endforeach
 
