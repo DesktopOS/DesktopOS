@@ -1,0 +1,91 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   System call stubs
+ *   Desktop Core Library
+ **********************************************************/
+#pragma once
+#include <desktop/syscall.h>
+
+// The user mode side of common-include/desktop/syscall.h. These stay inside the library: a program
+// calls desktop::write rather than a stub, so the trap mechanism and the argument registers can
+// change without touching anything linked against it.
+//
+// The number goes in rax and the result comes back in it. Arguments take rdi, rsi, rdx, r10, r8 and
+// r9 -- System V order with r10 standing in for rcx. Memory is clobbered because the kernel reads
+// and writes through the pointers passed to it.
+//
+// The overloads past two arguments have no caller yet. They are here because the register order is
+// the property of the interface rather than of any one call, and an unused inline function costs
+// nothing.
+namespace desktop {
+
+inline long systemCall(long number) {
+  long result;
+  __asm__ __volatile__("int $0x80" : "=a"(result) : "a"(number) : "memory", "cc");
+  return result;
+}
+
+inline long systemCall(long number, long first) {
+  long result;
+  __asm__ __volatile__("int $0x80" : "=a"(result) : "a"(number), "D"(first) : "memory", "cc");
+  return result;
+}
+
+inline long systemCall(long number, long first, long second) {
+  long result;
+  __asm__ __volatile__("int $0x80"
+                       : "=a"(result)
+                       : "a"(number), "D"(first), "S"(second)
+                       : "memory", "cc");
+  return result;
+}
+
+inline long systemCall(long number, long first, long second, long third) {
+  long result;
+  __asm__ __volatile__("int $0x80"
+                       : "=a"(result)
+                       : "a"(number), "D"(first), "S"(second), "d"(third)
+                       : "memory", "cc");
+  return result;
+}
+
+// r10, r8 and r9 have no constraint letter, so from here down the arguments are placed with
+// register variables and handed to the asm by name.
+inline long systemCall(long number, long first, long second, long third, long fourth) {
+  long result;
+  register long fourthRegister __asm__("r10") = fourth;
+  __asm__ __volatile__("int $0x80"
+                       : "=a"(result)
+                       : "a"(number), "D"(first), "S"(second), "d"(third), "r"(fourthRegister)
+                       : "memory", "cc");
+  return result;
+}
+
+inline long systemCall(long number, long first, long second, long third, long fourth, long fifth) {
+  long result;
+  register long fourthRegister __asm__("r10") = fourth;
+  register long fifthRegister __asm__("r8") = fifth;
+  __asm__ __volatile__("int $0x80"
+                       : "=a"(result)
+                       : "a"(number), "D"(first), "S"(second), "d"(third), "r"(fourthRegister),
+                         "r"(fifthRegister)
+                       : "memory", "cc");
+  return result;
+}
+
+inline long systemCall(long number, long first, long second, long third, long fourth, long fifth,
+                       long sixth) {
+  long result;
+  register long fourthRegister __asm__("r10") = fourth;
+  register long fifthRegister __asm__("r8") = fifth;
+  register long sixthRegister __asm__("r9") = sixth;
+  __asm__ __volatile__("int $0x80"
+                       : "=a"(result)
+                       : "a"(number), "D"(first), "S"(second), "d"(third), "r"(fourthRegister),
+                         "r"(fifthRegister), "r"(sixthRegister)
+                       : "memory", "cc");
+  return result;
+}
+} // namespace desktop

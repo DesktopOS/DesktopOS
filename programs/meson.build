@@ -6,33 +6,19 @@
 #   the current system call interface by well over a decade and is not built.
 #   Only the entries listed below are.
 #
-#   A program is a statically linked ET_EXEC image that imports nothing. It gets
-#   none of kernel_include: it does not see kernel headers, libc++, or llvm-libc,
-#   because from the kernel's side of the trap it is just an image with an entry
-#   point.
+#   A program is a statically linked ET_EXEC image whose only import is the core
+#   library in library/desktop. It gets none of kernel_include: it does not see
+#   kernel headers, libc++, or llvm-libc, because from the kernel's side of the
+#   trap it is just an image with an entry point.
 #############################################################
 
-# No -fPIC and no -mcmodel=large: the image is loaded at the address it was
-# linked for, so ordinary small-model, absolute addressing is what it wants.
-# -fno-stack-protector because there is no thread pointer set up to hold a
-# canary -- fs is whatever it was, and reading through it would fault.
-program_c_args = standard_flags + [
-  '-ffreestanding',
-  '-nostdlibinc',
-  '-fno-pic',
-  '-fno-stack-protector',
-  '-fmacro-prefix-map=../programs/=',
-  # For <desktop/syscall.h>, which is the only thing here a program shares with
-  # the kernel. It is deliberately plain C and includes nothing, because the
-  # rest of common-include assumes a C library that a program does not have.
-  '-I' + src_root / 'common-include',
-]
+program_flags = user_flags + user_include + ['-fmacro-prefix-map=../programs/=']
 
 # The link address. It has to be page aligned, comfortably above zero so that a
 # null dereference still faults, and inside the lower half.
 program_load_address = '0x400000'
 
-programs = {'Init': 'init/init.c'}
+programs = {'Init': 'init/init.cc'}
 
 program_bin_map = {}
 program_bins = []
@@ -41,16 +27,23 @@ foreach name, source : programs
   lib = static_library(
     'program_' + name,
     files(source),
-    c_args: program_c_args,
+    c_args: program_flags,
+    cpp_args: program_flags + user_cxx_flags,
     pic: false,
   )
 
-  # ld defaults its entry point to the symbol _start, which is what the programs
-  # define, so -e is not needed.
+  # ld defaults its entry point to the symbol _start, which the core library
+  # defines. --undefined is what makes it pull that member out of the archive:
+  # nothing in the program itself refers to _start, and leaving the extraction
+  # to the entry symbol alone is how an image comes to enter at zero.
+  #
+  # The program's own archive is taken whole, having no undefined symbol for the
+  # linker to find it by. The library's is not, so a program carries only the
+  # parts of it that it reaches.
   target = custom_target(
     name,
     output: [name, name + '.dbg'],
-    input: lib,
+    input: [lib, desktop_library],
     build_by_default: true,
     command: [
       link_tool,
@@ -69,9 +62,12 @@ foreach name, source : programs
       'max-page-size=0x1000',
       '-Ttext',
       program_load_address,
+      '--undefined',
+      '_start',
       '--whole-archive',
-      '@INPUT@',
+      '@INPUT0@',
       '--no-whole-archive',
+      '@INPUT1@',
     ],
   )
 

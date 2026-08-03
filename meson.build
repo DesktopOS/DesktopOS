@@ -132,6 +132,29 @@ kernel_flags = [
   '-DKERNEL',
 ]
 
+# Applied to everything that runs in ring three: the core library in library/
+# and the programs in programs/. Deliberately built on standard_flags rather
+# than c_flags, because user mode gets none of what the latter implies -- no
+# libc++, no llvm-libc, no -fexceptions.
+#
+# No -fPIC and no -mcmodel=large: an image is loaded at the address it was
+# linked for, so ordinary small-model, absolute addressing is what it wants.
+# -fno-stack-protector because there is no thread pointer set up to hold a
+# canary -- fs is whatever it was, and reading through it would fault.
+user_flags = standard_flags + [
+  '-ffreestanding',
+  '-nostdlibinc',
+  '-fno-pic',
+  '-fno-stack-protector',
+]
+
+# -fno-exceptions and -fno-rtti are load bearing rather than stylistic: user
+# mode links no libc++abi and no unwinder, so a throw or a typeid becomes an
+# undefined __cxa_* at the link. The same absence rules out global constructors
+# and function local statics, which leave __cxa_atexit and __cxa_guard_acquire
+# behind; there is no flag for that, but the link fails the same way.
+user_cxx_flags = ['-std=gnu++23', '-Wall', '-fno-exceptions', '-fno-rtti']
+
 # C++23 for the kernel and drivers. libc++/libc++abi already build at gnu++23
 # in this tree (see kernel/meson.build), so the standard library side was
 # already proven; this brings first-party code up to the same level and is what
@@ -180,12 +203,25 @@ kernel_include = [
 # same header, and none of them shadows anything in the roots above.
 kernel_include += boost_include
 
+# The whole of what user mode sees. common-include supplies the system call
+# interface it shares with the kernel; user-include supplies the core library's
+# own headers. Both hold a desktop/ directory and neither shadows a header in
+# the other. There is no C library here and no kernel_include: from the kernel's
+# side of the trap a program is just an image with an entry point.
+user_include = [
+  '-I' + src_root / 'common-include',
+  '-I' + src_root / 'user-include',
+]
+
 #############################################################
 # Subdirectories
 #############################################################
 
 subdir('kernel')
 subdir('drivers')
+
+# Before programs, which link against the core library it builds.
+subdir('library')
 subdir('programs')
 
 #############################################################
