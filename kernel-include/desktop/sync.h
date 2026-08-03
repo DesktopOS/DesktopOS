@@ -7,9 +7,9 @@
  **********************************************************/
 #pragma once
 #include <atomic>
-#include <muon/object.h>
-#include <muon/syncbase.h>
-#include <muon/types.h>
+#include <desktop/object.h>
+#include <desktop/syncbase.h>
+#include <desktop/types.h>
 #include <string>
 
 namespace desktop::kernel {

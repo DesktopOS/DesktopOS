@@ -16,8 +16,8 @@
  * The pthread surface has the same shape but is large enough to live in
  * kernel/runtime/pthread.cpp on its own.
  */
-// private/kernel.h rather than muon/kernelbase.h: GetRealtimeClock is internal
-// to the kernel and is not part of the exported muon interface.
+// private/kernel.h rather than desktop/kernelbase.h: GetRealtimeClock is
+// internal to the kernel and is not part of the exported desktop interface.
 #include <private/kernel.h>
 #include <sched.h>
 #include <stdio.h>

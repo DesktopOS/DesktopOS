@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *
  *   ACPICA host configuration
- *   Muon Kernel
+ *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
 

@@ -8,12 +8,12 @@
 #pragma once
 #include <algorithm>
 #include <cstring>
+#include <desktop/debug.h>
+#include <desktop/io.h>
+#include <desktop/runtime.h>
+#include <desktop/types.h>
 #include <internal/boot.h>
 #include <internal/io.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <multiboot2.h>
-#include <muon/debug.h>
-#include <muon/io.h>
-#include <muon/runtime.h>
-#include <muon/types.h>

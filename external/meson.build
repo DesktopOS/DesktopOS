@@ -597,7 +597,7 @@ libc_flags = [
 #   two customization points it calls, so the kernel defined
 #   intrusivePtrAddRef/intrusivePtrRelease. Upstream calls
 #   intrusive_ptr_add_ref/intrusive_ptr_release and finds them by ADL, so those
-#   two names in muon/object.h are now an interface with Boost rather than a
+#   two names in desktop/object.h are now an interface with Boost rather than a
 #   style choice -- see the naming exceptions in .clang-tidy.
 #
 #   Boost is a superproject: there is no single include/ directory, and every
@@ -691,7 +691,7 @@ acpica_include = [
   # name, so the directory it came from has to be on the path: acgcc.h for the
   # compiler branch of its chain, and everything the other branches name.
   '-I' + acpica / 'source' / 'include' / 'platform',
-  # Where the generated acenv.h finds acmuon.h.
+  # Where the generated acenv.h finds acdesktop.h.
   '-I' + src_root / 'common-include' / 'acpi',
   '-include',
   meson.current_build_dir() / 'acenv.h',
@@ -704,7 +704,7 @@ acpica_include = [
 #   rsdump.c        resource descriptor dumps, called from the debugger only.
 #   utresdecode.c   the strings those dumps print, compiled out entirely unless
 #                   ACPI_DEBUG_OUTPUT, ACPI_DISASSEMBLER or ACPI_DEBUGGER is
-#                   set. acmuon.h sets none of the three.
+#                   set. acdesktop.h sets none of the three.
 #
 # To regenerate after a submodule bump:
 #   cd external/acpica/source/components && find . -name '*.c' | sort

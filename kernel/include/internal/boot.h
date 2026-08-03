@@ -7,10 +7,10 @@
  **********************************************************/
 #pragma once
 #include <cassert>
+#include <desktop/memory.h>
+#include <desktop/types.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
-#include <muon/memory.h>
-#include <muon/types.h>
 
 extern void *__executable_start Weak;
 extern void *__kernel_mapping_start Weak;

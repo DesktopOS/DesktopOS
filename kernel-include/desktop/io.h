@@ -6,9 +6,9 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <desktop/object.h>
+#include <desktop/runtime.h>
 #include <memory>
-#include <muon/object.h>
-#include <muon/runtime.h>
 #include <vector>
 
 namespace desktop::kernel {

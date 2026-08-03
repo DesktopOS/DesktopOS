@@ -7,14 +7,14 @@
  **********************************************************/
 #pragma once
 #include <deque>
+#include <desktop/debug.h>
+#include <desktop/process.h>
+#include <desktop/runtime.h>
 #include <internal/boot.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <internal/object.h>
 #include <list>
-#include <muon/debug.h>
-#include <muon/process.h>
-#include <muon/runtime.h>
 
 namespace desktop::kernel {
 constexpr ptrdiff_t kMaxPriority = 8;

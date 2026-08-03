@@ -9,6 +9,11 @@
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
+#include <desktop/debug.h>
+#include <desktop/io.h>
+#include <desktop/object.h>
+#include <desktop/runtime.h>
+#include <desktop/syncbase.h>
 #include <dlfcn.h>
 #include <internal/boot.h>
 #include <internal/io.h>
@@ -16,11 +21,6 @@
 #include <json/elements.h>
 #include <json/reader.h>
 #include <link.h>
-#include <muon/debug.h>
-#include <muon/io.h>
-#include <muon/object.h>
-#include <muon/runtime.h>
-#include <muon/syncbase.h>
 #define UNW_LOCAL_ONLY
 #include <libunwind.h>
 

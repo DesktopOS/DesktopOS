@@ -6,8 +6,8 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <desktop/object.h>
 #include <memory>
-#include <muon/object.h>
 #include <set>
 #include <string>
 #include <vector>

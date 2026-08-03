@@ -7,10 +7,10 @@
  **********************************************************/
 #pragma once
 #include <cstdint>
+#include <desktop/object.h>
+#include <desktop/process.h>
+#include <desktop/types.h>
 #include <memory>
-#include <muon/object.h>
-#include <muon/process.h>
-#include <muon/types.h>
 
 namespace desktop::kernel {
 struct WaitBlock {

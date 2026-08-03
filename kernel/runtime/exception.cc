@@ -5,7 +5,7 @@
  *   Exception and status support
  *   Desktop Runtime Library
  **********************************************************/
-#include <muon/types.h>
+#include <desktop/types.h>
 
 namespace desktop {
 

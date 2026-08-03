@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copy ACPICA's platform/acenv.h into the build tree with a Muon branch added.
+"""Copy ACPICA's platform/acenv.h into the build tree with a Desktop branch added.
 
 acenv.h picks the host configuration header from a chain of compiler and OS
 macros and ends it with
@@ -13,7 +13,7 @@ macros and ends it with
 
 ACPICA has no hook for an out-of-tree platform header, so a host it does not
 already know about cannot compile at all. The copy this script writes swaps
-that #error for acmuon.h, and external/meson.build force-includes the copy
+that #error for acdesktop.h, and external/meson.build force-includes the copy
 (-include) ahead of every translation unit that reaches ACPICA. The copy
 carries acenv.h's own __ACENV_H__ guard, so the submodule's original becomes a
 no-op when acpi.h gets around to including it.
@@ -39,11 +39,11 @@ UNKNOWN_ENVIRONMENT = """#else
 #endif
 """
 
-MUON_ENVIRONMENT = """#else
+DESKTOP_ENVIRONMENT = """#else
 
-/* Muon -- see common-include/acpi/acmuon.h */
+/* Desktop -- see common-include/acpi/acdesktop.h */
 
-#include "acmuon.h"
+#include "acdesktop.h"
 #endif
 """
 
@@ -69,14 +69,14 @@ def main() -> int:
             "no longer present verbatim.\n\n"
             "ACPICA has changed the end of the host configuration chain in "
             "platform/acenv.h.\nUpdate UNKNOWN_ENVIRONMENT in tools/patch-acenv.py to "
-            "match, keeping the\nacmuon.h include in the branch that used to #error.",
+            "match, keeping the\nacdesktop.h include in the branch that used to #error.",
             file=sys.stderr,
         )
         return 1
 
     with open(args.output, "w", encoding="utf-8") as handle:
         handle.write(BANNER)
-        handle.write(source.replace(UNKNOWN_ENVIRONMENT, MUON_ENVIRONMENT))
+        handle.write(source.replace(UNKNOWN_ENVIRONMENT, DESKTOP_ENVIRONMENT))
 
     return 0
 

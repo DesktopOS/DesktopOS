@@ -8,8 +8,8 @@
 #pragma once
 #include <atomic>
 #include <boost/core/noncopyable.hpp>
-#include <muon/kernelbase.h>
-#include <muon/types.h>
+#include <desktop/kernelbase.h>
+#include <desktop/types.h>
 
 namespace desktop::kernel {
 class ExportType Lock : private boost::noncopyable {

@@ -13,14 +13,14 @@
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
 #include <cstdint>
+#include <desktop/debug.h>
+#include <desktop/runtime.h>
+#include <desktop/syncbase.h>
+#include <desktop/types.h>
 #include <internal/boot.h>
 #include <internal/io.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
-#include <muon/debug.h>
-#include <muon/runtime.h>
-#include <muon/syncbase.h>
-#include <muon/types.h>
 #include <sys/mman.h>
 
 namespace desktop::kernel {

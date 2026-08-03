@@ -9,8 +9,8 @@
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/list.hpp>
 #include <cstdint>
-#include <muon/object.h>
-#include <muon/runtime.h>
+#include <desktop/object.h>
+#include <desktop/runtime.h>
 
 namespace desktop::kernel {
 extern ObjectRef Console;

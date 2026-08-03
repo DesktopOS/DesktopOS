@@ -6,10 +6,10 @@
  *   Desktop Core Driver
  **********************************************************/
 #include <cstdint>
-#include <muon/debug.h>
-#include <muon/io.h>
-#include <muon/object.h>
-#include <muon/types.h>
+#include <desktop/debug.h>
+#include <desktop/io.h>
+#include <desktop/object.h>
+#include <desktop/types.h>
 #include <string>
 using namespace desktop::kernel;
 

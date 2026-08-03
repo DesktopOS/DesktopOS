@@ -6,13 +6,13 @@
  *   Desktop Core Driver
  **********************************************************/
 #include <cstdarg>
-#include <muon/debug.h>
-#include <muon/io.h>
-#include <muon/kernel.h>
-#include <muon/memory.h>
-#include <muon/object.h>
-#include <muon/process.h>
-#include <muon/sync.h>
+#include <desktop/debug.h>
+#include <desktop/io.h>
+#include <desktop/kernel.h>
+#include <desktop/memory.h>
+#include <desktop/object.h>
+#include <desktop/process.h>
+#include <desktop/sync.h>
 #include <x86intrin.h>
 
 extern "C" {

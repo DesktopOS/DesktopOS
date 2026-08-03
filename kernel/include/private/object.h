@@ -6,11 +6,11 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <desktop/debug.h>
 #include <emmintrin.h>
 #include <internal/kernel.h>
 #include <internal/object.h>
 #include <map>
-#include <muon/debug.h>
 #include <string>
 
 namespace desktop::kernel {

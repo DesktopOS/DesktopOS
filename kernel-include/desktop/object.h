@@ -10,11 +10,11 @@
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
+#include <desktop/syncbase.h>
+#include <desktop/types.h>
 #include <list>
 #include <map>
 #include <memory>
-#include <muon/syncbase.h>
-#include <muon/types.h>
 #include <set>
 #include <string>
 #include <vector>

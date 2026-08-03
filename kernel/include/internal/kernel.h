@@ -9,10 +9,10 @@
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
 #include <cstdint>
-#include <muon/kernel.h>
-#include <muon/memory.h>
-#include <muon/process.h>
-#include <muon/types.h>
+#include <desktop/kernel.h>
+#include <desktop/memory.h>
+#include <desktop/process.h>
+#include <desktop/types.h>
 
 namespace desktop::kernel {
 typedef void (*IpiFunction)(void *);

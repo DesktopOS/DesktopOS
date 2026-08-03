@@ -8,9 +8,9 @@
 #pragma once
 #include <boost/intrusive/set.hpp>
 #include <cstdint>
-#include <muon/kernelbase.h>
-#include <muon/object.h>
-#include <muon/types.h>
+#include <desktop/kernelbase.h>
+#include <desktop/object.h>
+#include <desktop/types.h>
 #include <string>
 
 namespace desktop::kernel {

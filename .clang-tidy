@@ -98,8 +98,8 @@ Checks: >
 #   crt/asmoffsets.cc, offsetof() and the DbgPrintf macro body are all
 #   invisible to it, as is anything inside a preprocessor-disabled branch.
 #
-# The 17 dormant drivers, common-include/muon/ide.h and
-# common-include/muon/DiskPartition.h are deliberately still in the old
+# The 17 dormant drivers, common-include/desktop/ide.h and
+# common-include/desktop/DiskPartition.h are deliberately still in the old
 # convention. Nothing that is built includes them.
 CheckOptions:
   readability-identifier-naming.NamespaceCase: lower_case
@@ -127,7 +127,7 @@ CheckOptions:
 # Only diagnose our own headers. Without this, every translation unit that
 # includes <boost/...> or ACPICA's headers reports thousands of upstream
 # findings.
-HeaderFilterRegex: 'DesktopOS/(kernel|kernel-include|drivers|programs|library|user-include|common-include/muon)/'
+HeaderFilterRegex: 'DesktopOS/(kernel|kernel-include|drivers|programs|library|user-include|common-include/desktop)/'
 
 # clang-tidy 19+ -- subtracts the vendored trees that sit underneath the
 # directories matched above. POSIX ERE has no negative lookahead, so the
@@ -158,7 +158,7 @@ ExcludeHeaderFilterRegex: '(external|common-include/(musl|json)|kernel/(unwind|s
 # a deliberate exception rather than something left to do. Anything new is a
 # real finding.
 #
-#    2  intrusive_ptr_add_ref and intrusive_ptr_release in muon/object.h.
+#    2  intrusive_ptr_add_ref and intrusive_ptr_release in desktop/object.h.
 #       boost::intrusive_ptr calls them by ADL, so the spelling is an interface
 #       with Boost. The private copy of Boost that used to be vendored here had
 #       been renamed to match the convention instead; the submodule cannot be.
@@ -176,7 +176,7 @@ ExcludeHeaderFilterRegex: '(external|common-include/(musl|json)|kernel/(unwind|s
 #       self-assign its parameters. That bug shipped once already; see the
 #       commit that renamed members.
 #    1  enable_bitmask_operators -- a trait template, conventionally lower
-#       case, and named by the Flags() macro in muon/types.h.
+#       case, and named by the Flags() macro in desktop/types.h.
 #    1  uint128_t -- deliberately spelled like the C type it stands in for.
 #
 # Set this to a specific check once its count reaches zero, so it cannot

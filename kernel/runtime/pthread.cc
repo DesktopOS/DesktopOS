@@ -31,10 +31,10 @@
  *   spin would livelock a uniprocessor boot, where the thread holding the lock
  *   cannot run until the spinner gives up the CPU.
  */
-// muon/kernel.h rather than muon/kernelbase.h: Thread carries a TimerRef, and
-// muon/process.h does not include the header that declares one.
-#include <muon/kernel.h>
-#include <muon/process.h>
+// desktop/kernel.h rather than desktop/kernelbase.h: Thread carries a TimerRef,
+// and desktop/process.h does not include the header that declares one.
+#include <desktop/kernel.h>
+#include <desktop/process.h>
 #include <pthread.h>
 
 namespace {

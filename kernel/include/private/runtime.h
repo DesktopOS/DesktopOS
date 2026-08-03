@@ -8,10 +8,10 @@
 #pragma once
 
 #include <algorithm>
+#include <desktop/debug.h>
+#include <desktop/runtime.h>
+#include <desktop/types.h>
 #include <internal/memory.h>
-#include <muon/debug.h>
-#include <muon/runtime.h>
-#include <muon/types.h>
 
 //
 // These four came from musl's x86_64/reloc.h, which was part of its dynamic

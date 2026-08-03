@@ -7,8 +7,8 @@
  **********************************************************/
 #pragma once
 #include <cstdint>
-#include <muon/memory.h>
-#include <muon/types.h>
+#include <desktop/memory.h>
+#include <desktop/types.h>
 
 namespace desktop::kernel {
 constexpr unsigned kPageSize = 0x1000;

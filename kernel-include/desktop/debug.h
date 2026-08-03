@@ -6,7 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
-#include <muon/types.h>
+#include <desktop/types.h>
 
 #ifdef DBG
 #define DbgPrintf(...) debugPrintf(__FILE__, __LINE__, __VA_ARGS__);

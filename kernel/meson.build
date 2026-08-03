@@ -3,7 +3,7 @@
 #
 #   Ported from kernel/Makefile. The old build discovered sources with
 #   $(shell find ...) and tracked headers by depending on *every* file under
-#   kernel-include/, common-include/muon/ and kernel/include/ -- so any header
+#   kernel-include/, common-include/desktop/ and kernel/include/ -- so any header
 #   edit rebuilt ~700 objects, while edits under the vendored libc and libc++
 #   copies were not tracked at all. Sources are now listed explicitly and Ninja
 #   tracks headers properly.

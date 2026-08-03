@@ -7,10 +7,10 @@
  **********************************************************/
 #include <cstdint>
 #include <cstdio>
-#include <muon/debug.h>
-#include <muon/io.h>
-#include <muon/object.h>
-#include <muon/types.h>
+#include <desktop/debug.h>
+#include <desktop/io.h>
+#include <desktop/object.h>
+#include <desktop/types.h>
 using namespace desktop::kernel;
 
 namespace desktop::drivers {
