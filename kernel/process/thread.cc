@@ -73,15 +73,13 @@ static void schedule() {
   invokeScheduler(selected);
 }
 
-Thread::Thread(unsigned id, ThreadFunction address, void *context)
-    : Object("/System/Processes/" + std::to_string(currentPcb()->currentProcess->getId()) + "/" +
-                 std::to_string(id),
+Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *context)
+    : Object("/System/Processes/" + std::to_string(process->getId()) + "/" + std::to_string(id),
              InternalFlags::kWaitableNotify),
       context_(context), function_(address), id_(id), kernelStackBase_(nullptr),
       kernelStackPointer_(nullptr), nvContext_(new NvContext()), priority_(Priority::kNormal),
-      process_(currentPcb()->currentProcess), queuedPriority_(0), timer_(Timer::create()),
-      userStackBase_(nullptr), userStackPointer_(nullptr), state_(State::kCreating),
-      terminate_(false) {
+      process_(process), queuedPriority_(0), timer_(Timer::create()), userStackBase_(nullptr),
+      userStackPointer_(nullptr), state_(State::kCreating), terminate_(false) {
   //
   // The process reference is released when the thread is destructed.
   //
@@ -137,7 +135,16 @@ ThreadRef Thread::create(ThreadFunction address, void *context) {
     throw InvalidParameterException();
   }
 
-  return (new Thread(NextId++, address, context))->makeShared<Thread>();
+  return (new Thread(NextId++, currentPcb()->currentProcess, address, context))
+      ->makeShared<Thread>();
+}
+
+ThreadRef Thread::create(ProcessRef process) {
+  if (!process || process->isSystem()) {
+    throw InvalidParameterException();
+  }
+
+  return (new Thread(NextId++, process.get(), nullptr, nullptr))->makeShared<Thread>();
 }
 
 ThreadRef Thread::current() { return currentPcb()->currentThread->makeShared<Thread>(); }
@@ -152,6 +159,14 @@ uint_fast8_t Thread::getAbsolutePriority() {
 }
 
 handle Thread::getId() { return id_; }
+
+//
+// The fixed top of the kernel stack, which is where a trap from user mode has to land. This is not
+// kernelStackPointer_: that tracks where the thread is currently suspended and moves as it runs.
+//
+void *Thread::kernelStackTop() const {
+  return addPtr(kernelStackBase_, (kMKernelStackPages + 1) * kPageSize);
+}
 
 Thread::Priority Thread::getPriority() { return priority_; }
 
@@ -189,20 +204,29 @@ void Thread::prepareKernelStack() {
   memset(frame, 0, sizeof(*frame));
 
   //
-  // Thread execution begins with rsp 16 bytes from the top of the stack.
-  //
-  frame->rsp = top;
-
-  //
-  // CPUID, IF, and reserved 1 in bit 1.
+  // CPUID, IF, and reserved 1 in bit 1. IOPL stays at zero, so a user thread cannot touch the I/O
+  // ports or the interrupt flag.
   //
   frame->rflags = 0x200202;
 
-  //
-  // Kernel code segment.
-  //
-  frame->cs = 8;
-  frame->rip = reinterpret_cast<uintptr_t>(kernelThreadStart);
+  if (process_->isSystem()) {
+    //
+    // Thread execution begins with rsp 16 bytes from the top of the stack.
+    //
+    frame->rsp = top;
+    frame->cs = kKernelCodeSelector;
+    frame->ss = kKernelDataSelector;
+    frame->rip = reinterpret_cast<uintptr_t>(kernelThreadStart);
+  } else {
+    //
+    // A user thread needs no entry trampoline: the iretq that ends every trap return already pops
+    // cs and ss, so giving it ring three selectors is the whole of the privilege change.
+    //
+    frame->rsp = reinterpret_cast<uintptr_t>(process_->getStackTop());
+    frame->cs = kUserCodeSelector;
+    frame->ss = kUserDataSelector;
+    frame->rip = reinterpret_cast<uintptr_t>(process_->getEntryPoint());
+  }
 }
 
 int Thread::processWaitBlocks(bool aborted) {
@@ -309,6 +333,25 @@ void Thread::selectThread() {
   }
 
   currentPcb()->currentThread = selected;
+
+  //
+  // Point the task state segment at the incoming thread's kernel stack, so that a later trap out of
+  // user mode lands on the right one.
+  //
+  setKernelStack(selected->kernelStackTop());
+
+  //
+  // Load the incoming thread's address space. The upper half is shared and global, so the switch
+  // only costs the outgoing process's user translations -- and nothing at all when the two threads
+  // belong to the same process, which is the common case.
+  //
+  auto process = selected->process_.get();
+  if (process != currentPcb()->currentProcess) {
+    currentPcb()->currentProcess = process;
+    currentPcb()->pageDirectory = process->getPageDirectory();
+    switchAddressSpace(currentPcb()->pageDirectory);
+  }
+
   lock.release();
 
   if (current) {
@@ -365,6 +408,8 @@ void Thread::terminate() {
 
   assert(state_ != State::kCreating);
 }
+
+void terminateCurrentThread() { currentPcb()->currentThread->terminateSelf(); }
 
 void Thread::terminateSelf() {
   assert(currentPcb()->currentThread == this);

@@ -104,7 +104,227 @@ void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions, 
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).global(true));
 }
 
-void pageFaultHandler(TrapFrame *frame) { panic("Page fault", frame); }
+//
+// The table one level down from `entry`, reached through the direct map.
+//
+static Pte *tableBelow(const Pte *entry) {
+  return reinterpret_cast<Pte *>(physicalAddressToVirtual(entry->physicalAddress()));
+}
+
+//
+// The index `address` selects at the given level, where level 4 is the top.
+//
+static constexpr unsigned tableIndex(const void *address, int level) {
+  return (reinterpret_cast<uintptr_t>(address) >> (12 + 9 * (level - 1))) & 0x1ff;
+}
+
+physaddr_t createUserAddressSpace() {
+  auto root = allocatePage(true);
+  auto level4 = reinterpret_cast<Pte *>(physicalAddressToVirtual(root));
+
+  //
+  // Share the kernel half wholesale. The kernel image, the pool and the direct map are identical in
+  // every address space and are mapped global, so nothing here needs shooting down on a switch.
+  //
+  for (unsigned i = 256; i < 512; ++i) {
+    level4[i] = KernelPageDirectory[i];
+  }
+
+  //
+  // Except the recursive self map, which by definition names the table it lives in. Inheriting the
+  // kernel's copy would leave getPte editing the kernel's tables while this address space is
+  // loaded, which is the opposite of what it is for.
+  //
+  level4[256] = Pte(Pte::Type::kPhysical, root, MemoryPermissions::kReadWriteExecute).global(true);
+  return root;
+}
+
+physaddr_t userPhysicalAddress(physaddr_t root, void *address) {
+  auto pte = findUserPte(root, pageAlign(address));
+  if (!pte || !pte->present()) {
+    return 0;
+  }
+
+  return pte->physicalAddress() + pageOffset(reinterpret_cast<uintptr_t>(address));
+}
+
+Pte *findUserPte(physaddr_t root, void *address) {
+  assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
+
+  auto table = reinterpret_cast<Pte *>(physicalAddressToVirtual(root));
+  for (int level = 4; level > 1; --level) {
+    auto entry = &table[tableIndex(address, level)];
+    if (!entry->present()) {
+      return nullptr;
+    }
+
+    table = tableBelow(entry);
+  }
+
+  return &table[tableIndex(address, 1)];
+}
+
+void mapUserPage(physaddr_t root, void *address, physaddr_t physical,
+                 MemoryPermissions permissions) {
+  assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
+  assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
+
+  auto table = reinterpret_cast<Pte *>(physicalAddressToVirtual(root));
+
+  //
+  // Walk down to the level 1 table, creating any table that does not exist yet. Intermediate
+  // entries are permissive: the leaf is what actually restricts the access, and an intermediate
+  // entry can only ever remove permissions that a leaf below it grants.
+  //
+  for (int level = 4; level > 1; --level) {
+    auto entry = &table[tableIndex(address, level)];
+
+    if (!entry->present()) {
+      entry->update(
+          Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute)
+              .user(true));
+    }
+
+    assert(entry->user());
+    table = tableBelow(entry);
+  }
+
+  auto pte = &table[tableIndex(address, 1)];
+  assert(!pte->present());
+  pte->update(Pte(Pte::Type::kPhysical, physical, permissions).user(true));
+}
+
+void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions) {
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+
+  for (auto va = start; va < end; va += kPageSize) {
+    auto page = reinterpret_cast<void *>(va);
+
+    //
+    // A segment can begin part way into a page that the previous one already backed. Reusing that
+    // page is the only correct answer: mapping a second one over it would discard what is there.
+    //
+    if (userPhysicalAddress(root, page)) {
+      continue;
+    }
+
+    mapUserPage(root, page, allocatePage(true), permissions);
+  }
+}
+
+bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address,
+                              size_t size) {
+  //
+  // Prove the whole range is there before copying any of it, so that a caller which gets false
+  // never has to wonder how much of its buffer was touched.
+  //
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+
+  for (auto va = start; va < end; va += kPageSize) {
+    if (!userPhysicalAddress(root, reinterpret_cast<void *>(va))) {
+      return false;
+    }
+  }
+
+  while (size) {
+    auto physical = userPhysicalAddress(root, const_cast<void *>(address));
+    auto chunk = std::min(size, kPageSize - pageOffset(reinterpret_cast<uintptr_t>(address)));
+    memcpy(destination, physicalAddressToVirtual(physical), chunk);
+
+    destination = addPtr(destination, chunk);
+    address = addPtr(address, chunk);
+    size -= chunk;
+  }
+
+  return true;
+}
+
+void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size) {
+  while (size) {
+    auto physical = userPhysicalAddress(root, address);
+    assert(physical);
+
+    //
+    // Stop at the end of the destination page: consecutive user pages are not consecutive physical
+    // ones, so a copy that ran past the boundary would land in the wrong place.
+    //
+    auto chunk = std::min(size, kPageSize - pageOffset(reinterpret_cast<uintptr_t>(address)));
+    memcpy(physicalAddressToVirtual(physical), source, chunk);
+
+    address = addPtr(address, chunk);
+    source = addPtr(source, chunk);
+    size -= chunk;
+  }
+}
+
+//
+// Releases an address space: every user page, every table that led to one, and the level 4 table
+// itself. Only the lower half is walked, since the upper half is the kernel's and is shared.
+//
+void destroyUserAddressSpace(physaddr_t root) {
+  auto level4 = reinterpret_cast<Pte *>(physicalAddressToVirtual(root));
+
+  for (unsigned i4 = 0; i4 < 256; ++i4) {
+    if (!level4[i4].present()) {
+      continue;
+    }
+
+    auto level3 = tableBelow(&level4[i4]);
+    for (unsigned i3 = 0; i3 < 512; ++i3) {
+      if (!level3[i3].present()) {
+        continue;
+      }
+
+      auto level2 = tableBelow(&level3[i3]);
+      for (unsigned i2 = 0; i2 < 512; ++i2) {
+        if (!level2[i2].present()) {
+          continue;
+        }
+
+        auto level1 = tableBelow(&level2[i2]);
+        for (unsigned i1 = 0; i1 < 512; ++i1) {
+          if (level1[i1].present()) {
+            freePage(level1[i1].physicalAddress());
+          }
+        }
+
+        freePage(level2[i2].physicalAddress());
+      }
+
+      freePage(level3[i3].physicalAddress());
+    }
+
+    freePage(level4[i4].physicalAddress());
+  }
+
+  freePage(root);
+}
+
+void pageFaultHandler(TrapFrame *frame) {
+  //
+  // The faulting address has to come out of cr2 before anything else can fault and overwrite it.
+  //
+  uintptr_t address;
+  asm volatile("mov %%cr2, %0" : "=r"(address));
+
+  //
+  // A fault in ring three is the process's problem. Report it and destroy the thread rather than
+  // bringing the system down with it.
+  //
+  if (frame->cs & 3) {
+    DbgPrintf("Page fault in process %u (%s) at %p (rip %p, error %lx)",
+              currentPcb()->currentProcess->getId(),
+              currentPcb()->currentProcess->getImageName().c_str(), address, frame->rip,
+              frame->errorCode);
+
+    terminateCurrentThread();
+  }
+
+  DbgPrintf("Page fault at %p (error %lx)", address, frame->errorCode);
+  panic("Page fault", frame);
+}
 
 void protectPages(void *start, size_t size, MemoryPermissions permissions) {
   auto pages = pagesInSpan(start, size);
@@ -145,6 +365,20 @@ void reservePte(void *address) {
 
 void switchPageTables(physaddr_t address) {
   asm volatile("mov %0, %%rax; mov %%rax, %%cr3" ::"r"(address) : "rax");
+}
+
+physaddr_t currentPageDirectory() {
+  physaddr_t address;
+  asm volatile("mov %%cr3, %0" : "=r"(address));
+  return address;
+}
+
+void switchAddressSpace(physaddr_t pageDirectory) {
+  if (currentPageDirectory() == pageDirectory) {
+    return;
+  }
+
+  switchPageTables(pageDirectory);
 }
 
 void unmapPage(void *address, bool shouldFreePage) {

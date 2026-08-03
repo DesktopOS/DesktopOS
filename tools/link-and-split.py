@@ -23,6 +23,11 @@ It reproduces, exactly, what kernel/Makefile and drivers/Makefile did:
 
 The two objcopy sequences differ only in call structure, not in effect, but
 they are kept distinct so the port stays faithful.
+
+User programs came later and have no Makefile ancestor. They are statically
+linked ET_EXEC images that import nothing, so they need neither the kernel stub
+nor -shared; the "program" style differs from "driver" only in the link
+arguments its caller passes, and shares the objcopy sequence.
 """
 
 from __future__ import annotations
@@ -48,7 +53,7 @@ def main() -> int:
     parser.add_argument("--debug-output", required=True, help=".dbg file to produce")
     parser.add_argument(
         "--style",
-        choices=["kernel", "driver"],
+        choices=["kernel", "driver", "program"],
         required=True,
         help="which objcopy sequence to use",
     )

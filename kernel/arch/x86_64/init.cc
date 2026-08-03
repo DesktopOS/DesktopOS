@@ -324,6 +324,12 @@ void initializeExceptionHandling() {
   new (&Idt[kIrq0Vector + 0xd]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3d);
   new (&Idt[kIrq0Vector + 0xe]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3e);
   new (&Idt[kIrq0Vector + 0xf]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3f);
+  //
+  // The only gate reachable from ring three. Descriptor privilege level 3 is what makes int 0x80
+  // legal for user code; every other vector stays at 0, so a program that tries one gets a general
+  // protection fault instead of entering the kernel.
+  //
+  new (&Idt[kSystemCallVector]) IdtEntry(IdtEntry::Type::kTrap, systemCallEntry, 3);
   new (&Idt[0xd0]) IdtEntry(IdtEntry::Type::kInterrupt, interruptd0);
   new (&Idt[kIpiVector]) IdtEntry(IdtEntry::Type::kInterrupt, interrupte0);
   new (&Idt[0xff]) IdtEntry(IdtEntry::Type::kInterrupt, spuriousInterrupt);

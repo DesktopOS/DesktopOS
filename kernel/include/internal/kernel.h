@@ -17,6 +17,19 @@
 namespace desktop::kernel {
 typedef void (*IpiFunction)(void *);
 
+//
+// Segment selectors, matching the GDT built in arch/x86_64/descriptor.cc. The kernel ones are also
+// spelled numerically in boot.asm and startup.S, which run before any of this is reachable.
+//
+// The user selectors carry RPL 3 because the only thing that ever loads them is an iretq into ring
+// three, which requires the requested privilege level to match the descriptor privilege level.
+//
+constexpr uint16_t kKernelCodeSelector = 0x08;
+constexpr uint16_t kKernelDataSelector = 0x18;
+constexpr uint16_t kTssSelector = 0x20;
+constexpr uint16_t kUserDataSelector = 0x30 | 3;
+constexpr uint16_t kUserCodeSelector = 0x38 | 3;
+
 class InterruptProtection {
 public:
   class Region : private boost::noncopyable {
@@ -61,5 +74,18 @@ void invokeScheduler(int number);
 void kernelThreadStart();
 ProcessorControlBlock *pcb(int number);
 void requestTimer(uint64_t microseconds);
+
+//
+// Records where a trap from user mode should land. The processor reads this out of the task state
+// segment on the privilege change, so it has to name the incoming thread's kernel stack before that
+// thread can run.
+//
+void setKernelStack(void *top);
+
+//
+// Destroys the running thread. Used by the fault handlers, which have no better way to unwind out
+// of a thread that has done something the kernel cannot let it continue past.
+//
+void terminateCurrentThread();
 void updateQuantum(ProcessorControlBlock *pcb);
 } // namespace desktop::kernel

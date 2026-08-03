@@ -23,9 +23,10 @@ struct GdtRegister {
 
 struct ApStartupData {
   //
-  // tempGdt must be 16 byte-aligned, and ApStartupData is page-aligned.
+  // tempGdt must be 16 byte-aligned, and ApStartupData is page-aligned. It mirrors GdtBsp, so the
+  // two sizes have to move together.
   //
-  uint32_t tempGdt[12];
+  uint32_t tempGdt[16];
   uint32_t *gdt;
   void (*initializeProcessor)();
   ProcessorControlBlock *pcb;

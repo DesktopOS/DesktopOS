@@ -150,6 +150,22 @@ public:
     return *this;
   }
 
+  //
+  // Grants ring three access. The processor demands this bit at every level of the walk, not just
+  // on the leaf, so an intermediate table on the path to a user page needs it too.
+  //
+  // A user mapping must never also be global: global entries survive the cr3 reload that switches
+  // address spaces, so one left behind would stay visible to the next process.
+  //
+  constexpr Pte &user(bool user) {
+    assert(present());
+    assert(!user || !hardware.mGlobal);
+    hardware.mUser = user;
+    return *this;
+  }
+
+  constexpr bool user() const { return hardware.mUser; }
+
   constexpr bool invalid() const { return software.mType == static_cast<uint64_t>(Type::kInvalid); }
 
   constexpr Pte &permissions(MemoryPermissions permissions) {
@@ -232,7 +248,25 @@ static_assert(Pte(Pte::Type::kReserved).reserved());
 static_assert(Pte(Pte::Type::kInvalid).invalid());
 static_assert(!Pte(Pte::Type::kReserved).invalid());
 
+//
+// The user bit is off unless asked for, and asking for it does not disturb the rest of the entry.
+//
+static_assert(!Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user());
+static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user(true).user());
+static_assert(
+    Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user(true).physicalAddress() ==
+    0x1000);
+
 physaddr_t allocatePage(bool zeroed);
+
+//
+// Walks `root` -- the physical address of a level 4 table, which need not be the loaded one -- to
+// the level 1 entry covering `address`, or nullptr if no table on the way exists. The walk goes
+// through the direct map rather than through getPte, which reads the recursive self map and so can
+// only reach the address space that is currently loaded.
+//
+Pte *findUserPte(physaddr_t root, void *address);
+
 void freePage(physaddr_t address);
 void freePte(void *address);
 void freePool(void *address, size_t size);

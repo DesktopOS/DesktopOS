@@ -63,6 +63,23 @@
 .cfi_rel_offset xmm14, TrXmm14
     movaps [rsp+TrXmm15], xmm15
 .cfi_rel_offset xmm15, TrXmm15
+
+    # Every handler below reads the processor control block through gs, so a trap that arrived from
+    # user mode has to swap in the kernel gs base before any of them runs. The saved cs is the only
+    # thing that says where the trap came from: its low two bits are the interrupted privilege
+    # level, so a non-zero value means ring three.
+    #
+    # Reading the frame does not itself need gs, which is why this can wait until after the register
+    # saves rather than racing them.
+    #
+    # A non-maskable interrupt arriving between the processor's own ring change and this instruction
+    # would see kernel cs with the user gs base still loaded, and would not swap. That window is
+    # inherent to entering through a gate and is left open deliberately: nmi is only raised here to
+    # stop the other processors during a panic.
+    test byte ptr [rsp+TrCs], 3
+    jz 1f
+    swapgs
+1:
     mov rdi, rsp
     cld
 .endm
@@ -94,6 +111,14 @@
     movaps xmm13, [rsp+TrXmm13]
     movaps xmm14, [rsp+TrXmm14]
     movaps xmm15, [rsp+TrXmm15]
+
+    # Restore the user gs base if this frame is on its way back to ring three. The general purpose
+    # registers are already reloaded, but neither test nor swapgs disturbs them, and the flags this
+    # clobbers are about to be replaced wholesale by iretq.
+    test byte ptr [rsp+TrCs], 3
+    jz 1f
+    swapgs
+1:
     add rsp, TrRip
  .cfi_def_cfa_offset SizeofTr - TrRip
     iretq
@@ -186,6 +211,19 @@ start_function _ZN7desktop6kernel12nmiInterruptEv
     call _ZN7desktop6kernel10nmiHandlerEPNS0_9TrapFrameE
     mov rax, qword ptr [rsp+TrPreviousIrql]
     mov cr8, rax
+    end_exception
+
+
+# System call entry, reached by int 0x80 through a descriptor privilege level 3 trap gate.
+#
+# It is a trap gate rather than an interrupt gate, so the interrupt flag survives the transition and
+# a call can be preempted like any other kernel work. Nothing here has to raise the interrupt
+# protection level: a call runs at passive level, which is what lets it take the same locks the rest
+# of the kernel does.
+.extern _ZN7desktop6kernel17systemCallHandlerEPNS0_9TrapFrameE
+start_function _ZN7desktop6kernel15systemCallEntryEv
+    start_exception
+    call _ZN7desktop6kernel17systemCallHandlerEPNS0_9TrapFrameE
     end_exception
 
 

@@ -94,6 +94,8 @@ static const multiboot_tag_module *findBootArchiveModule() {
   panic("The boot loader did not supply a boot archive");
 }
 
+static ProcessRef InitProcess;
+
 static void loadBootArchive() {
   auto module = findBootArchiveModule();
   size_t size = module->modEnd - module->modStart;
@@ -103,6 +105,13 @@ static void loadBootArchive() {
   for (auto file : archive) {
     if (!strcmp(file.name, "DriverDatabase")) {
       initializeDriverDatabase(reinterpret_cast<const char *>(file.data));
+    } else if (!strcmp(file.name, "Init")) {
+      //
+      // Build the process here rather than remembering the image: loading copies every segment
+      // into the new address space, so the archive can be released below as usual. The process
+      // has no thread yet -- it is started once the console it will write to exists.
+      //
+      InitProcess = Process::create(file.name, file.data);
     } else {
       Driver::load(file.name, file.data);
     }
@@ -242,6 +251,14 @@ int initializationThread(void *context) {
   auto color = Color::kBrightWhite;
   Console->setAttribute("Device.ForegroundColor", &color, sizeof(color));
   DbgPrintf("Desktop has booted");
+
+  //
+  // Hand control to user mode. The console exists now, which is what the process writes through.
+  //
+  if (InitProcess) {
+    DbgPrintf("Starting the init process");
+    Thread::create(InitProcess)->start();
+  }
 
   for (int i = 0; i < 6; ++i) {
     switch (i % 3) {

@@ -189,6 +189,7 @@ kernel_include += boost_include
 
 subdir('kernel')
 subdir('drivers')
+subdir('programs')
 
 #############################################################
 # Boot archive
@@ -203,6 +204,10 @@ subdir('drivers')
 # matching a device consults the database. Acpi comes last for the same reason
 # from the other side: its enumeration opens the drivers it matches, so they
 # have to be loaded already.
+#
+# Init is not a driver and is not loaded like one: the kernel builds a process
+# from it rather than linking it against itself. It goes at the end because
+# nothing in the archive depends on it.
 #############################################################
 
 driver_db = src_root / 'binaries' / 'Configuration' / 'DriverDatabase.json'
@@ -220,10 +225,12 @@ foreach name : ['Console', 'Pci', 'Vga', 'Acpi']
   boot_archive_command += ['--entry', name, driver_bin_map[name]]
 endforeach
 
+boot_archive_command += ['--entry', 'Init', program_bin_map['Init']]
+
 boot_archive = custom_target(
   'Boot.img',
   output: 'Boot.img',
-  input: driver_bins,
+  input: driver_bins + program_bins,
   command: boot_archive_command,
   depend_files: [driver_db],
   build_by_default: true,

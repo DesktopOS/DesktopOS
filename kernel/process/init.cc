@@ -21,7 +21,7 @@ void initializeProcessManager() {
   //
   // Create the system process.
   //
-  Process::create("");
+  Process::createSystemProcess();
 
   currentPcb()->idleThread =
       Thread::create(idleThread, const_cast<bool *>(&StartApData->initFinished));

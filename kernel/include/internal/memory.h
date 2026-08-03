@@ -42,10 +42,77 @@ inline void *physicalAddressToVirtual(physaddr_t address) {
   return reinterpret_cast<void *>(kDirectMapBase + address);
 }
 
+//
+// The first address that is not user space. Everything at or above it is either the non-canonical
+// hole or the kernel half, so it is also the bound every pointer arriving from a system call is
+// checked against.
+//
+constexpr uintptr_t kUserAddressLimit = 0x0000800000000000;
+
 void *allocatePool(size_t size, MemoryPermissions permissions);
 void commitPages(void *start, size_t size, MemoryPermissions permissions);
 void decommitPages(void *address, size_t size);
 void freeReservation(void *address, size_t size);
 void protectPages(void *start, size_t size, MemoryPermissions permissions);
 void *reserveMapping(size_t size);
+
+//
+// User address spaces.
+//
+// An address space is named by the physical address of its level 4 table. The upper half of that
+// table is shared with the kernel and mapped global, so switching between address spaces neither
+// disturbs nor has to shoot down anything the kernel relies on. The lower half belongs to the
+// process, is never global, and is what these functions build.
+//
+// The tables are edited through the direct map, so an address space can be populated before it is
+// ever loaded.
+//
+//
+// Where the initial user stack goes. The top page of the lower half is left unmapped as a guard,
+// which also keeps the initial stack pointer canonical: kUserAddressLimit itself is the first
+// non-canonical address, and iretq faults rather than loading one into rsp.
+//
+constexpr uintptr_t kUserStackTop = kUserAddressLimit - 0x1000;
+constexpr size_t kUserStackSize = 8 * 0x1000;
+
+physaddr_t createUserAddressSpace();
+physaddr_t currentPageDirectory();
+void destroyUserAddressSpace(physaddr_t root);
+
+//
+// Backs [address, address + size) in `root` with freshly zeroed pages, rounded out to whole pages.
+// Pages that are already mapped are left as they are, so segments that share one do not collide.
+//
+void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions);
+
+//
+// Writes into an address space without loading it, by reaching each destination page through the
+// direct map. This is how an image is placed into a process that is not running yet.
+//
+void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size);
+
+//
+// The other direction, and the one a system call uses to take a pointer argument. Returns false,
+// having copied nothing, if any page of the range is unmapped.
+//
+// Going through the direct map rather than dereferencing the pointer is the point: the kernel is
+// running in the caller's address space and could read it directly, but a bad pointer would then
+// fault with a kernel code segment and be indistinguishable from a kernel bug -- the fault handler
+// would panic rather than blaming the process.
+//
+bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address, size_t size);
+
+//
+// Loads an address space, if it is not the one already loaded. Every page the kernel cares about is
+// global, so this costs the user half's translations and nothing else.
+//
+void switchAddressSpace(physaddr_t pageDirectory);
+void mapUserPage(physaddr_t root, void *address, physaddr_t physical,
+                 MemoryPermissions permissions);
+
+//
+// The physical page backing `address` in `root`, or 0 if nothing is mapped there. Lets a caller
+// reach a user page's contents through the direct map without switching address spaces.
+//
+physaddr_t userPhysicalAddress(physaddr_t root, void *address);
 } // namespace desktop::kernel

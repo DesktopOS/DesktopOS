@@ -103,6 +103,8 @@ void desktop::kernel::asmoffsets() {
   ENTRY(Xmm15, xmm15);
   ENTRY(PreviousIrql, previousIrql);
   ENTRY(Rip, rip);
+  ENTRY(Cs, cs);
   ENTRY(Rsp, rsp);
+  ENTRY(Ss, ss);
 #undef ENTRY
 }
