@@ -200,10 +200,18 @@ static void initializeRealtimeClock() {
     now.tm_hour = ((now.tm_hour & 0x7f) + 12) % 24;
   }
 
+  // Both fields are in the units the clock keeps them in rather than the ones struct tm wants. The
+  // year is two digits from 2000, and tm_year counts from 1900. The month is one based, and tm_mon
+  // is zero based -- without the adjustment every date reads one month late.
   now.tm_year += 100;
+  now.tm_mon -= 1;
 
-  RealtimeClockOffset = mktime(&now) * 1000 - getMonotonicTicks();
-  DbgPrintf("Time from epoch is %lu seconds", getRealtimeClock() / 1000);
+  // Microseconds, matching getMonotonicTicks, which is what the offset is added to. Both readers of
+  // getRealtimeClock -- __clock_gettime in kernel/kernel/interop.cc and
+  // __llvm_libc_timespec_get_utc in kernel/runtime/libc.cc -- divide by a million, and now the
+  // system call does too.
+  RealtimeClockOffset = mktime(&now) * 1000000 - getMonotonicTicks();
+  DbgPrintf("Time from epoch is %lu seconds", getRealtimeClock() / 1000000);
 }
 
 static void startProcessor(uint8_t apicId) {

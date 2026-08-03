@@ -5,6 +5,8 @@
  *   Thread object
  *   Desktop Kernel Core Component
  **********************************************************/
+// For writeMsr and kIA32FsBase, which the thread pointer is kept in.
+#include <private/kernel.h>
 #include <private/process.h>
 
 namespace desktop::kernel {
@@ -68,8 +70,9 @@ Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *cont
              InternalFlags::kWaitableNotify),
       context_(context), function_(address), id_(id), kernelStackBase_(nullptr),
       kernelStackPointer_(nullptr), nvContext_(new NvContext()), priority_(Priority::kNormal),
-      process_(process), queuedPriority_(0), timer_(Timer::create()), userStackBase_(nullptr),
-      userStackPointer_(nullptr), state_(State::kCreating), terminate_(false) {
+      process_(process), queuedPriority_(0), threadPointer_(nullptr), timer_(Timer::create()),
+      userStackBase_(nullptr), userStackPointer_(nullptr), state_(State::kCreating),
+      terminate_(false) {
   // The process reference is released when the thread is destructed.
   process_->reference();
 
@@ -197,6 +200,16 @@ void Thread::prepareKernelStack() {
   }
 }
 
+void Thread::setThreadPointer(void *address) {
+  threadPointer_ = address;
+
+  // Take effect now as well as on the next switch: the thread that is setting this is the one
+  // running, and it returns to ring three from the system call without going through the scheduler.
+  if (this == currentPcb()->currentThread) {
+    writeMsr(kIA32FsBase, reinterpret_cast<uint64_t>(address));
+  }
+}
+
 int Thread::processWaitBlocks(bool aborted) {
   int ret = -1;
   for (auto itr = awaiting_.begin(); itr != awaiting_.end(); ++itr) {
@@ -291,6 +304,12 @@ void Thread::selectThread() {
   // Point the task state segment at the incoming thread's kernel stack, so that a later trap out of
   // user mode lands on the right one.
   setKernelStack(selected->kernelStackTop());
+
+  // Restore the incoming thread's fs base. It is a processor register rather than part of the trap
+  // frame, so nothing else puts it back, and a user thread that returned to ring three with another
+  // thread's fs would read that thread's errno and stack guard. Kernel threads never dereference
+  // fs, so zero is the right thing for them rather than a value to be skipped.
+  writeMsr(kIA32FsBase, reinterpret_cast<uint64_t>(selected->threadPointer_));
 
   // Load the incoming thread's address space. The upper half is shared and global, so the switch
   // only costs the outgoing process's user translations -- and nothing at all when the two threads

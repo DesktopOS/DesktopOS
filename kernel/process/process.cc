@@ -12,12 +12,26 @@ namespace desktop::kernel {
 std::atomic<unsigned> NextId(0);
 static Process *SystemProcess;
 
+// Auxiliary vector tags. These are the System V ones and are not in the kernel's cut-down <elf.h>,
+// which describes images rather than the stack a process starts on. The C library reads them from
+// its own <elf.h>; the values are fixed by the ABI and agree.
+constexpr uintptr_t kAuxNull = 0;
+constexpr uintptr_t kAuxPageSize = 6;
+constexpr uintptr_t kAuxEntry = 9;
+constexpr uintptr_t kAuxSecure = 23;
+constexpr uintptr_t kAuxRandom = 25;
+constexpr uintptr_t kAuxExecFn = 31;
+
+// What AT_RANDOM points at. The C library seeds its stack guard from these bytes, so the size is
+// fixed by the ABI even though nothing here is random yet.
+constexpr size_t kAuxRandomSize = 16;
+
 Process::Process(unsigned id, const std::string &name, const void *image,
                  std::vector<std::string> &args)
     : Object("/System/Processes/" + std::to_string(id),
              InternalFlags::kDirectory | InternalFlags::kWaitableNotify),
-      args_(args), entryPoint_(nullptr), id_(id), imageName_(name), pageDirectory_(0),
-      priority_(Priority::kNormal), stackTop_(nullptr) {
+      args_(args), entryPoint_(nullptr), id_(id), imageName_(name), mappingLimit_(0),
+      mappingNext_(0), pageDirectory_(0), priority_(Priority::kNormal), stackTop_(nullptr) {
   initializePageDirectory();
 
   if (id) {
@@ -103,6 +117,9 @@ void Process::load(const void *image) {
     throw InvalidFormatException();
   }
 
+  // The end of the highest segment, which is where the anonymous mapping arena starts.
+  uintptr_t imageEnd = 0;
+
   for (ElfW(Half) i = 0; i < elf.ehdr()->e_phnum; ++i) {
     auto phdr = elf.phdr(i);
     if (phdr->p_type != PT_LOAD) {
@@ -134,6 +151,8 @@ void Process::load(const void *image) {
     allocateUserPages(pageDirectory_, address, phdr->p_memsz, permissions);
     copyToUserAddressSpace(pageDirectory_, address, addPtr(image, phdr->p_offset), phdr->p_filesz);
 
+    imageEnd = std::max(imageEnd, phdr->p_vaddr + phdr->p_memsz);
+
     DbgPrintf("Process segment %hu: %p +%lx (%lx in file), flags %x", i, phdr->p_vaddr,
               phdr->p_memsz, phdr->p_filesz, phdr->p_flags);
   }
@@ -144,13 +163,132 @@ void Process::load(const void *image) {
 
   entryPoint_ = reinterpret_cast<void *>(elf.ehdr()->e_entry);
 
+  // The anonymous mapping arena. It begins one page above the image, so that running off the end of
+  // the last segment faults rather than landing in the heap, and stops one page below the stack for
+  // the same reason from the other side.
+  mappingNext_ = alignUp(imageEnd, kPageSize) + kPageSize;
+  mappingLimit_ = kUserStackTop - kUserStackSize - kPageSize;
+
+  if (mappingNext_ >= mappingLimit_) {
+    DbgPrintf("Process image leaves no room for anonymous mappings");
+    throw InvalidFormatException();
+  }
+
   // One stack for the initial thread. A second user thread would need its own; nothing creates one
   // yet.
   allocateUserPages(pageDirectory_, reinterpret_cast<void *>(kUserStackTop - kUserStackSize),
                     kUserStackSize, MemoryPermissions::kReadWrite);
 
-  stackTop_ = reinterpret_cast<void *>(kUserStackTop);
-  DbgPrintf("Process entry point %p, stack top %p", entryPoint_, stackTop_);
+  stackTop_ = buildEntryStack();
+  DbgPrintf("Process entry point %p, stack top %p, mappings %p-%p", entryPoint_, stackTop_,
+            mappingNext_, mappingLimit_);
+}
+
+// Writes the System V initial process stack into the top of the stack allocated above, and returns
+// the stack pointer the entry point begins with.
+//
+// The layout is fixed by the ABI, from the returned pointer upwards: the argument count, the
+// argument pointers, a null, the environment pointers, a null, then tag and value pairs ending in
+// AT_NULL. The strings the vectors point at sit above all of it. The C library walks exactly this
+// on the way to main, so an error here shows up as a fault inside it rather than as anything that
+// names the stack.
+void *Process::buildEntryStack() {
+  // Argument zero is the image name when the creator supplied nothing, which is what a program
+  // printing its own name expects to find.
+  std::vector<std::string> arguments = args_;
+  if (arguments.empty()) {
+    arguments.push_back(imageName_);
+  }
+
+  // Everything the vectors point at goes first, at the very top, so that the addresses are known
+  // before the vectors that carry them are written.
+  uintptr_t top = kUserStackTop;
+
+  auto pushBytes = [&](const void *data, size_t size) {
+    top -= size;
+    copyToUserAddressSpace(pageDirectory_, reinterpret_cast<void *>(top), data, size);
+    return top;
+  };
+
+  // Not random. The C library only requires that AT_RANDOM point at sixteen readable bytes, and
+  // there is no entropy source here yet; this is the thing to revisit when there is one.
+  const uint8_t seed[kAuxRandomSize] = {};
+  auto randomAddress = pushBytes(seed, sizeof(seed));
+
+  std::vector<uintptr_t> argumentAddresses;
+  argumentAddresses.reserve(arguments.size());
+  for (const auto &argument : arguments) {
+    argumentAddresses.push_back(pushBytes(argument.c_str(), argument.size() + 1));
+  }
+
+  // The auxiliary vector. A statically linked image finds its own program headers through
+  // __ehdr_start and does not need AT_PHDR, so the entries below are what a program reads for its
+  // own sake rather than what the C library needs to start.
+  const uintptr_t auxiliary[][2] = {
+      {kAuxPageSize, kPageSize},
+      {kAuxEntry, reinterpret_cast<uintptr_t>(entryPoint_)},
+      {kAuxSecure, 0},
+      {kAuxRandom, randomAddress},
+      {kAuxExecFn, argumentAddresses.front()},
+      {kAuxNull, 0},
+  };
+
+  // Everything from here down is machine words. Size the whole block first so that the alignment is
+  // applied once, to the bottom: the ABI wants the entry point to see a sixteen byte aligned stack
+  // pointer, and padding after the fact would move it.
+  size_t words = 1                              // The argument count.
+                 + argumentAddresses.size() + 1 // The argument vector and its terminator.
+                 + 1                            // The empty environment's terminator.
+                 + sizeof(auxiliary) / sizeof(uintptr_t);
+
+  // An odd number of words would leave the stack pointer eight past a multiple of sixteen.
+  top = alignDown(top - words * sizeof(uintptr_t), 16);
+
+  std::vector<uintptr_t> block;
+  block.reserve(words);
+  block.push_back(argumentAddresses.size());
+  for (auto address : argumentAddresses) {
+    block.push_back(address);
+  }
+
+  block.push_back(0);
+
+  // No environment yet. The terminating null still has to be there: the C library reads until it
+  // finds one and then expects the auxiliary vector immediately after.
+  block.push_back(0);
+
+  for (const auto &entry : auxiliary) {
+    block.push_back(entry[0]);
+    block.push_back(entry[1]);
+  }
+
+  copyToUserAddressSpace(pageDirectory_, reinterpret_cast<void *>(top), block.data(),
+                         block.size() * sizeof(uintptr_t));
+
+  return reinterpret_cast<void *>(top);
+}
+
+void *Process::mapAnonymous(size_t size) {
+  if (!size) {
+    return nullptr;
+  }
+
+  auto rounded = alignUp(size, kPageSize);
+  if ((rounded < size) || (rounded > mappingLimit_ - mappingNext_)) {
+    return nullptr;
+  }
+
+  auto address = reinterpret_cast<void *>(mappingNext_);
+  allocateUserPages(pageDirectory_, address, rounded, MemoryPermissions::kReadWrite);
+
+  // A page of untouched address space between mappings, so that running off the end of one faults
+  // instead of reaching the next.
+  mappingNext_ += rounded + kPageSize;
+  return address;
+}
+
+void Process::unmapAnonymous(void *address, size_t size) {
+  freeUserPages(pageDirectory_, address, size);
 }
 
 void Process::setPriority(Priority priority) {

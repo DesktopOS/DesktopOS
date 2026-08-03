@@ -1,0 +1,46 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   C library system dependencies
+ *   Desktop Base Library
+ **********************************************************/
+#pragma once
+#include <mlibc/sysdep-signatures.hpp>
+
+// This is the file mlibc includes to find out what this port implements. Every tag listed below has
+// a definition in sysdeps.cc; a tag that is not listed resolves to NoImpl, and mlibc either returns
+// ENOSYS from the call that wanted it or fails to compile if the call was mandatory.
+//
+// The sixteen mandatory tags are static_asserted in mlibc's all-sysdeps.hpp. Isatty is not
+// mandatory but is answered here because the C library asks it of every stream it opens, and the
+// default without it is a warning on the way to a value that is right anyway.
+namespace mlibc {
+
+struct DesktopSysdepTags : LibcPanic,
+                           LibcLog,
+                           Isatty,
+                           Write,
+                           Read,
+                           Open,
+                           Close,
+                           Seek,
+                           TcbSet,
+                           AnonAllocate,
+                           AnonFree,
+                           VmMap,
+                           VmUnmap,
+                           ClockGet,
+                           Exit,
+                           FutexWake,
+                           FutexWait {};
+
+template <typename Tag> using Sysdeps = SysdepOf<DesktopSysdepTags, Tag>;
+
+struct SysdepTraits {
+  // Netlink is a Linux interface for talking to its network stack. There is no network stack here,
+  // and the flag exists so that mlibc's resolver knows which way to ask rather than as a claim
+  // about the kernel.
+  static constexpr bool usesRtNetlink = false;
+};
+} // namespace mlibc

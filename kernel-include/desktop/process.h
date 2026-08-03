@@ -56,15 +56,31 @@ public:
   bool isSystem();
   void setPriority(Priority priority);
 
+  // Anonymous, zeroed, read/write memory. The C library builds its heap and every thread control
+  // block out of this, so it is reached from a system call rather than only from the loader.
+  //
+  // Addresses come from a bump pointer that starts above the image and stops short of the stack.
+  // Freeing releases the pages but not the addresses, so a program that maps and unmaps in a loop
+  // exhausts the arena rather than reusing it. That is enough for a heap, which grows and rarely
+  // gives back, and is the piece to replace first when this becomes a real virtual memory manager.
+  void *mapAnonymous(size_t size);
+  void unmapAnonymous(void *address, size_t size);
+
 private:
   Process(unsigned id, const std::string &name, const void *image, std::vector<std::string> &args);
   void initializePageDirectory();
   void load(const void *image);
 
+  // Lays out the System V initial stack -- argument count, argument and environment vectors, and
+  // the auxiliary vector -- and returns the pointer the entry point starts with.
+  void *buildEntryStack();
+
   std::vector<std::string> args_;
   void *entryPoint_;
   unsigned id_;
   std::string imageName_;
+  uintptr_t mappingLimit_;
+  uintptr_t mappingNext_;
   physaddr_t pageDirectory_;
   Priority priority_;
   void *stackTop_;
@@ -100,6 +116,12 @@ public:
   Export ProcessRef getProcess();
   Export State getState();
   Export void setPriority(Priority priority);
+
+  // The base of fs while this thread is in ring three, which is where the C library keeps its
+  // thread control block and everything reached through it -- errno, the stack guard, and every
+  // thread local. It is set once from a system call and restored on every switch to this thread,
+  // because fs is per processor and the scheduler is what moves a thread between them.
+  Export void setThreadPointer(void *address);
   Export void start();
 
   friend void asmoffsets();
@@ -129,6 +151,7 @@ private:
   ProcessRef process_;
   int queuedPriority_;
   int returnCode_;
+  void *threadPointer_;
   TimerRef timer_;
   void *userStackBase_;
   void *userStackPointer_;

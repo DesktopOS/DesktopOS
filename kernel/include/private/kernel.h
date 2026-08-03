@@ -203,6 +203,11 @@ typedef boost::intrusive::multiset<Timer, boost::intrusive::base_hook<TimerMinHo
 
 extern volatile uint32_t *ApicBase;
 extern uint32_t ApicCyclesInOneMillisecond;
+
+// The base of fs in long mode, where the segment descriptor's own base is ignored. It belongs to
+// user space: the kernel reaches its per-processor block through gs, and this is what a thread's
+// C library keeps its thread control block at. Set per thread by Thread::setThreadPointer.
+constexpr uint32_t kIA32FsBase = 0xc0000100;
 constexpr uint8_t kDpcVector = 0x20;
 extern std::vector<IoApic> IoApics;
 constexpr uint8_t kIpiVector = 0xe0;

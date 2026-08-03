@@ -7,9 +7,11 @@
 #   Only the entries listed below are.
 #
 #   A program is a statically linked ET_EXEC image whose only import is the base
-#   library in library/base. It gets none of kernel_include: it does not see
-#   kernel headers, libc++, or llvm-libc, because from the kernel's side of the
-#   trap it is just an image with an entry point.
+#   library in library/base, which carries mlibc and so supplies the C library
+#   as well as the entry point. It gets none of kernel_include: it does not see
+#   kernel headers, libc++, or llvm-libc -- the kernel's C library is a
+#   different one and they share nothing -- because from the kernel's side of
+#   the trap a program is just an image with an entry point.
 #############################################################
 
 program_flags = user_flags + user_include + ['-fmacro-prefix-map=../programs/=']

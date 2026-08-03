@@ -872,3 +872,277 @@ acpica_sources = files(
   'acpica/source/components/utilities/utxfinit.c',
   'acpica/source/components/utilities/utxfmutex.c',
 )
+
+#############################################################
+#   mlibc
+#
+#   User space's C library, consumed straight out of the mlibc submodule. The
+#   kernel's C library is llvm-libc and is unrelated: the two never meet, and a
+#   program sees neither kernel_include nor anything under common-include/libc.
+#
+#   Built from here rather than from mlibc's own Meson, for two reasons that
+#   are both hard stops rather than preferences. Its meson.build errors out on
+#   meson.is_subproject(), so it cannot be a subproject; and it links, which
+#   nothing in this tree can do (see the comment at the top of
+#   cross/x86_64-elf.ini). What it does with -Ddefault_library=static is
+#   otherwise exactly what happens below, so this is a transcription of its
+#   build rather than a reinterpretation of it.
+#
+#   The submodule is never patched. The port lives in library/base/mlibc, in
+#   the shape mlibc expects of a sysdeps directory -- abi-bits, an
+#   mlibc/sysdeps.hpp naming the implemented tags, crt1, the entry point and
+#   the sysdeps themselves -- so that it could be moved into sysdeps/desktop
+#   and upstreamed without being rewritten.
+#############################################################
+
+mlibc = meson.current_source_dir() / 'mlibc'
+
+foreach name, probe : {
+  'mlibc': mlibc / 'options' / 'ansi' / 'meson.build',
+  'frigg': meson.current_source_dir() / 'frigg' / 'include' / 'frg' / 'list.hpp',
+  'freestnd-cxx-hdrs': meson.current_source_dir() / 'freestnd-cxx-hdrs' / 'x86_64' / 'include' / 'type_traits',
+  'libsmarter': meson.current_source_dir() / 'libsmarter' / 'include' / 'smarter.hpp',
+}
+  if not fs.exists(probe)
+    error(
+      'The ' + name + ' submodule is empty. Populate it with:\n' + '    git submodule update --init external/' + name,
+    )
+  endif
+endforeach
+
+mlibc_cpu = host_machine.cpu_family()
+
+#############################################################
+# mlibc: generated configuration
+#
+# Two headers that mlibc generates from templates in its own tree. Upstream's
+# templates are used rather than hand-written headers, so that an option added
+# in a later release appears here on the next submodule bump instead of being
+# silently missed. Both use #mesondefine, hence format: 'meson'.
+#############################################################
+
+mlibc_conf = configuration_data()
+
+# POSIX is the only option group this port supports, and is what its
+# sysdep_supported_options equivalent would say. The rest are source
+# compatibility surfaces for other systems: the Linux one additionally requires
+# a set of Linux kernel headers, which do not exist here.
+mlibc_conf.set10('__MLIBC_POSIX_OPTION', true)
+mlibc_conf.set10('__MLIBC_LINUX_OPTION', false)
+mlibc_conf.set10('__MLIBC_GLIBC_OPTION', false)
+mlibc_conf.set10('__MLIBC_BSD_OPTION', false)
+mlibc_conf.set10('__MLIBC_BSD_PROCDESC_OPTION', false)
+mlibc_conf.set10('__MLIBC_LINUX_EPOLL_OPTION', false)
+mlibc_conf.set10('__MLIBC_LINUX_TIMERFD_OPTION', false)
+mlibc_conf.set10('__MLIBC_LINUX_SIGNALFD_OPTION', false)
+mlibc_conf.set10('__MLIBC_LINUX_EVENTFD_OPTION', false)
+mlibc_conf.set10('__MLIBC_LINUX_REBOOT_OPTION', false)
+mlibc_conf.set10('__MLIBC_LINUX_WRAPPERS_OPTION', false)
+
+# Whether the port ships a <bits/syscall.h> naming the system calls. This one
+# does not: common-include/desktop/syscall.h is the shared definition, and the
+# stubs that use it stay inside the base library.
+mlibc_conf.set10('__MLIBC_SYSDEP_HAS_BITS_SYSCALL_H', false)
+
+configure_file(
+  input: files('mlibc/mlibc-config.h.in'),
+  output: 'mlibc-config.h',
+  format: 'meson',
+  configuration: mlibc_conf,
+)
+
+mlibc_internal_conf = configuration_data()
+mlibc_internal_conf.set_quoted('MLIBC_SYSTEM_NAME', 'desktop')
+
+# Static only. The kernel's loader rejects anything but ET_EXEC and ignores
+# PT_INTERP, so there is nothing to be gained from a shared build yet -- and
+# MLIBC_STATIC_BUILD is what makes __dlapi_enter run the dynamic linker's
+# start-up path in the program itself, which is how a static image gets its
+# thread control block and its .init_array run.
+mlibc_internal_conf.set10('MLIBC_STATIC_BUILD', true)
+
+# Where the dynamic linker would look for shared objects. Unused in a static
+# build, but the value has to be present: the header declares an array sized by
+# the count below.
+mlibc_internal_conf.set_quoted('MLIBC_DEFAULT_LIBRARY_PATHS', '/lib')
+mlibc_internal_conf.set('MLIBC_NUM_DEFAULT_LIBRARY_PATHS', 1)
+
+# All three concern loading shared objects and mapping files, none of which
+# this system can do yet.
+mlibc_internal_conf.set10('MLIBC_MAP_DSO_SEGMENTS', false)
+mlibc_internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', false)
+mlibc_internal_conf.set10('MLIBC_MAP_FILE_WINDOWS', false)
+
+# The debug allocator takes a page per allocation and puts guard pages around
+# it, which the bump allocator behind kSystemCallAllocate cannot sustain.
+mlibc_internal_conf.set10('MLIBC_DEBUG_ALLOCATOR', false)
+
+# ifuncs need a resolver run at load time from .rela.iplt, which nothing here
+# processes.
+mlibc_internal_conf.set10('MLIBC_IFUNCS_SUPPORTED', false)
+
+configure_file(
+  input: files('mlibc/internal-config.h.in'),
+  output: 'internal-config.h',
+  format: 'meson',
+  configuration: mlibc_internal_conf,
+)
+
+#############################################################
+# mlibc: include roots
+#
+# Transcribed from libc_include_dirs in mlibc's own meson.build, plus the
+# directories the option subdirectories add to it. The order does not matter --
+# no two of them claim the same header -- except that the port's own directory
+# has to be reachable, since that is where abi-bits and mlibc/sysdeps.hpp live.
+#############################################################
+
+mlibc_include = [
+  '-I' + mlibc / 'options' / 'internal' / 'include',
+  '-I' + mlibc / 'options' / 'internal' / (mlibc_cpu + '-include'),
+  '-I' + mlibc / 'options' / 'ansi' / 'include',
+  '-I' + mlibc / 'options' / 'posix' / 'include',
+  '-I' + mlibc / 'options' / 'elf' / 'include',
+  '-I' + mlibc / 'options' / 'lsb' / 'include',
+  '-I' + mlibc / 'options' / 'rtld' / 'include',
+  '-I' + mlibc / 'options' / 'rtld' / mlibc_cpu,
+  '-I' + mlibc / 'sysdeps' / 'generic-helpers' / 'include',
+  '-I' + src_root / 'library' / 'base' / 'mlibc' / 'include',
+  # mlibc-config.h and internal-config.h, generated above.
+  '-I' + meson.current_build_dir(),
+]
+
+# frigg is mlibc's own utility library -- containers, allocators and the
+# logging sink behind mlibc::infoLogger. libsmarter is its reference counted
+# pointer, which the locale objects are held by. Both are header only.
+mlibc_include += ['-I' + meson.current_source_dir() / 'frigg' / 'include']
+mlibc_include += ['-I' + meson.current_source_dir() / 'libsmarter' / 'include']
+
+# Freestanding C++ headers. -nostdlibinc leaves clang's own C headers
+# reachable, which covers <stddef.h> and friends, but not <type_traits>,
+# <concepts> or <atomic>: those belong to a C++ standard library, and user mode
+# links none. This is the same set mlibc pulls in as a subproject when the
+# compiler is not already an OS specific one.
+mlibc_include += ['-I' + meson.current_source_dir() / 'freestnd-cxx-hdrs' / mlibc_cpu / 'include']
+
+#############################################################
+# mlibc: sources
+#
+# Read out of mlibc's own build definition rather than transcribed: the lists
+# run to four hundred files and change with every release. See the docstring in
+# tools/mlibc-sources.py for what it does and does not parse.
+#############################################################
+
+mlibc_sources_tool = find_program(src_root / 'tools' / 'mlibc-sources.py')
+
+mlibc_source_groups = {}
+foreach group : ['libc', 'rtld', 'math', 'regex']
+  found = run_command(
+    mlibc_sources_tool,
+    '--root',
+    mlibc,
+    '--group',
+    group,
+    '--cpu',
+    mlibc_cpu,
+    check: true,
+  )
+
+  paths = []
+  foreach path : found.stdout().strip().split('\n')
+    paths += mlibc / path
+  endforeach
+
+  mlibc_source_groups += {group: files(paths)}
+endforeach
+
+#############################################################
+# mlibc: compiler flags
+#
+# Transcribed from mlibc_c_args, libc_cpp_args and ld_cpp_args in mlibc's own
+# meson.build. The two C++ groups differ in more than tidiness and must not be
+# merged: MLIBC_BUILDING_RTLD gates whole blocks of sysdep-tags.hpp, so a libc
+# built with it set links and then behaves as though it were the dynamic
+# linker.
+#
+# These build on user_flags, so mlibc gets the same target, architecture and
+# freestanding settings as everything else in ring three.
+#############################################################
+
+# -fno-builtin so that mlibc's own memcpy is not compiled into a call to
+# itself. -D__MLIBC_BUILDING_MLIBC opens the internal declarations its public
+# headers hide from programs.
+#
+# _GNU_SOURCE is not a choice about which interfaces this system offers -- it
+# is applied to mlibc's own sources and not to programs, so a program still
+# sees the plain POSIX surface. mlibc depends on it internally: bits/nl_item.h
+# defines the unprefixed CURRENCY_SYMBOL, MON_DECIMAL_POINT and their kind only
+# under _GNU_SOURCE, and options/internal/generic/locale-defaults.cpp uses
+# those spellings. Upstream never has to ask for it because g++ defines it
+# implicitly everywhere and its ports are built with a cross g++; clang defines
+# it only for GNU targets, and this one is x86_64-pc-elf.
+mlibc_common_flags = user_flags + mlibc_include + [
+  '-D__MLIBC_BUILDING_MLIBC',
+  '-D_GNU_SOURCE',
+  '-fno-builtin',
+  '-Wno-unused-function',
+  '-fmacro-prefix-map=' + mlibc + '/=',
+]
+
+# clang treats a call through a mismatched function pointer type as UB worth
+# trapping, which mlibc's dispatch tables trip over; and it warns about the
+# variable length arrays in C++ that mlibc uses deliberately.
+if meson.get_compiler('c').get_id() == 'clang'
+  mlibc_common_flags += ['-fno-sanitize=function', '-Wno-vla-cxx-extension']
+endif
+
+# Each group comes in two forms because each group contains both languages: the
+# libc group is mostly C++ but the complex maths in options/ansi/generic is C,
+# and the rtld group ends in an assembly file. Meson applies c_args to C and to
+# assembly and cpp_args to C++, and passing -std=gnu++23 to a C file is an error
+# rather than something the driver ignores.
+#
+# -fno-stack-protector because the canary lives in the thread control block,
+# which these sources are what allocates: the C library cannot read through a
+# thread pointer it has not set up yet.
+mlibc_libc_c_flags = mlibc_common_flags + [
+  '-DFRG_HAVE_LIBC',
+  '-Wno-unknown-pragmas',
+  '-fno-stack-protector',
+]
+
+mlibc_libc_flags = mlibc_libc_c_flags + user_cxx_flags
+
+mlibc_rtld_c_flags = mlibc_common_flags + [
+  '-DMLIBC_BUILDING_RTLD',
+  '-fvisibility=hidden',
+  '-fvisibility-inlines-hidden',
+  '-fno-stack-protector',
+  '-Wno-extern-c-compat',
+  '-Wno-unknown-pragmas',
+]
+
+mlibc_rtld_flags = mlibc_rtld_c_flags + user_cxx_flags
+
+# musl's math and regex routines are C rather than C++, so they get none of
+# user_cxx_flags. Upstream turns off the same warnings on them; they are
+# imported code and are not going to be tidied here.
+mlibc_musl_flags = mlibc_common_flags + [
+  '-Wno-unused',
+  '-Wno-implicit',
+  '-Wno-parentheses',
+  '-Wno-sign-compare',
+  '-Wno-attributes',
+  '-Wno-unknown-pragmas',
+  '-Wno-implicit-fallthrough',
+  '-Wno-unused-parameter',
+  '-fno-stack-protector',
+]
+
+# x86_64 has a hand-written strcmp, and options/ansi/x86_64/meson.build tells
+# the generic code to defer to it. The define has to reach every translation
+# unit rather than just that one, because it is tested in a header.
+mlibc_libc_c_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
+mlibc_libc_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
+mlibc_rtld_c_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
+mlibc_rtld_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']

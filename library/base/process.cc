@@ -6,16 +6,12 @@
  *   Desktop Base Library
  **********************************************************/
 #include <base/process.h>
-#include <syscall.h>
+#include <stdlib.h>
 
 namespace desktop::base {
 
-void exit(long code) {
-  systemCall(kSystemCallExit, code);
-
-  // Not reached: the kernel does not return from an exit. Looping rather than falling off the end
-  // of a function declared not to return.
-  for (;;) {
-  }
-}
+// Over the C library's exit rather than over the system call, so that a program leaving from here
+// still runs its atexit handlers and flushes what printf has buffered. Exiting through the trap
+// directly would discard both.
+void exit(long code) { ::exit(static_cast<int>(code)); }
 } // namespace desktop::base

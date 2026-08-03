@@ -197,6 +197,29 @@ void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermis
   }
 }
 
+void freeUserPages(physaddr_t root, void *address, size_t size) {
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+
+  for (auto va = start; va < end; va += kPageSize) {
+    auto page = reinterpret_cast<void *>(va);
+    auto pte = findUserPte(root, page);
+
+    // Unmapping a range that was never mapped is not an error: the C library frees on paths where
+    // it cannot know whether the mapping survived.
+    if (!pte || !pte->present()) {
+      continue;
+    }
+
+    freePage(pte->physicalAddress());
+    pte->update(Pte(Pte::Type::kInvalid));
+
+    // The tables above the leaf are left in place. They cost one page each and will be reused by
+    // the next mapping in the same 2 MB, and destroyUserAddressSpace releases them either way.
+    invalidateTlb(page, nullptr);
+  }
+}
+
 bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address,
                               size_t size) {
   // Prove the whole range is there before copying any of it, so that a caller which gets false

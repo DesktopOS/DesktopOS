@@ -135,12 +135,17 @@ kernel_flags = [
 # Applied to everything that runs in ring three: the base library in library/
 # and the programs in programs/. Deliberately built on standard_flags rather
 # than c_flags, because user mode gets none of what the latter implies -- no
-# libc++, no llvm-libc, no -fexceptions.
+# libc++, no llvm-libc, no -fexceptions. Its C library is mlibc, which is
+# archived into the base library; see external/meson.build.
 #
 # No -fPIC and no -mcmodel=large: an image is loaded at the address it was
 # linked for, so ordinary small-model, absolute addressing is what it wants.
-# -fno-stack-protector because there is no thread pointer set up to hold a
-# canary -- fs is whatever it was, and reading through it would fault.
+#
+# -fno-stack-protector because the canary lives in the thread control block, at
+# a fixed offset from the thread pointer. mlibc allocates that block and sets
+# fs on the way to main, so a program is entitled to a canary -- but the C
+# library itself is not, since it is what does the allocating, and the flag is
+# applied uniformly here rather than being turned back on for programs alone.
 user_flags = standard_flags + [
   '-ffreestanding',
   '-nostdlibinc',
@@ -150,9 +155,12 @@ user_flags = standard_flags + [
 
 # -fno-exceptions and -fno-rtti are load bearing rather than stylistic: user
 # mode links no libc++abi and no unwinder, so a throw or a typeid becomes an
-# undefined __cxa_* at the link. The same absence rules out global constructors
-# and function local statics, which leave __cxa_atexit and __cxa_guard_acquire
-# behind; there is no flag for that, but the link fails the same way.
+# undefined __cxa_* at the link. mlibc is built with the same two flags for the
+# same reason.
+#
+# Global constructors and function local statics are not ruled out: mlibc
+# supplies __cxa_atexit and __cxa_guard_acquire, and its own start-up path runs
+# .init_array before main.
 user_cxx_flags = ['-std=gnu++23', '-Wall', '-fno-exceptions', '-fno-rtti']
 
 # C++23 for the kernel and drivers. libc++/libc++abi already build at gnu++23
@@ -205,13 +213,17 @@ kernel_include += boost_include
 
 # The whole of what user mode sees. common-include supplies the system call
 # interface it shares with the kernel, under desktop/; user-include supplies the
-# base library's own headers, under base/. Neither shadows a header in the other.
-# There is no C library here and no kernel_include: from the kernel's side of the
-# trap a program is just an image with an entry point.
+# base library's own headers, under base/; and mlibc_include supplies the C
+# library. None of them shadows a header in another.
+#
+# There is still no kernel_include here, and the C library is not the kernel's:
+# the kernel uses llvm-libc and user mode uses mlibc, they share no header and
+# no object, and from the kernel's side of the trap a program is still just an
+# image with an entry point.
 user_include = [
   '-I' + src_root / 'common-include',
   '-I' + src_root / 'user-include',
-]
+] + mlibc_include
 
 #############################################################
 # Subdirectories

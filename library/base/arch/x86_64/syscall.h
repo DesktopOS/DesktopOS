@@ -9,14 +9,15 @@
 #include <desktop/syscall.h>
 
 // The user mode side of common-include/desktop/syscall.h. These stay inside the library: a program
-// calls desktop::base::write rather than a stub, so the trap mechanism and the argument registers
-// can change without touching anything linked against it.
+// calls printf or desktop::base::write rather than a stub, so the trap mechanism and the argument
+// registers can change without touching anything linked against it. Their one caller is the C
+// library's sysdeps layer in library/base/mlibc/sysdeps.cc.
 //
-// The number goes in rax and the result comes back in it. Arguments take rdi, rsi, rdx, r10, r8 and
-// r9 -- System V order with r10 standing in for rcx. Memory is clobbered because the kernel reads
-// and writes through the pointers passed to it.
+// The number goes in rax and the result comes back in it: the value on success, or the negation of
+// an errno. Arguments take rdi, rsi, rdx, r10, r8 and r9 -- System V order with r10 standing in for
+// rcx. Memory is clobbered because the kernel reads and writes through the pointers passed to it.
 //
-// The overloads past two arguments have no caller yet. They are here because the register order is
+// The overloads past four arguments have no caller yet. They are here because the register order is
 // the property of the interface rather than of any one call, and an unused inline function costs
 // nothing.
 namespace desktop::base {

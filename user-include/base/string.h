@@ -7,8 +7,8 @@
  **********************************************************/
 #pragma once
 
-// Lengths are unsigned long rather than size_t throughout this library: user space links no C
-// library, so there is no header to get the type from and nothing to agree with about it.
+// Lengths are unsigned long rather than size_t throughout this library, so that a program can
+// include this header without also including <stddef.h>. On this target the two are the same type.
 
 namespace desktop::base {
 

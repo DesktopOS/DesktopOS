@@ -74,6 +74,10 @@ void destroyUserAddressSpace(physaddr_t root);
 // Pages that are already mapped are left as they are, so segments that share one do not collide.
 void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions);
 
+// The reverse. Releases every page backing [address, address + size) and shoots the range down.
+// Pages in the range that are not mapped are skipped rather than being an error.
+void freeUserPages(physaddr_t root, void *address, size_t size);
+
 // Writes into an address space without loading it, by reaching each destination page through the
 // direct map. This is how an image is placed into a process that is not running yet.
 void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size);

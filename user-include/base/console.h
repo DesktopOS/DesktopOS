@@ -10,7 +10,8 @@
 namespace desktop::base {
 
 // Writes to the console. The result is the number of bytes written, which can be short if only part
-// of the buffer was mapped, or a negative SystemCallError from <desktop/syscall.h>.
+// of the buffer was mapped, or a negated errno. Output is interleaved correctly with printf: both
+// go through the same C library stream.
 long write(const void *buffer, unsigned long length);
 
 // Writes a null terminated string, not including the terminator.
