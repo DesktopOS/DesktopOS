@@ -26,11 +26,18 @@
 // r10, r8, r9 -- the ordinary System V order except that r10 stands in for rcx. The substitution
 // will matter if this ever moves to the syscall instruction, which clobbers rcx and r11.
 //
-// A call that fails returns the negation of an errno value. The C library is mlibc, whose sysdeps
-// hand the magnitude straight back to it, so the numbers below are its numbers -- see
-// external/mlibc/abis/linux/errno.h, which is the source of truth. Only the few the kernel itself
-// returns are named here; duplicating five constants is deliberate, because the mlibc headers are
-// user space's and the kernel does not include them.
+// Every call returns SystemCallError, and a call that has something to say says it through an out
+// parameter. The result register carries an error and nothing else, so there is no value a caller
+// has to interpret twice and no address that could be mistaken for a failure. The values are
+// errno's: the C library is mlibc, whose sysdeps hand one straight back to it, so the numbers below
+// are its numbers -- see external/mlibc/abis/linux/errno.h, which is the source of truth.
+// Duplicating them here is deliberate, because the mlibc headers are user space's and the kernel
+// does not include them; the kernel's own errno.h is llvm-libc's generic list, which stops short of
+// several of these and has libc++ supply placeholders for the rest.
+//
+// A handler is free to let an exception out. The generated dispatcher catches everything and turns
+// it into one of these, so the kernel's ordinary way of reporting a failure reaches user mode --
+// which has no unwinder and could not be handed one -- as an error code.
 //
 // Call numbers are not part of this file and are not stable. They are assigned by position from the
 // declarations, so inserting a call renumbers the ones after it; nothing is loaded that was built
@@ -41,26 +48,64 @@
 // ordinary declaration -- and its reader is tools/syscalls.py.
 //
 // The generator accepts a deliberately narrow shape and refuses anything else rather than skipping
-// it: a return type of long, or void for a call marked [[noreturn]]; at most six parameters; and
-// scalar or pointer parameter types, since the cast it emits is chosen from the spelling of the
-// type.
+// it: a return type of SystemCallError, or void for a call marked [[noreturn]]; at most six
+// parameters; and scalar or pointer parameter types, since the cast it emits is chosen from the
+// spelling of the type.
 #define SystemCall
 
-// The negation of one of these is what a failing call returns.
-enum SystemCallError {
-  // A file descriptor argument named nothing this call can write to.
-  kSystemCallErrorBadFile = 9,
+// Namespace desktop rather than desktop::base, for the reason Handle is: both sides of a call name
+// this type, and the generated kernel handlers sit in desktop::kernel::syscall, which does not nest
+// inside desktop::base and so would not find a name declared there.
+namespace desktop {
 
-  // The request could not be satisfied out of the address space or out of physical memory.
-  kSystemCallErrorNoMemory = 12,
+// What every call returns. The underlying type is the width of the register it travels in, which is
+// also what makes the cast of an unrecognised errno into one of these well defined.
+enum class SystemCallError : long {
+  // The call did what was asked. Anything it had to report is in the out parameters by now.
+  kSuccess = 0,
 
-  // A pointer argument was outside the calling process's half of the address space, or named a page
-  // that is not mapped.
-  kSystemCallErrorAccess = 14,
+  // ENOENT. The object named by an argument does not exist.
+  kNotFound = 2,
 
-  // An argument was outside the range the call accepts.
-  kSystemCallErrorInvalid = 22,
+  // EIO. The kernel failed in a way it has no better name for. The dispatcher returns this for an
+  // exception it does not recognise, which is the only thing that should ever produce it.
+  kUnexpected = 5,
 
-  // No such call number, or a call that exists declining a request it does not implement yet.
-  kSystemCallErrorNoCall = 38
+  // ENOEXEC. Something the kernel was asked to read was malformed, or referred to a symbol that
+  // could not be resolved.
+  kBadFormat = 8,
+
+  // EBADF. A handle or descriptor argument named nothing, or named an object of the wrong kind.
+  kBadFile = 9,
+
+  // EAGAIN. The operation cannot be performed yet, and can be retried.
+  kNotReady = 11,
+
+  // ENOMEM. The request could not be satisfied out of the address space or out of physical memory.
+  kNoMemory = 12,
+
+  // EFAULT. A pointer argument was outside the calling process's half of the address space, or
+  // named a page that is not mapped.
+  kAccess = 14,
+
+  // EEXIST. The object the call would have created is already there.
+  kExists = 17,
+
+  // ENOTDIR. A path component names something that is not a directory.
+  kNotADirectory = 20,
+
+  // EINVAL. An argument was outside the range the call accepts, or the operation makes no sense on
+  // what it was given.
+  kInvalid = 22,
+
+  // ERANGE. A request fell outside the bounds of the object it names.
+  kOutOfBounds = 34,
+
+  // EDEADLK. A lock that is not reentrant was entered reentrantly.
+  kDeadlock = 35,
+
+  // ENOSYS. No such call number, or a call that exists declining a request it does not implement
+  // yet.
+  kNoCall = 38
 };
+} // namespace desktop

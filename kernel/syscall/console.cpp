@@ -18,39 +18,49 @@ namespace desktop::kernel::syscall {
 // stack is four pages, most of which the exception unwinder needs.
 constexpr size_t kMaxWriteLength = 256;
 
-long write(long descriptor, const void *buffer, size_t length) {
+SystemCallError write(long descriptor, const void *buffer, size_t length, size_t *written) {
   // There is no descriptor table yet. Standard output and standard error both reach the console,
   // which is the only thing a program can write to; anything else is refused rather than silently
   // going there too.
   if ((descriptor != 1) && (descriptor != 2)) {
-    return -kSystemCallErrorBadFile;
+    return SystemCallError::kBadFile;
   }
 
-  if (!isUserRange(buffer, length)) {
-    return -kSystemCallErrorAccess;
+  if (!isUserRange(buffer, length) || !isUserRange(written, sizeof(*written))) {
+    return SystemCallError::kAccess;
   }
 
   if (!Console) {
-    return -kSystemCallErrorAccess;
+    return SystemCallError::kAccess;
   }
 
   auto root = currentPcb()->currentProcess->getPageDirectory();
-  size_t written = 0;
 
-  while (written < length) {
+  if (!userPhysicalAddress(root, written)) {
+    return SystemCallError::kAccess;
+  }
+
+  size_t count = 0;
+
+  while (count < length) {
     char local[kMaxWriteLength];
-    auto chunk = std::min(length - written, sizeof(local));
+    auto chunk = std::min(length - count, sizeof(local));
 
-    if (!copyFromUserAddressSpace(root, local, addPtr(buffer, written), chunk)) {
-      // Report a short write if some of the buffer made it out before the unmapped page, which is
-      // what a caller passing a partly valid buffer should see.
-      return written ? static_cast<long>(written) : -kSystemCallErrorAccess;
+    if (!copyFromUserAddressSpace(root, local, addPtr(buffer, count), chunk)) {
+      // A short write if some of the buffer made it out before the unmapped page, which is what a
+      // caller passing a partly valid buffer should see, and the error only if none of it did.
+      if (!count) {
+        return SystemCallError::kAccess;
+      }
+
+      break;
     }
 
     Console->write(local, chunk);
-    written += chunk;
+    count += chunk;
   }
 
-  return static_cast<long>(written);
+  copyToUserAddressSpace(root, written, &count, sizeof(count));
+  return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

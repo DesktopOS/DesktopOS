@@ -118,6 +118,7 @@ kernel_cpp_sources = files(
   # caller, pointers that have to be checked before they are touched, a negated
   # errno for a result -- matters more than what they call.
   'syscall/console.cpp',
+  'syscall/error.cpp',
   'syscall/handle.cpp',
   'syscall/memory.cpp',
   'syscall/process.cpp',

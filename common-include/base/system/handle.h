@@ -23,7 +23,7 @@ public:
   constexpr explicit Handle(uint64_t value) : value_(value) {}
 
   // Necessary rather than sufficient. A handle that passes this may still name nothing, having been
-  // closed or never opened, and that is -kSystemCallErrorBadFile from the call given it.
+  // closed or never opened, and that is SystemCallError::kBadFile from the call given it.
   constexpr bool isValid() const { return value_ != 0; }
 
   constexpr explicit operator uint64_t() const { return value_; }
@@ -74,9 +74,9 @@ namespace desktop::base {
 
 // Releases a handle, dropping the reference it holds on the object it names; the object is
 // destroyed if that was the last one. A handle that names nothing -- already closed, or whose slot
-// has since been reused -- is -kSystemCallErrorBadFile rather than a silent success.
+// has since been reused -- is kBadFile rather than a silent success.
 //
 // Handle rather than one of the typed handles: closing is what every kind has in common, and a
 // typed handle converts.
-SystemCall long handleClose(Handle value);
+SystemCall SystemCallError handleClose(Handle value);
 } // namespace desktop::base

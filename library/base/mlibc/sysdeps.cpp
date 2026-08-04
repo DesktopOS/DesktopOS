@@ -19,18 +19,20 @@
 // zero or a positive errno -- never setting errno itself, which mlibc does from the value returned.
 // Results come back through out parameters.
 //
-// The system calls underneath return the negation of the same errno values, so the translation in
-// each case is a sign change and nothing more. That is the whole reason
-// common-include/base/system returns -errno rather than codes of its own.
+// The system calls underneath have the same shape: SystemCallError is an errno, and a result is an
+// out parameter there too. So each of these is the cast below and a pointer handed one level down.
+// That is the whole reason common-include/base/system numbers its errors the way mlibc does rather
+// than inventing codes of its own.
 //
 // The calls are qualified in full because this file is inside namespace mlibc, where an unqualified
 // name would find mlibc's own before reaching for the enclosing scope.
 namespace {
 
-// The kernel's convention: negative is an error, anything else is the result.
-bool failed(long result) { return result < 0; }
+using desktop::SystemCallError;
 
-int errorOf(long result) { return static_cast<int>(-result); }
+bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; }
+
+int errorOf(SystemCallError error) { return static_cast<int>(error); }
 } // namespace
 
 namespace mlibc {
@@ -54,13 +56,16 @@ void Sysdeps<LibcLog>::operator()(const char *message) {
 void Sysdeps<Exit>::operator()(int status) { desktop::base::exitThread(status); }
 
 int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t *written) {
-  auto result = desktop::base::write(fd, buffer, size);
+  // A local rather than the caller's pointer: mlibc counts in ssize_t and the call counts in
+  // size_t, and the kernel is not writing through a pointer of a width it was not given.
+  size_t count = 0;
+  auto result = desktop::base::write(fd, buffer, size, &count);
 
   if (failed(result)) {
     return errorOf(result);
   }
 
-  *written = static_cast<ssize_t>(result);
+  *written = static_cast<ssize_t>(count);
   return 0;
 }
 
@@ -81,16 +86,12 @@ int Sysdeps<TcbSet>::operator()(void *pointer) {
 }
 
 int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
-  auto result = desktop::base::allocateMemory(nullptr, size);
-  if (failed(result)) {
-    return errorOf(result);
-  }
-
   // The kernel backs the range with freshly zeroed pages, which mlibc requires: the thread control
   // block, the dynamic thread vector and the .tbss part of thread local storage are all allocated
   // through here and are never written before they are read.
-  *pointer = reinterpret_cast<void *>(result);
-  return 0;
+  auto result = desktop::base::allocateMemory(nullptr, size, pointer);
+
+  return failed(result) ? errorOf(result) : 0;
 }
 
 int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
@@ -111,14 +112,9 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
     return ENOSYS;
   }
 
-  auto result = desktop::base::allocateMemory(hint, size);
+  auto result = desktop::base::allocateMemory(hint, size, window);
 
-  if (failed(result)) {
-    return errorOf(result);
-  }
-
-  *window = reinterpret_cast<void *>(result);
-  return 0;
+  return failed(result) ? errorOf(result) : 0;
 }
 
 int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {

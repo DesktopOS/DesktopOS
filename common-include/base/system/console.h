@@ -11,8 +11,9 @@
 
 namespace desktop::base {
 
-// Writes to the console. The result is the number of bytes written, which can be short if only part
-// of the buffer was mapped. The descriptor must be 1 or 2 -- there is no descriptor table yet, and
-// both go to the same console -- and anything else is -kSystemCallErrorBadFile.
-SystemCall long write(long descriptor, const void *buffer, size_t length);
+// Writes to the console. The number of bytes written is stored through `written`, and can be short
+// if only part of the buffer was mapped. The descriptor must be 1 or 2 -- there is no descriptor
+// table yet, and both go to the same console -- and anything else is kBadFile.
+SystemCall SystemCallError write(long descriptor, const void *buffer, size_t length,
+                                 size_t *written);
 } // namespace desktop::base

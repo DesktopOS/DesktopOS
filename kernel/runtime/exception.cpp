@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Exception and status support
+ *   Exception support
  *   Desktop Runtime Library
  **********************************************************/
 #include <desktop/types.h>
@@ -59,40 +59,5 @@ const char *OutOfMemoryException::what() const throw() {
 
 const char *UnresolvedSymbolException::what() const throw() {
   return "The referenced symbol was not found";
-}
-
-Status exceptionToStatus(std::exception *e) {
-  if (dynamic_cast<AlreadyExistsException *>(e)) {
-    return Status::kAlreadyExists;
-  }
-  if (dynamic_cast<IncorrectTypeException *>(e)) {
-    return Status::kIncorrectType;
-  }
-  if (dynamic_cast<InvalidFormatException *>(e)) {
-    return Status::kInvalidFormat;
-  }
-  if (dynamic_cast<InvalidParameterException *>(e)) {
-    return Status::kInvalidParameter;
-  }
-  if (dynamic_cast<NotADirectoryException *>(e)) {
-    return Status::kNotADirectory;
-  }
-  if (dynamic_cast<NotFoundException *>(e)) {
-    return Status::kNotFound;
-  }
-  if (dynamic_cast<NotImplementedException *>(e)) {
-    return Status::kNotImplemented;
-  }
-  if (dynamic_cast<OutOfBoundsException *>(e)) {
-    return Status::kOutOfBounds;
-  }
-  if (dynamic_cast<OutOfMemoryException *>(e)) {
-    return Status::kOutOfMemory;
-  }
-  if (dynamic_cast<UnresolvedSymbolException *>(e)) {
-    return Status::kUnresolvedSymbol;
-  }
-
-  return Status::kUnexpected;
 }
 } // namespace desktop

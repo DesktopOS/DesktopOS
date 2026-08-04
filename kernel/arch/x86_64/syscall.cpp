@@ -26,6 +26,6 @@ void systemCallHandler(TrapFrame *frame) {
   const uint64_t arguments[] = {frame->rdi, frame->rsi, frame->rdx,
                                 frame->r10, frame->r8,  frame->r9};
 
-  frame->rax = syscall::dispatch(frame->rax, arguments);
+  frame->rax = static_cast<uint64_t>(syscall::dispatch(frame->rax, arguments));
 }
 } // namespace desktop::kernel

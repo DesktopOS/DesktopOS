@@ -28,14 +28,14 @@ void exitThread(long code) {
   }
 }
 
-long setThreadPointer(void *address) {
+SystemCallError setThreadPointer(void *address) {
   // A zero length range is still checked, so that a thread pointer at the very top of user space is
   // refused rather than accepted and then faulting on the first access through it.
   if (!isUserRange(address, 1)) {
-    return -kSystemCallErrorAccess;
+    return SystemCallError::kAccess;
   }
 
   Thread::current()->setThreadPointer(address);
-  return 0;
+  return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

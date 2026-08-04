@@ -20,6 +20,7 @@
 #include <internal/boot.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
+#include <internal/syscall.h>
 #include <new>
 #include <queue>
 #include <set>

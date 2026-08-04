@@ -16,5 +16,5 @@ namespace desktop::base {
 // Sets the calling thread's thread pointer, which on x86_64 is the base of fs. Takes the address
 // the thread control block sits at. It is read back through fs-relative addressing by every
 // thread-local access the C library makes.
-SystemCall long setThreadPointer(void *address);
+SystemCall SystemCallError setThreadPointer(void *address);
 } // namespace desktop::base

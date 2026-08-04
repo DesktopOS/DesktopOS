@@ -4,7 +4,7 @@
 The interface is declared once, in common-include/base/system/, as ordinary C++ declarations
 carrying the SystemCall marker:
 
-    SystemCall long allocateMemory(void *hint, size_t length);
+    SystemCall SystemCallError allocateMemory(void *hint, size_t length, void **address);
 
 Everything that used to be written out three times -- the number, the kernel's cast of each
 argument register, and user mode's cast back into one -- is produced from that. Four files come out
@@ -100,7 +100,7 @@ class Call:
 
     @property
     def returns(self) -> str:
-        return "void" if self.no_return else "long"
+        return "void" if self.no_return else "SystemCallError"
 
     @property
     def prefix(self) -> str:
@@ -193,15 +193,16 @@ def parse(path: str) -> list[Call]:
         name = signature.group("name")
         returns = signature.group("returns")
 
-        # A call reports failure as a negated errno in its result, so there is nothing else for it
-        # to return. One that never returns at all has nothing to say.
+        # A call reports its outcome in its result and everything else through an out parameter, so
+        # there is nothing else for it to return. One that never returns at all has nothing to say.
         if no_return and returns != "void":
             raise ParseError(path, line, f'"{name}" is [[noreturn]] and must return void, not {returns}')
-        if not no_return and returns != "long":
+        if not no_return and returns != "SystemCallError":
             raise ParseError(
                 path,
                 line,
-                f'"{name}" returns {returns}; a system call returns long, being either a result or a negated errno',
+                f'"{name}" returns {returns}; a system call returns SystemCallError, and says anything '
+                "else through an out parameter",
             )
 
         calls.append(Call(name, parse_parameters(path, line, signature.group("parameters")), no_return))
@@ -231,18 +232,20 @@ def includes(headers: list[str], *generated: str) -> str:
     return "".join(f"#include <base/system/{name}>\n" for name in names)
 
 
-def call_expression(head: str, pieces: list[str]) -> str:
+def call_expression(head: str, pieces: list[str], tail: str = "") -> str:
     """A call expression. `head` is the line up to and including the open parenthesis, so that the
-    continuation lines can be indented from it when the arguments do not fit on one."""
+    continuation lines can be indented from it when the arguments do not fit on one. `tail` closes
+    anything `head` opened around the call, which is how the stubs wrap one in a cast."""
+    close = ")" + tail
     if not pieces:
-        return head + ")"
+        return head + close
 
-    single = head + ", ".join(pieces) + ")"
+    single = head + ", ".join(pieces) + close
     if len(single) <= LINE_LENGTH:
         return single
 
     indent = " " * (len(head) - len(head.lstrip()) + 4)
-    return head + "\n" + indent + (",\n" + indent).join(pieces) + ")"
+    return head + "\n" + indent + (",\n" + indent).join(pieces) + close
 
 
 def generate_numbers(path: str, calls: list[Call]) -> None:
@@ -283,7 +286,11 @@ def generate_kernel(path: str, headers: list[str], calls: list[Call]) -> None:
             "// Runs the call named by `number`. `arguments` is the argument registers in the order\n",
             "// common-include/base/system/systemcall.h documents, and is read only as far as the call\n",
             "// takes. The result is what belongs in the result register.\n",
-            "int64_t dispatch(uint64_t number, const uint64_t *arguments);\n",
+            "//\n",
+            "// Nothing thrown by a handler leaves here: everything is caught and turned into a\n",
+            "// SystemCallError, which is why a handler is written as though user mode could be told\n",
+            "// about an exception.\n",
+            "SystemCallError dispatch(uint64_t number, const uint64_t *arguments);\n",
             "} // namespace desktop::kernel::syscall\n",
         ]
     )
@@ -296,6 +303,7 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
         "#include <base/system/kernel.h>\n",
         "#include <base/system/numbers.h>\n",
         "#include <base/system/systemcall.h>\n",
+        "#include <exception>\n",
         "#include <private/kernel.h>\n",
         "#include <private/process.h>\n",
         "\n",
@@ -306,7 +314,7 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
         "// back to the types the interface declares. That cast is the whole reason these exist: it is\n",
         "// the one place where the argument order and the argument types have to agree with the\n",
         "// declaration, and it is generated from it.\n",
-        "using SystemCallHandler = int64_t (*)(const uint64_t *arguments);\n",
+        "using SystemCallHandler = SystemCallError (*)(const uint64_t *arguments);\n",
     ]
 
     for entry in calls:
@@ -314,7 +322,7 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
             argument.cast(f"arguments[{index:d}]", argument.type) for index, argument in enumerate(entry.arguments)
         ]
 
-        body.append(f"\nint64_t thunk{entry.name[0].upper()}{entry.name[1:]}(const uint64_t *arguments) {{\n")
+        body.append(f"\nSystemCallError thunk{entry.name[0].upper()}{entry.name[1:]}(const uint64_t *arguments) {{\n")
 
         if not entry.arguments:
             body.append("  (void)arguments;\n")
@@ -335,15 +343,36 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
             "};\n",
             "} // namespace\n",
             "\n",
-            "int64_t dispatch(uint64_t number, const uint64_t *arguments) {\n",
+            "SystemCallError dispatch(uint64_t number, const uint64_t *arguments) {\n",
             "  if ((number == 0) || (number >= kSystemCallLimit)) {\n",
             '    DbgPrintf("Process %u (%s) made unknown system call %lu", currentPcb()->currentProcess->getId(),\n',
             "              currentPcb()->currentProcess->getImageName().c_str(), number);\n",
             "\n",
-            "    return -kSystemCallErrorNoCall;\n",
+            "    return SystemCallError::kNoCall;\n",
             "  }\n",
             "\n",
-            "  return kTable[number](arguments);\n",
+            "  // The barrier between the kernel's exceptions and user mode, which has no unwinder and could\n",
+            "  // not be handed one. An exception leaving a handler would unwind through systemCallEntry into\n",
+            "  // the ring three rip in the trap frame, find no unwind information, and reach std::terminate\n",
+            "  // -- which this kernel routes to panic. Every handler sits behind this, so one is written the\n",
+            "  // way the rest of the kernel is written and throws rather than restating a mapping that\n",
+            "  // belongs in a single place.\n",
+            "  try {\n",
+            "    return kTable[number](arguments);\n",
+            "  } catch (const std::exception &e) {\n",
+            '    DbgPrintf("Process %u (%s) in system call %lu raised: %s", currentPcb()->currentProcess->getId(),\n',
+            "              currentPcb()->currentProcess->getImageName().c_str(), number, e.what());\n",
+            "\n",
+            "    return errorOf(e);\n",
+            "  } catch (...) {\n",
+            "    // Nothing in this kernel throws anything that is not a std::exception, so this is the\n",
+            "    // catch for what has not been written yet rather than for anything that exists.\n",
+            '    DbgPrintf("Process %u (%s) in system call %lu raised a foreign exception",\n',
+            "              currentPcb()->currentProcess->getId(),\n",
+            "              currentPcb()->currentProcess->getImageName().c_str(), number);\n",
+            "\n",
+            "    return SystemCallError::kUnexpected;\n",
+            "  }\n",
             "}\n",
             "} // namespace desktop::kernel::syscall\n",
         ]
@@ -367,8 +396,16 @@ def generate_stubs(path: str, headers: list[str], calls: list[Call]) -> None:
         pieces = [entry.constant] + [argument.cast(argument.name, "long") for argument in entry.arguments]
 
         body.append(f"\n{entry.declaration()} {{\n")
-        head = "  systemCall(" if entry.no_return else "  return systemCall("
-        body.append(call_expression(head, pieces) + ";\n")
+
+        # The trap hands back a register, and the cast is what names it. It is unchecked on purpose:
+        # the kernel is the only thing that loads that register, and a value it did not put there is
+        # not something user mode could do anything about.
+        if entry.no_return:
+            head, tail = "  systemCall(", ""
+        else:
+            head, tail = "  return static_cast<SystemCallError>(systemCall(", ")"
+
+        body.append(call_expression(head, pieces, tail) + ";\n")
 
         if entry.no_return:
             body.append("  __builtin_unreachable();\n")

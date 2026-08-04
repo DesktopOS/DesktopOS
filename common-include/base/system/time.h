@@ -17,5 +17,5 @@ namespace desktop::base {
 
 // Reads a clock. The whole seconds and the nanoseconds within the second are written through the
 // two out pointers.
-SystemCall long clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds);
+SystemCall SystemCallError clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds);
 } // namespace desktop::base

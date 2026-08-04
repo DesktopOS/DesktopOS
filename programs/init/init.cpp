@@ -52,11 +52,11 @@ int main(int argc, char *argv[], char *[]) {
   // that the call refuses them rather than acting on whatever the value happens to index: zero,
   // which a caller who never initialised the value passes; a well formed handle for slot zero,
   // generation one, which nothing has ever filled; and a value too wide to be a handle at all. All
-  // three are -EBADF, which is -9.
+  // three are kBadFile, which is EBADF, which is 9.
   printf("Closing handles named nothing: %ld, %ld, %ld.\n",
-         desktop::base::handleClose(desktop::Handle(0)),
-         desktop::base::handleClose(desktop::Handle(0x10000)),
-         desktop::base::handleClose(desktop::Handle(0x100000000)));
+         static_cast<long>(desktop::base::handleClose(desktop::Handle(0))),
+         static_cast<long>(desktop::base::handleClose(desktop::Handle(0x10000))),
+         static_cast<long>(desktop::base::handleClose(desktop::Handle(0x100000000))));
 
   return 0;
 }

@@ -13,7 +13,7 @@
 // The kernel side of common-include/base/system/time.h.
 namespace desktop::kernel::syscall {
 
-long clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
+SystemCallError clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
   uint64_t microseconds;
 
   switch (clock) {
@@ -26,11 +26,11 @@ long clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
     break;
 
   default:
-    return -kSystemCallErrorInvalid;
+    return SystemCallError::kInvalid;
   }
 
   if (!isUserRange(seconds, sizeof(*seconds)) || !isUserRange(nanoseconds, sizeof(*nanoseconds))) {
-    return -kSystemCallErrorAccess;
+    return SystemCallError::kAccess;
   }
 
   auto root = currentPcb()->currentProcess->getPageDirectory();
@@ -40,11 +40,11 @@ long clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
   // The two halves are written separately because they are separate pointers; a caller passing one
   // good and one bad gets the error and a partly written result, which is what a bad pointer earns.
   if (!userPhysicalAddress(root, seconds) || !userPhysicalAddress(root, nanoseconds)) {
-    return -kSystemCallErrorAccess;
+    return SystemCallError::kAccess;
   }
 
   copyToUserAddressSpace(root, seconds, &whole, sizeof(whole));
   copyToUserAddressSpace(root, nanoseconds, &rest, sizeof(rest));
-  return 0;
+  return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

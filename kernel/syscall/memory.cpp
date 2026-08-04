@@ -13,29 +13,42 @@
 // The kernel side of common-include/base/system/memory.h.
 namespace desktop::kernel::syscall {
 
-long allocateMemory(void *hint, size_t length) {
+SystemCallError allocateMemory(void *hint, size_t length, void **address) {
   // The hint is accepted and ignored. Honouring it would mean a virtual address allocator that can
   // place a mapping rather than only append one, which is the same work as making free reusable.
   (void)hint;
 
   if (!length) {
-    return -kSystemCallErrorInvalid;
+    return SystemCallError::kInvalid;
   }
 
-  auto address = currentPcb()->currentProcess->mapAnonymous(length);
-  if (!address) {
-    return -kSystemCallErrorNoMemory;
+  if (!isUserRange(address, sizeof(*address))) {
+    return SystemCallError::kAccess;
   }
 
-  return static_cast<long>(reinterpret_cast<uintptr_t>(address));
+  auto root = currentPcb()->currentProcess->getPageDirectory();
+
+  // Checked before the mapping is made rather than after. A mapping this could not report would
+  // have to be unmapped again, and the range to unmap is the thing that was not reportable.
+  if (!userPhysicalAddress(root, address)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto mapping = currentPcb()->currentProcess->mapAnonymous(length);
+  if (!mapping) {
+    return SystemCallError::kNoMemory;
+  }
+
+  copyToUserAddressSpace(root, address, &mapping, sizeof(mapping));
+  return SystemCallError::kSuccess;
 }
 
-long freeMemory(void *address, size_t length) {
+SystemCallError freeMemory(void *address, size_t length) {
   if (!isUserRange(address, length)) {
-    return -kSystemCallErrorAccess;
+    return SystemCallError::kAccess;
   }
 
   currentPcb()->currentProcess->unmapAnonymous(address, length);
-  return 0;
+  return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall
