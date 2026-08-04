@@ -11,6 +11,7 @@
 #define PAE 0x20
 #define PGE 0x80
 #define OSFXSR 0x200
+#define OSXMMEXCPT 0x400
 
 # EFER flags
 #define IA32_EFER 0xc0000080
@@ -128,9 +129,11 @@ StartAp32:
     mov gs, ax
     mov ss, ax
 
-    # Enable FXSAVE, global pages, PAE, and large pages
+    # Enable FXSAVE, SIMD exceptions, global pages, PAE, and large pages. An application processor
+    # has its own cr4 and gets the same value as the bootstrap one in boot.S, where the reason for
+    # each bit is written down.
     mov eax, cr4
-    or eax, OSFXSR | PGE | PAE | PSE
+    or eax, OSFXSR | OSXMMEXCPT | PGE | PAE | PSE
     mov cr4, eax
 
     # Load page directory

@@ -8,6 +8,7 @@
 #define PAE 0x20
 #define PGE 0x80
 #define OSFXSR 0x200
+#define OSXMMEXCPT 0x400
 
 # EFER flags
 #define IA32_EFER 0xc0000080
@@ -71,9 +72,13 @@ start32:
     mov dword ptr [eax+2], edx                                    # physical address of GDT
     lgdt [eax]                                                    # limit is already set in GDTR
 
-    # Enable FXSAVE, global pages, PAE, and large pages
+    # Enable FXSAVE, SIMD exceptions, global pages, PAE, and large pages.
+    #
+    # OSXMMEXCPT is what routes an unmasked SIMD floating point exception to vector 0x13, where the
+    # handler for it is. Without it the processor raises an invalid opcode exception instead, which
+    # names the instruction rather than what was wrong with its operands.
     mov eax, cr4
-    or eax, OSFXSR | PGE | PAE | PSE
+    or eax, OSFXSR | OSXMMEXCPT | PGE | PAE | PSE
     mov cr4, eax
 
     # Direct map PDPT. Only its address is needed: the entries are written by
