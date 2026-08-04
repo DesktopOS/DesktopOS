@@ -23,9 +23,11 @@ system_call_headers = files(
   'console.h',
   'handle.h',
   'memory.h',
+  'pageset.h',
   'process.h',
   'time.h',
   'thread.h',
+  'vmar.h',
 )
 
 system_calls = custom_target(

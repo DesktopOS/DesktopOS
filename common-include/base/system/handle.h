@@ -67,8 +67,10 @@ template <typename T>
 // The kind of object a handle names is known where the handle is written down, so a call that takes
 // the wrong kind does not compile.
 using AddressSpaceHandle = TypedHandle<struct AddressSpaceTag>;
+using PagesetHandle = TypedHandle<struct PagesetTag>;
 using ProcessHandle = TypedHandle<struct ProcessTag>;
 using ThreadHandle = TypedHandle<struct ThreadTag>;
+using VmarHandle = TypedHandle<struct VmarTag>;
 } // namespace desktop
 
 namespace desktop::base {
@@ -76,8 +78,11 @@ namespace desktop::base {
 // Releases a handle, dropping the reference it holds on the object it names; the object is
 // destroyed if that was the last one. A handle that names nothing -- already closed, or whose slot
 // has since been reused -- is kBadFile rather than a silent success.
-//
-// Handle rather than one of the typed handles: closing is what every kind has in common, and a
-// typed handle converts.
 SystemCall SystemCallError handleClose(Handle value);
+
+// Duplicates a handle to an object with new access rights.
+//
+// The specified rights must be a strict subset of the original handle's rights. The original handle
+// must have the kDuplicate right in order to perform this action.
+// SystemCall SystemCallError handleDuplicate(Handle original, long rights, Handle *duplicate);
 } // namespace desktop::base
