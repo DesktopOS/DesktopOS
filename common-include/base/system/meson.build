@@ -20,9 +20,9 @@
 #############################################################
 
 system_call_headers = files(
+  'addressspace.h',
   'console.h',
   'handle.h',
-  'memory.h',
   'pageset.h',
   'process.h',
   'time.h',

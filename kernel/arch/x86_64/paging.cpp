@@ -7,6 +7,8 @@
  **********************************************************/
 #include <private/memory.h>
 
+#include <internal/address_space.h>
+
 namespace desktop::kernel {
 
 // constinit for the same reason as the boot tables in memory/init.cpp: these
@@ -201,6 +203,11 @@ void freeUserPages(physaddr_t root, void *address, size_t size) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
 
+  // Each address costs an interprocessor interrupt that busy-waits for every processor to answer,
+  // so past a certain count one invalidation of everything is cheaper than one per page. The same
+  // trade protectPages makes.
+  bool batched = ((end - start) / kPageSize) > kTlbFlushThreshold;
+
   for (auto va = start; va < end; va += kPageSize) {
     auto page = reinterpret_cast<void *>(va);
     auto pte = findUserPte(root, page);
@@ -216,7 +223,13 @@ void freeUserPages(physaddr_t root, void *address, size_t size) {
 
     // The tables above the leaf are left in place. They cost one page each and will be reused by
     // the next mapping in the same 2 MB, and destroyUserAddressSpace releases them either way.
-    invalidateTlb(page, nullptr);
+    if (!batched) {
+      invalidateTlb(page, nullptr);
+    }
+  }
+
+  if (batched) {
+    invalidateTlb();
   }
 }
 
@@ -303,18 +316,58 @@ void destroyUserAddressSpace(physaddr_t root) {
   freePage(root);
 }
 
+// What the processor pushed about the fault. The two that are not asked about below are named
+// because the printout decodes them: a caller reading the log should not have to know the bits.
+static constexpr uint64_t kFaultPresent = 1; // a protection violation rather than a missing page
+static constexpr uint64_t kFaultWrite = 2;
+static constexpr uint64_t kFaultUser = 4;
+static constexpr uint64_t kFaultReserved = 8; // a malformed entry, which is always this kernel's
+static constexpr uint64_t kFaultFetch = 16;
+
 void pageFaultHandler(TrapFrame *frame) {
   // The faulting address has to come out of cr2 before anything else can fault and overwrite it.
+  // Vector 14 is an interrupt gate for exactly this reason: a trap gate would leave interrupts on
+  // through the register saves ahead of this, and a scheduler interrupt in that window would run
+  // another thread, take its fault, and leave this one resolving somebody else's address.
   uintptr_t address;
   asm volatile("mov %%cr2, %0" : "=r"(address));
+
+  // And no longer than that. Shooting down a translation busy-waits for every processor to
+  // acknowledge an interrupt, so one sitting in here with interrupts off would hang whoever is
+  // waiting on it.
+  asm volatile("sti");
+
+  // A missing page inside a reservation is not a failure -- it is where a page comes from. A fault
+  // carrying the present bit is a permission that was refused rather than a page that is absent,
+  // and a reserved bit fault is a malformed entry, which is the kernel's own bug either way.
+  if ((frame->cs & 3) && !(frame->errorCode & (kFaultPresent | kFaultReserved)) &&
+      (address < kUserAddressLimit)) {
+    // The exceptions stop here. Nothing catches on the way out of an exception handler, so one
+    // leaving would unwind into a ring three rip with no unwind information and reach
+    // std::terminate -- taking the system down over a process that ran out of memory.
+    try {
+      if (currentPcb()->currentProcess->addressSpace().fault(reinterpret_cast<void *>(address),
+                                                             frame->errorCode & kFaultWrite,
+                                                             frame->errorCode & kFaultFetch)) {
+        return;
+      }
+    } catch (const std::exception &e) {
+      DbgPrintf("Page fault in process %u at %p could not be resolved: %s",
+                currentPcb()->currentProcess->getId(), address, e.what());
+    }
+  }
 
   // A fault in ring three is the process's problem. Report it and destroy the thread rather than
   // bringing the system down with it.
   if (frame->cs & 3) {
-    DbgPrintf("Page fault in process %u (%s) at %p (rip %p, error %lx)",
+    DbgPrintf("Page fault in process %u (%s) at %p (rip %p,%s%s%s%s%s)",
               currentPcb()->currentProcess->getId(),
               currentPcb()->currentProcess->getImageName().c_str(), address, frame->rip,
-              frame->errorCode);
+              (frame->errorCode & kFaultPresent) ? " protection" : " not present",
+              (frame->errorCode & kFaultWrite) ? " write" : " read",
+              (frame->errorCode & kFaultUser) ? " user" : " supervisor",
+              (frame->errorCode & kFaultReserved) ? " reserved" : "",
+              (frame->errorCode & kFaultFetch) ? " fetch" : "");
 
     terminateCurrentThread();
   }

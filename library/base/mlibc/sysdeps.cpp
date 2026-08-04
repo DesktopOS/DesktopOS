@@ -7,8 +7,8 @@
  **********************************************************/
 #include <abi-bits/errno.h>
 #include <abi-bits/vm-flags.h>
+#include <base/memory.h>
 #include <base/system/console.h>
-#include <base/system/memory.h>
 #include <base/system/thread.h>
 #include <base/system/time.h>
 #include <bits/ensure.h>
@@ -88,14 +88,20 @@ int Sysdeps<TcbSet>::operator()(void *pointer) {
 int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
   // The kernel backs the range with freshly zeroed pages, which mlibc requires: the thread control
   // block, the dynamic thread vector and the .tbss part of thread local storage are all allocated
-  // through here and are never written before they are read.
-  auto result = desktop::base::allocateMemory(nullptr, size, pointer);
+  // through here and are never written before they are read. A page is produced when it is first
+  // touched rather than now, and it is zero when it arrives either way.
+  uintptr_t start = 0;
+  auto result = desktop::base::allocate(0, size, &start);
+  if (failed(result)) {
+    return errorOf(result);
+  }
 
-  return failed(result) ? errorOf(result) : 0;
+  *pointer = reinterpret_cast<void *>(start);
+  return 0;
 }
 
 int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
-  auto result = desktop::base::freeMemory(pointer, size);
+  auto result = desktop::base::release(reinterpret_cast<uintptr_t>(pointer), size);
 
   return failed(result) ? errorOf(result) : 0;
 }
@@ -112,13 +118,27 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
     return ENOSYS;
   }
 
-  auto result = desktop::base::allocateMemory(hint, size, window);
+  auto requested = reinterpret_cast<uintptr_t>(hint);
+  uintptr_t start = 0;
+  auto result = desktop::base::allocate(requested, size, &start);
 
-  return failed(result) ? errorOf(result) : 0;
+  // The hint is what mmap says it is: a preference, unless MAP_FIXED makes it a requirement. It can
+  // only ever be met when it lands inside the reservation this process allocates from, so a hint
+  // that came from somewhere else is dropped rather than turned into a failure.
+  if (failed(result) && requested && !(flags & MAP_FIXED)) {
+    result = desktop::base::allocate(0, size, &start);
+  }
+
+  if (failed(result)) {
+    return errorOf(result);
+  }
+
+  *window = reinterpret_cast<void *>(start);
+  return 0;
 }
 
 int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
-  auto result = desktop::base::freeMemory(pointer, size);
+  auto result = desktop::base::release(reinterpret_cast<uintptr_t>(pointer), size);
 
   return failed(result) ? errorOf(result) : 0;
 }

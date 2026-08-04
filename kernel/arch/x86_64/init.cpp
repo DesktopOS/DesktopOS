@@ -264,7 +264,9 @@ void initializeExceptionHandling() {
   new (&Idt[0xb]) IdtEntry(IdtEntry::Type::kTrap, exception0b);
   new (&Idt[0xc]) IdtEntry(IdtEntry::Type::kTrap, exception0c);
   new (&Idt[0xd]) IdtEntry(IdtEntry::Type::kTrap, exception0d);
-  new (&Idt[0xe]) IdtEntry(IdtEntry::Type::kTrap, exception0e);
+  // An interrupt gate, unlike its neighbours. The handler reads cr2, which the next fault on this
+  // processor overwrites, so nothing may run between the fault and that read.
+  new (&Idt[0xe]) IdtEntry(IdtEntry::Type::kInterrupt, exception0e);
   new (&Idt[0x10]) IdtEntry(IdtEntry::Type::kTrap, exception10);
   new (&Idt[0x11]) IdtEntry(IdtEntry::Type::kTrap, exception11);
   new (&Idt[0x12]) IdtEntry(IdtEntry::Type::kInterrupt, exception12, 0, 1);

@@ -52,7 +52,7 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
 
   auto &creator = *currentPcb()->currentProcess;
   auto root = creator.getPageDirectory();
-  if (!isWritable(root, handle)) {
+  if (!isWritable(creator.addressSpace(), handle)) {
     return SystemCallError::kAccess;
   }
 

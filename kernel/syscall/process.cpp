@@ -24,22 +24,20 @@ SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle
     return SystemCallError::kInvalid;
   }
 
-  if (!isUserRange(name, nameLength)) {
-    return SystemCallError::kAccess;
-  }
-
   auto &creator = *currentPcb()->currentProcess;
+  auto &space = creator.addressSpace();
   auto root = creator.getPageDirectory();
 
   // Both out parameters are proved writable before anything is created. The handles are the only
   // names for what this call makes, so a process that could not be reported is one nothing could
   // ever close.
-  if (!isWritable(root, process) || !isWritable(root, addressSpace)) {
+  if (!isWritable(space, process) || !isWritable(space, addressSpace)) {
     return SystemCallError::kAccess;
   }
 
   char local[kMaxNameLength];
-  if (!copyFromUserAddressSpace(root, local, name, nameLength)) {
+  if (!isReadable(space, name, nameLength) ||
+      !copyFromUserAddressSpace(root, local, name, nameLength)) {
     return SystemCallError::kAccess;
   }
 

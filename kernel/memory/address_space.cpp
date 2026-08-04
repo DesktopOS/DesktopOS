@@ -7,14 +7,14 @@
  **********************************************************/
 #include <private/memory.h>
 
-#include <internal/address_space.h>
+#include <internal/vmar.h>
+#include <utility>
 
 namespace desktop::kernel {
 
 static AddressSpace *SystemAddressSpace;
 
-AddressSpace::AddressSpace(physaddr_t root, bool owned)
-    : mappingLimit_(0), mappingNext_(0), root_(root), owned_(owned) {
+AddressSpace::AddressSpace(physaddr_t root, bool owned) : root_(root), owned_(owned) {
   initializationComplete();
 }
 
@@ -23,6 +23,10 @@ AddressSpace::~AddressSpace() {
     return;
   }
 
+  // The reservations need no unwinding here. Each one holds a reference to this, so none can still
+  // exist, and destroyUserAddressSpace collects every page they produced along with everything
+  // else in the lower half.
+  //
   // Freeing the tables that are loaded would leave this processor translating through pages that
   // have gone back to the free list. Nothing reaches here in that state today -- a process is held
   // by every thread it has -- but the cost of being sure is one comparison.
@@ -39,6 +43,11 @@ AddressSpace::~AddressSpace() {
 
 void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permissions) {
   allocateUserPages(root_, address, size, permissions);
+}
+
+uintptr_t AddressSpace::allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size) {
+  Lock::Region lock(regionLock_);
+  return vmar.allocate(requestedStart, size);
 }
 
 void AddressSpace::copyIn(void *address, const void *source, size_t size) {
@@ -67,46 +76,67 @@ AddressSpaceRef AddressSpace::createSystem() {
   return space;
 }
 
+bool AddressSpace::fault(void *address, bool write, bool fetch) {
+  auto page = reinterpret_cast<uintptr_t>(pageAlign(address));
+
+  // findUserPte asserts on anything the lower half does not contain, and a reservation is never
+  // placed outside it, so this is a refusal rather than a check.
+  if (page >= kUserAddressLimit) {
+    return false;
+  }
+
+  Lock::Region lock(regionLock_);
+  auto region = regions_.find(page);
+  if (!region) {
+    return false;
+  }
+
+  return region->payload->fault(page, write, fetch);
+}
+
 void AddressSpace::free(void *address, size_t size) { freeUserPages(root_, address, size); }
 
 bool AddressSpace::isSystem() const { return !owned_; }
 
-void *AddressSpace::mapAnonymous(size_t size) {
-  if (!size) {
-    return nullptr;
+physaddr_t AddressSpace::physicalAddress(void *address) {
+  return userPhysicalAddress(root_, address);
+}
+
+uintptr_t AddressSpace::reserve(size_t size, VmarRef &vmar) {
+  auto rounded = alignUp(size, kPageSize);
+  if (!size || (rounded < size)) {
+    throw InvalidParameterException();
   }
 
-  auto rounded = alignUp(size, kPageSize);
+  // Built before the lock is taken, because constructing one allocates and because the address it
+  // will be given is not known until the search below has run.
+  auto reservation = Vmar::create(makeShared<AddressSpace>());
   uintptr_t address;
 
   {
-    Lock::Region lock(lock_);
+    Lock::Region lock(regionLock_);
 
-    // The subtraction cannot wrap: the two are equal until setArena moves them apart, and setArena
-    // refuses a limit below the start. An address space with no arena fails here, which is what the
-    // system process wants -- the kernel does not allocate out of the user half.
-    if ((rounded < size) || (rounded > mappingLimit_ - mappingNext_)) {
-      return nullptr;
+    // A page of untouched address space after each reservation, so that running off the end of one
+    // faults instead of reaching the next.
+    address = regions_.allocate(rounded, kPageSize, reservation.get());
+    if (address) {
+      reservation->attach(address, address + rounded);
     }
-
-    address = mappingNext_;
-
-    // A page of untouched address space between mappings, so that running off the end of one faults
-    // instead of reaching the next.
-    mappingNext_ += rounded + kPageSize;
   }
 
-  // Outside the lock. Backing the range can allocate physical pages and build page tables, which is
-  // more work than a spinlock should cover, and the range is already this caller's: the arena only
-  // ever moves forwards, so nothing else can be handed the same addresses.
-  allocateUserPages(root_, reinterpret_cast<void *>(address), rounded,
-                    MemoryPermissions::kReadWrite);
+  // The reference to an unplaced reservation drops here rather than under the lock. ~Vmar returns
+  // without taking it in that case, but the ordering is worth not depending on.
+  if (!address) {
+    return 0;
+  }
 
-  return reinterpret_cast<void *>(address);
+  vmar = std::move(reservation);
+  return address;
 }
 
-physaddr_t AddressSpace::physicalAddress(void *address) {
-  return userPhysicalAddress(root_, address);
+void AddressSpace::releaseIn(Vmar &vmar, uintptr_t start, size_t size) {
+  Lock::Region lock(regionLock_);
+  vmar.release(start, size);
 }
 
 physaddr_t AddressSpace::root() const { return root_; }
@@ -116,17 +146,52 @@ void AddressSpace::setArena(uintptr_t start, uintptr_t limit) {
     throw InvalidParameterException();
   }
 
-  Lock::Region lock(lock_);
+  Lock::Region lock(regionLock_);
 
-  if (mappingLimit_) {
+  if (regions_.limit()) {
     throw InvalidOperationException();
   }
 
-  mappingNext_ = start;
-  mappingLimit_ = limit;
+  regions_.reset(start, limit);
 }
 
-void AddressSpace::unmapAnonymous(void *address, size_t size) {
-  freeUserPages(root_, address, size);
+bool AddressSpace::touch(const void *address, size_t size, bool write) {
+  if (!isUserRange(address, size)) {
+    return false;
+  }
+
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+
+  for (auto va = start; va < end; va += kPageSize) {
+    auto page = reinterpret_cast<void *>(va);
+    auto pte = findUserPte(root_, page);
+
+    if (pte && pte->present()) {
+      // The only place a write into user memory is measured against what the process may write.
+      // copyToUserAddressSpace reaches the page through the direct map, where the entry's write
+      // bit has no effect, so an out parameter aimed at a read only page would otherwise be
+      // written.
+      if (write && !pte->writable()) {
+        return false;
+      }
+
+      continue;
+    }
+
+    // Taken one page at a time. The lock this ends up in does not recurse, and a range crossing
+    // two reservations is a range each of them answers for separately.
+    if (!fault(page, write, false)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+void AddressSpace::unreserve(Vmar &vmar) {
+  Lock::Region lock(regionLock_);
+  vmar.releaseAll();
+  regions_.release(vmar.start_, vmar.limit_ - vmar.start_);
 }
 } // namespace desktop::kernel

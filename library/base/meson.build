@@ -76,10 +76,16 @@ mlibc_regex_library = static_library(
 # mlibc's internal headers, which a program never sees. The arch directory and
 # common-include are added on top, for the system call stubs and the interface
 # they implement.
+#
+# user-include is there too, and is the one thing here a program also sees. The
+# C library's heap comes out of the same reservation base/memory.h hands a
+# program, so that malloc and desktop::base::allocate are the same memory rather
+# than two arenas that happen to be in one address space.
 base_port_c_flags = mlibc_libc_c_flags + [
   '-I' + meson.current_source_dir() / 'arch' / base_arch,
   '-I' + src_root / 'common-include',
   '-I' + generated_include,
+  '-I' + src_root / 'user-include',
   '-fmacro-prefix-map=../library/=',
 ]
 
@@ -105,6 +111,7 @@ base_library = static_library(
   'base',
   files(
     'console.cpp',
+    'memory.cpp',
     'process.cpp',
       # The generated stubs need no ordering edge of the kind base_port_library gets
       # below: the headers they include come out of the same target they do, so

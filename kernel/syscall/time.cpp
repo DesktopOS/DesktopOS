@@ -29,17 +29,14 @@ SystemCallError clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
     return SystemCallError::kInvalid;
   }
 
-  if (!isUserRange(seconds, sizeof(*seconds)) || !isUserRange(nanoseconds, sizeof(*nanoseconds))) {
-    return SystemCallError::kAccess;
-  }
-
-  auto root = currentPcb()->currentProcess->getPageDirectory();
+  auto &space = currentPcb()->currentProcess->addressSpace();
+  auto root = space.root();
   uint64_t whole = microseconds / 1000000;
   uint64_t rest = (microseconds % 1000000) * 1000;
 
   // The two halves are written separately because they are separate pointers; a caller passing one
   // good and one bad gets the error and a partly written result, which is what a bad pointer earns.
-  if (!userPhysicalAddress(root, seconds) || !userPhysicalAddress(root, nanoseconds)) {
+  if (!isWritable(space, seconds) || !isWritable(space, nanoseconds)) {
     return SystemCallError::kAccess;
   }
 

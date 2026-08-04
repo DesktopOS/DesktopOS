@@ -115,6 +115,7 @@ kernel_cpp_sources = files(
   'memory/page_database_entry.cpp',
   'memory/physical.cpp',
   'memory/pool.cpp',
+  'memory/vmar.cpp',
   'object/handle_table.cpp',
   'object/init.cpp',
   'object/object.cpp',
@@ -133,13 +134,14 @@ kernel_cpp_sources = files(
   # each one reaches into because what they have in common -- a user mode
   # caller, pointers that have to be checked before they are touched, a negated
   # errno for a result -- matters more than what they call.
+  'syscall/addressspace.cpp',
   'syscall/console.cpp',
   'syscall/error.cpp',
   'syscall/handle.cpp',
-  'syscall/memory.cpp',
   'syscall/process.cpp',
   'syscall/thread.cpp',
   'syscall/time.cpp',
+  'syscall/vmar.cpp',
   'sync/lock.cpp',
   'sync/semaphore.cpp',
   'sync/spinlock.cpp',

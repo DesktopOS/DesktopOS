@@ -26,7 +26,7 @@ SystemCallError write(long descriptor, const void *buffer, size_t length, size_t
     return SystemCallError::kBadFile;
   }
 
-  if (!isUserRange(buffer, length) || !isUserRange(written, sizeof(*written))) {
+  if (!isUserRange(buffer, length)) {
     return SystemCallError::kAccess;
   }
 
@@ -34,9 +34,10 @@ SystemCallError write(long descriptor, const void *buffer, size_t length, size_t
     return SystemCallError::kAccess;
   }
 
-  auto root = currentPcb()->currentProcess->getPageDirectory();
+  auto &space = currentPcb()->currentProcess->addressSpace();
+  auto root = space.root();
 
-  if (!userPhysicalAddress(root, written)) {
+  if (!isWritable(space, written)) {
     return SystemCallError::kAccess;
   }
 
@@ -46,7 +47,11 @@ SystemCallError write(long descriptor, const void *buffer, size_t length, size_t
     char local[kMaxWriteLength];
     auto chunk = std::min(length - count, sizeof(local));
 
-    if (!copyFromUserAddressSpace(root, local, addPtr(buffer, count), chunk)) {
+    // A chunk at a time rather than the whole buffer up front. The length is whatever the caller
+    // said, and proving a terabyte of it readable -- which for a reservation means producing every
+    // page of it -- would be the call doing the damage the check is there to prevent.
+    if (!isReadable(space, addPtr(buffer, count), chunk) ||
+        !copyFromUserAddressSpace(root, local, addPtr(buffer, count), chunk)) {
       // A short write if some of the buffer made it out before the unmapped page, which is what a
       // caller passing a partly valid buffer should see, and the error only if none of it did.
       if (!count) {

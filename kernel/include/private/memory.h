@@ -186,6 +186,11 @@ public:
 
   constexpr bool present() const { return hardware.mPresent; }
 
+  // Whether a write through this entry is allowed. The permissions setter above is not readable
+  // back -- kRead and kNoAccess share an encoding -- so this asks the one question a caller
+  // reaching a page some other way has to ask for itself.
+  constexpr bool writable() const { return hardware.mWrite; }
+
   constexpr bool reserved() const {
     return software.mType == static_cast<uint64_t>(Type::kReserved);
   }
