@@ -11,7 +11,7 @@
 #include <private/process.h>
 
 // The kernel side of common-include/base/system/memory.h.
-namespace desktop::kernel {
+namespace desktop::kernel::syscall {
 
 long allocateMemory(void *hint, size_t length) {
   // The hint is accepted and ignored. Honouring it would mean a virtual address allocator that can
@@ -38,4 +38,4 @@ long freeMemory(void *address, size_t length) {
   currentPcb()->currentProcess->unmapAnonymous(address, length);
   return 0;
 }
-} // namespace desktop::kernel
+} // namespace desktop::kernel::syscall

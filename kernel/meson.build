@@ -90,33 +90,38 @@ kernel_cpp_sources = files(
   'io/driver_database.cpp',
   'io/init.cpp',
   'io/interop.cpp',
-  'io/syscall.cpp',
   'kernel/dpc.cpp',
   'kernel/interop.cpp',
   'kernel/interrupt_protection.cpp',
   'kernel/panic.cpp',
-  'kernel/syscall.cpp',
   'kernel/timer.cpp',
   'memory/init.cpp',
   'memory/interop.cpp',
   'memory/page_database_entry.cpp',
   'memory/physical.cpp',
   'memory/pool.cpp',
-  'memory/syscall.cpp',
   'object/handle_table.cpp',
   'object/init.cpp',
   'object/object.cpp',
-  'object/syscall.cpp',
   'process/init.cpp',
   'process/process.cpp',
-  'process/syscall.cpp',
   'process/thread.cpp',
   'runtime/boot_archive.cpp',
   'runtime/elf_executable.cpp',
   'runtime/exception.cpp',
   'runtime/libc.cpp',
   'runtime/pthread.cpp',
-  'runtime/syscall.cpp',
+  'runtime/syscall_shim.cpp',
+  # The system call handlers, one source per interface header in
+  # common-include/base/system. They are here rather than with the subsystem
+  # each one reaches into because what they have in common -- a user mode
+  # caller, pointers that have to be checked before they are touched, a negated
+  # errno for a result -- matters more than what they call.
+  'syscall/console.cpp',
+  'syscall/handle.cpp',
+  'syscall/memory.cpp',
+  'syscall/process.cpp',
+  'syscall/time.cpp',
   'sync/lock.cpp',
   'sync/semaphore.cpp',
   'sync/spinlock.cpp',
@@ -187,8 +192,9 @@ malloc_export = ['-DDLMALLOC_EXPORT=extern __attribute__((visibility("default"))
 kernel_main = static_library(
   'kernel_main',
   # The generated dispatch table joins the portable sources; it is the kernel
-  # side of common-include/base/system, and the only architecture specific piece
-  # of the path is arch/<arch>/syscall.cpp, which is already in the list above.
+  # side of common-include/base/system, and belongs with the handlers in
+  # syscall/. The only architecture specific piece of the path is
+  # arch/<arch>/syscall.cpp, which the subdir above contributes.
   kernel_cpp_sources + kernel_c_sources + [system_call_dispatch],
   # Ordering edge only: the generated llvm-libc headers are <string.h> and
   # friends for every translation unit here, and without this Ninja is free to

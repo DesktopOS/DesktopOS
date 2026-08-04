@@ -9,9 +9,10 @@
 #include <private/kernel.h>
 
 // The whole of what an architecture has to supply for system calls: taking the number and the
-// arguments out of the trap frame and putting the result back. Everything past this point --
-// which call a number names, and what type each argument register holds -- is generated from
-// common-include/base/system by tools/syscalls.py.
+// arguments out of the trap frame and putting the result back. Everything past this point is
+// portable -- which call a number names and what type each argument register holds are generated
+// from common-include/base/system by tools/syscalls.py, and the handlers themselves are in
+// kernel/syscall.
 //
 // systemCallEntry, in kernel.S, is what reaches here. It is the ordinary exception entry: a call
 // arrives through int 0x80 on a descriptor privilege level 3 trap gate, so the frame it builds is
@@ -25,6 +26,6 @@ void systemCallHandler(TrapFrame *frame) {
   const uint64_t arguments[] = {frame->rdi, frame->rsi, frame->rdx,
                                 frame->r10, frame->r8,  frame->r9};
 
-  frame->rax = systemCallDispatch(frame->rax, arguments);
+  frame->rax = syscall::dispatch(frame->rax, arguments);
 }
 } // namespace desktop::kernel

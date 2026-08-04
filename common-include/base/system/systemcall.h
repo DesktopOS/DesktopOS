@@ -12,8 +12,10 @@
 // them, and tools/syscalls.py reads them to produce the call numbers, the kernel's dispatch table
 // and user mode's stubs -- so the three cannot disagree about an argument order or a cast.
 //
-// Only the kernel and the base library include these. A program calls printf or
-// desktop::base::write; the trap is the library's business and stays inside it.
+// Only the kernel and the base library include these. Both sides declare their half in a namespace
+// of its own: user mode's stubs are ordinary desktop::base functions, so a program that reaches one
+// does so through a header in user-include and never learns how the trap is made, while the
+// kernel's handlers are desktop::kernel::syscall and are defined in kernel/syscall.
 //
 // Calls are made with int 0x80 through a descriptor privilege level 3 trap gate. Entering through a
 // gate rather than with the syscall instruction is what keeps the whole thing this small: the

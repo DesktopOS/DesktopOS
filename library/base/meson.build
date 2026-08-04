@@ -11,9 +11,12 @@
 #   shape a sysdeps directory has upstream; mlibc's own sources and the flags
 #   they are compiled with come from external/meson.build.
 #
-#   A program calls desktop::base::write, or it calls printf; nothing outside
-#   this directory knows how the trap is made or which registers carry the
-#   arguments.
+#   Everything a program can call is desktop::base, whether it is written here
+#   or generated: a call that has nothing to add over the trap is the generated
+#   stub itself, and one that has -- write and exit both go through the C
+#   library so that buffered output and atexit handlers survive -- is a source
+#   beside this file. Either way nothing outside this directory knows how the
+#   trap is made or which registers carry the arguments.
 #
 #   It is a static archive today and programs link the whole of it in. The
 #   kernel cannot load anything else yet: Process::load rejects everything but
@@ -102,7 +105,6 @@ base_library = static_library(
   'base',
   files(
     'console.cpp',
-    'handle.cpp',
     'process.cpp',
       # The generated stubs need no ordering edge of the kind base_port_library gets
       # below: the headers they include come out of the same target they do, so

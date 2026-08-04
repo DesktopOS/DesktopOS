@@ -11,7 +11,7 @@
 #include <private/process.h>
 
 // The kernel side of common-include/base/system/time.h.
-namespace desktop::kernel {
+namespace desktop::kernel::syscall {
 
 long clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
   uint64_t microseconds;
@@ -47,4 +47,4 @@ long clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
   copyToUserAddressSpace(root, nanoseconds, &rest, sizeof(rest));
   return 0;
 }
-} // namespace desktop::kernel
+} // namespace desktop::kernel::syscall

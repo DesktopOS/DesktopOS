@@ -263,14 +263,15 @@ def generate_kernel(path: str, headers: list[str], calls: list[Call]) -> None:
         includes(headers),
         "#include <stdint.h>\n",
         "\n",
-        "// One handler per call, defined by the subsystem that owns it in its own syscall.cpp. The\n",
-        "// signature is the one declared in common-include/base/system, so a handler that does not\n",
-        "// match the interface is a link error rather than a silently mismatched argument.\n",
+        "// One handler per call, defined in kernel/syscall/ by the source named after the interface\n",
+        "// header it implements. The signature is the one declared in common-include/base/system, so a\n",
+        "// handler that does not match the interface is a link error rather than a silently mismatched\n",
+        "// argument.\n",
         "//\n",
         "// Pointer arguments are user mode pointers and are not to be dereferenced. They name memory\n",
         "// in the calling process's address space, which is reached with copyFromUserAddressSpace and\n",
         "// copyToUserAddressSpace after isUserRange has passed on it.\n",
-        "namespace desktop::kernel {\n",
+        "namespace desktop::kernel::syscall {\n",
     ]
 
     for call in calls:
@@ -282,8 +283,8 @@ def generate_kernel(path: str, headers: list[str], calls: list[Call]) -> None:
             "// Runs the call named by `number`. `arguments` is the argument registers in the order\n",
             "// common-include/base/system/systemcall.h documents, and is read only as far as the call\n",
             "// takes. The result is what belongs in the result register.\n",
-            "int64_t systemCallDispatch(uint64_t number, const uint64_t *arguments);\n",
-            "} // namespace desktop::kernel\n",
+            "int64_t dispatch(uint64_t number, const uint64_t *arguments);\n",
+            "} // namespace desktop::kernel::syscall\n",
         ]
     )
 
@@ -298,7 +299,7 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
         "#include <private/kernel.h>\n",
         "#include <private/process.h>\n",
         "\n",
-        "namespace desktop::kernel {\n",
+        "namespace desktop::kernel::syscall {\n",
         "namespace {\n",
         "\n",
         "// Each thunk takes the arguments its call needs out of the register array and casts them\n",
@@ -334,7 +335,7 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
             "};\n",
             "} // namespace\n",
             "\n",
-            "int64_t systemCallDispatch(uint64_t number, const uint64_t *arguments) {\n",
+            "int64_t dispatch(uint64_t number, const uint64_t *arguments) {\n",
             "  if ((number == 0) || (number >= kSystemCallLimit)) {\n",
             '    DbgPrintf("Process %u (%s) made unknown system call %lu", currentPcb()->currentProcess->getId(),\n',
             "              currentPcb()->currentProcess->getImageName().c_str(), number);\n",
@@ -344,7 +345,7 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
             "\n",
             "  return kTable[number](arguments);\n",
             "}\n",
-            "} // namespace desktop::kernel\n",
+            "} // namespace desktop::kernel::syscall\n",
         ]
     )
 
@@ -357,9 +358,9 @@ def generate_stubs(path: str, headers: list[str], calls: list[Call]) -> None:
         "#include <syscall.h>\n",
         "\n",
         "// The trap itself is desktop::base::systemCall, in library/base/arch/<architecture>/syscall.h.\n",
-        "// These are out of line so that it stays inside the base library: a program calls printf or\n",
-        "// desktop::base::write, never one of these.\n",
-        "namespace desktop::base::system {\n",
+        "// These are out of line so that it stays inside the base library: a program links against the\n",
+        "// definitions here, and the trap never leaves the library.\n",
+        "namespace desktop::base {\n",
     ]
 
     for entry in calls:
@@ -374,7 +375,7 @@ def generate_stubs(path: str, headers: list[str], calls: list[Call]) -> None:
 
         body.append("}\n")
 
-    body.append("} // namespace desktop::base::system\n")
+    body.append("} // namespace desktop::base\n")
     write(path, "".join(body))
 
 

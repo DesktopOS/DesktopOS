@@ -12,7 +12,7 @@
 #include <private/process.h>
 
 // The kernel side of common-include/base/system/console.h.
-namespace desktop::kernel {
+namespace desktop::kernel::syscall {
 
 // Anything larger is written in several passes. The buffer is a kernel stack local, and the kernel
 // stack is four pages, most of which the exception unwinder needs.
@@ -53,4 +53,4 @@ long write(long descriptor, const void *buffer, size_t length) {
 
   return static_cast<long>(written);
 }
-} // namespace desktop::kernel
+} // namespace desktop::kernel::syscall

@@ -10,9 +10,8 @@
 #include <private/kernel.h>
 #include <private/process.h>
 
-// The kernel side of common-include/base/system/process.h. It is not runtime/syscall.cpp, which is
-// an unrelated shim satisfying the single SYS_gettid reference libc++abi makes.
-namespace desktop::kernel {
+// The kernel side of common-include/base/system/process.h.
+namespace desktop::kernel::syscall {
 
 void exitThread(long code) {
   DbgPrintf("Process %u (%s) exited with code %ld", currentPcb()->currentProcess->getId(),
@@ -39,4 +38,4 @@ long setThreadPointer(void *address) {
   Thread::current()->setThreadPointer(address);
   return 0;
 }
-} // namespace desktop::kernel
+} // namespace desktop::kernel::syscall

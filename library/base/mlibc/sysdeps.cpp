@@ -23,8 +23,8 @@
 // each case is a sign change and nothing more. That is the whole reason
 // common-include/base/system returns -errno rather than codes of its own.
 //
-// The calls are written out in full rather than reached through a namespace alias: <stdlib.h>
-// declares ::system, and an alias by that name at file scope would collide with it.
+// The calls are qualified in full because this file is inside namespace mlibc, where an unqualified
+// name would find mlibc's own before reaching for the enclosing scope.
 namespace {
 
 // The kernel's convention: negative is an error, anything else is the result.
@@ -51,10 +51,10 @@ void Sysdeps<LibcLog>::operator()(const char *message) {
   sysdep<Write>(2, "\n", 1, &written);
 }
 
-void Sysdeps<Exit>::operator()(int status) { desktop::base::system::exitThread(status); }
+void Sysdeps<Exit>::operator()(int status) { desktop::base::exitThread(status); }
 
 int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t *written) {
-  auto result = desktop::base::system::write(fd, buffer, size);
+  auto result = desktop::base::write(fd, buffer, size);
 
   if (failed(result)) {
     return errorOf(result);
@@ -75,13 +75,13 @@ int Sysdeps<TcbSet>::operator()(void *pointer) {
   // control block itself, and the thread local blocks sit below it. Ports on variant I
   // architectures add sizeof(Tcb) here; doing that on x86_64 would put %fs:0 past the self pointer
   // and every thread local access one block out.
-  auto result = desktop::base::system::setThreadPointer(pointer);
+  auto result = desktop::base::setThreadPointer(pointer);
 
   return failed(result) ? errorOf(result) : 0;
 }
 
 int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
-  auto result = desktop::base::system::allocateMemory(nullptr, size);
+  auto result = desktop::base::allocateMemory(nullptr, size);
   if (failed(result)) {
     return errorOf(result);
   }
@@ -94,7 +94,7 @@ int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
 }
 
 int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
-  auto result = desktop::base::system::freeMemory(pointer, size);
+  auto result = desktop::base::freeMemory(pointer, size);
 
   return failed(result) ? errorOf(result) : 0;
 }
@@ -111,7 +111,7 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
     return ENOSYS;
   }
 
-  auto result = desktop::base::system::allocateMemory(hint, size);
+  auto result = desktop::base::allocateMemory(hint, size);
 
   if (failed(result)) {
     return errorOf(result);
@@ -122,7 +122,7 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
 }
 
 int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
-  auto result = desktop::base::system::freeMemory(pointer, size);
+  auto result = desktop::base::freeMemory(pointer, size);
 
   return failed(result) ? errorOf(result) : 0;
 }
@@ -131,7 +131,7 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
 
-  auto result = desktop::base::system::clockGet(clock, &seconds, &nanoseconds);
+  auto result = desktop::base::clockGet(clock, &seconds, &nanoseconds);
 
   if (failed(result)) {
     return errorOf(result);

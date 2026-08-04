@@ -13,9 +13,9 @@
 // that exist; a program reaches them as CLOCK_REALTIME and CLOCK_MONOTONIC.
 enum SystemCallClock { kSystemCallClockRealtime = 0, kSystemCallClockMonotonic = 1 };
 
-namespace desktop::base::system {
+namespace desktop::base {
 
 // Reads a clock. The whole seconds and the nanoseconds within the second are written through the
 // two out pointers.
 SystemCall long clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds);
-} // namespace desktop::base::system
+} // namespace desktop::base

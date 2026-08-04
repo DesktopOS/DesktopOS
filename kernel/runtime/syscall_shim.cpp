@@ -1,6 +1,10 @@
 /*
  * Desktop Kernel -- the sliver of syscall() that libc++abi needs.
  *
+ * Nothing to do with kernel/syscall, which is the other side of this tree's own
+ * system call interface. This is a C library entry point the kernel's copy of
+ * libc++abi calls into, and it goes nowhere near ring three.
+ *
  * musl declares `long syscall(long, ...)` and implements it in
  * stdc/internal/syscall.c, which this tree deliberately blanked: the kernel is
  * the thing on the other side of a syscall, so it has nobody to call.

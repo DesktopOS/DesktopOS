@@ -8,7 +8,7 @@
 #pragma once
 #include <base/system/systemcall.h>
 
-namespace desktop::base::system {
+namespace desktop::base {
 
 // Destroys the calling thread. Takes an exit code and does not return.
 [[noreturn]] SystemCall void exitThread(long code);
@@ -17,4 +17,4 @@ namespace desktop::base::system {
 // the thread control block sits at. It is read back through fs-relative addressing by every
 // thread-local access the C library makes.
 SystemCall long setThreadPointer(void *address);
-} // namespace desktop::base::system
+} // namespace desktop::base
