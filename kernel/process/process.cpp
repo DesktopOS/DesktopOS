@@ -30,8 +30,9 @@ Process::Process(unsigned id, const std::string &name, const void *image,
                  std::vector<std::string> &args)
     : Object("/System/Processes/" + std::to_string(id),
              InternalFlags::kDirectory | InternalFlags::kWaitableNotify),
-      args_(args), entryPoint_(nullptr), id_(id), imageName_(name), mappingLimit_(0),
-      mappingNext_(0), pageDirectory_(0), priority_(Priority::kNormal), stackTop_(nullptr) {
+      args_(args), entryPoint_(nullptr), handles_(std::make_unique<HandleTable>()), id_(id),
+      imageName_(name), mappingLimit_(0), mappingNext_(0), pageDirectory_(0),
+      priority_(Priority::kNormal), stackTop_(nullptr) {
   initializePageDirectory();
 
   if (id) {
@@ -89,6 +90,8 @@ physaddr_t Process::getPageDirectory() const { return pageDirectory_; }
 Process::Priority Process::getPriority() { return priority_; }
 
 void *Process::getStackTop() const { return stackTop_; }
+
+HandleTable &Process::handles() { return *handles_; }
 
 void Process::initializePageDirectory() {
   if (!id_) {

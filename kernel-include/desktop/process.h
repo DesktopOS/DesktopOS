@@ -14,6 +14,7 @@
 #include <vector>
 
 namespace desktop::kernel {
+class HandleTable;
 class Process;
 class Thread;
 struct WaitBlock;
@@ -37,7 +38,7 @@ public:
   static ProcessRef create(const std::string &name, const void *image,
                            std::vector<std::string> args = std::vector<std::string>());
 
-  handle getId();
+  unsigned getId();
 
   // The name of the image this process was built from, for diagnostics. The object's own name is
   // the process id, which identifies it but does not say what it is running.
@@ -51,6 +52,12 @@ public:
   // set up for it. Both are zero in the system process, which has no user half.
   void *getEntryPoint() const;
   void *getStackTop() const;
+
+  // This process's handles. A handle holds a reference to the object it names, so this is what
+  // keeps a kernel object alive on a process's behalf, and every entry is released when the
+  // process is. It is reached through a pointer because the table is internal to the kernel and
+  // this header is one drivers include.
+  HandleTable &handles();
 
   Priority getPriority();
   bool isSystem();
@@ -77,6 +84,7 @@ private:
 
   std::vector<std::string> args_;
   void *entryPoint_;
+  std::unique_ptr<HandleTable> handles_;
   unsigned id_;
   std::string imageName_;
   uintptr_t mappingLimit_;

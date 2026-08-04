@@ -1,0 +1,110 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Handle table
+ *   Desktop Kernel Core Component
+ **********************************************************/
+#include <private/object.h>
+#include <utility>
+
+namespace desktop::kernel {
+
+HandleTable::HandleTable() : firstFree_(kEndOfFreeList) {}
+
+// The empty body is the point: the vector destructor releases every reference, and it does so with
+// no lock held, which is what makes running the objects' destructors safe. This is where a process
+// gives up everything it was holding.
+//
+// That is correct only while a process dies solely when its last ProcessRef drops. Once a call
+// hands out handles or terminates a process, clearing must move to an explicit teardown -- a
+// handle to the process itself, or to one of its threads, is a cycle that never reaches here.
+HandleTable::~HandleTable() {}
+
+handle HandleTable::add(ObjectRef object) {
+  if (!object) {
+    throw InvalidParameterException();
+  }
+
+  Lock::Region lock(lock_);
+  size_t slot;
+
+  if (firstFree_ != kEndOfFreeList) {
+    slot = firstFree_;
+    firstFree_ = entries_[slot].nextFree;
+
+    // Skipping zero on wrap is what keeps handle zero invalid.
+    if (!++entries_[slot].generation) {
+      entries_[slot].generation = 1;
+    }
+  } else {
+    if (entries_.size() == kMaxEntries) {
+      DbgPrintf("Handle table is full");
+      throw OutOfMemoryException();
+    }
+
+    // push_back gives the strong guarantee, and boost::intrusive_ptr moves rather than copies, so
+    // a reallocation that fails leaves the table exactly as it was.
+    entries_.push_back(Entry{nullptr, kEndOfFreeList, 1});
+    slot = entries_.size() - 1;
+  }
+
+  entries_[slot].object = std::move(object);
+
+  return (static_cast<handle>(entries_[slot].generation) << kGenerationShift) |
+         static_cast<handle>(slot);
+}
+
+HandleTable::Entry *HandleTable::find(handle value) {
+  auto generation = static_cast<uint16_t>(value >> kGenerationShift);
+  size_t slot = value & kSlotMask;
+
+  // Testing the generation before indexing anything is what refuses handle zero.
+  if (!generation || (slot >= entries_.size())) {
+    return nullptr;
+  }
+
+  auto &entry = entries_[slot];
+
+  // The object test refuses a handle whose slot has been freed but not yet reused, which is why
+  // the generation only has to advance when a slot is taken again.
+  if (!entry.object || (entry.generation != generation)) {
+    return nullptr;
+  }
+
+  return &entry;
+}
+
+// Exclusive rather than shared, even though this reads. Spinlock::previousIrql_ is a single
+// non-atomic member that every acquirer writes, so concurrent shared holders arriving at different
+// levels lower to whichever one won. It is benign today only because the one other shared caller
+// arrives at passive level; a shared lookup is worth having once that is fixed.
+ObjectRef HandleTable::lookup(handle value) {
+  Lock::Region lock(lock_);
+  auto entry = find(value);
+  return entry ? entry->object : ObjectRef();
+}
+
+bool HandleTable::remove(handle value) {
+  // Deliberately outlives the lock below. Dropping the last reference destroys the object, and a
+  // destructor is arbitrary kernel code: Thread's takes the pool lock, Object::close takes its
+  // parent's lock, and an object holding a handle to this same process would re-enter this table
+  // and deadlock on a lock that does not recurse.
+  ObjectRef released;
+
+  {
+    Lock::Region lock(lock_);
+    auto entry = find(value);
+    if (!entry) {
+      return false;
+    }
+
+    released = std::move(entry->object);
+    entry->nextFree = firstFree_;
+    firstFree_ = static_cast<uint32_t>(value & kSlotMask);
+  }
+
+  return true;
+}
+
+} // namespace desktop::kernel

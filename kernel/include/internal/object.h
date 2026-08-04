@@ -10,6 +10,7 @@
 #include <desktop/object.h>
 #include <desktop/process.h>
 #include <desktop/types.h>
+#include <internal/handle_table.h>
 #include <memory>
 
 namespace desktop::kernel {

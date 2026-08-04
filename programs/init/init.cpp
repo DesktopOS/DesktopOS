@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include <base/console.h>
+#include <base/handle.h>
 // For the declaration of main. A program cannot just define one: see the comment on it there.
 #include <base/process.h>
 #include <stdio.h>
@@ -17,11 +18,11 @@
 // entry point, the C library and everything under it; there is no dynamic loader. Returning from
 // main exits the process with the returned value.
 //
-// What it does is deliberately four different things rather than four greetings, so that a boot
+// What it does is deliberately five different things rather than five greetings, so that a boot
 // exercises each piece the C library rests on: the arguments come off the initial stack the kernel
 // laid out, printf goes through buffered output and thread local errno, malloc exercises the
-// anonymous memory system call the heap is built on, and clock_gettime is the one call that reads
-// something back out of the kernel.
+// anonymous memory system call the heap is built on, clock_gettime is the one call that reads
+// something back out of the kernel, and closeHandle is the one that reaches the handle table.
 
 int main(int argc, char *argv[], char *[]) {
   printf("Hello from user mode, running %s with %d argument(s).\n", argv[0], argc);
@@ -46,6 +47,14 @@ int main(int argc, char *argv[], char *[]) {
   clock_gettime(CLOCK_MONOTONIC, &since);
   printf("%lld seconds since the epoch, %lld since boot.\n", static_cast<long long>(now.tv_sec),
          static_cast<long long>(since.tv_sec));
+
+  // Nothing hands out a handle yet, so all three of these name nothing. What is being checked is
+  // that the call refuses them rather than acting on whatever the value happens to index: zero,
+  // which a caller who never initialised the value passes; a well formed handle for slot zero,
+  // generation one, which nothing has ever filled; and a value too wide to be a handle at all. All
+  // three are -EBADF, which is -9.
+  printf("Closing handles named nothing: %ld, %ld, %ld.\n", desktop::base::closeHandle(0),
+         desktop::base::closeHandle(0x10000), desktop::base::closeHandle(0x100000000L));
 
   return 0;
 }

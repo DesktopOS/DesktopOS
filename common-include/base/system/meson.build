@@ -21,6 +21,7 @@
 
 system_call_headers = files(
   'console.h',
+  'handle.h',
   'memory.h',
   'process.h',
   'time.h',
