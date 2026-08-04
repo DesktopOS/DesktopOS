@@ -14,7 +14,7 @@
 // The kernel side of common-include/base/system/handle.h.
 namespace desktop::kernel::syscall {
 
-long closeHandle(long value) {
+long handleClose(long value) {
   // A handle is thirty-two bits. Refusing anything wider here is what stops the cast below from
   // discarding the bits that made the value invalid.
   if ((value <= 0) || (value > UINT32_MAX)) {

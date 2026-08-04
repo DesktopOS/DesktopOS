@@ -53,8 +53,8 @@ int main(int argc, char *argv[], char *[]) {
   // which a caller who never initialised the value passes; a well formed handle for slot zero,
   // generation one, which nothing has ever filled; and a value too wide to be a handle at all. All
   // three are -EBADF, which is -9.
-  printf("Closing handles named nothing: %ld, %ld, %ld.\n", desktop::base::closeHandle(0),
-         desktop::base::closeHandle(0x10000), desktop::base::closeHandle(0x100000000L));
+  printf("Closing handles named nothing: %ld, %ld, %ld.\n", desktop::base::handleClose(0),
+         desktop::base::handleClose(0x10000), desktop::base::handleClose(0x100000000L));
 
   return 0;
 }
