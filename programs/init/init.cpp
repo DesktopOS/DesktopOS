@@ -22,7 +22,7 @@
 // exercises each piece the C library rests on: the arguments come off the initial stack the kernel
 // laid out, printf goes through buffered output and thread local errno, malloc exercises the
 // anonymous memory system call the heap is built on, clock_gettime is the one call that reads
-// something back out of the kernel, and closeHandle is the one that reaches the handle table.
+// something back out of the kernel, and handleClose is the one that reaches the handle table.
 
 int main(int argc, char *argv[], char *[]) {
   printf("Hello from user mode, running %s with %d argument(s).\n", argv[0], argc);

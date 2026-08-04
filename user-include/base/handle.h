@@ -7,10 +7,12 @@
  **********************************************************/
 #pragma once
 
-namespace desktop::base {
-
-// Releases a handle, dropping the reference it holds on the kernel object it names; the object is
-// destroyed if that was the last one. The result is zero, or a negated errno -- a handle that names
-// nothing, whether already closed or never valid, is -EBADF rather than a silent success.
-long handleClose(long value);
-} // namespace desktop::base
+// handleClose has nothing to add over the system call, so this forwards to the interface rather
+// than restating the declaration: the generated stub is the definition, and a second copy here
+// would be a comment free to drift from the one that describes the call.
+//
+// It stays a header of its own so that a program includes <base/handle.h> alongside
+// <base/console.h> and <base/process.h> without knowing which of the three are wrappers. A call
+// that later earns a wrapper -- as write and exit have, both going through the C library so that
+// buffered output and atexit handlers survive -- becomes one by changing this file.
+#include <base/system/handle.h>
