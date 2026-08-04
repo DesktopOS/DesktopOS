@@ -99,7 +99,6 @@ base_library = static_library(
   files(
     'console.cc',
     'process.cc',
-    'string.cc',
   ),
   c_args: base_library_flags,
   cpp_args: base_library_flags + user_cxx_flags,
