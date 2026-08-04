@@ -8,6 +8,7 @@
 #pragma once
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <desktop/types.h>
 
@@ -30,6 +31,32 @@ struct NvContext {
   uint64_t r15;
 };
 
+// The floating point state, in the layout fxsave64 writes and fxrstor64 reads. Only the fields the
+// kernel has to set for itself are named; the rest exist to place them.
+struct FpuState {
+  uint16_t controlWord;
+  uint16_t statusWord;
+  uint8_t tagWord;
+  uint8_t reserved0;
+  uint16_t opcode;
+  uint64_t instructionPointer;
+  uint64_t dataPointer;
+  uint32_t mxcsr;
+  uint32_t mxcsrMask;
+  uint128_t st[8];
+  uint128_t xmm[16];
+  uint8_t reserved1[96];
+};
+
+static_assert(sizeof(FpuState) == 512);
+
+// The x87 control word and MXCSR values the processor powers up with: round to nearest, and every
+// x87 and SIMD exception masked. A thread's saved state has to start at these rather than at the
+// zeroes the frame is otherwise cleared to, because fxrstor64 loads both registers wholesale and
+// zero means round to zero with nothing masked.
+constexpr uint16_t kInitialControlWord = 0x37f;
+constexpr uint32_t kInitialMxcsr = 0x1f80;
+
 struct TrapFrame {
   uint64_t rax;
   uint64_t rcx;
@@ -40,23 +67,11 @@ struct TrapFrame {
   uint64_t r9;
   uint64_t r10;
   uint64_t r11;
+
+  // Pads fpu up to the alignment fxsave64 requires of it.
   uint64_t unused;
-  uint128_t xmm0;
-  uint128_t xmm1;
-  uint128_t xmm2;
-  uint128_t xmm3;
-  uint128_t xmm4;
-  uint128_t xmm5;
-  uint128_t xmm6;
-  uint128_t xmm7;
-  uint128_t xmm8;
-  uint128_t xmm9;
-  uint128_t xmm10;
-  uint128_t xmm11;
-  uint128_t xmm12;
-  uint128_t xmm13;
-  uint128_t xmm14;
-  uint128_t xmm15;
+
+  FpuState fpu;
   union {
     uint64_t errorCode;
     uint64_t previousIrql;
@@ -67,6 +82,11 @@ struct TrapFrame {
   uint64_t rsp;
   uint64_t ss;
 } Packed(8);
+
+// fxsave64 and fxrstor64 fault on a misaligned image. The trap entry macro aligns rsp to 16 before
+// anything is stored through it, so this offset is the whole of what the frame layout has to
+// guarantee.
+static_assert(offsetof(TrapFrame, fpu) % 16 == 0);
 
 typedef bool (*IsrFunction)(void *context);
 

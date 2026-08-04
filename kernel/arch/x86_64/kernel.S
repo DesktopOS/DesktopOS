@@ -31,38 +31,17 @@
 .cfi_rel_offset r10, TrR10
     mov qword ptr [rsp+TrR11], r11
 .cfi_rel_offset r11, TrR11
-    movaps [rsp+TrXmm0], xmm0
-.cfi_rel_offset xmm0, TrXmm0
-    movaps [rsp+TrXmm1], xmm1
-.cfi_rel_offset xmm1, TrXmm1
-    movaps [rsp+TrXmm2], xmm2
-.cfi_rel_offset xmm2, TrXmm2
-    movaps [rsp+TrXmm3], xmm3
-.cfi_rel_offset xmm3, TrXmm3
-    movaps [rsp+TrXmm4], xmm4
-.cfi_rel_offset xmm4, TrXmm4
-    movaps [rsp+TrXmm5], xmm5
-.cfi_rel_offset xmm5, TrXmm5
-    movaps [rsp+TrXmm6], xmm6
-.cfi_rel_offset xmm6, TrXmm6
-    movaps [rsp+TrXmm7], xmm7
-.cfi_rel_offset xmm7, TrXmm7
-    movaps [rsp+TrXmm8], xmm8
-.cfi_rel_offset xmm8, TrXmm8
-    movaps [rsp+TrXmm9], xmm9
-.cfi_rel_offset xmm9, TrXmm9
-    movaps [rsp+TrXmm10], xmm10
-.cfi_rel_offset xmm10, TrXmm10
-    movaps [rsp+TrXmm11], xmm11
-.cfi_rel_offset xmm11, TrXmm11
-    movaps [rsp+TrXmm12], xmm12
-.cfi_rel_offset xmm12, TrXmm12
-    movaps [rsp+TrXmm13], xmm13
-.cfi_rel_offset xmm13, TrXmm13
-    movaps [rsp+TrXmm14], xmm14
-.cfi_rel_offset xmm14, TrXmm14
-    movaps [rsp+TrXmm15], xmm15
-.cfi_rel_offset xmm15, TrXmm15
+    # The whole floating point state, not just xmm0-15: a thread also owns the x87 register file
+    # and, more easily overlooked, the rounding mode and exception masks in the x87 control word and
+    # mxcsr. Those are processor state that nothing else puts back, so without this a program that
+    # sets a rounding mode imposes it on every other thread and on the kernel.
+    #
+    # This is the store the entry macro aligned rsp for. fxsave64 rather than fxsave: the two differ
+    # in whether the saved x87 instruction and data pointers are the full 64 bits.
+    fxsave64 [rsp+TrFpu]
+.irp i, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+.cfi_rel_offset xmm\i, TrXmm + 16 * \i
+.endr
 
     # Every handler below reads the processor control block through gs, so a trap that arrived from
     # user mode has to swap in the kernel gs base before any of them runs. The saved cs is the only
@@ -95,22 +74,7 @@
     mov r9, qword ptr [rsp+TrR9]
     mov r10, qword ptr [rsp+TrR10]
     mov r11, qword ptr [rsp+TrR11]
-    movaps xmm0, [rsp+TrXmm0]
-    movaps xmm1, [rsp+TrXmm1]
-    movaps xmm2, [rsp+TrXmm2]
-    movaps xmm3, [rsp+TrXmm3]
-    movaps xmm4, [rsp+TrXmm4]
-    movaps xmm5, [rsp+TrXmm5]
-    movaps xmm6, [rsp+TrXmm6]
-    movaps xmm7, [rsp+TrXmm7]
-    movaps xmm8, [rsp+TrXmm8]
-    movaps xmm9, [rsp+TrXmm9]
-    movaps xmm10, [rsp+TrXmm10]
-    movaps xmm11, [rsp+TrXmm11]
-    movaps xmm12, [rsp+TrXmm12]
-    movaps xmm13, [rsp+TrXmm13]
-    movaps xmm14, [rsp+TrXmm14]
-    movaps xmm15, [rsp+TrXmm15]
+    fxrstor64 [rsp+TrFpu]
 
     # Restore the user gs base if this frame is on its way back to ring three. The general purpose
     # registers are already reloaded, but neither test nor swapgs disturbs them, and the flags this

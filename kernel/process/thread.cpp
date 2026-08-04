@@ -187,6 +187,12 @@ void Thread::prepareKernelStack() {
   frame = reinterpret_cast<TrapFrame *>(kernelStackPointer_);
   memset(frame, 0, sizeof(*frame));
 
+  // A cleared floating point image is not a valid starting state. The trap return reloads the x87
+  // control word and mxcsr from it wholesale, and zero in either means round to zero with every
+  // exception unmasked -- so the thread's first inexact result would fault rather than round.
+  frame->fpu.controlWord = kInitialControlWord;
+  frame->fpu.mxcsr = kInitialMxcsr;
+
   // CPUID, IF, and reserved 1 in bit 1. IOPL stays at zero, so a user thread cannot touch the I/O
   // ports or the interrupt flag.
   frame->rflags = 0x200202;
