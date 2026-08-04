@@ -62,6 +62,7 @@ asmoffsets_tool = find_program(meson.project_source_root() / 'tools' / 'asmoffse
 link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split.py')
 mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkbootarchive.py')
 mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
+syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
 
 #############################################################
 # Flag groups  (old Makefile lines 8-19)
@@ -177,6 +178,11 @@ src_root = meson.project_source_root()
 # kernel/include, reachable via -Iinclude; they now come from upstream directly.
 subdir('external')
 
+# Generates the system call numbers, dispatch and stubs from the declarations in
+# common-include/base/system. Before the include lists below, which pick up the
+# build directory it writes into, and before both consumers.
+subdir('common-include')
+
 # The last three entries are the C library, and their order matters.
 # common-include/libc holds the headers the kernel owns outright -- currently
 # just <pthread.h>, which llvm-libc cannot supply for a non-Linux target -- and
@@ -189,6 +195,9 @@ subdir('external')
 kernel_include = [
   '-I' + src_root / 'kernel-include',
   '-I' + src_root / 'common-include',
+  # The generated half of common-include/base/system. It mirrors the source
+  # directory, so the generated and hand written headers are both <base/system/...>.
+  '-I' + generated_include,
   '-I' + libcxx_config_include,
   '-I' + libcxx_include,
   '-I' + libcxxabi_include,
@@ -212,9 +221,11 @@ kernel_include = [
 kernel_include += boost_include
 
 # The whole of what user mode sees. common-include supplies the system call
-# interface it shares with the kernel, under desktop/; user-include supplies the
-# base library's own headers, under base/; and mlibc_include supplies the C
-# library. None of them shadows a header in another.
+# interface it shares with the kernel, under base/system/, together with the
+# generated part of it; user-include supplies the base library's own headers,
+# under base/; and mlibc_include supplies the C library. None of them shadows a
+# header in another -- which is why the shared interface sits one level down, in
+# base/system/, rather than beside <base/console.h> and <base/process.h>.
 #
 # There is still no kernel_include here, and the C library is not the kernel's:
 # the kernel uses llvm-libc and user mode uses mlibc, they share no header and
@@ -222,6 +233,7 @@ kernel_include += boost_include
 # image with an entry point.
 user_include = [
   '-I' + src_root / 'common-include',
+  '-I' + generated_include,
   '-I' + src_root / 'user-include',
 ] + mlibc_include
 

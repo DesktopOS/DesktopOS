@@ -6,12 +6,12 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
-#include <desktop/syscall.h>
 
-// The user mode side of common-include/desktop/syscall.h. These stay inside the library: a program
-// calls printf or desktop::base::write rather than a stub, so the trap mechanism and the argument
-// registers can change without touching anything linked against it. Their one caller is the C
-// library's sysdeps layer in library/base/mlibc/sysdeps.cpp.
+// How a call is made on this architecture, and the only part of the path that is written by hand
+// on the user side. These stay inside the library: a program calls printf or desktop::base::write
+// rather than a stub, so the trap mechanism and the argument registers can change without touching
+// anything linked against it. Their one caller is the generated stubs.cpp, which tools/syscalls.py
+// produces from common-include/base/system.
 //
 // The number goes in rax and the result comes back in it: the value on success, or the negation of
 // an errno. Arguments take rdi, rsi, rdx, r10, r8 and r9 -- System V order with r10 standing in for

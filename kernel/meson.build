@@ -90,16 +90,19 @@ kernel_cpp_sources = files(
   'io/driver_database.cpp',
   'io/init.cpp',
   'io/interop.cpp',
+  'io/syscall.cpp',
   'kernel/dpc.cpp',
   'kernel/interop.cpp',
   'kernel/interrupt_protection.cpp',
   'kernel/panic.cpp',
+  'kernel/syscall.cpp',
   'kernel/timer.cpp',
   'memory/init.cpp',
   'memory/interop.cpp',
   'memory/page_database_entry.cpp',
   'memory/physical.cpp',
   'memory/pool.cpp',
+  'memory/syscall.cpp',
   'object/init.cpp',
   'object/object.cpp',
   'process/init.cpp',
@@ -181,14 +184,19 @@ malloc_export = ['-DDLMALLOC_EXPORT=extern __attribute__((visibility("default"))
 # Makefile: $(CPP)/$(CC) $(kernel_flags) -I. -Iinclude $(kernel_include) -c
 kernel_main = static_library(
   'kernel_main',
-  kernel_cpp_sources + kernel_c_sources,
+  # The generated dispatch table joins the portable sources; it is the kernel
+  # side of common-include/base/system, and the only architecture specific piece
+  # of the path is arch/<arch>/syscall.cpp, which is already in the list above.
+  kernel_cpp_sources + kernel_c_sources + [system_call_dispatch],
   # Ordering edge only: the generated llvm-libc headers are <string.h> and
   # friends for every translation unit here, and without this Ninja is free to
   # start compiling before hdrgen has run. Same hazard the asmoffsets.h comment
   # above describes, and the same fix.
   # acpica_acenv is the same kind of edge: kernel/include/private/kernel.h
   # includes acpi.h, and the -include in acpica_include has to exist first.
-  sources: [libc_generated_headers, acpica_acenv],
+  # The generated system call headers are a third: <base/system/numbers.h> and
+  # <base/system/kernel.h> are what every handler includes.
+  sources: [libc_generated_headers, acpica_acenv, system_call_generated_headers],
   c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + malloc_export,
   cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include,
 )

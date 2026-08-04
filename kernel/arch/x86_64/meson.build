@@ -16,6 +16,7 @@ kernel_cpp_sources += files(
   'paging.cpp',
   'processor.cpp',
   'pte.cpp',
+  'syscall.cpp',
   'time.cpp',
 )
 

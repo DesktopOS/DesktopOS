@@ -43,6 +43,16 @@ inline void *physicalAddressToVirtual(physaddr_t address) {
 // checked against.
 constexpr uintptr_t kUserAddressLimit = 0x0000800000000000;
 
+// Whether a range a system call was handed lies entirely in user space. Every handler that takes a
+// pointer asks this before doing anything with it.
+//
+// The subtraction is arranged so that it cannot wrap: address + length would overflow to a small
+// number for a large enough length and let the range through.
+inline bool isUserRange(const void *address, size_t length) {
+  auto start = reinterpret_cast<uintptr_t>(address);
+  return (length <= kUserAddressLimit) && (start <= kUserAddressLimit - length);
+}
+
 void *allocatePool(size_t size, MemoryPermissions permissions);
 void commitPages(void *start, size_t size, MemoryPermissions permissions);
 void decommitPages(void *address, size_t size);

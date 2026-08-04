@@ -76,6 +76,7 @@ mlibc_regex_library = static_library(
 base_port_c_flags = mlibc_libc_c_flags + [
   '-I' + meson.current_source_dir() / 'arch' / base_arch,
   '-I' + src_root / 'common-include',
+  '-I' + generated_include,
   '-fmacro-prefix-map=../library/=',
 ]
 
@@ -89,6 +90,9 @@ base_port_library = static_library(
     'mlibc/entry.cpp',
     'mlibc/sysdeps.cpp',
   ),
+  # sysdeps.cpp calls the system call interface, so the generated part of it has
+  # to be written before this compiles.
+  sources: system_call_generated_headers,
   c_args: base_port_c_flags,
   cpp_args: base_port_flags,
   pic: false,
@@ -99,7 +103,10 @@ base_library = static_library(
   files(
     'console.cpp',
     'process.cpp',
-  ),
+      # The generated stubs need no ordering edge of the kind base_port_library gets
+      # below: the headers they include come out of the same target they do, so
+      # Ninja cannot compile them before it has run it.
+  ) + [system_call_stubs],
   c_args: base_library_flags,
   cpp_args: base_library_flags + user_cxx_flags,
   link_whole: [

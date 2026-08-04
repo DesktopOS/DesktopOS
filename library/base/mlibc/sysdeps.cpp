@@ -7,18 +7,24 @@
  **********************************************************/
 #include <abi-bits/errno.h>
 #include <abi-bits/vm-flags.h>
+#include <base/system/console.h>
+#include <base/system/memory.h>
+#include <base/system/process.h>
+#include <base/system/time.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <string.h>
-#include <syscall.h>
 
 // The bottom of mlibc. Every one of these is reached through mlibc::sysdep<Tag>, and each returns
 // zero or a positive errno -- never setting errno itself, which mlibc does from the value returned.
 // Results come back through out parameters.
 //
 // The system calls underneath return the negation of the same errno values, so the translation in
-// each case is a sign change and nothing more. That is the whole reason common-include/desktop/
-// syscall.h returns -errno rather than codes of its own.
+// each case is a sign change and nothing more. That is the whole reason
+// common-include/base/system returns -errno rather than codes of its own.
+//
+// The calls are written out in full rather than reached through a namespace alias: <stdlib.h>
+// declares ::system, and an alias by that name at file scope would collide with it.
 namespace {
 
 // The kernel's convention: negative is an error, anything else is the result.
@@ -45,14 +51,10 @@ void Sysdeps<LibcLog>::operator()(const char *message) {
   sysdep<Write>(2, "\n", 1, &written);
 }
 
-void Sysdeps<Exit>::operator()(int status) {
-  desktop::base::systemCall(kSystemCallExit, status);
-  __builtin_unreachable();
-}
+void Sysdeps<Exit>::operator()(int status) { desktop::base::system::exitThread(status); }
 
 int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t *written) {
-  auto result = desktop::base::systemCall(kSystemCallWrite, fd, reinterpret_cast<long>(buffer),
-                                          static_cast<long>(size));
+  auto result = desktop::base::system::write(fd, buffer, size);
 
   if (failed(result)) {
     return errorOf(result);
@@ -73,14 +75,13 @@ int Sysdeps<TcbSet>::operator()(void *pointer) {
   // control block itself, and the thread local blocks sit below it. Ports on variant I
   // architectures add sizeof(Tcb) here; doing that on x86_64 would put %fs:0 past the self pointer
   // and every thread local access one block out.
-  auto result =
-      desktop::base::systemCall(kSystemCallSetThreadPointer, reinterpret_cast<long>(pointer));
+  auto result = desktop::base::system::setThreadPointer(pointer);
 
   return failed(result) ? errorOf(result) : 0;
 }
 
 int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
-  auto result = desktop::base::systemCall(kSystemCallAllocate, 0, static_cast<long>(size));
+  auto result = desktop::base::system::allocateMemory(nullptr, size);
   if (failed(result)) {
     return errorOf(result);
   }
@@ -93,8 +94,7 @@ int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
 }
 
 int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
-  auto result = desktop::base::systemCall(kSystemCallFree, reinterpret_cast<long>(pointer),
-                                          static_cast<long>(size));
+  auto result = desktop::base::system::freeMemory(pointer, size);
 
   return failed(result) ? errorOf(result) : 0;
 }
@@ -111,8 +111,7 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
     return ENOSYS;
   }
 
-  auto result = desktop::base::systemCall(kSystemCallAllocate, reinterpret_cast<long>(hint),
-                                          static_cast<long>(size));
+  auto result = desktop::base::system::allocateMemory(hint, size);
 
   if (failed(result)) {
     return errorOf(result);
@@ -123,8 +122,7 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
 }
 
 int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
-  auto result = desktop::base::systemCall(kSystemCallFree, reinterpret_cast<long>(pointer),
-                                          static_cast<long>(size));
+  auto result = desktop::base::system::freeMemory(pointer, size);
 
   return failed(result) ? errorOf(result) : 0;
 }
@@ -133,9 +131,7 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
 
-  auto result =
-      desktop::base::systemCall(kSystemCallClockGet, clock, reinterpret_cast<long>(&seconds),
-                                reinterpret_cast<long>(&nanoseconds));
+  auto result = desktop::base::system::clockGet(clock, &seconds, &nanoseconds);
 
   if (failed(result)) {
     return errorOf(result);

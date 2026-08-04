@@ -7,8 +7,13 @@
  **********************************************************/
 #pragma once
 
-// The kernel dispatcher and every user program share this file, so it stays plain C: a program is
-// freestanding and cannot include anything the rest of common-include depends on.
+// The headers beside this one declare every system call the kernel provides, as ordinary C++
+// declarations carrying the SystemCall marker below. The kernel and the base library both include
+// them, and tools/syscalls.py reads them to produce the call numbers, the kernel's dispatch table
+// and user mode's stubs -- so the three cannot disagree about an argument order or a cast.
+//
+// Only the kernel and the base library include these. A program calls printf or
+// desktop::base::write; the trap is the library's business and stays inside it.
 //
 // Calls are made with int 0x80 through a descriptor privilege level 3 trap gate. Entering through a
 // gate rather than with the syscall instruction is what keeps the whole thing this small: the
@@ -24,37 +29,20 @@
 // external/mlibc/abis/linux/errno.h, which is the source of truth. Only the few the kernel itself
 // returns are named here; duplicating five constants is deliberate, because the mlibc headers are
 // user space's and the kernel does not include them.
+//
+// Call numbers are not part of this file and are not stable. They are assigned by position from the
+// declarations, so inserting a call renumbers the ones after it; nothing is loaded that was built
+// against an older kernel, and when something is, the numbers become an input to the generator
+// rather than an output.
 
-enum SystemCall {
-  // Writes to the console. Arguments are a file descriptor, a buffer and a length; the result is
-  // the number of bytes written. The descriptor must be 1 or 2 -- there is no descriptor table yet,
-  // and both go to the same console -- and anything else is -kErrorBadFile.
-  kSystemCallWrite = 1,
-
-  // Destroys the calling thread. Takes an exit code and does not return.
-  kSystemCallExit = 2,
-
-  // Maps anonymous, zeroed, read/write memory. Arguments are a hint, which is honoured only when it
-  // is zero, and a length in bytes; the result is the address of the mapping. The C library builds
-  // its heap and every thread control block out of this.
-  kSystemCallAllocate = 3,
-
-  // Unmaps a range obtained from kSystemCallAllocate. Arguments are an address and a length.
-  kSystemCallFree = 4,
-
-  // Sets the calling thread's thread pointer, which on x86_64 is the base of fs. Takes the address
-  // the thread control block sits at. It is read back through fs-relative addressing by every
-  // thread-local access the C library makes.
-  kSystemCallSetThreadPointer = 5,
-
-  // Reads a clock. Arguments are a clock identifier and two out pointers, for whole seconds and for
-  // the nanoseconds within the second.
-  kSystemCallClockGet = 6
-};
-
-// Clock identifiers for kSystemCallClockGet. These match mlibc's <abi-bits/clockid_t.h> for the two
-// clocks that exist; a program reaches them as CLOCK_REALTIME and CLOCK_MONOTONIC.
-enum SystemCallClock { kSystemCallClockRealtime = 0, kSystemCallClockMonotonic = 1 };
+// Marks a declaration as a system call. It expands to nothing -- the compiler is meant to see an
+// ordinary declaration -- and its reader is tools/syscalls.py.
+//
+// The generator accepts a deliberately narrow shape and refuses anything else rather than skipping
+// it: a return type of long, or void for a call marked [[noreturn]]; at most six parameters; and
+// scalar or pointer parameter types, since the cast it emits is chosen from the spelling of the
+// type.
+#define SystemCall
 
 // The negation of one of these is what a failing call returns.
 enum SystemCallError {
