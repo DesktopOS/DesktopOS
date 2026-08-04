@@ -321,6 +321,12 @@ iso = custom_target(
     boot_archive,
   ],
   depend_files: [grub_cfg],
+  # Not built by a bare `ninja`. Mastering the image is the slowest step here and
+  # nothing but booting needs it, so it is left to the two targets that do: `ninja
+  # iso` and `ninja run`, which depends on it. The trap that costs is running qemu
+  # by hand after a plain build -- Desktop.iso is then whatever the last `ninja
+  # run` left behind, and the boot is of a kernel that is no longer the one in the
+  # tree.
   build_by_default: false,
   console: true,
 )
