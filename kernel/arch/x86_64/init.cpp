@@ -207,8 +207,8 @@ static void initializeRealtimeClock() {
   now.tm_mon -= 1;
 
   // Microseconds, matching getMonotonicTicks, which is what the offset is added to. Both readers of
-  // getRealtimeClock -- __clock_gettime in kernel/kernel/interop.cc and
-  // __llvm_libc_timespec_get_utc in kernel/runtime/libc.cc -- divide by a million, and now the
+  // getRealtimeClock -- __clock_gettime in kernel/kernel/interop.cpp and
+  // __llvm_libc_timespec_get_utc in kernel/runtime/libc.cpp -- divide by a million, and now the
   // system call does too.
   RealtimeClockOffset = mktime(&now) * 1000000 - getMonotonicTicks();
   DbgPrintf("Time from epoch is %lu seconds", getRealtimeClock() / 1000000);

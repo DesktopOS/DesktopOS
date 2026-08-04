@@ -8,15 +8,15 @@
 #############################################################
 
 kernel_cpp_sources += files(
-  'apic.cc',
-  'descriptor.cc',
-  'exception.cc',
-  'init.cc',
-  'interrupt.cc',
-  'paging.cc',
-  'processor.cc',
-  'pte.cc',
-  'time.cc',
+  'apic.cpp',
+  'descriptor.cpp',
+  'exception.cpp',
+  'init.cpp',
+  'interrupt.cpp',
+  'paging.cpp',
+  'processor.cpp',
+  'pte.cpp',
+  'time.cpp',
 )
 
 # boot.S is the 32-bit entry point GRUB hands control to; the rest is 64-bit.

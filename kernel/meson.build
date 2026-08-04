@@ -24,8 +24,8 @@ kernel_local_include = [
 ]
 
 # The old build ran the compiler from inside kernel/, so __FILE__ expanded to
-# e.g. "machine/pc/main.cc". Meson compiles from the build directory and passes
-# "../kernel/machine/pc/main.cc", which would otherwise show up in every serial
+# e.g. "machine/pc/main.cpp". Meson compiles from the build directory and passes
+# "../kernel/machine/pc/main.cpp", which would otherwise show up in every serial
 # debug line (DbgPrintf uses __FILE__). Rewrite just the macro, not the debug
 # info paths -- gdb and clangd still need the real ones.
 # The submodule entries do the same job for the runtime libraries, keeping
@@ -42,7 +42,7 @@ kernel_file_prefix = [
 #############################################################
 # Generated offsets header
 #
-# asmoffsets.h is produced by compiling crt/asmoffsets.cc to assembly and
+# asmoffsets.h is produced by compiling crt/asmoffsets.cpp to assembly and
 # extracting "-> symbol $value" markers. Under the old build this was a plain
 # pattern-rule prerequisite of the .S rule, which made it a genuine race under
 # `make -j`: nothing else ordered it before the assembler ran. Expressing it as
@@ -59,7 +59,7 @@ kernel_file_prefix = [
 asmoffsets = custom_target(
   'asmoffsets.h',
   output: 'internal',
-  input: 'crt/asmoffsets.cc',
+  input: 'crt/asmoffsets.cpp',
   command: [
     asmoffsets_tool,
     '--output-dir',
@@ -86,35 +86,35 @@ asmoffsets = custom_target(
 # under arch/, and anything specific to the board or its firmware belongs under
 # machine/; both are appended by the subdir() calls below.
 kernel_cpp_sources = files(
-  'io/driver.cc',
-  'io/driver_database.cc',
-  'io/init.cc',
-  'io/interop.cc',
-  'kernel/dpc.cc',
-  'kernel/interop.cc',
-  'kernel/interrupt_protection.cc',
-  'kernel/panic.cc',
-  'kernel/timer.cc',
-  'memory/init.cc',
-  'memory/interop.cc',
-  'memory/page_database_entry.cc',
-  'memory/physical.cc',
-  'memory/pool.cc',
-  'object/init.cc',
-  'object/object.cc',
-  'process/init.cc',
-  'process/process.cc',
-  'process/syscall.cc',
-  'process/thread.cc',
-  'runtime/boot_archive.cc',
-  'runtime/elf_executable.cc',
-  'runtime/exception.cc',
-  'runtime/libc.cc',
-  'runtime/pthread.cc',
-  'runtime/syscall.cc',
-  'sync/lock.cc',
-  'sync/semaphore.cc',
-  'sync/spinlock.cc',
+  'io/driver.cpp',
+  'io/driver_database.cpp',
+  'io/init.cpp',
+  'io/interop.cpp',
+  'kernel/dpc.cpp',
+  'kernel/interop.cpp',
+  'kernel/interrupt_protection.cpp',
+  'kernel/panic.cpp',
+  'kernel/timer.cpp',
+  'memory/init.cpp',
+  'memory/interop.cpp',
+  'memory/page_database_entry.cpp',
+  'memory/physical.cpp',
+  'memory/pool.cpp',
+  'object/init.cpp',
+  'object/object.cpp',
+  'process/init.cpp',
+  'process/process.cpp',
+  'process/syscall.cpp',
+  'process/thread.cpp',
+  'runtime/boot_archive.cpp',
+  'runtime/elf_executable.cpp',
+  'runtime/exception.cpp',
+  'runtime/libc.cpp',
+  'runtime/pthread.cpp',
+  'runtime/syscall.cpp',
+  'sync/lock.cpp',
+  'sync/semaphore.cpp',
+  'sync/spinlock.cpp',
 )
 
 kernel_c_sources = files(
@@ -219,12 +219,12 @@ kernel_main = static_library(
 # kernel's -Wall on a freestanding target. Same treatment as kernel_libc.
 #############################################################
 
-# runtime/cxa_exception_storage.cc is ours, but it belongs in this archive
+# runtime/cxa_exception_storage.cpp is ours, but it belongs in this archive
 # rather than kernel_main: it includes libc++abi's private headers and needs
 # exactly the flags below. See the file for why it displaces the upstream one.
 kernel_runtime = static_library(
   'kernel_runtime',
-  libcxx_sources + libcxxabi_sources + files('runtime/cxa_exception_storage.cc'),
+  libcxx_sources + libcxxabi_sources + files('runtime/cxa_exception_storage.cpp'),
   sources: libc_generated_headers,
   cpp_args: c_flags + kernel_flags + kernel_file_prefix + kernel_include + [
     '-std=gnu++23',

@@ -95,7 +95,7 @@ Checks: >
 #   respectively, and must keep their spelling. --fix will happily rename them.
 #
 #   Macro arguments are tokens rather than AST nodes, so ENTRY() in
-#   crt/asmoffsets.cc, offsetof() and the DbgPrintf macro body are all
+#   crt/asmoffsets.cpp, offsetof() and the DbgPrintf macro body are all
 #   invisible to it, as is anything inside a preprocessor-disabled branch.
 #
 # The 17 dormant drivers, common-include/desktop/ide.h and

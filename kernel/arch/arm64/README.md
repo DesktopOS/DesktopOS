@@ -24,9 +24,9 @@ compiler cannot check would only destroy information.
                          physical address, TTBR install, MMU enable, jump to
                          the high half, and the full 16-entry vector table
                          with kernel_entry/kernel_exit
-      boot.cc            main(), and an ESR_EL1 decoder that prints the
+      boot.cpp           main(), and an ESR_EL1 decoder that prints the
                          exception class and data-abort fault status
-      pte.cc             the ARM64 Pte class, getPte/mapPage/reservePte, and
+      pte.cpp            the ARM64 Pte class, getPte/mapPage/reservePte, and
                          the compile-time initial_selfmap / physicalMapPte
                          tables
       mm/                the memory manager this kernel was built around:
@@ -38,7 +38,7 @@ compiler cannot check would only destroy information.
 
     machine/raspi4b/     BCM2711: PL011 UART (TX only), GPIO with the Pi 4
                          pull-up/pull-down registers, the VideoCore property
-                         mailbox, an MMIO window, platform_init.cc, linker.ld
+                         mailbox, an MMIO window, platform_init.cpp, linker.ld
     machine/qemuarm64/   a 13-line "Hello world!" to the virt board's UART
 
 ## What was deliberately left behind
@@ -53,16 +53,16 @@ build generates its own from upstream's `.in` (see `external/meson.build`).
 
 - `start.S:186` — the `ventry` macro emits `9: b 9b` *before* the branch to the
   handler, so every exception spins there forever. It was a debugging aid.
-- `boot.cc:109` — `exc_handler` still ends in `while (1);`, despite a commit
+- `boot.cpp:109` — `exc_handler` still ends in `while (1);`, despite a commit
   named "Remove while(1) loop from exception handler".
-- `mm/page_db.cc:104` — `ramEnd = lowest < ramEnd ? lowest : ramEnd;` is
+- `mm/page_db.cpp:104` — `ramEnd = lowest < ramEnd ? lowest : ramEnd;` is
   tracking the *lowest* address into the variable named `ramEnd`. It was
   meant to be `ramStart`, which is initialised to `-1` and never assigned, so
   `PageDb::getRegion()` returns garbage at both ends.
 - `machine/qemuarm64/start.S` defines `_start`, and so does `arch/arm64/start.S`.
   Building the two together is a duplicate symbol. This target was never really
   built; DesktopRPI ran the raspi4b image under `qemu-system-aarch64 -M raspi4b`.
-- `mbox.cc` does no cache maintenance before handing the buffer to the
+- `mbox.cpp` does no cache maintenance before handing the buffer to the
   VideoCore. It worked because it runs while the identity map is still live.
 
 ## What building this would take
@@ -85,6 +85,6 @@ build generates its own from upstream's `.in` (see `external/meson.build`).
    `desktop::kernel::mm`, `::machine::raspi4b` and `::arch::arm64`, where
    DesktopOS is flat `desktop::kernel` with a `::boot` sub-namespace. Pick one.
 5. **libc.** These sources call `puts`/`printf` and get them from llvm-libc via
-   the three `__llvm_libc_stdio_*` hooks, exactly as `kernel/io/interop.cc` does
-   here. `pl011_uart.cc` has its own copy of that hookup; it should use the
+   the three `__llvm_libc_stdio_*` hooks, exactly as `kernel/io/interop.cpp` does
+   here. `pl011_uart.cpp` has its own copy of that hookup; it should use the
    existing one.

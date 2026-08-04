@@ -9,8 +9,8 @@
 #include <mlibc/sysdep-signatures.hpp>
 
 // This is the file mlibc includes to find out what this port implements. Every tag listed below has
-// a definition in sysdeps.cc; a tag that is not listed resolves to NoImpl, and mlibc either returns
-// ENOSYS from the call that wanted it or fails to compile if the call was mandatory.
+// a definition in sysdeps.cpp; a tag that is not listed resolves to NoImpl, and mlibc either
+// returns ENOSYS from the call that wanted it or fails to compile if the call was mandatory.
 //
 // The sixteen mandatory tags are static_asserted in mlibc's all-sysdeps.hpp. Isatty is not
 // mandatory but is answered here because the C library asks it of every stream it opens, and the

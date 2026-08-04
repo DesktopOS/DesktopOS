@@ -9,7 +9,7 @@
 #include <private/kernel.h>
 #include <private/process.h>
 
-// This is the kernel side of common-include/desktop/syscall.h. It is not runtime/syscall.cc, which
+// This is the kernel side of common-include/desktop/syscall.h. It is not runtime/syscall.cpp, which
 // is an unrelated shim satisfying the single SYS_gettid reference libc++abi makes.
 namespace desktop::kernel {
 

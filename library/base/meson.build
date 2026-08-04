@@ -18,7 +18,7 @@
 #   It is a static archive today and programs link the whole of it in. The
 #   kernel cannot load anything else yet: Process::load rejects everything but
 #   ET_EXEC and ignores PT_DYNAMIC and PT_INTERP, and the dynamic linker in
-#   kernel/runtime/elf_executable.cc resolves against the kernel, so it is not
+#   kernel/runtime/elf_executable.cpp resolves against the kernel, so it is not
 #   the one that would run here. Keeping the system call stubs private is what
 #   makes the eventual shared build a change to this file rather than to every
 #   program.
@@ -86,8 +86,8 @@ base_port_library = static_library(
   'base_port',
   files(
     'mlibc/crt1.S',
-    'mlibc/entry.cc',
-    'mlibc/sysdeps.cc',
+    'mlibc/entry.cpp',
+    'mlibc/sysdeps.cpp',
   ),
   c_args: base_port_c_flags,
   cpp_args: base_port_flags,
@@ -97,8 +97,8 @@ base_port_library = static_library(
 base_library = static_library(
   'base',
   files(
-    'console.cc',
-    'process.cc',
+    'console.cpp',
+    'process.cpp',
   ),
   c_args: base_library_flags,
   cpp_args: base_library_flags + user_cxx_flags,

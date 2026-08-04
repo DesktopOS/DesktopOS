@@ -9,7 +9,7 @@
 
 namespace desktop::kernel {
 
-// constinit for the same reason as the boot tables in memory/init.cc: these
+// constinit for the same reason as the boot tables in memory/init.cpp: these
 // are reachable before any C++ runs -- boot.asm points level 4 entry 510 at
 // DirectMap3 and CR3 at Initial4 -- so they must reach .bss by static
 // initialization. A dynamic initializer would run afterwards and wipe them.

@@ -5,7 +5,7 @@ This replaces the list of separate GRUB `module2` lines that used to carry the d
 database and each boot driver. One blob rather than N is what makes the same set of files
 deliverable on machines whose firmware has no concept of multiple modules: the PC gets it as
 a Multiboot2 module, and an ARM board gets it as a ramdisk pointed at by the device tree.
-Only the delivery differs; the parser in kernel/runtime/boot_archive.cc is shared.
+Only the delivery differs; the parser in kernel/runtime/boot_archive.cpp is shared.
 
 Format (little-endian throughout; kernel/include/internal/boot_archive.h mirrors it):
 

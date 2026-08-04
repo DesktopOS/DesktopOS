@@ -17,7 +17,7 @@
 namespace desktop::kernel {
 typedef void (*IpiFunction)(void *);
 
-// Segment selectors, matching the GDT built in arch/x86_64/descriptor.cc. The kernel ones are also
+// Segment selectors, matching the GDT built in arch/x86_64/descriptor.cpp. The kernel ones are also
 // spelled numerically in boot.asm and startup.S, which run before any of this is reachable.
 //
 // The user selectors carry RPL 3 because the only thing that ever loads them is an iretq into ring

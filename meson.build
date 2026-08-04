@@ -284,7 +284,7 @@ boot_archive = custom_target(
 #############################################################
 # Bootable ISO + QEMU
 #
-# NOTE: `qemu -kernel` cannot boot this kernel. kernel/machine/pc/main.cc emits only
+# NOTE: `qemu -kernel` cannot boot this kernel. kernel/machine/pc/main.cpp emits only
 # a Multiboot2 header (MULTIBOOT2_HEADER_MAGIC) with no Multiboot1 fallback, and
 # QEMU's -kernel loader implements Multiboot1 only. Hence a real GRUB ISO.
 #############################################################

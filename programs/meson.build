@@ -20,7 +20,7 @@ program_flags = user_flags + user_include + ['-fmacro-prefix-map=../programs/=']
 # null dereference still faults, and inside the lower half.
 program_load_address = '0x400000'
 
-programs = {'Init': 'init/init.cc'}
+programs = {'Init': 'init/init.cpp'}
 
 program_bin_map = {}
 program_bins = []
