@@ -14,10 +14,12 @@
 // The kernel side of common-include/base/system/handle.h.
 namespace desktop::kernel::syscall {
 
-long handleClose(long value) {
-  // A handle is thirty-two bits. Refusing anything wider here is what stops the cast below from
-  // discarding the bits that made the value invalid.
-  if ((value <= 0) || (value > UINT32_MAX)) {
+long handleClose(Handle value) {
+  auto raw = static_cast<uint64_t>(value);
+
+  // A handle is thirty-two bits of the register it arrived in. Refusing anything wider here is what
+  // stops the cast below from discarding the bits that made the value invalid.
+  if (!value.isValid() || (raw > UINT32_MAX)) {
     return -kSystemCallErrorBadFile;
   }
 
@@ -30,12 +32,12 @@ long handleClose(long value) {
   // routes to panic. The same barrier belongs in the dispatcher once more than one call needs
   // it.
   try {
-    if (!process->handles().remove(static_cast<handle>(value))) {
+    if (!process->handles().remove(static_cast<handle>(raw))) {
       return -kSystemCallErrorBadFile;
     }
   } catch (const std::exception &e) {
-    DbgPrintf("Process %u (%s) closing handle %ld raised: %s", process->getId(),
-              process->getImageName().c_str(), value, e.what());
+    DbgPrintf("Process %u (%s) closing handle %lu raised: %s", process->getId(),
+              process->getImageName().c_str(), raw, e.what());
 
     return -kSystemCallErrorInvalid;
   }
