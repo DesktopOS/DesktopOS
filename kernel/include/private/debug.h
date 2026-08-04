@@ -8,6 +8,7 @@
 #pragma once
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <desktop/io.h>
 #include <desktop/runtime.h>
 #include <internal/kernel.h>

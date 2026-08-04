@@ -66,8 +66,8 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t
  * to exist.
  *
  * The fd is ignored here exactly as writev ignored it, so stdout and stderr both
- * land on the Console. Serial is not involved: that is DbgPrintf's channel, and
- * kernel/debug/serial.cpp remains the only thing that writes to the port.
+ * land on the Console. That reaches the serial port too, but by way of the
+ * console driver, which mirrors everything it is given -- see Console::write.
  */
 extern "C" {
 
@@ -85,11 +85,12 @@ ssize_t __llvm_libc_stdio_read(void *, char *, size_t) { return 0; }
 
 ssize_t __llvm_libc_stdio_write(void *, const char *buffer, size_t size) {
   // Console is null until InitializeConsole runs, roughly halfway through
-  // boot/main.cpp. The old writev would have faulted on a printf before that
-  // point; dropping the output is no worse and cannot take the kernel down.
-  // Early boot has DbgPrintf, which does not depend on any of this.
+  // boot/main.cpp. Serial is the only output there is at that point, and it is
+  // where the console would have sent this anyway, so early printf output joins
+  // the same log rather than being dropped.
   if (!desktop::kernel::Console) {
-    return 0;
+    desktop::debugWrite(buffer, size);
+    return static_cast<ssize_t>(size);
   }
 
   return static_cast<ssize_t>(desktop::kernel::Console->write(buffer, size));

@@ -19,32 +19,41 @@ static void serialWrite(char c) {
   kernel::writePort8(0x3f8, c);
 }
 
+// A bare newline goes out as a carriage return and a newline. The console treats the two
+// characters separately, so callers that only ever send '\n' would otherwise reach a terminal on
+// the other end of the port as a line feed with the column left where it was.
+Export void debugWrite(const char *buffer, size_t length) {
+  for (size_t i = 0; i < length; i++) {
+    if ((buffer[i] == '\n') && (!i || (buffer[i - 1] != '\r'))) {
+      serialWrite('\r');
+    }
+
+    serialWrite(buffer[i]);
+  }
+}
+
 Export void debugPrintf(const char *filename, int line, const char *text, ...) {
   char message[256];
   snprintf(message, countof(message), "%s <%d>: ", filename, line);
+  debugWrite(message, strlen(message));
 
-  {
-    for (int i = 0; message[i]; i++) {
-      serialWrite(message[i]);
-    }
+  va_list args;
+  va_start(args, text);
+  vsprintf(message, text, args);
+  va_end(args);
 
-    va_list args;
-    va_start(args, text);
-    vsprintf(message, text, args);
-    va_end(args);
-
-    for (int i = 0; message[i]; i++) {
-      serialWrite(message[i]);
-    }
-
-    serialWrite('\r');
-    serialWrite('\n');
-  }
+  debugWrite(message, strlen(message));
+  debugWrite("\n", 1);
 }
 
 #else // DBG
 
-void debugPrintf(const char *filename, int line, const char *text, ...) {}
+// Both stay exported and callable with DBG off: the console mirrors through debugWrite
+// unconditionally, and the driver that does it is a separate module that resolves the symbol out
+// of the kernel at load time.
+Export void debugWrite(const char *buffer, size_t length) {}
+
+Export void debugPrintf(const char *filename, int line, const char *text, ...) {}
 
 #endif
 } // namespace desktop

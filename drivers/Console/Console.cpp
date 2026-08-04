@@ -193,6 +193,12 @@ uint64_t Console::write(const void *value, uint64_t length, uint64_t start) {
     writeChar(buffer[i]);
   }
 
+  // Everything the screen shows goes out the serial port as well. This is the one place every
+  // console write passes through -- kernel printf, the write system call and any driver holding
+  // the console object all end up here -- so mirroring here is what makes a boot something that
+  // can be captured and searched rather than read off a text mode screen.
+  debugWrite(buffer + start, length);
+
   return length;
 }
 
