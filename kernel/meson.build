@@ -54,12 +54,21 @@ kernel_file_prefix = [
 # <internal/asmoffsets.h> and Meson custom_target outputs cannot contain a path
 # separator, the target declares the "internal" *directory* as its output and
 # tools/asmoffsets.py writes the header inside it.
+#
+# The depfile is what makes the offsets track the structures they describe.
+# asmoffsets.cpp is one line per member and almost never changes; the headers it
+# takes offsetof against change constantly, and without the depfile Ninja has no
+# reason to rerun this when one of them does. A stale header does not fail to
+# build -- it produces a kernel whose assembly reads Thread::state_ at the offset
+# some earlier member layout put it at, which shows up as memory corruption a
+# long way from the change that caused it.
 #############################################################
 
 asmoffsets = custom_target(
   'asmoffsets.h',
   output: 'internal',
   input: 'crt/asmoffsets.cpp',
+  depfile: 'asmoffsets.d',
   command: [
     asmoffsets_tool,
     '--output-dir',
@@ -71,6 +80,11 @@ asmoffsets = custom_target(
     '-no-integrated-as',
     kernel_local_include,
     kernel_include,
+    '-MD',
+    '-MF',
+    '@DEPFILE@',
+    '-MT',
+    '@OUTPUT@',
     '-S',
     '@INPUT@',
     '-o',
@@ -95,6 +109,7 @@ kernel_cpp_sources = files(
   'kernel/interrupt_protection.cpp',
   'kernel/panic.cpp',
   'kernel/timer.cpp',
+  'memory/address_space.cpp',
   'memory/init.cpp',
   'memory/interop.cpp',
   'memory/page_database_entry.cpp',
@@ -104,6 +119,7 @@ kernel_cpp_sources = files(
   'object/init.cpp',
   'object/object.cpp',
   'process/init.cpp',
+  'process/loader.cpp',
   'process/process.cpp',
   'process/thread.cpp',
   'runtime/boot_archive.cpp',
@@ -122,6 +138,7 @@ kernel_cpp_sources = files(
   'syscall/handle.cpp',
   'syscall/memory.cpp',
   'syscall/process.cpp',
+  'syscall/thread.cpp',
   'syscall/time.cpp',
   'sync/lock.cpp',
   'sync/semaphore.cpp',

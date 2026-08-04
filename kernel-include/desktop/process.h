@@ -11,7 +11,6 @@
 #include <desktop/object.h>
 #include <memory>
 #include <string>
-#include <vector>
 
 namespace desktop::kernel {
 class HandleTable;
@@ -33,10 +32,15 @@ public:
   // the first process may be created this way.
   static ProcessRef createSystemProcess();
 
-  // Creates a user process from an ELF image already in memory, in the manner of Driver::load.
-  // There is no file system yet, so the image comes from the boot archive.
-  static ProcessRef create(const std::string &name, const void *image,
-                           std::vector<std::string> args = std::vector<std::string>());
+  // Creates an empty process: an address space with nothing in it, a handle table of its own, and
+  // no threads. An image, a stack and a thread go in afterwards, through the address space and
+  // through Thread::create, so that what the kernel does to start the first program and what a
+  // loader will do to start every other one are the same steps.
+  static ProcessRef create(const std::string &name);
+
+  // The memory this process runs in. Every process has one from the moment it is created, including
+  // the system process, whose address space is the one boot built.
+  AddressSpace &addressSpace() const;
 
   unsigned getId();
 
@@ -48,11 +52,6 @@ public:
   // into cr3 when it switches to one of its threads.
   physaddr_t getPageDirectory() const;
 
-  // Where a new thread of this process starts executing, and the top of the user stack the loader
-  // set up for it. Both are zero in the system process, which has no user half.
-  void *getEntryPoint() const;
-  void *getStackTop() const;
-
   // This process's handles. A handle holds a reference to the object it names, so this is what
   // keeps a kernel object alive on a process's behalf, and every entry is released when the
   // process is. It is reached through a pointer because the table is internal to the kernel and
@@ -63,35 +62,18 @@ public:
   bool isSystem();
   void setPriority(Priority priority);
 
-  // Anonymous, zeroed, read/write memory. The C library builds its heap and every thread control
-  // block out of this, so it is reached from a system call rather than only from the loader.
-  //
-  // Addresses come from a bump pointer that starts above the image and stops short of the stack.
-  // Freeing releases the pages but not the addresses, so a program that maps and unmaps in a loop
-  // exhausts the arena rather than reusing it. That is enough for a heap, which grows and rarely
-  // gives back, and is the piece to replace first when this becomes a real virtual memory manager.
-  void *mapAnonymous(size_t size);
-  void unmapAnonymous(void *address, size_t size);
-
 private:
-  Process(unsigned id, const std::string &name, const void *image, std::vector<std::string> &args);
-  void initializePageDirectory();
-  void load(const void *image);
+  // The address space and the handle table are built by the caller and moved in, so that a process
+  // that cannot be given either is one that was never created rather than one that has to be taken
+  // apart again.
+  Process(unsigned id, const std::string &name, AddressSpaceRef addressSpace,
+          std::unique_ptr<HandleTable> handles);
 
-  // Lays out the System V initial stack -- argument count, argument and environment vectors, and
-  // the auxiliary vector -- and returns the pointer the entry point starts with.
-  void *buildEntryStack();
-
-  std::vector<std::string> args_;
-  void *entryPoint_;
+  AddressSpaceRef addressSpace_;
   std::unique_ptr<HandleTable> handles_;
   unsigned id_;
   std::string imageName_;
-  uintptr_t mappingLimit_;
-  uintptr_t mappingNext_;
-  physaddr_t pageDirectory_;
   Priority priority_;
-  void *stackTop_;
 };
 
 class ExportType Thread : public Object {
@@ -111,11 +93,19 @@ public:
   };
 
   Export ~Thread();
+
+  // Creates a kernel thread of the process the caller is running in, beginning at `address` with
+  // `context` in its first argument.
   Export static ThreadRef create(ThreadFunction address, void *context = nullptr);
 
-  // Creates the initial thread of a user process. It begins at the process's entry point in ring
-  // three rather than at a kernel function, so it takes no address of its own.
-  Export static ThreadRef create(ProcessRef process);
+  // Creates a thread of `process`, beginning at `entryPoint` in ring three with `stackTop` in the
+  // stack pointer and `argument` in the first argument register.
+  //
+  // The kernel allocates no stack. A thread's stack is memory in the address space like any other,
+  // which whoever creates the thread has already placed and knows the extent of; the kernel would
+  // have to guess at both the size and the address.
+  Export static ThreadRef create(ProcessRef process, void *entryPoint, void *stackTop,
+                                 void *argument = nullptr);
 
   Export static ThreadRef current();
   Export uint_fast8_t getAbsolutePriority();
@@ -138,7 +128,8 @@ public:
   friend class Object;
 
 private:
-  Thread(unsigned id, Process *process, ThreadFunction address, void *context);
+  Thread(unsigned id, Process *process, ThreadFunction address, void *context, void *entryPoint,
+         void *stackTop);
   void addToRunQueue();
   void *kernelStackTop() const;
   void prepareKernelStack();
@@ -148,7 +139,15 @@ private:
   void terminateSelf();
 
   std::list<WaitBlockRef> awaiting_;
+
+  // The first argument the thread begins with, in rdi. A kernel thread is handed it by the entry
+  // trampoline; a user thread finds it already in the register the trap return restores.
   void *context_;
+
+  // Where the thread begins executing in ring three, and the stack pointer it begins with. Both are
+  // null in a kernel thread, which starts at function_ instead.
+  void *entryPoint_;
+
   ThreadFunction function_;
   unsigned id_;
   uintptr_t *kernelStackBase_;
@@ -161,8 +160,7 @@ private:
   int returnCode_;
   void *threadPointer_;
   TimerRef timer_;
-  void *userStackBase_;
-  void *userStackPointer_;
+  void *userStackTop_;
   std::atomic<uint32_t> state_;
   bool terminate_;
 };

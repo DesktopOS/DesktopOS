@@ -13,29 +13,62 @@
 // The kernel side of common-include/base/system/process.h.
 namespace desktop::kernel::syscall {
 
-void exitThread(long code) {
-  DbgPrintf("Process %u (%s) exited with code %ld", currentPcb()->currentProcess->getId(),
-            currentPcb()->currentProcess->getImageName().c_str(), code);
+// How long a process name may be. It is a diagnostic string, and this is the size of the buffer it
+// is copied into on the kernel stack. Accepting an arbitrary length would mean a heap allocation
+// whose size user mode chooses, which is not worth what the name is for.
+constexpr size_t kMaxNameLength = 64;
 
-  terminateCurrentThread();
-
-  // terminateCurrentThread only asks the scheduler to run, and returns. Returning from here would
-  // put the process back in ring three to keep executing until the scheduler interrupt arrived, so
-  // wait here instead. This thread is terminated and is never selected again, so the halt is not
-  // resumed.
-  for (;;) {
-    asm volatile("hlt");
+SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle *process,
+                              AddressSpaceHandle *addressSpace) {
+  if (!nameLength || (nameLength > kMaxNameLength)) {
+    return SystemCallError::kInvalid;
   }
-}
 
-SystemCallError setThreadPointer(void *address) {
-  // A zero length range is still checked, so that a thread pointer at the very top of user space is
-  // refused rather than accepted and then faulting on the first access through it.
-  if (!isUserRange(address, 1)) {
+  if (!isUserRange(name, nameLength)) {
     return SystemCallError::kAccess;
   }
 
-  Thread::current()->setThreadPointer(address);
+  auto &creator = *currentPcb()->currentProcess;
+  auto root = creator.getPageDirectory();
+
+  // Both out parameters are proved writable before anything is created. The handles are the only
+  // names for what this call makes, so a process that could not be reported is one nothing could
+  // ever close.
+  if (!isWritable(root, process) || !isWritable(root, addressSpace)) {
+    return SystemCallError::kAccess;
+  }
+
+  char local[kMaxNameLength];
+  if (!copyFromUserAddressSpace(root, local, name, nameLength)) {
+    return SystemCallError::kAccess;
+  }
+
+  // Length delimited rather than null terminated, so a name with an embedded zero is a name with an
+  // embedded zero rather than a shorter one.
+  auto created = Process::create(std::string(local, nameLength));
+
+  auto processValue = creator.handles().add(created);
+
+  // Both handles or neither. A caller left holding one of them and an error would have no way to
+  // name the other, and so no way to release it.
+  handle spaceValue;
+  try {
+    // Taking the address of the reference is what builds the table's reference to it. An address
+    // space is refcounted like everything else a handle can name, so a pointer is a whole one.
+    spaceValue = creator.handles().add(&created->addressSpace());
+  } catch (...) {
+    creator.handles().remove(processValue);
+    throw;
+  }
+
+  auto processHandle = ProcessHandle(processValue);
+  auto spaceHandle = AddressSpaceHandle(spaceValue);
+  copyToUserAddressSpace(root, process, &processHandle, sizeof(processHandle));
+  copyToUserAddressSpace(root, addressSpace, &spaceHandle, sizeof(spaceHandle));
+
+  DbgPrintf("Process %u (%s) created process %u (%s)", creator.getId(),
+            creator.getImageName().c_str(), created->getId(), created->getImageName().c_str());
+
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

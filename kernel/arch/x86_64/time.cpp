@@ -27,9 +27,14 @@ void processTimers(void *context) {
 
     // Stop processing timers once the minimum expiration time is beyond the current time. Set
     // a CPU timer for the earlier max expiration time.
+    //
+    // The expiration is read out before the lock goes, and the lock goes before the timer is asked
+    // for: requestTimer queues a deferred procedure call, which is more than a queue lock held at
+    // timer level should cover.
     if (timer->getMinExpiration() > now) {
-      DbgPrintf("Setting max expiration");
-      requestTimer(TimerQueueMax.begin()->getMaxExpiration());
+      auto expiration = TimerQueueMax.begin()->getMaxExpiration();
+      TimerQueueLock.release();
+      requestTimer(expiration);
       return;
     }
 

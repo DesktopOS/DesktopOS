@@ -10,6 +10,7 @@
 #include <desktop/debug.h>
 #include <desktop/process.h>
 #include <desktop/runtime.h>
+#include <internal/address_space.h>
 #include <internal/boot.h>
 #include <internal/io.h>
 #include <internal/kernel.h>

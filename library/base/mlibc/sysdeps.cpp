@@ -9,7 +9,7 @@
 #include <abi-bits/vm-flags.h>
 #include <base/system/console.h>
 #include <base/system/memory.h>
-#include <base/system/process.h>
+#include <base/system/thread.h>
 #include <base/system/time.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>

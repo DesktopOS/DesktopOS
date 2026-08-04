@@ -25,6 +25,7 @@ system_call_headers = files(
   'memory.h',
   'process.h',
   'time.h',
+  'thread.h',
 )
 
 system_calls = custom_target(

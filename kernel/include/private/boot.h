@@ -16,5 +16,6 @@
 #include <internal/boot_archive.h>
 #include <internal/io.h>
 #include <internal/kernel.h>
+#include <internal/loader.h>
 #include <internal/memory.h>
 #include <multiboot2.h>

@@ -26,20 +26,20 @@ SystemCallError allocateMemory(void *hint, size_t length, void **address) {
     return SystemCallError::kAccess;
   }
 
-  auto root = currentPcb()->currentProcess->getPageDirectory();
+  auto &space = currentPcb()->currentProcess->addressSpace();
 
   // Checked before the mapping is made rather than after. A mapping this could not report would
   // have to be unmapped again, and the range to unmap is the thing that was not reportable.
-  if (!userPhysicalAddress(root, address)) {
+  if (!space.physicalAddress(address)) {
     return SystemCallError::kAccess;
   }
 
-  auto mapping = currentPcb()->currentProcess->mapAnonymous(length);
+  auto mapping = space.mapAnonymous(length);
   if (!mapping) {
     return SystemCallError::kNoMemory;
   }
 
-  copyToUserAddressSpace(root, address, &mapping, sizeof(mapping));
+  space.copyIn(address, &mapping, sizeof(mapping));
   return SystemCallError::kSuccess;
 }
 
@@ -48,7 +48,7 @@ SystemCallError freeMemory(void *address, size_t length) {
     return SystemCallError::kAccess;
   }
 
-  currentPcb()->currentProcess->unmapAnonymous(address, length);
+  currentPcb()->currentProcess->addressSpace().unmapAnonymous(address, length);
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

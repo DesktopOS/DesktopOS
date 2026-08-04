@@ -64,8 +64,9 @@ template <typename T>
   return static_cast<uint64_t>(lhs) == static_cast<uint64_t>(rhs);
 }
 
-// Nothing hands one of these out yet. They are here because the kind of object a handle names is
-// known where the handle is written down, and a call that takes the wrong kind should not compile.
+// The kind of object a handle names is known where the handle is written down, so a call that takes
+// the wrong kind does not compile.
+using AddressSpaceHandle = TypedHandle<struct AddressSpaceTag>;
 using ProcessHandle = TypedHandle<struct ProcessTag>;
 using ThreadHandle = TypedHandle<struct ThreadTag>;
 } // namespace desktop

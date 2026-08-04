@@ -65,17 +65,15 @@ static void schedule() {
   invokeScheduler(selected);
 }
 
-Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *context)
+Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *context,
+               void *entryPoint, void *stackTop)
     : Object("/System/Processes/" + std::to_string(process->getId()) + "/" + std::to_string(id),
              InternalFlags::kWaitableNotify),
-      context_(context), function_(address), id_(id), kernelStackBase_(nullptr),
-      kernelStackPointer_(nullptr), nvContext_(new NvContext()), priority_(Priority::kNormal),
-      process_(process), queuedPriority_(0), threadPointer_(nullptr), timer_(Timer::create()),
-      userStackBase_(nullptr), userStackPointer_(nullptr), state_(State::kCreating),
+      context_(context), entryPoint_(entryPoint), function_(address), id_(id),
+      kernelStackBase_(nullptr), kernelStackPointer_(nullptr), nvContext_(new NvContext()),
+      priority_(Priority::kNormal), process_(process), queuedPriority_(0), threadPointer_(nullptr),
+      timer_(Timer::create()), userStackTop_(stackTop), state_(State::kCreating),
       terminate_(false) {
-  // The process reference is released when the thread is destructed.
-  process_->reference();
-
   kernelStackBase_ =
       reinterpret_cast<uintptr_t *>(reserveMapping((kMKernelStackPages + 1) * kPageSize));
 
@@ -124,16 +122,25 @@ ThreadRef Thread::create(ThreadFunction address, void *context) {
     throw InvalidParameterException();
   }
 
-  return (new Thread(NextId++, currentPcb()->currentProcess, address, context))
+  return (new Thread(NextId++, currentPcb()->currentProcess, address, context, nullptr, nullptr))
       ->makeShared<Thread>();
 }
 
-ThreadRef Thread::create(ProcessRef process) {
-  if (!process || process->isSystem()) {
+ThreadRef Thread::create(ProcessRef process, void *entryPoint, void *stackTop, void *argument) {
+  if (!process || process->isSystem() || !entryPoint || !stackTop) {
     throw InvalidParameterException();
   }
 
-  return (new Thread(NextId++, process.get(), nullptr, nullptr))->makeShared<Thread>();
+  // Both are loaded by the iretq that puts the thread in ring three. An address outside the lower
+  // half is not canonical, and iretq faults on one before the privilege change -- which would be a
+  // fault with a kernel code segment, indistinguishable from a kernel bug, rather than the thread's
+  // own problem.
+  if (!isUserRange(entryPoint, 1) || !isUserRange(stackTop, 1)) {
+    throw InvalidParameterException();
+  }
+
+  return (new Thread(NextId++, process.get(), nullptr, argument, entryPoint, stackTop))
+      ->makeShared<Thread>();
 }
 
 ThreadRef Thread::current() { return currentPcb()->currentThread->makeShared<Thread>(); }
@@ -184,7 +191,10 @@ void Thread::prepareKernelStack() {
   // ports or the interrupt flag.
   frame->rflags = 0x200202;
 
-  if (process_->isSystem()) {
+  // What decides the shape of the frame is whether there is a kernel function to enter, not which
+  // process the thread belongs to. The trampoline reads function_ and context_, so a thread without
+  // one has nothing for it to do.
+  if (function_) {
     // Thread execution begins with rsp 16 bytes from the top of the stack.
     frame->rsp = top;
     frame->cs = kKernelCodeSelector;
@@ -192,11 +202,13 @@ void Thread::prepareKernelStack() {
     frame->rip = reinterpret_cast<uintptr_t>(kernelThreadStart);
   } else {
     // A user thread needs no entry trampoline: the iretq that ends every trap return already pops
-    // cs and ss, so giving it ring three selectors is the whole of the privilege change.
-    frame->rsp = reinterpret_cast<uintptr_t>(process_->getStackTop());
+    // cs and ss, so giving it ring three selectors is the whole of the privilege change. It also
+    // restores rdi from the frame, which is what carries the argument to the entry point.
+    frame->rsp = reinterpret_cast<uintptr_t>(userStackTop_);
+    frame->rdi = reinterpret_cast<uintptr_t>(context_);
     frame->cs = kUserCodeSelector;
     frame->ss = kUserDataSelector;
-    frame->rip = reinterpret_cast<uintptr_t>(process_->getEntryPoint());
+    frame->rip = reinterpret_cast<uintptr_t>(entryPoint_);
   }
 }
 

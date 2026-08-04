@@ -31,7 +31,15 @@ Object::Object(const std::string &path, InternalFlags flags, int signal)
   }
 }
 
-Object::~Object() {}
+// Unlinking here rather than in close() is what covers an object whose derived constructor threw.
+// The base registers a child with its parent before the derived class runs, and close() never runs
+// for an object that was never finished, so a parent would be left holding a pointer to freed
+// memory. Erasing by name costs nothing when there is nothing to erase.
+Object::~Object() {
+  if (!name_.empty()) {
+    parent_->removeChild(this);
+  }
+}
 
 void Object::addChild(Object *object) {
   if (!isDirectory()) {
@@ -51,10 +59,7 @@ void Object::close() {
   int newRefCount = --refCount_;
   if (!newRefCount &&
       ((flags_ & InternalFlags::kDeletionInProgress) || !(flags_ & InternalFlags::kPersistent))) {
-    if (!name_.empty()) {
-      parent_->removeChild(this);
-    }
-
+    // The destructor takes the object out of its parent.
     delete this;
   } else if (newRefCount < 0) {
     panic("Object closed when there are no outstanding references");
