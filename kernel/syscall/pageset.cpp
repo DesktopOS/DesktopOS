@@ -40,4 +40,27 @@ SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset) {
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
+
+SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, size_t size) {
+  auto slot = slotOf(pageset);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto target = currentPcb()->currentProcess->handles().lookup<Pageset>(slot);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  // An unaligned offset and a range running past the end of the pageset both throw, and reach user
+  // mode as an errno through the dispatcher. Nothing here touches user memory: what the caller
+  // names is an offset into the pageset rather than an address, which is the whole difference
+  // between this and vmarAlloc.
+  target->allocate(offset, size);
+  return SystemCallError::kSuccess;
+}
 } // namespace desktop::kernel::syscall

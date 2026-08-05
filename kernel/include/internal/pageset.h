@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <desktop/memory.h>
 #include <desktop/object.h>
+#include <desktop/syncbase.h>
 #include <internal/memory.h>
 #include <vector>
 
@@ -39,6 +40,14 @@ public:
   enum class Kind { kAnonymous };
 
   ~Pageset();
+
+  // Claims a range of pages, which is what makes them part of the pageset. It does not produce
+  // them: a page arrives when a mapping is touched, and until then an allocated page and one that
+  // has been touched are the same page of zeroes.
+  //
+  // Pages that are already claimed are left as they are, so this is idempotent and the caller does
+  // not have to know what it did last time.
+  void allocate(size_t offset, size_t size);
 
   // Rounded up to whole pages, which is the size the pageset really has.
   uint64_t getSize() const override;
@@ -79,6 +88,16 @@ private:
   // ever are. When that stops being affordable the answer is a second level whose leaves
   // pagesetAlloc allocates, which keeps the fault path allocation free for the same reason.
   std::vector<physaddr_t> pages_;
+
+  // Its own lock rather than Object::lock_, for the reason AddressSpace::regionLock_ is its own:
+  // that one is taken by Object::waitMultiple on arbitrary objects, and ordering a page fault
+  // against it would order this against every object in the system.
+  //
+  // It is the innermost lock a fault takes. The fault finds the reservation covering the address
+  // under AddressSpace::regionLock_ and only then asks the pageset, and a pageset holds no
+  // reference back to any address space, so there is no other direction for the pair to be taken
+  // in.
+  Spinlock pagesLock_;
 
   size_t size_;
   Kind kind_;

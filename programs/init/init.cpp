@@ -144,9 +144,14 @@ static int useMemory() {
 // Exercises pagesets.
 //
 // A pageset is pages without an address: it is not anywhere until vmarMap places it in a
-// reservation, which is a call that does not exist yet. So what can be checked here is that one is
-// created, that a size is rounded rather than refused, that the sizes it will not accept are
-// refused, and that closing the handle is what destroys it.
+// reservation, which is a call that does not exist yet. Nothing here can read or write a page of
+// one, so what is checked is the shape of the calls -- that a pageset is created, that a size is
+// rounded rather than refused, that the sizes and ranges it will not accept are refused, and that
+// closing the handle is what destroys it.
+//
+// What allocating proves is what it does not do: the loop at the end claims every page of half a
+// terabyte of pagesets on a machine with half a gigabyte of memory. That can only work because a
+// claimed page is a promise rather than a page.
 static int usePagesets() {
   constexpr size_t kPageSize = 0x1000;
 
@@ -184,16 +189,41 @@ static int usePagesets() {
   printf("With nowhere to put the handle: %ld.\n",
          static_cast<long>(desktop::base::pagesetCreate(kPageSize, nullptr)));
 
+  // Claiming pages within it. The whole pageset, then one page in the middle of what was just
+  // claimed: a page that is already allocated is left as it is, so the second call is not an error
+  // and costs nothing. Neither produces any memory -- that waits for a mapping to be touched -- so
+  // what these results say is that the range was acceptable.
+  printf("Allocating all four pages: %ld. One in the middle again: %ld.\n",
+         static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, 4 * kPageSize)),
+         static_cast<long>(desktop::base::pagesetAlloc(pageset, kPageSize, 1)));
+
+  // An offset that is not page aligned and a size of zero are kInvalid, which is 22. An offset past
+  // the end, and a range that starts inside the pageset and runs off it, are kOutOfBounds, which is
+  // ERANGE, which is 34. The last is the one worth having: a range is refused as a whole rather
+  // than clipped to what fits.
+  printf("Unaligned offset: %ld. Zero size: %ld. Past the end: %ld. Running off the end: %ld.\n",
+         static_cast<long>(desktop::base::pagesetAlloc(pageset, 1, kPageSize)),
+         static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, 0)),
+         static_cast<long>(desktop::base::pagesetAlloc(pageset, 4 * kPageSize, kPageSize)),
+         static_cast<long>(desktop::base::pagesetAlloc(pageset, 3 * kPageSize, 2 * kPageSize)));
+
+  // A size the kernel rounds up, in the pageset that is a single page: one byte claims the page.
+  printf("Allocating one byte of the single page one: %ld.\n",
+         static_cast<long>(desktop::base::pagesetAlloc(rounded, 0, 1)));
+
   printf("Closing them: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::handleClose(rounded)));
 
-  // The handle named the only reference, so it names nothing now.
-  printf("Closing one again: %ld.\n", static_cast<long>(desktop::base::handleClose(pageset)));
+  // The handle named the only reference, so it names nothing now -- and neither does anything that
+  // was allocated in what it named.
+  printf("Closing one again: %ld. Allocating in it: %ld.\n",
+         static_cast<long>(desktop::base::handleClose(pageset)),
+         static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, kPageSize)));
 
-  // Create and close the largest pageset there is, enough times that the table describing one
-  // outweighs the memory this machine has. Nothing here reads a result: a pageset whose table
-  // survived it would run the kernel out of memory long before the loop ends, and one that did not
-  // could run forever.
+  // Create the largest pageset there is, claim every page of it and close it, enough times that
+  // both the memory claimed and the tables describing it outweigh what this machine has. A claim
+  // that produced a page, or a table that outlived the handle naming it, runs the kernel out of
+  // memory long before the loop ends; neither can run forever.
   for (int i = 0; i < 512; ++i) {
     desktop::PagesetHandle each;
     error = desktop::base::pagesetCreate(kMaxSize, &each);
@@ -202,10 +232,16 @@ static int usePagesets() {
       return 1;
     }
 
+    error = desktop::base::pagesetAlloc(each, 0, kMaxSize);
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("pagesetAlloc failed on iteration %d with %ld.\n", i, static_cast<long>(error));
+      return 1;
+    }
+
     desktop::base::handleClose(each);
   }
 
-  printf("Created and closed 512 of the largest pageset there is.\n");
+  printf("Created, filled and closed 512 pagesets of a gigabyte each.\n");
   return 0;
 }
 

@@ -17,6 +17,29 @@ Pageset::Pageset(Kind kind, size_t size, std::vector<physaddr_t> pages)
   initializationComplete();
 }
 
+void Pageset::allocate(size_t offset, size_t size) {
+  auto rounded = alignUp(size, kPageSize);
+  if (!size || (rounded < size) || (offset % kPageSize)) {
+    throw InvalidParameterException();
+  }
+
+  // Arranged so that neither comparison can wrap, which a request larger than the whole pageset
+  // would otherwise do.
+  if ((offset >= size_) || (rounded > size_ - offset)) {
+    throw OutOfBoundsException();
+  }
+
+  // The whole range was found to be inside the pageset before anything below is written, and
+  // claiming a page cannot fail, so there is no half-done state for a caller to be left in.
+  Lock::Region lock(pagesLock_);
+
+  for (auto slot = offset / kPageSize; slot < (offset + rounded) / kPageSize; ++slot) {
+    if (pages_[slot] == kUnallocated) {
+      pages_[slot] = kAllocated;
+    }
+  }
+}
+
 // Nothing is locked here. This runs when the last reference is gone, and a mapping holds one for as
 // long as it exists, so there is neither a fault to race with nor a page table still translating
 // through any of these.
