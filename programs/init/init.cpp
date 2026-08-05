@@ -16,6 +16,8 @@
 #include <base/system/process.h>
 #include <base/system/thread.h>
 #include <base/vmar.h>
+// For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
+#include <desktop/types.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -141,6 +143,191 @@ static int useMemory() {
   return 0;
 }
 
+// Exercises mapping a pageset, which is the first memory in this system that is not one process's
+// own private pages at one address.
+//
+// Three things are worth watching for, and none of them can be shown by a call's result. The same
+// pageset mapped twice is the same memory, so a write through one mapping is readable through the
+// other. Releasing a mapping takes the mapping and leaves the memory, so the pages are still there
+// through whatever else shows them. And a pageset outlives the handle it was made with for as long
+// as anything maps it, so closing that handle mid-way changes nothing that follows.
+static int mapPageset() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kPages = 4;
+  constexpr size_t kExtent = kPages * kPageSize;
+
+  desktop::PagesetHandle pageset;
+  auto error = desktop::base::pagesetCreate(kExtent, &pageset);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::pagesetAlloc(pageset, 0, kExtent);
+  }
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Preparing a pageset to map failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // Somewhere to show it. A reservation of this process's own, large enough for several mappings of
+  // the pageset at once.
+  desktop::AddressSpaceHandle space;
+  uintptr_t reserved = 0;
+  desktop::VmarHandle vmar;
+  error = desktop::base::addressSpaceCurrent(&space);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::vmarReserve(space, 64 * kPageSize, &reserved, &vmar);
+  }
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Reserving somewhere to map it failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  desktop::VmarMapRequest request{};
+  request.vmar = vmar;
+  request.size = kExtent;
+  request.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.pageset = pageset;
+
+  uintptr_t first = 0;
+  error = desktop::base::vmarMap(&request, &first);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("vmarMap failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // Nothing is behind these addresses yet. The read is the demand path running through a pageset
+  // rather than through the reservation, and it has to see zeroes for the same reason anonymous
+  // memory does.
+  auto memory = reinterpret_cast<char *>(first);
+  printf("Mapped the pageset at %p, which reads as %u before anything writes to it.\n",
+         reinterpret_cast<void *>(first), static_cast<unsigned char>(memory[0]));
+
+  strcpy(memory, "Written through the first mapping.");
+
+  // The same pageset again, elsewhere in the same reservation. The kernel chooses the address, and
+  // what turns up there is not a copy: the pages are the pageset's and both mappings show them.
+  uintptr_t second = 0;
+  error = desktop::base::vmarMap(&request, &second);
+  printf("Mapped it again at %p: %ld, and it says \"%s\".\n", reinterpret_cast<void *>(second),
+         static_cast<long>(error), reinterpret_cast<char *>(second));
+
+  // A window onto part of it: the last two pages and nothing else. Writing two pages into the first
+  // mapping and reading the window's own first byte is what says the offset arithmetic is right.
+  strcpy(memory + 2 * kPageSize, "Written two pages in.");
+
+  auto window = request;
+  window.pagesetOffset = 2 * kPageSize;
+  window.size = 2 * kPageSize;
+
+  uintptr_t third = 0;
+  error = desktop::base::vmarMap(&window, &third);
+  printf("A window onto its last two pages at %p: %ld, which begins \"%s\".\n",
+         reinterpret_cast<void *>(third), static_cast<long>(error),
+         reinterpret_cast<char *>(third));
+
+  // An offset that is not page aligned, protection nothing may touch, and a cache attribute that
+  // would contradict the one the kernel already has these pages under, are all kInvalid, which is
+  // 22. A window running off the end of the pageset is kOutOfBounds, which is 34. A pageset handle
+  // that names a reservation instead is kBadFile, which is 9.
+  auto rejected = request;
+  uintptr_t nowhere = 0;
+  rejected.pagesetOffset = 1;
+  printf("Unaligned pageset offset: %ld.\n",
+         static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
+
+  rejected = request;
+  rejected.pagesetOffset = 2 * kPageSize;
+  printf("A window running off the end of the pageset: %ld.\n",
+         static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
+
+  rejected = request;
+  rejected.protection = static_cast<long>(desktop::MemoryPermissions::kNoAccess);
+  printf("Protection nothing may touch: %ld.\n",
+         static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
+
+  rejected = request;
+  rejected.cacheAttributes = static_cast<long>(desktop::MemoryCache::kUncacheable);
+  printf("An uncacheable mapping of ordinary memory: %ld.\n",
+         static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
+
+  rejected = request;
+  rejected.pageset = desktop::PagesetHandle(static_cast<uint64_t>(vmar));
+  printf("A pageset handle that names the reservation: %ld.\n",
+         static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
+
+  // Closing the handle the pageset was created with, while three mappings still show it. The
+  // mappings hold it up, so everything below still works -- including producing a page that has
+  // never been touched, which nothing but the pageset could do.
+  printf("Closing the pageset handle while it is mapped: %ld.\n",
+         static_cast<long>(desktop::base::handleClose(pageset)));
+
+  printf("The first mapping still says \"%s\", and its untouched last page reads as %u.\n", memory,
+         static_cast<unsigned char>(memory[3 * kPageSize]));
+
+  // Releasing one mapping takes the addresses and the entries, and leaves the pages: they are the
+  // pageset's, and something else still shows them. Anonymous memory would be gone here.
+  printf("Releasing the first mapping: %ld, and the second still says \"%s\".\n",
+         static_cast<long>(desktop::base::vmarFree(vmar, first, kExtent)),
+         reinterpret_cast<char *>(second));
+
+  // And now nothing names the pageset: the reservation goes, both remaining mappings with it, and
+  // the pages behind them are freed by the pageset itself rather than by either mapping.
+  printf("Closing the reservation: %ld.\n", static_cast<long>(desktop::base::handleClose(vmar)));
+
+  // Which is the one thing above that no result can show, so it is worth spending a boot on. Each
+  // turn below maps two megabytes and touches every page of it, so that every page is really
+  // produced, and then drops the reservation and the pageset together. Half a gigabyte of pages
+  // goes through a machine with rather less free than that: a page that outlived the pageset it
+  // came from stops this long before it ends.
+  constexpr size_t kTurnPages = 512;
+  for (int turn = 0; turn < 256; ++turn) {
+    desktop::PagesetHandle each;
+    desktop::VmarHandle region;
+    uintptr_t start = 0;
+
+    error = desktop::base::pagesetCreate(kTurnPages * kPageSize, &each);
+    if (error == desktop::SystemCallError::kSuccess) {
+      error = desktop::base::pagesetAlloc(each, 0, kTurnPages * kPageSize);
+    }
+
+    if (error == desktop::SystemCallError::kSuccess) {
+      error = desktop::base::vmarReserve(space, kTurnPages * kPageSize, &start, &region);
+    }
+
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("Preparing turn %d failed with %ld.\n", turn, static_cast<long>(error));
+      return 1;
+    }
+
+    desktop::VmarMapRequest turnRequest = request;
+    turnRequest.vmar = region;
+    turnRequest.pageset = each;
+    turnRequest.size = kTurnPages * kPageSize;
+
+    uintptr_t mapped = 0;
+    error = desktop::base::vmarMap(&turnRequest, &mapped);
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("Mapping turn %d failed with %ld.\n", turn, static_cast<long>(error));
+      return 1;
+    }
+
+    // A write rather than a read, so that nothing can satisfy it with a page shared by everything
+    // that has not been written to. There is no such page yet, and this is what would notice one.
+    for (size_t page = 0; page < kTurnPages; ++page) {
+      reinterpret_cast<char *>(mapped)[page * kPageSize] = static_cast<char>(turn);
+    }
+
+    desktop::base::handleClose(each);
+    desktop::base::handleClose(region);
+  }
+
+  printf("Half a gigabyte of pageset pages produced and given back, two megabytes at a time.\n");
+  printf("Closing the address space: %ld.\n", static_cast<long>(desktop::base::handleClose(space)));
+
+  return 0;
+}
+
 // Exercises pagesets.
 //
 // A pageset is pages without an address: it is not anywhere until vmarMap places it in a
@@ -210,6 +397,10 @@ static int usePagesets() {
   // A size the kernel rounds up, in the pageset that is a single page: one byte claims the page.
   printf("Allocating one byte of the single page one: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(rounded, 0, 1)));
+
+  if (auto result = mapPageset()) {
+    return result;
+  }
 
   printf("Closing them: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::handleClose(rounded)));

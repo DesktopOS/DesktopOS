@@ -33,8 +33,11 @@ uintptr_t Vmar::allocate(uintptr_t requestedStart, size_t size) {
   }
 
   // Anonymous memory is read/write and says so in the record rather than in the entry, because the
-  // entry does not exist until the page is touched.
-  Mapping mapping{Kind::kAnonymous, MemoryPermissions::kReadWrite};
+  // entry does not exist until the page is touched. A pageset mapping anywhere in the way makes
+  // allocateAt refuse the range, since its payload is not this one -- which is the whole of what
+  // this does about pageset mappings for now.
+  Mapping mapping{Kind::kAnonymous, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, nullptr,
+                  0};
 
   if (!requestedStart) {
     return mappings_.allocate(rounded, kPageSize, mapping);
@@ -95,15 +98,34 @@ bool Vmar::fault(uintptr_t page, bool write, bool fetch) {
     return true;
   }
 
-  // The page before the tables that will hold it, so that a table allocation running out of memory
-  // does not strand it. Tables that were built are left in place: they cost one page each, the next
-  // fault in the same two megabytes reuses them, and destroyUserAddressSpace releases them anyway.
-  auto physical = allocatePage(true);
+  auto pageset = mapping->payload.kind == Kind::kPageset;
+  physaddr_t physical;
+
+  if (pageset) {
+    // The pageset decides whether there is a page at all. A page it has not allocated is one this
+    // mapping shows the place of and nothing more, so the access fails the way an access to an
+    // address nothing covers does.
+    physical = mapping->payload.pageset->fault(mapping->payload.base + page);
+    if (!physical) {
+      return false;
+    }
+  } else {
+    // The page before the tables that will hold it, so that a table allocation running out of
+    // memory does not strand it. Tables that were built are left in place: they cost one page each,
+    // the next fault in the same two megabytes reuses them, and destroyUserAddressSpace releases
+    // them anyway.
+    physical = allocatePage(true);
+  }
 
   try {
-    mapUserPage(space_->root(), address, physical, permissions);
+    mapUserPage(space_->root(), address, physical, permissions, mapping->payload.cache);
   } catch (...) {
-    freePage(physical);
+    // Only a page this produced. One that came from a pageset is the pageset's, which has already
+    // recorded it and will hand it to the next mapping that asks.
+    if (!pageset) {
+      freePage(physical);
+    }
+
     throw;
   }
 
@@ -113,6 +135,57 @@ bool Vmar::fault(uintptr_t page, bool write, bool fetch) {
 }
 
 uintptr_t Vmar::limit() const { return limit_; }
+
+uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
+                    MemoryCache cache, PagesetRef pageset, size_t pagesetOffset) {
+  auto rounded = alignUp(size, kPageSize);
+  if (!size || (rounded < size) || (pagesetOffset % kPageSize)) {
+    throw InvalidParameterException();
+  }
+
+  // A window onto a pageset has to be a window onto pages the pageset has, whether or not they are
+  // allocated yet. Arranged so that neither comparison can wrap.
+  auto extent = pageset->getSize();
+  if ((pagesetOffset >= extent) || (rounded > extent - pagesetOffset)) {
+    throw OutOfBoundsException();
+  }
+
+  if (!requestedStart) {
+    // The address first and the record second, because the record says where the pageset is
+    // relative to address zero and there is no such number until the address is known.
+    auto address = mappings_.findFree(rounded, kPageSize);
+    if (!address) {
+      return 0;
+    }
+
+    mappings_.allocateAt(
+        address, rounded,
+        Mapping{Kind::kPageset, permissions, cache, std::move(pageset), pagesetOffset - address});
+
+    return address;
+  }
+
+  if (requestedStart % kPageSize) {
+    throw InvalidParameterException();
+  }
+
+  // Asked before allocateAt, which refuses both this and an overlap, so that a caller can tell a
+  // region outside the reservation from one that is inside it and taken.
+  if ((requestedStart < start_) || (requestedStart >= limit_) ||
+      (rounded > limit_ - requestedStart)) {
+    throw OutOfBoundsException();
+  }
+
+  // Mapping the same part of the same pageset the same way over addresses that already show it is
+  // not a conflict: the payloads are equal, so allocateAt leaves what is there alone.
+  if (!mappings_.allocateAt(requestedStart, rounded,
+                            Mapping{Kind::kPageset, permissions, cache, std::move(pageset),
+                                    pagesetOffset - requestedStart})) {
+    throw AlreadyExistsException();
+  }
+
+  return requestedStart;
+}
 
 void Vmar::release(uintptr_t start, size_t size) {
   auto rounded = alignUp(size, kPageSize);
@@ -124,7 +197,18 @@ void Vmar::release(uintptr_t start, size_t size) {
     throw OutOfBoundsException();
   }
 
-  freeUserPages(space_->root(), reinterpret_cast<void *>(start), rounded);
+  // A span at a time, clipped to the range, because what happens to the pages depends on what the
+  // span is and a range can run across several spans. The records are still there while this runs,
+  // which is what makes the payload available to ask.
+  auto limit = start + rounded;
+  for (const auto &span : mappings_) {
+    auto from = std::max(span.start, start);
+    auto to = std::min(span.limit, limit);
+    if (from < to) {
+      unmap(span.payload, from, to - from);
+    }
+  }
+
   mappings_.release(start, rounded);
 }
 
@@ -133,13 +217,26 @@ void Vmar::releaseAll() {
   // for and is mostly empty, so walking it page by page would cost a walk per page of address
   // space rather than per page of memory.
   for (const auto &span : mappings_) {
-    freeUserPages(space_->root(), reinterpret_cast<void *>(span.start), span.limit - span.start);
+    unmap(span.payload, span.start, span.limit - span.start);
   }
 
   mappings_.reset(start_, limit_);
 }
 
 AddressSpace &Vmar::space() const { return *space_; }
+
+void Vmar::unmap(const Mapping &mapping, uintptr_t start, size_t size) {
+  auto address = reinterpret_cast<void *>(start);
+
+  // A pageset's pages are not this address space's to give back. They are the pageset's, it may
+  // have them mapped elsewhere as well, and it frees them itself once nothing names it any more --
+  // which the reference in the record is part of deciding.
+  if (mapping.kind == Kind::kPageset) {
+    unmapUserPages(space_->root(), address, size);
+  } else {
+    freeUserPages(space_->root(), address, size);
+  }
+}
 
 uintptr_t Vmar::start() const { return start_; }
 } // namespace desktop::kernel

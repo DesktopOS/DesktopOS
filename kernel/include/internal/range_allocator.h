@@ -54,6 +54,21 @@ public:
   // one span faults instead of reaching the next. The guard is part of choosing an address and not
   // part of the span, so allocateAt -- where the caller chose the address -- has none.
   uintptr_t allocate(size_t size, size_t gap, const Payload &payload) {
+    auto address = findFree(size, gap);
+    if (address) {
+      insert(address, address + size, payload);
+    }
+
+    return address;
+  }
+
+  // The address allocate would choose, without taking it.
+  //
+  // Two searches where one would do, for a caller whose payload is not known until the address is:
+  // a mapping records where in a pageset its first page comes from, which is a different number
+  // depending on where the mapping lands. Nothing may be inserted before that number is right,
+  // because it is part of what decides whether this span joins the one beside it.
+  uintptr_t findFree(size_t size, size_t gap) const {
     if (!size) {
       return 0;
     }
@@ -62,7 +77,6 @@ public:
 
     for (const auto &span : spans_) {
       if ((span.start > cursor) && (span.start - cursor >= size)) {
-        insert(cursor, cursor + size, payload);
         return cursor;
       }
 
@@ -73,7 +87,6 @@ public:
       return 0;
     }
 
-    insert(cursor, cursor + size, payload);
     return cursor;
   }
 

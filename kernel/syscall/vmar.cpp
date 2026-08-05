@@ -103,6 +103,73 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
   return SystemCallError::kSuccess;
 }
 
+// Whether a protection value names a way a mapping can be reached. Asked as a number rather than
+// by casting first, because the value came from user memory and need not be one the enumeration
+// has. kNoAccess sits below the floor deliberately: the entry it asks for is one every access
+// faults on, which is what leaving the addresses unmapped already does, and a page table entry
+// cannot encode it.
+static bool isProtection(long value) {
+  return (value >= static_cast<long>(MemoryPermissions::kRead)) &&
+         (value <= static_cast<long>(MemoryPermissions::kReadWriteExecute));
+}
+
+// The cache attribute a mapping of a pageset may ask for, which for now is the one the memory
+// already has. Every page an anonymous pageset produces is also in the kernel's direct map as
+// write-back, and the kernel reads user memory through that map rather than through the mapping --
+// so a second view of the same page with a different type is two views that need not agree. The
+// other attributes belong to a pageset over memory that is not RAM, which is where they will mean
+// something the direct map does not contradict.
+static bool isCache(long value) { return value == static_cast<long>(MemoryCache::kWriteBack); }
+
+SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
+  auto &caller = *currentPcb()->currentProcess;
+  auto &callerSpace = caller.addressSpace();
+
+  // The out parameter first, and the request into the kernel's own memory before anything reads
+  // it: it sits in memory another thread of the caller can write, so what is checked below and
+  // what is acted on have to be the same bytes rather than the same address.
+  if (!isWritable(callerSpace, start)) {
+    return SystemCallError::kAccess;
+  }
+
+  VmarMapRequest local;
+  if (!isReadable(callerSpace, request, sizeof(*request)) ||
+      !callerSpace.copyOut(&local, request, sizeof(local))) {
+    return SystemCallError::kAccess;
+  }
+
+  auto vmarSlot = slotOf(local.vmar);
+  auto pagesetSlot = slotOf(local.pageset);
+  if (!vmarSlot || !pagesetSlot) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!local.size || !isProtection(local.protection) || !isCache(local.cacheAttributes)) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto reservation = caller.handles().lookup<Vmar>(vmarSlot);
+  auto pageset = caller.handles().lookup<Pageset>(pagesetSlot);
+  if (!reservation || !pageset) {
+    return SystemCallError::kBadFile;
+  }
+
+  // An unaligned start or pageset offset, a window running off the end of the pageset, a region
+  // outside the reservation and an overlap that is not already this same mapping all throw, and
+  // reach user mode as an errno through the dispatcher.
+  auto address = reservation->space().mapIn(*reservation, local.requestedStart, local.size,
+                                            static_cast<MemoryPermissions>(local.protection),
+                                            static_cast<MemoryCache>(local.cacheAttributes),
+                                            std::move(pageset), local.pagesetOffset);
+
+  if (!address) {
+    return SystemCallError::kNoMemory;
+  }
+
+  callerSpace.copyIn(start, &address, sizeof(address));
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t size) {
   auto slot = slotOf(vmar);
   if (!slot) {

@@ -154,8 +154,8 @@ Pte *findUserPte(physaddr_t root, void *address) {
   return &table[tableIndex(address, 1)];
 }
 
-void mapUserPage(physaddr_t root, void *address, physaddr_t physical,
-                 MemoryPermissions permissions) {
+void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPermissions permissions,
+                 MemoryCache cache) {
   assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
   assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
 
@@ -179,7 +179,7 @@ void mapUserPage(physaddr_t root, void *address, physaddr_t physical,
 
   auto pte = &table[tableIndex(address, 1)];
   assert(!pte->present());
-  pte->update(Pte(Pte::Type::kPhysical, physical, permissions).user(true));
+  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
 }
 
 void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions) {
@@ -195,11 +195,15 @@ void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermis
       continue;
     }
 
-    mapUserPage(root, page, allocatePage(true), permissions);
+    mapUserPage(root, page, allocatePage(true), permissions, MemoryCache::kWriteBack);
   }
 }
 
-void freeUserPages(physaddr_t root, void *address, size_t size) {
+// Takes the entries down, and gives the pages back only if this address space is what owns them.
+// The two callers below are the same walk and differ in that one question, which is asked once per
+// page rather than once per range because a range of pages is either all one thing or all the
+// other -- but the answer belongs beside the entry it decides the fate of.
+static void releaseUserPages(physaddr_t root, void *address, size_t size, bool owned) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
 
@@ -218,7 +222,10 @@ void freeUserPages(physaddr_t root, void *address, size_t size) {
       continue;
     }
 
-    freePage(pte->physicalAddress());
+    if (owned) {
+      freePage(pte->physicalAddress());
+    }
+
     pte->update(Pte(Pte::Type::kInvalid));
 
     // The tables above the leaf are left in place. They cost one page each and will be reused by
@@ -231,6 +238,14 @@ void freeUserPages(physaddr_t root, void *address, size_t size) {
   if (batched) {
     invalidateTlb();
   }
+}
+
+void freeUserPages(physaddr_t root, void *address, size_t size) {
+  releaseUserPages(root, address, size, true);
+}
+
+void unmapUserPages(physaddr_t root, void *address, size_t size) {
+  releaseUserPages(root, address, size, false);
 }
 
 bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address,

@@ -55,6 +55,30 @@ Pageset::~Pageset() {
   }
 }
 
+physaddr_t Pageset::fault(size_t offset) {
+  // A mapping cannot reach past the end of what it maps, so this is the check that says a bug
+  // somewhere else produces no page rather than reading off the end of the table.
+  if (offset >= size_) {
+    return 0;
+  }
+
+  Lock::Region lock(pagesLock_);
+  auto &slot = pages_[offset / kPageSize];
+
+  if (slot == kUnallocated) {
+    return 0;
+  }
+
+  // Zeroed, because this page has never been anywhere and the process about to see it has no claim
+  // on whatever was in it. Under the lock, so that two processors faulting on the same offset agree
+  // on which page it is rather than each producing one and one of them leaking.
+  if (slot == kAllocated) {
+    slot = allocatePage(true);
+  }
+
+  return slot;
+}
+
 PagesetRef Pageset::create(size_t size) {
   auto rounded = alignUp(size, kPageSize);
   if (!size || (rounded < size) || (rounded > kMaxSize)) {

@@ -98,6 +98,13 @@ void AddressSpace::free(void *address, size_t size) { freeUserPages(root_, addre
 
 bool AddressSpace::isSystem() const { return !owned_; }
 
+uintptr_t AddressSpace::mapIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
+                              MemoryPermissions permissions, MemoryCache cache, PagesetRef pageset,
+                              size_t pagesetOffset) {
+  Lock::Region lock(regionLock_);
+  return vmar.map(requestedStart, size, permissions, cache, std::move(pageset), pagesetOffset);
+}
+
 physaddr_t AddressSpace::physicalAddress(void *address) {
   return userPhysicalAddress(root_, address);
 }

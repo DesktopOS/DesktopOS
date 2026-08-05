@@ -49,6 +49,15 @@ public:
   // not have to know what it did last time.
   void allocate(size_t offset, size_t size);
 
+  // The page at an offset, produced if this is the first time anything has asked for it. Zero when
+  // the offset names no page of this pageset or one that is not allocated, which a mapping reports
+  // as a fault it could not resolve: a pageset says which of its pages exist, and a mapping only
+  // says where they appear.
+  //
+  // The page is kept, so every mapping of that offset -- in this address space or any other, now or
+  // later -- is handed the same page. That is the whole of what sharing means here.
+  physaddr_t fault(size_t offset);
+
   // Rounded up to whole pages, which is the size the pageset really has.
   uint64_t getSize() const override;
 

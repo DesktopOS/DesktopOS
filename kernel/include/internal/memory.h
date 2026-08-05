@@ -88,6 +88,11 @@ void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermis
 // Pages in the range that are not mapped are skipped rather than being an error.
 void freeUserPages(physaddr_t root, void *address, size_t size);
 
+// The same, for pages this address space did not produce and does not own: the entries go and the
+// memory stays. A page reached through a pageset belongs to the pageset, which may have it mapped
+// elsewhere as well, and gives it back itself when nothing maps it any more.
+void unmapUserPages(physaddr_t root, void *address, size_t size);
+
 // Writes into an address space without loading it, by reaching each destination page through the
 // direct map. This is how an image is placed into a process that is not running yet.
 void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size);
@@ -104,8 +109,8 @@ bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *ad
 // Loads an address space, if it is not the one already loaded. Every page the kernel cares about is
 // global, so this costs the user half's translations and nothing else.
 void switchAddressSpace(physaddr_t pageDirectory);
-void mapUserPage(physaddr_t root, void *address, physaddr_t physical,
-                 MemoryPermissions permissions);
+void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPermissions permissions,
+                 MemoryCache cache);
 
 // The physical page backing `address` in `root`, or 0 if nothing is mapped there. Lets a caller
 // reach a user page's contents through the direct map without switching address spaces.

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <desktop/object.h>
 #include <internal/address_space.h>
+#include <internal/pageset.h>
 #include <internal/range_allocator.h>
 
 namespace desktop::kernel {
@@ -28,14 +29,33 @@ class Vmar : public Object {
 public:
   // What backs a span of the reservation.
   //
-  // A pageset kind belongs here when there is one, carrying the pageset and an offset into it --
-  // which is why a record rather than a page table entry says what an address is. An entry has
-  // nowhere to put either, and the page fault handler needs both to produce a page.
-  enum class Kind { kAnonymous };
+  // A record rather than a page table entry says what an address is, because an entry has nowhere
+  // to put the pageset and the offset a pageset mapping needs, and the page fault handler needs
+  // both to produce a page. An entry also does not exist until the page does, which is the state
+  // this is here to describe.
+  enum class Kind { kAnonymous, kPageset };
 
   struct Mapping {
     Kind kind;
     MemoryPermissions permissions;
+    MemoryCache cache;
+
+    // The pageset this span shows, and a reference rather than a pointer: nothing else keeps a
+    // pageset alive once the handle it was created with is closed, and the pages have to outlive
+    // every mapping of them. Null for anonymous memory.
+    PagesetRef pageset;
+
+    // Where in the pageset the span begins, given as the offset address zero would name rather than
+    // the offset its first page does. The offset of a page is then base plus the page, which is the
+    // same expression wherever in the span the page is.
+    //
+    // It has to be stated that way round. The range allocator joins neighbouring spans that compare
+    // equal, and two spans that continue one another have the same base and should join, while two
+    // that show the same part of a pageset at two adjacent addresses have different bases and must
+    // not -- which is exactly backwards if the offset of the span's own first page is what is
+    // stored. It wraps for a mapping placed above the offset it shows, which is why it is unsigned
+    // and why the sum below wraps back.
+    uintptr_t base;
 
     // Compared rather than inspected: the range allocator joins neighbouring spans that back
     // their addresses the same way, and this is what "the same way" means.
@@ -62,8 +82,19 @@ private:
   void attach(uintptr_t start, uintptr_t limit);
 
   uintptr_t allocate(uintptr_t requestedStart, size_t size);
+
+  // Shows a window onto a pageset at these addresses. Like allocate, it produces no page: it says
+  // where the pageset's pages appear, and the first touch of one is what fetches it.
+  uintptr_t map(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
+                MemoryCache cache, PagesetRef pageset, size_t pagesetOffset);
+
   void release(uintptr_t start, size_t size);
   void releaseAll();
+
+  // Takes down the pages of one span, or the part of it inside a range. Which is all a span-at-a-
+  // time matter and not a range-at-a-time one: whether the pages go with the mapping depends on
+  // what the mapping is, and a range can run across several kinds.
+  void unmap(const Mapping &mapping, uintptr_t start, size_t size);
 
   // Backs the page, unless nothing here claims it or what does forbids the access.
   bool fault(uintptr_t page, bool write, bool fetch);

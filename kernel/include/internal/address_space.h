@@ -12,6 +12,7 @@
 #include <desktop/object.h>
 #include <desktop/syncbase.h>
 #include <internal/memory.h>
+#include <internal/pageset.h>
 #include <internal/range_allocator.h>
 
 namespace desktop::kernel {
@@ -59,6 +60,8 @@ public:
   // because the lock that orders them is here: the page fault handler has to find the reservation
   // covering an address before it can ask it anything.
   uintptr_t allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size);
+  uintptr_t mapIn(Vmar &vmar, uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
+                  MemoryCache cache, PagesetRef pageset, size_t pagesetOffset);
   void releaseIn(Vmar &vmar, uintptr_t start, size_t size);
 
   // Backs the page containing the address, producing what a reservation promised but has not

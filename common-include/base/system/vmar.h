@@ -11,6 +11,26 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace desktop {
+
+// What vmarMap is asked for. It is a block in memory rather than a list of arguments because the
+// call needs seven of them and there are six argument registers -- and because a mapping has more
+// still to say later, which a register would have nowhere to put.
+//
+// The protection and cache attributes are MemoryPermissions and MemoryCache from desktop/types.h,
+// widened. They are not spelled as those types here so that this header stays what it is: a
+// declaration of the interface that costs a program nothing but stddef and stdint to include.
+struct VmarMapRequest {
+  VmarHandle vmar;
+  uintptr_t requestedStart;
+  size_t size;
+  long protection;
+  long cacheAttributes;
+  PagesetHandle pageset;
+  size_t pagesetOffset;
+};
+} // namespace desktop
+
 namespace desktop::base {
 
 // Reserves a virtual memory address range in the specified address space.
@@ -32,8 +52,10 @@ SystemCall SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t s
 // For each page within the region, if there is:
 // - no page present, a new page is allocated.
 // - an existing local page present, the page is skipped.
-// - an existing writable pageset mapping, the operation fails.
-// - an existing pageset mapping, the content of that page is copied into the new local page.
+// - an existing pageset mapping, the operation fails.
+//
+// A read-only pageset mapping is meant to be copied into the new local page rather than refused.
+// That is not implemented, so it is refused with the writable case for now.
 //
 // A page is allocated when it is first touched rather than here, so a region larger than the memory
 // backing it costs nothing until it is used. That is not a state the list above can distinguish:
@@ -64,12 +86,20 @@ SystemCall SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t siz
 //
 // The pagesetOffset must be a multiple of page size.
 //
+// Only pages the pageset has allocated are produced. Touching an address the mapping covers whose
+// page the pageset has not claimed faults the way an address nothing covers does, because a pageset
+// says which of its pages exist and a mapping only says where they appear.
+//
+// Protection may not be kNoAccess: a mapping nothing is allowed to touch is one whose every access
+// is a fault, which is what leaving the addresses unmapped already does.
+//
+// The pages belong to the pageset rather than to the mapping. Releasing the addresses, or releasing
+// the whole reservation, takes the mapping away and leaves the pages, which is what lets the same
+// pageset be mapped somewhere else at the same time -- in this address space or another one. The
+// pages go when nothing names the pageset any more, and a mapping names it: a pageset outlives the
+// handle it was created with for as long as anything still maps it.
+//
 // On return, start will contain the starting virtual address. If any part of the operation fails,
 // the entire call fails and the memory region remains unchanged.
-//
-// The eight parameters below are two more than the six registers a call has, so protection and
-// cache attributes have to become one packed argument before this can be uncommented.
-// SystemCall SystemCallError vmarMap(VmarHandle vmar, uintptr_t requestedStart, size_t size,
-//                                   long protection, long cacheAttributes, PagesetHandle pageset,
-//                                   size_t pagesetOffset, uintptr_t *start);
+SystemCall SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start);
 } // namespace desktop::base
