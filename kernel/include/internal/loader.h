@@ -46,4 +46,13 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
 // side of the boundary.
 ThreadRef loadInitialProcess(const std::string &name, const void *image,
                              const std::vector<std::string> &args = std::vector<std::string>());
+
+// The process the kernel built, or zero before there is one.
+//
+// It is the closest thing to a privilege this system has. Nothing distinguishes one process from
+// another yet -- no rights on a handle, no user a process belongs to -- so a call that must not be
+// made by just anybody has only this to ask, and asking it is a placeholder for a real answer
+// rather than a design. It is an identity and not a capability: a process cannot acquire it, but
+// neither can it hand it to a helper it trusts.
+unsigned initialProcessId();
 } // namespace desktop::kernel

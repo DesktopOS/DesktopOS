@@ -9,6 +9,7 @@
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
 #include <stddef.h>
+#include <stdint.h>
 
 namespace desktop::base {
 
@@ -35,4 +36,26 @@ SystemCall SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset);
 //
 // If any part of the operation fails, the entire call fails and the pageset remains unchanged.
 SystemCall SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, size_t size);
+
+// Creates a pageset over memory that is already at a physical address.
+//
+// The address must be page-aligned and the operating system may round the size up. Every page of it
+// exists from the start, so pagesetAlloc has nothing to do to one of these, and none of them is
+// freed when the last mapping goes away: the memory was not the operating system's to begin with.
+//
+// This says nothing about what is at that address, so it is not a call an ordinary program may
+// make. Until there is something to check a caller against, the only one permitted is the process
+// the system started with, and everything else is refused with kAccess.
+SystemCall SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size,
+                                                 PagesetHandle *pageset);
+
+// The archive the system booted from: the driver database, the drivers, and the first program.
+//
+// On return, pageset will contain a handle to a pageset over it and size will contain its extent,
+// rounded up to whole pages. The format is what tools/mkbootarchive.py writes.
+//
+// It is the same memory the kernel read at boot rather than a copy, so every caller gets a handle
+// to one pageset. Nothing stops a mapping of it being writable, and a caller that writes changes
+// what everyone else reads.
+SystemCall SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size);
 } // namespace desktop::base

@@ -30,17 +30,13 @@ typedef boost::intrusive_ptr<Pageset> PagesetRef;
 // It has no name in the object namespace. A handle is the only way to reach one, and there is no
 // process it could sensibly hang under, since it may belong to several at once.
 //
-// A new pageset is empty. Nothing is allocated until pagesetAlloc says which pages, and nothing is
-// produced until a mapping is touched, so a pageset larger than the memory that ends up in it costs
-// only the table below.
+// This is the whole of what a mapping knows: an extent, which pages of it are claimed, and what is
+// behind an offset. Where those pages come from belongs to the derived class, and the two below
+// answer the same questions in ways that have almost nothing in common -- one keeps a page at a
+// time and hands them back at the end, the other is two numbers describing memory that was already
+// there.
 class Pageset : public Object {
 public:
-  // Where the pages came from, which is what the destructor needs to know: a pageset over a
-  // physical range the caller named borrows its pages and must not put them on the free list.
-  enum class Kind { kAnonymous };
-
-  ~Pageset();
-
   // Claims a range of pages, which is what makes them part of the pageset. It does not produce
   // them: a page arrives when a mapping is touched, and until then an allocated page and one that
   // has been touched are the same page of zeroes.
@@ -61,6 +57,36 @@ public:
   // Rounded up to whole pages, which is the size the pageset really has.
   uint64_t getSize() const override;
 
+protected:
+  explicit Pageset(size_t size);
+
+  // Rounds a size a caller asked for up to whole pages, throwing InvalidParameterException when it
+  // is zero or when the rounding wraps. The second is the one worth having: a rounding that wrapped
+  // would build a tiny pageset for an enormous request rather than refusing it.
+  static size_t roundSize(size_t size);
+
+  // Claims count pages starting at index. The range has been checked to lie within the pageset, and
+  // claiming a page that is already claimed does nothing.
+  virtual void claim(size_t index, size_t count) = 0;
+
+  // The page at an index within the pageset, produced if this is the first time anything has asked
+  // for it, or zero if that page is not claimed. The index is within the pageset.
+  virtual physaddr_t producePage(size_t index) = 0;
+
+private:
+  const size_t size_;
+};
+
+// A pageset whose pages the kernel produces one at a time, which is what pagesetCreate makes.
+//
+// A new one is empty. Nothing is allocated until pagesetAlloc says which pages, and nothing is
+// produced until a mapping is touched, so a pageset larger than the memory that ends up in it costs
+// only the table below. Every page it did produce goes back to the free list when the last
+// reference to it is gone.
+class AnonymousPageset : public Pageset {
+public:
+  ~AnonymousPageset();
+
   static PagesetRef create(size_t size);
 
 private:
@@ -74,17 +100,19 @@ private:
   // A slot is one of three things and the value says which: a page that is not allocated, one that
   // is allocated but has nothing behind it yet, or the page behind it.
   //
-  // Every physical page address is page aligned, so no address a slot can hold has a low bit set,
-  // and both sentinels are built out of that. Out of that rather than out of which pages the
-  // allocator happens never to hand out, because a pageset over a physical range the caller named
-  // is filled from somewhere other than the free list and would not inherit that guarantee.
+  // Every page the allocator hands out is page aligned, so no address a slot can hold has a low bit
+  // set, and both sentinels are built out of that rather than out of addresses the allocator
+  // happens never to produce.
   static constexpr physaddr_t kUnallocated = 1;
   static constexpr physaddr_t kAllocated = 3;
   static_assert(kPageSize > kAllocated);
 
   static bool materialized(physaddr_t slot) { return !(slot & (kPageSize - 1)); }
 
-  Pageset(Kind kind, size_t size, std::vector<physaddr_t> pages);
+  AnonymousPageset(size_t size, std::vector<physaddr_t> pages);
+
+  void claim(size_t index, size_t count) override;
+  physaddr_t producePage(size_t index) override;
 
   // One slot per page, sized once and never resized. Flat and eager because the page fault handler
   // writes into it and may not allocate: a slot it can index is a slot it can fill without asking
@@ -107,8 +135,30 @@ private:
   // reference back to any address space, so there is no other direction for the pair to be taken
   // in.
   Spinlock pagesLock_;
+};
 
-  size_t size_;
-  Kind kind_;
+// A pageset over memory that already exists at a physical address: the boot archive, and one day a
+// device's registers. Nothing is produced or freed for one of these, because nothing here made the
+// memory -- every page is present from the moment it is created, and stays where it is when the
+// last mapping of it goes away.
+//
+// So it is a base address and an extent and nothing besides. The page at an offset is arithmetic,
+// which is why there is no table to build, no lock to take on the fault path, and no size this
+// refuses that the address space itself would not: a pageset over a whole device aperture costs
+// what a pageset over one page of it does.
+//
+// It says nothing about what is at that address. The caller is trusted to name memory that may be
+// handed out, which is why nothing reaches this from user mode without being checked first.
+class PhysicalPageset : public Pageset {
+public:
+  static PagesetRef create(physaddr_t address, size_t size);
+
+private:
+  PhysicalPageset(physaddr_t address, size_t size);
+
+  void claim(size_t index, size_t count) override;
+  physaddr_t producePage(size_t index) override;
+
+  const physaddr_t address_;
 };
 } // namespace desktop::kernel

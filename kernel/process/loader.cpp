@@ -167,6 +167,13 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
   return reinterpret_cast<void *>(top);
 }
 
+// The id of the first process built here. An id rather than a reference, because what it is for is
+// recognising a caller rather than reaching one, and because a reference would keep the process
+// alive after it exits.
+static unsigned InitialProcessId;
+
+unsigned initialProcessId() { return InitialProcessId; }
+
 ThreadRef loadInitialProcess(const std::string &name, const void *image,
                              const std::vector<std::string> &args) {
   if (!image) {
@@ -174,6 +181,12 @@ ThreadRef loadInitialProcess(const std::string &name, const void *image,
   }
 
   auto process = Process::create(name);
+
+  // The first one only. A later one is another process the kernel happened to build, not the one
+  // the system started with.
+  if (!InitialProcessId) {
+    InitialProcessId = process->getId();
+  }
   auto &space = process->addressSpace();
   auto layout = loadImage(space, name, image);
 

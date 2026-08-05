@@ -436,6 +436,167 @@ static int usePagesets() {
   return 0;
 }
 
+// The part of the boot archive format a reader needs. tools/mkbootarchive.py writes it and is the
+// authoritative description; it is fixed and little-endian so that one parser serves every machine.
+struct ArchiveHeader {
+  char magic[8];
+  uint32_t version;
+
+  // Both are lower bounds rather than sizeof: a later version may append fields, so a reader steps
+  // by these.
+  uint32_t headerSize;
+  uint32_t entrySize;
+
+  uint32_t entryCount;
+  uint32_t payloadAlignment;
+  uint32_t reserved;
+  uint64_t archiveSize;
+} __attribute__((packed, aligned(8)));
+
+struct ArchiveEntry {
+  char name[64];
+  uint64_t offset;
+  uint64_t size;
+} __attribute__((packed, aligned(8)));
+
+// Reads what the system booted from, and maps memory the system never allocated.
+//
+// There is no file system yet, so the archive the boot loader delivered is the only place a program
+// can get at anything it did not bring with it. The kernel keeps it as a pageset rather than as a
+// copy, which is why this reads the same bytes the kernel read at boot instead of a duplicate of
+// them -- and why the mapping below is read-only.
+static int readBootArchive() {
+  constexpr size_t kPageSize = 0x1000;
+
+  desktop::PagesetHandle archive;
+  size_t extent = 0;
+  auto error = desktop::base::pagesetBootArchive(&archive, &extent);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("pagesetBootArchive failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  printf("The boot archive is %llu bytes, handle %llu.\n", static_cast<unsigned long long>(extent),
+         static_cast<unsigned long long>(static_cast<uint64_t>(archive)));
+
+  desktop::AddressSpaceHandle space;
+  uintptr_t reserved = 0;
+  desktop::VmarHandle vmar;
+  error = desktop::base::addressSpaceCurrent(&space);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::vmarReserve(space, extent + 64 * kPageSize, &reserved, &vmar);
+  }
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Reserving somewhere to read it failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  desktop::VmarMapRequest request{};
+  request.vmar = vmar;
+  request.size = extent;
+  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
+  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.pageset = archive;
+
+  uintptr_t start = 0;
+  error = desktop::base::vmarMap(&request, &start);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Mapping the boot archive failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  auto header = reinterpret_cast<const ArchiveHeader *>(start);
+  printf("Mapped it at %p: \"%.8s\" version %llu, %llu files in %llu bytes.\n",
+         reinterpret_cast<void *>(start), header->magic,
+         static_cast<unsigned long long>(header->version),
+         static_cast<unsigned long long>(header->entryCount),
+         static_cast<unsigned long long>(header->archiveSize));
+
+  const ArchiveEntry *database = nullptr;
+  const ArchiveEntry *image = nullptr;
+  for (uint32_t i = 0; i < header->entryCount; ++i) {
+    auto entry = reinterpret_cast<const ArchiveEntry *>(start + header->headerSize +
+                                                        static_cast<size_t>(i) * header->entrySize);
+
+    printf("  %s, %llu bytes at offset %llu.\n", entry->name,
+           static_cast<unsigned long long>(entry->size),
+           static_cast<unsigned long long>(entry->offset));
+
+    if (!strcmp(entry->name, "DriverDatabase")) {
+      database = entry;
+    } else if (!strcmp(entry->name, "Init")) {
+      image = entry;
+    }
+  }
+
+  // The names alone would be there whether or not the payloads did, so read two of them. The driver
+  // database is the entry that is text, and every payload is followed by a zero byte, so it can be
+  // used as a string where it lies.
+  if (database) {
+    auto text = reinterpret_cast<const char *>(start + database->offset);
+    auto first = strcspn(text, "\n");
+    auto second = text[first] ? strcspn(text + first + 1, "\n") : 0;
+    printf("The driver database begins %.*s%.*s\n", static_cast<int>(first), text,
+           static_cast<int>(second), text + first + 1);
+  }
+
+  // And the other one is this very program, which arrived as an ELF image at an offset the header
+  // named. Finding the magic where it should be is what says a binary payload came through whole
+  // rather than a name and some zeroes.
+  if (image) {
+    auto elf = reinterpret_cast<const char *>(start + image->offset);
+    printf("The image this program was loaded from %s with the ELF magic.\n",
+           memcmp(elf, "\177ELF", 4) ? "does not begin" : "begins");
+  }
+
+  // And memory the operating system never allocated and does not own: the text mode framebuffer,
+  // which is at a fixed physical address and is not RAM at all. Writing here puts characters on the
+  // screen, which is the whole of what makes it a demonstration -- the serial log this is read
+  // from cannot show it.
+  constexpr uintptr_t kTextBuffer = 0xb8000;
+
+  // Row 24 of an 80 column screen, two bytes to a cell: a character and an attribute.
+  constexpr size_t kLastRow = size_t{24} * 80 * 2;
+
+  desktop::PagesetHandle framebuffer;
+  error = desktop::base::pagesetCreatePhysical(kTextBuffer, kPageSize, &framebuffer);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("pagesetCreatePhysical failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  request.size = kPageSize;
+  request.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  request.pageset = framebuffer;
+
+  uintptr_t video = 0;
+  error = desktop::base::vmarMap(&request, &video);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Mapping the framebuffer failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  const char message[] = "Written to video memory from user mode.";
+  auto cells = reinterpret_cast<volatile unsigned char *>(video + kLastRow);
+  for (size_t i = 0; i < sizeof(message) - 1; ++i) {
+    cells[i * 2] = static_cast<unsigned char>(message[i]);
+    cells[i * 2 + 1] = 0x0f;
+  }
+
+  // Read back through the same mapping, since the screen cannot be quoted here.
+  printf("Mapped the text buffer at %p, whose last row now begins '%c%c%c'.\n",
+         reinterpret_cast<void *>(video), cells[0], cells[2], cells[4]);
+
+  printf("Closing it all: %ld, %ld, %ld, %ld.\n",
+         static_cast<long>(desktop::base::handleClose(framebuffer)),
+         static_cast<long>(desktop::base::handleClose(archive)),
+         static_cast<long>(desktop::base::handleClose(vmar)),
+         static_cast<long>(desktop::base::handleClose(space)));
+
+  return 0;
+}
+
 // Exercises process and thread creation. There is no way to put a program into the child yet --
 // that needs memory calls that take an address space handle, which is what the address space object
 // exists to make possible -- so what is checked here is the shape of the calls rather than a child
@@ -562,6 +723,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = usePagesets()) {
+    return result;
+  }
+
+  if (auto result = readBootArchive()) {
     return result;
   }
 

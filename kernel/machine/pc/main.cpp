@@ -111,9 +111,12 @@ static void loadBootArchive() {
     }
   }
 
-  // Unmap the archive mapping created by the boot loader and free the backing pages.
+  // Unmap the kernel's own view of the archive. The pages stay where they are and stay in use: they
+  // become a pageset, so that a program can read what the system booted from rather than the kernel
+  // having to hand out one file at a time. It costs the archive's own size and nothing else, since
+  // this is the copy the boot loader already placed rather than a second one.
   unmapIoSpace(address, size);
-  markPageRangeFree(module->modStart, alignUp(size, kPageSize));
+  BootArchivePageset = PhysicalPageset::create(module->modStart, alignUp(size, kPageSize));
 }
 
 static void markKernelPages() {

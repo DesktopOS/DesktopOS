@@ -10,8 +10,18 @@
 #include <cstddef>
 #include <cstdint>
 #include <desktop/types.h>
+#include <internal/pageset.h>
 
 namespace desktop::kernel {
+
+// The archive itself, kept as a pageset so that user space can read what the kernel booted from.
+// Machine-specific startup fills this in once it knows where the boot loader put the blob, instead
+// of returning those pages to the free list, and nothing releases it: the memory is the archive,
+// and there is no second copy to hand out later.
+//
+// Null on a machine whose startup has not been taught to do that yet.
+extern PagesetRef BootArchivePageset;
+
 // The boot archive is the single blob of named files a boot loader hands to the kernel: the
 // driver database and every driver needed before a file system is available. The layout is
 // fixed and little-endian so that one parser serves every machine, and only the delivery of

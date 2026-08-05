@@ -7,6 +7,8 @@
  **********************************************************/
 #include <base/system/kernel.h>
 #include <base/system/systemcall.h>
+#include <internal/boot_archive.h>
+#include <internal/loader.h>
 #include <internal/pageset.h>
 #include <private/kernel.h>
 #include <private/process.h>
@@ -31,13 +33,62 @@ SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset) {
 
   // A size that overflows the rounding, and one past what a pageset may be, both throw and reach
   // user mode as an errno through the dispatcher.
-  auto created = Pageset::create(size);
+  auto created = AnonymousPageset::create(size);
 
   // No unwinding if this throws. The reference here is the only one, so letting go of it destroys
   // the pageset on the way out.
   auto value = PagesetHandle(caller.handles().add(created));
 
   space.copyIn(pageset, &value, sizeof(value));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size, PagesetHandle *pageset) {
+  auto &caller = *currentPcb()->currentProcess;
+
+  // The whole of what stands between a program and every byte of physical memory, which is why it
+  // is asked before anything else: naming an address the kernel is using would hand out the
+  // kernel. An identity is a poor thing to check -- see initialProcessId -- and this call is one of
+  // the reasons a real answer is needed.
+  if (caller.getId() != initialProcessId()) {
+    return SystemCallError::kAccess;
+  }
+
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, pageset)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto created = PhysicalPageset::create(address, size);
+  auto value = PagesetHandle(caller.handles().add(created));
+
+  space.copyIn(pageset, &value, sizeof(value));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size) {
+  auto &caller = *currentPcb()->currentProcess;
+  auto &space = caller.addressSpace();
+
+  if (!isWritable(space, pageset) || !isWritable(space, size)) {
+    return SystemCallError::kAccess;
+  }
+
+  // A machine whose startup does not keep the archive has none to hand out, which is a thing that
+  // is missing rather than a request that was wrong.
+  if (!BootArchivePageset) {
+    return SystemCallError::kNotFound;
+  }
+
+  auto extent = static_cast<size_t>(BootArchivePageset->getSize());
+  auto value = PagesetHandle(caller.handles().add(BootArchivePageset));
+
+  space.copyIn(pageset, &value, sizeof(value));
+  space.copyIn(size, &extent, sizeof(extent));
   return SystemCallError::kSuccess;
 }
 

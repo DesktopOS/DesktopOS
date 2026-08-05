@@ -12,6 +12,8 @@
 
 namespace desktop::kernel {
 
+PagesetRef BootArchivePageset;
+
 BootArchive::BootArchive(const void *base, size_t size) : base_(base) {
   if (size < sizeof(Header)) {
     panic("The boot archive is truncated");
