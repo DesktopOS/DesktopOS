@@ -9,12 +9,14 @@
 #include <base/console.h>
 #include <base/handle.h>
 #include <base/memory.h>
+#include <base/pageset.h>
 // For the declaration of main. A program cannot just define one: see the comment on it there.
 #include <base/process.h>
 #include <base/system/console.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
 #include <base/vmar.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -136,6 +138,74 @@ static int useMemory() {
   printf("Allocating from the closed reservation: %ld.\n",
          static_cast<long>(desktop::base::vmarAlloc(vmar, 0, kPageSize, &rejected)));
 
+  return 0;
+}
+
+// Exercises pagesets.
+//
+// A pageset is pages without an address: it is not anywhere until vmarMap places it in a
+// reservation, which is a call that does not exist yet. So what can be checked here is that one is
+// created, that a size is rounded rather than refused, that the sizes it will not accept are
+// refused, and that closing the handle is what destroys it.
+static int usePagesets() {
+  constexpr size_t kPageSize = 0x1000;
+
+  // The largest pageset the kernel will create. It is a bound on the table describing the pages
+  // rather than on memory, since none of these pages exist yet.
+  constexpr size_t kMaxSize = 0x40000000;
+
+  desktop::PagesetHandle pageset;
+  auto error = desktop::base::pagesetCreate(4 * kPageSize, &pageset);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  printf("Created a pageset of %llu pages: handle %llu.\n", 4ull,
+         static_cast<unsigned long long>(static_cast<uint64_t>(pageset)));
+
+  // A size the kernel rounds up rather than refuses, which is what makes one byte a whole page.
+  desktop::PagesetHandle rounded;
+  printf("Creating one of a single byte: %ld.\n",
+         static_cast<long>(desktop::base::pagesetCreate(1, &rounded)));
+
+  // A size of zero, one that overflows the rounding to a page count of nothing, and one past what
+  // a pageset may be are all kInvalid, which is EINVAL, which is 22. The middle one is the
+  // interesting case: a rounding that wrapped would produce a tiny pageset for an enormous request
+  // rather than an error.
+  desktop::PagesetHandle rejected;
+  printf("Zero: %ld. Overflowing the rounding: %ld. Past the limit: %ld.\n",
+         static_cast<long>(desktop::base::pagesetCreate(0, &rejected)),
+         static_cast<long>(desktop::base::pagesetCreate(SIZE_MAX, &rejected)),
+         static_cast<long>(desktop::base::pagesetCreate(kMaxSize + kPageSize, &rejected)));
+
+  // Nowhere to report the handle, which is refused before anything is created rather than after.
+  // kAccess is EFAULT, which is 14.
+  printf("With nowhere to put the handle: %ld.\n",
+         static_cast<long>(desktop::base::pagesetCreate(kPageSize, nullptr)));
+
+  printf("Closing them: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(pageset)),
+         static_cast<long>(desktop::base::handleClose(rounded)));
+
+  // The handle named the only reference, so it names nothing now.
+  printf("Closing one again: %ld.\n", static_cast<long>(desktop::base::handleClose(pageset)));
+
+  // Create and close the largest pageset there is, enough times that the table describing one
+  // outweighs the memory this machine has. Nothing here reads a result: a pageset whose table
+  // survived it would run the kernel out of memory long before the loop ends, and one that did not
+  // could run forever.
+  for (int i = 0; i < 512; ++i) {
+    desktop::PagesetHandle each;
+    error = desktop::base::pagesetCreate(kMaxSize, &each);
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("pagesetCreate failed on iteration %d with %ld.\n", i, static_cast<long>(error));
+      return 1;
+    }
+
+    desktop::base::handleClose(each);
+  }
+
+  printf("Created and closed 512 of the largest pageset there is.\n");
   return 0;
 }
 
@@ -261,6 +331,10 @@ int main(int argc, char *argv[], char *[]) {
          static_cast<long>(desktop::base::handleClose(desktop::Handle(0x100000000))));
 
   if (auto result = useMemory()) {
+    return result;
+  }
+
+  if (auto result = usePagesets()) {
     return result;
   }
 

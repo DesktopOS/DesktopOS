@@ -1,0 +1,43 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Page set system calls
+ *   Desktop Kernel Core Component
+ **********************************************************/
+#include <base/system/kernel.h>
+#include <base/system/systemcall.h>
+#include <internal/pageset.h>
+#include <private/kernel.h>
+#include <private/process.h>
+
+// The kernel side of common-include/base/system/pageset.h.
+namespace desktop::kernel::syscall {
+
+SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset) {
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &caller = *currentPcb()->currentProcess;
+  auto &space = caller.addressSpace();
+
+  // The out parameter before anything is created, for the reason vmarReserve gives: the handle is
+  // the only name for what this makes, so one that could not be reported is one nothing could ever
+  // close.
+  if (!isWritable(space, pageset)) {
+    return SystemCallError::kAccess;
+  }
+
+  // A size that overflows the rounding, and one past what a pageset may be, both throw and reach
+  // user mode as an errno through the dispatcher.
+  auto created = Pageset::create(size);
+
+  // No unwinding if this throws. The reference here is the only one, so letting go of it destroys
+  // the pageset on the way out.
+  auto value = PagesetHandle(caller.handles().add(created));
+
+  space.copyIn(pageset, &value, sizeof(value));
+  return SystemCallError::kSuccess;
+}
+} // namespace desktop::kernel::syscall
