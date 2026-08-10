@@ -21,7 +21,7 @@ HandleTable::HandleTable() : firstFree_(kEndOfFreeList) {}
 // handle to the process itself, or to one of its threads, is a cycle that never reaches here.
 HandleTable::~HandleTable() {}
 
-handle HandleTable::add(ObjectRef object) {
+handle HandleTable::add(ObjectRef object, HandleRights rights) {
   if (!object) {
     throw InvalidParameterException();
   }
@@ -45,11 +45,12 @@ handle HandleTable::add(ObjectRef object) {
 
     // push_back gives the strong guarantee, and boost::intrusive_ptr moves rather than copies, so
     // a reallocation that fails leaves the table exactly as it was.
-    entries_.push_back(Entry{nullptr, kEndOfFreeList, 1});
+    entries_.push_back(Entry{nullptr, HandleRights::kNone, kEndOfFreeList, 1});
     slot = entries_.size() - 1;
   }
 
   entries_[slot].object = std::move(object);
+  entries_[slot].rights = rights;
 
   return (static_cast<handle>(entries_[slot].generation) << kGenerationShift) |
          static_cast<handle>(slot);
@@ -79,10 +80,18 @@ HandleTable::Entry *HandleTable::find(handle value) {
 // non-atomic member that every acquirer writes, so concurrent shared holders arriving at different
 // levels lower to whichever one won. It is benign today only because the one other shared caller
 // arrives at passive level; a shared lookup is worth having once that is fixed.
-ObjectRef HandleTable::lookup(handle value) {
+ObjectRef HandleTable::lookup(handle value, HandleRights &rights) {
   Lock::Region lock(lock_);
   auto entry = find(value);
-  return entry ? entry->object : ObjectRef();
+  if (!entry) {
+    rights = HandleRights::kNone;
+    return ObjectRef();
+  }
+
+  // Read under the same acquisition as the reference, so the rights a caller goes on to check are
+  // the ones belonging to the handle it resolved rather than to whatever a slot holds afterwards.
+  rights = entry->rights;
+  return entry->object;
 }
 
 bool HandleTable::remove(handle value) {

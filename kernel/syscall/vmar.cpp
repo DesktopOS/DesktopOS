@@ -41,9 +41,17 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
     return SystemCallError::kAccess;
   }
 
-  auto target = caller.handles().lookup<AddressSpace>(slot);
+  HandleRights spaceRights;
+  auto target = caller.handles().lookup<AddressSpace>(slot, spaceRights);
   if (!target) {
     return SystemCallError::kBadFile;
+  }
+
+  // Taking addresses out of an address space is putting something into it, which is what kAlloc
+  // says: a handle meant only for reaching what is already mapped does not get to add to the
+  // layout.
+  if (!hasRights(spaceRights, HandleRights::kAlloc)) {
+    return SystemCallError::kAccess;
   }
 
   // The kernel's own address space has no arena and would fail below anyway, but refusing it here
@@ -58,9 +66,15 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
     return SystemCallError::kNoMemory;
   }
 
+  // The reservation is reached through the address space it was taken from, so the handle naming it
+  // carries what that handle carried and nothing more. A weakened address space handle therefore
+  // weakens everything built under it -- hand out one without kExecute and no VMAR reserved through
+  // it, and no mapping placed in one of those, can ever be executable.
+  auto rights = spaceRights & kVmarDefaultRights;
+
   // No unwinding if this throws. The reference here is the only one, so letting go of it releases
   // the reservation's addresses on the way out.
-  auto value = VmarHandle(caller.handles().add(reservation));
+  auto value = VmarHandle(caller.handles().add(reservation, rights));
 
   callerSpace.copyIn(start, &address, sizeof(address));
   callerSpace.copyIn(vmar, &value, sizeof(value));
@@ -87,9 +101,17 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
     return SystemCallError::kAccess;
   }
 
-  auto reservation = caller.handles().lookup<Vmar>(slot);
+  HandleRights rights;
+  auto reservation = caller.handles().lookup<Vmar>(slot, rights);
   if (!reservation) {
     return SystemCallError::kBadFile;
+  }
+
+  // kAlloc to put something in the reservation, and read and write because that is what the memory
+  // this places is reachable with. There is no argument for asking otherwise: the protection is not
+  // the caller's to choose here, so the rights it needs are known rather than derived.
+  if (!hasRights(rights, HandleRights::kAlloc | HandleRights::kRead | HandleRights::kWrite)) {
+    return SystemCallError::kAccess;
   }
 
   // A region outside the reservation, an unaligned start and an overlap that is not already the
@@ -121,6 +143,23 @@ static bool isProtection(long value) {
 // something the direct map does not contradict.
 static bool isCache(long value) { return value == static_cast<long>(MemoryCache::kWriteBack); }
 
+// The rights a handle has to carry for a mapping to be reachable that way. MemoryPermissions names
+// the combinations that exist rather than one bit each, so the two are related by this rather than
+// by a cast; every value it lists includes read, which is why nothing here produces kNone. Asked
+// only of a value isProtection has already accepted, so kNoAccess never reaches it.
+static HandleRights rightsFor(MemoryPermissions protection) {
+  switch (protection) {
+  case MemoryPermissions::kReadWrite:
+    return HandleRights::kRead | HandleRights::kWrite;
+  case MemoryPermissions::kReadExecute:
+    return HandleRights::kRead | HandleRights::kExecute;
+  case MemoryPermissions::kReadWriteExecute:
+    return HandleRights::kRead | HandleRights::kWrite | HandleRights::kExecute;
+  default:
+    return HandleRights::kRead;
+  }
+}
+
 SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   auto &caller = *currentPcb()->currentProcess;
   auto &callerSpace = caller.addressSpace();
@@ -148,10 +187,23 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
     return SystemCallError::kInvalid;
   }
 
-  auto reservation = caller.handles().lookup<Vmar>(vmarSlot);
-  auto pageset = caller.handles().lookup<Pageset>(pagesetSlot);
+  HandleRights vmarRights;
+  HandleRights pagesetRights;
+  auto reservation = caller.handles().lookup<Vmar>(vmarSlot, vmarRights);
+  auto pageset = caller.handles().lookup<Pageset>(pagesetSlot, pagesetRights);
   if (!reservation || !pageset) {
     return SystemCallError::kBadFile;
+  }
+
+  // Both handles, because a mapping is a pageset's pages reached at a VMAR's addresses and either
+  // one can be the reason it is not allowed to be reached that way. The stronger handle does not
+  // make up for the weaker: a read-only pageset stays read-only wherever it is placed, and a VMAR
+  // that may not hold executable memory does not start being able to because the pages offered are
+  // allowed to be executed somewhere else.
+  auto required = rightsFor(static_cast<MemoryPermissions>(local.protection));
+  if (!hasRights(vmarRights, required | HandleRights::kAlloc) ||
+      !hasRights(pagesetRights, required)) {
+    return SystemCallError::kAccess;
   }
 
   // An unaligned start or pageset offset, a window running off the end of the pageset, a region
@@ -180,10 +232,16 @@ SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t size) {
     return SystemCallError::kInvalid;
   }
 
-  auto reservation = currentPcb()->currentProcess->handles().lookup<Vmar>(slot);
+  // Nothing is asked of the rights. Releasing addresses is the one thing a holder of a VMAR handle
+  // may do whatever it carries, so that a caller can always give back what it took; the C library
+  // releases memory on paths where it cannot know what it is still allowed to do.
+  HandleRights rights;
+  auto reservation = currentPcb()->currentProcess->handles().lookup<Vmar>(slot, rights);
   if (!reservation) {
     return SystemCallError::kBadFile;
   }
+
+  (void)rights;
 
   reservation->space().releaseIn(*reservation, start, size);
   return SystemCallError::kSuccess;

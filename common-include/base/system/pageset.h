@@ -55,7 +55,8 @@ SystemCall SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size,
 // rounded up to whole pages. The format is what tools/mkbootarchive.py writes.
 //
 // It is the same memory the kernel read at boot rather than a copy, so every caller gets a handle
-// to one pageset. Nothing stops a mapping of it being writable, and a caller that writes changes
-// what everyone else reads.
+// to one pageset. The handle therefore carries neither kWrite nor kAlloc: a writable mapping would
+// change what every other reader sees, and there is nothing to allocate into a pageset whose pages
+// all exist already.
 SystemCall SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size);
 } // namespace desktop::base

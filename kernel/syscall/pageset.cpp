@@ -37,7 +37,7 @@ SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset) {
 
   // No unwinding if this throws. The reference here is the only one, so letting go of it destroys
   // the pageset on the way out.
-  auto value = PagesetHandle(caller.handles().add(created));
+  auto value = PagesetHandle(caller.handles().add(created, kPagesetDefaultRights));
 
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
@@ -64,7 +64,7 @@ SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size, PagesetHan
   }
 
   auto created = PhysicalPageset::create(address, size);
-  auto value = PagesetHandle(caller.handles().add(created));
+  auto value = PagesetHandle(caller.handles().add(created, kPagesetDefaultRights));
 
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
@@ -84,8 +84,14 @@ SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size) {
     return SystemCallError::kNotFound;
   }
 
+  // Less than a pageset may carry, because every caller gets a handle to the same one. A writable
+  // mapping of it would change what everyone else reads, and there is nothing to allocate into it:
+  // its pages are the bytes the kernel loaded and all of them are already there.
+  constexpr auto kArchiveRights = HandleRights::kDuplicate | HandleRights::kTransfer |
+                                  HandleRights::kRead | HandleRights::kExecute;
+
   auto extent = static_cast<size_t>(BootArchivePageset->getSize());
-  auto value = PagesetHandle(caller.handles().add(BootArchivePageset));
+  auto value = PagesetHandle(caller.handles().add(BootArchivePageset, kArchiveRights));
 
   space.copyIn(pageset, &value, sizeof(value));
   space.copyIn(size, &extent, sizeof(extent));
@@ -102,9 +108,17 @@ SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, size_t size) 
     return SystemCallError::kInvalid;
   }
 
-  auto target = currentPcb()->currentProcess->handles().lookup<Pageset>(slot);
+  HandleRights rights;
+  auto target = currentPcb()->currentProcess->handles().lookup<Pageset>(slot, rights);
   if (!target) {
     return SystemCallError::kBadFile;
+  }
+
+  // Putting pages into a pageset is kAlloc rather than kWrite: what a mapping is allowed to do to
+  // the pages that are there and whether more of them may appear are separate questions, and a
+  // holder meant to fill a pageset in is not always one meant to be able to write through it.
+  if (!hasRights(rights, HandleRights::kAlloc)) {
+    return SystemCallError::kAccess;
   }
 
   // An unaligned offset and a range running past the end of the pageset both throw, and reach user

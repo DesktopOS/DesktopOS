@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <private/kernel.h>
 #include <private/object.h>
+#include <private/process.h>
+#include <utility>
 
 // The kernel side of common-include/base/system/handle.h.
 namespace desktop::kernel::syscall {
@@ -27,6 +29,41 @@ SystemCallError handleClose(Handle value) {
     return SystemCallError::kBadFile;
   }
 
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *duplicate) {
+  auto slot = slotOf(original);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  auto &caller = *currentPcb()->currentProcess;
+  auto &space = caller.addressSpace();
+
+  // Before the handle is installed, for the reason processCreate gives: a handle that could not be
+  // reported is one nothing could ever close.
+  if (!isWritable(space, duplicate)) {
+    return SystemCallError::kAccess;
+  }
+
+  HandleRights held;
+  auto object = caller.handles().lookup(slot, held);
+  if (!object) {
+    return SystemCallError::kBadFile;
+  }
+
+  // Two questions rather than one. The original has to permit being duplicated at all, and what is
+  // asked for has to be rights it has: a handle is never the source of one stronger than itself, so
+  // rights only ever weaken as they are passed along. Asking for what it already carries is the
+  // ordinary case and is not a narrowing.
+  if (!hasRights(held, HandleRights::kDuplicate) || !hasRights(held, rights)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto value = Handle(caller.handles().add(std::move(object), rights));
+
+  space.copyIn(duplicate, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

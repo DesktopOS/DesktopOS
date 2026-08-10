@@ -45,7 +45,7 @@ SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle
   // embedded zero rather than a shorter one.
   auto created = Process::create(std::string(local, nameLength));
 
-  auto processValue = creator.handles().add(created);
+  auto processValue = creator.handles().add(created, kProcessDefaultRights);
 
   // Both handles or neither. A caller left holding one of them and an error would have no way to
   // name the other, and so no way to release it.
@@ -53,7 +53,7 @@ SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle
   try {
     // Taking the address of the reference is what builds the table's reference to it. An address
     // space is refcounted like everything else a handle can name, so a pointer is a whole one.
-    spaceValue = creator.handles().add(&created->addressSpace());
+    spaceValue = creator.handles().add(&created->addressSpace(), kAddressSpaceDefaultRights);
   } catch (...) {
     creator.handles().remove(processValue);
     throw;

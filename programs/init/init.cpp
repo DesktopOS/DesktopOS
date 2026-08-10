@@ -506,6 +506,15 @@ static int readBootArchive() {
     return 1;
   }
 
+  // The handle carries no kWrite, so there is no way to ask for a mapping that could change what
+  // every other reader of the archive sees. This is the rights system doing the thing the archive's
+  // being shared made necessary.
+  desktop::VmarMapRequest writable = request;
+  writable.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  uintptr_t nowhere = 0;
+  printf("Mapping the boot archive writable: %ld.\n",
+         static_cast<long>(desktop::base::vmarMap(&writable, &nowhere)));
+
   auto header = reinterpret_cast<const ArchiveHeader *>(start);
   printf("Mapped it at %p: \"%.8s\" version %llu, %llu files in %llu bytes.\n",
          reinterpret_cast<void *>(start), header->magic,
@@ -597,6 +606,159 @@ static int readBootArchive() {
   return 0;
 }
 
+// Exercises handle rights.
+//
+// A right belongs to the handle rather than to the object, so the same pageset is reachable one way
+// through one handle and another way through another. handleDuplicate is the only way to make the
+// weaker one, and what it will not do is the point: rights only ever travel downwards, so a handle
+// is never the source of one that permits more than it does.
+//
+// The reservations here are what makes the address space case worth running. A VMAR handle takes
+// the rights of the address space handle it was reserved through, so weakening an address space
+// handle weakens everything built underneath it -- which is what makes handing one out a thing a
+// program can afford to do.
+static int useHandleRights() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kExtent = 4 * kPageSize;
+
+  desktop::PagesetHandle pageset;
+  auto error = desktop::base::pagesetCreate(kExtent, &pageset);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // Everything the pageset handle carries except kWrite and kAlloc. Duplicating for exactly what
+  // the original has is allowed and is the ordinary case; this asks for less.
+  desktop::Handle readOnly;
+  constexpr auto kReadOnlyRights = desktop::HandleRights::kDuplicate |
+                                   desktop::HandleRights::kTransfer | desktop::HandleRights::kRead |
+                                   desktop::HandleRights::kExecute;
+
+  error = desktop::base::handleDuplicate(pageset, kReadOnlyRights, &readOnly);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  auto weak = desktop::PagesetHandle(static_cast<uint64_t>(readOnly));
+  printf("Duplicated pageset %llu into %llu, without write or alloc.\n",
+         static_cast<unsigned long long>(static_cast<uint64_t>(pageset)),
+         static_cast<unsigned long long>(static_cast<uint64_t>(weak)));
+
+  // Asking for what the original does not have. The original carries every right a pageset can, so
+  // what makes this refusable is that the weak handle is the one being duplicated.
+  desktop::Handle stronger;
+  printf("Duplicating the weak handle back up to writable: %ld.\n",
+         static_cast<long>(desktop::base::handleDuplicate(
+             weak, kReadOnlyRights | desktop::HandleRights::kWrite, &stronger)));
+
+  // A handle that may not be duplicated at all, made by duplicating one that may.
+  desktop::Handle terminal;
+  error = desktop::base::handleDuplicate(pageset, desktop::HandleRights::kRead, &terminal);
+  if (error == desktop::SystemCallError::kSuccess) {
+    desktop::Handle again;
+    printf("Duplicating a handle that has no duplicate right: %ld.\n",
+           static_cast<long>(
+               desktop::base::handleDuplicate(terminal, desktop::HandleRights::kRead, &again)));
+
+    desktop::base::handleClose(terminal);
+  }
+
+  // Both handles name the one pageset, so this is refused for the rights it lacks rather than for
+  // anything about what it names -- pagesetAlloc through the original works either side of it.
+  printf("Allocating through the weak handle: %ld, and through the original: %ld.\n",
+         static_cast<long>(desktop::base::pagesetAlloc(weak, 0, kExtent)),
+         static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, kExtent)));
+
+  desktop::AddressSpaceHandle space;
+  uintptr_t reserved = 0;
+  desktop::VmarHandle vmar;
+  error = desktop::base::addressSpaceCurrent(&space);
+  if (error == desktop::SystemCallError::kSuccess) {
+    // Room for several mappings of the pageset, so that the one refused below is refused for its
+    // rights and the one allowed has somewhere to go.
+    error = desktop::base::vmarReserve(space, 4 * kExtent, &reserved, &vmar);
+  }
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Reserving somewhere to map it failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  desktop::VmarMapRequest request{};
+  request.vmar = vmar;
+  request.size = kExtent;
+  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
+  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.pageset = weak;
+
+  // Read through the weak handle is allowed, and read and write is not. The VMAR is the same one in
+  // both, so the only thing that differs is what the pageset handle permits.
+  uintptr_t mapped = 0;
+  printf("Mapping the weak handle readable: %ld.\n",
+         static_cast<long>(desktop::base::vmarMap(&request, &mapped)));
+
+  desktop::VmarMapRequest rejected = request;
+  rejected.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  uintptr_t nowhere = 0;
+  auto refused = desktop::base::vmarMap(&rejected, &nowhere);
+
+  rejected.pageset = pageset;
+  auto allowed = desktop::base::vmarMap(&rejected, &nowhere);
+  printf("Mapping it writable: %ld, and the original writable: %ld.\n", static_cast<long>(refused),
+         static_cast<long>(allowed));
+
+  // An address space handle that may not be used for executable memory. What it reserves inherits
+  // that, so the refusal below comes from the VMAR handle rather than from the pageset -- which
+  // carries kExecute throughout.
+  desktop::Handle restricted;
+  error = desktop::base::handleDuplicate(
+      space,
+      desktop::HandleRights::kDuplicate | desktop::HandleRights::kRead |
+          desktop::HandleRights::kWrite | desktop::HandleRights::kAlloc,
+      &restricted);
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Duplicating the address space failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  uintptr_t inheritedStart = 0;
+  desktop::VmarHandle inherited;
+  error = desktop::base::vmarReserve(desktop::AddressSpaceHandle(static_cast<uint64_t>(restricted)),
+                                     2 * kExtent, &inheritedStart, &inherited);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Reserving through the restricted address space failed with %ld.\n",
+           static_cast<long>(error));
+    return 1;
+  }
+
+  desktop::VmarMapRequest executable{};
+  executable.vmar = inherited;
+  executable.size = kExtent;
+  executable.protection = static_cast<long>(desktop::MemoryPermissions::kReadExecute);
+  executable.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  executable.pageset = pageset;
+
+  printf("Mapping executable memory in a reservation that inherited no execute right: %ld.\n",
+         static_cast<long>(desktop::base::vmarMap(&executable, &nowhere)));
+
+  executable.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  printf("And mapping it writable in the same reservation: %ld.\n",
+         static_cast<long>(desktop::base::vmarMap(&executable, &nowhere)));
+
+  printf("Closing them: %ld, %ld, %ld, %ld, %ld, %ld.\n",
+         static_cast<long>(desktop::base::handleClose(weak)),
+         static_cast<long>(desktop::base::handleClose(pageset)),
+         static_cast<long>(desktop::base::handleClose(inherited)),
+         static_cast<long>(desktop::base::handleClose(restricted)),
+         static_cast<long>(desktop::base::handleClose(vmar)),
+         static_cast<long>(desktop::base::handleClose(space)));
+
+  return 0;
+}
+
 // Exercises process and thread creation. There is no way to put a program into the child yet --
 // that needs memory calls that take an address space handle, which is what the address space object
 // exists to make possible -- so what is checked here is the shape of the calls rather than a child
@@ -638,6 +800,32 @@ static int createChildProcess() {
   error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0xffffffff80000000),
                                       reinterpret_cast<void *>(0x20000), nullptr, &rejected);
   printf("Creating a thread outside user space: %ld.\n", static_cast<long>(error));
+
+  // A process handle without kCreateThread names the process and gives no way into it, and a thread
+  // handle without kStart names a thread that whoever holds it cannot run. The second is what lets
+  // one program prepare a thread and hand out a name for it that cannot start it.
+  desktop::Handle inert;
+  if (desktop::base::handleDuplicate(process, desktop::HandleRights::kTransfer, &inert) ==
+      desktop::SystemCallError::kSuccess) {
+    desktop::ThreadHandle refused;
+    printf("Creating a thread through a handle that may not: %ld.\n",
+           static_cast<long>(
+               desktop::base::threadCreate(desktop::ProcessHandle(static_cast<uint64_t>(inert)),
+                                           reinterpret_cast<void *>(0x10000),
+                                           reinterpret_cast<void *>(0x20000), nullptr, &refused)));
+
+    desktop::base::handleClose(inert);
+  }
+
+  desktop::Handle unstartable;
+  if (desktop::base::handleDuplicate(thread, desktop::HandleRights::kTransfer, &unstartable) ==
+      desktop::SystemCallError::kSuccess) {
+    printf("Starting the thread through a handle that may not: %ld.\n",
+           static_cast<long>(desktop::base::threadStart(
+               desktop::ThreadHandle(static_cast<uint64_t>(unstartable)))));
+
+    desktop::base::handleClose(unstartable);
+  }
 
   error = desktop::base::threadStart(thread);
   printf("Starting the thread: %ld.\n", static_cast<long>(error));
@@ -723,6 +911,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = usePagesets()) {
+    return result;
+  }
+
+  if (auto result = useHandleRights()) {
     return result;
   }
 

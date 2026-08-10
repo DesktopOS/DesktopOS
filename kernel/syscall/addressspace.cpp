@@ -25,7 +25,7 @@ SystemCallError addressSpaceCurrent(AddressSpaceHandle *addressSpace) {
 
   // Taking the address of the reference is what builds the table's reference to it. An address
   // space is refcounted like everything else a handle can name, so a pointer is a whole one.
-  auto value = AddressSpaceHandle(caller.handles().add(&space));
+  auto value = AddressSpaceHandle(caller.handles().add(&space, kAddressSpaceDefaultRights));
   space.copyIn(addressSpace, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
