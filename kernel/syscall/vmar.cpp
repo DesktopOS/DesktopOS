@@ -41,7 +41,7 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
     return SystemCallError::kAccess;
   }
 
-  HandleRights spaceRights;
+  AddressSpaceRights spaceRights;
   auto target = caller.handles().lookup<AddressSpace>(slot, spaceRights);
   if (!target) {
     return SystemCallError::kBadFile;
@@ -50,7 +50,7 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
   // Taking addresses out of an address space is putting something into it, which is what kAlloc
   // says: a handle meant only for reaching what is already mapped does not get to add to the
   // layout.
-  if (!hasRights(spaceRights, HandleRights::kAlloc)) {
+  if (!hasRights(spaceRights, AddressSpaceRights::kAlloc)) {
     return SystemCallError::kAccess;
   }
 
@@ -70,7 +70,11 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
   // carries what that handle carried and nothing more. A weakened address space handle therefore
   // weakens everything built under it -- hand out one without kExecute and no VMAR reserved through
   // it, and no mapping placed in one of those, can ever be executable.
-  auto rights = spaceRights & kVmarDefaultRights;
+  //
+  // The one crossing between two kinds of rights in the system, which is why it goes through
+  // sharedRights rather than a cast: the two enumerations agree on what read, write, execute and
+  // alloc mean and on which bit each is, and that agreement is stated in one place.
+  auto rights = sharedRights<VmarRights>(spaceRights);
 
   // No unwinding if this throws. The reference here is the only one, so letting go of it releases
   // the reservation's addresses on the way out.
@@ -101,7 +105,7 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
     return SystemCallError::kAccess;
   }
 
-  HandleRights rights;
+  VmarRights rights;
   auto reservation = caller.handles().lookup<Vmar>(slot, rights);
   if (!reservation) {
     return SystemCallError::kBadFile;
@@ -110,7 +114,7 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
   // kAlloc to put something in the reservation, and read and write because that is what the memory
   // this places is reachable with. There is no argument for asking otherwise: the protection is not
   // the caller's to choose here, so the rights it needs are known rather than derived.
-  if (!hasRights(rights, HandleRights::kAlloc | HandleRights::kRead | HandleRights::kWrite)) {
+  if (!hasRights(rights, VmarRights::kAlloc | VmarRights::kRead | VmarRights::kWrite)) {
     return SystemCallError::kAccess;
   }
 
@@ -147,16 +151,20 @@ static bool isCache(long value) { return value == static_cast<long>(MemoryCache:
 // the combinations that exist rather than one bit each, so the two are related by this rather than
 // by a cast; every value it lists includes read, which is why nothing here produces kNone. Asked
 // only of a value isProtection has already accepted, so kNoAccess never reaches it.
-static HandleRights rightsFor(MemoryPermissions protection) {
+//
+// One function for both kinds rather than two the same shape. A protection is a question about
+// memory, and a VMAR and a pageset each answer it with rights of their own; what differs between
+// them is the enumeration the answer is spelled in.
+template <RightsSet T> static T rightsFor(MemoryPermissions protection) {
   switch (protection) {
   case MemoryPermissions::kReadWrite:
-    return HandleRights::kRead | HandleRights::kWrite;
+    return T::kRead | T::kWrite;
   case MemoryPermissions::kReadExecute:
-    return HandleRights::kRead | HandleRights::kExecute;
+    return T::kRead | T::kExecute;
   case MemoryPermissions::kReadWriteExecute:
-    return HandleRights::kRead | HandleRights::kWrite | HandleRights::kExecute;
+    return T::kRead | T::kWrite | T::kExecute;
   default:
-    return HandleRights::kRead;
+    return T::kRead;
   }
 }
 
@@ -187,8 +195,8 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
     return SystemCallError::kInvalid;
   }
 
-  HandleRights vmarRights;
-  HandleRights pagesetRights;
+  VmarRights vmarRights;
+  PagesetRights pagesetRights;
   auto reservation = caller.handles().lookup<Vmar>(vmarSlot, vmarRights);
   auto pageset = caller.handles().lookup<Pageset>(pagesetSlot, pagesetRights);
   if (!reservation || !pageset) {
@@ -200,9 +208,9 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   // make up for the weaker: a read-only pageset stays read-only wherever it is placed, and a VMAR
   // that may not hold executable memory does not start being able to because the pages offered are
   // allowed to be executed somewhere else.
-  auto required = rightsFor(static_cast<MemoryPermissions>(local.protection));
-  if (!hasRights(vmarRights, required | HandleRights::kAlloc) ||
-      !hasRights(pagesetRights, required)) {
+  auto protection = static_cast<MemoryPermissions>(local.protection);
+  if (!hasRights(vmarRights, rightsFor<VmarRights>(protection) | VmarRights::kAlloc) ||
+      !hasRights(pagesetRights, rightsFor<PagesetRights>(protection))) {
     return SystemCallError::kAccess;
   }
 
@@ -235,7 +243,7 @@ SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t size) {
   // Nothing is asked of the rights. Releasing addresses is the one thing a holder of a VMAR handle
   // may do whatever it carries, so that a caller can always give back what it took; the C library
   // releases memory on paths where it cannot know what it is still allowed to do.
-  HandleRights rights;
+  VmarRights rights;
   auto reservation = currentPcb()->currentProcess->handles().lookup<Vmar>(slot, rights);
   if (!reservation) {
     return SystemCallError::kBadFile;

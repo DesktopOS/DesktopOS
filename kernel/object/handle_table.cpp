@@ -45,7 +45,7 @@ handle HandleTable::add(ObjectRef object, HandleRights rights) {
 
     // push_back gives the strong guarantee, and boost::intrusive_ptr moves rather than copies, so
     // a reallocation that fails leaves the table exactly as it was.
-    entries_.push_back(Entry{nullptr, HandleRights::kNone, kEndOfFreeList, 1});
+    entries_.push_back(Entry{nullptr, HandleRights(), kEndOfFreeList, 1});
     slot = entries_.size() - 1;
   }
 
@@ -84,7 +84,7 @@ ObjectRef HandleTable::lookup(handle value, HandleRights &rights) {
   Lock::Region lock(lock_);
   auto entry = find(value);
   if (!entry) {
-    rights = HandleRights::kNone;
+    rights = HandleRights();
     return ObjectRef();
   }
 

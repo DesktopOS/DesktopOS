@@ -56,7 +56,7 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
     return SystemCallError::kAccess;
   }
 
-  HandleRights rights;
+  ProcessRights rights;
   auto target = creator.handles().lookup<Process>(slot, rights);
   if (!target) {
     return SystemCallError::kBadFile;
@@ -65,14 +65,14 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
   // A process handle without this is a name for a process rather than a way into it. It is the
   // strongest thing this handle permits: a thread of a process reaches everything that process has,
   // so whoever may put one there may do whatever the process may do.
-  if (!hasRights(rights, HandleRights::kCreateThread)) {
+  if (!hasRights(rights, ProcessRights::kCreateThread)) {
     return SystemCallError::kAccess;
   }
 
   // Thread::create refuses an entry point or stack outside user space, along with the system
   // process, and throws InvalidParameterException -- which the dispatcher reports as kInvalid.
   auto thread = Thread::create(target, entryPoint, stackTop, argument);
-  auto value = ThreadHandle(creator.handles().add(thread, kThreadDefaultRights));
+  auto value = ThreadHandle(creator.handles().add(thread, ThreadRights::kAll));
   copyToUserAddressSpace(root, handle, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
@@ -83,7 +83,7 @@ SystemCallError threadStart(ThreadHandle value) {
     return SystemCallError::kBadFile;
   }
 
-  HandleRights rights;
+  ThreadRights rights;
   auto thread = currentPcb()->currentProcess->handles().lookup<Thread>(slot, rights);
   if (!thread) {
     return SystemCallError::kBadFile;
@@ -91,7 +91,7 @@ SystemCallError threadStart(ThreadHandle value) {
 
   // Separating the handle that names a thread from the one that may run it is what lets a caller
   // prepare a thread and hand out a name for it that cannot start it.
-  if (!hasRights(rights, HandleRights::kStart)) {
+  if (!hasRights(rights, ThreadRights::kStart)) {
     return SystemCallError::kAccess;
   }
 

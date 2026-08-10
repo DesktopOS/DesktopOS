@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <base/system/handle.h>
 #include <desktop/kernel.h>
 #include <desktop/memory.h>
 #include <desktop/object.h>
@@ -24,6 +25,10 @@ typedef boost::intrusive_ptr<Thread> ThreadRef;
 
 class Process : public Object {
 public:
+  // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
+  // resolved a process can only check a process's rights.
+  using Rights = ProcessRights;
+
   enum class Priority : int_fast8_t { kIdle = 0, kLow = 2, kNormal = 4, kHigh = 6, kCritical = 8 };
 
   ~Process();
@@ -78,6 +83,10 @@ private:
 
 class ExportType Thread : public Object {
 public:
+  // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
+  // resolved a thread can only check a thread's rights.
+  using Rights = ThreadRights;
+
   enum class Priority { kIdle = -8, kLow = -3, kNormal = 0, kHigh = 3, kCritical = 8 };
 
   enum State {

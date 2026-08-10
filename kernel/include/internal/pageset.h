@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <base/system/handle.h>
 #include <boost/intrusive_ptr.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +38,11 @@ typedef boost::intrusive_ptr<Pageset> PagesetRef;
 // there.
 class Pageset : public Object {
 public:
+  // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
+  // resolved a pageset can only check a pageset's rights. The subclasses inherit it: what a handle
+  // permits is a property of the kind of thing it names rather than of how the pages are found.
+  using Rights = PagesetRights;
+
   // Claims a range of pages, which is what makes them part of the pageset. It does not produce
   // them: a page arrives when a mapping is touched, and until then an allocated page and one that
   // has been touched are the same page of zeroes.

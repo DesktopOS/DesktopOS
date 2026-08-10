@@ -57,7 +57,12 @@ SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *du
   // asked for has to be rights it has: a handle is never the source of one stronger than itself, so
   // rights only ever weaken as they are passed along. Asking for what it already carries is the
   // ordinary case and is not a narrowing.
-  if (!hasRights(held, HandleRights::kDuplicate) || !hasRights(held, rights)) {
+  //
+  // Both are asked of rights whose kind is erased, and neither needs it. kDuplicate is one of the
+  // two rights every kind has, at a position they all agree on, and the subset test is the same
+  // question whatever the bits mean -- which is why this is the one call that does not have to know
+  // what it is looking at.
+  if (!hasRights(held, CommonRights::kDuplicate) || !hasRights(held, rights)) {
     return SystemCallError::kAccess;
   }
 

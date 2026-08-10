@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <base/system/handle.h>
 #include <cstdint>
 #include <desktop/object.h>
 #include <internal/address_space.h>
@@ -27,6 +28,10 @@ namespace desktop::kernel {
 // two for no reason.
 class Vmar : public Object {
 public:
+  // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
+  // resolved a reservation can only check a reservation's rights.
+  using Rights = VmarRights;
+
   // What backs a span of the reservation.
   //
   // A record rather than a page table entry says what an address is, because an entry has nowhere

@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <base/system/handle.h>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
 #include <desktop/memory.h>
@@ -32,6 +33,10 @@ typedef boost::intrusive_ptr<Vmar> VmarRef;
 // collects a cycle.
 class AddressSpace : public Object {
 public:
+  // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
+  // resolved an address space can only check an address space's rights.
+  using Rights = AddressSpaceRights;
+
   ~AddressSpace();
 
   // A fresh address space: the kernel half shared, the user half empty. The arena is empty until a

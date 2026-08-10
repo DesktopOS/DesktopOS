@@ -42,7 +42,21 @@ public:
   // a reference to the process -- is a cycle nothing collects. The answer when something can
   // create one is an explicit process teardown that clears the table, not a check here: a cycle is
   // two hops long and this sees one end of it.
+  //
+  // The kind-erased form, which handleDuplicate needs: it is given a handle and told nothing about
+  // what it names. Everything else goes through one of the two below, which take the rights
+  // enumeration belonging to what is being installed and so cannot be handed another kind's.
   handle add(ObjectRef object, HandleRights rights);
+
+  template <typename T> handle add(boost::intrusive_ptr<T> object, typename T::Rights rights) {
+    return add(ObjectRef(object), HandleRights(rights));
+  }
+
+  // For an object reached by pointer rather than by reference count, which is how an address space
+  // is added: taking the address of the reference is what builds the table's reference to it.
+  template <typename T> handle add(T *object, typename T::Rights rights) {
+    return add(ObjectRef(object), HandleRights(rights));
+  }
 
   // The object the handle names, or null if it names nothing, with `rights` receiving what the
   // handle carries. Null rather than an exception because every caller is a system call handler
@@ -54,14 +68,18 @@ public:
   // time it asks. `rights` is left as kNone when nothing was found.
   ObjectRef lookup(handle value, HandleRights &rights);
 
-  // The same, refusing a handle whose object is not a T. Mirrors Object::open<T> except in
-  // returning null where that throws, for the reason above.
+  // The same, refusing a handle whose object is not a T, and reporting its rights as the
+  // enumeration T defines. Mirrors Object::open<T> except in returning null where that throws, for
+  // the reason above.
   //
-  // A handle of the wrong kind comes back null with its rights still reported, and a caller that
-  // refuses it on the type says kBadFile before it reads them -- which is what keeps a bit from
-  // ever being read against a kind it was not defined for.
-  template <typename T> boost::intrusive_ptr<T> lookup(handle value, HandleRights &rights) {
-    return boost::dynamic_pointer_cast<T>(lookup(value, rights));
+  // Putting the kind back on the rights here is what makes them safe to read. The type is settled
+  // by the same cast that settles the object, so a handler that resolved a Pageset can only compare
+  // against PagesetRights, and a bit is never interpreted against a kind it was not defined for.
+  template <typename T> boost::intrusive_ptr<T> lookup(handle value, typename T::Rights &rights) {
+    HandleRights held;
+    auto object = boost::dynamic_pointer_cast<T>(lookup(value, held));
+    rights = held.as<typename T::Rights>();
+    return object;
   }
 
   // Releases the handle, dropping the reference it holds. Returns false if it named nothing.

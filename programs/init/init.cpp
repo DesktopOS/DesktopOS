@@ -630,37 +630,40 @@ static int useHandleRights() {
 
   // Everything the pageset handle carries except kWrite and kAlloc. Duplicating for exactly what
   // the original has is allowed and is the ordinary case; this asks for less.
-  desktop::Handle readOnly;
-  constexpr auto kReadOnlyRights = desktop::HandleRights::kDuplicate |
-                                   desktop::HandleRights::kTransfer | desktop::HandleRights::kRead |
-                                   desktop::HandleRights::kExecute;
+  //
+  // The rights are PagesetRights because the handle is a PagesetHandle, and the typed
+  // handleDuplicate will not take any other kind's: desktop::ProcessRights::kCreateThread here does
+  // not compile, which is the whole reason each kind has an enumeration of its own.
+  desktop::PagesetHandle weak;
+  constexpr auto kReadOnlyRights = desktop::PagesetRights::kDuplicate |
+                                   desktop::PagesetRights::kTransfer |
+                                   desktop::PagesetRights::kRead | desktop::PagesetRights::kExecute;
 
-  error = desktop::base::handleDuplicate(pageset, kReadOnlyRights, &readOnly);
+  error = desktop::base::handleDuplicate(pageset, kReadOnlyRights, &weak);
   if (error != desktop::SystemCallError::kSuccess) {
     printf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  auto weak = desktop::PagesetHandle(static_cast<uint64_t>(readOnly));
   printf("Duplicated pageset %llu into %llu, without write or alloc.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(pageset)),
          static_cast<unsigned long long>(static_cast<uint64_t>(weak)));
 
   // Asking for what the original does not have. The original carries every right a pageset can, so
   // what makes this refusable is that the weak handle is the one being duplicated.
-  desktop::Handle stronger;
+  desktop::PagesetHandle stronger;
   printf("Duplicating the weak handle back up to writable: %ld.\n",
          static_cast<long>(desktop::base::handleDuplicate(
-             weak, kReadOnlyRights | desktop::HandleRights::kWrite, &stronger)));
+             weak, kReadOnlyRights | desktop::PagesetRights::kWrite, &stronger)));
 
   // A handle that may not be duplicated at all, made by duplicating one that may.
-  desktop::Handle terminal;
-  error = desktop::base::handleDuplicate(pageset, desktop::HandleRights::kRead, &terminal);
+  desktop::PagesetHandle terminal;
+  error = desktop::base::handleDuplicate(pageset, desktop::PagesetRights::kRead, &terminal);
   if (error == desktop::SystemCallError::kSuccess) {
-    desktop::Handle again;
+    desktop::PagesetHandle again;
     printf("Duplicating a handle that has no duplicate right: %ld.\n",
            static_cast<long>(
-               desktop::base::handleDuplicate(terminal, desktop::HandleRights::kRead, &again)));
+               desktop::base::handleDuplicate(terminal, desktop::PagesetRights::kRead, &again)));
 
     desktop::base::handleClose(terminal);
   }
@@ -712,11 +715,11 @@ static int useHandleRights() {
   // An address space handle that may not be used for executable memory. What it reserves inherits
   // that, so the refusal below comes from the VMAR handle rather than from the pageset -- which
   // carries kExecute throughout.
-  desktop::Handle restricted;
+  desktop::AddressSpaceHandle restricted;
   error = desktop::base::handleDuplicate(
       space,
-      desktop::HandleRights::kDuplicate | desktop::HandleRights::kRead |
-          desktop::HandleRights::kWrite | desktop::HandleRights::kAlloc,
+      desktop::AddressSpaceRights::kDuplicate | desktop::AddressSpaceRights::kRead |
+          desktop::AddressSpaceRights::kWrite | desktop::AddressSpaceRights::kAlloc,
       &restricted);
 
   if (error != desktop::SystemCallError::kSuccess) {
@@ -726,8 +729,7 @@ static int useHandleRights() {
 
   uintptr_t inheritedStart = 0;
   desktop::VmarHandle inherited;
-  error = desktop::base::vmarReserve(desktop::AddressSpaceHandle(static_cast<uint64_t>(restricted)),
-                                     2 * kExtent, &inheritedStart, &inherited);
+  error = desktop::base::vmarReserve(restricted, 2 * kExtent, &inheritedStart, &inherited);
   if (error != desktop::SystemCallError::kSuccess) {
     printf("Reserving through the restricted address space failed with %ld.\n",
            static_cast<long>(error));
@@ -804,25 +806,26 @@ static int createChildProcess() {
   // A process handle without kCreateThread names the process and gives no way into it, and a thread
   // handle without kStart names a thread that whoever holds it cannot run. The second is what lets
   // one program prepare a thread and hand out a name for it that cannot start it.
-  desktop::Handle inert;
-  if (desktop::base::handleDuplicate(process, desktop::HandleRights::kTransfer, &inert) ==
+  // The two kTransfer constants below are the same bit and are deliberately spelled with different
+  // enumerations, because the handles are of different kinds. That is the shape of every check the
+  // kernel makes: the bit is read against what the handle names.
+  desktop::ProcessHandle inert;
+  if (desktop::base::handleDuplicate(process, desktop::ProcessRights::kTransfer, &inert) ==
       desktop::SystemCallError::kSuccess) {
     desktop::ThreadHandle refused;
     printf("Creating a thread through a handle that may not: %ld.\n",
-           static_cast<long>(
-               desktop::base::threadCreate(desktop::ProcessHandle(static_cast<uint64_t>(inert)),
-                                           reinterpret_cast<void *>(0x10000),
-                                           reinterpret_cast<void *>(0x20000), nullptr, &refused)));
+           static_cast<long>(desktop::base::threadCreate(inert, reinterpret_cast<void *>(0x10000),
+                                                         reinterpret_cast<void *>(0x20000), nullptr,
+                                                         &refused)));
 
     desktop::base::handleClose(inert);
   }
 
-  desktop::Handle unstartable;
-  if (desktop::base::handleDuplicate(thread, desktop::HandleRights::kTransfer, &unstartable) ==
+  desktop::ThreadHandle unstartable;
+  if (desktop::base::handleDuplicate(thread, desktop::ThreadRights::kTransfer, &unstartable) ==
       desktop::SystemCallError::kSuccess) {
     printf("Starting the thread through a handle that may not: %ld.\n",
-           static_cast<long>(desktop::base::threadStart(
-               desktop::ThreadHandle(static_cast<uint64_t>(unstartable)))));
+           static_cast<long>(desktop::base::threadStart(unstartable)));
 
     desktop::base::handleClose(unstartable);
   }
