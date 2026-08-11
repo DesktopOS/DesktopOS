@@ -16,6 +16,28 @@ constexpr uint_fast64_t kMaxQuantum = 50000;
 std::deque<Thread *> *RunQueue[kMaxPriority + 1];
 static Spinlock SchedulerLock;
 
+// How long the thread running on a processor has had it.
+static uint_fast64_t quantumOf(ProcessorControlBlock *pcb) {
+  auto start = pcb->quantumStart.load();
+  auto now = getMonotonicTicks();
+  return (now > start) ? (now - start) : 0;
+}
+
+// Whether anything is queued that could take a processor away from a thread of this priority.
+// Anything at or above it can: schedule() preempts the lowest priority thread running anywhere once
+// its quantum is up, and a queue below it is never a reason to interrupt it.
+//
+// The scheduler lock must be held.
+static bool preemptionPending(int priority) {
+  for (auto i = kMaxPriority; i >= priority; --i) {
+    if (!RunQueue[i]->empty()) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 static void schedule() {
   uint_fast8_t lowestPriority = UINT_FAST8_MAX;
   uint_fast64_t highestQuantum = 0;
@@ -36,16 +58,15 @@ static void schedule() {
       continue;
     }
 
-    // Find the lowest priority thread currently running on any processor and update all quanta. A
-    // processor is counted from the moment it is allocated, which is before it is started, so one
-    // that has not yet reached its first switch has nothing running on it and nothing to preempt.
+    // Find the lowest priority thread currently running on any processor. A processor is counted
+    // from the moment it is allocated, which is before it is started, so one that has not yet
+    // reached its first switch has nothing running on it and nothing to preempt.
     for (uint_fast32_t i = 0; i < processorCount(); ++i) {
       if (!pcb(i)->currentThread) {
         continue;
       }
 
       lowestPriority = std::min(pcb(i)->currentThread->getAbsolutePriority(), lowestPriority);
-      updateQuantum(pcb(i));
     }
 
     // If all processors are running higher priority threads, there is nothing left to do.
@@ -57,8 +78,8 @@ static void schedule() {
     for (uint_fast32_t i = 0; i < processorCount(); ++i) {
       if (pcb(i)->currentThread &&
           (pcb(i)->currentThread->getAbsolutePriority() == lowestPriority) &&
-          (pcb(i)->quantum >= highestQuantum)) {
-        highestQuantum = pcb(i)->quantum;
+          (quantumOf(pcb(i)) >= highestQuantum)) {
+        highestQuantum = quantumOf(pcb(i));
         selected = i;
       }
     }
@@ -70,13 +91,28 @@ static void schedule() {
 
   lock.release();
 
-  // No thread has run long enough to be preempted.
-  if ((selected == -1) || (highestQuantum < kMinQuantum)) {
+  // Nothing is waiting for a processor, so there is nothing to take one away from.
+  if (selected == -1) {
+    return;
+  }
+
+  // Something is waiting, but no thread has held its processor long enough to be the one to give it
+  // up. Ask to be brought back when the longest running of them has, rather than dropping the
+  // request: the only other thing that would look again is another thread becoming ready, and the
+  // threads already queued here are waiting on exactly this decision.
+  if (highestQuantum < kMinQuantum) {
+    requestTimer(getMonotonicTicks() + (kMinQuantum - highestQuantum));
     return;
   }
 
   invokeScheduler(selected);
 }
+
+// Quantum expiry, deferred out of the timer interrupt as internal/kernel.h describes.
+static void quantumExpired(void *context) { schedule(); }
+static Dpc QuantumExpiredDpc(quantumExpired);
+
+void reschedule() { QuantumExpiredDpc.queue(); }
 
 Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *context,
                void *entryPoint, void *stackTop)
@@ -320,11 +356,8 @@ void Thread::selectThread() {
     selected = currentPcb()->idleThread.get();
   }
 
-  // Reset quantum information since a new thread has been selected. The order is very important
-  // since this information can be updated externally (e.g. by the timer handler).
-  auto now = getMonotonicTicks();
-  currentPcb()->lastQuantumTick = now;
-  currentPcb()->quantum = 0;
+  // The incoming thread's quantum starts now.
+  currentPcb()->quantumStart = getMonotonicTicks();
 
   // Do not transition special states (such as wait) to running.
   if (selected->state_ == State::kReady) {
@@ -413,10 +446,11 @@ void Thread::completeSwitch() {
       assert(false);
     }
 
-    // If anything else is waiting to run at the incoming thread's priority, ask for a timer so that
-    // it is preempted rather than holding the processor. Asked after the outgoing thread is back on
-    // its queue, which is what makes a switch between two threads of the same priority count.
-    timerNeeded = !RunQueue[currentPcb()->currentThread->getAbsolutePriority()]->empty();
+    // If anything is waiting that could take this processor back, ask for a timer so that the
+    // incoming thread is preempted when its quantum is up rather than holding on until something
+    // else happens to become ready. Asked after the outgoing thread is back on its queue, which is
+    // what makes a switch between two threads of the same priority count.
+    timerNeeded = preemptionPending(currentPcb()->currentThread->getAbsolutePriority());
   }
 
   if (timerNeeded) {

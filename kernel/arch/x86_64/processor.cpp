@@ -151,6 +151,6 @@ void writeMsr(uint32_t reg, uint64_t value) {
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : self(this), currentProcess(nullptr), currentThread(nullptr), dpcLock(Irql::kHigh),
       ipiContext(nullptr), ipiFunction(nullptr), ipiOutstandingProcessors(0), ipiRequesters(0),
-      lastQuantumTick(0), pageDirectory(0), previousThread(nullptr), quantum(0), tss(nullptr),
-      number(number), apicId(0) {}
+      pageDirectory(0), previousThread(nullptr), quantumStart(0), tss(nullptr), number(number),
+      apicId(0) {}
 } // namespace desktop::kernel

@@ -134,30 +134,11 @@ void timerHandler(TrapFrame *frame) {
     setTimer(nullptr);
   }
 
-  // Update the quantum counters for each processor. The quantum may be updated while this handler
-  // is in progress.
-  for (auto pcb = Processors->begin(); pcb != Processors->end(); ++pcb) {
-    updateQuantum(*pcb);
-  }
-
   // Process expired timers.
   ProcessTimersDpc.queue();
-}
 
-void updateQuantum(ProcessorControlBlock *pcb) {
-  // The quantum may be updated while this handler is in progress.
-  auto lastTick = pcb->lastQuantumTick.load();
-  auto now = getMonotonicTicks();
-  auto quantum = pcb->quantum.load();
-
-  if (now < lastTick) {
-    return;
-  }
-
-  if (!pcb->quantum.compare_exchange_strong(quantum, quantum + now - lastTick)) {
-    return;
-  }
-
-  pcb->lastQuantumTick.compare_exchange_strong(lastTick, now);
+  // The other reason a timer is ever set. A thread whose quantum is up is preempted from here, and
+  // nowhere else: every other path into the scheduler runs because a thread became ready.
+  reschedule();
 }
 } // namespace desktop::kernel

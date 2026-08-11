@@ -57,7 +57,6 @@ struct ProcessorControlBlock {
   IpiFunction ipiFunction;
   std::atomic_int ipiOutstandingProcessors;
   std::atomic_uint_fast64_t ipiRequesters;
-  std::atomic_uint_fast64_t lastQuantumTick;
   physaddr_t pageDirectory;
 
   // The thread this processor has just switched off, which Thread::completeSwitch publishes once
@@ -65,13 +64,30 @@ struct ProcessorControlBlock {
   // between those two points.
   Thread *previousThread;
 
-  std::atomic_uint_fast64_t quantum;
+  // When the thread this processor is running was switched in. How long it has had the processor is
+  // the difference from now, which is one atomic store per switch and one read per question.
+  //
+  // A running total updated from outside cannot be kept straight against the reset a switch has to
+  // do: the reset is two writes, and a total accumulated between them is charged to the incoming
+  // thread rather than the outgoing one.
+  std::atomic_uint_fast64_t quantumStart;
+
   void *tss;
   unsigned number;
   uint8_t apicId;
 };
 
 ProcessorControlBlock *currentPcb();
+
+// Asks the scheduler to look again at what every processor is running. Called from the timer
+// interrupt, which is what makes a quantum expiring mean something: without it a thread is only
+// ever preempted at the moment another one becomes ready, so two threads of the same priority never
+// take turns.
+//
+// It defers to a deferred procedure call rather than deciding on the spot. The timer interrupt runs
+// at timer level and the scheduler's lock is a dispatch level lock, and raising from the one to the
+// other is a panic rather than a wait.
+void reschedule();
 
 // The thread the caller is, and the process it belongs to. Both are read from the control block in
 // a single instruction, which is what makes them the caller's own rather than some processor's.
@@ -103,5 +119,4 @@ void setKernelStack(void *top);
 // It does not return. The thread is handed to the reaper and asks to be descheduled, and halts
 // until the scheduler takes it: what is left of it is freed from a stack that is not this one.
 [[noreturn]] void terminateCurrentThread();
-void updateQuantum(ProcessorControlBlock *pcb);
 } // namespace desktop::kernel
