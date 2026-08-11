@@ -52,6 +52,16 @@ int reaperThread(void *context) {
 
     auto process = thread->getProcess();
 
+    // Out of the process's list here rather than where the thread asked to die, because a thread
+    // still has work to do between the two: it runs to the end of terminateSelf and is descheduled,
+    // and the scheduler loads its process's page directory to get it there. Removing it earlier
+    // would let the last thread to reach this point tear the process down while another one was
+    // still on a run queue, waiting to be resumed in the address space being released.
+    //
+    // The reference this holds is what makes it safe: a thread found in the list always names a
+    // live object, and this one is not given up until it has been taken out.
+    process->removeThread(thread.get());
+
     // The last reference, ordinarily. ~Thread gives back the kernel stack, which is an unmap like
     // any other now that it is not the one under this stack pointer.
     thread = nullptr;

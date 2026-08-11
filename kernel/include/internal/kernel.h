@@ -59,6 +59,12 @@ struct ProcessorControlBlock {
   std::atomic_uint_fast64_t ipiRequesters;
   std::atomic_uint_fast64_t lastQuantumTick;
   physaddr_t pageDirectory;
+
+  // The thread this processor has just switched off, which Thread::completeSwitch publishes once
+  // the incoming stack pointer is loaded. Only this processor touches it, and it is null except
+  // between those two points.
+  Thread *previousThread;
+
   std::atomic_uint_fast64_t quantum;
   void *tss;
   unsigned number;
@@ -66,6 +72,18 @@ struct ProcessorControlBlock {
 };
 
 ProcessorControlBlock *currentPcb();
+
+// The thread the caller is, and the process it belongs to. Both are read from the control block in
+// a single instruction, which is what makes them the caller's own rather than some processor's.
+//
+// Spelling either as currentPcb()->currentThread is two steps -- fetch this processor's block, then
+// read the field -- and a thread preempted between them resumes on another processor and finishes
+// the read against the block it started on, which by then names whatever is running there. That is
+// a wrong answer rather than a stale one, and every system call handler asks this question at
+// passive level, where it can be preempted.
+Process *currentProcess();
+Thread *currentThread();
+
 int idleThread(void *context);
 void ipiCall(IpiFunction function, void *context = nullptr);
 void invokeScheduler(int number);

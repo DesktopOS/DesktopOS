@@ -27,11 +27,10 @@ static void terminateOrPanic(const char *what, TrapFrame *frame) {
     // closed interrupt flag; the fault has been recorded by now, and nothing below reads cr2.
     asm volatile("sti");
 
-    DbgPrintf("%s in process %u (%s) at rip %p (error %lx)", what,
-              currentPcb()->currentProcess->getId(),
-              currentPcb()->currentProcess->getImageName().c_str(), frame->rip, frame->errorCode);
+    DbgPrintf("%s in process %u (%s) at rip %p (error %lx)", what, currentProcess()->getId(),
+              currentProcess()->getImageName().c_str(), frame->rip, frame->errorCode);
 
-    currentPcb()->currentProcess->exit(-1);
+    currentProcess()->exit(-1);
     terminateCurrentThread();
   }
 

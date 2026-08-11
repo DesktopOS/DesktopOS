@@ -310,7 +310,7 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     }
   }
 
-  auto thread = currentPcb()->currentThread;
+  auto thread = currentThread();
   assert(thread->state_ == Thread::State::kRunning);
 
   // Place the thread into the first wait state: WaitProcessing. In this state, the wait can be

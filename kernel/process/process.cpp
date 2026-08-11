@@ -93,10 +93,9 @@ void Process::addThread(Thread *thread) {
   threads_.push_back(thread);
 }
 
-bool Process::removeThread(Thread *thread) {
+void Process::removeThread(Thread *thread) {
   Lock::Region lock(lock_);
   threads_.remove(thread);
-  return threads_.empty();
 }
 
 std::vector<ThreadRef> Process::threads() {

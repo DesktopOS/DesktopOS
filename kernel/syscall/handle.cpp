@@ -25,7 +25,7 @@ SystemCallError handleClose(Handle value) {
   // Releasing the last reference to an object destroys it, so this is the first call that runs code
   // it does not control and the first that can be handed an exception from arbitrary depth. It is
   // written as though it cannot be: the dispatcher's barrier catches whatever a destructor raises.
-  if (!currentPcb()->currentProcess->handles().remove(slot)) {
+  if (!currentProcess()->handles().remove(slot)) {
     return SystemCallError::kBadFile;
   }
 
@@ -38,7 +38,7 @@ SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *du
     return SystemCallError::kBadFile;
   }
 
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
   // Before the handle is installed, for the reason processCreate gives: a handle that could not be

@@ -21,7 +21,7 @@ SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset) {
     return SystemCallError::kInvalid;
   }
 
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
   // The out parameter before anything is created, for the reason vmarReserve gives: the handle is
@@ -44,7 +44,7 @@ SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset) {
 }
 
 SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size, PagesetHandle *pageset) {
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
 
   // The whole of what stands between a program and every byte of physical memory, which is why it
   // is asked before anything else: naming an address the kernel is using would hand out the
@@ -71,7 +71,7 @@ SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size, PagesetHan
 }
 
 SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size) {
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
   if (!isWritable(space, pageset) || !isWritable(space, size)) {
@@ -109,7 +109,7 @@ SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, size_t size) 
   }
 
   PagesetRights rights;
-  auto target = currentPcb()->currentProcess->handles().lookup<Pageset>(slot, rights);
+  auto target = currentProcess()->handles().lookup<Pageset>(slot, rights);
   if (!target) {
     return SystemCallError::kBadFile;
   }

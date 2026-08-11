@@ -34,7 +34,7 @@ SystemCallError write(long descriptor, const void *buffer, size_t length, size_t
     return SystemCallError::kAccess;
   }
 
-  auto &space = currentPcb()->currentProcess->addressSpace();
+  auto &space = currentProcess()->addressSpace();
   auto root = space.root();
 
   if (!isWritable(space, written)) {

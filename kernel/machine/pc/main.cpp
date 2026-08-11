@@ -247,30 +247,7 @@ int initializationThread(void *context) {
     InitThread = nullptr;
   }
 
-  for (int i = 0; i < 6; ++i) {
-    switch (i % 3) {
-    case 0:
-      color = Color::kGreen;
-      break;
-
-    case 1:
-      color = Color::kRed;
-      break;
-
-    case 2:
-      color = Color::kBlue;
-      break;
-    }
-
-    Console->setAttribute("Device.BackgroundColor", &color, sizeof(color));
-    CursorPosition position = {20, 10};
-    Console->setAttribute("Device.CursorPosition", &position, sizeof(position));
-    printf(" System boot complete \n");
-    sleep(500000);
-  }
-
-  auto Power = Object::open("/System/Devices/Acpi/Power");
-  Power->setAttribute("Device.Shutdown");
+  return 0;
 }
 
 void startup(multiboot_uint32_t magic, const multiboot_tag *multiboot) {

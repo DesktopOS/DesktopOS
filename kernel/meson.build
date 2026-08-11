@@ -154,7 +154,6 @@ kernel_cpp_sources = files(
 
 kernel_c_sources = files(
   'runtime/aligned_alloc.c',
-  'runtime/malloc.c',
 ) + libunwind_c_sources
 
 kernel_asm_sources = []
@@ -232,6 +231,33 @@ kernel_main = static_library(
   sources: [libc_generated_headers, acpica_acenv, system_call_generated_headers],
   c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + malloc_export,
   cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include,
+)
+
+#############################################################
+# dlmalloc
+#
+# Its own archive so that the two flags below reach runtime/malloc.c and
+# nothing else.
+#
+# USE_LOCKS=2 selects dlmalloc's user-defined lock, and the -include is what
+# supplies it. The kernel runs allocations from several processors at once and
+# preempts them, and dlmalloc with its default USE_LOCKS=0 is documented as not
+# thread safe -- which showed up as the free lists being corrupted under load
+# rather than as anything pointing at the heap.
+#
+# The header rather than a block of -D flags because a lock needs a type and a
+# global as well as macros, and because runtime/malloc.c stays a verbatim copy
+# of dlmalloc -- the same reason runtime/aligned_alloc.c is a separate file.
+#############################################################
+kernel_malloc = static_library(
+  'kernel_malloc',
+  files('runtime/malloc.c'),
+  sources: libc_generated_headers,
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + malloc_export + [
+    '-DUSE_LOCKS=2',
+    '-include',
+    kernel_src / 'include' / 'internal' / 'heap_lock.h',
+  ],
 )
 
 #############################################################
@@ -401,7 +427,7 @@ link_script = kernel_src / 'link.ld'
 kernel_bin = custom_target(
   'Kernel',
   output: ['Kernel', 'Kernel.dbg'],
-  input: [kernel_main, kernel_runtime, kernel_libc, kernel_asm],
+  input: [kernel_main, kernel_malloc, kernel_runtime, kernel_libc, kernel_asm],
   depends: [libkernel_stub] + crt_objects,
   depend_files: [link_script],
   build_by_default: true,

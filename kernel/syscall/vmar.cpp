@@ -30,7 +30,7 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
     return SystemCallError::kInvalid;
   }
 
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
   auto &callerSpace = caller.addressSpace();
 
   // Both out parameters before anything is reserved, and before any lock is taken. The handle is
@@ -96,7 +96,7 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
     return SystemCallError::kInvalid;
   }
 
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
   auto &callerSpace = caller.addressSpace();
 
   // Checked against the caller's address space, while the allocation happens in the one the
@@ -170,7 +170,7 @@ template <RightsSet T> static T rightsFor(MemoryPermissions protection) {
 }
 
 SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
   auto &callerSpace = caller.addressSpace();
 
   // The out parameter first, and the request into the kernel's own memory before anything reads
@@ -245,7 +245,7 @@ SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t size) {
   // may do whatever it carries, so that a caller can always give back what it took; the C library
   // releases memory on paths where it cannot know what it is still allowed to do.
   VmarRights rights;
-  auto reservation = currentPcb()->currentProcess->handles().lookup<Vmar>(slot, rights);
+  auto reservation = currentProcess()->handles().lookup<Vmar>(slot, rights);
   if (!reservation) {
     return SystemCallError::kBadFile;
   }

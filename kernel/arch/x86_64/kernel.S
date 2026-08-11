@@ -240,11 +240,13 @@ start_function _ZN7desktop6kernel18schedulerInterruptEv
 
     # Get current thread, which is null early in boot
     mov rax, qword ptr gs:PcbCurrentThread
-    mov r12, rax
     test rax, rax
     jz select_thread
 
-    # Store non-volatile registers
+    # Store non-volatile registers. These are the outgoing thread's own values -- nothing may be
+    # loaded into one of them before this, or the thread is resumed with whatever was written over
+    # it. They are not in the trap frame: every other handler is a C++ call that preserves them, and
+    # this is the one path where the registers and the stack under them belong to different threads.
     mov rcx, qword ptr [rax+ThNvContext]
     mov qword ptr [rcx+NvRbx], rbx
     mov qword ptr [rcx+NvRbp], rbp
@@ -265,27 +267,13 @@ select_thread:
     # Restore rsp from new thread
     mov rsp, qword ptr [rax+ThKernelStackPointer]
 
-    # The stack has been switched, so the outgoing thread is no longer standing on its own. Both
-    # transitions below are that fact being published, and neither can be made anywhere else.
-    #
-    # A WaitCommitted thread becomes Waiting, which is what lets a signaller wake it. A Terminating
-    # thread becomes Terminated, which is what lets the reaper free the kernel stack the processor
-    # was using up to the instruction above.
-    test r12, r12
-    jz restore_thread
-    cmp dword ptr [r12+ThState], ThStateWaitCommitted
-    jne 3f
-    sfence
-    mov dword ptr [r12+ThState], ThStateWaiting
-    jmp restore_thread
-3:
-    cmp dword ptr [r12+ThState], ThStateTerminating
-    jne restore_thread
-    sfence
-    mov dword ptr [r12+ThState], ThStateTerminated
+    # The stack has been switched, so the outgoing thread is no longer standing on its own. Only now
+    # may it be given to anyone who will act on its kernel stack -- a run queue another processor
+    # takes it off and resumes it from, or the reaper that frees it.
+    call _ZN7desktop6kernel6Thread14completeSwitchEv
 
     # Restore non-volatile registers from new thread
-restore_thread:
+    mov rax, qword ptr gs:PcbCurrentThread
     mov rcx, qword ptr [rax+ThNvContext]
     mov rbx, qword ptr [rcx+NvRbx]
     mov rbp, qword ptr [rcx+NvRbp]

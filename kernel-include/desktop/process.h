@@ -118,9 +118,9 @@ private:
   // reference to its process, and holding one back would be a cycle nothing collects.
   void addThread(Thread *thread);
 
-  // Removes the thread and reports whether it was the last one, which is what tells the reaper to
-  // run teardown.
-  bool removeThread(Thread *thread);
+  // Takes the thread out of the list. Called by the reaper once the thread is no longer running
+  // anywhere; whether it was the last one is teardown's question, asked under the same lock.
+  void removeThread(Thread *thread);
   std::vector<ThreadRef> threads();
 
   // Gives up everything the process was holding: every handle, and the address space with every
@@ -208,6 +208,12 @@ private:
   // can unwind whatever kernel work it is in the middle of, or run its destructor's worth of
   // teardown from a stack it is not standing on.
   void requestTerminate();
+
+  // Publishes the thread the scheduler stub has just switched off. Called from the stub itself,
+  // from the instruction after the incoming stack pointer is loaded, because every transition it
+  // makes hands the outgoing thread to somebody who will act on its kernel stack: another processor
+  // resuming it, or the reaper freeing it. Neither may happen while this processor is still on it.
+  static void completeSwitch();
   static void selectThread();
   [[noreturn]] void terminateSelf();
 

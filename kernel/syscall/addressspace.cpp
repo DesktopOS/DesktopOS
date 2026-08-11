@@ -14,7 +14,7 @@
 namespace desktop::kernel::syscall {
 
 SystemCallError addressSpaceCurrent(AddressSpaceHandle *addressSpace) {
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
   // Before the handle is installed, for the reason processCreate gives: a handle that could not be

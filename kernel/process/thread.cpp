@@ -19,7 +19,7 @@ static Spinlock SchedulerLock;
 static void schedule() {
   uint_fast8_t lowestPriority = UINT_FAST8_MAX;
   uint_fast64_t highestQuantum = 0;
-  int selected;
+  int selected = -1;
 
   // Nothing is running on this processor yet, which is only the case while it is being started: the
   // run queue is still being built and the scheduler has never been asked to run. Whoever is
@@ -36,8 +36,14 @@ static void schedule() {
       continue;
     }
 
-    // Find the lowest priority thread currently running on any processor and update all quanta.
-    for (auto i = 0; i < processorCount(); ++i) {
+    // Find the lowest priority thread currently running on any processor and update all quanta. A
+    // processor is counted from the moment it is allocated, which is before it is started, so one
+    // that has not yet reached its first switch has nothing running on it and nothing to preempt.
+    for (uint_fast32_t i = 0; i < processorCount(); ++i) {
+      if (!pcb(i)->currentThread) {
+        continue;
+      }
+
       lowestPriority = std::min(pcb(i)->currentThread->getAbsolutePriority(), lowestPriority);
       updateQuantum(pcb(i));
     }
@@ -48,19 +54,24 @@ static void schedule() {
     }
 
     // Find the thread with the longest quantum.
-    for (auto i = 0; i < processorCount(); ++i) {
-      if ((pcb(i)->currentThread->getAbsolutePriority() == lowestPriority) &&
+    for (uint_fast32_t i = 0; i < processorCount(); ++i) {
+      if (pcb(i)->currentThread &&
+          (pcb(i)->currentThread->getAbsolutePriority() == lowestPriority) &&
           (pcb(i)->quantum >= highestQuantum)) {
         highestQuantum = pcb(i)->quantum;
         selected = i;
       }
     }
+
+    // Only the highest priority queue with anything in it is considered. Carrying on to the lower
+    // ones would compare a processor against a priority that has already been answered for.
+    break;
   }
 
   lock.release();
 
   // No thread has run long enough to be preempted.
-  if (highestQuantum < kMinQuantum) {
+  if ((selected == -1) || (highestQuantum < kMinQuantum)) {
     return;
   }
 
@@ -128,9 +139,8 @@ ThreadRef Thread::create(ThreadFunction address, void *context) {
     throw InvalidParameterException();
   }
 
-  auto thread =
-      (new Thread(NextId++, currentPcb()->currentProcess, address, context, nullptr, nullptr))
-          ->makeShared<Thread>();
+  auto thread = (new Thread(NextId++, currentProcess(), address, context, nullptr, nullptr))
+                    ->makeShared<Thread>();
 
   // Registered with the process here rather than in the constructor, which is what makes the thread
   // findable by a process exit. A process that is already ending refuses it, and the throw then
@@ -160,7 +170,7 @@ ThreadRef Thread::create(ProcessRef process, void *entryPoint, void *stackTop, v
   return thread;
 }
 
-ThreadRef Thread::current() { return currentPcb()->currentThread->makeShared<Thread>(); }
+ThreadRef Thread::current() { return currentThread()->makeShared<Thread>(); }
 
 uint_fast8_t Thread::getAbsolutePriority() {
   auto priority =
@@ -240,7 +250,7 @@ void Thread::setThreadPointer(void *address) {
 
   // Take effect now as well as on the next switch: the thread that is setting this is the one
   // running, and it returns to ring three from the system call without going through the scheduler.
-  if (this == currentPcb()->currentThread) {
+  if (this == currentThread()) {
     writeMsr(kIA32FsBase, reinterpret_cast<uint64_t>(address));
   }
 }
@@ -289,7 +299,6 @@ int Thread::processWaitBlocks(bool aborted) {
 void Thread::selectThread() {
   Thread *current = currentPcb()->currentThread;
   Thread *selected = nullptr;
-  bool timerNeeded = false;
 
   Lock::Region lock(SchedulerLock);
   for (int i = kMaxPriority; i >= 0; --i) {
@@ -299,26 +308,14 @@ void Thread::selectThread() {
 
     selected = RunQueue[i]->front();
     RunQueue[i]->pop_front();
-
-    // If there are other threads at the current priority waiting to run, set a timer to
-    // ensure that the thread is preempted.
-    if (RunQueue[i]->size()) {
-      timerNeeded = true;
-    }
-
     break;
-  }
-
-  int oldPriority;
-  if (current) {
-    oldPriority = current->getAbsolutePriority();
   }
 
   if (!selected && current && (current->state_ == State::kRunning)) {
     return;
   } else if (selected) {
-    assert((selected->state_ == State::kReady) || (current->state_ == State::kWaitAborted) ||
-           (current->state_ == State::kWaitProcessing));
+    assert((selected->state_ == State::kReady) || (selected->state_ == State::kWaitAborted) ||
+           (selected->state_ == State::kWaitProcessing));
   } else {
     selected = currentPcb()->idleThread.get();
   }
@@ -356,37 +353,74 @@ void Thread::selectThread() {
     switchAddressSpace(currentPcb()->pageDirectory);
   }
 
-  // The outgoing thread goes back on a queue, so this runs under the same lock the queues were read
-  // under. Releasing first would let two processors deschedule at once and push into a deque
-  // another one is taking the front off, which produces a thread pointer that was never a thread.
-  if (current) {
-    if (current->state_ == State::kRunning) {
-      // Set the previous thread to the Ready state and add it to the queue so that it can run
-      // again.
-      current->state_ = State::kReady;
-      RunQueue[oldPriority]->push_back(current);
-    } else if ((current->state_ == State::kWaitAborted) ||
-               (current->state_ == State::kWaitProcessing)) {
-      // Threads that are processing or aborting a wait may be preempted and rescheduled, but
-      // their state must not change.
-      RunQueue[oldPriority]->push_back(current);
-    } else {
-      // A WaitCommitted thread transitions to Waiting once it is fully descheduled. This must
-      // happen in the interrupt handler once the stack has been switched, and a Terminating thread
-      // transitions to Terminated at the same point and for the same reason -- it is the moment the
-      // processor stops standing on the stack the reaper is about to free.
-      //
-      // Neither is added to the ready queue.
-      assert((current->state_ == State::kWaitCommitted) ||
-             (current->state_ == State::kTerminating));
-    }
-  }
+  // Nothing is done with the outgoing thread here. This processor is still standing on its kernel
+  // stack -- the call frame this function is executing in is on it, and so is the return into the
+  // scheduler stub -- so a thread put back on a run queue now could be picked up by another
+  // processor and resumed on the stack this one is using. It is handed to completeSwitch, which the
+  // stub calls once the incoming stack pointer is loaded.
+  currentPcb()->previousThread = current;
 
   lock.release();
+}
+
+void Thread::completeSwitch() {
+  auto previous = currentPcb()->previousThread;
+  currentPcb()->previousThread = nullptr;
+
+  // Nothing was switched away from, which is the idle thread being selected again because there is
+  // still nothing to run. It is both the outgoing and the incoming thread, so publishing it would
+  // move it out of the state it is currently running in.
+  if (!previous || (previous == currentPcb()->currentThread)) {
+    return;
+  }
+
+  bool timerNeeded = false;
+
+  {
+    Lock::Region lock(SchedulerLock);
+
+    switch (previous->state_.load()) {
+    case State::kRunning:
+      // Preempted with work left to do, so it goes back on a queue to be run again.
+      previous->state_ = State::kReady;
+
+      // Except an idle thread, which belongs to one processor and is reached through its control
+      // block rather than through a queue. On a shared queue another processor could take it and
+      // run it on the kernel stack this one idles on, and both would be standing on it.
+      if (previous != currentPcb()->idleThread.get()) {
+        RunQueue[previous->getAbsolutePriority()]->push_back(previous);
+      }
+      break;
+
+    case State::kWaitAborted:
+    case State::kWaitProcessing:
+      // Threads that are processing or aborting a wait may be preempted and rescheduled, but their
+      // state belongs to the wait and must not change.
+      RunQueue[previous->getAbsolutePriority()]->push_back(previous);
+      break;
+
+    case State::kWaitCommitted:
+      // Fully descheduled, which is what a signaller spinning on this state is waiting for.
+      previous->state_.store(State::kWaiting, std::memory_order_release);
+      break;
+
+    case State::kTerminating:
+      // The moment the processor stops standing on the stack the reaper is about to free.
+      previous->state_.store(State::kTerminated, std::memory_order_release);
+      break;
+
+    default:
+      assert(false);
+    }
+
+    // If anything else is waiting to run at the incoming thread's priority, ask for a timer so that
+    // it is preempted rather than holding the processor. Asked after the outgoing thread is back on
+    // its queue, which is what makes a switch between two threads of the same priority count.
+    timerNeeded = !RunQueue[currentPcb()->currentThread->getAbsolutePriority()]->empty();
+  }
 
   if (timerNeeded) {
-    DbgPrintf("Requesting thread quantum timer %lu", now + kMaxQuantum);
-    requestTimer(now + kMaxQuantum);
+    requestTimer(getMonotonicTicks() + kMaxQuantum);
   }
 }
 
@@ -417,7 +451,7 @@ void Thread::requestTerminate() {
   // nothing to push: it is running, and the flag above is what its own trap return tests. The
   // callers that know they are ending their own process do not even get that far -- they terminate
   // themselves as their next step, rather than briefly returning a dead process to ring three.
-  if (this == currentPcb()->currentThread) {
+  if (this == currentThread()) {
     return;
   }
 
@@ -429,7 +463,6 @@ void Thread::requestTerminate() {
   // same thread over.
   std::underlying_type<State>::type suspended = State::kSuspended;
   if (state_.compare_exchange_strong(suspended, State::kTerminated)) {
-    process_->removeThread(this);
     reference();
     reapThread(this);
     return;
@@ -472,10 +505,10 @@ retry:
   }
 }
 
-void terminateCurrentThread() { currentPcb()->currentThread->terminateSelf(); }
+void terminateCurrentThread() { currentThread()->terminateSelf(); }
 
 void Thread::terminateSelf() {
-  assert(currentPcb()->currentThread == this);
+  assert(currentThread() == this);
 
   // Remove all wait blocks as if a wait is being abandoned.
   processWaitBlocks(true);
@@ -483,12 +516,10 @@ void Thread::terminateSelf() {
   // Terminated threads are in the signalled state.
   signal();
 
-  // Out of the process's list while this thread still holds references, so that a concurrent exit
-  // sweeping the list never finds an object that is on its way to zero. Whether this was the last
-  // thread is the reaper's question, not this one's: the answer is only true once the reference
-  // below has been released, which cannot happen here.
-  process_->removeThread(this);
-
+  // The thread stays in the process's list until the reaper takes it out, which is what keeps the
+  // process from being taken apart before this thread has finished with it: there are instructions
+  // left to run below, and the scheduler has to load this process's page directory to reach them.
+  //
   // Handed over rather than released. What Thread::start referenced was this thread's residency on
   // a run queue and its own execution; the reaper takes that reference over, and everything left to
   // give back -- the kernel stack under this stack pointer, and the address space it is mapped

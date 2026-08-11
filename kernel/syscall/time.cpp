@@ -29,7 +29,7 @@ SystemCallError clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
     return SystemCallError::kInvalid;
   }
 
-  auto &space = currentPcb()->currentProcess->addressSpace();
+  auto &space = currentProcess()->addressSpace();
   auto root = space.root();
   uint64_t whole = microseconds / 1000000;
   uint64_t rest = (microseconds % 1000000) * 1000;

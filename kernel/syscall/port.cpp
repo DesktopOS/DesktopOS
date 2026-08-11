@@ -15,7 +15,7 @@
 namespace desktop::kernel::syscall {
 
 SystemCallError portCreate(PortHandle *port) {
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
   // The out parameter before anything is created, for the reason pagesetCreate gives: the handle is
@@ -41,7 +41,7 @@ SystemCallError portSend(PortHandle port, const PortPacket *packet) {
     return SystemCallError::kBadFile;
   }
 
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
   // Copied out of user memory rather than read through the pointer, so that the type checked below
@@ -92,7 +92,7 @@ SystemCallError portWait(PortHandle port, PortPacket *packet, int64_t timeout) {
     return SystemCallError::kInvalid;
   }
 
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
   // Before the wait, so that a caller that named memory it cannot write is told so without a packet

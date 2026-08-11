@@ -24,7 +24,7 @@ SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle
     return SystemCallError::kInvalid;
   }
 
-  auto &creator = *currentPcb()->currentProcess;
+  auto &creator = *currentProcess();
   auto &space = creator.addressSpace();
   auto root = creator.getPageDirectory();
 
@@ -71,7 +71,7 @@ SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle
 }
 
 void processExit(long code) {
-  currentPcb()->currentProcess->exit(code);
+  currentProcess()->exit(code);
 
   // exit only asks every thread to terminate, and this one is among them: the answer arrives at the
   // return to ring three, which is a few instructions past the end of this call. Terminating here
@@ -87,7 +87,7 @@ SystemCallError processTerminate(ProcessHandle process, long code) {
   }
 
   ProcessRights rights;
-  auto target = currentPcb()->currentProcess->handles().lookup<Process>(slot, rights);
+  auto target = currentProcess()->handles().lookup<Process>(slot, rights);
   if (!target) {
     return SystemCallError::kBadFile;
   }
@@ -102,7 +102,7 @@ SystemCallError processTerminate(ProcessHandle process, long code) {
 
   // A caller terminating the process it is running in does not come back from here, for the reason
   // processExit does not: it is one of the threads that was just asked to end.
-  if (target.get() == currentPcb()->currentProcess) {
+  if (target.get() == currentProcess()) {
     terminateCurrentThread();
   }
 
@@ -115,7 +115,7 @@ SystemCallError processWait(ProcessHandle process, long timeout, long *exitCode)
     return SystemCallError::kBadFile;
   }
 
-  auto &caller = *currentPcb()->currentProcess;
+  auto &caller = *currentProcess();
 
   // Before the wait, so that a caller that named memory it cannot write is told so rather than
   // blocking and finding out afterwards.

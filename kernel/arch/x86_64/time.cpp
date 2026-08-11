@@ -92,7 +92,6 @@ void requestTimer(uint64_t microseconds) {
 
     // If the timer is already set to fire before the desired time, there is no action needed.
     if (current <= microseconds) {
-      DbgPrintf("Early return: current %lu, new %lu", current, microseconds);
       return;
     }
 
@@ -109,7 +108,7 @@ void requestTimer(uint64_t microseconds) {
 }
 
 void sleep(uint64_t minTime, uint64_t maxTime) {
-  auto timer = currentPcb()->currentThread->timer_;
+  auto timer = currentThread()->timer_;
   timer->set(Timer::Type::kRelative, minTime, maxTime);
   timer->wait();
 }

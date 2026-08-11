@@ -406,14 +406,14 @@ void pageFaultHandler(TrapFrame *frame) {
     // leaving would unwind into a ring three rip with no unwind information and reach
     // std::terminate -- taking the system down over a process that ran out of memory.
     try {
-      if (currentPcb()->currentProcess->addressSpace().fault(reinterpret_cast<void *>(address),
-                                                             frame->errorCode & kFaultWrite,
-                                                             frame->errorCode & kFaultFetch)) {
+      if (currentProcess()->addressSpace().fault(reinterpret_cast<void *>(address),
+                                                 frame->errorCode & kFaultWrite,
+                                                 frame->errorCode & kFaultFetch)) {
         return;
       }
     } catch (const std::exception &e) {
       DbgPrintf("Page fault in process %u at %p could not be resolved: %s",
-                currentPcb()->currentProcess->getId(), address, e.what());
+                currentProcess()->getId(), address, e.what());
     }
   }
 
@@ -421,16 +421,15 @@ void pageFaultHandler(TrapFrame *frame) {
   // bringing the system down with it -- the process and not only the faulting thread, for the
   // reason terminateOrPanic gives: what a fault leaves unreasonable is shared.
   if (frame->cs & 3) {
-    DbgPrintf("Page fault in process %u (%s) at %p (rip %p,%s%s%s%s%s)",
-              currentPcb()->currentProcess->getId(),
-              currentPcb()->currentProcess->getImageName().c_str(), address, frame->rip,
+    DbgPrintf("Page fault in process %u (%s) at %p (rip %p,%s%s%s%s%s)", currentProcess()->getId(),
+              currentProcess()->getImageName().c_str(), address, frame->rip,
               (frame->errorCode & kFaultPresent) ? " protection" : " not present",
               (frame->errorCode & kFaultWrite) ? " write" : " read",
               (frame->errorCode & kFaultUser) ? " user" : " supervisor",
               (frame->errorCode & kFaultReserved) ? " reserved" : "",
               (frame->errorCode & kFaultFetch) ? " fetch" : "");
 
-    currentPcb()->currentProcess->exit(-1);
+    currentProcess()->exit(-1);
     terminateCurrentThread();
   }
 

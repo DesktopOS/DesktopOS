@@ -18,6 +18,30 @@ ProcessorControlBlock *currentPcb() {
   return pcb;
 }
 
+// The single instruction the declarations in internal/kernel.h describe. The processor recognises
+// an interrupt between instructions and not inside one, so whichever processor executes this reads
+// its own control block and its own field, and a thread that moves cannot land between the two.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+
+Process *currentProcess() {
+  Process *process;
+  asm volatile("mov %%gs:%c1, %0"
+               : "=r"(process)
+               : "i"(offsetof(ProcessorControlBlock, currentProcess)));
+  return process;
+}
+
+Thread *currentThread() {
+  Thread *thread;
+  asm volatile("mov %%gs:%c1, %0"
+               : "=r"(thread)
+               : "i"(offsetof(ProcessorControlBlock, currentThread)));
+  return thread;
+}
+
+#pragma clang diagnostic pop
+
 int idleThread(void *context) {
   // Release the AP startup lock once this thread is running and the boot stack is no longer
   // needed by this processor.
@@ -127,5 +151,6 @@ void writeMsr(uint32_t reg, uint64_t value) {
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : self(this), currentProcess(nullptr), currentThread(nullptr), dpcLock(Irql::kHigh),
       ipiContext(nullptr), ipiFunction(nullptr), ipiOutstandingProcessors(0), ipiRequesters(0),
-      lastQuantumTick(0), pageDirectory(0), quantum(0), tss(nullptr), number(number), apicId(0) {}
+      lastQuantumTick(0), pageDirectory(0), previousThread(nullptr), quantum(0), tss(nullptr),
+      number(number), apicId(0) {}
 } // namespace desktop::kernel

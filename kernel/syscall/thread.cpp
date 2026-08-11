@@ -14,9 +14,8 @@
 namespace desktop::kernel::syscall {
 
 void exitThread(long code) {
-  DbgPrintf("Thread %u of process %u (%s) exited with code %ld",
-            currentPcb()->currentThread->getId(), currentPcb()->currentProcess->getId(),
-            currentPcb()->currentProcess->getImageName().c_str(), code);
+  DbgPrintf("Thread %u of process %u (%s) exited with code %ld", currentThread()->getId(),
+            currentProcess()->getId(), currentProcess()->getImageName().c_str(), code);
 
   // This thread only. A process whose last thread leaves this way is torn down by the reaper all
   // the same, but with an exit code of zero: the code above belongs to the thread, and there is
@@ -47,7 +46,7 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
   // between the caller and the thread it is creating.
   (void)argument;
 
-  auto &creator = *currentPcb()->currentProcess;
+  auto &creator = *currentProcess();
   auto root = creator.getPageDirectory();
   if (!isWritable(creator.addressSpace(), handle)) {
     return SystemCallError::kAccess;
@@ -81,7 +80,7 @@ SystemCallError threadStart(ThreadHandle value) {
   }
 
   ThreadRights rights;
-  auto thread = currentPcb()->currentProcess->handles().lookup<Thread>(slot, rights);
+  auto thread = currentProcess()->handles().lookup<Thread>(slot, rights);
   if (!thread) {
     return SystemCallError::kBadFile;
   }

@@ -7,7 +7,54 @@
  **********************************************************/
 #include <private/memory.h>
 
+#include <emmintrin.h>
+#include <internal/heap_lock.h>
+
 extern "C" void MallocAbort() { desktop::kernel::panic("Kernel heap is corrupt"); }
+
+// The heap lock dlmalloc takes, described in internal/heap_lock.h.
+//
+// Dispatch level, which is the level allocatePool already runs at. dlmalloc calls mmap to grow the
+// heap, and that path takes the pool lock; a heap lock any higher would be raising from a high
+// level to a lower one, which the interrupt protection level panics on rather than allows. Dispatch
+// is also enough for what the level is here to do -- the deferred procedure call queue and the
+// scheduler are both masked by it, and both allocate, so it is what stops this processor from being
+// interrupted into the heap while it is already inside it.
+extern "C" int heapLockAcquire(HeapLock *lock) {
+  auto previous = desktop::kernel::InterruptProtection::raise(desktop::kernel::Irql::kDispatch);
+
+  uintptr_t uncontended = 0;
+  while (!__atomic_compare_exchange_n(&lock->value, &uncontended, 1, true, __ATOMIC_ACQUIRE,
+                                      __ATOMIC_RELAXED)) {
+    uncontended = 0;
+    _mm_pause();
+  }
+
+  lock->previousIrql = static_cast<uint64_t>(previous);
+  return 0;
+}
+
+extern "C" int heapLockTry(HeapLock *lock) {
+  auto previous = desktop::kernel::InterruptProtection::raise(desktop::kernel::Irql::kDispatch);
+
+  uintptr_t uncontended = 0;
+  if (!__atomic_compare_exchange_n(&lock->value, &uncontended, 1, false, __ATOMIC_ACQUIRE,
+                                   __ATOMIC_RELAXED)) {
+    desktop::kernel::InterruptProtection::lower(previous);
+    return 0;
+  }
+
+  lock->previousIrql = static_cast<uint64_t>(previous);
+  return 1;
+}
+
+extern "C" void heapLockRelease(HeapLock *lock) {
+  // Read before the lock is given up. After the store it belongs to the next holder.
+  auto previous = static_cast<desktop::kernel::Irql>(lock->previousIrql);
+
+  __atomic_store_n(&lock->value, 0, __ATOMIC_RELEASE);
+  desktop::kernel::InterruptProtection::lower(previous);
+}
 
 extern "C" const char unsigned *__map_file(const char *pathname, size_t *size) { return nullptr; }
 
