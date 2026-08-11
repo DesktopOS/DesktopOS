@@ -353,6 +353,8 @@ if qemu.found()
     get_option('qemu_memory'),
     '-serial',
     'stdio',
+    '-smp',
+    '4',
     '-no-reboot',
     '-no-shutdown',
   ] + get_option('qemu_extra_args')
