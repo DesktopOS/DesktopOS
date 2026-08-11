@@ -52,10 +52,16 @@ SystemCall SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t s
 // For each page within the region, if there is:
 // - no page present, a new page is allocated.
 // - an existing local page present, the page is skipped.
-// - an existing pageset mapping, the operation fails.
+// - a read-only pageset mapping, the page is copied into a new local page, which takes its place.
+// - a writable pageset mapping, the operation fails with kInvalid.
 //
-// A read-only pageset mapping is meant to be copied into the new local page rather than refused.
-// That is not implemented, so it is refused with the writable case for now.
+// The copy is taken when this is called rather than when the page is next touched, so it is a
+// snapshot: a later write through some other mapping of the same pageset does not appear in it. The
+// pageset keeps its own page, which every other mapping of it goes on showing. A page the pageset
+// never allocated has nothing to copy and is the first case above, a new page of zeroes.
+//
+// A writable pageset mapping is refused because copying it would silently disconnect the caller
+// from writes that other mappings of those pages can still make and see.
 //
 // A page is allocated when it is first touched rather than here, so a region larger than the memory
 // backing it costs nothing until it is used. That is not a state the list above can distinguish:

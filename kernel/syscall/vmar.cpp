@@ -118,8 +118,9 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
     return SystemCallError::kAccess;
   }
 
-  // A region outside the reservation, an unaligned start and an overlap that is not already the
-  // same kind of memory all throw, and reach user mode as an errno through the dispatcher.
+  // A region outside the reservation, an unaligned start, an overlap that is not already the same
+  // kind of memory and a writable pageset mapping in the way all throw, and reach user mode as an
+  // errno through the dispatcher.
   auto address = reservation->space().allocateIn(*reservation, requestedStart, size);
   if (!address) {
     return SystemCallError::kNoMemory;

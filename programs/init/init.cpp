@@ -328,6 +328,134 @@ static int mapPageset() {
   return 0;
 }
 
+// Exercises taking a read-only pageset mapping into local memory, which is what vmarAlloc does over
+// one.
+//
+// The result no call can report is that the copy is a copy. Writing through it has to work where
+// writing through the mapping did not, and the pageset's own page has to be what it was afterwards,
+// which is only visible through a second mapping of the same pages.
+static int copyPageset() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kPages = 4;
+  constexpr size_t kExtent = kPages * kPageSize;
+
+  // Three pages of four claimed. The fourth is one the mapping shows the place of and the pageset
+  // does not have, which is nothing to copy rather than a page of something.
+  desktop::PagesetHandle pageset;
+  desktop::AddressSpaceHandle space;
+  desktop::VmarHandle vmar;
+  uintptr_t reserved = 0;
+
+  auto error = desktop::base::pagesetCreate(kExtent, &pageset);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::pagesetAlloc(pageset, 0, 3 * kPageSize);
+  }
+
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::addressSpaceCurrent(&space);
+  }
+
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::vmarReserve(space, 64 * kPageSize, &reserved, &vmar);
+  }
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Preparing a pageset to copy failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  desktop::VmarMapRequest request{};
+  request.vmar = vmar;
+  request.size = kExtent;
+  request.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.pageset = pageset;
+
+  // The writable mapping, which is where the content is written and where it is looked at again
+  // once something else claims to have copied it.
+  uintptr_t shared = 0;
+  error = desktop::base::vmarMap(&request, &shared);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Mapping the pageset to fill it failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  auto source = reinterpret_cast<char *>(shared);
+  strcpy(source, "The pageset's first page.");
+  strcpy(source + kPageSize, "The pageset's second page.");
+  strcpy(source + 2 * kPageSize, "The pageset's third page.");
+
+  auto readOnly = request;
+  readOnly.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
+
+  uintptr_t view = 0;
+  error = desktop::base::vmarMap(&readOnly, &view);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Mapping it read-only failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // Read before it is taken over, which leaves the first page's entry in place and the other three
+  // without one: the copy has to run over both.
+  auto copy = reinterpret_cast<char *>(view);
+  printf("A read-only mapping at %p begins \"%s\".\n", reinterpret_cast<void *>(view), copy);
+
+  uintptr_t taken = 0;
+  error = desktop::base::vmarAlloc(vmar, view, kExtent, &taken);
+  printf("Allocating over the whole of it: %ld, at %p.\n", static_cast<long>(error),
+         reinterpret_cast<void *>(taken));
+  if (error != desktop::SystemCallError::kSuccess) {
+    return 1;
+  }
+
+  // What the pageset had, page by page, and then the page it never claimed -- which is the new page
+  // of zeroes an address nothing backed at all would have given.
+  printf("It says \"%s\", then \"%s\", then \"%s\", and its fourth page reads as %u.\n", copy,
+         copy + kPageSize, copy + 2 * kPageSize, static_cast<unsigned char>(copy[3 * kPageSize]));
+
+  // The write the read-only mapping refused, and then the whole point: the pageset's own page is
+  // not what was written to.
+  strcpy(copy, "Written through the copy.");
+  strcpy(copy + 3 * kPageSize, "Written to the page the pageset never had.");
+  printf("Written through it: \"%s\", while the pageset still says \"%s\".\n", copy, source);
+
+  // The same addresses again, which are ordinary local memory now: nothing left to copy, and the
+  // pages that are there are left where they are.
+  uintptr_t again = 0;
+  printf("Allocating over it a second time: %ld, and it still says \"%s\".\n",
+         static_cast<long>(desktop::base::vmarAlloc(vmar, view, kExtent, &again)), copy);
+
+  // A writable mapping is refused, because a copy of it would stop showing the writes that
+  // everything else mapping those pages can still make. kInvalid, which is 22.
+  uintptr_t refused = 0;
+  printf("Allocating over the writable mapping: %ld.\n",
+         static_cast<long>(desktop::base::vmarAlloc(vmar, shared, kExtent, &refused)));
+
+  // A range that begins where nothing is and ends inside a read-only mapping, to show that the two
+  // are one operation: zeroes where there was nothing, the pageset's page where the mapping was.
+  auto edge = readOnly;
+  edge.requestedStart = reserved + 32 * kPageSize;
+  edge.size = 2 * kPageSize;
+
+  uintptr_t mapped = 0;
+  error = desktop::base::vmarMap(&edge, &mapped);
+  if (error == desktop::SystemCallError::kSuccess) {
+    uintptr_t straddling = 0;
+    error = desktop::base::vmarAlloc(vmar, mapped - 2 * kPageSize, 4 * kPageSize, &straddling);
+
+    auto across = reinterpret_cast<char *>(mapped - 2 * kPageSize);
+    printf("Allocating across the edge of a read-only mapping: %ld. It reads as %u, then \"%s\".\n",
+           static_cast<long>(error), static_cast<unsigned char>(across[0]), across + 2 * kPageSize);
+  }
+
+  printf("Closing the copy's reservation, pageset and address space: %ld, %ld, %ld.\n",
+         static_cast<long>(desktop::base::handleClose(vmar)),
+         static_cast<long>(desktop::base::handleClose(pageset)),
+         static_cast<long>(desktop::base::handleClose(space)));
+
+  return 0;
+}
+
 // Exercises pagesets.
 //
 // A pageset is pages without an address: it is not anywhere until vmarMap places it in a
@@ -399,6 +527,10 @@ static int usePagesets() {
          static_cast<long>(desktop::base::pagesetAlloc(rounded, 0, 1)));
 
   if (auto result = mapPageset()) {
+    return result;
+  }
+
+  if (auto result = copyPageset()) {
     return result;
   }
 

@@ -12,6 +12,7 @@
 #include <internal/address_space.h>
 #include <internal/pageset.h>
 #include <internal/range_allocator.h>
+#include <vector>
 
 namespace desktop::kernel {
 
@@ -79,6 +80,14 @@ public:
 private:
   friend class AddressSpace;
 
+  // A page made for one address of a range being taken over from a pageset, between being filled
+  // and being placed. The two are apart because a page only becomes this address space's to free
+  // once a record covers the address, and the record cannot be written until every page is in hand.
+  struct PageCopy {
+    uintptr_t address;
+    physaddr_t page;
+  };
+
   explicit Vmar(AddressSpaceRef space);
 
   // Unplaced. AddressSpace::reserve builds one before it knows where it goes, so that finding the
@@ -87,6 +96,13 @@ private:
   void attach(uintptr_t start, uintptr_t limit);
 
   uintptr_t allocate(uintptr_t requestedStart, size_t size);
+
+  // Takes the read-only pageset mappings a range runs through away from their pagesets: their pages
+  // are copied, their entries come down and their records go, leaving holes for allocate to claim
+  // and the copies for place to put there. Anything else in the way refuses the range, before any
+  // of that has happened.
+  std::vector<PageCopy> privatise(uintptr_t start, size_t size, const Mapping &anonymous);
+  void place(const std::vector<PageCopy> &copies);
 
   // Shows a window onto a pageset at these addresses. Like allocate, it produces no page: it says
   // where the pageset's pages appear, and the first touch of one is what fetches it.
