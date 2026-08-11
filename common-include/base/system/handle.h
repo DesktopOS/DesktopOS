@@ -244,6 +244,27 @@ template <> struct RightsOf<PagesetTag> {
   using Type = PagesetRights;
 };
 
+struct PortTag;
+using PortHandle = TypedHandle<PortTag>;
+
+// Sending and waiting are separate because separating them is what a port is for. A server keeps a
+// handle carrying both and hands each of its clients one carrying kSend alone, which can queue a
+// packet but cannot take anyone else's off the queue.
+enum class PortRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kSend = 1ull << 2,
+  kWait = 1ull << 3,
+
+  kAll = kDuplicate | kTransfer | kSend | kWait
+};
+
+template <> inline constexpr bool kIsRights<PortRights> = true;
+template <> struct RightsOf<PortTag> {
+  using Type = PortRights;
+};
+
 struct ProcessTag;
 using ProcessHandle = TypedHandle<ProcessTag>;
 

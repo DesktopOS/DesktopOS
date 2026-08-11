@@ -10,6 +10,7 @@
 #include <base/handle.h>
 #include <base/memory.h>
 #include <base/pageset.h>
+#include <base/port.h>
 // For the declaration of main. A program cannot just define one: see the comment on it there.
 #include <base/process.h>
 #include <base/system/console.h>
@@ -893,6 +894,136 @@ static int useHandleRights() {
   return 0;
 }
 
+// Exercises ports: the queue, the order packets come off it in, the two rights a port handle can
+// carry, and the bound on how many packets one holds.
+//
+// Everything here is one thread, so the port is never empty when a packet is expected. The waits
+// that do block are the ones with a timeout on an empty port, which is the case that runs the whole
+// of the machinery: the thread is descheduled and the timer is what brings it back.
+static int usePort() {
+  desktop::PortHandle port;
+  auto error = desktop::base::portCreate(&port);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("portCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  printf("Created port %llu.\n", static_cast<unsigned long long>(static_cast<uint64_t>(port)));
+
+  // Three packets in, three out. The keys are the kernel's to carry and nobody's to interpret, so
+  // what the order below shows is the queue rather than anything about the values.
+  for (uintptr_t key = 1; key <= 3; ++key) {
+    desktop::PortPacket packet{};
+    packet.key = key;
+    packet.type = desktop::PortPacket::Type::kUser;
+
+    error = desktop::base::portSend(port, &packet);
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("portSend failed with %ld.\n", static_cast<long>(error));
+      return 1;
+    }
+  }
+
+  for (int i = 0; i < 3; ++i) {
+    desktop::PortPacket received{};
+    error = desktop::base::portWait(port, &received, -1);
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("portWait failed with %ld.\n", static_cast<long>(error));
+      return 1;
+    }
+
+    printf("Received key %llu, type %lu.\n", static_cast<unsigned long long>(received.key),
+           static_cast<unsigned long>(received.type));
+  }
+
+  // Nothing is queued now. A timeout of zero takes what is there and does not wait, so this returns
+  // straight away with kNotReady, which is EAGAIN, which is 11.
+  desktop::PortPacket nothing{};
+  printf("Polling an empty port: %ld.\n",
+         static_cast<long>(desktop::base::portWait(port, &nothing, 0)));
+
+  // The same on an empty port with a timeout, which really does block: the thread is descheduled
+  // and woken by its timer. The elapsed time is the evidence that it waited rather than returning.
+  timespec before;
+  timespec after;
+  clock_gettime(CLOCK_MONOTONIC, &before);
+  auto timedOut = desktop::base::portWait(port, &nothing, 50000);
+  clock_gettime(CLOCK_MONOTONIC, &after);
+
+  auto elapsed =
+      ((after.tv_sec - before.tv_sec) * 1000000ll) + ((after.tv_nsec - before.tv_nsec) / 1000ll);
+  printf("Waiting 50000 microseconds for a packet nobody sent: %ld, after %lld.\n",
+         static_cast<long>(timedOut), static_cast<long long>(elapsed));
+
+  // Every type but kUser belongs to the kernel, and a program that sends one is refused rather than
+  // being able to forge a packet a waiter would trust. kInvalid is EINVAL, which is 22.
+  desktop::PortPacket forged{};
+  forged.key = 4;
+  forged.type = desktop::PortPacket::Type::kChannel;
+  printf("Sending a packet the kernel reserves: %ld.\n",
+         static_cast<long>(desktop::base::portSend(port, &forged)));
+
+  // The two halves of what a port handle permits, each handed out without the other. This is what a
+  // server does with a port: it keeps the one that can wait and gives away ones that can only send.
+  desktop::PortHandle sender;
+  desktop::PortHandle waiter;
+  error = desktop::base::handleDuplicate(port, desktop::PortRights::kSend, &sender);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::handleDuplicate(port, desktop::PortRights::kWait, &waiter);
+  }
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  desktop::PortPacket packet{};
+  packet.key = 5;
+  packet.type = desktop::PortPacket::Type::kUser;
+
+  // Sending through the send handle works and waiting on it does not, and the other way round for
+  // the wait handle. All three handles name the one port, so the only thing that differs is what
+  // each of them permits. kAccess is EFAULT, which is 14.
+  printf("Through the send handle -- send: %ld, wait: %ld.\n",
+         static_cast<long>(desktop::base::portSend(sender, &packet)),
+         static_cast<long>(desktop::base::portWait(sender, &nothing, 0)));
+
+  printf("Through the wait handle -- send: %ld, wait: %ld.\n",
+         static_cast<long>(desktop::base::portSend(waiter, &packet)),
+         static_cast<long>(desktop::base::portWait(waiter, &nothing, 0)));
+
+  // Filling it. A port holds a bounded number of packets, so a sender that outruns its reader is
+  // told so instead of spending the kernel's memory; the count is the kernel's and is not part of
+  // the interface, which is why this looks for the refusal rather than expecting a number.
+  int queued = 1;
+  for (;;) {
+    packet.key = static_cast<uintptr_t>(queued) + 5;
+    error = desktop::base::portSend(port, &packet);
+    if (error != desktop::SystemCallError::kSuccess) {
+      break;
+    }
+
+    ++queued;
+  }
+
+  printf("Filling the port: %d packets queued, then %ld.\n", queued, static_cast<long>(error));
+
+  // Room again once something has been taken off, which is what makes a full port a state the
+  // sender can act on rather than a failure.
+  desktop::PortPacket drained{};
+  printf("Taking one off: %ld, key %llu. Sending again: %ld.\n",
+         static_cast<long>(desktop::base::portWait(port, &drained, -1)),
+         static_cast<unsigned long long>(drained.key),
+         static_cast<long>(desktop::base::portSend(port, &packet)));
+
+  // The packets still queued go with the port, which goes when the last handle naming it does.
+  printf("Closing them: %ld, %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(sender)),
+         static_cast<long>(desktop::base::handleClose(waiter)),
+         static_cast<long>(desktop::base::handleClose(port)));
+
+  return 0;
+}
+
 // Exercises process and thread creation. There is no way to put a program into the child yet --
 // that needs memory calls that take an address space handle, which is what the address space object
 // exists to make possible -- so what is checked here is the shape of the calls rather than a child
@@ -1057,5 +1188,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  return createChildProcess();
+  if (auto result = createChildProcess()) {
+    return result;
+  }
+
+  return usePort();
 }

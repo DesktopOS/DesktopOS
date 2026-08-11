@@ -255,22 +255,20 @@ int Object::signal(int count, int maxCount) {
     wake(INT_MAX);
   } else {
     // WaitableSync objects wake up to as many waiters as specified by count. The signal is
-    // incremented by count as well.
-    if ((count < 1) || ((signal_ + count) > maxCount)) {
+    // incremented by count as well. The sum is taken in sixty-four bits, so a count large enough
+    // to overflow it is refused by the comparison rather than wrapping past it.
+    int64_t updated = static_cast<int64_t>(signal_) + count;
+    if ((count < 1) || (updated > maxCount)) {
       throw InvalidParameterException();
     }
 
-    signal_ += count;
+    // A signal count below zero is the number of blocked waiters, since only a wait that took it
+    // below zero blocked. Those are the ones there is now something for, and any count past them
+    // raises the signal instead of waking anybody.
+    int woken = static_cast<int>(std::min<int64_t>(count, std::max(-signal_, 0)));
 
-    // Check for overflow.
-    if (signal_ <= 0) {
-      assert(false);
-      signal_ = INT_MAX;
-    }
-
-    // Any count above zero must be discarded, since only threads which caused the count to
-    // decrement below zero were blocked.
-    wake(count - std::max(signal_, 0));
+    signal_ = static_cast<int>(updated);
+    wake(woken);
   }
 
   return oldCount;
