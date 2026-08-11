@@ -27,16 +27,11 @@ AddressSpace::~AddressSpace() {
   // exist, and destroyUserAddressSpace collects every page they produced along with everything
   // else in the lower half.
   //
-  // Freeing the tables that are loaded would leave this processor translating through pages that
-  // have gone back to the free list. Nothing reaches here in that state today -- a process is held
-  // by every thread it has -- but the cost of being sure is one comparison.
-  //
-  // Only this processor is covered. Another one still holding these tables needs a shootdown
-  // interrupt, which does not exist yet.
-  if (currentPcb()->pageDirectory == root_) {
-    switchAddressSpace(SystemAddressSpace->root());
-    currentPcb()->pageDirectory = SystemAddressSpace->root();
-  }
+  // Freeing tables that a processor is loaded on would leave it translating through pages that have
+  // gone back to the free list, and the next allocation zeroes them. Every processor has to be off
+  // these tables before any of them is released, not just this one: a thread of the dead process
+  // was last running somewhere, and nothing moves that processor's cr3 until it switches threads.
+  abandonAddressSpace(root_, SystemAddressSpace->root());
 
   destroyUserAddressSpace(root_);
 }

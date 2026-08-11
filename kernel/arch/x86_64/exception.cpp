@@ -9,18 +9,29 @@
 
 namespace desktop::kernel {
 
-// A fault in ring three is the process's problem: report it and destroy the thread rather than
+// A fault in ring three is the process's problem: report it and destroy the process rather than
 // bringing the system down with it. In ring zero the same fault is a kernel bug and there is
 // nothing to blame it on, so it panics.
+//
+// The whole process and not only the faulting thread. A thread that has died in the middle of
+// whatever it was doing leaves the rest of the process holding whatever it was holding, with no way
+// to find out that it should stop; the state a program shares between its threads is exactly the
+// state a fault leaves unreasonable.
 //
 // This is what pageFaultHandler does, and every exception a program can raise for itself needs it
 // too now that a program chooses its own threads' entry points and stacks.
 static void terminateOrPanic(const char *what, TrapFrame *frame) {
   if (frame->cs & 3) {
+    // These arrive through interrupt gates, so the interrupt flag is off. Ending a process wakes
+    // threads and asks other processors to reschedule, neither of which can be done from behind a
+    // closed interrupt flag; the fault has been recorded by now, and nothing below reads cr2.
+    asm volatile("sti");
+
     DbgPrintf("%s in process %u (%s) at rip %p (error %lx)", what,
               currentPcb()->currentProcess->getId(),
               currentPcb()->currentProcess->getImageName().c_str(), frame->rip, frame->errorCode);
 
+    currentPcb()->currentProcess->exit(-1);
     terminateCurrentThread();
   }
 

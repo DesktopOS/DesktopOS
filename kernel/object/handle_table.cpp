@@ -12,14 +12,38 @@ namespace desktop::kernel {
 
 HandleTable::HandleTable() : firstFree_(kEndOfFreeList) {}
 
-// The empty body is the point: the vector destructor releases every reference, and it does so with
-// no lock held, which is what makes running the objects' destructors safe. This is where a process
-// gives up everything it was holding.
-//
-// That is correct only while a process dies solely when its last ProcessRef drops. Once a call
-// hands out handles or terminates a process, clearing must move to an explicit teardown -- a
-// handle to the process itself, or to one of its threads, is a cycle that never reaches here.
-HandleTable::~HandleTable() {}
+// Through clear() rather than by letting the vector destruct, so that the one place a table gives
+// everything up is the same whether a process was taken apart or simply stopped being referenced.
+// Ordinarily there is nothing left by now: Process::teardown clears the table when the last thread
+// of the process dies, which is what breaks a handle a process holds to itself.
+HandleTable::~HandleTable() { clear(); }
+
+void HandleTable::clear() {
+  // Deliberately outlives the lock below, for the reason remove() gives: dropping the last
+  // reference to an object runs its destructor, which is arbitrary kernel code and may reach back
+  // into this table.
+  std::vector<ObjectRef> released;
+
+  {
+    Lock::Region lock(lock_);
+    released.reserve(entries_.size());
+
+    // Slot by slot rather than by discarding the table, so that the generations survive. They are
+    // what makes a handle whose object is gone name nothing; a table that started again from an
+    // empty one would hand the same value back out for something else.
+    for (uint32_t slot = 0; slot < entries_.size(); ++slot) {
+      auto &entry = entries_[slot];
+      if (!entry.object) {
+        continue;
+      }
+
+      released.push_back(std::move(entry.object));
+      entry.rights = HandleRights();
+      entry.nextFree = firstFree_;
+      firstFree_ = slot;
+    }
+  }
+}
 
 handle HandleTable::add(ObjectRef object, HandleRights rights) {
   if (!object) {

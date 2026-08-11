@@ -62,6 +62,17 @@ void desktop::kernel::asmoffsets() {
   OFFSET(ThNvContext, desktop::kernel::Thread, nvContext_);
   OFFSET(ThReturnCode, desktop::kernel::Thread, returnCode_);
   OFFSET(ThState, desktop::kernel::Thread, state_);
+  OFFSET(ThTerminate, desktop::kernel::Thread, terminate_);
+
+  // The states the scheduler stub and the trap return compare against. Emitted from the enumeration
+  // rather than written into the assembly by hand, so that reordering it cannot leave the two
+  // disagreeing about a number that decides whether a thread is ever run again.
+#define STATE(sym) DEFINE(ThState##sym, static_cast<int>(desktop::kernel::Thread::State::k##sym))
+  STATE(WaitCommitted);
+  STATE(Waiting);
+  STATE(Terminating);
+  STATE(Terminated);
+#undef STATE
 
   // TrapFrame
   SIZE(SizeofTr, desktop::kernel::TrapFrame);

@@ -124,6 +124,7 @@ kernel_cpp_sources = files(
   'process/init.cpp',
   'process/loader.cpp',
   'process/process.cpp',
+  'process/reaper.cpp',
   'process/thread.cpp',
   'runtime/boot_archive.cpp',
   'runtime/elf_executable.cpp',

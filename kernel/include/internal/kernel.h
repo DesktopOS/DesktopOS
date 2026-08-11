@@ -79,7 +79,11 @@ void requestTimer(uint64_t microseconds);
 void setKernelStack(void *top);
 
 // Destroys the running thread. Used by the fault handlers, which have no better way to unwind out
-// of a thread that has done something the kernel cannot let it continue past.
-void terminateCurrentThread();
+// of a thread that has done something the kernel cannot let it continue past, and by the trap
+// return, which is where a thread that was asked to terminate finds out.
+//
+// It does not return. The thread is handed to the reaper and asks to be descheduled, and halts
+// until the scheduler takes it: what is left of it is freed from a stack that is not this one.
+[[noreturn]] void terminateCurrentThread();
 void updateQuantum(ProcessorControlBlock *pcb);
 } // namespace desktop::kernel

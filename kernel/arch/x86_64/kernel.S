@@ -2,9 +2,6 @@
 
 #include <internal/asmoffsets.h>
 
-#define WaitCommitted 0
-#define Waiting 1
-
 .macro start_exception
 .cfi_startproc simple
 .cfi_signal_frame
@@ -65,6 +62,28 @@
 
 
 .macro end_exception
+    # A thread that has been asked to terminate dies here, on its own way back to ring three. It is
+    # the only place that covers every way out of the kernel -- system calls, exceptions and
+    # interrupts all end in this macro -- and the only one where the thread is running its own code
+    # at passive level with nothing of the kernel's left on its stack to unwind.
+    #
+    # Only frames returning to ring three are asked. A kernel thread never leaves through one, and
+    # the current thread pointer is null this early in boot, which is the same test.
+    #
+    # The interrupt flag is off here: every interrupt path restores cr8 and clears it before
+    # reaching this, and the exceptions arrive through interrupt gates. terminateCurrentThread ends
+    # in a halt waiting for the scheduler, so it has to be entered with interrupts on. It does not
+    # return, so nothing below it runs.
+    test byte ptr [rsp+TrCs], 3
+    jz 2f
+    mov rax, qword ptr gs:PcbCurrentThread
+    test rax, rax
+    jz 2f
+    cmp byte ptr [rax+ThTerminate], 0
+    je 2f
+    sti
+    call _ZN7desktop6kernel22terminateCurrentThreadEv
+2:
     mov rax, qword ptr [rsp+TrRax]
     mov rcx, qword ptr [rsp+TrRcx]
     mov rdx, qword ptr [rsp+TrRdx]
@@ -246,14 +265,24 @@ select_thread:
     # Restore rsp from new thread
     mov rsp, qword ptr [rax+ThKernelStackPointer]
 
-    # If the previous thread is in the WaitCommitted state, transition it now to the Waiting state
-    # since the stack has been switched.
+    # The stack has been switched, so the outgoing thread is no longer standing on its own. Both
+    # transitions below are that fact being published, and neither can be made anywhere else.
+    #
+    # A WaitCommitted thread becomes Waiting, which is what lets a signaller wake it. A Terminating
+    # thread becomes Terminated, which is what lets the reaper free the kernel stack the processor
+    # was using up to the instruction above.
     test r12, r12
     jz restore_thread
-    cmp dword ptr [r12+ThState], WaitCommitted
+    cmp dword ptr [r12+ThState], ThStateWaitCommitted
+    jne 3f
+    sfence
+    mov dword ptr [r12+ThState], ThStateWaiting
+    jmp restore_thread
+3:
+    cmp dword ptr [r12+ThState], ThStateTerminating
     jne restore_thread
     sfence
-    mov dword ptr [r12+ThState], Waiting
+    mov dword ptr [r12+ThState], ThStateTerminated
 
     # Restore non-volatile registers from new thread
 restore_thread:

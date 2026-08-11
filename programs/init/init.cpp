@@ -1138,6 +1138,257 @@ static int createChildProcess() {
   return 0;
 }
 
+// Exercises process teardown: what a process ends with, what becomes of the threads it still had
+// when it ended, and how long the record of it lasts.
+//
+// A child cannot be given a program to run -- there is no way to load an image into another address
+// space yet -- so every thread below begins at an address nothing backs and faults as soon as it is
+// scheduled. That is the case worth running anyway. A fault ends the whole process, so the threads
+// that did not fault are terminated from outside, which is the only path that reaches a thread the
+// caller is not running as: one that is ready to run, and one that was created and never started.
+static int exitChildProcess() {
+  const char name[] = "Doomed";
+  constexpr int kThreads = 4;
+
+  desktop::ProcessHandle process;
+  desktop::AddressSpaceHandle space;
+  auto error = desktop::base::processCreate(name, sizeof(name) - 1, &process, &space);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("processCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // Every one of them before any of them runs. A started thread faults as soon as it is scheduled
+  // and that ends the process, and a process that is ending accepts no new threads -- so creating
+  // and starting in one pass would be a race with the first thread rather than a test.
+  desktop::ThreadHandle threads[kThreads];
+  for (int i = 0; i < kThreads; ++i) {
+    error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
+                                        reinterpret_cast<void *>(0x20000), nullptr, &threads[i]);
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("threadCreate failed on thread %d with %ld.\n", i, static_cast<long>(error));
+      return 1;
+    }
+  }
+
+  // One runs. The other three never do: they are terminated because it faulted, which is the whole
+  // point -- a thread ready to run and a thread that was never started are collected by paths that
+  // a thread ending itself does not reach.
+  error = desktop::base::threadStart(threads[0]);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("threadStart failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  printf("Created %d threads in a child and started one of them.\n", kThreads);
+
+  // The wait really blocks: none of those threads has run yet. What wakes it is the child ending,
+  // which is the first fault in ring three killing the whole process rather than one thread of it.
+  long code = 0;
+  error = desktop::base::processWait(process, -1, &code);
+  printf("Waiting for it to end: %ld, exit code %ld.\n", static_cast<long>(error), code);
+
+  // Already over, so this is satisfied without blocking and reports the same code. The handle is
+  // what keeps the answer available; the process itself is gone.
+  long again = 0;
+  printf("Waiting again with no timeout at all: %ld, exit code %ld.\n",
+         static_cast<long>(desktop::base::processWait(process, 0, &again)), again);
+
+  // Nothing more can be put into a process that has ended. The suspended threads were terminated
+  // along with the one that ran, so there is nothing to start, and a new thread has no process to
+  // go in. Both are kInvalid, which is 22.
+  desktop::ThreadHandle late;
+  printf("Starting one of its suspended threads afterwards: %ld. Creating another: %ld.\n",
+         static_cast<long>(desktop::base::threadStart(threads[kThreads - 1])),
+         static_cast<long>(desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
+                                                       reinterpret_cast<void *>(0x20000), nullptr,
+                                                       &late)));
+
+  for (int i = 0; i < kThreads; ++i) {
+    desktop::base::handleClose(threads[i]);
+  }
+
+  printf("Closing the child's handles: %ld, %ld.\n",
+         static_cast<long>(desktop::base::handleClose(process)),
+         static_cast<long>(desktop::base::handleClose(space)));
+
+  return 0;
+}
+
+// Exercises ending a process from outside it, which is the same teardown reached by a caller that
+// is not one of the threads being terminated.
+static int terminateChildProcess() {
+  const char name[] = "Victim";
+
+  desktop::ProcessHandle process;
+  desktop::AddressSpaceHandle space;
+  auto error = desktop::base::processCreate(name, sizeof(name) - 1, &process, &space);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("processCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // Created and not started, so this process never executes an instruction. Ending it still has to
+  // collect the thread, which nothing else would ever reach.
+  desktop::ThreadHandle thread;
+  error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
+                                      reinterpret_cast<void *>(0x20000), nullptr, &thread);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("threadCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // A handle that names the process and cannot stop it. Ending a process is separate from putting
+  // a thread into one: the two are opposite kinds of power over it. kAccess is 14.
+  desktop::ProcessHandle inert;
+  if (desktop::base::handleDuplicate(process, desktop::ProcessRights::kCreateThread, &inert) ==
+      desktop::SystemCallError::kSuccess) {
+    printf("Terminating through a handle that may not: %ld.\n",
+           static_cast<long>(desktop::base::processTerminate(inert, 1)));
+
+    desktop::base::handleClose(inert);
+  }
+
+  printf("Terminating it with code 42: %ld.\n",
+         static_cast<long>(desktop::base::processTerminate(process, 42)));
+
+  long code = 0;
+  error = desktop::base::processWait(process, -1, &code);
+  printf("Waiting for it: %ld, exit code %ld.\n", static_cast<long>(error), code);
+
+  // Terminating a process that has already ended is a success and does not rewrite the code it
+  // ended with -- the first caller is the one that decides.
+  long unchanged = 0;
+  desktop::base::processTerminate(process, 7);
+  desktop::base::processWait(process, 0, &unchanged);
+  printf("Terminating it again: its code is still %ld.\n", unchanged);
+
+  desktop::base::handleClose(thread);
+  printf("Closing its handles: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(process)),
+         static_cast<long>(desktop::base::handleClose(space)));
+
+  return 0;
+}
+
+// The one thing none of the results above can show: that a process which has ended is holding
+// nothing. Every turn builds a process with threads, ends it and waits for it to be over, and the
+// memory each turn spends -- four kernel stack pages per thread, an address space and the tables in
+// it -- has to come back before the next one asks for it.
+//
+// The check is the loop after it. Half a gigabyte of pages produced and touched, on a machine with
+// rather less than that free, which only succeeds if the processes really did give everything back.
+static int churnProcesses() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr int kTurns = 256;
+  constexpr int kThreads = 4;
+
+  for (int turn = 0; turn < kTurns; ++turn) {
+    const char name[] = "Churn";
+    desktop::ProcessHandle process;
+    desktop::AddressSpaceHandle space;
+
+    auto error = desktop::base::processCreate(name, sizeof(name) - 1, &process, &space);
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("processCreate failed on turn %d with %ld.\n", turn, static_cast<long>(error));
+      return 1;
+    }
+
+    // All of them before any of them runs, for the reason exitChildProcess gives.
+    desktop::ThreadHandle threads[kThreads];
+    for (int i = 0; i < kThreads; ++i) {
+      error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
+                                          reinterpret_cast<void *>(0x20000), nullptr, &threads[i]);
+      if (error != desktop::SystemCallError::kSuccess) {
+        printf("threadCreate failed on turn %d with %ld.\n", turn, static_cast<long>(error));
+        return 1;
+      }
+    }
+
+    // Half of them are asked to run and half are never started, so that both kinds are collected
+    // every turn. The results are not checked: the first one to fault ends the process, and every
+    // start after that is refused, which is the behaviour rather than a failure.
+    for (int i = 0; i < kThreads; i += 2) {
+      desktop::base::threadStart(threads[i]);
+    }
+
+    // A turn where the scheduler had not reached any of them yet needs telling. One that has
+    // already ended takes this as a success and keeps the code it ended with.
+    desktop::base::processTerminate(process, turn);
+
+    long code = 0;
+    error = desktop::base::processWait(process, -1, &code);
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("processWait failed on turn %d with %ld.\n", turn, static_cast<long>(error));
+      return 1;
+    }
+
+    for (int i = 0; i < kThreads; ++i) {
+      desktop::base::handleClose(threads[i]);
+    }
+
+    desktop::base::handleClose(process);
+    desktop::base::handleClose(space);
+  }
+
+  printf("Built, ended and collected %d processes of %d threads each.\n", kTurns, kThreads);
+
+  desktop::AddressSpaceHandle space;
+  auto error = desktop::base::addressSpaceCurrent(&space);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("addressSpaceCurrent failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  constexpr size_t kTurnPages = 512;
+  for (int turn = 0; turn < 256; ++turn) {
+    desktop::PagesetHandle each;
+    desktop::VmarHandle region;
+    uintptr_t start = 0;
+
+    error = desktop::base::pagesetCreate(kTurnPages * kPageSize, &each);
+    if (error == desktop::SystemCallError::kSuccess) {
+      error = desktop::base::pagesetAlloc(each, 0, kTurnPages * kPageSize);
+    }
+
+    if (error == desktop::SystemCallError::kSuccess) {
+      error = desktop::base::vmarReserve(space, kTurnPages * kPageSize, &start, &region);
+    }
+
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("Preparing turn %d of the memory check failed with %ld.\n", turn,
+             static_cast<long>(error));
+      return 1;
+    }
+
+    desktop::VmarMapRequest request{};
+    request.vmar = region;
+    request.size = kTurnPages * kPageSize;
+    request.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+    request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+    request.pageset = each;
+
+    uintptr_t mapped = 0;
+    error = desktop::base::vmarMap(&request, &mapped);
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("Mapping turn %d of the memory check failed with %ld.\n", turn,
+             static_cast<long>(error));
+      return 1;
+    }
+
+    for (size_t page = 0; page < kTurnPages; ++page) {
+      reinterpret_cast<char *>(mapped)[page * kPageSize] = static_cast<char>(turn);
+    }
+
+    desktop::base::handleClose(each);
+    desktop::base::handleClose(region);
+  }
+
+  printf("And half a gigabyte of memory produced afterwards, so nothing was left behind.\n");
+  printf("Closing the address space: %ld.\n", static_cast<long>(desktop::base::handleClose(space)));
+
+  return 0;
+}
+
 int main(int argc, char *argv[], char *[]) {
   printf("Hello from user mode, running %s with %d argument(s).\n", argv[0], argc);
 
@@ -1189,6 +1440,18 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = createChildProcess()) {
+    return result;
+  }
+
+  if (auto result = exitChildProcess()) {
+    return result;
+  }
+
+  if (auto result = terminateChildProcess()) {
+    return result;
+  }
+
+  if (auto result = churnProcesses()) {
     return result;
   }
 

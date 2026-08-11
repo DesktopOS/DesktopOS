@@ -21,9 +21,11 @@ static void schedule() {
   uint_fast64_t highestQuantum = 0;
   int selected;
 
-  // If the current processor does not have a thread, schedule on this processor.
+  // Nothing is running on this processor yet, which is only the case while it is being started: the
+  // run queue is still being built and the scheduler has never been asked to run. Whoever is
+  // building it asks once when it is done, so that queueing a second thread is possible -- a kick
+  // from here would hand the processor over on the first one and never come back to queue the rest.
   if (!currentPcb()->currentThread) {
-    invokeScheduler(-1);
     return;
   }
 
@@ -96,6 +98,10 @@ Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *cont
 }
 
 Thread::~Thread() {
+  // Every wait block is taken down by processWaitBlocks on the way through terminateSelf. One left
+  // here would be a shared_ptr in some other object's waiter set holding a raw pointer to this.
+  assert(awaiting_.empty());
+
   if (kernelStackPointer_) {
     decommitPages(addPtr(kernelStackBase_, kPageSize), kMKernelStackPages * kPageSize);
   }
@@ -122,8 +128,16 @@ ThreadRef Thread::create(ThreadFunction address, void *context) {
     throw InvalidParameterException();
   }
 
-  return (new Thread(NextId++, currentPcb()->currentProcess, address, context, nullptr, nullptr))
-      ->makeShared<Thread>();
+  auto thread =
+      (new Thread(NextId++, currentPcb()->currentProcess, address, context, nullptr, nullptr))
+          ->makeShared<Thread>();
+
+  // Registered with the process here rather than in the constructor, which is what makes the thread
+  // findable by a process exit. A process that is already ending refuses it, and the throw then
+  // destroys a finished object and gives back its kernel stack -- where a constructor throwing past
+  // the allocation would leave it behind.
+  thread->process_->addThread(thread.get());
+  return thread;
 }
 
 ThreadRef Thread::create(ProcessRef process, void *entryPoint, void *stackTop, void *argument) {
@@ -139,8 +153,11 @@ ThreadRef Thread::create(ProcessRef process, void *entryPoint, void *stackTop, v
     throw InvalidParameterException();
   }
 
-  return (new Thread(NextId++, process.get(), nullptr, argument, entryPoint, stackTop))
-      ->makeShared<Thread>();
+  auto thread = (new Thread(NextId++, process.get(), nullptr, argument, entryPoint, stackTop))
+                    ->makeShared<Thread>();
+
+  thread->process_->addThread(thread.get());
+  return thread;
 }
 
 ThreadRef Thread::current() { return currentPcb()->currentThread->makeShared<Thread>(); }
@@ -339,8 +356,9 @@ void Thread::selectThread() {
     switchAddressSpace(currentPcb()->pageDirectory);
   }
 
-  lock.release();
-
+  // The outgoing thread goes back on a queue, so this runs under the same lock the queues were read
+  // under. Releasing first would let two processors deschedule at once and push into a deque
+  // another one is taking the front off, which produces a thread pointer that was never a thread.
   if (current) {
     if (current->state_ == State::kRunning) {
       // Set the previous thread to the Ready state and add it to the queue so that it can run
@@ -354,12 +372,17 @@ void Thread::selectThread() {
       RunQueue[oldPriority]->push_back(current);
     } else {
       // A WaitCommitted thread transitions to Waiting once it is fully descheduled. This must
-      // happen in the interrupt handler once the stack has been switched.
+      // happen in the interrupt handler once the stack has been switched, and a Terminating thread
+      // transitions to Terminated at the same point and for the same reason -- it is the moment the
+      // processor stops standing on the stack the reaper is about to free.
       //
-      // A Terminated thread is not added to the ready queue.
-      assert((current->state_ == State::kWaitCommitted) || (current->state_ == State::kTerminated));
+      // Neither is added to the ready queue.
+      assert((current->state_ == State::kWaitCommitted) ||
+             (current->state_ == State::kTerminating));
     }
   }
+
+  lock.release();
 
   if (timerNeeded) {
     DbgPrintf("Requesting thread quantum timer %lu", now + kMaxQuantum);
@@ -374,7 +397,12 @@ void Thread::setPriority(Priority priority) {
 }
 
 void Thread::start() {
-  if (state_ != State::kSuspended) {
+  // A compare and exchange rather than a test, because requestTerminate claims a thread that has
+  // never run by taking it out of the same state. Exactly one of the two wins: either the thread
+  // runs and dies at its first return to ring three, or it is handed straight to the reaper and
+  // this reports that there was nothing to start.
+  std::underlying_type<State>::type expected = State::kSuspended;
+  if (!state_.compare_exchange_strong(expected, State::kReady)) {
     throw InvalidOperationException();
   }
 
@@ -382,10 +410,66 @@ void Thread::start() {
   addToRunQueue();
 }
 
-void Thread::terminate() {
-  terminate_ = true;
+void Thread::requestTerminate() {
+  terminate_.store(true, std::memory_order_release);
 
-  assert(state_ != State::kCreating);
+  // The thread asking is one of the threads being asked, whenever a process ends itself. There is
+  // nothing to push: it is running, and the flag above is what its own trap return tests. The
+  // callers that know they are ending their own process do not even get that far -- they terminate
+  // themselves as their next step, rather than briefly returning a dead process to ring three.
+  if (this == currentPcb()->currentThread) {
+    return;
+  }
+
+  // A thread that was created and never started has no reference of its own, is on no run queue and
+  // will never reach a trap return, so there is nothing to push it towards one. It is already in
+  // the state the reaper waits for, and goes there directly.
+  //
+  // The exchange is what makes this happen once: two exits racing would otherwise both hand the
+  // same thread over.
+  std::underlying_type<State>::type suspended = State::kSuspended;
+  if (state_.compare_exchange_strong(suspended, State::kTerminated)) {
+    process_->removeThread(this);
+    reference();
+    reapThread(this);
+    return;
+  }
+
+  // Everything else has to run again before it can die: it may be holding kernel state that only it
+  // can unwind. What is left is getting it to a return to ring three, where the flag above is
+  // tested.
+  //
+  // The state dance is Object::wake's, without the wait block bookkeeping -- the thread clears its
+  // own blocks when it resumes, and this is an abandoned wait rather than a satisfied one.
+retry:
+  std::underlying_type<State>::type expected = State::kWaitProcessing;
+  if (state_.compare_exchange_strong(expected, State::kWaitAborted) ||
+      (expected == State::kWaitAborted) || (expected == State::kReady) ||
+      (expected == State::kTerminating) || (expected == State::kTerminated)) {
+    return;
+  } else if (expected == State::kWaitCommitted) {
+    // The wait is committed but the thread is still running. Spin until it is descheduled and the
+    // scheduler has moved it to Waiting, which is the point at which it can be woken.
+    _mm_pause();
+    goto retry;
+  }
+
+  expected = State::kWaiting;
+  if (state_.compare_exchange_strong(expected, State::kReady)) {
+    // Woken with nothing signalled. The wait returns unsatisfied, the system call it is inside
+    // unwinds as it would on a timeout, and the trap return is where the thread dies.
+    addToRunQueue();
+    return;
+  }
+
+  // Running, on this processor or another one. Ask the scheduler to run there, so that the thread
+  // reaches a trap return promptly rather than whenever it next happens to leave the kernel.
+  for (uint_fast32_t i = 0; i < processorCount(); ++i) {
+    if (pcb(i)->currentThread == this) {
+      invokeScheduler(i);
+      return;
+    }
+  }
 }
 
 void terminateCurrentThread() { currentPcb()->currentThread->terminateSelf(); }
@@ -398,11 +482,30 @@ void Thread::terminateSelf() {
 
   // Terminated threads are in the signalled state.
   signal();
-  close();
 
-  // Now that all termination tasks are complete, set the state to terminated. When the thread is
-  // descheduled, the thread will not be added to a ready queue.
-  state_.store(State::kTerminated, std::memory_order_release);
+  // Out of the process's list while this thread still holds references, so that a concurrent exit
+  // sweeping the list never finds an object that is on its way to zero. Whether this was the last
+  // thread is the reaper's question, not this one's: the answer is only true once the reference
+  // below has been released, which cannot happen here.
+  process_->removeThread(this);
+
+  // Handed over rather than released. What Thread::start referenced was this thread's residency on
+  // a run queue and its own execution; the reaper takes that reference over, and everything left to
+  // give back -- the kernel stack under this stack pointer, and the address space it is mapped
+  // beside -- is freed from somewhere that is not standing on it.
+  reapThread(this);
+
+  // Now that all termination tasks are complete, ask to be descheduled. The scheduler moves the
+  // state to Terminated once it has switched off this stack, which is what the reaper waits for,
+  // and a Terminating thread is never added back to a ready queue.
+  state_.store(State::kTerminating, std::memory_order_release);
   invokeScheduler(-1);
+
+  // The scheduler interrupt is what ends this thread, and it cannot be delivered with interrupts
+  // off -- which is how the trap return and the exception handlers reach here. Nothing resumes past
+  // the halt: this thread is never selected again.
+  for (;;) {
+    asm volatile("sti; hlt");
+  }
 }
 } // namespace desktop::kernel

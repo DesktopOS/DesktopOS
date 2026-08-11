@@ -9,8 +9,10 @@
 
 ACPI_CPU_FLAGS
 AcpiOsAcquireLock(ACPI_SPINLOCK Handle) {
-  reinterpret_cast<Spinlock *>(Handle)->acquire();
-  return 0;
+  // The flags ACPICA carries from here to AcpiOsReleaseLock are what the interrupt protection level
+  // travels in. It belongs to the acquisition rather than to the lock, and this is the only place
+  // to put it that ACPICA gives back at release.
+  return static_cast<ACPI_CPU_FLAGS>(reinterpret_cast<Spinlock *>(Handle)->acquire());
 }
 
 void *AcpiOsAllocate(ACPI_SIZE Size) { return malloc(Size); }
@@ -230,7 +232,7 @@ AcpiOsReadPort(ACPI_IO_ADDRESS Address, UINT32 *Value, UINT32 Width) {
 }
 
 void AcpiOsReleaseLock(ACPI_SPINLOCK Handle, ACPI_CPU_FLAGS Flags) {
-  reinterpret_cast<Spinlock *>(Handle)->release();
+  reinterpret_cast<Spinlock *>(Handle)->release(static_cast<Irql>(Flags));
 }
 
 ACPI_STATUS

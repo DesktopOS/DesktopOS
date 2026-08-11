@@ -16,7 +16,7 @@ void Dpc::handler(TrapFrame *frame) {
   auto &DpcLock = currentPcb()->dpcLock;
   auto &DpcQueue = currentPcb()->dpcQueue;
 
-  DpcLock.acquire();
+  auto previous = DpcLock.acquire();
   while (!DpcQueue.empty()) {
     auto &dpc = DpcQueue.front();
     {
@@ -24,12 +24,12 @@ void Dpc::handler(TrapFrame *frame) {
       DpcQueue.pop_front();
     }
 
-    DpcLock.release();
+    DpcLock.release(previous);
     dpc.function_(dpc.context_);
-    DpcLock.acquire();
+    previous = DpcLock.acquire();
   }
 
-  DpcLock.release();
+  DpcLock.release(previous);
 }
 
 bool Dpc::queue(int number) {

@@ -21,7 +21,7 @@ void processTimers(void *context) {
 
   auto now = getMonotonicTicks();
 
-  TimerQueueLock.acquire();
+  auto previous = TimerQueueLock.acquire();
   while (!TimerQueueMin.empty()) {
     auto timer = TimerQueueMin.begin();
 
@@ -33,7 +33,7 @@ void processTimers(void *context) {
     // timer level should cover.
     if (timer->getMinExpiration() > now) {
       auto expiration = TimerQueueMax.begin()->getMaxExpiration();
-      TimerQueueLock.release();
+      TimerQueueLock.release(previous);
       requestTimer(expiration);
       return;
     }
@@ -47,7 +47,7 @@ void processTimers(void *context) {
       }
     }
 
-    TimerQueueLock.release();
+    TimerQueueLock.release(previous);
 
     // Reset the timer to its initial state.
     timer->maxExpiration_ = 0;
@@ -59,9 +59,9 @@ void processTimers(void *context) {
     // Release the reference taken when the timer was added to the queue.
     timer->close();
 
-    TimerQueueLock.acquire();
+    previous = TimerQueueLock.acquire();
   }
-  TimerQueueLock.release();
+  TimerQueueLock.release(previous);
 }
 
 static void setTimer(void *context) {

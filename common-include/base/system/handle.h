@@ -271,13 +271,18 @@ using ProcessHandle = TypedHandle<ProcessTag>;
 // A process handle without kCreateThread is a name for a process rather than a way into one. It is
 // the strongest thing a process handle permits: a thread of a process reaches everything that
 // process has, so whoever may put one there may do whatever the process may do.
+//
+// kTerminate is separate from it because the two are opposite kinds of power: one puts code into a
+// process and the other stops it. Waiting for a process to end needs neither, since a handle that
+// names a process is enough to be told when it is over.
 enum class ProcessRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
   kCreateThread = 1ull << 2,
+  kTerminate = 1ull << 3,
 
-  kAll = kDuplicate | kTransfer | kCreateThread
+  kAll = kDuplicate | kTransfer | kCreateThread | kTerminate
 };
 
 template <> inline constexpr bool kIsRights<ProcessRights> = true;

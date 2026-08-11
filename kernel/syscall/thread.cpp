@@ -14,18 +14,15 @@
 namespace desktop::kernel::syscall {
 
 void exitThread(long code) {
-  DbgPrintf("Process %u (%s) exited with code %ld", currentPcb()->currentProcess->getId(),
+  DbgPrintf("Thread %u of process %u (%s) exited with code %ld",
+            currentPcb()->currentThread->getId(), currentPcb()->currentProcess->getId(),
             currentPcb()->currentProcess->getImageName().c_str(), code);
 
+  // This thread only. A process whose last thread leaves this way is torn down by the reaper all
+  // the same, but with an exit code of zero: the code above belongs to the thread, and there is
+  // nowhere to read a thread's back from. A program that wants its own code reported exits through
+  // processExit, which is where the C library's exit goes.
   terminateCurrentThread();
-
-  // terminateCurrentThread only asks the scheduler to run, and returns. Returning from here would
-  // put the process back in ring three to keep executing until the scheduler interrupt arrived, so
-  // wait here instead. This thread is terminated and is never selected again, so the halt is not
-  // resumed.
-  for (;;) {
-    asm volatile("hlt");
-  }
 }
 
 SystemCallError setThreadPointer(void *address) {

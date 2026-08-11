@@ -25,10 +25,17 @@ void initializeProcessManager() {
       Thread::create(idleThread, const_cast<bool *>(&StartApData->initFinished));
 
   currentPcb()->idleThread->setPriority(Thread::Priority::kIdle);
-  auto initThread = Thread::create(initializationThread);
 
-  // Start the system initialization thread. There is no return from this function.
-  initThread->start();
+  // Before anything that could die. The reaper is what finishes a thread's death and a process's,
+  // and there is nowhere to hand either of them until it exists.
+  createReaper();
+
+  Thread::create(initializationThread)->start();
+
+  // Both threads are queued and nothing is running on this processor, so this is where the
+  // scheduler begins. The same call is what starts an application processor once it has an idle
+  // thread. There is no return from it.
+  invokeScheduler(-1);
   panic("Scheduler error");
 }
 } // namespace desktop::kernel::boot

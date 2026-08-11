@@ -39,9 +39,9 @@ public:
   // not name yet.
   //
   // A handle to the process owning the table, or to one of its own threads -- each of which holds
-  // a reference to the process -- is a cycle nothing collects. The answer when something can
-  // create one is an explicit process teardown that clears the table, not a check here: a cycle is
-  // two hops long and this sees one end of it.
+  // a reference to the process -- is a cycle nothing collects by reference counting alone. What
+  // breaks it is Process::teardown calling clear() below once the last thread is gone, rather than
+  // a check here: a cycle is two hops long and this sees one end of it.
   //
   // The kind-erased form, which handleDuplicate needs: it is given a handle and told nothing about
   // what it names. Everything else goes through one of the two below, which take the rights
@@ -84,6 +84,11 @@ public:
 
   // Releases the handle, dropping the reference it holds. Returns false if it named nothing.
   bool remove(handle value);
+
+  // Releases every handle at once, which is what a process gives up when it is taken apart. The
+  // table stays usable and empty afterwards rather than becoming unusable, because the destructor
+  // is not the only caller.
+  void clear();
 
 private:
   static constexpr uint32_t kEndOfFreeList = 0xffffffff;

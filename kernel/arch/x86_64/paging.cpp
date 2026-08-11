@@ -8,6 +8,7 @@
 #include <private/memory.h>
 
 #include <internal/address_space.h>
+#include <vector>
 
 namespace desktop::kernel {
 
@@ -32,6 +33,38 @@ static void invalidateTlbGlobalIpiWorker(void *context) {
   asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov "
                "%%rax, %%cr4" ::
                    : "rax");
+}
+
+// What abandonAddressSpace hands each processor. Both tables are named by physical address because
+// that is what cr3 holds and what the tables are known by everywhere below the address space
+// object.
+struct AbandonRequest {
+  physaddr_t root;
+  physaddr_t replacement;
+};
+
+static void abandonAddressSpaceIpiWorker(void *context) {
+  auto request = static_cast<const AbandonRequest *>(context);
+
+  // The register rather than the cached copy in the control block. A processor that has not yet run
+  // the scheduler has never written the cached one, and startProcessor leaves the two disagreeing
+  // until it does; what decides whether this processor is translating through the doomed tables is
+  // the value the processor is actually using.
+  if (currentPageDirectory() != request->root) {
+    return;
+  }
+
+  switchPageTables(request->replacement);
+  currentPcb()->pageDirectory = request->replacement;
+
+  // The process is about to be taken apart, and the control block holds a bare pointer to it. The
+  // system process is what this processor is running in now, and it is never collected.
+  currentPcb()->currentProcess = Process::system();
+}
+
+void abandonAddressSpace(physaddr_t root, physaddr_t replacement) {
+  AbandonRequest request{root, replacement};
+  ipiCall(abandonAddressSpaceIpiWorker, &request);
 }
 
 void freePte(void *address) {
@@ -77,7 +110,7 @@ void invalidateLocalTlb() {
   asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax");
 }
 
-void invalidateTlb(void *address, void *process) {
+void invalidateTlb(void *address) {
   if (processorCount() == 0) {
     asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov "
                  "%%rax, %%cr4" ::
@@ -85,10 +118,7 @@ void invalidateTlb(void *address, void *process) {
     return;
   }
 
-  if (process) {
-    asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax");
-    assert(false);
-  } else if (address) {
+  if (address) {
     ipiCall(invalidateTlbAddressIpiWorker, address);
   } else {
     ipiCall(invalidateTlbGlobalIpiWorker);
@@ -212,6 +242,12 @@ static void releaseUserPages(physaddr_t root, void *address, size_t size, bool o
   // trade protectPages makes.
   bool batched = ((end - start) / kPageSize) > kTlbFlushThreshold;
 
+  // A page goes back only once nothing can still reach it. The free list is shared, so a page
+  // returned while an entry still names it can be handed to another processor and zeroed underneath
+  // whoever is still translating through the stale entry it left behind. In the batched case that
+  // means holding the addresses until the one invalidation at the end has run.
+  std::vector<physaddr_t> pending;
+
   for (auto va = start; va < end; va += kPageSize) {
     auto page = reinterpret_cast<void *>(va);
     auto pte = findUserPte(root, page);
@@ -222,21 +258,30 @@ static void releaseUserPages(physaddr_t root, void *address, size_t size, bool o
       continue;
     }
 
-    if (owned) {
-      freePage(pte->physicalAddress());
-    }
-
+    auto physical = pte->physicalAddress();
     pte->update(Pte(Pte::Type::kInvalid));
 
     // The tables above the leaf are left in place. They cost one page each and will be reused by
     // the next mapping in the same 2 MB, and destroyUserAddressSpace releases them either way.
-    if (!batched) {
-      invalidateTlb(page, nullptr);
+    if (batched) {
+      if (owned) {
+        pending.push_back(physical);
+      }
+    } else {
+      invalidateTlb(page);
+
+      if (owned) {
+        freePage(physical);
+      }
     }
   }
 
   if (batched) {
     invalidateTlb();
+
+    for (auto physical : pending) {
+      freePage(physical);
+    }
   }
 }
 
@@ -372,8 +417,9 @@ void pageFaultHandler(TrapFrame *frame) {
     }
   }
 
-  // A fault in ring three is the process's problem. Report it and destroy the thread rather than
-  // bringing the system down with it.
+  // A fault in ring three is the process's problem. Report it and destroy the process rather than
+  // bringing the system down with it -- the process and not only the faulting thread, for the
+  // reason terminateOrPanic gives: what a fault leaves unreasonable is shared.
   if (frame->cs & 3) {
     DbgPrintf("Page fault in process %u (%s) at %p (rip %p,%s%s%s%s%s)",
               currentPcb()->currentProcess->getId(),
@@ -384,6 +430,7 @@ void pageFaultHandler(TrapFrame *frame) {
               (frame->errorCode & kFaultReserved) ? " reserved" : "",
               (frame->errorCode & kFaultFetch) ? " fetch" : "");
 
+    currentPcb()->currentProcess->exit(-1);
     terminateCurrentThread();
   }
 

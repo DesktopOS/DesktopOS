@@ -52,11 +52,17 @@ void ipiCall(IpiFunction function, void *context) {
   currentPcb()->ipiFunction = function;
   currentPcb()->ipiOutstandingProcessors = 0;
 
-  for (int i = 0; i < NumProcessors; ++i) {
+  // The bit is this processor's number, not the target's. Each target reads the index of a set bit
+  // as the number of the processor that is asking, and goes to that processor's control block for
+  // the function and the context; naming the target instead would send every one of them to its
+  // own.
+  auto requester = uint_fast64_t{1} << currentPcb()->number;
+
+  for (uint_fast32_t i = 0; i < NumProcessors; ++i) {
     ++currentPcb()->ipiOutstandingProcessors;
 
     // Inform the target processor that this processor is requesting an IPI.
-    pcb(i)->ipiRequesters.fetch_or(1L << i, std::memory_order_relaxed);
+    pcb(i)->ipiRequesters.fetch_or(requester, std::memory_order_release);
   }
 
   sendIpiToAll(kIpiVector);
@@ -71,16 +77,24 @@ void ipiCall(IpiFunction function, void *context) {
 }
 
 void ipiHandler(TrapFrame *frame) {
-  while (currentPcb()->ipiRequesters) {
-    // Find the first set bit. The index of each set bit represents a requesting processor.
-    auto i = __builtin_ctzl(currentPcb()->ipiRequesters);
+  // Taken all at once rather than read back each time round. The set is only ever added to, so a
+  // request that arrives during the loop below is either in this batch or in the next one, and the
+  // outer loop is what makes sure there is a next one: two requesters can coalesce into a single
+  // interrupt at the local APIC, so returning on an empty batch is the only safe place to stop.
+  for (;;) {
+    auto requesters = currentPcb()->ipiRequesters.exchange(0, std::memory_order_acquire);
+    if (!requesters) {
+      return;
+    }
 
-    // Clear the requesting bit.
-    currentPcb()->ipiRequesters.fetch_xor(1L << i, std::memory_order_relaxed);
+    // The index of each set bit is the number of a requesting processor.
+    for (; requesters; requesters &= requesters - 1) {
+      auto i = __builtin_ctzl(requesters);
 
-    // Call the IPI function and then notify the requesting processor that we are done.
-    (*pcb(i)->ipiFunction)(pcb(i)->ipiContext);
-    --pcb(i)->ipiOutstandingProcessors;
+      // Call the IPI function and then notify the requesting processor that we are done.
+      (*pcb(i)->ipiFunction)(pcb(i)->ipiContext);
+      --pcb(i)->ipiOutstandingProcessors;
+    }
   }
 }
 
@@ -106,7 +120,12 @@ void writeMsr(uint32_t reg, uint64_t value) {
   asm volatile("wrmsr" ::"c"(reg), "d"(hi), "a"(lo));
 }
 
+// Every field, including the ones boot fills in a moment later. An interprocessor interrupt reaches
+// a processor's control block from another processor, which can happen before that processor has
+// finished starting, so a member left holding whatever the allocation returned is one an early
+// shootdown would call through.
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : self(this), currentProcess(nullptr), currentThread(nullptr), dpcLock(Irql::kHigh),
-      ipiRequesters(0), number(number) {}
+      ipiContext(nullptr), ipiFunction(nullptr), ipiOutstandingProcessors(0), ipiRequesters(0),
+      lastQuantumTick(0), pageDirectory(0), quantum(0), tss(nullptr), number(number), apicId(0) {}
 } // namespace desktop::kernel

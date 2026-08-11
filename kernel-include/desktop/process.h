@@ -10,8 +10,10 @@
 #include <desktop/kernel.h>
 #include <desktop/memory.h>
 #include <desktop/object.h>
+#include <list>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace desktop::kernel {
 class HandleTable;
@@ -23,6 +25,11 @@ typedef boost::intrusive_ptr<Process> ProcessRef;
 typedef int (*ThreadFunction)(void *context);
 typedef boost::intrusive_ptr<Thread> ThreadRef;
 
+// Declared ahead of Thread, which befriends it, because an attribute has to appear on a function's
+// first declaration and a friend declaration is not one. What it does is described where the rest
+// of the kernel's own interface is, in internal/kernel.h.
+[[noreturn]] void terminateCurrentThread();
+
 class Process : public Object {
 public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
@@ -30,6 +37,13 @@ public:
   using Rights = ProcessRights;
 
   enum class Priority : int_fast8_t { kIdle = 0, kLow = 2, kNormal = 4, kHigh = 6, kCritical = 8 };
+
+  // How far through dying a process is. kExiting is the window between something asking for the
+  // process to end and the last of its threads reaching the reaper: no new thread may be created in
+  // it, but the ones it has are still unwinding and still need everything they are holding. kExited
+  // is what a process is once teardown has run -- an exit code and nothing else, kept only for as
+  // long as a handle names it.
+  enum class State { kRunning, kExiting, kExited };
 
   ~Process();
 
@@ -43,9 +57,27 @@ public:
   // loader will do to start every other one are the same steps.
   static ProcessRef create(const std::string &name);
 
+  // The system process, which is the kernel. It is created once at boot and never collected, so
+  // this is a bare pointer: it is what a processor falls back to when the process it was running is
+  // taken apart underneath it.
+  static Process *system();
+
   // The memory this process runs in. Every process has one from the moment it is created, including
-  // the system process, whose address space is the one boot built.
+  // the system process, whose address space is the one boot built. Throws once teardown has
+  // released it, which is reachable only through a handle to a process that has already exited.
   AddressSpace &addressSpace() const;
+
+  // Ends the process with the given exit code: every thread is asked to terminate, and the last one
+  // to reach the reaper runs teardown. The first caller decides the code; a second call is a no-op,
+  // so a thread faulting while an exit is already under way does not rewrite the reason.
+  //
+  // It returns without waiting. The caller may be one of the threads being terminated, which cannot
+  // wait for itself.
+  void exit(long code);
+
+  // The code the process ended with, meaningful once the state is kExited.
+  long getExitCode() const;
+  State getState() const;
 
   unsigned getId();
 
@@ -68,17 +100,42 @@ public:
   void setPriority(Priority priority);
 
 private:
+  friend class Thread;
+
+  // The reaper, which is where a process is taken apart. Declared in private/process.h.
+  friend int reaperThread(void *context);
+
   // The address space and the handle table are built by the caller and moved in, so that a process
   // that cannot be given either is one that was never created rather than one that has to be taken
   // apart again.
   Process(unsigned id, const std::string &name, AddressSpaceRef addressSpace,
           std::unique_ptr<HandleTable> handles);
 
+  // The threads of this process, registered by the thread constructor and removed as each one is
+  // terminated -- never by ~Thread. A thread is taken out of the list while it still holds
+  // references, so a pointer found here always names a live object and threads() can safely take a
+  // reference to one. They are raw for the reason the address space's regions are: a thread holds a
+  // reference to its process, and holding one back would be a cycle nothing collects.
+  void addThread(Thread *thread);
+
+  // Removes the thread and reports whether it was the last one, which is what tells the reaper to
+  // run teardown.
+  bool removeThread(Thread *thread);
+  std::vector<ThreadRef> threads();
+
+  // Gives up everything the process was holding: every handle, and the address space with every
+  // page and every reservation in it. Run by the reaper once the process has no threads left, so
+  // that no processor is executing in the address space being released.
+  void teardown();
+
   AddressSpaceRef addressSpace_;
+  long exitCode_;
   std::unique_ptr<HandleTable> handles_;
   unsigned id_;
   std::string imageName_;
   Priority priority_;
+  State state_;
+  std::list<Thread *> threads_;
 };
 
 class ExportType Thread : public Object {
@@ -92,6 +149,7 @@ public:
   enum State {
     kWaitCommitted = 0, // Referenced in asm
     kWaiting = 1,       // Referenced in asm
+    kTerminating = 2,   // Referenced in asm
     kCreating,
     kReady,
     kRunning,
@@ -132,6 +190,7 @@ public:
   Export void start();
 
   friend void asmoffsets();
+  friend class Process;
   friend void sleep(uint64_t minTime, uint64_t maxTime);
   friend void terminateCurrentThread();
   friend class Object;
@@ -143,9 +202,14 @@ private:
   void *kernelStackTop() const;
   void prepareKernelStack();
   int processWaitBlocks(bool aborted);
+
+  // Asks a thread that is not the caller to terminate, and pushes it towards the point where it
+  // will. The thread kills itself from its own context, at the return to ring three: nothing else
+  // can unwind whatever kernel work it is in the middle of, or run its destructor's worth of
+  // teardown from a stack it is not standing on.
+  void requestTerminate();
   static void selectThread();
-  void terminate();
-  void terminateSelf();
+  [[noreturn]] void terminateSelf();
 
   std::list<WaitBlockRef> awaiting_;
 
@@ -171,6 +235,10 @@ private:
   TimerRef timer_;
   void *userStackTop_;
   std::atomic<uint32_t> state_;
-  bool terminate_;
+
+  // Set by requestTerminate, from any processor, and tested by the trap return in assembly on the
+  // way back to ring three. A byte rather than a flag inside state_ because the two answer
+  // different questions and the trap return has to be able to ask this one without a lock.
+  std::atomic<bool> terminate_;
 };
 } // namespace desktop::kernel

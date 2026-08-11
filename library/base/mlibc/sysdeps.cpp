@@ -9,6 +9,7 @@
 #include <abi-bits/vm-flags.h>
 #include <base/memory.h>
 #include <base/system/console.h>
+#include <base/system/process.h>
 #include <base/system/thread.h>
 #include <base/system/time.h>
 #include <bits/ensure.h>
@@ -53,7 +54,10 @@ void Sysdeps<LibcLog>::operator()(const char *message) {
   sysdep<Write>(2, "\n", 1, &written);
 }
 
-void Sysdeps<Exit>::operator()(int status) { desktop::base::exitThread(status); }
+// The process and not only the calling thread. This is where the C library's exit ends up, and
+// exit ends a program: a process left running with its C library shut down under it could do
+// nothing useful, and returning from main is the ordinary way a program reaches here.
+void Sysdeps<Exit>::operator()(int status) { desktop::base::processExit(status); }
 
 int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t *written) {
   // A local rather than the caller's pointer: mlibc counts in ssize_t and the call counts in

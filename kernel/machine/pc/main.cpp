@@ -239,6 +239,12 @@ int initializationThread(void *context) {
   if (InitThread) {
     DbgPrintf("Starting the init process");
     InitThread->start();
+
+    // Released once it is running, because start takes a reference of its own. Holding this one
+    // would keep the thread and, through it, the whole init process alive after it exits: the
+    // kernel stack, the handle table and every page of the address space, none of which boot has
+    // any further use for.
+    InitThread = nullptr;
   }
 
   for (int i = 0; i < 6; ++i) {

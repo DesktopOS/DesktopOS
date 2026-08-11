@@ -260,7 +260,16 @@ void freePte(void *address);
 void freePool(void *address, size_t size);
 void freePage(physaddr_t address);
 void invalidateLocalTlb();
-void invalidateTlb(void *address = nullptr, void *process = nullptr);
+
+// Removes a translation, or every translation if no address is given, from every processor. It is
+// an interprocessor interrupt that busy-waits for all of them to answer, so it is not cheap and the
+// callers that take down a range trade one of these against a flush of everything.
+void invalidateTlb(void *address = nullptr);
+
+// Gets every processor off `root` and onto `replacement` before the tables behind `root` are freed.
+// A processor still translating through pages that have gone back to the free list faults on its
+// next instruction, and faults again pushing the frame for that one.
+void abandonAddressSpace(physaddr_t root, physaddr_t replacement);
 PageDatabaseEntry *getPageEntry(physaddr_t address);
 Pte *getPte(void *address, int level);
 void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions,

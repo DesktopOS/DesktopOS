@@ -59,6 +59,12 @@ void Object::close() {
   int newRefCount = --refCount_;
   if (!newRefCount &&
       ((flags_ & InternalFlags::kDeletionInProgress) || !(flags_ & InternalFlags::kPersistent))) {
+    // Marked before the destructor runs, so that a path lookup arriving in the middle of one finds
+    // an object that is going away rather than raising its reference count back off zero. The
+    // window between the decrement above and this is still open; closing it belongs to close()
+    // itself rather than here.
+    flags_ |= InternalFlags::kDeletionInProgress;
+
     // The destructor takes the object out of its parent.
     delete this;
   } else if (newRefCount < 0) {
