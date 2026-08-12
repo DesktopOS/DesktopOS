@@ -373,6 +373,12 @@ int Thread::processWaitBlocks(bool aborted) {
 
   awaiting_.clear();
 
+  // Every way out of a wait comes through here, which is why the timeout is taken back here. A wait
+  // satisfied before its deadline would otherwise leave this thread's timer armed, and the next
+  // wait it makes would be one arming a timer that is already counting down to an answer nobody
+  // is waiting for.
+  timer_->cancel();
+
   // The state may have been WaitAborted.
   state_ = State::kRunning;
 

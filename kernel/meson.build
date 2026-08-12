@@ -121,6 +121,7 @@ kernel_cpp_sources = files(
   'syscall/port.cpp',
   'syscall/process.cpp',
   'syscall/thread.cpp',
+  'syscall/timer.cpp',
   'syscall/time.cpp',
   'syscall/vmar.cpp',
   'sync/lock.cpp',

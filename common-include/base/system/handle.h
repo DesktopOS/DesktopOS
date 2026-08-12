@@ -348,6 +348,29 @@ template <> struct RightsOf<ThreadTag> {
   using Type = ThreadRights;
 };
 
+struct TimerTag;
+using TimerHandle = TypedHandle<TimerTag>;
+
+// Arming and disarming are one right rather than two, because they are the same authority over when
+// the timer fires: a holder that may say when may say never mind.
+//
+// Being told that it fired is kObserve, like anything else, so a handle carrying only that is one
+// that can wait for the timer without being able to move it.
+enum class TimerRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  kSet = 1ull << 3,
+
+  kAll = kDuplicate | kTransfer | kObserve | kSet
+};
+
+template <> inline constexpr bool kIsRights<TimerRights> = true;
+template <> struct RightsOf<TimerTag> {
+  using Type = TimerRights;
+};
+
 struct VmarTag;
 using VmarHandle = TypedHandle<VmarTag>;
 

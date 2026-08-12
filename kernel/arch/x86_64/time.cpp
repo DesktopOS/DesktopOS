@@ -117,6 +117,10 @@ void sleep(uint64_t minTime, uint64_t maxTime) {
   auto timer = currentThread()->timer_;
   timer->set(Timer::Type::kRelative, minTime, maxTime);
   timer->wait();
+
+  // The wait can end without the timer having fired, since a thread asked to terminate is taken out
+  // of it. Left armed, it would be a deadline the thread's next wait has to work around.
+  timer->cancel();
 }
 
 void stall(uint64_t microseconds) {

@@ -31,7 +31,28 @@ public:
   uint64_t getMaxExpiration() const;
   uint64_t getMinExpiration() const;
   friend void processTimers(void *context);
+
+  // What a handle to one of these permits.
+  using Rights = TimerRights;
+
+  // Arms the timer, replacing whatever it was set to. The window is what lets several timers expire
+  // in one interrupt: the timer may fire any time between the two, and a max of zero asks for it at
+  // the minimum exactly.
+  //
+  // This leaves the timer unsignalled, so a binding or a wait made before it is one that will hear
+  // about this expiry rather than the last one.
   void set(Type type, uint64_t minExpiration, uint64_t maxExpiration = 0);
+
+  // Disarms the timer, and says whether it was armed. It does not unsignal: a timer that has
+  // already fired has fired, and a caller wanting it unsignalled sets it again.
+  //
+  // Membership of the queues is the whole of the question, and it is asked under the queue lock,
+  // because processTimers takes a timer out of them and then signals and closes it outside -- so
+  // one this does not find is already on its way out through there, and the reference the queues
+  // held belongs to that path.
+  //
+  // The caller must hold a reference, since this drops the one the queues held.
+  bool cancel();
 
 private:
   Timer();

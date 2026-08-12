@@ -30,6 +30,7 @@ system_call_headers = files(
   'process.h',
   'time.h',
   'thread.h',
+  'timer.h',
   'vmar.h',
 )
 

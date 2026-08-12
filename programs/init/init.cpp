@@ -13,6 +13,7 @@
 #include <base/pageset.h>
 #include <base/port.h>
 #include <base/system/object.h>
+#include <base/system/timer.h>
 // For the declaration of main. A program cannot just define one: see the comment on it there.
 #include <base/process.h>
 #include <base/system/console.h>
@@ -1323,6 +1324,70 @@ static int useChannel() {
 // The thread is deliberately started with an entry point that is not mapped. It faults in ring
 // three, which is the child's problem and not the system's, and the fault is the only evidence
 // available that the thread really did begin executing where it was told to.
+// Exercises timers: arming one twice, what a deadline reports on a port, and the fact that a timer
+// is a thing that happens once rather than a level.
+//
+// A timer plus a port is what gives a program a sleep and a deadline on anything it is waiting for.
+// Nothing else in the interface waits for time to pass.
+static int useTimers() {
+  desktop::TimerHandle timer;
+  desktop::PortHandle port;
+
+  auto error = desktop::base::timerCreate(&timer);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::portCreate(&port);
+  }
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Setting up for timers failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // Arming one that is already armed, which is what a program does every time it puts a fresh
+  // deadline on something. Both of these are answered rather than the second being refused.
+  printf("Arming a timer twice: %ld, %ld.\n",
+         static_cast<long>(
+             desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 1000000, 0)),
+         static_cast<long>(
+             desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 50000, 5000)));
+
+  // Cancelling, and then finding there was nothing left to cancel. A deadline can be taken back
+  // until it passes, which is what makes a timer usable as the timeout on something that finished
+  // in time. kNotReady is EAGAIN, which is 11.
+  printf("Cancelling it: %ld. Again: %ld.\n", static_cast<long>(desktop::base::timerCancel(timer)),
+         static_cast<long>(desktop::base::timerCancel(timer)));
+
+  // Bound first and armed second, which is the order that matters: arming leaves the timer
+  // unsignalled, so a binding made before it hears about this deadline rather than the last one.
+  printf("Binding it to a port: %ld.\n",
+         static_cast<long>(desktop::base::objectWaitAsync(timer, port, 0x77, 0)));
+
+  timespec before;
+  timespec after;
+  clock_gettime(CLOCK_MONOTONIC, &before);
+
+  error = desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 50000, 5000);
+
+  desktop::PortPacket fired{};
+  auto took = waitOne(port, fired, -1);
+  clock_gettime(CLOCK_MONOTONIC, &after);
+
+  auto elapsed =
+      ((after.tv_sec - before.tv_sec) * 1000000ll) + ((after.tv_nsec - before.tv_nsec) / 1000ll);
+  printf("Waiting on a 50000 microsecond deadline: %ld, key %llu, after %lld.\n",
+         static_cast<long>(took), static_cast<unsigned long long>(fired.key),
+         static_cast<long long>(elapsed));
+
+  // A timer becomes signalled once and stays that way, so the binding said its piece and is
+  // finished. There is no second packet, and that is the difference between a deadline and a queue.
+  printf("Anything more from it: %ld.\n", static_cast<long>(waitOne(port, fired, 0)));
+
+  printf("Closing them: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(timer)),
+         static_cast<long>(desktop::base::handleClose(port)));
+
+  return 0;
+}
+
 // Exercises bindings: a source reporting on a port instead of being asked, the difference between
 // what a counting source reports and what a broadcast one does, what closing a bound handle says,
 // and the case that decides how signalling has to be built -- two ports each bound to the other.
@@ -1883,5 +1948,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  return useBindings();
+  if (auto result = useBindings()) {
+    return result;
+  }
+
+  return useTimers();
 }

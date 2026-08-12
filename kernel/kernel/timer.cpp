@@ -30,10 +30,10 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
     throw InvalidParameterException();
   }
 
-  // If an expiration time is non-zero, the timer is active. Active timers cannot be set.
-  if ((minExpiration_ != 0) || (maxExpiration_ != 0)) {
-    throw InvalidOperationException();
-  }
+  // Whatever it was set to before is given up here, which is what setting an armed timer has to
+  // mean: a caller arming one is saying when it wants to be told next, not asking whether anybody
+  // else already had an answer pending.
+  cancel();
 
   // Reset timer to unsignalled state. After this point, any thread attempting to wait on this
   // timer will block.
@@ -83,5 +83,28 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
 
   // Make sure the CPU will fire its timer no later than the maximum expiration time.
   requestTimer(maxExpiration_);
+}
+
+bool Timer::cancel() {
+  // A reference of its own, because what follows drops the one the queues held and this must still
+  // be here to say whether it found anything.
+  TimerRef self(this);
+
+  {
+    Lock::Region lock(TimerQueueLock);
+    if (!TimerMinHook::is_linked()) {
+      return false;
+    }
+
+    TimerQueueMin.erase(MinTimerQueue::s_iterator_to(*this));
+    TimerQueueMax.erase(MaxTimerQueue::s_iterator_to(*this));
+    minExpiration_ = 0;
+    maxExpiration_ = 0;
+  }
+
+  // Outside the lock, because it can be the last reference and a destructor is arbitrary kernel
+  // code.
+  close();
+  return true;
 }
 } // namespace desktop::kernel
