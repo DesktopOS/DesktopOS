@@ -92,6 +92,7 @@ kernel_cpp_sources = files(
   'object/channel.cpp',
   'object/handle_table.cpp',
   'object/object.cpp',
+  'object/observer.cpp',
   'object/port.cpp',
   'process/init.cpp',
   'process/loader.cpp',

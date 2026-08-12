@@ -105,6 +105,9 @@ void Channel::returnMessage(ChannelMessage &&message) {
 
 Channel::SendResult Channel::send(ChannelMessage &&message, HandleTable &table,
                                   const handle *values, size_t count) {
+  // Declared before the lock, so that it is still here to be delivered once the lock has gone.
+  Object::Notifications pending;
+
   Lock::Region lock(core_->lock);
   auto &side = core_->sides[index_ ^ 1];
 
@@ -149,7 +152,13 @@ Channel::SendResult Channel::send(ChannelMessage &&message, HandleTable &table,
   //
   // No cap on the count: what bounds a channel is the queue above, and returnMessage may leave it
   // briefly over that bound with a signal to match.
-  side.endpoint->signal(1);
+  side.endpoint->signal(1, INT_MAX, pending);
+
+  // The signal had to happen inside the lock, because the far end is reached through a bare pointer
+  // and the lock is what says the object is still there. Delivering what it fired reaches another
+  // object's lock, and nothing may hold one while taking another -- so the lock goes first.
+  lock.release();
+  pending.flush();
   return SendResult::kWritten;
 }
 } // namespace desktop::kernel

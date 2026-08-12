@@ -7,6 +7,8 @@
  **********************************************************/
 #include "object_int.h"
 
+#include <kernel/port.h>
+
 namespace desktop::kernel {
 
 Object::Object(InternalFlags flags, int signal) : flags_(flags), refCount_(0), signal_(signal) {
@@ -31,16 +33,25 @@ void intrusive_ptr_release(Object *object) { object->close(); }
 void Object::reference() { ++refCount_; }
 
 int Object::signal(int count, int maxCount) {
+  Notifications pending;
+  int previous = signal(count, maxCount, pending);
+
+  // Outside the lock the signal was taken under, which is the whole point of collecting them.
+  pending.flush();
+  return previous;
+}
+
+int Object::signal(int count, int maxCount, Notifications &pending) {
   if ((flags_ & (InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync)) == 0) {
     throw InvalidOperationException();
   }
 
   Lock::Region lock(lock_);
-  return signalLocked(count, maxCount);
+  return signalLocked(count, maxCount, pending);
 }
 
 // Object lock must already be held when calling this function!
-int Object::signalLocked(int count, int maxCount) {
+int Object::signalLocked(int count, int maxCount, Notifications &pending) {
   int oldCount = signal_;
 
   // WaitableNotify objects wake all waiters (and further attempts to wait succeed without
@@ -51,7 +62,7 @@ int Object::signalLocked(int count, int maxCount) {
     }
 
     signal_ = 1;
-    wake(INT_MAX);
+    wake(INT_MAX, pending);
   } else {
     // WaitableSync objects wake up to as many waiters as specified by count. The signal is
     // incremented by count as well. The sum is taken in sixty-four bits, so a count large enough
@@ -67,10 +78,19 @@ int Object::signalLocked(int count, int maxCount) {
     int woken = static_cast<int>(std::min<int64_t>(count, std::max(-signal_, 0)));
 
     signal_ = static_cast<int>(updated);
-    wake(woken);
+    wake(woken, pending);
   }
 
   return oldCount;
+}
+
+// Object lock must already be held when calling this function!
+bool Object::isSignalledLocked() const {
+  if (flags_ & InternalFlags::kWaitableNotify) {
+    return signal_ != 0;
+  }
+
+  return signal_ > 0;
 }
 
 void Object::unsignal() {
@@ -210,7 +230,7 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
 }
 
 // Object lock must already be held when calling this function!
-void Object::wake(int count) {
+void Object::wake(int count, Notifications &pending) {
   assert(count >= 0);
 
   while (count && waiters_.size()) {
@@ -249,6 +269,81 @@ void Object::wake(int count) {
       // Someone else got to it first.
       assert(expected == Thread::State::kReady);
     }
+  }
+
+  // Whatever the waiters above took is theirs, so what the watchers see is what is left. A counting
+  // object handed everything that arrived to a thread that was blocked on it has nothing here to
+  // report, which is what keeps a watcher from telling a port about a message another thread has
+  // already been given.
+  if (observers_.empty() || !isSignalledLocked()) {
+    return;
+  }
+
+  for (auto itr = observers_.begin(); itr != observers_.end();) {
+    auto &observer = *itr;
+
+    // A broadcast object does not come back: becoming signalled is the whole event, so one packet
+    // says it and the registration is finished. A counting one is a level, and its registration
+    // outlives the packet -- what a packet from one of those means is that the count was not zero,
+    // and it is the consumer draining until there is nothing left that says how much there was.
+    if (flags_ & InternalFlags::kWaitableNotify) {
+      itr = observers_.erase(itr);
+
+      // The list's reference goes to the delivery, or is dropped if a packet of this one is already
+      // on its way and there is nothing more to say.
+      if (observer.claim()) {
+        pending.add(observer);
+      } else {
+        observer.close();
+      }
+
+      continue;
+    }
+
+    ++itr;
+    if (observer.claim()) {
+      observer.reference();
+      pending.add(observer);
+    }
+  }
+}
+
+void Object::observe(Observer &observer) {
+  Notifications pending;
+
+  {
+    Lock::Region lock(lock_);
+    observer.reference();
+    observers_.push_back(observer);
+
+    // Already ready, so there is something to say now rather than at the next signal. A binding
+    // made against something that is not going to be signalled again -- a process that has already
+    // ended, a channel holding messages nobody read -- would otherwise never report at all.
+    if (isSignalledLocked() && observer.claim()) {
+      observer.reference();
+      pending.add(observer);
+    }
+  }
+
+  pending.flush();
+}
+
+Object::Notifications::~Notifications() { assert(queued_.empty()); }
+
+void Object::Notifications::add(Observer &observer) { queued_.push_back(observer); }
+
+void Object::Notifications::flush() {
+  while (!queued_.empty()) {
+    auto &observer = queued_.front();
+    queued_.pop_front();
+
+    // The reference whoever queued it handed over, taken without adding one of its own.
+    ObserverRef held(&observer, false);
+
+    // Delivering signals the port, which can fire that port's own watchers -- and those come back
+    // to this same queue rather than to a nested flush, so a chain of bindings costs one frame
+    // however long user space made it.
+    observer.port->post(observer, *this);
   }
 }
 

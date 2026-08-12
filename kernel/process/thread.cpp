@@ -331,6 +331,12 @@ void Thread::setThreadPointer(void *address) {
 
 int Thread::processWaitBlocks(bool aborted) {
   int ret = -1;
+
+  // One list for every object this walks, delivered once at the end. Giving a count back can be
+  // what a watcher of that object was waiting for, and none of that may happen inside the object
+  // lock this takes below.
+  Object::Notifications pending;
+
   for (auto itr = awaiting_.begin(); itr != awaiting_.end(); ++itr) {
     auto block = *itr;
     auto object = block->object;
@@ -350,7 +356,7 @@ int Thread::processWaitBlocks(bool aborted) {
         if (block->signalled) {
           // The locked form: this is inside the object's own critical section, and the lock is not
           // recursive.
-          object->signalLocked();
+          object->signalLocked(1, INT_MAX, pending);
         } else {
           ++object->signal_;
         }
@@ -369,6 +375,10 @@ int Thread::processWaitBlocks(bool aborted) {
 
   // The state may have been WaitAborted.
   state_ = State::kRunning;
+
+  // With no object lock held, which is the whole reason they were collected rather than delivered
+  // where they were produced.
+  pending.flush();
   return ret;
 }
 

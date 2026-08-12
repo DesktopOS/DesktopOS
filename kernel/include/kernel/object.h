@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <desktop/types.h>
 #include <kernel/lock.h>
+#include <kernel/observer.h>
 #include <memory>
 #include <set>
 
@@ -20,7 +21,6 @@ class Object;
 class Thread;
 struct WaitBlock;
 
-typedef boost::intrusive_ptr<Object> ObjectRef;
 typedef std::shared_ptr<WaitBlock> WaitBlockRef;
 
 // What a thread waiting on an object is registered in its waiter set as. One per object per wait,
@@ -36,6 +36,36 @@ struct WaitBlock {
 
 class Object : private boost::noncopyable {
 public:
+  // The deliveries a signal produced, carried out of the critical section that produced them.
+  //
+  // Object::lock_ is taken on arbitrary objects by waitMultiple, and a port is an object like any
+  // other -- so delivering to one from inside a signal would be an object lock taken inside another
+  // object lock, in the order the binding happened to be made. A port bound to a port whose binding
+  // runs the other way is then two processors each holding what the other is waiting for. Nothing
+  // here is delivered until the lock that produced it has been let go, which is the discipline
+  // Port::send already keeps with its ring, and it leaves one rule to remember: no object's lock is
+  // ever held while another object's lock is taken.
+  //
+  // A queue drained by a loop rather than by recursion, because delivering to a port signals that
+  // port, which can fire that port's own observers. A chain of bindings is as long as user space
+  // made it, and a recursion that deep is a kernel stack that ran out.
+  class Notifications : private boost::noncopyable {
+  public:
+    ~Notifications();
+
+    // Delivers everything collected, and everything collected by delivering it. No lock may be
+    // held.
+    void flush();
+
+    // Takes over a reference to the observer, which whoever adds it must already hold.
+    void add(Observer &observer);
+
+  private:
+    boost::intrusive::slist<Observer, boost::intrusive::base_hook<QueueHook>,
+                            boost::intrusive::cache_last<true>>
+        queued_;
+  };
+
   virtual ~Object() = default;
   void close();
 
@@ -64,9 +94,21 @@ protected:
   }
 
   int signal(int count = 1, int maxCount = INT_MAX);
+
+  // The same, for a caller holding a lock of its own that the delivery must not run inside.
+  // Channel::send is the one: it signals the far end through a bare pointer that only its core lock
+  // makes safe to follow, so the signal has to happen in there and the delivery cannot.
+  int signal(int count, int maxCount, Notifications &pending);
+
   void unsignal();
 
+  // Registers something that watches the signal rather than taking it, and fires it at once if
+  // there is already something to see. The object lock must not be held.
+  void observe(Observer &observer);
+
   Spinlock lock_;
+
+  friend class Observer;
 
 private:
   // What signal() does once it holds the lock, for a caller that is already inside its own critical
@@ -74,15 +116,30 @@ private:
   // a lock this processor is holding and never comes back.
   //
   // The object lock must already be held.
-  int signalLocked(int count = 1, int maxCount = INT_MAX);
+  int signalLocked(int count, int maxCount, Notifications &pending);
+
+  // Whether there is something for a watcher to see. For a broadcast object that is the whole of
+  // the question, since it is signalled or it is not; for a counting one it is whether anything is
+  // left over, because a count below zero is the waiters blocked on it rather than anything to
+  // take.
+  //
+  // The object lock must already be held.
+  bool isSignalledLocked() const;
 
   // The object lock must already be held.
-  void wake(int count);
+  void wake(int count, Notifications &pending);
 
   std::atomic<std::underlying_type<InternalFlags>::type> flags_;
   std::atomic<int> refCount_;
   int signal_;
   std::set<WaitBlockRef> waiters_;
+
+  // Watchers, kept apart from the waiters above because the two have nothing in common at the point
+  // of use: waking a thread is a lock-free handshake on a state word that must touch nothing else,
+  // and firing a watcher is a splice. Keeping them in separate containers is also what leaves the
+  // thread path exactly as quick as it was, since it walks its set until its count is spent and
+  // never sees one of these.
+  boost::intrusive::list<Observer, boost::intrusive::base_hook<ObserverHook>> observers_;
 };
 } // namespace desktop::kernel
 

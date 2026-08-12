@@ -29,7 +29,12 @@ struct PortPacket {
   uintptr_t key;
   enum class Type : uint32_t {
     kUser = 0,
-    kChannel = 1,
+
+    // A binding reporting that what it watches is ready. The key is the one the binding was made
+    // with.
+    kSignal = 1,
+
+    kChannel = 2,
   } type;
 };
 } // namespace desktop

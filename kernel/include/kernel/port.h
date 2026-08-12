@@ -49,6 +49,16 @@ public:
   // type of packet; nothing about a type is checked here.
   bool send(const PortPacket &packet);
 
+  // Queues a watcher's packet, having been told it fired. It cannot fail and cannot allocate: the
+  // packet is the watcher's own storage, made when the binding was, so what bounds the packets the
+  // kernel produces is how many bindings there are rather than how big the ring below is. That ring
+  // belongs to senders alone.
+  //
+  // The signal it raises goes into the caller's list rather than being delivered here, because
+  // delivering it can fire this port's own watchers, and a chain of those is as long as user space
+  // made it.
+  void post(Observer &observer, Object::Notifications &pending);
+
   // Takes the packet at the head of the queue, waiting for one if there is none. The timeout is in
   // microseconds, with -1 waiting for as long as it takes and 0 taking a packet only if one is
   // already there. False when the timeout was reached, in which case nothing was taken.
@@ -79,6 +89,17 @@ private:
   std::vector<PortPacket> packets_;
   size_t head_;
   size_t count_;
+
+  // Watchers that have fired, in the order they fired. The hook is the watcher's own, so queueing
+  // one allocates nothing and cannot be refused.
+  boost::intrusive::slist<Observer, boost::intrusive::base_hook<QueueHook>,
+                          boost::intrusive::cache_last<true>>
+      ready_;
+
+  // Which of the two queues the next packet comes from. Alternating rather than preferring one,
+  // because a port kept busy by its bindings would otherwise never look at what was sent to it, and
+  // one kept busy by senders would hold every source it is watching at arm's length.
+  bool preferReady_;
 
   // Its own lock rather than Object::lock_, for the reason AddressSpace and HandleTable each have
   // one: that lock is taken by Object::waitMultiple on arbitrary objects, and putting this queue

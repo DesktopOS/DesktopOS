@@ -1,0 +1,98 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Observer class
+ *   Desktop Kernel Core Component
+ **********************************************************/
+#pragma once
+#include <atomic>
+#include <base/system/port.h>
+#include <base/system/systemcall.h>
+#include <boost/core/noncopyable.hpp>
+#include <boost/intrusive/list.hpp>
+#include <boost/intrusive/slist.hpp>
+#include <boost/intrusive_ptr.hpp>
+
+namespace desktop::kernel {
+class Object;
+class Observer;
+class Port;
+
+typedef boost::intrusive_ptr<Object> ObjectRef;
+typedef boost::intrusive_ptr<Observer> ObserverRef;
+typedef boost::intrusive_ptr<Port> PortRef;
+
+struct ObserverTag;
+struct QueueTag;
+
+// The source's registration list, held under that object's lock. Doubly linked because a
+// registration is taken out of the middle of it by whoever gives the binding up, and there is no
+// iterator to hand at that point -- only the registration itself.
+typedef boost::intrusive::list_base_hook<boost::intrusive::tag<ObserverTag>> ObserverHook;
+
+// The delivery queue. An observer is on exactly one at a time -- the list a signal is collecting
+// into while the source's lock is still held, and then the port's -- so one hook serves both, and
+// both are walked front to back and never from the middle.
+typedef boost::intrusive::slist_base_hook<boost::intrusive::tag<QueueTag>> QueueHook;
+
+// A registration that watches an object's signal on behalf of a port, and the packet it will
+// deliver when it fires.
+//
+// The packet lives here rather than in the port, and that is what makes firing incapable of
+// failing: the storage was paid for when the binding was made, so delivery is a flag and a splice
+// with nothing to allocate and nothing to run out of. What a port can exhaust is ring slots, and
+// nothing the kernel produces goes through them.
+//
+// It is reference counted for the reason Object is: it is owned from more than one place at once --
+// its source's registration list, the queue it is waiting on, and the handle it was made through --
+// and each of those is reached under a different lock, so no one of them can be the owner.
+class Observer : public ObserverHook, public QueueHook, private boost::noncopyable {
+public:
+  Observer(ObjectRef object, PortRef port, uintptr_t key);
+  ~Observer();
+
+  // Named by boost::intrusive_ptr, which finds them by ADL. The spelling is an interface with boost
+  // rather than a style choice, so it stays snake_case.
+  friend void intrusive_ptr_add_ref(Observer *p);
+  friend void intrusive_ptr_release(Observer *p);
+
+  void reference();
+  void close();
+
+  // Claims the right to deliver, or fails because a packet of this one is already on its way. The
+  // exchange is what makes a second signal arriving while a packet is still queued do nothing,
+  // rather than link one hook into a second list and corrupt both.
+  bool claim();
+
+  // Given back once the packet really has been delivered, which is the only thing that can make
+  // this deliverable again. It must follow the unlink from the queue it was on, so that whoever
+  // claims next finds a hook nobody is holding.
+  void release();
+
+  // Offers the source again, having just delivered. This is what makes a counting source a level
+  // rather than an edge: nothing is going to signal again for messages that were already queued
+  // when the last packet was sent, so a consumer that drained only part of what was there would
+  // never hear about the rest.
+  //
+  // No lock may be held. It takes the source's.
+  void rearm();
+
+  ObjectRef object;
+  PortRef port;
+  uintptr_t key;
+
+  // What the packet says happened. Success for a source that became ready, and kCanceled for the
+  // last packet of a binding that was given up -- which is what lets a waiter let go of whatever it
+  // was holding for this key instead of waiting for a packet nobody is going to send.
+  SystemCallError status;
+
+  // Set by whoever gives the binding up, under the source's lock, so that a rearm racing with it
+  // does not put a finished registration back on a source it has been taken off.
+  bool cancelled;
+
+private:
+  std::atomic<int> refCount_;
+  std::atomic<bool> queued_;
+};
+} // namespace desktop::kernel

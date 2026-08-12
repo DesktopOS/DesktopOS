@@ -13,9 +13,13 @@
 namespace desktop::kernel {
 
 Port::Port(std::vector<PortPacket> packets)
-    : Object(InternalFlags::kWaitableSync), packets_(std::move(packets)), head_(0), count_(0) {}
+    : Object(InternalFlags::kWaitableSync), packets_(std::move(packets)), head_(0), count_(0),
+      preferReady_(false) {}
 
-void Port::announce() { signal(1, static_cast<int>(kRingSize)); }
+// No cap on the count. What bounds the ring is the check send makes against kMaxPackets while it
+// holds the queue lock, and the packets bindings produce are not in the ring at all -- so a cap of
+// the ring's size here is one the watchers of a busy port would run a signal straight past.
+void Port::announce() { signal(1); }
 
 PortRef Port::create() {
   // Built before the object is, because the constructor must not be able to throw. It is also the
@@ -26,19 +30,60 @@ PortRef Port::create() {
   return (new Port(std::move(packets)))->makeShared<Port>();
 }
 
+void Port::post(Observer &observer, Object::Notifications &pending) {
+  {
+    Lock::Region lock(packetsLock_);
+    observer.reference();
+    ready_.push_back(observer);
+  }
+
+  // Outside the lock, and after the watcher is in the queue, for the reason send announces outside
+  // its own: a waiter woken by this claims one signal and takes one packet, so the claim can never
+  // run ahead of what is there.
+  signal(1, INT_MAX, pending);
+}
+
 bool Port::receive(PortPacket &packet, int64_t timeout) {
   if (!wait(timeout)) {
     return false;
   }
 
-  // A wait that was satisfied claimed a signal, and every signal stands for a packet that was
-  // queued before it, so there is one here to take.
-  Lock::Region lock(packetsLock_);
-  assert(count_);
+  ObserverRef delivered;
 
-  packet = packets_[head_];
-  head_ = (head_ + 1) % kRingSize;
-  --count_;
+  {
+    // A wait that was satisfied claimed a signal, and every signal stands for one packet that was
+    // queued before it, so there is one here to take from one queue or the other.
+    Lock::Region lock(packetsLock_);
+    assert(count_ || !ready_.empty());
+
+    bool takeReady = !ready_.empty() && (!count_ || preferReady_);
+    preferReady_ = !takeReady;
+
+    if (takeReady) {
+      auto &observer = ready_.front();
+      ready_.pop_front();
+
+      // The reference the queue held, taken without adding one.
+      delivered.reset(&observer, false);
+
+      packet = {};
+      packet.key = observer.key;
+      packet.type = PortPacket::Type::kSignal;
+    } else {
+      packet = packets_[head_];
+      head_ = (head_ + 1) % kRingSize;
+      --count_;
+    }
+  }
+
+  if (delivered) {
+    // Both outside the lock: giving the claim back has to follow the unlink above, so that whoever
+    // claims next finds a hook nobody is holding, and offering the source again takes that source's
+    // own lock.
+    delivered->release();
+    delivered->rearm();
+  }
+
   return true;
 }
 
