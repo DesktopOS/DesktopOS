@@ -29,8 +29,6 @@ typedef std::shared_ptr<WaitBlock> WaitBlockRef;
 
 class Object : private boost::noncopyable {
 public:
-  enum class AttributeFlags { kNone = 0, kCreateOnly = 1, kReplaceOnly = 2 };
-
   enum class CreateFlags {
     kNone = 0,
     kCreateOnly = 1,
@@ -44,8 +42,6 @@ public:
   static ObjectRef create(const std::string &name = "", CreateFlags flags = CreateFlags::kNone);
 
   void Delete();
-  virtual size_t getAttribute(const std::string &name, void *buffer, size_t length);
-  virtual std::vector<std::string> getAttributeList();
   const std::string &getName() const;
   std::string getPath() const;
   virtual uint64_t getSize() const;
@@ -66,9 +62,6 @@ public:
 
   virtual uint64_t read(void *buffer, uint64_t length, uint64_t start = 0);
   void reference();
-  virtual void setAttribute(const std::string &name, const void *buffer = nullptr,
-                            size_t length = 0, AttributeFlags flags = AttributeFlags::kNone);
-
   bool wait(int64_t timeout = -1);
   static int waitMultiple(int number, ObjectRef objects[], int64_t timeout = -1);
   virtual uint64_t write(const void *buffer, uint64_t length, uint64_t start = 0);
@@ -76,8 +69,6 @@ public:
   friend class Thread;
 
 protected:
-  enum class AttributeNamespace { kDevice, kSystem, kUser };
-
   enum InternalFlags {
     kNone = 0,
     kDeletionInProgress = 1,
@@ -90,14 +81,11 @@ protected:
   explicit Object(const std::string &path = "", InternalFlags flags = InternalFlags::kNone,
                   int signal = 0);
 
-  std::vector<std::string> &getAttributeList(std::vector<std::string> &list);
   void initializationComplete();
 
   template <typename T = Object> boost::intrusive_ptr<T> makeShared() {
     return boost::intrusive_ptr<T>(static_cast<T *>(this));
   }
-
-  std::pair<AttributeNamespace, std::string> parseAttributeName(const std::string &name);
 
   int signal(int count = 1, int maxCount = INT_MAX);
   void unsignal();
@@ -130,7 +118,6 @@ private:
 } // namespace desktop::kernel
 
 namespace desktop {
-Flags(kernel::Object::AttributeFlags);
 Flags(kernel::Object::CreateFlags);
 Flags(kernel::Object::InternalFlags);
 } // namespace desktop

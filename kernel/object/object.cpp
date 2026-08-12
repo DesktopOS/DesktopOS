@@ -113,17 +113,6 @@ Construct:
 
 void Object::Delete() { flags_ |= InternalFlags::kDeletionInProgress; }
 
-size_t Object::getAttribute(const std::string &name, void *buffer, size_t length) {
-  throw NotFoundException();
-}
-
-std::vector<std::string> Object::getAttributeList() {
-  std::vector<std::string> list;
-  return getAttributeList(list);
-}
-
-std::vector<std::string> &Object::getAttributeList(std::vector<std::string> &list) { return list; }
-
 const std::string &Object::getName() const { return name_; }
 
 std::string Object::getPath() const {
@@ -199,33 +188,6 @@ ObjectRef Object::open(const std::string &path) {
   return internalOpen(path);
 }
 
-std::pair<Object::AttributeNamespace, std::string>
-Object::parseAttributeName(const std::string &name) {
-  std::pair<AttributeNamespace, std::string> ret;
-
-  if (name.substr(0, 7) == "Device.") {
-    ret.first = AttributeNamespace::kDevice;
-  } else if (name.substr(0, 7) == "System.") {
-    ret.first = AttributeNamespace::kSystem;
-  } else if (name.substr(0, 5) == "User.") {
-    ret.first = AttributeNamespace::kUser;
-  } else {
-    throw InvalidParameterException();
-  }
-
-  auto separator = name.find_first_of('.');
-  if ((separator == std::string::npos) || (separator != name.find_last_of('.'))) {
-    throw InvalidParameterException();
-  }
-
-  ret.second = name.substr(separator + 1);
-  if (ret.second.empty()) {
-    throw InvalidParameterException();
-  }
-
-  return ret;
-}
-
 uint64_t Object::read(void *buffer, uint64_t length, uint64_t start) {
   throw NotImplementedException();
 }
@@ -235,11 +197,6 @@ void Object::reference() { ++refCount_; }
 void Object::removeChild(Object *object) {
   Lock::Region lock(lock_);
   children_.erase(object->name_);
-}
-
-void Object::setAttribute(const std::string &name, const void *buffer, size_t length,
-                          AttributeFlags flags) {
-  throw NotImplementedException();
 }
 
 int Object::signal(int count, int maxCount) {
