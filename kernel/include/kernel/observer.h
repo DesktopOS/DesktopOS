@@ -87,6 +87,10 @@ public:
   // was holding for this key instead of waiting for a packet nobody is going to send.
   SystemCallError status;
 
+  // What the source's count was when this last fired, carried into the packet as a hint. It is set
+  // under the source's lock by whoever fires this.
+  uint64_t count;
+
   // Set by whoever gives the binding up, under the source's lock, so that a rearm racing with it
   // does not put a finished registration back on a source it has been taken off.
   bool cancelled;

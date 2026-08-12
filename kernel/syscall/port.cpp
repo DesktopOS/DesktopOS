@@ -77,7 +77,7 @@ SystemCallError portSend(PortHandle port, const PortPacket *packet) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError portWait(PortHandle port, PortPacket *packet, int64_t timeout) {
+SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, int64_t timeout) {
   auto slot = slotOf(port);
   if (!slot) {
     return SystemCallError::kBadFile;
@@ -92,9 +92,30 @@ SystemCallError portWait(PortHandle port, PortPacket *packet, int64_t timeout) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  // Before the wait, so that a caller that named memory it cannot write is told so without a packet
-  // being taken off the queue to tell it.
-  if (!isWritable(space, packet)) {
+  if (!isWritable(space, count)) {
+    return SystemCallError::kAccess;
+  }
+
+  // Copied out of user memory rather than read through the pointer, for the reason portSend copies
+  // its packet: another thread of the caller can write to that memory at any point, and a length
+  // that changed after it was checked would be one this proved nothing about.
+  size_t requested = 0;
+  if (!copyFromUserAddressSpace(space.root(), &requested, count, sizeof(requested))) {
+    return SystemCallError::kAccess;
+  }
+
+  // Room for nothing is a call that could never report anything, rather than a wait for a packet
+  // with nowhere to put it.
+  if (!requested) {
+    return SystemCallError::kInvalid;
+  }
+
+  requested = std::min(requested, Port::kMaxBatch);
+
+  // The whole array, before the wait, so that a caller that named memory it cannot write is told so
+  // without anything being taken off the queue to tell it -- and so the pages a reservation
+  // promised are produced now rather than after a wait that may last as long as the caller asked.
+  if (!isWritable(space, packets, requested * sizeof(*packets))) {
     return SystemCallError::kAccess;
   }
 
@@ -108,20 +129,32 @@ SystemCallError portWait(PortHandle port, PortPacket *packet, int64_t timeout) {
     return SystemCallError::kAccess;
   }
 
-  PortPacket local = {};
-  if (!target->receive(local, timeout)) {
+  auto taken = target->claimPackets(requested, timeout);
+  if (!taken) {
     return SystemCallError::kNotReady;
   }
 
-  // Asked again, because a wait can last as long as the caller asked it to and the reservation the
-  // pointer is in can be released while it does. A packet that cannot be delivered goes back where
-  // the next waiter will find it rather than being lost to whoever unmapped their buffer.
-  if (!isWritable(space, packet)) {
-    target->returnPacket(local);
+  // Asked again, because a wait lasts as long as the caller asked it to and the reservation the
+  // array is in can be released while it does. Nothing has left the queues yet, so a caller that
+  // can no longer be written to hands its claims back and has taken nothing -- which is what makes
+  // this all or nothing without a slot held back for packets in flight, because there are none.
+  if (!isWritable(space, packets, taken * sizeof(*packets))) {
+    target->giveBack(taken);
     return SystemCallError::kAccess;
   }
 
-  space.copyIn(packet, &local, sizeof(local));
+  Port::Delivery deliveries[Port::kMaxBatch];
+  target->take(deliveries, taken);
+
+  for (size_t i = 0; i < taken; ++i) {
+    space.copyIn(&packets[i], &deliveries[i].packet, sizeof(PortPacket));
+  }
+
+  // Once they have really been delivered, so that a binding is offered its source again only after
+  // the packet saying it was ready has reached the caller.
+  target->rearm(deliveries, taken);
+
+  space.copyIn(count, &taken, sizeof(taken));
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

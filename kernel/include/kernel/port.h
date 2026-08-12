@@ -59,24 +59,44 @@ public:
   // made it.
   void post(Observer &observer, Object::Notifications &pending);
 
-  // Takes the packet at the head of the queue, waiting for one if there is none. The timeout is in
-  // microseconds, with -1 waiting for as long as it takes and 0 taking a packet only if one is
-  // already there. False when the timeout was reached, in which case nothing was taken.
-  bool receive(PortPacket &packet, int64_t timeout = -1);
+  // The most one call will hand back. It bounds an array of the below on a kernel stack that is
+  // four pages and has an unwinder's worth of frames to fit alongside it.
+  static constexpr size_t kMaxBatch = 16;
 
-  // Puts a packet taken by receive back where the next waiter will find it, for a caller that could
-  // not deliver what it took. It cannot fail: the queue keeps a slot back from senders for exactly
-  // this, so a packet the kernel produced is never lost to a caller that could not accept it.
-  void returnPacket(const PortPacket &packet);
+  // A packet on its way out, and the binding it came from if it came from one. The binding is held
+  // so that it can be offered its source again once the packet has really been delivered.
+  struct Delivery {
+    PortPacket packet;
+    ObserverRef observer;
+  };
+
+  // Claims up to max packets, waiting for the first. The timeout is in microseconds, with -1
+  // waiting for as long as it takes and 0 claiming only what is already there. Zero back means the
+  // timeout was reached.
+  //
+  // Nothing leaves the queues here. A claim is a promise that this many are there and are this
+  // caller's to take, which is what lets a caller that turns out not to be able to accept them hand
+  // the promise back instead of putting packets it has already taken somewhere they will fit.
+  size_t claimPackets(size_t max, int64_t timeout);
+
+  // Takes packets already claimed. It cannot fail and cannot wait: the claims say they are there.
+  void take(Delivery *deliveries, size_t number);
+
+  // Gives claims back, for a caller that could not accept what it asked for. Nothing was taken, so
+  // there is nothing to put anywhere -- which is the whole reason claiming and taking are separate.
+  void giveBack(size_t number);
+
+  // Told that the packets really reached whoever asked for them, so each binding among them may be
+  // offered its source again. No lock may be held: this reaches the sources' locks.
+  void rearm(Delivery *deliveries, size_t number);
 
 private:
   // How many packets a sender may leave queued. Every port pays for all of them at creation, since
   // the ring below is sized once, so this is memory a port costs rather than a limit it reaches.
-  static constexpr size_t kMaxPackets = 256;
-
-  // One slot more than a sender may fill, kept back for returnPacket. Without it a packet handed
-  // back would arrive at a queue that senders had filled in the meantime, with nowhere to go.
-  static constexpr size_t kRingSize = kMaxPackets + 1;
+  //
+  // The packets bindings produce are not in the ring -- each of those lives in the binding that
+  // made it -- so this bounds one process shouting at another and nothing else.
+  static constexpr size_t kMaxPackets = 64;
 
   explicit Port(std::vector<PortPacket> packets);
 

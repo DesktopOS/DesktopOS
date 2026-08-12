@@ -890,6 +890,14 @@ static int useHandleRights() {
   return 0;
 }
 
+// Waits for a single packet. portWait is vectored, and most of what is checked below is about one
+// packet at a time, so this is what keeps those calls saying what they are checking.
+static desktop::SystemCallError waitOne(desktop::PortHandle port, desktop::PortPacket &packet,
+                                        int64_t timeout) {
+  size_t count = 1;
+  return desktop::base::portWait(port, &packet, &count, timeout);
+}
+
 // Exercises ports: the queue, the order packets come off it in, the two rights a port handle can
 // carry, and the bound on how many packets one holds.
 //
@@ -922,7 +930,7 @@ static int usePort() {
 
   for (int i = 0; i < 3; ++i) {
     desktop::PortPacket received{};
-    error = desktop::base::portWait(port, &received, -1);
+    error = waitOne(port, received, -1);
     if (error != desktop::SystemCallError::kSuccess) {
       printf("portWait failed with %ld.\n", static_cast<long>(error));
       return 1;
@@ -932,18 +940,50 @@ static int usePort() {
            static_cast<unsigned long>(received.type));
   }
 
+  // Several at once, which is what a waiter with a queue in front of it does: the call waits for
+  // the first and then takes whatever else is already there, so collecting five costs one call
+  // rather than five. Asking for more than are queued is answered with what there is.
+  for (uintptr_t key = 10; key < 15; ++key) {
+    desktop::PortPacket packet{};
+    packet.key = key;
+    packet.type = desktop::PortPacket::Type::kUser;
+
+    error = desktop::base::portSend(port, &packet);
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("portSend failed with %ld.\n", static_cast<long>(error));
+      return 1;
+    }
+  }
+
+  desktop::PortPacket batch[8]{};
+  size_t batched = 8;
+  error = desktop::base::portWait(port, batch, &batched, -1);
+  printf("Asking for 8 packets with 5 queued: %ld, got %llu --", static_cast<long>(error),
+         static_cast<unsigned long long>(batched));
+
+  for (size_t i = 0; i < batched; ++i) {
+    printf(" %llu", static_cast<unsigned long long>(batch[i].key));
+  }
+
+  printf(".\n");
+
+  // Room for nothing is refused rather than waited on: a call with nowhere to put a packet could
+  // never report one. kInvalid is EINVAL, which is 22.
+  size_t none = 0;
+  printf("Asking for no packets at all: %ld.\n",
+         static_cast<long>(desktop::base::portWait(port, batch, &none, 0)));
+
   // Nothing is queued now. A timeout of zero takes what is there and does not wait, so this returns
   // straight away with kNotReady, which is EAGAIN, which is 11.
   desktop::PortPacket nothing{};
-  printf("Polling an empty port: %ld.\n",
-         static_cast<long>(desktop::base::portWait(port, &nothing, 0)));
+  printf("Polling an empty port: %ld.\n", static_cast<long>(waitOne(port, nothing, 0)));
 
   // The same on an empty port with a timeout, which really does block: the thread is descheduled
   // and woken by its timer. The elapsed time is the evidence that it waited rather than returning.
   timespec before;
   timespec after;
   clock_gettime(CLOCK_MONOTONIC, &before);
-  auto timedOut = desktop::base::portWait(port, &nothing, 50000);
+  auto timedOut = waitOne(port, nothing, 50000);
   clock_gettime(CLOCK_MONOTONIC, &after);
 
   auto elapsed =
@@ -982,11 +1022,11 @@ static int usePort() {
   // each of them permits. kAccess is EFAULT, which is 14.
   printf("Through the send handle -- send: %ld, wait: %ld.\n",
          static_cast<long>(desktop::base::portSend(sender, &packet)),
-         static_cast<long>(desktop::base::portWait(sender, &nothing, 0)));
+         static_cast<long>(waitOne(sender, nothing, 0)));
 
   printf("Through the wait handle -- send: %ld, wait: %ld.\n",
          static_cast<long>(desktop::base::portSend(waiter, &packet)),
-         static_cast<long>(desktop::base::portWait(waiter, &nothing, 0)));
+         static_cast<long>(waitOne(waiter, nothing, 0)));
 
   // Filling it. A port holds a bounded number of packets, so a sender that outruns its reader is
   // told so instead of spending the kernel's memory; the count is the kernel's and is not part of
@@ -1008,7 +1048,7 @@ static int usePort() {
   // sender can act on rather than a failure.
   desktop::PortPacket drained{};
   printf("Taking one off: %ld, key %llu. Sending again: %ld.\n",
-         static_cast<long>(desktop::base::portWait(port, &drained, -1)),
+         static_cast<long>(waitOne(port, drained, -1)),
          static_cast<unsigned long long>(drained.key),
          static_cast<long>(desktop::base::portSend(port, &packet)));
 

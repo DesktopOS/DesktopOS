@@ -36,6 +36,24 @@ struct PortPacket {
 
     kChannel = 2,
   } type;
+
+  // A SystemCallError as a number. Success for a source that became ready, and kCanceled for the
+  // last packet of a binding that was given up -- which is what lets a waiter let go of whatever it
+  // was holding for that key rather than waiting for a packet nobody is going to send.
+  int32_t status;
+
+  union {
+    struct {
+      // What the source's count was when this was produced, and one for a source that is not a
+      // count. It is a hint and no more: the count can have changed by the time it is read, and
+      // reading the source until it says there is nothing left is the only thing that settles how
+      // much there was.
+      uint64_t count;
+      uint64_t reserved[3];
+    } signal;
+
+    unsigned char user[32];
+  };
 };
 } // namespace desktop
 
@@ -55,14 +73,21 @@ SystemCall SystemCallError portCreate(PortHandle *port);
 // without limit, and a sender that reaches it is one whose reader has stopped keeping up.
 SystemCall SystemCallError portSend(PortHandle port, const PortPacket *packet);
 
-// Waits for a packet to become available on the specified port and retrieves it, which the handle
-// must carry kWait for. Packets come off in the order they were sent.
+// Waits for packets on the specified port and retrieves them, which the handle must carry kWait
+// for. Packets come off in the order they arrived.
 //
-// The timeout is in microseconds. Minus one waits for as long as it takes and zero takes a packet
-// only if one is already there; anything below minus one is kInvalid. A wait that reaches its
-// timeout with nothing to hand back is kNotReady.
+// The count is how many the array holds on the way in, and how many were written on the way out.
+// The call waits for one and then takes whatever else is already there, up to that many, so a
+// waiter with several things to collect pays for one call rather than one call each. A count of
+// zero is kInvalid, and one larger than the kernel will hand back at once is quietly treated as
+// that limit -- the number that comes back is the answer to how many there were.
 //
-// A packet is taken from the port only if it is delivered. A call that cannot write where it was
-// asked to leaves what it took where the next waiter will find it.
-SystemCall SystemCallError portWait(PortHandle port, PortPacket *packet, int64_t timeout);
+// The timeout is in microseconds. Minus one waits for as long as it takes and zero takes only what
+// is already there; anything below minus one is kInvalid. A wait that reaches its timeout with
+// nothing to hand back is kNotReady.
+//
+// Packets are taken from the port only if they are all delivered. A call that cannot write where it
+// was asked to takes nothing, and what it would have taken is still there for the next waiter.
+SystemCall SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count,
+                                    int64_t timeout);
 } // namespace desktop::base

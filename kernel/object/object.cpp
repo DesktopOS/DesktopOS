@@ -93,6 +93,24 @@ bool Object::isSignalledLocked() const {
   return signal_ > 0;
 }
 
+// Object lock must already be held when calling this function!
+uint64_t Object::signalCountLocked() const {
+  if (flags_ & InternalFlags::kWaitableNotify) {
+    return 1;
+  }
+
+  return static_cast<uint64_t>(std::max(signal_, 0));
+}
+
+int Object::claimSignals(int max) {
+  assert(max >= 0);
+
+  Lock::Region lock(lock_);
+  int taken = std::min(max, std::max(signal_, 0));
+  signal_ -= taken;
+  return taken;
+}
+
 void Object::unsignal() {
   if ((flags_ & InternalFlags::kWaitableNotify) == 0) {
     throw InvalidOperationException();
@@ -292,6 +310,7 @@ void Object::wake(int count, Notifications &pending) {
       // The list's reference goes to the delivery, or is dropped if a packet of this one is already
       // on its way and there is nothing more to say.
       if (observer.claim()) {
+        observer.count = signalCountLocked();
         pending.add(observer);
       } else {
         observer.close();
@@ -302,6 +321,7 @@ void Object::wake(int count, Notifications &pending) {
 
     ++itr;
     if (observer.claim()) {
+      observer.count = signalCountLocked();
       observer.reference();
       pending.add(observer);
     }
@@ -320,6 +340,7 @@ void Object::observe(Observer &observer) {
     // made against something that is not going to be signalled again -- a process that has already
     // ended, a channel holding messages nobody read -- would otherwise never report at all.
     if (isSignalledLocked() && observer.claim()) {
+      observer.count = signalCountLocked();
       observer.reference();
       pending.add(observer);
     }

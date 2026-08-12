@@ -25,7 +25,7 @@ PortRef Port::create() {
   // Built before the object is, because the constructor must not be able to throw. It is also the
   // only thing here that can, so a request that runs the kernel out of memory has created nothing
   // by the time it says so.
-  std::vector<PortPacket> packets(kRingSize);
+  std::vector<PortPacket> packets(kMaxPackets);
 
   return (new Port(std::move(packets)))->makeShared<Port>();
 }
@@ -43,64 +43,68 @@ void Port::post(Observer &observer, Object::Notifications &pending) {
   signal(1, INT_MAX, pending);
 }
 
-bool Port::receive(PortPacket &packet, int64_t timeout) {
+size_t Port::claimPackets(size_t max, int64_t timeout) {
+  assert(max);
+
   if (!wait(timeout)) {
-    return false;
+    return 0;
   }
 
-  ObserverRef delivered;
-
-  {
-    // A wait that was satisfied claimed a signal, and every signal stands for one packet that was
-    // queued before it, so there is one here to take from one queue or the other.
-    Lock::Region lock(packetsLock_);
-    assert(count_ || !ready_.empty());
-
-    bool takeReady = !ready_.empty() && (!count_ || preferReady_);
-    preferReady_ = !takeReady;
-
-    if (takeReady) {
-      auto &observer = ready_.front();
-      ready_.pop_front();
-
-      // The reference the queue held, taken without adding one.
-      delivered.reset(&observer, false);
-
-      packet = {};
-      packet.key = observer.key;
-      packet.type = PortPacket::Type::kSignal;
-    } else {
-      packet = packets_[head_];
-      head_ = (head_ + 1) % kRingSize;
-      --count_;
-    }
-  }
-
-  if (delivered) {
-    // Both outside the lock: giving the claim back has to follow the unlink above, so that whoever
-    // claims next finds a hook nobody is holding, and offering the source again takes that source's
-    // own lock.
-    delivered->release();
-    delivered->rearm();
-  }
-
-  return true;
+  // One claim came from the wait itself, and the rest are whatever else is already there. Asking
+  // for them together is the whole of what a batch saves: the signal is one lock, not one per
+  // packet, and a waiter with a queue in front of it pays for a single call.
+  return 1 + static_cast<size_t>(claimSignals(static_cast<int>(max - 1)));
 }
 
-void Port::returnPacket(const PortPacket &packet) {
+void Port::take(Delivery *deliveries, size_t number) {
   {
     Lock::Region lock(packetsLock_);
 
-    // The slot senders are kept out of. Whoever is handing a packet back took one, so the queue was
-    // not full when they did, and the reserved slot covers everything sent since.
-    assert(count_ < kRingSize);
+    for (size_t i = 0; i < number; ++i) {
+      // Every claim stands for a packet queued before it was made, so there is one here for each.
+      assert(count_ || !ready_.empty());
 
-    head_ = (head_ + kRingSize - 1) % kRingSize;
-    packets_[head_] = packet;
-    ++count_;
+      bool takeReady = !ready_.empty() && (!count_ || preferReady_);
+      preferReady_ = !takeReady;
+
+      auto &delivery = deliveries[i];
+      delivery.packet = {};
+
+      if (takeReady) {
+        auto &observer = ready_.front();
+        ready_.pop_front();
+
+        // The reference the queue held, taken without adding one.
+        delivery.observer.reset(&observer, false);
+
+        delivery.packet.key = observer.key;
+        delivery.packet.type = PortPacket::Type::kSignal;
+        delivery.packet.status = static_cast<int32_t>(observer.status);
+        delivery.packet.signal.count = observer.count;
+      } else {
+        delivery.packet = packets_[head_];
+        head_ = (head_ + 1) % kMaxPackets;
+        --count_;
+      }
+    }
   }
+}
 
-  announce();
+void Port::giveBack(size_t number) { signal(static_cast<int>(number)); }
+
+void Port::rearm(Delivery *deliveries, size_t number) {
+  for (size_t i = 0; i < number; ++i) {
+    auto observer = std::move(deliveries[i].observer);
+    if (!observer) {
+      continue;
+    }
+
+    // Giving the claim back has to follow the unlink take did, so that whoever claims next finds a
+    // hook nobody is holding. Offering the source again takes that source's lock, which is why
+    // neither happens where the packets came off.
+    observer->release();
+    observer->rearm();
+  }
 }
 
 bool Port::send(const PortPacket &packet) {
@@ -110,7 +114,7 @@ bool Port::send(const PortPacket &packet) {
       return false;
     }
 
-    packets_[(head_ + count_) % kRingSize] = packet;
+    packets_[(head_ + count_) % kMaxPackets] = packet;
     ++count_;
   }
 

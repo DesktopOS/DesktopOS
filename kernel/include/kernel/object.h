@@ -102,6 +102,14 @@ protected:
 
   void unsignal();
 
+  // Takes up to max of what is signalled, and says how much it took. The counting form of a wait
+  // with no timeout: a caller that can use several of whatever the count stands for asks once
+  // rather than once per item, paying for the lock a single time.
+  //
+  // A count below zero is the waiters blocked on this and is never anybody's to take, which is why
+  // this reads the count rather than decrementing and seeing where it landed.
+  int claimSignals(int max);
+
   // Registers something that watches the signal rather than taking it, and fires it at once if
   // there is already something to see. The object lock must not be held.
   void observe(Observer &observer);
@@ -125,6 +133,12 @@ private:
   //
   // The object lock must already be held.
   bool isSignalledLocked() const;
+
+  // What a watcher reports as the count: what is left over for a counting object, and one for a
+  // broadcast object, which has no count and is simply signalled.
+  //
+  // The object lock must already be held.
+  uint64_t signalCountLocked() const;
 
   // The object lock must already be held.
   void wake(int count, Notifications &pending);
