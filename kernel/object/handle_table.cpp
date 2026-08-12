@@ -51,26 +51,38 @@ handle HandleTable::add(ObjectRef object, HandleRights rights) {
   }
 
   Lock::Region lock(lock_);
-  size_t slot;
+  reserveLocked(1);
+  return installLocked(std::move(object), rights);
+}
 
-  if (firstFree_ != kEndOfFreeList) {
-    slot = firstFree_;
-    firstFree_ = entries_[slot].nextFree;
-
-    // Skipping zero on wrap is what keeps handle zero invalid.
-    if (!++entries_[slot].generation) {
-      entries_[slot].generation = 1;
+void HandleTable::addAll(TransferredHandle *objects, size_t count, handle *values) {
+  for (size_t i = 0; i < count; ++i) {
+    if (!objects[i].object) {
+      throw InvalidParameterException();
     }
-  } else {
-    if (entries_.size() == kMaxEntries) {
-      DbgPrintf("Handle table is full");
-      throw OutOfMemoryException();
-    }
+  }
 
-    // push_back gives the strong guarantee, and boost::intrusive_ptr moves rather than copies, so
-    // a reallocation that fails leaves the table exactly as it was.
-    entries_.push_back(Entry{nullptr, HandleRights(), kEndOfFreeList, 1});
-    slot = entries_.size() - 1;
+  Lock::Region lock(lock_);
+
+  // Every slot first, so that the loop below cannot stop halfway with some of a message's handles
+  // installed and the rest of them nowhere.
+  reserveLocked(count);
+
+  for (size_t i = 0; i < count; ++i) {
+    values[i] = installLocked(std::move(objects[i].object), objects[i].rights);
+  }
+}
+
+handle HandleTable::installLocked(ObjectRef object, HandleRights rights) {
+  assert(firstFree_ != kEndOfFreeList);
+
+  auto slot = firstFree_;
+  firstFree_ = entries_[slot].nextFree;
+
+  // Skipping zero on wrap is what keeps handle zero invalid. A slot that has never been used
+  // carries generation zero, so this is also what gives a fresh one its first generation.
+  if (!++entries_[slot].generation) {
+    entries_[slot].generation = 1;
   }
 
   entries_[slot].object = std::move(object);
@@ -78,6 +90,83 @@ handle HandleTable::add(ObjectRef object, HandleRights rights) {
 
   return (static_cast<handle>(entries_[slot].generation) << kGenerationShift) |
          static_cast<handle>(slot);
+}
+
+void HandleTable::reserveLocked(size_t count) {
+  // Counted rather than kept, because the free list is walked no further than the request: an
+  // ordinary add asks for one and looks at one entry.
+  size_t available = 0;
+  for (auto slot = firstFree_; (slot != kEndOfFreeList) && (available < count);
+       slot = entries_[slot].nextFree) {
+    ++available;
+  }
+
+  if (available >= count) {
+    return;
+  }
+
+  auto shortfall = count - available;
+  if ((entries_.size() + shortfall) > kMaxEntries) {
+    DbgPrintf("Handle table is full");
+    throw OutOfMemoryException();
+  }
+
+  // Reserved in one go, so that the only thing here which can throw does so before the free list
+  // has been touched. The push_backs afterwards cannot: the capacity is already there, and
+  // boost::intrusive_ptr moves rather than copies.
+  entries_.reserve(entries_.size() + shortfall);
+
+  while (shortfall--) {
+    entries_.push_back(Entry{nullptr, HandleRights(), firstFree_, 0});
+    firstFree_ = static_cast<uint32_t>(entries_.size() - 1);
+  }
+}
+
+HandleTable::TakeResult HandleTable::take(const handle *values, size_t count,
+                                          TransferredHandle *taken, const Object *const *forbidden,
+                                          size_t forbiddenCount) {
+  Lock::Region lock(lock_);
+
+  // Checked in full before anything is removed, so that the pass below cannot stop halfway and
+  // leave the caller having lost the handles it named ahead of the one that was wrong.
+  for (size_t i = 0; i < count; ++i) {
+    auto entry = find(values[i]);
+    if (!entry) {
+      return TakeResult::kNoHandle;
+    }
+
+    if (!hasRights(entry->rights, CommonRights::kTransfer)) {
+      return TakeResult::kNoTransferRight;
+    }
+
+    for (size_t j = 0; j < forbiddenCount; ++j) {
+      if (entry->object.get() == forbidden[j]) {
+        return TakeResult::kRefused;
+      }
+    }
+
+    // Slot rather than handle, because two values naming one slot cannot both be valid -- so this
+    // is the same list twice over rather than a caller that happened to write a stale value down.
+    for (size_t j = 0; j < i; ++j) {
+      if ((values[j] & kSlotMask) == (values[i] & kSlotMask)) {
+        return TakeResult::kRefused;
+      }
+    }
+  }
+
+  // No reference is dropped here, only moved out, so this does not run a destructor under the lock
+  // -- which is the thing remove() and clear() go out of their way to avoid.
+  for (size_t i = 0; i < count; ++i) {
+    auto entry = find(values[i]);
+    taken[i].object = std::move(entry->object);
+    taken[i].rights = entry->rights;
+
+    entry->rights = HandleRights();
+    entry->nextFree = firstFree_;
+    firstFree_ = static_cast<uint32_t>(values[i] & kSlotMask);
+  }
+
+  return TakeResult::kTaken;
 }
 
 HandleTable::Entry *HandleTable::find(handle value) {

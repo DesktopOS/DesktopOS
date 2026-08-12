@@ -45,6 +45,12 @@ template <typename T> bool isWritable(AddressSpace &space, T *address) {
   return space.touch(address, sizeof(*address), true);
 }
 
+// The same for a buffer a call writes, whose length is the caller's rather than its type's. The
+// template above cannot describe one: sizeof(*address) is not a question a void pointer answers.
+inline bool isWritable(AddressSpace &space, void *address, size_t length) {
+  return space.touch(address, length, true);
+}
+
 // The same for a buffer a call reads. Whether the range is in user space is part of the question,
 // so a handler that asks this does not have to ask isUserRange as well.
 inline bool isReadable(AddressSpace &space, const void *address, size_t length) {

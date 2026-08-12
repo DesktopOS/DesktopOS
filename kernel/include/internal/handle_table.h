@@ -16,6 +16,15 @@
 
 namespace desktop::kernel {
 
+// A handle that has been taken out of one table and not yet put into another, which is what a
+// handle is while it is travelling in a channel message. It is the pair a table entry holds --
+// what is named and what the name permits -- with the name itself gone, since a handle value means
+// nothing outside the table it came from.
+struct TransferredHandle {
+  ObjectRef object;
+  HandleRights rights;
+};
+
 // A process's handles. A handle is a process-local name for a kernel object, and holding one holds
 // a reference to it: the object lives until the last handle and the last ObjectRef are gone.
 //
@@ -57,6 +66,42 @@ public:
   template <typename T> handle add(T *object, typename T::Rights rights) {
     return add(ObjectRef(object), HandleRights(rights));
   }
+
+  // Installs `count` handles at once, `values` receiving the handle naming each. Either all of
+  // them are installed or none are: it throws before touching anything if the table cannot be
+  // grown to hold them all, which is what lets channelRead deliver a message's handles without
+  // having to take back the ones it managed to install.
+  //
+  // The objects are moved out of `objects`, so each is null afterwards.
+  void addAll(TransferredHandle *objects, size_t count, handle *values);
+
+  // Why take() refused, which is the errno the caller reports. Separate answers rather than a bool
+  // for the reason lookup() hands back null: every caller is a system call handler choosing one,
+  // and each of these is a different mistake by the process that made the call.
+  enum class TakeResult {
+    kTaken,
+
+    // A handle named nothing, which is kBadFile.
+    kNoHandle,
+
+    // A handle named something it may not give away, which is kAccess.
+    kNoTransferRight,
+
+    // The list named one handle twice, or named something the caller refuses to move, which is
+    // kInvalid.
+    kRefused
+  };
+
+  // Removes `count` handles at once, `taken` receiving what each named and what it permitted.
+  // Every one must exist and carry kTransfer, no two may name the same slot, and none may name an
+  // object in `forbidden` -- which is how channelWrite refuses to send a channel one of its own
+  // ends. Nothing is removed unless all of it can be, so a write that is going to fail leaves the
+  // sender holding everything it had.
+  //
+  // A duplicate is refused rather than tolerated: one slot named twice would be freed twice, which
+  // puts it on the free list twice and hands the same slot out to two later handles.
+  TakeResult take(const handle *values, size_t count, TransferredHandle *taken,
+                  const Object *const *forbidden = nullptr, size_t forbiddenCount = 0);
 
   // The object the handle names, or null if it names nothing, with `rights` receiving what the
   // handle carries. Null rather than an exception because every caller is a system call handler
@@ -110,6 +155,16 @@ private:
 
   // The lock must already be held. Returns the entry the handle names, or null.
   Entry *find(handle value);
+
+  // The lock must already be held, and a free slot must exist. Takes one and puts the object in
+  // it. Everything that can fail is reserveLocked's, so this cannot, which is what makes an
+  // install of several handles all or nothing.
+  handle installLocked(ObjectRef object, HandleRights rights);
+
+  // The lock must already be held. Grows the table until `count` slots are free, throwing
+  // OutOfMemoryException when it is full and std::bad_alloc when it cannot grow. Nothing is
+  // installed, so a caller that gets past this has as many slots as it asked for.
+  void reserveLocked(size_t count);
 
   std::vector<Entry> entries_;
   uint32_t firstFree_;

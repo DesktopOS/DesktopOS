@@ -117,6 +117,7 @@ kernel_cpp_sources = files(
   'memory/physical.cpp',
   'memory/pool.cpp',
   'memory/vmar.cpp',
+  'object/channel.cpp',
   'object/handle_table.cpp',
   'object/init.cpp',
   'object/object.cpp',
@@ -138,6 +139,7 @@ kernel_cpp_sources = files(
   # caller, pointers that have to be checked before they are touched, a negated
   # errno for a result -- matters more than what they call.
   'syscall/addressspace.cpp',
+  'syscall/channel.cpp',
   'syscall/console.cpp',
   'syscall/error.cpp',
   'syscall/handle.cpp',

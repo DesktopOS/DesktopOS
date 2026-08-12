@@ -111,9 +111,8 @@ enum class CommonRights : uint64_t {
   // Whether handleDuplicate may make another name for what this names.
   kDuplicate = 1ull << 0,
 
-  // Whether the handle may be given to another process. Nothing carries a handle across a process
-  // boundary yet, so nothing asks this; it is here because it is the other half of what every kind
-  // of handle has, and a kind's own rights are numbered above both.
+  // Whether the handle may be given to another process. channelWrite is what asks it, of every
+  // handle a message carries.
   kTransfer = 1ull << 1,
 
   kAll = kDuplicate | kTransfer
@@ -215,6 +214,31 @@ enum class AddressSpaceRights : uint64_t {
 template <> inline constexpr bool kIsRights<AddressSpaceRights> = true;
 template <> struct RightsOf<AddressSpaceTag> {
   using Type = AddressSpaceRights;
+};
+
+struct ChannelTag;
+using ChannelHandle = TypedHandle<ChannelTag>;
+
+// Reading and writing are separate for the reason a port separates sending from waiting: an end
+// carrying only one of them is what a holder hands out when the other side of a protocol is meant
+// to talk in one direction. Both ends of a new channel carry everything, and handleDuplicate is
+// how anything weaker is made.
+//
+// kTransfer is asked of every handle a message carries as well as of the end it is written to, so
+// a handle without it is one that cannot leave the process however it is sent.
+enum class ChannelRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kRead = 1ull << 2,
+  kWrite = 1ull << 3,
+
+  kAll = kDuplicate | kTransfer | kRead | kWrite
+};
+
+template <> inline constexpr bool kIsRights<ChannelRights> = true;
+template <> struct RightsOf<ChannelTag> {
+  using Type = ChannelRights;
 };
 
 struct PagesetTag;

@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include <base/addressspace.h>
+#include <base/channel.h>
 #include <base/console.h>
 #include <base/handle.h>
 #include <base/memory.h>
@@ -1032,6 +1033,259 @@ static int usePort() {
   return 0;
 }
 
+// Exercises channels: the queue at each end, the bound on it, the rights a channel handle can
+// carry, and the thing a channel has that a port does not -- a message that carries handles, which
+// leave the sender's table and arrive in the receiver's.
+//
+// Everything here is one process holding both ends, so what a handle transfer moves is a handle
+// rather than an object between address spaces. That is the whole of the mechanism either way: the
+// receiving table is the one the call was made against, and holding both ends only makes the two
+// halves visible in one place.
+static int useChannel() {
+  desktop::ChannelHandle first;
+  desktop::ChannelHandle second;
+  auto error = desktop::base::channelCreate(&first, &second);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  printf("Created channel ends %llu and %llu.\n",
+         static_cast<unsigned long long>(static_cast<uint64_t>(first)),
+         static_cast<unsigned long long>(static_cast<uint64_t>(second)));
+
+  // One message each way. A channel is bi-directional, so the two ends differ in nothing but which
+  // queue each of them reads.
+  const char question[] = "Are you there?";
+  const char answer[] = "Yes.";
+
+  char buffer[64];
+  size_t size = sizeof(buffer);
+  size_t handles = 0;
+
+  error = desktop::base::channelWrite(first, question, sizeof(question), nullptr, 0);
+  auto received = desktop::base::channelRead(second, buffer, &size, nullptr, &handles);
+  printf("Wrote %ld, read %ld: %llu bytes, \"%s\".\n", static_cast<long>(error),
+         static_cast<long>(received), static_cast<unsigned long long>(size), buffer);
+
+  size = sizeof(buffer);
+  error = desktop::base::channelWrite(second, answer, sizeof(answer), nullptr, 0);
+  received = desktop::base::channelRead(first, buffer, &size, nullptr, &handles);
+  printf("And back the other way -- wrote %ld, read %ld: %llu bytes, \"%s\".\n",
+         static_cast<long>(error), static_cast<long>(received),
+         static_cast<unsigned long long>(size), buffer);
+
+  // A message with nothing in it. Neither a payload nor a handle is required, so this is a message
+  // whose whole content is that it arrived.
+  size = 0;
+  handles = 0;
+  error = desktop::base::channelWrite(first, nullptr, 0, nullptr, 0);
+  received = desktop::base::channelRead(second, nullptr, &size, nullptr, &handles);
+  printf("An empty message -- wrote %ld, read %ld: %llu bytes, %llu handles.\n",
+         static_cast<long>(error), static_cast<long>(received),
+         static_cast<unsigned long long>(size), static_cast<unsigned long long>(handles));
+
+  // Three in, three out. Messages keep their boundaries and their order: what comes back is the
+  // third write rather than the tail of one long stream.
+  for (char tag = '1'; tag <= '3'; ++tag) {
+    char message[] = {'m', 'e', 's', 's', 'a', 'g', 'e', ' ', tag, '\0'};
+    if (desktop::base::channelWrite(first, message, sizeof(message), nullptr, 0) !=
+        desktop::SystemCallError::kSuccess) {
+      printf("channelWrite failed while queueing.\n");
+      return 1;
+    }
+  }
+
+  for (int i = 0; i < 3; ++i) {
+    size = sizeof(buffer);
+    handles = 0;
+    received = desktop::base::channelRead(second, buffer, &size, nullptr, &handles);
+    printf("Read %ld: \"%s\".\n", static_cast<long>(received), buffer);
+  }
+
+  // Nothing queued now, and the other end is still open, so this is nothing yet rather than nobody
+  // left. kNotReady is EAGAIN, which is 11.
+  size = sizeof(buffer);
+  handles = 0;
+  printf("Reading an empty channel: %ld.\n",
+         static_cast<long>(desktop::base::channelRead(second, buffer, &size, nullptr, &handles)));
+
+  // Partial reads are not allowed, so a buffer that is too small leaves the message where it is and
+  // is told what reading it would take. kOutOfBounds is ERANGE, which is 34.
+  const char large[] = "This one does not fit in four bytes.";
+  error = desktop::base::channelWrite(first, large, sizeof(large), nullptr, 0);
+
+  size = 4;
+  handles = 0;
+  received = desktop::base::channelRead(second, buffer, &size, nullptr, &handles);
+  printf("Wrote %llu bytes and offered 4: %ld, needs %llu bytes and %llu handles.\n",
+         static_cast<unsigned long long>(sizeof(large)), static_cast<long>(received),
+         static_cast<unsigned long long>(size), static_cast<unsigned long long>(handles));
+
+  // The message survived the refusal, so asking again with what it asked for reads it.
+  received = desktop::base::channelRead(second, buffer, &size, nullptr, &handles);
+  printf("Asking again with %llu: %ld, \"%s\".\n", static_cast<unsigned long long>(sizeof(large)),
+         static_cast<long>(received), buffer);
+
+  // The two limits the interface states. Neither pointer is looked at, because a request outside
+  // the limits is refused before anything is read. kInvalid is EINVAL, which is 22.
+  desktop::Handle none[1] = {};
+  printf("Writing 65537 bytes: %ld. Writing 65 handles: %ld.\n",
+         static_cast<long>(desktop::base::channelWrite(first, buffer, 65537, nullptr, 0)),
+         static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, none, 65)));
+
+  // A handle in a message. The pageset goes in the sender's message and comes out of the receiver's
+  // read, and the value it had here is not a name for anything afterwards.
+  desktop::PagesetHandle pageset;
+  error = desktop::base::pagesetCreate(0x1000, &pageset);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  desktop::Handle carried[1] = {pageset};
+  error = desktop::base::channelWrite(first, nullptr, 0, carried, 1);
+
+  desktop::Handle delivered[4] = {};
+  size = 0;
+  handles = 4;
+  received = desktop::base::channelRead(second, nullptr, &size, delivered, &handles);
+  printf("Sent pageset %llu: %ld. Read %ld: %llu handle(s), arriving as %llu.\n",
+         static_cast<unsigned long long>(static_cast<uint64_t>(pageset)), static_cast<long>(error),
+         static_cast<long>(received), static_cast<unsigned long long>(handles),
+         static_cast<unsigned long long>(static_cast<uint64_t>(delivered[0])));
+
+  // What the sender gave up and what the receiver got. The old value names nothing, which is
+  // kBadFile -- 9 -- and the new one still names the pageset, which is what allocating into it
+  // shows.
+  auto arrived = desktop::PagesetHandle(static_cast<uint64_t>(delivered[0]));
+  printf("Closing the handle that was sent: %ld. Allocating through the one that arrived: %ld.\n",
+         static_cast<long>(desktop::base::handleClose(pageset)),
+         static_cast<long>(desktop::base::pagesetAlloc(arrived, 0, 0x1000)));
+
+  // A handle without the transfer right cannot leave, and the refusal costs the sender nothing:
+  // the handle is still here to be closed afterwards. kAccess is EFAULT, which is 14.
+  desktop::PagesetHandle untransferable;
+  error = desktop::base::handleDuplicate(
+      arrived, desktop::PagesetRights::kAll & ~desktop::PagesetRights::kTransfer, &untransferable);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  carried[0] = untransferable;
+  printf("Sending a handle without the transfer right: %ld. Closing it afterwards: %ld.\n",
+         static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, carried, 1)),
+         static_cast<long>(desktop::base::handleClose(untransferable)));
+
+  // Neither end of a channel may be sent through it. The message would hold a reference to an end
+  // whose queue holds the message, and nothing would ever release either.
+  desktop::Handle ends[1] = {first};
+  auto ownEnd = desktop::base::channelWrite(first, nullptr, 0, ends, 1);
+
+  ends[0] = second;
+  auto farEnd = desktop::base::channelWrite(first, nullptr, 0, ends, 1);
+  printf("Sending a channel its own end: %ld. Sending it the far end: %ld.\n",
+         static_cast<long>(ownEnd), static_cast<long>(farEnd));
+
+  // The same handle twice, which would free one table slot twice.
+  desktop::Handle twice[2] = {arrived, arrived};
+  printf("Sending one handle twice: %ld.\n",
+         static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, twice, 2)));
+
+  printf("Closing the pageset that never left: %ld.\n",
+         static_cast<long>(desktop::base::handleClose(arrived)));
+
+  // The two halves of what a channel handle permits, each handed out without the other. This is
+  // what a server does with a channel it has accepted: it keeps what it needs and gives away an end
+  // that can only talk in one direction.
+  desktop::ChannelHandle readOnly;
+  desktop::ChannelHandle writeOnly;
+  error = desktop::base::handleDuplicate(first, desktop::ChannelRights::kRead, &readOnly);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::handleDuplicate(first, desktop::ChannelRights::kWrite, &writeOnly);
+  }
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  size = sizeof(buffer);
+  handles = 0;
+  printf("Through the read handle -- write: %ld, read: %ld.\n",
+         static_cast<long>(desktop::base::channelWrite(readOnly, nullptr, 0, nullptr, 0)),
+         static_cast<long>(desktop::base::channelRead(readOnly, buffer, &size, nullptr, &handles)));
+
+  size = sizeof(buffer);
+  handles = 0;
+  printf(
+      "Through the write handle -- write: %ld, read: %ld.\n",
+      static_cast<long>(desktop::base::channelWrite(writeOnly, nullptr, 0, nullptr, 0)),
+      static_cast<long>(desktop::base::channelRead(writeOnly, buffer, &size, nullptr, &handles)));
+
+  // Filling one end. A channel holds a bounded number of messages, so a writer that outruns its
+  // reader is told so instead of spending the kernel's memory; the count is the kernel's and is not
+  // part of the interface, which is why this looks for the refusal rather than expecting a number.
+  int queued = 0;
+  for (;;) {
+    error = desktop::base::channelWrite(first, &queued, sizeof(queued), nullptr, 0);
+    if (error != desktop::SystemCallError::kSuccess) {
+      break;
+    }
+
+    ++queued;
+  }
+
+  printf("Filling one end: %d messages queued, then %ld.\n", queued, static_cast<long>(error));
+
+  // Room again once something has been taken off, which is what makes a full channel a state the
+  // writer can act on rather than a failure.
+  size = sizeof(buffer);
+  handles = 0;
+  printf("Taking one off: %ld. Writing again: %ld.\n",
+         static_cast<long>(desktop::base::channelRead(second, buffer, &size, nullptr, &handles)),
+         static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, nullptr, 0)));
+
+  printf("Closing them: %ld, %ld, %ld, %ld.\n",
+         static_cast<long>(desktop::base::handleClose(readOnly)),
+         static_cast<long>(desktop::base::handleClose(writeOnly)),
+         static_cast<long>(desktop::base::handleClose(first)),
+         static_cast<long>(desktop::base::handleClose(second)));
+
+  // What happens to the end that is left. A fresh channel, because the one above is full of
+  // messages nobody is going to read.
+  desktop::ChannelHandle survivor;
+  desktop::ChannelHandle doomed;
+  error = desktop::base::channelCreate(&survivor, &doomed);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  const char farewell[] = "Last words.";
+  error = desktop::base::channelWrite(doomed, farewell, sizeof(farewell), nullptr, 0);
+  printf("Wrote %ld, then closed the far end: %ld.\n", static_cast<long>(error),
+         static_cast<long>(desktop::base::handleClose(doomed)));
+
+  // What was already written is still there to be read. Only once it has all been taken does the
+  // channel say there is nobody left, which is kNotFound -- ENOENT, which is 2.
+  size = sizeof(buffer);
+  handles = 0;
+  received = desktop::base::channelRead(survivor, buffer, &size, nullptr, &handles);
+  printf("Reading what it left: %ld, \"%s\".\n", static_cast<long>(received), buffer);
+
+  size = sizeof(buffer);
+  handles = 0;
+  printf("Reading again: %ld. Writing to nobody: %ld.\n",
+         static_cast<long>(desktop::base::channelRead(survivor, buffer, &size, nullptr, &handles)),
+         static_cast<long>(desktop::base::channelWrite(survivor, nullptr, 0, nullptr, 0)));
+
+  printf("Closing the survivor: %ld.\n", static_cast<long>(desktop::base::handleClose(survivor)));
+
+  return 0;
+}
+
 // Exercises process and thread creation. There is no way to put a program into the child yet --
 // that needs memory calls that take an address space handle, which is what the address space object
 // exists to make possible -- so what is checked here is the shape of the calls rather than a child
@@ -1465,5 +1719,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  return usePort();
+  if (auto result = usePort()) {
+    return result;
+  }
+
+  return useChannel();
 }

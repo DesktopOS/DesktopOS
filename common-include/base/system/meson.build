@@ -21,6 +21,7 @@
 
 system_call_headers = files(
   'addressspace.h',
+  'channel.h',
   'console.h',
   'handle.h',
   'pageset.h',
