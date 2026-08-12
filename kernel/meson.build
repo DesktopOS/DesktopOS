@@ -116,6 +116,7 @@ kernel_cpp_sources = files(
   'syscall/console.cpp',
   'syscall/error.cpp',
   'syscall/handle.cpp',
+  'syscall/object.cpp',
   'syscall/pageset.cpp',
   'syscall/port.cpp',
   'syscall/process.cpp',

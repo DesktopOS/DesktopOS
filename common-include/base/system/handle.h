@@ -115,7 +115,16 @@ enum class CommonRights : uint64_t {
   // handle a message carries.
   kTransfer = 1ull << 1,
 
-  kAll = kDuplicate | kTransfer
+  // Whether the handle may be told, on a port, when what it names becomes ready. It is common
+  // rather than each kind's own for the reason the two above are: objectWaitAsync is handed a
+  // handle and is not told what it names, so the bit it reads has to sit where every kind agrees
+  // it sits.
+  //
+  // Distinct from a right to act on what became ready. A port's kWait permits taking packets off
+  // it; this permits being told there are some.
+  kObserve = 1ull << 2,
+
+  kAll = kDuplicate | kTransfer | kObserve
 };
 
 template <> inline constexpr bool kIsRights<CommonRights> = true;
@@ -201,14 +210,15 @@ enum class AddressSpaceRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
-  kRead = 1ull << 2,
-  kWrite = 1ull << 3,
-  kExecute = 1ull << 4,
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  kRead = 1ull << 3,
+  kWrite = 1ull << 4,
+  kExecute = 1ull << 5,
 
   // Whether addresses may be reserved in it.
-  kAlloc = 1ull << 5,
+  kAlloc = 1ull << 6,
 
-  kAll = kDuplicate | kTransfer | kRead | kWrite | kExecute | kAlloc
+  kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite | kExecute | kAlloc
 };
 
 template <> inline constexpr bool kIsRights<AddressSpaceRights> = true;
@@ -230,10 +240,11 @@ enum class ChannelRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
-  kRead = 1ull << 2,
-  kWrite = 1ull << 3,
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  kRead = 1ull << 3,
+  kWrite = 1ull << 4,
 
-  kAll = kDuplicate | kTransfer | kRead | kWrite
+  kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite
 };
 
 template <> inline constexpr bool kIsRights<ChannelRights> = true;
@@ -251,16 +262,17 @@ enum class PagesetRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
-  kRead = 1ull << 2,
-  kWrite = 1ull << 3,
-  kExecute = 1ull << 4,
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  kRead = 1ull << 3,
+  kWrite = 1ull << 4,
+  kExecute = 1ull << 5,
 
   // Whether pages may be allocated into it. Separate from kWrite because how the pages that are
   // there may be touched and whether more of them may appear are different questions, and a caller
   // is often meant to be allowed one and not the other.
-  kAlloc = 1ull << 5,
+  kAlloc = 1ull << 6,
 
-  kAll = kDuplicate | kTransfer | kRead | kWrite | kExecute | kAlloc
+  kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite | kExecute | kAlloc
 };
 
 template <> inline constexpr bool kIsRights<PagesetRights> = true;
@@ -278,10 +290,11 @@ enum class PortRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
-  kSend = 1ull << 2,
-  kWait = 1ull << 3,
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  kSend = 1ull << 3,
+  kWait = 1ull << 4,
 
-  kAll = kDuplicate | kTransfer | kSend | kWait
+  kAll = kDuplicate | kTransfer | kObserve | kSend | kWait
 };
 
 template <> inline constexpr bool kIsRights<PortRights> = true;
@@ -303,10 +316,11 @@ enum class ProcessRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
-  kCreateThread = 1ull << 2,
-  kTerminate = 1ull << 3,
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  kCreateThread = 1ull << 3,
+  kTerminate = 1ull << 4,
 
-  kAll = kDuplicate | kTransfer | kCreateThread | kTerminate
+  kAll = kDuplicate | kTransfer | kObserve | kCreateThread | kTerminate
 };
 
 template <> inline constexpr bool kIsRights<ProcessRights> = true;
@@ -323,9 +337,10 @@ enum class ThreadRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
-  kStart = 1ull << 2,
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  kStart = 1ull << 3,
 
-  kAll = kDuplicate | kTransfer | kStart
+  kAll = kDuplicate | kTransfer | kObserve | kStart
 };
 
 template <> inline constexpr bool kIsRights<ThreadRights> = true;
@@ -342,15 +357,16 @@ enum class VmarRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
-  kRead = 1ull << 2,
-  kWrite = 1ull << 3,
-  kExecute = 1ull << 4,
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  kRead = 1ull << 3,
+  kWrite = 1ull << 4,
+  kExecute = 1ull << 5,
 
   // Whether memory and mappings may be placed in it. Releasing what is already there asks for
   // nothing, so that a caller can always give back what it took.
-  kAlloc = 1ull << 5,
+  kAlloc = 1ull << 6,
 
-  kAll = kDuplicate | kTransfer | kRead | kWrite | kExecute | kAlloc
+  kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite | kExecute | kAlloc
 };
 
 template <> inline constexpr bool kIsRights<VmarRights> = true;
@@ -360,8 +376,8 @@ template <> struct RightsOf<VmarTag> {
 
 // A reservation is reached through the address space it was taken from, so vmarReserve carries the
 // rights of the handle it was made through into the handle naming what it made. The two agree on
-// all four: read, write and execute are what memory in the address space may be touched with either
-// way, and alloc is the same question one level down.
+// each of them: read, write and execute are what memory in the address space may be touched with
+// either way, and alloc is the same question one level down.
 template <> inline constexpr bool kSharesRights<AddressSpaceRights, VmarRights> = true;
 } // namespace desktop
 

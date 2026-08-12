@@ -6,6 +6,9 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "object_int.h"
+
+#include <iterator>
+#include <kernel/observer.h>
 #include <utility>
 
 namespace desktop::kernel {
@@ -24,6 +27,9 @@ void HandleTable::clear() {
   // into this table.
   std::vector<ObjectRef> released;
 
+  // The same, and for the same reason: cancelling one reaches the lock of whatever it was watching.
+  Bindings detached;
+
   {
     Lock::Region lock(lock_);
     released.reserve(entries_.size());
@@ -38,11 +44,14 @@ void HandleTable::clear() {
       }
 
       released.push_back(std::move(entry.object));
+      detached.splice_after(detached.before_begin(), entry.bindings);
       entry.rights = HandleRights();
       entry.nextFree = firstFree_;
       firstFree_ = slot;
     }
   }
+
+  cancelBindings(detached, SystemCallError::kCanceled);
 }
 
 handle HandleTable::add(ObjectRef object, HandleRights rights) {
@@ -117,7 +126,7 @@ void HandleTable::reserveLocked(size_t count) {
   entries_.reserve(entries_.size() + shortfall);
 
   while (shortfall--) {
-    entries_.push_back(Entry{nullptr, HandleRights(), firstFree_, 0});
+    entries_.push_back(Entry{nullptr, HandleRights(), Bindings(), firstFree_, 0});
     firstFree_ = static_cast<uint32_t>(entries_.size() - 1);
   }
 }
@@ -125,6 +134,9 @@ void HandleTable::reserveLocked(size_t count) {
 HandleTable::TakeResult HandleTable::take(const handle *values, size_t count,
                                           TransferredHandle *taken, const Object *const *forbidden,
                                           size_t forbiddenCount) {
+  // Outlives the lock, for the reason clear() gives.
+  Bindings detached;
+
   Lock::Region lock(lock_);
 
   // Checked in full before anything is removed, so that the pass below cannot stop halfway and
@@ -156,16 +168,23 @@ HandleTable::TakeResult HandleTable::take(const handle *values, size_t count,
 
   // No reference is dropped here, only moved out, so this does not run a destructor under the lock
   // -- which is the thing remove() and clear() go out of their way to avoid.
+  //
+  // The bindings do not travel with the handle. What was asked for was to be told on a port of this
+  // process, by a holder that is giving the handle away, so the binding ends here rather than
+  // reporting to a process that no longer has anything to do with it.
   for (size_t i = 0; i < count; ++i) {
     auto entry = find(values[i]);
     taken[i].object = std::move(entry->object);
     taken[i].rights = entry->rights;
 
+    detached.splice_after(detached.before_begin(), entry->bindings);
     entry->rights = HandleRights();
     entry->nextFree = firstFree_;
     firstFree_ = static_cast<uint32_t>(values[i] & kSlotMask);
   }
 
+  lock.release();
+  cancelBindings(detached, SystemCallError::kCanceled);
   return TakeResult::kTaken;
 }
 
@@ -207,12 +226,58 @@ ObjectRef HandleTable::lookup(handle value, HandleRights &rights) {
   return entry->object;
 }
 
+bool HandleTable::bind(handle value, Observer &observer) {
+  Lock::Region lock(lock_);
+  auto entry = find(value);
+  if (!entry) {
+    return false;
+  }
+
+  observer.reference();
+  entry->bindings.push_back(observer);
+  return true;
+}
+
+ObserverRef HandleTable::unbind(handle value, const Port *port, uintptr_t key) {
+  Lock::Region lock(lock_);
+  auto entry = find(value);
+  if (!entry) {
+    return nullptr;
+  }
+
+  auto &bindings = entry->bindings;
+  for (auto itr = bindings.before_begin();; ++itr) {
+    auto next = std::next(itr);
+    if (next == bindings.end()) {
+      return nullptr;
+    }
+
+    if (next->matches(entry->object.get(), port, key)) {
+      // The reference the list held, taken without adding one.
+      ObserverRef found(&*next, false);
+      bindings.erase_after(itr);
+      return found;
+    }
+  }
+}
+
+void HandleTable::cancelBindings(Bindings &bindings, SystemCallError reason) {
+  while (!bindings.empty()) {
+    // The reference the list held, taken without adding one, so that what cancel() drops is the
+    // source's and this is what is left holding it while that happens.
+    ObserverRef observer(&bindings.front(), false);
+    bindings.pop_front();
+    observer->cancel(reason);
+  }
+}
+
 bool HandleTable::remove(handle value) {
   // Deliberately outlives the lock below. Dropping the last reference destroys the object, and a
   // destructor is arbitrary kernel code: Thread's takes the pool lock, Object::close takes its
   // parent's lock, and an object holding a handle to this same process would re-enter this table
   // and deadlock on a lock that does not recurse.
   ObjectRef released;
+  Bindings detached;
 
   {
     Lock::Region lock(lock_);
@@ -222,10 +287,12 @@ bool HandleTable::remove(handle value) {
     }
 
     released = std::move(entry->object);
+    detached.splice_after(detached.before_begin(), entry->bindings);
     entry->nextFree = firstFree_;
     firstFree_ = static_cast<uint32_t>(value & kSlotMask);
   }
 
+  cancelBindings(detached, SystemCallError::kCanceled);
   return true;
 }
 

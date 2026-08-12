@@ -23,6 +23,10 @@ struct WaitBlock;
 
 typedef std::shared_ptr<WaitBlock> WaitBlockRef;
 
+// What watches an object's signal. Doubly linked because a registration is taken out of the middle
+// of it by whoever gives that binding up, with nothing but the registration itself to name it.
+typedef boost::intrusive::list<Observer, boost::intrusive::base_hook<ObserverHook>> Observers;
+
 // What a thread waiting on an object is registered in its waiter set as. One per object per wait,
 // so a thread inside waitMultiple holds several and the first to be signalled wakes it.
 struct WaitBlock {
@@ -78,6 +82,16 @@ public:
   bool wait(int64_t timeout = -1);
   static int waitMultiple(int number, ObjectRef objects[], int64_t timeout = -1);
 
+  // Registers something that watches the signal rather than taking it, and fires it at once if
+  // there is already something to see.
+  //
+  // Public where signalling is not, because this is what objectWaitAsync does to an object it was
+  // handed without being told what kind it is. Whether the object can be waited on at all is asked
+  // here rather than there for the same reason.
+  //
+  // The object lock must not be held.
+  void observe(Observer &observer);
+
   friend class Thread;
 
 protected:
@@ -109,10 +123,6 @@ protected:
   // A count below zero is the waiters blocked on this and is never anybody's to take, which is why
   // this reads the count rather than decrementing and seeing where it landed.
   int claimSignals(int max);
-
-  // Registers something that watches the signal rather than taking it, and fires it at once if
-  // there is already something to see. The object lock must not be held.
-  void observe(Observer &observer);
 
   Spinlock lock_;
 
@@ -153,7 +163,7 @@ private:
   // and firing a watcher is a splice. Keeping them in separate containers is also what leaves the
   // thread path exactly as quick as it was, since it walks its set until its count is spent and
   // never sees one of these.
-  boost::intrusive::list<Observer, boost::intrusive::base_hook<ObserverHook>> observers_;
+  Observers observers_;
 };
 } // namespace desktop::kernel
 

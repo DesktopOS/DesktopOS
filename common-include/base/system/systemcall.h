@@ -103,6 +103,11 @@ enum class SystemCallError : long {
 
   // ENOSYS. No such call number, or a call that exists declining a request it does not implement
   // yet.
-  kNoCall = 38
+  kNoCall = 38,
+
+  // ECANCELED. What was being waited for was taken away rather than answered. It is what the last
+  // packet of a binding whose handle was closed carries, which is how a waiter is told to stop
+  // expecting anything more on that key.
+  kCanceled = 125
 };
 } // namespace desktop

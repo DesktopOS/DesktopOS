@@ -25,6 +25,7 @@ typedef boost::intrusive_ptr<Port> PortRef;
 
 struct ObserverTag;
 struct QueueTag;
+struct HandleTag;
 
 // The source's registration list, held under that object's lock. Doubly linked because a
 // registration is taken out of the middle of it by whoever gives the binding up, and there is no
@@ -35,6 +36,12 @@ typedef boost::intrusive::list_base_hook<boost::intrusive::tag<ObserverTag>> Obs
 // into while the source's lock is still held, and then the port's -- so one hook serves both, and
 // both are walked front to back and never from the middle.
 typedef boost::intrusive::slist_base_hook<boost::intrusive::tag<QueueTag>> QueueHook;
+
+// The bindings made through one handle, held by that handle's table entry. A binding belongs to the
+// handle it was made through rather than to the process, because it holds what it watches: one kept
+// alive by a handle the process has already closed would be a channel end whose peer is never told
+// the far side has gone.
+typedef boost::intrusive::slist_base_hook<boost::intrusive::tag<HandleTag>> HandleHook;
 
 // A registration that watches an object's signal on behalf of a port, and the packet it will
 // deliver when it fires.
@@ -47,7 +54,10 @@ typedef boost::intrusive::slist_base_hook<boost::intrusive::tag<QueueTag>> Queue
 // It is reference counted for the reason Object is: it is owned from more than one place at once --
 // its source's registration list, the queue it is waiting on, and the handle it was made through --
 // and each of those is reached under a different lock, so no one of them can be the owner.
-class Observer : public ObserverHook, public QueueHook, private boost::noncopyable {
+class Observer : public ObserverHook,
+                 public QueueHook,
+                 public HandleHook,
+                 private boost::noncopyable {
 public:
   Observer(ObjectRef object, PortRef port, uintptr_t key);
   ~Observer();
@@ -78,6 +88,22 @@ public:
   // No lock may be held. It takes the source's.
   void rearm();
 
+  // Gives the binding up: takes it off its source and says so with one last packet, so that whoever
+  // is waiting on this key is told rather than left holding something for a source that will never
+  // report again.
+  //
+  // The caller must hold a reference, since this drops the one the source held. What is watched is
+  // let go when this is destroyed rather than here, which is once the last packet has been taken
+  // and the handle that made the binding has let go of it too: reaching into the source after
+  // another processor has begun cancelling would otherwise be a race no lock here covers.
+  //
+  // No lock may be held. It takes the source's.
+  void cancel(SystemCallError reason);
+
+  // Whether this is the binding named by an object, a port and a key together, which is how
+  // objectWaitCancel names one.
+  bool matches(const Object *source, const Port *target, uintptr_t value) const;
+
   ObjectRef object;
   PortRef port;
   uintptr_t key;
@@ -91,12 +117,19 @@ public:
   // under the source's lock by whoever fires this.
   uint64_t count;
 
-  // Set by whoever gives the binding up, under the source's lock, so that a rearm racing with it
-  // does not put a finished registration back on a source it has been taken off.
-  bool cancelled;
+  // Set by whoever gives the binding up, so that a rearm racing with it does not offer a finished
+  // registration a source it has been taken off. Atomic because rearm reads it before it has any
+  // lock to read it under.
+  std::atomic<bool> cancelled;
 
 private:
   std::atomic<int> refCount_;
   std::atomic<bool> queued_;
 };
+
+// The bindings one handle made. Kept in the handle's table entry, so that closing the handle is
+// what takes them back.
+typedef boost::intrusive::slist<Observer, boost::intrusive::base_hook<HandleHook>,
+                                boost::intrusive::cache_last<true>>
+    Bindings;
 } // namespace desktop::kernel

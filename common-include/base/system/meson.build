@@ -24,6 +24,7 @@ system_call_headers = files(
   'channel.h',
   'console.h',
   'handle.h',
+  'object.h',
   'pageset.h',
   'port.h',
   'process.h',

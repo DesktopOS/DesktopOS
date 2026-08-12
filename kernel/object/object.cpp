@@ -329,6 +329,12 @@ void Object::wake(int count, Notifications &pending) {
 }
 
 void Object::observe(Observer &observer) {
+  // Asked here rather than by the caller, which was handed a handle and told nothing about what it
+  // names. Something that cannot be waited on has no readiness to report and never will.
+  if ((flags_ & (InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync)) == 0) {
+    throw InvalidOperationException();
+  }
+
   Notifications pending;
 
   {

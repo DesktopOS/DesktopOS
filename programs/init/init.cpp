@@ -12,6 +12,7 @@
 #include <base/memory.h>
 #include <base/pageset.h>
 #include <base/port.h>
+#include <base/system/object.h>
 // For the declaration of main. A program cannot just define one: see the comment on it there.
 #include <base/process.h>
 #include <base/system/console.h>
@@ -1322,6 +1323,134 @@ static int useChannel() {
 // The thread is deliberately started with an entry point that is not mapped. It faults in ring
 // three, which is the child's problem and not the system's, and the fault is the only evidence
 // available that the thread really did begin executing where it was told to.
+// Exercises bindings: a source reporting on a port instead of being asked, the difference between
+// what a counting source reports and what a broadcast one does, what closing a bound handle says,
+// and the case that decides how signalling has to be built -- two ports each bound to the other.
+static int useBindings() {
+  desktop::PortHandle port;
+  desktop::ChannelHandle first;
+  desktop::ChannelHandle second;
+
+  auto error = desktop::base::portCreate(&port);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::channelCreate(&first, &second);
+  }
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Setting up for bindings failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // A channel counts its unread messages, so a binding on one is a level: it reports that there is
+  // something there and goes on reporting for as long as there is, without ever being re-armed.
+  printf("Binding a channel to a port: %ld.\n",
+         static_cast<long>(desktop::base::objectWaitAsync(first, port, 0x11, 0)));
+
+  for (int i = 0; i < 3; ++i) {
+    char message = static_cast<char>('a' + i);
+    error = desktop::base::channelWrite(second, &message, sizeof(message), nullptr, 0);
+    if (error != desktop::SystemCallError::kSuccess) {
+      printf("channelWrite failed with %ld.\n", static_cast<long>(error));
+      return 1;
+    }
+  }
+
+  // Reading until the channel says there is nothing left, being told again each time there still
+  // is. What the count in a packet says is a hint, so the loop below trusts the read rather than
+  // the number -- and the extra turn a level costs is the packet that says to look once more.
+  int rounds = 0;
+  int read = 0;
+  for (;;) {
+    desktop::PortPacket packet{};
+    if (waitOne(port, packet, 0) != desktop::SystemCallError::kSuccess) {
+      break;
+    }
+
+    ++rounds;
+    printf("  packet: type %lu, status %ld, count %llu.\n", static_cast<unsigned long>(packet.type),
+           static_cast<long>(packet.status), static_cast<unsigned long long>(packet.signal.count));
+
+    for (;;) {
+      char buffer = 0;
+      size_t size = sizeof(buffer);
+      size_t handles = 0;
+      if (desktop::base::channelRead(first, &buffer, &size, nullptr, &handles) !=
+          desktop::SystemCallError::kSuccess) {
+        break;
+      }
+
+      ++read;
+    }
+  }
+
+  printf("Draining a bound channel: %d messages over %d packets.\n", read, rounds);
+
+  // Closing the handle a binding was made through ends the binding, and the last thing it does is
+  // say so. Without that a waiter holding something for this key would wait for a packet nobody is
+  // going to send. kCanceled is ECANCELED, which is 125.
+  printf("Closing the bound handle: %ld.\n", static_cast<long>(desktop::base::handleClose(first)));
+
+  desktop::PortPacket farewell{};
+  auto took = waitOne(port, farewell, 0);
+  printf("What it left behind: %ld, status %ld, key %llu. Anything more: %ld.\n",
+         static_cast<long>(took), static_cast<long>(farewell.status),
+         static_cast<unsigned long long>(farewell.key),
+         static_cast<long>(waitOne(port, farewell, 0)));
+
+  // Taking a binding back before it reports. The port is empty and nothing is bound to it now, so
+  // the binding made here is one nothing has fired.
+  desktop::PortHandle quiet;
+  if (desktop::base::portCreate(&quiet) == desktop::SystemCallError::kSuccess) {
+    printf("Binding then cancelling: %ld, %ld. Cancelling again: %ld.\n",
+           static_cast<long>(desktop::base::objectWaitAsync(second, quiet, 0x22, 0)),
+           static_cast<long>(desktop::base::objectWaitCancel(second, quiet, 0x22)),
+           static_cast<long>(desktop::base::objectWaitCancel(second, quiet, 0x22)));
+
+    desktop::base::handleClose(quiet);
+  }
+
+  // Two ports, each bound to the other. A port is an object like any other, so this is a binding
+  // whose delivery signals a port that has a binding of its own -- and if delivering happened where
+  // the signal did, the two would be one lock taken inside another in both orders at once.
+  //
+  // Sending to one of them is what starts it. What comes back is bounded, because a packet already
+  // on its way is not sent twice; what matters is that this returns at all.
+  desktop::PortHandle left;
+  desktop::PortHandle right;
+  if ((desktop::base::portCreate(&left) == desktop::SystemCallError::kSuccess) &&
+      (desktop::base::portCreate(&right) == desktop::SystemCallError::kSuccess)) {
+    desktop::base::objectWaitAsync(left, right, 0xaa, 0);
+    desktop::base::objectWaitAsync(right, left, 0xbb, 0);
+
+    desktop::PortPacket packet{};
+    packet.key = 0x99;
+    packet.type = desktop::PortPacket::Type::kUser;
+    printf("Ports bound to each other -- sending: %ld.\n",
+           static_cast<long>(desktop::base::portSend(left, &packet)));
+
+    // Bounded, because each of these ports is genuinely ready for as long as the other holds a
+    // packet: taking one off the left re-arms the binding that reports the right, which is still
+    // not empty, so it says so again. That is a level doing exactly what it promises rather than a
+    // loop the kernel is stuck in -- what is being checked here is that the call returns.
+    int drained = 0;
+    for (; drained < 8; ++drained) {
+      desktop::PortPacket taken{};
+      if (waitOne(left, taken, 0) != desktop::SystemCallError::kSuccess) {
+        break;
+      }
+    }
+
+    printf("It came back, with %d packets taken off the left.\n", drained);
+    desktop::base::handleClose(left);
+    desktop::base::handleClose(right);
+  }
+
+  printf("Closing the rest: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(second)),
+         static_cast<long>(desktop::base::handleClose(port)));
+
+  return 0;
+}
+
 static int createChildProcess() {
   const char name[] = "Child";
   desktop::ProcessHandle process;
@@ -1750,5 +1879,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  return useChannel();
+  if (auto result = useChannel()) {
+    return result;
+  }
+
+  return useBindings();
 }

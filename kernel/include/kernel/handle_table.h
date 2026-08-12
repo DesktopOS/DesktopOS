@@ -126,6 +126,20 @@ public:
     return object;
   }
 
+  // Records a binding against the handle it was made through, so that closing the handle is what
+  // takes it back. False when the handle no longer names anything, in which case the caller holds a
+  // binding nothing will ever cancel and has to cancel it itself.
+  bool bind(handle value, Observer &observer);
+
+  // Takes back the binding `value` made on `port` with `key`, or null if it made no such one. The
+  // caller cancels it, because cancelling reaches the watched object's lock and this table's lock
+  // is not one that may be taken inside of.
+  ObserverRef unbind(handle value, const Port *port, uintptr_t key);
+
+  // Cancels bindings taken off a table. No lock may be held: each of these reaches the lock of
+  // whatever it was watching.
+  static void cancelBindings(Bindings &bindings, SystemCallError reason);
+
   // Releases the handle, dropping the reference it holds. Returns false if it named nothing.
   bool remove(handle value);
 
@@ -148,6 +162,11 @@ private:
   struct Entry {
     ObjectRef object;
     HandleRights rights;
+
+    // What this handle asked to be told about. They go when it does, which is what stops a binding
+    // from holding open something the process can no longer reach.
+    Bindings bindings;
+
     uint32_t nextFree;
     uint16_t generation;
   };

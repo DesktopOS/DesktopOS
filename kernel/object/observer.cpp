@@ -42,14 +42,21 @@ bool Observer::claim() {
 void Observer::release() { queued_.store(false, std::memory_order_release); }
 
 void Observer::rearm() {
+  // Read before the source is, because cancelling is what lets go of the source and this is the
+  // only thing said about it that does not need the source's lock to read.
+  if (cancelled.load(std::memory_order_acquire)) {
+    return;
+  }
+
   Object::Notifications pending;
 
   {
     Lock::Region lock(object->lock_);
 
     // Off its source already, which is either a broadcast source that has said the one thing it had
-    // to say, or a binding somebody gave up. Either way there is nothing left to offer.
-    if (cancelled || !ObserverHook::is_linked()) {
+    // to say, or a binding somebody gave up while this was being asked. Either way there is nothing
+    // left to offer.
+    if (cancelled.load(std::memory_order_relaxed) || !ObserverHook::is_linked()) {
       return;
     }
 
@@ -61,5 +68,38 @@ void Observer::rearm() {
   }
 
   pending.flush();
+}
+
+void Observer::cancel(SystemCallError reason) {
+  // A reference of its own, because what follows drops the one the source held and this must still
+  // be here afterwards to say so.
+  ObserverRef self(this);
+  Object::Notifications pending;
+
+  {
+    Lock::Region lock(object->lock_);
+    cancelled.store(true, std::memory_order_release);
+
+    if (ObserverHook::is_linked()) {
+      object->observers_.erase(Observers::s_iterator_to(*this));
+      close();
+    }
+  }
+
+  // Set whether or not a packet can be claimed below. A packet already queued has not been read
+  // yet, and what it says is read off this when it is taken, so the news reaches the waiter either
+  // way rather than only when there is room to say it twice.
+  status = reason;
+
+  if (claim()) {
+    reference();
+    pending.add(*this);
+  }
+
+  pending.flush();
+}
+
+bool Observer::matches(const Object *source, const Port *target, uintptr_t value) const {
+  return (object.get() == source) && (port.get() == target) && (key == value);
 }
 } // namespace desktop::kernel
