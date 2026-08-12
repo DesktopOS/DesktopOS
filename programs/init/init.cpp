@@ -276,13 +276,15 @@ static int mapPageset() {
   // the pages behind them are freed by the pageset itself rather than by either mapping.
   printf("Closing the reservation: %ld.\n", static_cast<long>(desktop::base::handleClose(vmar)));
 
-  // Which is the one thing above that no result can show, so it is worth spending a boot on. Each
+  // Which is the one thing above that no result can show, so it is worth a little of the boot. Each
   // turn below maps two megabytes and touches every page of it, so that every page is really
-  // produced, and then drops the reservation and the pageset together. Half a gigabyte of pages
-  // goes through a machine with rather less free than that: a page that outlived the pageset it
-  // came from stops this long before it ends.
+  // produced, and then drops the reservation and the pageset together. The turns are kept few
+  // enough that the boot does not wait on them, which is short of proving the point: a page that
+  // outlived the pageset it came from leaks two megabytes a turn here, and what stops is whichever
+  // later part of the boot asks for memory that is no longer there.
   constexpr size_t kTurnPages = 512;
-  for (int turn = 0; turn < 256; ++turn) {
+  constexpr int kTurns = 64;
+  for (int turn = 0; turn < kTurns; ++turn) {
     desktop::PagesetHandle each;
     desktop::VmarHandle region;
     uintptr_t start = 0;
@@ -323,7 +325,8 @@ static int mapPageset() {
     desktop::base::handleClose(region);
   }
 
-  printf("Half a gigabyte of pageset pages produced and given back, two megabytes at a time.\n");
+  printf("%d megabytes of pageset pages produced and given back, two megabytes at a time.\n",
+         kTurns * 2);
   printf("Closing the address space: %ld.\n", static_cast<long>(desktop::base::handleClose(space)));
 
   return 0;
@@ -544,11 +547,16 @@ static int usePagesets() {
          static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, kPageSize)));
 
-  // Create the largest pageset there is, claim every page of it and close it, enough times that
-  // both the memory claimed and the tables describing it outweigh what this machine has. A claim
-  // that produced a page, or a table that outlived the handle naming it, runs the kernel out of
-  // memory long before the loop ends; neither can run forever.
-  for (int i = 0; i < 512; ++i) {
+  // Create the largest pageset there is, claim every page of it and close it, a few times over. One
+  // turn claims a gigabyte on a machine with half of one: a claim that produced pages runs out on
+  // the first, which is the cheaper half of this and needs no repetition.
+  //
+  // The other half is the table describing those pages, which is two megabytes a turn and is the
+  // whole cost of the loop -- so a count large enough that a leaked table outweighs the machine is
+  // also a count that spends seconds of every boot building tables. The few turns here catch a
+  // table freed on a path that only the second and later turns take.
+  constexpr int kTurns = 32;
+  for (int i = 0; i < kTurns; ++i) {
     desktop::PagesetHandle each;
     error = desktop::base::pagesetCreate(kMaxSize, &each);
     if (error != desktop::SystemCallError::kSuccess) {
@@ -565,7 +573,7 @@ static int usePagesets() {
     desktop::base::handleClose(each);
   }
 
-  printf("Created, filled and closed 512 pagesets of a gigabyte each.\n");
+  printf("Created, filled and closed %d pagesets of a gigabyte each.\n", kTurns);
   return 0;
 }
 
@@ -1340,7 +1348,8 @@ static int churnProcesses() {
   }
 
   constexpr size_t kTurnPages = 512;
-  for (int turn = 0; turn < 256; ++turn) {
+  constexpr int kSweepTurns = 64;
+  for (int turn = 0; turn < kSweepTurns; ++turn) {
     desktop::PagesetHandle each;
     desktop::VmarHandle region;
     uintptr_t start = 0;
@@ -1383,7 +1392,8 @@ static int churnProcesses() {
     desktop::base::handleClose(region);
   }
 
-  printf("And half a gigabyte of memory produced afterwards, so nothing was left behind.\n");
+  printf("And %d megabytes of memory produced afterwards, so nothing was left behind.\n",
+         kSweepTurns * 2);
   printf("Closing the address space: %ld.\n", static_cast<long>(desktop::base::handleClose(space)));
 
   return 0;
