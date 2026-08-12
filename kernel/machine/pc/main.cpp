@@ -223,16 +223,13 @@ int initializationThread(void *context) {
   // already in-use page, so it is not safe to free the physical pages.
   unmapIoSpace(const_cast<multiboot_tag *>(Multiboot), MultibootSize);
 
-  // Open the console device.
-  initializeConsole();
   printf("Desktop Operating System\n");
   printf("Copyright (C) Andrew Harper\n\n");
 
   // Start additional processors.
   initializeProcessors();
 
-  auto color = Color::kBrightWhite;
-  Console->setAttribute("Device.ForegroundColor", &color, sizeof(color));
+  console::setForegroundColor(Color::kBrightWhite);
   DbgPrintf("Desktop has booted");
 
   // Hand control to user mode. The console exists now, which is what the process writes through.
@@ -265,6 +262,12 @@ void startup(multiboot_uint32_t magic, const multiboot_tag *multiboot) {
   markKernelPages();
   markModulePages();
   initializeMemory();
+
+  // Straight after the memory manager, because mapping the framebuffer is the last thing it does.
+  // Everything printed from here on reaches the screen as well as the serial port, which includes
+  // anything a panic has to say about the rest of this function.
+  console::initialize();
+
   initializeIo();
   initializeKernel();
   initializeObjectManager();

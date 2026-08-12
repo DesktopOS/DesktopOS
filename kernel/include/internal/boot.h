@@ -34,7 +34,6 @@ struct ApStartupData {
 };
 
 int initializationThread(void *context);
-void initializeConsole();
 void initializeDebugging();
 void initializeDriverDatabase(const char *configuration);
 void initializeExceptionHandling();

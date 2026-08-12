@@ -13,6 +13,5 @@
 #include <desktop/runtime.h>
 
 namespace desktop::kernel {
-extern ObjectRef Console;
 extern ElfExecutable KernelExecutable;
 } // namespace desktop::kernel

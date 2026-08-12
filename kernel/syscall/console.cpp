@@ -7,6 +7,7 @@
  **********************************************************/
 #include <base/system/kernel.h>
 #include <base/system/systemcall.h>
+#include <internal/console.h>
 #include <internal/io.h>
 #include <private/kernel.h>
 #include <private/process.h>
@@ -30,7 +31,7 @@ SystemCallError write(long descriptor, const void *buffer, size_t length, size_t
     return SystemCallError::kAccess;
   }
 
-  if (!Console) {
+  if (!console::isInitialized()) {
     return SystemCallError::kAccess;
   }
 
@@ -61,7 +62,7 @@ SystemCallError write(long descriptor, const void *buffer, size_t length, size_t
       break;
     }
 
-    Console->write(local, chunk);
+    console::write(local, chunk);
     count += chunk;
   }
 

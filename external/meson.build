@@ -458,13 +458,13 @@ subdir('libc-headers')
 #   stderr        the baremetal stdio model has no FILE objects of its own; it
 #                 expects the vendor to supply the three streams as cookies.
 #   fflush        has generic and gpu implementations only, both of which want
-#                 the full __support/File machinery. Console->Write goes straight
-#                 to the device, so the kernel's is a no-op.
+#                 the full __support/File machinery. console::write goes straight
+#                 to the framebuffer, so the kernel's is a no-op.
 #
 # The stdio entries below take the baremetal variants where they exist: those
 # route through __llvm_libc_stdio_write, which kernel/io/interop.cpp points at
-# the Console object -- the same destination the writev behind musl's stdio
-# wrote to. The generic ones would pull in __support/File instead.
+# the console -- the same destination the writev behind musl's stdio wrote to.
+# The generic ones would pull in __support/File instead.
 #
 # Three baremetal files call vendor hooks that the kernel has to answer:
 # OSUtil/baremetal/io.cpp wants __llvm_libc_stdio_read/write and the three

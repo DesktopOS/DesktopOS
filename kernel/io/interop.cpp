@@ -9,8 +9,6 @@
 
 namespace desktop::kernel {
 
-ObjectRef Console;
-
 // noexcept on these two matches the declarations in llvm-libc's <dlfcn.h> and
 // <link.h>, which mark every entry point __NOEXCEPT. musl's headers did not,
 // which is why the specifiers are new here.
@@ -54,9 +52,9 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t
  * the writev that used to sit above.
  *
  * Under musl the chain was printf -> vfprintf -> __stdout_write -> __stdio_write
- * -> writev, and writev ignored its fd and wrote every stream to the Console
- * object. So printf has always gone to the screen, and it still does: only the
- * plumbing in front of Console->Write has changed.
+ * -> writev, and writev ignored its fd and wrote every stream to the console. So
+ * printf has always gone to the screen, and it still does: only the plumbing in
+ * front of the console has changed.
  *
  * llvm-libc replaces that chain with two vendor hooks. libc/src/stdio/baremetal/
  * routes fprintf, printf and vfprintf through __llvm_libc_stdio_write, and
@@ -66,8 +64,8 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t
  * to exist.
  *
  * The fd is ignored here exactly as writev ignored it, so stdout and stderr both
- * land on the Console. That reaches the serial port too, but by way of the
- * console driver, which mirrors everything it is given -- see Console::write.
+ * land on the console. That reaches the serial port too, because the console
+ * mirrors everything it is given -- see console::write.
  */
 extern "C" {
 
@@ -84,16 +82,18 @@ __llvm_libc_stdio_cookie __llvm_libc_stderr_cookie;
 ssize_t __llvm_libc_stdio_read(void *, char *, size_t) { return 0; }
 
 ssize_t __llvm_libc_stdio_write(void *, const char *buffer, size_t size) {
-  // Console is null until InitializeConsole runs, roughly halfway through
-  // boot/main.cpp. Serial is the only output there is at that point, and it is
-  // where the console would have sent this anyway, so early printf output joins
-  // the same log rather than being dropped.
-  if (!desktop::kernel::Console) {
+  // The framebuffer is not mapped until the memory manager builds the kernel
+  // page tables, so there is a window at the start of boot with no console.
+  // Serial is the only output there is at that point, and it is where the
+  // console would have sent this anyway, so early printf output joins the same
+  // log rather than being dropped.
+  if (!desktop::kernel::console::isInitialized()) {
     desktop::debugWrite(buffer, size);
     return static_cast<ssize_t>(size);
   }
 
-  return static_cast<ssize_t>(desktop::kernel::Console->write(buffer, size));
+  desktop::kernel::console::write(buffer, size);
+  return static_cast<ssize_t>(size);
 }
 
 } // extern "C"

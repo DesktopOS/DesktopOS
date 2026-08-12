@@ -16,6 +16,7 @@
 #include <desktop/syncbase.h>
 #include <dlfcn.h>
 #include <internal/boot.h>
+#include <internal/console.h>
 #include <internal/io.h>
 #include <internal/memory.h>
 #include <json/elements.h>

@@ -14,6 +14,7 @@
 #include <desktop/types.h>
 #include <internal/boot.h>
 #include <internal/boot_archive.h>
+#include <internal/console.h>
 #include <internal/io.h>
 #include <internal/kernel.h>
 #include <internal/loader.h>

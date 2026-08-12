@@ -16,10 +16,10 @@ It reproduces, exactly, what kernel/Makefile and drivers/Makefile did:
 
   drivers:
     ld -L kernel-lib -lKernel --hash-style=gnu -z max-page-size=0x1000 \
-       --eh-frame-hdr -shared <objects> -o Console
-    objcopy --only-keep-debug Console Console.dbg
-    objcopy --strip-debug --strip-unneeded Console
-    objcopy --add-gnu-debuglink=Console.dbg Console
+       --eh-frame-hdr -shared <objects> -o Pci
+    objcopy --only-keep-debug Pci Pci.dbg
+    objcopy --strip-debug --strip-unneeded Pci
+    objcopy --add-gnu-debuglink=Pci.dbg Pci
 
 The two objcopy sequences differ only in call structure, not in effect, but
 they are kept distinct so the port stays faithful.

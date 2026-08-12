@@ -6,6 +6,9 @@
 #   to build with a hardcoded find expression:
 #       find . -type d -name Console -or -name Pci -or -name Vga
 #
+#   Console is no longer among them: the console is compiled into the kernel, at
+#   kernel/machine/pc/console.cpp.
+#
 #   Drivers are ELF shared objects linked against the empty libKernel.so stub;
 #   the running kernel (linked -E, exporting all dynamic symbols) resolves them
 #   at load time.
@@ -52,7 +55,6 @@ driver_cpp_args = c_flags + cxx_flags + kernel_include + driver_file_prefix
 
 # Each of these is a single translation unit named after its directory.
 simple_drivers = {
-  'Console': 'Console/Console.cpp',
   'Pci': 'Pci/Pci.cpp',
   'Vga': 'Vga/Vga.cpp',
 }

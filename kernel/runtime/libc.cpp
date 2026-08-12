@@ -57,15 +57,14 @@ int sysconf(int name) noexcept {
 // from chrono, and takes the same path it would on a host where TZ is unset.
 char *getenv(const char *) noexcept { return nullptr; }
 
-// Console->Write goes straight to the device with nothing held back, so there is
-// never anything buffered to flush. libc++'s ostream destructors and
+// console::write goes straight to the framebuffer with nothing held back, so
+// there is never anything buffered to flush. libc++'s ostream destructors and
 // ios_base::Init are the only callers.
 int fflush(FILE *) noexcept { return 0; }
 
 // Vendor hooks for llvm-libc's baremetal sources. The stdio pair
 // (__llvm_libc_stdio_read/write plus the three stream cookies) is in
-// kernel/io/interop.cpp, next to the Console object it writes to; these two
-// have nowhere more natural to live.
+// kernel/io/interop.cpp; these two have nowhere more natural to live.
 
 // libc/src/__support/OSUtil/baremetal/exit.cpp. Reached only from llvm-libc's
 // own unreachable paths -- a bad conversion in printf, say -- so it is a

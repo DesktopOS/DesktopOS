@@ -9,8 +9,6 @@
 
 namespace desktop::kernel::boot {
 
-void initializeConsole() { Console = Object::open("/System/Devices/Console"); }
-
 void initializeDriverDatabase(const char *configuration) {
   DriverDatabase = new json::Object();
   std::istringstream text(configuration);

@@ -48,9 +48,9 @@ Export void debugPrintf(const char *filename, int line, const char *text, ...) {
 
 #else // DBG
 
-// Both stay exported and callable with DBG off: the console mirrors through debugWrite
-// unconditionally, and the driver that does it is a separate module that resolves the symbol out
-// of the kernel at load time.
+// Both stay exported and callable with DBG off. The console calls debugWrite unconditionally, and
+// the loadable drivers are separate modules that resolve debugPrintf out of the kernel at load
+// time.
 Export void debugWrite(const char *buffer, size_t length) {}
 
 Export void debugPrintf(const char *filename, int line, const char *text, ...) {}
