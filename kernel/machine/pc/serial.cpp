@@ -5,7 +5,7 @@
  *   Kernel serial debug support
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/debug.h>
+#include "debug_int.h"
 
 namespace desktop {
 

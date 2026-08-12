@@ -5,10 +5,10 @@
  *   Virtual memory address range object
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/memory.h>
+#include "memory_int.h"
 
 #include <cstring>
-#include <internal/vmar.h>
+#include <kernel/vmar.h>
 
 namespace desktop::kernel {
 

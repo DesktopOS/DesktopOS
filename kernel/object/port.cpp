@@ -5,9 +5,9 @@
  *   Port object
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/object.h>
+#include "object_int.h"
 
-#include <internal/port.h>
+#include <kernel/port.h>
 #include <utility>
 
 namespace desktop::kernel {

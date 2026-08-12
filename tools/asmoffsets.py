@@ -31,8 +31,8 @@ import sys
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    # The header is included as <internal/asmoffsets.h>, so it must sit inside a
-    # directory named "internal". Meson custom_target outputs cannot contain a
+    # The header is included as <arch/asmoffsets.h>, so it must sit inside a
+    # directory named "arch". Meson custom_target outputs cannot contain a
     # path separator, so the target declares the *directory* as its output and
     # this script fills it in.
     parser.add_argument(

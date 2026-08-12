@@ -5,7 +5,21 @@
  *   Kernel initialization
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/kernel.h>
+#include <arch/apic.h>
+#include <arch/boot.h>
+#include <arch/descriptor.h>
+#include <arch/exception.h>
+#include <arch/msr.h>
+#include <arch/port.h>
+#include <arch/time.h>
+#include <kernel/acpi.h>
+#include <kernel/boot.h>
+#include <kernel/debug.h>
+#include <kernel/kernel.h>
+#include <kernel/memory.h>
+#include <kernel/processor.h>
+#include <kernel/runtime.h>
+#include <x86intrin.h>
 
 extern void *StartAp16;
 extern void *StartApEnd;

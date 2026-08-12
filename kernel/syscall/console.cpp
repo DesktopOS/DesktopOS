@@ -5,11 +5,8 @@
  *   Console system calls
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <base/system/kernel.h>
-#include <base/system/systemcall.h>
-#include <internal/console.h>
-#include <private/kernel.h>
-#include <private/process.h>
+#include "syscall_int.h"
+#include <kernel/console.h>
 
 // The kernel side of common-include/base/system/console.h.
 namespace desktop::kernel::syscall {

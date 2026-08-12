@@ -5,8 +5,11 @@
  *   System call entry
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <arch/context.h>
+#include <arch/exception.h>
 #include <base/system/kernel.h>
-#include <private/kernel.h>
+#include <kernel/kernel.h>
+#include <kernel/syscall.h>
 
 // The whole of what an architecture has to supply for system calls: taking the number and the
 // arguments out of the trap frame and putting the result back. Everything past this point is

@@ -5,10 +5,16 @@
  *   ACPI OS services layer
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <arch/descriptor.h>
+#include <arch/port.h>
 #include <cstdarg>
 #include <cstdlib>
-#include <private/kernel.h>
-#include <private/sync.h>
+#include <kernel/acpi.h>
+#include <kernel/debug.h>
+#include <kernel/kernel.h>
+#include <kernel/memory.h>
+#include <kernel/process.h>
+#include <kernel/semaphore.h>
 
 // ACPICA declares these in acpi.h, at global scope and with C linkage, so they cannot be defined
 // inside desktop::kernel the way the rest of the kernel is.

@@ -5,9 +5,9 @@
  *   Page set object
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/memory.h>
+#include "memory_int.h"
 
-#include <internal/pageset.h>
+#include <kernel/pageset.h>
 #include <limits>
 #include <utility>
 

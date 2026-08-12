@@ -35,8 +35,8 @@
  * never reaches here.
  */
 
-#include <desktop/process.h>
-#include <internal/kernel.h>
+#include <kernel/kernel.h>
+#include <kernel/process.h>
 #include <sys/syscall.h>
 
 #include <cerrno>

@@ -5,10 +5,10 @@
  *   Memory management interoperability and stubs
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/memory.h>
+#include "memory_int.h"
 
 #include <emmintrin.h>
-#include <internal/heap_lock.h>
+#include <kernel/heap_lock.h>
 
 extern "C" void MallocAbort() { desktop::kernel::panic("Kernel heap is corrupt"); }
 

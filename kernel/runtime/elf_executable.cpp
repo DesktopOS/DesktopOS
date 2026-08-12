@@ -5,9 +5,9 @@
  *   ELF executable loader
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <internal/boot.h>
-#include <internal/runtime.h>
-#include <private/runtime.h>
+#include "runtime_int.h"
+#include <kernel/boot.h>
+#include <kernel/runtime.h>
 
 namespace desktop {
 

@@ -5,9 +5,9 @@
  *   Channel object
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/object.h>
+#include "object_int.h"
 
-#include <internal/channel.h>
+#include <kernel/channel.h>
 #include <utility>
 
 namespace desktop::kernel {

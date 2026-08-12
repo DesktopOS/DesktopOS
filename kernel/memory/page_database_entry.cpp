@@ -5,7 +5,7 @@
  *   PageDatabaseEntry class
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/memory.h>
+#include "memory_int.h"
 
 namespace desktop::kernel {
 

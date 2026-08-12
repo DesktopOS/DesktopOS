@@ -5,7 +5,8 @@
  *   InterruptProtection class
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/kernel.h>
+#include <kernel/kernel.h>
+#include <kernel/processor.h>
 
 namespace desktop::kernel {
 

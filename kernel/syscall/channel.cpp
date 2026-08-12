@@ -5,13 +5,10 @@
  *   Channel system calls
  *   Desktop Kernel Core Component
  **********************************************************/
+#include "syscall_int.h"
 #include <algorithm>
-#include <base/system/kernel.h>
-#include <base/system/systemcall.h>
-#include <internal/channel.h>
+#include <kernel/channel.h>
 #include <memory>
-#include <private/kernel.h>
-#include <private/process.h>
 #include <utility>
 
 // The kernel side of common-include/base/system/channel.h.

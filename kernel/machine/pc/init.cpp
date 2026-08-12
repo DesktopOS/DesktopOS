@@ -5,7 +5,7 @@
  *   Kernel debug support initialization
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/debug.h>
+#include "debug_int.h"
 
 namespace desktop::kernel::boot {
 

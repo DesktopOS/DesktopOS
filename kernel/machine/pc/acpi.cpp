@@ -5,8 +5,9 @@
  *   ACPI support
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <internal/acpi.h>
-#include <private/kernel.h>
+#include <kernel/acpi.h>
+#include <kernel/debug.h>
+#include <kernel/kernel.h>
 
 #define THROW_ON_FAILURE(x)                                                                        \
   if (x != AE_OK) {                                                                                \

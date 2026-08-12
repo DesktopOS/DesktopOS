@@ -5,11 +5,8 @@
  *   Port system calls
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <base/system/kernel.h>
-#include <base/system/systemcall.h>
-#include <internal/port.h>
-#include <private/kernel.h>
-#include <private/process.h>
+#include "syscall_int.h"
+#include <kernel/port.h>
 
 // The kernel side of common-include/base/system/port.h.
 namespace desktop::kernel::syscall {

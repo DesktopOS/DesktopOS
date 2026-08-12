@@ -1,0 +1,250 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Process manager
+ *   Desktop Kernel Core Component
+ **********************************************************/
+#pragma once
+#include <arch/context.h>
+#include <base/system/handle.h>
+#include <kernel/memory.h>
+#include <kernel/object.h>
+#include <kernel/timer.h>
+#include <list>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace desktop::kernel {
+class HandleTable;
+class Process;
+class Thread;
+struct WaitBlock;
+
+typedef boost::intrusive_ptr<Process> ProcessRef;
+typedef int (*ThreadFunction)(void *context);
+typedef boost::intrusive_ptr<Thread> ThreadRef;
+
+// Declared ahead of Thread, which befriends it, because an attribute has to appear on a function's
+// first declaration and a friend declaration is not one. What it does is described where the rest
+// of the kernel's own interface is, in internal/kernel.h.
+[[noreturn]] void terminateCurrentThread();
+
+class Process : public Object {
+public:
+  // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
+  // resolved a process can only check a process's rights.
+  using Rights = ProcessRights;
+
+  enum class Priority : int_fast8_t { kIdle = 0, kLow = 2, kNormal = 4, kHigh = 6, kCritical = 8 };
+
+  // How far through dying a process is. kExiting is the window between something asking for the
+  // process to end and the last of its threads reaching the reaper: no new thread may be created in
+  // it, but the ones it has are still unwinding and still need everything they are holding. kExited
+  // is what a process is once teardown has run -- an exit code and nothing else, kept only for as
+  // long as a handle names it.
+  enum class State { kRunning, kExiting, kExited };
+
+  ~Process();
+
+  // Creates the system process, which owns no image and shares the kernel's address space. Only
+  // the first process may be created this way.
+  static ProcessRef createSystemProcess();
+
+  // Creates an empty process: an address space with nothing in it, a handle table of its own, and
+  // no threads. An image, a stack and a thread go in afterwards, through the address space and
+  // through Thread::create, so that what the kernel does to start the first program and what a
+  // loader will do to start every other one are the same steps.
+  static ProcessRef create(const std::string &name);
+
+  // The system process, which is the kernel. It is created once at boot and never collected, so
+  // this is a bare pointer: it is what a processor falls back to when the process it was running is
+  // taken apart underneath it.
+  static Process *system();
+
+  // The memory this process runs in. Every process has one from the moment it is created, including
+  // the system process, whose address space is the one boot built. Throws once teardown has
+  // released it, which is reachable only through a handle to a process that has already exited.
+  AddressSpace &addressSpace() const;
+
+  // Ends the process with the given exit code: every thread is asked to terminate, and the last one
+  // to reach the reaper runs teardown. The first caller decides the code; a second call is a no-op,
+  // so a thread faulting while an exit is already under way does not rewrite the reason.
+  //
+  // It returns without waiting. The caller may be one of the threads being terminated, which cannot
+  // wait for itself.
+  void exit(long code);
+
+  // The code the process ended with, meaningful once the state is kExited.
+  long getExitCode() const;
+  State getState() const;
+
+  unsigned getId();
+
+  // The name of the image this process was built from, for diagnostics. The object's own name is
+  // the process id, which identifies it but does not say what it is running.
+  const std::string &getImageName() const;
+
+  // The physical address of this process's level 4 page table, which is what the scheduler loads
+  // into cr3 when it switches to one of its threads.
+  physaddr_t getPageDirectory() const;
+
+  // This process's handles. A handle holds a reference to the object it names, so this is what
+  // keeps a kernel object alive on a process's behalf, and every entry is released when the
+  // process is. It is reached through a reference because the table is internal to the kernel.
+  HandleTable &handles();
+
+  Priority getPriority();
+  bool isSystem();
+  void setPriority(Priority priority);
+
+private:
+  friend class Thread;
+
+  // The reaper, which is where a process is taken apart. Declared in private/process.h.
+  friend int reaperThread(void *context);
+
+  // The address space and the handle table are built by the caller and moved in, so that a process
+  // that cannot be given either is one that was never created rather than one that has to be taken
+  // apart again.
+  Process(unsigned id, const std::string &name, AddressSpaceRef addressSpace,
+          std::unique_ptr<HandleTable> handles);
+
+  // The threads of this process, registered by the thread constructor and removed as each one is
+  // terminated -- never by ~Thread. A thread is taken out of the list while it still holds
+  // references, so a pointer found here always names a live object and threads() can safely take a
+  // reference to one. They are raw for the reason the address space's regions are: a thread holds a
+  // reference to its process, and holding one back would be a cycle nothing collects.
+  void addThread(Thread *thread);
+
+  // Takes the thread out of the list. Called by the reaper once the thread is no longer running
+  // anywhere; whether it was the last one is teardown's question, asked under the same lock.
+  void removeThread(Thread *thread);
+  std::vector<ThreadRef> threads();
+
+  // Gives up everything the process was holding: every handle, and the address space with every
+  // page and every reservation in it. Run by the reaper once the process has no threads left, so
+  // that no processor is executing in the address space being released.
+  void teardown();
+
+  AddressSpaceRef addressSpace_;
+  long exitCode_;
+  std::unique_ptr<HandleTable> handles_;
+  unsigned id_;
+  std::string imageName_;
+  Priority priority_;
+  State state_;
+  std::list<Thread *> threads_;
+};
+
+class Thread : public Object {
+public:
+  // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
+  // resolved a thread can only check a thread's rights.
+  using Rights = ThreadRights;
+
+  enum class Priority { kIdle = -8, kLow = -3, kNormal = 0, kHigh = 3, kCritical = 8 };
+
+  enum State {
+    kWaitCommitted = 0, // Referenced in asm
+    kWaiting = 1,       // Referenced in asm
+    kTerminating = 2,   // Referenced in asm
+    kCreating,
+    kReady,
+    kRunning,
+    kSuspended,
+    kTerminated,
+    kWaitAborted,
+    kWaitProcessing,
+  };
+
+  ~Thread();
+
+  // Creates a kernel thread of the process the caller is running in, beginning at `address` with
+  // `context` in its first argument.
+  static ThreadRef create(ThreadFunction address, void *context = nullptr);
+
+  // Creates a thread of `process`, beginning at `entryPoint` in ring three with `stackTop` in the
+  // stack pointer and `argument` in the first argument register.
+  //
+  // The kernel allocates no stack. A thread's stack is memory in the address space like any other,
+  // which whoever creates the thread has already placed and knows the extent of; the kernel would
+  // have to guess at both the size and the address.
+  static ThreadRef create(ProcessRef process, void *entryPoint, void *stackTop,
+                          void *argument = nullptr);
+
+  static ThreadRef current();
+  uint_fast8_t getAbsolutePriority();
+  unsigned getId();
+  Priority getPriority();
+  ProcessRef getProcess();
+  State getState();
+  void setPriority(Priority priority);
+
+  // The base of fs while this thread is in ring three, which is where the C library keeps its
+  // thread control block and everything reached through it -- errno, the stack guard, and every
+  // thread local. It is set once from a system call and restored on every switch to this thread,
+  // because fs is per processor and the scheduler is what moves a thread between them.
+  void setThreadPointer(void *address);
+  void start();
+
+  friend void asmoffsets();
+  friend class Process;
+  friend void sleep(uint64_t minTime, uint64_t maxTime);
+  friend void terminateCurrentThread();
+  friend class Object;
+
+private:
+  Thread(unsigned id, Process *process, ThreadFunction address, void *context, void *entryPoint,
+         void *stackTop);
+  void addToRunQueue();
+  void *kernelStackTop() const;
+  void prepareKernelStack();
+  int processWaitBlocks(bool aborted);
+
+  // Asks a thread that is not the caller to terminate, and pushes it towards the point where it
+  // will. The thread kills itself from its own context, at the return to ring three: nothing else
+  // can unwind whatever kernel work it is in the middle of, or run its destructor's worth of
+  // teardown from a stack it is not standing on.
+  void requestTerminate();
+
+  // Publishes the thread the scheduler stub has just switched off. Called from the stub itself,
+  // from the instruction after the incoming stack pointer is loaded, because every transition it
+  // makes hands the outgoing thread to somebody who will act on its kernel stack: another processor
+  // resuming it, or the reaper freeing it. Neither may happen while this processor is still on it.
+  static void completeSwitch();
+  static void selectThread();
+  [[noreturn]] void terminateSelf();
+
+  std::list<WaitBlockRef> awaiting_;
+
+  // The first argument the thread begins with, in rdi. A kernel thread is handed it by the entry
+  // trampoline; a user thread finds it already in the register the trap return restores.
+  void *context_;
+
+  // Where the thread begins executing in ring three, and the stack pointer it begins with. Both are
+  // null in a kernel thread, which starts at function_ instead.
+  void *entryPoint_;
+
+  ThreadFunction function_;
+  unsigned id_;
+  uintptr_t *kernelStackBase_;
+  uintptr_t *kernelStackPointer_;
+  static constexpr unsigned kMKernelStackPages = 4;
+  std::shared_ptr<NvContext> nvContext_;
+  Priority priority_;
+  ProcessRef process_;
+  int queuedPriority_;
+  int returnCode_;
+  void *threadPointer_;
+  TimerRef timer_;
+  void *userStackTop_;
+  std::atomic<uint32_t> state_;
+
+  // Set by requestTerminate, from any processor, and tested by the trap return in assembly on the
+  // way back to ring three. A byte rather than a flag inside state_ because the two answer
+  // different questions and the trap return has to be able to ask this one without a lock.
+  std::atomic<bool> terminate_;
+};
+} // namespace desktop::kernel

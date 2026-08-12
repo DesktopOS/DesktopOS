@@ -5,7 +5,9 @@
  *   Descriptor table support
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/kernel.h>
+#include <arch/descriptor.h>
+#include <kernel/kernel.h>
+#include <kernel/memory.h>
 
 namespace desktop::kernel {
 

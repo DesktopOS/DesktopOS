@@ -5,7 +5,8 @@
  *   Memory management initialization
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/memory.h>
+#include "memory_int.h"
+#include <arch/boot.h>
 
 namespace desktop::kernel::boot {
 

@@ -5,7 +5,14 @@
  *   Interrupt support
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/kernel.h>
+#include <arch/apic.h>
+#include <arch/context.h>
+#include <arch/descriptor.h>
+#include <arch/exception.h>
+#include <kernel/debug.h>
+#include <kernel/kernel.h>
+#include <kernel/processor.h>
+#include <kernel/runtime.h>
 
 namespace desktop::kernel {
 

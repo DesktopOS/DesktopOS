@@ -26,5 +26,5 @@ kernel_cpp_sources += files(
 # acpica_sources comes from external/meson.build, which the root meson.build
 # processes before this one. No archive of its own: kernel_main already carries
 # acpica_include and already lists acpica_acenv as an ordering edge, because
-# kernel/include/private/kernel.h includes acpi.h.
+# kernel/include/kernel/acpi.h includes acpi.h.
 kernel_c_sources += acpica_sources

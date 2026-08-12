@@ -5,11 +5,8 @@
  *   Virtual memory address range system calls
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <base/system/kernel.h>
-#include <base/system/systemcall.h>
-#include <internal/vmar.h>
-#include <private/kernel.h>
-#include <private/process.h>
+#include "syscall_int.h"
+#include <kernel/vmar.h>
 
 // The kernel side of common-include/base/system/vmar.h.
 //

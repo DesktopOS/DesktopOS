@@ -5,11 +5,12 @@
  *   VGA text mode console
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <arch/port.h>
 #include <cstdint>
-#include <desktop/debug.h>
-#include <desktop/kernelbase.h>
 #include <desktop/types.h>
-#include <internal/console.h>
+#include <kernel/console.h>
+#include <kernel/debug.h>
+#include <kernel/processor.h>
 
 namespace desktop::kernel::console {
 

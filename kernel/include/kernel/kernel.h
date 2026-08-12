@@ -1,0 +1,132 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Core kernel support
+ *   Desktop Kernel Core Component
+ **********************************************************/
+#pragma once
+#include <boost/core/noncopyable.hpp>
+#include <boost/intrusive/slist.hpp>
+#include <cstdint>
+#include <desktop/types.h>
+#include <kernel/lock.h>
+#include <kernel/memory.h>
+#include <kernel/process.h>
+#include <kernel/timer.h>
+#include <vector>
+
+namespace desktop::kernel {
+typedef void (*IpiFunction)(void *);
+
+class Dpc : public boost::intrusive::slist_base_hook<>, private boost::noncopyable {
+public:
+  typedef void (*DpcFunction)(void *context);
+  Dpc(DpcFunction function, void *context = nullptr);
+  bool queue(int number = -1);
+
+private:
+  static void handler(TrapFrame *frame);
+
+  void *context_;
+  DpcFunction function_;
+  Spinlock lock_;
+};
+
+class InterruptProtection {
+public:
+  class Region : private boost::noncopyable {
+  public:
+    explicit Region(Irql irql);
+    ~Region();
+    void lower();
+
+  private:
+    Irql previous_;
+  };
+
+  static void lower(Irql irql);
+  static Irql raise(Irql irql);
+};
+
+struct ProcessorControlBlock {
+  ProcessorControlBlock(unsigned number);
+
+  ProcessorControlBlock *self;
+  Process *currentProcess;
+  Thread *currentThread;
+  Spinlock dpcLock;
+  boost::intrusive::slist<Dpc> dpcQueue;
+  ThreadRef idleThread;
+  void *ipiContext;
+  IpiFunction ipiFunction;
+  std::atomic_int ipiOutstandingProcessors;
+  std::atomic_uint_fast64_t ipiRequesters;
+  physaddr_t pageDirectory;
+
+  // The thread this processor has just switched off, which Thread::completeSwitch publishes once
+  // the incoming stack pointer is loaded. Only this processor touches it, and it is null except
+  // between those two points.
+  Thread *previousThread;
+
+  // When the thread this processor is running was switched in. How long it has had the processor is
+  // the difference from now, which is one atomic store per switch and one read per question.
+  //
+  // A running total updated from outside cannot be kept straight against the reset a switch has to
+  // do: the reset is two writes, and a total accumulated between them is charged to the incoming
+  // thread rather than the outgoing one.
+  std::atomic_uint_fast64_t quantumStart;
+
+  void *tss;
+  unsigned number;
+  uint8_t apicId;
+};
+
+ProcessorControlBlock *currentPcb();
+
+// Asks the scheduler to look again at what every processor is running. Called from the timer
+// interrupt, which is what makes a quantum expiring mean something: without it a thread is only
+// ever preempted at the moment another one becomes ready, so two threads of the same priority never
+// take turns.
+//
+// It defers to a deferred procedure call rather than deciding on the spot. The timer interrupt runs
+// at timer level and the scheduler's lock is a dispatch level lock, and raising from the one to the
+// other is a panic rather than a wait.
+void reschedule();
+
+// The thread the caller is, and the process it belongs to. Both are read from the control block in
+// a single instruction, which is what makes them the caller's own rather than some processor's.
+//
+// Spelling either as currentPcb()->currentThread is two steps -- fetch this processor's block, then
+// read the field -- and a thread preempted between them resumes on another processor and finishes
+// the read against the block it started on, which by then names whatever is running there. That is
+// a wrong answer rather than a stale one, and every system call handler asks this question at
+// passive level, where it can be preempted.
+Process *currentProcess();
+Thread *currentThread();
+
+int idleThread(void *context);
+void ipiCall(IpiFunction function, void *context = nullptr);
+void invokeScheduler(int number);
+void kernelThreadStart();
+ProcessorControlBlock *pcb(int number);
+void requestTimer(uint64_t microseconds);
+
+// Records where a trap from user mode should land. The processor reads this out of the task state
+// segment on the privilege change, so it has to name the incoming thread's kernel stack before that
+// thread can run.
+void setKernelStack(void *top);
+
+// Destroys the running thread. Used by the fault handlers, which have no better way to unwind out
+// of a thread that has done something the kernel cannot let it continue past, and by the trap
+// return, which is where a thread that was asked to terminate finds out.
+//
+// It does not return. The thread is handed to the reaper and asks to be descheduled, and halts
+// until the scheduler takes it: what is left of it is freed from a stack that is not this one.
+[[noreturn]] void terminateCurrentThread();
+
+// The processors this kernel is running on, and how many of them there are. Filled in as each one
+// comes up; a processor's own block is reached through currentPcb() rather than through these.
+extern uint_fast32_t NumProcessors;
+extern std::vector<ProcessorControlBlock *> *Processors;
+} // namespace desktop::kernel

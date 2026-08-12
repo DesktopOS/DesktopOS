@@ -5,7 +5,9 @@
  *   Pte class
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/memory.h>
+#include <arch/pte.h>
+#include <atomic>
+#include <kernel/memory.h>
 
 namespace desktop::kernel {
 

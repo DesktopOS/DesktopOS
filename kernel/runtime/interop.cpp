@@ -5,12 +5,12 @@
  *   Kernel interoperability and stubs
  *   Desktop Kernel Core Component
  **********************************************************/
+#include "runtime_int.h"
 #include <cstring>
 #include <dlfcn.h>
-#include <internal/console.h>
-#include <internal/runtime.h>
+#include <kernel/console.h>
+#include <kernel/runtime.h>
 #include <link.h>
-#include <private/runtime.h>
 #include <sys/types.h>
 
 namespace desktop::kernel {

@@ -5,7 +5,12 @@
  *   Exception support
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/kernel.h>
+#include <arch/context.h>
+#include <arch/descriptor.h>
+#include <arch/exception.h>
+#include <kernel/debug.h>
+#include <kernel/kernel.h>
+#include <kernel/processor.h>
 
 namespace desktop::kernel {
 

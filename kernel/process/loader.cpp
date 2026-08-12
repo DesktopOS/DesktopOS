@@ -5,9 +5,9 @@
  *   Executable loader
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/process.h>
+#include "process_int.h"
 
-#include <internal/loader.h>
+#include <kernel/loader.h>
 
 namespace desktop::kernel {
 

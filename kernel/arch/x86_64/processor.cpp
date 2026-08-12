@@ -5,7 +5,13 @@
  *   Processor support
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/kernel.h>
+#include <arch/apic.h>
+#include <arch/context.h>
+#include <arch/msr.h>
+#include <emmintrin.h>
+#include <kernel/kernel.h>
+#include <kernel/process.h>
+#include <kernel/processor.h>
 
 namespace desktop::kernel {
 

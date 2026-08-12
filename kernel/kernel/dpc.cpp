@@ -5,7 +5,10 @@
  *   Deferred procedure call support
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/kernel.h>
+#include <arch/apic.h>
+#include <arch/context.h>
+#include <kernel/kernel.h>
+#include <kernel/processor.h>
 
 namespace desktop::kernel {
 

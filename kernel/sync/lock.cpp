@@ -5,7 +5,7 @@
  *   Lock class
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/sync.h>
+#include "sync_int.h"
 
 namespace desktop::kernel {
 

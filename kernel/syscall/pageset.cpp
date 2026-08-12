@@ -5,13 +5,10 @@
  *   Page set system calls
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <base/system/kernel.h>
-#include <base/system/systemcall.h>
-#include <internal/boot_archive.h>
-#include <internal/loader.h>
-#include <internal/pageset.h>
-#include <private/kernel.h>
-#include <private/process.h>
+#include "syscall_int.h"
+#include <kernel/boot_archive.h>
+#include <kernel/loader.h>
+#include <kernel/pageset.h>
 
 // The kernel side of common-include/base/system/pageset.h.
 namespace desktop::kernel::syscall {

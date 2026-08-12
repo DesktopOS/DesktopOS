@@ -5,9 +5,10 @@
  *   Offset header generation
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <desktop/kernel.h>
-#include <internal/boot.h>
-#include <internal/kernel.h>
+#include <arch/boot.h>
+#include <arch/context.h>
+#include <kernel/boot.h>
+#include <kernel/kernel.h>
 
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
 

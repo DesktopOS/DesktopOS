@@ -18,7 +18,10 @@
  */
 // private/kernel.h rather than desktop/kernelbase.h: GetRealtimeClock is
 // internal to the kernel and is not part of the exported desktop interface.
-#include <private/kernel.h>
+#include <kernel/console.h>
+#include <kernel/debug.h>
+#include <kernel/kernel.h>
+#include <kernel/processor.h>
 #include <sched.h>
 #include <stdio.h>
 #include <time.h>

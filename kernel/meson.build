@@ -6,22 +6,12 @@
 #   kernel-include/, common-include/desktop/ and kernel/include/ -- so any header
 #   edit rebuilt ~700 objects, while edits under the vendored libc and libc++
 #   copies were not tracked at all. Sources are now listed explicitly and Ninja
-#   tracks headers properly.
+#   tracks headers properly. (kernel-include/ is gone; its contents are the
+#   <kernel/...> half of kernel/include/.)
 #############################################################
 
 kernel_src = meson.current_source_dir()
 kernel_build = meson.current_build_dir()
-
-# Shared by every kernel translation unit (old Makefile: -I. -Iinclude). The
-# machine directory is on the list so a board can carry its own headers --
-# machine/pc/multiboot2.h is the firmware handoff format and means nothing to
-# any other target. The path is built from the same `machine` option that
-# selects the sources, further down.
-kernel_local_include = [
-  '-I' + kernel_src,
-  '-I' + kernel_src / 'include',
-  '-I' + kernel_src / 'machine' / get_option('machine'),
-]
 
 # The old build ran the compiler from inside kernel/, so __FILE__ expanded to
 # e.g. "machine/pc/main.cpp". Meson compiles from the build directory and passes
@@ -44,8 +34,8 @@ kernel_file_prefix = [
 #
 # Exactly one machine directory is compiled, chosen by the `machine` option,
 # and it names the architecture that goes with it. The subdir() calls that
-# pull in the sources are further down, once the source lists exist; the name
-# is needed up here because the offsets header is architecture specific.
+# pull in the sources are further down, once the source lists exist; both names
+# are needed up here because they are also the include roots below.
 #############################################################
 
 machine = get_option('machine')
@@ -56,64 +46,27 @@ else
   error('Unknown machine: ' + machine)
 endif
 
-#############################################################
-# Generated offsets header
+# The three include roots the kernel's own headers are reached through, and the
+# whole of what is on the path: <kernel/...> is portable, <arch/...> is the
+# instruction set, <machine/...> is the board. Both selected directories are
+# named by the same options that select their sources, so a port adds
+# directories rather than entries here.
 #
-# asmoffsets.h is produced by compiling arch/<arch>/asmoffsets.cpp to assembly
-# and extracting "-> symbol $value" markers. Under the old build this was a plain
-# pattern-rule prerequisite of the .S rule, which made it a genuine race under
-# `make -j`: nothing else ordered it before the assembler ran. Expressing it as
-# a custom_target gives Ninja a real ordering edge.
+# `-I kernel_src` itself is deliberately absent. It used to be on the list, from
+# the old Makefile's -I., and nothing resolved through it -- but while it was
+# there, <kernel/...> was searched against the kernel/kernel/ *source* directory
+# first, which would silently shadow an interface header the day anything put a
+# header in there.
 #
-# It is written only into the *build* tree, as build/kernel/internal/asmoffsets.h
-# (a generated copy used to be committed at kernel/include/internal/asmoffsets.h;
-# that is now removed and gitignored). Since it is included as
-# <internal/asmoffsets.h> and Meson custom_target outputs cannot contain a path
-# separator, the target declares the "internal" *directory* as its output and
-# tools/asmoffsets.py writes the header inside it.
-#
-# The depfile is what makes the offsets track the structures they describe.
-# asmoffsets.cpp is one line per member and almost never changes; the headers it
-# takes offsetof against change constantly, and without the depfile Ninja has no
-# reason to rerun this when one of them does. A stale header does not fail to
-# build -- it produces a kernel whose assembly reads Thread::state_ at the offset
-# some earlier member layout put it at, which shows up as memory corruption a
-# long way from the change that caused it.
-#############################################################
-
-asmoffsets = custom_target(
-  'asmoffsets.h',
-  output: 'internal',
-  input: 'arch' / arch / 'asmoffsets.cpp',
-  depfile: 'asmoffsets.d',
-  command: [
-    asmoffsets_tool,
-    '--output-dir',
-    '@OUTPUT@',
-    '--',
-    meson.get_compiler('cpp').cmd_array()[0],
-    c_flags,
-    cxx_flags,
-    '-no-integrated-as',
-    # This step reads the assembly it is about to throw away, and -flto makes
-    # -S emit LLVM IR instead, which carries no "-> symbol $value" markers.
-    # -fwhole-program-vtables has to come off with it: clang rejects it outright
-    # without -flto.
-    '-fno-lto',
-    '-fno-whole-program-vtables',
-    kernel_local_include,
-    kernel_include,
-    '-MD',
-    '-MF',
-    '@DEPFILE@',
-    '-MT',
-    '@OUTPUT@',
-    '-S',
-    '@INPUT@',
-    '-o',
-    '-',
-  ],
-)
+# Anything a subsystem shares only with its own sources is not on the path at
+# all: it is a <name>_int.h beside them, included as "name_int.h". That is what
+# makes reaching one from another directory impossible rather than merely
+# discouraged.
+kernel_local_include = [
+  '-I' + kernel_src / 'include',
+  '-I' + kernel_src / 'arch' / arch / 'include',
+  '-I' + kernel_src / 'machine' / machine / 'include',
+]
 
 #############################################################
 # Source lists
@@ -223,7 +176,7 @@ kernel_main = static_library(
   # friends for every translation unit here, and without this Ninja is free to
   # start compiling before hdrgen has run. Same hazard the asmoffsets.h comment
   # above describes, and the same fix.
-  # acpica_acenv is the same kind of edge: kernel/include/private/kernel.h
+  # acpica_acenv is the same kind of edge: kernel/include/kernel/acpi.h
   # includes acpi.h, and the -include in acpica_include has to exist first.
   # The generated system call headers are a third: <base/system/numbers.h> and
   # <base/system/kernel.h> are what every handler includes.
@@ -255,7 +208,7 @@ kernel_malloc = static_library(
   c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + [
     '-DUSE_LOCKS=2',
     '-include',
-    kernel_src / 'include' / 'internal' / 'heap_lock.h',
+    kernel_src / 'include' / 'kernel' / 'heap_lock.h',
   ],
 )
 
@@ -341,9 +294,11 @@ kernel_libc = static_library(
 # now use c_flags like every other group. (-fvisibility=hidden comes along with
 # it and is inert for assembly.)
 kernel_asm_include = [
-  '-I' + kernel_build,  # generated internal/asmoffsets.h lives here
+  # Generated arch/asmoffsets.h lives here; see arch/<arch>/meson.build.
+  '-I' + kernel_build / 'arch' / arch,
   '-I' + libunwind_src,
   '-I' + kernel_src / 'include',
+  '-I' + kernel_src / 'arch' / arch / 'include',
 ]
 
 kernel_asm = static_library(

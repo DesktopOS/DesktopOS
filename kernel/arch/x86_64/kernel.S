@@ -1,6 +1,6 @@
 .intel_syntax noprefix
 
-#include <internal/asmoffsets.h>
+#include <arch/asmoffsets.h>
 
 .macro start_exception
 .cfi_startproc simple

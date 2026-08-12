@@ -5,9 +5,13 @@
  *   Thread object
  *   Desktop Kernel Core Component
  **********************************************************/
+#include "process_int.h"
+#include <emmintrin.h>
 // For writeMsr and kIA32FsBase, which the thread pointer is kept in.
-#include <private/kernel.h>
-#include <private/process.h>
+#include <arch/context.h>
+#include <arch/descriptor.h>
+#include <arch/exception.h>
+#include <arch/msr.h>
 
 namespace desktop::kernel {
 

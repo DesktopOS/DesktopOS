@@ -5,9 +5,10 @@
  *   Thread reaper
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/process.h>
+#include "process_int.h"
+#include <emmintrin.h>
 
-#include <private/sync.h>
+#include <kernel/semaphore.h>
 
 namespace desktop::kernel {
 

@@ -1,6 +1,6 @@
 .intel_syntax noprefix
 
-#include <internal/asmoffsets.h>
+#include <arch/asmoffsets.h>
 
 # Page definitions
 #define StartApCode 0x8000

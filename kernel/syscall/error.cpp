@@ -7,7 +7,7 @@
  **********************************************************/
 #include <base/system/systemcall.h>
 #include <desktop/types.h>
-#include <internal/syscall.h>
+#include <kernel/syscall.h>
 #include <new>
 
 // The one place the kernel's exceptions and user mode's error codes meet. It is a table rather than

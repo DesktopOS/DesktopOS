@@ -5,9 +5,14 @@
  *   Paging support
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/memory.h>
+#include <arch/pte.h>
+#include <kernel/boot.h>
+#include <kernel/debug.h>
+#include <kernel/kernel.h>
+#include <kernel/memory.h>
+#include <kernel/runtime.h>
 
-#include <internal/address_space.h>
+#include <kernel/address_space.h>
 #include <vector>
 
 namespace desktop::kernel {

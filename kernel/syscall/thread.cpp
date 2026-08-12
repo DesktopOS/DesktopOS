@@ -5,10 +5,7 @@
  *   Thread system calls
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <base/system/kernel.h>
-#include <base/system/systemcall.h>
-#include <private/kernel.h>
-#include <private/process.h>
+#include "syscall_int.h"
 
 // The kernel side of common-include/base/system/thread.h.
 namespace desktop::kernel::syscall {

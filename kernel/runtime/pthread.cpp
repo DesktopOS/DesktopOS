@@ -31,8 +31,8 @@
  *   spin would livelock a uniprocessor boot, where the thread holding the lock
  *   cannot run until the spinner gives up the CPU.
  */
-#include <desktop/kernelbase.h>
-#include <desktop/process.h>
+#include <kernel/process.h>
+#include <kernel/processor.h>
 #include <pthread.h>
 
 namespace {

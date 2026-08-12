@@ -5,7 +5,8 @@
  *   Scheduler
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/process.h>
+#include "process_int.h"
+#include <arch/boot.h>
 
 namespace desktop::kernel::boot {
 

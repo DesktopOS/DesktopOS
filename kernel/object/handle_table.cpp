@@ -5,7 +5,7 @@
  *   Handle table
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/object.h>
+#include "object_int.h"
 #include <utility>
 
 namespace desktop::kernel {

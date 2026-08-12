@@ -170,8 +170,7 @@ c_flags = preproc_flags + [
 # pages, so the first throw ran off the end of it and double-faulted on the
 # guard page. It also has to be defined for every kernel translation unit
 # rather than just libunwind's own, because it changes the size of
-# unw_cursor_t in <libunwind.h>, which kernel/include/private/kernel.h
-# includes.
+# unw_cursor_t in <libunwind.h>, which kernel/kernel/panic.cpp includes.
 kernel_flags = [
   '-mcmodel=large',
   '-D_LIBUNWIND_IS_NATIVE_ONLY',
@@ -240,7 +239,6 @@ subdir('common-include')
 # These replace -Icommon-include/musl and its x86_64 arch directory. See the
 # llvm-libc section of external/meson.build for what the swap involved.
 kernel_include = [
-  '-I' + src_root / 'kernel-include',
   '-I' + src_root / 'common-include',
   # The generated half of common-include/base/system. It mirrors the source
   # directory, so the generated and hand written headers are both <base/system/...>.

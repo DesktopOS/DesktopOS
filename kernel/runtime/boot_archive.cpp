@@ -5,10 +5,10 @@
  *   Boot archive reader
  *   Desktop Kernel Core Component
  **********************************************************/
+#include "runtime_int.h"
 #include <cstring>
-#include <desktop/kernel.h>
-#include <internal/boot_archive.h>
-#include <private/runtime.h>
+#include <kernel/boot_archive.h>
+#include <kernel/kernel.h>
 
 namespace desktop::kernel {
 

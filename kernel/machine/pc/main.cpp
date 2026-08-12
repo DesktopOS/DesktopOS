@@ -5,7 +5,7 @@
  *   Kernel initialization
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/boot.h>
+#include "boot_int.h"
 
 char **__environ;
 

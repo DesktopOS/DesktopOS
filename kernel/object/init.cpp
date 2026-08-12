@@ -5,7 +5,7 @@
  *   Object manager initialization
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/object.h>
+#include "object_int.h"
 
 namespace desktop::kernel::boot {
 

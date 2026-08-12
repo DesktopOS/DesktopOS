@@ -5,7 +5,7 @@
  *   Process object
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/process.h>
+#include "process_int.h"
 
 namespace desktop::kernel {
 
