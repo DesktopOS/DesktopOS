@@ -20,10 +20,10 @@
  * Two rules shape everything below:
  *
  *   No allocation, no exceptions, no kernel Objects. kernel::Semaphore is a
- *   named, refcounted Object built on std::string, so reaching for one here
- *   would make libc++'s static initialisation depend on libc++ being
- *   initialised. Everything is therefore a plain word plus atomic builtins,
- *   which is also what makes the PTHREAD_*_INITIALIZER aggregates valid.
+ *   heap-allocated, refcounted Object, so reaching for one here would make
+ *   libc++'s static initialisation depend on libc++ being initialised.
+ *   Everything is therefore a plain word plus atomic builtins, which is also
+ *   what makes the PTHREAD_*_INITIALIZER aggregates valid.
  *
  *   Contended waits yield to the scheduler rather than spin. Sleep(0) sets a
  *   zero-length timer and waits on it, which deschedules the caller and puts it

@@ -14,9 +14,7 @@ namespace desktop::kernel {
 
 static AddressSpace *SystemAddressSpace;
 
-AddressSpace::AddressSpace(physaddr_t root, bool owned) : root_(root), owned_(owned) {
-  initializationComplete();
-}
+AddressSpace::AddressSpace(physaddr_t root, bool owned) : root_(root), owned_(owned) {}
 
 AddressSpace::~AddressSpace() {
   if (!owned_) {

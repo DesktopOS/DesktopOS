@@ -27,8 +27,7 @@ typedef boost::intrusive_ptr<Pageset> PagesetRef;
 // object rather than another kind of Vmar mapping: the pages have to outlive every mapping of them,
 // and a reference from each mapping is what says so.
 //
-// It has no name in the object namespace. A handle is the only way to reach one, and there is no
-// process it could sensibly hang under, since it may belong to several at once.
+// A handle is the only way to reach one, and it may belong to several processes at once.
 //
 // This is the whole of what a mapping knows: an extent, which pages of it are claimed, and what is
 // behind an offset. Where those pages come from belongs to the derived class, and the two below
@@ -60,7 +59,7 @@ public:
   physaddr_t fault(size_t offset);
 
   // Rounded up to whole pages, which is the size the pageset really has.
-  uint64_t getSize() const override;
+  uint64_t getSize() const;
 
 protected:
   explicit Pageset(size_t size);

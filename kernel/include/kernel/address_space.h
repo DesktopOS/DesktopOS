@@ -26,10 +26,6 @@ typedef boost::intrusive_ptr<Vmar> VmarRef;
 //
 // It is an object so that a handle can name it. That is what lets one process build another's
 // memory without being that process, which is what a loader outside the kernel needs.
-//
-// It has no name in the object namespace. A path under the owning process would make
-// Object::parent_ a reference back to the process while the process holds one forward, and nothing
-// collects a cycle.
 class AddressSpace : public Object {
 public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
@@ -105,8 +101,7 @@ private:
   RangeAllocator<Vmar *> regions_;
 
   // Its own lock rather than Object::lock_. That one is taken by Object::waitMultiple on arbitrary
-  // objects and by addChild and removeChild; ordering a page fault against it would order this
-  // against every object in the system.
+  // objects; ordering a page fault against it would order this against every object in the system.
   Spinlock regionLock_;
 
   physaddr_t root_;

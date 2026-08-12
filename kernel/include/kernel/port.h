@@ -27,8 +27,8 @@ typedef boost::intrusive_ptr<Port> PortRef;
 // the whole of it: what a packet means is between the sender and the waiter, and the kernel carries
 // the key without reading it.
 //
-// It has no name in the object namespace, for the reason a pageset has none: a handle is the only
-// way to reach one, and it belongs to whoever holds a handle rather than to a process.
+// A handle is the only way to reach one, and it belongs to whoever holds a handle rather than to a
+// process.
 //
 // The waiting is the object's own. A port is created kWaitableSync, so the signal count Object
 // keeps is the count of packets waiting to be taken: send signals once per packet and Object wakes

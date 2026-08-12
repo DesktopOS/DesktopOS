@@ -11,7 +11,6 @@
 #include <desktop/types.h>
 #include <kernel/lock.h>
 #include <kernel/object.h>
-#include <string>
 
 namespace desktop::kernel {
 class Timer;
@@ -27,7 +26,7 @@ public:
   enum class Type { kAbsolute, kRelative };
 
   ~Timer();
-  static TimerRef create(const std::string &path = "", CreateFlags flags = CreateFlags::kNone);
+  static TimerRef create();
 
   uint64_t getMaxExpiration() const;
   uint64_t getMinExpiration() const;
@@ -35,7 +34,7 @@ public:
   void set(Type type, uint64_t minExpiration, uint64_t maxExpiration = 0);
 
 private:
-  Timer(const std::string &path, InternalFlags flags);
+  Timer();
 
   uint64_t creationTime_;
   uint64_t maxExpiration_;

@@ -11,44 +11,11 @@
 
 namespace desktop::kernel {
 
-Timer::Timer(const std::string &path, InternalFlags flags)
-    : Object(path, flags), maxExpiration_(0), minExpiration_(0) {
-  initializationComplete();
-}
+Timer::Timer() : Object(InternalFlags::kWaitableNotify), maxExpiration_(0), minExpiration_(0) {}
 
 Timer::~Timer() {}
 
-TimerRef Timer::create(const std::string &path, CreateFlags flags) {
-  if (isSet(flags, CreateFlags::kCreateOnly | CreateFlags::kOpenOnly) ||
-      isSet(flags, CreateFlags::kDirectory)) {
-    throw InvalidParameterException();
-  }
-
-  InternalFlags internal = InternalFlags::kWaitableNotify;
-  if (isSet(flags, CreateFlags::kPersistent)) {
-    internal |= InternalFlags::kPersistent;
-  }
-
-  if (path.empty()) {
-    if (isSet(flags, CreateFlags::kOpenOnly)) {
-      throw InvalidParameterException();
-    }
-
-    return (new Timer(path, internal))->makeShared<Timer>();
-  }
-
-  if (isSet(flags, CreateFlags::kCreateOnly)) {
-    return (new Timer(path, internal))->makeShared<Timer>();
-  } else if (isSet(flags, CreateFlags::kOpenOnly)) {
-    return open<Timer>(path);
-  } else {
-    try {
-      return open<Timer>(path);
-    } catch (NotFoundException) {
-      return (new Timer(path, internal))->makeShared<Timer>();
-    }
-  }
-}
+TimerRef Timer::create() { return (new Timer())->makeShared<Timer>(); }
 
 uint64_t Timer::getMaxExpiration() const { return maxExpiration_; }
 

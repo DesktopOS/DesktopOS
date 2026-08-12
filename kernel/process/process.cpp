@@ -14,10 +14,9 @@ static Process *SystemProcess;
 
 Process::Process(unsigned id, const std::string &name, AddressSpaceRef addressSpace,
                  std::unique_ptr<HandleTable> handles)
-    : Object("/System/Processes/" + std::to_string(id),
-             InternalFlags::kDirectory | InternalFlags::kWaitableNotify),
-      addressSpace_(std::move(addressSpace)), exitCode_(0), handles_(std::move(handles)), id_(id),
-      imageName_(name), priority_(Priority::kNormal), state_(State::kRunning) {
+    : Object(InternalFlags::kWaitableNotify), addressSpace_(std::move(addressSpace)), exitCode_(0),
+      handles_(std::move(handles)), id_(id), imageName_(name), priority_(Priority::kNormal),
+      state_(State::kRunning) {
   if (!id) {
     // The system process is the kernel, and the processor is already running in it. Nothing creates
     // it a second time, and the extra reference is what keeps it from ever being collected.
@@ -25,8 +24,6 @@ Process::Process(unsigned id, const std::string &name, AddressSpaceRef addressSp
     SystemProcess = this;
     reference();
   }
-
-  initializationComplete();
 }
 
 // A process that ran has already given everything up in teardown, so what runs here is the members

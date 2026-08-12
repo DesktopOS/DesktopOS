@@ -274,7 +274,6 @@ void startup(multiboot_uint32_t magic, const multiboot_tag *multiboot) {
   console::initialize();
 
   initializeKernel();
-  initializeObjectManager();
 
   // The process manager starts the system initialization thread and does not return.
   initializeProcessManager();

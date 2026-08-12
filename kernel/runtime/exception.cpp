@@ -19,10 +19,6 @@ const char *AlreadyExistsException::what() const throw() {
 
 const char *DivideByZeroException::what() const throw() { return "Division by zero"; }
 
-const char *IncorrectTypeException::what() const throw() {
-  return "The specified type is incorrect";
-}
-
 const char *InvalidFormatException::what() const throw() { return "The format is invalid"; }
 
 const char *InvalidOperationException::what() const throw() {
@@ -32,12 +28,6 @@ const char *InvalidOperationException::what() const throw() {
 const char *InvalidParameterException::what() const throw() {
   return "One or more parameters was invalid";
 }
-
-const char *NotADirectoryException::what() const throw() {
-  return "The specified object is not a directory";
-}
-
-const char *NotFoundException::what() const throw() { return "The specified object was not found"; }
 
 const char *NotImplementedException::what() const throw() {
   return "The specified operation is not implemented";

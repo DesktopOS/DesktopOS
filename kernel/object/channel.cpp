@@ -13,11 +13,9 @@
 namespace desktop::kernel {
 
 Channel::Channel(ChannelCoreRef core, unsigned index)
-    : Object("", InternalFlags::kWaitableSync), core_(std::move(core)), index_(index) {
+    : Object(InternalFlags::kWaitableSync), core_(std::move(core)), index_(index) {
   Lock::Region lock(core_->lock);
   core_->sides[index_].endpoint = this;
-
-  initializationComplete();
 }
 
 Channel::~Channel() {

@@ -158,13 +158,11 @@ void reschedule() { QuantumExpiredDpc.queue(); }
 
 Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *context,
                void *entryPoint, void *stackTop)
-    : Object("/System/Processes/" + std::to_string(process->getId()) + "/" + std::to_string(id),
-             InternalFlags::kWaitableNotify),
-      context_(context), entryPoint_(entryPoint), function_(address), id_(id),
-      kernelStackBase_(nullptr), kernelStackPointer_(nullptr), nvContext_(new NvContext()),
-      priority_(Priority::kNormal), process_(process), queuedPriority_(0), threadPointer_(nullptr),
-      timer_(Timer::create()), userStackTop_(stackTop), state_(State::kCreating),
-      terminate_(false) {
+    : Object(InternalFlags::kWaitableNotify), context_(context), entryPoint_(entryPoint),
+      function_(address), id_(id), kernelStackBase_(nullptr), kernelStackPointer_(nullptr),
+      nvContext_(new NvContext()), priority_(Priority::kNormal), process_(process),
+      queuedPriority_(0), threadPointer_(nullptr), timer_(Timer::create()), userStackTop_(stackTop),
+      state_(State::kCreating), terminate_(false) {
   kernelStackBase_ =
       reinterpret_cast<uintptr_t *>(reserveMapping((kMKernelStackPages + 1) * kPageSize));
 
@@ -182,8 +180,6 @@ Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *cont
   } else {
     state_ = State::kSuspended;
   }
-
-  initializationComplete();
 }
 
 Thread::~Thread() {

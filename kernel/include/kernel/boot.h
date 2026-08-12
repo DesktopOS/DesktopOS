@@ -20,7 +20,6 @@ void initializeDebugging();
 void initializeExceptionHandling();
 void initializeKernel();
 void initializeMemory();
-void initializeObjectManager();
 void initializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange);
 void initializeProcessManager();
 void initializeProcessors();

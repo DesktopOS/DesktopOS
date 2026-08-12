@@ -29,12 +29,6 @@ SystemCallError errorOf(const std::exception &e) {
     return SystemCallError::kExists;
   }
 
-  // A handle naming an object of the wrong kind is a bad handle, which is what the caller passed
-  // and what it can act on.
-  if (dynamic_cast<const IncorrectTypeException *>(exception)) {
-    return SystemCallError::kBadFile;
-  }
-
   // Both are something the kernel was asked to load and could not, whether because the bytes were
   // malformed or because a symbol they named was missing. ENOEXEC covers each.
   if (dynamic_cast<const InvalidFormatException *>(exception)) {
@@ -56,12 +50,6 @@ SystemCallError errorOf(const std::exception &e) {
     return SystemCallError::kInvalid;
   }
 
-  if (dynamic_cast<const NotADirectoryException *>(exception)) {
-    return SystemCallError::kNotADirectory;
-  }
-  if (dynamic_cast<const NotFoundException *>(exception)) {
-    return SystemCallError::kNotFound;
-  }
   if (dynamic_cast<const NotImplementedException *>(exception)) {
     return SystemCallError::kNoCall;
   }

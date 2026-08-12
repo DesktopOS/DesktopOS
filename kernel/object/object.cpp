@@ -9,195 +9,26 @@
 
 namespace desktop::kernel {
 
-ObjectRef Root;
-
-Object::Object(const std::string &path, InternalFlags flags, int signal)
-    : flags_(flags), refCount_(0), signal_(signal) {
+Object::Object(InternalFlags flags, int signal) : flags_(flags), refCount_(0), signal_(signal) {
   if (isSet(flags, InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync) || (signal < 0)) {
     throw InvalidParameterException();
   }
-
-  // Prevent the object from being opened until construction is complete.
-  flags_ |= InternalFlags::kDeletionInProgress;
-
-  if (!path.empty()) {
-    if (path[0] != '/') {
-      throw InvalidParameterException();
-    }
-
-    name_ = path.substr(path.find_last_of('/') + 1);
-    parent_ = internalOpen(path.substr(0, path.find_last_of('/')));
-    parent_->addChild(this);
-  }
-}
-
-// Unlinking here rather than in close() is what covers an object whose derived constructor threw.
-// The base registers a child with its parent before the derived class runs, and close() never runs
-// for an object that was never finished, so a parent would be left holding a pointer to freed
-// memory. Erasing by name costs nothing when there is nothing to erase.
-Object::~Object() {
-  if (!name_.empty()) {
-    parent_->removeChild(this);
-  }
-}
-
-void Object::addChild(Object *object) {
-  if (!isDirectory()) {
-    throw NotADirectoryException();
-  }
-
-  Lock::Region lock(lock_);
-
-  if (children_.count(object->name_)) {
-    throw AlreadyExistsException();
-  }
-
-  children_[object->name_] = object;
 }
 
 void Object::close() {
   int newRefCount = --refCount_;
-  if (!newRefCount &&
-      ((flags_ & InternalFlags::kDeletionInProgress) || !(flags_ & InternalFlags::kPersistent))) {
-    // Marked before the destructor runs, so that a path lookup arriving in the middle of one finds
-    // an object that is going away rather than raising its reference count back off zero. The
-    // window between the decrement above and this is still open; closing it belongs to close()
-    // itself rather than here.
-    flags_ |= InternalFlags::kDeletionInProgress;
-
-    // The destructor takes the object out of its parent.
+  if (!newRefCount) {
     delete this;
   } else if (newRefCount < 0) {
     panic("Object closed when there are no outstanding references");
   }
 }
 
-ObjectRef Object::create(const std::string &path, CreateFlags flags) {
-  if (isSet(flags, CreateFlags::kCreateOnly | CreateFlags::kOpenOnly)) {
-    throw InvalidParameterException();
-  }
-
-  InternalFlags internal = InternalFlags::kNone;
-  if (isSet(flags, CreateFlags::kDirectory)) {
-    internal |= InternalFlags::kDirectory;
-  }
-  if (isSet(flags, CreateFlags::kPersistent)) {
-    internal |= InternalFlags::kPersistent;
-  }
-
-  if (path.empty()) {
-    if (isSet(flags, CreateFlags::kOpenOnly)) {
-      throw InvalidParameterException();
-    }
-
-    goto Construct;
-  }
-
-  if (isSet(flags, CreateFlags::kCreateOnly)) {
-    goto Construct;
-  } else if (isSet(flags, CreateFlags::kOpenOnly)) {
-    return open(path);
-  } else {
-    try {
-      return open(path);
-    } catch (NotFoundException) {
-      goto Construct;
-    }
-  }
-
-Construct:
-  auto object = new Object(path, internal);
-  object->initializationComplete();
-  return object->makeShared();
-}
-
-void Object::Delete() { flags_ |= InternalFlags::kDeletionInProgress; }
-
-const std::string &Object::getName() const { return name_; }
-
-std::string Object::getPath() const {
-  std::string path = "/" + name_;
-
-  for (auto parent = parent_; parent && parent->parent_; parent = parent->parent_) {
-    path = "/" + parent->name_ + path;
-  }
-
-  return path;
-}
-
-uint64_t Object::getSize() const { return 0; }
-
-void Object::initializationComplete() { flags_ ^= InternalFlags::kDeletionInProgress; }
-
-ObjectRef Object::internalOpen(const std::string &path) {
-  if (path.empty()) {
-    return Root;
-  }
-
-  Object *object = Root.get();
-  size_t position = 1;
-  for (;;) {
-    size_t nextPosition = path.find('/', position);
-    if (nextPosition == std::string::npos) {
-      break;
-    } else if ((nextPosition - position) == 0) {
-      throw InvalidParameterException();
-    }
-
-    std::string component = path.substr(position, nextPosition - position);
-
-    Lock::Region lock(object->lock_, Lock::Access::kShared);
-    if (!object->children_.count(component)) {
-      throw NotFoundException();
-    }
-
-    object = object->children_[component];
-    position = nextPosition + 1;
-  }
-
-  std::string name = path.substr(position);
-  if (name.empty()) {
-    throw InvalidParameterException();
-  }
-
-  Lock::Region lock(object->lock_, Lock::Access::kShared);
-  if (!object->children_.count(name)) {
-    throw NotFoundException();
-  }
-
-  // If the object is being deleted (or constructed), act as if it does not exist.
-  object = object->children_[name];
-  if (object->flags_ & InternalFlags::kDeletionInProgress) {
-    throw NotFoundException();
-  }
-
-  return object->makeShared();
-}
-
 void intrusive_ptr_add_ref(Object *object) { object->reference(); }
 
 void intrusive_ptr_release(Object *object) { object->close(); }
 
-bool Object::isDirectory() const { return (flags_ & InternalFlags::kDirectory); }
-
-ObjectRef Object::open(const std::string &path) {
-  if (path[0] != '/') {
-    throw InvalidParameterException();
-  }
-
-  return internalOpen(path);
-}
-
-uint64_t Object::read(void *buffer, uint64_t length, uint64_t start) {
-  throw NotImplementedException();
-}
-
 void Object::reference() { ++refCount_; }
-
-void Object::removeChild(Object *object) {
-  Lock::Region lock(lock_);
-  children_.erase(object->name_);
-}
 
 int Object::signal(int count, int maxCount) {
   if ((flags_ & (InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync)) == 0) {
@@ -419,10 +250,6 @@ void Object::wake(int count) {
       assert(expected == Thread::State::kReady);
     }
   }
-}
-
-uint64_t Object::write(const void *buffer, uint64_t length, uint64_t start) {
-  throw NotImplementedException();
 }
 
 WaitBlock::WaitBlock(ObjectRef object, class Thread *thread, int number)

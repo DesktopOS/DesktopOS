@@ -13,9 +13,7 @@
 namespace desktop::kernel {
 
 Port::Port(std::vector<PortPacket> packets)
-    : Object("", InternalFlags::kWaitableSync), packets_(std::move(packets)), head_(0), count_(0) {
-  initializationComplete();
-}
+    : Object(InternalFlags::kWaitableSync), packets_(std::move(packets)), head_(0), count_(0) {}
 
 void Port::announce() { signal(1, static_cast<int>(kRingSize)); }
 

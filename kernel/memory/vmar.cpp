@@ -24,9 +24,7 @@ static bool executable(MemoryPermissions permissions) {
          (permissions == MemoryPermissions::kReadWriteExecute);
 }
 
-Vmar::Vmar(AddressSpaceRef space) : space_(std::move(space)), start_(0), limit_(0) {
-  initializationComplete();
-}
+Vmar::Vmar(AddressSpaceRef space) : space_(std::move(space)), start_(0), limit_(0) {}
 
 Vmar::~Vmar() {
   // A reservation that was built but never placed owns nothing and, never having been published,

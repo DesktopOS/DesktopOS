@@ -91,9 +91,6 @@ enum class SystemCallError : long {
   // EEXIST. The object the call would have created is already there.
   kExists = 17,
 
-  // ENOTDIR. A path component names something that is not a directory.
-  kNotADirectory = 20,
-
   // EINVAL. An argument was outside the range the call accepts, or the operation makes no sense on
   // what it was given.
   kInvalid = 22,

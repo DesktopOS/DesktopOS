@@ -9,43 +9,15 @@
 
 namespace desktop::kernel {
 
-Semaphore::Semaphore(int initialCount, int maxCount, const std::string &path, InternalFlags flags)
-    : Object(path, flags, initialCount), maxCount_(maxCount) {
-  initializationComplete();
-}
+Semaphore::Semaphore(int initialCount, int maxCount)
+    : Object(InternalFlags::kWaitableSync, initialCount), maxCount_(maxCount) {}
 
-SemaphoreRef Semaphore::create(int initialCount, int maxCount, const std::string &path,
-                               CreateFlags flags) {
-  if ((initialCount < 0) || (maxCount <= 0) || (initialCount > maxCount) ||
-      isSet(flags, CreateFlags::kCreateOnly | CreateFlags::kOpenOnly) ||
-      isSet(flags, CreateFlags::kDirectory)) {
+SemaphoreRef Semaphore::create(int initialCount, int maxCount) {
+  if ((initialCount < 0) || (maxCount <= 0) || (initialCount > maxCount)) {
     throw InvalidParameterException();
   }
 
-  InternalFlags internal = InternalFlags::kWaitableSync;
-  if (isSet(flags, CreateFlags::kPersistent)) {
-    internal |= InternalFlags::kPersistent;
-  }
-
-  if (path.empty()) {
-    if (isSet(flags, CreateFlags::kOpenOnly)) {
-      throw InvalidParameterException();
-    }
-
-    return (new Semaphore(initialCount, maxCount, path, internal))->makeShared<Semaphore>();
-  }
-
-  if (isSet(flags, CreateFlags::kCreateOnly)) {
-    return (new Semaphore(initialCount, maxCount, path, internal))->makeShared<Semaphore>();
-  } else if (isSet(flags, CreateFlags::kOpenOnly)) {
-    return open<Semaphore>(path);
-  } else {
-    try {
-      return open<Semaphore>(path);
-    } catch (NotFoundException) {
-      return (new Semaphore(initialCount, maxCount, path, internal))->makeShared<Semaphore>();
-    }
-  }
+  return (new Semaphore(initialCount, maxCount))->makeShared<Semaphore>();
 }
 
 int Semaphore::release(int count) { return signal(count, maxCount_); }

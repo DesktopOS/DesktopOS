@@ -114,8 +114,7 @@ public:
   ObjectRef lookup(handle value, HandleRights &rights);
 
   // The same, refusing a handle whose object is not a T, and reporting its rights as the
-  // enumeration T defines. Mirrors Object::open<T> except in returning null where that throws, for
-  // the reason above.
+  // enumeration T defines. Returns null rather than throwing, for the reason above.
   //
   // Putting the kind back on the rights here is what makes them safe to read. The type is settled
   // by the same cast that settles the object, so a handler that resolved a Pageset can only compare
@@ -170,8 +169,8 @@ private:
   uint32_t firstFree_;
 
   // The table's own lock rather than the owning process's. Object::lock_ is taken by
-  // Object::waitMultiple on arbitrary objects and by addChild and removeChild, and putting a
-  // handle table acquisition into that set would order this against every object in the system.
+  // Object::waitMultiple on arbitrary objects, and putting a handle table acquisition into that set
+  // would order this against every object in the system.
   Spinlock lock_;
 };
 } // namespace desktop::kernel

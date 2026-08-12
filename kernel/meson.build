@@ -91,7 +91,6 @@ kernel_cpp_sources = files(
   'memory/vmar.cpp',
   'object/channel.cpp',
   'object/handle_table.cpp',
-  'object/init.cpp',
   'object/object.cpp',
   'object/port.cpp',
   'process/init.cpp',

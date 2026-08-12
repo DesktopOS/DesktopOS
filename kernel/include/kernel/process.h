@@ -82,8 +82,8 @@ public:
 
   unsigned getId();
 
-  // The name of the image this process was built from, for diagnostics. The object's own name is
-  // the process id, which identifies it but does not say what it is running.
+  // The name of the image this process was built from, for diagnostics. It does not identify the
+  // process -- the id does that -- and nothing requires it to be unique.
   const std::string &getImageName() const;
 
   // The physical address of this process's level 4 page table, which is what the scheduler loads

@@ -13,7 +13,7 @@
 
 namespace desktop::kernel {
 
-Pageset::Pageset(size_t size) : size_(size) { initializationComplete(); }
+Pageset::Pageset(size_t size) : size_(size) {}
 
 void Pageset::allocate(size_t offset, size_t size) {
   if (offset % kPageSize) {

@@ -131,21 +131,6 @@ enum class MemoryCache {
 
 enum class MemoryPermissions { kNoAccess, kRead, kReadWrite, kReadExecute, kReadWriteExecute };
 
-enum class Status {
-  kSuccess,
-  kAlreadyExists,
-  kIncorrectType,
-  kInvalidFormat,
-  kInvalidParameter,
-  kNotADirectory,
-  kNotFound,
-  kNotImplemented,
-  kOutOfBounds,
-  kOutOfMemory,
-  kUnexpected,
-  kUnresolvedSymbol
-};
-
 class AccessViolationException : public std::exception {
 public:
   const char *what() const throw() override;
@@ -161,11 +146,6 @@ public:
   const char *what() const throw() override;
 };
 
-class IncorrectTypeException : public std::exception {
-public:
-  const char *what() const throw() override;
-};
-
 class InvalidFormatException : public std::exception {
 public:
   const char *what() const throw() override;
@@ -177,16 +157,6 @@ public:
 };
 
 class InvalidParameterException : public std::exception {
-public:
-  const char *what() const throw() override;
-};
-
-class NotADirectoryException : public std::exception {
-public:
-  const char *what() const throw() override;
-};
-
-class NotFoundException : public std::exception {
 public:
   const char *what() const throw() override;
 };

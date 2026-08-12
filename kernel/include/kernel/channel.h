@@ -72,8 +72,8 @@ typedef std::shared_ptr<ChannelCore> ChannelCoreRef;
 
 // One end of a bi-directional transport carrying bytes and handles.
 //
-// It has no name in the object namespace, for the reason a port has none: a handle is the only way
-// to reach one, and it belongs to whoever holds a handle rather than to a process.
+// A handle is the only way to reach one, and it belongs to whoever holds a handle rather than to a
+// process.
 //
 // A channel is created kWaitableSync and the signal count is the number of messages waiting to be
 // read from this end, exactly as a port's is: a write signals the far end once, and a read claims
