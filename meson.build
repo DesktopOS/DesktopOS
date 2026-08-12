@@ -258,9 +258,7 @@ subdir('programs')
 #
 # The order below is the order the kernel loads them in. DriverDatabase must
 # come first because a driver's initialisation can enumerate devices, and
-# matching a device consults the database. Acpi comes last for the same reason
-# from the other side: its enumeration opens the drivers it matches, so they
-# have to be loaded already.
+# matching a device consults the database.
 #
 # Init is not a driver and is not loaded like one: the kernel builds a process
 # from it rather than linking it against itself. It goes at the end because
@@ -278,7 +276,7 @@ boot_archive_command = [
   driver_db,
 ]
 
-foreach name : ['Pci', 'Acpi']
+foreach name : ['Pci']
   boot_archive_command += ['--entry', name, driver_bin_map[name]]
 endforeach
 

@@ -107,7 +107,5 @@ extern "C" Export void addDevice(ObjectRef parent) {
   }
 }
 
-extern "C" Export void initializeDriver(DriverRef driver) {
-  Object::create("/System/Devices/Acpi", Object::CreateFlags::kDirectory);
-}
+extern "C" Export void initializeDriver(DriverRef driver) {}
 } // namespace desktop::drivers

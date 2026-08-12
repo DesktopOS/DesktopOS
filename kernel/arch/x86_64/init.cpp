@@ -349,30 +349,24 @@ void initializeKernel() {
 }
 
 void initializeProcessors() {
-  ObjectRef madtObject;
-
-  try {
-    madtObject = Object::open("/System/Devices/Acpi/APIC");
-  } catch (NotFoundException) {
+  // AcpiGetTable takes a char *, so the signature cannot be the string literal itself.
+  char signature[] = ACPI_SIG_MADT;
+  ACPI_TABLE_HEADER *madt;
+  if (AcpiGetTable(signature, 1, &madt) != AE_OK) {
     // This system does not have an MADT.
     return;
   }
-
-  // Initialize processor startup data.
-
-  std::vector<uint8_t> madt(madtObject->getSize());
-  madtObject->read(&madt[0], madt.size());
 
   // Initialize a bitmask to represent legacy IRQs that have been hooked up to the IO APIC. IRQ 2
   // is the cascade interrupt and is not to be connected to the IO APIC.
   int legacyIrq = 1 << 2;
 
   bool bspProcessed = false;
-  for (size_t i = sizeof(ACPI_TABLE_MADT); i < madt.size();) {
-    auto subheader = reinterpret_cast<const ACPI_SUBTABLE_HEADER *>(&madt[i]);
+  for (size_t i = sizeof(ACPI_TABLE_MADT); i < madt->Length;) {
+    auto subheader = reinterpret_cast<const ACPI_SUBTABLE_HEADER *>(addPtr(madt, i));
     switch (subheader->Type) {
     case ACPI_MADT_TYPE_LOCAL_APIC: {
-      auto lapic = reinterpret_cast<const ACPI_MADT_LOCAL_APIC *>(&madt[i]);
+      auto lapic = reinterpret_cast<const ACPI_MADT_LOCAL_APIC *>(subheader);
 
       if (!bspProcessed) {
         bspProcessed = true;
@@ -389,7 +383,7 @@ void initializeProcessors() {
     }
 
     case ACPI_MADT_TYPE_IO_APIC: {
-      auto table = reinterpret_cast<const ACPI_MADT_IO_APIC *>(&madt[i]);
+      auto table = reinterpret_cast<const ACPI_MADT_IO_APIC *>(subheader);
 
       auto itr = IoApics.begin();
       for (; itr != IoApics.end(); ++itr) {
@@ -409,7 +403,7 @@ void initializeProcessors() {
     }
 
     case ACPI_MADT_TYPE_INTERRUPT_OVERRIDE: {
-      auto intover = reinterpret_cast<const ACPI_MADT_INTERRUPT_OVERRIDE *>(&madt[i]);
+      auto intover = reinterpret_cast<const ACPI_MADT_INTERRUPT_OVERRIDE *>(subheader);
 
       legacyIrq |= 1 << intover->SourceIrq;
 
@@ -443,7 +437,6 @@ void initializeProcessors() {
     writeIoApicIrq(i);
   }
 
-  // Tell the ACPI driver to proceed with initialization.
-  madtObject->setAttribute("Device.InitializationComplete");
+  AcpiPutTable(madt);
 }
 } // namespace desktop::kernel::boot

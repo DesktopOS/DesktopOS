@@ -6,8 +6,8 @@
 #   to build with a hardcoded find expression:
 #       find . -type d -name Console -or -name Pci -or -name Vga
 #
-#   Console is no longer among them: the console is compiled into the kernel, at
-#   kernel/machine/pc/console.cpp.
+#   Console and Acpi are no longer among them: both are compiled into the
+#   kernel, at kernel/machine/pc/console.cpp and kernel/machine/pc/acpi.cpp.
 #
 #   Drivers are ELF shared objects linked against the empty libKernel.so stub;
 #   the running kernel (linked -E, exporting all dynamic symbols) resolves them
@@ -23,8 +23,9 @@ drivers_src = meson.current_source_dir()
 
 # Makefile: $(CPP)/$(CC) $(kernel_include) -I../common-include/acpi -fPIC -c
 #
-# The ACPICA include path is no longer here: only the Acpi driver needs it, so
-# it comes from acpica_include (external/meson.build) on that target alone.
+# The ACPICA include path is no longer here: nothing in this directory speaks
+# ACPI any more. It comes from acpica_include (external/meson.build), on the
+# kernel targets alone.
 #
 # Drivers get NO $(kernel_flags), unlike the kernel. This asymmetry looks
 # suspicious but was investigated and is correct:
@@ -43,7 +44,7 @@ drivers_src = meson.current_source_dir()
 #                                intra-driver ones are RIP-relative.
 #
 # Measured: adding all three -D flags produces byte-identical drivers. Adding
-# -mcmodel=large inflates Acpi by 34% (248,312 -> 332,408 bytes) and buys
+# -mcmodel=large inflates a driver of 248,312 bytes to 332,408 (34%) and buys
 # nothing. So the flags below are deliberate, not an oversight.
 # -fPIC comes from the pic: kwarg on each static_library below (b_staticpic is
 # off globally because the kernel must not be built PIC).
@@ -73,35 +74,6 @@ foreach name, source : simple_drivers
     ),
   }
 endforeach
-
-# The Desktop glue layer. ACPICA itself compiles from the submodule --
-# acpica_sources and acpica_include come from external/meson.build, which is
-# where they have to live because Meson's files() cannot escape upward with
-# '..'.
-#
-# Listed inline rather than via subdir('Acpi'): a subdir() would make Meson
-# create a build/drivers/Acpi *directory*, which collides with the 'Acpi'
-# driver binary this directory produces.
-acpi_sources = files(
-  'Acpi/Acpi.cpp',
-  'Acpi/AcpiOs.cpp',
-  'Acpi/Device.cpp',
-  'Acpi/Power.cpp',
-  'Acpi/Table.cpp',
-) + acpica_sources
-
-driver_libs += {
-  'Acpi': static_library(
-    'driver_Acpi',
-    acpi_sources,
-    c_args: driver_c_args + acpica_include,
-    cpp_args: driver_cpp_args + acpica_include,
-    # Ordering edge for the generated acenv.h, which every translation unit
-    # here is compiled with -include. Same hazard as libc_generated_headers.
-    sources: [libc_generated_headers, acpica_acenv],
-    pic: true,
-  ),
-}
 
 #############################################################
 # Link each driver as a shared object

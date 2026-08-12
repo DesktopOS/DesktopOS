@@ -652,9 +652,9 @@ endif
 #   ACPICA
 #
 #   Consumed straight out of the acpica submodule: the sources below build into
-#   the Acpi driver, and source/include is on the include path of both that
-#   driver and the kernel (kernel/include/private/kernel.h includes acpi.h).
-#   The private copy this replaced was ACPICA 20160527, split across
+#   the kernel, alongside kernel/machine/pc/acpi_os.cpp, and source/include is
+#   on the kernel's include path (kernel/include/private/kernel.h includes
+#   acpi.h). The private copy this replaced was ACPICA 20160527, split across
 #   common-include/acpi and drivers/Acpi/components.
 #
 #   That copy was verbatim upstream apart from one edit, which the generated
@@ -698,13 +698,22 @@ acpica_include = [
 ]
 
 # Everything under source/components except debugger/ and disassembler/ -- an
-# interactive AML console the driver does not expose, and a disassembler only
+# interactive AML console the kernel does not expose, and a disassembler only
 # iASL needs -- plus the two files that exist to serve them:
 #
 #   rsdump.c        resource descriptor dumps, called from the debugger only.
 #   utresdecode.c   the strings those dumps print, compiled out entirely unless
 #                   ACPI_DEBUG_OUTPUT, ACPI_DISASSEMBLER or ACPI_DEBUGGER is
 #                   set. acdesktop.h sets none of the three.
+#
+# and utprint.c, which defines snprintf, vsnprintf and sprintf for hosts that
+# have none. acdesktop.h sets ACPI_USE_SYSTEM_CLIBRARY, so those come from
+# llvm-libc and ACPICA's are duplicate definitions the kernel link rejects.
+# Nothing else needs the file: the AcpiUt* helpers it also defines are declared
+# in acclib.h, which accommon.h includes only under
+# #ifndef ACPI_USE_SYSTEM_CLIBRARY -- the same guard utclib.c wraps its entire
+# module in, which is why that one can stay in the list below and compile to
+# nothing.
 #
 # To regenerate after a submodule bump:
 #   cd external/acpica/source/components && find . -name '*.c' | sort
@@ -859,7 +868,6 @@ acpica_sources = files(
   'acpica/source/components/utilities/utosi.c',
   'acpica/source/components/utilities/utownerid.c',
   'acpica/source/components/utilities/utpredef.c',
-  'acpica/source/components/utilities/utprint.c',
   'acpica/source/components/utilities/utresrc.c',
   'acpica/source/components/utilities/utstate.c',
   'acpica/source/components/utilities/utstring.c',

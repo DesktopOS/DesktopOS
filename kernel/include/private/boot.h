@@ -12,6 +12,7 @@
 #include <desktop/io.h>
 #include <desktop/runtime.h>
 #include <desktop/types.h>
+#include <internal/acpi.h>
 #include <internal/boot.h>
 #include <internal/boot_archive.h>
 #include <internal/console.h>

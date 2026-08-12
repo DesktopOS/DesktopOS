@@ -2,10 +2,18 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Acpi OS interface layer
- *   Desktop Core Driver
+ *   ACPI OS services layer
+ *   Desktop Kernel Core Component
  **********************************************************/
-#include "AcpiDesktop.h"
+#include <cstdarg>
+#include <cstdlib>
+#include <private/kernel.h>
+#include <private/sync.h>
+
+// ACPICA declares these in acpi.h, at global scope and with C linkage, so they cannot be defined
+// inside desktop::kernel the way the rest of the kernel is.
+using namespace desktop;
+using namespace desktop::kernel;
 
 ACPI_CPU_FLAGS
 AcpiOsAcquireLock(ACPI_SPINLOCK Handle) {

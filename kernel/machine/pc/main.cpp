@@ -226,8 +226,17 @@ int initializationThread(void *context) {
   printf("Desktop Operating System\n");
   printf("Copyright (C) Andrew Harper\n\n");
 
-  // Start additional processors.
+  // Both halves run here rather than in startup(), because ACPICA expects a thread to be running
+  // underneath it: AcpiOsGetThreadId and AcpiOsExecute have nothing to answer with until the
+  // scheduler exists.
+  acpi::initialize();
+
+  // Start additional processors. Needs the tables loaded above, for the MADT.
   initializeProcessors();
+
+  // After the IO APICs, because \_PIC(1) tells the firmware that the APIC interrupt model is the
+  // one in use, which is only true once they have been programmed.
+  acpi::enable();
 
   console::setForegroundColor(Color::kBrightWhite);
   DbgPrintf("Desktop has booted");
