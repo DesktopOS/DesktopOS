@@ -63,7 +63,7 @@ Checks: >
 #   bugprone-easily-swappable-parameters
 #       Fires on nearly every two-argument function. Pure noise.
 #   bugprone-reserved-identifier
-#       kernel/crt, kernel/stdc and library/crt exist precisely to define
+#       kernel/runtime, kernel/stdc and library/crt exist precisely to define
 #       __-prefixed symbols. That is the job, not a bug.
 #   bugprone-macro-parentheses
 #       Register and port-address macros are pasted into asm operands and
@@ -95,7 +95,7 @@ Checks: >
 #   respectively, and must keep their spelling. --fix will happily rename them.
 #
 #   Macro arguments are tokens rather than AST nodes, so ENTRY() in
-#   crt/asmoffsets.cpp, offsetof() and the DbgPrintf macro body are all
+#   arch/x86_64/asmoffsets.cpp, offsetof() and the DbgPrintf macro body are all
 #   invisible to it, as is anything inside a preprocessor-disabled branch.
 CheckOptions:
   readability-identifier-naming.NamespaceCase: lower_case
@@ -150,7 +150,7 @@ ExcludeHeaderFilterRegex: '(external|common-include/(musl|json)|kernel/(unwind|s
 # void* is how a lot of the low-level interop works, and some of those 107 are
 # load bearing while others are genuine type confusion.
 #
-# readability-identifier-naming reports 18 distinct findings, and every one is
+# readability-identifier-naming reports 19 distinct findings, and every one is
 # a deliberate exception rather than something left to do. Anything new is a
 # real finding.
 #
@@ -158,10 +158,10 @@ ExcludeHeaderFilterRegex: '(external|common-include/(musl|json)|kernel/(unwind|s
 #       boost::intrusive_ptr calls them by ADL, so the spelling is an interface
 #       with Boost. The private copy of Boost that used to be vendored here had
 #       been renamed to match the convention instead; the submodule cannot be.
-#   10  C linkage, so the name is an ABI contract: __cxa_atexit, __map_file,
-#       __mmap, __munmap, __clock_gettime, MallocAbort and the four
-#       __llvm_libc_* hooks. Renaming any of them breaks the link or, worse,
-#       links against the wrong thing.
+#   11  C linkage, so the name is an ABI contract: __cxa_atexit, __map_file,
+#       __mmap, __munmap, __clock_gettime, MallocAbort, _init (called from
+#       startup.S) and the four __llvm_libc_* hooks. Renaming any of them
+#       breaks the link or, worse, links against the wrong thing.
 #    1  __llvm_libc_stdio_cookie -- same, but a type rather than a function.
 #    1  Object::Delete. The convention wants 'delete', which is a keyword;
 #       clang-tidy says so itself and declines to fix it.

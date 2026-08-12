@@ -40,10 +40,27 @@ kernel_file_prefix = [
 ]
 
 #############################################################
+# Machine and architecture selection
+#
+# Exactly one machine directory is compiled, chosen by the `machine` option,
+# and it names the architecture that goes with it. The subdir() calls that
+# pull in the sources are further down, once the source lists exist; the name
+# is needed up here because the offsets header is architecture specific.
+#############################################################
+
+machine = get_option('machine')
+
+if machine == 'pc'
+  arch = 'x86_64'
+else
+  error('Unknown machine: ' + machine)
+endif
+
+#############################################################
 # Generated offsets header
 #
-# asmoffsets.h is produced by compiling crt/asmoffsets.cpp to assembly and
-# extracting "-> symbol $value" markers. Under the old build this was a plain
+# asmoffsets.h is produced by compiling arch/<arch>/asmoffsets.cpp to assembly
+# and extracting "-> symbol $value" markers. Under the old build this was a plain
 # pattern-rule prerequisite of the .S rule, which made it a genuine race under
 # `make -j`: nothing else ordered it before the assembler ran. Expressing it as
 # a custom_target gives Ninja a real ordering edge.
@@ -67,7 +84,7 @@ kernel_file_prefix = [
 asmoffsets = custom_target(
   'asmoffsets.h',
   output: 'internal',
-  input: 'crt/asmoffsets.cpp',
+  input: 'arch' / arch / 'asmoffsets.cpp',
   depfile: 'asmoffsets.d',
   command: [
     asmoffsets_tool,
@@ -153,30 +170,22 @@ kernel_cpp_sources = files(
 
 kernel_c_sources = files(
   'runtime/aligned_alloc.c',
+  'runtime/crt.c',
 ) + libunwind_c_sources
 
 kernel_asm_sources = []
 
 #############################################################
-# Machine and architecture selection
+# Machine and architecture sources
 #
-# Exactly one machine directory is compiled, chosen by the `machine` option,
-# and it names the architecture that goes with it. Adding a target means adding
-# directories and one entry here rather than editing the source lists above --
-# which is the whole point of the split.
+# Adding a target means adding directories and one entry in the selection
+# above rather than editing the source lists here -- which is the whole point
+# of the split.
 #
 # Each subdir appends to the four source lists. Meson runs a subdir() in the
 # same variable scope, so `kernel_cpp_sources += files(...)` there does the
 # right thing and the paths stay relative to the file that lists them.
 #############################################################
-
-machine = get_option('machine')
-
-if machine == 'pc'
-  arch = 'x86_64'
-else
-  error('Unknown machine: ' + machine)
-endif
 
 subdir('arch' / arch)
 subdir('machine' / machine)
@@ -341,34 +350,12 @@ kernel_asm = static_library(
 )
 
 #############################################################
-# crt objects
-#
-# These must stay loose, unarchived, and in a fixed order around the archives:
-# link.ld keys on *crtbegin.o(.ctors) and *crtend.o(.dtors).
-#
-# Makefile: crt/%.o: $(CC) $(kernel_flags) -c   -- note no -Iinclude/kernel_include.
-#############################################################
-
-clang_cmd = meson.get_compiler('c').cmd_array()[0]
-
-crt_objects = []
-foreach name : ['crti', 'crtbegin', 'crtend']
-  crt_objects += custom_target(
-    name + '.o',
-    output: name + '.o',
-    input: 'crt' / (name + '.c'),
-    command: [clang_cmd, c_flags, kernel_flags, '-c', '@INPUT@', '-o', '@OUTPUT@'],
-  )
-endforeach
-
-#############################################################
 # Final link
 #
-#   ld -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr \
-#      <crti crtbegin objects... crtend> -o Kernel
+#   ld -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr <archives> -o Kernel
 #
-# The middle of that object list is four archives, wrapped in --whole-archive
-# so every member is pulled in exactly as loose objects were.
+# The archives are wrapped in --whole-archive so every member is pulled in
+# exactly as loose objects were.
 #############################################################
 
 link_script = kernel_src / 'link.ld'
@@ -377,7 +364,6 @@ kernel_bin = custom_target(
   'Kernel',
   output: ['Kernel', 'Kernel.dbg'],
   input: [kernel_main, kernel_malloc, kernel_runtime, kernel_libc, kernel_asm],
-  depends: crt_objects,
   depend_files: [link_script],
   build_by_default: true,
   command: [
@@ -398,12 +384,9 @@ kernel_bin = custom_target(
     '-T',
     link_script,
     '--eh-frame-hdr',
-    crt_objects[0],
-    crt_objects[1],
     '--whole-archive',
     '@INPUT@',
     '--no-whole-archive',
-    crt_objects[2],
   ],
 )
 

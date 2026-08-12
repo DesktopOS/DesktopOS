@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate internal/asmoffsets.h from crt/asmoffsets.cpp.
+"""Generate internal/asmoffsets.h from arch/<arch>/asmoffsets.cpp.
 
 This replaces the shell pipeline that used to live in kernel/Makefile:
 
