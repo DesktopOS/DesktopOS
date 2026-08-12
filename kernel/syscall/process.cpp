@@ -106,17 +106,16 @@ SystemCallError processTerminate(ProcessHandle process, long code) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError processWait(ProcessHandle process, long timeout, long *exitCode) {
+SystemCallError processGetExitCode(ProcessHandle process, long *exitCode) {
   auto slot = slotOf(process);
   if (!slot) {
     return SystemCallError::kBadFile;
   }
 
   auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
 
-  // Before the wait, so that a caller that named memory it cannot write is told so rather than
-  // blocking and finding out afterwards.
-  if (exitCode && !isWritable(caller.addressSpace(), exitCode)) {
+  if (!isWritable(space, exitCode)) {
     return SystemCallError::kAccess;
   }
 
@@ -126,24 +125,20 @@ SystemCallError processWait(ProcessHandle process, long timeout, long *exitCode)
     return SystemCallError::kBadFile;
   }
 
-  // Waiting for a process needs no right beyond holding a handle to it. Being told that something
-  // has ended reveals nothing a caller who already names it could not learn by watching.
-  if (!target->wait(timeout)) {
+  // Reading how a process ended needs no right beyond holding a handle to it, for the reason being
+  // told that it ended needs none: it reveals nothing a caller who already names it could not learn
+  // by watching.
+  //
+  // Nothing blocks here, so there is no second look at the pointer: the reservation it is in cannot
+  // be released between the check above and the copy below by anything but another thread of this
+  // process, which is a race the caller made and not one the kernel can lose anything to.
+  if (!target->wait(0)) {
     return SystemCallError::kNotReady;
   }
 
-  if (exitCode) {
-    auto code = target->getExitCode();
-
-    // Asked again, because the wait can last as long as the caller allowed and the memory the
-    // pointer is in can be released while it does.
-    if (!isWritable(caller.addressSpace(), exitCode)) {
-      return SystemCallError::kAccess;
-    }
-
-    caller.addressSpace().copyIn(exitCode, &code, sizeof(code));
-  }
-
+  auto code = target->getExitCode();
+  space.copyIn(exitCode, &code, sizeof(code));
   return SystemCallError::kSuccess;
 }
+
 } // namespace desktop::kernel::syscall

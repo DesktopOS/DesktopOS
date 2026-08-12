@@ -1569,6 +1569,35 @@ static int useBindings() {
   return 0;
 }
 
+// Waits for a process to end and reports the code it ended with.
+//
+// There is no call that does both. Whether a process has ended is what a binding reports, like
+// anything else that becomes signalled, and the code is read afterwards -- so this is the two of
+// them together, which is what a program waiting on a child actually wants.
+static desktop::SystemCallError waitForProcess(desktop::ProcessHandle process, long *code,
+                                               int64_t timeout) {
+  desktop::PortHandle port;
+  auto error = desktop::base::portCreate(&port);
+  if (error != desktop::SystemCallError::kSuccess) {
+    return error;
+  }
+
+  // A process that has already ended is signalled already, so the binding produces its packet at
+  // once and a timeout of zero still finds it.
+  error = desktop::base::objectWaitAsync(process, port, 0, 0);
+  if (error == desktop::SystemCallError::kSuccess) {
+    desktop::PortPacket packet{};
+    error = waitOne(port, packet, timeout);
+  }
+
+  desktop::base::handleClose(port);
+  if (error != desktop::SystemCallError::kSuccess) {
+    return error;
+  }
+
+  return desktop::base::processGetExitCode(process, code);
+}
+
 static int createChildProcess() {
   const char name[] = "Child";
   desktop::ProcessHandle process;
@@ -1721,14 +1750,14 @@ static int exitChildProcess() {
   // The wait really blocks: none of those threads has run yet. What wakes it is the child ending,
   // which is the first fault in ring three killing the whole process rather than one thread of it.
   long code = 0;
-  error = desktop::base::processWait(process, -1, &code);
+  error = waitForProcess(process, &code, -1);
   printf("Waiting for it to end: %ld, exit code %ld.\n", static_cast<long>(error), code);
 
   // Already over, so this is satisfied without blocking and reports the same code. The handle is
   // what keeps the answer available; the process itself is gone.
   long again = 0;
   printf("Waiting again with no timeout at all: %ld, exit code %ld.\n",
-         static_cast<long>(desktop::base::processWait(process, 0, &again)), again);
+         static_cast<long>(waitForProcess(process, &again, 0)), again);
 
   // Nothing more can be put into a process that has ended. The suspended threads were terminated
   // along with the one that ran, so there is nothing to start, and a new thread has no process to
@@ -1789,14 +1818,14 @@ static int terminateChildProcess() {
          static_cast<long>(desktop::base::processTerminate(process, 42)));
 
   long code = 0;
-  error = desktop::base::processWait(process, -1, &code);
+  error = waitForProcess(process, &code, -1);
   printf("Waiting for it: %ld, exit code %ld.\n", static_cast<long>(error), code);
 
   // Terminating a process that has already ended is a success and does not rewrite the code it
   // ended with -- the first caller is the one that decides.
   long unchanged = 0;
   desktop::base::processTerminate(process, 7);
-  desktop::base::processWait(process, 0, &unchanged);
+  waitForProcess(process, &unchanged, 0);
   printf("Terminating it again: its code is still %ld.\n", unchanged);
 
   desktop::base::handleClose(thread);
@@ -1852,9 +1881,9 @@ static int churnProcesses() {
     desktop::base::processTerminate(process, turn);
 
     long code = 0;
-    error = desktop::base::processWait(process, -1, &code);
+    error = waitForProcess(process, &code, -1);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("processWait failed on turn %d with %ld.\n", turn, static_cast<long>(error));
+      printf("Waiting for a child failed on turn %d with %ld.\n", turn, static_cast<long>(error));
       return 1;
     }
 

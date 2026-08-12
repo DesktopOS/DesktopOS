@@ -29,23 +29,29 @@ SystemCall SystemCallError processCreate(const char *name, size_t nameLength,
 // terminated, not only the caller, and everything the process was holding is given back: every
 // handle, every reservation, and every page of its address space.
 //
-// What is left is the exit code, which processWait reports for as long as a handle names the
+// What is left is the exit code, which processGetExitCode reports for as long as a handle names the
 // process. A process that nobody holds a handle to is gone entirely.
 [[noreturn]] SystemCall void processExit(long code);
 
 // The same, for a process other than the caller's, which is why it returns: the caller carries on.
 // It does not wait for the process to be gone -- the threads being terminated have to run again to
 // unwind whatever they are in the middle of -- so a caller that needs to know it is over follows
-// this with processWait.
+// this with a binding on a port.
 //
 // Needs kTerminate on the handle. Terminating a process that has already ended is a success and
 // does not change the code it ended with.
 SystemCall SystemCallError processTerminate(ProcessHandle process, long code);
 
-// Waits for a process to end and reports the code it ended with. `timeout` is in microseconds; zero
-// asks without waiting and -1 waits indefinitely. kNotReady means the process is still running.
+// The code a process ended with. kNotReady while it is still running.
 //
-// A process that has already ended satisfies this immediately, however long ago it ended, because
-// the handle is what keeps the answer available.
-SystemCall SystemCallError processWait(ProcessHandle process, long timeout, long *exitCode);
+// It does not wait, because waiting is not this call's to do: whether a process has ended is what
+// objectWaitAsync reports, like anything else that becomes signalled, and this is how the code that
+// goes with it is read afterwards. A packet carries the key its waiter chose and nothing about what
+// it names, so the two are separate calls.
+//
+// The answer stays available for as long as a handle names the process, however long ago it ended.
+//
+// Reading it needs no right beyond holding a handle. Being told how something ended reveals nothing
+// a caller who already names it could not learn by watching.
+SystemCall SystemCallError processGetExitCode(ProcessHandle process, long *exitCode);
 } // namespace desktop::base
