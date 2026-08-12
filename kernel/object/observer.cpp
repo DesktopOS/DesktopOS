@@ -70,21 +70,33 @@ void Observer::rearm() {
   pending.flush();
 }
 
+void Observer::detachFromSource() {
+  Lock::Region lock(object->lock_);
+  cancelled.store(true, std::memory_order_release);
+
+  if (ObserverHook::is_linked()) {
+    object->observers_.erase(Observers::s_iterator_to(*this));
+    close();
+  }
+}
+
+bool Observer::detach() {
+  ObserverRef self(this);
+  detachFromSource();
+
+  // Claiming is how this finds out whether a packet is already queued, and holding the claim is
+  // what stops one being queued after it: nothing else can deliver while this holds it, and it is
+  // never given back, because the binding is over.
+  return claim();
+}
+
 void Observer::cancel(SystemCallError reason) {
   // A reference of its own, because what follows drops the one the source held and this must still
   // be here afterwards to say so.
   ObserverRef self(this);
   Object::Notifications pending;
 
-  {
-    Lock::Region lock(object->lock_);
-    cancelled.store(true, std::memory_order_release);
-
-    if (ObserverHook::is_linked()) {
-      object->observers_.erase(Observers::s_iterator_to(*this));
-      close();
-    }
-  }
+  detachFromSource();
 
   // Set whether or not a packet can be claimed below. A packet already queued has not been read
   // yet, and what it says is read off this when it is taken, so the news reaches the waiter either

@@ -71,7 +71,6 @@ foreach name, source : programs
       '--gc-sections',
       # A program is one static image with no dynamic linker, so its class
       # hierarchy ends at this link.
-      '--lto-whole-program-visibility',
       '--undefined',
       '_start',
       '--whole-archive',

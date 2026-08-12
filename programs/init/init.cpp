@@ -8,6 +8,7 @@
 #include <base/address_space.h>
 #include <base/channel.h>
 #include <base/console.h>
+#include <base/executor.h>
 #include <base/handle.h>
 #include <base/memory.h>
 #include <base/pageset.h>
@@ -1325,6 +1326,91 @@ static int useChannel() {
 // The thread is deliberately started with an entry point that is not mapped. It faults in ring
 // three, which is the child's problem and not the system's, and the fault is the only evidence
 // available that the thread really did begin executing where it was told to.
+// Two coroutines waiting on different things at once, on one thread that is never blocked in more
+// than one place.
+//
+// This is what the whole arrangement is for. Each of these suspends where it would otherwise have
+// had to block, and the thread underneath them is in a single wait -- so waiting on two things
+// costs one thread rather than two, and would cost one for a hundred.
+static desktop::base::Task awaitTimer(desktop::base::Executor &executor, desktop::TimerHandle timer,
+                                      int *finished) {
+  auto status = co_await desktop::base::Awaitable(executor, timer);
+  printf("  the timer coroutine woke: %ld.\n", static_cast<long>(status));
+
+  if (++*finished == 2) {
+    executor.stop();
+  }
+}
+
+static desktop::base::Task awaitChannel(desktop::base::Executor &executor,
+                                        desktop::ChannelHandle channel, int *finished) {
+  auto status = co_await desktop::base::Awaitable(executor, channel);
+
+  // Read until the channel says there is nothing left, because a packet says it is worth looking
+  // rather than that something is certainly there.
+  int read = 0;
+  for (;;) {
+    char buffer = 0;
+    size_t size = sizeof(buffer);
+    size_t handles = 0;
+    if (desktop::base::channelRead(channel, &buffer, &size, nullptr, &handles) !=
+        desktop::SystemCallError::kSuccess) {
+      break;
+    }
+
+    ++read;
+  }
+
+  printf("  the channel coroutine woke: %ld, and read %d.\n", static_cast<long>(status), read);
+
+  if (++*finished == 2) {
+    executor.stop();
+  }
+}
+
+static int useExecutor() {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    printf("The executor has no port.\n");
+    return 1;
+  }
+
+  desktop::TimerHandle timer;
+  desktop::ChannelHandle first;
+  desktop::ChannelHandle second;
+
+  auto error = desktop::base::timerCreate(&timer);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::channelCreate(&first, &second);
+  }
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Setting up for the executor failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  int finished = 0;
+  executor.spawn(awaitTimer(executor, timer, &finished));
+  executor.spawn(awaitChannel(executor, first, &finished));
+
+  // Neither has run yet: spawning queues a task rather than starting it, so both are waiting for
+  // the loop below rather than for whichever of them was written first.
+  desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 30000, 0);
+
+  char message = 'x';
+  desktop::base::channelWrite(second, &message, sizeof(message), nullptr, 0);
+
+  printf("Running two coroutines on one thread:\n");
+  executor.run();
+  printf("Both finished: %d.\n", finished);
+
+  printf("Closing them: %ld, %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(timer)),
+         static_cast<long>(desktop::base::handleClose(first)),
+         static_cast<long>(desktop::base::handleClose(second)));
+
+  return 0;
+}
+
 // Exercises futexes: the check that closes the window between losing a compare and exchange and
 // parking, and the parking itself.
 //
@@ -2038,5 +2124,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  return useFutexes();
+  if (auto result = useFutexes()) {
+    return result;
+  }
+
+  return useExecutor();
 }

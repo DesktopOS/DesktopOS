@@ -194,7 +194,20 @@ kernel_flags = [
 # fs on the way to main, so a program is entitled to a canary -- but the C
 # library itself is not, since it is what does the allocating, and the flag is
 # applied uniformly here rather than being turned back on for programs alone.
+#
+# Link time optimisation comes off. The compiler here is whichever clang is on
+# PATH and the linker is Homebrew's ld.lld, and those are not the same LLVM:
+# bitcode written by one is read by the other, which holds only for as long as
+# nothing uses an intrinsic whose signature moved between the two versions.
+# Coroutines do -- llvm.coro.end changed -- so a program with one in it fails
+# the linker's verifier rather than failing to compile.
+#
+# User space is one library and one program, so what LTO was buying here was
+# small. The kernel keeps it. The real fix is a compiler and a linker from one
+# LLVM, and that is a toolchain change rather than a flag.
 user_flags = standard_flags + [
+  '-fno-lto',
+  '-fno-whole-program-vtables',
   '-ffreestanding',
   '-nostdlibinc',
   '-fno-pic',

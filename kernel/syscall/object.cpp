@@ -90,16 +90,13 @@ SystemCallError objectWaitCancel(Handle object, PortHandle port, uintptr_t key) 
     return SystemCallError::kNotFound;
   }
 
-  // Whether a packet of it is already on its way, asked before cancelling because cancelling is
-  // what queues the last one. A packet that has been queued cannot be recalled -- taking it back
-  // would mean reaching into the port's queue while holding what the port's own receive takes in
-  // the other order -- so the caller is told to expect it rather than told it was stopped in time.
-  bool reported = !observer->claim();
-  if (!reported) {
-    observer->release();
-  }
-
-  observer->cancel(SystemCallError::kCanceled);
-  return reported ? SystemCallError::kNotReady : SystemCallError::kSuccess;
+  // No last packet, unlike a binding whose handle was closed: whoever asks for one back already
+  // knows it is over, and a packet saying so would arrive after the caller had let go of whatever
+  // it was keeping for that key.
+  //
+  // A packet already queued cannot be recalled -- taking it back would mean reaching into the
+  // port's queue while holding what the port's own receive takes in the other order -- so the
+  // caller is told to expect it rather than told it was stopped in time.
+  return observer->detach() ? SystemCallError::kSuccess : SystemCallError::kNotReady;
 }
 } // namespace desktop::kernel::syscall

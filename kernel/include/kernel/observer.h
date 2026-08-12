@@ -100,6 +100,16 @@ public:
   // No lock may be held. It takes the source's.
   void cancel(SystemCallError reason);
 
+  // The same without the last packet, for whoever asked for the binding back and therefore already
+  // knows. Nothing is queued, so a caller that gets true here can let go of anything it was holding
+  // for this key at once.
+  //
+  // False when a packet was already on its way, which nothing can recall: the binding is still
+  // taken off its source, but that packet is still coming.
+  //
+  // No lock may be held. It takes the source's.
+  bool detach();
+
   // Whether this is the binding named by an object, a port and a key together, which is how
   // objectWaitCancel names one.
   bool matches(const Object *source, const Port *target, uintptr_t value) const;
@@ -123,6 +133,10 @@ public:
   std::atomic<bool> cancelled;
 
 private:
+  // Takes the binding off whatever it was watching. The caller must hold a reference, since this
+  // drops the one the source held.
+  void detachFromSource();
+
   std::atomic<int> refCount_;
   std::atomic<bool> queued_;
 };

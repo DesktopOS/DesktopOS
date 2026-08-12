@@ -1046,7 +1046,19 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
 
   paths = []
   foreach path : found.stdout().strip().split('\n')
-    paths += mlibc / path
+    # options/internal/gcc-extra/cxxabi.cpp is nothing but placeholder operator
+    # deletes, which abort: mlibc never writes a delete expression and only
+    # needs the symbols to exist for the deleting destructors its cxxabi emits.
+    # Programs do write them, and library/base/new.cpp defines the real ones
+    # over malloc -- so this file is both a duplicate symbol and the wrong
+    # behaviour.
+    #
+    # Only this file. guard-abi.cpp next door defines __cxa_pure_virtual, which
+    # is a real implementation and is left alone, along with the statics guards
+    # that are the reason it is compiled at all.
+    if path != 'options/internal/gcc-extra/cxxabi.cpp'
+      paths += mlibc / path
+    endif
   endforeach
 
   mlibc_source_groups += {group: files(paths)}
