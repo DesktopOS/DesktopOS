@@ -21,52 +21,41 @@ kernel_cpp_sources += files(
 )
 
 # boot.S is the 32-bit entry point GRUB hands control to; the rest is 64-bit.
+# kernel.S and startup.S are not here: they read the generated offsets and are
+# assembled from the copies produced below.
 kernel_asm_sources += files(
   'boot.S',
   'debug.S',
-  'kernel.S',
   'port.S',
-  'startup.S',
 )
 
 #############################################################
-# Generated offsets header
+# Generated offsets
 #
-# asmoffsets.h is produced by compiling asmoffsets.cpp to assembly
-# and extracting "-> symbol $value" markers. Under the old build this was a plain
-# pattern-rule prerequisite of the .S rule, which made it a genuine race under
-# `make -j`: nothing else ordered it before the assembler ran. Expressing it as
-# a custom_target gives Ninja a real ordering edge.
-#
-# It is written only into the *build* tree. It describes structures whose layout
-# is the architecture's, and only the .S files here read it, so it is
-# <arch/asmoffsets.h> like the rest of them. Meson custom_target outputs cannot
-# contain a path separator, so the target declares an "arch" *directory* as its
-# output and tools/asmoffsets.py writes the header inside it.
-#
-# This target is declared here rather than in kernel/meson.build so that the
-# directory it claims is build/kernel/arch/<arch>/arch/. Declared one level up
-# it would claim build/kernel/arch, which is also where Meson keeps the build
-# directory for this subdir() -- and `ninja -t clean` then refuses to remove a
-# target output that is not empty.
+# asmoffsets.h is produced by compiling asmoffsets.cpp to assembly and
+# extracting "-> symbol $value" markers, which is how the assembly here learns
+# where a structure keeps its members.
 #
 # The depfile is what makes the offsets track the structures they describe.
 # asmoffsets.cpp is one line per member and almost never changes; the headers it
 # takes offsetof against change constantly, and without the depfile Ninja has no
-# reason to rerun this when one of them does. A stale header does not fail to
-# build -- it produces a kernel whose assembly reads Thread::state_ at the offset
-# some earlier member layout put it at, which shows up as memory corruption a
-# long way from the change that caused it.
+# reason to rerun this when one of them does.
+#
+# The values are then substituted into the assembly rather than included by it,
+# which is what makes a layout change reach the assembler in the same build that
+# regenerated them. tools/inline-offsets.py says what goes wrong otherwise; the
+# short of it is that a generated header reaches an object file through an
+# order-only edge, and an order-only edge never makes anything dirty.
 #############################################################
 
 asmoffsets = custom_target(
   'asmoffsets.h',
-  output: 'arch',
+  output: 'asmoffsets.h',
   input: 'asmoffsets.cpp',
   depfile: 'asmoffsets.d',
   command: [
     asmoffsets_tool,
-    '--output-dir',
+    '--output',
     '@OUTPUT@',
     '--',
     meson.get_compiler('cpp').cmd_array()[0],
@@ -92,3 +81,22 @@ asmoffsets = custom_target(
     '-',
   ],
 )
+
+foreach name : ['kernel', 'startup']
+  kernel_asm_sources += custom_target(
+    name + '.gen.S',
+    output: name + '.gen.S',
+    # The offsets are an ordinary input, so Ninja rebuilds this when they
+    # change and the assembly that comes out of it changes with them.
+    input: [name + '.S', asmoffsets],
+    command: [
+      inline_offsets_tool,
+      '--input',
+      '@INPUT0@',
+      '--offsets',
+      '@INPUT1@',
+      '--output',
+      '@OUTPUT@',
+    ],
+  )
+endforeach

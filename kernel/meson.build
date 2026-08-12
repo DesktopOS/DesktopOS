@@ -294,8 +294,6 @@ kernel_libc = static_library(
 # now use c_flags like every other group. (-fvisibility=hidden comes along with
 # it and is inert for assembly.)
 kernel_asm_include = [
-  # Generated arch/asmoffsets.h lives here; see arch/<arch>/meson.build.
-  '-I' + kernel_build / 'arch' / arch,
   '-I' + libunwind_src,
   '-I' + kernel_src / 'include',
   '-I' + kernel_src / 'arch' / arch / 'include',
@@ -305,9 +303,6 @@ kernel_asm = static_library(
   'kernel_asm',
   kernel_asm_sources,
   c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_asm_include,
-  # Forces asmoffsets.h to exist before any .S is assembled -- this is what
-  # removes the old `make -j` race.
-  sources: [asmoffsets],
 )
 
 #############################################################

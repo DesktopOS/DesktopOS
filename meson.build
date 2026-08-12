@@ -77,6 +77,7 @@ if not cross_tools['ld'].found()
 endif
 
 asmoffsets_tool = find_program(meson.project_source_root() / 'tools' / 'asmoffsets.py')
+inline_offsets_tool = find_program(meson.project_source_root() / 'tools' / 'inline-offsets.py')
 link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split.py')
 mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkbootarchive.py')
 mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
