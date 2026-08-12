@@ -9,6 +9,7 @@
 #include <abi-bits/vm-flags.h>
 #include <base/memory.h>
 #include <base/system/console.h>
+#include <base/system/futex.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
 #include <base/system/time.h>
@@ -201,19 +202,32 @@ int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *newOffset
   return ESPIPE;
 }
 
-// A process has one thread, so nothing ever contends a lock. mlibc's uncontended path is a compare
-// and exchange that never reaches these; a build that did reach them would be one that had grown
-// threads without growing a way to block on them, and ENOSYS says so rather than spinning.
+// The contended path of every lock mlibc has. The uncontended one is a compare and exchange that
+// never reaches these; a thread arriving here has already lost that exchange and is parking on the
+// word it lost it on.
 int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *time) {
-  (void)pointer;
-  (void)expected;
-  (void)time;
-  return ENOSYS;
+  // A null deadline is a wait with no end. mlibc passes an absolute one, and the kernel counts
+  // microseconds from now, so what goes across is the difference -- and a deadline already past is
+  // a wait of no length rather than one of a length that wrapped.
+  int64_t timeout = -1;
+  if (time) {
+    struct timespec now = {};
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) {
+      return EINVAL;
+    }
+
+    timeout = ((time->tv_sec - now.tv_sec) * 1000000ll) + ((time->tv_nsec - now.tv_nsec) / 1000ll);
+    if (timeout < 0) {
+      timeout = 0;
+    }
+  }
+
+  auto error = desktop::base::futexWait(pointer, expected, timeout);
+  return (error == desktop::SystemCallError::kSuccess) ? 0 : static_cast<int>(error);
 }
 
 int Sysdeps<FutexWake>::operator()(int *pointer, bool all) {
-  (void)pointer;
-  (void)all;
-  return ENOSYS;
+  auto error = desktop::base::futexWake(pointer, all ? SIZE_MAX : 1);
+  return (error == desktop::SystemCallError::kSuccess) ? 0 : static_cast<int>(error);
 }
 } // namespace mlibc

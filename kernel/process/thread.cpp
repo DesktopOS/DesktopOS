@@ -159,10 +159,10 @@ void reschedule() { QuantumExpiredDpc.queue(); }
 Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *context,
                void *entryPoint, void *stackTop)
     : Object(InternalFlags::kWaitableNotify), context_(context), entryPoint_(entryPoint),
-      function_(address), id_(id), kernelStackBase_(nullptr), kernelStackPointer_(nullptr),
-      nvContext_(new NvContext()), priority_(Priority::kNormal), process_(process),
-      queuedPriority_(0), threadPointer_(nullptr), timer_(Timer::create()), userStackTop_(stackTop),
-      state_(State::kCreating), terminate_(false) {
+      function_(address), futex_(Semaphore::create(0, INT_MAX)), id_(id), kernelStackBase_(nullptr),
+      kernelStackPointer_(nullptr), nvContext_(new NvContext()), priority_(Priority::kNormal),
+      process_(process), queuedPriority_(0), threadPointer_(nullptr), timer_(Timer::create()),
+      userStackTop_(stackTop), state_(State::kCreating), terminate_(false) {
   kernelStackBase_ =
       reinterpret_cast<uintptr_t *>(reserveMapping((kMKernelStackPages + 1) * kPageSize));
 
@@ -195,6 +195,8 @@ Thread::~Thread() {
     freeReservation(kernelStackBase_, (kMKernelStackPages + 1) * kPageSize);
   }
 }
+
+Semaphore &Thread::futex() { return *futex_; }
 
 void Thread::addToRunQueue() {
   auto priority = getAbsolutePriority();

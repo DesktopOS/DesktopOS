@@ -23,6 +23,7 @@ system_call_headers = files(
   'address_space.h',
   'channel.h',
   'console.h',
+  'futex.h',
   'handle.h',
   'object.h',
   'pageset.h',

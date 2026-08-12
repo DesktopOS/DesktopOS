@@ -10,6 +10,7 @@
 #include <base/system/handle.h>
 #include <kernel/memory.h>
 #include <kernel/object.h>
+#include <kernel/semaphore.h>
 #include <kernel/timer.h>
 #include <list>
 #include <memory>
@@ -187,6 +188,11 @@ public:
   // thread local. It is set once from a system call and restored on every switch to this thread,
   // because fs is per processor and the scheduler is what moves a thread between them.
   void setThreadPointer(void *address);
+
+  // What a thread parked on a futex is woken through. Counting rather than broadcast, and one per
+  // thread rather than one per futex, because a waker signals with the bucket lock already given
+  // up: a wake that arrives before the thread reaches its wait is remembered by the count.
+  Semaphore &futex();
   void start();
 
   friend void asmoffsets();
@@ -238,6 +244,7 @@ private:
   int queuedPriority_;
   int returnCode_;
   void *threadPointer_;
+  SemaphoreRef futex_;
   TimerRef timer_;
   void *userStackTop_;
   std::atomic<uint32_t> state_;

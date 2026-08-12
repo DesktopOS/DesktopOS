@@ -12,6 +12,7 @@
 #include <base/memory.h>
 #include <base/pageset.h>
 #include <base/port.h>
+#include <base/system/futex.h>
 #include <base/system/object.h>
 #include <base/system/timer.h>
 // For the declaration of main. A program cannot just define one: see the comment on it there.
@@ -1324,6 +1325,58 @@ static int useChannel() {
 // The thread is deliberately started with an entry point that is not mapped. It faults in ring
 // three, which is the child's problem and not the system's, and the fault is the only evidence
 // available that the thread really did begin executing where it was told to.
+// Exercises futexes: the check that closes the window between losing a compare and exchange and
+// parking, and the parking itself.
+//
+// This is the other blocking call, and the one ports are not for. A port says that something named
+// by a handle is ready; this is one thread waiting for another to let go of a word, which has to
+// work with no handle and nothing allocated.
+//
+// Nothing here is woken by another thread, because a program cannot yet put a second thread in its
+// own process -- there is no handle naming the process it is already running in. What is checked is
+// everything either side of that: the value check, the timeout, and the wait that really does
+// deschedule.
+static int useFutexes() {
+  int word = 1;
+
+  // A word that has already changed is a wait that is over before it starts. This is the whole
+  // reason the value is passed in: between losing the exchange and arriving here, the holder may
+  // have let go and woken a queue this thread was not on yet. kNotReady is EAGAIN, which is 11.
+  printf("Parking on a word that changed: %ld.\n",
+         static_cast<long>(desktop::base::futexWait(&word, 2, -1)));
+
+  // Matching, but asked to wait for no time at all, which is a check rather than a wait.
+  printf("Parking with no time to wait: %ld.\n",
+         static_cast<long>(desktop::base::futexWait(&word, 1, 0)));
+
+  // Matching, with a deadline. Nobody is going to wake this, so what comes back is the deadline --
+  // and the elapsed time is the evidence that the thread really was descheduled rather than told
+  // no. kTimedOut is ETIMEDOUT, which is 110.
+  timespec before;
+  timespec after;
+  clock_gettime(CLOCK_MONOTONIC, &before);
+  auto parked = desktop::base::futexWait(&word, 1, 50000);
+  clock_gettime(CLOCK_MONOTONIC, &after);
+
+  auto elapsed =
+      ((after.tv_sec - before.tv_sec) * 1000000ll) + ((after.tv_nsec - before.tv_nsec) / 1000ll);
+  printf("Parking for 50000 microseconds: %ld, after %lld.\n", static_cast<long>(parked),
+         static_cast<long long>(elapsed));
+
+  // Waking a word nobody is on. A waker holds the lock rather than the waiters, so how many there
+  // were is not a question it can act on and none is an ordinary answer.
+  printf("Waking a word nobody is on: %ld.\n",
+         static_cast<long>(desktop::base::futexWake(&word, 1)));
+
+  // A word straddling two pages has two physical addresses and neither names the whole of it, so
+  // the address has to be aligned. kAccess is EFAULT, which is 14.
+  auto *misaligned = reinterpret_cast<int *>(reinterpret_cast<char *>(&word) + 1);
+  printf("Parking on an unaligned word: %ld.\n",
+         static_cast<long>(desktop::base::futexWait(misaligned, 0, 0)));
+
+  return 0;
+}
+
 // Exercises timers: arming one twice, what a deadline reports on a port, and the fact that a timer
 // is a thing that happens once rather than a level.
 //
@@ -1952,5 +2005,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  return useTimers();
+  if (auto result = useTimers()) {
+    return result;
+  }
+
+  return useFutexes();
 }

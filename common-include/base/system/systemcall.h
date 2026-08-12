@@ -105,6 +105,11 @@ enum class SystemCallError : long {
   // yet.
   kNoCall = 38,
 
+  // ETIMEDOUT. A wait reached the time it was given without what it was waiting for arriving. It
+  // is not kNotReady: that says there was nothing there when asked, and this says the asking is
+  // over, which is a difference a condition variable with a deadline has to be able to see.
+  kTimedOut = 110,
+
   // ECANCELED. What was being waited for was taken away rather than answered. It is what the last
   // packet of a binding whose handle was closed carries, which is how a waiter is told to stop
   // expecting anything more on that key.
