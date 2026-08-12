@@ -38,9 +38,17 @@ static bool preemptionPending(int priority) {
   return false;
 }
 
+// Whether a processor is sitting in its idle thread. A processor that has not reached its first
+// switch has neither, and comparing the two nulls would call it idle and send it an interrupt it is
+// not yet able to take.
+static bool isIdle(ProcessorControlBlock *pcb) {
+  return pcb->currentThread && (pcb->currentThread == pcb->idleThread.get());
+}
+
 static void schedule() {
   uint_fast8_t lowestPriority = UINT_FAST8_MAX;
   uint_fast64_t highestQuantum = 0;
+  size_t queued = 0;
   int selected = -1;
 
   // Nothing is running on this processor yet, which is only the case while it is being started: the
@@ -53,45 +61,75 @@ static void schedule() {
 
   Lock::Region lock(SchedulerLock);
 
+  // The highest priority queue with anything in it, which is what every decision below is made
+  // against: a lower queue is never a reason to interrupt a thread the higher one could not.
+  int waiting = -1;
   for (auto priority = kMaxPriority; priority >= 0; --priority) {
-    if (RunQueue[priority]->empty()) {
+    queued += RunQueue[priority]->size();
+
+    if ((waiting == -1) && !RunQueue[priority]->empty()) {
+      waiting = priority;
+    }
+  }
+
+  // Nothing is waiting for a processor, so there is nothing to take one away from.
+  if (waiting == -1) {
+    return;
+  }
+
+  // Idle processors first, and without regard to the quantum below. An idle thread has nothing to
+  // lose by being interrupted, so there is no thrashing for that quantum to prevent -- waiting it
+  // out would leave a processor halted with work already queued. Preferring them also keeps a
+  // processor doing real work from being the one interrupted while another sits in a halt.
+  //
+  // As many as there is work for, rather than the first one found. Each of these is one thread's
+  // wakeup, and stopping early would leave the rest of them halted until something asked again.
+  uint_fast64_t idleProcessors = 0;
+  size_t woken = 0;
+  for (uint_fast32_t i = 0; (i < processorCount()) && (woken < queued); ++i) {
+    if (isIdle(pcb(i))) {
+      idleProcessors |= uint_fast64_t{1} << i;
+      ++woken;
+    }
+  }
+
+  if (idleProcessors) {
+    lock.release();
+
+    for (; idleProcessors; idleProcessors &= idleProcessors - 1) {
+      invokeScheduler(__builtin_ctzl(idleProcessors));
+    }
+
+    return;
+  }
+
+  // Find the lowest priority thread currently running on any processor. A processor is counted
+  // from the moment it is allocated, which is before it is started, so one that has not yet
+  // reached its first switch has nothing running on it and nothing to preempt.
+  for (uint_fast32_t i = 0; i < processorCount(); ++i) {
+    if (!pcb(i)->currentThread) {
       continue;
     }
 
-    // Find the lowest priority thread currently running on any processor. A processor is counted
-    // from the moment it is allocated, which is before it is started, so one that has not yet
-    // reached its first switch has nothing running on it and nothing to preempt.
-    for (uint_fast32_t i = 0; i < processorCount(); ++i) {
-      if (!pcb(i)->currentThread) {
-        continue;
-      }
+    lowestPriority = std::min(pcb(i)->currentThread->getAbsolutePriority(), lowestPriority);
+  }
 
-      lowestPriority = std::min(pcb(i)->currentThread->getAbsolutePriority(), lowestPriority);
+  // If all processors are running higher priority threads, there is nothing left to do.
+  if (lowestPriority > waiting) {
+    return;
+  }
+
+  // Of those, the one that has had its processor longest.
+  for (uint_fast32_t i = 0; i < processorCount(); ++i) {
+    if (pcb(i)->currentThread && (pcb(i)->currentThread->getAbsolutePriority() == lowestPriority) &&
+        (quantumOf(pcb(i)) >= highestQuantum)) {
+      highestQuantum = quantumOf(pcb(i));
+      selected = i;
     }
-
-    // If all processors are running higher priority threads, there is nothing left to do.
-    if (lowestPriority > priority) {
-      return;
-    }
-
-    // Find the thread with the longest quantum.
-    for (uint_fast32_t i = 0; i < processorCount(); ++i) {
-      if (pcb(i)->currentThread &&
-          (pcb(i)->currentThread->getAbsolutePriority() == lowestPriority) &&
-          (quantumOf(pcb(i)) >= highestQuantum)) {
-        highestQuantum = quantumOf(pcb(i));
-        selected = i;
-      }
-    }
-
-    // Only the highest priority queue with anything in it is considered. Carrying on to the lower
-    // ones would compare a processor against a priority that has already been answered for.
-    break;
   }
 
   lock.release();
 
-  // Nothing is waiting for a processor, so there is nothing to take one away from.
   if (selected == -1) {
     return;
   }
@@ -310,7 +348,9 @@ int Thread::processWaitBlocks(bool aborted) {
       // the signal count.
       if (aborted && (object->flags_ & InternalFlags::kWaitableSync)) {
         if (block->signalled) {
-          object->signal();
+          // The locked form: this is inside the object's own critical section, and the lock is not
+          // recursive.
+          object->signalLocked();
         } else {
           ++object->signal_;
         }
@@ -407,6 +447,7 @@ void Thread::completeSwitch() {
     return;
   }
 
+  bool idleWithWork = false;
   bool timerNeeded = false;
 
   {
@@ -451,10 +492,21 @@ void Thread::completeSwitch() {
     // else happens to become ready. Asked after the outgoing thread is back on its queue, which is
     // what makes a switch between two threads of the same priority count.
     timerNeeded = preemptionPending(currentPcb()->currentThread->getAbsolutePriority());
+
+    // This processor is about to halt with work already on a queue. The incoming thread was chosen
+    // before the outgoing one was put back, so the queue this processor found empty is not empty
+    // any more, and nothing else is going to notice.
+    idleWithWork = timerNeeded && isIdle(currentPcb());
   }
 
   if (timerNeeded) {
     requestTimer(getMonotonicTicks() + kMaxQuantum);
+  }
+
+  // Asked here rather than left to the timer above, which would halt the processor for a quantum
+  // with a runnable thread queued. The scheduler sends this processor back through selectThread.
+  if (idleWithWork) {
+    schedule();
   }
 }
 

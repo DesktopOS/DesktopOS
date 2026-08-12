@@ -248,6 +248,11 @@ int Object::signal(int count, int maxCount) {
   }
 
   Lock::Region lock(lock_);
+  return signalLocked(count, maxCount);
+}
+
+// Object lock must already be held when calling this function!
+int Object::signalLocked(int count, int maxCount) {
   int oldCount = signal_;
 
   // WaitableNotify objects wake all waiters (and further attempts to wait succeed without
@@ -385,10 +390,21 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
       // If the thread was not in WaitProcessing, the wait must have been aborted.
       assert(expected == Thread::State::kWaitAborted);
 
-      // Since the wait has aborted, clear all wait blocks. If the abort happened in the
-      // earlier processing loop, there will not be a wait block for that object, so the
-      // object index stored at that time must be returned to the caller.
-      int ret = thread->processWaitBlocks(true);
+      // Clear the wait blocks. Whether this counts as abandoning them turns on why the abort
+      // happened, and the two reasons are opposite.
+      //
+      // With an early abort, the object that satisfies this wait was found already signalled in the
+      // loop above and its count taken there. It has no wait block, and every block that does exist
+      // belongs to an object this thread is not taking -- so all of them are abandoned, and the
+      // index recorded at the time is the answer.
+      //
+      // Otherwise the abort is a signaller's doing: it took this thread out of WaitProcessing
+      // precisely because it was handing it one of these objects. That block is the wait being
+      // satisfied and its object is kept, exactly as on the committed path. Abandoning it would
+      // give the count back to an object this thread is about to report having acquired, which
+      // leaves the count one too high and the next waiter is let through on a signal that never
+      // happened.
+      int ret = thread->processWaitBlocks(earlyAbort != -1);
       if (earlyAbort != -1) {
         ret = earlyAbort;
       }

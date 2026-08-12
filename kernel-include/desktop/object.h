@@ -109,6 +109,15 @@ private:
   void addChild(Object *object);
   static ObjectRef internalOpen(const std::string &path);
   void removeChild(Object *object);
+
+  // What signal() does once it holds the lock, for a caller that is already inside its own critical
+  // section on this object. The lock is not recursive, so reaching signal() from in there spins on
+  // a lock this processor is holding and never comes back.
+  //
+  // The object lock must already be held.
+  int signalLocked(int count = 1, int maxCount = INT_MAX);
+
+  // The object lock must already be held.
   void wake(int count);
 
   std::map<std::string, Object *> children_;
