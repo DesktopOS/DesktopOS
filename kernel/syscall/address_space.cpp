@@ -10,7 +10,7 @@
 #include <private/kernel.h>
 #include <private/process.h>
 
-// The kernel side of common-include/base/system/addressspace.h.
+// The kernel side of common-include/base/system/address_space.h.
 namespace desktop::kernel::syscall {
 
 SystemCallError addressSpaceCurrent(AddressSpaceHandle *addressSpace) {

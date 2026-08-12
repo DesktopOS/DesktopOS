@@ -20,7 +20,7 @@
 #############################################################
 
 system_call_headers = files(
-  'addressspace.h',
+  'address_space.h',
   'channel.h',
   'console.h',
   'handle.h',

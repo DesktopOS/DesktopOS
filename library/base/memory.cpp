@@ -6,7 +6,7 @@
  *   Desktop Base Library
  **********************************************************/
 #include <base/memory.h>
-#include <base/system/addressspace.h>
+#include <base/system/address_space.h>
 #include <base/system/handle.h>
 #include <base/system/vmar.h>
 

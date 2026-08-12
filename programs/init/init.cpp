@@ -5,7 +5,7 @@
  *   System initialization process
  *   Desktop Core Program
  **********************************************************/
-#include <base/addressspace.h>
+#include <base/address_space.h>
 #include <base/channel.h>
 #include <base/console.h>
 #include <base/handle.h>

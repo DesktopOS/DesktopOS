@@ -138,7 +138,7 @@ kernel_cpp_sources = files(
   # each one reaches into because what they have in common -- a user mode
   # caller, pointers that have to be checked before they are touched, a negated
   # errno for a result -- matters more than what they call.
-  'syscall/addressspace.cpp',
+  'syscall/address_space.cpp',
   'syscall/channel.cpp',
   'syscall/console.cpp',
   'syscall/error.cpp',
