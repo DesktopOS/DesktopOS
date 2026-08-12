@@ -22,7 +22,7 @@ static void serialWrite(char c) {
 // A bare newline goes out as a carriage return and a newline. The console treats the two
 // characters separately, so callers that only ever send '\n' would otherwise reach a terminal on
 // the other end of the port as a line feed with the column left where it was.
-Export void debugWrite(const char *buffer, size_t length) {
+void debugWrite(const char *buffer, size_t length) {
   for (size_t i = 0; i < length; i++) {
     if ((buffer[i] == '\n') && (!i || (buffer[i - 1] != '\r'))) {
       serialWrite('\r');
@@ -32,7 +32,7 @@ Export void debugWrite(const char *buffer, size_t length) {
   }
 }
 
-Export void debugPrintf(const char *filename, int line, const char *text, ...) {
+void debugPrintf(const char *filename, int line, const char *text, ...) {
   char message[256];
   snprintf(message, countof(message), "%s <%d>: ", filename, line);
   debugWrite(message, strlen(message));
@@ -48,12 +48,11 @@ Export void debugPrintf(const char *filename, int line, const char *text, ...) {
 
 #else // DBG
 
-// Both stay exported and callable with DBG off. The console calls debugWrite unconditionally, and
-// the loadable drivers are separate modules that resolve debugPrintf out of the kernel at load
-// time.
-Export void debugWrite(const char *buffer, size_t length) {}
+// Both stay callable with DBG off: the console calls debugWrite unconditionally, and DbgPrintf
+// compiles away at its call sites rather than here.
+void debugWrite(const char *buffer, size_t length) {}
 
-Export void debugPrintf(const char *filename, int line, const char *text, ...) {}
+void debugPrintf(const char *filename, int line, const char *text, ...) {}
 
 #endif
 } // namespace desktop

@@ -19,9 +19,5 @@ void initializeObjectManager() {
   Object::create("/System/Devices", Object::CreateFlags::kDirectory |
                                         Object::CreateFlags::kPersistent |
                                         Object::CreateFlags::kCreateOnly);
-
-  Object::create("/System/Drivers", Object::CreateFlags::kDirectory |
-                                        Object::CreateFlags::kPersistent |
-                                        Object::CreateFlags::kCreateOnly);
 }
 } // namespace desktop::kernel::boot

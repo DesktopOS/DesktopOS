@@ -19,9 +19,9 @@ SystemCallError errorOf(const std::exception &e) {
   auto *exception = &e;
 
   // dynamic_cast rather than a virtual on the exceptions themselves. The exception types are
-  // desktop:: and are thrown by drivers as well as the kernel, while which errno each becomes is a
-  // decision belonging to the system call boundary and to nothing else; a virtual would put that
-  // decision in common-include, where nothing else needs it.
+  // desktop::, while which errno each becomes is a decision belonging to the system call boundary
+  // and to nothing else; a virtual would put that decision in common-include, where nothing else
+  // needs it.
   if (dynamic_cast<const AccessViolationException *>(exception)) {
     return SystemCallError::kAccess;
   }

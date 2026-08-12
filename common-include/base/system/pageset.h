@@ -49,7 +49,7 @@ SystemCall SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, si
 SystemCall SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size,
                                                  PagesetHandle *pageset);
 
-// The archive the system booted from: the driver database, the drivers, and the first program.
+// The archive the system booted from, which is where the first program's own image came from.
 //
 // On return, pageset will contain a handle to a pageset over it and size will contain its extent,
 // rounded up to whole pages. The format is what tools/mkbootarchive.py writes.

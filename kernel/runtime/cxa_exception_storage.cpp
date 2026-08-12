@@ -16,7 +16,7 @@
  * thread_local. That requires a TLS runtime: a PT_TLS segment, a per-thread
  * block, and FS_BASE pointing at it. This kernel has none of that -- the only
  * thread_local in the entire image was the one on the line above, and reaching
- * it page-faulted on the first throw, during driver loading. libc++abi 8 had
+ * it page-faulted on the first throw. libc++abi 8 had
  * no such branch and always took the pthread_key path, which is why exceptions
  * worked before the version bump and stopped afterwards.
  *

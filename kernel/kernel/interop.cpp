@@ -11,8 +11,8 @@ namespace desktop::kernel {
 
 // noexcept matches llvm-libc's <assert.h>, which marks every entry point
 // __NOEXCEPT. musl's headers did not.
-extern "C" Export _Noreturn void __assert_fail(const char *expr, const char *file, unsigned line,
-                                               const char *func) noexcept {
+extern "C" _Noreturn void __assert_fail(const char *expr, const char *file, unsigned line,
+                                        const char *func) noexcept {
   DbgPrintf("Assertion failed: %s (%s: %s: %d)\n", expr, file, func, line);
   panic("Assertion failure");
 }

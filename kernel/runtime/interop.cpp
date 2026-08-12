@@ -5,7 +5,13 @@
  *   Kernel interoperability and stubs
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <private/io.h>
+#include <cstring>
+#include <dlfcn.h>
+#include <internal/console.h>
+#include <internal/runtime.h>
+#include <link.h>
+#include <private/runtime.h>
+#include <sys/types.h>
 
 namespace desktop::kernel {
 
@@ -17,32 +23,17 @@ extern "C" int dladdr(const void *addr, Dl_info *info) noexcept {
   return 0;
 }
 
+// The kernel is the only module there is, and it runs at the address it was linked for, so
+// dlpi_addr stays zero and libunwind finds GNU_EH_FRAME where the program header puts it.
 extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t size, void *data),
                                void *data) noexcept {
-  int value = 0;
+  struct dl_phdr_info info = {};
 
-  Lock::Region lock(ModulesLock, Lock::Access::kShared);
+  info.dlpi_name = KernelExecutable.name();
+  info.dlpi_phdr = KernelExecutable.phdr(0);
+  info.dlpi_phnum = KernelExecutable.ehdr()->e_phnum;
 
-  for (auto elf = Modules.begin(); elf != Modules.end(); ++elf) {
-    struct dl_phdr_info info = {};
-
-    // All modules except the kernel need to supply a base address in order to fix up the
-    // GNU_EH_FRAME address.
-    if (elf != Modules.begin()) {
-      info.dlpi_addr = reinterpret_cast<ElfW(Addr)>(elf->base());
-    }
-
-    info.dlpi_name = elf->name();
-    info.dlpi_phdr = elf->phdr(0);
-    info.dlpi_phnum = elf->ehdr()->e_phnum;
-
-    value = callback(&info, sizeof(info), data);
-    if (value) {
-      return value;
-    }
-  }
-
-  return value;
+  return callback(&info, sizeof(info), data);
 }
 
 } // namespace desktop::kernel

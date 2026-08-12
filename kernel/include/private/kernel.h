@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <cstring>
 #include <desktop/debug.h>
-#include <desktop/io.h>
 #include <desktop/runtime.h>
 #include <desktop/types.h>
 #include <emmintrin.h>

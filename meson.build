@@ -110,8 +110,7 @@ c_flags = preproc_flags + [
   '-fvisibility=hidden',
 ]
 
-# Applied to the kernel proper. Note the drivers deliberately do NOT get these
-# -- see drivers/meson.build.
+# Applied to the kernel proper.
 #
 # -D_LIBUNWIND_IS_NATIVE_ONLY is what upstream's libunwind/CMakeLists.txt adds
 # for every real build, and it is not optional here. Without it,
@@ -123,8 +122,7 @@ c_flags = preproc_flags + [
 # guard page. It also has to be defined for every kernel translation unit
 # rather than just libunwind's own, because it changes the size of
 # unw_cursor_t in <libunwind.h>, which kernel/include/private/kernel.h
-# includes. Drivers never see that header, which is why this sits here rather
-# than in preproc_flags.
+# includes.
 kernel_flags = [
   '-mcmodel=large',
   '-D_LIBUNWIND_IS_NATIVE_ONLY',
@@ -164,7 +162,7 @@ user_flags = standard_flags + [
 # .init_array before main.
 user_cxx_flags = ['-std=gnu++23', '-Wall', '-fno-exceptions', '-fno-rtti']
 
-# C++23 for the kernel and drivers. libc++/libc++abi already build at gnu++23
+# C++23 for the kernel. libc++/libc++abi already build at gnu++23
 # in this tree (see kernel/meson.build), so the standard library side was
 # already proven; this brings first-party code up to the same level and is what
 # the constexpr page table construction in kernel/memory depends on.
@@ -242,7 +240,6 @@ user_include = [
 #############################################################
 
 subdir('kernel')
-subdir('drivers')
 
 # Before programs, which link against the base library it builds.
 subdir('library')
@@ -256,38 +253,22 @@ subdir('programs')
 # a machine whose firmware has no module concept gets the same bytes as a
 # ramdisk. See the docstring in that script for the format.
 #
-# The order below is the order the kernel loads them in. DriverDatabase must
-# come first because a driver's initialisation can enumerate devices, and
-# matching a device consults the database.
-#
-# Init is not a driver and is not loaded like one: the kernel builds a process
-# from it rather than linking it against itself. It goes at the end because
-# nothing in the archive depends on it.
+# Init is the whole of it: the kernel builds a process from the image and hands
+# the archive on to it as a pageset.
 #############################################################
-
-driver_db = src_root / 'binaries' / 'Configuration' / 'DriverDatabase.json'
-
-boot_archive_command = [
-  mkbootarchive_tool,
-  '--output',
-  '@OUTPUT@',
-  '--entry',
-  'DriverDatabase',
-  driver_db,
-]
-
-foreach name : ['Pci']
-  boot_archive_command += ['--entry', name, driver_bin_map[name]]
-endforeach
-
-boot_archive_command += ['--entry', 'Init', program_bin_map['Init']]
 
 boot_archive = custom_target(
   'Boot.img',
   output: 'Boot.img',
-  input: driver_bins + program_bins,
-  command: boot_archive_command,
-  depend_files: [driver_db],
+  input: program_bins,
+  command: [
+    mkbootarchive_tool,
+    '--output',
+    '@OUTPUT@',
+    '--entry',
+    'Init',
+    program_bin_map['Init'],
+  ],
   build_by_default: true,
 )
 

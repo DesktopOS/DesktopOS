@@ -9,6 +9,6 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
-#include <desktop/io.h>
+#include <desktop/kernelbase.h>
 #include <desktop/runtime.h>
 #include <internal/kernel.h>

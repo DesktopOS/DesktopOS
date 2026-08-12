@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Pack the boot archive -- the single blob of named files the kernel is handed at boot.
 
-This replaces the list of separate GRUB `module2` lines that used to carry the driver
-database and each boot driver. One blob rather than N is what makes the same set of files
-deliverable on machines whose firmware has no concept of multiple modules: the PC gets it as
-a Multiboot2 module, and an ARM board gets it as a ramdisk pointed at by the device tree.
+This replaces the list of separate GRUB `module2` lines that used to carry one file each.
+One blob rather than N is what makes the same set of files deliverable on machines whose
+firmware has no concept of multiple modules: the PC gets it as a Multiboot2 module, and an
+ARM board gets it as a ramdisk pointed at by the device tree.
 Only the delivery differs; the parser in kernel/runtime/boot_archive.cpp is shared.
 
 Format (little-endian throughout; kernel/include/internal/boot_archive.h mirrors it):
@@ -29,11 +29,11 @@ fields to either structure without breaking a reader that steps by them.
 
 Two guarantees the kernel relies on:
 
-  * Every payload starts at a multiple of payloadAlignment (4096 by default), so a driver
-    image can eventually be mapped in place rather than copied out of the archive.
+  * Every payload starts at a multiple of payloadAlignment (4096 by default), so an image
+    can eventually be mapped in place rather than copied out of the archive.
   * All padding is zero, and every payload is followed by at least one zero byte -- note the
-    `+ 1` in the layout loop below. That is what lets the JSON driver database be handed to
-    the parser as a C string without first copying it somewhere NUL-terminated.
+    `+ 1` in the layout loop below. That is what lets a text payload be handed to a parser as
+    a C string without first copying it somewhere NUL-terminated.
 
 Entries are written in the order given on the command line, and the kernel loads them in that
 order, so the caller controls load order. Nothing here depends on the clock or the filesystem

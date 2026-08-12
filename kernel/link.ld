@@ -12,7 +12,6 @@ PHDRS
       rodata PT_LOAD FILEHDR PHDRS FLAGS(4);
       text   PT_LOAD FLAGS(5);
       data   PT_LOAD FLAGS(6);
-      dynamic PT_DYNAMIC FLAGS(6);
       eh_frame_hdr 0x6474e550 FLAGS(4);
 }
 
@@ -20,23 +19,22 @@ SECTIONS
 {
   PROVIDE (__kernel_mapping_start = kernel_mapping_addr);
   PROVIDE (__executable_start = virtual_load_addr);
-  . = virtual_load_addr + SIZEOF_HEADERS + 8;
+
+  /* The rodata phdr carries FILEHDR and PHDRS, so the headers occupy the front
+     of the segment and .rodata begins directly after them.  Both offsets must
+     track SIZEOF_HEADERS exactly: any fudge here moves the segment off its page
+     boundary, and markKernelPages() panics on a p_paddr that is not page
+     aligned.  */
+  . = virtual_load_addr + SIZEOF_HEADERS;
 
   /* Read-only data */
-  .rodata         : AT(physical_load_addr + SIZEOF_HEADERS + 8)
+  .rodata         : AT(physical_load_addr + SIZEOF_HEADERS)
     {
       *(.multiboot)
       *(.rodata .rodata.* .gnu.linkonce.r.*)
     } : rodata
   .interp         : { *(.interp) }
   .note.gnu.build-id : { *(.note.gnu.build-id) }
-  .hash           : { *(.hash) }
-  .gnu.hash       : { *(.gnu.hash) }
-  .dynsym         : { *(.dynsym) }
-  .dynstr         : { *(.dynstr) }
-  .gnu.version    : { *(.gnu.version) }
-  .gnu.version_d  : { *(.gnu.version_d) }
-  .gnu.version_r  : { *(.gnu.version_r) }
   .rela.dyn       :
     {
       *(.rela.init)
@@ -162,7 +160,6 @@ SECTIONS
     PROVIDE_HIDDEN (__fini_array_end = .);
   }
   .jcr            : { KEEP (*(.jcr)) } : data
-  .dynamic        : { *(.dynamic) } : data : dynamic
   . = DATA_SEGMENT_RELRO_END (24, .);
   .data           :
   {

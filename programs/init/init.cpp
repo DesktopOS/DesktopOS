@@ -664,7 +664,6 @@ static int readBootArchive() {
          static_cast<unsigned long long>(header->entryCount),
          static_cast<unsigned long long>(header->archiveSize));
 
-  const ArchiveEntry *database = nullptr;
   const ArchiveEntry *image = nullptr;
   for (uint32_t i = 0; i < header->entryCount; ++i) {
     auto entry = reinterpret_cast<const ArchiveEntry *>(start + header->headerSize +
@@ -674,27 +673,15 @@ static int readBootArchive() {
            static_cast<unsigned long long>(entry->size),
            static_cast<unsigned long long>(entry->offset));
 
-    if (!strcmp(entry->name, "DriverDatabase")) {
-      database = entry;
-    } else if (!strcmp(entry->name, "Init")) {
+    if (!strcmp(entry->name, "Init")) {
       image = entry;
     }
   }
 
-  // The names alone would be there whether or not the payloads did, so read two of them. The driver
-  // database is the entry that is text, and every payload is followed by a zero byte, so it can be
-  // used as a string where it lies.
-  if (database) {
-    auto text = reinterpret_cast<const char *>(start + database->offset);
-    auto first = strcspn(text, "\n");
-    auto second = text[first] ? strcspn(text + first + 1, "\n") : 0;
-    printf("The driver database begins %.*s%.*s\n", static_cast<int>(first), text,
-           static_cast<int>(second), text + first + 1);
-  }
-
-  // And the other one is this very program, which arrived as an ELF image at an offset the header
-  // named. Finding the magic where it should be is what says a binary payload came through whole
-  // rather than a name and some zeroes.
+  // The names alone would be there whether or not the payloads did, so read one. It is this very
+  // program, which arrived as an ELF image at an offset the header named. Finding the magic where
+  // it should be is what says a binary payload came through whole rather than a name and some
+  // zeroes.
   if (image) {
     auto elf = reinterpret_cast<const char *>(start + image->offset);
     printf("The image this program was loaded from %s with the ELF magic.\n",

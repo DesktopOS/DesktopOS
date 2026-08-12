@@ -8,7 +8,6 @@
 #include <base/system/kernel.h>
 #include <base/system/systemcall.h>
 #include <internal/console.h>
-#include <internal/io.h>
 #include <private/kernel.h>
 #include <private/process.h>
 

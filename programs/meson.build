@@ -1,8 +1,8 @@
 #############################################################
 #   Desktop Programs
 #
-#   User mode programs. Unlike kernel/ and drivers/, this has no Makefile
-#   ancestor: the programs/ directory in the tree is 32-bit code that predates
+#   User mode programs. Unlike kernel/, this has no Makefile ancestor: the
+#   programs/ directory in the tree is 32-bit code that predates
 #   the current system call interface by well over a decade and is not built.
 #   Only the entries listed below are.
 #

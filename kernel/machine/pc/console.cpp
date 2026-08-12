@@ -7,7 +7,7 @@
  **********************************************************/
 #include <cstdint>
 #include <desktop/debug.h>
-#include <desktop/io.h>
+#include <desktop/kernelbase.h>
 #include <desktop/types.h>
 #include <internal/console.h>
 

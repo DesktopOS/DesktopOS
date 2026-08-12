@@ -13,8 +13,8 @@ the existing hd.img:
     <staging>/Desktop/System/Kernel
     <staging>/Desktop/System/Boot.img
 
-Boot.img is the boot archive (tools/mkbootarchive.py); the drivers and the
-driver database are inside it rather than staged as separate GRUB modules.
+Boot.img is the boot archive (tools/mkbootarchive.py); its contents are inside
+it rather than staged as separate GRUB modules.
 
 On macOS, Homebrew ships GRUB as i686-elf-grub, whose i386-pc platform modules
 live under <prefix>/lib/i686-elf/grub/i386-pc rather than the <prefix>/lib/grub

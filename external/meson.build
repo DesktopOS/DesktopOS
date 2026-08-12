@@ -565,23 +565,11 @@ libc_sources = files(
 # LIBC_FULL_BUILD selects llvm-libc's own types over an assumed host libc's --
 # hdr/types/FILE.h and the rest of hdr/ switch on it. Without it the sources
 # fall into "overlay mode" and try to include a system <stdio.h>.
-#
-# LLVM_LIBC_FUNCTION_ATTR is what makes the drivers work. Drivers are separate
-# ELF objects that resolve libc symbols out of the kernel's dynamic symbol table
-# at load time, and llvm-libc declares everything inside LIBC_NAMESPACE_DECL,
-# which is [[gnu::visibility("hidden")]]. The public C alias inherits that, so
-# with the build's -fvisibility=hidden on top, memcpy and friends were defined
-# in the image but absent from .dynsym -- the kernel booted as far as loading
-# the Console driver and then panicked with "Missing symbol: 'memmove'".
-# Upstream anticipates this: LLVM_LIBC_FUNCTION_ATTR prefixes the public
-# declaration precisely so a vendor can override its visibility.
-#
 libc_flags = [
   '-DLIBC_NAMESPACE=__llvm_libc',
   '-DLIBC_COPT_PUBLIC_PACKAGING',
   '-DLIBC_FULL_BUILD',
   '-DLIBC_ERRNO_MODE=LIBC_ERRNO_MODE_SHARED',
-  '-DLLVM_LIBC_FUNCTION_ATTR=[[gnu::visibility("default")]]',
   '-I' + llvm_libc_include,
 ]
 

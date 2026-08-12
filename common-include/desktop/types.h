@@ -15,13 +15,11 @@
 #include <type_traits>
 
 #define Aligned(x) __attribute__((aligned(x)))
-#define Export __attribute__((visibility("default")))
 #define Flags(x)                                                                                   \
   template <> struct enable_bitmask_operators<x> {                                                 \
     static constexpr bool enable = true;                                                           \
   };
 #define Hidden __attribute__((__visibility__("hidden")))
-#define ExportType __attribute__((__type_visibility__("default")))
 #define NoReturn __attribute__((noreturn))
 #define Packed(x) __attribute__((packed, aligned(x)))
 #define Section(x, y) __attribute__((section(x), aligned(y)))
@@ -148,77 +146,77 @@ enum class Status {
   kUnresolvedSymbol
 };
 
-class ExportType AccessViolationException : public std::exception {
+class AccessViolationException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType AlreadyExistsException : public std::exception {
+class AlreadyExistsException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType DivideByZeroException : public std::exception {
+class DivideByZeroException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType IncorrectTypeException : public std::exception {
+class IncorrectTypeException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType InvalidFormatException : public std::exception {
+class InvalidFormatException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType InvalidOperationException : public std::exception {
+class InvalidOperationException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType InvalidParameterException : public std::exception {
+class InvalidParameterException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType NotADirectoryException : public std::exception {
+class NotADirectoryException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType NotFoundException : public std::exception {
+class NotFoundException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType NotImplementedException : public std::exception {
+class NotImplementedException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType NotReadyException : public std::exception {
+class NotReadyException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType ReentrancyException : public std::exception {
+class ReentrancyException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType OutOfBoundsException : public std::exception {
+class OutOfBoundsException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType OutOfMemoryException : public std::exception {
+class OutOfMemoryException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ExportType UnresolvedSymbolException : public std::exception {
+class UnresolvedSymbolException : public std::exception {
 public:
   const char *what() const throw() override;
 };

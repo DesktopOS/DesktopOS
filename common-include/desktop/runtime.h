@@ -7,61 +7,27 @@
  **********************************************************/
 #pragma once
 #include <boost/core/noncopyable.hpp>
-#include <boost/intrusive/list.hpp>
 #include <cassert>
 #include <cstddef>
 #include <elf.h>
 #include <link.h>
-#include <string>
 
 namespace desktop {
-class ElfExecutable : public boost::intrusive::list_base_hook<>, private boost::noncopyable {
+// An image the kernel reads program headers out of: itself, and the executables it builds
+// processes from. Nothing is linked at run time, so this stops at the headers.
+class ElfExecutable : private boost::noncopyable {
 public:
-  ElfExecutable(const char *name, const void *image, ElfExecutable *library = nullptr);
+  ElfExecutable(const char *name, const void *image);
 
-  void *base() const;
-  void base(void *base);
   const ElfW(Ehdr) * ehdr() const;
-  void *getSymbolAddress(const std::string &name) const;
-  void initializeModule();
   const char *name() const;
   const ElfW(Phdr) * phdr(ElfW(Half) index) const;
-  void processDynamic();
-  void processRelocations();
-  void uninitializeModule();
 
 private:
-  typedef void (*InitFini)();
-  void processRelocation(const ElfW(Rel) * rel, ElfW(Addr) type);
-  void validate();
-
-  void *base_;
-  static constexpr unsigned char kMClass = ELFCLASS64;
   const ElfW(Ehdr) * ehdr_;
-  InitFini fini_;
-  InitFini *finiArray_;
-  ElfW(Addr) finiArraySize_;
-  const uint32_t *hash_;
-  InitFini init_;
-  InitFini *initArray_;
-  ElfW(Addr) initArraySize_;
-  const ElfW(Rel) * jmprel_;
-  const ElfExecutable *library_;
+  static constexpr unsigned char kMClass = ELFCLASS64;
   static constexpr ElfW(Half) kMMachine = EM_X86_64;
   const char *name_;
-  uintptr_t *pltgot_;
-  ElfW(Addr) pltrel_;
-  ElfW(Addr) pltrelSize_;
-  const ElfW(Rel) * rel_;
-  const ElfW(Rela) * rela_;
-  ElfW(Addr) relaEnt_;
-  ElfW(Addr) relaSize_;
-  ElfW(Addr) relEnt_;
-  ElfW(Addr) relSize_;
-  const char *strtab_;
-  ElfW(Addr) strtabSize_;
-  ElfW(Addr) symEnt_;
-  const ElfW(Sym) * symtab_;
 };
 
 template <class T> T addPtr(T ptr, size_t offset) {

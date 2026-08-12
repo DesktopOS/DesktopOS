@@ -99,15 +99,11 @@ static void loadBootArchive() {
 
   BootArchive archive(address, size);
   for (auto file : archive) {
-    if (!strcmp(file.name, "DriverDatabase")) {
-      initializeDriverDatabase(reinterpret_cast<const char *>(file.data));
-    } else if (!strcmp(file.name, "Init")) {
+    if (!strcmp(file.name, "Init")) {
       // Build the process here rather than remembering the image: loading copies every segment
       // into the new address space, so the archive can be released below as usual. The thread comes
       // back suspended and is started once the console it will write to exists.
       InitThread = loadInitialProcess(file.name, file.data);
-    } else {
-      Driver::load(file.name, file.data);
     }
   }
 
@@ -277,7 +273,6 @@ void startup(multiboot_uint32_t magic, const multiboot_tag *multiboot) {
   // anything a panic has to say about the rest of this function.
   console::initialize();
 
-  initializeIo();
   initializeKernel();
   initializeObjectManager();
 

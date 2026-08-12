@@ -22,10 +22,10 @@ namespace desktop::kernel {
 // Null on a machine whose startup has not been taught to do that yet.
 extern PagesetRef BootArchivePageset;
 
-// The boot archive is the single blob of named files a boot loader hands to the kernel: the
-// driver database and every driver needed before a file system is available. The layout is
-// fixed and little-endian so that one parser serves every machine, and only the delivery of
-// the blob is machine-specific.
+// The boot archive is the single blob of named files a boot loader hands to the kernel:
+// everything it needs before a file system is available. The layout is fixed and little-endian
+// so that one parser serves every machine, and only the delivery of the blob is
+// machine-specific.
 //
 // tools/mkbootarchive.py writes it, and is the authoritative description of the format.
 class BootArchive : private boost::noncopyable {

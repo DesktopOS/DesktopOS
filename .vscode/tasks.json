@@ -14,7 +14,7 @@
       "command": "meson compile -C build",
       "group": { "kind": "build", "isDefault": true },
       "problemMatcher": ["$gcc"],
-      "detail": "Build the kernel and drivers"
+      "detail": "Build the kernel"
     },
     {
       "label": "iso",

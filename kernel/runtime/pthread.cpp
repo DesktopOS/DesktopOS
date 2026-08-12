@@ -128,7 +128,7 @@ int pthread_mutexattr_settype(pthread_mutexattr_t *__restrict attr, int type) {
 // only because the numbers here are tiny.
 //
 // In fact nothing in the kernel calls these today. std::condition_variable and
-// std::future appear nowhere in kernel/ or drivers/; the symbols are required
+// std::future appear nowhere in kernel/; the symbols are required
 // because libc++'s condition_variable.cpp, future.cpp and shared_mutex.cpp are
 // in the archive and the kernel is linked --whole-archive. They are implemented
 // properly rather than stubbed so that the first real user gets working

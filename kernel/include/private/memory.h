@@ -18,9 +18,9 @@
 #include <desktop/syncbase.h>
 #include <desktop/types.h>
 #include <internal/boot.h>
-#include <internal/io.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
+#include <internal/runtime.h>
 #include <sys/mman.h>
 
 namespace desktop::kernel {

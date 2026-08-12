@@ -12,7 +12,6 @@
 #include <desktop/runtime.h>
 #include <internal/address_space.h>
 #include <internal/boot.h>
-#include <internal/io.h>
 #include <internal/kernel.h>
 #include <internal/memory.h>
 #include <internal/object.h>

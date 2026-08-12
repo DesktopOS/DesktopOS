@@ -6,28 +6,16 @@ targeting x86_64-pc-elf delegates linking to /usr/bin/gcc, which produces
 Mach-O. So Meson never links anything here: compiled objects are collected into
 static libraries and this script performs the real link with binutils ld.
 
-It reproduces, exactly, what kernel/Makefile and drivers/Makefile did:
+The kernel style is what kernel/Makefile did:
 
-  kernel:
-    ld -L kernel-lib -lKernel --hash-style=gnu -E -z max-page-size=0x1000 \
-       -T link.ld --eh-frame-hdr <objects> -o Kernel
-    objcopy --only-keep-debug Kernel Kernel.dbg
-    objcopy --strip-debug --strip-unneeded --add-gnu-debuglink=Kernel.dbg Kernel
-
-  drivers:
-    ld -L kernel-lib -lKernel --hash-style=gnu -z max-page-size=0x1000 \
-       --eh-frame-hdr -shared <objects> -o Pci
-    objcopy --only-keep-debug Pci Pci.dbg
-    objcopy --strip-debug --strip-unneeded Pci
-    objcopy --add-gnu-debuglink=Pci.dbg Pci
-
-The two objcopy sequences differ only in call structure, not in effect, but
-they are kept distinct so the port stays faithful.
+  ld -z max-page-size=0x1000 -T link.ld --eh-frame-hdr <objects> -o Kernel
+  objcopy --only-keep-debug Kernel Kernel.dbg
+  objcopy --strip-debug --strip-unneeded --add-gnu-debuglink=Kernel.dbg Kernel
 
 User programs came later and have no Makefile ancestor. They are statically
-linked ET_EXEC images that import nothing, so they need neither the kernel stub
-nor -shared; the "program" style differs from "driver" only in the link
-arguments its caller passes, and shares the objcopy sequence.
+linked ET_EXEC images that import nothing, and the "program" style splits the
+--add-gnu-debuglink out into an objcopy call of its own. The two sequences
+differ only in call structure, not in effect.
 """
 
 from __future__ import annotations
@@ -53,7 +41,7 @@ def main() -> int:
     parser.add_argument("--debug-output", required=True, help=".dbg file to produce")
     parser.add_argument(
         "--style",
-        choices=["kernel", "driver", "program"],
+        choices=["kernel", "program"],
         required=True,
         help="which objcopy sequence to use",
     )

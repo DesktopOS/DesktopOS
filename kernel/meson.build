@@ -100,10 +100,6 @@ asmoffsets = custom_target(
 # under arch/, and anything specific to the board or its firmware belongs under
 # machine/; both are appended by the subdir() calls below.
 kernel_cpp_sources = files(
-  'io/driver.cpp',
-  'io/driver_database.cpp',
-  'io/init.cpp',
-  'io/interop.cpp',
   'kernel/dpc.cpp',
   'kernel/interop.cpp',
   'kernel/interrupt_protection.cpp',
@@ -130,6 +126,7 @@ kernel_cpp_sources = files(
   'runtime/boot_archive.cpp',
   'runtime/elf_executable.cpp',
   'runtime/exception.cpp',
+  'runtime/interop.cpp',
   'runtime/libc.cpp',
   'runtime/pthread.cpp',
   'runtime/syscall_shim.cpp',
@@ -199,21 +196,6 @@ kernel_asm_sources += libunwind_asm_sources
 # the objects for the real ld invocation below.
 #############################################################
 
-# dlmalloc defines malloc, free, calloc and realloc, and the drivers resolve
-# them out of the kernel's dynamic symbol table at load time. Under
-# -fvisibility=hidden they need to be told to stay visible.
-#
-# This was invisible until llvm-libc arrived, and not because anything about
-# dlmalloc changed. musl's headers wrapped their declarations in
-#     #pragma GCC visibility push(default)
-# so every libc symbol picked up default visibility from the *declaration*, and
-# the definitions here inherited it. llvm-libc's generated headers have no such
-# pragma -- reasonably, since it is a workaround for exactly the situation this
-# build is in. So the visibility now has to be asked for explicitly, and
-# DLMALLOC_EXPORT is the knob dlmalloc documents for it ("DLMALLOC_EXPORT
-# default: extern"), which keeps runtime/malloc.c a verbatim copy.
-malloc_export = ['-DDLMALLOC_EXPORT=extern __attribute__((visibility("default")))']
-
 # Makefile: $(CPP)/$(CC) $(kernel_flags) -I. -Iinclude $(kernel_include) -c
 kernel_main = static_library(
   'kernel_main',
@@ -231,7 +213,7 @@ kernel_main = static_library(
   # The generated system call headers are a third: <base/system/numbers.h> and
   # <base/system/kernel.h> are what every handler includes.
   sources: [libc_generated_headers, acpica_acenv, system_call_generated_headers],
-  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + malloc_export,
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include,
   cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include,
 )
 
@@ -255,7 +237,7 @@ kernel_malloc = static_library(
   'kernel_malloc',
   files('runtime/malloc.c'),
   sources: libc_generated_headers,
-  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + malloc_export + [
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + [
     '-DUSE_LOCKS=2',
     '-include',
     kernel_src / 'include' / 'internal' / 'heap_lock.h',
@@ -380,48 +362,13 @@ foreach name : ['crti', 'crtbegin', 'crtend']
 endforeach
 
 #############################################################
-# kernel-lib: the stub shared object drivers link against
-#
-# Drivers are ELF shared objects that import kernel symbols; libKernel.so is an
-# empty .so that satisfies the linker at driver-link time. The real kernel
-# resolves them at load time, which is why the kernel itself is linked with -E.
-#
-# Makefile: ../kernel-lib/%S.o gets -fPIC and, notably, no $(kernel_flags).
-#############################################################
-
-crt_shared_objects = []
-foreach name : ['crti', 'crtbegin', 'crtend']
-  crt_shared_objects += custom_target(
-    name + 'S.o',
-    output: name + 'S.o',
-    input: 'crt' / (name + '.c'),
-    command: [clang_cmd, c_flags, '-fPIC', '-c', '@INPUT@', '-o', '@OUTPUT@'],
-  )
-endforeach
-
-empty_object = custom_target(
-  'empty.o',
-  output: 'empty.o',
-  input: 'crt/empty.c',
-  command: [clang_cmd, c_flags, '-fPIC', '-c', '@INPUT@', '-o', '@OUTPUT@'],
-)
-
-libkernel_stub = custom_target(
-  'libKernel.so',
-  output: 'libKernel.so',
-  input: empty_object,
-  command: [cross_tools['ld'], '-shared', '@INPUT@', '-o', '@OUTPUT@'],
-)
-
-#############################################################
 # Final link
 #
-# Makefile:
-#   ld -L../kernel-lib -lKernel --hash-style=gnu -E -z max-page-size=0x1000 \
-#      -Tlink.ld --eh-frame-hdr <crti crtbegin objects... crtend> -o Kernel
+#   ld -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr \
+#      <crti crtbegin objects... crtend> -o Kernel
 #
-# The middle of that object list is now four archives, wrapped in
-# --whole-archive so every member is pulled in exactly as loose objects were.
+# The middle of that object list is four archives, wrapped in --whole-archive
+# so every member is pulled in exactly as loose objects were.
 #############################################################
 
 link_script = kernel_src / 'link.ld'
@@ -430,7 +377,7 @@ kernel_bin = custom_target(
   'Kernel',
   output: ['Kernel', 'Kernel.dbg'],
   input: [kernel_main, kernel_malloc, kernel_runtime, kernel_libc, kernel_asm],
-  depends: [libkernel_stub] + crt_objects,
+  depends: crt_objects,
   depend_files: [link_script],
   build_by_default: true,
   command: [
@@ -446,11 +393,6 @@ kernel_bin = custom_target(
     '--style',
     'kernel',
     '--',
-    '-L',
-    kernel_build,
-    '-lKernel',
-    '--hash-style=gnu',
-    '-E',
     '-z',
     'max-page-size=0x1000',
     '-T',

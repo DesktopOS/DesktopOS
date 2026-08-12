@@ -90,10 +90,18 @@ static_assert(offsetof(TrapFrame, fpu) % 16 == 0);
 
 typedef bool (*IsrFunction)(void *context);
 
-Export uint64_t getMonotonicTicks();
-Export void installInterruptHandler(int irq, IsrFunction isr, void *context);
-Export void panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
-Export uint_fast32_t processorCount();
-Export void sleep(uint64_t minTime, uint64_t maxTime = 0);
-Export void stall(uint64_t microseconds);
+uint64_t getMonotonicTicks();
+void installInterruptHandler(int irq, IsrFunction isr, void *context);
+void panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
+uint_fast32_t processorCount();
+void sleep(uint64_t minTime, uint64_t maxTime = 0);
+void stall(uint64_t microseconds);
+
+// The x86 I/O address space, from arch/x86_64/port.S.
+uint8_t readPort8(uint16_t port);
+uint16_t readPort16(uint16_t port);
+uint32_t readPort32(uint16_t port);
+void writePort8(uint16_t port, uint8_t val);
+void writePort16(uint16_t port, uint16_t val);
+void writePort32(uint16_t port, uint32_t val);
 } // namespace desktop::kernel

@@ -91,8 +91,7 @@ public:
 
   // This process's handles. A handle holds a reference to the object it names, so this is what
   // keeps a kernel object alive on a process's behalf, and every entry is released when the
-  // process is. It is reached through a pointer because the table is internal to the kernel and
-  // this header is one drivers include.
+  // process is. It is reached through a reference because the table is internal to the kernel.
   HandleTable &handles();
 
   Priority getPriority();
@@ -138,7 +137,7 @@ private:
   std::list<Thread *> threads_;
 };
 
-class ExportType Thread : public Object {
+class Thread : public Object {
 public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
   // resolved a thread can only check a thread's rights.
@@ -159,11 +158,11 @@ public:
     kWaitProcessing,
   };
 
-  Export ~Thread();
+  ~Thread();
 
   // Creates a kernel thread of the process the caller is running in, beginning at `address` with
   // `context` in its first argument.
-  Export static ThreadRef create(ThreadFunction address, void *context = nullptr);
+  static ThreadRef create(ThreadFunction address, void *context = nullptr);
 
   // Creates a thread of `process`, beginning at `entryPoint` in ring three with `stackTop` in the
   // stack pointer and `argument` in the first argument register.
@@ -171,23 +170,23 @@ public:
   // The kernel allocates no stack. A thread's stack is memory in the address space like any other,
   // which whoever creates the thread has already placed and knows the extent of; the kernel would
   // have to guess at both the size and the address.
-  Export static ThreadRef create(ProcessRef process, void *entryPoint, void *stackTop,
-                                 void *argument = nullptr);
+  static ThreadRef create(ProcessRef process, void *entryPoint, void *stackTop,
+                          void *argument = nullptr);
 
-  Export static ThreadRef current();
-  Export uint_fast8_t getAbsolutePriority();
-  Export unsigned getId();
-  Export Priority getPriority();
-  Export ProcessRef getProcess();
-  Export State getState();
-  Export void setPriority(Priority priority);
+  static ThreadRef current();
+  uint_fast8_t getAbsolutePriority();
+  unsigned getId();
+  Priority getPriority();
+  ProcessRef getProcess();
+  State getState();
+  void setPriority(Priority priority);
 
   // The base of fs while this thread is in ring three, which is where the C library keeps its
   // thread control block and everything reached through it -- errno, the stack guard, and every
   // thread local. It is set once from a system call and restored on every switch to this thread,
   // because fs is per processor and the scheduler is what moves a thread between them.
-  Export void setThreadPointer(void *address);
-  Export void start();
+  void setThreadPointer(void *address);
+  void start();
 
   friend void asmoffsets();
   friend class Process;
