@@ -69,6 +69,9 @@ foreach name, source : programs
       'max-page-size=0x1000',
       '--image-base=' + program_load_address,
       '--gc-sections',
+      # A program is one static image with no dynamic linker, so its class
+      # hierarchy ends at this link.
+      '--lto-whole-program-visibility',
       '--undefined',
       '_start',
       '--whole-archive',

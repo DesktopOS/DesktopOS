@@ -97,7 +97,10 @@ asmoffsets = custom_target(
     '-no-integrated-as',
     # This step reads the assembly it is about to throw away, and -flto makes
     # -S emit LLVM IR instead, which carries no "-> symbol $value" markers.
+    # -fwhole-program-vtables has to come off with it: clang rejects it outright
+    # without -flto.
     '-fno-lto',
+    '-fno-whole-program-vtables',
     kernel_local_include,
     kernel_include,
     '-MD',
@@ -388,6 +391,10 @@ kernel_bin = custom_target(
     link_script,
     '--eh-frame-hdr',
     '--gc-sections',
+    # Nothing extends a kernel class after the link: the only ELF images the
+    # kernel loads are processes, into address spaces of their own, and it has
+    # carried no loadable drivers since they were removed.
+    '--lto-whole-program-visibility',
     '--whole-archive',
     '@INPUT@',
     '--no-whole-archive',

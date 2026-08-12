@@ -100,6 +100,19 @@ syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.p
 # more here than in a hosted build: the kernel takes every archive with
 # --whole-archive, so nothing is dropped at the archive level and dead code
 # leaves the image only by being collected.
+#
+# -fwhole-program-vtables turns a virtual call whose type has exactly one
+# implementation in the LTO unit into a direct one, which then becomes an
+# inlining candidate. It records the class hierarchy as type metadata on each
+# vtable, and both links pass --lto-whole-program-visibility to say that the
+# hierarchy the metadata describes is the whole of it -- true for an image that
+# is statically linked and loads no code into itself.
+#
+# It belongs here, applied to every translation unit, rather than beside the
+# other C++ flags. A derived class compiled without it carries no type metadata,
+# so the devirtualisation pass cannot see that it overrides anything, and is
+# free to conclude that a call has one target when it has two. Uniform is what
+# makes it correct, not just what makes it effective.
 standard_flags = [
   '-integrated-as',
   '-march=core2',
@@ -110,6 +123,7 @@ standard_flags = [
   '-flto=thin',
   '-ffunction-sections',
   '-fdata-sections',
+  '-fwhole-program-vtables',
 ]
 
 # _LIBCPP_HAS_MUSL_LIBC and _LIBCPP_HAS_THREAD_API_PTHREAD used to be set here.
