@@ -18,6 +18,11 @@ program_flags = user_flags + user_include + ['-fmacro-prefix-map=../programs/=']
 
 # The link address. It has to be page aligned, comfortably above zero so that a
 # null dereference still faults, and inside the lower half.
+#
+# Given as the image base rather than as the address of .text, so that it is the
+# whole image the address describes. Naming .text alone leaves the ELF headers
+# and the read-only segment in front of it at the linker's own default base,
+# which is a lower address than this one and not one anything here chose.
 program_load_address = '0x400000'
 
 programs = {'Init': 'init/init.cpp'}
@@ -62,8 +67,8 @@ foreach name, source : programs
       '--',
       '-z',
       'max-page-size=0x1000',
-      '-Ttext',
-      program_load_address,
+      '--image-base=' + program_load_address,
+      '--gc-sections',
       '--undefined',
       '_start',
       '--whole-archive',

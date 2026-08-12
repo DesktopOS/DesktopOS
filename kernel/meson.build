@@ -95,6 +95,9 @@ asmoffsets = custom_target(
     c_flags,
     cxx_flags,
     '-no-integrated-as',
+    # This step reads the assembly it is about to throw away, and -flto makes
+    # -S emit LLVM IR instead, which carries no "-> symbol $value" markers.
+    '-fno-lto',
     kernel_local_include,
     kernel_include,
     '-MD',
@@ -384,6 +387,7 @@ kernel_bin = custom_target(
     '-T',
     link_script,
     '--eh-frame-hdr',
+    '--gc-sections',
     '--whole-archive',
     '@INPUT@',
     '--no-whole-archive',

@@ -40,7 +40,6 @@ endif
 extra_bin_dirs = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
 
 cross_tool_help = {
-  'ld': 'x86_64-elf-binutils',
   'objcopy': 'x86_64-elf-binutils',
   'nm': 'x86_64-elf-binutils',
   'readelf': 'x86_64-elf-binutils',
@@ -58,6 +57,25 @@ foreach tool, formula : cross_tool_help
   cross_tools += {tool: prog}
 endforeach
 
+# The linker is ld.lld rather than x86_64-elf-ld, and the reason is the
+# -flto=thin in standard_flags below: every object this build produces is LLVM
+# bitcode, and a linker that cannot read bitcode cannot link them. GNU ld reads
+# it only through the LLVM plugin (LLVMgold), which upstream does not build on
+# macOS, so binutils is not an option here regardless of version.
+#
+# lld also takes over the archive index that `ar` no longer writes. binutils ar
+# cannot see symbols inside a bitcode member and so produces an archive with an
+# empty index; lld falls back to scanning the members itself, and keeps lazy
+# archive semantics while doing it -- a member nothing refers to is still left
+# out, undefined symbols and all. That is what lets the C library stay an
+# ordinary archive and keeps llvm-ar out of the toolchain requirements.
+cross_tools += {'ld': find_program('ld.lld', dirs: extra_bin_dirs, required: false)}
+if not cross_tools['ld'].found()
+  error(
+    'Required cross tool "ld.lld" was not found on PATH.\n' + 'Install it with:  brew install lld',
+  )
+endif
+
 asmoffsets_tool = find_program(meson.project_source_root() / 'tools' / 'asmoffsets.py')
 link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split.py')
 mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkbootarchive.py')
@@ -68,6 +86,20 @@ syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.p
 # Flag groups  (old Makefile lines 8-19)
 #############################################################
 
+# -flto=thin makes every object a bitcode module and moves code generation to
+# the link, where inlining and constant propagation can cross a translation
+# unit. It applies to both sides of the system: the kernel links libc++,
+# libc++abi, libunwind and llvm-libc into one image, and a program links the
+# whole of mlibc, so in both cases the C and C++ libraries are inside the LTO
+# unit rather than opaque archives.
+#
+# ThinLTO rather than full LTO because the link stays parallel and incremental.
+#
+# -ffunction-sections and -fdata-sections are what --gc-sections needs to work
+# at anything finer than object granularity, and both links pass it. They matter
+# more here than in a hosted build: the kernel takes every archive with
+# --whole-archive, so nothing is dropped at the archive level and dead code
+# leaves the image only by being collected.
 standard_flags = [
   '-integrated-as',
   '-march=core2',
@@ -75,6 +107,9 @@ standard_flags = [
   'x86_64-pc-elf',
   '-O3',
   '-g',
+  '-flto=thin',
+  '-ffunction-sections',
+  '-fdata-sections',
 ]
 
 # _LIBCPP_HAS_MUSL_LIBC and _LIBCPP_HAS_THREAD_API_PTHREAD used to be set here.

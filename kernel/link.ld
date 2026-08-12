@@ -12,6 +12,10 @@ PHDRS
       rodata PT_LOAD FILEHDR PHDRS FLAGS(4);
       text   PT_LOAD FLAGS(5);
       data   PT_LOAD FLAGS(6);
+      /* Declared because the script declares PHDRS at all: with an explicit
+         list nothing is synthesised, and llvm-libc's thread locals give the
+         image STT_TLS symbols that need a segment to belong to.  */
+      tls    PT_TLS FLAGS(4);
       eh_frame_hdr 0x6474e550 FLAGS(4);
 }
 
@@ -21,16 +25,25 @@ SECTIONS
   PROVIDE (__executable_start = virtual_load_addr);
 
   /* The rodata phdr carries FILEHDR and PHDRS, so the headers occupy the front
-     of the segment and .rodata begins directly after them.  Both offsets must
-     track SIZEOF_HEADERS exactly: any fudge here moves the segment off its page
-     boundary, and markKernelPages() panics on a p_paddr that is not page
-     aligned.  */
+     of the segment and .rodata begins directly after them.
+
+     The load address is stated as the section's own address less the mapping,
+     rather than as physical_load_addr plus SIZEOF_HEADERS, so that the two
+     cannot drift apart.  They are not the same number: the location counter is
+     put at SIZEOF_HEADERS, but the section's alignment then rounds it up, and
+     the segment's p_paddr is derived by subtracting the distance from the
+     segment's start.  Naming SIZEOF_HEADERS twice loses exactly that rounding,
+     which leaves p_paddr a few bytes below the page boundary -- and
+     markKernelPages() panics on a p_paddr that is not page aligned.  */
   . = virtual_load_addr + SIZEOF_HEADERS;
 
   /* Read-only data */
-  .rodata         : AT(physical_load_addr + SIZEOF_HEADERS)
+  .rodata         : AT(ADDR(.rodata) - kernel_mapping_addr)
     {
-      *(.multiboot)
+      /* KEEP because the only thing that reads this is the firmware, which
+         --gc-sections cannot see: nothing in the image refers to the header,
+         so without this it is collected and the kernel stops being bootable.  */
+      KEEP (*(.multiboot))
       *(.rodata .rodata.* .gnu.linkonce.r.*)
     } : rodata
   .interp         : { *(.interp) }
@@ -76,8 +89,16 @@ SECTIONS
      script lets ld synthesise segments from section flags.  Here the section is
      assigned to the `rodata` phdr explicitly, so leaving it below would stretch
      that PT_LOAD across the whole image and make it overlap `text` and `data`.
-     Keep it with the rest of the read-only data.  */
-  .lrodata   ALIGN(CONSTANT (MAXPAGESIZE)) + (. & (CONSTANT (MAXPAGESIZE) - 1)) :
+     Keep it with the rest of the read-only data.
+
+     No address expression, for the same reason.  The stock script opens this
+     section at the next page plus the current page offset, which is what lets a
+     synthesised segment start on a page boundary and share none with the one
+     before it.  A section pinned to an existing phdr gains nothing from that,
+     and the expression costs it its natural alignment: the section then begins
+     wherever the arithmetic lands, which is not necessarily a multiple of the
+     16 bytes its contents are aligned to.  */
+  .lrodata :
   {
     *(.lrodata .lrodata.* .gnu.linkonce.lr.*)
   } : rodata
@@ -96,6 +117,11 @@ SECTIONS
     *(.text.startup .text.startup.*)
     *(.text.hot .text.hot.*)
     *(.text .stub .text.* .gnu.linkonce.t.*)
+    /* -mcmodel=large puts code in .ltext, and one section per function once
+       -ffunction-sections is on.  Placed rather than left to orphan handling,
+       which is free to drop a section next to the read-only data and leave a
+       function in a segment that is not executable.  */
+    *(.ltext .ltext.*)
     /* .gnu.warning sections are handled specially by elf32.em.  */
     *(.gnu.warning)
   } : text
@@ -120,8 +146,8 @@ SECTIONS
 
   
   /* Thread Local Storage sections  */
-  .tdata    : { *(.tdata .tdata.* .gnu.linkonce.td.*) } : data
-  .tbss     : { *(.tbss .tbss.* .gnu.linkonce.tb.*) *(.tcommon) } : data
+  .tdata    : { *(.tdata .tdata.* .gnu.linkonce.td.*) } : data : tls
+  .tbss     : { *(.tbss .tbss.* .gnu.linkonce.tb.*) *(.tcommon) } : data : tls
   .init_array     :
   {
     PROVIDE_HIDDEN (__init_array_start = .);
@@ -171,7 +197,8 @@ SECTIONS
   _edata = .;
   PROVIDE (edata = .);
   . = ALIGN(64 / 8);
-  .ldata   ALIGN(CONSTANT (MAXPAGESIZE)) + (. & (CONSTANT (MAXPAGESIZE) - 1)) :
+  /* Pinned to the `data` phdr, so no address expression: see .lrodata above.  */
+  .ldata :
   {
     *(.ldata .ldata.* .gnu.linkonce.l.*)
     . = ALIGN(. != 0 ? 64 / 8 : 1);

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Link an ELF image with x86_64-elf-ld and split its debug info out.
+"""Link an ELF image with ld.lld and split its debug info out.
 
 Meson always links through the compiler driver, but on macOS Apple clang
 targeting x86_64-pc-elf delegates linking to /usr/bin/gcc, which produces
 Mach-O. So Meson never links anything here: compiled objects are collected into
-static libraries and this script performs the real link with binutils ld.
+static libraries and this script performs the real link.
 
 The kernel style is what kernel/Makefile did:
 
