@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Check that the compiler, the linker and external/llvm-project are one LLVM.
+"""Check that everything that touches bitcode here is one LLVM.
 
-Three separate installs meet in this build: the clang named by the cross file
-compiles, Homebrew's ld.lld links, and the sources under external/llvm-project
-supply libc++, libc++abi, libunwind and llvm-libc. Because the build is
-compiled -flto=thin, every object handed to the linker is LLVM bitcode rather
-than machine code, so the compiler and the linker are not merely cooperating
-tools -- they are two halves of one code generator, and the bitcode between
-them is a version-bound interface.
+Four things meet in this build: the clang named by the cross file compiles,
+llvm-ar indexes, Homebrew's ld.lld links, and the sources under
+external/llvm-project supply libc++, libc++abi, libunwind and llvm-libc.
+Because the build is compiled -flto=thin, every object any of them handles is
+LLVM bitcode rather than machine code, so they are not merely cooperating tools
+-- they are pieces of one code generator, and the bitcode between them is a
+version-bound interface.
 
 Skew there does not fail like a version mismatch usually does. Bitcode carries
 no version its reader enforces, so a stale module is read, auto-upgraded as far
@@ -23,7 +23,7 @@ which intrinsics and bitcode records are allowed to change. Differences below
 it are reported but not fatal: Homebrew upgrades llvm and lld as separate
 formulae and one can land days before the other.
 
-Prints a one-line summary on success. On failure, says which of the three
+Prints a one-line summary on success. On failure, says which of the four
 disagrees and how to fix it.
 """
 
@@ -70,6 +70,7 @@ def major(version: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", required=True, help="the clang the cross file names")
+    parser.add_argument("--archiver", required=True, help="the llvm-ar the static libraries use")
     parser.add_argument("--linker", required=True, help="the ld.lld the links use")
     parser.add_argument("--llvm-project", required=True, help="external/llvm-project source root")
     options = parser.parse_args()
@@ -89,6 +90,7 @@ def main() -> int:
 
     found = {
         "compiler": (options.compiler, version_of([options.compiler, "--version"], r"clang version (\d+\.\d+\.\d+)")),
+        "archiver": (options.archiver, version_of([options.archiver, "--version"], r"LLVM version (\d+\.\d+\.\d+)")),
         "linker": (options.linker, version_of([options.linker, "--version"], r"LLD (\d+\.\d+\.\d+)")),
         "sources": (options.llvm_project, source_version(options.llvm_project)),
     }
@@ -102,14 +104,14 @@ def main() -> int:
     majors = {major(version) for version in versions.values()}
 
     if len(majors) > 1:
-        sys.stderr.write("check-toolchain: compiler, linker and llvm-project are not the same LLVM.\n")
+        sys.stderr.write("check-toolchain: these are not all the same LLVM.\n")
         for role, (path, version) in found.items():
             sys.stderr.write(f"  {role:9s} {version:10s} {path}\n")
         sys.stderr.write(
             "\n"
             "  Every object this build produces is LLVM bitcode (-flto=thin), so the\n"
-            "  compiler and the linker have to be one code generator, and the headers\n"
-            "  compiled out of llvm-project have to match the compiler.\n"
+            "  tools that compile, index and link it have to be one code generator,\n"
+            "  and the headers compiled out of llvm-project have to match them.\n"
             "\n"
             "      brew upgrade llvm lld\n"
             "      git submodule update --init external/llvm-project\n"
@@ -123,7 +125,7 @@ def main() -> int:
     if len(set(versions.values())) > 1:
         print(f"LLVM {major(next(iter(versions.values())))} ({summary}) -- same major, differing point releases")
     else:
-        print(f"LLVM {next(iter(versions.values()))} (compiler, linker and llvm-project)")
+        print(f"LLVM {next(iter(versions.values()))} (compiler, archiver, linker and llvm-project)")
     return 0
 
 

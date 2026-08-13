@@ -63,12 +63,12 @@ endforeach
 # it only through the LLVM plugin (LLVMgold), which upstream does not build on
 # macOS, so binutils is not an option here regardless of version.
 #
-# lld also takes over the archive index that `ar` no longer writes. binutils ar
-# cannot see symbols inside a bitcode member and so produces an archive with an
-# empty index; lld falls back to scanning the members itself, and keeps lazy
-# archive semantics while doing it -- a member nothing refers to is still left
-# out, undefined symbols and all. That is what lets the C library stay an
-# ordinary archive and keeps llvm-ar out of the toolchain requirements.
+# The archives are written by llvm-ar for the same reason, and the cross file
+# names it. binutils ar cannot see a symbol inside a bitcode member, so the
+# index it wrote for the base library described the 16 symbols in its assembly
+# objects and left the other 2855 out. lld covered for that by scanning the
+# members itself -- the images either way are identical section for section --
+# but a correct index is not something to leave resting on a fallback.
 cross_tools += {'ld': find_program('ld.lld', dirs: extra_bin_dirs, required: false)}
 if not cross_tools['ld'].found()
   error(
@@ -76,15 +76,21 @@ if not cross_tools['ld'].found()
   )
 endif
 
-# The compiler, the linker and external/llvm-project are three separate
-# installs, and -flto=thin makes the first two halves of one code generator
-# rather than independent tools. Check they are one LLVM here, where the error
-# can say so, rather than at a link that fails in the bitcode verifier holding a
-# translation unit that compiled without complaint. See the script.
+# The compiler, the archiver, the linker and external/llvm-project are four
+# separate installs, and -flto=thin makes the first three pieces of one code
+# generator rather than independent tools. Check they are one LLVM here, where
+# the error can say so, rather than at a link that fails in the bitcode verifier
+# holding a translation unit that compiled without complaint. See the script.
+#
+# find_program('ar') resolves to the cross file's entry, which is how the check
+# ends up looking at the llvm-ar the static libraries are actually written by
+# rather than at whatever a PATH search would turn up.
 toolchain_check = run_command(
   find_program(meson.project_source_root() / 'tools' / 'check-toolchain.py'),
   '--compiler',
   meson.get_compiler('c').cmd_array()[0],
+  '--archiver',
+  find_program('ar').full_path(),
   '--linker',
   cross_tools['ld'].full_path(),
   '--llvm-project',
