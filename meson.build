@@ -253,20 +253,23 @@ user_flags = standard_flags + [
   '-D_LIBUNWIND_IS_NATIVE_ONLY',
 ]
 
-# Position independence is where the two sides of user mode part company, so it
-# is not in the list above.
+# Position independence is where the two sides of user mode part company, and it
+# is stated as the `pic` kwarg on each target rather than as a flag here: Meson
+# emits the compiler's own PIC option for it, and warns if it finds -fPIC passed
+# by hand as well.
 #
-# A library is built -fPIC because a shared object has to be: it is mapped
-# wherever the loader puts it, and code that named an address at link time would
-# be code that only works at one. The static archives come out of these same
-# objects rather than a second build of mlibc and libc++ -- a non-PIE executable
-# links a position independent archive perfectly well, and the price is an
-# indirection through the global offset table that nothing here is measuring.
+# A library is position independent because a shared object has to be: it is
+# mapped wherever the loader puts it, and code that named an address at link time
+# would be code that only works at one. The static archives come out of those
+# same objects rather than a second build of mlibc and libc++ -- a non-PIE
+# executable links a position independent archive perfectly well, and the price
+# is an indirection through the global offset table that nothing here is
+# measuring.
 #
-# A program is not. An image is loaded at the address it was linked for, so
-# ordinary small-model absolute addressing is what it wants, and there is no
+# A program is not, and says so, because b_staticpic and a compiler default are
+# two ways of not deciding. An image is loaded at the address it was linked for,
+# so ordinary small-model absolute addressing is what it wants, and there is no
 # loader yet that could place one anywhere else.
-user_library_flags = user_flags + ['-fPIC']
 user_program_flags = user_flags + ['-fno-pic']
 
 # Applied to first party user mode code -- the two base libraries and the

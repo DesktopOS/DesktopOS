@@ -26,7 +26,7 @@
 #   never throws simply never calls any of it.
 #############################################################
 
-cxxabi_library_flags = user_library_flags + user_visibility_flags + user_include + [
+cxxabi_library_flags = user_flags + user_visibility_flags + user_include + [
   '-w',
   '-D_LIBCPP_BUILDING_LIBRARY',
   '-DLIBCXX_BUILDING_LIBCXXABI',

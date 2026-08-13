@@ -15,7 +15,7 @@
 #   than something a caller spells differently.
 #############################################################
 
-base_cpp_library_flags = user_library_flags + user_visibility_flags + user_include + [
+base_cpp_library_flags = user_flags + user_visibility_flags + user_include + [
   '-fmacro-prefix-map=../library/=',
 ]
 

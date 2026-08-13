@@ -1103,7 +1103,7 @@ endforeach
 # built with it set links and then behaves as though it were the dynamic
 # linker.
 #
-# These build on user_library_flags, so mlibc gets the same target, architecture
+# These build on user_flags, so mlibc gets the same target, architecture
 # and freestanding settings as everything else in ring three, and is position
 # independent for the reason the libraries above it are.
 #############################################################
@@ -1120,7 +1120,7 @@ endforeach
 # those spellings. Upstream never has to ask for it because g++ defines it
 # implicitly everywhere and its ports are built with a cross g++; clang defines
 # it only for GNU targets, and this one is x86_64-pc-elf.
-mlibc_common_flags = user_library_flags + mlibc_include + [
+mlibc_common_flags = user_flags + mlibc_include + [
   '-D__MLIBC_BUILDING_MLIBC',
   '-D_GNU_SOURCE',
   '-fno-builtin',

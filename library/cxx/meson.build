@@ -29,7 +29,7 @@
 # libc++ annotates its own boundary with _LIBCPP_EXPORTED_FROM_ABI and
 # _LIBCPP_HIDE_FROM_ABI, and those say nothing unless the default is hidden.
 # Built any other way it would export every inline function it has.
-cxx_library_flags = user_library_flags + user_visibility_flags + user_include + [
+cxx_library_flags = user_flags + user_visibility_flags + user_include + [
   '-w',
   '-D_LIBCPP_BUILDING_LIBRARY',
   '-DLIBCXX_BUILDING_LIBCXXABI',

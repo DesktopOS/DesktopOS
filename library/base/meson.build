@@ -50,7 +50,7 @@
 # include, so that adding an architecture is a directory and nothing else.
 base_arch = host_machine.cpu_family()
 
-base_library_flags = user_library_flags + user_visibility_flags + user_include + [
+base_library_flags = user_flags + user_visibility_flags + user_include + [
   '-fmacro-prefix-map=../library/=',
   '-I' + meson.current_source_dir() / 'arch' / base_arch,
 ]
