@@ -15,7 +15,7 @@
 #   an entry point.
 #############################################################
 
-program_flags = user_flags + user_visibility_flags + user_include + [
+program_flags = user_program_flags + user_visibility_flags + user_include + [
   '-fmacro-prefix-map=../programs/=',
 ]
 
@@ -45,7 +45,7 @@ foreach name, source : programs
     pic: false,
   )
 
-  # ld defaults its entry point to the symbol _start, which the base library
+  # ld defaults its entry point to the symbol _start, which the start-up archive
   # defines. --undefined is what makes it pull that member out of the archive:
   # nothing in the program itself refers to _start, and leaving the extraction
   # to the entry symbol alone is how an image comes to enter at zero.
@@ -54,15 +54,23 @@ foreach name, source : programs
   # linker to find it by. The libraries' are not, so a program carries only the
   # parts of them that it reaches.
   #
-  # The order is the dependency order: base-cpp calls libc++ and the base
-  # library, libc++ calls the base library, and the base library calls nobody.
+  # The order is the dependency order: start-up calls mlibc's own start-up path
+  # and the C library, base-cpp calls libc++ and the base library, libc++ calls
+  # the base library, and the base library calls nobody.
   # An archive only answers the undefined symbols outstanding when the linker
   # reaches it, so a library placed before the one that needs it contributes
   # nothing.
   target = custom_target(
     name,
     output: [name, name + '.dbg'],
-    input: [lib, base_cpp_library, cxx_library, base_library],
+    input: [
+      lib,
+      base_startup_library,
+      mlibc_rtld_library,
+      base_cpp_library,
+      cxx_library,
+      base_library,
+    ],
     build_by_default: true,
     command: [
       link_tool,
@@ -96,6 +104,8 @@ foreach name, source : programs
       '@INPUT1@',
       '@INPUT2@',
       '@INPUT3@',
+      '@INPUT4@',
+      '@INPUT5@',
     ],
   )
 

@@ -1,0 +1,47 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   What libbase.so exports
+ *   Desktop Base Library
+ **********************************************************/
+
+/*
+ * The C library's public names and the C++ runtime ABI, without the C library's
+ * own internals.
+ *
+ * mlibc is not compiled -fvisibility=hidden and cannot be: roughly two thirds
+ * of what it defines is the C API this library exists to provide, and the flag
+ * would hide that along with the rest. Separating the two is what a version
+ * script is for, and it is how glibc and musl separate them too.
+ *
+ * So the default is to export, and what is named below is what to keep in.
+ * frigg is mlibc's utility library -- containers, allocators, the logging sink
+ * -- and mlibc:: is its own namespace; between them they are 636 of the 713
+ * mangled names in the archive, and none of them is anything a caller outside
+ * this library should be able to reach.
+ *
+ * libc++abi and libunwind are here too, and are left alone: they are compiled
+ * -fvisibility=hidden and annotate their own boundary, so what they export is
+ * already what they mean to. That includes the mangled names libc++ needs from
+ * them -- operator new and delete, std::exception's typeinfo and vtable, the
+ * __cxxabiv1 class_type_info hierarchy -- which is why this cannot simply hide
+ * every mangled symbol the way an earlier version of it did.
+ *
+ * The system call entry points are C, so they are exported without being named
+ * here. That is the point of having generated them with C linkage rather than
+ * as mangled desktop::base functions.
+ *
+ * The 77 mangled names this does not reach are mlibc internals that sit in the
+ * global namespace rather than in either of the two below -- getAllocator,
+ * VirtualAllocator, FutexLockImpl, the printers. Hiding them needs a
+ * name-by-name list, and they are harmless: nothing can reach them without this
+ * build's exact mangling, which is the thing that is not promised.
+ */
+DESKTOP_1 {
+  local:
+    extern "C++" {
+      frg::*;
+      mlibc::*;
+    };
+};

@@ -206,14 +206,15 @@ kernel_flags = [
   '-DKERNEL',
 ]
 
-# Applied to everything that runs in ring three: the base library in library/
-# and the programs in programs/. Deliberately built on standard_flags rather
-# than c_flags, because user mode gets none of what the latter implies -- no
-# libc++, no llvm-libc, no -fexceptions. Its C library is mlibc, which is
-# archived into the base library; see external/meson.build.
+# What everything in ring three is compiled with -- the libraries in library/
+# and the programs in programs/ -- less the choice about position independence,
+# which is below because the two differ on it.
 #
-# No -fPIC and no -mcmodel=large: an image is loaded at the address it was
-# linked for, so ordinary small-model, absolute addressing is what it wants.
+# Built on standard_flags rather than c_flags because user mode's C library is
+# mlibc and the kernel's is llvm-libc; they share no header and no object.
+#
+# No -mcmodel=large: nothing in ring three is linked above the low four
+# gigabytes, so the small model reaches everything.
 #
 # -fno-stack-protector because the canary lives in the thread control block, at
 # a fixed offset from the thread pointer. mlibc allocates that block and sets
@@ -247,11 +248,26 @@ kernel_flags = [
 user_flags = standard_flags + [
   '-ffreestanding',
   '-nostdlibinc',
-  '-fno-pic',
   '-fno-stack-protector',
   '-funwind-tables',
   '-D_LIBUNWIND_IS_NATIVE_ONLY',
 ]
+
+# Position independence is where the two sides of user mode part company, so it
+# is not in the list above.
+#
+# A library is built -fPIC because a shared object has to be: it is mapped
+# wherever the loader puts it, and code that named an address at link time would
+# be code that only works at one. The static archives come out of these same
+# objects rather than a second build of mlibc and libc++ -- a non-PIE executable
+# links a position independent archive perfectly well, and the price is an
+# indirection through the global offset table that nothing here is measuring.
+#
+# A program is not. An image is loaded at the address it was linked for, so
+# ordinary small-model absolute addressing is what it wants, and there is no
+# loader yet that could place one anywhere else.
+user_library_flags = user_flags + ['-fPIC']
+user_program_flags = user_flags + ['-fno-pic']
 
 # Applied to first party user mode code -- the two base libraries and the
 # programs -- and deliberately not to mlibc, which is why it is separate from
@@ -390,14 +406,26 @@ subdir('programs')
 # a machine whose firmware has no module concept gets the same bytes as a
 # ramdisk. See the docstring in that script for the format.
 #
-# Init is the whole of it: the kernel builds a process from the image and hands
+# Init is what the kernel starts: it builds a process from that image and hands
 # the archive on to it as a pageset.
+#
+# The shared objects ride along without being loaded. Nothing can load one yet --
+# that is the loader process, which parses ELF and builds pagesets in user mode
+# and has not been written -- but the archive is how anything reaches the machine
+# before there is a file system, so putting them here is what makes writing that
+# loader a matter of writing it rather than also arranging for its input to
+# exist. They are named by their sonames, which is what a DT_NEEDED entry in one
+# of them says about another.
 #############################################################
 
 boot_archive = custom_target(
   'Boot.img',
   output: 'Boot.img',
-  input: program_bins,
+  input: program_bins + [
+    base_shared_library[0],
+    cxx_shared_library[0],
+    base_cpp_shared_library[0],
+  ],
   command: [
     mkbootarchive_tool,
     '--output',
@@ -405,6 +433,15 @@ boot_archive = custom_target(
     '--entry',
     'Init',
     program_bin_map['Init'],
+    '--entry',
+    'libbase.so',
+    base_shared_library[0],
+    '--entry',
+    'libc++.so',
+    cxx_shared_library[0],
+    '--entry',
+    'libbase-cpp.so',
+    base_cpp_shared_library[0],
   ],
   build_by_default: true,
 )

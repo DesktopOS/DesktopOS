@@ -1,0 +1,151 @@
+# What the loader has to do
+
+The three shared objects in this directory are built, but nothing loads them. Loading is a user mode
+loader process that parses ELF, makes pagesets out of the parts that are shared and anonymous memory
+out of the parts that are not. The kernel is not involved: `kernel/process/loader.cpp` starts one
+static `ET_EXEC` image and knows nothing about `PT_DYNAMIC` or `PT_INTERP`, and it is meant to stay
+that way.
+
+This file is the measured half of that project. Everything below was read out of the objects the
+build produces rather than recalled, so it is what the loader will actually meet.
+
+Programs are still statically linked and still boot. Nothing here is on the path of anything that
+runs today.
+
+## The objects
+
+```
+libbase-cpp.so ──► libc++.so ──► libbase.so
+       └──────────────────────────────┘
+```
+
+| | exports | undefined | NEEDED |
+|---|---|---|---|
+| `libbase.so` | 1861 | 15 | — |
+| `libc++.so` | 1332 | 134 | `libbase.so` |
+| `libbase-cpp.so` | 9 | 11 | `libc++.so`, `libbase.so` |
+
+The graph is a line and not a loop, which took arranging: libc++abi and libunwind are inside
+`libbase.so` rather than beside libc++, because mlibc is compiled `-fexceptions` and so refers to
+`__gxx_personality_v0` and `_Unwind_Resume`. Had those come from a library above it, the C library
+would have depended on the C++ library, which depends on the C library for `malloc`. See
+`library/cxxabi/meson.build`.
+
+`libbase.so` carries no `NEEDED` at all. What it leaves undefined is not a library it forgot but the
+loader itself.
+
+## 1. The `__dlapi_` contract
+
+This is the substantial piece. mlibc expects a dynamic linker to provide these, and they are the
+whole reason `libbase.so` does not link with `--no-undefined`:
+
+```
+__dlapi_open        __dlapi_close       __dlapi_resolve     __dlapi_reverse
+__dlapi_error       __dlapi_exit        __dlapi_get_config  __dlapi_get_tls
+__dlapi_iterate_phdr                    __dlapi_entrystack
+__rtld_allocateTcb                      mlibc::tcb_available_flag
+```
+
+`__dlapi_open`/`_close`/`_resolve`/`_reverse` are what `dlopen`, `dlclose`, `dlsym` and `dladdr` are
+written on top of. `__rtld_allocateTcb` and `__dlapi_get_tls` are the thread control block and the
+TLS blocks in it; `__dlapi_entrystack` is the auxiliary vector and argument stack; `__dlapi_iterate_phdr`
+is what `dl_iterate_phdr` becomes, which matters for section 5.
+
+Upstream mlibc's own rtld implements all of these. This build compiles that rtld
+(`mlibc_rtld_library`) but links it only into the static program, where `MLIBC_STATIC_BUILD` makes
+`__dlapi_enter` the start-up path rather than an interpreter. It is a reference for what each call
+has to mean, not something to link against.
+
+## 2. Relocations
+
+Measured with `readelf -r`. Nothing has `TEXTREL`, so no writable text is needed anywhere.
+
+| | `libbase.so` | `libc++.so` | `libbase-cpp.so` |
+|---|---|---|---|
+| `R_X86_64_RELATIVE` | 1541 | 364 | — |
+| `R_X86_64_64` | 772 | 1095 | 1 |
+| `R_X86_64_JUMP_SLOT` | 226 | 238 | 9 |
+| `R_X86_64_GLOB_DAT` | 79 | 119 | 1 |
+| `R_X86_64_DTPMOD64` | 3 | 1 | — |
+| `R_X86_64_DTPOFF64` | 2 | 1 | — |
+
+Six types, and only six. `DT_RELACOUNT` is set (1541 and 364), so the leading run of
+`R_X86_64_RELATIVE` can be applied without consulting the symbol table at all — worth doing, since it
+is the majority of the work.
+
+`JUMP_SLOT` may be bound eagerly. There is no lazy-binding requirement here and no reason to invent
+one before something needs it.
+
+## 3. Thread-local storage
+
+`DTPMOD64`/`DTPOFF64` are the general dynamic model, and they are unavoidable: `-fPIC` is what makes
+a shared object, and it is what makes TLS accesses general dynamic.
+
+- `libbase.so` has a `PT_TLS` segment of 576 bytes and general dynamic relocations for
+  `__mlibc_errno` and `__mlibc_h_errno`.
+- `libc++.so` has **no** `PT_TLS` of its own but leaves `__tls_get_addr` undefined, because it
+  reaches a thread-local that lives in `libbase.so`.
+
+So the loader must provide `__tls_get_addr` and a dynamic thread vector, and `__rtld_allocateTcb`
+has to build a control block with a slot per module. This is the requirement that the `thread_local`
+in libc++abi's exception storage implies, and it was accepted deliberately rather than designed
+around: the alternative was forcing initial-exec, which works only for libraries present at start-up
+and would have constrained the loader before it was written.
+
+## 4. Initialisation
+
+Per object, in dependency order — `libbase.so` first, then `libc++.so`, then `libbase-cpp.so`:
+
+| | `INIT_ARRAY` | `FINI_ARRAY` |
+|---|---|---|
+| `libbase.so` | 7 entries | 1 entry |
+| `libc++.so` | 2 entries | — |
+| `libbase-cpp.so` | — | — |
+
+Dependency order is the only ordering guarantee there is, so nothing may have a constructor that
+reads a global in another object. `libc++.so`'s two entries include the one that builds `std::cout`
+and its siblings, which is why a program gets working streams without doing anything.
+
+Each object already carries exactly one hidden `__dso_handle` (`libbase-cpp.so` has none because it
+registers no destructors). That is what `__cxa_atexit` records against, so unloading an object can
+run only its own destructors. It is correct as built; it is listed here because it stops being
+correct the moment anything tries to share one.
+
+## 5. Unwinding across objects
+
+Every object has `PT_GNU_EH_FRAME`. libunwind finds frame descriptions through `dl_iterate_phdr`,
+which reaches mlibc's `__dlapi_iterate_phdr` — so **until the loader implements that call, an
+exception thrown in one object and caught in another terminates**. It will not fail at load time and
+it will not fail at link time; it fails at the first throw that crosses a boundary.
+
+`library/cxx` is built `-D_LIBUNWIND_USE_DLADDR=0`, so libunwind does not additionally want `dladdr`.
+That only costs function names in `unw_get_proc_name`, which nothing on the path from throw to catch
+calls.
+
+## 6. RELRO
+
+All three have a `GNU_RELRO` segment. Honouring it means re-protecting that range read-only after
+relocations are applied and before control reaches the object's code. Skipping it is survivable and
+leaves the GOT writable for the life of the process.
+
+## 7. Two gaps that are not the loader's fault
+
+**compiler-rt is missing.** `libbase.so` leaves `__muldc3`, `__mulsc3` and `__mulxc3` undefined —
+the complex multiply helpers, reached from mlibc's complex maths. Nothing in this build supplies a
+compiler runtime. The static program never notices because `--gc-sections` drops the code that would
+call them; a shared object keeps everything, so they surface. Either compiler-rt's builtins get
+built for ring three or complex arithmetic stays unavailable.
+
+**Thread spawning has no sysdep.** mlibc's pthread implementation is complete and linked, and
+mutexes and condition variables work because they are futexes and those sysdeps exist.
+`thread_create` needs `PrepareStack` and a thread-clone sysdep, which
+`library/base/mlibc/sysdeps.cpp` does not implement, so `std::thread` compiles, links, and fails at
+run time. The kernel already has `threadCreate` and `threadStart`, so this is a sysdeps file rather
+than a design problem.
+
+## What is deliberately not here
+
+`base_startup_library` — `crt1.S` and `entry.cpp` — is linked into programs and is not in any shared
+object, because `_start` is a program's entry point and `__mlibc_entry` calls `main`. A loader that
+starts a dynamically linked program supplies the equivalent itself. The same goes for
+`mlibc_rtld_library`, which is mlibc's static-build start-up path.

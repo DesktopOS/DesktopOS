@@ -50,7 +50,7 @@
 # include, so that adding an architecture is a directory and nothing else.
 base_arch = host_machine.cpu_family()
 
-base_library_flags = user_flags + user_visibility_flags + user_include + [
+base_library_flags = user_library_flags + user_visibility_flags + user_include + [
   '-fmacro-prefix-map=../library/=',
   '-I' + meson.current_source_dir() / 'arch' / base_arch,
 ]
@@ -64,7 +64,7 @@ mlibc_rtld_library = static_library(
   mlibc_source_groups['rtld'],
   c_args: mlibc_rtld_c_flags,
   cpp_args: mlibc_rtld_flags,
-  pic: false,
+  pic: true,
 )
 
 mlibc_libc_library = static_library(
@@ -72,21 +72,21 @@ mlibc_libc_library = static_library(
   mlibc_source_groups['libc'],
   c_args: mlibc_libc_c_flags,
   cpp_args: mlibc_libc_flags,
-  pic: false,
+  pic: true,
 )
 
 mlibc_math_library = static_library(
   'mlibc_math',
   mlibc_source_groups['math'],
   c_args: mlibc_musl_flags,
-  pic: false,
+  pic: true,
 )
 
 mlibc_regex_library = static_library(
   'mlibc_regex',
   mlibc_source_groups['regex'],
   c_args: mlibc_musl_flags,
-  pic: false,
+  pic: true,
 )
 
 # The port. Compiled with the C library's flags rather than the base library's,
@@ -112,17 +112,36 @@ base_port_flags = base_port_c_flags + user_cxx_flags
 
 base_port_library = static_library(
   'base_port',
-  files(
-    'mlibc/crt1.S',
-    'mlibc/entry.cpp',
-    'mlibc/sysdeps.cpp',
-  ),
+  files('mlibc/sysdeps.cpp'),
   # sysdeps.cpp calls the system call interface, so the generated part of it has
   # to be written before this compiles.
   sources: system_call_generated_headers,
   c_args: base_port_c_flags,
   cpp_args: base_port_flags,
-  pic: false,
+  pic: true,
+)
+
+# Process start-up, which belongs to the image being started rather than to the
+# C library. _start is the entry point of a program and __mlibc_entry calls main,
+# so neither can be inside a shared object: a library that referred to main would
+# be one that only linked into a program that had one.
+#
+# A program links this and the C library does not contain it, which is the
+# arrangement crt1.o has anywhere. mlibc's rtld group goes with it rather than
+# into the archive, for the same reason and one more: built MLIBC_STATIC_BUILD it
+# is the start-up path __dlapi_enter runs inside the program, and it recompiles
+# a set of mlibc's internal sources with its own flags -- so a shared object
+# taking both it and the C library whole would have two of each of them.
+base_startup_library = static_library(
+  'base_startup',
+  files(
+    'mlibc/crt1.S',
+    'mlibc/entry.cpp',
+  ),
+  sources: system_call_generated_headers,
+  c_args: base_port_c_flags,
+  cpp_args: base_port_flags,
+  pic: true,
 )
 
 base_library = static_library(
@@ -137,10 +156,68 @@ base_library = static_library(
   cpp_args: base_library_flags + user_cxx_flags,
   link_whole: [
     base_port_library,
-    mlibc_rtld_library,
+    cxxabi_library,
     mlibc_libc_library,
     mlibc_math_library,
     mlibc_regex_library,
   ],
-  pic: false,
+  pic: true,
+)
+
+#############################################################
+# The shared object
+#
+# Built from the same objects as the archive above, which is what -fPIC on the
+# libraries buys: there is no second compilation of mlibc here, only a second
+# link.
+#
+# Nothing loads it yet. It is built so that it is known to link, and so that the
+# loader has something to read out of the boot archive when it is written.
+#
+# --no-undefined is deliberately not passed, and this is the one library where
+# that is true. What it has left undefined is the interface mlibc expects a
+# dynamic linker to provide -- the __dlapi_ family, __rtld_allocateTcb and
+# mlibc::tcb_available_flag -- plus the compiler-rt complex-multiply helpers
+# that nothing in this build supplies. That set is the loader's contract rather
+# than a link error, so it is written down (see the plan) rather than forced to
+# zero by giving this library something below it to resolve against.
+#
+# base_startup_library is deliberately absent: see above.
+#############################################################
+
+base_version_script = meson.current_source_dir() / 'base.map'
+
+base_shared_library = custom_target(
+  'libbase.so',
+  output: ['libbase.so', 'libbase.so.dbg'],
+  input: base_library,
+  depend_files: files('base.map'),
+  build_by_default: true,
+  command: [
+    link_tool,
+    '--ld',
+    cross_tools['ld'],
+    '--objcopy',
+    cross_tools['objcopy'],
+    '--output',
+    '@OUTPUT0@',
+    '--debug-output',
+    '@OUTPUT1@',
+    '--style',
+    'shared',
+    '--',
+    '-shared',
+    '-soname',
+    'libbase.so',
+    '--version-script',
+    base_version_script,
+    # The C library is what a program resolves against, so all of it is here
+    # whether or not anything in this link refers to it.
+    '--whole-archive',
+    '@INPUT@',
+    '--no-whole-archive',
+    '-z',
+    'max-page-size=0x1000',
+    '--eh-frame-hdr',
+  ],
 )

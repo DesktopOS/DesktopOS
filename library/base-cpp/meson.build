@@ -15,7 +15,7 @@
 #   than something a caller spells differently.
 #############################################################
 
-base_cpp_library_flags = user_flags + user_visibility_flags + user_include + [
+base_cpp_library_flags = user_library_flags + user_visibility_flags + user_include + [
   '-fmacro-prefix-map=../library/=',
 ]
 
@@ -27,5 +27,44 @@ base_cpp_library = static_library(
   sources: system_call_generated_headers,
   c_args: base_cpp_library_flags,
   cpp_args: base_cpp_library_flags + user_cxx_flags,
-  pic: false,
+  pic: true,
+)
+
+# The shared object. What it exports is what desktop/export.h marked, which is
+# the Executor and Awaitable classes and nothing else.
+#
+# --no-undefined against both libraries below it is the whole of the layering
+# this file claims: the coroutine runtime reaches libc++ for the allocation a
+# frame needs and the base library for its system calls, and nothing else.
+base_cpp_shared_library = custom_target(
+  'libbase-cpp.so',
+  output: ['libbase-cpp.so', 'libbase-cpp.so.dbg'],
+  input: [base_cpp_library, cxx_shared_library[0], base_shared_library[0]],
+  build_by_default: true,
+  command: [
+    link_tool,
+    '--ld',
+    cross_tools['ld'],
+    '--objcopy',
+    cross_tools['objcopy'],
+    '--output',
+    '@OUTPUT0@',
+    '--debug-output',
+    '@OUTPUT1@',
+    '--style',
+    'shared',
+    '--',
+    '-shared',
+    '-soname',
+    'libbase-cpp.so',
+    '--no-undefined',
+    '--whole-archive',
+    '@INPUT0@',
+    '--no-whole-archive',
+    '@INPUT1@',
+    '@INPUT2@',
+    '-z',
+    'max-page-size=0x1000',
+    '--eh-frame-hdr',
+  ],
 )

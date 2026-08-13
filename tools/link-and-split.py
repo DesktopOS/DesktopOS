@@ -16,6 +16,14 @@ User programs came later and have no Makefile ancestor. They are statically
 linked ET_EXEC images that import nothing, and the "program" style splits the
 --add-gnu-debuglink out into an objcopy call of its own. The two sequences
 differ only in call structure, not in effect.
+
+The "shared" style is the program sequence applied to an ET_DYN image. It is
+listed separately because what differs between a program and a shared object is
+entirely in the linker arguments the caller passes -- -shared, -soname,
+--version-script, and no image base -- and naming the style at the call site is
+what makes that visible in the build file rather than inferred from the flags.
+--strip-unneeded keeps the dynamic symbol table, which is what a shared object
+is for; it removes .symtab, which the .dbg file beside it has.
 """
 
 from __future__ import annotations
@@ -41,7 +49,7 @@ def main() -> int:
     parser.add_argument("--debug-output", required=True, help=".dbg file to produce")
     parser.add_argument(
         "--style",
-        choices=["kernel", "program"],
+        choices=["kernel", "program", "shared"],
         required=True,
         help="which objcopy sequence to use",
     )

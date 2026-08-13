@@ -1059,6 +1059,7 @@ mlibc_include += ['-I' + meson.current_source_dir() / 'freestnd-cxx-hdrs' / mlib
 mlibc_sources_tool = find_program(src_root / 'tools' / 'mlibc-sources.py')
 
 mlibc_source_groups = {}
+
 foreach group : ['libc', 'rtld', 'math', 'regex']
   found = run_command(
     mlibc_sources_tool,
@@ -1075,20 +1076,17 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
   foreach path : found.stdout().strip().split('\n')
     # options/internal/gcc-extra/cxxabi.cpp is nothing but placeholder operator
     # deletes, which abort: mlibc never writes a delete expression and only
-    # needs the symbols to exist for the deleting destructors its cxxabi emits.
-    # libc++abi's stdlib_new_delete.cpp defines the real ones, and a program
-    # does write delete expressions.
+    # needs the symbols to exist for the deleting destructors its own cxxabi
+    # emits. libc++abi is in the same library as mlibc and defines the real
+    # ones, so mlibc's reference resolves without leaving libbase and there is
+    # nothing for a placeholder to stand in for.
     #
-    # The two cannot both be linked into one static image. mlibc's are strong
-    # and libc++abi's are weak, so the aborting stub would be the one that wins
-    # -- for every caller, not just for mlibc. Hidden visibility is what makes
-    # them coexist, and hidden only means anything across a shared object
-    # boundary, so this comes back when there is one and not before.
-    #
-    # Only this file. guard-abi.cpp next door defines __cxa_pure_virtual, which
-    # is a real implementation and is left alone, along with the statics guards
-    # that are the reason it is compiled at all.
-    if path != 'options/internal/gcc-extra/cxxabi.cpp'
+    # guard-abi.cpp goes with it. Its whole contribution is __cxa_pure_virtual,
+    # which libc++abi's cxa_virtual.cpp also defines and defines better -- it
+    # reports through abort_message rather than failing an assertion -- and two
+    # definitions of it in one library is a duplicate symbol. The static guards
+    # the file is named for are libc++abi's cxa_guard.cpp now.
+    if path != 'options/internal/gcc-extra/cxxabi.cpp' and path != 'options/internal/gcc/guard-abi.cpp'
       paths += mlibc / path
     endif
   endforeach
@@ -1105,8 +1103,9 @@ endforeach
 # built with it set links and then behaves as though it were the dynamic
 # linker.
 #
-# These build on user_flags, so mlibc gets the same target, architecture and
-# freestanding settings as everything else in ring three.
+# These build on user_library_flags, so mlibc gets the same target, architecture
+# and freestanding settings as everything else in ring three, and is position
+# independent for the reason the libraries above it are.
 #############################################################
 
 # -fno-builtin so that mlibc's own memcpy is not compiled into a call to
@@ -1121,7 +1120,7 @@ endforeach
 # those spellings. Upstream never has to ask for it because g++ defines it
 # implicitly everywhere and its ports are built with a cross g++; clang defines
 # it only for GNU targets, and this one is x86_64-pc-elf.
-mlibc_common_flags = user_flags + mlibc_include + [
+mlibc_common_flags = user_library_flags + mlibc_include + [
   '-D__MLIBC_BUILDING_MLIBC',
   '-D_GNU_SOURCE',
   '-fno-builtin',
