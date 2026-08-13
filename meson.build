@@ -236,12 +236,21 @@ kernel_flags = [
 # coroutine was enough to break the pairing, because llvm.coro.end had gained an
 # argument between the two. The cross file now names Homebrew's clang and the
 # top-level check enforces the match, so the reason is gone.
+#
+# -D_LIBUNWIND_IS_NATIVE_ONLY is applied to every translation unit rather than to
+# libunwind's own, for the reason the kernel applies it everywhere: it changes
+# the size of unw_cursor_t in <libunwind.h>, so a caller that includes that
+# header without it disagrees with the library about how large a cursor is.
+# Without it _LIBUNWIND_HIGHEST_DWARF_REGISTER is the maximum across every
+# architecture libunwind supports rather than x86_64's, which is several
+# kilobytes of stack per unwind frame.
 user_flags = standard_flags + [
   '-ffreestanding',
   '-nostdlibinc',
   '-fno-pic',
   '-fno-stack-protector',
   '-funwind-tables',
+  '-D_LIBUNWIND_IS_NATIVE_ONLY',
 ]
 
 # Applied to first party user mode code -- the two base libraries and the
@@ -264,15 +273,17 @@ user_flags = standard_flags + [
 # is not something anything should be resolving across a library boundary.
 user_visibility_flags = ['-fvisibility=hidden', '-fvisibility-inlines-hidden']
 
-# -fno-exceptions and -fno-rtti are load bearing rather than stylistic: user
-# mode links no libc++abi and no unwinder, so a throw or a typeid becomes an
-# undefined __cxa_* at the link. mlibc is built with the same two flags for the
-# same reason.
+# Exceptions and RTTI, now that library/cxx supplies libc++abi and libunwind to
+# resolve the __cxa_* and _Unwind_* a throw or a typeid produces.
 #
-# Global constructors and function local statics are not ruled out: mlibc
-# supplies __cxa_atexit and __cxa_guard_acquire, and its own start-up path runs
-# .init_array before main.
-user_cxx_flags = ['-std=gnu++23', '-Wall', '-fno-exceptions', '-fno-rtti']
+# Both belong here rather than being turned on per target. RTTI decides whether a
+# class with virtual functions gets a typeinfo at all, and exceptions decide
+# whether a call site gets a landing pad; a translation unit compiled one way
+# and linked against one compiled the other agrees about names and disagrees
+# about what is behind them. mlibc is compiled the same way for that reason,
+# even though nothing in it throws -- an exception raised above it still has to
+# unwind through its frames, which is what -funwind-tables in user_flags is for.
+user_cxx_flags = ['-std=gnu++23', '-Wall', '-fexceptions', '-frtti']
 
 # C++23 for the kernel. libc++/libc++abi already build at gnu++23
 # in this tree (see kernel/meson.build), so the standard library side was
@@ -332,9 +343,20 @@ kernel_include += boost_include
 # The whole of what user mode sees. common-include supplies the system call
 # interface it shares with the kernel, under base/system/, together with the
 # generated part of it; user-include supplies the base library's own headers,
-# under base/; and mlibc_include supplies the C library. None of them shadows a
-# header in another -- which is why the shared interface sits one level down, in
-# base/system/, rather than beside <base/console.h> and <base/process.h>.
+# under base/; libc++ supplies the C++ standard library; and mlibc_c_include
+# supplies the C library. None of them shadows a header in another -- which is
+# why the shared interface sits one level down, in base/system/, rather than
+# beside <base/console.h> and <base/process.h>.
+#
+# libc++ precedes the C library rather than following it, and that order is load
+# bearing twice over. libc++ ships its own <wchar.h> and <math.h> which reach the
+# C library's underneath with #include_next, so being second would make them
+# include themselves; and __mbstate_t.h finds mbstate_t by that same path, which
+# is how libc++ gets it from a C library it does not recognise by name.
+#
+# mlibc_c_include rather than mlibc_include: the latter carries frigg and the
+# freestanding C++ header set, which are how mlibc is compiled without a standard
+# library. Above mlibc there is one, and the two must not both be reachable.
 #
 # There is still no kernel_include here, and the C library is not the kernel's:
 # the kernel uses llvm-libc and user mode uses mlibc, they share no header and
@@ -344,7 +366,11 @@ user_include = [
   '-I' + src_root / 'common-include',
   '-I' + generated_include,
   '-I' + src_root / 'user-include',
-] + mlibc_include
+  '-I' + libcxx_user_config_include,
+  '-I' + libcxx_include,
+  '-I' + libcxxabi_include,
+  '-I' + libunwind_include,
+] + mlibc_c_include
 
 #############################################################
 # Subdirectories

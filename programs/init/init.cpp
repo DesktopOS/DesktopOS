@@ -23,12 +23,18 @@
 #include <base/system/thread.h>
 #include <base/vmar.h>
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
+#include <algorithm>
 #include <desktop/types.h>
+#include <iostream>
+#include <stdexcept>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <time.h>
+#include <typeinfo>
+#include <vector>
 
 // The first user mode program. It is statically linked against the base library, which supplies the
 // entry point, the C library and everything under it; there is no dynamic loader. Returning from
@@ -1411,6 +1417,53 @@ static int useExecutor() {
   return 0;
 }
 
+struct SortAbandoned : std::runtime_error {
+  explicit SortAbandoned(const char *reason) : std::runtime_error(reason) {}
+};
+
+// Thrown from inside qsort, which is C and has no landing pad of its own.
+static int abandonCompare(const void *, const void *) { throw SortAbandoned("comparator gave up"); }
+
+// Exercises the C++ runtime: the containers and streams a program links libc++ for, the run time
+// types RTTI makes available, and an exception whose unwind crosses the C library.
+//
+// The throw through qsort is the part worth having. Reaching the catch below means the unwinder
+// walked back out through mlibc's frames, which have no landing pads of their own and are only
+// walkable because everything in user mode is compiled with unwind tables. Without them the walk
+// stops inside qsort and std::terminate runs instead.
+static int useStandardLibrary() {
+  std::vector<std::string> words = {"the", "quick", "brown", "fox"};
+  std::sort(words.begin(), words.end());
+
+  std::cout << "Sorted with libc++:";
+  for (const auto &word : words) {
+    std::cout << ' ' << word;
+  }
+  // '\n' rather than std::endl: cout is synced with stdio by default, so this reaches the same
+  // buffer the printf below it does and the two stay in order without a flush.
+  std::cout << '\n';
+
+  // A caught reference names what was thrown rather than what it was caught by, which is the
+  // question typeinfo has to answer and the one that needs every typeinfo to be unique.
+  const std::exception &thrown = SortAbandoned("");
+  printf("typeid sees through the base reference: %s.\n",
+         typeid(thrown) == typeid(SortAbandoned) ? "yes" : "no");
+
+  int numbers[] = {4, 2, 5, 1};
+  try {
+    qsort(numbers, 4, sizeof(numbers[0]), abandonCompare);
+    printf("The comparator returned, which it was not supposed to.\n");
+    return 1;
+  } catch (const SortAbandoned &e) {
+    printf("Caught through qsort: %s.\n", e.what());
+  } catch (...) {
+    printf("Caught the wrong type through qsort.\n");
+    return 1;
+  }
+
+  return 0;
+}
+
 // Exercises futexes: the check that closes the window between losing a compare and exchange and
 // parking, and the parking itself.
 //
@@ -2128,5 +2181,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  return useExecutor();
+  if (auto result = useExecutor()) {
+    return result;
+  }
+
+  return useStandardLibrary();
 }

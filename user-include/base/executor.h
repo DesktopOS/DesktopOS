@@ -12,6 +12,7 @@
 #include <base/system/systemcall.h>
 #include <coroutine>
 #include <desktop/export.h>
+#include <exception>
 #include <stdint.h>
 
 namespace desktop::base {
@@ -51,9 +52,13 @@ struct Task {
     std::suspend_never final_suspend() const noexcept { return {}; }
     void return_void() const noexcept {}
 
-    // User space has no unwinder, so nothing can arrive here. It exists because a promise without
-    // one is not a promise.
-    void unhandled_exception() const noexcept { __builtin_trap(); }
+    // A task is detached: final_suspend is suspend_never, so the frame destroys itself and nothing
+    // holds a handle to it afterwards. There is therefore nobody to deliver an exception to, and
+    // nowhere to store one that would ever be read.
+    //
+    // std::terminate rather than a trap, so that it goes the way an exception escaping any other
+    // detached context goes -- through the terminate handler, which reports before it aborts.
+    void unhandled_exception() const noexcept { std::terminate(); }
   };
 
   std::coroutine_handle<promise_type> handle;

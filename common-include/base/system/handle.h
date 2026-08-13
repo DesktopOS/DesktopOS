@@ -56,8 +56,9 @@ public:
 // not compared by way of the conversion each of them has to Handle. The price is that comparing a
 // typed handle with a plain one casts, which is the rarer thing to want.
 //
-// __is_base_of rather than std::is_base_of_v because a program includes this and does not get
-// libc++; the builtin is what that trait is written in terms of anyway.
+// __is_base_of rather than std::is_base_of_v so that this header costs <stdint.h> and nothing else.
+// It declares the system call interface and is included by the kernel as well as by programs, and
+// the builtin is what that trait is written in terms of anyway.
 template <typename T>
   requires __is_base_of
 (Handle, T) constexpr bool operator==(T lhs, T rhs) {

@@ -29,11 +29,12 @@
 #   Either way nothing outside this directory knows how the trap is made or
 #   which registers carry the arguments.
 #
-#   operator new and delete are here rather than with the C++ library because
-#   mlibc itself calls the sized delete, and a definition further up would leave
-#   this archive with an undefined symbol that only the layer above it resolves.
-#   They are thin wrappers over malloc, which is what makes it safe for the C++
-#   library to be the one that ends up exporting them.
+#   operator new and delete are library/cxx's, from libc++abi. mlibc references
+#   the sized delete for the deleting destructors its own cxxabi emits, so this
+#   archive is not self contained in a static link and resolves that reference
+#   from the C++ library above it. Making it self contained needs mlibc's hidden
+#   placeholders, which only work once there is a shared object boundary for
+#   hidden to mean something across; see external/meson.build.
 #
 #   It is a static archive today and programs link the whole of it in. The
 #   kernel cannot load anything else yet: Process::load rejects everything but
@@ -128,7 +129,6 @@ base_library = static_library(
   'base',
   files(
     'memory.cpp',
-    'new.cpp',
       # The generated stubs need no ordering edge of the kind base_port_library gets
       # below: the headers they include come out of the same target they do, so
       # Ninja cannot compile them before it has run it.

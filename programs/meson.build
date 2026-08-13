@@ -54,13 +54,15 @@ foreach name, source : programs
   # linker to find it by. The libraries' are not, so a program carries only the
   # parts of them that it reaches.
   #
-  # base-cpp precedes base because it calls into it and not the other way round,
-  # and an archive only answers the undefined symbols that are outstanding when
-  # the linker reaches it.
+  # The order is the dependency order: base-cpp calls libc++ and the base
+  # library, libc++ calls the base library, and the base library calls nobody.
+  # An archive only answers the undefined symbols outstanding when the linker
+  # reaches it, so a library placed before the one that needs it contributes
+  # nothing.
   target = custom_target(
     name,
     output: [name, name + '.dbg'],
-    input: [lib, base_cpp_library, base_library],
+    input: [lib, base_cpp_library, cxx_library, base_library],
     build_by_default: true,
     command: [
       link_tool,
@@ -93,6 +95,7 @@ foreach name, source : programs
       '--no-whole-archive',
       '@INPUT1@',
       '@INPUT2@',
+      '@INPUT3@',
     ],
   )
 

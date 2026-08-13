@@ -186,6 +186,10 @@ configure_file(
 # it is the only file there.
 libcxx_config_include = meson.current_build_dir()
 
+# User mode's, which is a different configuration of the same library and so
+# needs an include directory of its own. See the header comment there.
+subdir('libcxx-user')
+
 #############################################################
 # Source lists
 #
@@ -250,6 +254,15 @@ libcxx_sources = files(
   'llvm-project/libcxx/src/verbose_abort.cpp',
 )
 
+# What user mode adds. The global stream objects are the reason a program wants
+# libc++ at all, and they need a C library with stdio behind them -- which mlibc
+# is and the kernel's freestanding llvm-libc build is not asked to be.
+#
+# fstream.cpp, random.cpp and print.cpp stay out: the first two need the
+# filesystem and random_device that both configurations have off, and the third
+# needs a terminal to size.
+libcxx_user_sources = files('llvm-project/libcxx/src/iostream.cpp')
+
 # cxa_noexception.cpp is the -fno-exceptions build of cxa_exception.cpp and is
 # mutually exclusive with it. cxa_unexpected.cpp, present in the 2018 copy, was
 # removed upstream along with std::unexpected.
@@ -277,6 +290,12 @@ libcxxabi_sources = files(
   'llvm-project/libcxxabi/src/stdlib_stdexcept.cpp',
   'llvm-project/libcxxabi/src/stdlib_typeinfo.cpp',
 )
+
+# Upstream's exception globals, which user mode can use and the kernel cannot:
+# they live in a thread_local, and mlibc allocates a thread control block and
+# sets the thread pointer before main. The kernel substitutes
+# kernel/runtime/cxa_exception_storage.cpp for exactly this reason.
+libcxxabi_user_sources = files('llvm-project/libcxxabi/src/cxa_exception_storage.cpp')
 
 # Unwind-EHABI is ARM-only and Unwind-sjlj is for setjmp/longjmp exceptions;
 # both were in the old kernel source list and both compile to nothing on this
@@ -993,7 +1012,10 @@ configure_file(
 # has to be reachable, since that is where abi-bits and mlibc/sysdeps.hpp live.
 #############################################################
 
-mlibc_include = [
+# The C headers, which is all a consumer of the C library needs. Programs and
+# the libraries above them get this set; mlibc's own translation units get the
+# larger one below.
+mlibc_c_include = [
   '-I' + mlibc / 'options' / 'internal' / 'include',
   '-I' + mlibc / 'options' / 'internal' / (mlibc_cpu + '-include'),
   '-I' + mlibc / 'options' / 'ansi' / 'include',
@@ -1011,14 +1033,19 @@ mlibc_include = [
 # frigg is mlibc's own utility library -- containers, allocators and the
 # logging sink behind mlibc::infoLogger. libsmarter is its reference counted
 # pointer, which the locale objects are held by. Both are header only.
+mlibc_include = mlibc_c_include
 mlibc_include += ['-I' + meson.current_source_dir() / 'frigg' / 'include']
 mlibc_include += ['-I' + meson.current_source_dir() / 'libsmarter' / 'include']
 
 # Freestanding C++ headers. -nostdlibinc leaves clang's own C headers
 # reachable, which covers <stddef.h> and friends, but not <type_traits>,
-# <concepts> or <atomic>: those belong to a C++ standard library, and user mode
-# links none. This is the same set mlibc pulls in as a subproject when the
-# compiler is not already an OS specific one.
+# <concepts> or <atomic>: those belong to a C++ standard library, and mlibc is
+# compiled without one. This is the same set mlibc pulls in as a subproject when
+# the compiler is not already an OS specific one.
+#
+# It stops at mlibc. Everything above it gets libc++, whose own <type_traits>
+# would otherwise be shadowed by this one depending on the order of two -I
+# flags -- which is not a way to choose a standard library.
 mlibc_include += ['-I' + meson.current_source_dir() / 'freestnd-cxx-hdrs' / mlibc_cpu / 'include']
 
 #############################################################
@@ -1049,9 +1076,14 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
     # options/internal/gcc-extra/cxxabi.cpp is nothing but placeholder operator
     # deletes, which abort: mlibc never writes a delete expression and only
     # needs the symbols to exist for the deleting destructors its cxxabi emits.
-    # Programs do write them, and library/base/new.cpp defines the real ones
-    # over malloc -- so this file is both a duplicate symbol and the wrong
-    # behaviour.
+    # libc++abi's stdlib_new_delete.cpp defines the real ones, and a program
+    # does write delete expressions.
+    #
+    # The two cannot both be linked into one static image. mlibc's are strong
+    # and libc++abi's are weak, so the aborting stub would be the one that wins
+    # -- for every caller, not just for mlibc. Hidden visibility is what makes
+    # them coexist, and hidden only means anything across a shared object
+    # boundary, so this comes back when there is one and not before.
     #
     # Only this file. guard-abi.cpp next door defines __cxa_pure_virtual, which
     # is a real implementation and is left alone, along with the statics guards
