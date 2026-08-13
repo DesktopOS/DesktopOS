@@ -221,6 +221,14 @@ kernel_flags = [
 # library itself is not, since it is what does the allocating, and the flag is
 # applied uniformly here rather than being turned back on for programs alone.
 #
+# -funwind-tables is not implied by this target: without it nothing here emits
+# .eh_frame at all. It is separate from -fexceptions, and is needed by code that
+# cannot throw as much as by code that can -- an exception raised in a program
+# has to unwind *through* the C library frames between it and its handler, and a
+# frame with no unwind information is where the unwinder stops and terminate
+# runs. So it belongs here, applied to mlibc and to programs alike, rather than
+# beside the C++ flags.
+#
 # Link time optimisation and the vtable flags are inherited from
 # standard_flags, so user mode and the kernel are compiled the same way. They
 # were off here for as long as the compiler was whichever clang PATH turned up:
@@ -233,7 +241,28 @@ user_flags = standard_flags + [
   '-nostdlibinc',
   '-fno-pic',
   '-fno-stack-protector',
+  '-funwind-tables',
 ]
+
+# Applied to first party user mode code -- the two base libraries and the
+# programs -- and deliberately not to mlibc, which is why it is separate from
+# user_flags rather than part of it.
+#
+# Hiding by default and marking the exports is what keeps the list of them
+# finite: desktop/export.h has the macro, and a symbol that is not marked is one
+# nothing outside its own library can resolve. It costs nothing while a program
+# is one static image, since visibility describes a dynamic symbol table and
+# there is not one yet.
+#
+# mlibc is left as upstream compiles it because the flag cannot tell its public
+# names from its internals, and roughly two thirds of what it defines is the C
+# API the base library exists to provide. Separating those two is a version
+# script at the link, not a compiler flag. Its rtld group is the exception and
+# already carries both of these, from upstream's own build.
+#
+# -fvisibility-inlines-hidden goes with it: an inline member emitted in a caller
+# is not something anything should be resolving across a library boundary.
+user_visibility_flags = ['-fvisibility=hidden', '-fvisibility-inlines-hidden']
 
 # -fno-exceptions and -fno-rtti are load bearing rather than stylistic: user
 # mode links no libc++abi and no unwinder, so a throw or a typeid becomes an

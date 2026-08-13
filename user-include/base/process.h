@@ -6,6 +6,7 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <stdlib.h>
 
 // The program's entry point, as crt1.S refers to it. It is declared here, rather than left to each
 // program to write as it likes, because -ffreestanding tells the compiler that main is an ordinary
@@ -24,5 +25,8 @@ namespace desktop::base {
 // Destroys the calling process with the given exit code and does not return. A program that returns
 // from main is exited with its return value, so calling this is only needed to leave from somewhere
 // else. Runs atexit handlers and flushes the C library's buffers on the way out.
-[[noreturn]] void exit(long code);
+//
+// Over the C library's exit rather than over the system call: exiting through the trap directly
+// would discard both the atexit handlers and whatever printf still has buffered.
+[[noreturn]] inline void exit(long code) { ::exit(static_cast<int>(code)); }
 } // namespace desktop::base

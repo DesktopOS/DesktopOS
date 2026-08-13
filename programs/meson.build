@@ -6,15 +6,18 @@
 #   the current system call interface by well over a decade and is not built.
 #   Only the entries listed below are.
 #
-#   A program is a statically linked ET_EXEC image whose only import is the base
-#   library in library/base, which carries mlibc and so supplies the C library
-#   as well as the entry point. It gets none of kernel_include: it does not see
-#   kernel headers, libc++, or llvm-libc -- the kernel's C library is a
-#   different one and they share nothing -- because from the kernel's side of
-#   the trap a program is just an image with an entry point.
+#   A program is a statically linked ET_EXEC image whose only imports are the
+#   two base libraries: library/base, which carries mlibc and so supplies the C
+#   library as well as the entry point, and library/base-cpp beside it. It gets
+#   none of kernel_include: it does not see kernel headers, libc++, or llvm-libc
+#   -- the kernel's C library is a different one and they share nothing --
+#   because from the kernel's side of the trap a program is just an image with
+#   an entry point.
 #############################################################
 
-program_flags = user_flags + user_include + ['-fmacro-prefix-map=../programs/=']
+program_flags = user_flags + user_visibility_flags + user_include + [
+  '-fmacro-prefix-map=../programs/=',
+]
 
 # The link address. It has to be page aligned, comfortably above zero so that a
 # null dereference still faults, and inside the lower half.
@@ -34,6 +37,9 @@ foreach name, source : programs
   lib = static_library(
     'program_' + name,
     files(source),
+    # The interface headers end with the generated calls.h, so it has to be
+    # written before a program that makes a call compiles.
+    sources: system_call_generated_headers,
     c_args: program_flags,
     cpp_args: program_flags + user_cxx_flags,
     pic: false,
@@ -45,12 +51,16 @@ foreach name, source : programs
   # to the entry symbol alone is how an image comes to enter at zero.
   #
   # The program's own archive is taken whole, having no undefined symbol for the
-  # linker to find it by. The library's is not, so a program carries only the
-  # parts of it that it reaches.
+  # linker to find it by. The libraries' are not, so a program carries only the
+  # parts of them that it reaches.
+  #
+  # base-cpp precedes base because it calls into it and not the other way round,
+  # and an archive only answers the undefined symbols that are outstanding when
+  # the linker reaches it.
   target = custom_target(
     name,
     output: [name, name + '.dbg'],
-    input: [lib, base_library],
+    input: [lib, base_cpp_library, base_library],
     build_by_default: true,
     command: [
       link_tool,
@@ -69,6 +79,10 @@ foreach name, source : programs
       'max-page-size=0x1000',
       '--image-base=' + program_load_address,
       '--gc-sections',
+      # PT_GNU_EH_FRAME. It is how an unwinder finds the frame descriptions at
+      # run time: the tables themselves are in .eh_frame, but nothing can look
+      # anything up in them without the index this builds.
+      '--eh-frame-hdr',
       # A program is one static image with no dynamic linker, so its class
       # hierarchy ends at this link.
       '--lto-whole-program-visibility',
@@ -78,6 +92,7 @@ foreach name, source : programs
       '@INPUT0@',
       '--no-whole-archive',
       '@INPUT1@',
+      '@INPUT2@',
     ],
   )
 

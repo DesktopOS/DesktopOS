@@ -8,8 +8,16 @@
 #pragma once
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
+#include <base/system/vmar.h>
+#include <desktop/export.h>
 #include <stddef.h>
 #include <stdint.h>
+
+// The reservation is process wide, so the one thing here that cannot be inline is the function that
+// makes it: a copy of that state per caller would be a second terabyte of addresses and a heap that
+// disagreed with the C library's about where memory comes from. It is exported with C linkage for
+// the reason the system calls are.
+extern "C" Export long __desktop_processVmar(void *vmar);
 
 namespace desktop::base {
 
@@ -22,7 +30,9 @@ namespace desktop::base {
 // One reservation is shared by everything in the process, so the handle belongs to the base library
 // and must not be closed. A program wanting a reservation of its own -- to place something at a
 // known address, or to release the whole of it at once -- reserves one with vmarReserve.
-SystemCallError processVmar(VmarHandle *vmar);
+inline SystemCallError processVmar(VmarHandle *vmar) {
+  return static_cast<SystemCallError>(__desktop_processVmar(vmar));
+}
 
 // Anonymous, zeroed memory out of that reservation, which is where the C library's heap and every
 // thread control block come from.
@@ -30,8 +40,19 @@ SystemCallError processVmar(VmarHandle *vmar);
 // requestedStart is a page aligned address to place it at, or zero to let the system choose. Pages
 // are produced as they are touched, so a region larger than the memory behind it costs only the
 // addresses until it is used.
-SystemCallError allocate(uintptr_t requestedStart, size_t size, uintptr_t *start);
+inline SystemCallError allocate(uintptr_t requestedStart, size_t size, uintptr_t *start) {
+  VmarHandle vmar;
+  auto result = processVmar(&vmar);
+
+  return result != SystemCallError::kSuccess ? result
+                                             : vmarAlloc(vmar, requestedStart, size, start);
+}
 
 // Gives a range from allocate back. Part of it that is already free is not an error.
-SystemCallError release(uintptr_t start, size_t size);
+inline SystemCallError release(uintptr_t start, size_t size) {
+  VmarHandle vmar;
+  auto result = processVmar(&vmar);
+
+  return result != SystemCallError::kSuccess ? result : vmarFree(vmar, start, size);
+}
 } // namespace desktop::base

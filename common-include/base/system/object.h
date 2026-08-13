@@ -54,3 +54,7 @@ SystemCall SystemCallError objectWaitAsync(Handle object, PortHandle port, uintp
 // there was no such binding.
 SystemCall SystemCallError objectWaitCancel(Handle object, PortHandle port, uintptr_t key);
 } // namespace desktop::base
+
+// At the end rather than beside the other includes: what it defines are the declarations above, so
+// it has to come after the types they are written in terms of.
+#include <base/system/calls.h>

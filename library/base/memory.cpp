@@ -10,8 +10,9 @@
 #include <base/system/handle.h>
 #include <base/system/vmar.h>
 
-namespace desktop::base {
 namespace {
+using namespace desktop;
+using namespace desktop::base;
 
 // How much address space the process keeps for itself. Large enough that nothing a program does
 // reaches the end of it, and small enough that the arena still has room for reservations a program
@@ -24,16 +25,8 @@ constexpr size_t kProcessVmarSize = 0x10000000000;
 uint64_t ProcessVmarValue;
 
 bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; }
-} // namespace
 
-SystemCallError allocate(uintptr_t requestedStart, size_t size, uintptr_t *start) {
-  VmarHandle vmar;
-  auto result = processVmar(&vmar);
-
-  return failed(result) ? result : vmarAlloc(vmar, requestedStart, size, start);
-}
-
-SystemCallError processVmar(VmarHandle *vmar) {
+SystemCallError reserve(VmarHandle *vmar) {
   if (auto existing = __atomic_load_n(&ProcessVmarValue, __ATOMIC_ACQUIRE)) {
     *vmar = VmarHandle(existing);
     return SystemCallError::kSuccess;
@@ -72,11 +65,8 @@ SystemCallError processVmar(VmarHandle *vmar) {
   *vmar = VmarHandle(expected);
   return SystemCallError::kSuccess;
 }
+} // namespace
 
-SystemCallError release(uintptr_t start, size_t size) {
-  VmarHandle vmar;
-  auto result = processVmar(&vmar);
-
-  return failed(result) ? result : vmarFree(vmar, start, size);
+long __desktop_processVmar(void *vmar) {
+  return static_cast<long>(reserve(static_cast<VmarHandle *>(vmar)));
 }
-} // namespace desktop::base

@@ -11,6 +11,7 @@
 #include <base/system/port.h>
 #include <base/system/systemcall.h>
 #include <coroutine>
+#include <desktop/export.h>
 #include <stdint.h>
 
 namespace desktop::base {
@@ -67,7 +68,10 @@ struct Task {
 // Several threads may run one executor. A port hands each waiter a distinct packet, so threads
 // blocked in the same wait each come back with different work and there is no queue between them to
 // write -- which is the whole reason a port is what this is built on.
-class Executor {
+//
+// Marked on the class rather than on each member, so that whatever the class comes to have -- a
+// vtable, a typeinfo -- is exported with it rather than being remembered separately.
+class Export Executor {
 public:
   Executor();
   ~Executor();
@@ -113,7 +117,7 @@ private:
 // A counting source may report when there is nothing left to read, since whether it is still ready
 // is asked as the previous packet is delivered. Whoever awaits one reads until the source says it
 // is empty rather than assuming a packet means an item.
-class Awaitable {
+class Export Awaitable {
 public:
   Awaitable(Executor &executor, Handle object) : executor_(executor), object_(object) {}
   ~Awaitable();

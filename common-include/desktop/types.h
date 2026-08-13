@@ -8,6 +8,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <desktop/export.h>
 #include <exception>
 // std::enable_if / std::underlying_type, for the bitmask operators below. Under
 // C++17 libc++ pulled this in transitively via <exception>; C++23 trimmed those
@@ -19,7 +20,6 @@
   template <> struct enable_bitmask_operators<x> {                                                 \
     static constexpr bool enable = true;                                                           \
   };
-#define Hidden __attribute__((__visibility__("hidden")))
 #define NoReturn __attribute__((noreturn))
 #define Packed(x) __attribute__((packed, aligned(x)))
 #define Section(x, y) __attribute__((section(x), aligned(y)))

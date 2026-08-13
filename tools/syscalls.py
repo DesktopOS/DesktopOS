@@ -8,13 +8,20 @@ carrying the SystemCall marker:
                                          uintptr_t *start);
 
 Everything that used to be written out three times -- the number, the kernel's cast of each
-argument register, and user mode's cast back into one -- is produced from that. Four files come out
+argument register, and user mode's cast back into one -- is produced from that. Five files come out
 of one run:
 
     numbers.h    the call numbers, shared
     kernel.h     one handler declaration per call, plus the dispatch entry point (kernel only)
     dispatch.cpp the table and the thunk that unpacks the argument registers (kernel only)
+    calls.h      the C entry points and the C++ wrappers over them, shared
     stubs.cpp    the user mode definitions, which make the trap (base library only)
+
+What the base library exports is the C entry points in calls.h: one extern "C" function per call,
+named __desktop_<call> and taking register-width arguments, so that reaching the system does not
+require a C++ compiler or a matching name mangling. The desktop::base names a program writes are
+inline wrappers over those, which is what keeps the types on the caller's side of the boundary and
+the symbol on the far side flat.
 
 Numbers are assigned by position, so they are not stable: inserting a call renumbers the ones after
 it. Nothing is loaded that was built against an older kernel, and when something is, the numbers
@@ -87,6 +94,25 @@ class Argument:
         separator = "" if self.is_pointer else " "
         return f"{self.type}{separator}{self.name}"
 
+    @property
+    def abi_type(self) -> str:
+        """How the argument is spelled at the C entry point. A pointer stays one so that the header
+        is worth reading from another language; everything else is the register it travels in."""
+        return "void *" if self.is_pointer else "long"
+
+    def abi_declaration(self) -> str:
+        separator = "" if self.is_pointer else " "
+        return f"{self.abi_type}{separator}{self.name}"
+
+    def to_abi(self, expression: str) -> str:
+        """The expression that carries a C++ argument into the C entry point."""
+        if not self.is_pointer:
+            return f"static_cast<long>({expression})"
+
+        # Two steps rather than one reinterpret_cast, because a pointer to const cannot be cast to
+        # void * directly and several calls take one.
+        return f"const_cast<void *>(static_cast<const void *>({expression}))"
+
 
 class Call:
     def __init__(self, name: str, arguments: list[Argument], no_return: bool):
@@ -113,6 +139,23 @@ class Call:
             parameters = "void"
 
         return f"{self.prefix}{self.returns} {self.name}({parameters})"
+
+    @property
+    def abi_name(self) -> str:
+        """The exported symbol. Prefixed because the flat namespace it lands in is the C library's:
+        the console call is named write, and so is the one in unistd.h."""
+        return "__desktop_" + self.name
+
+    @property
+    def abi_returns(self) -> str:
+        return "void" if self.no_return else "long"
+
+    def abi_declaration(self) -> str:
+        parameters = ", ".join(argument.abi_declaration() for argument in self.arguments)
+        if not parameters:
+            parameters = "void"
+
+        return f"{self.prefix}{self.abi_returns} {self.abi_name}({parameters})"
 
 
 def strip(text: str) -> str:
@@ -384,29 +427,47 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
     write(path, "".join(body))
 
 
-def generate_stubs(path: str, headers: list[str], calls: list[Call]) -> None:
+def generate_calls(path: str, headers: list[str], calls: list[Call]) -> None:
     body = [
-        includes(headers, "numbers.h"),
-        "#include <syscall.h>\n",
+        "#pragma once\n",
+        includes(headers),
+        "#include <desktop/export.h>\n",
         "\n",
-        "// The trap itself is desktop::base::systemCall, in library/base/arch/<architecture>/syscall.h.\n",
-        "// These are out of line so that it stays inside the base library: a program links against the\n",
-        "// definitions here, and the trap never leaves the library.\n",
-        "namespace desktop::base {\n",
+        "// What the base library exports. One function per call, with C linkage and register-width\n",
+        "// arguments, so that what reaches the system is a flat symbol rather than a mangled name --\n",
+        "// which is what lets something other than a C++ program of this build make a call.\n",
+        "//\n",
+        "// The definitions are in the generated stubs.cpp, inside the base library, and the trap is\n",
+        "// behind them: nothing outside that library learns how a call is made or which registers carry\n",
+        "// its arguments.\n",
+        'extern "C" {\n',
     ]
 
     for entry in calls:
-        pieces = [entry.constant] + [argument.cast(argument.name, "long") for argument in entry.arguments]
+        body.append(f"Export {entry.abi_declaration()};\n")
 
-        body.append(f"\n{entry.declaration()} {{\n")
+    body.extend(
+        [
+            "}\n",
+            "\n",
+            "// What a program writes. Inline, so the types stay on the caller's side of the boundary and\n",
+            "// nothing is exported for them: each is the cast into the call above and nothing else.\n",
+            "//\n",
+            "// These are the definitions of the declarations carrying the SystemCall marker in the headers\n",
+            "// beside this one, which is why every one of those headers includes this file at its end.\n",
+            "namespace desktop::base {\n",
+        ]
+    )
 
-        # The trap hands back a register, and the cast is what names it. It is unchecked on purpose:
-        # the kernel is the only thing that loads that register, and a value it did not put there is
-        # not something user mode could do anything about.
+    for entry in calls:
+        pieces = [argument.to_abi(argument.name) for argument in entry.arguments]
+
+        body.append(f"\n{entry.prefix}inline {entry.declaration().removeprefix(entry.prefix)} {{\n")
+
         if entry.no_return:
-            head, tail = "  systemCall(", ""
+            head, tail = f"  {entry.abi_name}(", ""
         else:
-            head, tail = "  return static_cast<SystemCallError>(systemCall(", ")"
+            head, tail = f"  return static_cast<SystemCallError>({entry.abi_name}(", ")"
 
         body.append(call_expression(head, pieces, tail) + ";\n")
 
@@ -419,11 +480,48 @@ def generate_stubs(path: str, headers: list[str], calls: list[Call]) -> None:
     write(path, "".join(body))
 
 
+def generate_stubs(path: str, headers: list[str], calls: list[Call]) -> None:
+    body = [
+        includes(headers, "calls.h", "numbers.h"),
+        "#include <syscall.h>\n",
+        "\n",
+        "// The trap itself is desktop::base::systemCall, in library/base/arch/<architecture>/syscall.h.\n",
+        "// These are out of line so that it stays inside the base library: a program links against the\n",
+        "// definitions here, and the trap never leaves the library.\n",
+    ]
+
+    for entry in calls:
+        pieces = [entry.constant] + [
+            (f"reinterpret_cast<long>({argument.name})" if argument.is_pointer else argument.name)
+            for argument in entry.arguments
+        ]
+
+        body.append(f"\n{entry.abi_declaration()} {{\n")
+
+        # The trap hands back a register, and the cast is what names it. It is unchecked on purpose:
+        # the kernel is the only thing that loads that register, and a value it did not put there is
+        # not something user mode could do anything about.
+        if entry.no_return:
+            head, tail = "  desktop::base::systemCall(", ""
+        else:
+            head, tail = "  return desktop::base::systemCall(", ""
+
+        body.append(call_expression(head, pieces, tail) + ";\n")
+
+        if entry.no_return:
+            body.append("  __builtin_unreachable();\n")
+
+        body.append("}\n")
+
+    write(path, "".join(body))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--numbers", required=True, help="where to write the call numbers")
     parser.add_argument("--kernel", required=True, help="where to write the kernel handler declarations")
     parser.add_argument("--dispatch", required=True, help="where to write the kernel dispatch table")
+    parser.add_argument("--calls", required=True, help="where to write the C entry points and their C++ wrappers")
     parser.add_argument("--stubs", required=True, help="where to write the user mode stubs")
     parser.add_argument("headers", nargs="+", help="the interface headers, in the order that numbers follow")
     args = parser.parse_args()
@@ -452,6 +550,7 @@ def main() -> int:
     generate_numbers(args.numbers, calls)
     generate_kernel(args.kernel, args.headers, calls)
     generate_dispatch(args.dispatch, calls)
+    generate_calls(args.calls, args.headers, calls)
     generate_stubs(args.stubs, args.headers, calls)
     return 0
 

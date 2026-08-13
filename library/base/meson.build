@@ -1,8 +1,11 @@
 #############################################################
 #   Desktop Base Library
 #
-#   Everything a user mode program links against: the C library, the system
-#   call interface as user mode sees it, and the process entry point.
+#   The bottom of user space: the C library, the system call interface as user
+#   mode sees it, and the process entry point. It depends on nothing but the
+#   kernel, and what it exports is a C ABI, so a language that is not C++ can
+#   reach the system through it. The C++ half of the base system is beside it in
+#   library/base-cpp, and depends on this.
 #
 #   mlibc is archived into this library rather than sitting beside it, so that a
 #   program links one thing and so that the eventual shared build makes the C
@@ -11,12 +14,26 @@
 #   shape a sysdeps directory has upstream; mlibc's own sources and the flags
 #   they are compiled with come from external/meson.build.
 #
-#   Everything a program can call is desktop::base, whether it is written here
-#   or generated: a call that has nothing to add over the trap is the generated
-#   stub itself, and one that has -- write and exit both go through the C
-#   library so that buffered output and atexit handlers survive -- is a source
-#   beside this file. Either way nothing outside this directory knows how the
-#   trap is made or which registers carry the arguments.
+#   What this exports is the __desktop_ entry points: one per system call,
+#   generated into stubs.cpp, plus the process reservation in memory.cpp. They
+#   have C linkage and register-width arguments, so reaching the system needs
+#   neither a C++ compiler nor this build's name mangling. The desktop::base
+#   names a program writes are inline wrappers over them, in the headers, and
+#   cost nothing at the boundary.
+#
+#   Only what owns state is a source here. Everything whose whole body is a cast
+#   or a forward to the C library -- write, exit, allocate, release -- is inline
+#   beside its declaration in user-include, because a definition in this archive
+#   would be a second symbol that exists only to reach the first.
+#
+#   Either way nothing outside this directory knows how the trap is made or
+#   which registers carry the arguments.
+#
+#   operator new and delete are here rather than with the C++ library because
+#   mlibc itself calls the sized delete, and a definition further up would leave
+#   this archive with an undefined symbol that only the layer above it resolves.
+#   They are thin wrappers over malloc, which is what makes it safe for the C++
+#   library to be the one that ends up exporting them.
 #
 #   It is a static archive today and programs link the whole of it in. The
 #   kernel cannot load anything else yet: Process::load rejects everything but
@@ -32,7 +49,7 @@
 # include, so that adding an architecture is a directory and nothing else.
 base_arch = host_machine.cpu_family()
 
-base_library_flags = user_flags + user_include + [
+base_library_flags = user_flags + user_visibility_flags + user_include + [
   '-fmacro-prefix-map=../library/=',
   '-I' + meson.current_source_dir() / 'arch' / base_arch,
 ]
@@ -110,11 +127,8 @@ base_port_library = static_library(
 base_library = static_library(
   'base',
   files(
-    'console.cpp',
-    'executor.cpp',
     'memory.cpp',
     'new.cpp',
-    'process.cpp',
       # The generated stubs need no ordering edge of the kind base_port_library gets
       # below: the headers they include come out of the same target they do, so
       # Ninja cannot compile them before it has run it.

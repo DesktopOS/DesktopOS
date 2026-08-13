@@ -11,6 +11,10 @@
 #     dispatch.cpp  the table and the thunks that unpack the argument registers
 #     stubs.cpp     the user mode definitions, which make the trap
 #
+#     calls.h       the C entry points the base library exports, and the inline
+#                   desktop::base wrappers over them; included by every header
+#                   beside this file, at its end
+#
 #   The order of the headers below is the order the numbers are assigned in.
 #   They are not stable -- inserting a call renumbers the ones after it -- and
 #   nothing is loaded that was built against an older kernel.
@@ -42,6 +46,7 @@ system_calls = custom_target(
     'numbers.h',
     'kernel.h',
     'dispatch.cpp',
+    'calls.h',
     'stubs.cpp',
   ],
   command: [
@@ -52,16 +57,18 @@ system_calls = custom_target(
     '@OUTPUT1@',
     '--dispatch',
     '@OUTPUT2@',
-    '--stubs',
+    '--calls',
     '@OUTPUT3@',
+    '--stubs',
+    '@OUTPUT4@',
     '@INPUT@',
   ],
 )
 
-# dispatch.cpp is the kernel's and stubs.cpp is the base library's; the two
+# dispatch.cpp is the kernel's and stubs.cpp is the base library's; the three
 # headers are shared. Callers index rather than using `system_calls`, which
-# expands to all four -- and handing all four to a target would compile the
+# expands to all five -- and handing all five to a target would compile the
 # other side's source into it.
-system_call_generated_headers = [system_calls[0], system_calls[1]]
+system_call_generated_headers = [system_calls[0], system_calls[1], system_calls[3]]
 system_call_dispatch = system_calls[2]
-system_call_stubs = system_calls[3]
+system_call_stubs = system_calls[4]

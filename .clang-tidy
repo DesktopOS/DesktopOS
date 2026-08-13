@@ -93,6 +93,9 @@ Checks: >
 #   __llvm_libc_stdio_write, __map_file, __mmap, __munmap and MallocAbort are
 #   called from the Itanium ABI, llvm-libc and the vendored dlmalloc
 #   respectively, and must keep their spelling. --fix will happily rename them.
+#   The __desktop_ family is the same thing one layer up: those are what the
+#   base library exports for the system calls and for the process reservation,
+#   and the prefix is what keeps them out of the C library's flat namespace.
 #
 #   Macro arguments are tokens rather than AST nodes, so ENTRY() in
 #   arch/x86_64/asmoffsets.cpp, offsetof() and the DbgPrintf macro body are all

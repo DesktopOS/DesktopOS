@@ -6,6 +6,7 @@
  *   Desktop Base Library
  **********************************************************/
 #include <base/console.h>
+#include <desktop/export.h>
 #include <new>
 #include <stdlib.h>
 
@@ -26,7 +27,7 @@
 // The tag the nothrow forms are selected by. The header declares it and leaves the object to
 // whoever supplies the operators, which is here.
 namespace std {
-const nothrow_t nothrow;
+Export const nothrow_t nothrow;
 } // namespace std
 
 namespace {
@@ -59,30 +60,34 @@ void *allocateAligned(size_t size, std::align_val_t alignment) {
 }
 } // namespace
 
-void *operator new(size_t size) { return allocate(size); }
-void *operator new[](size_t size) { return allocate(size); }
+Export void *operator new(size_t size) { return allocate(size); }
+Export void *operator new[](size_t size) { return allocate(size); }
 
-void *operator new(size_t size, std::align_val_t alignment) {
+Export void *operator new(size_t size, std::align_val_t alignment) {
   return allocateAligned(size, alignment);
 }
 
-void *operator new[](size_t size, std::align_val_t alignment) {
+Export void *operator new[](size_t size, std::align_val_t alignment) {
   return allocateAligned(size, alignment);
 }
 
-void *operator new(size_t size, const std::nothrow_t &) noexcept { return malloc(size ? size : 1); }
-
-void *operator new[](size_t size, const std::nothrow_t &) noexcept {
+Export void *operator new(size_t size, const std::nothrow_t &) noexcept {
   return malloc(size ? size : 1);
 }
 
-void *operator new(size_t size, std::align_val_t alignment, const std::nothrow_t &) noexcept {
+Export void *operator new[](size_t size, const std::nothrow_t &) noexcept {
+  return malloc(size ? size : 1);
+}
+
+Export void *operator new(size_t size, std::align_val_t alignment,
+                          const std::nothrow_t &) noexcept {
   auto boundary = static_cast<size_t>(alignment);
   auto rounded = (size + boundary - 1) & ~(boundary - 1);
   return aligned_alloc(boundary, rounded ? rounded : boundary);
 }
 
-void *operator new[](size_t size, std::align_val_t alignment, const std::nothrow_t &) noexcept {
+Export void *operator new[](size_t size, std::align_val_t alignment,
+                            const std::nothrow_t &) noexcept {
   auto boundary = static_cast<size_t>(alignment);
   auto rounded = (size + boundary - 1) & ~(boundary - 1);
   return aligned_alloc(boundary, rounded ? rounded : boundary);
@@ -90,21 +95,21 @@ void *operator new[](size_t size, std::align_val_t alignment, const std::nothrow
 
 // free takes back what any of the above handed out, so the size and alignment a sized or aligned
 // delete carries are told to it and ignored. They exist because the compiler calls them.
-void operator delete(void *memory) noexcept { free(memory); }
-void operator delete[](void *memory) noexcept { free(memory); }
-void operator delete(void *memory, size_t) noexcept { free(memory); }
-void operator delete[](void *memory, size_t) noexcept { free(memory); }
-void operator delete(void *memory, std::align_val_t) noexcept { free(memory); }
-void operator delete[](void *memory, std::align_val_t) noexcept { free(memory); }
-void operator delete(void *memory, size_t, std::align_val_t) noexcept { free(memory); }
-void operator delete[](void *memory, size_t, std::align_val_t) noexcept { free(memory); }
-void operator delete(void *memory, const std::nothrow_t &) noexcept { free(memory); }
-void operator delete[](void *memory, const std::nothrow_t &) noexcept { free(memory); }
+Export void operator delete(void *memory) noexcept { free(memory); }
+Export void operator delete[](void *memory) noexcept { free(memory); }
+Export void operator delete(void *memory, size_t) noexcept { free(memory); }
+Export void operator delete[](void *memory, size_t) noexcept { free(memory); }
+Export void operator delete(void *memory, std::align_val_t) noexcept { free(memory); }
+Export void operator delete[](void *memory, std::align_val_t) noexcept { free(memory); }
+Export void operator delete(void *memory, size_t, std::align_val_t) noexcept { free(memory); }
+Export void operator delete[](void *memory, size_t, std::align_val_t) noexcept { free(memory); }
+Export void operator delete(void *memory, const std::nothrow_t &) noexcept { free(memory); }
+Export void operator delete[](void *memory, const std::nothrow_t &) noexcept { free(memory); }
 
-void operator delete(void *memory, std::align_val_t, const std::nothrow_t &) noexcept {
+Export void operator delete(void *memory, std::align_val_t, const std::nothrow_t &) noexcept {
   free(memory);
 }
 
-void operator delete[](void *memory, std::align_val_t, const std::nothrow_t &) noexcept {
+Export void operator delete[](void *memory, std::align_val_t, const std::nothrow_t &) noexcept {
   free(memory);
 }

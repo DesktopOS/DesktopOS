@@ -109,3 +109,7 @@ SystemCall SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t siz
 // the entire call fails and the memory region remains unchanged.
 SystemCall SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start);
 } // namespace desktop::base
+
+// At the end rather than beside the other includes: what it defines are the declarations above, so
+// it has to come after the types they are written in terms of.
+#include <base/system/calls.h>

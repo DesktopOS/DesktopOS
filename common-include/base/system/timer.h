@@ -51,3 +51,7 @@ SystemCall SystemCallError timerSet(TimerHandle timer, long type, uint64_t deadl
 // takes back the deadline rather than the news.
 SystemCall SystemCallError timerCancel(TimerHandle timer);
 } // namespace desktop::base
+
+// At the end rather than beside the other includes: what it defines are the declarations above, so
+// it has to come after the types they are written in terms of.
+#include <base/system/calls.h>

@@ -55,3 +55,7 @@ SystemCall SystemCallError processTerminate(ProcessHandle process, long code);
 // a caller who already names it could not learn by watching.
 SystemCall SystemCallError processGetExitCode(ProcessHandle process, long *exitCode);
 } // namespace desktop::base
+
+// At the end rather than beside the other includes: what it defines are the declarations above, so
+// it has to come after the types they are written in terms of.
+#include <base/system/calls.h>

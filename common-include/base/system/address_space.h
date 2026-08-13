@@ -19,3 +19,7 @@ namespace desktop::base {
 // handle, and every one of them has to be closed.
 SystemCall SystemCallError addressSpaceCurrent(AddressSpaceHandle *addressSpace);
 } // namespace desktop::base
+
+// At the end rather than beside the other includes: what it defines are the declarations above, so
+// it has to come after the types they are written in terms of.
+#include <base/system/calls.h>
