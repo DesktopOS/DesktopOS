@@ -21,7 +21,7 @@ libbase-cpp.so ──► libc++.so ──► libbase.so
 
 | | exports | undefined | NEEDED |
 |---|---|---|---|
-| `libbase.so` | 1861 | 12 | — |
+| `libbase.so` | 1963 | 12 | — |
 | `libc++.so` | 1332 | 134 | `libbase.so` |
 | `libbase-cpp.so` | 9 | 11 | `libc++.so`, `libbase.so` |
 
@@ -135,14 +135,20 @@ All three have a `GNU_RELRO` segment. Honouring it means re-protecting that rang
 relocations are applied and before control reaches the object's code. Skipping it is survivable and
 leaves the GOT writable for the life of the process.
 
-## 7. One gap that is not the loader's fault
+## 7. `__rtld_allocateTcb` is called per thread
 
-**Thread spawning has no sysdep.** mlibc's pthread implementation is complete and linked, and
-mutexes and condition variables work because they are futexes and those sysdeps exist.
-`thread_create` needs `PrepareStack` and a thread-clone sysdep, which
-`library/base/mlibc/sysdeps.cpp` does not implement, so `std::thread` compiles, links, and fails at
-run time. The kernel already has `threadCreate` and `threadStart`, so this is a sysdeps file rather
-than a design problem.
+It is one of the twelve above, and the one with a second caller. mlibc's `thread_create` calls it
+for every thread it makes -- see `library/base/mlibc/thread.cpp` for the port underneath -- so it is
+not a start-up-only entry point that a loader can answer once and forget.
+
+Everything section 3 asks of a control block therefore has to hold for the fifth one as much as the
+first: a slot per module in the dynamic thread vector, the initial images copied in, and `.tbss`
+zeroed. A loader that builds the first block out of state it also mutates, or that hands every
+caller the same block, passes a single-threaded program and fails the moment one spawns a thread.
+
+The threads themselves need nothing else from the loader. Their stacks are anonymous memory the C
+library places, and they set their own thread pointer from the trampoline, so a running thread
+touches nothing the loader owns except the block it was given.
 
 ## What is deliberately not here
 

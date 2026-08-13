@@ -67,6 +67,23 @@ SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle
   return SystemCallError::kSuccess;
 }
 
+SystemCallError processCurrent(ProcessHandle *process) {
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  // Before the handle is installed, for the reason processCreate gives: a handle that could not be
+  // reported is one nothing could ever close.
+  if (!isWritable(space, process)) {
+    return SystemCallError::kAccess;
+  }
+
+  // Every right, because a caller already inside this process can do all of it: the handle is a way
+  // to name what it is running in rather than a grant of anything it did not already have.
+  auto value = ProcessHandle(caller.handles().add(&caller, ProcessRights::kAll));
+  space.copyIn(process, &value, sizeof(value));
+  return SystemCallError::kSuccess;
+}
+
 void processExit(long code) {
   currentProcess()->exit(code);
 

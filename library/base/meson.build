@@ -110,11 +110,19 @@ base_port_c_flags = mlibc_libc_c_flags + [
 # crt1.S is assembly, which Meson passes c_args; the rest is C++.
 base_port_flags = base_port_c_flags + user_cxx_flags
 
+# thread_entry.S is here rather than beside crt1.S in the start-up archive, even
+# though both are where something begins: the Clone sysdep takes its address, so
+# it has to be in the same library as the sysdep. A thread is something the C
+# library makes, and a program is not.
 base_port_library = static_library(
   'base_port',
-  files('mlibc/sysdeps.cpp'),
-  # sysdeps.cpp calls the system call interface, so the generated part of it has
-  # to be written before this compiles.
+  files(
+    'mlibc/sysdeps.cpp',
+    'mlibc/thread.cpp',
+    'mlibc/thread_entry.S',
+  ),
+  # These call the system call interface, so the generated part of it has to be
+  # written before they compile.
   sources: system_call_generated_headers,
   c_args: base_port_c_flags,
   cpp_args: base_port_flags,

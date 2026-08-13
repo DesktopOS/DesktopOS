@@ -45,9 +45,23 @@ cxxabi_library_flags = user_flags + user_visibility_flags + user_include + [
   '-D_LIBUNWIND_USE_DLADDR=0',
 ]
 
+# thread_atexit.cpp is first party and everything else here is upstream's. See
+# that file for what libc++abi leaves out on a target that is not Linux.
+#
+# It is not compiled with the -w above, which is there to silence upstream's
+# warnings rather than to hide our own.
+cxxabi_port_library = static_library(
+  'c++abi_port',
+  files('thread_atexit.cpp'),
+  sources: system_call_generated_headers,
+  cpp_args: user_flags + user_visibility_flags + user_include + user_cxx_flags,
+  pic: true,
+)
+
 cxxabi_library = static_library(
   'c++abi',
   libcxxabi_sources + libcxxabi_user_sources + libunwind_cpp_sources + libunwind_c_sources + libunwind_asm_sources,
+  link_whole: [cxxabi_port_library],
   # The interface headers end with the generated calls.h, and mlibc's headers
   # are reachable from here, so the generator has to have run first.
   sources: system_call_generated_headers,

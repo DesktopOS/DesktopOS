@@ -26,12 +26,15 @@
 #include <algorithm>
 #include <desktop/types.h>
 #include <iostream>
+#include <mutex>
+#include <pthread.h>
 #include <stdexcept>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <thread>
 #include <time.h>
 #include <typeinfo>
 #include <vector>
@@ -1482,10 +1485,9 @@ static int useStandardLibrary() {
 // by a handle is ready; this is one thread waiting for another to let go of a word, which has to
 // work with no handle and nothing allocated.
 //
-// Nothing here is woken by another thread, because a program cannot yet put a second thread in its
-// own process -- there is no handle naming the process it is already running in. What is checked is
-// everything either side of that: the value check, the timeout, and the wait that really does
-// deschedule.
+// Nothing here is woken by another thread. What is checked is everything either side of that: the
+// value check, the timeout, and the wait that really does deschedule. A wake that crosses threads
+// is useThreads below, where a contended mutex produces one for real.
 static int useFutexes() {
   int word = 1;
 
@@ -1524,6 +1526,170 @@ static int useFutexes() {
   printf("Parking on an unaligned word: %ld.\n",
          static_cast<long>(desktop::base::futexWait(misaligned, 0, 0)));
 
+  return 0;
+}
+
+// A Linux extension, which mlibc declares only under _GNU_SOURCE -- a macro the C library is
+// compiled with and a program is not. Declared here rather than turning that on for programs,
+// which would hand every program a surface wider than the POSIX one it is meant to see.
+extern "C" pid_t gettid(void);
+
+namespace {
+
+// What the worker hands back, so that pthread_join is checked for the value it carries and not
+// merely for returning.
+constexpr long kWorkerResult = 0x5eed;
+
+constexpr int kWorkers = 4;
+constexpr int kIncrements = 10000;
+
+// Counted up by every worker under one mutex. The total is the evidence: a lost update means the
+// mutex let two threads in, and the count is large enough that four threads on four processors
+// really do collide rather than happening to take turns.
+struct Contended {
+  pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+  long counter = 0;
+};
+
+struct Handshake {
+  pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+  pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+  bool arrived = false;
+  pid_t id = 0;
+};
+
+// Destroyed on the way out of a thread rather than at exit, which is what says the C++ runtime's
+// per-thread teardown ran: mlibc registers this through __cxa_thread_atexit_impl and calls it from
+// thread_exit, after the thread function has returned and before the thread is gone.
+struct Marker {
+  ~Marker() { printf("  A thread-local destructor ran on thread %d.\n", gettid()); }
+};
+
+void *countUp(void *context) {
+  auto &shared = *static_cast<Contended *>(context);
+
+  for (int i = 0; i < kIncrements; ++i) {
+    pthread_mutex_lock(&shared.mutex);
+    ++shared.counter;
+    pthread_mutex_unlock(&shared.mutex);
+  }
+
+  return reinterpret_cast<void *>(kWorkerResult);
+}
+
+void *announce(void *context) {
+  auto &handshake = *static_cast<Handshake *>(context);
+
+  // Touched so that it is constructed, which is what registers the destructor.
+  thread_local Marker marker;
+  (void)marker;
+
+  pthread_mutex_lock(&handshake.mutex);
+  handshake.arrived = true;
+  handshake.id = gettid();
+  pthread_cond_signal(&handshake.ready);
+  pthread_mutex_unlock(&handshake.mutex);
+
+  return nullptr;
+}
+} // namespace
+
+// Exercises threads: the sysdeps that put a second one in this process, and what the C and C++
+// libraries build on them.
+//
+// Everything here was unreachable until the process could name itself. mlibc's pthread
+// implementation was linked in the whole time and its thread_create returned ENOSYS, because
+// threadCreate takes the process to put a thread in and nothing handed a program a handle to the
+// one it was running in.
+//
+// It is also the first thing in this program to wake a futex from another thread rather than only
+// park on one. useFutexes above goes as far as one thread can go on its own -- the value test and
+// the timeout -- and the contended mutex below is the other half.
+static int useThreads() {
+  // Distinct identifiers matter beyond being printable: mlibc's mutexes record the identifier of
+  // the thread holding them, so two threads answering the same number would each look like the
+  // holder of everything the other had locked. The main thread's comes from the same kernel
+  // counter as every other, rather than the constant mlibc falls back to without a sysdep for it.
+  printf("The main thread is %d.\n", gettid());
+
+  Handshake handshake;
+  pthread_t announcer;
+  if (auto error = pthread_create(&announcer, nullptr, announce, &handshake)) {
+    printf("pthread_create failed with %d.\n", error);
+    return 1;
+  }
+
+  // Waited for under the mutex, which is where a condition variable has to be waited for: the
+  // predicate and the wait have to be one step, or the signal fits between them and is missed.
+  pthread_mutex_lock(&handshake.mutex);
+  while (!handshake.arrived) {
+    pthread_cond_wait(&handshake.ready, &handshake.mutex);
+  }
+  auto announced = handshake.id;
+  pthread_mutex_unlock(&handshake.mutex);
+
+  printf("A second thread reported itself as %d, and it is %s the main thread.\n", announced,
+         (announced == gettid()) ? "somehow" : "not");
+
+  pthread_join(announcer, nullptr);
+
+  // Four threads and one lock, on a kernel that is running them on four processors. The count is
+  // what says the lock held; reaching this line at all is what says the futex woke a thread in
+  // another thread's name.
+  Contended shared;
+  pthread_t workers[kWorkers];
+  for (auto &worker : workers) {
+    if (auto error = pthread_create(&worker, nullptr, countUp, &shared)) {
+      printf("pthread_create failed with %d.\n", error);
+      return 1;
+    }
+  }
+
+  bool returned = true;
+  for (auto &worker : workers) {
+    void *result = nullptr;
+    pthread_join(worker, &result);
+    returned = returned && (reinterpret_cast<long>(result) == kWorkerResult);
+  }
+
+  printf("Four threads counted to %ld of an expected %d, and %s returned their value.\n",
+         shared.counter, kWorkers * kIncrements, returned ? "all" : "not all");
+
+  // A detached thread is joined by nobody and cleans itself up, so there is nothing to wait on: the
+  // handshake is what says it ran, and detaching is what is being checked.
+  Handshake detachedArrival;
+  pthread_t detached;
+  if (auto error = pthread_create(&detached, nullptr, announce, &detachedArrival)) {
+    printf("pthread_create failed with %d.\n", error);
+    return 1;
+  }
+
+  printf("Detaching a thread: %d.\n", pthread_detach(detached));
+
+  pthread_mutex_lock(&detachedArrival.mutex);
+  while (!detachedArrival.arrived) {
+    pthread_cond_wait(&detachedArrival.ready, &detachedArrival.mutex);
+  }
+  pthread_mutex_unlock(&detachedArrival.mutex);
+
+  // The same thing through libc++, which is what a program actually writes. std::thread is
+  // pthread_create and std::mutex is a pthread mutex, so this proves the layer above rather than
+  // anything new underneath -- and it is the layer that failed to run before any of this existed.
+  std::mutex guard;
+  long total = 0;
+  std::vector<std::thread> threads;
+  for (int i = 1; i <= kWorkers; ++i) {
+    threads.emplace_back([&guard, &total, i] {
+      std::lock_guard<std::mutex> held(guard);
+      total += i;
+    });
+  }
+
+  for (auto &thread : threads) {
+    thread.join();
+  }
+
+  std::cout << "std::thread and std::mutex summed to " << total << ".\n";
   return 0;
 }
 
@@ -2189,6 +2355,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useFutexes()) {
+    return result;
+  }
+
+  if (auto result = useThreads()) {
     return result;
   }
 

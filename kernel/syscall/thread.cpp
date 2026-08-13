@@ -93,4 +93,45 @@ SystemCallError threadStart(ThreadHandle value) {
   thread->start();
   return SystemCallError::kSuccess;
 }
+
+SystemCallError threadCurrent(ThreadHandle *thread) {
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  // Before the handle is installed, for the reason processCreate gives: a handle that could not be
+  // reported is one nothing could ever close.
+  if (!isWritable(space, thread)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto value = ThreadHandle(caller.handles().add(Thread::current(), ThreadRights::kAll));
+  space.copyIn(thread, &value, sizeof(value));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError threadGetId(ThreadHandle value, uint64_t *id) {
+  auto slot = slotOf(value);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  if (!isWritable(space, id)) {
+    return SystemCallError::kAccess;
+  }
+
+  ThreadRights rights;
+  auto thread = caller.handles().lookup<Thread>(slot, rights);
+  if (!thread) {
+    return SystemCallError::kBadFile;
+  }
+
+  // Widened here rather than in the interface: the identifier is register width across the call
+  // like every other value that comes back, and the kernel's own counter is narrower than that.
+  uint64_t identifier = thread->getId();
+  space.copyIn(id, &identifier, sizeof(identifier));
+  return SystemCallError::kSuccess;
+}
 } // namespace desktop::kernel::syscall

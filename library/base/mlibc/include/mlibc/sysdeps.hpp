@@ -9,12 +9,15 @@
 #include <mlibc/sysdep-signatures.hpp>
 
 // This is the file mlibc includes to find out what this port implements. Every tag listed below has
-// a definition in sysdeps.cpp; a tag that is not listed resolves to NoImpl, and mlibc either
-// returns ENOSYS from the call that wanted it or fails to compile if the call was mandatory.
+// a definition in sysdeps.cpp or thread.cpp; a tag that is not listed resolves to NoImpl, and mlibc
+// either returns ENOSYS from the call that wanted it or fails to compile if the call was mandatory.
 //
 // The sixteen mandatory tags are static_asserted in mlibc's all-sysdeps.hpp. Isatty is not
 // mandatory but is answered here because the C library asks it of every stream it opens, and the
 // default without it is a warning on the way to a value that is right anyway.
+//
+// The last five are thread creation, and none of them is mandatory either -- which is why a program
+// that never made a thread built and ran for as long as it did without them.
 namespace mlibc {
 
 struct DesktopSysdepTags : LibcPanic,
@@ -33,7 +36,12 @@ struct DesktopSysdepTags : LibcPanic,
                            ClockGet,
                            Exit,
                            FutexWake,
-                           FutexWait {};
+                           FutexWait,
+                           PrepareStack,
+                           Clone,
+                           ThreadExit,
+                           FutexTid,
+                           GetTid {};
 
 template <typename Tag> using Sysdeps = SysdepOf<DesktopSysdepTags, Tag>;
 
