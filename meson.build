@@ -76,6 +76,26 @@ if not cross_tools['ld'].found()
   )
 endif
 
+# The compiler, the linker and external/llvm-project are three separate
+# installs, and -flto=thin makes the first two halves of one code generator
+# rather than independent tools. Check they are one LLVM here, where the error
+# can say so, rather than at a link that fails in the bitcode verifier holding a
+# translation unit that compiled without complaint. See the script.
+toolchain_check = run_command(
+  find_program(meson.project_source_root() / 'tools' / 'check-toolchain.py'),
+  '--compiler',
+  meson.get_compiler('c').cmd_array()[0],
+  '--linker',
+  cross_tools['ld'].full_path(),
+  '--llvm-project',
+  meson.project_source_root() / 'external' / 'llvm-project',
+  check: false,
+)
+if toolchain_check.returncode() != 0
+  error('\n' + toolchain_check.stderr().strip())
+endif
+message('Toolchain: ' + toolchain_check.stdout().strip())
+
 asmoffsets_tool = find_program(meson.project_source_root() / 'tools' / 'asmoffsets.py')
 inline_offsets_tool = find_program(meson.project_source_root() / 'tools' / 'inline-offsets.py')
 link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split.py')
@@ -195,19 +215,14 @@ kernel_flags = [
 # library itself is not, since it is what does the allocating, and the flag is
 # applied uniformly here rather than being turned back on for programs alone.
 #
-# Link time optimisation comes off. The compiler here is whichever clang is on
-# PATH and the linker is Homebrew's ld.lld, and those are not the same LLVM:
-# bitcode written by one is read by the other, which holds only for as long as
-# nothing uses an intrinsic whose signature moved between the two versions.
-# Coroutines do -- llvm.coro.end changed -- so a program with one in it fails
-# the linker's verifier rather than failing to compile.
-#
-# User space is one library and one program, so what LTO was buying here was
-# small. The kernel keeps it. The real fix is a compiler and a linker from one
-# LLVM, and that is a toolchain change rather than a flag.
+# Link time optimisation and the vtable flags are inherited from
+# standard_flags, so user mode and the kernel are compiled the same way. They
+# were off here for as long as the compiler was whichever clang PATH turned up:
+# that was Apple's, an LLVM older than the ld.lld reading its bitcode, and a
+# coroutine was enough to break the pairing, because llvm.coro.end had gained an
+# argument between the two. The cross file now names Homebrew's clang and the
+# top-level check enforces the match, so the reason is gone.
 user_flags = standard_flags + [
-  '-fno-lto',
-  '-fno-whole-program-vtables',
   '-ffreestanding',
   '-nostdlibinc',
   '-fno-pic',

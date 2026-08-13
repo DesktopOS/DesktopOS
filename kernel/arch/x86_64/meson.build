@@ -53,6 +53,13 @@ asmoffsets = custom_target(
   output: 'asmoffsets.h',
   input: 'asmoffsets.cpp',
   depfile: 'asmoffsets.d',
+  # The depfile keeps the offsets in step with the structures, but it exists
+  # only once this has run, so on a clean build Ninja is free to start it before
+  # hdrgen and the other generators have written the headers it includes. That
+  # is a race rather than a failure: it fails when a header is half-written, and
+  # succeeds on the rerun that follows. The libraries in kernel/meson.build take
+  # the same three edges for the same reason.
+  depends: [libc_generated_headers, acpica_acenv, system_call_generated_headers],
   command: [
     asmoffsets_tool,
     '--output',
