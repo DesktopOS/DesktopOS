@@ -56,7 +56,8 @@ foreach name, source : programs
   #
   # The order is the dependency order: start-up calls mlibc's own start-up path
   # and the C library, base-cpp calls libc++ and the base library, libc++ calls
-  # the base library, and the base library calls nobody.
+  # the base library, and the base library calls nobody. compiler-rt is last:
+  # it answers calls the compiler emitted and makes none of its own.
   # An archive only answers the undefined symbols outstanding when the linker
   # reaches it, so a library placed before the one that needs it contributes
   # nothing.
@@ -70,6 +71,7 @@ foreach name, source : programs
       base_cpp_library,
       cxx_library,
       base_library,
+      compiler_rt_library,
     ],
     build_by_default: true,
     command: [
@@ -106,6 +108,7 @@ foreach name, source : programs
       '@INPUT3@',
       '@INPUT4@',
       '@INPUT5@',
+      '@INPUT6@',
     ],
   )
 

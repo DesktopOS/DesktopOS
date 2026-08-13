@@ -21,7 +21,7 @@ libbase-cpp.so ──► libc++.so ──► libbase.so
 
 | | exports | undefined | NEEDED |
 |---|---|---|---|
-| `libbase.so` | 1861 | 15 | — |
+| `libbase.so` | 1861 | 12 | — |
 | `libc++.so` | 1332 | 134 | `libbase.so` |
 | `libbase-cpp.so` | 9 | 11 | `libc++.so`, `libbase.so` |
 
@@ -34,6 +34,11 @@ would have depended on the C++ library, which depends on the C library for `mall
 `libbase.so` carries no `NEEDED` at all. What it leaves undefined is not a library it forgot but the
 loader itself.
 
+compiler-rt's builtins are in `library/compiler-rt`, linked into each image without
+`--whole-archive` so a link takes the handful of members it refers to. They are the lowest thing in
+user space and are built against the compiler's own freestanding headers rather than mlibc's -- see
+that file for why putting a C library on their include path breaks sixteen of them.
+
 ## 1. The `__dlapi_` contract
 
 This is the substantial piece. mlibc expects a dynamic linker to provide these, and they are the
@@ -45,6 +50,8 @@ __dlapi_error       __dlapi_exit        __dlapi_get_config  __dlapi_get_tls
 __dlapi_iterate_phdr                    __dlapi_entrystack
 __rtld_allocateTcb                      mlibc::tcb_available_flag
 ```
+
+Those twelve are the whole of what `libbase.so` cannot resolve by itself.
 
 `__dlapi_open`/`_close`/`_resolve`/`_reverse` are what `dlopen`, `dlclose`, `dlsym` and `dladdr` are
 written on top of. `__rtld_allocateTcb` and `__dlapi_get_tls` are the thread control block and the
@@ -128,13 +135,7 @@ All three have a `GNU_RELRO` segment. Honouring it means re-protecting that rang
 relocations are applied and before control reaches the object's code. Skipping it is survivable and
 leaves the GOT writable for the life of the process.
 
-## 7. Two gaps that are not the loader's fault
-
-**compiler-rt is missing.** `libbase.so` leaves `__muldc3`, `__mulsc3` and `__mulxc3` undefined —
-the complex multiply helpers, reached from mlibc's complex maths. Nothing in this build supplies a
-compiler runtime. The static program never notices because `--gc-sections` drops the code that would
-call them; a shared object keeps everything, so they surface. Either compiler-rt's builtins get
-built for ring three or complex arithmetic stays unavailable.
+## 7. One gap that is not the loader's fault
 
 **Thread spawning has no sysdep.** mlibc's pthread implementation is complete and linked, and
 mutexes and condition variables work because they are futexes and those sysdeps exist.

@@ -1056,6 +1056,36 @@ mlibc_include += ['-I' + meson.current_source_dir() / 'freestnd-cxx-hdrs' / mlib
 # tools/mlibc-sources.py for what it does and does not parse.
 #############################################################
 
+#############################################################
+# compiler-rt: the builtins
+#
+# The runtime the compiler assumes exists. Clang lowers some operations into
+# calls rather than instructions, and those calls have to land somewhere; until
+# this was built, they landed nowhere and __muldc3, __mulsc3 and __mulxc3 were
+# undefined in libbase.so.
+#
+# Read out of upstream's CMakeLists for the reason mlibc's lists are read out of
+# its meson.build. See the docstring in tools/compiler-rt-sources.py.
+#############################################################
+
+compiler_rt_builtins = llvm / 'compiler-rt' / 'lib' / 'builtins'
+
+compiler_rt_found = run_command(
+  find_program(src_root / 'tools' / 'compiler-rt-sources.py'),
+  '--root',
+  compiler_rt_builtins,
+  '--cpu',
+  host_machine.cpu_family(),
+  check: true,
+)
+
+compiler_rt_paths = []
+foreach path : compiler_rt_found.stdout().strip().split('\n')
+  compiler_rt_paths += compiler_rt_builtins / path
+endforeach
+
+compiler_rt_sources = files(compiler_rt_paths)
+
 mlibc_sources_tool = find_program(src_root / 'tools' / 'mlibc-sources.py')
 
 mlibc_source_groups = {}

@@ -190,7 +190,7 @@ base_version_script = meson.current_source_dir() / 'base.map'
 base_shared_library = custom_target(
   'libbase.so',
   output: ['libbase.so', 'libbase.so.dbg'],
-  input: base_library,
+  input: [base_library, compiler_rt_library],
   depend_files: files('base.map'),
   build_by_default: true,
   command: [
@@ -214,8 +214,11 @@ base_shared_library = custom_target(
     # The C library is what a program resolves against, so all of it is here
     # whether or not anything in this link refers to it.
     '--whole-archive',
-    '@INPUT@',
+    '@INPUT0@',
     '--no-whole-archive',
+    # Not taken whole: a link needs the two or three builtins it refers to and
+    # not the hundred and sixty it does not.
+    '@INPUT1@',
     '-z',
     'max-page-size=0x1000',
     '--eh-frame-hdr',

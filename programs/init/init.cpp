@@ -1449,6 +1449,17 @@ static int useStandardLibrary() {
   printf("typeid sees through the base reference: %s.\n",
          typeid(thrown) == typeid(SortAbandoned) ? "yes" : "no");
 
+  // Complex multiplication is one of the operations the compiler lowers into a call rather than
+  // instructions, and __muldc3 is compiler-rt's rather than anything the C or C++ library supplies.
+  // The operands are volatile so that this is a call at run time and not a constant folded at -O3.
+  volatile double real = 3.0;
+  volatile double imaginary = 4.0;
+  double _Complex left = __builtin_complex(real, imaginary);
+  double _Complex right = __builtin_complex(1.0, 2.0);
+  double _Complex product = left * right;
+  printf("Complex multiply through compiler-rt: real %g, imaginary %g.\n", __real__ product,
+         __imag__ product);
+
   int numbers[] = {4, 2, 5, 1};
   try {
     qsort(numbers, 4, sizeof(numbers[0]), abandonCompare);
