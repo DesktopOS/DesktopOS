@@ -6,7 +6,6 @@
  *   Desktop Base Library
  **********************************************************/
 #include <base/memory.h>
-#include <base/system/address_space.h>
 #include <base/system/handle.h>
 #include <base/system/vmar.h>
 
@@ -32,21 +31,9 @@ SystemCallError reserve(VmarHandle *vmar) {
     return SystemCallError::kSuccess;
   }
 
-  AddressSpaceHandle space;
-  auto result = addressSpaceCurrent(&space);
-  if (failed(result)) {
-    return result;
-  }
-
   uintptr_t start;
   VmarHandle reserved;
-  result = vmarReserve(space, kProcessVmarSize, &start, &reserved);
-
-  // The address space handle has done all it was for. What keeps the address space alive from here
-  // is the reservation, on the kernel's side of the call, rather than a handle held in this
-  // process.
-  handleClose(space);
-
+  auto result = vmarReserve(kCurrentAddressSpace, kProcessVmarSize, &start, &reserved);
   if (failed(result)) {
     return result;
   }

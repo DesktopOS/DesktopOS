@@ -67,23 +67,6 @@ SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle
   return SystemCallError::kSuccess;
 }
 
-SystemCallError processCurrent(ProcessHandle *process) {
-  auto &caller = *currentProcess();
-  auto &space = caller.addressSpace();
-
-  // Before the handle is installed, for the reason processCreate gives: a handle that could not be
-  // reported is one nothing could ever close.
-  if (!isWritable(space, process)) {
-    return SystemCallError::kAccess;
-  }
-
-  // Every right, because a caller already inside this process can do all of it: the handle is a way
-  // to name what it is running in rather than a grant of anything it did not already have.
-  auto value = ProcessHandle(caller.handles().add(&caller, ProcessRights::kAll));
-  space.copyIn(process, &value, sizeof(value));
-  return SystemCallError::kSuccess;
-}
-
 void processExit(long code) {
   currentProcess()->exit(code);
 
@@ -95,13 +78,8 @@ void processExit(long code) {
 }
 
 SystemCallError processTerminate(ProcessHandle process, long code) {
-  auto slot = slotOf(process);
-  if (!slot) {
-    return SystemCallError::kBadFile;
-  }
-
   ProcessRights rights;
-  auto target = currentProcess()->handles().lookup<Process>(slot, rights);
+  auto target = resolve(*currentProcess(), process, rights);
   if (!target) {
     return SystemCallError::kBadFile;
   }
@@ -124,11 +102,6 @@ SystemCallError processTerminate(ProcessHandle process, long code) {
 }
 
 SystemCallError processGetExitCode(ProcessHandle process, long *exitCode) {
-  auto slot = slotOf(process);
-  if (!slot) {
-    return SystemCallError::kBadFile;
-  }
-
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
@@ -137,7 +110,7 @@ SystemCallError processGetExitCode(ProcessHandle process, long *exitCode) {
   }
 
   ProcessRights rights;
-  auto target = caller.handles().lookup<Process>(slot, rights);
+  auto target = resolve(caller, process, rights);
   if (!target) {
     return SystemCallError::kBadFile;
   }

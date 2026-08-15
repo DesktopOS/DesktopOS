@@ -12,17 +12,14 @@
 //
 // The address space a call works on is the one its handle names, which is not necessarily the
 // caller's: processCreate hands a creator an AddressSpaceHandle for what it created, so a loader
-// outside the kernel builds another process's memory through these. Nothing below reaches for
-// currentPcb to find an address space, only to find the handle table and the pointers to check.
+// outside the kernel builds another process's memory through these. The caller's own address space
+// is named by kCurrentAddressSpace and resolved like any other handle, so nothing below decides
+// which address space to work on by asking which process is running -- it only reaches for the
+// caller to find the handle table and the pointers to check.
 namespace desktop::kernel::syscall {
 
 SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintptr_t *start,
                             VmarHandle *vmar) {
-  auto slot = slotOf(addressSpace);
-  if (!slot) {
-    return SystemCallError::kBadFile;
-  }
-
   if (!size) {
     return SystemCallError::kInvalid;
   }
@@ -38,8 +35,10 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
     return SystemCallError::kAccess;
   }
 
+  // kCurrentAddressSpace is a program reserving in its own memory, which is the common case; a
+  // handle is what a loader building another process passes.
   AddressSpaceRights spaceRights;
-  auto target = caller.handles().lookup<AddressSpace>(slot, spaceRights);
+  auto target = resolve(caller, addressSpace, spaceRights);
   if (!target) {
     return SystemCallError::kBadFile;
   }

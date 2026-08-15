@@ -13,6 +13,14 @@
 namespace desktop::kernel::syscall {
 
 SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, long options) {
+  // A binding is recorded against the handle it was made through, so that closing the handle is
+  // what takes it back. A reserved handle occupies no slot and is never closed, so there would be
+  // nothing to record it against; a caller that means this duplicates the reserved handle and waits
+  // on what it gets back.
+  if (isReserved(object)) {
+    return SystemCallError::kInvalid;
+  }
+
   auto slot = slotOf(object);
   auto portSlot = slotOf(port);
   if (!slot || !portSlot) {
@@ -70,6 +78,11 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, l
 }
 
 SystemCallError objectWaitCancel(Handle object, PortHandle port, uintptr_t key) {
+  // Nothing can have been bound through one, so there is never anything here to take back.
+  if (isReserved(object)) {
+    return SystemCallError::kInvalid;
+  }
+
   auto slot = slotOf(object);
   auto portSlot = slotOf(port);
   if (!slot || !portSlot) {

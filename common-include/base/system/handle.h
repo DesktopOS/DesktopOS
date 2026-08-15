@@ -201,6 +201,21 @@ template <typename Tag> struct RightsOf;
 // the wrong kind does not compile. Each kind's handle, rights and default set are declared together
 // below: adding a kind is adding a block, and reading what one permits is reading a block.
 
+// Three of those blocks also declare a reserved handle: a constant naming what the caller is
+// already inside, which the kernel answers itself rather than looking up. They exist because a
+// process cannot otherwise name its own process, thread or address space -- every other way to
+// hold a handle comes from having created what it names, and nothing creates itself.
+//
+// The values are the ones a handle table can never hand out. A handle is a slot in the low sixteen
+// bits and a generation in the high sixteen, and an installed handle's generation is never zero, so
+// every value with a zero generation is free; which slot numbers these use is arbitrary and means
+// nothing beyond telling them apart.
+//
+// Each carries every right, because a caller already inside one of these can do everything a handle
+// to it would permit. None of them names a table entry, so none can be closed, waited on, or sent
+// in a message -- a caller that means any of those duplicates the reserved handle first, and gets
+// an ordinary one back.
+
 struct AddressSpaceTag;
 using AddressSpaceHandle = TypedHandle<AddressSpaceTag>;
 
@@ -226,6 +241,10 @@ template <> inline constexpr bool kIsRights<AddressSpaceRights> = true;
 template <> struct RightsOf<AddressSpaceTag> {
   using Type = AddressSpaceRights;
 };
+
+// The address space of the calling process, which is what a program reserves and maps in when it is
+// working in its own memory rather than in a process it created.
+inline constexpr AddressSpaceHandle kCurrentAddressSpace{3};
 
 struct ChannelTag;
 using ChannelHandle = TypedHandle<ChannelTag>;
@@ -329,6 +348,10 @@ template <> struct RightsOf<ProcessTag> {
   using Type = ProcessRights;
 };
 
+// The calling process. What it is mostly for is threadCreate, which takes the process to put a
+// thread in and has no other way to say "this one".
+inline constexpr ProcessHandle kCurrentProcess{1};
+
 struct ThreadTag;
 using ThreadHandle = TypedHandle<ThreadTag>;
 
@@ -348,6 +371,11 @@ template <> inline constexpr bool kIsRights<ThreadRights> = true;
 template <> struct RightsOf<ThreadTag> {
   using Type = ThreadRights;
 };
+
+// The calling thread, which is the one reserved handle that names something different in each
+// thread that uses it. Nothing in user space has to be prepared for it to work, so it answers
+// before a thread has a control block -- which is where the C library asks, to fill one in.
+inline constexpr ThreadHandle kCurrentThread{2};
 
 struct TimerTag;
 using TimerHandle = TypedHandle<TimerTag>;
@@ -410,6 +438,9 @@ namespace desktop::base {
 // Releases a handle, dropping the reference it holds on the object it names; the object is
 // destroyed if that was the last one. A handle that names nothing -- already closed, or whose slot
 // has since been reused -- is kBadFile rather than a silent success.
+//
+// A reserved handle is kInvalid, for the same reason: it holds no reference and there is nothing to
+// release, so succeeding would tell a caller it had let go of something.
 SystemCall SystemCallError handleClose(Handle value);
 
 // Makes another handle naming what `original` names, carrying `rights`.
@@ -427,6 +458,10 @@ SystemCall SystemCallError handleClose(Handle value);
 //
 // The two handles are independent names for one object. Closing either leaves the other, and the
 // object goes when the last of them does.
+//
+// A reserved handle may be duplicated, and this is the only way to turn one into a handle that can
+// be closed, sent or waited on. What comes back is an ordinary one: it names the same object, but
+// it occupies a table slot and outlives nothing the reserved value depended on.
 SystemCall SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *duplicate);
 } // namespace desktop::base
 

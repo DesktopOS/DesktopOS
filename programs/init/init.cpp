@@ -5,7 +5,6 @@
  *   System initialization process
  *   Desktop Core Program
  **********************************************************/
-#include <base/address_space.h>
 #include <base/channel.h>
 #include <base/console.h>
 #include <base/executor.h>
@@ -69,18 +68,12 @@ static int useMemory() {
   printf("The C library allocates out of reservation %llu.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(libraryVmar)));
 
-  // A reservation of this program's own, in its own address space. Both handles have to be closed:
-  // the one processVmar hands back belongs to the base library, this one does not.
-  desktop::AddressSpaceHandle space;
-  error = desktop::base::addressSpaceCurrent(&space);
-  if (error != desktop::SystemCallError::kSuccess) {
-    printf("addressSpaceCurrent failed with %ld.\n", static_cast<long>(error));
-    return 1;
-  }
-
+  // A reservation of this program's own, in its own address space. The handle has to be closed: the
+  // one processVmar hands back belongs to the base library, this one does not.
   uintptr_t reserved = 0;
   desktop::VmarHandle vmar;
-  error = desktop::base::vmarReserve(space, 64 * kPageSize, &reserved, &vmar);
+  error =
+      desktop::base::vmarReserve(desktop::kCurrentAddressSpace, 64 * kPageSize, &reserved, &vmar);
   if (error != desktop::SystemCallError::kSuccess) {
     printf("vmarReserve failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -145,9 +138,7 @@ static int useMemory() {
   // And the page is zero again, because releasing it released the page behind it too.
   printf("It reads as %u.\n", *reinterpret_cast<unsigned char *>(reused));
 
-  printf("Closing the reservation: %ld, and the address space: %ld.\n",
-         static_cast<long>(desktop::base::handleClose(vmar)),
-         static_cast<long>(desktop::base::handleClose(space)));
+  printf("Closing the reservation: %ld.\n", static_cast<long>(desktop::base::handleClose(vmar)));
 
   // The handle named the only reference to the reservation, so it names nothing now and neither
   // does the memory that came out of it. Touching that memory would kill this thread, which is
@@ -184,14 +175,10 @@ static int mapPageset() {
 
   // Somewhere to show it. A reservation of this process's own, large enough for several mappings of
   // the pageset at once.
-  desktop::AddressSpaceHandle space;
   uintptr_t reserved = 0;
   desktop::VmarHandle vmar;
-  error = desktop::base::addressSpaceCurrent(&space);
-  if (error == desktop::SystemCallError::kSuccess) {
-    error = desktop::base::vmarReserve(space, 64 * kPageSize, &reserved, &vmar);
-  }
-
+  error =
+      desktop::base::vmarReserve(desktop::kCurrentAddressSpace, 64 * kPageSize, &reserved, &vmar);
   if (error != desktop::SystemCallError::kSuccess) {
     printf("Reserving somewhere to map it failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -309,7 +296,8 @@ static int mapPageset() {
     }
 
     if (error == desktop::SystemCallError::kSuccess) {
-      error = desktop::base::vmarReserve(space, kTurnPages * kPageSize, &start, &region);
+      error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, kTurnPages * kPageSize,
+                                         &start, &region);
     }
 
     if (error != desktop::SystemCallError::kSuccess) {
@@ -341,7 +329,6 @@ static int mapPageset() {
 
   printf("%d megabytes of pageset pages produced and given back, two megabytes at a time.\n",
          kTurns * 2);
-  printf("Closing the address space: %ld.\n", static_cast<long>(desktop::base::handleClose(space)));
 
   return 0;
 }
@@ -360,7 +347,6 @@ static int copyPageset() {
   // Three pages of four claimed. The fourth is one the mapping shows the place of and the pageset
   // does not have, which is nothing to copy rather than a page of something.
   desktop::PagesetHandle pageset;
-  desktop::AddressSpaceHandle space;
   desktop::VmarHandle vmar;
   uintptr_t reserved = 0;
 
@@ -370,11 +356,8 @@ static int copyPageset() {
   }
 
   if (error == desktop::SystemCallError::kSuccess) {
-    error = desktop::base::addressSpaceCurrent(&space);
-  }
-
-  if (error == desktop::SystemCallError::kSuccess) {
-    error = desktop::base::vmarReserve(space, 64 * kPageSize, &reserved, &vmar);
+    error =
+        desktop::base::vmarReserve(desktop::kCurrentAddressSpace, 64 * kPageSize, &reserved, &vmar);
   }
 
   if (error != desktop::SystemCallError::kSuccess) {
@@ -466,10 +449,9 @@ static int copyPageset() {
            static_cast<long>(error), static_cast<unsigned char>(across[0]), across + 2 * kPageSize);
   }
 
-  printf("Closing the copy's reservation, pageset and address space: %ld, %ld, %ld.\n",
+  printf("Closing the copy's reservation and pageset: %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(vmar)),
-         static_cast<long>(desktop::base::handleClose(pageset)),
-         static_cast<long>(desktop::base::handleClose(space)));
+         static_cast<long>(desktop::base::handleClose(pageset)));
 
   return 0;
 }
@@ -634,14 +616,10 @@ static int readBootArchive() {
   printf("The boot archive is %llu bytes, handle %llu.\n", static_cast<unsigned long long>(extent),
          static_cast<unsigned long long>(static_cast<uint64_t>(archive)));
 
-  desktop::AddressSpaceHandle space;
   uintptr_t reserved = 0;
   desktop::VmarHandle vmar;
-  error = desktop::base::addressSpaceCurrent(&space);
-  if (error == desktop::SystemCallError::kSuccess) {
-    error = desktop::base::vmarReserve(space, extent + 64 * kPageSize, &reserved, &vmar);
-  }
-
+  error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, extent + 64 * kPageSize,
+                                     &reserved, &vmar);
   if (error != desktop::SystemCallError::kSuccess) {
     printf("Reserving somewhere to read it failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -739,11 +717,10 @@ static int readBootArchive() {
   printf("Mapped the text buffer at %p, whose last row now begins '%c%c%c'.\n",
          reinterpret_cast<void *>(video), cells[0], cells[2], cells[4]);
 
-  printf("Closing it all: %ld, %ld, %ld, %ld.\n",
+  printf("Closing it all: %ld, %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(framebuffer)),
          static_cast<long>(desktop::base::handleClose(archive)),
-         static_cast<long>(desktop::base::handleClose(vmar)),
-         static_cast<long>(desktop::base::handleClose(space)));
+         static_cast<long>(desktop::base::handleClose(vmar)));
 
   return 0;
 }
@@ -816,15 +793,11 @@ static int useHandleRights() {
          static_cast<long>(desktop::base::pagesetAlloc(weak, 0, kExtent)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, kExtent)));
 
-  desktop::AddressSpaceHandle space;
+  // Room for several mappings of the pageset, so that the one refused below is refused for its
+  // rights and the one allowed has somewhere to go.
   uintptr_t reserved = 0;
   desktop::VmarHandle vmar;
-  error = desktop::base::addressSpaceCurrent(&space);
-  if (error == desktop::SystemCallError::kSuccess) {
-    // Room for several mappings of the pageset, so that the one refused below is refused for its
-    // rights and the one allowed has somewhere to go.
-    error = desktop::base::vmarReserve(space, 4 * kExtent, &reserved, &vmar);
-  }
+  error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, 4 * kExtent, &reserved, &vmar);
 
   if (error != desktop::SystemCallError::kSuccess) {
     printf("Reserving somewhere to map it failed with %ld.\n", static_cast<long>(error));
@@ -859,7 +832,7 @@ static int useHandleRights() {
   // carries kExecute throughout.
   desktop::AddressSpaceHandle restricted;
   error = desktop::base::handleDuplicate(
-      space,
+      desktop::kCurrentAddressSpace,
       desktop::AddressSpaceRights::kDuplicate | desktop::AddressSpaceRights::kRead |
           desktop::AddressSpaceRights::kWrite | desktop::AddressSpaceRights::kAlloc,
       &restricted);
@@ -892,14 +865,74 @@ static int useHandleRights() {
   printf("And mapping it writable in the same reservation: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&executable, &nowhere)));
 
-  printf("Closing them: %ld, %ld, %ld, %ld, %ld, %ld.\n",
+  printf("Closing them: %ld, %ld, %ld, %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(weak)),
          static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::handleClose(inherited)),
          static_cast<long>(desktop::base::handleClose(restricted)),
-         static_cast<long>(desktop::base::handleClose(vmar)),
-         static_cast<long>(desktop::base::handleClose(space)));
+         static_cast<long>(desktop::base::handleClose(vmar)));
 
+  return 0;
+}
+
+// Exercises the reserved handles, which are the three constants naming what this process is already
+// inside.
+//
+// What they will not do is the point. None of them occupies a handle table slot, so the three calls
+// that need one refuse them, and duplicating is how a caller that means any of those gets a handle
+// it can use -- which is the only thing the three system calls these replaced ever did.
+static int useReservedHandles() {
+  // kInvalid, which is EINVAL, which is 22. There is no reference to release.
+  printf("Closing the reserved handles: %ld, %ld, %ld.\n",
+         static_cast<long>(desktop::base::handleClose(desktop::kCurrentProcess)),
+         static_cast<long>(desktop::base::handleClose(desktop::kCurrentThread)),
+         static_cast<long>(desktop::base::handleClose(desktop::kCurrentAddressSpace)));
+
+  desktop::PortHandle port;
+  desktop::ChannelHandle first;
+  desktop::ChannelHandle second;
+  auto error = desktop::base::portCreate(&port);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::channelCreate(&first, &second);
+  }
+
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Preparing the reserved handle checks failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // The same refusal twice more. A binding is recorded against the handle it was made through and
+  // a message moves a handle out of the sender's table, and neither is something a reserved value
+  // can take part in.
+  desktop::Handle sent = desktop::kCurrentProcess;
+  printf("Waiting on one, and sending one: %ld, %ld.\n",
+         static_cast<long>(desktop::base::objectWaitAsync(desktop::kCurrentThread, port, 0, 0)),
+         static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, &sent, 1)));
+
+  // What a caller that meant any of the three does instead. The duplicate is an ordinary handle, so
+  // threadCreate takes it exactly as it takes kCurrentProcess -- and this one has to be closed.
+  desktop::ProcessHandle self;
+  error =
+      desktop::base::handleDuplicate(desktop::kCurrentProcess, desktop::ProcessRights::kAll, &self);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Duplicating the reserved process handle failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  printf("Duplicated the reserved process handle into %llu, which closes with %ld.\n",
+         static_cast<unsigned long long>(static_cast<uint64_t>(self)),
+         static_cast<long>(desktop::base::handleClose(self)));
+
+  // The one reserved handle that answers differently in each thread. Every thread of this process
+  // reaches this with the same constant and is told a different number.
+  uint64_t identifier = 0;
+  error = desktop::base::threadGetId(desktop::kCurrentThread, &identifier);
+  printf("This thread is %llu, read through the reserved handle: %ld.\n",
+         static_cast<unsigned long long>(identifier), static_cast<long>(error));
+
+  desktop::base::handleClose(port);
+  desktop::base::handleClose(first);
+  desktop::base::handleClose(second);
   return 0;
 }
 
@@ -2213,13 +2246,6 @@ static int churnProcesses() {
 
   printf("Built, ended and collected %d processes of %d threads each.\n", kTurns, kThreads);
 
-  desktop::AddressSpaceHandle space;
-  auto error = desktop::base::addressSpaceCurrent(&space);
-  if (error != desktop::SystemCallError::kSuccess) {
-    printf("addressSpaceCurrent failed with %ld.\n", static_cast<long>(error));
-    return 1;
-  }
-
   constexpr size_t kTurnPages = 512;
   constexpr int kSweepTurns = 64;
   for (int turn = 0; turn < kSweepTurns; ++turn) {
@@ -2227,13 +2253,14 @@ static int churnProcesses() {
     desktop::VmarHandle region;
     uintptr_t start = 0;
 
-    error = desktop::base::pagesetCreate(kTurnPages * kPageSize, &each);
+    auto error = desktop::base::pagesetCreate(kTurnPages * kPageSize, &each);
     if (error == desktop::SystemCallError::kSuccess) {
       error = desktop::base::pagesetAlloc(each, 0, kTurnPages * kPageSize);
     }
 
     if (error == desktop::SystemCallError::kSuccess) {
-      error = desktop::base::vmarReserve(space, kTurnPages * kPageSize, &start, &region);
+      error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, kTurnPages * kPageSize,
+                                         &start, &region);
     }
 
     if (error != desktop::SystemCallError::kSuccess) {
@@ -2267,7 +2294,6 @@ static int churnProcesses() {
 
   printf("And %d megabytes of memory produced afterwards, so nothing was left behind.\n",
          kSweepTurns * 2);
-  printf("Closing the address space: %ld.\n", static_cast<long>(desktop::base::handleClose(space)));
 
   return 0;
 }
@@ -2298,12 +2324,16 @@ int main(int argc, char *argv[], char *[]) {
 
   // Three handles that name nothing. What is being checked is that the call refuses them rather
   // than acting on whatever the value happens to index: zero, which a caller who never initialised
-  // the value passes; a well formed handle for slot zero, generation one, which nothing has ever
-  // filled; and a value too wide to be a handle at all. All three are kBadFile, which is EBADF,
-  // which is 9.
+  // the value passes; a well formed handle for generation one of the last slot there can be, which
+  // the table would have to be full to have reached; and a value too wide to be a handle at all.
+  // All three are kBadFile, which is EBADF, which is 9.
+  //
+  // The last slot rather than the first, which the C library's reservation occupies: a handle that
+  // names nothing has to be one nothing will fill, and slot zero goes to whatever a process opens
+  // first.
   printf("Closing handles named nothing: %ld, %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(desktop::Handle(0))),
-         static_cast<long>(desktop::base::handleClose(desktop::Handle(0x10000))),
+         static_cast<long>(desktop::base::handleClose(desktop::Handle(0x1ffff))),
          static_cast<long>(desktop::base::handleClose(desktop::Handle(0x100000000))));
 
   if (auto result = useMemory()) {
@@ -2315,6 +2345,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useHandleRights()) {
+    return result;
+  }
+
+  if (auto result = useReservedHandles()) {
     return result;
   }
 

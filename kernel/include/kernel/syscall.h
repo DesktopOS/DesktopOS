@@ -12,6 +12,8 @@
 #include <exception>
 #include <kernel/address_space.h>
 #include <kernel/memory.h>
+#include <kernel/object.h>
+#include <kernel/process.h>
 
 namespace desktop::kernel::syscall {
 
@@ -28,6 +30,33 @@ inline handle slotOf(Handle value) {
 
   return static_cast<handle>(raw);
 }
+
+// Whether a value is one of the reserved handles: kCurrentProcess, kCurrentThread or
+// kCurrentAddressSpace. They name what the caller is already inside and occupy no table slot, which
+// is what the calls below have to know about them -- there is nothing to close, nothing to record a
+// binding against, and nothing to move into another process.
+//
+// A generation of zero is what makes the values free to reserve, but it does not make them all
+// meaningful: the three named above are the whole of it, and any other value with a zero generation
+// is a handle naming nothing, which the table refuses on its own.
+bool isReserved(Handle value);
+
+// The object a handle names, with `rights` receiving what the handle permits.
+//
+// A reserved value answers with what the caller is running in, carrying every right: a caller
+// already inside one of these can do everything a handle to it would allow, so the reserved form
+// grants nothing it did not have. Anything else is a slot in the caller's table, resolved exactly
+// as it was before there were reserved values.
+//
+// Null when the handle names nothing or names an object of another kind, with `rights` left as
+// kNone -- which every caller reports as kBadFile.
+ProcessRef resolve(Process &caller, ProcessHandle value, ProcessRights &rights);
+ThreadRef resolve(Process &caller, ThreadHandle value, ThreadRights &rights);
+AddressSpaceRef resolve(Process &caller, AddressSpaceHandle value, AddressSpaceRights &rights);
+
+// The same for a call handed a handle without being told what kind it is, which is what
+// handleDuplicate is. The rights come back with their kind erased, as they are in the table.
+ObjectRef resolveAny(Process &caller, Handle value, HandleRights &rights);
 
 // Whether a whole out parameter is in user space, writable, and mapped -- every page of it, not
 // only the one it starts in. copyToUserAddressSpace asserts on an unmapped page rather than

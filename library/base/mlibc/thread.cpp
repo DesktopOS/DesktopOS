@@ -135,16 +135,6 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
   // pass it through to that call.
   (void)tcb;
 
-  // A handle to the process this thread is already in, which is what threadCreate takes and the one
-  // handle a program cannot otherwise obtain. Not cached across calls: creating a thread is rare
-  // enough that a system call costs nothing next to the rest of this, and a cached handle would be
-  // process-wide state to make thread-safe.
-  desktop::ProcessHandle self;
-  auto result = desktop::base::processCurrent(&self);
-  if (failed(result)) {
-    return errorOf(result);
-  }
-
   // Suspended, which is the whole reason the interface separates creation from starting: the
   // identifier below has to be readable before anything runs, and a thread that had already started
   // could reach its own control block first.
@@ -152,8 +142,9 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
   // The argument register goes unused. threadCreate offers one and three values have to arrive, so
   // they travel on the stack instead and this is null rather than one of the three.
   desktop::ThreadHandle thread;
-  result = desktop::base::threadCreate(self, reinterpret_cast<void *>(__mlibc_start_thread), stack,
-                                       nullptr, &thread);
+  auto result = desktop::base::threadCreate(desktop::kCurrentProcess,
+                                            reinterpret_cast<void *>(__mlibc_start_thread), stack,
+                                            nullptr, &thread);
 
   uint64_t identifier = 0;
   if (!failed(result)) {
@@ -164,14 +155,11 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
     result = desktop::base::threadStart(thread);
   }
 
-  // Both handles, whichever way this went. A running thread holds a reference of its own, so the
-  // one that named it here has done everything it was for; the process handle never named anything
-  // that could outlive this call.
+  // Whichever way this went. A running thread holds a reference of its own, so the handle that
+  // named it here has done everything it was for.
   if (thread.isValid()) {
     desktop::base::handleClose(thread);
   }
-
-  desktop::base::handleClose(self);
 
   if (failed(result)) {
     // Logged rather than only returned. mlibc's thread_create discards what this hands back and
@@ -205,15 +193,8 @@ void Sysdeps<ThreadExit>::operator()() {
 namespace {
 
 pid_t currentThreadId() {
-  desktop::ThreadHandle thread;
-  if (failed(desktop::base::threadCurrent(&thread))) {
-    return 0;
-  }
-
   uint64_t identifier = 0;
-  auto result = desktop::base::threadGetId(thread, &identifier);
-  desktop::base::handleClose(thread);
-
+  auto result = desktop::base::threadGetId(desktop::kCurrentThread, &identifier);
   return failed(result) ? 0 : static_cast<pid_t>(identifier);
 }
 } // namespace

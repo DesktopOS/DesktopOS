@@ -34,11 +34,6 @@ SystemCallError setThreadPointer(void *address) {
 
 SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stackTop,
                              void *argument, ThreadHandle *handle) {
-  auto slot = slotOf(process);
-  if (!slot) {
-    return SystemCallError::kBadFile;
-  }
-
   // The argument is opaque and is not checked at all: it lands in a register, and what it means is
   // between the caller and the thread it is creating.
   (void)argument;
@@ -49,8 +44,10 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
     return SystemCallError::kAccess;
   }
 
+  // kCurrentProcess is what a program putting a thread in itself passes, and is what the C
+  // library's thread creation reaches this with.
   ProcessRights rights;
-  auto target = creator.handles().lookup<Process>(slot, rights);
+  auto target = resolve(creator, process, rights);
   if (!target) {
     return SystemCallError::kBadFile;
   }
@@ -71,13 +68,8 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
 }
 
 SystemCallError threadStart(ThreadHandle value) {
-  auto slot = slotOf(value);
-  if (!slot) {
-    return SystemCallError::kBadFile;
-  }
-
   ThreadRights rights;
-  auto thread = currentProcess()->handles().lookup<Thread>(slot, rights);
+  auto thread = resolve(*currentProcess(), value, rights);
   if (!thread) {
     return SystemCallError::kBadFile;
   }
@@ -94,27 +86,7 @@ SystemCallError threadStart(ThreadHandle value) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError threadCurrent(ThreadHandle *thread) {
-  auto &caller = *currentProcess();
-  auto &space = caller.addressSpace();
-
-  // Before the handle is installed, for the reason processCreate gives: a handle that could not be
-  // reported is one nothing could ever close.
-  if (!isWritable(space, thread)) {
-    return SystemCallError::kAccess;
-  }
-
-  auto value = ThreadHandle(caller.handles().add(Thread::current(), ThreadRights::kAll));
-  space.copyIn(thread, &value, sizeof(value));
-  return SystemCallError::kSuccess;
-}
-
 SystemCallError threadGetId(ThreadHandle value, uint64_t *id) {
-  auto slot = slotOf(value);
-  if (!slot) {
-    return SystemCallError::kBadFile;
-  }
-
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
@@ -122,8 +94,10 @@ SystemCallError threadGetId(ThreadHandle value, uint64_t *id) {
     return SystemCallError::kAccess;
   }
 
+  // kCurrentThread is the whole of what the C library asks this, filling in a control block for a
+  // thread that does not have one yet.
   ThreadRights rights;
-  auto thread = caller.handles().lookup<Thread>(slot, rights);
+  auto thread = resolve(caller, value, rights);
   if (!thread) {
     return SystemCallError::kBadFile;
   }

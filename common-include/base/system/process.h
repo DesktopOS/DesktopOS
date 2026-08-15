@@ -25,17 +25,6 @@ namespace desktop::base {
 SystemCall SystemCallError processCreate(const char *name, size_t nameLength,
                                          ProcessHandle *process, AddressSpaceHandle *addressSpace);
 
-// A handle naming the process the caller is running in, which is otherwise unnameable: every other
-// way to hold one comes from having created the process, and nothing creates itself.
-//
-// What it is for is threadCreate, which takes the process to put a thread in and has no way to say
-// "this one". A program spawning a thread of its own is the whole reason it exists.
-//
-// It carries every right, because a caller already running inside a process can do everything a
-// handle to it permits. A fresh handle each time, closed like any other; it is not the process's
-// own name for itself, and closing it does nothing to the process.
-SystemCall SystemCallError processCurrent(ProcessHandle *process);
-
 // Ends the calling process with the given exit code and does not return. Every thread of it is
 // terminated, not only the caller, and everything the process was holding is given back: every
 // handle, every reservation, and every page of its address space.

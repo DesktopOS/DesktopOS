@@ -30,12 +30,6 @@ SystemCall SystemCallError threadCreate(ProcessHandle process, void *entryPoint,
 // than a silent success.
 SystemCall SystemCallError threadStart(ThreadHandle thread);
 
-// A handle naming the calling thread, which is otherwise unnameable for the reason processCurrent
-// exists: a thread holds a handle to what it created, and it did not create itself.
-//
-// Every right, because a thread can already do to itself anything a handle to it would permit.
-SystemCall SystemCallError threadCurrent(ThreadHandle *thread);
-
 // The identifier of the thread a handle names. It is unique among the threads that exist at any
 // one moment; a number belonging to a thread that has ended may be given to a later one, so it
 // names a thread rather than outliving it.

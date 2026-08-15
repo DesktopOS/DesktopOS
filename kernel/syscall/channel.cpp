@@ -189,6 +189,14 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
 
   handle slots[Channel::kMaxMessageHandles];
   for (size_t i = 0; i < numHandles; ++i) {
+    // A reserved handle names what the sender is inside rather than a slot it holds, so there is
+    // nothing here to move out and nothing the receiver could be given -- the value means the
+    // receiver's own process on the other side. A sender that means to hand over its own duplicates
+    // the reserved handle and sends what it gets back.
+    if (isReserved(named[i])) {
+      return SystemCallError::kInvalid;
+    }
+
     slots[i] = slotOf(named[i]);
     if (!slots[i]) {
       return SystemCallError::kBadFile;

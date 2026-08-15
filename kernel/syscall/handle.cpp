@@ -13,6 +13,13 @@
 namespace desktop::kernel::syscall {
 
 SystemCallError handleClose(Handle value) {
+  // A reserved handle holds no reference and occupies no slot, so there is nothing here to release.
+  // Refused rather than tolerated, because succeeding would tell a caller it had let go of
+  // something.
+  if (isReserved(value)) {
+    return SystemCallError::kInvalid;
+  }
+
   auto slot = slotOf(value);
   if (!slot) {
     return SystemCallError::kBadFile;
@@ -29,11 +36,6 @@ SystemCallError handleClose(Handle value) {
 }
 
 SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *duplicate) {
-  auto slot = slotOf(original);
-  if (!slot) {
-    return SystemCallError::kBadFile;
-  }
-
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
@@ -43,8 +45,11 @@ SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *du
     return SystemCallError::kAccess;
   }
 
+  // A reserved handle resolves like any other, which makes this the way a caller turns one into a
+  // handle it can close, send or wait on. What it duplicates is the object, so what comes back is
+  // an ordinary table handle rather than another reserved value.
   HandleRights held;
-  auto object = caller.handles().lookup(slot, held);
+  auto object = resolveAny(caller, original, held);
   if (!object) {
     return SystemCallError::kBadFile;
   }
