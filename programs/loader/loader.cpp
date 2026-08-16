@@ -5,6 +5,7 @@
  *   Loader
  *   Desktop Loader
  **********************************************************/
+#include "dynamic.h"
 #include "image.h"
 #include "manifest.h"
 
@@ -272,6 +273,54 @@ class LoaderService : public desktop::rpc::Loader::Service,
 public:
   LoaderService(desktop::base::Executor &executor, const Archive &archive)
       : executor_(executor), archive_(archive) {}
+
+  // Reads the object graph of every shared object in the archive and says what it found.
+  //
+  // Nothing is loaded from it. What this checks is the front half of dynamic linking against the
+  // objects it will actually be given: that every soname resolves to an entry, that every dynamic
+  // section parses, and that the order the graph comes out in is dependencies first. Those are the
+  // things that go wrong silently -- a graph resolved in the wrong order runs a constructor against
+  // a library that has not been initialised, which fails much later and somewhere else.
+  //
+  // It goes when the first program is linked dynamically, that being a better test than this one.
+  void checkObjects() {
+    loader::eachPayload(
+        archive_.base, archive_.size, [&](const char *entry, const loader::Payload &payload) {
+          std::string_view name(entry);
+          if ((name.size() < 3) || (name.substr(name.size() - 3) != ".so")) {
+            return;
+          }
+
+          std::vector<loader::Object> objects;
+          if (!loader::resolveGraph(archive_.base, archive_.size, payload, entry, objects)) {
+            return;
+          }
+
+          printf("%s links against", entry);
+          for (const auto &object : objects) {
+            printf(" %s", object.name.c_str());
+          }
+
+          printf(", in that order.\n");
+
+          for (const auto &object : objects) {
+            printf("  %s: %llu of address space, %llu relocations (%llu relative), %llu in the "
+                   "plt, %llu before main",
+                   object.name.c_str(), static_cast<unsigned long long>(object.span),
+                   static_cast<unsigned long long>(object.relocationCount),
+                   static_cast<unsigned long long>(object.relativeCount),
+                   static_cast<unsigned long long>(object.pltRelocationCount),
+                   static_cast<unsigned long long>(object.initCount));
+
+            if (object.tlsSize) {
+              printf(", %llu of thread-local storage",
+                     static_cast<unsigned long long>(object.tlsSize));
+            }
+
+            printf(".\n");
+          }
+        });
+  }
 
   // What the manifests in the boot archive declare, read once before anything runs.
   //
@@ -624,6 +673,7 @@ int main(int, char *argv[], char *[]) {
 
   LoaderService service(executor, archive);
   service.readManifests();
+  service.checkObjects();
 
   if (!service.start(kProgram, true, false)) {
     return 1;

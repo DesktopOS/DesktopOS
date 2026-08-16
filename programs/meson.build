@@ -100,7 +100,13 @@ program_load_address = '0x400000'
 # of its own, so that the phase that adds dynamic linking has something to
 # extend rather than something to cut out of main.
 programs = {
-  'Loader': ['loader/loader.cpp', 'loader/image.cpp', 'loader/manifest.cpp', 'loader/json.cpp'],
+  'Loader': [
+    'loader/loader.cpp',
+    'loader/image.cpp',
+    'loader/dynamic.cpp',
+    'loader/manifest.cpp',
+    'loader/json.cpp',
+  ],
   'Test': ['test/test.cpp'],
   'Hello': ['hello/hello.cpp'],
   'Smoker': ['smoker/smoker.cpp'],
