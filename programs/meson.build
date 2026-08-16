@@ -19,6 +19,35 @@ program_flags = user_program_flags + user_visibility_flags + user_include + [
   '-fmacro-prefix-map=../programs/=',
 ]
 
+# Schemas are compiled by the host tool into a header and a source, both of
+# which the program compiles. capnp writes them next to the schema's path
+# relative to --src-prefix, so the prefix is what keeps them at the top of the
+# output directory rather than under a copy of the source tree.
+#
+# capnp_defines rather than nothing, because CAPNP_LITE is read by the generated
+# header as well as by the runtime: a consumer that disagrees with the library
+# about it gets declarations for an API that was not built.
+capnp_program_schemas = {'Init': 'init/smoke.capnp'}
+
+capnp_generated = {}
+
+foreach name, schema : capnp_program_schemas
+  capnp_generated += {
+    name: custom_target(
+      name + '-schema',
+      input: files(schema),
+      output: [fs.name(schema) + '.h', fs.name(schema) + '.c++'],
+      command: [
+        capnp_tool,
+        'compile',
+        '-oc++:' + meson.current_build_dir(),
+        '--src-prefix=' + meson.current_source_dir() / fs.parent(schema),
+        '@INPUT@',
+      ],
+    ),
+  }
+endforeach
+
 # The link address. It has to be page aligned, comfortably above zero so that a
 # null dereference still faults, and inside the lower half.
 #
@@ -34,14 +63,22 @@ program_bin_map = {}
 program_bins = []
 
 foreach name, source : programs
+  schema_sources = []
+  schema_headers = []
+  if capnp_generated.has_key(name)
+    schema_sources = [capnp_generated[name][1]]
+    schema_headers = [capnp_generated[name][0]]
+  endif
+
   lib = static_library(
     'program_' + name,
-    files(source),
+    files(source) + schema_sources,
     # The interface headers end with the generated calls.h, so it has to be
-    # written before a program that makes a call compiles.
-    sources: system_call_generated_headers,
+    # written before a program that makes a call compiles. The schema's header
+    # is here for the same reason.
+    sources: system_call_generated_headers + schema_headers,
     c_args: program_flags,
-    cpp_args: program_flags + user_cxx_flags,
+    cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines,
     pic: false,
   )
 
@@ -55,9 +92,10 @@ foreach name, source : programs
   # parts of them that it reaches.
   #
   # The order is the dependency order: start-up calls mlibc's own start-up path
-  # and the C library, base-cpp calls libc++ and the base library, libc++ calls
-  # the base library, and the base library calls nobody. compiler-rt is last:
-  # it answers calls the compiler emitted and makes none of its own.
+  # and the C library, base-cpp calls libc++ and the base library, capnp calls
+  # kj, kj calls libc++ and the base library, libc++ calls the base library, and
+  # the base library calls nobody. compiler-rt is last: it answers calls the
+  # compiler emitted and makes none of its own.
   # An archive only answers the undefined symbols outstanding when the linker
   # reaches it, so a library placed before the one that needs it contributes
   # nothing.
@@ -69,6 +107,8 @@ foreach name, source : programs
       base_startup_library,
       mlibc_rtld_library,
       base_cpp_library,
+      capnp_library,
+      kj_library,
       cxx_library,
       base_library,
       compiler_rt_library,
@@ -109,6 +149,8 @@ foreach name, source : programs
       '@INPUT4@',
       '@INPUT5@',
       '@INPUT6@',
+      '@INPUT7@',
+      '@INPUT8@',
     ],
   )
 

@@ -1215,3 +1215,99 @@ mlibc_libc_c_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
 mlibc_libc_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
 mlibc_rtld_c_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
 mlibc_rtld_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
+
+#############################################################
+#   Cap'n Proto
+#
+#   The serialization layer under this tree's RPC. Only that: capnp's own RPC
+#   is not built and not used, because its capabilities are userspace
+#   export/import tables and the kernel's handles are what this system means by
+#   a capability. Two of them would be two answers to who may do a thing, and
+#   only one of them is enforced.
+#
+#   Built here rather than from upstream's CMake for the reason mlibc is built
+#   here rather than from its own Meson: everything in this tree is a
+#   static_library and every link is a custom_target, so a dependency that
+#   links cannot be one (see the comment at the top of cross/x86_64-elf.ini).
+#   The host `capnp` compiler is a separate matter and comes from Homebrew;
+#   tools/check-toolchain.py pins its version to the tag below.
+#
+#   CAPNP_LITE is the profile: no RPC, no dynamic API, no schema loader, and on
+#   the kj side no filesystem and no parser. tools/capnp-sources.py explains
+#   what that leaves and what it drops on top.
+#############################################################
+
+capnproto = meson.current_source_dir() / 'capnproto'
+
+if not fs.exists(capnproto / 'c++' / 'src' / 'capnp' / 'layout.c++')
+  error(
+    'The capnproto submodule is empty.\n' + 'Populate it with:  git submodule update --init external/capnproto',
+  )
+endif
+
+capnp_src = capnproto / 'c++' / 'src'
+
+# The schemas here are compiled by a tool that runs on the host, and the code it
+# emits is compiled against the runtime below. The two are one library split
+# across a version boundary nothing else guards, so they are checked to be the
+# same version before either is used.
+capnp_tool = find_program('capnp', required: false)
+
+capnp_check = run_command(
+  find_program(src_root / 'tools' / 'check-capnp.py'),
+  '--tool',
+  capnp_tool.found() ? capnp_tool.full_path() : 'capnp',
+  '--root',
+  capnproto,
+  check: false,
+)
+
+# Not check: true, which reports only that the command failed. What this script
+# has to say is the whole point of running it.
+if capnp_check.returncode() != 0
+  error('\n' + capnp_check.stderr().strip())
+endif
+
+message(capnp_check.stdout().strip())
+
+capnp_sources_tool = find_program(src_root / 'tools' / 'capnp-sources.py')
+
+capnp_source_groups = {}
+
+foreach group : ['kj', 'capnp']
+  found = run_command(
+    capnp_sources_tool,
+    '--root',
+    capnproto,
+    '--group',
+    group,
+    check: true,
+  )
+
+  paths = []
+  foreach path : found.stdout().strip().split('\n')
+    paths += capnp_src / group / path
+  endforeach
+
+  capnp_source_groups += {group: files(paths)}
+endforeach
+
+kj_sources = capnp_source_groups['kj']
+capnp_sources = capnp_source_groups['capnp']
+
+capnp_include = ['-I' + capnp_src]
+
+# CAPNP_LITE is read by upstream's headers and by the code capnp compile emits,
+# so it has to reach every translation unit that touches either -- consumers of
+# the generated code as much as the library itself. It is handed out with
+# capnp_include for that reason rather than being set on the targets alone.
+capnp_defines = ['-DCAPNP_LITE=1']
+
+# Imported code, and not going to be tidied here. The rest of what these are
+# built with is assembled in library/capnp/meson.build, because user_include is
+# not in scope until after this directory has been read.
+capnp_warning_flags = [
+  '-Wno-unused-parameter',
+  '-Wno-deprecated-declarations',
+  '-fmacro-prefix-map=' + capnproto + '/=',
+]

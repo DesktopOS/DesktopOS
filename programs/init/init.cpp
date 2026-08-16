@@ -23,10 +23,13 @@
 #include <base/vmar.h>
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
 #include <algorithm>
+#include <capnp/message.h>
+#include <capnp/serialize.h>
 #include <desktop/types.h>
 #include <iostream>
 #include <mutex>
 #include <pthread.h>
+#include <smoke.capnp.h>
 #include <stdexcept>
 #include <stdint.h>
 #include <stdio.h>
@@ -1489,6 +1492,84 @@ struct SortAbandoned : std::runtime_error {
 // Thrown from inside qsort, which is C and has no landing pad of its own.
 static int abandonCompare(const void *, const void *) { throw SortAbandoned("comparator gave up"); }
 
+// Exercises Cap'n Proto: a message built here, flattened the way one would be to cross a channel,
+// and read back through a reader that has never seen the builder.
+//
+// The flattening is the part worth having. A builder's segments are its own memory and reading out
+// of them proves nothing about the encoding; going through a flat array is what a message does on
+// its way into channelWrite, and what comes back is what a receiver would be decoding.
+//
+// A word is eight bytes, and the array is what the message occupies rather than what was reserved
+// for it -- messageToFlatArray sizes to the segments actually used.
+static int useCapnProto() {
+  capnp::MallocMessageBuilder builder;
+
+  auto smoke = builder.initRoot<Smoke>();
+  smoke.setCount(7);
+  smoke.setName("a message that crossed nothing");
+  smoke.setKind(Smoke::Kind::LOUD);
+  smoke.getPayload().setText("in the union");
+
+  auto values = smoke.initValues(3);
+  values.set(0, 1);
+  values.set(1, 1ull << 32);
+  values.set(2, ~0ull);
+
+  auto flat = capnp::messageToFlatArray(builder);
+
+  capnp::FlatArrayMessageReader reader(flat.asPtr());
+  auto read = reader.getRoot<Smoke>();
+
+  printf("Cap'n Proto encoded %llu bytes and read back count %lu, name \"%s\", kind %d.\n",
+         static_cast<unsigned long long>(flat.size()) * sizeof(capnp::word),
+         static_cast<unsigned long>(read.getCount()), read.getName().cStr(),
+         static_cast<int>(read.getKind()));
+
+  printf("  its list holds %llu, %llu and %llu, and its union carries \"%s\".\n",
+         static_cast<unsigned long long>(read.getValues()[0]),
+         static_cast<unsigned long long>(read.getValues()[1]),
+         static_cast<unsigned long long>(read.getValues()[2]), read.getPayload().getText().cStr());
+
+  // What a message arriving from another process gets checked by, which is two different things.
+  //
+  // The segment table is read when the reader is constructed, and a message that does not hold the
+  // segments it claims is refused there -- an exception rather than a walk off the end.
+  try {
+    capnp::FlatArrayMessageReader truncated(flat.asPtr().slice(0, 1));
+    printf("  a truncated message was accepted, which it should not have been.\n");
+  } catch (const kj::Exception &) {
+    printf("  a truncated message is refused when the reader is built.\n");
+  }
+
+  // Pointers inside a segment are checked as they are followed instead, one at a time, so a message
+  // whose table is honest and whose contents are not is caught at the field that reads it rather
+  // than by a pass over the whole thing first. The root pointer's offset field is bits 2 through
+  // 31; this aims it far past the end of the segment.
+  //
+  // It throws rather than handing back a default, which is what the RPC layer above this has to be
+  // built for: a decode is a place a hostile sender can raise an exception, so a dispatch loop that
+  // does not catch one is a service a client can stop by writing nonsense to it.
+  // Held as plain words rather than as a kj::Array<capnp::word>: capnp::word cannot be copied, the
+  // type being deliberately opaque so that nothing treats an encoded message as a number.
+  std::vector<uint64_t> words(flat.size());
+  memcpy(words.data(), flat.begin(), flat.size() * sizeof(capnp::word));
+
+  // Word 0 is the segment table, so word 1 is the root pointer.
+  words[1] = (words[1] & ~0xfffffffcull) | 0x0ffffffcull;
+
+  capnp::FlatArrayMessageReader wild(
+      kj::arrayPtr(reinterpret_cast<const capnp::word *>(words.data()), words.size()));
+
+  try {
+    printf("  a root pointing off the end read a name of \"%s\", which it should not have.\n",
+           wild.getRoot<Smoke>().getName().cStr());
+  } catch (const kj::Exception &) {
+    printf("  a root pointing off the end throws at the field that follows it.\n");
+  }
+
+  return 0;
+}
+
 // Exercises the C++ runtime: the containers and streams a program links libc++ for, the run time
 // types RTTI makes available, and an exception whose unwind crosses the C library.
 //
@@ -2426,6 +2507,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useExecutor()) {
+    return result;
+  }
+
+  if (auto result = useCapnProto()) {
     return result;
   }
 

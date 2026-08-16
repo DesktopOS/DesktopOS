@@ -19,3 +19,6 @@
 [submodule "external/libsmarter"]
 	path = external/libsmarter
 	url = https://github.com/managarm/libsmarter.git
+[submodule "external/capnproto"]
+	path = external/capnproto
+	url = https://github.com/capnproto/capnproto.git
