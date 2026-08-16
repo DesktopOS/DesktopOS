@@ -8,6 +8,7 @@
 #pragma once
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
+#include <functional>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -38,10 +39,32 @@ struct Layout {
   uintptr_t limit;
 };
 
+// The handles a process is created holding, as the process itself names them -- which is what
+// processCreate reported when it put them there, and means nothing in the loader's own table.
+//
+// A struct rather than parameters because this is the whole of what a program is given, and a
+// manifest that comes to grant something more should add a field here rather than an argument to
+// everything between here and the stack it is written on.
+//
+// Zero is a handle a process was not given. Every program has a directory; only a program some
+// manifest declared has a provider, that being the channel its callers arrive on.
+struct Bootstrap {
+  uint64_t directory = 0;
+  uint64_t provider = 0;
+};
+
 // Finds a file in a mapped boot archive. False if the archive carries no such name.
 //
 // The format is tools/mkbootarchive.py's, which is the authoritative description of it.
 bool findPayload(const void *archive, size_t archiveSize, const char *name, Payload &payload);
+
+// Every file in a mapped boot archive, in the order it was packed. False if the archive is not one.
+//
+// The visitor is given each name and payload. Enumeration rather than lookup because the manifests
+// are found by what they are called rather than by being listed somewhere: adding a service is
+// adding a file, and something has to go and look.
+bool eachPayload(const void *archive, size_t archiveSize,
+                 const std::function<void(const char *, const Payload &)> &visit);
 
 // Places an image's loadable segments in an address space, which is not this process's.
 //
@@ -66,6 +89,6 @@ desktop::SystemCallError placeImage(desktop::AddressSpaceHandle space,
 // of the same pages in this one -- there being no way to write into another address space directly,
 // and no reason to want one.
 desktop::SystemCallError buildStack(desktop::AddressSpaceHandle space, const Layout &layout,
-                                    const char *name, uint64_t bootstrap, uintptr_t &stackTop,
+                                    const char *name, const Bootstrap &handles, uintptr_t &stackTop,
                                     desktop::VmarHandle &vmar);
 } // namespace loader

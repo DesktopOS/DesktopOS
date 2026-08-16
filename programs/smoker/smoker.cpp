@@ -1,0 +1,113 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Smoker service
+ *   Desktop Core Program
+ **********************************************************/
+#include <base/executor.h>
+#include <base/handle.h>
+#include <base/process.h>
+#include <base/rpc/server.h>
+#include <directory.rpc.h>
+#include <memory>
+#include <smoke.capnp.h>
+#include <smoke.rpc.h>
+#include <stdio.h>
+#include <vector>
+
+// A service, which is a program a manifest declared rather than a program somebody launched.
+//
+// Nothing started this because it was asked for by name. Somebody opened "smoker", the Loader read
+// smoker.json at boot and knew that this program answers to it, and so this was built and handed
+// the channel its callers arrive on. It never asked to exist and does not know who wanted it.
+//
+// What it does with a caller is the same thing the Loader does with one: build a server on the
+// channel and go back to waiting. That is the whole of what a service is here -- one connection per
+// caller, all of them on one thread, because the channel a message arrived on is the only thing
+// that says who sent it.
+namespace {
+
+// What this actually answers, which is deliberately the interface the smoke tests already use. The
+// point being demonstrated is the reaching, not the talking.
+class SmokerService : public desktop::rpc::Smoker::Service {
+public:
+  desktop::base::rpc::Handled describe(DescribeContext context) override {
+    auto detail = context.params().getDetail();
+    printf("Smoker was asked to describe \"%s\".\n", detail.cStr());
+
+    auto smoke = context.results().initSmoke();
+    smoke.setCount(static_cast<uint32_t>(detail.size()));
+    smoke.setName(detail);
+    smoke.setKind(Smoke::Kind::LOUD);
+
+    context.reply();
+    co_return;
+  }
+};
+
+// The other half: what the Loader says to this process when somebody opened its name.
+//
+// Each connect carries one caller's channel and nothing else -- not who they are, not what they
+// want. There is nothing else to carry: the channel is the identity, so having it is the whole of
+// knowing who is asking.
+class ProviderService : public desktop::rpc::Provider::Service {
+public:
+  ProviderService(desktop::base::Executor &executor, SmokerService &service)
+      : executor_(executor), service_(service) {}
+
+  desktop::base::rpc::Handled connect(ConnectContext context) override {
+    auto channel = context.paramHandles.client;
+    printf("Smoker was given a caller on channel %llu.\n",
+           static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
+
+    // Kept, because the server reads the channel from a coroutine that outlives this call. Nothing
+    // collects them: this process ends when the machine has no further use for it, and what it
+    // holds goes with it.
+    auto server = std::make_unique<desktop::rpc::Smoker::Server>(executor_, channel, service_);
+    server->start();
+    callers_.push_back(std::move(server));
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  SmokerService &service_;
+  std::vector<std::unique_ptr<desktop::rpc::Smoker::Server>> callers_;
+};
+} // namespace
+
+int main(int, char *argv[], char *[]) {
+  printf("%s is running.\n", argv[0]);
+
+  // The channel this was started to answer on. A program that finds nothing here was launched
+  // rather than declared, and has nobody to serve.
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    printf("%s has no port to run on.\n", argv[0]);
+    return 1;
+  }
+
+  printf("%s is answering on channel %llu.\n", argv[0],
+         static_cast<unsigned long long>(static_cast<uint64_t>(provider)));
+
+  SmokerService smoker;
+  ProviderService provided(executor, smoker);
+  desktop::rpc::Provider::Server server(executor, provider, provided);
+  server.start();
+
+  // And never comes back. A service is there to be there; there is no moment at which the last
+  // caller has called. The Loader ends this process by ending it, not by asking it to stop.
+  executor.run();
+
+  printf("%s stopped answering, which it should not have.\n", argv[0]);
+  return 1;
+}

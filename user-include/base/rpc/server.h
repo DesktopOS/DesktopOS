@@ -89,11 +89,32 @@ struct Handled {
 // earlier handler is still waiting on something. That is the whole reason a handler is a coroutine
 // rather than a function returning a reply.
 //
+// One of these per caller, and that is not the same as a server per caller. What is shared by all
+// of them is everything that would be expensive: one thread, one Executor, one port, and one
+// service object, which every connection's handler is called on. What a caller adds is this --
+// forty-odd bytes -- a coroutine frame, and one binding in the kernel. That is an event loop with
+// per-connection state, which is what a server serving many clients has always been; the name here
+// says listener and means connection, which is the one misleading thing about it.
+//
+// It could not be otherwise. Serving several callers over one channel needs each message to say who
+// sent it, and there is nowhere truthful to say that: MessageHeader has no such field, and the
+// kernel supplies none -- channelRead hands back bytes and handles and says nothing about the
+// writer. An identifier in the envelope would be one the caller wrote, so any caller could claim to
+// be any other. What is attested is which channel a message arrived on, so the channel is the
+// identity, and one per caller is what having identities at all consists of. Servers elsewhere that
+// do multiplex a socket rely on SO_PEERCRED or its equivalent, which is exactly the thing this
+// system does not have.
+//
+// New connections arrive through Provider::connect in programs/loader/directory.capnp -- the
+// accept() of this system. A service is told about a caller and given that caller's channel; it
+// builds one of these on it and goes back to waiting.
+//
 // This has to outlive every Executor::run that could resume its loop. The loop is a detached
 // coroutine holding a reference to this, and stop() is read where the loop next wakes rather than
 // where it is called -- so destroying one while its executor still has the binding leaves a
 // coroutine that will resume into freed memory. An executor per service, torn down together, is
-// the arrangement that cannot get this wrong.
+// the arrangement that cannot get this wrong; finished() below is what a service holding many of
+// these asks instead, since it cannot tear its executor down for each one.
 class Export Server {
 public:
   // Called once per message that survived the framing checks. It takes the message by value

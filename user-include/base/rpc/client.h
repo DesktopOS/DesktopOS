@@ -50,6 +50,15 @@ public:
   // for a reply that is not coming.
   void stop();
 
+  // Whether the reader has ended, which is the one thing that makes destroying this safe. Having
+  // asked it to stop is not enough: stop() is read where the reader next wakes, and until it has
+  // woken there is still a frame that will resume into whatever this was. Server::finished() says
+  // the same of the other direction and for the same reason.
+  //
+  // What ends a reader without being asked is the far end closing, which is what a process exiting
+  // does to a channel a loader was speaking to it over.
+  bool finished() const { return finished_; }
+
   ChannelHandle channel() const { return channel_; }
 
   // One outstanding call, and what a reply is written into.
@@ -122,6 +131,7 @@ private:
   uint64_t interfaceId_;
   uint32_t txid_ = 0;
   bool running_ = false;
+  bool finished_ = false;
 
   // Linear rather than keyed: a client has a handful of calls in flight, and a scan of a handful is
   // cheaper than the map that would avoid it.

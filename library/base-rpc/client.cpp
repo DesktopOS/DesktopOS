@@ -160,5 +160,11 @@ Task Client::reader() {
   }
 
   stop();
+
+  // After stop() rather than instead of it, because the two say different things: that one says
+  // nothing is left waiting for a reply, and this one says the reader itself is gone. Nothing
+  // suspends between here and the frame destroying itself, so whoever sees this has a client
+  // nothing can reach.
+  finished_ = true;
 }
 } // namespace desktop::base::rpc

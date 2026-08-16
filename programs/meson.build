@@ -35,6 +35,7 @@ program_flags = user_program_flags + user_visibility_flags + user_include + [
 capnp_schemas = {
   'smoke': 'test/smoke.capnp',
   'loader': 'loader/loader.capnp',
+  'directory': 'loader/directory.capnp',
 }
 
 # Where an interface schema reaches /base/rpc/desktop.capnp, which declares the handle annotation.
@@ -99,16 +100,32 @@ program_load_address = '0x400000'
 # of its own, so that the phase that adds dynamic linking has something to
 # extend rather than something to cut out of main.
 programs = {
-  'Loader': ['loader/loader.cpp', 'loader/image.cpp'],
+  'Loader': ['loader/loader.cpp', 'loader/image.cpp', 'loader/manifest.cpp', 'loader/json.cpp'],
   'Test': ['test/test.cpp'],
   'Hello': ['hello/hello.cpp'],
+  'Smoker': ['smoker/smoker.cpp'],
 }
 
+# The manifests, which declare what each service program provides. They are read
+# by the Loader out of the boot archive rather than compiled into anything, which
+# is the point: what services exist is data.
+service_manifests = files('smoker/smoker.json')
+
 # Which schemas each program compiles, by the keys in capnp_schemas. Both sides of
-# an interface name it: the Loader answers loader, and Test calls it.
+# an interface name it: the Loader answers loader and directory, and Test calls
+# both.
 program_schemas = {
-  'Loader': ['loader'],
-  'Test': ['smoke', 'loader'],
+  'Loader': ['loader', 'directory'],
+  'Test': ['smoke', 'loader', 'directory'],
+  'Smoker': ['smoke', 'directory'],
+}
+
+# Include paths only one program needs. Boost is here because the Loader reads
+# the service manifests with boost::json and nothing else does; putting it on
+# every program's command line would cost Test and Hello a large include tree
+# they never reach into.
+program_extra_flags = {
+  'Loader': boost_include,
 }
 
 program_bin_map = {}
@@ -130,7 +147,7 @@ foreach name, sources : programs
     # is here for the same reason.
     sources: system_call_generated_headers + schema_headers,
     c_args: program_flags,
-    cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines,
+    cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []),
     pic: false,
   )
 

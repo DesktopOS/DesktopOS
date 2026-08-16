@@ -32,16 +32,17 @@ namespace desktop::base {
 // would discard both the atexit handlers and whatever printf still has buffered.
 [[noreturn]] inline void exit(long code) { ::exit(static_cast<int>(code)); }
 
-// The auxiliary vector tag carrying the value of the handle a process was created holding. It is
-// this system's own and not one the System V ABI assigns, which is why it is far above the range
-// that specification numbers: a C library reading an auxiliary vector it does not recognise a tag
-// in skips it, so an entry nobody here reads costs nothing anywhere.
+// The auxiliary vector tags carrying the values of the handles a process was created holding. They
+// are this system's own and not ones the System V ABI assigns, which is why they are far above the
+// range that specification numbers: a C library reading an auxiliary vector it does not recognise a
+// tag in skips it, so an entry nobody here reads costs nothing anywhere.
 //
-// A loader writes it, having been told what the handle is called in the process it is building by
-// the processCreate that put it there. There is nowhere else it could be said: the value means
-// nothing in the loader's own table, and the process it means something to does not exist yet when
-// the loader is holding it.
+// A loader writes them, having been told what each handle is called in the process it is building
+// by the processCreate that put it there. There is nowhere else they could be said: the values mean
+// nothing in the loader's own table, and the process they mean something to does not exist yet when
+// the loader is holding them.
 inline constexpr uintptr_t kAuxBootstrap = 0x1000;
+inline constexpr uintptr_t kAuxProvider = 0x1001;
 
 // The channel a process was started with, or an invalid handle if it was started with none.
 //
@@ -53,4 +54,17 @@ inline constexpr uintptr_t kAuxBootstrap = 0x1000;
 // handles -- a program that finds nothing here is the one at the bottom, which has to build what it
 // needs out of the reserved handles instead.
 ChannelHandle bootstrapChannel();
+
+// The channel a service was started to answer on, or an invalid handle for a program that is not
+// one.
+//
+// A service is a program some manifest declared, and it is started because somebody opened one of
+// the names that manifest gave it. This is where those callers arrive: the loader speaks Provider
+// on it and says connect once per caller, each carrying that caller's own channel.
+//
+// Separate from the bootstrap channel because the two run in opposite directions. On that one this
+// process is the client and asks for things; on this one it is the service and is asked. One
+// channel cannot be both without both ends being both, which is a protocol nobody would want to
+// write down.
+ChannelHandle providerChannel();
 } // namespace desktop::base

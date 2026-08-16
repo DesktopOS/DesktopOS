@@ -610,11 +610,12 @@ libc_flags = [
 #   Boost is a superproject: there is no single include/ directory, and every
 #   library is its own git submodule under libs/ with its own include root.
 #   Only the libraries listed below are initialised. That is what
-#   tools/boostdep computes as the closure of the three the kernel actually
-#   uses -- boost::noncopyable, boost::intrusive and boost::intrusive_ptr:
+#   tools/boostdep computes as the closure of what is actually used -- the
+#   kernel's boost::noncopyable, boost::intrusive and boost::intrusive_ptr, and
+#   the Loader's boost::json:
 #
 #       git -C external/boost submodule update --init tools/boostdep
-#       cd external/boost && for lib in core intrusive smart_ptr; do
+#       cd external/boost && for lib in core intrusive smart_ptr json; do
 #           python3 tools/boostdep/depinst/depinst.py -X src -X test -u $lib
 #       done
 #
@@ -632,6 +633,22 @@ boost_libs = [
   'move',
   'smart_ptr',
   'throw_exception',
+  # boost::json and what it reaches. Only the Loader compiles against these --
+  # see program_extra_flags in programs/meson.build -- but the include list is
+  # one list, because which libraries are populated is a property of the
+  # checkout rather than of who is compiling.
+  'compat',
+  'container',
+  'container_hash',
+  'describe',
+  'endian',
+  'headers',
+  'json',
+  'mp11',
+  'predef',
+  'system',
+  'variant2',
+  'winapi',
 ]
 
 boost_include = []

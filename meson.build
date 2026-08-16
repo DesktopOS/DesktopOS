@@ -430,7 +430,7 @@ subdir('programs')
 boot_archive = custom_target(
   'Boot.img',
   output: 'Boot.img',
-  input: program_bins + [
+  input: program_bins + service_manifests + [
     base_shared_library[0],
     cxx_shared_library[0],
     base_cpp_shared_library[0],
@@ -448,6 +448,15 @@ boot_archive = custom_target(
     '--entry',
     'Hello',
     program_bin_map['Hello'],
+    '--entry',
+    'Smoker',
+    program_bin_map['Smoker'],
+    # The manifest, whose name ends in .json because that is how the Loader
+    # finds it: it walks the archive rather than being told where to look, so
+    # declaring a service is adding a file here and nothing else.
+    '--entry',
+    'smoker.json',
+    service_manifests[0],
     '--entry',
     'libbase.so',
     base_shared_library[0],

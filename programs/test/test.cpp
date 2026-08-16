@@ -29,6 +29,8 @@
 #include <capnp/message.h>
 #include <capnp/serialize.h>
 #include <desktop/types.h>
+#include <directory.capnp.h>
+#include <directory.rpc.h>
 #include <iostream>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
@@ -2008,6 +2010,54 @@ static int useRpcNonsense() {
   return failures;
 }
 
+// Opens a name on the directory this process was created holding, and hands back the channel.
+//
+// Its own executor and its own transport, like the RPC exercises above and for the same reason: a
+// Client's reader is a detached coroutine holding a reference to it, so the two have to be torn
+// down together. That makes this the unit of one conversation, which is what asking a directory for
+// something is.
+static desktop::base::Task openClient(desktop::base::Executor &executor,
+                                      desktop::rpc::Directory::Client &directory, const char *name,
+                                      desktop::ChannelHandle &channel,
+                                      desktop::SystemCallError &status) {
+  auto request = directory.openRequest();
+  request.setName(name);
+
+  auto response = co_await request.send();
+  status = response.status();
+
+  if (response.ok()) {
+    // ok() already means a handle arrived and that it named a channel, so there is nothing left to
+    // check about it. It outlives the reply, which is why it is taken out of the response.
+    channel = response.handles.service;
+  }
+
+  executor.stop();
+}
+
+static desktop::SystemCallError openService(const char *name, desktop::ChannelHandle &channel) {
+  auto bootstrap = desktop::base::bootstrapChannel();
+  if (!bootstrap.isValid()) {
+    printf("This process was created holding no channel, so there is nothing to ask.\n");
+    return desktop::SystemCallError::kNotFound;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return desktop::SystemCallError::kNoMemory;
+  }
+
+  auto status = desktop::SystemCallError::kSuccess;
+  desktop::base::rpc::Client transport(executor, bootstrap, desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client directory(transport);
+
+  transport.start();
+  executor.spawn(openClient(executor, directory, name, channel, status));
+  executor.run();
+
+  return status;
+}
+
 // Asks the Loader to start a program, on the channel this process was created holding.
 //
 // Everything before this was a call to the kernel. This is a call to another program, over the one
@@ -2081,24 +2131,25 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
 // Exercises the loader's own interface: the one thing this process can do that it was given rather
 // than born with.
 //
-// The channel comes from bootstrapChannel() -- the handle processCreate put in this table before
-// there was a thread to use it -- and by this point it has already delivered the framebuffer as a
-// plain message. That is the arrangement: a bootstrap message first, and then the channel is a
-// protocol.
+// Reached through the directory now rather than directly. The channel this process was created
+// holding is a Directory, and the Loader is one of the things findable through it -- which is what
+// makes it possible for there to be a second service at all. By this point that channel has already
+// delivered the framebuffer as a plain message: a bootstrap message first, and then a protocol.
 static int useLoader() {
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    printf("Opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  printf("Asking the Loader for another program, on channel %llu:\n",
+         static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
+
   desktop::base::Executor executor;
   if (!executor.valid()) {
     printf("The loader exercise could not create an executor.\n");
     return 1;
   }
-
-  auto channel = desktop::base::bootstrapChannel();
-  if (!channel.isValid()) {
-    printf("This process was created holding no channel, so there is no Loader to ask.\n");
-    return 1;
-  }
-
-  printf("Asking the Loader for another program:\n");
 
   int failures = 0;
   desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
@@ -2107,6 +2158,86 @@ static int useLoader() {
   transport.start();
   executor.spawn(loaderClient(executor, loader, failures));
   executor.run();
+
+  printf("  closing the loader channel: %ld.\n",
+         static_cast<long>(desktop::base::handleClose(channel)));
+
+  return failures;
+}
+
+// Says one thing to the Smoker service over a channel a directory handed back.
+static desktop::base::Task smokerCaller(desktop::base::Executor &executor,
+                                        desktop::rpc::Smoker::Client &smoker, int turn,
+                                        int &failures) {
+  auto request = smoker.describeRequest();
+  request.setDetail("a service somebody had to start");
+
+  auto response = co_await request.send();
+  if (!response.ok()) {
+    printf("  turn %d: describe failed with %ld.\n", turn, static_cast<long>(response.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto smoke = response.results().getSmoke();
+  printf("  turn %d: the service answered count %llu and name \"%s\".\n", turn,
+         static_cast<unsigned long long>(smoke.getCount()), smoke.getName().cStr());
+
+  if (smoke.getCount() != strlen("a service somebody had to start")) {
+    printf("  turn %d: which is not what was asked about.\n", turn);
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+// Exercises a service that nothing had started: declared in a manifest, found by name, and built
+// because somebody asked for it.
+//
+// Twice, and the second time is the point. A service is one process however many callers it has, so
+// the second open must join the one already running rather than start another -- which the Loader's
+// log says outright, and which is the difference between a directory and a launcher.
+static int useServices() {
+  printf("Opening a service nothing had started:\n");
+
+  int failures = 0;
+  for (int turn = 1; turn <= 2; ++turn) {
+    desktop::ChannelHandle channel;
+    if (auto status = openService("smoker", channel);
+        status != desktop::SystemCallError::kSuccess) {
+      printf("  turn %d: opening \"smoker\" failed with %ld.\n", turn, static_cast<long>(status));
+      return failures + 1;
+    }
+
+    printf("  turn %d: opened \"smoker\" and got channel %llu.\n", turn,
+           static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
+
+    desktop::base::Executor executor;
+    if (!executor.valid()) {
+      return failures + 1;
+    }
+
+    desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Smoker::kInterfaceId);
+    desktop::rpc::Smoker::Client smoker(transport);
+
+    transport.start();
+    executor.spawn(smokerCaller(executor, smoker, turn, failures));
+    executor.run();
+
+    desktop::base::handleClose(channel);
+  }
+
+  // A name no manifest declares. The directory has to answer rather than stop, and has to say that
+  // it does not know the name rather than starting something and failing later.
+  desktop::ChannelHandle nothing;
+  auto status = openService("nothing", nothing);
+  printf("  opening a name nothing declares answered %ld.\n", static_cast<long>(status));
+
+  if (status == desktop::SystemCallError::kSuccess) {
+    printf("  it should not have succeeded.\n");
+    ++failures;
+  }
 
   return failures;
 }
@@ -3068,9 +3199,13 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // Last of the system exercises, because it is the only one that needs something outside this
+  // Last of the system exercises, because they are the only ones that need something outside this
   // process to answer: everything above holds both ends of whatever it is testing.
   if (auto result = useLoader()) {
+    return result;
+  }
+
+  if (auto result = useServices()) {
     return result;
   }
 

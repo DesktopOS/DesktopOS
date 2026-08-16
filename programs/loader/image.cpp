@@ -302,7 +302,8 @@ SystemCallError placePrivateSegment(desktop::VmarHandle vmar, desktop::PagesetHa
 }
 } // namespace
 
-bool findPayload(const void *archive, size_t archiveSize, const char *name, Payload &payload) {
+bool eachPayload(const void *archive, size_t archiveSize,
+                 const std::function<void(const char *, const Payload &)> &visit) {
   if (archiveSize < sizeof(ArchiveHeader)) {
     return false;
   }
@@ -321,22 +322,33 @@ bool findPayload(const void *archive, size_t archiveSize, const char *name, Payl
     auto entry = reinterpret_cast<const ArchiveEntry *>(base + header->headerSize +
                                                         static_cast<size_t>(i) * header->entrySize);
 
-    if (strcmp(entry->name, name)) {
-      continue;
-    }
-
-    // Arranged so that the addition cannot wrap.
+    // Arranged so that the addition cannot wrap. One entry that does not fit makes the archive
+    // untrustworthy rather than that one file unreadable, because what said where it was is the
+    // same table that says where every other one is.
     if ((entry->offset > archiveSize) || (entry->size > archiveSize - entry->offset)) {
       return false;
     }
 
-    payload.base = base + entry->offset;
-    payload.offset = entry->offset;
-    payload.size = entry->size;
-    return true;
+    Payload payload{base + entry->offset, entry->offset, entry->size};
+    visit(entry->name, payload);
   }
 
-  return false;
+  return true;
+}
+
+bool findPayload(const void *archive, size_t archiveSize, const char *name, Payload &payload) {
+  auto found = false;
+
+  // Every entry rather than stopping at the match, which costs a handful of string compares on an
+  // archive of five files and keeps one walk of the format rather than two.
+  eachPayload(archive, archiveSize, [&](const char *entry, const Payload &each) {
+    if (!found && !strcmp(entry, name)) {
+      payload = each;
+      found = true;
+    }
+  });
+
+  return found;
 }
 
 SystemCallError placeImage(desktop::AddressSpaceHandle space, desktop::PagesetHandle archive,
@@ -396,7 +408,7 @@ SystemCallError placeImage(desktop::AddressSpaceHandle space, desktop::PagesetHa
 }
 
 SystemCallError buildStack(desktop::AddressSpaceHandle space, const Layout &layout,
-                           const char *name, uint64_t bootstrap, uintptr_t &stackTop,
+                           const char *name, const Bootstrap &handles, uintptr_t &stackTop,
                            desktop::VmarHandle &vmar) {
   // Auxiliary vector tags. These are the System V ones, whose values are fixed by the ABI; the C
   // library reads them from its own <elf.h> and the numbers agree.
@@ -471,14 +483,20 @@ SystemCallError buildStack(desktop::AddressSpaceHandle space, const Layout &layo
 
   // A statically linked image finds its own program headers through __ehdr_start and does not need
   // AT_PHDR, so what is here is what a program reads for its own sake rather than what the C
-  // library needs in order to start -- with one exception, which is the last of them.
+  // library needs in order to start -- except for the handles at the end, which are the whole of
+  // what this process was given and are readable no other way.
+  //
+  // A handle it was not given is written as zero rather than left out. The tag being there and
+  // empty and the tag being absent mean the same thing to a reader, and one shape is easier to
+  // write than two.
   const uintptr_t auxiliary[][2] = {
       {kAuxPageSize, kPageSize},
       {kAuxEntry, layout.entryPoint},
       {kAuxSecure, 0},
       {kAuxRandom, randomAddress},
       {kAuxExecFn, nameAddress},
-      {desktop::base::kAuxBootstrap, static_cast<uintptr_t>(bootstrap)},
+      {desktop::base::kAuxBootstrap, static_cast<uintptr_t>(handles.directory)},
+      {desktop::base::kAuxProvider, static_cast<uintptr_t>(handles.provider)},
       {kAuxNull, 0},
   };
 
