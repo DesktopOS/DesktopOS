@@ -8,17 +8,20 @@
 #include "image.h"
 
 #include <base/channel.h>
+#include <base/executor.h>
 #include <base/handle.h>
 #include <base/pageset.h>
-#include <base/port.h>
 #include <base/process.h>
-#include <base/system/object.h>
+#include <base/rpc/server.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
 #include <base/vmar.h>
 #include <desktop/types.h>
+#include <loader.rpc.h>
+#include <memory>
 #include <stdio.h>
 #include <string.h>
+#include <vector>
 
 // The first user mode program. The kernel starts this one, having copied it into a fresh address
 // space itself, and it starts everything else: given a name in the boot archive it makes a process,
@@ -28,6 +31,10 @@
 // The kernel is not involved in any of that. kernel/process/loader.cpp knows how to start exactly
 // one static image and is meant to stay that way; everything here is ordinary system calls made
 // against handles to somebody else's process.
+//
+// Starting a program is also what this offers to programs it has started, over the channel each of
+// them is created holding. That is the whole of the arrangement: a process can ask for another one
+// because it was given a way to ask, and a process given nothing can ask for nothing.
 namespace {
 
 using desktop::SystemCallError;
@@ -136,16 +143,22 @@ struct Launched {
   desktop::VmarHandle stack;
 };
 
-void release(Launched &launched) {
-  desktop::base::handleClose(launched.stack);
-  desktop::base::handleClose(launched.image);
-  desktop::base::handleClose(launched.space);
-}
+// Everything the loader holds for one program it started: the process, its memory, and the channel
+// it was created holding with a server reading it.
+//
+// Held in a vector of pointers rather than of these, so that the address of one is stable: the
+// server reads the channel from a coroutine that outlives the call that made it, and a vector that
+// grew underneath it would move what that coroutine is reading.
+struct Session {
+  Launched launched;
+  desktop::ChannelHandle channel;
+  std::unique_ptr<desktop::rpc::Loader::Server> server;
+};
 
 // Builds a process out of an image and starts it. The handles it is built holding are the caller's
 // to have prepared.
-bool launch(const Archive &archive, const char *name, desktop::ChannelHandle peer,
-            Launched &launched) {
+bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHandle peer,
+                  Launched &launched) {
   loader::Payload payload{};
   if (!loader::findPayload(archive.base, archive.size, name, payload)) {
     printf("The boot archive has no entry named %s.\n", name);
@@ -211,39 +224,100 @@ bool launch(const Archive &archive, const char *name, desktop::ChannelHandle pee
   return true;
 }
 
-// Waits for a process to end and reports how. A binding on a port, because that is how anything in
-// this system is told that something became signalled, and a process becomes signalled once.
-long waitFor(desktop::ProcessHandle process) {
-  desktop::PortHandle port;
-  auto error = desktop::base::portCreate(&port);
-  if (failed(error)) {
-    printf("portCreate failed with %ld.\n", static_cast<long>(error));
-    return -1;
+// What the loader does, both for itself and for whoever asks.
+//
+// The service and the thing that starts the first program are one object because they are one
+// question: a program started because the kernel said so and a program started because another
+// program asked are built by the same path, and the only difference is who was told about it
+// afterwards.
+class LoaderService : public desktop::rpc::Loader::Service {
+public:
+  LoaderService(desktop::base::Executor &executor, const Archive &archive)
+      : executor_(executor), archive_(archive) {}
+
+  // Starts a program and keeps what belongs to it. The framebuffer goes only to the program that
+  // was asked for by name at boot: what a process is given is a decision, and giving every process
+  // the screen would be no decision at all.
+  Session *start(const char *name, bool framebuffer) {
+    // Both ends before the process, because one of them has to be in hand when it is created and
+    // the other is what the loader keeps in order to answer it.
+    desktop::ChannelHandle mine;
+    desktop::ChannelHandle peer;
+    auto error = desktop::base::channelCreate(&mine, &peer);
+    if (failed(error)) {
+      printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+      return nullptr;
+    }
+
+    if (framebuffer && !sendBootstrap(mine)) {
+      return nullptr;
+    }
+
+    auto session = std::make_unique<Session>();
+    session->channel = mine;
+
+    if (!buildProcess(archive_, name, peer, session->launched)) {
+      return nullptr;
+    }
+
+    // The program can now ask for what it was just shown how to ask for. Started after the process
+    // is, rather than before, only because there is nothing to read until there is somebody to
+    // write: a channel holds what arrives either way.
+    session->server = std::make_unique<desktop::rpc::Loader::Server>(executor_, mine, *this);
+    session->server->start();
+
+    sessions_.push_back(std::move(session));
+    return sessions_.back().get();
   }
 
-  error = desktop::base::objectWaitAsync(process, port, 0, 0);
-  if (failed(error)) {
-    printf("Waiting on the process failed with %ld.\n", static_cast<long>(error));
-    return -1;
+  desktop::base::rpc::Handled launch(LaunchContext context) override {
+    auto requested = context.params().getName();
+    printf("A program asked for %s to be started.\n", requested.cStr());
+
+    auto session = start(requested.cStr(), false);
+    if (!session) {
+      // Nothing distinguishes an archive with no such entry from an image that would not load, at
+      // this level: both are the name not naming something startable.
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // A duplicate, because sending a handle moves it: replying with the one held here would answer
+    // the caller and leave the loader unable to name what it had just built. The caller gets every
+    // right, which is what it needs to wait for the process and read the code it ended with.
+    desktop::ProcessHandle copy;
+    auto error = desktop::base::handleDuplicate(session->launched.process,
+                                                desktop::ProcessRights::kAll, &copy);
+    if (failed(error)) {
+      context.fail(error);
+      co_return;
+    }
+
+    context.handles.process = copy;
+    context.reply();
+    co_return;
   }
 
-  desktop::PortPacket packet{};
-  size_t count = 1;
-  error = desktop::base::portWait(port, &packet, &count, -1);
-  if (failed(error)) {
-    printf("portWait failed with %ld.\n", static_cast<long>(error));
-    return -1;
+private:
+  desktop::base::Executor &executor_;
+  const Archive &archive_;
+  std::vector<std::unique_ptr<Session>> sessions_;
+};
+
+// Waits for a process to end, reports how, and stops the loop. A coroutine on the same executor the
+// service runs on, so the loader is answering calls the whole time it is waiting -- which it has to
+// be, since the program it is waiting for is the one making them.
+desktop::base::Task watch(desktop::base::Executor &executor, desktop::ProcessHandle process,
+                          const char *name, long &code) {
+  auto status = co_await desktop::base::Awaitable(executor, process);
+  if (failed(status)) {
+    printf("Waiting for %s failed with %ld.\n", name, static_cast<long>(status));
+  } else if (failed(desktop::base::processGetExitCode(process, &code))) {
+    printf("Reading the exit code of %s failed.\n", name);
   }
 
-  long code = -1;
-  error = desktop::base::processGetExitCode(process, &code);
-  if (failed(error)) {
-    printf("processGetExitCode failed with %ld.\n", static_cast<long>(error));
-    return -1;
-  }
-
-  desktop::base::handleClose(port);
-  return code;
+  printf("%s exited with code %ld.\n", name, code);
+  executor.stop();
 }
 } // namespace
 
@@ -255,33 +329,24 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  // Both ends before the process, because one of them has to be in hand when it is created and the
-  // other is what the loader keeps in order to say anything to it.
-  desktop::ChannelHandle mine;
-  desktop::ChannelHandle peer;
-  auto error = desktop::base::channelCreate(&mine, &peer);
-  if (failed(error)) {
-    printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    printf("The loader has no port to run on.\n");
     return 1;
   }
 
-  if (!sendBootstrap(mine)) {
+  LoaderService service(executor, archive);
+  auto session = service.start(kProgram, true);
+  if (!session) {
     return 1;
   }
 
-  Launched launched{};
-  if (!launch(archive, kProgram, peer, launched)) {
-    return 1;
-  }
-
-  auto code = waitFor(launched.process);
-  printf("%s exited with code %ld.\n", kProgram, code);
-
-  // Only now. Everything the process was running on was held by the handles here, so releasing them
-  // any earlier is releasing memory out from under something still using it.
-  release(launched);
-  desktop::base::handleClose(launched.process);
-  desktop::base::handleClose(mine);
+  // Nothing releases what the sessions hold. The loader outlives everything it started -- it stops
+  // when the first program does -- and a process being taken apart gives back every handle it had,
+  // which is every reservation, channel and process here.
+  long code = -1;
+  executor.spawn(watch(executor, session->launched.process, kProgram, code));
+  executor.run();
 
   return code ? 1 : 0;
 }

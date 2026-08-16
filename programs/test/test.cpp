@@ -30,6 +30,8 @@
 #include <capnp/serialize.h>
 #include <desktop/types.h>
 #include <iostream>
+#include <loader.capnp.h>
+#include <loader.rpc.h>
 #include <mutex>
 #include <pthread.h>
 #include <smoke.capnp.h>
@@ -2006,6 +2008,109 @@ static int useRpcNonsense() {
   return failures;
 }
 
+// Defined with the process tests below, which is where waiting on one belongs. Declared here
+// because the loader exercise is the one caller of it that is not among them.
+static desktop::SystemCallError waitForProcess(desktop::ProcessHandle process, long *code,
+                                               int64_t timeout);
+
+// Asks the Loader to start a program, on the channel this process was created holding.
+//
+// Everything before this was a call to the kernel. This is a call to another program, over the one
+// handle this process began with, and what comes back is a process that neither the kernel nor this
+// program built -- it was built by the loader, in user mode, because it was asked to.
+static desktop::base::Task loaderClient(desktop::base::Executor &executor,
+                                        desktop::rpc::Loader::Client &loader,
+                                        desktop::ProcessHandle &started, int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("Hello");
+
+  auto response = co_await request.send();
+  if (!response.ok()) {
+    printf("  launching Hello failed with %ld.\n", static_cast<long>(response.status()));
+    ++failures;
+  } else {
+    // ok() already means a handle arrived and that it named a process, so there is nothing to check
+    // about it here. It outlives the reply, which is why it is copied out of the response.
+    started = response.handles.process;
+    printf("  the Loader started Hello and answered with process handle %llu.\n",
+           static_cast<unsigned long long>(static_cast<uint64_t>(started)));
+  }
+
+  // A name the archive does not carry. The loader has to answer rather than stop, because a service
+  // a caller can end by asking for the wrong thing is not a service.
+  auto missing = loader.launchRequest();
+  missing.setName("NotInTheArchive");
+
+  auto refused = co_await missing.send();
+  printf("  asking for a program that is not there answered %ld.\n",
+         static_cast<long>(refused.status()));
+
+  if (refused.ok()) {
+    printf("  it should not have succeeded.\n");
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+// Exercises the loader's own interface: the one thing this process can do that it was given rather
+// than born with.
+//
+// The channel comes from bootstrapChannel() -- the handle processCreate put in this table before
+// there was a thread to use it -- and by this point it has already delivered the framebuffer as a
+// plain message. That is the arrangement: a bootstrap message first, and then the channel is a
+// protocol.
+static int useLoader() {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    printf("The loader exercise could not create an executor.\n");
+    return 1;
+  }
+
+  auto channel = desktop::base::bootstrapChannel();
+  if (!channel.isValid()) {
+    printf("This process was created holding no channel, so there is no Loader to ask.\n");
+    return 1;
+  }
+
+  printf("Asking the Loader for another program:\n");
+
+  int failures = 0;
+  desktop::ProcessHandle started;
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+
+  transport.start();
+  executor.spawn(loaderClient(executor, loader, started, failures));
+  executor.run();
+
+  if (!started.isValid()) {
+    return failures ? failures : 1;
+  }
+
+  // Outside the executor, because there is nothing else left to run and the wait is the only thing
+  // this is doing. Hello exits with a number of its own choosing, which is what makes the answer
+  // evidence that the process that ran was the one asked for.
+  constexpr long kHelloExitCode = 7;
+  long code = -1;
+  auto error = waitForProcess(started, &code, -1);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("  waiting for Hello failed with %ld.\n", static_cast<long>(error));
+    ++failures;
+  } else {
+    printf("  Hello exited with code %ld, expecting %ld.\n", code, kHelloExitCode);
+    if (code != kHelloExitCode) {
+      ++failures;
+    }
+  }
+
+  printf("  closing the process handle: %ld.\n",
+         static_cast<long>(desktop::base::handleClose(started)));
+
+  return failures;
+}
+
 // Exercises the C++ runtime: the containers and streams a program links libc++ for, the run time
 // types RTTI makes available, and an exception whose unwind crosses the C library.
 //
@@ -2960,6 +3065,12 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useRpcNonsense()) {
+    return result;
+  }
+
+  // Last of the system exercises, because it is the only one that needs something outside this
+  // process to answer: everything above holds both ends of whatever it is testing.
+  if (auto result = useLoader()) {
     return result;
   }
 

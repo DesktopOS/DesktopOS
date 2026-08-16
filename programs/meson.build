@@ -27,7 +27,15 @@ program_flags = user_program_flags + user_visibility_flags + user_include + [
 # capnp_defines rather than nothing, because CAPNP_LITE is read by the generated
 # header as well as by the runtime: a consumer that disagrees with the library
 # about it gets declarations for an API that was not built.
-capnp_program_schemas = {'Test': 'test/smoke.capnp'}
+#
+# Keyed by schema rather than by program, and named by programs below, because an
+# interface has two sides: loader.capnp is the Loader's to answer and Test's to
+# call, and generating it once per program that mentioned it would be two targets
+# writing the same header.
+capnp_schemas = {
+  'smoke': 'test/smoke.capnp',
+  'loader': 'loader/loader.capnp',
+}
 
 # Where an interface schema reaches /base/rpc/desktop.capnp, which declares the handle annotation.
 capnp_import_path = src_root / 'user-include'
@@ -35,7 +43,7 @@ capnp_import_path = src_root / 'user-include'
 capnp_generated = {}
 capnp_rpc_generated = {}
 
-foreach name, schema : capnp_program_schemas
+foreach name, schema : capnp_schemas
   capnp_generated += {
     name: custom_target(
       name + '-schema',
@@ -93,6 +101,14 @@ program_load_address = '0x400000'
 programs = {
   'Loader': ['loader/loader.cpp', 'loader/image.cpp'],
   'Test': ['test/test.cpp'],
+  'Hello': ['hello/hello.cpp'],
+}
+
+# Which schemas each program compiles, by the keys in capnp_schemas. Both sides of
+# an interface name it: the Loader answers loader, and Test calls it.
+program_schemas = {
+  'Loader': ['loader'],
+  'Test': ['smoke', 'loader'],
 }
 
 program_bin_map = {}
@@ -101,10 +117,10 @@ program_bins = []
 foreach name, sources : programs
   schema_sources = []
   schema_headers = []
-  if capnp_generated.has_key(name)
-    schema_sources = [capnp_generated[name][1]]
-    schema_headers = [capnp_generated[name][0], capnp_rpc_generated[name]]
-  endif
+  foreach schema : program_schemas.get(name, [])
+    schema_sources += capnp_generated[schema][1]
+    schema_headers += [capnp_generated[schema][0], capnp_rpc_generated[schema]]
+  endforeach
 
   lib = static_library(
     'program_' + name,

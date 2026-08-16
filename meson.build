@@ -411,8 +411,9 @@ subdir('programs')
 #
 # Loader is what the kernel starts: it builds a process from that image and hands
 # the archive on to it as a pageset. Everything after that the Loader starts
-# itself, out of this same archive, which is why Test is here rather than being
-# something the kernel is told about.
+# itself, out of this same archive, which is why Test and Hello are here rather
+# than being something the kernel is told about -- Test because the Loader starts
+# it, and Hello because Test asks the Loader to.
 #
 # The order below is the order the entries are written and the order a reader
 # walks them, so Loader is first.
@@ -444,6 +445,9 @@ boot_archive = custom_target(
     '--entry',
     'Test',
     program_bin_map['Test'],
+    '--entry',
+    'Hello',
+    program_bin_map['Hello'],
     '--entry',
     'libbase.so',
     base_shared_library[0],
