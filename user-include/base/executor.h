@@ -70,9 +70,25 @@ struct Task {
 // when that queue is empty, so the kernel is on the path when something has to be waited for and
 // not when one coroutine simply follows another.
 //
-// Several threads may run one executor. A port hands each waiter a distinct packet, so threads
-// blocked in the same wait each come back with different work and there is no queue between them to
-// write -- which is the whole reason a port is what this is built on.
+// One thread runs one executor. Several of these, a thread each, is how a program does more at
+// once; several threads in the same one is not.
+//
+// The port would allow it and is why a port is what this is built on: it hands each waiter a
+// distinct packet, so threads blocked in the same wait come back with different work rather than
+// with the same work twice. What was never finished is everything after a packet is taken. Two
+// things would have to change for the promise the port makes to reach the caller:
+//
+//   the ready queue      run() drains it and ready() fills it, both with plain reads and writes of
+//                        the members below. Two threads can take the same continuation before
+//                        either moves head_, which resumes one coroutine twice, and count_ is
+//                        unsigned, so racing decrements walk it off the bottom into the whole ring.
+//
+//   an operation's life  run() deletes an abandoned one while Awaitable's destructor may be
+//                        deciding whether to delete it or mark it, with nothing between them.
+//
+// Until then a completion goes through the one queue below whoever it arrives on, which is the
+// queue the port was supposed to make unnecessary. The RPC client and server in <base/rpc/> record
+// the same rule for the same reason.
 //
 // Marked on the class rather than on each member, so that whatever the class comes to have -- a
 // vtable, a typeinfo -- is exported with it rather than being remembered separately.
@@ -86,7 +102,7 @@ public:
 
   PortHandle port() const { return port_; }
 
-  // Queues a continuation to be resumed by whoever is running this. Full means resuming it here
+  // Queues a continuation to be resumed by the thread running this. Full means resuming it here
   // instead, which is deeper on the stack but never drops work.
   void ready(std::coroutine_handle<> handle);
 
