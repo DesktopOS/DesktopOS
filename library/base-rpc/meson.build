@@ -5,10 +5,16 @@
 #   as, the client that correlates a reply with the coroutine waiting for it,
 #   and the server loop that hands each arriving message to a handler.
 #
-#   Separate from base-cpp because of what it depends on. base-cpp is the
-#   coroutine executor and the wrappers over system calls, and reaches libc++
-#   and libbase; this reaches Cap'n Proto as well, and nothing that only wants
-#   an executor should have to carry an encoding with it.
+#   An archive and nothing else: libbase-cpp.so is where this ends up, linked
+#   into it whole along with capnp and kj. A directory of its own because the
+#   sources are ours and the two beside it are upstream's, not because the three
+#   are separable at run time.
+#
+#   The archive survives for the Loader, which is statically linked and has to
+#   be -- it is what the kernel starts and what relocates everything else, so it
+#   cannot reach a shared object without first being able to load one. It takes
+#   the parts of this it reaches. Every other program reaches the same code
+#   through libbase-cpp.so.
 #
 #   Written once rather than generated per interface. What varies between two
 #   interfaces is their ordinals and their handle fields, which

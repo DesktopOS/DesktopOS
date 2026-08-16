@@ -418,13 +418,12 @@ subdir('programs')
 # The order below is the order the entries are written and the order a reader
 # walks them, so Loader is first.
 #
-# The shared objects ride along without being loaded. Nothing loads one yet: the
-# Loader parses ELF and builds pagesets in user mode, but only for the static
-# images it starts, and the dynamic half of that is a later phase. The archive is
-# how anything reaches the machine before there is a file system, so having them
-# here already is what makes writing that half a matter of writing it rather than
-# also arranging for its input to exist. They are named by their sonames, which
-# is what a DT_NEEDED entry in one of them says about another.
+# The shared objects are here because every program but the Loader is bound
+# against them, and the archive is how anything reaches the machine before there
+# is a file system. They are named by their sonames, which is both what a
+# DT_NEEDED entry in one of them says about another and what the Loader looks
+# them up by: it resolves a dependency against these names and nothing else,
+# there being no search path to resolve it against.
 #############################################################
 
 boot_archive = custom_target(

@@ -45,7 +45,9 @@ concept Answerable = requires(const T &value) {
   { value.replyTarget() } -> std::same_as<ReplyTarget>;
 };
 
-struct Handled {
+// Export because unhandled_exception below is the one member with a definition elsewhere, and every
+// handler in every program is a coroutine whose frame calls it.
+struct Export Handled {
   struct promise_type {
     // The names below are the language's rather than a style choice.
     //

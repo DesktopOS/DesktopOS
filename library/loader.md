@@ -1,6 +1,7 @@
 # What the loader has to do
 
-The three shared objects in this directory are built, but nothing loads them.
+The three shared objects in this directory are what every program but the loader is built against,
+and the loader loads them.
 
 The loader process itself exists -- `programs/loader` -- and both halves are now written.
 
@@ -24,15 +25,16 @@ What remains inside the process is `library/base/mlibc/dynamic.cpp`, linked into
 program in place of mlibc's rtld. It is the part that cannot happen outside -- the thread control
 block, the constructors, and `dl_iterate_phdr` -- and the twelve calls below.
 
-`Hello` and `Test` are both linked this way and both run. Test is the one that matters: it reaches
-`libbase-cpp.so` through `libc++.so` to `libbase.so`, and it passes the two things nothing could
-check until it did. An exception thrown through mlibc's `qsort` frames in `libbase.so` is caught in
-Test, which is section 5 working; and `typeid` compares equal across the boundary, which is what the
-copy relocations in section 2a are for. Four threads and two hundred and fifty-six child processes
-also run, which is section 7.
+`Hello`, `Test` and `Smoker` are all linked this way and all run; the Loader is the only program
+that is not, and cannot be. Test is the one that matters: it reaches `libbase-cpp.so` through
+`libc++.so` to `libbase.so`, and it passes the two things nothing could check until it did. An
+exception thrown through mlibc's `qsort` frames in `libbase.so` is caught in Test, which is
+section 5 working; and `typeid` compares equal across the boundary, which is what the copy
+relocations in section 2a are for. Four threads and two hundred and fifty-six child processes also
+run, which is section 7.
 
-Test went from 1080 KB to 246 KB and Hello from 560 KB to 6.5 KB, neither carrying a C library any
-more.
+Test went from 1080 KB to 100 KB, Smoker to 20 KB and Hello from 560 KB to 6.8 KB, none of them
+carrying a C library or an encoding any more.
 
 The kernel is not involved in any of it: `kernel/process/loader.cpp` starts the loader and nothing
 else, knows nothing about `PT_DYNAMIC` or `PT_INTERP`, and is meant to stay that way.
@@ -46,17 +48,25 @@ created holding rather than anything new inside one.
 The table in section 2 was measured on the shared objects. A non-PIE executable linked against them
 carries one type they do not:
 
-| | `Test` | `Hello` |
-|---|---|---|
-| `R_X86_64_JUMP_SLOT` | 118 | 8 |
-| `R_X86_64_COPY` | 10 | — |
-| `R_X86_64_GLOB_DAT` | 3 | 2 |
+| | `Test` | `Smoker` | `Hello` |
+|---|---|---|---|
+| `R_X86_64_JUMP_SLOT` | 128 | 43 | 9 |
+| `R_X86_64_COPY` | 9 | 5 | — |
+| `R_X86_64_GLOB_DAT` | 2 | 2 | 2 |
 
 `COPY` is what a fixed-address executable does about a data object a library defines: the linker
 gives it room in the executable's own `.bss` and every reference, the library's included, binds to
-that room. The ten are `std::cout`, `std::ctype<char>::id`, the `type_info` objects for the standard
-exception types, and the cxxabi class-type-info vtables -- all things that have to be one instance,
-because RTTI compares types by the address of their `type_info` and two would be two types.
+that room. They are `std::cout`, `std::ctype<char>::id`, the `type_info` objects for the standard
+exception types, the cxxabi class-type-info vtables, and `capnp::FlatArrayMessageReader`'s vtable --
+all things that have to be one instance, because RTTI compares types by the address of their
+`type_info` and two would be two types.
+
+The same requirement is why `programs/meson.build` compiles with `-ftype-visibility=default`. A
+class an upstream header declares without an export annotation -- `kj::Exception` -- has vague
+linkage, so hidden visibility leaves the program holding a private copy of its `type_info` while
+`libbase-cpp.so` holds another, and `catch (const kj::Exception &)` matches neither throw nor
+anything else. It does not show up as a `COPY` relocation, because the executable's own definition
+is the one that wins; what the flag buys is that the library can then bind to it.
 
 Resolving one searches everything *except* the executable, since the definition being copied is
 never the room being copied into.
@@ -70,9 +80,14 @@ libbase-cpp.so ──► libc++.so ──► libbase.so
 
 | | exports | undefined | NEEDED |
 |---|---|---|---|
-| `libbase.so` | 1963 | 12 | — |
+| `libbase.so` | 1958 | 13 | — |
 | `libc++.so` | 1332 | 134 | `libbase.so` |
-| `libbase-cpp.so` | 9 | 11 | `libc++.so`, `libbase.so` |
+| `libbase-cpp.so` | 771 | 98 | `libc++.so`, `libbase.so` |
+
+`libbase-cpp.so` is the executor, the RPC layer and Cap'n Proto, linked as one. The 771 are mostly
+capnp's and kj's: they are compiled without `-fvisibility=hidden` because a program includes
+upstream's headers, so what those headers declare has to be reachable. The nine this library used
+to export are still in there. See `library/base-cpp/meson.build`.
 
 The graph is a line and not a loop, which took arranging: libc++abi and libunwind are inside
 `libbase.so` rather than beside libc++, because mlibc is compiled `-fexceptions` and so refers to
@@ -118,16 +133,16 @@ Measured with `readelf -r`. Nothing has `TEXTREL`, so no writable text is needed
 
 | | `libbase.so` | `libc++.so` | `libbase-cpp.so` |
 |---|---|---|---|
-| `R_X86_64_RELATIVE` | 1541 | 364 | — |
-| `R_X86_64_64` | 772 | 1095 | 1 |
-| `R_X86_64_JUMP_SLOT` | 226 | 238 | 9 |
-| `R_X86_64_GLOB_DAT` | 79 | 119 | 1 |
-| `R_X86_64_DTPMOD64` | 3 | 1 | — |
-| `R_X86_64_DTPOFF64` | 2 | 1 | — |
+| `R_X86_64_RELATIVE` | 1541 | 364 | 78 |
+| `R_X86_64_64` | 774 | 1095 | 377 |
+| `R_X86_64_JUMP_SLOT` | 230 | 238 | 197 |
+| `R_X86_64_GLOB_DAT` | 80 | 119 | 55 |
+| `R_X86_64_DTPMOD64` | 3 | 1 | 2 |
+| `R_X86_64_DTPOFF64` | 2 | 1 | 1 |
 
-Six types, and only six. `DT_RELACOUNT` is set (1541 and 364), so the leading run of
+Six types, and only six. `DT_RELACOUNT` is set (1541, 364 and 78), so the leading run of
 `R_X86_64_RELATIVE` can be applied without consulting the symbol table at all — worth doing, since it
-is the majority of the work.
+is the majority of the work in the two libraries where it is the majority.
 
 `JUMP_SLOT` may be bound eagerly. There is no lazy-binding requirement here and no reason to invent
 one before something needs it.
@@ -141,6 +156,10 @@ a shared object, and it is what makes TLS accesses general dynamic.
   `__mlibc_errno` and `__mlibc_h_errno`.
 - `libc++.so` has **no** `PT_TLS` of its own but leaves `__tls_get_addr` undefined, because it
   reaches a thread-local that lives in `libbase.so`.
+- `libbase-cpp.so` has a `PT_TLS` of 16 bytes, all of it `.tbss`: kj keeps the current exception and
+  the thread's exception callback in two thread-locals of its own. It is the second module with one,
+  which is what makes a dynamic thread vector a vector rather than a pointer -- a process now
+  reports three slots and 592 bytes where it used to report two and 576.
 
 So the loader must provide `__tls_get_addr` and a dynamic thread vector, and `__rtld_allocateTcb`
 has to build a control block with a slot per module. This is the requirement that the `thread_local`
@@ -162,6 +181,9 @@ Dependency order is the only ordering guarantee there is, so nothing may have a 
 reads a global in another object. `libc++.so`'s two entries include the one that builds `std::cout`
 and its siblings, which is why a program gets working streams without doing anything.
 
+`libbase-cpp.so` has neither entry even after Cap'n Proto moved into it: every static kj and capnp
+defines is constant-initialised, so there is nothing to run before `main`.
+
 Each object already carries exactly one hidden `__dso_handle` (`libbase-cpp.so` has none because it
 registers no destructors). That is what `__cxa_atexit` records against, so unloading an object can
 run only its own destructors. It is correct as built; it is listed here because it stops being
@@ -173,6 +195,10 @@ Every object has `PT_GNU_EH_FRAME`. libunwind finds frame descriptions through `
 which reaches mlibc's `__dlapi_iterate_phdr` — so **until the loader implements that call, an
 exception thrown in one object and caught in another terminates**. It will not fail at load time and
 it will not fail at link time; it fails at the first throw that crosses a boundary.
+
+Two boundaries are crossed rather than one: the `SortAbandoned` Test throws through mlibc's `qsort`
+frames, and the `kj::Exception` Cap'n Proto raises inside `libbase-cpp.so` when it is handed a
+message that does not decode. Both are caught in Test.
 
 `library/cxx` is built `-D_LIBUNWIND_USE_DLADDR=0`, so libunwind does not additionally want `dladdr`.
 That only costs function names in `unw_get_proc_name`, which nothing on the path from throw to catch

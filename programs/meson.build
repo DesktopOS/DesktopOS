@@ -6,16 +6,29 @@
 #   the current system call interface by well over a decade and is not built.
 #   Only the entries listed below are.
 #
-#   A program is a statically linked ET_EXEC image whose only imports are the
-#   two base libraries: library/base, which carries mlibc and so supplies the C
-#   library as well as the entry point, and library/base-cpp beside it. It gets
-#   none of kernel_include: it does not see kernel headers, libc++, or llvm-libc
-#   -- the kernel's C library is a different one and they share nothing --
-#   because from the kernel's side of the trap a program is just an image with
-#   an entry point.
+#   A program is an image the Loader builds a process from, and every one but
+#   the Loader itself names libbase.so and libbase-cpp.so and is bound before it
+#   runs. It gets none of kernel_include: it does not see kernel headers, libc++,
+#   or llvm-libc -- the kernel's C library is a different one and they share
+#   nothing -- because from the kernel's side of the trap a program is just an
+#   image with an entry point.
 #############################################################
 
+# -ftype-visibility=default undoes -fvisibility=hidden for vtables and RTTI
+# alone, and is the same decision library/capnp/meson.build makes about
+# upstream's headers, seen from the other side. A class an upstream header
+# declares without an export annotation -- kj::Exception is the one that matters
+# -- has vague linkage, so hidden visibility leaves a program holding a private
+# copy of its type_info while libbase-cpp.so holds another. A catch clause
+# compares type_info by address, so catch (const kj::Exception &) then matches
+# nothing. Functions stay hidden: this is about identity, not surface.
+#
+# -Xclang because clang exposes this to the front end only. The alternative was
+# dropping user_visibility_flags here entirely, which answers the same question
+# by making every symbol a program has preemptible.
 program_flags = user_program_flags + user_visibility_flags + user_include + [
+  '-Xclang',
+  '-ftype-visibility=default',
   '-fmacro-prefix-map=../programs/=',
 ]
 
@@ -142,7 +155,10 @@ program_extra_flags = {
 # the process -- the thread control block, the constructors and dl_iterate_phdr.
 # There is no PT_INTERP, because there is no interpreter: the loader relocates
 # from outside, so nothing in here has to.
-dynamic_programs = ['Hello', 'Test']
+#
+# Everything but the Loader. The Loader is what the kernel starts and what binds
+# every other image, so it is the one program that cannot be one of these.
+dynamic_programs = ['Hello', 'Test', 'Smoker']
 
 program_bin_map = {}
 program_bins = []
@@ -181,7 +197,8 @@ foreach name, sources : programs
   # calls libc++ and the base library, capnp calls kj, kj calls libc++ and the
   # base library, libc++ calls the base library, and the base library calls
   # nobody. compiler-rt is last: it answers calls the compiler emitted and makes
-  # none of its own.
+  # none of its own. A dynamic link says the same thing with fewer names, the
+  # middle of that list having become one shared object.
   # An archive only answers the undefined symbols outstanding when the linker
   # reaches it, so a library placed before the one that needs it contributes
   # nothing.
@@ -190,15 +207,11 @@ foreach name, sources : programs
     # dependency order the static link uses: an archive only answers the
     # undefined symbols outstanding when the linker reaches it.
     #
-    # base-rpc, capnp and kj stay archives. Nothing has made shared objects of
-    # them, and a program takes the parts of them it reaches -- which is what
-    # they were already doing.
+    # base-rpc, capnp and kj are not named. They are inside libbase-cpp.so, and
+    # a program that reaches the encoding reaches it there.
     link_inputs = [
       lib,
       base_dynamic_library,
-      base_rpc_library,
-      capnp_library,
-      kj_library,
       base_cpp_shared_library[0],
       cxx_shared_library[0],
       base_shared_library[0],
@@ -213,11 +226,10 @@ foreach name, sources : programs
       '@INPUT3@',
       '@INPUT4@',
       '@INPUT5@',
-      '@INPUT6@',
-      '@INPUT7@',
-      '@INPUT8@',
     ]
   else
+    # The Loader's, and only the Loader's. It is the reason base-rpc, capnp and
+    # kj are still built as archives at all.
     link_inputs = [
       lib,
       base_startup_library,
@@ -249,6 +261,7 @@ foreach name, sources : programs
   # A static program is one image and its class hierarchy ends at this link, so
   # the optimiser may devirtualise across the whole of it. A dynamic one shares
   # its classes with the objects it is linked against and no such claim is true.
+  # The Loader is the only program the first sentence is about.
   visibility_arguments = []
   if not dynamic_programs.contains(name)
     visibility_arguments = ['--lto-whole-program-visibility']
