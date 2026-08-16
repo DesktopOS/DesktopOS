@@ -102,9 +102,9 @@ physaddr_t AddressSpace::physicalAddress(void *address) {
   return userPhysicalAddress(root_, address);
 }
 
-uintptr_t AddressSpace::reserve(size_t size, VmarRef &vmar) {
+uintptr_t AddressSpace::reserve(uintptr_t requestedStart, size_t size, VmarRef &vmar) {
   auto rounded = alignUp(size, kPageSize);
-  if (!size || (rounded < size)) {
+  if (!size || (rounded < size) || (requestedStart % kPageSize)) {
     throw InvalidParameterException();
   }
 
@@ -116,9 +116,29 @@ uintptr_t AddressSpace::reserve(size_t size, VmarRef &vmar) {
   {
     Lock::Region lock(regionLock_);
 
-    // A page of untouched address space after each reservation, so that running off the end of one
-    // faults instead of reaching the next.
-    address = regions_.allocate(rounded, kPageSize, reservation.get());
+    if (requestedStart) {
+      // Asked before allocateAt, which refuses both this and an overlap, so that a caller can tell
+      // an address outside the arena from one that is inside it and taken. Vmar::map draws the same
+      // distinction for the same reason.
+      if ((requestedStart < regions_.start()) || (requestedStart >= regions_.limit()) ||
+          (rounded > regions_.limit() - requestedStart)) {
+        throw OutOfBoundsException();
+      }
+
+      // No guard here, unlike below. The gap is part of choosing an address, and this address was
+      // chosen elsewhere: a loader placing an image reserves where the image says, and two segments
+      // the linker left in adjacent pages have nowhere to put a page between them.
+      if (!regions_.allocateAt(requestedStart, rounded, reservation.get())) {
+        throw AlreadyExistsException();
+      }
+
+      address = requestedStart;
+    } else {
+      // A page of untouched address space after each reservation, so that running off the end of
+      // one faults instead of reaching the next.
+      address = regions_.allocate(rounded, kPageSize, reservation.get());
+    }
+
     if (address) {
       reservation->attach(address, address + rounded);
     }

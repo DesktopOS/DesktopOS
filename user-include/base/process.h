@@ -6,6 +6,8 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <base/system/handle.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 // The program's entry point, as crt1.S refers to it. It is declared here, rather than left to each
@@ -29,4 +31,26 @@ namespace desktop::base {
 // Over the C library's exit rather than over the system call: exiting through the trap directly
 // would discard both the atexit handlers and whatever printf still has buffered.
 [[noreturn]] inline void exit(long code) { ::exit(static_cast<int>(code)); }
+
+// The auxiliary vector tag carrying the value of the handle a process was created holding. It is
+// this system's own and not one the System V ABI assigns, which is why it is far above the range
+// that specification numbers: a C library reading an auxiliary vector it does not recognise a tag
+// in skips it, so an entry nobody here reads costs nothing anywhere.
+//
+// A loader writes it, having been told what the handle is called in the process it is building by
+// the processCreate that put it there. There is nowhere else it could be said: the value means
+// nothing in the loader's own table, and the process it means something to does not exist yet when
+// the loader is holding it.
+inline constexpr uintptr_t kAuxBootstrap = 0x1000;
+
+// The channel a process was started with, or an invalid handle if it was started with none.
+//
+// It is the whole of what a program is given to begin with, and everything else it is ever given
+// arrives over it: a handle table is reachable only by the process it belongs to, so the one handle
+// that was put there before the process ran is the only thing that can bring in a second.
+//
+// Invalid is what the first process sees. The kernel starts that one, and the kernel hands out no
+// handles -- a program that finds nothing here is the one at the bottom, which has to build what it
+// needs out of the reserved handles instead.
+ChannelHandle bootstrapChannel();
 } // namespace desktop::base

@@ -27,7 +27,7 @@ program_flags = user_program_flags + user_visibility_flags + user_include + [
 # capnp_defines rather than nothing, because CAPNP_LITE is read by the generated
 # header as well as by the runtime: a consumer that disagrees with the library
 # about it gets declarations for an API that was not built.
-capnp_program_schemas = {'Init': 'init/smoke.capnp'}
+capnp_program_schemas = {'Test': 'test/smoke.capnp'}
 
 # Where an interface schema reaches /base/rpc/desktop.capnp, which declares the handle annotation.
 capnp_import_path = src_root / 'user-include'
@@ -87,12 +87,18 @@ endforeach
 # which is a lower address than this one and not one anything here chose.
 program_load_address = '0x400000'
 
-programs = {'Init': 'init/init.cpp'}
+# A list of sources each, rather than one: Loader keeps the ELF work in a file
+# of its own, so that the phase that adds dynamic linking has something to
+# extend rather than something to cut out of main.
+programs = {
+  'Loader': ['loader/loader.cpp', 'loader/image.cpp'],
+  'Test': ['test/test.cpp'],
+}
 
 program_bin_map = {}
 program_bins = []
 
-foreach name, source : programs
+foreach name, sources : programs
   schema_sources = []
   schema_headers = []
   if capnp_generated.has_key(name)
@@ -102,7 +108,7 @@ foreach name, source : programs
 
   lib = static_library(
     'program_' + name,
-    files(source) + schema_sources,
+    files(sources) + schema_sources,
     # The interface headers end with the generated calls.h, so it has to be
     # written before a program that makes a call compiles. The schema's header
     # is here for the same reason.

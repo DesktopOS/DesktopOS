@@ -50,13 +50,20 @@ public:
 
   bool isSystem() const;
 
-  // Where the arena runs. A loader sets this once, after placing an image, because where the arena
-  // can start is a property of what was loaded rather than of the address space.
+  // Where the arena runs, set once. The kernel's own loader narrows it around an image it placed
+  // outside the reservation system; a process built through processCreate gets the whole of the
+  // lower half, because a loader in user mode places everything as reservations and so leaves
+  // nothing for the arena to have to avoid.
   void setArena(uintptr_t start, uintptr_t limit);
 
   // Places a reservation in the arena and hands back the object that owns it. Zero, having created
   // nothing, when the arena has no room.
-  uintptr_t reserve(size_t size, VmarRef &vmar);
+  //
+  // A requested address of zero is the arena choosing one, which is what a program asking for
+  // memory wants. Any other is a caller that has already been told where the addresses have to be:
+  // a loader places an image where the image says, and an address it cannot have is refused rather
+  // than answered with a different one.
+  uintptr_t reserve(uintptr_t requestedStart, size_t size, VmarRef &vmar);
 
   // Allocates within a reservation and releases part of one. They are here rather than on Vmar
   // because the lock that orders them is here: the page fault handler has to find the reservation

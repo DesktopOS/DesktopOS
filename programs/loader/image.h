@@ -1,0 +1,71 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Program images
+ *   Desktop Loader
+ **********************************************************/
+#pragma once
+#include <base/system/handle.h>
+#include <base/system/systemcall.h>
+#include <stddef.h>
+#include <stdint.h>
+
+namespace loader {
+
+// The page size everything here is aligned to. Not asked of the system, because it is also the
+// maximum page size the images were linked with -- see program_load_address in programs/meson.build
+// -- and a loader that used a larger one would map two segments onto one page.
+inline constexpr size_t kPageSize = 0x1000;
+
+// How much stack a process starts with. The same as the kernel gives the one process it starts, and
+// for the same reason: it is what the C library needs before it can place anything of its own.
+inline constexpr size_t kStackSize = 8 * kPageSize;
+
+// One file in the boot archive: where its bytes are in the archive's pageset, and where they are in
+// this process, which has the archive mapped in order to read them.
+struct Payload {
+  const void *base;
+  size_t offset;
+  size_t size;
+};
+
+// Where an image ended up. The entry point and the stack pointer are what a thread is created with;
+// the bounds are for saying what was done.
+struct Layout {
+  uintptr_t entryPoint;
+  uintptr_t base;
+  uintptr_t limit;
+};
+
+// Finds a file in a mapped boot archive. False if the archive carries no such name.
+//
+// The format is tools/mkbootarchive.py's, which is the authoritative description of it.
+bool findPayload(const void *archive, size_t archiveSize, const char *name, Payload &payload);
+
+// Places an image's loadable segments in an address space, which is not this process's.
+//
+// The read-only and read-execute segments become mappings of the archive itself, so the bytes are
+// never copied and every process built from the same image shares them. The writable ones become
+// mappings of it that vmarAlloc turns copy-on-write, so a process writing to its own data is the
+// thing that gives it a page of its own.
+//
+// `archive` is a handle to the pageset the payload lives in. `vmar` receives the reservation the
+// image was placed in, which the caller holds for as long as the process is being built.
+desktop::SystemCallError placeImage(desktop::AddressSpaceHandle space,
+                                    desktop::PagesetHandle archive, const Payload &payload,
+                                    Layout &layout, desktop::VmarHandle &vmar);
+
+// Builds the initial stack of a process and returns the stack pointer its first thread begins with.
+//
+// The System V layout, which is what the C library reads on the way to main: the argument count,
+// the argument pointers, a null, the environment pointers, a null, then tag and value pairs ending
+// in AT_NULL, with the strings they point at above all of it.
+//
+// The addresses written into it are the new process's, and the bytes are written through a mapping
+// of the same pages in this one -- there being no way to write into another address space directly,
+// and no reason to want one.
+desktop::SystemCallError buildStack(desktop::AddressSpaceHandle space, const Layout &layout,
+                                    const char *name, uint64_t bootstrap, uintptr_t &stackTop,
+                                    desktop::VmarHandle &vmar);
+} // namespace loader

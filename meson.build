@@ -409,16 +409,21 @@ subdir('programs')
 # a machine whose firmware has no module concept gets the same bytes as a
 # ramdisk. See the docstring in that script for the format.
 #
-# Init is what the kernel starts: it builds a process from that image and hands
-# the archive on to it as a pageset.
+# Loader is what the kernel starts: it builds a process from that image and hands
+# the archive on to it as a pageset. Everything after that the Loader starts
+# itself, out of this same archive, which is why Test is here rather than being
+# something the kernel is told about.
 #
-# The shared objects ride along without being loaded. Nothing can load one yet --
-# that is the loader process, which parses ELF and builds pagesets in user mode
-# and has not been written -- but the archive is how anything reaches the machine
-# before there is a file system, so putting them here is what makes writing that
-# loader a matter of writing it rather than also arranging for its input to
-# exist. They are named by their sonames, which is what a DT_NEEDED entry in one
-# of them says about another.
+# The order below is the order the entries are written and the order a reader
+# walks them, so Loader is first.
+#
+# The shared objects ride along without being loaded. Nothing loads one yet: the
+# Loader parses ELF and builds pagesets in user mode, but only for the static
+# images it starts, and the dynamic half of that is a later phase. The archive is
+# how anything reaches the machine before there is a file system, so having them
+# here already is what makes writing that half a matter of writing it rather than
+# also arranging for its input to exist. They are named by their sonames, which
+# is what a DT_NEEDED entry in one of them says about another.
 #############################################################
 
 boot_archive = custom_target(
@@ -434,8 +439,11 @@ boot_archive = custom_target(
     '--output',
     '@OUTPUT@',
     '--entry',
-    'Init',
-    program_bin_map['Init'],
+    'Loader',
+    program_bin_map['Loader'],
+    '--entry',
+    'Test',
+    program_bin_map['Test'],
     '--entry',
     'libbase.so',
     base_shared_library[0],

@@ -35,6 +35,14 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
     return SystemCallError::kAccess;
   }
 
+  // start carries the address requested in as well as the address reserved out. Read into the
+  // kernel's own memory before anything acts on it, for the reason vmarMap reads its request block:
+  // it sits in memory another thread of the caller can write.
+  uintptr_t requestedStart;
+  if (!callerSpace.copyOut(&requestedStart, start, sizeof(requestedStart))) {
+    return SystemCallError::kAccess;
+  }
+
   // kCurrentAddressSpace is a program reserving in its own memory, which is the common case; a
   // handle is what a loader building another process passes.
   AddressSpaceRights spaceRights;
@@ -56,8 +64,10 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
     return SystemCallError::kInvalid;
   }
 
+  // An unaligned address, one outside the arena and one already taken all throw, and reach user
+  // mode as an errno through the dispatcher.
   VmarRef reservation;
-  auto address = target->reserve(size, reservation);
+  auto address = target->reserve(requestedStart, size, reservation);
   if (!address) {
     return SystemCallError::kNoMemory;
   }

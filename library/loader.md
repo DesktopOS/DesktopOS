@@ -1,13 +1,23 @@
 # What the loader has to do
 
-The three shared objects in this directory are built, but nothing loads them. Loading is a user mode
-loader process that parses ELF, makes pagesets out of the parts that are shared and anonymous memory
-out of the parts that are not. The kernel is not involved: `kernel/process/loader.cpp` starts one
-static `ET_EXEC` image and knows nothing about `PT_DYNAMIC` or `PT_INTERP`, and it is meant to stay
-that way.
+The three shared objects in this directory are built, but nothing loads them.
 
-This file is the measured half of that project. Everything below was read out of the objects the
-build produces rather than recalled, so it is what the loader will actually meet.
+The loader process itself exists — `programs/loader` — and does the static half. It reads an
+`ET_EXEC` image out of the boot archive, maps the read-only and read-execute segments straight out
+of the archive's pageset, builds the writable ones as read-only mappings that `vmarAlloc` turns
+copy-on-write, writes a System V entry stack into a pageset of its own, and starts the first thread.
+`Test` is started that way. The kernel is not involved in any of it: `kernel/process/loader.cpp`
+starts the loader and nothing else, knows nothing about `PT_DYNAMIC` or `PT_INTERP`, and is meant to
+stay that way.
+
+What is left is the dynamic half, and this file is the measured description of it. Everything below
+was read out of the objects the build produces rather than recalled, so it is what the loader will
+actually meet.
+
+The segment handling is already the shape that half needs: one pageset per object, mapped into every
+process that wants it, with `vmarAlloc` making each process's writable segments its own. What is
+missing is everything in between -- the relocations, the thread control block, and the twelve entry
+points in the next section.
 
 Programs are still statically linked and still boot. Nothing here is on the path of anything that
 runs today.

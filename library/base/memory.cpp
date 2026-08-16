@@ -31,7 +31,9 @@ SystemCallError reserve(VmarHandle *vmar) {
     return SystemCallError::kSuccess;
   }
 
-  uintptr_t start;
+  // Zero, because start says where to reserve on the way in as well as where it was reserved on the
+  // way out, and this has nowhere it has to be. Anywhere with room for a terabyte will do.
+  uintptr_t start = 0;
   VmarHandle reserved;
   auto result = vmarReserve(kCurrentAddressSpace, kProcessVmarSize, &start, &reserved);
   if (failed(result)) {

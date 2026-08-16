@@ -75,6 +75,12 @@ public:
   // The objects are moved out of `objects`, so each is null afterwards.
   void addAll(TransferredHandle *objects, size_t count, handle *values);
 
+  // Room for a number of handles, taken while running out of memory still costs nothing, so that a
+  // later addAll of that many cannot be the step that fails. RangeAllocator::reserve is here for
+  // the same reason: a caller moving handles out of one table and into another has no way back to
+  // the table it emptied, so it asks for the room before it begins.
+  void reserve(size_t count);
+
   // Why take() refused, which is the errno the caller reports. Separate answers rather than a bool
   // for the reason lookup() hands back null: every caller is a system call handler choosing one,
   // and each of these is a different mistake by the process that made the call.

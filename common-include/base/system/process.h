@@ -12,18 +12,36 @@
 
 namespace desktop::base {
 
-// Creates a process with nothing in it: an address space with no image, no stack and no threads,
-// and a handle table of its own. Everything a process needs in order to run goes in afterwards,
-// through the address space handle and through threadCreate, so that loading a program is a program
-// rather than part of the kernel.
+// Creates a process with nothing in it but the handles given: an address space with no image, no
+// stack and no threads, and a handle table of its own. Everything else a process needs in order to
+// run goes in afterwards, through the address space handle and through threadCreate, so that
+// loading a program is a program rather than part of the kernel.
 //
 // `name` is what the process is called in diagnostics. It is not a path, it does not have to be
 // unique, and it is not null terminated: `nameLength` says how long it is.
 //
-// Both handles come back from the one call because a process cannot be built without its address
-// space, so there is no useful moment between having one and having the other.
-SystemCall SystemCallError processCreate(const char *name, size_t nameLength,
-                                         ProcessHandle *process, AddressSpaceHandle *addressSpace);
+// On entry, `handles` names `count` handles in the caller's table, each of which must carry
+// CommonRights::kTransfer and none of which may be a reserved handle. They are moved into the new
+// process's table -- the caller does not hold them afterwards -- and on return each entry is the
+// value that handle has there, which is a number only the new process can use. `count` may be zero,
+// and `handles` may be null when it is.
+//
+// This is how a process comes to hold anything at all. A handle table is reachable only by the
+// process it belongs to, and handles otherwise travel only over channels, which a process holding
+// no handle has no way to be given one of. So what goes in here is one end of one channel, and
+// everything the process is given afterwards arrives over that.
+//
+// The values are of no use to the caller except to tell the new process what they are, which is
+// what the auxiliary vector on the initial stack it is built with is for.
+//
+// All or nothing, as a channel message is: a call that fails moves nothing and creates nothing.
+//
+// The address space arrives with its arena covering the lower half, so a loader can reserve in it
+// straight away. Both handles come back from the one call because a process cannot be built without
+// its address space, so there is no useful moment between having one and having the other.
+SystemCall SystemCallError processCreate(const char *name, size_t nameLength, Handle *handles,
+                                         size_t count, ProcessHandle *process,
+                                         AddressSpaceHandle *addressSpace);
 
 // Ends the calling process with the given exit code and does not return. Every thread of it is
 // terminated, not only the caller, and everything the process was holding is given back: every

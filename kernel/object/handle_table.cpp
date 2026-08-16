@@ -82,6 +82,11 @@ void HandleTable::addAll(TransferredHandle *objects, size_t count, handle *value
   }
 }
 
+void HandleTable::reserve(size_t count) {
+  Lock::Region lock(lock_);
+  reserveLocked(count);
+}
+
 handle HandleTable::installLocked(ObjectRef object, HandleRights rights) {
   assert(firstFree_ != kEndOfFreeList);
 

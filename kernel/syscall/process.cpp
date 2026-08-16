@@ -15,9 +15,35 @@ namespace desktop::kernel::syscall {
 // whose size user mode chooses, which is not worth what the name is for.
 constexpr size_t kMaxNameLength = 64;
 
-SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle *process,
-                              AddressSpaceHandle *addressSpace) {
-  if (!nameLength || (nameLength > kMaxNameLength)) {
+// How many handles a process may be created holding. The buffers below are on the kernel stack, and
+// this is the bound a channel message carries for the same reason. It is not a bound on what a
+// process can end up with: everything past the first arrives over the channel that first one is.
+constexpr size_t kMaxHandles = 64;
+
+// The errno a refused take reports. Read before the cleanup that follows it rather than returned
+// from inside a switch, because the handles this call had already installed have to come back out
+// before it answers.
+static SystemCallError errorOfTake(HandleTable::TakeResult result) {
+  switch (result) {
+  case HandleTable::TakeResult::kTaken:
+    return SystemCallError::kSuccess;
+
+  case HandleTable::TakeResult::kNoHandle:
+    return SystemCallError::kBadFile;
+
+  case HandleTable::TakeResult::kNoTransferRight:
+    return SystemCallError::kAccess;
+
+  case HandleTable::TakeResult::kRefused:
+    return SystemCallError::kInvalid;
+  }
+
+  return SystemCallError::kInvalid;
+}
+
+SystemCallError processCreate(const char *name, size_t nameLength, Handle *handles, size_t count,
+                              ProcessHandle *process, AddressSpaceHandle *addressSpace) {
+  if (!nameLength || (nameLength > kMaxNameLength) || (count > kMaxHandles)) {
     return SystemCallError::kInvalid;
   }
 
@@ -28,7 +54,11 @@ SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle
   // Both out parameters are proved writable before anything is created. The handles are the only
   // names for what this call makes, so a process that could not be reported is one nothing could
   // ever close.
-  if (!isWritable(space, process) || !isWritable(space, addressSpace)) {
+  //
+  // The handle array too, which is read as well as written: what a caller gets back in it is the
+  // only way it can tell the new process what its handles are called.
+  if (!isWritable(space, process) || !isWritable(space, addressSpace) ||
+      (count && !isWritable(space, handles, count * sizeof(Handle)))) {
     return SystemCallError::kAccess;
   }
 
@@ -38,9 +68,43 @@ SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle
     return SystemCallError::kAccess;
   }
 
+  // Copied out of user memory rather than read through the pointer, for the reason channelWrite
+  // gives: another thread of the caller can rewrite it at any point, and a handle that changed
+  // after it was checked would be a different handle from the one that is taken.
+  Handle named[kMaxHandles];
+  if (count && !copyFromUserAddressSpace(root, named, handles, count * sizeof(Handle))) {
+    return SystemCallError::kAccess;
+  }
+
+  handle slots[kMaxHandles];
+  for (size_t i = 0; i < count; ++i) {
+    // A reserved handle names what the caller is inside rather than a slot it holds, so there is
+    // nothing here to move out. A caller meaning to hand over its own process duplicates the
+    // reserved handle and passes what it gets back.
+    if (isReserved(named[i])) {
+      return SystemCallError::kInvalid;
+    }
+
+    slots[i] = slotOf(named[i]);
+    if (!slots[i]) {
+      return SystemCallError::kBadFile;
+    }
+  }
+
   // Length delimited rather than null terminated, so a name with an embedded zero is a name with an
   // embedded zero rather than a shorter one.
   auto created = Process::create(std::string(local, nameLength));
+
+  // The whole of the lower half above the guard. The kernel's own loader narrows this for the one
+  // process it starts, because it places that image with allocate() where the arena cannot see it;
+  // a loader in user mode places everything as reservations, so there is nothing here for the arena
+  // to have to avoid and nothing left for it to decide.
+  created->addressSpace().setArena(kUserArenaStart, kUserAddressLimit);
+
+  // Room for the handles before any of them is taken. take() below empties the caller's slots, and
+  // there is no way back to them: a growth that failed after that point would be handles belonging
+  // to neither process. This is what makes the pair of calls all or nothing.
+  created->handles().reserve(count);
 
   auto processValue = creator.handles().add(created, ProcessRights::kAll);
 
@@ -56,13 +120,44 @@ SystemCallError processCreate(const char *name, size_t nameLength, ProcessHandle
     throw;
   }
 
+  // Last, because it is the step that cannot be undone. Everything above either failed having built
+  // nothing or can be taken back by hand; from here on the handles have left the caller, and the
+  // reservation above is what says the install below will find room for them.
+  TransferredHandle taken[kMaxHandles];
+  handle installed[kMaxHandles];
+
+  if (count) {
+    auto result = creator.handles().take(slots, count, taken);
+    if (result != HandleTable::TakeResult::kTaken) {
+      // Nothing was taken, so the caller still holds every handle it named, at the values it named
+      // them by. What has to go is what this call built: removing the two handles drops the last
+      // references to the process, which goes with them.
+      creator.handles().remove(spaceValue);
+      creator.handles().remove(processValue);
+      return errorOfTake(result);
+    }
+
+    // Cannot fail. The reservation above is what found the room for these, which is the whole
+    // reason it happened before the take rather than here.
+    created->handles().addAll(taken, count, installed);
+  }
+
   auto processHandle = ProcessHandle(processValue);
   auto spaceHandle = AddressSpaceHandle(spaceValue);
   copyToUserAddressSpace(root, process, &processHandle, sizeof(processHandle));
   copyToUserAddressSpace(root, addressSpace, &spaceHandle, sizeof(spaceHandle));
 
-  DbgPrintf("Process %u (%s) created process %u (%s)", creator.getId(),
-            creator.getImageName().c_str(), created->getId(), created->getImageName().c_str());
+  for (size_t i = 0; i < count; ++i) {
+    named[i] = Handle(installed[i]);
+  }
+
+  if (count) {
+    space.copyIn(handles, named, count * sizeof(Handle));
+  }
+
+  DbgPrintf("Process %u (%s) created process %u (%s) with %lu handle(s)", creator.getId(),
+            creator.getImageName().c_str(), created->getId(), created->getImageName().c_str(),
+            count);
 
   return SystemCallError::kSuccess;
 }

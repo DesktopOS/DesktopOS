@@ -88,9 +88,9 @@ static const multiboot_tag_module *findBootArchiveModule() {
   panic("The boot loader did not supply a boot archive");
 }
 
-// The init process's initial thread, suspended. Holding the thread holds the process, which holds
+// The loader process's initial thread, suspended. Holding the thread holds the process, which holds
 // its address space, so this is the only reference boot has to keep.
-static ThreadRef InitThread;
+static ThreadRef LoaderThread;
 
 static void loadBootArchive() {
   auto module = findBootArchiveModule();
@@ -99,11 +99,13 @@ static void loadBootArchive() {
 
   BootArchive archive(address, size);
   for (auto file : archive) {
-    if (!strcmp(file.name, "Init")) {
+    // The one image the kernel starts, and the only one it knows the name of. What it does with the
+    // rest of the archive is the Loader's business: this is the last program built in here.
+    if (!strcmp(file.name, "Loader")) {
       // Build the process here rather than remembering the image: loading copies every segment
       // into the new address space, so the archive can be released below as usual. The thread comes
       // back suspended and is started once the console it will write to exists.
-      InitThread = loadInitialProcess(file.name, file.data);
+      LoaderThread = loadInitialProcess(file.name, file.data);
     }
   }
 
@@ -238,15 +240,15 @@ int initializationThread(void *context) {
   DbgPrintf("Desktop has booted");
 
   // Hand control to user mode. The console exists now, which is what the process writes through.
-  if (InitThread) {
-    DbgPrintf("Starting the init process");
-    InitThread->start();
+  if (LoaderThread) {
+    DbgPrintf("Starting the loader process");
+    LoaderThread->start();
 
     // Released once it is running, because start takes a reference of its own. Holding this one
-    // would keep the thread and, through it, the whole init process alive after it exits: the
+    // would keep the thread and, through it, the whole loader process alive after it exits: the
     // kernel stack, the handle table and every page of the address space, none of which boot has
     // any further use for.
-    InitThread = nullptr;
+    LoaderThread = nullptr;
   }
 
   return 0;

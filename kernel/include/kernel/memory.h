@@ -88,6 +88,16 @@ void *reserveMapping(size_t size);
 constexpr uintptr_t kUserStackTop = kUserAddressLimit - 0x1000;
 constexpr size_t kUserStackSize = 8 * 0x1000;
 
+// Where the arena of a process built through processCreate begins. The kernel's own loader narrows
+// the arena of the one process it starts, because it places that image outside the reservation
+// system and the arena has to avoid it; a loader in user mode places everything as reservations and
+// so gets the whole of the lower half above this.
+//
+// Not the first page but the first sixty-four kilobytes, so that a null pointer with a structure
+// offset or an array index on it still lands on nothing rather than reaching whatever a loader
+// happened to put lowest.
+constexpr uintptr_t kUserArenaStart = 0x10000;
+
 physaddr_t createUserAddressSpace();
 physaddr_t currentPageDirectory();
 void destroyUserAddressSpace(physaddr_t root);

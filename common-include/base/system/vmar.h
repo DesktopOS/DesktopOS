@@ -35,8 +35,19 @@ namespace desktop::base {
 
 // Reserves a virtual memory address range in the specified address space.
 //
-// The operating system may round the specified size up. On return, start will contain the starting
-// virtual address of the region and vmar will contain a handle to the region.
+// The operating system may round the specified size up. On entry, start contains the requested
+// starting virtual address, which must be page-aligned, or 0 to let the operating system select
+// one. On return, start will contain the starting virtual address of the region and vmar will
+// contain a handle to the region.
+//
+// A requested address that is not free fails with kExists, and one outside the address space's
+// arena with kOutOfBounds. Neither is answered with a different address: a caller that named one
+// did so because nothing else will do, which is what a loader placing an image at the address the
+// image was linked for is doing.
+//
+// Reservations the operating system places are separated by a page of untouched address space, so
+// that running off the end of one faults rather than reaching the next. Requested ones are not,
+// because the gap is part of choosing an address and this address was chosen elsewhere.
 //
 // The reservation lives as long as the handle. Closing the last one releases every page allocated
 // within it and returns the addresses to the address space.
