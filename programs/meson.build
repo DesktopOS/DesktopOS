@@ -122,10 +122,11 @@ foreach name, source : programs
   # parts of them that it reaches.
   #
   # The order is the dependency order: start-up calls mlibc's own start-up path
-  # and the C library, base-cpp calls libc++ and the base library, capnp calls
-  # kj, kj calls libc++ and the base library, libc++ calls the base library, and
-  # the base library calls nobody. compiler-rt is last: it answers calls the
-  # compiler emitted and makes none of its own.
+  # and the C library, base-rpc calls the executor and the encoding, base-cpp
+  # calls libc++ and the base library, capnp calls kj, kj calls libc++ and the
+  # base library, libc++ calls the base library, and the base library calls
+  # nobody. compiler-rt is last: it answers calls the compiler emitted and makes
+  # none of its own.
   # An archive only answers the undefined symbols outstanding when the linker
   # reaches it, so a library placed before the one that needs it contributes
   # nothing.
@@ -136,6 +137,7 @@ foreach name, source : programs
       lib,
       base_startup_library,
       mlibc_rtld_library,
+      base_rpc_library,
       base_cpp_library,
       capnp_library,
       kj_library,
@@ -181,6 +183,7 @@ foreach name, source : programs
       '@INPUT6@',
       '@INPUT7@',
       '@INPUT8@',
+      '@INPUT9@',
     ],
   )
 

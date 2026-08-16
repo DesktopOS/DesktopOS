@@ -49,6 +49,14 @@ enum class MessageFlags : uint8_t {
   kError = 1 << 0
 };
 
+// Whether every flag in `wanted` is set. Spelled out here rather than taken from the bitmask
+// operators in desktop/types.h, for the reason handle.h gives: this is an interface declaration and
+// the operators cost a program <type_traits> and <exception> to reach.
+constexpr bool has(MessageFlags held, MessageFlags wanted) {
+  return (static_cast<uint8_t>(held) & static_cast<uint8_t>(wanted)) ==
+         static_cast<uint8_t>(wanted);
+}
+
 // The header every message begins with.
 //
 // Fixed size and eight byte aligned, so that the Cap'n Proto message follows it already word

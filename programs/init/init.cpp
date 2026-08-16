@@ -17,7 +17,9 @@
 #include <base/system/timer.h>
 // For the declaration of main. A program cannot just define one: see the comment on it there.
 #include <base/process.h>
+#include <base/rpc/client.h>
 #include <base/rpc/envelope.h>
+#include <base/rpc/server.h>
 #include <base/system/console.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
@@ -1712,6 +1714,265 @@ static int useRpcEnvelope() {
   return 0;
 }
 
+// The service half of the RPC exercise: one handler, dispatching on the ordinal the generated
+// description gave each method.
+//
+// A handler owns the message it was given, so it may wait for anything it likes without stopping
+// the loop that read it. This one answers immediately, which the coroutine handles by running to
+// completion on the loop's own stack.
+static desktop::base::rpc::Handled smokerService(desktop::base::rpc::Server &server,
+                                                 desktop::base::rpc::Message message) {
+  using Smoker = desktop::rpc::Smoker;
+
+  switch (static_cast<Smoker::Method>(message.header().ordinal)) {
+  case Smoker::Method::kDescribe: {
+    // Building the reader is where a payload the far end made up is caught, and where it throws.
+    // Nothing catches it here on purpose: Handled turns it into an error reply, which is the whole
+    // reason a handler is not an ordinary Task.
+    capnp::FlatArrayMessageReader reader(message.payload());
+    auto params = reader.getRoot<::Smoker::DescribeParams>();
+
+    capnp::MallocMessageBuilder results;
+    auto smoke = results.initRoot<::Smoker::DescribeResults>().initSmoke();
+    smoke.setCount(static_cast<uint32_t>(params.getDetail().size()));
+    smoke.setName(params.getDetail());
+    smoke.setKind(Smoke::Kind::LOUD);
+
+    server.reply(message.header(), results);
+    break;
+  }
+
+  case Smoker::Method::kAttach: {
+    capnp::FlatArrayMessageReader reader(message.payload());
+    auto params = reader.getRoot<::Smoker::AttachParams>();
+
+    desktop::PagesetHandle pageset;
+    if (auto error = desktop::base::pagesetCreate(0x1000, &pageset);
+        error != desktop::SystemCallError::kSuccess) {
+      server.fail(message.header(), error);
+      break;
+    }
+
+    capnp::MallocMessageBuilder results;
+    auto attached = results.initRoot<::Smoker::AttachResults>();
+    attached.setSize(0x1000 * params.getName().size());
+
+    // The pageset goes in the handle array rather than the payload; put leaves the marker behind.
+    desktop::Handle carried[4] = {};
+    size_t carriedCount = 0;
+    Smoker::AttachResultsHandles handles = {pageset};
+    handles.put(attached, carried, carriedCount);
+
+    server.reply(message.header(), results, carried, carriedCount);
+    break;
+  }
+
+  case Smoker::Method::kForget:
+    // One way: there is no transaction and nothing to answer on.
+    break;
+
+  default:
+    // An ordinal this build does not have, which is what an older peer calling a method added
+    // since looks like.
+    server.fail(message.header(), desktop::SystemCallError::kNotFound);
+    break;
+  }
+
+  co_return;
+}
+
+// The caller half. Runs on the same executor as the service, which is what makes this one thread
+// doing both rather than two talking past each other.
+static desktop::base::Task smokerClient(desktop::base::Executor &executor,
+                                        desktop::base::rpc::Client &client, int &failures) {
+  using Smoker = desktop::rpc::Smoker;
+  using desktop::base::rpc::HandleError;
+
+  {
+    capnp::MallocMessageBuilder request;
+    request.initRoot<::Smoker::DescribeParams>().setDetail("a call and its reply");
+
+    auto result = co_await client.call(static_cast<uint16_t>(Smoker::Method::kDescribe), request);
+    if (!result.ok()) {
+      printf("  describe failed with %ld.\n", static_cast<long>(result.status()));
+      ++failures;
+    } else {
+      capnp::FlatArrayMessageReader reader(result.reply().payload());
+      auto smoke = reader.getRoot<::Smoker::DescribeResults>().getSmoke();
+      printf("  describe answered count %lu and name \"%s\".\n",
+             static_cast<unsigned long>(smoke.getCount()), smoke.getName().cStr());
+    }
+  }
+
+  {
+    capnp::MallocMessageBuilder request;
+    request.initRoot<::Smoker::AttachParams>().setName("four");
+
+    auto result = co_await client.call(static_cast<uint16_t>(Smoker::Method::kAttach), request);
+    if (!result.ok()) {
+      printf("  attach failed with %ld.\n", static_cast<long>(result.status()));
+      ++failures;
+    } else {
+      capnp::FlatArrayMessageReader reader(result.reply().payload());
+      auto attached = reader.getRoot<::Smoker::AttachResults>();
+
+      Smoker::AttachResultsHandles handles;
+      auto taken = handles.take(attached, result.reply().handles(), result.reply().handleCount());
+
+      printf("  attach answered size %llu, and its handle came back %s.\n",
+             static_cast<unsigned long long>(attached.getSize()),
+             taken == HandleError::kValid ? "checked" : "refused");
+
+      printf("  allocating through the pageset it returned: %ld, closing it: %ld.\n",
+             static_cast<long>(desktop::base::pagesetAlloc(handles.pages, 0, 0x1000)),
+             static_cast<long>(desktop::base::handleClose(handles.pages)));
+    }
+  }
+
+  // An ordinal nobody implements. The service cannot describe this in the shape the method's
+  // results were declared in, so it comes back as a status instead.
+  {
+    capnp::MallocMessageBuilder request;
+    request.initRoot<::Smoker::DescribeParams>().setDetail("nowhere");
+
+    auto result = co_await client.call(Smoker::kMethodCount + 7, request);
+    printf("  a method nobody implements answered %ld.\n", static_cast<long>(result.status()));
+  }
+
+  executor.stop();
+}
+
+// A caller the Client cannot be: one that sends a payload no encoder would produce.
+//
+// Raw rather than through Client, because Client encodes with capnp and what has to be tested here
+// is bytes that never came from capnp at all. The handler builds a reader over them, that throws,
+// and Handled turns the throw into an error reply. A service a client can stop by writing nonsense
+// at it is not a service, and this is the test of that claim.
+static desktop::base::Task rpcNonsense(desktop::base::Executor &executor,
+                                       desktop::ChannelHandle end, int &failures) {
+  using namespace desktop::base::rpc;
+  using Smoker = desktop::rpc::Smoker;
+
+  MessageHeader header = {};
+  header.magic = kMagic;
+  header.txid = 0x5eed;
+  header.interfaceId = Smoker::kInterfaceId;
+  header.ordinal = static_cast<uint16_t>(Smoker::Method::kDescribe);
+  header.kind = MessageKind::kCall;
+
+  alignas(8) uint8_t nonsense[sizeof(header) + sizeof(uint64_t)] = {};
+  memcpy(nonsense, &header, sizeof(header));
+
+  // A segment table claiming a hundred words that were not sent.
+  uint64_t table = static_cast<uint64_t>(100) << 32;
+  memcpy(nonsense + sizeof(header), &table, sizeof(table));
+
+  desktop::base::channelWrite(end, nonsense, sizeof(nonsense), nullptr, 0);
+
+  Message reply;
+  for (;;) {
+    auto status = reply.receive(end);
+    if (status == desktop::SystemCallError::kSuccess) {
+      break;
+    }
+
+    if (status != desktop::SystemCallError::kNotReady) {
+      printf("  the service did not answer nonsense: %ld.\n", static_cast<long>(status));
+      ++failures;
+      executor.stop();
+      co_return;
+    }
+
+    co_await desktop::base::Awaitable(executor, end);
+  }
+
+  auto answered = reply.validate(Smoker::kInterfaceId) == HeaderError::kValid &&
+                  reply.header().kind == MessageKind::kReply &&
+                  has(reply.header().flags, MessageFlags::kError);
+
+  printf("  a payload that will not decode answered %s, status %ld, transaction %#lx.\n",
+         answered ? "with an error" : "wrongly", static_cast<long>(reply.header().status),
+         static_cast<unsigned long>(reply.header().txid));
+
+  if (!answered) {
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+// Exercises the RPC runtime end to end: a service and a caller on one executor, a call with a
+// reply, a call whose reply carries a handle, and the two failures a caller can provoke.
+static int useRpc() {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    printf("the RPC exercise could not create an executor.\n");
+    return 1;
+  }
+
+  desktop::ChannelHandle clientEnd;
+  desktop::ChannelHandle serverEnd;
+  if (auto error = desktop::base::channelCreate(&clientEnd, &serverEnd);
+      error != desktop::SystemCallError::kSuccess) {
+    printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  printf("An RPC over a channel:\n");
+
+  int failures = 0;
+  desktop::base::rpc::Server server(executor, serverEnd, desktop::rpc::Smoker::kInterfaceId,
+                                    smokerService);
+  desktop::base::rpc::Client client(executor, clientEnd, desktop::rpc::Smoker::kInterfaceId);
+
+  server.start();
+  client.start();
+  executor.spawn(smokerClient(executor, client, failures));
+
+  executor.run();
+
+  printf("  closing both ends: %ld, %ld.\n",
+         static_cast<long>(desktop::base::handleClose(clientEnd)),
+         static_cast<long>(desktop::base::handleClose(serverEnd)));
+
+  return failures;
+}
+
+// The same service asked a question no encoder would ask it.
+//
+// Its own executor and its own channel, rather than a second turn on the ones above: a Server's
+// loop is a detached coroutine holding a reference to it, so the two cannot share an executor
+// unless they also share a lifetime. Nothing reads the caller's end here but the probe itself.
+static int useRpcNonsense() {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    printf("the RPC failure exercise could not create an executor.\n");
+    return 1;
+  }
+
+  desktop::ChannelHandle clientEnd;
+  desktop::ChannelHandle serverEnd;
+  if (auto error = desktop::base::channelCreate(&clientEnd, &serverEnd);
+      error != desktop::SystemCallError::kSuccess) {
+    printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Server server(executor, serverEnd, desktop::rpc::Smoker::kInterfaceId,
+                                    smokerService);
+
+  server.start();
+  executor.spawn(rpcNonsense(executor, clientEnd, failures));
+
+  executor.run();
+
+  desktop::base::handleClose(clientEnd);
+  desktop::base::handleClose(serverEnd);
+
+  return failures;
+}
+
 // Exercises the C++ runtime: the containers and streams a program links libc++ for, the run time
 // types RTTI makes available, and an exception whose unwind crosses the C library.
 //
@@ -2657,6 +2918,14 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useRpcEnvelope()) {
+    return result;
+  }
+
+  if (auto result = useRpc()) {
+    return result;
+  }
+
+  if (auto result = useRpcNonsense()) {
     return result;
   }
 

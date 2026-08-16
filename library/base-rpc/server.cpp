@@ -1,0 +1,109 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   RPC server
+ *   Desktop Base Library
+ **********************************************************/
+#include <base/rpc/server.h>
+#include <utility>
+
+namespace desktop::base::rpc {
+
+Handled::promise_type::promise_type(Server &server, Message &message)
+    : server_(&server), txid_(message.header().txid), ordinal_(message.header().ordinal) {}
+
+void Handled::promise_type::unhandled_exception() noexcept {
+  // What the caller is owed rather than what went wrong. A handler that threw has said nothing
+  // about the results, so there is nothing to send but a status -- and kInvalid is the honest one:
+  // whatever the request contained, it was not something this could answer.
+  MessageHeader header = {};
+  header.txid = txid_;
+  header.ordinal = ordinal_;
+
+  server_->fail(header, SystemCallError::kInvalid);
+}
+
+void Server::start() {
+  if (!running_) {
+    running_ = true;
+    executor_.spawn(serve());
+  }
+}
+
+SystemCallError Server::reply(const MessageHeader &to, capnp::MessageBuilder &results,
+                              const Handle *handles, size_t handleCount) {
+  if (to.txid == 0) {
+    return SystemCallError::kInvalid;
+  }
+
+  MessageHeader header = {};
+  header.magic = kMagic;
+  header.txid = to.txid;
+  header.interfaceId = interfaceId_;
+  header.ordinal = to.ordinal;
+  header.kind = MessageKind::kReply;
+  header.flags = MessageFlags::kNone;
+
+  return send(channel_, header, results, handles, handleCount);
+}
+
+SystemCallError Server::fail(const MessageHeader &to, SystemCallError status) {
+  // Nothing to answer on. A one-way message and an event both carry no transaction, and a failure
+  // to handle one is the service's own problem rather than something the far end asked about.
+  if (to.txid == 0) {
+    return SystemCallError::kSuccess;
+  }
+
+  MessageHeader header = {};
+  header.magic = kMagic;
+  header.txid = to.txid;
+  header.interfaceId = interfaceId_;
+  header.ordinal = to.ordinal;
+  header.kind = MessageKind::kReply;
+  header.flags = MessageFlags::kError;
+  header.status = static_cast<int32_t>(status);
+
+  return send(channel_, header);
+}
+
+Task Server::serve() {
+  while (running_) {
+    Message message;
+    auto status = message.receive(channel_);
+
+    if (status == SystemCallError::kNotReady) {
+      // A channel is a counting source, so this binding repeats and the wait can be made again.
+      co_await Awaitable(executor_, channel_);
+      continue;
+    }
+
+    // The far end has gone, or the read failed in a way waiting will not fix.
+    if (status != SystemCallError::kSuccess) {
+      break;
+    }
+
+    auto framing = message.validate(interfaceId_);
+    if (framing != HeaderError::kValid) {
+      // Nothing can be answered: a message whose header did not survive has no transaction worth
+      // trusting to reply on. Its handles are still this process's to close.
+      message.closeHandles();
+      continue;
+    }
+
+    // An event is something a service sends rather than receives, and a reply is an answer to a
+    // call this never made. Both are the far end speaking out of turn.
+    auto kind = message.header().kind;
+    if (kind != MessageKind::kCall && kind != MessageKind::kOneWay) {
+      message.closeHandles();
+      continue;
+    }
+
+    // The handler owns it from here, including the handles. It runs until its first wait on this
+    // stack, and the loop goes back to reading whether it finished or not.
+    handler_(*this, std::move(message));
+  }
+
+  running_ = false;
+}
+} // namespace desktop::base::rpc
