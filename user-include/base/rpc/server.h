@@ -8,9 +8,9 @@
 #pragma once
 #include <base/executor.h>
 #include <base/rpc/message.h>
+#include <concepts>
 #include <coroutine>
 #include <desktop/export.h>
-#include <exception>
 
 namespace desktop::base::rpc {
 
@@ -27,10 +27,32 @@ class Server;
 // What escapes here becomes an error reply instead. The promise is constructed from the same
 // arguments the handler was called with, which is where it gets the server and the transaction to
 // answer on.
+// Where an error reply goes when a handler does not get as far as sending one.
+//
+// A handler is a member coroutine of a service, so its promise is constructed with the service as
+// well as the context -- the implicit object argument comes first, as it does for any member
+// function. Rather than knowing what a service or a context is, the promise asks each argument for
+// one of these and takes the first that has one.
+struct ReplyTarget {
+  Server *server = nullptr;
+  uint32_t txid = 0;
+  uint16_t ordinal = 0;
+};
+
+// Anything a handler can be called with that knows where a reply goes.
+template <typename T>
+concept Answerable = requires(const T &value) {
+  { value.replyTarget() } -> std::same_as<ReplyTarget>;
+};
+
 struct Handled {
   struct promise_type {
     // The names below are the language's rather than a style choice.
-    promise_type(Server &server, Message &message);
+    //
+    // Variadic because the arguments differ by how the handler was written. A generated service
+    // method is called with the service and a context; the raw form takes a server and a message.
+    // What matters is which of them can say where a reply goes.
+    template <typename... Args> explicit promise_type(Args &...args) { bind(args...); }
 
     Handled get_return_object() const noexcept { return {}; }
 
@@ -45,9 +67,19 @@ struct Handled {
     void unhandled_exception() noexcept;
 
   private:
-    Server *server_;
-    uint32_t txid_;
-    uint16_t ordinal_;
+    // Nothing left to ask. A handler taking nothing that can name a reply target is one whose
+    // exceptions go nowhere, which is the raw form's problem to avoid rather than this one's.
+    void bind() {}
+
+    template <typename First, typename... Rest> void bind(First &first, Rest &...rest) {
+      if constexpr (Answerable<First>) {
+        target_ = first.replyTarget();
+      } else {
+        bind(rest...);
+      }
+    }
+
+    ReplyTarget target_;
   };
 };
 
@@ -66,10 +98,15 @@ class Export Server {
 public:
   // Called once per message that survived the framing checks. It takes the message by value
   // because it owns it from then on, including the handles it arrived with.
-  using Handler = Handled (*)(Server &server, Message message);
+  //
+  // `state` is whatever was given at construction and is passed straight back. A generated
+  // dispatcher is a plain function and has nowhere else to find the service it routes to.
+  using Handler = Handled (*)(Server &server, Message message, void *state);
 
-  Server(Executor &executor, ChannelHandle channel, uint64_t interfaceId, Handler handler)
-      : executor_(executor), channel_(channel), interfaceId_(interfaceId), handler_(handler) {}
+  Server(Executor &executor, ChannelHandle channel, uint64_t interfaceId, Handler handler,
+         void *state = nullptr)
+      : executor_(executor), channel_(channel), interfaceId_(interfaceId), handler_(handler),
+        state_(state) {}
 
   Server(const Server &) = delete;
   Server &operator=(const Server &) = delete;
@@ -96,6 +133,7 @@ private:
   ChannelHandle channel_;
   uint64_t interfaceId_;
   Handler handler_;
+  void *state_;
   bool running_ = false;
 };
 } // namespace desktop::base::rpc

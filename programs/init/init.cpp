@@ -1714,129 +1714,107 @@ static int useRpcEnvelope() {
   return 0;
 }
 
-// The service half of the RPC exercise: one handler, dispatching on the ordinal the generated
-// description gave each method.
+// The service half of the RPC exercise.
 //
-// A handler owns the message it was given, so it may wait for anything it likes without stopping
-// the loop that read it. This one answers immediately, which the coroutine handles by running to
+// One override per method it answers. forget is deliberately left alone, so that what an
+// unimplemented method does is the generated default rather than something written here.
+//
+// A handler owns the call it was given and may wait for anything it likes without stopping the loop
+// that read it. Both of these answer immediately, which the coroutine handles by running to
 // completion on the loop's own stack.
-static desktop::base::rpc::Handled smokerService(desktop::base::rpc::Server &server,
-                                                 desktop::base::rpc::Message message) {
-  using Smoker = desktop::rpc::Smoker;
+class SmokerService : public desktop::rpc::Smoker::Service {
+public:
+  desktop::base::rpc::Handled describe(DescribeContext context) override {
+    auto detail = context.params().getDetail();
 
-  switch (static_cast<Smoker::Method>(message.header().ordinal)) {
-  case Smoker::Method::kDescribe: {
-    // Building the reader is where a payload the far end made up is caught, and where it throws.
-    // Nothing catches it here on purpose: Handled turns it into an error reply, which is the whole
-    // reason a handler is not an ordinary Task.
-    capnp::FlatArrayMessageReader reader(message.payload());
-    auto params = reader.getRoot<::Smoker::DescribeParams>();
-
-    capnp::MallocMessageBuilder results;
-    auto smoke = results.initRoot<::Smoker::DescribeResults>().initSmoke();
-    smoke.setCount(static_cast<uint32_t>(params.getDetail().size()));
-    smoke.setName(params.getDetail());
+    auto smoke = context.results().initSmoke();
+    smoke.setCount(static_cast<uint32_t>(detail.size()));
+    smoke.setName(detail);
     smoke.setKind(Smoke::Kind::LOUD);
 
-    server.reply(message.header(), results);
-    break;
+    context.reply();
+    co_return;
   }
 
-  case Smoker::Method::kAttach: {
-    capnp::FlatArrayMessageReader reader(message.payload());
-    auto params = reader.getRoot<::Smoker::AttachParams>();
+  desktop::base::rpc::Handled attach(AttachContext context) override {
+    auto size = 0x1000 * context.params().getName().size();
 
+    // Two pages, so the caller can allocate a second one after the reply has gone and show that
+    // the handle it took out is still its own.
     desktop::PagesetHandle pageset;
-    if (auto error = desktop::base::pagesetCreate(0x1000, &pageset);
+    if (auto error = desktop::base::pagesetCreate(0x2000, &pageset);
         error != desktop::SystemCallError::kSuccess) {
-      server.fail(message.header(), error);
-      break;
+      context.fail(error);
+      co_return;
     }
 
-    capnp::MallocMessageBuilder results;
-    auto attached = results.initRoot<::Smoker::AttachResults>();
-    attached.setSize(0x1000 * params.getName().size());
+    context.results().setSize(size);
 
-    // The pageset goes in the handle array rather than the payload; put leaves the marker behind.
-    desktop::Handle carried[4] = {};
-    size_t carriedCount = 0;
-    Smoker::AttachResultsHandles handles = {pageset};
-    handles.put(attached, carried, carriedCount);
+    // The pageset is named here rather than written into the payload. Sending is what turns it
+    // into a marker and a handle in the channel's array.
+    context.handles.pages = pageset;
 
-    server.reply(message.header(), results, carried, carriedCount);
-    break;
+    context.reply();
+    co_return;
   }
-
-  case Smoker::Method::kForget:
-    // One way: there is no transaction and nothing to answer on.
-    break;
-
-  default:
-    // An ordinal this build does not have, which is what an older peer calling a method added
-    // since looks like.
-    server.fail(message.header(), desktop::SystemCallError::kNotFound);
-    break;
-  }
-
-  co_return;
-}
+};
 
 // The caller half. Runs on the same executor as the service, which is what makes this one thread
 // doing both rather than two talking past each other.
 static desktop::base::Task smokerClient(desktop::base::Executor &executor,
-                                        desktop::base::rpc::Client &client, int &failures) {
-  using Smoker = desktop::rpc::Smoker;
-  using desktop::base::rpc::HandleError;
+                                        desktop::rpc::Smoker::Client smoker, int &failures) {
+  desktop::PagesetHandle kept;
 
   {
-    capnp::MallocMessageBuilder request;
-    request.initRoot<::Smoker::DescribeParams>().setDetail("a call and its reply");
+    auto request = smoker.describeRequest();
+    request.setDetail("a call and its reply");
 
-    auto result = co_await client.call(static_cast<uint16_t>(Smoker::Method::kDescribe), request);
-    if (!result.ok()) {
-      printf("  describe failed with %ld.\n", static_cast<long>(result.status()));
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      printf("  describe failed with %ld.\n", static_cast<long>(response.status()));
       ++failures;
     } else {
-      capnp::FlatArrayMessageReader reader(result.reply().payload());
-      auto smoke = reader.getRoot<::Smoker::DescribeResults>().getSmoke();
+      auto smoke = response.results().getSmoke();
       printf("  describe answered count %lu and name \"%s\".\n",
              static_cast<unsigned long>(smoke.getCount()), smoke.getName().cStr());
     }
   }
 
   {
-    capnp::MallocMessageBuilder request;
-    request.initRoot<::Smoker::AttachParams>().setName("four");
+    auto request = smoker.attachRequest();
+    request.setName("four");
 
-    auto result = co_await client.call(static_cast<uint16_t>(Smoker::Method::kAttach), request);
-    if (!result.ok()) {
-      printf("  attach failed with %ld.\n", static_cast<long>(result.status()));
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      printf("  attach failed with %ld.\n", static_cast<long>(response.status()));
       ++failures;
     } else {
-      capnp::FlatArrayMessageReader reader(result.reply().payload());
-      auto attached = reader.getRoot<::Smoker::AttachResults>();
+      // ok() already means the handle arrived and named a pageset. There is nothing here to check
+      // and no way to have forgotten to.
+      printf("  attach answered size %llu, and allocating through its handle: %ld.\n",
+             static_cast<unsigned long long>(response.results().getSize()),
+             static_cast<long>(desktop::base::pagesetAlloc(response.handles.pages, 0, 0x1000)));
 
-      Smoker::AttachResultsHandles handles;
-      auto taken = handles.take(attached, result.reply().handles(), result.reply().handleCount());
-
-      printf("  attach answered size %llu, and its handle came back %s.\n",
-             static_cast<unsigned long long>(attached.getSize()),
-             taken == HandleError::kValid ? "checked" : "refused");
-
-      printf("  allocating through the pageset it returned: %ld, closing it: %ld.\n",
-             static_cast<long>(desktop::base::pagesetAlloc(handles.pages, 0, 0x1000)),
-             static_cast<long>(desktop::base::handleClose(handles.pages)));
+      kept = response.handles.pages;
     }
   }
 
-  // An ordinal nobody implements. The service cannot describe this in the shape the method's
-  // results were declared in, so it comes back as a status instead.
-  {
-    capnp::MallocMessageBuilder request;
-    request.initRoot<::Smoker::DescribeParams>().setDetail("nowhere");
+  // A handle taken out of a reply has to outlive the reply. Whoever asked for it is holding it now,
+  // and the reply going out of scope is not a reason for it to stop working.
+  printf("  the pageset still allocates once the reply has gone: %ld.\n",
+         static_cast<long>(desktop::base::pagesetAlloc(kept, 0x1000, 0x1000)));
 
-    auto result = co_await client.call(Smoker::kMethodCount + 7, request);
-    printf("  a method nobody implements answered %ld.\n", static_cast<long>(result.status()));
+  desktop::base::handleClose(kept);
+
+  // A method the service does not implement. The generated default answers rather than the service
+  // author having written anything, and it cannot be described in the shape forget's results were
+  // declared in, so it comes back as a status.
+  {
+    auto request = smoker.forgetRequest();
+
+    auto response = co_await request.send();
+    printf("  a method the service does not implement answered %ld.\n",
+           static_cast<long>(response.status()));
   }
 
   executor.stop();
@@ -1921,13 +1899,15 @@ static int useRpc() {
   printf("An RPC over a channel:\n");
 
   int failures = 0;
-  desktop::base::rpc::Server server(executor, serverEnd, desktop::rpc::Smoker::kInterfaceId,
-                                    smokerService);
-  desktop::base::rpc::Client client(executor, clientEnd, desktop::rpc::Smoker::kInterfaceId);
+  SmokerService service;
+  desktop::rpc::Smoker::Server server(executor, serverEnd, service);
+
+  desktop::base::rpc::Client transport(executor, clientEnd, desktop::rpc::Smoker::kInterfaceId);
+  desktop::rpc::Smoker::Client smoker(transport);
 
   server.start();
-  client.start();
-  executor.spawn(smokerClient(executor, client, failures));
+  transport.start();
+  executor.spawn(smokerClient(executor, smoker, failures));
 
   executor.run();
 
@@ -1959,8 +1939,8 @@ static int useRpcNonsense() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Server server(executor, serverEnd, desktop::rpc::Smoker::kInterfaceId,
-                                    smokerService);
+  SmokerService service;
+  desktop::rpc::Smoker::Server server(executor, serverEnd, service);
 
   server.start();
   executor.spawn(rpcNonsense(executor, clientEnd, failures));

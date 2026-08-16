@@ -36,6 +36,10 @@ import sys
 # every handle field from being recognised.
 ANNOTATION_NAME = "handle"
 
+# $Cxx.namespace, declared by capnp's own c++.capnp. Its id is fixed by that file rather than by
+# anything here, which is why this one is a constant and the handle annotation's is looked up.
+CXX_NAMESPACE_ANNOTATION = 0xB9C6F99EBF805F2C
+
 # What each HandleType enumerant means on this side: the typed handle a caller holds, and the kind
 # a receiver checks an arriving handle against. `any` has no kind to check, which is the whole
 # difference between it and the rest.
@@ -178,16 +182,34 @@ class Method:
 
 
 class Interface:
-    def __init__(self, name: str, type_id: int, methods: list[Method]):
+    def __init__(self, name: str, type_id: int, methods: list[Method], scope: str):
         self.name = name
         self.id = type_id
         self.methods = methods
+
+        # Where capnp put its own generated types for this file, which is what the emitted code
+        # names to reach a parameter or result struct.
+        self.scope = scope
+
+
+def capnp_scope(request, file_id: int) -> str:
+    """The C++ scope capnp generates into: $Cxx.namespace moves it, and otherwise it is the global one."""
+    for node in request.nodes:
+        if node.id != file_id:
+            continue
+
+        for annotation in node.annotations:
+            if annotation.id == CXX_NAMESPACE_ANNOTATION:
+                return "::" + annotation.value.text.strip(":") + "::"
+
+    return "::"
 
 
 def interfaces_in(request, file_id: int) -> list[Interface]:
     """Every interface declared at the top level of one requested file."""
     by_id = {node.id: node for node in request.nodes}
     annotation_id, values = find_annotation(request)
+    scope = capnp_scope(request, file_id)
 
     found = []
     for node in request.nodes:
@@ -209,14 +231,14 @@ def interfaces_in(request, file_id: int) -> list[Interface]:
                 )
             )
 
-        found.append(Interface(name, node.id, methods))
+        found.append(Interface(name, node.id, methods, scope))
 
     return found
 
 
 def emit_handles(out: list[str], interface: Interface, method: Method, which: str, handles: list[Handle]) -> None:
     """The struct that moves one method's handles between the payload's markers and the channel's array."""
-    struct = f"::{interface.name}::{capitalise(method.name)}{which}"
+    struct = f"{interface.scope}{interface.name}::{capitalise(method.name)}{which}"
     name = f"{capitalise(method.name)}{which}Handles"
 
     out.append(f"  // The handles {method.name}'s {which.lower()} carry, in the order the schema declares them.")
@@ -283,18 +305,356 @@ def emit_handles(out: list[str], interface: Interface, method: Method, which: st
     out.append("")
 
 
+def claim(
+    out: list[str], indent: str, holder: str, message: str, reader: str, struct: str, handles: list[Handle]
+) -> None:
+    """Take the handles a message carried, or refuse it. Shared by the caller's side and the service's."""
+    if handles:
+        out.append(f"{indent}auto taken = {holder}.take({reader}->getRoot<{struct}>(),")
+        out.append(f"{indent}                          {message}.handles(), {message}.handleCount());")
+        out.append(f"{indent}if (taken != ::desktop::base::rpc::HandleError::kValid) {{")
+        out.append(f"{indent}  return refuse();")
+        out.append(f"{indent}}}")
+        out.append("")
+        out.append(f"{indent}// Claimed, so the message must stop owning them: its destructor would otherwise close")
+        out.append(f"{indent}// handles that are now the caller's.")
+        out.append(f"{indent}{message}.releaseHandles();")
+    else:
+        out.append(f"{indent}// The schema declares none, so any that arrived are a disagreement about the method.")
+        out.append(f"{indent}if ({message}.handleCount() != 0) {{")
+        out.append(f"{indent}  return refuse();")
+        out.append(f"{indent}}}")
+
+
+def emit_response(out: list[str], interface: Interface, method: Method) -> None:
+    name = capitalise(method.name)
+    results = f"{interface.scope}{interface.name}::{name}Results"
+
+    out.append(f"  // What a {method.name} call comes back as.")
+    out.append("  //")
+    out.append("  // Decoding and claiming the handles happen once, where the call resolves, so ok() means the")
+    out.append("  // payload read and every handle was of the kind the schema declared. There is no way to")
+    out.append("  // forget to check, which is the whole reason this is generated rather than written.")
+    out.append(f"  class {name}Response {{")
+    out.append("  public:")
+    out.append(f"    {name}Response() = default;")
+    out.append("")
+    out.append("    bool ok() const { return status_ == ::desktop::SystemCallError::kSuccess; }")
+    out.append("    ::desktop::SystemCallError status() const { return status_; }")
+    out.append("")
+    out.append("    // Only when ok(). A call that failed decoded nothing.")
+    out.append(f"    {results}::Reader results() const {{ return reader_->getRoot<{results}>(); }}")
+
+    if method.results:
+        out.append("")
+        out.append("    // Already taken and kind checked, and the caller's to close.")
+        out.append(f"    {name}ResultsHandles handles;")
+
+    out.append("")
+    out.append("  private:")
+    out.append(f"    friend struct {interface.name};")
+    out.append("")
+    out.append("    ::desktop::base::rpc::Message message_;")
+    out.append("    std::unique_ptr<capnp::FlatArrayMessageReader> reader_;")
+    out.append("    ::desktop::SystemCallError status_ = ::desktop::SystemCallError::kCanceled;")
+    out.append("  };")
+    out.append("")
+
+    out.append(f"  static {name}Response make{name}Response(::desktop::base::rpc::Client::Result &&result) {{")
+    out.append(f"    {name}Response response;")
+    out.append("")
+    out.append("    if (!result.ok()) {")
+    out.append("      response.status_ = result.status();")
+    out.append("      return response;")
+    out.append("    }")
+    out.append("")
+    out.append("    response.message_ = std::move(result.reply());")
+    out.append("")
+    out.append("    // The message keeps its handles until they are claimed, so every path out of here that")
+    out.append("    // does not claim them leaves them to be closed with it.")
+    out.append(f"    auto refuse = [&]() -> {name}Response && {{")
+    out.append("      response.status_ = ::desktop::SystemCallError::kInvalid;")
+    out.append("      return std::move(response);")
+    out.append("    };")
+    out.append("")
+    out.append("    try {")
+    out.append("      response.reader_ =")
+    out.append("          std::make_unique<capnp::FlatArrayMessageReader>(response.message_.payload());")
+    out.append("")
+    claim(out, "      ", "response.handles", "response.message_", "response.reader_", results, method.results)
+    out.append("    } catch (const kj::Exception &) {")
+    out.append("      // A reply that will not decode. The service is not owed anything for it, and the caller")
+    out.append("      // is told the call did not answer rather than being handed a reader that throws.")
+    out.append("      return refuse();")
+    out.append("    }")
+    out.append("")
+    out.append("    response.status_ = ::desktop::SystemCallError::kSuccess;")
+    out.append("    return response;")
+    out.append("  }")
+    out.append("")
+
+
+def emit_request(out: list[str], interface: Interface, method: Method) -> None:
+    name = capitalise(method.name)
+    params = f"{interface.scope}{interface.name}::{name}Params"
+    room = max(len(method.params), 1)
+
+    out.append(f"  // Suspends until {method.name} is answered.")
+    out.append(f"  class {name}Send {{")
+    out.append("  public:")
+    out.append(f"    explicit {name}Send(::desktop::base::rpc::Client::Awaiter inner) : inner_(inner) {{}}")
+    out.append("")
+    out.append("    bool await_ready() const noexcept { return inner_.await_ready(); }")
+    out.append("    void await_suspend(std::coroutine_handle<> handle) noexcept { inner_.await_suspend(handle); }")
+    out.append(f"    {name}Response await_resume() {{ return make{name}Response(inner_.await_resume()); }}")
+    out.append("")
+    out.append("  private:")
+    out.append("    ::desktop::base::rpc::Client::Awaiter inner_;")
+    out.append("  };")
+    out.append("")
+
+    out.append(f"  // A {method.name} call being built.")
+    out.append("  //")
+    out.append("  // It is the parameter builder, rather than holding one, so setting a field is what it looks")
+    out.append("  // like in the schema. That is Cap'n Proto's own arrangement for the same reason.")
+    out.append(f"  class {name}Request : public {params}::Builder {{")
+    out.append("  public:")
+    out.append(f"    explicit {name}Request(::desktop::base::rpc::Client &client)")
+    out.append(f"        : {name}Request(client, std::make_unique<capnp::MallocMessageBuilder>()) {{}}")
+
+    if method.params:
+        out.append("")
+        out.append("    // Set these rather than the marker fields; the markers are written when this is sent.")
+        out.append(f"    {name}ParamsHandles handles;")
+
+    out.append("")
+    out.append(f"    {name}Send send() {{")
+    out.append(f"      desktop::Handle carried[{room}] = {{}};")
+    out.append("      size_t count = 0;")
+
+    if method.params:
+        out.append("      handles.put(*this, carried, count);")
+
+    out.append("")
+    out.append(f"      return {name}Send(client_->call({method.ordinal}, *builder_, carried, count));")
+    out.append("    }")
+    out.append("")
+    out.append("  private:")
+    out.append("    // The builder is a parameter here so that the base can be initialised from it before this")
+    out.append("    // takes ownership: a member would not exist yet where the base needs it.")
+    out.append(f"    {name}Request(::desktop::base::rpc::Client &client,")
+    out.append("                   std::unique_ptr<capnp::MallocMessageBuilder> builder)")
+    out.append(f"        : {params}::Builder(builder->initRoot<{params}>()), client_(&client),")
+    out.append("          builder_(std::move(builder)) {}")
+    out.append("")
+    out.append("    ::desktop::base::rpc::Client *client_;")
+    out.append("    std::unique_ptr<capnp::MallocMessageBuilder> builder_;")
+    out.append("  };")
+    out.append("")
+
+
+def emit_context(out: list[str], interface: Interface, method: Method) -> None:
+    name = capitalise(method.name)
+    scope = f"{interface.scope}{interface.name}"
+    params = f"{scope}::{name}Params"
+    results = f"{scope}::{name}Results"
+    room = max(len(method.results), 1)
+
+    out.append(f"  // One {method.name} call, as the service sees it.")
+    out.append(f"  class {name}Context {{")
+    out.append("  public:")
+    out.append(f"    {name}Context(::desktop::base::rpc::Server &server, ::desktop::base::rpc::Message message)")
+    out.append("        : server_(&server), message_(std::move(message)) {}")
+    out.append("")
+    out.append(f"    {params}::Reader params() const {{ return reader_->getRoot<{params}>(); }}")
+    out.append("")
+    out.append("    // Built on first use, so a method that only fails never allocates one.")
+    out.append(f"    {results}::Builder results() {{")
+    out.append("      if (!response_) {")
+    out.append("        response_ = std::make_unique<capnp::MallocMessageBuilder>();")
+    out.append(f"        response_->initRoot<{results}>();")
+    out.append("      }")
+    out.append("")
+    out.append(f"      return response_->getRoot<{results}>();")
+    out.append("    }")
+
+    if method.params:
+        out.append("")
+        out.append("    // What the caller sent, already taken and kind checked.")
+        out.append(f"    {name}ParamsHandles paramHandles;")
+
+    if method.results:
+        out.append("")
+        out.append("    // What to send back. Set these rather than the marker fields.")
+        out.append(f"    {name}ResultsHandles handles;")
+
+    out.append("")
+    out.append("    ::desktop::SystemCallError reply() {")
+    out.append("      auto built = results();")
+    out.append(f"      desktop::Handle carried[{room}] = {{}};")
+    out.append("      size_t count = 0;")
+
+    if method.results:
+        out.append("      handles.put(built, carried, count);")
+    else:
+        out.append("      (void)built;")
+
+    out.append("")
+    out.append("      return server_->reply(message_.header(), *response_, carried, count);")
+    out.append("    }")
+    out.append("")
+    out.append("    ::desktop::SystemCallError fail(::desktop::SystemCallError status) {")
+    out.append("      return server_->fail(message_.header(), status);")
+    out.append("    }")
+    out.append("")
+    out.append("    // Where an exception escaping the handler is answered. See Handled.")
+    out.append("    ::desktop::base::rpc::ReplyTarget replyTarget() const {")
+    out.append("      return {server_, message_.header().txid, message_.header().ordinal};")
+    out.append("    }")
+    out.append("")
+    out.append("    // Builds the reader and claims the parameter handles. Anything wrong here is the caller's")
+    out.append("    // doing, and the dispatcher answers it before the service is asked anything.")
+    out.append("    ::desktop::SystemCallError decode() {")
+    out.append("      auto refuse = [] { return ::desktop::SystemCallError::kInvalid; };")
+    out.append("")
+    out.append("      try {")
+    out.append("        reader_ = std::make_unique<capnp::FlatArrayMessageReader>(message_.payload());")
+    out.append("")
+    claim(out, "        ", "paramHandles", "message_", "reader_", params, method.params)
+    out.append("      } catch (const kj::Exception &) {")
+    out.append("        return refuse();")
+    out.append("      }")
+    out.append("")
+    out.append("      return ::desktop::SystemCallError::kSuccess;")
+    out.append("    }")
+    out.append("")
+    out.append("  private:")
+    out.append("    ::desktop::base::rpc::Server *server_;")
+    out.append("    ::desktop::base::rpc::Message message_;")
+    out.append("    std::unique_ptr<capnp::FlatArrayMessageReader> reader_;")
+    out.append("    std::unique_ptr<capnp::MallocMessageBuilder> response_;")
+    out.append("  };")
+    out.append("")
+
+
+def emit_client(out: list[str], interface: Interface) -> None:
+    out.append("  // The caller's side. One request builder per method, and nothing that takes an ordinal.")
+    out.append("  class Client {")
+    out.append("  public:")
+    out.append("    explicit Client(::desktop::base::rpc::Client &transport) : transport_(&transport) {}")
+    out.append("")
+
+    for method in interface.methods:
+        name = capitalise(method.name)
+        out.append(f"    {name}Request {method.name}Request() {{ return {name}Request(*transport_); }}")
+
+    out.append("")
+    out.append("  private:")
+    out.append("    ::desktop::base::rpc::Client *transport_;")
+    out.append("  };")
+    out.append("")
+
+
+def emit_service(out: list[str], interface: Interface) -> None:
+    out.append("  // The service's side. Override what this one answers; the rest say so honestly.")
+    out.append("  class Service {")
+    out.append("  public:")
+    out.append("    virtual ~Service() = default;")
+    out.append("")
+    out.append("    // Named again here so an override can spell them plainly. Looking up a name in a base")
+    out.append("    // class does not look into the scope that base was declared in, so a class deriving from")
+    out.append("    // this one would otherwise have to qualify every parameter it takes.")
+
+    for method in interface.methods:
+        name = capitalise(method.name)
+        out.append(f"    using {name}Context = {interface.name}::{name}Context;")
+
+    for method in interface.methods:
+        name = capitalise(method.name)
+        out.append("")
+        out.append(f"    virtual ::desktop::base::rpc::Handled {method.name}({name}Context context) {{")
+        out.append("      context.fail(::desktop::SystemCallError::kNotFound);")
+        out.append("      co_return;")
+        out.append("    }")
+
+    out.append("  };")
+    out.append("")
+
+
+def emit_server(out: list[str], interface: Interface) -> None:
+    out.append("  // Reads the channel and routes each call to the service. The interface identifier is this")
+    out.append("  // one's, so a channel speaking something else is refused by the transport before it arrives.")
+    out.append("  class Server {")
+    out.append("  public:")
+    out.append("    Server(::desktop::base::Executor &executor, ::desktop::ChannelHandle channel,")
+    out.append("           Service &service)")
+    out.append("        : transport_(executor, channel, kInterfaceId, &dispatch, &service) {}")
+    out.append("")
+    out.append("    void start() { transport_.start(); }")
+    out.append("    void stop() { transport_.stop(); }")
+    out.append("")
+    out.append("  private:")
+    out.append("    // Not a coroutine: it builds a context and hands it to one.")
+    out.append("    static ::desktop::base::rpc::Handled dispatch(::desktop::base::rpc::Server &server,")
+    out.append("                                                  ::desktop::base::rpc::Message message,")
+    out.append("                                                  void *state) {")
+    out.append("      auto &service = *static_cast<Service *>(state);")
+    out.append("")
+    out.append("      // Read before the message is moved out from under it.")
+    out.append("      auto header = message.header();")
+    out.append("")
+    out.append("      switch (header.ordinal) {")
+
+    for method in interface.methods:
+        name = capitalise(method.name)
+        out.append(f"      case {method.ordinal}: {{")
+        out.append(f"        {name}Context context(server, std::move(message));")
+        out.append("        if (auto error = context.decode(); error != ::desktop::SystemCallError::kSuccess) {")
+        out.append("          context.fail(error);")
+        out.append("          return {};")
+        out.append("        }")
+        out.append("")
+        out.append(f"        return service.{method.name}(std::move(context));")
+        out.append("      }")
+        out.append("")
+
+    out.append("      default:")
+    out.append("        // An ordinal this build does not have. Its handles are still this process's to close.")
+    out.append("        message.closeHandles();")
+    out.append("        server.fail(header, ::desktop::SystemCallError::kNotFound);")
+    out.append("        return {};")
+    out.append("      }")
+    out.append("    }")
+    out.append("")
+    out.append("    ::desktop::base::rpc::Server transport_;")
+    out.append("  };")
+    out.append("")
+
+
 def emit(interfaces: list[Interface], schema_header: str) -> str:
     out = [
         "// Generated by tools/capnpc-desktop.py. Do not edit.",
         "//",
-        "// What the RPC layer needs about an interface and capnp does not emit: the identifier a",
-        "// receiver checks a channel against, the ordinal of each method, and the handle fields --",
-        "// which travel in the channel's handle array with only a marker left in the payload.",
+        "// The typed surface of an interface: a request builder and a response per method on the",
+        "// caller's side, a context and a virtual per method on the service's, and the ordinals and",
+        "// handle marshalling underneath both.",
+        "//",
+        "// The handles a method declares travel in the channel's handle array with only a marker left",
+        "// in the payload, and are claimed and kind checked here rather than by whoever calls.",
         "#pragma once",
+        "#include <base/executor.h>",
+        "#include <base/rpc/client.h>",
         "#include <base/rpc/envelope.h>",
+        "#include <base/rpc/message.h>",
+        "#include <base/rpc/server.h>",
         "#include <base/system/handle.h>",
+        "#include <capnp/message.h>",
+        "#include <capnp/serialize.h>",
+        "#include <coroutine>",
+        "#include <memory>",
         "#include <stddef.h>",
         "#include <stdint.h>",
+        "#include <utility>",
         "",
         f'#include "{schema_header}"',
         "",
@@ -325,19 +685,20 @@ def emit(interfaces: list[Interface], schema_header: str) -> str:
         out.append("  }")
         out.append("")
 
-        params = ", ".join(str(len(method.params)) for method in interface.methods)
-        results = ", ".join(str(len(method.results)) for method in interface.methods)
-        out.append("  // How many handles each method declares, so a dispatcher can refuse a count that cannot be")
-        out.append("  // right before it decodes anything.")
-        out.append(f"  static constexpr uint8_t kParamHandles[kMethodCount] = {{{params}}};")
-        out.append(f"  static constexpr uint8_t kResultHandles[kMethodCount] = {{{results}}};")
-        out.append("")
-
         for method in interface.methods:
             if method.params:
                 emit_handles(out, interface, method, "Params", method.params)
             if method.results:
                 emit_handles(out, interface, method, "Results", method.results)
+
+        for method in interface.methods:
+            emit_response(out, interface, method)
+            emit_request(out, interface, method)
+            emit_context(out, interface, method)
+
+        emit_client(out, interface)
+        emit_service(out, interface)
+        emit_server(out, interface)
 
         out.append("};")
         out.append("")

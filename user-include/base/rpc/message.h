@@ -65,6 +65,18 @@ public:
   // without them is a handle nothing will ever close.
   void closeHandles();
 
+  // Gives up the handles without closing them, for the point where they have been moved into
+  // something that owns them now.
+  //
+  // The other half of closeHandles, and the two are what a message's handles need: a message that
+  // was refused closes them, and one whose handles were taken forgets them. Neither is optional --
+  // skipping the first leaks, and skipping the second closes a handle the caller is still holding,
+  // which is what a reply going out of scope used to do.
+  //
+  // Everything or nothing, because taking handles is everything or nothing: a take that leaves one
+  // unclaimed is kSurplus and does not fill anything in.
+  void releaseHandles() { handleCount_ = 0; }
+
 private:
   // Enough for the messages an interface actually sends, so that the common case is one read. A
   // larger one grows to fit rather than being refused.

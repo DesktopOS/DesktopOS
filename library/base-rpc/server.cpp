@@ -10,18 +10,20 @@
 
 namespace desktop::base::rpc {
 
-Handled::promise_type::promise_type(Server &server, Message &message)
-    : server_(&server), txid_(message.header().txid), ordinal_(message.header().ordinal) {}
-
 void Handled::promise_type::unhandled_exception() noexcept {
+  // A handler with nothing to answer on. Nothing is owed and there is nowhere to send it.
+  if (target_.server == nullptr) {
+    return;
+  }
+
   // What the caller is owed rather than what went wrong. A handler that threw has said nothing
   // about the results, so there is nothing to send but a status -- and kInvalid is the honest one:
   // whatever the request contained, it was not something this could answer.
   MessageHeader header = {};
-  header.txid = txid_;
-  header.ordinal = ordinal_;
+  header.txid = target_.txid;
+  header.ordinal = target_.ordinal;
 
-  server_->fail(header, SystemCallError::kInvalid);
+  target_.server->fail(header, SystemCallError::kInvalid);
 }
 
 void Server::start() {
@@ -101,7 +103,7 @@ Task Server::serve() {
 
     // The handler owns it from here, including the handles. It runs until its first wait on this
     // stack, and the loop goes back to reading whether it finished or not.
-    handler_(*this, std::move(message));
+    handler_(*this, std::move(message), state_);
   }
 
   running_ = false;
