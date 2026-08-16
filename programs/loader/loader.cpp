@@ -325,6 +325,14 @@ public:
           error = loader::loadGraph(space, archive_.pageset, objects, reservations, entryPoint);
           if (failed(error)) {
             printf("  loading it failed with %ld.\n", static_cast<long>(error));
+          } else {
+            uintptr_t modules = 0;
+            desktop::VmarHandle table;
+            if (failed(loader::placeModules(space, objects, modules, table))) {
+              printf("  describing it to itself failed.\n");
+            } else {
+              reservations.push_back(table);
+            }
           }
 
           // Every handle, which is every page of it: the process never had a thread, so nothing is

@@ -8,6 +8,7 @@
 #include "dynamic.h"
 
 #include <base/handle.h>
+#include <base/module.h>
 #include <base/pageset.h>
 #include <base/vmar.h>
 #include <desktop/types.h>
@@ -716,6 +717,125 @@ SystemCallError loadGraph(desktop::AddressSpaceHandle space, desktop::PagesetHan
   printf("Placed %llu objects and applied %llu relocations, %llu names unanswered.\n",
          static_cast<unsigned long long>(objects.size()), static_cast<unsigned long long>(applied),
          static_cast<unsigned long long>(unresolved));
+
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError placeModules(desktop::AddressSpaceHandle space, const std::vector<Object> &objects,
+                             uintptr_t &address, desktop::VmarHandle &vmar) {
+  // The names go after the table, in the same page, so that one mapping carries the whole of it and
+  // a name is reachable from the process rather than being a pointer into the loader.
+  size_t names = 0;
+  for (const auto &object : objects) {
+    names += object.name.size() + 1;
+  }
+
+  auto header = sizeof(desktop::base::Modules) + objects.size() * sizeof(desktop::base::Module);
+  auto extent = alignUp(header + names);
+
+  desktop::PagesetHandle pageset;
+  auto error = desktop::base::pagesetCreate(extent, &pageset);
+  if (!failed(error)) {
+    error = desktop::base::pagesetAlloc(pageset, 0, extent);
+  }
+
+  // Where it will be read, decided before it is written: the table names its own strings, and an
+  // address in it has to be the one the process will see rather than the one here.
+  uintptr_t start = 0;
+  if (!failed(error)) {
+    error = desktop::base::vmarReserve(space, extent, &start, &vmar);
+  }
+
+  uintptr_t scratch = 0;
+  desktop::VmarHandle scratchVmar;
+  if (!failed(error)) {
+    error =
+        desktop::base::vmarReserve(desktop::kCurrentAddressSpace, extent, &scratch, &scratchVmar);
+  }
+
+  if (!failed(error)) {
+    error = mapAt(scratchVmar, scratch, extent, desktop::MemoryPermissions::kReadWrite, pageset, 0);
+  }
+
+  if (failed(error)) {
+    printf("Making room for the module table failed with %ld.\n", static_cast<long>(error));
+    desktop::base::handleClose(scratchVmar);
+    desktop::base::handleClose(pageset);
+    return error;
+  }
+
+  auto table = reinterpret_cast<desktop::base::Modules *>(scratch);
+  table->count = objects.size();
+  table->tlsInitialSize = 0;
+  table->tlsAlign = alignof(uint64_t);
+  table->tlsSlots = 1;
+
+  auto text = header;
+  for (size_t i = 0; i < objects.size(); ++i) {
+    const auto &object = objects[i];
+    auto &module = table->modules[i];
+
+    module.base = object.base;
+    module.phdrCount = object.phdrCount;
+    module.initArray = object.initArray ? object.base + object.initArray : 0;
+    module.initCount = object.initCount;
+
+    // The program headers as the process sees them, which is not where they were read from. A
+    // PT_PHDR says where they are in the loaded image; without one they are wherever the segment
+    // covering the file's header offset put them, and every object here has that segment mapped.
+    auto header64 = static_cast<const Elf64_Ehdr *>(object.payload.base);
+    module.phdrs = object.base + header64->e_phoff;
+
+    module.name = start + text;
+    memcpy(reinterpret_cast<void *>(scratch + text), object.name.c_str(), object.name.size() + 1);
+    text += object.name.size() + 1;
+
+    module.tlsImage = 0;
+    module.tlsImageSize = object.tlsImageSize;
+    module.tlsSize = object.tlsSize;
+    module.tlsAlign = object.tlsAlign;
+    module.tlsOffset = object.tlsOffset;
+    module.tlsIndex = object.tlsIndex;
+
+    if (object.tlsSize) {
+      // Where the template is in the loaded image, so that a thread built later can copy it without
+      // anything but the process's own memory.
+      for (size_t j = 0; j < object.phdrCount; ++j) {
+        if (object.phdrs[j].p_type == PT_TLS) {
+          module.tlsImage = object.base + object.phdrs[j].p_vaddr;
+          break;
+        }
+      }
+
+      auto below = static_cast<uint64_t>(-object.tlsOffset);
+      table->tlsInitialSize = below > table->tlsInitialSize ? below : table->tlsInitialSize;
+      table->tlsAlign = object.tlsAlign > table->tlsAlign ? object.tlsAlign : table->tlsAlign;
+      table->tlsSlots = object.tlsIndex >= table->tlsSlots ? object.tlsIndex + 1 : table->tlsSlots;
+    }
+  }
+
+  // Read while it is still reachable. Closing the reservation below takes the mapping with it, so
+  // what is said about the table afterwards has to have been read from it before.
+  auto count = table->count;
+  auto initial = table->tlsInitialSize;
+  auto slots = table->tlsSlots;
+
+  error = mapAt(vmar, start, extent, desktop::MemoryPermissions::kRead, pageset, 0);
+
+  // Read-only over there and gone from here. Nothing in the process writes it, and this process has
+  // no further use for it once it has been said.
+  desktop::base::handleClose(scratchVmar);
+  desktop::base::handleClose(pageset);
+
+  if (failed(error)) {
+    printf("Handing over the module table failed with %ld.\n", static_cast<long>(error));
+    return error;
+  }
+
+  address = start;
+  printf("  %llu modules at %llx: %llu bytes of thread-local storage in %llu slots.\n",
+         static_cast<unsigned long long>(count), static_cast<unsigned long long>(start),
+         static_cast<unsigned long long>(initial), static_cast<unsigned long long>(slots));
 
   return SystemCallError::kSuccess;
 }

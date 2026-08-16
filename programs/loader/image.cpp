@@ -8,6 +8,7 @@
 #include "image.h"
 
 #include <base/handle.h>
+#include <base/module.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/vmar.h>
@@ -497,6 +498,7 @@ SystemCallError buildStack(desktop::AddressSpaceHandle space, const Layout &layo
       {kAuxExecFn, nameAddress},
       {desktop::base::kAuxBootstrap, static_cast<uintptr_t>(handles.directory)},
       {desktop::base::kAuxProvider, static_cast<uintptr_t>(handles.provider)},
+      {desktop::base::kAuxModules, static_cast<uintptr_t>(handles.modules)},
       {kAuxNull, 0},
   };
 

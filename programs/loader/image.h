@@ -51,6 +51,10 @@ struct Layout {
 struct Bootstrap {
   uint64_t directory = 0;
   uint64_t provider = 0;
+
+  // Where the table describing the objects the process is made of was placed, for a program that is
+  // made of more than one. Zero for a statically linked program, which is made of itself.
+  uint64_t modules = 0;
 };
 
 // Finds a file in a mapped boot archive. False if the archive carries no such name.

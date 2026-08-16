@@ -115,4 +115,18 @@ desktop::SystemCallError loadGraph(desktop::AddressSpaceHandle space,
                                    desktop::PagesetHandle archive, std::vector<Object> &objects,
                                    std::vector<desktop::VmarHandle> &reservations,
                                    uintptr_t &entryPoint);
+
+// Writes the table describing a loaded graph into the process it was loaded into, and says where it
+// landed.
+//
+// Everything the process cannot work out for itself is in it: which objects exist, where each was
+// placed, what has to run before main, and how thread-local storage is laid out. The initial stack
+// names it, which is how the first thing that runs finds it.
+//
+// A page of its own rather than more of the stack. It is read for the life of the process -- every
+// thread made after the first reads the thread-local part of it -- and a stack is not where to
+// leave something that outlives the call that put it there.
+desktop::SystemCallError placeModules(desktop::AddressSpaceHandle space,
+                                      const std::vector<Object> &objects, uintptr_t &address,
+                                      desktop::VmarHandle &vmar);
 } // namespace loader
