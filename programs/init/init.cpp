@@ -1219,22 +1219,51 @@ static int useChannel() {
   desktop::Handle carried[1] = {pageset};
   error = desktop::base::channelWrite(first, nullptr, 0, carried, 1);
 
-  desktop::Handle delivered[4] = {};
+  desktop::HandleInfo delivered[4] = {};
   size = 0;
   handles = 4;
   received = desktop::base::channelRead(second, nullptr, &size, delivered, &handles);
   printf("Sent pageset %llu: %ld. Read %ld: %llu handle(s), arriving as %llu.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(pageset)), static_cast<long>(error),
          static_cast<long>(received), static_cast<unsigned long long>(handles),
-         static_cast<unsigned long long>(static_cast<uint64_t>(delivered[0])));
+         static_cast<unsigned long long>(static_cast<uint64_t>(delivered[0].handle)));
+
+  // What the read said the handle names and permits, which is the only place those answers appear:
+  // nothing a receiver can call afterwards reports either. kPageset is 3, and every pageset right
+  // is 0x7f.
+  printf("It names type %lu and permits %#llx.\n", static_cast<unsigned long>(delivered[0].type),
+         static_cast<unsigned long long>(static_cast<uint64_t>(delivered[0].rights)));
 
   // What the sender gave up and what the receiver got. The old value names nothing, which is
   // kBadFile -- 9 -- and the new one still names the pageset, which is what allocating into it
   // shows.
-  auto arrived = desktop::PagesetHandle(static_cast<uint64_t>(delivered[0]));
+  auto arrived = desktop::PagesetHandle(static_cast<uint64_t>(delivered[0].handle));
   printf("Closing the handle that was sent: %ld. Allocating through the one that arrived: %ld.\n",
          static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::pagesetAlloc(arrived, 0, 0x1000)));
+
+  // Rights belong to the handle rather than to what it names, so a weaker duplicate arrives weaker.
+  // Read and transfer and nothing else is 0x0a.
+  desktop::PagesetHandle narrowed;
+  error = desktop::base::handleDuplicate(
+      arrived, desktop::PagesetRights::kRead | desktop::PagesetRights::kTransfer, &narrowed);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  carried[0] = narrowed;
+  error = desktop::base::channelWrite(first, nullptr, 0, carried, 1);
+  size = 0;
+  handles = 4;
+  received = desktop::base::channelRead(second, nullptr, &size, delivered, &handles);
+  printf("A weaker duplicate sent %ld and read %ld, naming type %lu and permitting %#llx.\n",
+         static_cast<long>(error), static_cast<long>(received),
+         static_cast<unsigned long>(delivered[0].type),
+         static_cast<unsigned long long>(static_cast<uint64_t>(delivered[0].rights)));
+
+  printf("Closing what it arrived as: %ld.\n",
+         static_cast<long>(desktop::base::handleClose(delivered[0].handle)));
 
   // A handle without the transfer right cannot leave, and the refusal costs the sender nothing:
   // the handle is still here to be closed afterwards. kAccess is EFAULT, which is 14.

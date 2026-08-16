@@ -35,6 +35,8 @@ public:
   // What a handle to one of these permits.
   using Rights = TimerRights;
 
+  ObjectType type() const override { return ObjectType::kTimer; }
+
   // Arms the timer, replacing whatever it was set to. The window is what lets several timers expire
   // in one interrupt: the timer may fire any time between the two, and a max of zero asks for it at
   // the minimum exactly.

@@ -41,6 +41,8 @@ public:
   // permits is a property of the kind of thing it names rather than of how the pages are found.
   using Rights = PagesetRights;
 
+  ObjectType type() const override { return ObjectType::kPageset; }
+
   // Claims a range of pages, which is what makes them part of the pageset. It does not produce
   // them: a page arrives when a mapping is touched, and until then an allocated page and one that
   // has been touched are the same page of zeroes.

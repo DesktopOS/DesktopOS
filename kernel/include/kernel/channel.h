@@ -85,6 +85,8 @@ public:
   // that resolved a channel can only check a channel's rights.
   using Rights = ChannelRights;
 
+  ObjectType type() const override { return ObjectType::kChannel; }
+
   // The largest message the interface accepts. Checked by the handler rather than here, because
   // refusing a request is the interface's business and both halves of the limit are documented in
   // common-include/base/system/channel.h.

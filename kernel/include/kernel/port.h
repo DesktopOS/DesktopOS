@@ -39,6 +39,8 @@ public:
   // resolved a port can only check a port's rights.
   using Rights = PortRights;
 
+  ObjectType type() const override { return ObjectType::kPort; }
+
   static PortRef create();
 
   // Queues a packet, or returns false if the port is full. The bound is what stops a sender from

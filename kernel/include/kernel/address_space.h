@@ -32,6 +32,8 @@ public:
   // resolved an address space can only check an address space's rights.
   using Rights = AddressSpaceRights;
 
+  ObjectType type() const override { return ObjectType::kAddressSpace; }
+
   ~AddressSpace();
 
   // A fresh address space: the kernel half shared, the user half empty. The arena is empty until a

@@ -50,7 +50,7 @@ SystemCallError channelCreate(ChannelHandle *channel0, ChannelHandle *channel1) 
 }
 
 SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferSize,
-                            Handle *handles, size_t *numHandles) {
+                            HandleInfo *handles, size_t *numHandles) {
   auto slot = slotOf(channel);
   if (!slot) {
     return SystemCallError::kBadFile;
@@ -78,7 +78,7 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
   auto provedHandles = std::min(maxHandles, Channel::kMaxMessageHandles);
 
   if ((provedSize && !isWritable(space, buffer, provedSize)) ||
-      (provedHandles && !isWritable(space, handles, provedHandles * sizeof(Handle)))) {
+      (provedHandles && !isWritable(space, handles, provedHandles * sizeof(HandleInfo)))) {
     return SystemCallError::kAccess;
   }
 
@@ -114,6 +114,18 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
     return SystemCallError::kOutOfBounds;
   }
 
+  // What each handle names and what it permits, read before the install below rather than after:
+  // addAll moves the references out of the message, so by then there is nothing left to ask.
+  //
+  // reserved is written rather than left alone. What goes out below is this stack, and a field
+  // nothing fills is that stack handed to the caller.
+  HandleInfo values[Channel::kMaxMessageHandles];
+  for (size_t i = 0; i < count; ++i) {
+    values[i].type = message.handles[i].object->type();
+    values[i].rights = message.handles[i].rights;
+    values[i].reserved = 0;
+  }
+
   // The handles the message carries, installed with the rights they left the sender with. This is
   // the one step here that can fail, and it fails without having installed any of them -- so the
   // message goes back whole, and what it carries is not lost to a caller whose table was full.
@@ -127,9 +139,8 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
     }
   }
 
-  Handle values[Channel::kMaxMessageHandles];
   for (size_t i = 0; i < count; ++i) {
-    values[i] = Handle(installed[i]);
+    values[i].handle = Handle(installed[i]);
   }
 
   // The payload's one crossing, straight from where it has been waiting into the caller's buffer.
@@ -138,7 +149,7 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
   }
 
   if (count) {
-    space.copyIn(handles, values, count * sizeof(Handle));
+    space.copyIn(handles, values, count * sizeof(HandleInfo));
   }
 
   space.copyIn(bufferSize, &size, sizeof(size));

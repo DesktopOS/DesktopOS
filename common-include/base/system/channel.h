@@ -22,6 +22,11 @@ SystemCall SystemCallError channelCreate(ChannelHandle *channel0, ChannelHandle 
 // The size of the buffer and number of entries in the handle array must be supplied. On return,
 // those values are overwritten with the actual size of the buffer and number of handles.
 //
+// What comes back for each handle is a HandleInfo rather than a bare handle: the handle itself,
+// what it names, and what it permits. A receiver cannot ask either question of a handle afterwards,
+// and a message may carry sixty-four of them, so the answers come back at the one point that
+// already has both rather than through a call per handle that does not exist.
+//
 // Partial reads are not allowed and will result in an error. A message too large for what was
 // supplied is kOutOfBounds and stays where it is, with the two counts overwritten by what it needs
 // -- so a caller that does not know what is coming asks once, allocates, and asks again.
@@ -31,7 +36,7 @@ SystemCall SystemCallError channelCreate(ChannelHandle *channel0, ChannelHandle 
 // kNotReady while the other end is open and kNotFound once it has been closed, which is the
 // difference between nothing yet and nobody left; messages already queued are read out first.
 SystemCall SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferSize,
-                                       Handle *handles, size_t *numHandles);
+                                       HandleInfo *handles, size_t *numHandles);
 
 // Writes a message to the specified channel.
 //

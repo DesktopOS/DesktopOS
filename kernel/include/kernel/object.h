@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <atomic>
+#include <base/system/handle.h>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
@@ -72,6 +73,11 @@ public:
 
   virtual ~Object() = default;
   void close();
+
+  // What this is, for a receiver that was handed a handle to it by another process and has no other
+  // way to ask. Pure rather than answering kNone by default, so that a kind added later is one the
+  // compiler asks about rather than one that quietly reports being nothing.
+  virtual ObjectType type() const = 0;
 
   // Named by boost::intrusive_ptr, which finds them by ADL. The spelling is an
   // interface with boost rather than a style choice, so it stays snake_case.

@@ -33,6 +33,8 @@ public:
   // resolved a reservation can only check a reservation's rights.
   using Rights = VmarRights;
 
+  ObjectType type() const override { return ObjectType::kVmar; }
+
   // What backs a span of the reservation.
   //
   // A record rather than a page table entry says what an address is, because an entry has nowhere

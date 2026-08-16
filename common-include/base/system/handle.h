@@ -197,6 +197,44 @@ constexpr To sharedRights(From rights) {
 // has to name the rights that go with it.
 template <typename Tag> struct RightsOf;
 
+// What a handle names, as a value rather than as a type. The kinds below are compile time alone,
+// which is what a program wants where it writes a handle down and the kernel wants where it takes
+// one; neither helps a receiver, which is handed a number by another process and has nothing to
+// compare it against. This is what crosses back with a handle that arrived in a message.
+enum class ObjectType : uint32_t {
+  kNone = 0,
+  kAddressSpace,
+  kChannel,
+  kPageset,
+  kPort,
+  kProcess,
+  kSemaphore,
+  kThread,
+  kTimer,
+  kVmar
+};
+
+// The kind belonging to a kind of handle, so that what a receiver was told can be checked against
+// the kind it was expecting. The counterpart of RightsOf above, and declared beside it because the
+// two are answered in the same block.
+template <typename Tag> struct ObjectTypeOf;
+
+// A handle as it arrives from another process, with what it names and what it permits.
+//
+// A receiver cannot ask either question of a handle it has been given -- handleDuplicate and
+// handleClose are the only calls that take one, and neither reports anything -- so a message
+// carrying sixty-four handles would otherwise be sixty-four questions with no call to ask them
+// with. They come back with the handle instead, at the one point that already knows both.
+//
+// `reserved` is written as zero rather than left alone: what crosses here is kernel stack, and a
+// field nothing fills is that stack handed to a program.
+struct HandleInfo {
+  Handle handle;
+  HandleRights rights;
+  ObjectType type;
+  uint32_t reserved;
+};
+
 // The kind of object a handle names is known where the handle is written down, so a call that takes
 // the wrong kind does not compile. Each kind's handle, rights and default set are declared together
 // below: adding a kind is adding a block, and reading what one permits is reading a block.
@@ -241,6 +279,9 @@ template <> inline constexpr bool kIsRights<AddressSpaceRights> = true;
 template <> struct RightsOf<AddressSpaceTag> {
   using Type = AddressSpaceRights;
 };
+template <> struct ObjectTypeOf<AddressSpaceTag> {
+  static constexpr ObjectType kValue = ObjectType::kAddressSpace;
+};
 
 // The address space of the calling process, which is what a program reserves and maps in when it is
 // working in its own memory rather than in a process it created.
@@ -271,6 +312,9 @@ template <> inline constexpr bool kIsRights<ChannelRights> = true;
 template <> struct RightsOf<ChannelTag> {
   using Type = ChannelRights;
 };
+template <> struct ObjectTypeOf<ChannelTag> {
+  static constexpr ObjectType kValue = ObjectType::kChannel;
+};
 
 struct PagesetTag;
 using PagesetHandle = TypedHandle<PagesetTag>;
@@ -299,6 +343,9 @@ template <> inline constexpr bool kIsRights<PagesetRights> = true;
 template <> struct RightsOf<PagesetTag> {
   using Type = PagesetRights;
 };
+template <> struct ObjectTypeOf<PagesetTag> {
+  static constexpr ObjectType kValue = ObjectType::kPageset;
+};
 
 struct PortTag;
 using PortHandle = TypedHandle<PortTag>;
@@ -320,6 +367,9 @@ enum class PortRights : uint64_t {
 template <> inline constexpr bool kIsRights<PortRights> = true;
 template <> struct RightsOf<PortTag> {
   using Type = PortRights;
+};
+template <> struct ObjectTypeOf<PortTag> {
+  static constexpr ObjectType kValue = ObjectType::kPort;
 };
 
 struct ProcessTag;
@@ -347,6 +397,9 @@ template <> inline constexpr bool kIsRights<ProcessRights> = true;
 template <> struct RightsOf<ProcessTag> {
   using Type = ProcessRights;
 };
+template <> struct ObjectTypeOf<ProcessTag> {
+  static constexpr ObjectType kValue = ObjectType::kProcess;
+};
 
 // The calling process. What it is mostly for is threadCreate, which takes the process to put a
 // thread in and has no other way to say "this one".
@@ -370,6 +423,9 @@ enum class ThreadRights : uint64_t {
 template <> inline constexpr bool kIsRights<ThreadRights> = true;
 template <> struct RightsOf<ThreadTag> {
   using Type = ThreadRights;
+};
+template <> struct ObjectTypeOf<ThreadTag> {
+  static constexpr ObjectType kValue = ObjectType::kThread;
 };
 
 // The calling thread, which is the one reserved handle that names something different in each
@@ -399,6 +455,9 @@ template <> inline constexpr bool kIsRights<TimerRights> = true;
 template <> struct RightsOf<TimerTag> {
   using Type = TimerRights;
 };
+template <> struct ObjectTypeOf<TimerTag> {
+  static constexpr ObjectType kValue = ObjectType::kTimer;
+};
 
 struct VmarTag;
 using VmarHandle = TypedHandle<VmarTag>;
@@ -424,6 +483,9 @@ enum class VmarRights : uint64_t {
 template <> inline constexpr bool kIsRights<VmarRights> = true;
 template <> struct RightsOf<VmarTag> {
   using Type = VmarRights;
+};
+template <> struct ObjectTypeOf<VmarTag> {
+  static constexpr ObjectType kValue = ObjectType::kVmar;
 };
 
 // A reservation is reached through the address space it was taken from, so vmarReserve carries the

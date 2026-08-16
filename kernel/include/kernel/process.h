@@ -38,6 +38,8 @@ public:
   // resolved a process can only check a process's rights.
   using Rights = ProcessRights;
 
+  ObjectType type() const override { return ObjectType::kProcess; }
+
   enum class Priority : int_fast8_t { kIdle = 0, kLow = 2, kNormal = 4, kHigh = 6, kCritical = 8 };
 
   // How far through dying a process is. kExiting is the window between something asking for the
@@ -144,6 +146,8 @@ public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
   // resolved a thread can only check a thread's rights.
   using Rights = ThreadRights;
+
+  ObjectType type() const override { return ObjectType::kThread; }
 
   enum class Priority { kIdle = -8, kLow = -3, kNormal = 0, kHigh = 3, kCritical = 8 };
 
