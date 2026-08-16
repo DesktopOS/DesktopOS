@@ -17,6 +17,7 @@
 #include <base/system/timer.h>
 // For the declaration of main. A program cannot just define one: see the comment on it there.
 #include <base/process.h>
+#include <base/rpc/envelope.h>
 #include <base/system/console.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
@@ -1570,6 +1571,124 @@ static int useCapnProto() {
   return 0;
 }
 
+// The interface this exercise pretends to speak. A generated stub will emit one of these per
+// interface, taken from the schema's own type identifier; here it only has to be a constant that
+// both ends agree on and a third one does not.
+static constexpr uint64_t kSmokeInterface = 0xb2c0e4d97a1f8e35;
+
+// Exercises the RPC envelope over a real channel: a header and a Cap'n Proto payload written as one
+// message, with a handle travelling beside them in the channel's handle array rather than inside
+// the payload.
+//
+// This is the shape of an RPC without the generated stubs. What the generator emits will build
+// exactly this and read exactly this, so getting the framing wrong here is cheaper than getting it
+// wrong once something depends on the layout.
+static int useRpcEnvelope() {
+  using namespace desktop::base::rpc;
+
+  desktop::ChannelHandle client;
+  desktop::ChannelHandle server;
+  if (auto error = desktop::base::channelCreate(&client, &server);
+      error != desktop::SystemCallError::kSuccess) {
+    printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  capnp::MallocMessageBuilder builder;
+  auto smoke = builder.initRoot<Smoke>();
+  smoke.setCount(42);
+  smoke.setName("through a channel");
+  smoke.setKind(Smoke::Kind::QUIET);
+  smoke.getPayload().setText("with a pageset beside it");
+
+  auto flat = capnp::messageToFlatArray(builder);
+  auto payloadSize = flat.size() * sizeof(capnp::word);
+
+  // Eight byte aligned, so the payload sits word aligned behind the header. That is what capnp
+  // requires of anything it reads, and the buffer's alignment is the only place it can come from.
+  alignas(8) uint8_t message[1024];
+  if (sizeof(MessageHeader) + payloadSize > sizeof(message)) {
+    printf("the exercise message does not fit in %zu bytes.\n", sizeof(message));
+    return 1;
+  }
+
+  MessageHeader sent = {};
+  sent.magic = kMagic;
+  sent.txid = 1;
+  sent.interfaceId = kSmokeInterface;
+  sent.ordinal = 3;
+  sent.kind = MessageKind::kCall;
+  sent.flags = MessageFlags::kNone;
+
+  memcpy(message, &sent, sizeof(sent));
+  memcpy(message + sizeof(sent), flat.begin(), payloadSize);
+
+  desktop::PagesetHandle pageset;
+  if (auto error = desktop::base::pagesetCreate(0x1000, &pageset);
+      error != desktop::SystemCallError::kSuccess) {
+    printf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  desktop::Handle carried[1] = {pageset};
+  auto written =
+      desktop::base::channelWrite(client, message, sizeof(sent) + payloadSize, carried, 1);
+
+  alignas(8) uint8_t received[1024];
+  desktop::HandleInfo delivered[4] = {};
+  size_t receivedSize = sizeof(received);
+  size_t receivedHandles = 4;
+  auto read =
+      desktop::base::channelRead(server, received, &receivedSize, delivered, &receivedHandles);
+
+  printf("An envelope wrote %ld and read %ld: %llu bytes and %llu handle(s).\n",
+         static_cast<long>(written), static_cast<long>(read),
+         static_cast<unsigned long long>(receivedSize),
+         static_cast<unsigned long long>(receivedHandles));
+
+  MessageHeader header = {};
+  auto valid = readHeader(received, receivedSize, kSmokeInterface, header);
+
+  printf("  its header is %s: transaction %lu, ordinal %lu, kind %d.\n",
+         valid == HeaderError::kValid ? "good" : "bad", static_cast<unsigned long>(header.txid),
+         static_cast<unsigned long>(header.ordinal), static_cast<int>(header.kind));
+
+  // The payload begins where the header ends, word aligned because the buffer was.
+  capnp::FlatArrayMessageReader reader(
+      kj::arrayPtr(reinterpret_cast<const capnp::word *>(received + sizeof(header)),
+                   (receivedSize - sizeof(header)) / sizeof(capnp::word)));
+  auto body = reader.getRoot<Smoke>();
+
+  printf("  its payload reads count %lu and name \"%s\", and its handle names type %lu.\n",
+         static_cast<unsigned long>(body.getCount()), body.getName().cStr(),
+         static_cast<unsigned long>(delivered[0].type));
+
+  // What a receiver refuses before believing any of the above. Each of these is something a sender
+  // on the far end of a channel can put there, so each has to be an answer rather than a crash.
+  MessageHeader ignored = {};
+  auto damaged = sent;
+  damaged.magic = kMagic + 1;
+  printf("  a wrong magic is %d, a short message is %d, another interface is %d,\n",
+         static_cast<int>(readHeader(&damaged, sizeof(damaged), kSmokeInterface, ignored)),
+         static_cast<int>(readHeader(&sent, sizeof(sent) - 1, kSmokeInterface, ignored)),
+         static_cast<int>(readHeader(&sent, sizeof(sent), kSmokeInterface + 1, ignored)));
+
+  damaged = sent;
+  damaged.kind = static_cast<MessageKind>(9);
+  auto untracked = sent;
+  untracked.txid = 0;
+  printf("  an unknown kind is %d, and a call without a transaction is %d.\n",
+         static_cast<int>(readHeader(&damaged, sizeof(damaged), kSmokeInterface, ignored)),
+         static_cast<int>(readHeader(&untracked, sizeof(untracked), kSmokeInterface, ignored)));
+
+  printf("  closing the pageset that arrived: %ld, and both ends: %ld, %ld.\n",
+         static_cast<long>(desktop::base::handleClose(delivered[0].handle)),
+         static_cast<long>(desktop::base::handleClose(client)),
+         static_cast<long>(desktop::base::handleClose(server)));
+
+  return 0;
+}
+
 // Exercises the C++ runtime: the containers and streams a program links libc++ for, the run time
 // types RTTI makes available, and an exception whose unwind crosses the C library.
 //
@@ -2511,6 +2630,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useCapnProto()) {
+    return result;
+  }
+
+  if (auto result = useRpcEnvelope()) {
     return result;
   }
 
