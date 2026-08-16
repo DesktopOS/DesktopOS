@@ -70,6 +70,10 @@ struct Object {
   // as the x86_64 layout puts it. Zero for an object with no thread-local storage.
   intptr_t tlsOffset = 0;
 
+  // Which slot of a thread's vector holds this object's block. Zero for an object with none, which
+  // is what a thread-local relocation against nothing resolves to.
+  size_t tlsIndex = 0;
+
   // What runs before main, as a virtual address in the loaded image.
   uintptr_t initArray = 0;
   size_t initCount = 0;
@@ -91,4 +95,24 @@ struct Object {
 // not an object this can load.
 bool resolveGraph(const void *archive, size_t archiveSize, const Payload &program,
                   const char *programName, std::vector<Object> &objects);
+
+// Places a resolved graph in an address space and relocates it.
+//
+// Each object is given somewhere to live, its read-only and read-execute segments become mappings
+// of the archive itself -- shared by every process built from the same image, and correct
+// unrelocated because none of these objects has TEXTREL -- and its writable segments become
+// pagesets of their own that this process fills.
+//
+// The relocations are applied here rather than in the process being built. Every relocation offset
+// in these objects falls inside a writable segment, so the pages that need patching are exactly the
+// ones already mapped here in order to be filled. That is what makes an interpreter inside the
+// process unnecessary: by the time the first instruction runs, everything is bound.
+//
+// `reservations` receives what holds the addresses, which the caller keeps for as long as the
+// process does -- a reservation lives exactly as long as a handle names it. `entryPoint` receives
+// where the executable begins, biased by wherever it was placed.
+desktop::SystemCallError loadGraph(desktop::AddressSpaceHandle space,
+                                   desktop::PagesetHandle archive, std::vector<Object> &objects,
+                                   std::vector<desktop::VmarHandle> &reservations,
+                                   uintptr_t &entryPoint);
 } // namespace loader

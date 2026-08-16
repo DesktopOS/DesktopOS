@@ -274,15 +274,21 @@ public:
   LoaderService(desktop::base::Executor &executor, const Archive &archive)
       : executor_(executor), archive_(archive) {}
 
-  // Reads the object graph of every shared object in the archive and says what it found.
+  // Loads the object graph of every shared object in the archive into a process of its own, and
+  // takes it apart again.
   //
-  // Nothing is loaded from it. What this checks is the front half of dynamic linking against the
-  // objects it will actually be given: that every soname resolves to an entry, that every dynamic
-  // section parses, and that the order the graph comes out in is dependencies first. Those are the
-  // things that go wrong silently -- a graph resolved in the wrong order runs a constructor against
-  // a library that has not been initialised, which fails much later and somewhere else.
+  // Nothing runs. What this exercises is the whole of the loader's dynamic half short of running:
+  // every soname resolving to an entry, every dynamic section parsing, the graph coming out in
+  // dependency order, each object being placed and its segments mapped, and every relocation being
+  // applied through the pagesets this process fills before handing them over.
   //
-  // It goes when the first program is linked dynamically, that being a better test than this one.
+  // The names it reports as unanswered are the point rather than a fault. A graph rooted at a
+  // library is incomplete by construction: what libbase.so leaves undefined is the runtime, and the
+  // runtime lives in an executable. Twelve of them is exactly right, and that number changing is
+  // the thing to look at.
+  //
+  // All of this goes when the first program is linked dynamically, that being a better test than
+  // this one.
   void checkObjects() {
     loader::eachPayload(
         archive_.base, archive_.size, [&](const char *entry, const loader::Payload &payload) {
@@ -303,22 +309,34 @@ public:
 
           printf(", in that order.\n");
 
-          for (const auto &object : objects) {
-            printf("  %s: %llu of address space, %llu relocations (%llu relative), %llu in the "
-                   "plt, %llu before main",
-                   object.name.c_str(), static_cast<unsigned long long>(object.span),
-                   static_cast<unsigned long long>(object.relocationCount),
-                   static_cast<unsigned long long>(object.relativeCount),
-                   static_cast<unsigned long long>(object.pltRelocationCount),
-                   static_cast<unsigned long long>(object.initCount));
-
-            if (object.tlsSize) {
-              printf(", %llu of thread-local storage",
-                     static_cast<unsigned long long>(object.tlsSize));
-            }
-
-            printf(".\n");
+          // A process to put it in, because placing a segment needs an address space that is not
+          // this one and there is no such thing as a spare one.
+          desktop::ProcessHandle process;
+          desktop::AddressSpaceHandle space;
+          auto error =
+              desktop::base::processCreate(entry, name.size(), nullptr, 0, &process, &space);
+          if (failed(error)) {
+            printf("  making somewhere to put it failed with %ld.\n", static_cast<long>(error));
+            return;
           }
+
+          std::vector<desktop::VmarHandle> reservations;
+          uintptr_t entryPoint = 0;
+          error = loader::loadGraph(space, archive_.pageset, objects, reservations, entryPoint);
+          if (failed(error)) {
+            printf("  loading it failed with %ld.\n", static_cast<long>(error));
+          }
+
+          // Every handle, which is every page of it: the process never had a thread, so nothing is
+          // running in what these reservations describe and letting go of them is the whole of
+          // taking it apart.
+          for (auto reservation : reservations) {
+            desktop::base::handleClose(reservation);
+          }
+
+          desktop::base::handleClose(space);
+          desktop::base::processTerminate(process, 0);
+          desktop::base::handleClose(process);
         });
   }
 
