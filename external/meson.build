@@ -1270,6 +1270,28 @@ endif
 
 message(capnp_check.stdout().strip())
 
+# The interface describer runs on the host and reads capnp's own CodeGeneratorRequest, which needs
+# pycapnp. Gated the way llvm-libc's header generator is gated on PyYAML, and for the same reason:
+# Homebrew's python is externally managed, so the fix is a virtualenv rather than a pip install.
+rpc_python = python_module.find_installation(
+  get_option('rpc_python'),
+  modules: ['capnp'],
+  required: false,
+)
+
+if not rpc_python.found()
+  error(
+    'Describing an RPC interface needs a python3 with pycapnp,\n' + 'and "' + get_option(
+      'rpc_python',
+    ) + '" either was not found or lacks it.\n\n' + 'Homebrew\'s python is externally managed (PEP 668), so the least invasive fix\n' + 'is a virtualenv:\n' + '    python3 -m venv .venv && .venv/bin/pip install pycapnp\n' + '    meson configure build -Drpc_python=$PWD/.venv/bin/python3',
+  )
+endif
+
+# files rather than find_program, the way llvm-libc's hdrgen is named: find_program would bind an
+# interpreter of its own choosing, and the whole point of the option above is that the interpreter
+# is the one with pycapnp in it.
+rpc_describe_tool = files(src_root / 'tools' / 'capnpc-desktop.py')
+
 capnp_sources_tool = find_program(src_root / 'tools' / 'capnp-sources.py')
 
 capnp_source_groups = {}

@@ -26,3 +26,10 @@ option(
   value: 'python3',
   description: 'Interpreter used to run llvm-libc\'s header generator; needs PyYAML',
 )
+
+option(
+  'rpc_python',
+  type: 'string',
+  value: 'python3',
+  description: 'Interpreter used to describe RPC interfaces from their schemas; needs pycapnp',
+)

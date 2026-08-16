@@ -31,6 +31,7 @@
 #include <mutex>
 #include <pthread.h>
 #include <smoke.capnp.h>
+#include <smoke.rpc.h>
 #include <stdexcept>
 #include <stdint.h>
 #include <stdio.h>
@@ -1571,20 +1572,17 @@ static int useCapnProto() {
   return 0;
 }
 
-// The interface this exercise pretends to speak. A generated stub will emit one of these per
-// interface, taken from the schema's own type identifier; here it only has to be a constant that
-// both ends agree on and a third one does not.
-static constexpr uint64_t kSmokeInterface = 0xb2c0e4d97a1f8e35;
-
-// Exercises the RPC envelope over a real channel: a header and a Cap'n Proto payload written as one
-// message, with a handle travelling beside them in the channel's handle array rather than inside
-// the payload.
+// Exercises the RPC envelope and the generated interface description over a real channel: a header
+// and a Cap'n Proto payload written as one message, with a handle travelling beside them in the
+// channel's handle array rather than inside the payload.
 //
-// This is the shape of an RPC without the generated stubs. What the generator emits will build
-// exactly this and read exactly this, so getting the framing wrong here is cheaper than getting it
-// wrong once something depends on the layout.
+// The identifier, the ordinal and the handle marshalling all come from tools/capnpc-desktop.py
+// reading smoke.capnp, so nothing here writes down a number the schema already knows.
 static int useRpcEnvelope() {
   using namespace desktop::base::rpc;
+  using Smoker = desktop::rpc::Smoker;
+
+  constexpr uint64_t kSmokeInterface = Smoker::kInterfaceId;
 
   desktop::ChannelHandle client;
   desktop::ChannelHandle server;
@@ -1594,12 +1592,24 @@ static int useRpcEnvelope() {
     return 1;
   }
 
+  desktop::PagesetHandle pageset;
+  if (auto error = desktop::base::pagesetCreate(0x1000, &pageset);
+      error != desktop::SystemCallError::kSuccess) {
+    printf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // A reply carrying attach's results. The pageset does not go in the payload: put writes a marker
+  // into the field the schema marked as a handle and appends the handle itself to the array the
+  // channel will move.
   capnp::MallocMessageBuilder builder;
-  auto smoke = builder.initRoot<Smoke>();
-  smoke.setCount(42);
-  smoke.setName("through a channel");
-  smoke.setKind(Smoke::Kind::QUIET);
-  smoke.getPayload().setText("with a pageset beside it");
+  auto results = builder.initRoot<::Smoker::AttachResults>();
+  results.setSize(0x1000);
+
+  desktop::Handle carried[4] = {};
+  size_t carriedCount = 0;
+  Smoker::AttachResultsHandles outgoing = {pageset};
+  outgoing.put(results, carried, carriedCount);
 
   auto flat = capnp::messageToFlatArray(builder);
   auto payloadSize = flat.size() * sizeof(capnp::word);
@@ -1616,23 +1626,15 @@ static int useRpcEnvelope() {
   sent.magic = kMagic;
   sent.txid = 1;
   sent.interfaceId = kSmokeInterface;
-  sent.ordinal = 3;
-  sent.kind = MessageKind::kCall;
+  sent.ordinal = static_cast<uint16_t>(Smoker::Method::kAttach);
+  sent.kind = MessageKind::kReply;
   sent.flags = MessageFlags::kNone;
 
   memcpy(message, &sent, sizeof(sent));
   memcpy(message + sizeof(sent), flat.begin(), payloadSize);
 
-  desktop::PagesetHandle pageset;
-  if (auto error = desktop::base::pagesetCreate(0x1000, &pageset);
-      error != desktop::SystemCallError::kSuccess) {
-    printf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
-    return 1;
-  }
-
-  desktop::Handle carried[1] = {pageset};
-  auto written =
-      desktop::base::channelWrite(client, message, sizeof(sent) + payloadSize, carried, 1);
+  auto written = desktop::base::channelWrite(client, message, sizeof(sent) + payloadSize, carried,
+                                             carriedCount);
 
   alignas(8) uint8_t received[1024];
   desktop::HandleInfo delivered[4] = {};
@@ -1649,19 +1651,40 @@ static int useRpcEnvelope() {
   MessageHeader header = {};
   auto valid = readHeader(received, receivedSize, kSmokeInterface, header);
 
-  printf("  its header is %s: transaction %lu, ordinal %lu, kind %d.\n",
+  printf("  its header is %s: transaction %lu, method \"%s\", kind %d.\n",
          valid == HeaderError::kValid ? "good" : "bad", static_cast<unsigned long>(header.txid),
-         static_cast<unsigned long>(header.ordinal), static_cast<int>(header.kind));
+         Smoker::methodName(header.ordinal), static_cast<int>(header.kind));
 
   // The payload begins where the header ends, word aligned because the buffer was.
   capnp::FlatArrayMessageReader reader(
       kj::arrayPtr(reinterpret_cast<const capnp::word *>(received + sizeof(header)),
                    (receivedSize - sizeof(header)) / sizeof(capnp::word)));
-  auto body = reader.getRoot<Smoke>();
+  auto body = reader.getRoot<::Smoker::AttachResults>();
 
-  printf("  its payload reads count %lu and name \"%s\", and its handle names type %lu.\n",
-         static_cast<unsigned long>(body.getCount()), body.getName().cStr(),
-         static_cast<unsigned long>(delivered[0].type));
+  // take reads the marker, takes the handle the channel delivered, and checks it names a pageset
+  // rather than whatever the far end happened to send.
+  Smoker::AttachResultsHandles incoming;
+  auto handles = incoming.take(body, delivered, receivedHandles);
+
+  printf("  its payload reads size %llu, and its handle came back %s as %llu.\n",
+         static_cast<unsigned long long>(body.getSize()),
+         handles == HandleError::kValid ? "checked" : "refused",
+         static_cast<unsigned long long>(static_cast<uint64_t>(incoming.pages)));
+
+  printf("  allocating through the pageset that arrived: %ld.\n",
+         static_cast<long>(desktop::base::pagesetAlloc(incoming.pages, 0, 0x1000)));
+
+  // A handle of the wrong kind, which is what a peer speaking a different build of the interface
+  // sends. The marker says a handle is there and one is, so only the kind catches it.
+  desktop::HandleInfo mistyped[1] = {};
+  mistyped[0].handle = delivered[0].handle;
+  mistyped[0].type = desktop::ObjectType::kChannel;
+  mistyped[0].rights = delivered[0].rights;
+
+  Smoker::AttachResultsHandles refused;
+  printf("  a handle naming the wrong kind is %d, and one nobody claimed is %d.\n",
+         static_cast<int>(refused.take(body, mistyped, 1)),
+         static_cast<int>(refused.take(body, delivered, 2)));
 
   // What a receiver refuses before believing any of the above. Each of these is something a sender
   // on the far end of a channel can put there, so each has to be an answer rather than a crash.
@@ -1682,7 +1705,7 @@ static int useRpcEnvelope() {
          static_cast<int>(readHeader(&untracked, sizeof(untracked), kSmokeInterface, ignored)));
 
   printf("  closing the pageset that arrived: %ld, and both ends: %ld, %ld.\n",
-         static_cast<long>(desktop::base::handleClose(delivered[0].handle)),
+         static_cast<long>(desktop::base::handleClose(incoming.pages)),
          static_cast<long>(desktop::base::handleClose(client)),
          static_cast<long>(desktop::base::handleClose(server)));
 

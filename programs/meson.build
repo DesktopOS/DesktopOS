@@ -29,7 +29,11 @@ program_flags = user_program_flags + user_visibility_flags + user_include + [
 # about it gets declarations for an API that was not built.
 capnp_program_schemas = {'Init': 'init/smoke.capnp'}
 
+# Where an interface schema reaches /base/rpc/desktop.capnp, which declares the handle annotation.
+capnp_import_path = src_root / 'user-include'
+
 capnp_generated = {}
+capnp_rpc_generated = {}
 
 foreach name, schema : capnp_program_schemas
   capnp_generated += {
@@ -41,7 +45,33 @@ foreach name, schema : capnp_program_schemas
         capnp_tool,
         'compile',
         '-oc++:' + meson.current_build_dir(),
+        '--import-path=' + capnp_import_path,
         '--src-prefix=' + meson.current_source_dir() / fs.parent(schema),
+        '@INPUT@',
+      ],
+    ),
+  }
+
+  # The part capnp does not emit: ordinals, the interface identifier, and the handle fields. It
+  # includes the header above, which is why that target is named as an input rather than merely
+  # happening first.
+  capnp_rpc_generated += {
+    name: custom_target(
+      name + '-rpc',
+      input: files(schema),
+      output: fs.stem(fs.name(schema)) + '.rpc.h',
+      depends: capnp_generated[name],
+      command: [
+        rpc_python,
+        rpc_describe_tool,
+        '--output',
+        '@OUTPUT@',
+        '--capnp',
+        capnp_tool,
+        '--import-path',
+        capnp_import_path,
+        '--schema-header',
+        fs.name(schema) + '.h',
         '@INPUT@',
       ],
     ),
@@ -67,7 +97,7 @@ foreach name, source : programs
   schema_headers = []
   if capnp_generated.has_key(name)
     schema_sources = [capnp_generated[name][1]]
-    schema_headers = [capnp_generated[name][0]]
+    schema_headers = [capnp_generated[name][0], capnp_rpc_generated[name]]
   endif
 
   lib = static_library(

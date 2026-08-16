@@ -98,6 +98,27 @@ inline constexpr uint32_t kMagic = 0x44525001;
 inline constexpr uint32_t kHandleAbsent = 0;
 inline constexpr uint32_t kHandlePresent = 0xffffffff;
 
+// Why the handles a message carried did not match what it said about them.
+//
+// Every one of these is something the far end can produce, deliberately or by being an older build,
+// so each is an answer a receiver acts on rather than a state it can rule out.
+enum class HandleError {
+  kValid,
+
+  // A field held neither marker. Nothing else can be assumed about a payload that says this.
+  kMarker,
+
+  // More fields claimed a handle than the channel delivered.
+  kMissing,
+
+  // The channel delivered handles no field claimed. Refused rather than ignored: the sender and
+  // the receiver disagree about the method, and leaking them is a handle nobody closes.
+  kSurplus,
+
+  // A handle named a kind other than the one the schema declared.
+  kWrongType
+};
+
 // Why a message was refused before anything in it was believed.
 //
 // Separate answers rather than a bool because each is a different mistake by whoever sent it, and
