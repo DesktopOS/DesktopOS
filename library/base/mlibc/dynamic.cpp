@@ -1,0 +1,303 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Dynamic program entry point
+ *   Desktop Base Library
+ **********************************************************/
+// First, and for the reason mlibc's own sources put it first: it is what says this is a static
+// build of the C library, and tcb.hpp reads that to decide whether the flag below is a constant or
+// something a loader defines. Without it this file and libbase.so disagree about which.
+#include <internal-config.h>
+
+#include <base/memory.h>
+#include <base/module.h>
+#include <base/process.h>
+#include <base/system/console.h>
+#include <base/system/thread.h>
+#include <elf.h>
+#include <link.h>
+#include <mlibc/dlapi.hpp>
+#include <mlibc/rtld-abi.hpp>
+#include <mlibc/rtld-config.hpp>
+#include <mlibc/stack_protector.hpp>
+#include <mlibc/tcb.hpp>
+#include <mlibc/thread.hpp>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+// What a dynamically linked program begins in, in place of the C library's own start-up path.
+//
+// A statically linked program enters mlibc's rtld, which relocates the image and then starts the C
+// library. Nothing here relocates anything: the loader binds every relocation from outside the
+// process before its first instruction runs, so by the time this is reached every symbol is already
+// resolved and every GOT slot already filled.
+//
+// What is left is the part that cannot happen out there. Thread-local storage has to be laid out
+// per thread and the thread pointer is a register; constructors have to run in this address space;
+// and an unwinder looking for frame descriptions has to ask something in here where the objects
+// are. Those, plus the calls the C library expects a dynamic linker to answer, are the whole of
+// this file.
+//
+// The twelve names below are exactly what libbase.so leaves undefined. There is nothing else it
+// wants from a loader.
+
+// The canary a compiled-in stack check compares against, which the C library owns and every control
+// block carries a copy of.
+extern "C" uintptr_t __stack_chk_guard;
+
+namespace {
+
+// Read off the initial stack before anything else runs, and never written again.
+uintptr_t *EntryStack;
+uint64_t BootstrapValue;
+uint64_t ProviderValue;
+const desktop::base::Modules *Modules;
+
+// What mlibc asks about the environment it was started in. Nothing here reads LD_ variables or
+// debugs the loader, so every answer is the quiet one.
+constexpr mlibc::RtldConfig Config{false, false, false};
+
+// The auxiliary vector's value for a tag, or zero if it does not carry one. The layout is the
+// System V one the loader wrote and crt1.S passed on untouched.
+uint64_t auxiliaryValue(uintptr_t *entryStack, uintptr_t tag) {
+  auto cursor = entryStack;
+  cursor += 1 + static_cast<size_t>(*cursor) + 1;
+
+  while (*cursor) {
+    ++cursor;
+  }
+
+  ++cursor;
+
+  for (; *cursor; cursor += 2) {
+    if (*cursor == tag) {
+      return cursor[1];
+    }
+  }
+
+  return 0;
+}
+
+uintptr_t alignUp(uintptr_t value, uintptr_t alignment) {
+  return (value + alignment - 1) & ~(alignment - 1);
+}
+
+// Says something and stops, for the failures that happen before there is a C library to say it
+// with. The console call is the one thing that works with nothing set up at all.
+[[noreturn]] void fail(const char *message) {
+  size_t length = 0;
+  while (message[length]) {
+    ++length;
+  }
+
+  size_t written = 0;
+  desktop::base::write(2, message, length, &written);
+  desktop::base::processExit(-1);
+}
+} // namespace
+
+namespace mlibc {
+
+// Set once the first thread has one. Everything in the C library that touches thread-local state
+// asks this first, because there is a window at the very start where there is no block to touch.
+bool tcb_available_flag = false;
+} // namespace mlibc
+
+extern "C" {
+
+// A thread control block, and the thread-local storage that goes under it.
+//
+// x86_64 puts the blocks below the thread pointer, so the allocation is the storage followed by the
+// control block and the pointer lands between them. Every offset the loader assigned is negative
+// from here, which is why they can be added to this address without knowing anything else.
+//
+// Called for every thread and not only the first: mlibc's thread creation calls it for each one. So
+// nothing here may read state it also writes, and no two callers may be given the same block.
+Tcb *__rtld_allocateTcb() {
+  auto initial = Modules ? Modules->tlsInitialSize : 0;
+  auto slots = Modules ? Modules->tlsSlots : 1;
+  auto strictest = Modules && (Modules->tlsAlign > alignof(Tcb)) ? Modules->tlsAlign : alignof(Tcb);
+
+  using Keys = frg::array<Tcb::LocalKey, PTHREAD_KEYS_MAX>;
+
+  // Pages from the kernel rather than the heap, and everything the block needs carved out of one of
+  // them.
+  //
+  // malloc is not available here. The C library's allocator reports failure through errno, errno is
+  // thread-local, and a thread-local read is a call to __dlapi_get_tls -- which reads the very
+  // block this is trying to make. The first thread would fault on a null one before it had ever run
+  // a line of the program. mlibc's own rtld has a separate allocator for exactly this reason; this
+  // has the kernel, which is simpler and is already what the heap is built on.
+  auto extent = initial + strictest + sizeof(Tcb) + slots * sizeof(void *) + sizeof(Keys);
+
+  uintptr_t allocation = 0;
+  if (desktop::base::allocate(0, extent, &allocation) != desktop::SystemCallError::kSuccess) {
+    return nullptr;
+  }
+
+  // The storage below and the control block above, because that is where x86_64 puts them: every
+  // offset the loader assigned is negative from the thread pointer.
+  auto address = alignUp(allocation + initial, strictest);
+  auto tcb = new (reinterpret_cast<void *>(address)) Tcb;
+
+  // Nothing is zeroed here. The pages arrived that way, which is what an anonymous allocation
+  // means, and every field left alone below wants zero.
+  tcb->selfPointer = tcb;
+  tcb->stackCanary = __stack_chk_guard;
+  tcb->cancelBits = 1;
+  tcb->isJoinable = 1;
+
+  auto after = reinterpret_cast<uintptr_t>(tcb) + sizeof(Tcb);
+  tcb->dtvSize = slots;
+  tcb->dtvPointers = reinterpret_cast<void **>(after);
+  tcb->localKeys = reinterpret_cast<Keys *>(after + slots * sizeof(void *));
+
+  // One entry per object that has thread-local storage, pointing at that object's block within the
+  // storage below. Slot zero belongs to nothing and stays null, being what a thread-local
+  // relocation against nothing was bound to.
+  for (uint64_t i = 0; Modules && (i < Modules->count); ++i) {
+    const auto &module = Modules->modules[i];
+    if (!module.tlsSize) {
+      continue;
+    }
+
+    auto block = reinterpret_cast<char *>(tcb) + module.tlsOffset;
+    tcb->dtvPointers[module.tlsIndex] = block;
+
+    // The template, then zeroes. calloc left the rest zero, which is what the part of a segment
+    // past its file content has to be.
+    if (module.tlsImageSize) {
+      memcpy(block, reinterpret_cast<const void *>(module.tlsImage), module.tlsImageSize);
+    }
+  }
+
+  return tcb;
+}
+
+// Where a thread-local symbol is, for this thread.
+//
+// The compiler emits a pair -- which object, and how far into its block -- and a call here to turn
+// them into an address. The loader made the first an index rather than a pointer, mlibc treating it
+// as opaque, so this is a subscript and an addition.
+void *__dlapi_get_tls(struct __abi_tls_entry *entry) {
+  auto tcb = mlibc::get_current_tcb();
+  auto index = reinterpret_cast<uintptr_t>(entry->object);
+  return static_cast<char *>(tcb->dtvPointers[index]) + entry->offset + TLS_DTV_OFFSET;
+}
+
+// The stack the process began on, which is where the C library reads its arguments and environment
+// from. Its own constructor asks for this, which is why it is answered before any of them run.
+uintptr_t *__dlapi_entrystack() { return EntryStack; }
+
+const mlibc::RtldConfig &__dlapi_get_config() { return Config; }
+
+// Every object, for whoever is walking them. This is what dl_iterate_phdr becomes, and the reason
+// it matters is unwinding: libunwind finds an object's frame descriptions through it, so an
+// exception thrown in one object and caught in another needs this to be right. It fails at the
+// first throw that crosses a boundary and nowhere earlier.
+int __dlapi_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *), void *data) {
+  if (!Modules) {
+    return 0;
+  }
+
+  for (uint64_t i = 0; i < Modules->count; ++i) {
+    const auto &module = Modules->modules[i];
+
+    dl_phdr_info info{};
+    info.dlpi_addr = module.base;
+    info.dlpi_name = reinterpret_cast<const char *>(module.name);
+    info.dlpi_phdr = reinterpret_cast<const Elf64_Phdr *>(module.phdrs);
+    info.dlpi_phnum = static_cast<Elf64_Half>(module.phdrCount);
+    info.dlpi_adds = Modules->count;
+    info.dlpi_subs = 0;
+    info.dlpi_tls_modid = module.tlsIndex;
+    info.dlpi_tls_data = nullptr;
+
+    if (auto result = callback(&info, sizeof(info), data)) {
+      return result;
+    }
+  }
+
+  return 0;
+}
+
+// Loading something after the fact, which nothing does yet.
+//
+// The loader is a process rather than a library here, so this is not work that belongs in this file
+// at all: opening an object means asking the loader over the channel every process is created
+// holding, and it can map and relocate one exactly as it does at start-up. Until something wants
+// it, saying so honestly is better than a partial answer.
+const char *__dlapi_error() { return "this system does not load objects after start-up yet"; }
+
+void *__dlapi_open(const char *, int, void *) { return nullptr; }
+
+void *__dlapi_resolve(void *, const char *, void *, const char *) { return nullptr; }
+
+int __dlapi_reverse(const void *, __dlapi_symbol *) { return -1; }
+
+int __dlapi_close(void *) { return -1; }
+
+// What runs when the process is on its way out. Destructors registered against an object are run by
+// the C library's own exit path; there is nothing here that unloading would additionally have to
+// undo, because nothing was loaded after start-up.
+void __dlapi_exit() {}
+
+// The step between _start and main, in place of the one a static program has.
+//
+// The order is the whole of it. The control block first, because a constructor may touch
+// thread-local state and every one of them is entitled to; then the objects' constructors in the
+// order the loader put them in, which is dependencies first and is the only ordering guarantee
+// there is; then main.
+void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char **)) {
+  EntryStack = entryStack;
+  BootstrapValue = auxiliaryValue(entryStack, desktop::base::kAuxBootstrap);
+  ProviderValue = auxiliaryValue(entryStack, desktop::base::kAuxProvider);
+  Modules = reinterpret_cast<const desktop::base::Modules *>(
+      auxiliaryValue(entryStack, desktop::base::kAuxModules));
+
+  // A dynamically linked program is made of objects it was told about. Without that table there is
+  // no thread-local storage to lay out and no constructors to run, and the first thing to touch
+  // either faults somewhere that says nothing about why.
+  if (!Modules) {
+    fail("This program is dynamically linked and was started without a module table.\n");
+  }
+
+  auto tcb = __rtld_allocateTcb();
+  if (!tcb) {
+    fail("There is no memory for a thread control block.\n");
+  }
+
+  if (desktop::base::setThreadPointer(tcb) != desktop::SystemCallError::kSuccess) {
+    fail("The thread pointer was refused.\n");
+  }
+
+  mlibc::tcb_available_flag = true;
+
+  // The arguments, read from the same stack. mlibc reads them again for itself in a constructor
+  // below, through __dlapi_entrystack, which is why nothing here has to tell it.
+  auto argc = static_cast<int>(*entryStack);
+  auto argv = reinterpret_cast<char **>(entryStack + 1);
+
+  for (uint64_t i = 0; Modules && (i < Modules->count); ++i) {
+    const auto &module = Modules->modules[i];
+    auto entries = reinterpret_cast<void (**)()>(module.initArray);
+
+    for (uint64_t j = 0; j < module.initCount; ++j) {
+      entries[j]();
+    }
+  }
+
+  // environ is the C library's, and by now its own constructor has filled it.
+  extern char **environ;
+  exit(mainFunction(argc, argv, environ));
+}
+}
+
+namespace desktop::base {
+
+ChannelHandle bootstrapChannel() { return ChannelHandle(BootstrapValue); }
+
+ChannelHandle providerChannel() { return ChannelHandle(ProviderValue); }
+} // namespace desktop::base

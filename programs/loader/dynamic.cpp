@@ -311,6 +311,29 @@ const void *Object::at(uintptr_t address) const {
   return nullptr;
 }
 
+bool isDynamic(const Payload &payload) {
+  if (payload.size < sizeof(Elf64_Ehdr)) {
+    return false;
+  }
+
+  auto header = static_cast<const Elf64_Ehdr *>(payload.base);
+  auto table = static_cast<size_t>(header->e_phnum) * sizeof(Elf64_Phdr);
+  if ((header->e_phoff >= payload.size) || (table > payload.size - header->e_phoff)) {
+    return false;
+  }
+
+  auto phdrs = reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.base) +
+                                                    header->e_phoff);
+
+  for (Elf64_Half i = 0; i < header->e_phnum; ++i) {
+    if (phdrs[i].p_type == PT_DYNAMIC) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 bool resolveGraph(const void *archive, size_t archiveSize, const Payload &program,
                   const char *programName, std::vector<Object> &objects) {
   objects.clear();
@@ -571,7 +594,10 @@ SystemCallError relocateObject(const std::vector<Object> &objects, const Object 
     // SharedObject * it never dereferences -- so it is the index of the object's slot in the
     // thread's vector, which is what makes finding it later a subscript.
     case R_X86_64_DTPMOD64:
-      *value = symbol ? static_cast<uint64_t>(definer->tlsIndex) : 0;
+      // No symbol means this object's own storage rather than nothing. A thread-local that nothing
+      // outside can name still lives somewhere, and where it lives is here -- writing the slot that
+      // belongs to nothing instead resolves every access to it against a null block.
+      *value = static_cast<uint64_t>(symbol ? definer->tlsIndex : object.tlsIndex);
       break;
 
     // And where in that block. A thread-local symbol's value is already an offset within its own

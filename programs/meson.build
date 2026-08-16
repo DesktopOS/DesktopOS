@@ -134,6 +134,16 @@ program_extra_flags = {
   'Loader': boost_include,
 }
 
+# Programs linked against the shared objects rather than the static archives.
+#
+# A dynamic program carries none of the C library: it names libbase.so and the
+# loader binds it before the program runs. What it does carry is
+# base_dynamic_library, which is the part of start-up that can only happen inside
+# the process -- the thread control block, the constructors and dl_iterate_phdr.
+# There is no PT_INTERP, because there is no interpreter: the loader relocates
+# from outside, so nothing in here has to.
+dynamic_programs = ['Hello']
+
 program_bin_map = {}
 program_bins = []
 
@@ -175,10 +185,18 @@ foreach name, sources : programs
   # An archive only answers the undefined symbols outstanding when the linker
   # reaches it, so a library placed before the one that needs it contributes
   # nothing.
-  target = custom_target(
-    name,
-    output: [name, name + '.dbg'],
-    input: [
+  if dynamic_programs.contains(name)
+    link_inputs = [lib, base_dynamic_library, base_shared_library[0], compiler_rt_library]
+    link_arguments = [
+      '--whole-archive',
+      '@INPUT0@',
+      '--no-whole-archive',
+      '@INPUT1@',
+      '@INPUT2@',
+      '@INPUT3@',
+    ]
+  else
+    link_inputs = [
       lib,
       base_startup_library,
       mlibc_rtld_library,
@@ -189,7 +207,27 @@ foreach name, sources : programs
       cxx_library,
       base_library,
       compiler_rt_library,
-    ],
+    ]
+    link_arguments = [
+      '--whole-archive',
+      '@INPUT0@',
+      '--no-whole-archive',
+      '@INPUT1@',
+      '@INPUT2@',
+      '@INPUT3@',
+      '@INPUT4@',
+      '@INPUT5@',
+      '@INPUT6@',
+      '@INPUT7@',
+      '@INPUT8@',
+      '@INPUT9@',
+    ]
+  endif
+
+  target = custom_target(
+    name,
+    output: [name, name + '.dbg'],
+    input: link_inputs,
     build_by_default: true,
     command: [
       link_tool,
@@ -217,19 +255,7 @@ foreach name, sources : programs
       '--lto-whole-program-visibility',
       '--undefined',
       '_start',
-      '--whole-archive',
-      '@INPUT0@',
-      '--no-whole-archive',
-      '@INPUT1@',
-      '@INPUT2@',
-      '@INPUT3@',
-      '@INPUT4@',
-      '@INPUT5@',
-      '@INPUT6@',
-      '@INPUT7@',
-      '@INPUT8@',
-      '@INPUT9@',
-    ],
+    ] + link_arguments,
   )
 
   program_bins += target[0]

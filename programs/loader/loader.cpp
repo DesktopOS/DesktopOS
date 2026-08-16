@@ -146,8 +146,11 @@ bool sendBootstrap(desktop::ChannelHandle channel) {
 struct Launched {
   desktop::ProcessHandle process;
   desktop::AddressSpaceHandle space;
-  desktop::VmarHandle image;
   desktop::VmarHandle stack;
+
+  // What holds the addresses the image is at. One for a static program, and one per object plus the
+  // module table for a dynamic one.
+  std::vector<desktop::VmarHandle> image;
 };
 
 // Everything the loader holds for one program it started: the process, its memory, and the channel
@@ -218,9 +221,35 @@ bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHand
   }
 
   loader::Layout layout{};
-  error = loader::placeImage(launched.space, archive.pageset, payload, layout, launched.image);
-  if (failed(error)) {
-    return false;
+  if (loader::isDynamic(payload)) {
+    // Everything it is made of, placed and bound before it runs. The table is what tells it what
+    // those objects were, since nothing in a relocated image says so.
+    std::vector<loader::Object> objects;
+    if (!loader::resolveGraph(archive.base, archive.size, payload, name, objects)) {
+      return false;
+    }
+
+    error = loader::loadGraph(launched.space, archive.pageset, objects, launched.image,
+                              layout.entryPoint);
+    if (failed(error)) {
+      return false;
+    }
+
+    desktop::VmarHandle table;
+    error = loader::placeModules(launched.space, objects, bootstrap.modules, table);
+    if (failed(error)) {
+      return false;
+    }
+
+    launched.image.push_back(table);
+  } else {
+    desktop::VmarHandle image;
+    error = loader::placeImage(launched.space, archive.pageset, payload, layout, image);
+    if (failed(error)) {
+      return false;
+    }
+
+    launched.image.push_back(image);
   }
 
   uintptr_t stackTop = 0;
@@ -273,80 +302,6 @@ class LoaderService : public desktop::rpc::Loader::Service,
 public:
   LoaderService(desktop::base::Executor &executor, const Archive &archive)
       : executor_(executor), archive_(archive) {}
-
-  // Loads the object graph of every shared object in the archive into a process of its own, and
-  // takes it apart again.
-  //
-  // Nothing runs. What this exercises is the whole of the loader's dynamic half short of running:
-  // every soname resolving to an entry, every dynamic section parsing, the graph coming out in
-  // dependency order, each object being placed and its segments mapped, and every relocation being
-  // applied through the pagesets this process fills before handing them over.
-  //
-  // The names it reports as unanswered are the point rather than a fault. A graph rooted at a
-  // library is incomplete by construction: what libbase.so leaves undefined is the runtime, and the
-  // runtime lives in an executable. Twelve of them is exactly right, and that number changing is
-  // the thing to look at.
-  //
-  // All of this goes when the first program is linked dynamically, that being a better test than
-  // this one.
-  void checkObjects() {
-    loader::eachPayload(
-        archive_.base, archive_.size, [&](const char *entry, const loader::Payload &payload) {
-          std::string_view name(entry);
-          if ((name.size() < 3) || (name.substr(name.size() - 3) != ".so")) {
-            return;
-          }
-
-          std::vector<loader::Object> objects;
-          if (!loader::resolveGraph(archive_.base, archive_.size, payload, entry, objects)) {
-            return;
-          }
-
-          printf("%s links against", entry);
-          for (const auto &object : objects) {
-            printf(" %s", object.name.c_str());
-          }
-
-          printf(", in that order.\n");
-
-          // A process to put it in, because placing a segment needs an address space that is not
-          // this one and there is no such thing as a spare one.
-          desktop::ProcessHandle process;
-          desktop::AddressSpaceHandle space;
-          auto error =
-              desktop::base::processCreate(entry, name.size(), nullptr, 0, &process, &space);
-          if (failed(error)) {
-            printf("  making somewhere to put it failed with %ld.\n", static_cast<long>(error));
-            return;
-          }
-
-          std::vector<desktop::VmarHandle> reservations;
-          uintptr_t entryPoint = 0;
-          error = loader::loadGraph(space, archive_.pageset, objects, reservations, entryPoint);
-          if (failed(error)) {
-            printf("  loading it failed with %ld.\n", static_cast<long>(error));
-          } else {
-            uintptr_t modules = 0;
-            desktop::VmarHandle table;
-            if (failed(loader::placeModules(space, objects, modules, table))) {
-              printf("  describing it to itself failed.\n");
-            } else {
-              reservations.push_back(table);
-            }
-          }
-
-          // Every handle, which is every page of it: the process never had a thread, so nothing is
-          // running in what these reservations describe and letting go of them is the whole of
-          // taking it apart.
-          for (auto reservation : reservations) {
-            desktop::base::handleClose(reservation);
-          }
-
-          desktop::base::handleClose(space);
-          desktop::base::processTerminate(process, 0);
-          desktop::base::handleClose(process);
-        });
-  }
 
   // What the manifests in the boot archive declare, read once before anything runs.
   //
@@ -415,7 +370,10 @@ public:
     // gone is answered rather than fatal, so this covers a build that failed at any point in it.
     auto abandon = [&](const Launched &launched) {
       desktop::base::handleClose(launched.stack);
-      desktop::base::handleClose(launched.image);
+      for (auto reservation : launched.image) {
+        desktop::base::handleClose(reservation);
+      }
+
       desktop::base::handleClose(launched.space);
       desktop::base::handleClose(launched.process);
       desktop::base::handleClose(providerPeer);
@@ -633,7 +591,10 @@ private:
     // space, and the last handle naming one is what releases every page in it. Safe now and not one
     // moment sooner -- the process they belonged to has ended.
     desktop::base::handleClose(session->launched.stack);
-    desktop::base::handleClose(session->launched.image);
+    for (auto reservation : session->launched.image) {
+      desktop::base::handleClose(reservation);
+    }
+
     desktop::base::handleClose(session->launched.space);
     desktop::base::handleClose(session->launched.process);
 
@@ -699,7 +660,6 @@ int main(int, char *argv[], char *[]) {
 
   LoaderService service(executor, archive);
   service.readManifests();
-  service.checkObjects();
 
   if (!service.start(kProgram, true, false)) {
     return 1;

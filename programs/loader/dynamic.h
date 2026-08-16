@@ -93,6 +93,10 @@ struct Object {
 // Resolved by name against the boot archive, because a soname is all a DT_NEEDED gives and there is
 // no file system to look one up in. False, having said which name, if something is missing or is
 // not an object this can load.
+// Whether an image is made of more than itself: a program with a PT_DYNAMIC names other objects and
+// has to be linked against them, and one without is complete as it stands.
+bool isDynamic(const Payload &payload);
+
 bool resolveGraph(const void *archive, size_t archiveSize, const Payload &program,
                   const char *programName, std::vector<Object> &objects);
 

@@ -152,6 +152,28 @@ base_startup_library = static_library(
   pic: true,
 )
 
+# The same, for a program that is linked dynamically rather than statically.
+#
+# It replaces both base_startup_library and mlibc's rtld: there is no interpreter
+# in a dynamic program here, because the loader binds every relocation from
+# outside the process before it runs. What is left is what can only happen
+# inside -- the thread control block, the constructors, and dl_iterate_phdr --
+# and the calls the C library expects a dynamic linker to answer.
+#
+# crt1.S is in both archives rather than an archive of its own. _start is four
+# instructions, and a program links one of these or the other and never both.
+base_dynamic_library = static_library(
+  'base_dynamic',
+  files(
+    'mlibc/crt1.S',
+    'mlibc/dynamic.cpp',
+  ),
+  sources: system_call_generated_headers,
+  c_args: base_port_c_flags,
+  cpp_args: base_port_flags,
+  pic: true,
+)
+
 base_library = static_library(
   'base',
   files(

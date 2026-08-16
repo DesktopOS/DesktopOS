@@ -2,25 +2,36 @@
 
 The three shared objects in this directory are built, but nothing loads them.
 
-The loader process itself exists — `programs/loader` — and does the static half. It reads an
-`ET_EXEC` image out of the boot archive, maps the read-only and read-execute segments straight out
-of the archive's pageset, builds the writable ones as read-only mappings that `vmarAlloc` turns
-copy-on-write, writes a System V entry stack into a pageset of its own, and starts the first thread.
-`Test` is started that way. The kernel is not involved in any of it: `kernel/process/loader.cpp`
-starts the loader and nothing else, knows nothing about `PT_DYNAMIC` or `PT_INTERP`, and is meant to
-stay that way.
+The loader process itself exists -- `programs/loader` -- and both halves are now written.
 
-What is left is the dynamic half, and this file is the measured description of it. Everything below
-was read out of the objects the build produces rather than recalled, so it is what the loader will
-actually meet.
+**Static images.** It reads an `ET_EXEC` out of the boot archive, maps the read-only and
+read-execute segments straight out of the archive's pageset, builds the writable ones as read-only
+mappings that `vmarAlloc` turns copy-on-write, writes a System V entry stack into a pageset of its
+own, and starts the first thread.
 
-The segment handling is already the shape that half needs: one pageset per object, mapped into every
-process that wants it, with `vmarAlloc` making each process's writable segments its own. What is
-missing is everything in between -- the relocations, the thread control block, and the twelve entry
-points in the next section.
+**Dynamic images.** It reads `PT_DYNAMIC`, resolves `DT_NEEDED` against the archive by soname,
+places every object, and **applies every relocation from outside the process** -- patched into the
+private pagesets it fills before they are handed over. There is no interpreter inside the process
+and no `PT_INTERP`, because there is nothing left for one to do: by the time the first instruction
+runs, every symbol is bound.
 
-Programs are still statically linked and still boot. Nothing here is on the path of anything that
-runs today.
+That is possible because every relocation offset in these objects falls inside a writable segment
+and nothing has `TEXTREL`, so the pages needing patching are exactly the ones already mapped in the
+loader in order to be filled. Nothing is lost by it: relocations only touch writable pages, which
+are per-process either way.
+
+What remains inside the process is `library/base/mlibc/dynamic.cpp`, linked into each dynamic
+program in place of mlibc's rtld. It is the part that cannot happen outside -- the thread control
+block, the constructors, and `dl_iterate_phdr` -- and the twelve calls below. `Hello` is linked this
+way and runs; it is 6.5 KB rather than 560 KB, carrying none of the C library.
+
+The kernel is not involved in any of it: `kernel/process/loader.cpp` starts the loader and nothing
+else, knows nothing about `PT_DYNAMIC` or `PT_INTERP`, and is meant to stay that way.
+
+What is left is `Test`, which is still static and is what would exercise the deeper graph --
+`libbase-cpp.so` through `libc++.so` to `libbase.so` -- along with exceptions crossing an object
+boundary and threads beyond the first. Section 5 and section 7 are the ones that go untested until
+it does.
 
 ## The objects
 
