@@ -24,6 +24,10 @@ Channel::~Channel() {
   // reach a handle table, or another channel, or this lock.
   std::deque<ChannelMessage> abandoned;
 
+  // The same, for telling the far end that this one has gone. See Channel::send: the signal has to
+  // happen under the lock and the delivery it produces must not.
+  Object::Notifications pending;
+
   {
     Lock::Region lock(core_->lock);
     auto &side = core_->sides[index_];
@@ -36,7 +40,23 @@ Channel::~Channel() {
     // What was written to this end and never read. It goes with the end it was addressed to.
     abandoned = std::move(side.messages);
     side.queuedBytes = 0;
+
+    // The far end becomes ready, because from here on a read of it answers immediately: kNotFound
+    // rather than kNotReady, for as long as it exists. Without this a reader waiting on a channel
+    // whose peer has gone waits forever -- the state changed and nothing said so -- and closing the
+    // end a service was reading is exactly what a process exiting does.
+    //
+    // Reached through the bare pointer under the lock, for the reason send() gives.
+    //
+    // Once is enough, which is why this is the same counting signal a message sends rather than
+    // something that stays. What the wake tells a reader is that the far end has gone, and there is
+    // nothing after that for a second one to add.
+    if (auto *peer = core_->sides[index_ ^ 1].endpoint) {
+      peer->signal(1, INT_MAX, pending);
+    }
   }
+
+  pending.flush();
 }
 
 void Channel::create(ChannelRef &end0, ChannelRef &end1) {
@@ -67,8 +87,18 @@ Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize,
   Lock::Region lock(core_->lock);
   auto &side = core_->sides[index_];
 
-  // A claimed signal stands for a message that was queued before it, so there is one here.
-  assert(side.messages.size());
+  // A claimed signal stands for a message that was queued before it, with one exception: the far
+  // end signals this one as it goes, so that a reader waiting on a channel whose peer has just
+  // closed wakes up instead of waiting for a message that can no longer come. That signal stands
+  // for the end going rather than for anything to read.
+  //
+  // So an empty queue here is that signal and only that signal, which is what the assertion says.
+  // The two arrive in order -- whatever was queued before the close is still ahead of it -- so a
+  // reader spends the message signals first and reaches this once there is nothing left.
+  if (side.messages.empty()) {
+    assert(!core_->sides[index_ ^ 1].endpoint);
+    return ReceiveResult::kPeerClosed;
+  }
 
   auto &head = side.messages.front();
   size = head.size;

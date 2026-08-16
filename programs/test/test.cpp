@@ -2008,32 +2008,57 @@ static int useRpcNonsense() {
   return failures;
 }
 
-// Defined with the process tests below, which is where waiting on one belongs. Declared here
-// because the loader exercise is the one caller of it that is not among them.
-static desktop::SystemCallError waitForProcess(desktop::ProcessHandle process, long *code,
-                                               int64_t timeout);
-
 // Asks the Loader to start a program, on the channel this process was created holding.
 //
 // Everything before this was a call to the kernel. This is a call to another program, over the one
 // handle this process began with, and what comes back is a process that neither the kernel nor this
 // program built -- it was built by the loader, in user mode, because it was asked to.
+//
+// Twice, because the second one is what proves the loader gives a finished process back. A session
+// is collected at the launch after it ended, so a loader that never reclaimed anything and one that
+// does look identical until something is started for a second time.
 static desktop::base::Task loaderClient(desktop::base::Executor &executor,
-                                        desktop::rpc::Loader::Client &loader,
-                                        desktop::ProcessHandle &started, int &failures) {
-  auto request = loader.launchRequest();
-  request.setName("Hello");
+                                        desktop::rpc::Loader::Client &loader, int &failures) {
+  // Hello's own choice, which is what makes reading it back evidence that the process that ran was
+  // the one asked for rather than something that merely ended.
+  constexpr long kHelloExitCode = 7;
 
-  auto response = co_await request.send();
-  if (!response.ok()) {
-    printf("  launching Hello failed with %ld.\n", static_cast<long>(response.status()));
-    ++failures;
-  } else {
-    // ok() already means a handle arrived and that it named a process, so there is nothing to check
-    // about it here. It outlives the reply, which is why it is copied out of the response.
-    started = response.handles.process;
-    printf("  the Loader started Hello and answered with process handle %llu.\n",
+  for (int turn = 1; turn <= 2; ++turn) {
+    auto request = loader.launchRequest();
+    request.setName("Hello");
+
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      printf("  launching Hello failed with %ld.\n", static_cast<long>(response.status()));
+      ++failures;
+      break;
+    }
+
+    // ok() already means a handle arrived and that it named a process, so there is nothing left to
+    // check about it. It outlives the reply, which is why it is taken out of the response.
+    auto started = response.handles.process;
+    printf("  turn %d: the Loader started Hello, answering with process handle %llu.\n", turn,
            static_cast<unsigned long long>(static_cast<uint64_t>(started)));
+
+    // Waited for here rather than after the executor stops, because a handle to a process is a
+    // thing that becomes signalled and this is what waiting on one looks like when there is an
+    // executor to wait in.
+    if (auto status = co_await desktop::base::Awaitable(executor, started);
+        status != desktop::SystemCallError::kSuccess) {
+      printf("  waiting for Hello failed with %ld.\n", static_cast<long>(status));
+      ++failures;
+      break;
+    }
+
+    long code = -1;
+    desktop::base::processGetExitCode(started, &code);
+    printf("  turn %d: Hello exited with code %ld, expecting %ld.\n", turn, code, kHelloExitCode);
+
+    if (code != kHelloExitCode) {
+      ++failures;
+    }
+
+    desktop::base::handleClose(started);
   }
 
   // A name the archive does not carry. The loader has to answer rather than stop, because a service
@@ -2076,37 +2101,12 @@ static int useLoader() {
   printf("Asking the Loader for another program:\n");
 
   int failures = 0;
-  desktop::ProcessHandle started;
-
   desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
 
   transport.start();
-  executor.spawn(loaderClient(executor, loader, started, failures));
+  executor.spawn(loaderClient(executor, loader, failures));
   executor.run();
-
-  if (!started.isValid()) {
-    return failures ? failures : 1;
-  }
-
-  // Outside the executor, because there is nothing else left to run and the wait is the only thing
-  // this is doing. Hello exits with a number of its own choosing, which is what makes the answer
-  // evidence that the process that ran was the one asked for.
-  constexpr long kHelloExitCode = 7;
-  long code = -1;
-  auto error = waitForProcess(started, &code, -1);
-  if (error != desktop::SystemCallError::kSuccess) {
-    printf("  waiting for Hello failed with %ld.\n", static_cast<long>(error));
-    ++failures;
-  } else {
-    printf("  Hello exited with code %ld, expecting %ld.\n", code, kHelloExitCode);
-    if (code != kHelloExitCode) {
-      ++failures;
-    }
-  }
-
-  printf("  closing the process handle: %ld.\n",
-         static_cast<long>(desktop::base::handleClose(started)));
 
   return failures;
 }

@@ -107,5 +107,10 @@ Task Server::serve() {
   }
 
   running_ = false;
+
+  // After running_ rather than instead of it, because the two say different things: that one says
+  // the loop was asked to stop, and this one says it has. Nothing suspends between here and the
+  // frame destroying itself, so whoever sees this has a server nothing can reach.
+  finished_ = true;
 }
 } // namespace desktop::base::rpc

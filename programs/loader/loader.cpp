@@ -120,7 +120,9 @@ bool sendBootstrap(desktop::ChannelHandle channel) {
   const desktop::Handle handles[] = {framebuffer};
   error = desktop::base::channelWrite(channel, nullptr, 0, handles, 1);
   if (failed(error)) {
+    // A write that failed moved nothing, so this is still here to close.
     printf("Sending the framebuffer failed with %ld.\n", static_cast<long>(error));
+    desktop::base::handleClose(framebuffer);
     return false;
   }
 
@@ -146,13 +148,22 @@ struct Launched {
 // Everything the loader holds for one program it started: the process, its memory, and the channel
 // it was created holding with a server reading it.
 //
-// Held in a vector of pointers rather than of these, so that the address of one is stable: the
-// server reads the channel from a coroutine that outlives the call that made it, and a vector that
-// grew underneath it would move what that coroutine is reading.
+// Held in a vector of pointers rather than of these, so that the address of one is stable. Two
+// coroutines refer to one of these for as long as it exists -- the server's loop and the reaper --
+// and a vector that grew underneath them would move what they are holding.
 struct Session {
+  // Its own copy rather than the caller's, because what asked for the program is gone long before
+  // the program ends and this is what says which one ended.
+  std::string name;
+
   Launched launched;
   desktop::ChannelHandle channel;
   std::unique_ptr<desktop::rpc::Loader::Server> server;
+
+  // Set once the process has ended and everything it was running on has been given back. What is
+  // left of the session at that point is the server, which cannot be destroyed until its own loop
+  // has noticed the channel go.
+  bool ended = false;
 };
 
 // Builds a process out of an image and starts it. The handles it is built holding are the caller's
@@ -249,15 +260,38 @@ public:
       return nullptr;
     }
 
-    if (framebuffer && !sendBootstrap(mine)) {
+    // What a launch that does not happen has to give back. Asking for a name the archive does not
+    // carry is an ordinary thing for a program to do, and a loader that leaked a channel pair every
+    // time one did would be a loader a program could exhaust by asking wrongly.
+    //
+    // Whatever processCreate took is no longer named here, and closing a handle that has already
+    // gone is answered rather than fatal, so this covers a build that failed at any point in it.
+    auto abandon = [&](const Launched &launched) {
+      desktop::base::handleClose(launched.stack);
+      desktop::base::handleClose(launched.image);
+      desktop::base::handleClose(launched.space);
+      desktop::base::handleClose(launched.process);
+      desktop::base::handleClose(peer);
+      desktop::base::handleClose(mine);
       return nullptr;
+    };
+
+    if (framebuffer && !sendBootstrap(mine)) {
+      return abandon({});
     }
 
+    // Before anything is added, so that what a launch reclaims is whatever the launch before it
+    // left behind. Nothing else grows this list, so sweeping here is what bounds it -- and it
+    // happens whether or not this launch succeeds, since a launch that fails is still a moment when
+    // the loader was asked something.
+    sweep();
+
     auto session = std::make_unique<Session>();
+    session->name = name;
     session->channel = mine;
 
     if (!buildProcess(archive_, name, peer, session->launched)) {
-      return nullptr;
+      return abandon(session->launched);
     }
 
     // The program can now ask for what it was just shown how to ask for. Started after the process
@@ -267,7 +301,12 @@ public:
     session->server->start();
 
     sessions_.push_back(std::move(session));
-    return sessions_.back().get();
+
+    // What gives the process's memory back when it ends. Spawned last, because it names the session
+    // and the session is not in the list until here.
+    auto started = sessions_.back().get();
+    executor_.spawn(reap(started));
+    return started;
   }
 
   desktop::base::rpc::Handled launch(LaunchContext context) override {
@@ -299,26 +338,57 @@ public:
   }
 
 private:
+  // Waits for one program to end and gives back everything it was running on.
+  //
+  // A coroutine on the same executor the service runs on, so the loader is answering calls the
+  // whole time it is waiting -- which it has to be, since the programs it is waiting for are the
+  // ones asking. A process becomes signalled once, so this wakes once and is done.
+  desktop::base::Task reap(Session *session) {
+    auto status = co_await desktop::base::Awaitable(executor_, session->launched.process);
+
+    long code = -1;
+    if (failed(status)) {
+      printf("Waiting for %s failed with %ld.\n", session->name.c_str(), static_cast<long>(status));
+    } else if (failed(desktop::base::processGetExitCode(session->launched.process, &code))) {
+      printf("Reading the exit code of %s failed.\n", session->name.c_str());
+    }
+
+    printf("%s exited with code %ld.\n", session->name.c_str(), code);
+
+    // The memory, which is the part worth reclaiming: the reservations are the process's address
+    // space, and the last handle naming one is what releases every page in it. Safe now and not one
+    // moment sooner -- the process they belonged to has ended.
+    desktop::base::handleClose(session->launched.stack);
+    desktop::base::handleClose(session->launched.image);
+    desktop::base::handleClose(session->launched.space);
+    desktop::base::handleClose(session->launched.process);
+
+    // The server is not touched. Its loop holds a reference to it and is still suspended on a
+    // channel whose far end has just gone with the process; the read that notices has not happened
+    // yet, and destroying it before it does leaves a coroutine to wake into freed memory. sweep()
+    // collects it once it has.
+    session->ended = true;
+  }
+
+  // Sessions whose process has gone and whose server has noticed. Both conditions, because they
+  // become true at different moments and only the second one makes a server safe to destroy.
+  void sweep() {
+    std::erase_if(sessions_, [](const std::unique_ptr<Session> &session) {
+      if (!session->ended || !session->server->finished()) {
+        return false;
+      }
+
+      // This end of the channel, which nothing has read since the far end closed.
+      desktop::base::handleClose(session->channel);
+      printf("Collected the session of %s.\n", session->name.c_str());
+      return true;
+    });
+  }
+
   desktop::base::Executor &executor_;
   const Archive &archive_;
   std::vector<std::unique_ptr<Session>> sessions_;
 };
-
-// Waits for a process to end, reports how, and stops the loop. A coroutine on the same executor the
-// service runs on, so the loader is answering calls the whole time it is waiting -- which it has to
-// be, since the program it is waiting for is the one making them.
-desktop::base::Task watch(desktop::base::Executor &executor, desktop::ProcessHandle process,
-                          const char *name, long &code) {
-  auto status = co_await desktop::base::Awaitable(executor, process);
-  if (failed(status)) {
-    printf("Waiting for %s failed with %ld.\n", name, static_cast<long>(status));
-  } else if (failed(desktop::base::processGetExitCode(process, &code))) {
-    printf("Reading the exit code of %s failed.\n", name);
-  }
-
-  printf("%s exited with code %ld.\n", name, code);
-  executor.stop();
-}
 } // namespace
 
 int main(int, char *argv[], char *[]) {
@@ -336,17 +406,21 @@ int main(int, char *argv[], char *[]) {
   }
 
   LoaderService service(executor, archive);
-  auto session = service.start(kProgram, true);
-  if (!session) {
+  if (!service.start(kProgram, true)) {
     return 1;
   }
 
-  // Nothing releases what the sessions hold. The loader outlives everything it started -- it stops
-  // when the first program does -- and a process being taken apart gives back every handle it had,
-  // which is every reservation, channel and process here.
-  long code = -1;
-  executor.spawn(watch(executor, session->launched.process, kProgram, code));
+  // And never comes back. The loader outlives everything it starts, because the whole of what it is
+  // for is to be there when something asks -- there is no moment at which the last program has run
+  // and no program can arrive afterwards.
+  //
+  // Which is why each session reclaims itself rather than being cleaned up on the way out: nothing
+  // here is on a path that ends. A process that exits has its memory given back by the coroutine
+  // watching it, and what is left of its session goes at the next launch.
+  //
+  // Nothing calls stop(), so this returns only if the loop breaks for a reason of its own.
   executor.run();
 
-  return code ? 1 : 0;
+  printf("The loader's loop ended, which it should not have.\n");
+  return 1;
 }

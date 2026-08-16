@@ -114,6 +114,18 @@ public:
   void start();
   void stop() { running_ = false; }
 
+  // Whether the loop has ended, which is the one thing that makes destroying this safe.
+  //
+  // Having asked it to stop is not enough: stop() is read where the loop next wakes, and until it
+  // has woken there is still a frame that will resume into whatever this was. This is set by the
+  // loop itself as the last thing it does, and nothing suspends between that and the frame going --
+  // so a caller on the executor's thread that sees it true is looking at a server nothing can
+  // reach any more.
+  //
+  // What ends a loop without being asked to is the far end closing, which is what a process exiting
+  // does to the channel it was created holding. That is how a loader learns a session is over.
+  bool finished() const { return finished_; }
+
   ChannelHandle channel() const { return channel_; }
   uint64_t interfaceId() const { return interfaceId_; }
 
@@ -135,5 +147,6 @@ private:
   Handler handler_;
   void *state_;
   bool running_ = false;
+  bool finished_ = false;
 };
 } // namespace desktop::base::rpc
