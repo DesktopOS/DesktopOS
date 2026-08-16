@@ -45,8 +45,14 @@ public:
   auto begin() const { return spans_.begin(); }
   auto end() const { return spans_.end(); }
   bool empty() const { return spans_.empty(); }
+  size_t size() const { return spans_.size(); }
   uintptr_t start() const { return start_; }
   uintptr_t limit() const { return limit_; }
+
+  // Room for a number of spans, taken while running out of memory still costs nothing. A caller
+  // rewriting several spans at once has no way back to the ones it replaced, so it asks for the
+  // room the rewrite could need before it begins and the insertions that follow cannot allocate.
+  void reserve(size_t spans) { spans_.reserve(spans); }
 
   // The lowest free range that fits, or zero when nothing does.
   //

@@ -217,6 +217,23 @@ void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPerm
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
 }
 
+void remapUserPage(physaddr_t root, void *address, physaddr_t physical,
+                   MemoryPermissions permissions, MemoryCache cache) {
+  assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
+
+  // No walk that builds anything. The entry is already there, so every table above it is too, and
+  // an address whose entry is missing is one this was called about by mistake.
+  auto pte = findUserPte(root, address);
+  assert(pte && pte->present());
+
+  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
+
+  // Unlike a mapping made where there was none, this one contradicts something. The entry it
+  // replaces was walked and may be cached on any processor, including ones that are not in this
+  // address space now but were a moment ago.
+  invalidateTlb(address);
+}
+
 void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
@@ -234,11 +251,18 @@ void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermis
   }
 }
 
+// Which of the pages behind a range this address space owns and has to give back.
+enum class Ownership {
+  kNone,   // every one of them belongs to a pageset
+  kAll,    // every one of them was produced here
+  kCopied, // both, and the entry's write bit says which
+};
+
 // Takes the entries down, and gives the pages back only if this address space is what owns them.
-// The two callers below are the same walk and differ in that one question, which is asked once per
-// page rather than once per range because a range of pages is either all one thing or all the
-// other -- but the answer belongs beside the entry it decides the fate of.
-static void releaseUserPages(physaddr_t root, void *address, size_t size, bool owned) {
+// The three callers below are the same walk and differ in that one question, which is asked beside
+// the entry that decides it -- once per page, because a copy-on-write range is the case where two
+// pages of one range can answer it differently.
+static void releaseUserPages(physaddr_t root, void *address, size_t size, Ownership ownership) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
 
@@ -262,6 +286,9 @@ static void releaseUserPages(physaddr_t root, void *address, size_t size, bool o
     if (!pte || !pte->present()) {
       continue;
     }
+
+    auto owned =
+        (ownership == Ownership::kAll) || ((ownership == Ownership::kCopied) && pte->writable());
 
     auto physical = pte->physicalAddress();
     pte->update(Pte(Pte::Type::kInvalid));
@@ -291,11 +318,15 @@ static void releaseUserPages(physaddr_t root, void *address, size_t size, bool o
 }
 
 void freeUserPages(physaddr_t root, void *address, size_t size) {
-  releaseUserPages(root, address, size, true);
+  releaseUserPages(root, address, size, Ownership::kAll);
 }
 
 void unmapUserPages(physaddr_t root, void *address, size_t size) {
-  releaseUserPages(root, address, size, false);
+  releaseUserPages(root, address, size, Ownership::kNone);
+}
+
+void freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
+  releaseUserPages(root, address, size, Ownership::kCopied);
 }
 
 bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address,
@@ -389,6 +420,19 @@ static constexpr uint64_t kFaultUser = 4;
 static constexpr uint64_t kFaultReserved = 8; // a malformed entry, which is always this kernel's
 static constexpr uint64_t kFaultFetch = 16;
 
+// Whether the address space could have an answer to this. A missing page inside a reservation is
+// not a failure -- it is where a page comes from -- and a write the entry refused is a
+// copy-on-write page reaching the write it has been waiting for. Any other protection violation is
+// an access the mapping does not allow however the page is produced, and a reserved bit fault is a
+// malformed entry, which is this kernel's own bug.
+static bool resolvable(uint64_t errorCode) {
+  if (errorCode & kFaultReserved) {
+    return false;
+  }
+
+  return !(errorCode & kFaultPresent) || (errorCode & kFaultWrite);
+}
+
 void pageFaultHandler(TrapFrame *frame) {
   // The faulting address has to come out of cr2 before anything else can fault and overwrite it.
   // Vector 14 is an interrupt gate for exactly this reason: a trap gate would leave interrupts on
@@ -402,11 +446,7 @@ void pageFaultHandler(TrapFrame *frame) {
   // waiting on it.
   asm volatile("sti");
 
-  // A missing page inside a reservation is not a failure -- it is where a page comes from. A fault
-  // carrying the present bit is a permission that was refused rather than a page that is absent,
-  // and a reserved bit fault is a malformed entry, which is the kernel's own bug either way.
-  if ((frame->cs & 3) && !(frame->errorCode & (kFaultPresent | kFaultReserved)) &&
-      (address < kUserAddressLimit)) {
+  if ((frame->cs & 3) && resolvable(frame->errorCode) && (address < kUserAddressLimit)) {
     // The exceptions stop here. Nothing catches on the way out of an exception handler, so one
     // leaving would unwind into a ring three rip with no unwind information and reach
     // std::terminate -- taking the system down over a process that ran out of memory.

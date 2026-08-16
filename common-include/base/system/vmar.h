@@ -52,13 +52,23 @@ SystemCall SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t s
 // For each page within the region, if there is:
 // - no page present, a new page is allocated.
 // - an existing local page present, the page is skipped.
-// - a read-only pageset mapping, the page is copied into a new local page, which takes its place.
+// - a read-only pageset mapping, the page becomes copy-on-write.
 // - a writable pageset mapping, the operation fails with kInvalid.
 //
-// The copy is taken when this is called rather than when the page is next touched, so it is a
-// snapshot: a later write through some other mapping of the same pageset does not appear in it. The
-// pageset keeps its own page, which every other mapping of it goes on showing. A page the pageset
-// never allocated has nothing to copy and is the first case above, a new page of zeroes.
+// A copy-on-write page reads as the pageset's page until it is written to, and the first write to
+// it is what copies it into a new local page. Nothing is copied by this call: a region that is read
+// and never written costs no memory at all, and one that is written to a page at a time costs a
+// page at a time.
+//
+// So it is not a snapshot. A write made through some other mapping of the same pageset is visible
+// through a page that has not been written to yet, and stops being visible from the write that
+// copies it. For the same reason, a page the pageset allocates after this call can appear if
+// nothing has touched that address in between. What is certain either way is that the pageset keeps
+// its own page: a write here is never a write to it, and every other mapping of it goes on showing
+// what it always did.
+//
+// A page the pageset never allocated has nothing to copy and is the first case above, a new page of
+// zeroes.
 //
 // A writable pageset mapping is refused because copying it would silently disconnect the caller
 // from writes that other mappings of those pages can still make and see.

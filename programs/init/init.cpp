@@ -343,9 +343,11 @@ static int mapPageset() {
 // Exercises taking a read-only pageset mapping into local memory, which is what vmarAlloc does over
 // one.
 //
-// The result no call can report is that the copy is a copy. Writing through it has to work where
-// writing through the mapping did not, and the pageset's own page has to be what it was afterwards,
-// which is only visible through a second mapping of the same pages.
+// The results no call can report are that the copy is a copy and that it is taken no sooner than it
+// has to be. Writing through it has to work where writing through the mapping did not, the
+// pageset's own page has to be what it was afterwards, and a write made to the pageset in between
+// has to show through a page nothing has written to yet and stop showing from the write that copies
+// it. All of which is only visible through a second mapping of the same pages.
 static int copyPageset() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kPages = 4;
@@ -404,7 +406,7 @@ static int copyPageset() {
   }
 
   // Read before it is taken over, which leaves the first page's entry in place and the other three
-  // without one: the copy has to run over both.
+  // without one: what happens next has to run over both.
   auto copy = reinterpret_cast<char *>(view);
   printf("A read-only mapping at %p begins \"%s\".\n", reinterpret_cast<void *>(view), copy);
 
@@ -420,6 +422,28 @@ static int copyPageset() {
   // of zeroes an address nothing backed at all would have given.
   printf("It says \"%s\", then \"%s\", then \"%s\", and its fourth page reads as %u.\n", copy,
          copy + kPageSize, copy + 2 * kPageSize, static_cast<unsigned char>(copy[3 * kPageSize]));
+
+  // Nothing has been copied yet, which is what makes this copy-on-write rather than a copy taken
+  // when it was asked for: the second page is still the pageset's, so a write through the pageset
+  // shows through it.
+  strcpy(source + kPageSize, "Written to the pageset after the copy was asked for.");
+  printf("Before it is written to, the second page says \"%s\".\n", copy + kPageSize);
+
+  // And the write that takes the copy, after which the two go their own ways.
+  strcpy(copy + kPageSize, "Written through the copy's second page.");
+  strcpy(source + kPageSize, "Written to the pageset once more.");
+  printf("After it is written to, it says \"%s\" while the pageset says \"%s\".\n",
+         copy + kPageSize, source + kPageSize);
+
+  // A write the kernel makes rather than one this does, into the third page, which nothing has
+  // written to yet. It arrives through the direct map, where the entry that refuses a write has no
+  // effect, so the copy has to be taken before the out parameter is stored -- otherwise the address
+  // written to would be the pageset's page and every other mapping would see it.
+  auto into = reinterpret_cast<uintptr_t *>(copy + 2 * kPageSize);
+  error = desktop::base::vmarAlloc(vmar, 0, kPageSize, into);
+  printf("An out parameter written into an uncopied page: %ld, and the pageset's third page still "
+         "says \"%s\".\n",
+         static_cast<long>(error), source + 2 * kPageSize);
 
   // The write the read-only mapping refused, and then the whole point: the pageset's own page is
   // not what was written to.

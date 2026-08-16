@@ -12,7 +12,6 @@
 #include <kernel/object.h>
 #include <kernel/pageset.h>
 #include <kernel/range_allocator.h>
-#include <vector>
 
 namespace desktop::kernel {
 
@@ -41,7 +40,12 @@ public:
   // to put the pageset and the offset a pageset mapping needs, and the page fault handler needs
   // both to produce a page. An entry also does not exist until the page does, which is the state
   // this is here to describe.
-  enum class Kind { kAnonymous, kPageset };
+  //
+  // Local memory, a window onto a pageset, and local memory a pageset is standing in for. The last
+  // is what vmarAlloc leaves behind over a pageset mapping: the addresses are the process's own
+  // memory and say so, and the pageset's pages are what they show until each one is written to,
+  // which is where the copy that makes them local is taken.
+  enum class Kind { kAnonymous, kPageset, kCopyOnWrite };
 
   struct Mapping {
     Kind kind;
@@ -50,7 +54,8 @@ public:
 
     // The pageset this span shows, and a reference rather than a pointer: nothing else keeps a
     // pageset alive once the handle it was created with is closed, and the pages have to outlive
-    // every mapping of them. Null for anonymous memory.
+    // every mapping of them. Null for anonymous memory. A copy-on-write span holds one for as long
+    // as it has a page left to copy, and goes on holding it afterwards, which costs nothing.
     PagesetRef pageset;
 
     // Where in the pageset the span begins, given as the offset address zero would name rather than
@@ -82,12 +87,13 @@ public:
 private:
   friend class AddressSpace;
 
-  // A page made for one address of a range being taken over from a pageset, between being filled
-  // and being placed. The two are apart because a page only becomes this address space's to free
-  // once a record covers the address, and the record cannot be written until every page is in hand.
-  struct PageCopy {
-    uintptr_t address;
-    physaddr_t page;
+  // One span of a range being made local, and what it will say. Worked out before any of it is
+  // written, because a range that has to be refused has to be refused with the region as it was
+  // found.
+  struct Local {
+    uintptr_t start;
+    uintptr_t limit;
+    Mapping mapping;
   };
 
   explicit Vmar(AddressSpaceRef space);
@@ -99,12 +105,13 @@ private:
 
   uintptr_t allocate(uintptr_t requestedStart, size_t size);
 
-  // Takes the read-only pageset mappings a range runs through away from their pagesets: their pages
-  // are copied, their entries come down and their records go, leaving holes for allocate to claim
-  // and the copies for place to put there. Anything else in the way refuses the range, before any
-  // of that has happened.
-  std::vector<PageCopy> privatise(uintptr_t start, size_t size, const Mapping &anonymous);
-  void place(const std::vector<PageCopy> &copies);
+  // Makes every address of a range local memory: the read-only pageset spans it runs through become
+  // copy-on-write spans of the same pages, and everything else becomes anonymous. Anything in the
+  // way that cannot become local memory refuses the range, before any of it has changed.
+  //
+  // No page is copied and no entry is touched. A read-only entry over a pageset page is already
+  // what a copy-on-write page looks like before its copy, and fault is where one costs anything.
+  void privatise(uintptr_t start, size_t size, const Mapping &anonymous);
 
   // Shows a window onto a pageset at these addresses. Like allocate, it produces no page: it says
   // where the pageset's pages appear, and the first touch of one is what fetches it.

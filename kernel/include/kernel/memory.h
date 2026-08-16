@@ -105,6 +105,12 @@ void freeUserPages(physaddr_t root, void *address, size_t size);
 // elsewhere as well, and gives it back itself when nothing maps it any more.
 void unmapUserPages(physaddr_t root, void *address, size_t size);
 
+// The same again, for a range where the two are mixed. A copy-on-write range holds pages copied
+// into it and pages still shown from the pageset behind it, and the entry's write bit is what says
+// which: a page is copied and made writable in the same breath, so a writable entry names a copy
+// this address space made and a read-only one names the pageset's page.
+void freeCopiedUserPages(physaddr_t root, void *address, size_t size);
+
 // Writes into an address space without loading it, by reaching each destination page through the
 // direct map. This is how an image is placed into a process that is not running yet.
 void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size);
@@ -123,6 +129,13 @@ bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *ad
 void switchAddressSpace(physaddr_t pageDirectory);
 void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPermissions permissions,
                  MemoryCache cache);
+
+// Points an entry that is already there at a different page, and shoots down the translation it
+// replaces. mapUserPage refuses to write over a live entry, which is what catches a mapping made
+// twice; this is the one case where writing over one is the point. The page that was there is left
+// alone, because whether it may be given back is the caller's to know.
+void remapUserPage(physaddr_t root, void *address, physaddr_t physical,
+                   MemoryPermissions permissions, MemoryCache cache);
 
 // The physical page backing `address` in `root`, or 0 if nothing is mapped there. Lets a caller
 // reach a user page's contents through the direct map without switching address spaces.

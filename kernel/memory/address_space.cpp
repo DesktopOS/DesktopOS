@@ -167,15 +167,16 @@ bool AddressSpace::touch(const void *address, size_t size, bool write) {
     auto page = reinterpret_cast<void *>(va);
     auto pte = findUserPte(root_, page);
 
-    if (pte && pte->present()) {
-      // The only place a write into user memory is measured against what the process may write.
-      // copyToUserAddressSpace reaches the page through the direct map, where the entry's write
-      // bit has no effect, so an out parameter aimed at a read only page would otherwise be
-      // written.
-      if (write && !pte->writable()) {
-        return false;
-      }
-
+    // A page that is there and takes the access needs nothing. One that refuses a write goes to
+    // the fault path with the rest: it is either a page the process may not write, which fault
+    // refuses, or a copy-on-write page, which fault copies.
+    //
+    // Which is the only place a write into user memory is measured against what the process may
+    // write. copyToUserAddressSpace reaches the page through the direct map, where the entry's
+    // write bit has no effect, so an out parameter aimed at a read only page would otherwise be
+    // written -- and one aimed at a page still shown from a pageset would be written to the
+    // pageset's copy of it.
+    if (pte && pte->present() && (!write || pte->writable())) {
       continue;
     }
 
