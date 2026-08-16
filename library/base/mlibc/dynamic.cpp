@@ -273,6 +273,20 @@ void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char
     fail("The thread pointer was refused.\n");
   }
 
+  // This thread's own, which nothing else will fill in. A thread the C library makes has its
+  // identifier written by whoever made it, once the thread exists to have one; the first thread was
+  // made by the loader and has to find its own.
+  //
+  // It has to be right rather than merely present: a mutex records the identifier of whoever holds
+  // it and checks it again on release, so a wrong one is an unlock that refuses long after the lock
+  // that took it.
+  uint64_t id = 0;
+  if (desktop::base::threadGetId(desktop::kCurrentThread, &id) !=
+      desktop::SystemCallError::kSuccess) {
+    fail("This thread has no identifier.\n");
+  }
+
+  tcb->tid = static_cast<int>(id);
   mlibc::tcb_available_flag = true;
 
   // The arguments, read from the same stack. mlibc reads them again for itself in a constructor

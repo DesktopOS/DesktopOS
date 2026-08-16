@@ -22,16 +22,44 @@ are per-process either way.
 
 What remains inside the process is `library/base/mlibc/dynamic.cpp`, linked into each dynamic
 program in place of mlibc's rtld. It is the part that cannot happen outside -- the thread control
-block, the constructors, and `dl_iterate_phdr` -- and the twelve calls below. `Hello` is linked this
-way and runs; it is 6.5 KB rather than 560 KB, carrying none of the C library.
+block, the constructors, and `dl_iterate_phdr` -- and the twelve calls below.
+
+`Hello` and `Test` are both linked this way and both run. Test is the one that matters: it reaches
+`libbase-cpp.so` through `libc++.so` to `libbase.so`, and it passes the two things nothing could
+check until it did. An exception thrown through mlibc's `qsort` frames in `libbase.so` is caught in
+Test, which is section 5 working; and `typeid` compares equal across the boundary, which is what the
+copy relocations in section 2a are for. Four threads and two hundred and fifty-six child processes
+also run, which is section 7.
+
+Test went from 1080 KB to 246 KB and Hello from 560 KB to 6.5 KB, neither carrying a C library any
+more.
 
 The kernel is not involved in any of it: `kernel/process/loader.cpp` starts the loader and nothing
 else, knows nothing about `PT_DYNAMIC` or `PT_INTERP`, and is meant to stay that way.
 
-What is left is `Test`, which is still static and is what would exercise the deeper graph --
-`libbase-cpp.so` through `libc++.so` to `libbase.so` -- along with exceptions crossing an object
-boundary and threads beyond the first. Section 5 and section 7 are the ones that go untested until
-it does.
+What is left is RELRO, which section 6 describes and which nothing honours yet, and `dlopen`, which
+would be the loader mapping and relocating an object on request over the channel every process is
+created holding rather than anything new inside one.
+
+## 2a. What an executable adds
+
+The table in section 2 was measured on the shared objects. A non-PIE executable linked against them
+carries one type they do not:
+
+| | `Test` | `Hello` |
+|---|---|---|
+| `R_X86_64_JUMP_SLOT` | 118 | 8 |
+| `R_X86_64_COPY` | 10 | — |
+| `R_X86_64_GLOB_DAT` | 3 | 2 |
+
+`COPY` is what a fixed-address executable does about a data object a library defines: the linker
+gives it room in the executable's own `.bss` and every reference, the library's included, binds to
+that room. The ten are `std::cout`, `std::ctype<char>::id`, the `type_info` objects for the standard
+exception types, and the cxxabi class-type-info vtables -- all things that have to be one instance,
+because RTTI compares types by the address of their `type_info` and two would be two types.
+
+Resolving one searches everything *except* the executable, since the definition being copied is
+never the room being copied into.
 
 ## The objects
 

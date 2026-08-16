@@ -142,7 +142,7 @@ program_extra_flags = {
 # the process -- the thread control block, the constructors and dl_iterate_phdr.
 # There is no PT_INTERP, because there is no interpreter: the loader relocates
 # from outside, so nothing in here has to.
-dynamic_programs = ['Hello']
+dynamic_programs = ['Hello', 'Test']
 
 program_bin_map = {}
 program_bins = []
@@ -186,7 +186,24 @@ foreach name, sources : programs
   # reaches it, so a library placed before the one that needs it contributes
   # nothing.
   if dynamic_programs.contains(name)
-    link_inputs = [lib, base_dynamic_library, base_shared_library[0], compiler_rt_library]
+    # The archives first and the shared objects after, which is the same
+    # dependency order the static link uses: an archive only answers the
+    # undefined symbols outstanding when the linker reaches it.
+    #
+    # base-rpc, capnp and kj stay archives. Nothing has made shared objects of
+    # them, and a program takes the parts of them it reaches -- which is what
+    # they were already doing.
+    link_inputs = [
+      lib,
+      base_dynamic_library,
+      base_rpc_library,
+      capnp_library,
+      kj_library,
+      base_cpp_shared_library[0],
+      cxx_shared_library[0],
+      base_shared_library[0],
+      compiler_rt_library,
+    ]
     link_arguments = [
       '--whole-archive',
       '@INPUT0@',
@@ -194,6 +211,11 @@ foreach name, sources : programs
       '@INPUT1@',
       '@INPUT2@',
       '@INPUT3@',
+      '@INPUT4@',
+      '@INPUT5@',
+      '@INPUT6@',
+      '@INPUT7@',
+      '@INPUT8@',
     ]
   else
     link_inputs = [
@@ -224,6 +246,14 @@ foreach name, sources : programs
     ]
   endif
 
+  # A static program is one image and its class hierarchy ends at this link, so
+  # the optimiser may devirtualise across the whole of it. A dynamic one shares
+  # its classes with the objects it is linked against and no such claim is true.
+  visibility_arguments = []
+  if not dynamic_programs.contains(name)
+    visibility_arguments = ['--lto-whole-program-visibility']
+  endif
+
   target = custom_target(
     name,
     output: [name, name + '.dbg'],
@@ -250,12 +280,9 @@ foreach name, sources : programs
       # run time: the tables themselves are in .eh_frame, but nothing can look
       # anything up in them without the index this builds.
       '--eh-frame-hdr',
-      # A program is one static image with no dynamic linker, so its class
-      # hierarchy ends at this link.
-      '--lto-whole-program-visibility',
       '--undefined',
       '_start',
-    ] + link_arguments,
+    ] + visibility_arguments + link_arguments,
   )
 
   program_bins += target[0]

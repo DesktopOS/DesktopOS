@@ -98,11 +98,15 @@ const Elf64_Sym *lookupIn(const Object &object, const char *name, uint32_t hash)
 // A symbol that is undefined in an object is not a definition of it: an object referring to a name
 // it does not have is exactly what is being resolved here.
 const Elf64_Sym *resolve(const std::vector<Object> &objects, const char *name,
-                         const Object *&definer) {
+                         const Object *&definer, const Object *skip = nullptr) {
   auto hash = hashName(name);
 
   for (auto i = objects.size(); i-- > 0;) {
     const auto &object = objects[i];
+    if (&object == skip) {
+      continue;
+    }
+
     auto symbol = lookupIn(object, name, hash);
     if (symbol && (symbol->st_shndx != SHN_UNDEF)) {
       definer = &object;
@@ -540,21 +544,28 @@ SystemCallError relocateObject(const std::vector<Object> &objects, const Object 
                                const Placement &placement, size_t &applied, size_t &unresolved) {
   auto apply = [&](const Elf64_Rela &entry, bool knownRelative) -> SystemCallError {
     auto type = ELF64_R_TYPE(entry.r_info);
-    auto target = placement.write(object.base + entry.r_offset, sizeof(uint64_t));
+    auto address = object.base + entry.r_offset;
 
     // Every relocation these objects carry lands in a writable segment. One that does not is an
     // object this cannot load the way it is being loaded, and is worth saying so rather than
     // patching something that is about to be mapped read-only.
-    if (!target) {
-      printf("%s has a relocation at %llx, which is not in a writable segment.\n",
-             object.name.c_str(), static_cast<unsigned long long>(entry.r_offset));
-      return SystemCallError::kBadFormat;
-    }
+    auto at = [&](size_t size) -> void * {
+      auto target = placement.write(address, size);
+      if (!target) {
+        printf("%s has a relocation at %llx, which is not in a writable segment.\n",
+               object.name.c_str(), static_cast<unsigned long long>(entry.r_offset));
+      }
 
-    auto value = reinterpret_cast<uint64_t *>(target);
+      return target;
+    };
 
     if (knownRelative || (type == R_X86_64_RELATIVE)) {
-      *value = object.base + entry.r_addend;
+      auto target = at(sizeof(uint64_t));
+      if (!target) {
+        return SystemCallError::kBadFormat;
+      }
+
+      *reinterpret_cast<uint64_t *>(target) = object.base + entry.r_addend;
       ++applied;
       return SystemCallError::kSuccess;
     }
@@ -565,7 +576,11 @@ SystemCallError relocateObject(const std::vector<Object> &objects, const Object 
 
     if (index) {
       auto name = object.strings + object.symbols[index].st_name;
-      symbol = resolve(objects, name, definer);
+
+      // A copy takes its value from somewhere else by definition: the executable has room for the
+      // object in its own memory and the definition being copied is the library's. Searching itself
+      // would find the room it just made and copy it onto itself.
+      symbol = resolve(objects, name, definer, type == R_X86_64_COPY ? &object : nullptr);
 
       // A weak reference that nothing defines is zero, which is what makes it possible to ask
       // whether something is there.
@@ -579,6 +594,47 @@ SystemCallError relocateObject(const std::vector<Object> &objects, const Object 
         ++unresolved;
       }
     }
+
+    // What a non-PIE executable does about a data object a library defines: the linker gave it room
+    // of its own and every reference, the library's included, is bound to that room. Which is what
+    // keeps there being one std::cout and one typeinfo for a type -- an identity RTTI compares by
+    // address, so two would be two types.
+    //
+    // The bytes come from the placement where the definition is in writable memory and has already
+    // been relocated, and from the file where it is not, a read-only segment being loaded as it was
+    // written.
+    if (type == R_X86_64_COPY) {
+      if (!symbol) {
+        printf("%s copies a symbol nothing defines.\n", object.name.c_str());
+        return SystemCallError::kNotFound;
+      }
+
+      auto target = at(symbol->st_size);
+      if (!target) {
+        return SystemCallError::kBadFormat;
+      }
+
+      auto source = placement.write(definer->base + symbol->st_value, symbol->st_size);
+      if (!source) {
+        source = const_cast<void *>(definer->at(symbol->st_value));
+      }
+
+      if (!source) {
+        printf("%s copies a symbol whose definition is nowhere readable.\n", object.name.c_str());
+        return SystemCallError::kBadFormat;
+      }
+
+      memcpy(target, source, symbol->st_size);
+      ++applied;
+      return SystemCallError::kSuccess;
+    }
+
+    auto target = at(sizeof(uint64_t));
+    if (!target) {
+      return SystemCallError::kBadFormat;
+    }
+
+    auto value = reinterpret_cast<uint64_t *>(target);
 
     switch (type) {
     case R_X86_64_64:
@@ -806,11 +862,35 @@ SystemCallError placeModules(desktop::AddressSpaceHandle space, const std::vecto
     module.initArray = object.initArray ? object.base + object.initArray : 0;
     module.initCount = object.initCount;
 
-    // The program headers as the process sees them, which is not where they were read from. A
-    // PT_PHDR says where they are in the loaded image; without one they are wherever the segment
-    // covering the file's header offset put them, and every object here has that segment mapped.
+    // The program headers as the process sees them, which is not where they were read from and is
+    // not the file offset the header gives either. An executable maps file offset zero at its link
+    // address, so the two differ by exactly the thing that has to be worked out here.
+    //
+    // PT_PHDR says the answer outright. Without one, the headers are wherever the segment covering
+    // their file offset put them.
     auto header64 = static_cast<const Elf64_Ehdr *>(object.payload.base);
-    module.phdrs = object.base + header64->e_phoff;
+    module.phdrs = 0;
+
+    for (size_t j = 0; j < object.phdrCount; ++j) {
+      const auto &phdr = object.phdrs[j];
+      if (phdr.p_type == PT_PHDR) {
+        module.phdrs = object.base + phdr.p_vaddr;
+        break;
+      }
+
+      if ((phdr.p_type == PT_LOAD) && (header64->e_phoff >= phdr.p_offset) &&
+          (header64->e_phoff - phdr.p_offset < phdr.p_filesz)) {
+        module.phdrs = object.base + phdr.p_vaddr + (header64->e_phoff - phdr.p_offset);
+      }
+    }
+
+    if (!module.phdrs) {
+      printf("%s does not load its own program headers, which nothing could then walk.\n",
+             object.name.c_str());
+      desktop::base::handleClose(scratchVmar);
+      desktop::base::handleClose(pageset);
+      return SystemCallError::kBadFormat;
+    }
 
     module.name = start + text;
     memcpy(reinterpret_cast<void *>(scratch + text), object.name.c_str(), object.name.size() + 1);
