@@ -48,7 +48,7 @@ program_flags = user_program_flags + user_visibility_flags + user_include + [
 capnp_schemas = {
   'smoke': 'test/smoke.capnp',
   'loader': 'loader/loader.capnp',
-  'directory': 'loader/directory.capnp',
+  'service_registry': 'loader/service_registry.capnp',
 }
 
 # Where an interface schema reaches /base/rpc/desktop.capnp, which declares the handle annotation.
@@ -134,9 +134,9 @@ service_manifests = files('smoker/smoker.json')
 # an interface name it: the Loader answers loader and directory, and Test calls
 # both.
 program_schemas = {
-  'Loader': ['loader', 'directory'],
-  'Test': ['smoke', 'loader', 'directory'],
-  'Smoker': ['smoke', 'directory'],
+  'Loader': ['loader', 'service_registry'],
+  'Test': ['smoke', 'loader', 'service_registry'],
+  'Smoker': ['smoke', 'service_registry'],
 }
 
 # Include paths only one program needs. Boost is here because the Loader reads

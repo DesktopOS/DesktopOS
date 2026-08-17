@@ -9,8 +9,8 @@
 #include <base/handle.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
-#include <directory.rpc.h>
 #include <memory>
+#include <service_registry.rpc.h>
 #include <smoke.capnp.h>
 #include <smoke.rpc.h>
 #include <stdio.h>

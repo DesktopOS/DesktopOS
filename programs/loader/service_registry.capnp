@@ -4,7 +4,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 
 # What every process is created holding, and so the whole of what it may reach. A process given no
 # channel can ask for nothing; a process given this can ask for what its manifests declared.
-interface Directory {
+interface ServiceRegistry {
   # A channel to the service under this name, starting the program that provides it if none is
   # running yet. kNotFound is a name nothing declares.
   #

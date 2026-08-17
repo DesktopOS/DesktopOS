@@ -496,7 +496,7 @@ SystemCallError buildStack(desktop::AddressSpaceHandle space, const Layout &layo
       {kAuxSecure, 0},
       {kAuxRandom, randomAddress},
       {kAuxExecFn, nameAddress},
-      {desktop::base::kAuxBootstrap, static_cast<uintptr_t>(handles.directory)},
+      {desktop::base::kAuxBootstrap, static_cast<uintptr_t>(handles.serviceRegistry)},
       {desktop::base::kAuxProvider, static_cast<uintptr_t>(handles.provider)},
       {desktop::base::kAuxModules, static_cast<uintptr_t>(handles.modules)},
       {kAuxNull, 0},

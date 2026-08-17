@@ -20,9 +20,9 @@
 #include <base/system/thread.h>
 #include <base/vmar.h>
 #include <desktop/types.h>
-#include <directory.rpc.h>
 #include <loader.rpc.h>
 #include <memory>
+#include <service_registry.rpc.h>
 #include <stdio.h>
 #include <string.h>
 #include <string_view>
@@ -167,10 +167,10 @@ struct Session {
 
   Launched launched;
 
-  // The loader's end of the directory channel, and the server reading it. This is the process
-  // asking the loader for things.
+  // The loader's end of the service registry channel, and the server reading it. This is the
+  // process asking the loader for things.
   desktop::ChannelHandle channel;
-  std::unique_ptr<desktop::rpc::Directory::Server> server;
+  std::unique_ptr<desktop::rpc::ServiceRegistry::Server> server;
 
   // The other direction, for a program some manifest declared: the loader's end of the channel its
   // callers arrive on, and the client that says connect over it. Absent for a program that provides
@@ -186,9 +186,9 @@ struct Session {
 };
 
 // Builds a process out of an image and starts it. The handles it is built holding are the caller's
-// to have prepared: the directory every process gets, and for a service the channel its callers
-// will arrive on.
-bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHandle directory,
+// to have prepared: the service registry every process gets, and for a service the channel its
+// callers will arrive on.
+bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHandle serviceRegistry,
                   desktop::ChannelHandle provider, Launched &launched) {
   loader::Payload payload{};
   if (!loader::findPayload(archive.base, archive.size, name, payload)) {
@@ -203,7 +203,7 @@ bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHand
   // The far ends go in as the process is made. It is the one moment a handle can be put into a
   // table that is not this process's, and everything the program is ever given afterwards arrives
   // over what goes in here.
-  desktop::Handle handles[] = {directory, provider};
+  desktop::Handle handles[] = {serviceRegistry, provider};
   size_t count = provider.isValid() ? 2 : 1;
   auto error = desktop::base::processCreate(name, strlen(name), handles, count, &launched.process,
                                             &launched.space);
@@ -215,7 +215,7 @@ bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHand
   // What each channel is called over there, which is a number that means nothing here. The program
   // reads them off its own initial stack.
   loader::Bootstrap bootstrap;
-  bootstrap.directory = static_cast<uint64_t>(handles[0]);
+  bootstrap.serviceRegistry = static_cast<uint64_t>(handles[0]);
   if (count > 1) {
     bootstrap.provider = static_cast<uint64_t>(handles[1]);
   }
@@ -263,7 +263,7 @@ bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHand
       "%s is at %llx-%llx, entered at %llx with a stack at %llx, holding %llu and %llu.\n", name,
       static_cast<unsigned long long>(layout.base), static_cast<unsigned long long>(layout.limit),
       static_cast<unsigned long long>(layout.entryPoint), static_cast<unsigned long long>(stackTop),
-      static_cast<unsigned long long>(bootstrap.directory),
+      static_cast<unsigned long long>(bootstrap.serviceRegistry),
       static_cast<unsigned long long>(bootstrap.provider));
 
   desktop::ThreadHandle thread;
@@ -289,16 +289,16 @@ bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHand
 
 // What the loader does, both for itself and for whoever asks.
 //
-// It answers two interfaces. Directory is what every process is created holding and is how anything
-// reaches anything: a name goes in and a channel comes back, and the program that provides that
-// name is started if it was not running. Loader is one of the services reachable that way, and is
-// how a program asks for another to be started outright.
+// It answers two interfaces. ServiceRegistry is what every process is created holding and is how
+// anything reaches anything: a name goes in and a channel comes back, and the program that provides
+// that name is started if it was not running. Loader is one of the services reachable that way, and
+// is how a program asks for another to be started outright.
 //
 // One object for both because they are one question. A program started because the kernel said so,
 // a program started because another asked, and a program started because somebody opened a name it
 // declared are all built by the same path; what differs is only who was told about it afterwards.
 class LoaderService : public desktop::rpc::Loader::Service,
-                      public desktop::rpc::Directory::Service {
+                      public desktop::rpc::ServiceRegistry::Service {
 public:
   LoaderService(desktop::base::Executor &executor, const Archive &archive)
       : executor_(executor), archive_(archive) {}
@@ -405,7 +405,8 @@ public:
     // The program can now ask for what it was just shown how to ask for. Started after the process
     // is, rather than before, only because there is nothing to read until there is somebody to
     // write: a channel holds what arrives either way.
-    session->server = std::make_unique<desktop::rpc::Directory::Server>(executor_, mine, *this);
+    session->server =
+        std::make_unique<desktop::rpc::ServiceRegistry::Server>(executor_, mine, *this);
     session->server->start();
 
     // And the loader can now ask it for connections. The call it will make can go before the
@@ -429,8 +430,8 @@ public:
   desktop::base::rpc::Handled open(OpenContext context) override {
     std::string name = context.params().getName().cStr();
 
-    // The loader answers this one itself, so there is nobody to ask. A directory does not send a
-    // message to itself to learn what it already knows.
+    // The loader answers this one itself, so there is nobody to ask. A service registry does not
+    // send a message to itself to learn what it already knows.
     if (name == kLoaderService) {
       desktop::ChannelHandle mine;
       desktop::ChannelHandle peer;

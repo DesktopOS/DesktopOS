@@ -46,10 +46,10 @@ struct Layout {
 // manifest that comes to grant something more should add a field here rather than an argument to
 // everything between here and the stack it is written on.
 //
-// Zero is a handle a process was not given. Every program has a directory; only a program some
-// manifest declared has a provider, that being the channel its callers arrive on.
+// Zero is a handle a process was not given. Every program has a service registry; only a program
+// some manifest declared has a provider, that being the channel its callers arrive on.
 struct Bootstrap {
-  uint64_t directory = 0;
+  uint64_t serviceRegistry = 0;
   uint64_t provider = 0;
 
   // Where the table describing the objects the process is made of was placed, for a program that is

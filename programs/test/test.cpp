@@ -29,13 +29,13 @@
 #include <capnp/message.h>
 #include <capnp/serialize.h>
 #include <desktop/types.h>
-#include <directory.capnp.h>
-#include <directory.rpc.h>
 #include <iostream>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
 #include <mutex>
 #include <pthread.h>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
 #include <smoke.capnp.h>
 #include <smoke.rpc.h>
 #include <stdexcept>
@@ -2010,17 +2010,18 @@ static int useRpcNonsense() {
   return failures;
 }
 
-// Opens a name on the directory this process was created holding, and hands back the channel.
+// Opens a name on the service registry this process was created holding, and hands back the
+// channel.
 //
 // Its own executor and its own transport, like the RPC exercises above and for the same reason: a
 // Client's reader is a detached coroutine holding a reference to it, so the two have to be torn
-// down together. That makes this the unit of one conversation, which is what asking a directory for
-// something is.
+// down together. That makes this the unit of one conversation, which is what asking a service
+// registry for something is.
 static desktop::base::Task openClient(desktop::base::Executor &executor,
-                                      desktop::rpc::Directory::Client &directory, const char *name,
-                                      desktop::ChannelHandle &channel,
+                                      desktop::rpc::ServiceRegistry::Client &serviceRegistry,
+                                      const char *name, desktop::ChannelHandle &channel,
                                       desktop::SystemCallError &status) {
-  auto request = directory.openRequest();
+  auto request = serviceRegistry.openRequest();
   request.setName(name);
 
   auto response = co_await request.send();
@@ -2048,11 +2049,12 @@ static desktop::SystemCallError openService(const char *name, desktop::ChannelHa
   }
 
   auto status = desktop::SystemCallError::kSuccess;
-  desktop::base::rpc::Client transport(executor, bootstrap, desktop::rpc::Directory::kInterfaceId);
-  desktop::rpc::Directory::Client directory(transport);
+  desktop::base::rpc::Client transport(executor, bootstrap,
+                                       desktop::rpc::ServiceRegistry::kInterfaceId);
+  desktop::rpc::ServiceRegistry::Client serviceRegistry(transport);
 
   transport.start();
-  executor.spawn(openClient(executor, directory, name, channel, status));
+  executor.spawn(openClient(executor, serviceRegistry, name, channel, status));
   executor.run();
 
   return status;
@@ -2131,10 +2133,11 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
 // Exercises the loader's own interface: the one thing this process can do that it was given rather
 // than born with.
 //
-// Reached through the directory now rather than directly. The channel this process was created
-// holding is a Directory, and the Loader is one of the things findable through it -- which is what
-// makes it possible for there to be a second service at all. By this point that channel has already
-// delivered the framebuffer as a plain message: a bootstrap message first, and then a protocol.
+// Reached through the service registry now rather than directly. The channel this process was
+// created holding is a ServiceRegistry, and the Loader is one of the things findable through it --
+// which is what makes it possible for there to be a second service at all. By this point that
+// channel has already delivered the framebuffer as a plain message: a bootstrap message first, and
+// then a protocol.
 static int useLoader() {
   desktop::ChannelHandle channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
@@ -2165,7 +2168,7 @@ static int useLoader() {
   return failures;
 }
 
-// Says one thing to the Smoker service over a channel a directory handed back.
+// Says one thing to the Smoker service over a channel a service registry handed back.
 static desktop::base::Task smokerCaller(desktop::base::Executor &executor,
                                         desktop::rpc::Smoker::Client &smoker, int turn,
                                         int &failures) {
@@ -2197,7 +2200,7 @@ static desktop::base::Task smokerCaller(desktop::base::Executor &executor,
 //
 // Twice, and the second time is the point. A service is one process however many callers it has, so
 // the second open must join the one already running rather than start another -- which the Loader's
-// log says outright, and which is the difference between a directory and a launcher.
+// log says outright, and which is the difference between a service registry and a launcher.
 static int useServices() {
   printf("Opening a service nothing had started:\n");
 
@@ -2228,8 +2231,8 @@ static int useServices() {
     desktop::base::handleClose(channel);
   }
 
-  // A name no manifest declares. The directory has to answer rather than stop, and has to say that
-  // it does not know the name rather than starting something and failing later.
+  // A name no manifest declares. The service registry has to answer rather than stop, and has to
+  // say that it does not know the name rather than starting something and failing later.
   desktop::ChannelHandle nothing;
   auto status = openService("nothing", nothing);
   printf("  opening a name nothing declares answered %ld.\n", static_cast<long>(status));
