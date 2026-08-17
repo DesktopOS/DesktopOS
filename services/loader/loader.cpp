@@ -49,12 +49,6 @@ using desktop::SystemCallError;
 // What the loader starts. One name for now, and the archive says where the bytes are.
 constexpr char kProgram[] = "Test";
 
-// The text mode framebuffer, which is at a fixed physical address and is not RAM at all. Only the
-// process the kernel started may make a pageset over memory the system never allocated, so this is
-// made here and handed on -- which is the shape everything privileged will have: the loader holds
-// it and passes what it decides to pass.
-constexpr uintptr_t kTextBuffer = 0xb8000;
-
 // Names the phase a failure came out of, and passes the failure on.
 //
 // The wrappers say what went wrong -- an errno turned back into the exception the kernel raised --
@@ -105,23 +99,6 @@ Archive mapArchive() {
          archive.base);
 
   return archive;
-}
-
-// Everything the new process is given before it runs. The channel is the only handle it starts
-// with, and the framebuffer arrives over it -- which is the point of the arrangement: what a
-// process may do is what it was handed, and it was handed one thing.
-void sendBootstrap(desktop::base::ChannelRef channel) {
-  auto framebuffer = desktop::base::Pageset::createPhysical(kTextBuffer, loader::kPageSize);
-
-  // Queued before the process is started rather than after, so that there is no moment where the
-  // program is running and the thing it is going to ask for is not there yet. A channel holds what
-  // is written to it whether or not anything is reading.
-  const desktop::Handle handles[] = {framebuffer.handle()};
-  channel.write(nullptr, 0, handles, 1);
-
-  // The write moved it, so this process no longer names it. A write that raised moved nothing, and
-  // the wrapper going out of scope is what closes it then.
-  framebuffer.release();
 }
 
 // A process the loader started, and everything the loader has to go on holding for it.
@@ -317,16 +294,10 @@ public:
 
   // Starts a program and keeps what belongs to it.
   //
-  // The framebuffer goes only to the program asked for by name at boot: what a process is given is
-  // a decision, and giving every process the screen would be no decision at all. A service also
-  // gets the channel its callers will arrive on, which is what makes it a service rather than a
-  // program that happens to be running.
-  // Null rather than a raised failure, because asking for a name the archive does not carry is an
-  // ordinary thing for a program to do. What used to be an `abandon` lambda closing eight handles
-  // is now the scope ending: everything below owns what it holds, so a launch that fails at any
-  // point gives back exactly what it had taken -- which is what stops a program exhausting the
-  // loader by asking wrongly.
-  Session *start(const char *name, bool framebuffer, bool service) {
+  // A service gets the channel its callers will arrive on, which is what makes it a service rather
+  // than a program that happens to be running. Null rather than a raised failure, because asking
+  // for a name the archive does not carry is an ordinary thing for a program to do.
+  Session *start(const char *name, bool service) {
     try {
       // Both ends before the process, because one of them has to be in hand when it is created and
       // the other is what the loader keeps in order to answer it.
@@ -336,10 +307,6 @@ public:
       desktop::base::ChannelPair provided;
       if (service) {
         provided = desktop::base::Channel::create();
-      }
-
-      if (framebuffer) {
-        sendBootstrap(registry.first);
       }
 
       // Before anything is added, so that what a launch reclaims is whatever the launch before it
@@ -422,7 +389,7 @@ public:
       printf("%s is not running, so opening %s starts it.\n", declaration->program.c_str(),
              name.c_str());
 
-      instance = start(declaration->program.c_str(), false, true);
+      instance = start(declaration->program.c_str(), true);
       if (!instance) {
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
@@ -466,7 +433,7 @@ public:
     auto requested = context.params().getName();
     printf("A program asked for %s to be started.\n", requested.cStr());
 
-    auto session = start(requested.cStr(), false, false);
+    auto session = start(requested.cStr(), false);
     if (!session) {
       // Nothing distinguishes an archive with no such entry from an image that would not load, at
       // this level: both are the name not naming something startable.
@@ -633,7 +600,7 @@ int main(int, char *argv[], char *[]) {
   LoaderService service(executor, archive);
   service.readManifests();
 
-  if (!service.start(kProgram, true, false)) {
+  if (!service.start(kProgram, false)) {
     return 1;
   }
 

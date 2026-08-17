@@ -647,10 +647,6 @@ struct ArchiveEntry {
 // can get at anything it did not bring with it. The kernel keeps it as a pageset rather than as a
 // copy, which is why this reads the same bytes the kernel read at boot instead of a duplicate of
 // them -- and why the mapping below is read-only.
-//
-// The framebuffer half arrives rather than being made here. Only the process the kernel started may
-// build a pageset over memory the system never allocated, and that is the Loader; what this holds
-// is what the Loader decided to send it, which is the whole shape of a privilege in this system.
 static int readBootArchive() {
   constexpr size_t kPageSize = 0x1000;
 
@@ -727,69 +723,6 @@ static int readBootArchive() {
     printf("The image this program was loaded from %s with the ELF magic.\n",
            memcmp(elf, "\177ELF", 4) ? "does not begin" : "begins");
   }
-
-  // And memory the operating system never allocated and does not own: the text mode framebuffer,
-  // which is at a fixed physical address and is not RAM at all. Writing here puts characters on the
-  // screen, which is the whole of what makes it a demonstration -- the serial log this is read
-  // from cannot show it.
-  //
-  // Row 24 of an 80 column screen, two bytes to a cell: a character and an attribute.
-  constexpr size_t kLastRow = size_t{24} * 80 * 2;
-
-  // Off the channel this process was created holding, which is the only handle it started with.
-  // Making the pageset is the Loader's to do -- it is the process the kernel started, and that is
-  // the one identity the system checks for -- so what arrives here is a handle to something this
-  // program could not have made for itself.
-  auto bootstrap = desktop::base::bootstrapChannel();
-  printf("The channel this process was created holding is %llu.\n",
-         static_cast<unsigned long long>(static_cast<uint64_t>(bootstrap)));
-
-  desktop::HandleInfo delivered[1] = {};
-  size_t bufferSize = 0;
-  size_t handleCount = 1;
-  error = desktop::base::channelRead(bootstrap, nullptr, &bufferSize, delivered, &handleCount);
-  if (error != desktop::SystemCallError::kSuccess) {
-    printf("Reading the framebuffer off the bootstrap channel failed with %ld.\n",
-           static_cast<long>(error));
-    return 1;
-  }
-
-  if ((handleCount != 1) || (delivered[0].type != desktop::ObjectType::kPageset)) {
-    printf("The bootstrap channel carried %llu handle(s) of type %d.\n",
-           static_cast<unsigned long long>(handleCount), static_cast<int>(delivered[0].type));
-    return 1;
-  }
-
-  auto framebuffer = desktop::PagesetHandle(static_cast<uint64_t>(delivered[0].handle));
-  printf("The Loader sent a pageset for the text buffer: handle %llu.\n",
-         static_cast<unsigned long long>(static_cast<uint64_t>(framebuffer)));
-
-  request.size = kPageSize;
-  request.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
-  request.pageset = framebuffer;
-
-  uintptr_t video = 0;
-  error = desktop::base::vmarMap(&request, &video);
-  if (error != desktop::SystemCallError::kSuccess) {
-    printf("Mapping the framebuffer failed with %ld.\n", static_cast<long>(error));
-    return 1;
-  }
-
-  const char message[] = "Written to video memory from user mode.";
-  auto cells = reinterpret_cast<volatile unsigned char *>(video + kLastRow);
-  for (size_t i = 0; i < sizeof(message) - 1; ++i) {
-    cells[i * 2] = static_cast<unsigned char>(message[i]);
-    cells[i * 2 + 1] = 0x0f;
-  }
-
-  // Read back through the same mapping, since the screen cannot be quoted here.
-  printf("Mapped the text buffer at %p, whose last row now begins '%c%c%c'.\n",
-         reinterpret_cast<void *>(video), cells[0], cells[2], cells[4]);
-
-  printf("Closing it all: %ld, %ld, %ld.\n",
-         static_cast<long>(desktop::base::handleClose(framebuffer)),
-         static_cast<long>(desktop::base::handleClose(archive)),
-         static_cast<long>(desktop::base::handleClose(vmar)));
 
   return 0;
 }
@@ -2143,9 +2076,7 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
 //
 // Reached through the service registry now rather than directly. The channel this process was
 // created holding is a ServiceRegistry, and the Loader is one of the things findable through it --
-// which is what makes it possible for there to be a second service at all. By this point that
-// channel has already delivered the framebuffer as a plain message: a bootstrap message first, and
-// then a protocol.
+// which is what makes it possible for there to be a second service at all.
 static int useLoader() {
   desktop::ChannelHandle channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
