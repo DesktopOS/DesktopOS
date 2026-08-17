@@ -14,13 +14,10 @@
 #include <desktop/types.h>
 #include <stdio.h>
 #include <string.h>
+#include <utility>
 
 namespace loader {
 namespace {
-
-using desktop::SystemCallError;
-
-bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; }
 
 uintptr_t alignDown(uintptr_t value) { return value & ~(kPageSize - 1); }
 uintptr_t alignUp(uintptr_t value) { return alignDown(value + kPageSize - 1); }
@@ -410,17 +407,24 @@ namespace {
 // Relocations are written through the second. The pages are a pageset of their own, mapped here in
 // order to be filled and mapped there once they are, so patching them is patching ordinary memory
 // this process owns rather than reaching into a process that has not started.
+// Move only, the two owned handles being what makes it so, and held in a vector that moves them
+// about. What that buys is the error paths: a graph that fails to place or to relocate part way
+// through gives back every pageset and scratch reservation it had made, which the spans going out
+// of scope is.
 struct Span {
-  uintptr_t start;
-  uintptr_t limit;
-  uintptr_t scratch;
-  desktop::MemoryPermissions permissions;
+  uintptr_t start = 0;
+  uintptr_t limit = 0;
+  uintptr_t scratch = 0;
+  desktop::MemoryPermissions permissions = desktop::MemoryPermissions::kReadWrite;
 
-  // The reservation in the process being built, which is what the pages are finally mapped into,
-  // and the one here that held them while they were filled.
-  desktop::VmarHandle vmar;
-  desktop::PagesetHandle pageset;
-  desktop::VmarHandle scratchVmar;
+  // The reservation in the process being built, which is what the pages are finally mapped into.
+  // Borrowed: it belongs to the caller's list, which outlives every span.
+  desktop::base::VmarRef vmar;
+
+  // The pages, and the reservation here that held them while they were filled. Both are this
+  // process's own and go as each span is handed over.
+  desktop::base::Pageset pageset;
+  desktop::base::Vmar scratchVmar;
 };
 
 // Everything placed so far, and where to write to reach a given address in it.
@@ -440,20 +444,12 @@ struct Placement {
   }
 };
 
-SystemCallError mapAt(desktop::VmarHandle vmar, uintptr_t address, size_t size,
-                      desktop::MemoryPermissions permissions, desktop::PagesetHandle pageset,
-                      size_t offset) {
-  desktop::VmarMapRequest request{};
-  request.vmar = vmar;
-  request.requestedStart = address;
-  request.size = size;
-  request.protection = static_cast<long>(permissions);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
-  request.pageset = pageset;
-  request.pagesetOffset = offset;
-
-  uintptr_t placed = 0;
-  return desktop::base::vmarMap(&request, &placed);
+// Named separately from VmarRef::map because everything here names the address it wants, which that
+// call takes last so that a caller with nowhere in mind can leave it off.
+void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
+           desktop::MemoryPermissions permissions, desktop::base::PagesetRef pageset,
+           size_t offset) {
+  vmar.map(pageset, size, permissions, desktop::MemoryCache::kWriteBack, offset, address);
 }
 
 // Puts one object's segments where they go.
@@ -462,8 +458,8 @@ SystemCallError mapAt(desktop::VmarHandle vmar, uintptr_t address, size_t size,
 // built from the same image and needing no copy, which is correct only because none of these
 // objects relocates anything outside a writable segment. The writable ones become pagesets of their
 // own, filled here with the file's bytes and left mapped so that relocation can patch them.
-SystemCallError placeObject(desktop::VmarHandle vmar, desktop::PagesetHandle archive,
-                            const Object &object, Placement &placement) {
+void placeObject(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
+                 const Object &object, Placement &placement) {
   for (size_t i = 0; i < object.phdrCount; ++i) {
     const auto &phdr = object.phdrs[i];
     if (phdr.p_type != PT_LOAD) {
@@ -479,53 +475,34 @@ SystemCallError placeObject(desktop::VmarHandle vmar, desktop::PagesetHandle arc
     if ((phdr.p_vaddr % kPageSize) != (phdr.p_offset % kPageSize)) {
       printf("%s segment %llu is not congruent with its place in the file.\n", object.name.c_str(),
              static_cast<unsigned long long>(i));
-      return SystemCallError::kBadFormat;
+      throw desktop::InvalidFormatException();
     }
 
     if (!(phdr.p_flags & PF_W)) {
-      auto error = mapAt(vmar, start, limit - start,
-                         (phdr.p_flags & PF_X) ? desktop::MemoryPermissions::kReadExecute
-                                               : desktop::MemoryPermissions::kRead,
-                         archive, object.payload.offset + alignDown(phdr.p_offset));
-      if (failed(error)) {
-        printf("Mapping %s segment %llu failed with %ld.\n", object.name.c_str(),
-               static_cast<unsigned long long>(i), static_cast<long>(error));
-        return error;
-      }
-
+      mapAt(vmar, start, limit - start,
+            (phdr.p_flags & PF_X) ? desktop::MemoryPermissions::kReadExecute
+                                  : desktop::MemoryPermissions::kRead,
+            archive, object.payload.offset + alignDown(phdr.p_offset));
       continue;
-    }
-
-    Span span{start, limit, 0, desktop::MemoryPermissions::kReadWrite, vmar, {}, {}};
-    if (phdr.p_flags & PF_X) {
-      span.permissions = desktop::MemoryPermissions::kReadWriteExecute;
     }
 
     auto extent = limit - start;
 
-    auto error = desktop::base::pagesetCreate(extent, &span.pageset);
-    if (!failed(error)) {
-      error = desktop::base::pagesetAlloc(span.pageset, 0, extent);
-    }
+    Span span;
+    span.start = start;
+    span.limit = limit;
+    span.permissions = (phdr.p_flags & PF_X) ? desktop::MemoryPermissions::kReadWriteExecute
+                                             : desktop::MemoryPermissions::kReadWrite;
+    span.vmar = vmar;
+
+    span.pageset = desktop::base::Pageset::create(extent);
+    span.pageset.alloc(0, extent);
 
     // Somewhere here to fill it from, since a pageset is pages rather than addresses.
-    if (!failed(error)) {
-      error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, extent, &span.scratch,
-                                         &span.scratchVmar);
-    }
-
-    if (!failed(error)) {
-      error = mapAt(span.scratchVmar, span.scratch, extent, desktop::MemoryPermissions::kReadWrite,
-                    span.pageset, 0);
-    }
-
-    if (failed(error)) {
-      printf("Making room for %s segment %llu failed with %ld.\n", object.name.c_str(),
-             static_cast<unsigned long long>(i), static_cast<long>(error));
-      desktop::base::handleClose(span.scratchVmar);
-      desktop::base::handleClose(span.pageset);
-      return error;
-    }
+    span.scratchVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+    span.scratch = span.scratchVmar.start();
+    mapAt(span.scratchVmar, span.scratch, extent, desktop::MemoryPermissions::kReadWrite,
+          span.pageset, 0);
 
     // The file's bytes at the offset they belong at within the page range. Whatever the pageset
     // produced beyond them is already zero, which is what the part of a segment past its file
@@ -533,41 +510,35 @@ SystemCallError placeObject(desktop::VmarHandle vmar, desktop::PagesetHandle arc
     memcpy(reinterpret_cast<void *>(span.scratch + (address - start)),
            static_cast<const uint8_t *>(object.payload.base) + phdr.p_offset, phdr.p_filesz);
 
-    placement.spans.push_back(span);
+    placement.spans.push_back(std::move(span));
   }
-
-  return SystemCallError::kSuccess;
 }
 
 // Applies one object's relocations, writing through the placement rather than into the process.
-SystemCallError relocateObject(const std::vector<Object> &objects, const Object &object,
-                               const Placement &placement, size_t &applied, size_t &unresolved) {
-  auto apply = [&](const Elf64_Rela &entry, bool knownRelative) -> SystemCallError {
+void relocateObject(const std::vector<Object> &objects, const Object &object,
+                    const Placement &placement, size_t &applied, size_t &unresolved) {
+  auto apply = [&](const Elf64_Rela &entry, bool knownRelative) {
     auto type = ELF64_R_TYPE(entry.r_info);
     auto address = object.base + entry.r_offset;
 
     // Every relocation these objects carry lands in a writable segment. One that does not is an
     // object this cannot load the way it is being loaded, and is worth saying so rather than
     // patching something that is about to be mapped read-only.
-    auto at = [&](size_t size) -> void * {
+    auto at = [&](size_t size) {
       auto target = placement.write(address, size);
       if (!target) {
         printf("%s has a relocation at %llx, which is not in a writable segment.\n",
                object.name.c_str(), static_cast<unsigned long long>(entry.r_offset));
+        throw desktop::InvalidFormatException();
       }
 
       return target;
     };
 
     if (knownRelative || (type == R_X86_64_RELATIVE)) {
-      auto target = at(sizeof(uint64_t));
-      if (!target) {
-        return SystemCallError::kBadFormat;
-      }
-
-      *reinterpret_cast<uint64_t *>(target) = object.base + entry.r_addend;
+      *reinterpret_cast<uint64_t *>(at(sizeof(uint64_t))) = object.base + entry.r_addend;
       ++applied;
-      return SystemCallError::kSuccess;
+      return;
     }
 
     const Object *definer = nullptr;
@@ -606,13 +577,10 @@ SystemCallError relocateObject(const std::vector<Object> &objects, const Object 
     if (type == R_X86_64_COPY) {
       if (!symbol) {
         printf("%s copies a symbol nothing defines.\n", object.name.c_str());
-        return SystemCallError::kNotFound;
+        throw desktop::NotFoundException();
       }
 
       auto target = at(symbol->st_size);
-      if (!target) {
-        return SystemCallError::kBadFormat;
-      }
 
       auto source = placement.write(definer->base + symbol->st_value, symbol->st_size);
       if (!source) {
@@ -621,20 +589,15 @@ SystemCallError relocateObject(const std::vector<Object> &objects, const Object 
 
       if (!source) {
         printf("%s copies a symbol whose definition is nowhere readable.\n", object.name.c_str());
-        return SystemCallError::kBadFormat;
+        throw desktop::InvalidFormatException();
       }
 
       memcpy(target, source, symbol->st_size);
       ++applied;
-      return SystemCallError::kSuccess;
+      return;
     }
 
-    auto target = at(sizeof(uint64_t));
-    if (!target) {
-      return SystemCallError::kBadFormat;
-    }
-
-    auto value = reinterpret_cast<uint64_t *>(target);
+    auto value = reinterpret_cast<uint64_t *>(at(sizeof(uint64_t)));
 
     switch (type) {
     case R_X86_64_64:
@@ -665,34 +628,27 @@ SystemCallError relocateObject(const std::vector<Object> &objects, const Object 
     default:
       printf("%s has a relocation of type %llu, which this does not apply.\n", object.name.c_str(),
              static_cast<unsigned long long>(type));
-      return SystemCallError::kBadFormat;
+      throw desktop::InvalidFormatException();
     }
 
     ++applied;
-    return SystemCallError::kSuccess;
   };
 
   // The leading run named by DT_RELACOUNT is all R_X86_64_RELATIVE, and is most of the table.
   // Saying so here is what keeps the symbol lookup off the majority of the work.
   for (size_t i = 0; i < object.relocationCount; ++i) {
-    if (auto error = apply(object.relocations[i], i < object.relativeCount); failed(error)) {
-      return error;
-    }
+    apply(object.relocations[i], i < object.relativeCount);
   }
 
   for (size_t i = 0; i < object.pltRelocationCount; ++i) {
-    if (auto error = apply(object.pltRelocations[i], false); failed(error)) {
-      return error;
-    }
+    apply(object.pltRelocations[i], false);
   }
-
-  return SystemCallError::kSuccess;
 }
 } // namespace
 
-SystemCallError loadGraph(desktop::AddressSpaceHandle space, desktop::PagesetHandle archive,
-                          std::vector<Object> &objects,
-                          std::vector<desktop::VmarHandle> &reservations, uintptr_t &entryPoint) {
+void loadGraph(desktop::base::AddressSpaceRef space, desktop::base::PagesetRef archive,
+               std::vector<Object> &objects, std::vector<desktop::base::Vmar> &reservations,
+               uintptr_t &entryPoint) {
   Placement placement;
 
   // Where everything goes, decided before anything is placed: a relocation in the first object can
@@ -717,20 +673,13 @@ SystemCallError loadGraph(desktop::AddressSpaceHandle space, desktop::PagesetHan
       }
     }
 
-    desktop::VmarHandle reservation;
-
     // An executable says where it goes; a shared object is placed wherever there is room. Either
     // way the reservation is what holds those addresses for as long as the process lives.
-    auto error = desktop::base::vmarReserve(space, alignUp(object.span) - alignDown(start), &start,
-                                            &reservation);
-    if (failed(error)) {
-      printf("Reserving %llu bytes for %s failed with %ld.\n",
-             static_cast<unsigned long long>(object.span), object.name.c_str(),
-             static_cast<long>(error));
-      return error;
-    }
+    auto reservation =
+        desktop::base::Vmar::reserve(space, alignUp(object.span) - alignDown(start), start);
 
-    reservations.push_back(reservation);
+    start = reservation.start();
+    reservations.push_back(std::move(reservation));
     object.base = object.executable ? 0 : start;
 
     if (object.tlsSize) {
@@ -751,9 +700,7 @@ SystemCallError loadGraph(desktop::AddressSpaceHandle space, desktop::PagesetHan
   }
 
   for (size_t i = 0; i < objects.size(); ++i) {
-    if (auto error = placeObject(reservations[i], archive, objects[i], placement); failed(error)) {
-      return error;
-    }
+    placeObject(reservations[i], archive, objects[i], placement);
   }
 
   size_t applied = 0;
@@ -761,9 +708,7 @@ SystemCallError loadGraph(desktop::AddressSpaceHandle space, desktop::PagesetHan
   for (const auto &object : objects) {
     size_t each = 0;
     size_t missing = 0;
-    if (auto error = relocateObject(objects, object, placement, each, missing); failed(error)) {
-      return error;
-    }
+    relocateObject(objects, object, placement, each, missing);
 
     printf("  %s at %llx: %llu relocations applied", object.name.c_str(),
            static_cast<unsigned long long>(object.base), static_cast<unsigned long long>(each));
@@ -783,28 +728,23 @@ SystemCallError loadGraph(desktop::AddressSpaceHandle space, desktop::PagesetHan
   // able to write to a program it has finished building. RELRO is not honoured yet: a writable
   // segment stays writable, which leaves the tables it holds writable for the life of the process.
   for (auto &span : placement.spans) {
-    auto error =
-        mapAt(span.vmar, span.start, span.limit - span.start, span.permissions, span.pageset, 0);
+    mapAt(span.vmar, span.start, span.limit - span.start, span.permissions, span.pageset, 0);
 
-    desktop::base::handleClose(span.scratchVmar);
-    desktop::base::handleClose(span.pageset);
-
-    if (failed(error)) {
-      printf("Handing over %llx failed with %ld.\n", static_cast<unsigned long long>(span.start),
-             static_cast<long>(error));
-      return error;
-    }
+    // Given up here rather than left to the end of the scope, because the point of doing it as each
+    // span is handed over is that this process loses its writable view of a program it has
+    // finished. reset() rather than close(): a hand-over that raised is already being reported, and
+    // a second failure from letting go of what it no longer needs would replace it with worse news.
+    span.scratchVmar.reset();
+    span.pageset.reset();
   }
 
   printf("Placed %llu objects and applied %llu relocations, %llu names unanswered.\n",
          static_cast<unsigned long long>(objects.size()), static_cast<unsigned long long>(applied),
          static_cast<unsigned long long>(unresolved));
-
-  return SystemCallError::kSuccess;
 }
 
-SystemCallError placeModules(desktop::AddressSpaceHandle space, const std::vector<Object> &objects,
-                             uintptr_t &address, desktop::VmarHandle &vmar) {
+desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
+                                 const std::vector<Object> &objects, uintptr_t &address) {
   // The names go after the table, in the same page, so that one mapping carries the whole of it and
   // a name is reachable from the process rather than being a pointer into the loader.
   size_t names = 0;
@@ -815,36 +755,17 @@ SystemCallError placeModules(desktop::AddressSpaceHandle space, const std::vecto
   auto header = sizeof(desktop::base::Modules) + objects.size() * sizeof(desktop::base::Module);
   auto extent = alignUp(header + names);
 
-  desktop::PagesetHandle pageset;
-  auto error = desktop::base::pagesetCreate(extent, &pageset);
-  if (!failed(error)) {
-    error = desktop::base::pagesetAlloc(pageset, 0, extent);
-  }
+  auto pageset = desktop::base::Pageset::create(extent);
+  pageset.alloc(0, extent);
 
   // Where it will be read, decided before it is written: the table names its own strings, and an
   // address in it has to be the one the process will see rather than the one here.
-  uintptr_t start = 0;
-  if (!failed(error)) {
-    error = desktop::base::vmarReserve(space, extent, &start, &vmar);
-  }
+  auto vmar = desktop::base::Vmar::reserve(space, extent);
+  auto start = vmar.start();
 
-  uintptr_t scratch = 0;
-  desktop::VmarHandle scratchVmar;
-  if (!failed(error)) {
-    error =
-        desktop::base::vmarReserve(desktop::kCurrentAddressSpace, extent, &scratch, &scratchVmar);
-  }
-
-  if (!failed(error)) {
-    error = mapAt(scratchVmar, scratch, extent, desktop::MemoryPermissions::kReadWrite, pageset, 0);
-  }
-
-  if (failed(error)) {
-    printf("Making room for the module table failed with %ld.\n", static_cast<long>(error));
-    desktop::base::handleClose(scratchVmar);
-    desktop::base::handleClose(pageset);
-    return error;
-  }
+  auto scratchVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+  auto scratch = scratchVmar.start();
+  mapAt(scratchVmar, scratch, extent, desktop::MemoryPermissions::kReadWrite, pageset, 0);
 
   auto table = reinterpret_cast<desktop::base::Modules *>(scratch);
   table->count = objects.size();
@@ -887,9 +808,7 @@ SystemCallError placeModules(desktop::AddressSpaceHandle space, const std::vecto
     if (!module.phdrs) {
       printf("%s does not load its own program headers, which nothing could then walk.\n",
              object.name.c_str());
-      desktop::base::handleClose(scratchVmar);
-      desktop::base::handleClose(pageset);
-      return SystemCallError::kBadFormat;
+      throw desktop::InvalidFormatException();
     }
 
     module.name = start + text;
@@ -926,23 +845,15 @@ SystemCallError placeModules(desktop::AddressSpaceHandle space, const std::vecto
   auto initial = table->tlsInitialSize;
   auto slots = table->tlsSlots;
 
-  error = mapAt(vmar, start, extent, desktop::MemoryPermissions::kRead, pageset, 0);
+  mapAt(vmar, start, extent, desktop::MemoryPermissions::kRead, pageset, 0);
 
-  // Read-only over there and gone from here. Nothing in the process writes it, and this process has
-  // no further use for it once it has been said.
-  desktop::base::handleClose(scratchVmar);
-  desktop::base::handleClose(pageset);
-
-  if (failed(error)) {
-    printf("Handing over the module table failed with %ld.\n", static_cast<long>(error));
-    return error;
-  }
-
+  // Read-only over there and gone from here on the way out. Nothing in the process writes it, and
+  // this process has no further use for it once it has been said.
   address = start;
   printf("  %llu modules at %llx: %llu bytes of thread-local storage in %llu slots.\n",
          static_cast<unsigned long long>(count), static_cast<unsigned long long>(start),
          static_cast<unsigned long long>(initial), static_cast<unsigned long long>(slots));
 
-  return SystemCallError::kSuccess;
+  return vmar;
 }
 } // namespace loader

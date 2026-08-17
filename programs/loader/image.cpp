@@ -20,8 +20,6 @@
 namespace loader {
 namespace {
 
-using desktop::SystemCallError;
-
 // The part of the boot archive format a reader needs. tools/mkbootarchive.py writes it and is the
 // authoritative description; it is fixed and little-endian so that one parser serves every machine.
 struct ArchiveHeader {
@@ -47,8 +45,6 @@ struct ArchiveEntry {
 
 uintptr_t alignDown(uintptr_t value) { return value & ~(kPageSize - 1); }
 uintptr_t alignUp(uintptr_t value) { return alignDown(value + kPageSize - 1); }
-
-bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; }
 
 // What a segment's flags say a mapping of it may be reached with. Only the combinations
 // MemoryPermissions names, which is every combination a linker emits.
@@ -77,20 +73,13 @@ bool permissionsOf(Elf64_Word flags, desktop::MemoryPermissions &permissions) {
 
 // A window onto a pageset, placed at an address in a reservation. Everything an image is built out
 // of is one of these; what differs between the cases is which pageset and how it may be reached.
-SystemCallError mapAt(desktop::VmarHandle vmar, uintptr_t address, size_t size,
-                      desktop::MemoryPermissions permissions, desktop::PagesetHandle pageset,
-                      size_t offset) {
-  desktop::VmarMapRequest request{};
-  request.vmar = vmar;
-  request.requestedStart = address;
-  request.size = size;
-  request.protection = static_cast<long>(permissions);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
-  request.pageset = pageset;
-  request.pagesetOffset = offset;
-
-  uintptr_t placed = 0;
-  return desktop::base::vmarMap(&request, &placed);
+//
+// Named separately from VmarRef::map because everything here names the address it wants, which that
+// call takes last so that a caller with nowhere in mind can leave it off.
+void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
+           desktop::MemoryPermissions permissions, desktop::base::PagesetRef pageset,
+           size_t offset) {
+  vmar.map(pageset, size, permissions, desktop::MemoryCache::kWriteBack, offset, address);
 }
 
 // Whether an image's header describes something this can load at all. Everything below reads the
@@ -198,56 +187,35 @@ bool imageBounds(const Payload &payload, uintptr_t &base, uintptr_t &limit) {
 // vmarAlloc over the segment can turn it copy-on-write like the rest. One page per image rather
 // than per process: what it holds does not depend on which process is being built, so a second
 // process from the same image would share it until it wrote.
-SystemCallError placeTailPage(desktop::VmarHandle vmar, uintptr_t address, const uint8_t *source,
-                              size_t used) {
-  desktop::PagesetHandle pageset;
-  auto error = desktop::base::pagesetCreate(kPageSize, &pageset);
-  if (failed(error)) {
-    return error;
-  }
-
-  error = desktop::base::pagesetAlloc(pageset, 0, kPageSize);
+void placeTailPage(desktop::base::VmarRef vmar, uintptr_t address, const uint8_t *source,
+                   size_t used) {
+  auto pageset = desktop::base::Pageset::create(kPageSize);
+  pageset.alloc(0, kPageSize);
 
   // Somewhere in this process to fill it from, since a pageset is pages and not addresses.
-  uintptr_t scratch = 0;
-  desktop::VmarHandle scratchVmar;
-  if (!failed(error)) {
-    error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, kPageSize, &scratch,
-                                       &scratchVmar);
-  }
+  auto scratch = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPageSize);
+  mapAt(scratch, scratch.start(), kPageSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
 
-  if (!failed(error)) {
-    error =
-        mapAt(scratchVmar, scratch, kPageSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
-  }
+  // The rest of the page stays as the pageset produced it, which is zero -- and is exactly what the
+  // part of the segment past its file content has to read as.
+  memcpy(reinterpret_cast<void *>(scratch.start()), source, used);
 
-  if (!failed(error)) {
-    // The rest of the page stays as the pageset produced it, which is zero -- and is exactly what
-    // the part of the segment past its file content has to read as.
-    memcpy(reinterpret_cast<void *>(scratch), source, used);
+  // Read-only, so that the vmarAlloc covering the segment can make it copy-on-write. A writable
+  // mapping is refused there, and rightly: a private copy of something else can still write to
+  // would quietly stop showing those writes.
+  mapAt(vmar, address, kPageSize, desktop::MemoryPermissions::kRead, pageset, 0);
 
-    // Read-only, so that the vmarAlloc covering the segment can make it copy-on-write. A writable
-    // mapping is refused there, and rightly: a private copy of something else can still write to
-    // would quietly stop showing those writes.
-    error = mapAt(vmar, address, kPageSize, desktop::MemoryPermissions::kRead, pageset, 0);
-  }
-
-  // The mapping in the new process holds the pages, so what is closed here is only this process's
-  // way of naming them. Both go: the scratch mapping would otherwise let this process write to a
-  // page a process it built is reading.
-  if (scratchVmar.isValid()) {
-    desktop::base::handleClose(scratchVmar);
-  }
-
-  desktop::base::handleClose(pageset);
-  return error;
+  // Both wrappers go on the way out, on this path and on every one that raised part way through it.
+  // The mapping in the new process holds the pages, so what is closed is only this process's way of
+  // naming them -- and the scratch reservation especially, which would otherwise leave this process
+  // able to write to a page a process it built is reading.
 }
 
 // A segment nothing writes: the archive's own pages, at the addresses the image was linked for.
 // Nothing is copied and nothing is private, which is what read-only memory can afford to be.
-SystemCallError placeSharedSegment(desktop::VmarHandle vmar, desktop::PagesetHandle archive,
-                                   const Payload &payload, const Elf64_Phdr &phdr,
-                                   desktop::MemoryPermissions permissions) {
+void placeSharedSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
+                        const Payload &payload, const Elf64_Phdr &phdr,
+                        desktop::MemoryPermissions permissions) {
   auto start = alignDown(phdr.p_vaddr);
   auto extent = alignUp(phdr.p_vaddr + phdr.p_memsz) - start;
 
@@ -258,11 +226,10 @@ SystemCallError placeSharedSegment(desktop::VmarHandle vmar, desktop::PagesetHan
     printf("A read-only segment has %llu bytes of memory for %llu of file.\n",
            static_cast<unsigned long long>(phdr.p_memsz),
            static_cast<unsigned long long>(phdr.p_filesz));
-    return SystemCallError::kBadFormat;
+    throw desktop::InvalidFormatException();
   }
 
-  return mapAt(vmar, start, extent, permissions, archive,
-               payload.offset + alignDown(phdr.p_offset));
+  mapAt(vmar, start, extent, permissions, archive, payload.offset + alignDown(phdr.p_offset));
 }
 
 // A segment the process writes to. Three pieces: the whole pages of file content, mapped from the
@@ -273,33 +240,24 @@ SystemCallError placeSharedSegment(desktop::VmarHandle vmar, desktop::PagesetHan
 // addresses copy-on-write, and where it finds nothing it makes them anonymous zeroes -- which is
 // exactly the difference between the part of the segment the file describes and the part it does
 // not.
-SystemCallError placePrivateSegment(desktop::VmarHandle vmar, desktop::PagesetHandle archive,
-                                    const Payload &payload, const Elf64_Phdr &phdr) {
+void placePrivateSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
+                         const Payload &payload, const Elf64_Phdr &phdr) {
   auto start = alignDown(phdr.p_vaddr);
   auto fileEnd = phdr.p_vaddr + phdr.p_filesz;
   auto whole = alignDown(fileEnd);
-  auto error = SystemCallError::kSuccess;
 
   if (whole > start) {
-    error = mapAt(vmar, start, whole - start, desktop::MemoryPermissions::kRead, archive,
-                  payload.offset + alignDown(phdr.p_offset));
-    if (failed(error)) {
-      return error;
-    }
+    mapAt(vmar, start, whole - start, desktop::MemoryPermissions::kRead, archive,
+          payload.offset + alignDown(phdr.p_offset));
   }
 
   if (fileEnd > whole) {
     auto source =
         static_cast<const uint8_t *>(payload.base) + phdr.p_offset + (whole - phdr.p_vaddr);
-    error = placeTailPage(vmar, whole, source, fileEnd - whole);
-    if (failed(error)) {
-      return error;
-    }
+    placeTailPage(vmar, whole, source, fileEnd - whole);
   }
 
-  uintptr_t placed = 0;
-  return desktop::base::vmarAlloc(vmar, start, alignUp(phdr.p_vaddr + phdr.p_memsz) - start,
-                                  &placed);
+  vmar.alloc(alignUp(phdr.p_vaddr + phdr.p_memsz) - start, start);
 }
 } // namespace
 
@@ -352,30 +310,28 @@ bool findPayload(const void *archive, size_t archiveSize, const char *name, Payl
   return found;
 }
 
-SystemCallError placeImage(desktop::AddressSpaceHandle space, desktop::PagesetHandle archive,
-                           const Payload &payload, Layout &layout, desktop::VmarHandle &vmar) {
+desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space,
+                               desktop::base::PagesetRef archive, const Payload &payload,
+                               Layout &layout) {
   auto header = static_cast<const Elf64_Ehdr *>(payload.base);
   if (!isLoadable(payload, header) || !imageBounds(payload, layout.base, layout.limit)) {
-    return SystemCallError::kBadFormat;
+    throw desktop::InvalidFormatException();
   }
 
   if (!header->e_entry || (header->e_entry < layout.base) || (header->e_entry >= layout.limit)) {
     printf("The image's entry point is not inside it.\n");
-    return SystemCallError::kBadFormat;
+    throw desktop::InvalidFormatException();
   }
 
   layout.entryPoint = header->e_entry;
 
   // One reservation over the whole image rather than one per segment. Adjacent segments would
   // otherwise need a page of nothing between them, which the linker did not leave.
-  auto start = layout.base;
-  auto error = desktop::base::vmarReserve(space, layout.limit - layout.base, &start, &vmar);
-  if (failed(error)) {
-    printf("Reserving %llx-%llx for the image failed with %ld.\n",
-           static_cast<unsigned long long>(layout.base),
-           static_cast<unsigned long long>(layout.limit), static_cast<long>(error));
-    return error;
-  }
+  //
+  // Held here until every segment is in it, so a placement that raises part way through releases
+  // the addresses on the way out rather than leaving the caller holding a reservation it was never
+  // told about.
+  auto vmar = desktop::base::Vmar::reserve(space, layout.limit - layout.base, layout.base);
 
   auto phdrs = programHeaders(payload);
   for (Elf64_Half i = 0; i < header->e_phnum; ++i) {
@@ -387,15 +343,13 @@ SystemCallError placeImage(desktop::AddressSpaceHandle space, desktop::PagesetHa
     desktop::MemoryPermissions permissions;
     if (!permissionsOf(phdr.p_flags, permissions)) {
       printf("Segment %hu has permissions nothing can be mapped with (%x).\n", i, phdr.p_flags);
-      return SystemCallError::kBadFormat;
+      throw desktop::InvalidFormatException();
     }
 
-    error = (phdr.p_flags & PF_W) ? placePrivateSegment(vmar, archive, payload, phdr)
-                                  : placeSharedSegment(vmar, archive, payload, phdr, permissions);
-
-    if (failed(error)) {
-      printf("Placing segment %hu failed with %ld.\n", i, static_cast<long>(error));
-      return error;
+    if (phdr.p_flags & PF_W) {
+      placePrivateSegment(vmar, archive, payload, phdr);
+    } else {
+      placeSharedSegment(vmar, archive, payload, phdr, permissions);
     }
 
     printf("  Segment %hu: %llx +%llx (%llx in file), flags %x, %s.\n", i,
@@ -405,12 +359,11 @@ SystemCallError placeImage(desktop::AddressSpaceHandle space, desktop::PagesetHa
            (phdr.p_flags & PF_W) ? "copy-on-write" : "shared with the archive");
   }
 
-  return SystemCallError::kSuccess;
+  return vmar;
 }
 
-SystemCallError buildStack(desktop::AddressSpaceHandle space, const Layout &layout,
-                           const char *name, const Bootstrap &handles, uintptr_t &stackTop,
-                           desktop::VmarHandle &vmar) {
+desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layout &layout,
+                               const char *name, const Bootstrap &handles, uintptr_t &stackTop) {
   // Auxiliary vector tags. These are the System V ones, whose values are fixed by the ABI; the C
   // library reads them from its own <elf.h> and the numbers agree.
   constexpr uintptr_t kAuxNull = 0;
@@ -426,42 +379,17 @@ SystemCallError buildStack(desktop::AddressSpaceHandle space, const Layout &layo
 
   // Where the stack goes in the new process. Nowhere in particular: a stack is the one thing an
   // image says nothing about, so this is the arena's to place.
-  uintptr_t start = 0;
-  auto error = desktop::base::vmarReserve(space, kStackSize, &start, &vmar);
-  if (failed(error)) {
-    return error;
-  }
+  auto vmar = desktop::base::Vmar::reserve(space, kStackSize);
+  auto start = vmar.start();
 
-  desktop::PagesetHandle pageset;
-  error = desktop::base::pagesetCreate(kStackSize, &pageset);
-  if (failed(error)) {
-    return error;
-  }
-
-  error = desktop::base::pagesetAlloc(pageset, 0, kStackSize);
+  auto pageset = desktop::base::Pageset::create(kStackSize);
+  pageset.alloc(0, kStackSize);
 
   // The same pages, reached from here, because there is no way to write into another address space
   // and this is what there is instead.
-  uintptr_t scratch = 0;
-  desktop::VmarHandle scratchVmar;
-  if (!failed(error)) {
-    error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, kStackSize, &scratch,
-                                       &scratchVmar);
-  }
-
-  if (!failed(error)) {
-    error =
-        mapAt(scratchVmar, scratch, kStackSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
-  }
-
-  if (failed(error)) {
-    if (scratchVmar.isValid()) {
-      desktop::base::handleClose(scratchVmar);
-    }
-
-    desktop::base::handleClose(pageset);
-    return error;
-  }
+  auto scratchVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kStackSize);
+  auto scratch = scratchVmar.start();
+  mapAt(scratchVmar, scratch, kStackSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
 
   // Two addresses for every byte from here down: the one it will be read at, which is what goes
   // into the vectors, and the one it is written at, which is this process's view of the same page.
@@ -530,12 +458,11 @@ SystemCallError buildStack(desktop::AddressSpaceHandle space, const Layout &layo
   }
 
   // Into the process being built, at the addresses reserved for it above.
-  error = mapAt(vmar, start, kStackSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
+  mapAt(vmar, start, kStackSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
 
-  // This process stops being able to reach the stack it just wrote. Leaving the mapping would leave
-  // a loader that can scribble on the stack of everything it has ever started.
-  desktop::base::handleClose(scratchVmar);
-  desktop::base::handleClose(pageset);
-  return error;
+  // The pageset and the scratch reservation go on the way out, which is where this process stops
+  // being able to reach the stack it just wrote: leaving that mapping would leave a loader that can
+  // scribble on the stack of everything it has ever started.
+  return vmar;
 }
 } // namespace loader

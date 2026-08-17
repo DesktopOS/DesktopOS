@@ -6,9 +6,9 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <base/port.h>
 #include <base/system/handle.h>
 #include <base/system/object.h>
-#include <base/system/port.h>
 #include <base/system/systemcall.h>
 #include <coroutine>
 #include <desktop/export.h>
@@ -95,12 +95,17 @@ struct Task {
 class Export Executor {
 public:
   Executor();
-  ~Executor();
+
+  // No destructor: the port closes itself, which is the whole of what there was to do.
 
   // Whether the port was created. There is nothing to run on if it was not.
-  bool valid() const { return port_.isValid(); }
+  //
+  // Asked rather than raised, because an executor is a member of things that are built before
+  // anything is in a position to answer a failure -- and because a program with nowhere to wait has
+  // nothing to do but say so and exit.
+  bool valid() const { return port_.valid(); }
 
-  PortHandle port() const { return port_; }
+  PortHandle port() const { return port_.handle(); }
 
   // Queues a continuation to be resumed by the thread running this. Full means resuming it here
   // instead, which is deeper on the stack but never drops work.
@@ -125,7 +130,7 @@ private:
   std::coroutine_handle<> queued_[kQueued];
   size_t head_ = 0;
   size_t count_ = 0;
-  PortHandle port_;
+  Port port_;
   bool running_ = false;
 };
 

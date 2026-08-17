@@ -115,10 +115,12 @@ bool resolveGraph(const void *archive, size_t archiveSize, const Payload &progra
 // `reservations` receives what holds the addresses, which the caller keeps for as long as the
 // process does -- a reservation lives exactly as long as a handle names it. `entryPoint` receives
 // where the executable begins, biased by wherever it was placed.
-desktop::SystemCallError loadGraph(desktop::AddressSpaceHandle space,
-                                   desktop::PagesetHandle archive, std::vector<Object> &objects,
-                                   std::vector<desktop::VmarHandle> &reservations,
-                                   uintptr_t &entryPoint);
+//
+// Raises on anything that stops the graph being placed. Whatever was reserved before that is in
+// `reservations` by then and is the caller's to drop, which releasing it is.
+void loadGraph(desktop::base::AddressSpaceRef space, desktop::base::PagesetRef archive,
+               std::vector<Object> &objects, std::vector<desktop::base::Vmar> &reservations,
+               uintptr_t &entryPoint);
 
 // Writes the table describing a loaded graph into the process it was loaded into, and says where it
 // landed.
@@ -130,7 +132,8 @@ desktop::SystemCallError loadGraph(desktop::AddressSpaceHandle space,
 // A page of its own rather than more of the stack. It is read for the life of the process -- every
 // thread made after the first reads the thread-local part of it -- and a stack is not where to
 // leave something that outlives the call that put it there.
-desktop::SystemCallError placeModules(desktop::AddressSpaceHandle space,
-                                      const std::vector<Object> &objects, uintptr_t &address,
-                                      desktop::VmarHandle &vmar);
+//
+// What comes back is the reservation holding it, which belongs with the ones the objects went in.
+desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
+                                 const std::vector<Object> &objects, uintptr_t &address);
 } // namespace loader

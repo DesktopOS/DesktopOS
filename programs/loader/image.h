@@ -6,8 +6,9 @@
  *   Desktop Loader
  **********************************************************/
 #pragma once
+#include <base/pageset.h>
 #include <base/system/handle.h>
-#include <base/system/systemcall.h>
+#include <base/vmar.h>
 #include <functional>
 #include <stddef.h>
 #include <stdint.h>
@@ -77,13 +78,18 @@ bool eachPayload(const void *archive, size_t archiveSize,
 // mappings of it that vmarAlloc turns copy-on-write, so a process writing to its own data is the
 // thing that gives it a page of its own.
 //
-// `archive` is a handle to the pageset the payload lives in. `vmar` receives the reservation the
-// image was placed in, which the caller holds for as long as the process is being built.
-desktop::SystemCallError placeImage(desktop::AddressSpaceHandle space,
-                                    desktop::PagesetHandle archive, const Payload &payload,
-                                    Layout &layout, desktop::VmarHandle &vmar);
+// `archive` names the pageset the payload lives in. What comes back is the reservation the image
+// was placed in, which the caller holds for as long as the process does -- a reservation lives
+// exactly as long as a handle names it, so dropping this is releasing the image.
+//
+// Raises on anything that stops the image being placed, and places nothing when it does: the
+// reservation is only handed over once every segment is in it.
+desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space,
+                               desktop::base::PagesetRef archive, const Payload &payload,
+                               Layout &layout);
 
-// Builds the initial stack of a process and returns the stack pointer its first thread begins with.
+// Builds the initial stack of a process and returns the reservation holding it, with `stackTop`
+// receiving the stack pointer its first thread begins with.
 //
 // The System V layout, which is what the C library reads on the way to main: the argument count,
 // the argument pointers, a null, the environment pointers, a null, then tag and value pairs ending
@@ -92,7 +98,6 @@ desktop::SystemCallError placeImage(desktop::AddressSpaceHandle space,
 // The addresses written into it are the new process's, and the bytes are written through a mapping
 // of the same pages in this one -- there being no way to write into another address space directly,
 // and no reason to want one.
-desktop::SystemCallError buildStack(desktop::AddressSpaceHandle space, const Layout &layout,
-                                    const char *name, const Bootstrap &handles, uintptr_t &stackTop,
-                                    desktop::VmarHandle &vmar);
+desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layout &layout,
+                               const char *name, const Bootstrap &handles, uintptr_t &stackTop);
 } // namespace loader

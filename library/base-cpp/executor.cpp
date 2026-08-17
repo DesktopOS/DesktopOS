@@ -11,15 +11,13 @@
 
 namespace desktop::base {
 
+// Through the system call rather than through Port::create, because an executor that has no port
+// says so through valid() and leaves the caller to decide. Everything past construction is where
+// this class raises.
 Executor::Executor() {
-  if (portCreate(&port_) != SystemCallError::kSuccess) {
-    port_ = PortHandle();
-  }
-}
-
-Executor::~Executor() {
-  if (port_.isValid()) {
-    handleClose(port_);
+  PortHandle port;
+  if (portCreate(&port) == SystemCallError::kSuccess) {
+    port_ = Port(port);
   }
 }
 

@@ -10,22 +10,24 @@
 #include "manifest.h"
 
 #include <base/channel.h>
+#include <base/error.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
-#include <base/system/process.h>
-#include <base/system/thread.h>
+#include <base/thread.h>
 #include <base/vmar.h>
 #include <desktop/types.h>
+#include <exception>
 #include <loader.rpc.h>
 #include <memory>
 #include <service_registry.rpc.h>
 #include <stdio.h>
 #include <string.h>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // The first user mode program. The kernel starts this one, having copied it into a fresh address
@@ -53,85 +55,73 @@ constexpr char kProgram[] = "Test";
 // it and passes what it decides to pass.
 constexpr uintptr_t kTextBuffer = 0xb8000;
 
-bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; }
+// Names the phase a failure came out of, and passes the failure on.
+//
+// The wrappers say what went wrong -- an errno turned back into the exception the kernel raised --
+// and nothing about where, which for a loader is half the answer: "the request was out of bounds"
+// means one thing reserving an image and another handing over a stack. This is what puts the two
+// together, and is what the printf beside each failed call used to be.
+//
+// One level only, in buildProcess below. The format failures deeper down already name the object
+// and the segment where they are raised, so a second line naming the phase is all a failure needs.
+template <typename Work> auto phase(const char *name, Work work) {
+  try {
+    return work();
+  } catch (const std::exception &thrown) {
+    printf("%s failed: %s.\n", name, thrown.what());
+    throw;
+  }
+}
 
-// The boot archive, mapped where this process can read it, and the handle its pages are named by.
-// Both are kept: the mapping is for reading headers, and the handle is what segments are mapped out
-// of into the processes being built.
+// The boot archive, mapped where this process can read it, and the pages it is named by. Both are
+// kept: the mapping is for reading headers, and the pageset is what segments are mapped out of into
+// the processes being built.
 //
 // The reservation is kept for the same reason anything holds one -- it is the mapping, rather than
 // something the mapping outlives -- and it is never released, because there is no moment when the
 // loader is finished with the archive.
 struct Archive {
-  desktop::PagesetHandle pageset;
-  desktop::VmarHandle vmar;
-  const void *base;
-  size_t size;
+  desktop::base::Pageset pageset;
+  desktop::base::Vmar vmar;
+  const void *base = nullptr;
+  size_t size = 0;
 };
 
-bool mapArchive(Archive &archive) {
+Archive mapArchive() {
+  Archive archive;
+
   size_t extent = 0;
-  auto error = desktop::base::pagesetBootArchive(&archive.pageset, &extent);
-  if (failed(error)) {
-    printf("There is no boot archive to load anything out of: %ld.\n", static_cast<long>(error));
-    return false;
-  }
+  desktop::PagesetHandle pages;
+  desktop::base::check(desktop::base::pagesetBootArchive(&pages, &extent));
+  archive.pageset = desktop::base::Pageset(desktop::base::PagesetRef(pages, extent));
 
-  uintptr_t reserved = 0;
-  error =
-      desktop::base::vmarReserve(desktop::kCurrentAddressSpace, extent, &reserved, &archive.vmar);
-  if (failed(error)) {
-    printf("Reserving somewhere to read the archive failed with %ld.\n", static_cast<long>(error));
-    return false;
-  }
-
-  desktop::VmarMapRequest request{};
-  request.vmar = archive.vmar;
-  request.size = extent;
-  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
-  request.pageset = archive.pageset;
-
-  uintptr_t start = 0;
-  error = desktop::base::vmarMap(&request, &start);
-  if (failed(error)) {
-    printf("Mapping the boot archive failed with %ld.\n", static_cast<long>(error));
-    return false;
-  }
-
-  archive.base = reinterpret_cast<const void *>(start);
+  archive.vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+  archive.base = reinterpret_cast<const void *>(
+      archive.vmar.map(archive.pageset, extent, desktop::MemoryPermissions::kRead,
+                       desktop::MemoryCache::kWriteBack, 0, archive.vmar.start()));
   archive.size = extent;
 
   printf("The boot archive is %llu bytes, mapped at %p.\n", static_cast<unsigned long long>(extent),
          archive.base);
 
-  return true;
+  return archive;
 }
 
 // Everything the new process is given before it runs. The channel is the only handle it starts
 // with, and the framebuffer arrives over it -- which is the point of the arrangement: what a
 // process may do is what it was handed, and it was handed one thing.
-bool sendBootstrap(desktop::ChannelHandle channel) {
-  desktop::PagesetHandle framebuffer;
-  auto error = desktop::base::pagesetCreatePhysical(kTextBuffer, loader::kPageSize, &framebuffer);
-  if (failed(error)) {
-    printf("pagesetCreatePhysical failed with %ld.\n", static_cast<long>(error));
-    return false;
-  }
+void sendBootstrap(desktop::base::ChannelRef channel) {
+  auto framebuffer = desktop::base::Pageset::createPhysical(kTextBuffer, loader::kPageSize);
 
   // Queued before the process is started rather than after, so that there is no moment where the
   // program is running and the thing it is going to ask for is not there yet. A channel holds what
   // is written to it whether or not anything is reading.
-  const desktop::Handle handles[] = {framebuffer};
-  error = desktop::base::channelWrite(channel, nullptr, 0, handles, 1);
-  if (failed(error)) {
-    // A write that failed moved nothing, so this is still here to close.
-    printf("Sending the framebuffer failed with %ld.\n", static_cast<long>(error));
-    desktop::base::handleClose(framebuffer);
-    return false;
-  }
+  const desktop::Handle handles[] = {framebuffer.handle()};
+  channel.write(nullptr, 0, handles, 1);
 
-  return true;
+  // The write moved it, so this process no longer names it. A write that raised moved nothing, and
+  // the wrapper going out of scope is what closes it then.
+  framebuffer.release();
 }
 
 // A process the loader started, and everything the loader has to go on holding for it.
@@ -144,13 +134,13 @@ bool sendBootstrap(desktop::ChannelHandle channel) {
 // The address space handle goes with them, and is what a later phase reaches for when it wants to
 // place something else in a process that is already running.
 struct Launched {
-  desktop::ProcessHandle process;
-  desktop::AddressSpaceHandle space;
-  desktop::VmarHandle stack;
+  desktop::base::Process process;
+  desktop::base::AddressSpace space;
+  desktop::base::Vmar stack;
 
   // What holds the addresses the image is at. One for a static program, and one per object plus the
   // module table for a dynamic one.
-  std::vector<desktop::VmarHandle> image;
+  std::vector<desktop::base::Vmar> image;
 };
 
 // Everything the loader holds for one program it started: the process, its memory, and the channel
@@ -169,13 +159,17 @@ struct Session {
 
   // The loader's end of the service registry channel, and the server reading it. This is the
   // process asking the loader for things.
-  desktop::ChannelHandle channel;
+  //
+  // The channel is declared before the server and the client below it because a member is destroyed
+  // after everything declared later: a Server does not own the channel it reads, so the channel has
+  // to outlive it rather than the other way round.
+  desktop::base::Channel channel;
   std::unique_ptr<desktop::rpc::ServiceRegistry::Server> server;
 
   // The other direction, for a program some manifest declared: the loader's end of the channel its
   // callers arrive on, and the client that says connect over it. Absent for a program that provides
   // nothing.
-  desktop::ChannelHandle provider;
+  desktop::base::Channel provider;
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::Provider::Client> provided;
 
@@ -187,13 +181,17 @@ struct Session {
 
 // Builds a process out of an image and starts it. The handles it is built holding are the caller's
 // to have prepared: the service registry every process gets, and for a service the channel its
-// callers will arrive on.
-bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHandle serviceRegistry,
-                  desktop::ChannelHandle provider, Launched &launched) {
+// callers will arrive on. Both are taken by reference because processCreate moves what it is given,
+// which is a thing the caller has to be told about.
+//
+// Raises on anything that stops the process being built, and leaves what it had got as far as in
+// `launched` -- which the caller drops, and dropping is what gives it back.
+void buildProcess(const Archive &archive, const char *name, desktop::base::Channel &serviceRegistry,
+                  desktop::base::Channel &provider, Launched &launched) {
   loader::Payload payload{};
   if (!loader::findPayload(archive.base, archive.size, name, payload)) {
     printf("The boot archive has no entry named %s.\n", name);
-    return false;
+    throw desktop::NotFoundException();
   }
 
   printf("Loading %s: %llu bytes at offset %llu in the archive.\n", name,
@@ -203,14 +201,19 @@ bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHand
   // The far ends go in as the process is made. It is the one moment a handle can be put into a
   // table that is not this process's, and everything the program is ever given afterwards arrives
   // over what goes in here.
-  desktop::Handle handles[] = {serviceRegistry, provider};
-  size_t count = provider.isValid() ? 2 : 1;
-  auto error = desktop::base::processCreate(name, strlen(name), handles, count, &launched.process,
-                                            &launched.space);
-  if (failed(error)) {
-    printf("processCreate failed with %ld.\n", static_cast<long>(error));
-    return false;
-  }
+  desktop::Handle handles[] = {serviceRegistry.handle(), provider.handle()};
+  size_t count = provider.valid() ? 2 : 1;
+  auto created = phase("Creating the process", [&] {
+    return desktop::base::Process::create(name, strlen(name), handles, count);
+  });
+
+  // Moved into the new process's table, so this one no longer names them. All or nothing, so a call
+  // that raised moved neither and the caller still holds both.
+  serviceRegistry.release();
+  provider.release();
+
+  launched.process = std::move(created.process);
+  launched.space = std::move(created.space);
 
   // What each channel is called over there, which is a number that means nothing here. The program
   // reads them off its own initial stack.
@@ -226,38 +229,27 @@ bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHand
     // those objects were, since nothing in a relocated image says so.
     std::vector<loader::Object> objects;
     if (!loader::resolveGraph(archive.base, archive.size, payload, name, objects)) {
-      return false;
+      throw desktop::InvalidFormatException();
     }
 
-    error = loader::loadGraph(launched.space, archive.pageset, objects, launched.image,
-                              layout.entryPoint);
-    if (failed(error)) {
-      return false;
-    }
+    phase("Loading the object graph", [&] {
+      loader::loadGraph(launched.space, archive.pageset, objects, launched.image,
+                        layout.entryPoint);
+    });
 
-    desktop::VmarHandle table;
-    error = loader::placeModules(launched.space, objects, bootstrap.modules, table);
-    if (failed(error)) {
-      return false;
-    }
-
-    launched.image.push_back(table);
+    launched.image.push_back(phase("Placing the module table", [&] {
+      return loader::placeModules(launched.space, objects, bootstrap.modules);
+    }));
   } else {
-    desktop::VmarHandle image;
-    error = loader::placeImage(launched.space, archive.pageset, payload, layout, image);
-    if (failed(error)) {
-      return false;
-    }
-
-    launched.image.push_back(image);
+    launched.image.push_back(phase("Placing the image", [&] {
+      return loader::placeImage(launched.space, archive.pageset, payload, layout);
+    }));
   }
 
   uintptr_t stackTop = 0;
-  error = loader::buildStack(launched.space, layout, name, bootstrap, stackTop, launched.stack);
-  if (failed(error)) {
-    printf("Building the initial stack failed with %ld.\n", static_cast<long>(error));
-    return false;
-  }
+  launched.stack = phase("Building the initial stack", [&] {
+    return loader::buildStack(launched.space, layout, name, bootstrap, stackTop);
+  });
 
   printf(
       "%s is at %llx-%llx, entered at %llx with a stack at %llx, holding %llu and %llu.\n", name,
@@ -266,25 +258,15 @@ bool buildProcess(const Archive &archive, const char *name, desktop::ChannelHand
       static_cast<unsigned long long>(bootstrap.serviceRegistry),
       static_cast<unsigned long long>(bootstrap.provider));
 
-  desktop::ThreadHandle thread;
-  error = desktop::base::threadCreate(launched.process, reinterpret_cast<void *>(layout.entryPoint),
-                                      reinterpret_cast<void *>(stackTop), nullptr, &thread);
-  if (failed(error)) {
-    printf("threadCreate failed with %ld.\n", static_cast<long>(error));
-    return false;
-  }
-
-  error = desktop::base::threadStart(thread);
-  if (failed(error)) {
-    printf("threadStart failed with %ld.\n", static_cast<long>(error));
-    return false;
-  }
-
-  // The thread runs whether or not anything still names it, so this handle has done its work. The
-  // reservations have not: they are the process's memory rather than a step in building it, and go
-  // when the process does.
-  desktop::base::handleClose(thread);
-  return true;
+  // The thread runs whether or not anything still names it, so the handle has done its work by the
+  // end of this scope. The reservations have not: they are the process's memory rather than a step
+  // in building it, and go when the process does.
+  phase("Starting the first thread", [&] {
+    auto thread =
+        desktop::base::Thread::create(launched.process, reinterpret_cast<void *>(layout.entryPoint),
+                                      reinterpret_cast<void *>(stackTop), nullptr);
+    thread.start();
+  });
 }
 
 // What the loader does, both for itself and for whoever asks.
@@ -339,92 +321,70 @@ public:
   // a decision, and giving every process the screen would be no decision at all. A service also
   // gets the channel its callers will arrive on, which is what makes it a service rather than a
   // program that happens to be running.
+  // Null rather than a raised failure, because asking for a name the archive does not carry is an
+  // ordinary thing for a program to do. What used to be an `abandon` lambda closing eight handles
+  // is now the scope ending: everything below owns what it holds, so a launch that fails at any
+  // point gives back exactly what it had taken -- which is what stops a program exhausting the
+  // loader by asking wrongly.
   Session *start(const char *name, bool framebuffer, bool service) {
-    // Both ends before the process, because one of them has to be in hand when it is created and
-    // the other is what the loader keeps in order to answer it.
-    desktop::ChannelHandle mine;
-    desktop::ChannelHandle peer;
-    auto error = desktop::base::channelCreate(&mine, &peer);
-    if (failed(error)) {
-      printf("channelCreate failed with %ld.\n", static_cast<long>(error));
-      return nullptr;
-    }
+    try {
+      // Both ends before the process, because one of them has to be in hand when it is created and
+      // the other is what the loader keeps in order to answer it.
+      auto registry = desktop::base::Channel::create();
 
-    desktop::ChannelHandle providerMine;
-    desktop::ChannelHandle providerPeer;
-    if (service) {
-      error = desktop::base::channelCreate(&providerMine, &providerPeer);
-      if (failed(error)) {
-        printf("channelCreate failed with %ld.\n", static_cast<long>(error));
-        desktop::base::handleClose(peer);
-        desktop::base::handleClose(mine);
-        return nullptr;
-      }
-    }
-
-    // What a launch that does not happen has to give back. Asking for a name the archive does not
-    // carry is an ordinary thing for a program to do, and a loader that leaked a channel pair every
-    // time one did would be a loader a program could exhaust by asking wrongly.
-    //
-    // Whatever processCreate took is no longer named here, and closing a handle that has already
-    // gone is answered rather than fatal, so this covers a build that failed at any point in it.
-    auto abandon = [&](const Launched &launched) {
-      desktop::base::handleClose(launched.stack);
-      for (auto reservation : launched.image) {
-        desktop::base::handleClose(reservation);
+      // Absent for a program that provides nothing, which is two invalid handles and no channel.
+      desktop::base::ChannelPair provided;
+      if (service) {
+        provided = desktop::base::Channel::create();
       }
 
-      desktop::base::handleClose(launched.space);
-      desktop::base::handleClose(launched.process);
-      desktop::base::handleClose(providerPeer);
-      desktop::base::handleClose(providerMine);
-      desktop::base::handleClose(peer);
-      desktop::base::handleClose(mine);
+      if (framebuffer) {
+        sendBootstrap(registry.first);
+      }
+
+      // Before anything is added, so that what a launch reclaims is whatever the launch before it
+      // left behind. Nothing else grows these lists, so sweeping here is what bounds them -- and it
+      // happens whether or not this launch succeeds, since a launch that fails is still a moment
+      // when the loader was asked something.
+      sweep();
+
+      auto session = std::make_unique<Session>();
+      session->name = name;
+
+      buildProcess(archive_, name, registry.second, provided.second, session->launched);
+
+      // Only now, because until the process is built there is a path on which the session is
+      // dropped, and a channel this had already moved into it is one nothing would close.
+      session->channel = std::move(registry.first);
+      session->provider = std::move(provided.first);
+
+      // The program can now ask for what it was just shown how to ask for. Started after the
+      // process is, rather than before, only because there is nothing to read until there is
+      // somebody to write: a channel holds what arrives either way.
+      session->server = std::make_unique<desktop::rpc::ServiceRegistry::Server>(
+          executor_, session->channel.handle(), *this);
+      session->server->start();
+
+      // And the loader can now ask it for connections. The call it will make can go before the
+      // program has read a byte, for the same reason.
+      if (service) {
+        session->transport = std::make_unique<desktop::base::rpc::Client>(
+            executor_, session->provider.handle(), desktop::rpc::Provider::kInterfaceId);
+        session->provided = std::make_unique<desktop::rpc::Provider::Client>(*session->transport);
+        session->transport->start();
+      }
+
+      sessions_.push_back(std::move(session));
+
+      // What gives the process's memory back when it ends. Spawned last, because it names the
+      // session and the session is not in the list until here.
+      auto started = sessions_.back().get();
+      executor_.spawn(reap(started));
+      return started;
+    } catch (const std::exception &thrown) {
+      printf("Starting %s failed: %s.\n", name, thrown.what());
       return nullptr;
-    };
-
-    if (framebuffer && !sendBootstrap(mine)) {
-      return abandon({});
     }
-
-    // Before anything is added, so that what a launch reclaims is whatever the launch before it
-    // left behind. Nothing else grows these lists, so sweeping here is what bounds them -- and it
-    // happens whether or not this launch succeeds, since a launch that fails is still a moment when
-    // the loader was asked something.
-    sweep();
-
-    auto session = std::make_unique<Session>();
-    session->name = name;
-    session->channel = mine;
-    session->provider = providerMine;
-
-    if (!buildProcess(archive_, name, peer, providerPeer, session->launched)) {
-      return abandon(session->launched);
-    }
-
-    // The program can now ask for what it was just shown how to ask for. Started after the process
-    // is, rather than before, only because there is nothing to read until there is somebody to
-    // write: a channel holds what arrives either way.
-    session->server =
-        std::make_unique<desktop::rpc::ServiceRegistry::Server>(executor_, mine, *this);
-    session->server->start();
-
-    // And the loader can now ask it for connections. The call it will make can go before the
-    // program has read a byte, for the same reason.
-    if (service) {
-      session->transport = std::make_unique<desktop::base::rpc::Client>(
-          executor_, providerMine, desktop::rpc::Provider::kInterfaceId);
-      session->provided = std::make_unique<desktop::rpc::Provider::Client>(*session->transport);
-      session->transport->start();
-    }
-
-    sessions_.push_back(std::move(session));
-
-    // What gives the process's memory back when it ends. Spawned last, because it names the session
-    // and the session is not in the list until here.
-    auto started = sessions_.back().get();
-    executor_.spawn(reap(started));
-    return started;
   }
 
   desktop::base::rpc::Handled open(OpenContext context) override {
@@ -433,18 +393,17 @@ public:
     // The loader answers this one itself, so there is nobody to ask. A service registry does not
     // send a message to itself to learn what it already knows.
     if (name == kLoaderService) {
-      desktop::ChannelHandle mine;
-      desktop::ChannelHandle peer;
-      if (auto error = desktop::base::channelCreate(&mine, &peer); failed(error)) {
-        context.fail(error);
-        co_return;
-      }
+      auto pair = desktop::base::Channel::create();
 
-      auto server = std::make_unique<desktop::rpc::Loader::Server>(executor_, mine, *this);
-      server->start();
-      local_.push_back(std::move(server));
+      Connection connection;
+      connection.channel = std::move(pair.first);
+      connection.server = std::make_unique<desktop::rpc::Loader::Server>(
+          executor_, connection.channel.handle(), *this);
+      connection.server->start();
+      local_.push_back(std::move(connection));
 
-      context.handles.service = peer;
+      // Released because the reply moves it to the caller.
+      context.handles.service = pair.second.release();
       context.reply();
       co_return;
     }
@@ -470,12 +429,7 @@ public:
       }
     }
 
-    desktop::ChannelHandle mine;
-    desktop::ChannelHandle peer;
-    if (auto error = desktop::base::channelCreate(&mine, &peer); failed(error)) {
-      context.fail(error);
-      co_return;
-    }
+    auto pair = desktop::base::Channel::create();
 
     // The service is told, rather than listening: it is handed this caller's end and answers when
     // it has taken it. Awaiting the reply is what makes open mean the service accepted, rather than
@@ -485,22 +439,25 @@ public:
     // written to it whether or not anything is reading -- and a process that dies instead of
     // answering closes its end, which ends the reader and fails this with it.
     auto request = instance->provided->connectRequest();
-    request.handles.client = peer;
+    request.handles.client = pair.second.handle();
 
     auto response = co_await request.send();
     if (!response.ok()) {
       printf("%s would not take a caller: %ld.\n", declaration->program.c_str(),
              static_cast<long>(response.status()));
 
-      // peer is gone if the call was written and still here if it was not; either way this is what
-      // says so, and closing what has already gone is answered rather than fatal.
-      desktop::base::handleClose(peer);
-      desktop::base::handleClose(mine);
+      // Both ends go on the way out. The far one is gone if the call was written and still here if
+      // it was not, and closing what has already gone is answered rather than fatal -- which is
+      // exactly why letting the wrappers do it covers both.
       context.fail(response.status());
       co_return;
     }
 
-    context.handles.service = mine;
+    // Written, so the far end is the service's now. Released rather than left to be closed, which
+    // would only be answered with kBadFile.
+    pair.second.release();
+
+    context.handles.service = pair.first.release();
     context.reply();
     co_return;
   }
@@ -520,15 +477,14 @@ public:
     // A duplicate, because sending a handle moves it: replying with the one held here would answer
     // the caller and leave the loader unable to name what it had just built. The caller gets every
     // right, which is what it needs to wait for the process and read the code it ended with.
-    desktop::ProcessHandle copy;
-    auto error = desktop::base::handleDuplicate(session->launched.process,
-                                                desktop::ProcessRights::kAll, &copy);
-    if (failed(error)) {
-      context.fail(error);
+    try {
+      auto copy = session->launched.process.duplicate(desktop::ProcessRights::kAll);
+      context.handles.process = copy.release();
+    } catch (const std::exception &thrown) {
+      context.fail(desktop::base::errorOf(thrown));
       co_return;
     }
 
-    context.handles.process = copy;
     context.reply();
     co_return;
   }
@@ -577,13 +533,19 @@ private:
   // whole time it is waiting -- which it has to be, since the programs it is waiting for are the
   // ones asking. A process becomes signalled once, so this wakes once and is done.
   desktop::base::Task reap(Session *session) {
-    auto status = co_await desktop::base::Awaitable(executor_, session->launched.process);
+    auto status = co_await desktop::base::Awaitable(executor_, session->launched.process.handle());
 
     long code = -1;
-    if (failed(status)) {
+    if (status != SystemCallError::kSuccess) {
       printf("Waiting for %s failed with %ld.\n", session->name.c_str(), static_cast<long>(status));
-    } else if (failed(desktop::base::processGetExitCode(session->launched.process, &code))) {
-      printf("Reading the exit code of %s failed.\n", session->name.c_str());
+    } else {
+      // Caught rather than allowed out. This is a detached task, whose promise sends an escaped
+      // exception to std::terminate, so nothing in here may raise past this point.
+      try {
+        code = session->launched.process.exitCode();
+      } catch (const std::exception &thrown) {
+        printf("Reading the exit code of %s failed: %s.\n", session->name.c_str(), thrown.what());
+      }
     }
 
     printf("%s exited with code %ld.\n", session->name.c_str(), code);
@@ -591,13 +553,10 @@ private:
     // The memory, which is the part worth reclaiming: the reservations are the process's address
     // space, and the last handle naming one is what releases every page in it. Safe now and not one
     // moment sooner -- the process they belonged to has ended.
-    desktop::base::handleClose(session->launched.stack);
-    for (auto reservation : session->launched.image) {
-      desktop::base::handleClose(reservation);
-    }
-
-    desktop::base::handleClose(session->launched.space);
-    desktop::base::handleClose(session->launched.process);
+    //
+    // Replaced rather than closed one at a time, so that what gives it all back is the destructors
+    // and nothing here can raise.
+    session->launched = Launched();
 
     // Neither loop is touched. Each holds a reference to the object driving it and is still
     // suspended on a channel whose far end has just gone with the process; the read that notices
@@ -613,9 +572,8 @@ private:
   // loops that were reading it noticing are different moments, and only the second makes them safe
   // to destroy.
   void sweep() {
-    std::erase_if(local_, [](const std::unique_ptr<desktop::rpc::Loader::Server> &server) {
-      return server->finished();
-    });
+    std::erase_if(local_,
+                  [](const Connection &connection) { return connection.server->finished(); });
 
     std::erase_if(sessions_, [](const std::unique_ptr<Session> &session) {
       if (!session->ended || !session->server->finished()) {
@@ -626,13 +584,20 @@ private:
         return false;
       }
 
-      // These ends of the channels, which nothing has read since their far ends closed.
-      desktop::base::handleClose(session->provider);
-      desktop::base::handleClose(session->channel);
+      // The ends of the channels go with the session, which is what erasing it is. Nothing has read
+      // either since their far ends closed.
       printf("Collected the session of %s.\n", session->name.c_str());
       return true;
     });
   }
+
+  // One connection to the loader's own Loader interface. The channel is here beside the server
+  // because a Server does not own the channel it reads, and is declared first so that it is
+  // destroyed after it.
+  struct Connection {
+    desktop::base::Channel channel;
+    std::unique_ptr<desktop::rpc::Loader::Server> server;
+  };
 
   desktop::base::Executor &executor_;
   const Archive &archive_;
@@ -641,15 +606,21 @@ private:
 
   // Connections to the loader's own Loader interface, which belong to nobody else and so are kept
   // here. Collected when their loops end, which is when the process that opened them went.
-  std::vector<std::unique_ptr<desktop::rpc::Loader::Server>> local_;
+  std::vector<Connection> local_;
 };
 } // namespace
 
 int main(int, char *argv[], char *[]) {
   printf("%s is running.\n", argv[0]);
 
-  Archive archive{};
-  if (!mapArchive(archive)) {
+  Archive archive;
+
+  // The one place the loader has nothing to fall back on: without the archive there is nothing to
+  // start and nobody to tell.
+  try {
+    archive = mapArchive();
+  } catch (const std::exception &thrown) {
+    printf("There is no boot archive to load anything out of: %s.\n", thrown.what());
     return 1;
   }
 

@@ -5,7 +5,9 @@
  *   RPC server
  *   Desktop Base Library
  **********************************************************/
+#include <base/error.h>
 #include <base/rpc/server.h>
+#include <exception>
 #include <utility>
 
 namespace desktop::base::rpc {
@@ -17,13 +19,34 @@ void Handled::promise_type::unhandled_exception() noexcept {
   }
 
   // What the caller is owed rather than what went wrong. A handler that threw has said nothing
-  // about the results, so there is nothing to send but a status -- and kInvalid is the honest one:
-  // whatever the request contained, it was not something this could answer.
+  // about the results, so there is nothing to send but a status.
+  //
+  // kInvalid unless the exception is one base::errorOf recognises, which is what a handler reaching
+  // a failed system call through <base/object.h> raises: that failure is a better answer than "the
+  // request was wrong", and a caller that asked for something the service could not allocate should
+  // hear kNoMemory rather than be told it asked wrongly.
+  //
+  // Everything else keeps kInvalid, and the one that matters is kj::Exception -- a payload that
+  // will not decode, which is not a std::exception and is exactly the case the default describes.
+  auto status = SystemCallError::kInvalid;
+
+  // Rethrown rather than taken from std::current_exception, which would allocate on a path that has
+  // already failed once.
+  try {
+    throw;
+  } catch (const std::exception &thrown) {
+    if (auto reported = errorOf(thrown); reported != SystemCallError::kUnexpected) {
+      status = reported;
+    }
+  } catch (...) {
+    status = SystemCallError::kInvalid;
+  }
+
   MessageHeader header = {};
   header.txid = target_.txid;
   header.ordinal = target_.ordinal;
 
-  target_.server->fail(header, SystemCallError::kInvalid);
+  target_.server->fail(header, status);
 }
 
 void Server::start() {
