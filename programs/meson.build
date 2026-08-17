@@ -1,17 +1,9 @@
 #############################################################
 #   Desktop Programs
 #
-#   User mode programs. Unlike kernel/, this has no Makefile ancestor: the
-#   programs/ directory in the tree is 32-bit code that predates
-#   the current system call interface by well over a decade and is not built.
-#   Only the entries listed below are.
-#
 #   A program is an image the Loader builds a process from, and every one but
 #   the Loader itself names libbase.so and libbase-cpp.so and is bound before it
-#   runs. It gets none of kernel_include: it does not see kernel headers, libc++,
-#   or llvm-libc -- the kernel's C library is a different one and they share
-#   nothing -- because from the kernel's side of the trap a program is just an
-#   image with an entry point.
+#   runs.
 #############################################################
 
 # -ftype-visibility=default undoes -fvisibility=hidden for vtables and RTTI
@@ -42,7 +34,7 @@ program_flags = user_program_flags + user_visibility_flags + user_include + [
 # about it gets declarations for an API that was not built.
 #
 # Keyed by schema rather than by program, and named by programs below, because an
-# interface has two sides: loader.capnp is the Loader's to answer and Test's to
+# interface has two sides: loader.capnp is the Loader's to answer and a client's to
 # call, and generating it once per program that mentioned it would be two targets
 # writing the same header.
 capnp_schemas = {

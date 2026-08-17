@@ -2,11 +2,6 @@
 #   Desktop Operating System
 #
 #   Top-level build definition.
-#
-#   Ported from the original recursive Makefiles. Every compiler flag below is
-#   transcribed verbatim from the old root Makefile so that the produced
-#   binaries stay comparable to the last known-good build. Do not "tidy" the
-#   flag groups -- the asymmetries between them are intentional and documented.
 #############################################################
 
 project(
@@ -31,10 +26,6 @@ endif
 
 #############################################################
 # Toolchain discovery
-#
-# The old Makefile hardcoded /opt/homebrew/bin/x86_64-elf-{ld,objcopy}, which
-# broke on Intel Macs and gave a bare "file not found" when binutils was
-# missing. Discover instead, and fail with something actionable.
 #############################################################
 
 extra_bin_dirs = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
@@ -57,18 +48,6 @@ foreach tool, formula : cross_tool_help
   cross_tools += {tool: prog}
 endforeach
 
-# The linker is ld.lld rather than x86_64-elf-ld, and the reason is the
-# -flto=thin in standard_flags below: every object this build produces is LLVM
-# bitcode, and a linker that cannot read bitcode cannot link them. GNU ld reads
-# it only through the LLVM plugin (LLVMgold), which upstream does not build on
-# macOS, so binutils is not an option here regardless of version.
-#
-# The archives are written by llvm-ar for the same reason, and the cross file
-# names it. binutils ar cannot see a symbol inside a bitcode member, so the
-# index it wrote for the base library described the 16 symbols in its assembly
-# objects and left the other 2855 out. lld covered for that by scanning the
-# members itself -- the images either way are identical section for section --
-# but a correct index is not something to leave resting on a fallback.
 cross_tools += {'ld': find_program('ld.lld', dirs: extra_bin_dirs, required: false)}
 if not cross_tools['ld'].found()
   error(
@@ -110,7 +89,7 @@ mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
 
 #############################################################
-# Flag groups  (old Makefile lines 8-19)
+# Flag groups
 #############################################################
 
 # -flto=thin makes every object a bitcode module and moves code generation to
@@ -367,11 +346,11 @@ kernel_include += boost_include
 # why the shared interface sits one level down, in base/system/, rather than
 # beside <base/console.h> and <base/process.h>.
 #
-# libc++ precedes the C library rather than following it, and that order is load
-# bearing twice over. libc++ ships its own <wchar.h> and <math.h> which reach the
-# C library's underneath with #include_next, so being second would make them
-# include themselves; and __mbstate_t.h finds mbstate_t by that same path, which
-# is how libc++ gets it from a C library it does not recognise by name.
+# libc++ precedes the C library rather than following it. libc++ ships its own
+# <wchar.h> and <math.h> which reach the C library's underneath with #include_next,
+# so being second would make them include themselves; and __mbstate_t.h finds
+# mbstate_t by that same path, which is how libc++ gets it from a C library it
+# does not recognise by name.
 #
 # mlibc_c_include rather than mlibc_include: the latter carries frigg and the
 # freestanding C++ header set, which are how mlibc is compiled without a standard
@@ -404,16 +383,14 @@ subdir('programs')
 #############################################################
 # Boot archive
 #
-# Everything the kernel needs before it can read a file system, packed into one
+# Everything the system needs before it can read a file system, packed into one
 # blob by tools/mkbootarchive.py. The PC gets it as a single Multiboot2 module;
 # a machine whose firmware has no module concept gets the same bytes as a
 # ramdisk. See the docstring in that script for the format.
 #
 # Loader is what the kernel starts: it builds a process from that image and hands
 # the archive on to it as a pageset. Everything after that the Loader starts
-# itself, out of this same archive, which is why Test and Hello are here rather
-# than being something the kernel is told about -- Test because the Loader starts
-# it, and Hello because Test asks the Loader to.
+# itself, out of this same archive.
 #
 # The order below is the order the entries are written and the order a reader
 # walks them, so Loader is first.
@@ -515,10 +492,7 @@ if qemu.found()
   # -cpu core2duo to match the -march=core2 in standard_flags. QEMU's default
   # model is qemu64, which is deliberately conservative and stops short of
   # SSSE3 -- so a build that targets core2 was always entitled to emit
-  # instructions this VM does not implement. Nothing noticed while the C library
-  # was musl, because its string routines were hand-written assembly that never
-  # went past SSE2. llvm-libc's are ordinary C++, and the first memset the
-  # kernel executed died on a pshufb with an invalid opcode exception.
+  # instructions this VM does not implement.
   qemu_common = [
     qemu,
     '-cdrom',
@@ -541,5 +515,7 @@ if qemu.found()
   # configuration attaches to.
   run_target('debug', command: qemu_common + ['-s', '-S'], depends: iso)
 else
-  warning('qemu-system-x86_64 not found: the "run" and "debug" targets are unavailable.')
+  warning(
+    'qemu-system-x86_64 not found: the "run" and "debug" targets are unavailable.',
+  )
 endif
