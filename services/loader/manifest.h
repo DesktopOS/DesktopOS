@@ -14,8 +14,8 @@ namespace loader {
 // One program and the services it provides, as a manifest in the boot archive declares them.
 //
 //     {
-//       "program": "Smoker",
-//       "services": ["smoker"]
+//       "program": "TestService",
+//       "services": ["testservice"]
 //     }
 //
 // `program` is an entry in the boot archive rather than a path: there is no file system yet, so

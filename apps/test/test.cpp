@@ -40,14 +40,14 @@
 #include <pthread.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <smoke.capnp.h>
-#include <smoke.rpc.h>
 #include <stdexcept>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <testservice.capnp.h>
+#include <testservice.rpc.h>
 #include <thread>
 #include <time.h>
 #include <typeinfo>
@@ -1570,13 +1570,13 @@ static int abandonCompare(const void *, const void *) { throw SortAbandoned("com
 static int useCapnProto() {
   capnp::MallocMessageBuilder builder;
 
-  auto smoke = builder.initRoot<Smoke>();
-  smoke.setCount(7);
-  smoke.setName("a message that crossed nothing");
-  smoke.setKind(Smoke::Kind::LOUD);
-  smoke.getPayload().setText("in the union");
+  auto sample = builder.initRoot<Sample>();
+  sample.setCount(7);
+  sample.setName("a message that crossed nothing");
+  sample.setKind(Sample::Kind::LOUD);
+  sample.getPayload().setText("in the union");
 
-  auto values = smoke.initValues(3);
+  auto values = sample.initValues(3);
   values.set(0, 1);
   values.set(1, 1ull << 32);
   values.set(2, ~0ull);
@@ -1584,7 +1584,7 @@ static int useCapnProto() {
   auto flat = capnp::messageToFlatArray(builder);
 
   capnp::FlatArrayMessageReader reader(flat.asPtr());
-  auto read = reader.getRoot<Smoke>();
+  auto read = reader.getRoot<Sample>();
 
   printf("Cap'n Proto encoded %llu bytes and read back count %lu, name \"%s\", kind %d.\n",
          static_cast<unsigned long long>(flat.size()) * sizeof(capnp::word),
@@ -1628,7 +1628,7 @@ static int useCapnProto() {
 
   try {
     printf("  a root pointing off the end read a name of \"%s\", which it should not have.\n",
-           wild.getRoot<Smoke>().getName().cStr());
+           wild.getRoot<Sample>().getName().cStr());
   } catch (const kj::Exception &) {
     printf("  a root pointing off the end throws at the field that follows it.\n");
   }
@@ -1641,12 +1641,12 @@ static int useCapnProto() {
 // channel's handle array rather than inside the payload.
 //
 // The identifier, the ordinal and the handle marshalling all come from tools/capnpc-desktop.py
-// reading smoke.capnp, so nothing here writes down a number the schema already knows.
+// reading testservice.capnp, so nothing here writes down a number the schema already knows.
 static int useRpcEnvelope() {
   using namespace desktop::base::rpc;
-  using Smoker = desktop::rpc::Smoker;
+  using TestService = desktop::rpc::TestService;
 
-  constexpr uint64_t kSmokeInterface = Smoker::kInterfaceId;
+  constexpr uint64_t kTestServiceInterface = TestService::kInterfaceId;
 
   desktop::ChannelHandle client;
   desktop::ChannelHandle server;
@@ -1667,12 +1667,12 @@ static int useRpcEnvelope() {
   // into the field the schema marked as a handle and appends the handle itself to the array the
   // channel will move.
   capnp::MallocMessageBuilder builder;
-  auto results = builder.initRoot<::Smoker::AttachResults>();
+  auto results = builder.initRoot<::TestService::AttachResults>();
   results.setSize(0x1000);
 
   desktop::Handle carried[4] = {};
   size_t carriedCount = 0;
-  Smoker::AttachResultsHandles outgoing = {pageset};
+  TestService::AttachResultsHandles outgoing = {pageset};
   outgoing.put(results, carried, carriedCount);
 
   auto flat = capnp::messageToFlatArray(builder);
@@ -1689,8 +1689,8 @@ static int useRpcEnvelope() {
   MessageHeader sent = {};
   sent.magic = kMagic;
   sent.txid = 1;
-  sent.interfaceId = kSmokeInterface;
-  sent.ordinal = static_cast<uint16_t>(Smoker::Method::kAttach);
+  sent.interfaceId = kTestServiceInterface;
+  sent.ordinal = static_cast<uint16_t>(TestService::Method::kAttach);
   sent.kind = MessageKind::kReply;
   sent.flags = MessageFlags::kNone;
 
@@ -1713,21 +1713,21 @@ static int useRpcEnvelope() {
          static_cast<unsigned long long>(receivedHandles));
 
   MessageHeader header = {};
-  auto valid = readHeader(received, receivedSize, kSmokeInterface, header);
+  auto valid = readHeader(received, receivedSize, kTestServiceInterface, header);
 
   printf("  its header is %s: transaction %lu, method \"%s\", kind %d.\n",
          valid == HeaderError::kValid ? "good" : "bad", static_cast<unsigned long>(header.txid),
-         Smoker::methodName(header.ordinal), static_cast<int>(header.kind));
+         TestService::methodName(header.ordinal), static_cast<int>(header.kind));
 
   // The payload begins where the header ends, word aligned because the buffer was.
   capnp::FlatArrayMessageReader reader(
       kj::arrayPtr(reinterpret_cast<const capnp::word *>(received + sizeof(header)),
                    (receivedSize - sizeof(header)) / sizeof(capnp::word)));
-  auto body = reader.getRoot<::Smoker::AttachResults>();
+  auto body = reader.getRoot<::TestService::AttachResults>();
 
   // take reads the marker, takes the handle the channel delivered, and checks it names a pageset
   // rather than whatever the far end happened to send.
-  Smoker::AttachResultsHandles incoming;
+  TestService::AttachResultsHandles incoming;
   auto handles = incoming.take(body, delivered, receivedHandles);
 
   printf("  its payload reads size %llu, and its handle came back %s as %llu.\n",
@@ -1745,7 +1745,7 @@ static int useRpcEnvelope() {
   mistyped[0].type = desktop::ObjectType::kChannel;
   mistyped[0].rights = delivered[0].rights;
 
-  Smoker::AttachResultsHandles refused;
+  TestService::AttachResultsHandles refused;
   printf("  a handle naming the wrong kind is %d, and one nobody claimed is %d.\n",
          static_cast<int>(refused.take(body, mistyped, 1)),
          static_cast<int>(refused.take(body, delivered, 2)));
@@ -1756,17 +1756,18 @@ static int useRpcEnvelope() {
   auto damaged = sent;
   damaged.magic = kMagic + 1;
   printf("  a wrong magic is %d, a short message is %d, another interface is %d,\n",
-         static_cast<int>(readHeader(&damaged, sizeof(damaged), kSmokeInterface, ignored)),
-         static_cast<int>(readHeader(&sent, sizeof(sent) - 1, kSmokeInterface, ignored)),
-         static_cast<int>(readHeader(&sent, sizeof(sent), kSmokeInterface + 1, ignored)));
+         static_cast<int>(readHeader(&damaged, sizeof(damaged), kTestServiceInterface, ignored)),
+         static_cast<int>(readHeader(&sent, sizeof(sent) - 1, kTestServiceInterface, ignored)),
+         static_cast<int>(readHeader(&sent, sizeof(sent), kTestServiceInterface + 1, ignored)));
 
   damaged = sent;
   damaged.kind = static_cast<MessageKind>(9);
   auto untracked = sent;
   untracked.txid = 0;
-  printf("  an unknown kind is %d, and a call without a transaction is %d.\n",
-         static_cast<int>(readHeader(&damaged, sizeof(damaged), kSmokeInterface, ignored)),
-         static_cast<int>(readHeader(&untracked, sizeof(untracked), kSmokeInterface, ignored)));
+  printf(
+      "  an unknown kind is %d, and a call without a transaction is %d.\n",
+      static_cast<int>(readHeader(&damaged, sizeof(damaged), kTestServiceInterface, ignored)),
+      static_cast<int>(readHeader(&untracked, sizeof(untracked), kTestServiceInterface, ignored)));
 
   printf("  closing the pageset that arrived: %ld, and both ends: %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(incoming.pages)),
@@ -1784,15 +1785,15 @@ static int useRpcEnvelope() {
 // A handler owns the call it was given and may wait for anything it likes without stopping the loop
 // that read it. Both of these answer immediately, which the coroutine handles by running to
 // completion on the loop's own stack.
-class SmokerService : public desktop::rpc::Smoker::Service {
+class TestServiceImplementation : public desktop::rpc::TestService::Service {
 public:
   desktop::base::rpc::Handled describe(DescribeContext context) override {
     auto detail = context.params().getDetail();
 
-    auto smoke = context.results().initSmoke();
-    smoke.setCount(static_cast<uint32_t>(detail.size()));
-    smoke.setName(detail);
-    smoke.setKind(Smoke::Kind::LOUD);
+    auto sample = context.results().initSample();
+    sample.setCount(static_cast<uint32_t>(detail.size()));
+    sample.setName(detail);
+    sample.setKind(Sample::Kind::LOUD);
 
     context.reply();
     co_return;
@@ -1823,12 +1824,13 @@ public:
 
 // The caller half. Runs on the same executor as the service, which is what makes this one thread
 // doing both rather than two talking past each other.
-static desktop::base::Task smokerClient(desktop::base::Executor &executor,
-                                        desktop::rpc::Smoker::Client smoker, int &failures) {
+static desktop::base::Task testServiceClient(desktop::base::Executor &executor,
+                                             desktop::rpc::TestService::Client testService,
+                                             int &failures) {
   desktop::PagesetHandle kept;
 
   {
-    auto request = smoker.describeRequest();
+    auto request = testService.describeRequest();
     request.setDetail("a call and its reply");
 
     auto response = co_await request.send();
@@ -1836,14 +1838,14 @@ static desktop::base::Task smokerClient(desktop::base::Executor &executor,
       printf("  describe failed with %ld.\n", static_cast<long>(response.status()));
       ++failures;
     } else {
-      auto smoke = response.results().getSmoke();
+      auto sample = response.results().getSample();
       printf("  describe answered count %lu and name \"%s\".\n",
-             static_cast<unsigned long>(smoke.getCount()), smoke.getName().cStr());
+             static_cast<unsigned long>(sample.getCount()), sample.getName().cStr());
     }
   }
 
   {
-    auto request = smoker.attachRequest();
+    auto request = testService.attachRequest();
     request.setName("four");
 
     auto response = co_await request.send();
@@ -1872,7 +1874,7 @@ static desktop::base::Task smokerClient(desktop::base::Executor &executor,
   // author having written anything, and it cannot be described in the shape forget's results were
   // declared in, so it comes back as a status.
   {
-    auto request = smoker.forgetRequest();
+    auto request = testService.forgetRequest();
 
     auto response = co_await request.send();
     printf("  a method the service does not implement answered %ld.\n",
@@ -1891,13 +1893,13 @@ static desktop::base::Task smokerClient(desktop::base::Executor &executor,
 static desktop::base::Task rpcNonsense(desktop::base::Executor &executor,
                                        desktop::ChannelHandle end, int &failures) {
   using namespace desktop::base::rpc;
-  using Smoker = desktop::rpc::Smoker;
+  using TestService = desktop::rpc::TestService;
 
   MessageHeader header = {};
   header.magic = kMagic;
   header.txid = 0x5eed;
-  header.interfaceId = Smoker::kInterfaceId;
-  header.ordinal = static_cast<uint16_t>(Smoker::Method::kDescribe);
+  header.interfaceId = TestService::kInterfaceId;
+  header.ordinal = static_cast<uint16_t>(TestService::Method::kDescribe);
   header.kind = MessageKind::kCall;
 
   alignas(8) uint8_t nonsense[sizeof(header) + sizeof(uint64_t)] = {};
@@ -1926,7 +1928,7 @@ static desktop::base::Task rpcNonsense(desktop::base::Executor &executor,
     co_await desktop::base::Awaitable(executor, end);
   }
 
-  auto answered = reply.validate(Smoker::kInterfaceId) == HeaderError::kValid &&
+  auto answered = reply.validate(TestService::kInterfaceId) == HeaderError::kValid &&
                   reply.header().kind == MessageKind::kReply &&
                   has(reply.header().flags, MessageFlags::kError);
 
@@ -1961,15 +1963,16 @@ static int useRpc() {
   printf("An RPC over a channel:\n");
 
   int failures = 0;
-  SmokerService service;
-  desktop::rpc::Smoker::Server server(executor, serverEnd, service);
+  TestServiceImplementation service;
+  desktop::rpc::TestService::Server server(executor, serverEnd, service);
 
-  desktop::base::rpc::Client transport(executor, clientEnd, desktop::rpc::Smoker::kInterfaceId);
-  desktop::rpc::Smoker::Client smoker(transport);
+  desktop::base::rpc::Client transport(executor, clientEnd,
+                                       desktop::rpc::TestService::kInterfaceId);
+  desktop::rpc::TestService::Client testService(transport);
 
   server.start();
   transport.start();
-  executor.spawn(smokerClient(executor, smoker, failures));
+  executor.spawn(testServiceClient(executor, testService, failures));
 
   executor.run();
 
@@ -2001,8 +2004,8 @@ static int useRpcNonsense() {
   }
 
   int failures = 0;
-  SmokerService service;
-  desktop::rpc::Smoker::Server server(executor, serverEnd, service);
+  TestServiceImplementation service;
+  desktop::rpc::TestService::Server server(executor, serverEnd, service);
 
   server.start();
   executor.spawn(rpcNonsense(executor, clientEnd, failures));
@@ -2173,11 +2176,11 @@ static int useLoader() {
   return failures;
 }
 
-// Says one thing to the Smoker service over a channel a service registry handed back.
-static desktop::base::Task smokerCaller(desktop::base::Executor &executor,
-                                        desktop::rpc::Smoker::Client &smoker, int turn,
-                                        int &failures) {
-  auto request = smoker.describeRequest();
+// Says one thing to the test service over a channel a service registry handed back.
+static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
+                                             desktop::rpc::TestService::Client &testService,
+                                             int turn, int &failures) {
+  auto request = testService.describeRequest();
   request.setDetail("a service somebody had to start");
 
   auto response = co_await request.send();
@@ -2188,11 +2191,11 @@ static desktop::base::Task smokerCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  auto smoke = response.results().getSmoke();
+  auto sample = response.results().getSample();
   printf("  turn %d: the service answered count %llu and name \"%s\".\n", turn,
-         static_cast<unsigned long long>(smoke.getCount()), smoke.getName().cStr());
+         static_cast<unsigned long long>(sample.getCount()), sample.getName().cStr());
 
-  if (smoke.getCount() != strlen("a service somebody had to start")) {
+  if (sample.getCount() != strlen("a service somebody had to start")) {
     printf("  turn %d: which is not what was asked about.\n", turn);
     ++failures;
   }
@@ -2212,13 +2215,14 @@ static int useServices() {
   int failures = 0;
   for (int turn = 1; turn <= 2; ++turn) {
     desktop::ChannelHandle channel;
-    if (auto status = openService("smoker", channel);
+    if (auto status = openService("testservice", channel);
         status != desktop::SystemCallError::kSuccess) {
-      printf("  turn %d: opening \"smoker\" failed with %ld.\n", turn, static_cast<long>(status));
+      printf("  turn %d: opening \"testservice\" failed with %ld.\n", turn,
+             static_cast<long>(status));
       return failures + 1;
     }
 
-    printf("  turn %d: opened \"smoker\" and got channel %llu.\n", turn,
+    printf("  turn %d: opened \"testservice\" and got channel %llu.\n", turn,
            static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
 
     desktop::base::Executor executor;
@@ -2226,11 +2230,12 @@ static int useServices() {
       return failures + 1;
     }
 
-    desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Smoker::kInterfaceId);
-    desktop::rpc::Smoker::Client smoker(transport);
+    desktop::base::rpc::Client transport(executor, channel,
+                                         desktop::rpc::TestService::kInterfaceId);
+    desktop::rpc::TestService::Client testService(transport);
 
     transport.start();
-    executor.spawn(smokerCaller(executor, smoker, turn, failures));
+    executor.spawn(testServiceCaller(executor, testService, turn, failures));
     executor.run();
 
     desktop::base::handleClose(channel);

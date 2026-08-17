@@ -16,7 +16,8 @@
 namespace loader {
 
 // The page size everything here is aligned to. Not asked of the system, because it is also the
-// maximum page size the images were linked with -- see program_load_address in programs/meson.build
+// maximum page size the images were linked with -- see program_load_address in the top-level
+// meson.build
 // -- and a loader that used a larger one would map two segments onto one page.
 inline constexpr size_t kPageSize = 0x1000;
 

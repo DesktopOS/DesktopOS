@@ -47,7 +47,7 @@ base_cpp_library = static_library(
 # includes upstream's headers, so upstream's definitions have to be reachable.
 #
 # All four archives are taken whole. capnp and kj especially: a program reaches
-# past base-rpc into the encoding itself -- programs/test/test.cpp builds its own
+# past base-rpc into the encoding itself -- apps/test/test.cpp builds its own
 # MallocMessageBuilder -- so an object holding only the parts base-rpc referred
 # to would not be what the archives were.
 #

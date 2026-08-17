@@ -107,7 +107,7 @@ struct Export Handled {
 // do multiplex a socket rely on SO_PEERCRED or its equivalent, which is exactly the thing this
 // system does not have.
 //
-// New connections arrive through Provider::connect in programs/loader/service_registry.capnp -- the
+// New connections arrive through Provider::connect in services/loader/service_registry.capnp -- the
 // accept() of this system. A service is told about a caller and given that caller's channel; it
 // builds one of these on it and goes back to waiting.
 //

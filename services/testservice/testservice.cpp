@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Smoker service
+ *   Test service
  *   Desktop Core Program
  **********************************************************/
 #include <base/executor.h>
@@ -11,16 +11,17 @@
 #include <base/rpc/server.h>
 #include <memory>
 #include <service_registry.rpc.h>
-#include <smoke.capnp.h>
-#include <smoke.rpc.h>
 #include <stdio.h>
+#include <testservice.capnp.h>
+#include <testservice.rpc.h>
 #include <vector>
 
 // A service, which is a program a manifest declared rather than a program somebody launched.
 //
-// Nothing started this because it was asked for by name. Somebody opened "smoker", the Loader read
-// smoker.json at boot and knew that this program answers to it, and so this was built and handed
-// the channel its callers arrive on. It never asked to exist and does not know who wanted it.
+// Nothing started this because it was asked for by name. Somebody opened "testservice", the Loader
+// read testservice.json at boot and knew that this program answers to it, and so this was built and
+// handed the channel its callers arrive on. It never asked to exist and does not know who wanted
+// it.
 //
 // What it does with a caller is the same thing the Loader does with one: build a server on the
 // channel and go back to waiting. That is the whole of what a service is here -- one connection per
@@ -28,18 +29,18 @@
 // that says who sent it.
 namespace {
 
-// What this actually answers, which is deliberately the interface the smoke tests already use. The
+// What this actually answers, which is deliberately the interface apps/test already exercises. The
 // point being demonstrated is the reaching, not the talking.
-class SmokerService : public desktop::rpc::Smoker::Service {
+class TestServiceImplementation : public desktop::rpc::TestService::Service {
 public:
   desktop::base::rpc::Handled describe(DescribeContext context) override {
     auto detail = context.params().getDetail();
-    printf("Smoker was asked to describe \"%s\".\n", detail.cStr());
+    printf("TestService was asked to describe \"%s\".\n", detail.cStr());
 
-    auto smoke = context.results().initSmoke();
-    smoke.setCount(static_cast<uint32_t>(detail.size()));
-    smoke.setName(detail);
-    smoke.setKind(Smoke::Kind::LOUD);
+    auto sample = context.results().initSample();
+    sample.setCount(static_cast<uint32_t>(detail.size()));
+    sample.setName(detail);
+    sample.setKind(Sample::Kind::LOUD);
 
     context.reply();
     co_return;
@@ -51,20 +52,20 @@ public:
 // Each connect carries one caller's channel and nothing else -- not who they are, not what they
 // want. There is nothing else to carry: the channel is the identity, so having it is the whole of
 // knowing who is asking.
-class ProviderService : public desktop::rpc::Provider::Service {
+class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
-  ProviderService(desktop::base::Executor &executor, SmokerService &service)
+  ProviderImplementation(desktop::base::Executor &executor, TestServiceImplementation &service)
       : executor_(executor), service_(service) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto channel = context.paramHandles.client;
-    printf("Smoker was given a caller on channel %llu.\n",
+    printf("TestService was given a caller on channel %llu.\n",
            static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
 
     // Kept, because the server reads the channel from a coroutine that outlives this call. Nothing
     // collects them: this process ends when the machine has no further use for it, and what it
     // holds goes with it.
-    auto server = std::make_unique<desktop::rpc::Smoker::Server>(executor_, channel, service_);
+    auto server = std::make_unique<desktop::rpc::TestService::Server>(executor_, channel, service_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -74,8 +75,8 @@ public:
 
 private:
   desktop::base::Executor &executor_;
-  SmokerService &service_;
-  std::vector<std::unique_ptr<desktop::rpc::Smoker::Server>> callers_;
+  TestServiceImplementation &service_;
+  std::vector<std::unique_ptr<desktop::rpc::TestService::Server>> callers_;
 };
 } // namespace
 
@@ -99,8 +100,8 @@ int main(int, char *argv[], char *[]) {
   printf("%s is answering on channel %llu.\n", argv[0],
          static_cast<unsigned long long>(static_cast<uint64_t>(provider)));
 
-  SmokerService smoker;
-  ProviderService provided(executor, smoker);
+  TestServiceImplementation service;
+  ProviderImplementation provided(executor, service);
   desktop::rpc::Provider::Server server(executor, provider, provided);
   server.start();
 

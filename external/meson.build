@@ -634,7 +634,7 @@ boost_libs = [
   'smart_ptr',
   'throw_exception',
   # boost::json and what it reaches. Only the Loader compiles against these --
-  # see program_extra_flags in programs/meson.build -- but the include list is
+  # see program_extra_flags in the top-level meson.build -- but the include list is
   # one list, because which libraries are populated is a property of the
   # checkout rather than of who is compiling.
   'compat',

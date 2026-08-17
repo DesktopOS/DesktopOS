@@ -1,0 +1,4 @@
+{
+  "program": "TestService",
+  "services": ["testservice"]
+}

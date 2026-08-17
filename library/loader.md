@@ -3,7 +3,7 @@
 The three shared objects in this directory are what every program but the loader is built against,
 and the loader loads them.
 
-The loader process itself exists -- `programs/loader` -- and both halves are now written.
+The loader process itself exists -- `services/loader` -- and both halves are now written.
 
 **Static images.** It reads an `ET_EXEC` out of the boot archive, maps the read-only and
 read-execute segments straight out of the archive's pageset, builds the writable ones as read-only
@@ -25,7 +25,7 @@ What remains inside the process is `library/base/mlibc/dynamic.cpp`, linked into
 program in place of mlibc's rtld. It is the part that cannot happen outside -- the thread control
 block, the constructors, and `dl_iterate_phdr` -- and the twelve calls below.
 
-`Hello`, `Test` and `Smoker` are all linked this way and all run; the Loader is the only program
+`Hello`, `Test` and `TestService` are all linked this way and all run; the Loader is the only program
 that is not, and cannot be. Test is the one that matters: it reaches `libbase-cpp.so` through
 `libc++.so` to `libbase.so`, and it passes the two things nothing could check until it did. An
 exception thrown through mlibc's `qsort` frames in `libbase.so` is caught in Test, which is
@@ -33,7 +33,7 @@ section 5 working; and `typeid` compares equal across the boundary, which is wha
 relocations in section 2a are for. Four threads and two hundred and fifty-six child processes also
 run, which is section 7.
 
-Test went from 1080 KB to 100 KB, Smoker to 20 KB and Hello from 560 KB to 6.8 KB, none of them
+Test went from 1080 KB to 100 KB, TestService to 20 KB and Hello from 560 KB to 6.8 KB, none of them
 carrying a C library or an encoding any more.
 
 The kernel is not involved in any of it: `kernel/process/loader.cpp` starts the loader and nothing
@@ -48,7 +48,7 @@ created holding rather than anything new inside one.
 The table in section 2 was measured on the shared objects. A non-PIE executable linked against them
 carries one type they do not:
 
-| | `Test` | `Smoker` | `Hello` |
+| | `Test` | `TestService` | `Hello` |
 |---|---|---|---|
 | `R_X86_64_JUMP_SLOT` | 128 | 43 | 9 |
 | `R_X86_64_COPY` | 9 | 5 | — |
@@ -61,7 +61,7 @@ exception types, the cxxabi class-type-info vtables, and `capnp::FlatArrayMessag
 all things that have to be one instance, because RTTI compares types by the address of their
 `type_info` and two would be two types.
 
-The same requirement is why `programs/meson.build` compiles with `-ftype-visibility=default`. A
+The same requirement is why the top-level `meson.build` compiles with `-ftype-visibility=default`. A
 class an upstream header declares without an export annotation -- `kj::Exception` -- has vague
 linkage, so hidden visibility leaves the program holding a private copy of its `type_info` while
 `libbase-cpp.so` holds another, and `catch (const kj::Exception &)` matches neither throw nor
