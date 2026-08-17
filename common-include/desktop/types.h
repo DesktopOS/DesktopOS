@@ -131,62 +131,106 @@ enum class MemoryCache {
 
 enum class MemoryPermissions { kNoAccess, kRead, kReadWrite, kReadExecute, kReadWriteExecute };
 
-class AccessViolationException : public std::exception {
+// How a failure is reported on either side of the system call boundary. The kernel throws these and
+// kernel/syscall/error.cpp turns whichever one escaped into the errno a call returns; user space
+// does the same in reverse, base::raise in <base/error.h> throwing the one that errno stands for.
+// So a catch clause reads the same in a driver as it does in the kernel that answers it.
+//
+// Export because what() is each class's key function: the vtable and the typeinfo are emitted where
+// it is defined, which for user space is library/base-cpp/exception.cpp inside libbase-cpp.so. A
+// catch clause compares typeinfo by address, so a program left to resolve its own copy is a program
+// whose catch matches nothing. It costs the kernel nothing, which is one image and does not hide
+// its symbols.
+
+class Export AccessViolationException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class AlreadyExistsException : public std::exception {
+class Export AlreadyExistsException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class DivideByZeroException : public std::exception {
+// A handle that named nothing: never opened, closed already, or naming an object of another kind.
+class Export BadHandleException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class InvalidFormatException : public std::exception {
+// What was being waited for was taken away rather than answered, which is what closing a handle
+// does to a binding made through it.
+class Export CanceledException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class InvalidOperationException : public std::exception {
+class Export DivideByZeroException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class InvalidParameterException : public std::exception {
+class Export InvalidFormatException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class NotImplementedException : public std::exception {
+class Export InvalidOperationException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class NotReadyException : public std::exception {
+class Export InvalidParameterException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class ReentrancyException : public std::exception {
+// The object an argument named does not exist. Distinct from BadHandleException: the name was well
+// formed and there is nothing it refers to, which is what a channel whose far end has closed says.
+class Export NotFoundException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class OutOfBoundsException : public std::exception {
+class Export NotImplementedException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class OutOfMemoryException : public std::exception {
+class Export NotReadyException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
-class UnresolvedSymbolException : public std::exception {
+class Export ReentrancyException : public std::exception {
+public:
+  const char *what() const throw() override;
+};
+
+class Export OutOfBoundsException : public std::exception {
+public:
+  const char *what() const throw() override;
+};
+
+class Export OutOfMemoryException : public std::exception {
+public:
+  const char *what() const throw() override;
+};
+
+// A wait reached the time it was given with nothing to hand back. Not NotReadyException: that says
+// there was nothing there when asked, and this says the asking is over.
+class Export TimedOutException : public std::exception {
+public:
+  const char *what() const throw() override;
+};
+
+// A failure with no better name, which is what an unrecognised errno becomes.
+class Export UnexpectedException : public std::exception {
+public:
+  const char *what() const throw() override;
+};
+
+class Export UnresolvedSymbolException : public std::exception {
 public:
   const char *what() const throw() override;
 };

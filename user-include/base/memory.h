@@ -8,7 +8,7 @@
 #pragma once
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
-#include <base/system/vmar.h>
+#include <base/vmar.h>
 #include <desktop/export.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -32,6 +32,18 @@ namespace desktop::base {
 // known address, or to release the whole of it at once -- reserves one with vmarReserve.
 inline SystemCallError processVmar(VmarHandle *vmar) {
   return static_cast<SystemCallError>(__desktop_processVmar(vmar));
+}
+
+// The same reservation as a VmarRef, for a program working in the convention of <base/object.h>.
+//
+// A reference and never a Vmar, for the reason kCurrentProcess is never a Process: the handle is
+// the base library's and closing it would take the C library's heap with it. It carries no extent,
+// the call reporting none.
+inline VmarRef processVmar() {
+  VmarHandle vmar;
+  check(processVmar(&vmar));
+
+  return VmarRef(vmar);
 }
 
 // Anonymous, zeroed memory out of that reservation, which is where the C library's heap and every

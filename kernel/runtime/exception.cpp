@@ -7,6 +7,8 @@
  **********************************************************/
 #include <desktop/types.h>
 
+// The kernel's half of what library/base-cpp/exception.cpp defines for user space, which is where
+// the reason for there being two of them is written down.
 namespace desktop {
 
 const char *AccessViolationException::what() const throw() {
@@ -15,6 +17,14 @@ const char *AccessViolationException::what() const throw() {
 
 const char *AlreadyExistsException::what() const throw() {
   return "The specified object already exists";
+}
+
+const char *BadHandleException::what() const throw() {
+  return "The handle does not name an object of the expected kind";
+}
+
+const char *CanceledException::what() const throw() {
+  return "The operation was cancelled before it was answered";
 }
 
 const char *DivideByZeroException::what() const throw() { return "Division by zero"; }
@@ -27,6 +37,10 @@ const char *InvalidOperationException::what() const throw() {
 
 const char *InvalidParameterException::what() const throw() {
   return "One or more parameters was invalid";
+}
+
+const char *NotFoundException::what() const throw() {
+  return "The specified object does not exist";
 }
 
 const char *NotImplementedException::what() const throw() {
@@ -45,6 +59,14 @@ const char *OutOfBoundsException::what() const throw() { return "The request was
 
 const char *OutOfMemoryException::what() const throw() {
   return "There was no memory available to satisfy the request";
+}
+
+const char *TimedOutException::what() const throw() {
+  return "The operation did not complete within the time it was given";
+}
+
+const char *UnexpectedException::what() const throw() {
+  return "The operation failed in an unexpected way";
 }
 
 const char *UnresolvedSymbolException::what() const throw() {

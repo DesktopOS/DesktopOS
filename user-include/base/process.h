@@ -6,7 +6,11 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <base/object.h>
 #include <base/system/handle.h>
+#include <base/system/process.h>
+#include <base/vmar.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -67,4 +71,78 @@ ChannelHandle bootstrapChannel();
 // channel cannot be both without both ends being both, which is a protocol nobody would want to
 // write down.
 ChannelHandle providerChannel();
+
+class ProcessRef;
+
+// A process this holds the last word on. Closing it does not end the process: it gives up the
+// ability to name one, and a process that nothing names any more is gone once it has ended. Nothing
+// owns the process it is running in, which is kCurrentProcess.
+using Process = Owned<ProcessRef>;
+
+// Declared here and defined below the class, since holding a Process by value is what needs one to
+// be a complete type.
+struct NewProcess;
+
+// A process, which is a handle table and an address space with nothing in it. Putting an image and
+// a thread into one is what <base/vmar.h> and <base/thread.h> are for -- loading a program is a
+// program rather than part of the kernel.
+class ProcessRef : public ObjectRef<ProcessTag, ProcessRef> {
+public:
+  using ObjectRef::ObjectRef;
+
+  // Ends it with the given code, without waiting for it to be gone: the threads being terminated
+  // have to run again to unwind whatever they are in the middle of. A caller that needs to know it
+  // is over follows this with waitAsync on a port.
+  //
+  // Terminating a process that has already ended is a success and does not change the code it ended
+  // with.
+  void terminate(long code) const { check(processTerminate(handle_, code)); }
+
+  // The code it ended with, which stays available for as long as a handle names it. A process that
+  // is still running is NotReadyException.
+  long exitCode() const {
+    long code = 0;
+    check(processGetExitCode(handle_, &code));
+
+    return code;
+  }
+
+  // The same, answering false while it is still running rather than raising -- which is what a
+  // caller polling for the end of one wants, there being no call that waits for it.
+  bool tryExitCode(long *code) const {
+    auto error = processGetExitCode(handle_, code);
+    if (error == SystemCallError::kNotReady) {
+      return false;
+    }
+
+    check(error);
+    return true;
+  }
+
+  // A process with nothing in it but the handles given, each of which must carry kTransfer and is
+  // moved into the new process's table -- the caller does not hold them afterwards. On return each
+  // entry is the value that handle has there, which is a number only the new process can use, and
+  // which the auxiliary vector on the stack it is built with is how it is told.
+  //
+  // `name` is what it is called in diagnostics. It is not a path and need not be unique.
+  static NewProcess create(const char *name, size_t nameLength, Handle *handles = nullptr,
+                           size_t count = 0);
+};
+
+// What processCreate made, which is both halves of a process that does not run yet. They come back
+// together because a process cannot be built without its address space, so there is no useful
+// moment between having one and having the other.
+struct NewProcess {
+  Process process;
+  AddressSpace space;
+};
+
+inline NewProcess ProcessRef::create(const char *name, size_t nameLength, Handle *handles,
+                                     size_t count) {
+  ProcessHandle process;
+  AddressSpaceHandle space;
+  check(processCreate(name, nameLength, handles, count, &process, &space));
+
+  return NewProcess{Process(process), AddressSpace(space)};
+}
 } // namespace desktop::base

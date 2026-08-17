@@ -7,14 +7,18 @@
  **********************************************************/
 #include <base/channel.h>
 #include <base/console.h>
+#include <base/error.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/memory.h>
+#include <base/object.h>
 #include <base/pageset.h>
 #include <base/port.h>
 #include <base/system/futex.h>
 #include <base/system/object.h>
 #include <base/system/timer.h>
+#include <base/thread.h>
+#include <base/timer.h>
 // For the declaration of main. A program cannot just define one: see the comment on it there.
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -47,6 +51,7 @@
 #include <thread>
 #include <time.h>
 #include <typeinfo>
+#include <utility>
 #include <vector>
 
 // What the system runs to prove it works. It is statically linked against the base library, which
@@ -3084,6 +3089,248 @@ static int churnProcesses() {
   return 0;
 }
 
+// Exercises the object wrappers: the same system calls with the error code turned back into the
+// exception the kernel raised, and the handle owned by something that closes it.
+//
+// Three claims are being checked, and only the first is about a call working. That a failure
+// arrives as the exception kernel/syscall/error.cpp would have mapped it from, caught by its own
+// type -- which is a statement about typeinfo crossing out of libbase-cpp.so rather than about C++,
+// and the thing that quietly stops working if the Export on those classes goes. That a wrapper
+// closes its handle exactly once, which the handle captured out of a scope and closed again
+// afterwards is what shows. And that the outcomes which are not failures -- nothing to read yet, a
+// wait that found nothing -- answer rather than raise.
+static int useObjects() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kPages = 16;
+
+  int failures = 0;
+
+  // What the scope below leaves behind, so that closing it afterwards can say whether the
+  // destructor had already done it.
+  desktop::VmarHandle abandoned;
+
+  try {
+    auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPages * kPageSize);
+    abandoned = vmar.handle();
+
+    printf("Reserved %llu pages at %p, handle %llu, through the wrappers.\n",
+           static_cast<unsigned long long>(vmar.size() / kPageSize),
+           reinterpret_cast<void *>(vmar.start()),
+           static_cast<unsigned long long>(static_cast<uint64_t>(vmar.handle())));
+
+    // The value comes back rather than going through a pointer, which is the whole difference
+    // between this and vmarAlloc.
+    auto memory = reinterpret_cast<unsigned char *>(vmar.alloc(4 * kPageSize));
+    strcpy(reinterpret_cast<char *>(memory), "Written through the wrapper.");
+    printf("Allocated %p, which says \"%s\".\n", static_cast<void *>(memory),
+           reinterpret_cast<char *>(memory));
+
+    // A pageset placed in the same reservation, with the protection and cache attributes spelled as
+    // the enumerations they are rather than as the longs the call carries them as.
+    auto pageset = desktop::base::Pageset::create(2 * kPageSize);
+    pageset.alloc(0, pageset.size());
+
+    auto mapped = reinterpret_cast<unsigned char *>(
+        vmar.map(pageset, pageset.size(), desktop::MemoryPermissions::kReadWrite));
+    strcpy(reinterpret_cast<char *>(mapped), "Written through a mapping.");
+    printf("Mapped %llu bytes of pageset at %p, which says \"%s\".\n",
+           static_cast<unsigned long long>(pageset.size()), static_cast<void *>(mapped),
+           reinterpret_cast<char *>(mapped));
+
+    // A second name for the same reservation, which describes the same extent: the two handles name
+    // one object, so what the wrapper carries beside the handle comes across with it.
+    auto copy = vmar.duplicate(desktop::VmarRights::kAll);
+    if ((copy.start() != vmar.start()) || (copy.size() != vmar.size())) {
+      printf("A duplicated reservation described %p/%llu rather than %p/%llu.\n",
+             reinterpret_cast<void *>(copy.start()), static_cast<unsigned long long>(copy.size()),
+             reinterpret_cast<void *>(vmar.start()), static_cast<unsigned long long>(vmar.size()));
+      ++failures;
+    } else {
+      printf("A duplicate of it describes the same %llu pages at the same address.\n",
+             static_cast<unsigned long long>(copy.size() / kPageSize));
+    }
+
+    // Moving takes the handle with it and leaves nothing behind, so the source's destructor has
+    // nothing to close and the reservation goes exactly once.
+    auto duplicated = copy.handle();
+    auto moved = std::move(copy);
+    if (copy.valid() || !(moved.handle() == duplicated)) {
+      printf("Moving a wrapper left the source valid, or moved the wrong handle.\n");
+      ++failures;
+    }
+
+    // Giving up ownership without closing, for a handle about to be handed to something that will
+    // close it. What comes back has to still name the reservation.
+    auto released = moved.release();
+    if (moved.valid()) {
+      printf("Releasing a wrapper left it holding something.\n");
+      ++failures;
+    }
+
+    printf("Closing the released duplicate by hand: %ld.\n",
+           static_cast<long>(desktop::base::handleClose(released)));
+  } catch (const std::exception &thrown) {
+    printf("The reservation wrappers raised %s.\n", thrown.what());
+    return 1;
+  }
+
+  // The scope is over, so the destructor has run. kBadFile is EBADF, which is 9: the handle names
+  // nothing, which is what closing it exactly once looks like from here.
+  printf("Closing the reservation the destructor already closed: %ld.\n",
+         static_cast<long>(desktop::base::handleClose(abandoned)));
+
+  // Each of the failures below is caught by the type it should be rather than by std::exception.
+  // Matching by type is the claim; a catch that fell through to the base would prove nothing about
+  // which exception arrived, or about whose typeinfo it was compared against.
+  auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPages * kPageSize);
+
+  try {
+    desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPageSize, vmar.start());
+    printf("Reserving an address that is already taken did not raise.\n");
+    ++failures;
+  } catch (const desktop::AlreadyExistsException &) {
+    printf("Reserving an address that is already taken: AlreadyExistsException.\n");
+  } catch (const std::exception &thrown) {
+    printf("Reserving an address that is already taken raised %s instead.\n", thrown.what());
+    ++failures;
+  }
+
+  try {
+    vmar.alloc(kPageSize, vmar.start() + (1 << 20));
+    printf("Allocating outside the reservation did not raise.\n");
+    ++failures;
+  } catch (const desktop::OutOfBoundsException &thrown) {
+    // And the way back: the code the call originally returned, which is what a catch site reports
+    // when it has to answer in the error-code convention. ERANGE, which is 34.
+    printf("Allocating outside the reservation: OutOfBoundsException, which is %ld again.\n",
+           static_cast<long>(desktop::base::errorOf(thrown)));
+  } catch (const std::exception &thrown) {
+    printf("Allocating outside the reservation raised %s instead.\n", thrown.what());
+    ++failures;
+  }
+
+  try {
+    vmar.alloc(kPageSize, vmar.start() + 1);
+    printf("Allocating at an unaligned address did not raise.\n");
+    ++failures;
+  } catch (const desktop::InvalidParameterException &) {
+    printf("Allocating at an unaligned address: InvalidParameterException.\n");
+  } catch (const std::exception &thrown) {
+    printf("Allocating at an unaligned address raised %s instead.\n", thrown.what());
+    ++failures;
+  }
+
+  vmar.close();
+
+  try {
+    vmar.alloc(kPageSize);
+    printf("Allocating from a closed reservation did not raise.\n");
+    ++failures;
+  } catch (const desktop::BadHandleException &) {
+    printf("Allocating from the reservation after closing it: BadHandleException.\n");
+  } catch (const std::exception &thrown) {
+    printf("Allocating from a closed reservation raised %s instead.\n", thrown.what());
+    ++failures;
+  }
+
+  // check() on its own, over a call this layer has no wrapper for. A reserved handle holds no
+  // reference, so there is nothing for closing it to release.
+  try {
+    desktop::base::check(desktop::base::handleClose(desktop::kCurrentProcess));
+    printf("Closing a reserved handle did not raise.\n");
+    ++failures;
+  } catch (const desktop::InvalidParameterException &) {
+    printf("Closing a reserved handle through check(): InvalidParameterException.\n");
+  } catch (const std::exception &thrown) {
+    printf("Closing a reserved handle raised %s instead.\n", thrown.what());
+    ++failures;
+  }
+
+  // Still running, so there is no exit code to read. It is an answer rather than a failure, and
+  // tryExitCode is the form that says so.
+  desktop::base::ProcessRef self(desktop::kCurrentProcess);
+  long code = 0;
+  if (self.tryExitCode(&code)) {
+    printf("This process reported an exit code of %ld while it was still running.\n", code);
+    ++failures;
+  } else {
+    printf("Asking this process for its exit code while it runs: not yet, and no exception.\n");
+  }
+
+  // The same shape on a channel and on a port: nothing there is false rather than a throw, which is
+  // what lets a caller drain either in a loop.
+  auto channels = desktop::base::ChannelRef::create();
+  unsigned char buffer[64];
+  desktop::HandleInfo carried[4];
+  size_t size = sizeof(buffer);
+  size_t count = sizeof(carried) / sizeof(carried[0]);
+
+  if (channels.first.tryRead(buffer, &size, carried, &count)) {
+    printf("Reading an empty channel produced a message.\n");
+    ++failures;
+  } else {
+    printf("Reading an empty channel: nothing yet, and no exception.\n");
+  }
+
+  const char greeting[] = "Sent through the channel wrapper.";
+  channels.second.write(greeting, sizeof(greeting));
+
+  size = sizeof(buffer);
+  count = sizeof(carried) / sizeof(carried[0]);
+  if (channels.first.tryRead(buffer, &size, carried, &count)) {
+    printf("And after a write: \"%s\", %llu bytes, %llu handles.\n",
+           reinterpret_cast<char *>(buffer), static_cast<unsigned long long>(size),
+           static_cast<unsigned long long>(count));
+  } else {
+    printf("Reading a channel that was just written to found nothing.\n");
+    ++failures;
+  }
+
+  auto port = desktop::base::Port::create();
+  desktop::PortPacket packets[2] = {};
+  size_t taken = sizeof(packets) / sizeof(packets[0]);
+
+  if (port.tryWait(packets, &taken)) {
+    printf("Waiting on an empty port produced a packet.\n");
+    ++failures;
+  } else {
+    printf("Waiting on an empty port with no timeout: nothing there, and no exception.\n");
+  }
+
+  desktop::PortPacket sent = {};
+  sent.key = 0x0b1ec7;
+  port.send(sent);
+
+  auto received = port.wait();
+  printf("Sending one and waiting for it: key %llu.\n",
+         static_cast<unsigned long long>(received.key));
+
+  // Arming and disarming, where disarming a timer that was never armed is an answer rather than a
+  // failure.
+  auto timer = desktop::base::Timer::create();
+  timer.set(desktop::kSystemCallTimerRelative, 60ull * 1000 * 1000);
+
+  bool disarmed = timer.cancel();
+  bool again = timer.cancel();
+  printf("Cancelling an armed timer: %s. Cancelling it again: %s.\n", disarmed ? "yes" : "no",
+         again ? "yes" : "no");
+
+  if (!disarmed || again) {
+    ++failures;
+  }
+
+  printf("This thread is %llu, read through the wrapper.\n",
+         static_cast<unsigned long long>(desktop::base::ThreadRef(desktop::kCurrentThread).id()));
+
+  if (failures) {
+    printf("The object wrappers failed %d check(s).\n", failures);
+  } else {
+    printf("The object wrappers behaved.\n");
+  }
+
+  return failures;
+}
+
 int main(int argc, char *argv[], char *[]) {
   printf("Hello from user mode, running %s with %d argument(s).\n", argv[0], argc);
 
@@ -3127,6 +3374,12 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = usePagesets()) {
+    return result;
+  }
+
+  // After the calls it wraps and before everything else, so that a failure here is read as the
+  // wrappers rather than as whatever they were pointed at.
+  if (auto result = useObjects()) {
     return result;
   }
 

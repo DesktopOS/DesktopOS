@@ -6,11 +6,13 @@
 #   in the shared object, not in the archive -- the RPC layer and the encoding
 #   underneath it.
 #
-#   The archive here is the executor alone. libbase-cpp.so is that archive
-#   together with base-rpc, capnp and kj, because almost everything a program
-#   does it does over RPC, and an encoding every program carries a copy of is one
-#   that should be loaded once instead. The archives stay for the one program
-#   that cannot load anything: see library/base-rpc/meson.build.
+#   The archive here is the executor, the error boundary that turns a system
+#   call's errno back into the exception the kernel raised, and the definitions
+#   of the exceptions themselves. libbase-cpp.so is that archive together with
+#   base-rpc, capnp and kj, because almost everything a program does it does over
+#   RPC, and an encoding every program carries a copy of is one that should be
+#   loaded once instead. The archives stay for the one program that cannot load
+#   anything: see library/base-rpc/meson.build.
 #
 #   Separate from library/base because the two have different obligations.
 #   libbase exports a C ABI and is callable from any language; everything here is
@@ -29,7 +31,7 @@ base_cpp_library_flags = user_flags + user_visibility_flags + user_include + [
 
 base_cpp_library = static_library(
   'base-cpp',
-  files('executor.cpp'),
+  files('error.cpp', 'exception.cpp', 'executor.cpp'),
   # The interface headers end with the generated calls.h, so it has to be
   # written before anything that reaches one of them compiles.
   sources: system_call_generated_headers,
