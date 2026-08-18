@@ -20,9 +20,67 @@ project(
 
 if not meson.is_cross_build()
   error(
-    'DesktopOS must be configured with the cross file:\n' + '    meson setup build --cross-file cross/x86_64-elf.ini',
+    'DesktopOS must be configured with a cross file:\n' + '    meson setup build       --cross-file cross/x86_64-elf.ini\n' + '    meson setup build-arm64 --cross-file cross/aarch64-elf.ini',
   )
 endif
+
+#############################################################
+# Architecture and machine selection
+#
+# The cross file is the single source of truth. `arch` is its cpu_family, and
+# everything that varies between architectures is derived from it here: the
+# target triple and the flag groups below, the cross tool prefix, the
+# kernel/arch/ directory, the linker script and the QEMU command line.
+#
+# The `machine` option names the board only, and defaults to the one board that
+# goes with the architecture, so that selecting an architecture is a matter of
+# naming a cross file and nothing else. An explicit machine that belongs to a
+# different architecture is a configuration error rather than something that
+# fails later in the compiler.
+#############################################################
+
+arch = host_machine.cpu_family()
+
+machine_arch = {
+  'pc': 'x86_64',
+  'qemuarm64': 'aarch64',
+}
+
+default_machine = {
+  'x86_64': 'pc',
+  'aarch64': 'qemuarm64',
+}
+
+if not default_machine.has_key(arch)
+  error(
+    'Unsupported architecture "' + arch + '".\n' + 'The cross file\'s cpu_family must be one of: ' + ', '.join(
+      default_machine.keys(),
+    ),
+  )
+endif
+
+machine = get_option('machine')
+if machine == 'auto'
+  machine = default_machine[arch]
+elif machine_arch[machine] != arch
+  error(
+    'Machine "' + machine + '" is a ' + machine_arch[machine] + ' board, but the cross file selects ' + arch + '.\n' + 'Use -Dmachine=' + default_machine[arch] + ', or configure with cross/' + machine_arch[machine] + '-elf.ini.',
+  )
+endif
+
+# Ring three is x86-64 only for now. library/base carries the system call stubs
+# and the entry code, and both are written in assembly per architecture:
+# library/base/arch/x86_64/syscall.h, mlibc/crt1.S and mlibc/thread_entry.S.
+# There is no aarch64 set yet, and mlibc's thread pointer layout differs as well
+# -- aarch64 is TLS variant I where x86-64 is variant II -- so this is a port
+# rather than a directory of stubs.
+#
+# Until it exists, an aarch64 configuration builds the kernel and nothing above
+# it: no programs, no boot archive, and no ISO. The kernel boots to its own idle
+# thread, which is what this stage of the port is for.
+user_space_supported = arch == 'x86_64'
+
+message('Building for ' + arch + ', machine ' + machine)
 
 #############################################################
 # Toolchain discovery
@@ -30,15 +88,18 @@ endif
 
 extra_bin_dirs = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
 
+cross_tool_prefix = arch + '-elf-'
+binutils_formula = cross_tool_prefix + 'binutils'
+
 cross_tool_help = {
-  'objcopy': 'x86_64-elf-binutils',
-  'nm': 'x86_64-elf-binutils',
-  'readelf': 'x86_64-elf-binutils',
+  'objcopy': binutils_formula,
+  'nm': binutils_formula,
+  'readelf': binutils_formula,
 }
 
 cross_tools = {}
 foreach tool, formula : cross_tool_help
-  prog_name = 'x86_64-elf-' + tool
+  prog_name = cross_tool_prefix + tool
   prog = find_program(prog_name, dirs: extra_bin_dirs, required: false)
   if not prog.found()
     error(
@@ -119,18 +180,27 @@ syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.p
 # so the devirtualisation pass cannot see that it overrides anything, and is
 # free to conclude that a call has one target when it has two. Uniform is what
 # makes it correct, not just what makes it effective.
+#
+# The target triple and the processor baseline are the only architecture
+# specific entries, and this is the only place either appears. Each -march is
+# the lowest thing this build is willing to run on, and each is matched by the
+# -cpu on the QEMU command line at the bottom of this file, so that the VM
+# implements what the compiler is entitled to emit: core2/core2duo and
+# armv8-a/cortex-a72.
+arch_target_flags = {
+  'x86_64': ['-target', 'x86_64-pc-elf', '-march=core2'],
+  'aarch64': ['-target', 'aarch64-unknown-elf', '-march=armv8-a'],
+}
+
 standard_flags = [
   '-integrated-as',
-  '-march=core2',
-  '-target',
-  'x86_64-pc-elf',
   '-O3',
   '-g',
   '-flto=thin',
   '-ffunction-sections',
   '-fdata-sections',
   '-fwhole-program-vtables',
-]
+] + arch_target_flags[arch]
 
 # _LIBCPP_HAS_MUSL_LIBC and _LIBCPP_HAS_THREAD_API_PTHREAD used to be set here.
 # They are #cmakedefine01 booleans in libc++ 22 and now come from the generated
@@ -151,8 +221,16 @@ standard_flags = [
 # to -- so leaving them in left libc++ with an unresolved max_align_t, which
 # surfaces as "reference to unresolved using declaration" from <memory_resource>
 # rather than as anything that names the real problem.
-preproc_flags = standard_flags + [
-  '-mno-red-zone',
+# -mno-red-zone is x86-64 only, and not merely unnecessary elsewhere: clang
+# rejects the flag outright for aarch64. The red zone is a property of the
+# System V x86-64 ABI, and an interrupt that lands on a kernel stack would
+# otherwise scribble on it. AAPCS64 has no equivalent.
+arch_preproc_flags = {
+  'x86_64': ['-mno-red-zone'],
+  'aarch64': [],
+}
+
+preproc_flags = standard_flags + arch_preproc_flags[arch] + [
   '-ffreestanding',
   '-fexceptions',
   '-D__ELF__',
@@ -177,8 +255,31 @@ c_flags = preproc_flags + [
 # guard page. It also has to be defined for every kernel translation unit
 # rather than just libunwind's own, because it changes the size of
 # unw_cursor_t in <libunwind.h>, which kernel/kernel/panic.cpp includes.
-kernel_flags = [
-  '-mcmodel=large',
+#
+# The code model differs by architecture. x86-64 needs -mcmodel=large because
+# the kernel is linked at 0xffffffff80000000 and the small model's 32-bit
+# displacements cannot reach across the image from there; that model is also
+# what puts code and data in .ltext/.lrodata/.ldata/.lbss, which is why the
+# linker script is per-architecture.
+#
+# aarch64 needs no code model flag at all. Its default small model addresses
+# +/-4 GB PC-relative through ADRP, which covers a kernel image wherever the
+# high half puts it, and absolute addresses in data are R_AARCH64_ABS64 with no
+# reach limit. aarch64's own -mcmodel=large is a different thing -- movz/movk
+# sequences for absolute addressing -- and would cost size and speed for nothing.
+#
+# Deliberately no -mgeneral-regs-only, tempting as it is: these flags reach
+# kernel_libc as well as kernel_main, and llvm-libc's math functions cannot be
+# compiled without floating point. Applying it to only some of the archives
+# would be worse than not applying it -- an interrupt handler compiled without
+# FP is no protection when the libc code it interrupts uses NEON freely. The
+# trap frame saves the full FP state instead, as it does on x86-64.
+arch_kernel_flags = {
+  'x86_64': ['-mcmodel=large'],
+  'aarch64': [],
+}
+
+kernel_flags = arch_kernel_flags[arch] + [
   '-D_LIBUNWIND_IS_NATIVE_ONLY',
   '-D_LIBCPP_BUILDING_LIBRARY',
   '-DLIBCXX_BUILDING_LIBCXXABI',
@@ -376,400 +477,446 @@ user_include = [
 
 subdir('kernel')
 
-# Before the programs, which link against the base library it builds.
-subdir('library')
+if user_space_supported
 
-#############################################################
-# Programs
-#
-# A program is an image the Loader builds a process from, and every one but the
-# Loader itself names libbase.so and libbase-cpp.so and is bound before it runs.
-#
-# services/ and apps/ hold the sources and declare what is built from them; the
-# building is here, once, because a service and an application differ in what
-# starts them and not in how they are compiled or linked.
-#############################################################
+  # Before the programs, which link against the base library it builds.
+  subdir('library')
 
-# Filled in by the two subdirectories below. Sources are files() so that each
-# declares paths relative to itself; the rest are keyed by program name.
-program_sources = {}
-program_schemas = {}
-program_extra_flags = {}
-dynamic_programs = []
-capnp_schemas = {}
-service_manifests = []
+  #############################################################
+  # Programs
+  #
+  # A program is an image the Loader builds a process from, and every one but the
+  # Loader itself names libbase.so and libbase-cpp.so and is bound before it runs.
+  #
+  # services/ and apps/ hold the sources and declare what is built from them; the
+  # building is here, once, because a service and an application differ in what
+  # starts them and not in how they are compiled or linked.
+  #############################################################
 
-subdir('services')
-subdir('apps')
+  # Filled in by the two subdirectories below. Sources are files() so that each
+  # declares paths relative to itself; the rest are keyed by program name.
+  program_sources = {}
+  program_schemas = {}
+  program_extra_flags = {}
+  dynamic_programs = []
+  capnp_schemas = {}
+  service_manifests = []
 
-# -ftype-visibility=default undoes -fvisibility=hidden for vtables and RTTI
-# alone, and is the same decision library/capnp/meson.build makes about
-# upstream's headers, seen from the other side. A class an upstream header
-# declares without an export annotation -- kj::Exception is the one that matters
-# -- has vague linkage, so hidden visibility leaves a program holding a private
-# copy of its type_info while libbase-cpp.so holds another. A catch clause
-# compares type_info by address, so catch (const kj::Exception &) then matches
-# nothing. Functions stay hidden: this is about identity, not surface.
-#
-# -Xclang because clang exposes this to the front end only. The alternative was
-# dropping user_visibility_flags here entirely, which answers the same question
-# by making every symbol a program has preemptible.
-program_flags = user_program_flags + user_visibility_flags + user_include + [
-  '-Xclang',
-  '-ftype-visibility=default',
-  '-fmacro-prefix-map=../services/=',
-  '-fmacro-prefix-map=../apps/=',
-]
+  subdir('services')
+  subdir('apps')
 
-# Schemas are compiled by the host tool into a header and a source, both of
-# which the program compiles. capnp writes them next to the schema's path
-# relative to --src-prefix, so the prefix is what keeps them at the top of the
-# output directory rather than under a copy of the source tree.
-#
-# capnp_defines rather than nothing, because CAPNP_LITE is read by the generated
-# header as well as by the runtime: a consumer that disagrees with the library
-# about it gets declarations for an API that was not built.
-#
-# Keyed by schema rather than by program, and named by program_schemas, because an
-# interface has two sides: loader.capnp is the Loader's to answer and a client's to
-# call, and generating it once per program that mentioned it would be two targets
-# writing the same header.
-capnp_generated = {}
-capnp_rpc_generated = {}
+  # -ftype-visibility=default undoes -fvisibility=hidden for vtables and RTTI
+  # alone, and is the same decision library/capnp/meson.build makes about
+  # upstream's headers, seen from the other side. A class an upstream header
+  # declares without an export annotation -- kj::Exception is the one that matters
+  # -- has vague linkage, so hidden visibility leaves a program holding a private
+  # copy of its type_info while libbase-cpp.so holds another. A catch clause
+  # compares type_info by address, so catch (const kj::Exception &) then matches
+  # nothing. Functions stay hidden: this is about identity, not surface.
+  #
+  # -Xclang because clang exposes this to the front end only. The alternative was
+  # dropping user_visibility_flags here entirely, which answers the same question
+  # by making every symbol a program has preemptible.
+  program_flags = user_program_flags + user_visibility_flags + user_include + [
+    '-Xclang',
+    '-ftype-visibility=default',
+    '-fmacro-prefix-map=../services/=',
+    '-fmacro-prefix-map=../apps/=',
+  ]
 
-# Where an interface schema reaches /base/rpc/desktop.capnp, which declares the handle annotation.
-capnp_import_path = src_root / 'user-include'
+  # Schemas are compiled by the host tool into a header and a source, both of
+  # which the program compiles. capnp writes them next to the schema's path
+  # relative to --src-prefix, so the prefix is what keeps them at the top of the
+  # output directory rather than under a copy of the source tree.
+  #
+  # capnp_defines rather than nothing, because CAPNP_LITE is read by the generated
+  # header as well as by the runtime: a consumer that disagrees with the library
+  # about it gets declarations for an API that was not built.
+  #
+  # Keyed by schema rather than by program, and named by program_schemas, because an
+  # interface has two sides: loader.capnp is the Loader's to answer and a client's to
+  # call, and generating it once per program that mentioned it would be two targets
+  # writing the same header.
+  capnp_generated = {}
+  capnp_rpc_generated = {}
 
-foreach name, schema : capnp_schemas
-  capnp_generated += {
-    name: custom_target(
-      name + '-schema',
-      input: files(schema),
-      output: [fs.name(schema) + '.h', fs.name(schema) + '.c++'],
-      command: [
-        capnp_tool,
-        'compile',
-        '-oc++:' + meson.current_build_dir(),
-        '--import-path=' + capnp_import_path,
-        '--src-prefix=' + meson.current_source_dir() / fs.parent(schema),
-        '@INPUT@',
-      ],
-    ),
-  }
+  # Where an interface schema reaches /base/rpc/desktop.capnp, which declares the handle annotation.
+  capnp_import_path = src_root / 'user-include'
 
-  # The part capnp does not emit: ordinals, the interface identifier, and the handle fields. It
-  # includes the header above, which is why that target is named as an input rather than merely
-  # happening first.
-  capnp_rpc_generated += {
-    name: custom_target(
-      name + '-rpc',
-      input: files(schema),
-      output: fs.stem(fs.name(schema)) + '.rpc.h',
-      depends: capnp_generated[name],
-      command: [
-        rpc_python,
-        rpc_describe_tool,
-        '--output',
-        '@OUTPUT@',
-        '--capnp',
-        capnp_tool,
-        '--import-path',
-        capnp_import_path,
-        '--schema-header',
-        fs.name(schema) + '.h',
-        '@INPUT@',
-      ],
-    ),
-  }
-endforeach
+  foreach name, schema : capnp_schemas
+    capnp_generated += {
+      name: custom_target(
+        name + '-schema',
+        input: files(schema),
+        output: [fs.name(schema) + '.h', fs.name(schema) + '.c++'],
+        command: [
+          capnp_tool,
+          'compile',
+          '-oc++:' + meson.current_build_dir(),
+          '--import-path=' + capnp_import_path,
+          '--src-prefix=' + meson.current_source_dir() / fs.parent(schema),
+          '@INPUT@',
+        ],
+      ),
+    }
 
-# The link address. It has to be page aligned, comfortably above zero so that a
-# null dereference still faults, and inside the lower half.
-#
-# Given as the image base rather than as the address of .text, so that it is the
-# whole image the address describes. Naming .text alone leaves the ELF headers
-# and the read-only segment in front of it at the linker's own default base,
-# which is a lower address than this one and not one anything here chose.
-program_load_address = '0x400000'
-
-program_bin_map = {}
-program_bins = []
-
-foreach name, sources : program_sources
-  schema_sources = []
-  schema_headers = []
-  foreach schema : program_schemas.get(name, [])
-    schema_sources += capnp_generated[schema][1]
-    schema_headers += [capnp_generated[schema][0], capnp_rpc_generated[schema]]
+    # The part capnp does not emit: ordinals, the interface identifier, and the handle fields. It
+    # includes the header above, which is why that target is named as an input rather than merely
+    # happening first.
+    capnp_rpc_generated += {
+      name: custom_target(
+        name + '-rpc',
+        input: files(schema),
+        output: fs.stem(fs.name(schema)) + '.rpc.h',
+        depends: capnp_generated[name],
+        command: [
+          rpc_python,
+          rpc_describe_tool,
+          '--output',
+          '@OUTPUT@',
+          '--capnp',
+          capnp_tool,
+          '--import-path',
+          capnp_import_path,
+          '--schema-header',
+          fs.name(schema) + '.h',
+          '@INPUT@',
+        ],
+      ),
+    }
   endforeach
 
-  lib = static_library(
-    'program_' + name,
-    sources + schema_sources,
-    # The interface headers end with the generated calls.h, so it has to be
-    # written before a program that makes a call compiles. The schema's header
-    # is here for the same reason.
-    sources: system_call_generated_headers + schema_headers,
-    c_args: program_flags,
-    cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []),
-    pic: false,
-  )
+  # The link address. It has to be page aligned, comfortably above zero so that a
+  # null dereference still faults, and inside the lower half.
+  #
+  # Given as the image base rather than as the address of .text, so that it is the
+  # whole image the address describes. Naming .text alone leaves the ELF headers
+  # and the read-only segment in front of it at the linker's own default base,
+  # which is a lower address than this one and not one anything here chose.
+  program_load_address = '0x400000'
 
-  # ld defaults its entry point to the symbol _start, which the start-up archive
-  # defines. --undefined is what makes it pull that member out of the archive:
-  # nothing in the program itself refers to _start, and leaving the extraction
-  # to the entry symbol alone is how an image comes to enter at zero.
-  #
-  # The program's own archive is taken whole, having no undefined symbol for the
-  # linker to find it by. The libraries' are not, so a program carries only the
-  # parts of them that it reaches.
-  #
-  # The order is the dependency order: start-up calls mlibc's own start-up path
-  # and the C library, base-rpc calls the executor and the encoding, base-cpp
-  # calls libc++ and the base library, capnp calls kj, kj calls libc++ and the
-  # base library, libc++ calls the base library, and the base library calls
-  # nobody. compiler-rt is last: it answers calls the compiler emitted and makes
-  # none of its own. A dynamic link says the same thing with fewer names, the
-  # middle of that list having become one shared object.
-  # An archive only answers the undefined symbols outstanding when the linker
-  # reaches it, so a library placed before the one that needs it contributes
-  # nothing.
-  if dynamic_programs.contains(name)
-    # The archives first and the shared objects after, which is the same
-    # dependency order the static link uses: an archive only answers the
-    # undefined symbols outstanding when the linker reaches it.
+  program_bin_map = {}
+  program_bins = []
+
+  foreach name, sources : program_sources
+    schema_sources = []
+    schema_headers = []
+    foreach schema : program_schemas.get(name, [])
+      schema_sources += capnp_generated[schema][1]
+      schema_headers += [capnp_generated[schema][0], capnp_rpc_generated[schema]]
+    endforeach
+
+    lib = static_library(
+      'program_' + name,
+      sources + schema_sources,
+      # The interface headers end with the generated calls.h, so it has to be
+      # written before a program that makes a call compiles. The schema's header
+      # is here for the same reason.
+      sources: system_call_generated_headers + schema_headers,
+      c_args: program_flags,
+      cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []),
+      pic: false,
+    )
+
+    # ld defaults its entry point to the symbol _start, which the start-up archive
+    # defines. --undefined is what makes it pull that member out of the archive:
+    # nothing in the program itself refers to _start, and leaving the extraction
+    # to the entry symbol alone is how an image comes to enter at zero.
     #
-    # base-rpc, capnp and kj are not named. They are inside libbase-cpp.so, and
-    # a program that reaches the encoding reaches it there.
-    link_inputs = [
-      lib,
-      base_dynamic_library,
-      base_cpp_shared_library[0],
-      cxx_shared_library[0],
+    # The program's own archive is taken whole, having no undefined symbol for the
+    # linker to find it by. The libraries' are not, so a program carries only the
+    # parts of them that it reaches.
+    #
+    # The order is the dependency order: start-up calls mlibc's own start-up path
+    # and the C library, base-rpc calls the executor and the encoding, base-cpp
+    # calls libc++ and the base library, capnp calls kj, kj calls libc++ and the
+    # base library, libc++ calls the base library, and the base library calls
+    # nobody. compiler-rt is last: it answers calls the compiler emitted and makes
+    # none of its own. A dynamic link says the same thing with fewer names, the
+    # middle of that list having become one shared object.
+    # An archive only answers the undefined symbols outstanding when the linker
+    # reaches it, so a library placed before the one that needs it contributes
+    # nothing.
+    if dynamic_programs.contains(name)
+      # The archives first and the shared objects after, which is the same
+      # dependency order the static link uses: an archive only answers the
+      # undefined symbols outstanding when the linker reaches it.
+      #
+      # base-rpc, capnp and kj are not named. They are inside libbase-cpp.so, and
+      # a program that reaches the encoding reaches it there.
+      link_inputs = [
+        lib,
+        base_dynamic_library,
+        base_cpp_shared_library[0],
+        cxx_shared_library[0],
+        base_shared_library[0],
+        compiler_rt_library,
+      ]
+      link_arguments = [
+        '--whole-archive',
+        '@INPUT0@',
+        '--no-whole-archive',
+        '@INPUT1@',
+        '@INPUT2@',
+        '@INPUT3@',
+        '@INPUT4@',
+        '@INPUT5@',
+      ]
+    else
+      # The Loader's, and only the Loader's. It is the reason base-rpc, capnp and
+      # kj are still built as archives at all.
+      link_inputs = [
+        lib,
+        base_startup_library,
+        mlibc_rtld_library,
+        base_rpc_library,
+        base_cpp_library,
+        capnp_library,
+        kj_library,
+        cxx_library,
+        base_library,
+        compiler_rt_library,
+      ]
+      link_arguments = [
+        '--whole-archive',
+        '@INPUT0@',
+        '--no-whole-archive',
+        '@INPUT1@',
+        '@INPUT2@',
+        '@INPUT3@',
+        '@INPUT4@',
+        '@INPUT5@',
+        '@INPUT6@',
+        '@INPUT7@',
+        '@INPUT8@',
+        '@INPUT9@',
+      ]
+    endif
+
+    # A static program is one image and its class hierarchy ends at this link, so
+    # the optimiser may devirtualise across the whole of it. A dynamic one shares
+    # its classes with the objects it is linked against and no such claim is true.
+    # The Loader is the only program the first sentence is about.
+    visibility_arguments = []
+    if not dynamic_programs.contains(name)
+      visibility_arguments = ['--lto-whole-program-visibility']
+    endif
+
+    target = custom_target(
+      name,
+      output: [name, name + '.dbg'],
+      input: link_inputs,
+      build_by_default: true,
+      command: [
+        link_tool,
+        '--ld',
+        cross_tools['ld'],
+        '--objcopy',
+        cross_tools['objcopy'],
+        '--output',
+        '@OUTPUT0@',
+        '--debug-output',
+        '@OUTPUT1@',
+        '--style',
+        'program',
+        '--',
+        '-z',
+        'max-page-size=0x1000',
+        '--image-base=' + program_load_address,
+        '--gc-sections',
+        # PT_GNU_EH_FRAME. It is how an unwinder finds the frame descriptions at
+        # run time: the tables themselves are in .eh_frame, but nothing can look
+        # anything up in them without the index this builds.
+        '--eh-frame-hdr',
+        '--undefined',
+        '_start',
+      ] + visibility_arguments + link_arguments,
+    )
+
+    program_bins += target[0]
+    program_bin_map += {name: target[0]}
+  endforeach
+
+  #############################################################
+  # Boot archive
+  #
+  # Everything the system needs before it can read a file system, packed into one
+  # blob by tools/mkbootarchive.py. The PC gets it as a single Multiboot2 module;
+  # a machine whose firmware has no module concept gets the same bytes as a
+  # ramdisk. See the docstring in that script for the format.
+  #
+  # Loader is what the kernel starts: it builds a process from that image and hands
+  # the archive on to it as a pageset. Everything after that the Loader starts
+  # itself, out of this same archive.
+  #
+  # The order below is the order the entries are written and the order a reader
+  # walks them, so Loader is first.
+  #
+  # The shared objects are here because every program but the Loader is bound
+  # against them, and the archive is how anything reaches the machine before there
+  # is a file system. They are named by their sonames, which is both what a
+  # DT_NEEDED entry in one of them says about another and what the Loader looks
+  # them up by: it resolves a dependency against these names and nothing else,
+  # there being no search path to resolve it against.
+  #############################################################
+
+  boot_archive = custom_target(
+    'Boot.img',
+    output: 'Boot.img',
+    input: program_bins + service_manifests + [
       base_shared_library[0],
-      compiler_rt_library,
-    ]
-    link_arguments = [
-      '--whole-archive',
-      '@INPUT0@',
-      '--no-whole-archive',
-      '@INPUT1@',
-      '@INPUT2@',
-      '@INPUT3@',
-      '@INPUT4@',
-      '@INPUT5@',
-    ]
-  else
-    # The Loader's, and only the Loader's. It is the reason base-rpc, capnp and
-    # kj are still built as archives at all.
-    link_inputs = [
-      lib,
-      base_startup_library,
-      mlibc_rtld_library,
-      base_rpc_library,
-      base_cpp_library,
-      capnp_library,
-      kj_library,
-      cxx_library,
-      base_library,
-      compiler_rt_library,
-    ]
-    link_arguments = [
-      '--whole-archive',
-      '@INPUT0@',
-      '--no-whole-archive',
-      '@INPUT1@',
-      '@INPUT2@',
-      '@INPUT3@',
-      '@INPUT4@',
-      '@INPUT5@',
-      '@INPUT6@',
-      '@INPUT7@',
-      '@INPUT8@',
-      '@INPUT9@',
-    ]
-  endif
-
-  # A static program is one image and its class hierarchy ends at this link, so
-  # the optimiser may devirtualise across the whole of it. A dynamic one shares
-  # its classes with the objects it is linked against and no such claim is true.
-  # The Loader is the only program the first sentence is about.
-  visibility_arguments = []
-  if not dynamic_programs.contains(name)
-    visibility_arguments = ['--lto-whole-program-visibility']
-  endif
-
-  target = custom_target(
-    name,
-    output: [name, name + '.dbg'],
-    input: link_inputs,
-    build_by_default: true,
+      cxx_shared_library[0],
+      base_cpp_shared_library[0],
+    ],
     command: [
-      link_tool,
-      '--ld',
-      cross_tools['ld'],
-      '--objcopy',
-      cross_tools['objcopy'],
+      mkbootarchive_tool,
       '--output',
-      '@OUTPUT0@',
-      '--debug-output',
-      '@OUTPUT1@',
-      '--style',
-      'program',
-      '--',
-      '-z',
-      'max-page-size=0x1000',
-      '--image-base=' + program_load_address,
-      '--gc-sections',
-      # PT_GNU_EH_FRAME. It is how an unwinder finds the frame descriptions at
-      # run time: the tables themselves are in .eh_frame, but nothing can look
-      # anything up in them without the index this builds.
-      '--eh-frame-hdr',
-      '--undefined',
-      '_start',
-    ] + visibility_arguments + link_arguments,
+      '@OUTPUT@',
+      '--entry',
+      'Loader',
+      program_bin_map['Loader'],
+      '--entry',
+      'Test',
+      program_bin_map['Test'],
+      '--entry',
+      'Hello',
+      program_bin_map['Hello'],
+      '--entry',
+      'TestService',
+      program_bin_map['TestService'],
+      # The manifest, whose name ends in .json because that is how the Loader
+      # finds it: it walks the archive rather than being told where to look, so
+      # declaring a service is adding a file here and nothing else.
+      '--entry',
+      'testservice.json',
+      service_manifests[0],
+      '--entry',
+      'libbase.so',
+      base_shared_library[0],
+      '--entry',
+      'libc++.so',
+      cxx_shared_library[0],
+      '--entry',
+      'libbase-cpp.so',
+      base_cpp_shared_library[0],
+    ],
+    build_by_default: true,
   )
 
-  program_bins += target[0]
-  program_bin_map += {name: target[0]}
-endforeach
+  #############################################################
+  # Bootable ISO + QEMU
+  #
+  # NOTE: `qemu -kernel` cannot boot this kernel. kernel/machine/pc/main.cpp emits only
+  # a Multiboot2 header (MULTIBOOT2_HEADER_MAGIC) with no Multiboot1 fallback, and
+  # QEMU's -kernel loader implements Multiboot1 only. Hence a real GRUB ISO.
+  #############################################################
 
-#############################################################
-# Boot archive
-#
-# Everything the system needs before it can read a file system, packed into one
-# blob by tools/mkbootarchive.py. The PC gets it as a single Multiboot2 module;
-# a machine whose firmware has no module concept gets the same bytes as a
-# ramdisk. See the docstring in that script for the format.
-#
-# Loader is what the kernel starts: it builds a process from that image and hands
-# the archive on to it as a pageset. Everything after that the Loader starts
-# itself, out of this same archive.
-#
-# The order below is the order the entries are written and the order a reader
-# walks them, so Loader is first.
-#
-# The shared objects are here because every program but the Loader is bound
-# against them, and the archive is how anything reaches the machine before there
-# is a file system. They are named by their sonames, which is both what a
-# DT_NEEDED entry in one of them says about another and what the Loader looks
-# them up by: it resolves a dependency against these names and nothing else,
-# there being no search path to resolve it against.
-#############################################################
+  grub_cfg = src_root / 'binaries' / 'boot' / 'grub' / 'grub.cfg'
 
-boot_archive = custom_target(
-  'Boot.img',
-  output: 'Boot.img',
-  input: program_bins + service_manifests + [
-    base_shared_library[0],
-    cxx_shared_library[0],
-    base_cpp_shared_library[0],
-  ],
-  command: [
-    mkbootarchive_tool,
-    '--output',
-    '@OUTPUT@',
-    '--entry',
-    'Loader',
-    program_bin_map['Loader'],
-    '--entry',
-    'Test',
-    program_bin_map['Test'],
-    '--entry',
-    'Hello',
-    program_bin_map['Hello'],
-    '--entry',
-    'TestService',
-    program_bin_map['TestService'],
-    # The manifest, whose name ends in .json because that is how the Loader
-    # finds it: it walks the archive rather than being told where to look, so
-    # declaring a service is adding a file here and nothing else.
-    '--entry',
-    'testservice.json',
-    service_manifests[0],
-    '--entry',
-    'libbase.so',
-    base_shared_library[0],
-    '--entry',
-    'libc++.so',
-    cxx_shared_library[0],
-    '--entry',
-    'libbase-cpp.so',
-    base_cpp_shared_library[0],
-  ],
-  build_by_default: true,
-)
+  iso = custom_target(
+    'Desktop.iso',
+    output: 'Desktop.iso',
+    input: [kernel_image, boot_archive],
+    command: [
+      mkiso_tool,
+      '--output',
+      '@OUTPUT@',
+      '--staging',
+      meson.current_build_dir() / 'staging',
+      '--grub-cfg',
+      grub_cfg,
+      '--kernel',
+      kernel_image,
+      '--boot-archive',
+      boot_archive,
+    ],
+    depend_files: [grub_cfg],
+    # Not built by a bare `ninja`. Mastering the image is the slowest step here and
+    # nothing but booting needs it, so it is left to the two targets that do: `ninja
+    # iso` and `ninja run`, which depends on it. The trap that costs is running qemu
+    # by hand after a plain build -- Desktop.iso is then whatever the last `ninja
+    # run` left behind, and the boot is of a kernel that is no longer the one in the
+    # tree.
+    build_by_default: false,
+    console: true,
+  )
 
-#############################################################
-# Bootable ISO + QEMU
-#
-# NOTE: `qemu -kernel` cannot boot this kernel. kernel/machine/pc/main.cpp emits only
-# a Multiboot2 header (MULTIBOOT2_HEADER_MAGIC) with no Multiboot1 fallback, and
-# QEMU's -kernel loader implements Multiboot1 only. Hence a real GRUB ISO.
-#############################################################
+  alias_target('iso', iso)
 
-grub_cfg = src_root / 'binaries' / 'boot' / 'grub' / 'grub.cfg'
+endif  # user_space_supported
 
-iso = custom_target(
-  'Desktop.iso',
-  output: 'Desktop.iso',
-  input: [kernel_image, boot_archive],
-  command: [
-    mkiso_tool,
-    '--output',
-    '@OUTPUT@',
-    '--staging',
-    meson.current_build_dir() / 'staging',
-    '--grub-cfg',
-    grub_cfg,
-    '--kernel',
-    kernel_image,
-    '--boot-archive',
-    boot_archive,
-  ],
-  depend_files: [grub_cfg],
-  # Not built by a bare `ninja`. Mastering the image is the slowest step here and
-  # nothing but booting needs it, so it is left to the two targets that do: `ninja
-  # iso` and `ninja run`, which depends on it. The trap that costs is running qemu
-  # by hand after a plain build -- Desktop.iso is then whatever the last `ninja
-  # run` left behind, and the boot is of a kernel that is no longer the one in the
-  # tree.
-  build_by_default: false,
-  console: true,
-)
+# The boot medium is what differs most between the two machines, and it is not a
+# preference. The PC needs a GRUB ISO because it boots Multiboot2 and QEMU's
+# -kernel implements Multiboot1 only (see the note above the ISO target). The
+# virt board has no such constraint: its loader reads an ELF, places each
+# PT_LOAD at its p_paddr and enters at e_entry with the MMU off and the
+# devicetree address in x0, so the kernel image is booted directly and no
+# intermediate medium exists at all.
+if machine == 'pc'
+  qemu_binary = 'qemu-system-x86_64'
 
-alias_target('iso', iso)
-
-qemu = find_program('qemu-system-x86_64', dirs: extra_bin_dirs, required: false)
-
-if qemu.found()
   # -cpu core2duo to match the -march=core2 in standard_flags. QEMU's default
   # model is qemu64, which is deliberately conservative and stops short of
   # SSSE3 -- so a build that targets core2 was always entitled to emit
   # instructions this VM does not implement.
-  qemu_common = [
-    qemu,
+  qemu_machine_args = [
     '-cdrom',
     iso.full_path(),
     '-cpu',
     'core2duo',
+    '-smp',
+    '4',
+  ]
+  qemu_depends = iso
+else
+  qemu_binary = 'qemu-system-aarch64'
+
+  # gic-version pinned rather than left to default: the virt board's default has
+  # moved between QEMU releases, and the kernel programs a GICv3 CPU interface
+  # through system registers. Those registers are also why v3 is worth asking
+  # for -- ICC_PMR_EL1 is an 8-bit priority mask that the Irql abstraction maps
+  # onto directly, and being system registers rather than MMIO they are usable
+  # before there is a memory manager to map anything with.
+  #
+  # -smp 1 because secondary cores are held powered off by PSCI until the kernel
+  # turns them on, and it does not yet.
+  qemu_machine_args = [
+    '-M',
+    'virt,gic-version=3',
+    '-cpu',
+    'cortex-a72',
+    '-smp',
+    '1',
+    # virt has no display device, but QEMU still opens an empty window without
+    # this. The PC target deliberately keeps its window: that is where the VGA
+    # console goes.
+    '-display',
+    'none',
+    '-kernel',
+    kernel_image.full_path(),
+  ]
+  qemu_depends = kernel_bin
+endif
+
+qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
+
+if qemu.found()
+  qemu_common = [qemu] + qemu_machine_args + [
     '-m',
     get_option('qemu_memory'),
     '-serial',
     'stdio',
-    '-smp',
-    '4',
     '-no-reboot',
     '-no-shutdown',
   ] + get_option('qemu_extra_args')
 
-  run_target('run', command: qemu_common, depends: iso)
+  run_target('run', command: qemu_common, depends: qemu_depends)
 
   # Halted at reset with a gdbstub on :1234. This is what the VS Code F5
   # configuration attaches to.
-  run_target('debug', command: qemu_common + ['-s', '-S'], depends: iso)
+  run_target('debug', command: qemu_common + ['-s', '-S'], depends: qemu_depends)
 else
   warning(
-    'qemu-system-x86_64 not found: the "run" and "debug" targets are unavailable.',
+    qemu_binary + ' not found: the "run" and "debug" targets are unavailable.',
   )
 endif

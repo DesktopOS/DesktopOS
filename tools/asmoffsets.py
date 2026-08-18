@@ -65,7 +65,13 @@ def main() -> int:
         fields = line.split()
         # A bare "->" (from BLANK()) has no symbol and is skipped.
         if len(fields) >= 3 and fields[0] == "->":
-            lines.append(f"#define {fields[1]} {fields[2][1:]}")
+            # The value is an "i" operand, and how the asm printer renders one is the
+            # assembler syntax's business, not the value's: x86's AT&T output is "$48",
+            # aarch64's is a bare "48". Strip the sigils that exist rather than a fixed
+            # number of characters -- a blind [1:] turns aarch64's 48 into 8, silently,
+            # and the first sign of it is a context switch reading a structure member
+            # from the wrong offset.
+            lines.append(f"#define {fields[1]} {fields[2].lstrip('$#')}")
 
     if not lines:
         sys.stderr.write(

@@ -19,7 +19,7 @@ compiler cannot check would only destroy information.
 
 ## What is here
 
-    arch/arm64/
+    arch/aarch64/
       start.S            EL3→EL2→EL1 descent, MAIR/TCR, .bss zeroing at the
                          physical address, TTBR install, MMU enable, jump to
                          the high half, and the full 16-entry vector table
@@ -59,7 +59,7 @@ build generates its own from upstream's `.in` (see `external/meson.build`).
   tracking the *lowest* address into the variable named `ramEnd`. It was
   meant to be `ramStart`, which is initialised to `-1` and never assigned, so
   `PageDb::getRegion()` returns garbage at both ends.
-- `machine/qemuarm64/start.S` defines `_start`, and so does `arch/arm64/start.S`.
+- `machine/qemuarm64/start.S` defines `_start`, and so does `arch/aarch64/start.S`.
   Building the two together is a duplicate symbol. This target was never really
   built; DesktopRPI ran the raspi4b image under `qemu-system-aarch64 -M raspi4b`.
 - `mbox.cpp` does no cache maintenance before handing the buffer to the
@@ -74,7 +74,7 @@ build generates its own from upstream's `.in` (see `external/meson.build`).
    `meson.options`, map it to `arm64` in `kernel/meson.build`, and add
    `meson.build` files to these three directories. The structure is already
    shaped for it — that was the point of the arch/machine split.
-3. **Reconciling two memory managers.** `arch/arm64/mm/` and `kernel/memory/`
+3. **Reconciling two memory managers.** `arch/aarch64/mm/` and `kernel/memory/`
    are the same design solved twice. DesktopOS keeps a per-CPU `HyperspaceMapping`
    window; this tree uses a permanent physical direct map at
    `0xffffff8000000000` and `physicalAddressToVirtual()`, which is simpler and

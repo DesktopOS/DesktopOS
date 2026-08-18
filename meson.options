@@ -1,9 +1,9 @@
 option(
   'machine',
   type: 'combo',
-  choices: ['pc'],
-  value: 'pc',
-  description: 'Target machine. Selects exactly one kernel/machine/ directory, and the kernel/arch/ directory that goes with it',
+  choices: ['auto', 'pc', 'qemuarm64'],
+  value: 'auto',
+  description: 'Target machine. Selects exactly one kernel/machine/ directory. "auto" takes the one board that goes with the cross file\'s architecture, which is what makes choosing an architecture a matter of naming a cross file and nothing else',
 )
 
 option(

@@ -10,10 +10,11 @@ The list is read out of upstream's build definition for the reason tools/mlibc-s
 mlibc's: it is long, it changes between releases, and a submodule bump should pick that up rather
 than leave a transcribed copy quietly wrong.
 
-Only the x86_64 configuration is produced, and only the parts of the CMake that configuration
+One configuration is produced per architecture, from the parts of the CMake that configuration
 reaches:
 
-    GENERIC_SOURCES + GENERIC_TF_SOURCES + x86_ARCH_SOURCES + the x86_64/ files
+    x86_64   GENERIC_SOURCES + GENERIC_TF_SOURCES + x86_ARCH_SOURCES + the x86_64/ files
+    aarch64  GENERIC_SOURCES + GENERIC_TF_SOURCES + the aarch64/ files
 
 An architecture file replaces the generic one of the same name rather than joining it. That is what
 upstream's filter_builtin_sources does, and skipping it is a duplicate definition of __fe_getround,
@@ -31,11 +32,9 @@ import os
 import re
 import sys
 
-# The lists an x86_64 build is assembled from, in the order CMakeLists sets them.
-GROUPS = ["GENERIC_SOURCES", "GENERIC_TF_SOURCES", "x86_ARCH_SOURCES"]
-
-# Added directly to x86_64_SOURCES rather than through a list. The .S files are inside `if (NOT
-# WIN32)` and the xf ones inside `if (NOT ANDROID)`, both of which hold here.
+# Added directly to <arch>_SOURCES rather than through a list, so there is no `set(...)` block to
+# read them out of. The x86_64 .S files are inside `if (NOT WIN32)` and the xf ones inside `if (NOT
+# ANDROID)`, both of which hold here.
 X86_64_SOURCES = [
     "x86_64/floatdidf.c",
     "x86_64/floatdisf.c",
@@ -44,6 +43,35 @@ X86_64_SOURCES = [
     "x86_64/floatdixf.c",
     "x86_64/floatundixf.S",
 ]
+
+# aarch64_SOURCES is GENERIC_TF_SOURCES + GENERIC_SOURCES + these two, and then a long tail of SME
+# and pointer-authentication routines this target does not want:
+#
+#   cpu_model/aarch64.c reads the CPU feature bits for function multiversioning out of the auxiliary
+#   vector, so every branch of it is #if'd on an operating system -- Linux, the BSDs, Windows,
+#   Darwin. There is no freestanding branch, and nothing in the kernel resolves an ifunc.
+#
+#   aarch64/emupac.cpp emulates PAC on cores without it, and is the only C++ file in the builtins.
+#   The kernel is not built with -mbranch-protection, so nothing calls it.
+#
+#   The aarch64/sme-* files are behind COMPILER_RT_HAS_AARCH64_SME, which is a probe of the host
+#   compiler rather than a property of the target. SME is not in the -mcpu this build names.
+AARCH64_SOURCES = [
+    "aarch64/fp_mode.c",
+]
+
+# The lists each architecture's build is assembled from, in the order CMakeLists sets them, and the
+# files it adds outside a list.
+ARCHITECTURES = {
+    "x86_64": (
+        ["GENERIC_SOURCES", "GENERIC_TF_SOURCES", "x86_ARCH_SOURCES"],
+        X86_64_SOURCES,
+    ),
+    "aarch64": (
+        ["GENERIC_SOURCES", "GENERIC_TF_SOURCES"],
+        AARCH64_SOURCES,
+    ),
+}
 
 SET_BLOCK = r"set\(\s*{name}\b(?P<body>.*?)\n\)"
 SOURCE = re.compile(r"^\s*([A-Za-z0-9_/\.]+\.(?:c|S))\s*$", re.M)
@@ -69,15 +97,17 @@ def sources_in(text: str, name: str) -> list[str]:
     return found
 
 
-def collect(root: str) -> list[str]:
+def collect(root: str, cpu: str) -> list[str]:
     path = os.path.join(root, "CMakeLists.txt")
     with open(path) as handle:
         text = handle.read()
 
+    groups, extra = ARCHITECTURES[cpu]
+
     names: list[str] = []
-    for group in GROUPS:
+    for group in groups:
         names += sources_in(text, group)
-    names += X86_64_SOURCES
+    names += extra
 
     # An architecture file wins over the generic file of the same name. Both may be listed --
     # x86_ARCH_SOURCES names i386/fp_mode.c while GENERIC_SOURCES names fp_mode.c -- and taking both
@@ -116,12 +146,12 @@ def main() -> int:
     parser.add_argument("--cpu", required=True, help="the Meson CPU family name")
     args = parser.parse_args()
 
-    if args.cpu != "x86_64":
+    if args.cpu not in ARCHITECTURES:
         sys.stderr.write(f"compiler-rt-sources: no source list for {args.cpu}\n")
         return 1
 
     try:
-        for name in collect(args.root):
+        for name in collect(args.root, args.cpu):
             print(name)
     except (ParseError, OSError) as error:
         sys.stderr.write(f"compiler-rt-sources: {error}\n")

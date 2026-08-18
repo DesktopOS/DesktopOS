@@ -32,19 +32,13 @@ kernel_file_prefix = [
 #############################################################
 # Machine and architecture selection
 #
-# Exactly one machine directory is compiled, chosen by the `machine` option,
-# and it names the architecture that goes with it. The subdir() calls that
-# pull in the sources are further down, once the source lists exist; both names
-# are needed up here because they are also the include roots below.
+# Exactly one machine directory and one arch directory are compiled. Both names
+# are resolved in the top-level meson.build, which needs them before this file
+# is entered because the flag groups are keyed on the architecture too; `arch`
+# is the cross file's cpu_family and `machine` is the board. The subdir() calls
+# that pull in the sources are further down, once the source lists exist; the
+# names are used up here because they are also the include roots below.
 #############################################################
-
-machine = get_option('machine')
-
-if machine == 'pc'
-  arch = 'x86_64'
-else
-  error('Unknown machine: ' + machine)
-endif
 
 # The three include roots the kernel's own headers are reached through, and the
 # whole of what is on the path: <kernel/...> is portable, <arch/...> is the
@@ -318,7 +312,11 @@ kernel_asm = static_library(
 # exactly as loose objects were.
 #############################################################
 
-link_script = kernel_src / 'link.ld'
+# Per-architecture, because the script encodes where the kernel is mapped and
+# loaded and which sections the code model produces: x86-64's -mcmodel=large
+# gives it .ltext/.lrodata/.ldata/.lbss, which aarch64's small model does not
+# emit at all.
+link_script = kernel_src / 'arch' / arch / 'link.ld'
 
 kernel_bin = custom_target(
   'Kernel',

@@ -932,7 +932,7 @@ mlibc = meson.current_source_dir() / 'mlibc'
 foreach name, probe : {
   'mlibc': mlibc / 'options' / 'ansi' / 'meson.build',
   'frigg': meson.current_source_dir() / 'frigg' / 'include' / 'frg' / 'list.hpp',
-  'freestnd-cxx-hdrs': meson.current_source_dir() / 'freestnd-cxx-hdrs' / 'x86_64' / 'include' / 'type_traits',
+  'freestnd-cxx-hdrs': meson.current_source_dir() / 'freestnd-cxx-hdrs' / arch / 'include' / 'type_traits',
   'libsmarter': meson.current_source_dir() / 'libsmarter' / 'include' / 'smarter.hpp',
 }
   if not fs.exists(probe)
@@ -1228,10 +1228,16 @@ mlibc_musl_flags = mlibc_common_flags + [
 # x86_64 has a hand-written strcmp, and options/ansi/x86_64/meson.build tells
 # the generic code to defer to it. The define has to reach every translation
 # unit rather than just that one, because it is tested in a header.
-mlibc_libc_c_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
-mlibc_libc_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
-mlibc_rtld_c_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
-mlibc_rtld_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
+#
+# Architecture specific, and not merely redundant elsewhere: options/ansi/ has
+# an x86_64 directory and no other, so on any other architecture this would
+# promise a symbol that nothing defines.
+if arch == 'x86_64'
+  mlibc_libc_c_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
+  mlibc_libc_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
+  mlibc_rtld_c_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
+  mlibc_rtld_flags += ['-DMLIBC_ARCH_HAS_STRCMP=1']
+endif
 
 #############################################################
 #   Cap'n Proto
