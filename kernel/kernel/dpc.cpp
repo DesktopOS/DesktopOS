@@ -5,7 +5,6 @@
  *   Deferred procedure call support
  *   Desktop Kernel Core Component
  **********************************************************/
-#include <arch/apic.h>
 #include <arch/context.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
@@ -44,7 +43,7 @@ bool Dpc::queue(int number) {
   }
 
   pcb(number)->dpcQueue.push_front(*this);
-  sendIpi(kDpcVector, pcb(number)->apicId);
+  invokeDpc(number);
   return true;
 }
 } // namespace desktop::kernel

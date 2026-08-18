@@ -136,4 +136,42 @@ void writeChar(char chr) {
 
   setCursorPosition(X, Y);
 }
+
+// The panic console, moved here from kernel/kernel/panic.cpp: the address it writes to is the PC's
+// text-mode framebuffer, and a kernel that panics on a board without one should say so through
+// whatever that board does have. It deliberately shares no state with the console above -- not its
+// cursor, not its colours, not its lock -- because a panic can arrive with any of them half
+// written.
+//
+// White on red, and the screen is cleared to red on the first call, which is what makes a panic
+// unmistakable from across a room.
+void panicWrite(const char *message) {
+  static unsigned x;
+  static unsigned y;
+  static bool cleared;
+
+  if (!cleared) {
+    cleared = true;
+    for (unsigned i = 0; i < kCells; ++i) {
+      kFrameBuffer[i] = ' ' | 0x4000;
+    }
+  }
+
+  for (; *message; ++message) {
+    if (*message == '\n') {
+      x = 0;
+      ++y;
+    } else {
+      if (y < kRows && x < kColumns) {
+        kFrameBuffer[y * kColumns + x] = *message | 0x4f00;
+      }
+      ++x;
+    }
+
+    if (x >= kColumns) {
+      x = 0;
+      ++y;
+    }
+  }
+}
 } // namespace desktop::kernel::console

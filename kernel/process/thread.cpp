@@ -6,12 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "process_int.h"
-#include <emmintrin.h>
-// For writeMsr and kIA32FsBase, which the thread pointer is kept in.
 #include <arch/context.h>
-#include <arch/descriptor.h>
-#include <arch/exception.h>
-#include <arch/msr.h>
 
 namespace desktop::kernel {
 
@@ -271,63 +266,13 @@ ProcessRef Thread::getProcess() { return process_; }
 
 Thread::State Thread::getState() { return static_cast<State>(state_.load()); }
 
-void Thread::prepareKernelStack() {
-  // The top of the stack after returning from the trap is 16 bytes from the top of the stack.
-  uintptr_t top = reinterpret_cast<uintptr_t>(kernelStackPointer_ - 1);
-
-  // Erase top of stack where execution will begin.
-  *kernelStackPointer_-- = 0;
-  *kernelStackPointer_-- = 0;
-
-  // Align stack pointer down to 16 byte alignment.
-  --kernelStackPointer_;
-
-  // Allocate trap frame on stack.
-  TrapFrame *frame;
-  kernelStackPointer_ -= sizeof(*frame) / sizeof(uintptr_t);
-
-  // Clear trap frame.
-  frame = reinterpret_cast<TrapFrame *>(kernelStackPointer_);
-  memset(frame, 0, sizeof(*frame));
-
-  // A cleared floating point image is not a valid starting state. The trap return reloads the x87
-  // control word and mxcsr from it wholesale, and zero in either means round to zero with every
-  // exception unmasked -- so the thread's first inexact result would fault rather than round.
-  frame->fpu.controlWord = kInitialControlWord;
-  frame->fpu.mxcsr = kInitialMxcsr;
-
-  // CPUID, IF, and reserved 1 in bit 1. IOPL stays at zero, so a user thread cannot touch the I/O
-  // ports or the interrupt flag.
-  frame->rflags = 0x200202;
-
-  // What decides the shape of the frame is whether there is a kernel function to enter, not which
-  // process the thread belongs to. The trampoline reads function_ and context_, so a thread without
-  // one has nothing for it to do.
-  if (function_) {
-    // Thread execution begins with rsp 16 bytes from the top of the stack.
-    frame->rsp = top;
-    frame->cs = kKernelCodeSelector;
-    frame->ss = kKernelDataSelector;
-    frame->rip = reinterpret_cast<uintptr_t>(kernelThreadStart);
-  } else {
-    // A user thread needs no entry trampoline: the iretq that ends every trap return already pops
-    // cs and ss, so giving it ring three selectors is the whole of the privilege change. It also
-    // restores rdi from the frame, which is what carries the argument to the entry point.
-    frame->rsp = reinterpret_cast<uintptr_t>(userStackTop_);
-    frame->rdi = reinterpret_cast<uintptr_t>(context_);
-    frame->cs = kUserCodeSelector;
-    frame->ss = kUserDataSelector;
-    frame->rip = reinterpret_cast<uintptr_t>(entryPoint_);
-  }
-}
-
 void Thread::setThreadPointer(void *address) {
   threadPointer_ = address;
 
   // Take effect now as well as on the next switch: the thread that is setting this is the one
   // running, and it returns to ring three from the system call without going through the scheduler.
   if (this == currentThread()) {
-    writeMsr(kIA32FsBase, reinterpret_cast<uint64_t>(address));
+    writeThreadPointer(address);
   }
 }
 
@@ -432,7 +377,7 @@ void Thread::selectThread() {
   // frame, so nothing else puts it back, and a user thread that returned to ring three with another
   // thread's fs would read that thread's errno and stack guard. Kernel threads never dereference
   // fs, so zero is the right thing for them rather than a value to be skipped.
-  writeMsr(kIA32FsBase, reinterpret_cast<uint64_t>(selected->threadPointer_));
+  writeThreadPointer(selected->threadPointer_);
 
   // Load the incoming thread's address space. The upper half is shared and global, so the switch
   // only costs the outgoing process's user translations -- and nothing at all when the two threads
@@ -587,7 +532,7 @@ retry:
   } else if (expected == State::kWaitCommitted) {
     // The wait is committed but the thread is still running. Spin until it is descheduled and the
     // scheduler has moved it to Waiting, which is the point at which it can be woken.
-    _mm_pause();
+    cpuRelax();
     goto retry;
   }
 
@@ -638,9 +583,7 @@ void Thread::terminateSelf() {
 
   // The scheduler interrupt is what ends this thread, and it cannot be delivered with interrupts
   // off -- which is how the trap return and the exception handlers reach here. Nothing resumes past
-  // the halt: this thread is never selected again.
-  for (;;) {
-    asm volatile("sti; hlt");
-  }
+  // the wait: this thread is never selected again.
+  idleForever();
 }
 } // namespace desktop::kernel

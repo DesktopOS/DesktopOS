@@ -9,6 +9,7 @@
 
 kernel_cpp_sources += files(
   'apic.cpp',
+  'context.cpp',
   'descriptor.cpp',
   'exception.cpp',
   'init.cpp',

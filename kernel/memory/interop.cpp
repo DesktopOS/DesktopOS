@@ -7,7 +7,6 @@
  **********************************************************/
 #include "memory_int.h"
 
-#include <emmintrin.h>
 #include <kernel/heap_lock.h>
 
 extern "C" void MallocAbort() { desktop::kernel::panic("Kernel heap is corrupt"); }
@@ -27,7 +26,7 @@ extern "C" int heapLockAcquire(HeapLock *lock) {
   while (!__atomic_compare_exchange_n(&lock->value, &uncontended, 1, true, __ATOMIC_ACQUIRE,
                                       __ATOMIC_RELAXED)) {
     uncontended = 0;
-    _mm_pause();
+    desktop::kernel::cpuRelax();
   }
 
   lock->previousIrql = static_cast<uint64_t>(previous);

@@ -274,7 +274,7 @@ void Object::wake(int count, Notifications &pending) {
     } else if (expected == Thread::State::kWaitCommitted) {
       // If the wait is committed but the thread is still running, spin until the state
       // changes.
-      _mm_pause();
+      cpuRelax();
       goto retry;
     }
 

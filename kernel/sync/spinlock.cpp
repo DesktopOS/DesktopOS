@@ -27,7 +27,7 @@ Irql Spinlock::acquire(Access access) {
     while (!value_.compare_exchange_weak(uncontended, kMExclusive, std::memory_order_acquire,
                                          std::memory_order_relaxed)) {
       uncontended = 0;
-      _mm_pause();
+      cpuRelax();
     }
 
     return previousIrql;
@@ -36,7 +36,7 @@ Irql Spinlock::acquire(Access access) {
   for (;;) {
     auto previous = value_.load();
     if (previous == kMExclusive) {
-      _mm_pause();
+      cpuRelax();
       continue;
     }
 
@@ -44,7 +44,7 @@ Irql Spinlock::acquire(Access access) {
     // value, continue waiting until other lock holders release.
     auto newValue = previous + 1;
     if (newValue == kMExclusive) {
-      _mm_pause();
+      cpuRelax();
       continue;
     }
 
@@ -54,7 +54,7 @@ Irql Spinlock::acquire(Access access) {
       return previousIrql;
     }
 
-    _mm_pause();
+    cpuRelax();
   }
 }
 
@@ -76,7 +76,7 @@ void Spinlock::release(Irql previousIrql) {
       break;
     }
 
-    _mm_pause();
+    cpuRelax();
   }
 
   InterruptProtection::lower(previousIrql);

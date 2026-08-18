@@ -9,6 +9,7 @@
 #include <arch/context.h>
 #include <arch/msr.h>
 #include <emmintrin.h>
+#include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
@@ -53,12 +54,51 @@ int idleThread(void *context) {
   // needed by this processor.
   *reinterpret_cast<bool *>(context) = true;
 
-  for (;;) {
-    asm volatile("hlt");
-  }
+  idleForever();
 }
 
 void invokeScheduler(int number) { sendIpi(kSchedulerVector, pcb(number)->apicId); }
+
+void invokeDpc(int number) { sendIpi(kDpcVector, pcb(number)->apicId); }
+
+void cpuRelax() { _mm_pause(); }
+
+// CR8 is the local APIC's task priority class, which is what makes the Irql values in
+// <kernel/processor.h> the numbers they are. The processor compares an arriving interrupt's vector
+// against it and holds anything that does not outrank it.
+Irql getIrql() {
+  Irql irql;
+  asm volatile("mov %%cr8, %0" : "=r"(irql));
+  return irql;
+}
+
+void setIrql(Irql irql) { asm volatile("mov %0, %%cr8" ::"r"(irql)); }
+
+void haltForever() {
+  for (;;) {
+    asm volatile("cli; hlt");
+  }
+}
+
+void idleForever() {
+  for (;;) {
+    asm volatile("sti; hlt");
+  }
+}
+
+void stopOtherProcessors() { sendNmi(); }
+
+void writeThreadPointer(void *address) {
+  writeMsr(kIA32FsBase, reinterpret_cast<uint64_t>(address));
+}
+
+void dumpTrapFrame(const TrapFrame *frame) {
+  DbgPrintf("Instruction pointer: %p", frame->rip);
+  DbgPrintf("Error code: %llx", frame->errorCode);
+  DbgPrintf("Code segment: %llx", frame->cs);
+  DbgPrintf("Flags: %llx", frame->rflags);
+  DbgPrintf("Stack pointer: %p", frame->rsp);
+}
 
 ProcessorControlBlock *pcb(int number) {
   if (number == -1) {

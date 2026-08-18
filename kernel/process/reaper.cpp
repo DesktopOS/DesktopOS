@@ -6,7 +6,6 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "process_int.h"
-#include <emmintrin.h>
 
 #include <kernel/semaphore.h>
 
@@ -48,7 +47,7 @@ int reaperThread(void *context) {
     //
     // A thread that never ran is already Terminated and does not spin here.
     while (thread->getState() != Thread::State::kTerminated) {
-      _mm_pause();
+      cpuRelax();
     }
 
     auto process = thread->getProcess();
