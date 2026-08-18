@@ -39,8 +39,6 @@ constinit std::array<Pte, 512> Identity3 Aligned(kPageSize) = [] {
 // static initialization: a dynamic initializer would run afterwards, from
 // .init_array, and wipe what boot.asm wrote.
 constinit Pte Initial4[512] Aligned(kPageSize) = {};
-void *StartApCode = reinterpret_cast<void *>(0x8000);
-ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 
 // Fill in the level 3 table behind kDirectMapBase, one 1 GB page per entry,
 // covering every byte up to the top of physical memory. boot.asm has already

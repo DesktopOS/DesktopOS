@@ -1,263 +1,220 @@
-.section ".text.boot"
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Kernel entry point
+ *   Desktop Kernel Core Component
+ **********************************************************/
 
+// QEMU's virt loader places every PT_LOAD at its p_paddr and branches here with the MMU off, the
+// caches off, the CPU at EL1 (EL2 if the machine was given virtualization=on), and the physical
+// address of the devicetree in x0. The linker script derives the ELF entry point as
+// _start - kernel_mapping_addr for exactly that reason: the image is linked high and entered low.
+//
+// So everything below the jump to the high half runs at a physical address and may name a symbol
+// only as `symbol - kernel_mapping_addr`. Nothing here may call a compiled function: the small code
+// model reaches code and data PC-relative, which happens to be correct while running at the load
+// address, but anything that goes through an absolute address in .data.rel.ro would not be.
+
+.extern _ZN7desktop6kernel4boot12InitialStackE
+.extern _ZN7desktop6kernel4boot11BootTtbr0L0E
+.extern _ZN7desktop6kernel4boot11BootTtbr0L1E
+.extern _ZN7desktop6kernel4boot8KernelL1E
+.extern _ZN7desktop6kernel10DirectMap3E
+.extern _ZN7desktop6kernel19KernelPageDirectoryE
+.extern _ZN7desktop6kernel4boot7startupEm
+
+// TCR_EL1: T0SZ and T1SZ of 16 for a 48-bit address space at each end, a 4 KB granule for both
+// (TG0 encodes it as 0 and TG1 as 2 -- the two fields disagree, which is a classic way to program a
+// working TTBR0 and a dead TTBR1), and inner-shareable write-back walks. The physical address size
+// is ORed in from ID_AA64MMFR0_EL1 below rather than assumed.
+//
+// 48 bits and not the 39 the imported DesktopRPI code programmed. It is what makes the constants in
+// kernel/include/kernel/memory.h mean the same thing here as on x86-64: kDirectMapBase is level 0
+// slot 510 and the kernel mapping is slot 511, and neither exists in a 39-bit space.
+.set TCR_VALUE, 0xb5103510
+
+// MAIR_EL1, matching the attribute indices in <arch/pte.h>: normal write-back, normal
+// non-cacheable, Device-nGnRnE, normal write-through.
+.set MAIR_VALUE, 0xbb0044ff
+
+.set SCTLR_M, (1 << 0)   // MMU enable
+.set SCTLR_C, (1 << 2)   // data cache enable
+.set SCTLR_SA, (1 << 3)  // stack alignment check
+.set SCTLR_I, (1 << 12)  // instruction cache enable
+
+.set PTE_TABLE, 3        // valid + table/page descriptor
+.set INITIAL_STACK_SIZE, (0x600 * 8)
+
+.text
 .global _start
-
-// Entry point for the kernel. Registers:
-// x0 -> 32 bit pointer to DTB in memory (primary core only) / 0 (secondary cores)
+.type _start, @function
 _start:
-    // Stop all CPUs except core 0.
-    mrs     x1, mpidr_el1
-    and     x1, x1, #3
-    cbz     x1, 2f
-1:  wfe
-    b       1b
+    // Before anything else, and this is the whole reason it is the first instruction: the imported
+    // code read CurrentEL into x0 here and lost the devicetree pointer that the firmware had just
+    // put there, which is why its main() took a dtb argument that was never anything but garbage.
+    mov x19, x0
 
-    // Switch to EL2 if in EL3
-2:  mrs     x0, CurrentEL
-    and     x0, x0, #12
-    cmp     x0, #12
-    bne     3f
-    mov     x2, #0x5b1
-    msr     scr_el3, x2
-    mov     x2, #0x3c9
-    msr     cptr_el3, xzr
-    msr     spsr_el3, x2
-    adr     x2, 3f
-    msr     elr_el3, x2
+    mrs x0, CurrentEL
+    lsr x0, x0, #2
+    cmp x0, #2
+    b.lo el1Entry
+
+    // At EL2. Let EL1 read and program the generic timers, give it a zero virtual offset so the
+    // virtual and physical counters agree, tell it that EL1 is AArch64, and stop trapping the FP
+    // and SIMD registers -- which are not optional, because the kernel links llvm-libc's maths.
+    mrs x0, cnthctl_el2
+    orr x0, x0, #3
+    msr cnthctl_el2, x0
+    msr cntvoff_el2, xzr
+
+    mov x0, #(1 << 31)
+    msr hcr_el2, x0
+
+    mov x0, #0x33ff
+    msr cptr_el2, x0
+
+    // EL1h with all of DAIF masked, returning to the instruction after this block.
+    mov x0, #0x3c5
+    msr spsr_el2, x0
+    adr x0, el1Entry
+    msr elr_el2, x0
     eret
 
-    // Configure EL2 registers
-3:  msr     sp_el1, x1
-    // enable CNTP for EL1
-    mrs     x0, cnthctl_el2
-    orr     x0, x0, #3
-    msr     cnthctl_el2, x0
-    msr     cntvoff_el2, xzr
-    // enable AArch64 in EL1
-    mov     x0, #(1 << 31)      // AArch64
-    orr     x0, x0, #(1 << 1)   // SWIO hardwired on Pi3
-    msr     hcr_el2, x0
-    mrs     x0, hcr_el2
-    // Setup SCTLR access
-    mov     x2, #0x0800
-    movk    x2, #0x30d0, lsl #16
-    msr     sctlr_el1, x2
-    // set up exception handlers
-    ldr     x2, =vectors
-    msr     vbar_el1, x2
-    msr     cptr_el2, xzr
-    mov     x2, #0x00300000
-    msr     cpacr_el1, x2
-    // change execution level to EL1
-    mov     x2, #0x3c4
-    msr     spsr_el2, x2
-    adr     x2, 4f
-    msr     elr_el2, x2
-    eret
+el1Entry:
+    // FP and SIMD usable at EL1, before any compiled code runs.
+    mov x0, #(3 << 20)
+    msr cpacr_el1, x0
+    isb
 
-	// MAIR: [0] = Normal, Outer & Inner Write-Back Non-transient
-    //       [1] = Normal, Outer & Inner Non-cacheable
-    //       [2] = Device-nGnRnE
-4:  mov     x2, #0x44ff
-	msr     mair_el1, x2
+    // The distance every symbol below has to be moved by to become the physical address it is
+    // currently reachable at.
+    ldr x20, =kernel_mapping_addr
 
-	// TCR: 39-bit VA space, 40-bit PA space
-	mov     x2, #0x3510
-	movk    x2, #0xb510, lsl #16
-	movk    x2, #0x2, lsl #32
-	msr     tcr_el1, x2
-	
-	ldr     x5, =__kernel_va_start
-    ldr     x1, =__bss_start
-	sub     x1, x1, x5
-    ldr     w2, =__bss_size
-5:  cbz     w2, 6f
-    str     xzr, [x1], #8
-    sub     w2, w2, #1
-    cbnz    w2, 5b
+    // Zero .bss where it actually is. The page tables filled in below live in it, so this has to
+    // come first, and the linker script counts it in eight byte words for this loop.
+    ldr x0, =__bss_start
+    sub x0, x0, x20
+    ldr x1, =__bss_words
+    cbz x1, bssDone
+bssLoop:
+    str xzr, [x0], #8
+    subs x1, x1, #1
+    b.ne bssLoop
+bssDone:
 
-6:  ldr     x0, =ttbr1
-	sub     x2, x0, x5
-	ldr     x3, =initial_selfmap
-	sub     x4, x3, x5
+    // The root tables cannot be built at compile time: their entries hold the physical addresses of
+    // other tables, and a linker-resolved address is not a constant expression. Everything below
+    // the roots is constinit in boot_tables.cpp.
 
-    orr     x4, x4, #3  // Page table bits
-	str     x4, [x2]
+    // TTBR0 identity maps the gigabyte the kernel was loaded into, and exists only so that the
+    // instruction after the MMU comes on can still be fetched. It is torn down in startup().
+    ldr x0, =_ZN7desktop6kernel4boot11BootTtbr0L0E
+    sub x0, x0, x20
+    ldr x1, =_ZN7desktop6kernel4boot11BootTtbr0L1E
+    sub x1, x1, x20
+    orr x1, x1, #PTE_TABLE
+    str x1, [x0]
 
-	msr     ttbr0_el1, x2
-	msr     ttbr1_el1, x2
+    // TTBR1 is the kernel's own root and is never reloaded again: slot 510 is the direct map,
+    // slot 511 covers kernel_mapping_addr and up.
+    ldr x2, =_ZN7desktop6kernel19KernelPageDirectoryE
+    sub x2, x2, x20
+    ldr x1, =_ZN7desktop6kernel10DirectMap3E
+    sub x1, x1, x20
+    orr x1, x1, #PTE_TABLE
+    str x1, [x2, #(510 * 8)]
+    ldr x1, =_ZN7desktop6kernel4boot8KernelL1E
+    sub x1, x1, x20
+    orr x1, x1, #PTE_TABLE
+    str x1, [x2, #(511 * 8)]
 
-	mov     x2, #0x199d
-	movk    x2, #0x30d0, lsl #16
-	msr     sctlr_el1, x2
+    ldr x1, =MAIR_VALUE
+    msr mair_el1, x1
 
-    // set stack before our code
-    ldr     x1, =initial_stack
-    add     x0, x1, #8192
-    mov     sp, x0
+    // The physical address size is the hardware's to state, not ours to assume: naming more bits
+    // than the implementation has is a reserved TCR encoding.
+    mrs x1, id_aa64mmfr0_el1
+    and x1, x1, #0xf
+    ldr x3, =TCR_VALUE
+    orr x1, x3, x1, lsl #32
+    msr tcr_el1, x1
 
-    // long jump to C code at high address space
-	ldr     x1, =main
-    blr     x1
-    // for failsafe, halt this core
-7:  wfe
-    b       7b
+    msr ttbr0_el1, x0
+    msr ttbr1_el1, x2
+    isb
 
-#define SYNC_INVALID_EL1t		0 
-#define IRQ_INVALID_EL1t		1 
-#define FIQ_INVALID_EL1t		2 
-#define ERROR_INVALID_EL1t		3 
+    // Publish the tables before anything can walk them, and throw away whatever the firmware left
+    // in the TLBs and the instruction cache. The imported code did none of this.
+    dsb ishst
+    tlbi vmalle1
+    dsb ish
+    ic iallu
+    dsb nsh
+    isb
 
-#define SYNC_INVALID_EL1h		4 
-#define IRQ_INVALID_EL1h		5 
-#define FIQ_INVALID_EL1h		6 
-#define ERROR_INVALID_EL1h		7 
+    mrs x0, sctlr_el1
+    mov x1, #(SCTLR_M | SCTLR_C | SCTLR_SA | SCTLR_I)
+    orr x0, x0, x1
+    msr sctlr_el1, x0
+    isb
 
-#define SYNC_INVALID_EL0_64		8 
-#define IRQ_INVALID_EL0_64		9 
-#define FIQ_INVALID_EL0_64		10 
-#define ERROR_INVALID_EL0_64		11 
+    // Translation is live and the identity map is what is holding this instruction stream up. An
+    // absolute branch through the literal pool is what moves it to the high half.
+    ldr x0, =highHalf
+    br x0
 
-#define SYNC_INVALID_EL0_32		12 
-#define IRQ_INVALID_EL0_32		13 
-#define FIQ_INVALID_EL0_32		14 
-#define ERROR_INVALID_EL0_32		15 
+highHalf:
+    ldr x0, =exceptionVectors
+    msr vbar_el1, x0
+    isb
 
-//stack frame size
-#define S_FRAME_SIZE			256
+    // The stack grows down from the end of the array, and AAPCS64 requires it to be 16 byte
+    // aligned -- which is also what SCTLR_EL1.SA above now enforces.
+    ldr x0, =_ZN7desktop6kernel4boot12InitialStackE
+    mov x1, #INITIAL_STACK_SIZE
+    add x0, x0, x1
+    mov sp, x0
 
-.macro kernel_entry
-	sub 	sp, sp, #S_FRAME_SIZE
-	stp 	x0, x1, [sp, #16 * 0]
-	stp 	x2, x3, [sp, #16 * 1]
-	stp	x4, x5, [sp, #16 * 2]
-	stp	x6, x7, [sp, #16 * 3]
-	stp	x8, x9, [sp, #16 * 4]
-	stp	x10, x11, [sp, #16 * 5]
-	stp	x12, x13, [sp, #16 * 6]
-	stp	x14, x15, [sp, #16 * 7]
-	stp	x16, x17, [sp, #16 * 8]
-	stp	x18, x19, [sp, #16 * 9]
-	stp	x20, x21, [sp, #16 * 10]
-	stp	x22, x23, [sp, #16 * 11]
-	stp	x24, x25, [sp, #16 * 12]
-	stp	x26, x27, [sp, #16 * 13]
-	stp	x28, x29, [sp, #16 * 14]
-	str	x30, [sp, #16 * 15] 
+    // Frame pointer and link register zeroed, so an unwind from the first frame terminates here
+    // rather than walking into whatever the firmware left behind.
+    mov x29, xzr
+    mov x30, xzr
+
+    mov x0, x19
+    bl _ZN7desktop6kernel4boot7startupEm
+
+    // startup() does not return.
+hang:
+    wfe
+    b hang
+.size _start, . - _start
+
+// A placeholder vector table, replaced when exception handling is written. Every entry lands in one
+// stub that says so on the serial port and stops -- which is the whole point of having it this
+// early. Without it a fault is a silent reset loop, and the first thing a new port does is fault.
+//
+// VBAR_EL1 requires 2 KB alignment and the sixteen entries are 0x80 bytes apart.
+.balign 2048
+exceptionVectors:
+.macro VECTOR_STUB
+.balign 0x80
+    b exceptionStub
 .endm
 
-.macro kernel_exit
-	ldp	x0, x1, [sp, #16 * 0]
-	ldp	x2, x3, [sp, #16 * 1]
-	ldp	x4, x5, [sp, #16 * 2]
-	ldp	x6, x7, [sp, #16 * 3]
-	ldp	x8, x9, [sp, #16 * 4]
-	ldp	x10, x11, [sp, #16 * 5]
-	ldp	x12, x13, [sp, #16 * 6]
-	ldp	x14, x15, [sp, #16 * 7]
-	ldp	x16, x17, [sp, #16 * 8]
-	ldp	x18, x19, [sp, #16 * 9]
-	ldp	x20, x21, [sp, #16 * 10]
-	ldp	x22, x23, [sp, #16 * 11]
-	ldp	x24, x25, [sp, #16 * 12]
-	ldp	x26, x27, [sp, #16 * 13]
-	ldp	x28, x29, [sp, #16 * 14]
-	ldr	x30, [sp, #16 * 15] 
-	add	sp, sp, #S_FRAME_SIZE
-	eret
-.endm
+.rept 16
+    VECTOR_STUB
+.endr
 
-.macro handle_invalid_entry type
-	kernel_entry
-	mov	x0, #\type
-	mrs	x1, esr_el1
-	mrs	x2, elr_el1
-
-        // We could pass this to a function to print an error here
-        // e.g. bl show_invalid_entry_message
-        //
-        // For now we'll just hang
-
-	b	exc_handler
-.endm
-
-.macro	ventry	label
-.align	7
-9: b 9b
-	b	\label
-.endm
-
-//Exception vectors table
-.align	11
-.globl vectors 
-vectors:
-	ventry	sync_invalid_el1t			// Synchronous EL1t
-	ventry	irq_invalid_el1t			// IRQ EL1t
-	ventry	fiq_invalid_el1t			// FIQ EL1t
-	ventry	error_invalid_el1t			// Error EL1t
-
-	ventry	sync_invalid_el1h			// Synchronous EL1h
-	ventry	handle_el1_irq				// IRQ EL1h
-	ventry	fiq_invalid_el1h			// FIQ EL1h
-	ventry	error_invalid_el1h			// Error EL1h
-
-	ventry	sync_invalid_el0_64			// Synchronous 64-bit EL0
-	ventry	irq_invalid_el0_64			// IRQ 64-bit EL0
-	ventry	fiq_invalid_el0_64			// FIQ 64-bit EL0
-	ventry	error_invalid_el0_64			// Error 64-bit EL0
-
-	ventry	sync_invalid_el0_32			// Synchronous 32-bit EL0
-	ventry	irq_invalid_el0_32			// IRQ 32-bit EL0
-	ventry	fiq_invalid_el0_32			// FIQ 32-bit EL0
-	ventry	error_invalid_el0_32			// Error 32-bit EL0
-
-
-sync_invalid_el1t:
-	handle_invalid_entry  SYNC_INVALID_EL1t
-
-irq_invalid_el1t:
-	handle_invalid_entry  IRQ_INVALID_EL1t
-
-fiq_invalid_el1t:
-	handle_invalid_entry  FIQ_INVALID_EL1t
-
-error_invalid_el1t:
-	handle_invalid_entry  ERROR_INVALID_EL1t
-
-sync_invalid_el1h:
-	handle_invalid_entry  SYNC_INVALID_EL1h
-
-fiq_invalid_el1h:
-	handle_invalid_entry  FIQ_INVALID_EL1h
-
-error_invalid_el1h:
-	handle_invalid_entry  ERROR_INVALID_EL1h
-
-sync_invalid_el0_64:
-	handle_invalid_entry  SYNC_INVALID_EL0_64
-
-irq_invalid_el0_64:
-	handle_invalid_entry  IRQ_INVALID_EL0_64
-
-fiq_invalid_el0_64:
-	handle_invalid_entry  FIQ_INVALID_EL0_64
-
-error_invalid_el0_64:
-	handle_invalid_entry  ERROR_INVALID_EL0_64
-
-sync_invalid_el0_32:
-	handle_invalid_entry  SYNC_INVALID_EL0_32
-
-irq_invalid_el0_32:
-	handle_invalid_entry  IRQ_INVALID_EL0_32
-
-fiq_invalid_el0_32:
-	handle_invalid_entry  FIQ_INVALID_EL0_32
-
-error_invalid_el0_32:
-	handle_invalid_entry  ERROR_INVALID_EL0_32
-
-handle_el1_irq:
-	kernel_entry 
-	bl	exc_handler
-	kernel_exit 
+.balign 4
+exceptionStub:
+    // The PL011 through the device gigabyte the kernel L1 table maps at kernel_mapping_addr, which
+    // is live from the moment the MMU is on and needs no page table work of its own.
+    ldr x0, =0xffffffff89000000
+    mov w1, #'X'
+    str w1, [x0]
+    mov w1, #'\n'
+    str w1, [x0]
+1:
+    wfe
+    b 1b

@@ -8,3 +8,10 @@
 #
 #   Under construction. See kernel/arch/aarch64/README.md.
 #############################################################
+
+kernel_cpp_sources += files(
+  'console.cpp',
+  'devicetree.cpp',
+  'main.cpp',
+  'serial.cpp',
+)

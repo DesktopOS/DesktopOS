@@ -11,3 +11,14 @@
 #   and this file grows a source at a time with it; see README.md for what is
 #   present and what is not.
 #############################################################
+
+kernel_cpp_sources += files(
+  'boot_tables.cpp',
+  'paging.cpp',
+  'processor.cpp',
+  'time.cpp',
+)
+
+kernel_asm_sources += files(
+  'start.S',
+)

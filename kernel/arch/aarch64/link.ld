@@ -18,10 +18,16 @@ OUTPUT_ARCH(aarch64)
 
 kernel_mapping_addr = 0xffffffff80000000;
 
-/* RAM on the virt board starts at 0x40000000.  QEMU puts its own entry stub at
-   the base and places the devicetree on a 2 MB boundary past the end of the
-   loaded image, so the kernel is loaded clear of the base rather than on it --
-   ask to be loaded at 0x40000000 and the DTB has nowhere to go.  */
+/* RAM on the virt board starts at 0x40000000, and QEMU puts the devicetree
+   there, padded out to a full megabyte -- so the blob occupies 0x40000000 to
+   0x40100000 and the kernel has to be loaded clear of it.  This is what the
+   old machine/qemuarm64/linker.ld was complaining about when it said that
+   asking to be loaded at the base of RAM leaves the DTB nowhere to go.
+
+   0x40200000 rather than 0x40100000: the latter abuts the end of the padded
+   blob exactly, which is a collision waiting for the day QEMU pads it to
+   anything more.  2 MB in is also the alignment the architecture's own boot
+   protocol asks for.  */
 physical_load_addr = 0x40200000;
 virtual_load_addr = kernel_mapping_addr + physical_load_addr;
 
