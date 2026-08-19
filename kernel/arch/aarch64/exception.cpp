@@ -151,11 +151,6 @@ void reportException(uint64_t vector, const TrapFrame *frame) {
 // gives: what a fault leaves unreasonable is shared.
 void terminateOrPanic(const char *what, TrapFrame *frame) {
   if (fromUserMode(frame)) {
-    // Taking an exception masks interrupts in PSTATE whatever the priority mask says, and ending a
-    // process wakes threads and asks other processors to reschedule -- neither of which can happen
-    // from behind a closed PSTATE.I. Everything this reads is already in the frame.
-    asm volatile("msr daifclr, #2" ::: "memory");
-
     DbgPrintf("%s in process %u (%s) at %p (syndrome %llx)", what, currentProcess()->getId(),
               currentProcess()->getImageName().c_str(), frame->elr, frame->errorCode);
 
@@ -198,11 +193,6 @@ void pageFaultHandler(TrapFrame *frame) {
   auto esr = frame->errorCode;
   auto address = frame->faultAddress;
 
-  // The syndrome and the address are out of the hardware and into the frame already, so the
-  // interrupts taking the exception masked can come back on. Nothing below may run behind a closed
-  // PSTATE.I: resolving a fault allocates, and failing one ends a process.
-  asm volatile("msr daifclr, #2" ::: "memory");
-
   auto fetch = instructionAbort(esr);
   auto write = !fetch && (esr & kAbortWriteNotRead);
 
@@ -243,6 +233,19 @@ uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame) {
   // in, let alone decide anything -- so the question is asked here.
   case ExceptionVector::kCurrentSynchronous:
   case ExceptionVector::kLowerSynchronous:
+    // Interrupts come back on first, and this is not a detail. Taking an exception sets PSTATE.I
+    // whatever the priority mask says, and a synchronous exception is a continuation of the
+    // interrupted code rather than something that interrupted it: what runs below is a system call
+    // or a fault being resolved, both of which block, allocate, and ask the scheduler to choose
+    // again. A wait that asks from behind a closed PSTATE.I is never descheduled -- the software
+    // generated interrupt it raises on itself is not delivered until the return to EL0, by which
+    // time the wait has already given up and reported a timeout it never took.
+    //
+    // The x86-64 port says the same thing by giving int 0x80 a trap gate rather than an interrupt
+    // gate, and by the sti at the top of its page fault handler. Everything ESR_EL1 and FAR_EL1 had
+    // to say is in the frame by now, so there is nothing left for a nested exception to overwrite.
+    asm volatile("msr daifclr, #2" ::: "memory");
+
     switch (exceptionClass(frame->errorCode)) {
     // Only from EL0. Nothing in the kernel executes svc, so one taken at EL1 is not a call being
     // made but an instruction stream that has gone somewhere it should not be.

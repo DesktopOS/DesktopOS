@@ -39,8 +39,15 @@ program_schemas += {
 # Boost is here because the Loader reads the service manifests with boost::json
 # and nothing else does; putting it on every program's command line would cost
 # the rest a large include tree they never reach into.
+#
+# The arch directory is the Loader's own: it says what an image for this machine
+# looks like and which relocation types mean what. It is a directory on the
+# include path rather than a relative include, so that adding an architecture
+# adds a directory and changes nothing else.
 program_extra_flags += {
-  'Loader': boost_include,
+  'Loader': boost_include + [
+    '-I' + meson.current_source_dir() / 'loader' / 'arch' / host_machine.cpu_family(),
+  ],
 }
 
 # Everything but the Loader. The Loader is what the kernel starts and what binds

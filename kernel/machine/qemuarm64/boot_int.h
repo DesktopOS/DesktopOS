@@ -11,10 +11,13 @@
 #include <cstring>
 #include <desktop/types.h>
 #include <kernel/boot.h>
+#include <kernel/boot_archive.h>
 #include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/loader.h>
 #include <kernel/memory.h>
+#include <kernel/pageset.h>
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
 
@@ -60,6 +63,9 @@ const FdtHeader *findDevicetree(uintptr_t fromRegister);
 // truncate.
 size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
 size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
+
+// Where the boot archive is, from /chosen. False when this machine was started without one.
+bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range);
 
 // The register windows of the node whose compatible list contains `compatible`, in the order the
 // node's reg property gives them. Returns how many it found, or zero if there is no such node.

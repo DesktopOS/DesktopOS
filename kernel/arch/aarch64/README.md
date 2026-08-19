@@ -1,7 +1,7 @@
 # aarch64
 
-Builds and boots on the QEMU `virt` board. Not at parity with x86-64: what works is listed below,
-and what does not is the rest of the kernel.
+Builds and boots on the QEMU `virt` board, and runs ring three. Not at parity with x86-64: what
+works is listed below, and what does not is SMP and dynamic linking.
 
     meson setup build-arm64 --cross-file cross/aarch64-elf.ini
     ninja -C build-arm64 run
@@ -9,8 +9,7 @@ and what does not is the rest of the kernel.
 The cross file is the only thing that selects an architecture. Everything else -- the target triple,
 the flag groups, the cross tool prefix, the `arch/` and `machine/` directories, the linker script and
 the QEMU command line -- is derived from its `cpu_family`, and the `machine` option defaults to the
-one board that goes with it. Ring three is not built for this architecture yet, so an aarch64
-configuration builds the kernel and nothing above it.
+one board that goes with it.
 
 ## Where the port is
 
@@ -31,36 +30,21 @@ configuration builds the kernel and nothing above it.
 | Generic timer, monotonic clock, PL031 wall clock | works |
 | Interrupt protection level (ICC_PMR_EL1) | works |
 | Context switch, scheduler, idle thread | works |
-| Timer queue, `sleep` | works |
-| Thread termination | **has a known defect — see below** |
-| SMP, user mode, syscalls, boot archive | not started |
+| Timer queue, `sleep`, thread termination | works |
+| User address spaces, faults, system calls | works |
+| Boot archive, `Loader`, ring three | works |
+| Dynamic linking | not started — programs are linked statically here |
+| SMP | not started |
 
-The next piece is the thread-termination defect below, and then user space.
+`ninja -C build-arm64 run` reaches the same end state the PC does: the `Loader` starts `Test`,
+`Test` drives `TestService` over RPC, and it exits with code 0.
 
-## The known defect
-
-**Several kernel threads exiting at once can wedge the reaper.** `reaperThread` spins on
-`thread->getState() != kTerminated`, and the state that clears it is set by `Thread::completeSwitch`
-when the scheduler switches off the dying thread's stack. Sometimes that thread is observed still in
-`kRunning` while the reaper spins, so it is neither current nor on a run queue, and nothing will ever
-advance it.
-
-What is known:
-
-- A boot that idles is stable, and so is one thread exiting. It takes several exiting close together.
-- The GIC is not losing the interrupt: every software generated interrupt was confirmed pending
-  immediately after being raised, and at the point of the spin nothing is pending, the running
-  priority is idle, and the reaper is at passive level. So the scheduler is not being *prevented*
-  from running -- it is not being *asked*.
-- `completeSwitch` does run, with sensible previous/current pairs.
-- The reaper has been seen waiting on a thread in `kWaitProcessing` and in `kRunning`, never in
-  `kTerminating`. `Thread::terminateSelf` calls `reapThread` before it sets `kTerminating`, so the
-  reaper can pick a thread up before it has asked to be descheduled -- that window is what to look
-  at first, along with `completeSwitch`'s early return when the incoming and outgoing thread are the
-  same.
-
-The x86-64 port has the same shape and does not show it, so the difference is likely to be *when*
-the scheduler's interrupt is delivered rather than anything about the switch itself.
+The two things left are the ones above. Dynamic linking needs the `Loader` to learn this
+architecture: `services/loader/dynamic.cpp` applies the `R_X86_64_` relocation types by name, and it
+lays thread-local blocks out downwards from the thread pointer, which is variant II and the opposite
+of what this architecture wants. Until then the top-level `meson.build` empties `dynamic_programs`
+here, and a static program gets its thread-local storage from mlibc's own rtld, which has known both
+layouts for as long as mlibc has had an aarch64 port.
 
 ## What is worth knowing before adding to it
 
@@ -76,10 +60,19 @@ is MMIO, so one descriptor in `KernelL1` makes any of it reachable at physical a
 what lets the console and the vector stub work before there is a memory manager, and it is worth
 preserving.
 
-**QEMU does not put the devicetree in `x0`.** It builds one, but only passes the pointer when it
-booted through the Linux arm64 protocol; given an ELF it takes the bare-metal path and enters with
-the registers cleared, leaving the blob at the base of RAM padded to a full megabyte. See
-`machine/qemuarm64/devicetree.cpp`. That padding is why the kernel loads at `0x40200000`.
+**The kernel is booted as a flat image, not as the ELF the same loader would also accept.** Given an
+ELF, QEMU takes a bare-metal path: it places each `PT_LOAD` at its `p_paddr`, enters at `e_entry`
+with every register cleared, and skips the Linux-specific fix-ups — so there is no devicetree
+pointer in `x0` and no `linux,initrd-start` in `/chosen`, which means a kernel booted that way can be
+given a ramdisk and has no way to find out where it is. `tools/mkarm64image.py` wraps the ELF in the
+sixty-four byte header the architecture's own boot protocol describes, and taking that path is what
+makes the loader hand over both.
+
+The wrapper exists because the header has to be the first bytes of the image — the loader enters at
+exactly the address it placed them at — and the kernel's own ELF header and program headers are the
+first bytes of its first loadable segment, which it reads out of memory for the unwinder and for the
+map it builds of itself. So the boot header goes at `0x40100000` with its own padding, and the
+kernel's bytes land at `0x40200000` exactly as an ELF loader would have put them.
 
 **There is no recursive self map, and there should not be one.** TTBR1 gives the kernel a translation
 root of its own, so a page table walk goes through the direct map -- which is what `findUserPte`
@@ -114,6 +107,16 @@ lower one. The first allocation in `archPrepareKernelAddressSpace` is what finds
 is the priority mask; a second switch that also had to be open would be a second thing to get wrong.
 Only the tail of a panic and the wait in the idle loop set it. QEMU starts a processor with the
 whole of DAIF masked, so it has to be cleared once — `initializeInterruptController` does it.
+
+**A synchronous exception has to re-enable interrupts, and an interrupt must not.** Taking any
+exception sets `PSTATE.I` whatever the priority mask says. That is right for an interrupt, which is
+already inside a handler the GIC's running priority is keeping others out of; it is wrong for a
+system call or a fault, which are the interrupted code carrying on and which block, allocate and ask
+the scheduler to choose again. A wait that asks from behind a closed `PSTATE.I` is never
+descheduled — the interrupt it raises on itself arrives after the return to EL0, by which time the
+wait has given up and reported a timeout it never took. `exceptionDispatch` clears it once, for the
+synchronous vector only. The x86-64 port says the same thing by giving `int 0x80` a trap gate rather
+than an interrupt gate.
 
 **Both software generated interrupts are at dispatch level, and the scheduler's deliberately not
 above it.** Raising to dispatch has to keep the scheduler out as well as deferred calls, because the

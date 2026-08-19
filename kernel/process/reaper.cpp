@@ -40,15 +40,12 @@ int reaperThread(void *context) {
       DeadThreads.pop_front();
     }
 
-    // The handshake with the scheduler. A thread that ended itself asked to be descheduled and is
-    // still standing on its kernel stack until the scheduler has switched off it; the state changes
-    // to Terminated in the interrupt handler at the instruction after the stack pointer is loaded
-    // from the incoming thread. Freeing the stack before that unmaps it under a live stack pointer.
-    //
-    // A thread that never ran is already Terminated and does not spin here.
-    while (thread->getState() != Thread::State::kTerminated) {
-      cpuRelax();
-    }
+    // Nothing here waits for the thread to finish with itself, because nothing reaches this list
+    // until it has. A thread that ended itself is handed over by Thread::completeSwitch, which runs
+    // on the incoming thread's stack and so is the first moment no processor is standing on the
+    // outgoing one; a thread that never ran is handed over by requestTerminate, already in this
+    // state. Both arrive Terminated.
+    assert(thread->getState() == Thread::State::kTerminated);
 
     auto process = thread->getProcess();
 

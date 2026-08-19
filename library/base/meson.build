@@ -45,14 +45,17 @@
 #   program.
 #############################################################
 
-# _start and the system call stubs are the only architecture specific pieces.
-# The directory goes on the include path rather than being reached by a relative
-# include, so that adding an architecture is a directory and nothing else.
+# _start, the thread trampoline and the system call stubs are the only
+# architecture specific pieces, and all three live in arch/<cpu_family>/ so that
+# adding an architecture is a directory and nothing else. The stubs are a header
+# and are reached by putting that directory on the include path rather than by a
+# relative include, for the same reason.
 base_arch = host_machine.cpu_family()
+base_arch_dir = meson.current_source_dir() / 'arch' / base_arch
 
 base_library_flags = user_flags + user_visibility_flags + user_include + [
   '-fmacro-prefix-map=../library/=',
-  '-I' + meson.current_source_dir() / 'arch' / base_arch,
+  '-I' + base_arch_dir,
 ]
 
 # mlibc is built in four groups because upstream builds it in four groups, each
@@ -100,7 +103,7 @@ mlibc_regex_library = static_library(
 # program, so that malloc and desktop::base::allocate are the same memory rather
 # than two arenas that happen to be in one address space.
 base_port_c_flags = mlibc_libc_c_flags + [
-  '-I' + meson.current_source_dir() / 'arch' / base_arch,
+  '-I' + base_arch_dir,
   '-I' + src_root / 'common-include',
   '-I' + generated_include,
   '-I' + src_root / 'user-include',
@@ -110,17 +113,16 @@ base_port_c_flags = mlibc_libc_c_flags + [
 # crt1.S is assembly, which Meson passes c_args; the rest is C++.
 base_port_flags = base_port_c_flags + user_cxx_flags
 
-# thread_entry.S is here rather than beside crt1.S in the start-up archive, even
-# though both are where something begins: the Clone sysdep takes its address, so
-# it has to be in the same library as the sysdep. A thread is something the C
-# library makes, and a program is not.
+# thread_entry.S is in this library rather than in the start-up archive with
+# crt1.S, even though both are where something begins: the Clone sysdep takes its
+# address, so it has to be in the same library as the sysdep. A thread is
+# something the C library makes, and a program is not.
 base_port_library = static_library(
   'base_port',
   files(
     'mlibc/sysdeps.cpp',
     'mlibc/thread.cpp',
-    'mlibc/thread_entry.S',
-  ),
+  ) + [base_arch_dir / 'thread_entry.S'],
   # These call the system call interface, so the generated part of it has to be
   # written before they compile.
   sources: system_call_generated_headers,
@@ -142,10 +144,7 @@ base_port_library = static_library(
 # taking both it and the C library whole would have two of each of them.
 base_startup_library = static_library(
   'base_startup',
-  files(
-    'mlibc/crt1.S',
-    'mlibc/entry.cpp',
-  ),
+  files('mlibc/entry.cpp') + [base_arch_dir / 'crt1.S'],
   sources: system_call_generated_headers,
   c_args: base_port_c_flags,
   cpp_args: base_port_flags,
@@ -160,14 +159,12 @@ base_startup_library = static_library(
 # inside -- the thread control block, the constructors, and dl_iterate_phdr --
 # and the calls the C library expects a dynamic linker to answer.
 #
-# crt1.S is in both archives rather than an archive of its own. _start is four
-# instructions, and a program links one of these or the other and never both.
+# crt1.S is in both archives rather than an archive of its own. _start is a
+# handful of instructions, and a program links one of these or the other and
+# never both.
 base_dynamic_library = static_library(
   'base_dynamic',
-  files(
-    'mlibc/crt1.S',
-    'mlibc/dynamic.cpp',
-  ),
+  files('mlibc/dynamic.cpp') + [base_arch_dir / 'crt1.S'],
   sources: system_call_generated_headers,
   c_args: base_port_c_flags,
   cpp_args: base_port_flags,

@@ -21,6 +21,15 @@ namespace desktop::kernel::boot {
 static const FdtHeader *Devicetree;
 static physaddr_t DevicetreePhysical;
 
+// The boot archive, where -initrd put it. Read out of the devicetree before the memory manager
+// exists, because the pages have to stop being free before anything can allocate; the contents are
+// not looked at until initializationThread, which is where there is something to map them with.
+static MemoryRange BootArchiveRange;
+
+// The loader process's initial thread, suspended. Holding the thread holds the process, which holds
+// its address space, so this is the only reference boot has to keep.
+static ThreadRef LoaderThread;
+
 // The identity map exists only to carry the instruction stream across enabling the MMU, and start.S
 // is long past that by the time anything here runs. Leaving TTBR0 loaded would leave the low half
 // of every address a writable, executable alias of physical memory, which is the difference between
@@ -106,6 +115,49 @@ static void markDevicetreePages() {
   markPageRangeInUse(DevicetreePhysical, __builtin_bswap32(Devicetree->totalSize));
 }
 
+// And the boot archive, for the same reason and one more: these pages become a pageset later, so
+// they are not merely in use for the length of boot -- they belong to the system for as long as
+// anything can read what it booted from.
+static void markBootArchivePages() {
+  if (!devicetreeInitrd(Devicetree, &BootArchiveRange)) {
+    DbgPrintf("No boot archive; the system will idle once it has booted");
+    return;
+  }
+
+  DbgPrintf("Boot archive at %p, %llu KB", BootArchiveRange.start, BootArchiveRange.size / 0x400);
+  markPageRangeInUse(BootArchiveRange.start, BootArchiveRange.size);
+}
+
+// The Loader, out of the archive, in place of the PC's Multiboot module. The one image the kernel
+// starts and the only one it knows the name of: what happens to the rest of the archive is the
+// Loader's business.
+static void loadBootArchive() {
+  if (!BootArchiveRange.size) {
+    return;
+  }
+
+  auto address =
+      mapIoSpace(BootArchiveRange.start, BootArchiveRange.size, MemoryPermissions::kRead);
+
+  BootArchive archive(address, BootArchiveRange.size);
+  for (auto file : archive) {
+    if (!strcmp(file.name, "Loader")) {
+      // Build the process here rather than remembering the image: loading copies every segment into
+      // the new address space, so the archive can be released below as usual. The thread comes back
+      // suspended and is started once the console it will write to exists.
+      LoaderThread = loadInitialProcess(file.name, file.data);
+    }
+  }
+
+  // Unmap the kernel's own view of the archive. The pages stay where they are and stay in use: they
+  // become a pageset, so that a program can read what the system booted from rather than the kernel
+  // having to hand out one file at a time. It costs the archive's own size and nothing else, since
+  // this is the copy the boot loader already placed rather than a second one.
+  unmapIoSpace(address, BootArchiveRange.size);
+  BootArchivePageset =
+      PhysicalPageset::create(BootArchiveRange.start, alignUp(BootArchiveRange.size, kPageSize));
+}
+
 // The interrupt controller, where the devicetree says it is. The first register window is the
 // distributor and the second the redistributors; the node is matched on its compatible string
 // rather than on an address, so a board with the controller somewhere else needs nothing here.
@@ -151,12 +203,25 @@ static void initializeRealtimeClock() {
 }
 
 int initializationThread(void *context) {
+  loadBootArchive();
+
   console::setForegroundColor(Color::kBrightWhite);
   DbgPrintf("Desktop has booted");
 
-  // Nothing to hand control to yet: user space is not built for this architecture, so there is no
-  // loader to start. The scheduler runs, the idle thread runs, and the timer preempts them both.
-  DbgPrintf("aarch64 has no user space yet; the system idles from here.");
+  // Hand control to user mode. The console exists now, which is what the process writes through.
+  if (LoaderThread) {
+    DbgPrintf("Starting the loader process");
+    LoaderThread->start();
+
+    // Released once it is running, because start takes a reference of its own. Holding this one
+    // would keep the thread and, through it, the whole loader process alive after it exits: the
+    // kernel stack, the handle table and every page of the address space, none of which boot has
+    // any further use for.
+    LoaderThread = nullptr;
+  } else {
+    DbgPrintf("There is no loader to start; the system idles from here.");
+  }
+
   return 0;
 }
 
@@ -189,6 +254,7 @@ void startup(uintptr_t devicetree) {
 
   markKernelPages();
   markDevicetreePages();
+  markBootArchivePages();
 
   initializeMemory();
 

@@ -412,6 +412,7 @@ void Thread::completeSwitch() {
 
   bool idleWithWork = false;
   bool timerNeeded = false;
+  Thread *reapable = nullptr;
 
   {
     Lock::Region lock(SchedulerLock);
@@ -442,8 +443,13 @@ void Thread::completeSwitch() {
       break;
 
     case State::kTerminating:
-      // The moment the processor stops standing on the stack the reaper is about to free.
+      // The moment the processor stops standing on the stack the reaper is about to free, which is
+      // also the moment the reaper may have it. Handing it over anywhere earlier would give the
+      // reaper a thread that still has instructions to run, and the reaper would have to wait for
+      // it -- which on one processor is a thread at passive level waiting for another thread to be
+      // scheduled, and it is the reaper's own priority that keeps it from being.
       previous->state_.store(State::kTerminated, std::memory_order_release);
+      reapable = previous;
       break;
 
     default:
@@ -460,6 +466,12 @@ void Thread::completeSwitch() {
     // before the outgoing one was put back, so the queue this processor found empty is not empty
     // any more, and nothing else is going to notice.
     idleWithWork = timerNeeded && isIdle(currentPcb());
+  }
+
+  // Outside the scheduler lock, because handing a thread over signals a semaphore: that wakes the
+  // reaper, which puts it on a run queue, which takes the lock this has just given up.
+  if (reapable) {
+    reapThread(reapable);
   }
 
   if (timerNeeded) {
@@ -565,19 +577,17 @@ void Thread::terminateSelf() {
   // Terminated threads are in the signalled state.
   signal();
 
-  // The thread stays in the process's list until the reaper takes it out, which is what keeps the
-  // process from being taken apart before this thread has finished with it: there are instructions
-  // left to run below, and the scheduler has to load this process's page directory to reach them.
+  // Now that all termination tasks are complete, ask to be descheduled. A Terminating thread is
+  // never added back to a ready queue, and the scheduler hands it to the reaper once it has
+  // switched off this stack -- see completeSwitch, which is the only place that may, because
+  // everything the reaper does to a thread is unsafe while a processor is still standing on it.
   //
-  // Handed over rather than released. What Thread::start referenced was this thread's residency on
-  // a run queue and its own execution; the reaper takes that reference over, and everything left to
-  // give back -- the kernel stack under this stack pointer, and the address space it is mapped
-  // beside -- is freed from somewhere that is not standing on it.
-  reapThread(this);
-
-  // Now that all termination tasks are complete, ask to be descheduled. The scheduler moves the
-  // state to Terminated once it has switched off this stack, which is what the reaper waits for,
-  // and a Terminating thread is never added back to a ready queue.
+  // The reference Thread::start took travels with it. It stood for this thread's residency on a run
+  // queue and its own execution, and everything left to give back -- the kernel stack under this
+  // stack pointer, and the address space it is mapped beside -- is freed from somewhere that is not
+  // standing on it. The thread also stays in the process's list until the reaper takes it out,
+  // which is what keeps the process from being taken apart while the scheduler still has to load
+  // its page directory to run the instructions below.
   state_.store(State::kTerminating, std::memory_order_release);
   invokeScheduler(-1);
 

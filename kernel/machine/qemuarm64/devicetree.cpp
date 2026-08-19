@@ -205,6 +205,49 @@ size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capaci
   return found;
 }
 
+// The ramdisk, from /chosen. This board's boot archive is what QEMU was given with -initrd, and the
+// two properties below are where it says it put it -- the same pair the arm64 Linux boot protocol
+// uses, written into the tree whether or not the pointer to that tree was ever handed over.
+//
+// The values are read as one cell or two rather than as a 64-bit quantity. The Linux binding does
+// not fix the width, and writers disagree: QEMU writes two cells on this board, but firmware that
+// writes one is common enough that assuming eight bytes is a standard early bug -- it reads the
+// high half of a one-cell value as the whole of a two-cell one and lands nowhere.
+//
+// Returns false when there is no ramdisk, which is not an error here: a kernel with no boot archive
+// is one that boots to its own idle thread, and saying so is better than panicking on a machine
+// somebody meant to start without one.
+bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range) {
+  uint64_t start = 0;
+  uint64_t end = 0;
+
+  walk(
+      fdt, [](unsigned, const char *) {},
+      [&](unsigned depth, const char *node, const char *name, const uint32_t *value,
+          uint32_t length) {
+        if ((depth != 2) || strcmp(node, "chosen") || ((length != 4) && (length != 8))) {
+          return;
+        }
+
+        auto cells = value;
+        auto address = readCells(cells, length / sizeof(uint32_t));
+
+        if (!strcmp(name, "linux,initrd-start")) {
+          start = address;
+        } else if (!strcmp(name, "linux,initrd-end")) {
+          end = address;
+        }
+      },
+      [](unsigned, const char *) {});
+
+  if (!start || (end <= start)) {
+    return false;
+  }
+
+  *range = {start, end - start};
+  return true;
+}
+
 // The memory reservation block, which is a list of address and length pairs terminated by a pair of
 // zeroes. It sits outside the structure block and predates it, so it is read directly.
 //

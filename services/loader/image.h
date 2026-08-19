@@ -9,7 +9,9 @@
 #include <base/pageset.h>
 #include <base/system/handle.h>
 #include <base/vmar.h>
+#include <elf.h>
 #include <functional>
+#include <machine.h>
 #include <stddef.h>
 #include <stdint.h>
 

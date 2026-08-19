@@ -68,17 +68,11 @@ elif machine_arch[machine] != arch
   )
 endif
 
-# Ring three is x86-64 only for now. library/base carries the system call stubs
-# and the entry code, and both are written in assembly per architecture:
-# library/base/arch/x86_64/syscall.h, mlibc/crt1.S and mlibc/thread_entry.S.
-# There is no aarch64 set yet, and mlibc's thread pointer layout differs as well
-# -- aarch64 is TLS variant I where x86-64 is variant II -- so this is a port
-# rather than a directory of stubs.
-#
-# Until it exists, an aarch64 configuration builds the kernel and nothing above
-# it: no programs, no boot archive, and no ISO. The kernel boots to its own idle
-# thread, which is what this stage of the port is for.
-user_space_supported = arch == 'x86_64'
+# Ring three is built for both architectures. What differs between them is in
+# library/base/arch/<cpu_family>/: the system call stubs, the process entry point
+# and the thread trampoline, plus the thread pointer layout, since aarch64 is TLS
+# variant I where x86-64 is variant II.
+user_space_supported = true
 
 message('Building for ' + arch + ', machine ' + machine)
 
@@ -145,6 +139,7 @@ message('Toolchain: ' + toolchain_check.stdout().strip())
 asmoffsets_tool = find_program(meson.project_source_root() / 'tools' / 'asmoffsets.py')
 inline_offsets_tool = find_program(meson.project_source_root() / 'tools' / 'inline-offsets.py')
 link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split.py')
+mkarm64image_tool = find_program(meson.project_source_root() / 'tools' / 'mkarm64image.py')
 mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkbootarchive.py')
 mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
@@ -505,6 +500,21 @@ if user_space_supported
   subdir('services')
   subdir('apps')
 
+  # Every program is linked statically on aarch64 for now. The Loader's own
+  # relocation and thread local storage code is still x86-64's: it applies the
+  # R_X86_64_ types by name and lays thread local blocks out downwards from the
+  # thread pointer, which is variant II and the opposite of what this
+  # architecture wants. A static program does neither -- it enters mlibc's own
+  # rtld, which has known both layouts for as long as mlibc has had an aarch64
+  # port -- so this is what lets ring three run here before that work is done.
+  #
+  # The shared objects are still built and still go into the boot archive. They
+  # are what the next step binds against, and building them is what keeps them
+  # known to link.
+  if arch != 'x86_64'
+    dynamic_programs = []
+  endif
+
   # -ftype-visibility=default undoes -fvisibility=hidden for vtables and RTTI
   # alone, and is the same decision library/capnp/meson.build makes about
   # upstream's headers, seen from the other side. A class an upstream header
@@ -848,10 +858,9 @@ endif  # user_space_supported
 # The boot medium is what differs most between the two machines, and it is not a
 # preference. The PC needs a GRUB ISO because it boots Multiboot2 and QEMU's
 # -kernel implements Multiboot1 only (see the note above the ISO target). The
-# virt board has no such constraint: its loader reads an ELF, places each
-# PT_LOAD at its p_paddr and enters at e_entry with the MMU off and the
-# devicetree address in x0, so the kernel image is booted directly and no
-# intermediate medium exists at all.
+# virt board takes the architecture's own flat image, which tools/mkarm64image.py
+# wraps the kernel ELF in -- the ELF the same loader will also accept is a
+# dead end, because that path hands over neither the devicetree nor the ramdisk.
 if machine == 'pc'
   qemu_binary = 'qemu-system-x86_64'
 
@@ -870,6 +879,29 @@ if machine == 'pc'
   qemu_depends = iso
 else
   qemu_binary = 'qemu-system-aarch64'
+
+  # The kernel, wrapped in the arm64 boot header the flat image protocol wants.
+  # The addresses are the two the linker script fixes: RAM starts at 0x40000000
+  # and the kernel is linked to load a megabyte and a half above it, which
+  # leaves the megabyte in between for the header and its padding. See the
+  # script for why the kernel is wrapped rather than built this way.
+  arm64_image = custom_target(
+    'Desktop.img',
+    output: 'Desktop.img',
+    input: kernel_image,
+    build_by_default: true,
+    command: [
+      mkarm64image_tool,
+      '--kernel',
+      '@INPUT@',
+      '--output',
+      '@OUTPUT@',
+      '--ram-base',
+      '0x40000000',
+      '--load-address',
+      '0x40100000',
+    ],
+  )
 
   # gic-version pinned rather than left to default: the virt board's default has
   # moved between QEMU releases, and the kernel programs a GICv3 CPU interface
@@ -893,9 +925,15 @@ else
     '-display',
     'none',
     '-kernel',
-    kernel_image.full_path(),
+    arm64_image.full_path(),
+    # The boot archive, which this board takes as a ramdisk. QEMU records where
+    # it put it in /chosen, and the kernel reads it from there rather than
+    # guessing -- see devicetreeInitrd. The PC gets the same bytes as the sole
+    # Multiboot2 module instead.
+    '-initrd',
+    boot_archive.full_path(),
   ]
-  qemu_depends = kernel_bin
+  qemu_depends = [arm64_image, boot_archive]
 endif
 
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)

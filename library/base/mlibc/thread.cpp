@@ -117,11 +117,22 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
     *stack_base = reinterpret_cast<void *>(allocated);
   }
 
-  // The three words the trampoline pops, pushed in the reverse of the order it takes them. Three
-  // rather than two because this port's threads install their own control block, and three is also
-  // what leaves the stack pointer where the calling convention wants it: the top is sixteen byte
-  // aligned, these put it eight past a boundary, and the three pops in the trampoline put it back.
+  // The three words the trampoline reads, written in the reverse of the order it takes them. Three
+  // rather than two because this port's threads install their own control block: the kernel is told
+  // an entry point and a stack and nothing else, and only one argument register survives the trap
+  // return, so everything else travels here.
+  //
+  // How many words the stack pointer is then moved by is the architecture's business, and the two
+  // differ. x86-64 pops three, which is what puts the stack pointer back on a sixteen byte boundary
+  // -- the top is aligned and three pushes leave it eight past one. AArch64 cannot do that:
+  // SCTLR_EL1.SA faults on a misaligned stack pointer the moment it is used, so the trampoline
+  // never sees one, and a fourth word is reserved here to keep the alignment through the call.
   auto sp = reinterpret_cast<uintptr_t *>(reinterpret_cast<uintptr_t>(*stack_base) + *stack_size);
+
+#if defined(__aarch64__)
+  --sp;
+#endif
+
   *--sp = reinterpret_cast<uintptr_t>(tcb);
   *--sp = reinterpret_cast<uintptr_t>(user_arg);
   *--sp = reinterpret_cast<uintptr_t>(entry);

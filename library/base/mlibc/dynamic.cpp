@@ -26,6 +26,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tcb.h>
 
 // What a dynamically linked program begins in, in place of the C library's own start-up path.
 //
@@ -269,7 +270,8 @@ void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char
     fail("There is no memory for a thread control block.\n");
   }
 
-  if (desktop::base::setThreadPointer(tcb) != desktop::SystemCallError::kSuccess) {
+  if (desktop::base::setThreadPointer(desktop::base::threadPointerFor(tcb)) !=
+      desktop::SystemCallError::kSuccess) {
     fail("The thread pointer was refused.\n");
   }
 

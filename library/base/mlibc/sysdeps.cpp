@@ -16,6 +16,7 @@
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <string.h>
+#include <tcb.h>
 
 // The bottom of mlibc. Every one of these is reached through mlibc::sysdep<Tag>, and each returns
 // zero or a positive errno -- never setting errno itself, which mlibc does from the value returned.
@@ -81,11 +82,11 @@ int Sysdeps<Isatty>::operator()(int fd) {
 }
 
 int Sysdeps<TcbSet>::operator()(void *pointer) {
-  // x86_64 is thread local storage variant II: the thread pointer is the address of the thread
-  // control block itself, and the thread local blocks sit below it. Ports on variant I
-  // architectures add sizeof(Tcb) here; doing that on x86_64 would put %fs:0 past the self pointer
-  // and every thread local access one block out.
-  auto result = desktop::base::setThreadPointer(pointer);
+  // mlibc hands this the control block, not the thread pointer. Which of the two the register holds
+  // is the architecture's business -- the same address on variant II, sizeof(Tcb) past it less the
+  // reserved header on variant I -- and arch/<cpu_family>/tcb.h is where that is decided.
+  auto result =
+      desktop::base::setThreadPointer(desktop::base::threadPointerFor(static_cast<Tcb *>(pointer)));
 
   return failed(result) ? errorOf(result) : 0;
 }

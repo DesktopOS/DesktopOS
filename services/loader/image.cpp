@@ -96,8 +96,8 @@ bool isLoadable(const Payload &payload, const Elf64_Ehdr *header) {
   }
 
   if ((header->e_ident[EI_CLASS] != ELFCLASS64) || (header->e_ident[EI_DATA] != ELFDATA2LSB) ||
-      (header->e_ident[EI_VERSION] != EV_CURRENT) || (header->e_machine != EM_X86_64)) {
-    printf("The image is not a little-endian 64-bit x86 one.\n");
+      (header->e_ident[EI_VERSION] != EV_CURRENT) || (header->e_machine != kElfMachine)) {
+    printf("The image is not a little-endian 64-bit %s one.\n", kElfMachineName);
     return false;
   }
 
