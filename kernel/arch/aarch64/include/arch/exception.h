@@ -82,4 +82,11 @@ extern "C" void exceptionReturn() NoReturn;
 // path in vectors.S is what acts on it.
 uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame);
 
+// The two synchronous exceptions that are not failures. Both are reached from exceptionDispatch
+// rather than from the vector table: an entry has thirty-two instructions to work with and every
+// one of them goes on saving the frame, so which kind of synchronous exception this was is a
+// question about ESR_EL1 and is asked in C++.
+void systemCallHandler(TrapFrame *frame);
+void pageFaultHandler(TrapFrame *frame);
+
 } // namespace desktop::kernel

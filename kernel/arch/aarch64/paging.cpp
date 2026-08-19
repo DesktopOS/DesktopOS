@@ -5,31 +5,35 @@
  *   Paging
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <algorithm>
 #include <arch/boot.h>
 #include <arch/pte.h>
+#include <cstring>
 #include <kernel/boot.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
+#include <kernel/runtime.h>
 
-// The address space the kernel boots into is the two block descriptors start.S installs, which is
-// enough to run out of and not enough to do anything else with. Everything below is what turns that
-// into a real address space -- per-page permissions from the kernel's own program headers, the
-// direct map, a pool to map devices into, and faulting user pages in on demand -- and none of it is
-// written yet.
-//
-// The shape to reproduce is kernel/arch/x86_64/paging.cpp. Two things genuinely differ and are
-// worth knowing before starting:
+// The counterpart of kernel/arch/x86_64/paging.cpp: the kernel's own tables, built once during
+// boot, and the user tables a process is made of. Three things genuinely differ from that port and
+// are worth knowing before reading:
 //
 //   There is no recursive self map. TTBR1 gives the kernel a translation root of its own, so a walk
-//   goes through the direct map -- which is what findUserPte already does on both ports -- and
+//   goes through the direct map -- which is what findUserPte does on both ports -- and
 //   createUserAddressSpace allocates an empty root rather than copying the kernel's half into it.
 //
 //   TLB maintenance is explicit and it is broadcast. Every page table write needs a
 //   `dsb ishst; tlbi ...is; dsb ish; isb` around it, which x86-64 never had to express because
 //   invlpg is implicit enough; in exchange the inner-shareable TLBI reaches every processor in
-//   hardware, so the shootdown IPI and its batching threshold have no counterpart here.
+//   hardware, so the shootdown IPI and the threshold that decides when a range is large enough to
+//   flush wholesale have no counterpart here, and neither does the batching that goes with them.
+//
+//   Replacing a live translation is break-before-make. Writing one valid entry over another that
+//   names a different page is architecturally a misprogrammed translation, whatever the
+//   invalidation afterwards says, so remapUserPage takes the old entry down and shoots it down
+//   before it puts the new one up. x86-64 can simply overwrite.
 
 namespace desktop::kernel {
 
@@ -210,6 +214,225 @@ void unmapPage(void *address, bool shouldFreePage) {
 
   if (shouldFreePage) {
     freePage(physical);
+  }
+}
+
+// The translation root of a process, which starts empty.
+//
+// Nothing of the kernel's is copied into it. The kernel translates through TTBR1, so this root
+// describes the low half and nothing else -- where the x86-64 counterpart has to share its upper
+// half with every other address space and then repoint the self map inside it, because there the
+// two halves are one set of tables.
+physaddr_t createUserAddressSpace() { return allocatePage(true); }
+
+// Walks `root` to the leaf covering `address`, or returns null if nothing on the way there exists.
+// The walk goes through the direct map, which is how every walk on this port is done.
+Pte *findUserPte(physaddr_t root, void *address) {
+  assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
+
+  auto addr = reinterpret_cast<uintptr_t>(address);
+  auto table = static_cast<Pte *>(physicalAddressToVirtual(root));
+
+  for (int level = 4; level > 1; --level) {
+    auto entry = &table[indexAt(addr, level)];
+    if (!entry->table()) {
+      return nullptr;
+    }
+
+    table = tableBelow(entry);
+  }
+
+  return &table[indexAt(addr, 1)];
+}
+
+physaddr_t userPhysicalAddress(physaddr_t root, void *address) {
+  auto pte = findUserPte(root, pageAlign(address));
+  if (!pte || !pte->present()) {
+    return 0;
+  }
+
+  return pte->physicalAddress() + pageOffset(reinterpret_cast<uintptr_t>(address));
+}
+
+// Walks down to the leaf, creating any table that does not exist yet.
+//
+// The intermediate entries are marked as reaching user memory even though ARM does not require it:
+// a table descriptor's permission bits are restrictive only, so one left permissive grants nothing
+// by itself and the leaf is what actually decides. Setting it anyway is what makes this walk and
+// the x86-64 one -- where the bit is demanded at every level -- read the same.
+void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPermissions permissions,
+                 MemoryCache cache) {
+  assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
+  assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
+
+  auto addr = reinterpret_cast<uintptr_t>(address);
+  auto table = static_cast<Pte *>(physicalAddressToVirtual(root));
+
+  for (int level = 4; level > 1; --level) {
+    auto entry = &table[indexAt(addr, level)];
+
+    if (!entry->present()) {
+      entry->update(
+          Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute)
+              .user(true));
+    }
+
+    assert(entry->table() && entry->user());
+    table = tableBelow(entry);
+  }
+
+  auto pte = &table[indexAt(addr, 1)];
+  assert(!pte->present());
+
+  // No TLB maintenance, and that is architectural rather than an omission: a translation table walk
+  // may not cache an invalid entry, so nothing can be holding a stale translation for an address
+  // that had none a moment ago.
+  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
+}
+
+// Points an entry that is already there at a different page. mapUserPage refuses to write over a
+// live entry, which is what catches a mapping made twice; this is the one case where replacing one
+// is the point, and it is where a copy-on-write page arrives.
+//
+// Break-before-make, because the entry being replaced names a different page. Writing one valid
+// entry straight over another is architecturally a misprogrammed translation -- a processor is
+// entitled to have both cached and to use either -- so the old one goes down and is shot down
+// before the new one goes up.
+void remapUserPage(physaddr_t root, void *address, physaddr_t physical,
+                   MemoryPermissions permissions, MemoryCache cache) {
+  assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
+
+  auto pte = findUserPte(root, address);
+  assert(pte && pte->present());
+
+  pte->update(Pte(Pte::Type::kInvalid));
+  invalidateTlb(address);
+
+  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
+}
+
+void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions) {
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+
+  for (auto va = start; va < end; va += kPageSize) {
+    auto page = reinterpret_cast<void *>(va);
+
+    // A segment can begin part way into a page that the previous one already backed. Reusing that
+    // page is the only correct answer: mapping a second one over it would discard what is there.
+    if (userPhysicalAddress(root, page)) {
+      continue;
+    }
+
+    mapUserPage(root, page, allocatePage(true), permissions, MemoryCache::kWriteBack);
+  }
+}
+
+namespace {
+// Which of the pages behind a range this address space owns and has to give back.
+enum class Ownership {
+  kNone,   // every one of them belongs to a pageset
+  kAll,    // every one of them was produced here
+  kCopied, // both, and the entry's write bit says which
+};
+
+// Takes the entries down, and gives the pages back only if this address space is what owns them.
+// The three callers below are the same walk and differ in that one question, which is asked beside
+// the entry that decides it -- once per page, because a copy-on-write range is the case where two
+// pages of one range can answer it differently.
+//
+// One invalidation per page, with no threshold past which the whole thing is flushed instead. The
+// x86-64 counterpart has one because each address there costs an interprocessor interrupt that
+// busy-waits for every processor to answer; here the invalidation is an instruction that the
+// hardware broadcasts, so there is nothing for a batch to save.
+void releaseUserPages(physaddr_t root, void *address, size_t size, Ownership ownership) {
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+
+  for (auto va = start; va < end; va += kPageSize) {
+    auto page = reinterpret_cast<void *>(va);
+    auto pte = findUserPte(root, page);
+
+    // Unmapping a range that was never mapped is not an error: the C library frees on paths where
+    // it cannot know whether the mapping survived.
+    if (!pte || !pte->present()) {
+      continue;
+    }
+
+    auto owned =
+        (ownership == Ownership::kAll) || ((ownership == Ownership::kCopied) && pte->writable());
+
+    auto physical = pte->physicalAddress();
+    pte->update(Pte(Pte::Type::kInvalid));
+
+    // The page goes back only once nothing can still reach it. The free list is shared, so a page
+    // returned while an entry still names it can be handed to another processor and zeroed
+    // underneath whoever is still translating through the stale entry it left behind.
+    //
+    // The tables above the leaf are left in place. They cost one page each and will be reused by
+    // the next mapping in the same two megabytes, and destroyUserAddressSpace releases them either
+    // way.
+    invalidateTlb(page);
+
+    if (owned) {
+      freePage(physical);
+    }
+  }
+}
+} // namespace
+
+void freeUserPages(physaddr_t root, void *address, size_t size) {
+  releaseUserPages(root, address, size, Ownership::kAll);
+}
+
+void unmapUserPages(physaddr_t root, void *address, size_t size) {
+  releaseUserPages(root, address, size, Ownership::kNone);
+}
+
+void freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
+  releaseUserPages(root, address, size, Ownership::kCopied);
+}
+
+bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address,
+                              size_t size) {
+  // Prove the whole range is there before copying any of it, so that a caller which gets false
+  // never has to wonder how much of its buffer was touched.
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+
+  for (auto va = start; va < end; va += kPageSize) {
+    if (!userPhysicalAddress(root, reinterpret_cast<void *>(va))) {
+      return false;
+    }
+  }
+
+  while (size) {
+    auto physical = userPhysicalAddress(root, const_cast<void *>(address));
+
+    // Stop at the end of the source page: consecutive user pages are not consecutive physical ones,
+    // so a copy that ran past the boundary would read the wrong memory.
+    auto chunk = std::min(size, kPageSize - pageOffset(reinterpret_cast<uintptr_t>(address)));
+    memcpy(destination, physicalAddressToVirtual(physical), chunk);
+
+    destination = addPtr(destination, chunk);
+    address = addPtr(address, chunk);
+    size -= chunk;
+  }
+
+  return true;
+}
+
+void copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size) {
+  while (size) {
+    auto physical = userPhysicalAddress(root, address);
+    assert(physical);
+
+    auto chunk = std::min(size, kPageSize - pageOffset(reinterpret_cast<uintptr_t>(address)));
+    memcpy(physicalAddressToVirtual(physical), source, chunk);
+
+    address = addPtr(address, chunk);
+    source = addPtr(source, chunk);
+    size -= chunk;
   }
 }
 

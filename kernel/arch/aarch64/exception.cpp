@@ -8,9 +8,12 @@
 #include <arch/context.h>
 #include <arch/exception.h>
 #include <arch/gic.h>
+#include <kernel/address_space.h>
 #include <kernel/boot.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/memory.h>
+#include <kernel/process.h>
 #include <kernel/processor.h>
 
 namespace desktop::kernel {
@@ -78,18 +81,27 @@ bool isAbort(uint64_t esr) {
 // Read as six bits and not, as the imported DesktopRPI decoder did, as two. Masking the type to two
 // bits happens to be right for the four table faults and silently misreports everything above them
 // -- an external abort would have been announced as an address size fault.
+// The four fault types page tables produce, as the top four bits of the status code. Named because
+// two of them are questions the address space can answer and the printout is not the only reader.
+constexpr uint64_t kFaultAddressSize = 0b0000;
+constexpr uint64_t kFaultTranslation = 0b0001;
+constexpr uint64_t kFaultAccessFlag = 0b0010;
+constexpr uint64_t kFaultPermission = 0b0011;
+
+constexpr uint64_t faultType(uint64_t esr) { return (esr & 0x3f) >> 2; }
+
 const char *describeFaultStatus(uint64_t esr, unsigned &level) {
   auto status = esr & 0x3f;
   level = status & 3;
 
   switch (status >> 2) {
-  case 0b0000:
+  case kFaultAddressSize:
     return "address size fault";
-  case 0b0001:
+  case kFaultTranslation:
     return "translation fault";
-  case 0b0010:
+  case kFaultAccessFlag:
     return "access flag fault";
-  case 0b0011:
+  case kFaultPermission:
     return "permission fault";
   default:
     break;
@@ -135,23 +147,124 @@ void reportException(uint64_t vector, const TrapFrame *frame) {
 // bringing the system down with it. In the kernel the same fault is a kernel bug and there is
 // nothing to blame it on, so it panics.
 //
-// The user half is not written, because there is no user mode on this port yet. It is left as the
-// shape to fill in rather than folded into the panic, because which half a fault falls into is the
-// question every one of these handlers has to ask, and kernel/arch/x86_64/exception.cpp answers it
-// the same way.
+// The process and not only the faulting thread, for the reason kernel/arch/x86_64/exception.cpp
+// gives: what a fault leaves unreasonable is shared.
 void terminateOrPanic(const char *what, TrapFrame *frame) {
   if (fromUserMode(frame)) {
-    panic("Fault from user mode, which this port does not have yet", frame);
+    // Taking an exception masks interrupts in PSTATE whatever the priority mask says, and ending a
+    // process wakes threads and asks other processors to reschedule -- neither of which can happen
+    // from behind a closed PSTATE.I. Everything this reads is already in the frame.
+    asm volatile("msr daifclr, #2" ::: "memory");
+
+    DbgPrintf("%s in process %u (%s) at %p (syndrome %llx)", what, currentProcess()->getId(),
+              currentProcess()->getImageName().c_str(), frame->elr, frame->errorCode);
+
+    currentProcess()->exit(-1);
+    terminateCurrentThread();
   }
 
   panic(what, frame);
 }
+
+// Whether the address space could have an answer to this. A translation fault is a page that is not
+// there, which inside a reservation is where a page comes from; a permission fault on a write is a
+// copy-on-write page reaching the write it has been waiting for. Anything else -- an address size
+// fault, an access flag fault, an external abort, an alignment fault -- describes an access no
+// mapping would have permitted, or memory that has already gone wrong.
+//
+// The write-not-read bit is only defined for a data abort, so a permission fault on a fetch is
+// asked about as a fetch rather than having bit 6 read for an answer it does not carry.
+bool resolvable(uint64_t esr) {
+  switch (faultType(esr)) {
+  case kFaultTranslation:
+    return true;
+
+  case kFaultPermission:
+    return !instructionAbort(esr) && (esr & kAbortWriteNotRead);
+
+  default:
+    return false;
+  }
+}
 } // namespace
+
+// Where a page comes from. The address space is asked first, and only what it declines is a
+// failure -- a missing page inside a reservation is the ordinary case, not the exceptional one.
+//
+// Unlike the x86-64 counterpart there is no faulting-address register to read before anything else
+// can overwrite it: FAR_EL1 was saved into the frame by the vector entry, so this can take its
+// time.
+void pageFaultHandler(TrapFrame *frame) {
+  auto esr = frame->errorCode;
+  auto address = frame->faultAddress;
+
+  // The syndrome and the address are out of the hardware and into the frame already, so the
+  // interrupts taking the exception masked can come back on. Nothing below may run behind a closed
+  // PSTATE.I: resolving a fault allocates, and failing one ends a process.
+  asm volatile("msr daifclr, #2" ::: "memory");
+
+  auto fetch = instructionAbort(esr);
+  auto write = !fetch && (esr & kAbortWriteNotRead);
+
+  if (fromUserMode(frame) && resolvable(esr) && (address < kUserAddressLimit)) {
+    // The exceptions stop here. Nothing catches on the way out of an exception handler, so one
+    // leaving would unwind into an EL0 program counter with no unwind information and reach
+    // std::terminate -- taking the system down over a process that ran out of memory.
+    try {
+      if (currentProcess()->addressSpace().fault(reinterpret_cast<void *>(address), write, fetch)) {
+        return;
+      }
+    } catch (const std::exception &e) {
+      DbgPrintf("Page fault in process %u at %p could not be resolved: %s",
+                currentProcess()->getId(), address, e.what());
+    }
+  }
+
+  unsigned level;
+  auto status = describeFaultStatus(esr, level);
+
+  if (fromUserMode(frame)) {
+    DbgPrintf("Page fault in process %u (%s) at %p (pc %p, %s at level %u, %s)",
+              currentProcess()->getId(), currentProcess()->getImageName().c_str(), address,
+              frame->elr, status, level, fetch ? "fetch" : (write ? "write" : "read"));
+
+    currentProcess()->exit(-1);
+    terminateCurrentThread();
+  }
+
+  DbgPrintf("Page fault at %p (%s at level %u, syndrome %llx)", address, status, level, esr);
+  panic("Page fault", frame);
+}
 
 uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame) {
   switch (static_cast<ExceptionVector>(vector)) {
+  // A synchronous exception is three different things wearing one vector, and ESR_EL1 is what tells
+  // them apart. The entry stubs cannot ask -- thirty-two instructions is not enough to save a frame
+  // in, let alone decide anything -- so the question is asked here.
   case ExceptionVector::kCurrentSynchronous:
   case ExceptionVector::kLowerSynchronous:
+    switch (exceptionClass(frame->errorCode)) {
+    // Only from EL0. Nothing in the kernel executes svc, so one taken at EL1 is not a call being
+    // made but an instruction stream that has gone somewhere it should not be.
+    case kEsrSvcAarch64:
+      if (fromUserMode(frame)) {
+        systemCallHandler(frame);
+        return 0;
+      }
+
+      break;
+
+    case kEsrInstructionAbortLower:
+    case kEsrInstructionAbortCurrent:
+    case kEsrDataAbortLower:
+    case kEsrDataAbortCurrent:
+      pageFaultHandler(frame);
+      return 0;
+
+    default:
+      break;
+    }
+
     reportException(vector, frame);
     terminateOrPanic(describeExceptionClass(frame->errorCode), frame);
 
