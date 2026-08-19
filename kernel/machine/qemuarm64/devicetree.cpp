@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "boot_int.h"
+#include <arch/gic.h>
 
 namespace desktop::kernel::boot {
 namespace {
@@ -294,6 +295,74 @@ size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryR
 
           if (found < capacity) {
             ranges[found] = {start, size};
+          }
+
+          ++found;
+        }
+      });
+
+  return found;
+}
+
+// The interrupts property, decoded through the GIC's binding: three cells each, being the kind of
+// interrupt, its number within that kind, and its trigger flags. A private interrupt is numbered
+// from the base of that range and a shared one from the base of its own, which is what turns the
+// devicetree's number into the one the controller uses.
+//
+// Three cells because the interrupt controller's #interrupt-cells says so, and this kernel requires
+// a GICv3, whose binding fixes it at three.
+size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsigned *interrupts,
+                            size_t capacity) {
+  constexpr uint32_t kCells = 3;
+  constexpr uint32_t kKindPrivate = 1;
+
+  const uint32_t *property = nullptr;
+  uint32_t propertyLength = 0;
+  bool matched = false;
+  size_t found = 0;
+
+  walk(
+      fdt,
+      [&](unsigned depth, const char *) {
+        if (depth == 2) {
+          property = nullptr;
+          propertyLength = 0;
+          matched = false;
+        }
+      },
+      [&](unsigned depth, const char *, const char *name, const uint32_t *value, uint32_t length) {
+        if ((depth != 2) || found) {
+          return;
+        }
+
+        if (!strcmp(name, "compatible")) {
+          auto entry = reinterpret_cast<const char *>(value);
+          auto end = entry + length;
+          for (; entry < end; entry += strlen(entry) + 1) {
+            if (!strcmp(entry, compatible)) {
+              matched = true;
+              break;
+            }
+          }
+        } else if (!strcmp(name, "interrupts")) {
+          property = value;
+          propertyLength = length;
+        }
+      },
+      [&](unsigned depth, const char *) {
+        if ((depth != 2) || !matched || !property || found) {
+          return;
+        }
+
+        auto stride = kCells * sizeof(uint32_t);
+        for (uint32_t offset = 0; offset + stride <= propertyLength; offset += stride) {
+          auto cells = property + offset / sizeof(uint32_t);
+          auto kind = readBigEndian(cells[0]);
+          auto number = readBigEndian(cells[1]);
+
+          if (found < capacity) {
+            interrupts[found] = (kind == kKindPrivate) ? kPrivateInterruptBase + number
+                                                       : kSharedInterruptBase + number;
           }
 
           ++found;

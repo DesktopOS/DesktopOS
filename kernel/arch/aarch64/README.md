@@ -28,13 +28,15 @@ configuration builds the kernel and nothing above it.
 | Kernel address space, per-segment permissions | works |
 | Kernel heap | works |
 | GICv3, interrupt dispatch | works |
-| Generic timer | not started -- `time.cpp` panics |
+| Generic timer, monotonic clock, PL031 wall clock | works |
+| Timer queue, `sleep` | not started -- needs the scheduler |
 | Interrupt protection level (ICC_PMR_EL1) | works |
 | Context switch, scheduler, idle thread | not started |
 | SMP, user mode, syscalls, boot archive | not started |
 
-The next piece is the GICv3, and then the generic timer and a context switch. `time.cpp` panics
-until there is an interrupt controller to deliver a timer interrupt through.
+The next piece is the context switch: `asmoffsets.cpp` already names what it needs, and a
+`ProcessorControlBlock` in `TPIDR_EL1` is what `currentThread()` is waiting on. `requestTimer` and
+`sleep` panic until that exists, because both are queue operations that need a thread to block.
 
 ## What is worth knowing before adding to it
 

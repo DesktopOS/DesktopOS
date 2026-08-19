@@ -66,6 +66,11 @@ size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t 
 size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryRange *ranges,
                            size_t capacity);
 
+// The interrupt identifiers of the node whose compatible list contains `compatible`, decoded from
+// its interrupts property into the numbers the GIC uses.
+size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsigned *interrupts,
+                            size_t capacity);
+
 void parseMemoryMap();
 void startup(uintptr_t devicetree);
 } // namespace desktop::kernel::boot

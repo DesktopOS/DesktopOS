@@ -7,6 +7,8 @@
  **********************************************************/
 #include "boot_int.h"
 #include <arch/gic.h>
+#include <arch/pte.h>
+#include <arch/time.h>
 
 char **__environ;
 
@@ -117,6 +119,37 @@ static void initializeInterruptController() {
   desktop::kernel::initializeInterruptController(windows[0].start, windows[1].start);
 }
 
+// The generic timer, on whichever interrupt the board wired it to. The devicetree lists four, in
+// the order the arm,armv8-timer binding fixes: secure physical, non-secure physical, virtual and
+// hypervisor. The kernel runs at EL1 and owns the second.
+static void initializeTimer() {
+  unsigned interrupts[4];
+  auto count = devicetreeInterrupts(Devicetree, "arm,armv8-timer", interrupts, countof(interrupts));
+  if (count < 2) {
+    panic("The devicetree describes no generic timer");
+  }
+
+  desktop::kernel::initializeTimer(interrupts[1]);
+}
+
+// Wall time, from the PL031. One 32-bit read gives seconds since the epoch, which is the whole of
+// what this board offers and a great deal less work than the PC's CMOS, where the same answer has
+// to be assembled out of BCD fields and read twice to catch it changing underneath.
+//
+// Optional: a board without one keeps a clock that runs from boot, which is what every caller of
+// getRealtimeClock already has to tolerate before this point in boot anyway.
+static void initializeRealtimeClock() {
+  MemoryRange window;
+  if (devicetreeRegisters(Devicetree, "arm,pl031", &window, 1) < 1) {
+    DbgPrintf("No real time clock; wall time will run from boot");
+    return;
+  }
+
+  auto seconds = *static_cast<volatile const uint32_t *>(deviceAddress(window.start));
+  RealtimeClockOffset = seconds * 1000000UL - getMonotonicTicks();
+  DbgPrintf("Real time clock reads %u seconds since the epoch", seconds);
+}
+
 void startup(uintptr_t devicetree) {
   initializeExceptionHandling();
   initializeDebugging();
@@ -156,6 +189,8 @@ void startup(uintptr_t devicetree) {
   printf("Copyright (C) Andrew Harper\n\n");
 
   initializeInterruptController();
+  initializeTimer();
+  initializeRealtimeClock();
 
   DbgPrintf("The scheduler is not implemented yet; halting.");
   haltForever();
