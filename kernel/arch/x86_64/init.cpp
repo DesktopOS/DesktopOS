@@ -40,7 +40,7 @@ struct IdtRegister {
   uint64_t base;
 } Packed(2);
 
-IdtRegister IdtRegister = {.base = reinterpret_cast<uint64_t>(Idt), .limit = sizeof(Idt) - 1};
+IdtRegister IdtRegister = {.limit = sizeof(Idt) - 1, .base = reinterpret_cast<uint64_t>(Idt)};
 
 uintptr_t InitialStack[0x600] Aligned(kPageSize);
 

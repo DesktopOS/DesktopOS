@@ -129,9 +129,18 @@ kernel_cpp_sources = files(
 
 kernel_c_sources = files(
   'runtime/crt.c',
-) + libunwind_c_sources
+)
 
 kernel_asm_sources = []
+
+# The same three lists for upstream code that builds with the kernel's own
+# flags, which is ACPICA and libunwind. They are separate only so that
+# werror_flags can apply to the first-party archives and not to these: the
+# flags each object is compiled with are otherwise identical, and the machine
+# directory that wants ACPICA appends to these the way it appends to the others.
+kernel_upstream_c_sources = []
+kernel_upstream_cpp_sources = []
+kernel_upstream_asm_sources = []
 
 #############################################################
 # Machine and architecture sources
@@ -149,11 +158,12 @@ subdir('arch' / arch)
 subdir('machine' / machine)
 
 # libunwind builds with the kernel's own flags -- it is C and C++, and its .S
-# files want the same assembler treatment -- so it joins these groups rather
-# than getting an archive of its own. libc++ and libc++abi do need -std=gnu++23,
-# so they are separate below.
-kernel_cpp_sources += libunwind_cpp_sources
-kernel_asm_sources += libunwind_asm_sources
+# files want the same assembler treatment -- so it joins the upstream groups
+# rather than needing flags of its own. libc++ and libc++abi do need
+# -std=gnu++23, so they are separate below.
+kernel_upstream_cpp_sources += libunwind_cpp_sources
+kernel_upstream_c_sources += libunwind_c_sources
+kernel_upstream_asm_sources += libunwind_asm_sources
 
 #############################################################
 # Object groups
@@ -180,6 +190,18 @@ kernel_main = static_library(
   # The generated system call headers are a third: <base/system/numbers.h> and
   # <base/system/kernel.h> are what every handler includes.
   sources: [libc_generated_headers, acpica_acenv, system_call_generated_headers],
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + werror_flags,
+  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + werror_flags,
+)
+
+# ACPICA and libunwind, compiled exactly as kernel_main is but without
+# werror_flags. Both are warning clean under -Wall today and neither is code
+# this tree can fix, so a warning from one is something to read rather than
+# something that should stop the build.
+kernel_upstream = static_library(
+  'kernel_upstream',
+  kernel_upstream_cpp_sources + kernel_upstream_c_sources,
+  sources: [libc_generated_headers, acpica_acenv, system_call_generated_headers],
   c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include,
   cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include,
 )
@@ -203,7 +225,7 @@ else
     'kernel_malloc',
     files('runtime/slab_allocator.cpp'),
     sources: libc_generated_headers,
-    cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include,
+    cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + werror_flags,
   )
 endif
 
@@ -233,27 +255,41 @@ endif
 # kernel's -Wall on a freestanding target. Same treatment as kernel_libc.
 #############################################################
 
-# runtime/cxa_exception_storage.cpp is ours, but it belongs in this archive
-# rather than kernel_main: it includes libc++abi's private headers and needs
-# exactly the flags below. See the file for why it displaces the upstream one.
+kernel_runtime_flags = [
+  '-D_LIBCXXABI_BUILDING_LIBRARY',
+  # libc++'s sources include their own private headers by a path relative to
+  # libcxx/src ("include/ryu/ryu.h", "include/refstring.h"), which upstream
+  # supplies as target_include_directories(... PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}).
+  '-I' + libcxx_src,
+  '-I' + libcxxabi_src,
+  # from_chars_floating_point.h includes <shared/fp_bits.h> from llvm-libc.
+  # Upstream supplies it by linking the llvm-libc-common-utilities interface
+  # target; here it is one -I.
+  '-I' + llvm_libc_include,
+]
+
+# runtime/cxa_exception_storage.cpp is ours, but it belongs with this archive
+# rather than with kernel_main: it includes libc++abi's private headers and
+# needs exactly these flags. See the file for why it displaces the upstream one.
+#
+# An archive of its own so that it is compiled with -Wall and werror_flags
+# instead of the -w below, which is there to silence upstream's warnings rather
+# than ours. library/cxxabi does the same with thread_atexit.cpp.
+kernel_runtime_port = static_library(
+  'kernel_runtime_port',
+  files('runtime/cxa_exception_storage.cpp'),
+  sources: libc_generated_headers,
+  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_include + kernel_runtime_flags + werror_flags,
+)
+
 kernel_runtime = static_library(
   'kernel_runtime',
-  libcxx_sources + libcxxabi_sources + files('runtime/cxa_exception_storage.cpp'),
+  libcxx_sources + libcxxabi_sources,
   sources: libc_generated_headers,
   cpp_args: c_flags + kernel_flags + kernel_file_prefix + kernel_include + [
     '-std=gnu++23',
     '-w',
-    '-D_LIBCXXABI_BUILDING_LIBRARY',
-    # libc++'s sources include their own private headers by a path relative to
-    # libcxx/src ("include/ryu/ryu.h", "include/refstring.h"), which upstream
-    # supplies as target_include_directories(... PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}).
-    '-I' + libcxx_src,
-    '-I' + libcxxabi_src,
-    # from_chars_floating_point.h includes <shared/fp_bits.h> from llvm-libc.
-    # Upstream supplies it by linking the llvm-libc-common-utilities interface
-    # target; here it is one -I.
-    '-I' + llvm_libc_include,
-  ],
+  ] + kernel_runtime_flags,
 )
 
 #############################################################
@@ -297,6 +333,13 @@ kernel_asm_include = [
 kernel_asm = static_library(
   'kernel_asm',
   kernel_asm_sources,
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_asm_include + werror_flags,
+)
+
+# libunwind's, for the reason kernel_upstream exists.
+kernel_upstream_asm = static_library(
+  'kernel_upstream_asm',
+  kernel_upstream_asm_sources,
   c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_asm_include,
 )
 
@@ -318,7 +361,16 @@ link_script = kernel_src / 'arch' / arch / 'link.ld'
 kernel_bin = custom_target(
   'Kernel',
   output: ['Kernel', 'Kernel.dbg'],
-  input: [kernel_main, kernel_malloc, kernel_runtime, kernel_libc, kernel_asm],
+  input: [
+    kernel_main,
+    kernel_upstream,
+    kernel_malloc,
+    kernel_runtime_port,
+    kernel_runtime,
+    kernel_libc,
+    kernel_asm,
+    kernel_upstream_asm,
+  ],
   depend_files: [link_script],
   build_by_default: true,
   command: [

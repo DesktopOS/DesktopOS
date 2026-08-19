@@ -35,8 +35,8 @@ base_cpp_library = static_library(
   # The interface headers end with the generated calls.h, so it has to be
   # written before anything that reaches one of them compiles.
   sources: system_call_generated_headers,
-  c_args: base_cpp_library_flags,
-  cpp_args: base_cpp_library_flags + user_cxx_flags,
+  c_args: base_cpp_library_flags + werror_flags,
+  cpp_args: base_cpp_library_flags + user_cxx_flags + werror_flags,
   pic: true,
 )
 

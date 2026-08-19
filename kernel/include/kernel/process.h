@@ -244,6 +244,7 @@ private:
   void *entryPoint_;
 
   ThreadFunction function_;
+  SemaphoreRef futex_;
   unsigned id_;
   uintptr_t *kernelStackBase_;
   uintptr_t *kernelStackPointer_;
@@ -254,7 +255,6 @@ private:
   int queuedPriority_;
   int returnCode_;
   void *threadPointer_;
-  SemaphoreRef futex_;
   TimerRef timer_;
   void *userStackTop_;
   std::atomic<uint32_t> state_;

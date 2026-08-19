@@ -128,12 +128,23 @@ mimalloc_flags = [
   meson.project_build_root() / 'external' / 'mimalloc-prim.h',
 ]
 
+# The OS primitives mimalloc calls out to, which are ours. Split out of the
+# archive below for the reason library/cxxabi splits thread_atexit.cpp out of
+# its own: it is first party, so werror_flags applies, and upstream's sources
+# are in the same flag set but not held to it.
+mimalloc_port_library = static_library(
+  'mimalloc_port',
+  files('mlibc/mimalloc_prim.c'),
+  sources: [system_call_generated_headers, mimalloc_prim_overlay],
+  c_args: base_port_c_flags + mimalloc_flags + werror_flags,
+  pic: true,
+)
+
 mimalloc_library = static_library(
   'mimalloc',
-  mimalloc_sources + files(
-    'mlibc/mimalloc_prim.c',
-  ) + [mimalloc_prim_overlay],
-  sources: system_call_generated_headers,
+  mimalloc_sources,
+  link_whole: [mimalloc_port_library],
+  sources: [system_call_generated_headers, mimalloc_prim_overlay],
   c_args: base_port_c_flags + mimalloc_flags,
   cpp_args: base_port_flags + mimalloc_flags,
   pic: true,
@@ -158,8 +169,8 @@ base_port_library = static_library(
   # These call the system call interface, so the generated part of it has to be
   # written before they compile.
   sources: system_call_generated_headers,
-  c_args: base_port_c_flags,
-  cpp_args: base_port_flags,
+  c_args: base_port_c_flags + werror_flags,
+  cpp_args: base_port_flags + werror_flags,
   pic: true,
 )
 
@@ -178,8 +189,8 @@ base_startup_library = static_library(
   'base_startup',
   files('mlibc/entry.cpp') + [base_arch_dir / 'crt1.S'],
   sources: system_call_generated_headers,
-  c_args: base_port_c_flags,
-  cpp_args: base_port_flags,
+  c_args: base_port_c_flags + werror_flags,
+  cpp_args: base_port_flags + werror_flags,
   pic: true,
 )
 
@@ -198,8 +209,8 @@ base_dynamic_library = static_library(
   'base_dynamic',
   files('mlibc/dynamic.cpp') + [base_arch_dir / 'crt1.S'],
   sources: system_call_generated_headers,
-  c_args: base_port_c_flags,
-  cpp_args: base_port_flags,
+  c_args: base_port_c_flags + werror_flags,
+  cpp_args: base_port_flags + werror_flags,
   pic: true,
 )
 
@@ -211,8 +222,8 @@ base_library = static_library(
       # below: the headers they include come out of the same target they do, so
       # Ninja cannot compile them before it has run it.
   ) + [system_call_stubs],
-  c_args: base_library_flags,
-  cpp_args: base_library_flags + user_cxx_flags,
+  c_args: base_library_flags + werror_flags,
+  cpp_args: base_library_flags + user_cxx_flags + werror_flags,
   link_whole: [
     base_port_library,
     cxxabi_library,

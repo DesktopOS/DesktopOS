@@ -42,13 +42,12 @@ static const MultibootHeader kMultibootHeader Section(".multiboot", MULTIBOOT_HE
                                                  MULTIBOOT_ARCHITECTURE_I386 +
                                                  sizeof(kMultibootHeader)),
 
-    .information.type = MULTIBOOT_HEADER_TAG_INFORMATION_REQUEST,
-    .information.size = sizeof(MultibootHeader::information),
-    .information.tagTypes = {MULTIBOOT_TAG_TYPE_MODULE, MULTIBOOT_TAG_TYPE_BOOTDEV,
-                             MULTIBOOT_TAG_TYPE_MMAP, MULTIBOOT_TAG_TYPE_END},
+    .information = {.type = MULTIBOOT_HEADER_TAG_INFORMATION_REQUEST,
+                    .size = sizeof(MultibootHeader::information),
+                    .tagTypes = {MULTIBOOT_TAG_TYPE_MODULE, MULTIBOOT_TAG_TYPE_BOOTDEV,
+                                 MULTIBOOT_TAG_TYPE_MMAP, MULTIBOOT_TAG_TYPE_END}},
 
-    .end.type = MULTIBOOT_HEADER_TAG_END,
-    .end.size = sizeof(MultibootHeader::end)};
+    .end = {.type = MULTIBOOT_HEADER_TAG_END, .size = sizeof(MultibootHeader::end)}};
 
 static_assert(countof(kMultibootHeader.information.tagTypes) % 2 == 0,
               "Even number of tag types required (null is acceptable)");

@@ -44,7 +44,7 @@ unsigned TimerInterrupt;
 
 // Counted rather than acted on. Everything the interrupt is for -- expiring timers, preempting a
 // thread whose quantum is up -- is the scheduler's, and there is not one yet.
-volatile uint64_t TimerTicks;
+std::atomic<uint64_t> TimerTicks;
 
 uint64_t readCounter() {
   uint64_t count;
@@ -122,7 +122,7 @@ Dpc ProcessTimersDpc(processTimers);
 Dpc SetTimerDpc(setTimer);
 
 bool timerIsr(void *) {
-  ++TimerTicks;
+  TimerTicks.fetch_add(1, std::memory_order_relaxed);
 
   // Disarm first: the interrupt stays asserted for as long as the comparator condition holds, so
   // leaving it armed would re-enter this the moment the level is lowered.
@@ -190,7 +190,7 @@ void initializeProcessorTimer() {
 
 // How many times the timer has fired. Exists so that boot can prove the interrupt arrives before
 // there is a scheduler to notice it.
-uint64_t timerTickCount() { return TimerTicks; }
+uint64_t timerTickCount() { return TimerTicks.load(std::memory_order_relaxed); }
 
 void requestTimerTicks(uint64_t microseconds) {
   setTimerTicks(microseconds * CounterTicksInOneMicrosecond);

@@ -385,6 +385,19 @@ user_cxx_flags = ['-std=gnu++23', '-Wall', '-fexceptions', '-frtti']
 # the constexpr page table construction in kernel/memory depends on.
 cxx_flags = ['-std=gnu++23', '-Wall']
 
+# A warning in first party code is a build failure. Separate from the -Wall in
+# the two groups above rather than part of them, because those groups also
+# compile the submodules -- mlibc, Cap'n Proto, libunwind, ACPICA -- and
+# upstream code is warning clean against its own build flags rather than
+# against this tree's. Making a submodule bump able to fail the build over a
+# warning nobody here can fix is the thing this separation avoids.
+#
+# It is named at each first party target instead, which is also what decides
+# where the line between the two runs: a target that mixes upstream sources
+# with ours does not get it, so kernel/meson.build compiles ACPICA and
+# libunwind in an archive of their own.
+werror_flags = ['-Werror']
+
 src_root = meson.project_source_root()
 
 # The libcxx*/libunwind include variables and the generated __config_site all
@@ -608,8 +621,8 @@ if user_space_supported
       # written before a program that makes a call compiles. The schema's header
       # is here for the same reason.
       sources: system_call_generated_headers + schema_headers,
-      c_args: program_flags,
-      cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []),
+      c_args: program_flags + werror_flags,
+      cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []) + werror_flags,
       pic: false,
     )
 

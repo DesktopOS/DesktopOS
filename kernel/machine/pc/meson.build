@@ -24,7 +24,9 @@ kernel_cpp_sources += files(
 )
 
 # acpica_sources comes from external/meson.build, which the root meson.build
-# processes before this one. No archive of its own: kernel_main already carries
-# acpica_include and already lists acpica_acenv as an ordering edge, because
-# kernel/include/kernel/acpi.h includes acpi.h.
-kernel_c_sources += acpica_sources
+# processes before this one. It goes in the upstream group rather than the
+# first-party one, which is what keeps -Werror off it; kernel/meson.build
+# compiles that group with the same acpica_include and the same acpica_acenv
+# ordering edge, which kernel/include/kernel/acpi.h needs because it includes
+# acpi.h.
+kernel_upstream_c_sources += acpica_sources

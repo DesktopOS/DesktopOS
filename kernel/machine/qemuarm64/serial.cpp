@@ -21,7 +21,6 @@ constexpr size_t kInterruptMaskRegister = 0x38 / sizeof(uint32_t);
 constexpr size_t kControlRegister = 0x30 / sizeof(uint32_t);
 
 constexpr uint32_t kFlagTransmitFull = 1 << 5;
-constexpr uint32_t kFlagReceiveEmpty = 1 << 4;
 
 constexpr uint32_t kControlUartEnable = 1 << 0;
 constexpr uint32_t kControlTransmitEnable = 1 << 8;
