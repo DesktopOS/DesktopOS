@@ -23,7 +23,8 @@ line-length = 120
 # Vendored trees contain no Python today, but exclude them so a future import
 # that happens to ship .py helpers does not start failing the hook.
 extend-exclude = [
-    "build",
+    "build-x86_64",
+    "build-aarch64",
     "binaries",
     # The llvm-project submodule ships a great deal of Python of its own.
     "external",

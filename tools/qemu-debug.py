@@ -54,7 +54,7 @@ def main() -> int:
 
     if not os.path.isfile(options.iso):
         sys.stderr.write(
-            f"qemu-debug: {options.iso} not found -- build it first with:\n    meson compile -C build iso\n"
+            f"qemu-debug: {options.iso} not found -- build it first with:\n    meson compile -C build-x86_64 iso\n"
         )
         return 1
 

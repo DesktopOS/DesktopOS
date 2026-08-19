@@ -10,11 +10,11 @@
 
       // Symbols must come from the separated debug info: the Kernel image
       // itself is stripped (objcopy --strip-debug --strip-unneeded).
-      "program": "${workspaceFolder}/build/kernel/Kernel.dbg",
+      "program": "${workspaceFolder}/build-x86_64/kernel/Kernel.dbg",
 
       // DWARF comp_dir is the build directory and file names are relative to
       // it ("../kernel/machine/pc/main.cpp"), so gdb resolves sources from here.
-      "cwd": "${workspaceFolder}/build",
+      "cwd": "${workspaceFolder}/build-x86_64",
 
       "miDebuggerServerAddress": "localhost:1234",
       "MIMode": "gdb",

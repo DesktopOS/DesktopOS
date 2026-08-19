@@ -3,8 +3,8 @@
 Builds and boots on the QEMU `virt` board, and runs ring three. Not at parity with x86-64: what
 works is listed below, and what does not is SMP and dynamic linking.
 
-    meson setup build-arm64 --cross-file cross/aarch64-elf.ini
-    ninja -C build-arm64 run
+    meson setup build-aarch64 --cross-file cross/aarch64-elf.ini
+    ninja -C build-aarch64 run
 
 The cross file is the only thing that selects an architecture. Everything else -- the target triple,
 the flag groups, the cross tool prefix, the `arch/` and `machine/` directories, the linker script and
@@ -36,7 +36,7 @@ one board that goes with it.
 | Dynamic linking, thread-local storage | works |
 | SMP | works |
 
-`ninja -C build-arm64 run` reaches the same end state the PC does, on four processors: the `Loader`
+`ninja -C build-aarch64 run` reaches the same end state the PC does, on four processors: the `Loader`
 binds `Test` against the three shared objects, `Test` drives `TestService` over RPC, and it exits
 with code 0.
 

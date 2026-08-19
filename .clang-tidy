@@ -6,7 +6,7 @@
 #   Run with:  tools/format.py --lint          (changed files)
 #              tools/format.py --lint --all    (whole first-party tree)
 #
-#   clang-tidy reads build/compile_commands.json, so it sees the real
+#   clang-tidy reads build-x86_64/compile_commands.json, so it sees the real
 #   cross-compile flags (-target x86_64-pc-elf, -ffreestanding, the musl and
 #   libc++ include paths). It does not need its own configuration for any of
 #   that. Reconfigure meson before linting if you have added source files.

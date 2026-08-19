@@ -20,7 +20,7 @@ project(
 
 if not meson.is_cross_build()
   error(
-    'DesktopOS must be configured with a cross file:\n' + '    meson setup build       --cross-file cross/x86_64-elf.ini\n' + '    meson setup build-arm64 --cross-file cross/aarch64-elf.ini',
+    'DesktopOS must be configured with a cross file:\n' + '    meson setup build-x86_64  --cross-file cross/x86_64-elf.ini\n' + '    meson setup build-aarch64 --cross-file cross/aarch64-elf.ini',
   )
 endif
 

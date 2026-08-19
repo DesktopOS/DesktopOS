@@ -10,7 +10,8 @@ symbols
 /.cache/
 
 # Meson / Ninja out-of-tree build
-/build/
+/build-x86_64/
+/build-aarch64/
 
 # Byte-compiled tooling in tools/
 __pycache__/

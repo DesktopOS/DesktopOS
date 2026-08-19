@@ -41,7 +41,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Keep in sync with the `DisableFormat: true` sentinel .clang-format files, with
 # extend-exclude in ruff.toml, and with ExcludeHeaderFilterRegex in .clang-tidy.
 VENDORED = (
-    "build/",
+    "build-x86_64/",
+    "build-aarch64/",
     "binaries/",
     # The llvm-project submodule. `git ls-files` does not descend into a
     # submodule, so --all never reaches it anyway; this entry is what stops an
@@ -255,14 +256,14 @@ def run_meson_format(tool: str, paths: list[str], check: bool) -> tuple[int, lis
 
 
 def run_clang_tidy(tool: str, paths: list[str]) -> int:
-    """Run clang-tidy against build/compile_commands.json."""
+    """Run clang-tidy against build-x86_64/compile_commands.json."""
     if not paths:
         return 0
-    build_dir = os.path.join(ROOT, "build")
+    build_dir = os.path.join(ROOT, "build-x86_64")
     if not os.path.isfile(os.path.join(build_dir, "compile_commands.json")):
         sys.stderr.write(
-            "format: build/compile_commands.json not found. Configure first with:\n"
-            "    meson setup build --cross-file cross/x86_64-elf.ini\n"
+            "format: build-x86_64/compile_commands.json not found. Configure first with:\n"
+            "    meson setup build-x86_64 --cross-file cross/x86_64-elf.ini\n"
         )
         return 1
 
