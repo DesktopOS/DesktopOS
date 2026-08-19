@@ -120,11 +120,15 @@ void startup(uintptr_t devicetree) {
   markKernelPages();
   markDevicetreePages();
 
-  // The port stops here. initializeMemory() is next: it builds the free page list, gives the kernel
-  // an address space of its own with per-segment permissions taken from the program headers, and
-  // starts using it -- all of which needs the paging in kernel/arch/aarch64/paging.cpp, which is
-  // still a set of stubs.
-  DbgPrintf("Paging is not implemented yet; halting.");
+  initializeMemory();
+
+  // Everything from here on is running on the kernel's own address space rather than on the block
+  // descriptors start.S came up with.
+  console::initialize();
+  printf("Desktop Operating System\n");
+  printf("Copyright (C) Andrew Harper\n\n");
+
+  DbgPrintf("The scheduler is not implemented yet; halting.");
   haltForever();
 }
 } // namespace desktop::kernel::boot

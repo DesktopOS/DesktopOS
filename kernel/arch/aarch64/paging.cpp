@@ -5,7 +5,9 @@
  *   Paging
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <arch/boot.h>
 #include <arch/pte.h>
+#include <kernel/boot.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
 #include <kernel/processor.h>
@@ -77,13 +79,196 @@ void invalidateLocalTlb() {
                    : "memory");
 }
 
-void freePte(void *address) { panic("Paging is not implemented on aarch64"); }
-
-void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions, MemoryCache cache) {
-  panic("Paging is not implemented on aarch64");
+namespace {
+// Levels are numbered as the x86-64 port numbers them -- 1 is the leaf and 4 is the root -- because
+// kernel/memory/ names them and reads the same on both. ARM counts the other way, 0 at the root, so
+// portable level L is ARM level 4 - L and the address bits it selects start at 12 + 9 * (L - 1).
+constexpr unsigned indexAt(uintptr_t address, int level) {
+  return (address >> (12 + 9 * (level - 1))) & 0x1ff;
 }
 
-void reservePte(void *address) { panic("Paging is not implemented on aarch64"); }
+// Anything in the high half is translated through TTBR1, which is the kernel's own root and is
+// written once. Everything else is a process's, through TTBR0.
+bool isKernelAddress(const void *address) { return reinterpret_cast<intptr_t>(address) < 0; }
 
-void unmapPage(void *address, bool free) { panic("Paging is not implemented on aarch64"); }
+// The table an entry points at, through the direct map. There is no recursive self map here: TTBR1
+// means the kernel's tables are not in every address space's root, so there is nothing for a self
+// map to be recursive about, and the direct map reaches any table by physical address.
+Pte *tableBelow(const Pte *entry) {
+  return static_cast<Pte *>(physicalAddressToVirtual(entry->physicalAddress()));
+}
+
+// The kernel's root table, which changes exactly once: boot builds a finished one beside the block
+// descriptors start.S came up on, and everything reserved or mapped between those two moments goes
+// into the new one while the processor is still running out of the old.
+//
+// This is what the x86-64 port does by repointing its self map, and for the same reason -- the
+// kernel image cannot be remapped a page at a time underneath the instruction stream doing the
+// remapping.
+Pte *KernelRoot = KernelPageDirectory;
+physaddr_t KernelRootPhysical;
+
+Pte *rootTable(const void *address) {
+  if (isKernelAddress(address)) {
+    return KernelRoot;
+  }
+
+  return static_cast<Pte *>(physicalAddressToVirtual(currentPageDirectory()));
+}
+} // namespace
+
+// Walks to the entry at `level`, or returns null if nothing on the way there exists. Unlike the
+// x86-64 counterpart -- which computes an address in the self map and so always has something to
+// point at -- this has to walk, so a caller that means to create the path says so by calling
+// reservePte instead.
+Pte *getPte(void *address, int level) {
+  assert((level >= 1) && (level <= 4));
+
+  auto addr = reinterpret_cast<uintptr_t>(address);
+  auto table = rootTable(address);
+
+  for (int current = 4; current > level; --current) {
+    auto entry = &table[indexAt(addr, current)];
+    if (!entry->table()) {
+      return nullptr;
+    }
+
+    table = tableBelow(entry);
+  }
+
+  return &table[indexAt(addr, level)];
+}
+
+// Creates the path down to `address` and marks the leaf reserved, which is what says an address is
+// spoken for before anything is mapped there.
+//
+// The intermediate entries are built with the ordinary constructor even though a table descriptor
+// reads almost none of what it sets: for a table, everything in bits 11:2 -- the attribute index,
+// the access permissions, shareability, the access flag -- is ignored by the hardware, and the
+// execute-never bits it does define live at 59 and 60 rather than at 53 and 54. So what this writes
+// is either the address, the two bits that make it a table, or ignored. Access is restricted at the
+// leaf, not on the way down.
+void reservePte(void *address) {
+  auto addr = reinterpret_cast<uintptr_t>(address);
+  auto kernel = isKernelAddress(address);
+  auto table = rootTable(address);
+
+  for (int level = 4; level > 1; --level) {
+    auto entry = &table[indexAt(addr, level)];
+
+    if (!entry->present()) {
+      auto next =
+          Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute);
+      entry->update(kernel ? next.global(true) : next.user(true));
+    } else if (!entry->table()) {
+      // A block descriptor where a table was wanted. Splitting one while the processor is running
+      // out of it is exactly what break-before-make forbids, so boot builds the finished tables
+      // separately instead -- see archPrepareKernelAddressSpace below.
+      panic("Page table entry is a block");
+    }
+
+    table = tableBelow(entry);
+  }
+
+  auto pte = &table[indexAt(addr, 1)];
+  assert(pte->invalid());
+  pte->update(Pte(Pte::Type::kReserved));
+}
+
+void freePte(void *address) {
+  auto pte = getPte(address, 1);
+  assert(pte && pte->reserved());
+
+  pte->update(Pte(Pte::Type::kInvalid));
+}
+
+// No TLB maintenance, and that is architectural rather than an omission: a translation table walk
+// may not cache an invalid entry, so nothing can be holding a stale translation for an address that
+// was reserved a moment ago. Going the other way does need it, which is why unmapPage invalidates
+// and this does not.
+void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions, MemoryCache cache) {
+  auto pte = getPte(address, 1);
+  assert(pte && pte->reserved());
+
+  auto entry = Pte(Pte::Type::kPhysical, physical, permissions, cache);
+  pte->update(isKernelAddress(address) ? entry.global(true) : entry.user(true));
+}
+
+void unmapPage(void *address, bool shouldFreePage) {
+  auto pte = getPte(address, 1);
+  assert(pte && (pte->present() || pte->reserved()));
+
+  if (!pte->present()) {
+    shouldFreePage = false;
+  }
+
+  auto physical = pte->physicalAddress();
+  pte->update(Pte(Pte::Type::kReserved));
+
+  invalidateTlb(address);
+
+  if (shouldFreePage) {
+    freePage(physical);
+  }
+}
+
+// TTBR0, which is the process half. TTBR1 is the kernel's and is written once, by
+// archActivateKernelAddressSpace, and never again -- so unlike the x86-64 CR3 reload this switches
+// a process without disturbing anything of the kernel's, and there are no global pages to preserve
+// across it because the kernel's mappings are not in this root at all.
+void switchPageTables(physaddr_t address) {
+  asm volatile("msr ttbr0_el1, %0\n"
+               "isb" ::"r"(address)
+               : "memory");
+}
+
+physaddr_t currentPageDirectory() {
+  physaddr_t address;
+  asm volatile("mrs %0, ttbr0_el1" : "=r"(address));
+  return address;
+}
+
+namespace boot {
+// Nothing to reserve. The virt board holds its secondary cores powered off until the kernel issues
+// a PSCI CPU_ON, so there is no trampoline placed anywhere for one to start on.
+void archReserveBootPages() {}
+
+// Builds the address space the kernel runs in from here on, beside the one it is running in now.
+//
+// start.S came up on two block descriptors: a gigabyte of Device memory at kernel_mapping_addr and
+// a gigabyte of normal memory covering the image. The image has to be remapped a page at a time so
+// that each program header gets its own permissions, and a block cannot be split into a table while
+// the processor is executing out of it -- break-before-make means invalidating it first, and what
+// would be invalidated is the instruction stream doing the invalidating.
+//
+// So a second root is built here instead, and everything reserved or mapped from now on goes into
+// it. The direct map carries over wholesale, the Device gigabyte carries over as the block it
+// already is, and the kernel's own gigabyte is left empty for the program headers to fill.
+void archPrepareKernelAddressSpace() {
+  KernelRootPhysical = allocatePage(true);
+  auto root = static_cast<Pte *>(physicalAddressToVirtual(KernelRootPhysical));
+
+  root[indexAt(kDirectMapBase, 4)] = KernelPageDirectory[indexAt(kDirectMapBase, 4)];
+
+  auto levelOnePhysical = allocatePage(true);
+  auto levelOne = static_cast<Pte *>(physicalAddressToVirtual(levelOnePhysical));
+  levelOne[indexAt(kKernelMappingBase, 3)] = KernelL1[indexAt(kKernelMappingBase, 3)];
+
+  root[indexAt(kKernelMappingBase, 4)] =
+      Pte(Pte::Type::kPhysical, levelOnePhysical, MemoryPermissions::kReadWriteExecute)
+          .global(true);
+
+  KernelRoot = root;
+}
+
+// One register write. The new root maps this instruction stream at the address it is already
+// running at, which is what makes replacing a translation base register underneath it legal.
+void archActivateKernelAddressSpace() {
+  asm volatile("msr ttbr1_el1, %0\n"
+               "isb" ::"r"(KernelRootPhysical)
+               : "memory");
+
+  invalidateTlb();
+}
+} // namespace boot
 } // namespace desktop::kernel

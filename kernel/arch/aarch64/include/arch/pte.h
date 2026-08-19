@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <desktop/types.h>
@@ -305,6 +306,15 @@ Pte *getPte(void *address, int level);
 void invalidateLocalTlb();
 void reservePte(void *address);
 
+// Where the kernel is mapped, and what virtualAddressToPhysical() subtracts. The gigabyte starting
+// here is the Device block start.S installs over everything below RAM; the gigabyte after it is the
+// one the image was loaded into.
+constexpr uintptr_t kKernelMappingBase = 0xffffffff80000000;
+
 extern Pte DirectMap3[512];
 extern Pte KernelPageDirectory[512];
+
+namespace boot {
+extern std::array<Pte, 512> KernelL1;
+}
 } // namespace desktop::kernel

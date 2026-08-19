@@ -74,5 +74,6 @@ uintptr_t InitialStack[0x600] Aligned(kPageSize);
 static ApStartupData BootApStartupData;
 void *StartApCode = nullptr;
 ApStartupData *StartApData = &BootApStartupData;
+
 } // namespace boot
 } // namespace desktop::kernel

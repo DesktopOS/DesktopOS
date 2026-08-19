@@ -44,13 +44,6 @@ IdtRegister IdtRegister = {.base = reinterpret_cast<uint64_t>(Idt), .limit = siz
 
 uintptr_t InitialStack[0x600] Aligned(kPageSize);
 
-// Two pages below 1 MB for the application processor trampoline, because a processor coming out of
-// INIT-SIPI starts in real mode and can only be sent somewhere it can address. The addresses are
-// here rather than beside the page database that reserves them because they are not a fact about
-// memory management: they have to match what startup.S was assembled to run at.
-void *StartApCode = reinterpret_cast<void *>(0x8000);
-ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
-
 static void initializeRealtimeClock();
 
 static void calibrateTimer() {

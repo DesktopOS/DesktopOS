@@ -24,15 +24,17 @@ configuration builds the kernel and nothing above it.
 | Physical memory map from the devicetree | works |
 | Page database, direct map | works |
 | TLB maintenance | works |
-| Paging against `kernel/memory/` | not started -- `paging.cpp` panics |
+| Paging against `kernel/memory/` | works |
+| Kernel address space, per-segment permissions | works |
+| Kernel heap | works |
 | GIC, interrupt dispatch | not started |
 | Generic timer | not started -- `time.cpp` panics |
 | Interrupt protection level | provisional, see below |
 | Context switch, scheduler, idle thread | not started |
 | SMP, user mode, syscalls, boot archive | not started |
 
-The next piece is memory: the map out of the devicetree, the page database, and paging against
-`kernel/memory/`. Everything else waits on it, including the static constructors — see below.
+The next piece is the GICv3, and then the generic timer and a context switch. `time.cpp` panics
+until there is an interrupt controller to deliver a timer interrupt through.
 
 ## What is worth knowing before adding to it
 
@@ -57,6 +59,14 @@ the registers cleared, leaving the blob at the base of RAM padded to a full mega
 root of its own, so a page table walk goes through the direct map -- which is what `findUserPte`
 already does on both ports -- and creating a user address space allocates an empty root rather than
 copying the kernel's half into it.
+
+**The kernel's root table changes once.** `start.S` comes up on two block descriptors, and the image
+has to be remapped a page at a time to give each program header its own permissions — which a block
+cannot be split into a table for, because break-before-make means invalidating the very instruction
+stream doing the invalidating. So `archPrepareKernelAddressSpace` builds a second root beside the
+first, everything reserved or mapped from then on goes into it, and
+`archActivateKernelAddressSpace` installs it with one write to TTBR1. The x86-64 port does the same
+thing by repointing its self map.
 
 **TLB maintenance is explicit and broadcast.** Every page table write needs
 `dsb ishst; tlbi ...is; dsb ish; isb` around it, which x86-64 never had to express. In exchange the

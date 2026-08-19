@@ -5,6 +5,7 @@
  *   Console support
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <kernel/boot.h>
 #include <kernel/console.h>
 #include <kernel/debug.h>
 
@@ -15,6 +16,13 @@
 // The colour and cursor calls are accepted and dropped rather than refused: they are how a caller
 // says what it means, not a demand that the hardware be able to do it, and
 // kernel/syscall/console.cpp offers them to user mode whatever the machine underneath is.
+
+namespace desktop::kernel::boot {
+// Nothing to map. The only device this machine has a driver for is the PL011, and the Device block
+// descriptor that kernel/arch/aarch64 installs over the gigabyte below kernel_mapping_addr already
+// reaches it -- which is the whole reason that block exists.
+void machineMapEarlyDevices() {}
+} // namespace desktop::kernel::boot
 
 namespace desktop::kernel::console {
 
