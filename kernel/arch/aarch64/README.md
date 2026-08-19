@@ -34,18 +34,14 @@ one board that goes with it.
 | User address spaces, faults, system calls | works |
 | Boot archive, `Loader`, ring three | works |
 | Dynamic linking, thread-local storage | works |
-| SMP | not started |
+| SMP | works |
 
-`ninja -C build-arm64 run` reaches the same end state the PC does: the `Loader` binds `Test` against
-the three shared objects, `Test` drives `TestService` over RPC, and it exits with code 0.
+`ninja -C build-arm64 run` reaches the same end state the PC does, on four processors: the `Loader`
+binds `Test` against the three shared objects, `Test` drives `TestService` over RPC, and it exits
+with code 0.
 
-SMP is what is left. The secondary cores are held powered off by PSCI until the kernel issues
-`CPU_ON`, and it does not; `invokeScheduler`, `invokeDpc`, `ipiCall` and `stopOtherProcessors` all
-ignore the processor they are given because there has only ever been one; and each core needs its own
-redistributor frame found rather than the first one assumed. Before any of that,
-`currentProcess()` and `currentThread()` have to stop being an `mrs` of `TPIDR_EL1` and a load
-through it -- a thread preempted between the two can finish the read against another processor's
-block. Keeping the current thread in `SP_EL0`, as Linux does, makes both of them one instruction.
+What is left is drivers. There is no virtio, so there is no disk and no network, and the boot
+archive is still the whole of what the system can read.
 
 ## What is worth knowing before adding to it
 
@@ -88,10 +84,33 @@ first, everything reserved or mapped from then on goes into it, and
 `archActivateKernelAddressSpace` installs it with one write to TTBR1. The x86-64 port does the same
 thing by repointing its self map.
 
+**A processor is started by asking the firmware, not by placing a trampoline.** The secondary cores
+are held powered off until the kernel issues a PSCI `CPU_ON` naming an address to start at, which is
+the opposite of the x86-64 arrangement where the trampoline has to exist at a real-mode address
+before the INIT-SIPI that jumps to it -- `archReserveBootPages` has nothing to reserve here. The
+conduit and the function identifier are read from `/psci` rather than assumed, and the processors
+themselves from `/cpus`, whose `reg` is the affinity in `MPIDR_EL1`: the same value a `CPU_ON` names
+a processor by, the interrupt controller routes to, and `ICC_SGI1R_EL1` targets.
+
+A secondary comes up through `start.S` alongside the primary. What it skips is what must happen
+once -- zeroing `.bss` and building the two root tables -- and what it needs instead is in
+`ApStartupData`, read at its physical address because the MMU is off: a stack, and the kernel's
+translation root, which is *not* `KernelPageDirectory` but the one boot replaced it with.
+
+**Each processor has its own redistributor, and it has to find it.** `GICR_TYPER` reports the
+affinity a frame belongs to, so the walk matches that against `MPIDR_EL1` rather than indexing the
+region by processor number: which frame belongs to which processor is the hardware's to say, and
+every frame answers, so indexing wrongly programs the wrong one silently. Everything private to a
+processor goes with it -- the wake protocol, the CPU interface, the software generated interrupts,
+and the generic timer's comparator and private interrupt -- so a secondary does all of it again and
+none of it for anyone else.
+
 **TLB maintenance is explicit and broadcast.** Every page table write needs
 `dsb ishst; tlbi ...is; dsb ish; isb` around it, which x86-64 never had to express. In exchange the
 inner-shareable TLBI reaches every processor in hardware, so the shootdown IPI and its batching
-threshold have no counterpart here.
+threshold have no counterpart here. What does have one is `abandonAddressSpace`: getting a processor
+off tables that are about to be freed is not a translation being invalidated but a register being
+reloaded, and only that processor can do it.
 
 **Thread-local storage is variant I, and the compiler asks for it through descriptors.** The blocks
 sit above the thread pointer where x86-64 puts them below, and the control block ends

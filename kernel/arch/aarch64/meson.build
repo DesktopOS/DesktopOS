@@ -23,11 +23,8 @@ kernel_cpp_sources += files(
   'time.cpp',
 )
 
-# vectors.S is not here: it reads the generated offsets and is assembled from
-# the copy produced below.
-kernel_asm_sources += files(
-  'start.S',
-)
+# Nothing is listed here: every assembly file in this directory reads the
+# generated offsets and is assembled from the copy produced below.
 
 #############################################################
 # Generated offsets
@@ -89,7 +86,7 @@ asmoffsets = custom_target(
   ],
 )
 
-foreach name : ['kernel', 'vectors']
+foreach name : ['kernel', 'start', 'vectors']
   kernel_asm_sources += custom_target(
     name + '.gen.S',
     output: name + '.gen.S',

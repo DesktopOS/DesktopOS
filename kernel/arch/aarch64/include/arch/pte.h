@@ -301,6 +301,11 @@ static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kRead).table(
 // map, because TTBR1 keeps the kernel's tables in a root of their own.
 Pte *findUserPte(physaddr_t root, void *address);
 
+// The kernel's translation root, which is TTBR1 and is not what currentPageDirectory() answers --
+// that is TTBR0, the process half. Read by the path that starts a processor, since a processor
+// coming up has to be told the root the kernel replaced its boot one with.
+physaddr_t kernelPageDirectory();
+
 void freePte(void *address);
 Pte *getPte(void *address, int level);
 void invalidateLocalTlb();

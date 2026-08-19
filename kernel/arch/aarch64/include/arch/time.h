@@ -23,6 +23,10 @@ extern uint64_t CounterTicksInOneMicrosecond;
 // this the only piece of timekeeping the machine layer has to supply.
 void initializeTimer(unsigned interrupt);
 
+// The half of it that belongs to one processor, which every processor the kernel starts has to do
+// for itself.
+void initializeProcessorTimer();
+
 // Arms the timer for a single deadline, and how many times it has fired. Both exist so that boot
 // can show the interrupt arriving before there is a scheduler to do anything with it.
 void requestTimerTicks(uint64_t microseconds);

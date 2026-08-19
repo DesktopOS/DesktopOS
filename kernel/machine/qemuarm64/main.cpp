@@ -202,8 +202,35 @@ static void initializeRealtimeClock() {
   DbgPrintf("Real time clock reads %u seconds since the epoch", seconds);
 }
 
+// Every other processor the devicetree describes, turned on. Here rather than in startup() for the
+// reason the PC starts its own here: a processor being started needs to allocate, to take locks and
+// to reach the scheduler, none of which exists until the process manager is running.
+static void startProcessors() {
+  uint64_t affinities[8];
+  auto count = devicetreeProcessors(Devicetree, affinities, countof(affinities));
+  if (!count) {
+    panic("The devicetree describes no processors");
+  }
+
+  if (count > countof(affinities)) {
+    DbgPrintf("The devicetree describes %llu processors; using the first %llu", count,
+              countof(affinities));
+    count = countof(affinities);
+  }
+
+  bool hypervisorCall = false;
+  uint32_t cpuOn = 0;
+  if (!devicetreePsci(Devicetree, hypervisorCall, cpuOn)) {
+    DbgPrintf("The devicetree describes no PSCI; this processor is the whole machine");
+    return;
+  }
+
+  desktop::kernel::boot::startProcessors(affinities, count, hypervisorCall, cpuOn);
+}
+
 int initializationThread(void *context) {
   loadBootArchive();
+  startProcessors();
 
   console::setForegroundColor(Color::kBrightWhite);
   DbgPrintf("Desktop has booted");

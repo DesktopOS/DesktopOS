@@ -16,6 +16,8 @@
 // model reaches code and data PC-relative, which happens to be correct while running at the load
 // address, but anything that goes through an absolute address in .data.rel.ro would not be.
 
+#include <arch/asmoffsets.h>
+
 .extern _ZN7desktop6kernel4boot12InitialStackE
 .extern _ZN7desktop6kernel4boot11BootTtbr0L0E
 .extern _ZN7desktop6kernel4boot11BootTtbr0L1E
@@ -23,6 +25,8 @@
 .extern _ZN7desktop6kernel10DirectMap3E
 .extern _ZN7desktop6kernel19KernelPageDirectoryE
 .extern _ZN7desktop6kernel4boot7startupEm
+.extern _ZN7desktop6kernel4boot11StartApDataE
+.extern _ZN7desktop6kernel4boot27applicationProcessorStartupEv
 .extern exceptionVectors
 .extern _init
 
@@ -57,6 +61,23 @@ _start:
     // put there, which is why its main() took a dtb argument that was never anything but garbage.
     mov x19, x0
 
+    // Which processor this is, in the only terms available before there is a stack: zero for the one
+    // the firmware started and one for everything the kernel starts itself. What it decides is the
+    // three things below that must happen exactly once -- zeroing .bss, filling in the two root
+    // tables, and reading the devicetree -- and which function this ends up calling.
+    mov x21, xzr
+    b elCheck
+
+// Where a secondary begins, entered by PSCI with the MMU off, the caches off, and nothing of the
+// kernel's set up. Everything it needs is in StartApData, which the primary filled in before it
+// asked for this processor and which is read below at its physical address.
+.global secondaryEntry
+.type secondaryEntry, @function
+secondaryEntry:
+    mov x19, xzr
+    mov x21, #1
+
+elCheck:
     mrs x0, CurrentEL
     lsr x0, x0, #2
     cmp x0, #2
@@ -92,6 +113,13 @@ el1Entry:
     // The distance every symbol below has to be moved by to become the physical address it is
     // currently reachable at.
     ldr x20, =kernel_mapping_addr
+
+    // Everything from here to the MMU is the primary's to do once. A secondary comes up on the
+    // tables it left behind, which is what makes the two paths one: the identity map that carries
+    // the instruction stream across enabling translation is still built and still in .bss, and the
+    // kernel's own root has been replaced since -- so the secondary is given the current one rather
+    // than the one this code would install.
+    cbnz x21, secondaryTables
 
     // Zero .bss where it actually is. The page tables filled in below live in it, so this has to
     // come first, and the linker script counts it in eight byte words for this loop.
@@ -131,6 +159,22 @@ bssDone:
     orr x1, x1, #PTE_TABLE
     str x1, [x2, #(511 * 8)]
 
+    b tablesReady
+
+secondaryTables:
+    // The same identity map, and the kernel root the primary is using rather than the one built
+    // above. StartApData is a pointer, so this is two loads: the pointer at its physical address,
+    // and then the field, whose value is a physical address already.
+    ldr x0, =_ZN7desktop6kernel4boot11BootTtbr0L0E
+    sub x0, x0, x20
+
+    ldr x2, =_ZN7desktop6kernel4boot11StartApDataE
+    sub x2, x2, x20
+    ldr x2, [x2]
+    sub x2, x2, x20
+    ldr x2, [x2, #ApKernelRoot]
+
+tablesReady:
     ldr x1, =MAIR_VALUE
     msr mair_el1, x1
 
@@ -172,16 +216,31 @@ highHalf:
     isb
 
     // The stack grows down from the end of the array, and AAPCS64 requires it to be 16 byte
-    // aligned -- which is also what SCTLR_EL1.SA above now enforces.
+    // aligned -- which is also what SCTLR_EL1.SA above now enforces. A secondary was given one of
+    // its own, because the primary is still standing on this one.
+    cbz x21, primaryStack
+
+    ldr x0, =_ZN7desktop6kernel4boot11StartApDataE
+    ldr x0, [x0]
+    ldr x0, [x0, #ApStack]
+    b stackReady
+
+primaryStack:
     ldr x0, =_ZN7desktop6kernel4boot12InitialStackE
     mov x1, #INITIAL_STACK_SIZE
     add x0, x0, x1
+
+stackReady:
     mov sp, x0
 
     // Frame pointer and link register zeroed, so an unwind from the first frame terminates here
     // rather than walking into whatever the firmware left behind.
     mov x29, xzr
     mov x30, xzr
+
+    // A secondary runs none of this: the constructors have run, and what it starts is the
+    // per-processor half rather than the kernel.
+    cbnz x21, secondaryStartup
 
     // Static constructors, before any C++ that could read a global with a dynamic initializer.
     // KernelExecutable is one, and libunwind reaches it through dl_iterate_phdr, so a panic before
@@ -190,6 +249,10 @@ highHalf:
 
     mov x0, x19
     bl _ZN7desktop6kernel4boot7startupEm
+    b hang
+
+secondaryStartup:
+    bl _ZN7desktop6kernel4boot27applicationProcessorStartupEv
 
     // startup() does not return.
 hang:

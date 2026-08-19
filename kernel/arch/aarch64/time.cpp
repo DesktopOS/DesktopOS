@@ -170,14 +170,22 @@ void initializeTimer(unsigned interrupt) {
 
   TimerInterrupt = interrupt;
 
+  installInterruptHandler(interrupt, timerIsr, nullptr);
+  initializeProcessorTimer();
+
+  DbgPrintf("Generic timer at %llu Hz on interrupt %u", frequency, interrupt);
+}
+
+// The comparator and the interrupt, both of which belong to one processor: CNTP_CTL_EL0 and
+// CNTP_CVAL_EL0 are per-processor registers, and the timer arrives as a private interrupt, which
+// lives in that processor's own redistributor. The frequency and the interrupt number above are the
+// machine's and are read once.
+void initializeProcessorTimer() {
   // Masked until something asks for a deadline. The condition is armed with the count, and leaving
   // it enabled with nothing to fire for would only assert the line.
   asm volatile("msr cntp_ctl_el0, %0" ::"r"(kTimerMask));
 
-  installInterruptHandler(interrupt, timerIsr, nullptr);
-  enableInterrupt(interrupt, Irql::kTimer);
-
-  DbgPrintf("Generic timer at %llu Hz on interrupt %u", frequency, interrupt);
+  enableInterrupt(TimerInterrupt, Irql::kTimer);
 }
 
 // How many times the timer has fired. Exists so that boot can prove the interrupt arrives before

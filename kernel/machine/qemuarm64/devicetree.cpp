@@ -205,6 +205,96 @@ size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capaci
   return found;
 }
 
+// The processors, from /cpus. A cpu node's reg is the affinity in MPIDR_EL1, which is what a PSCI
+// call names a processor by and what the interrupt controller routes to -- so it is the identifier
+// everything about a secondary core is asked for.
+//
+// Matched on device_type rather than on the cpu@N name, for the reason the memory nodes are: the
+// specification makes the property the test. That also keeps the /cpus/cpu-map subtree out of the
+// answer, which describes the same processors again as a socket and cluster hierarchy and whose
+// nodes have no device_type at all.
+//
+// The cell count comes from /cpus rather than from the root, #address-cells being a property of the
+// node whose children are being addressed. Two is the specification's default for a node that does
+// not say; this board says one.
+size_t devicetreeProcessors(const FdtHeader *fdt, uint64_t *affinities, size_t capacity) {
+  uint32_t addressCells = 2;
+
+  const uint32_t *reg = nullptr;
+  bool isProcessor = false;
+  bool inProcessors = false;
+  size_t found = 0;
+
+  walk(
+      fdt,
+      [&](unsigned depth, const char *node) {
+        if (depth == 2) {
+          inProcessors = !strcmp(node, "cpus");
+        } else if (depth == 3) {
+          reg = nullptr;
+          isProcessor = false;
+        }
+      },
+      [&](unsigned depth, const char *, const char *name, const uint32_t *value, uint32_t length) {
+        if ((depth == 2) && inProcessors) {
+          if (!strcmp(name, "#address-cells")) {
+            addressCells = readBigEndian(*value);
+          }
+        } else if ((depth == 3) && inProcessors) {
+          if (!strcmp(name, "device_type")) {
+            isProcessor = length && !strcmp(reinterpret_cast<const char *>(value), "cpu");
+          } else if (!strcmp(name, "reg")) {
+            reg = value;
+          }
+        }
+      },
+      [&](unsigned depth, const char *) {
+        if ((depth != 3) || !inProcessors || !isProcessor || !reg) {
+          return;
+        }
+
+        auto cells = reg;
+        if (found < capacity) {
+          affinities[found] = readCells(cells, addressCells);
+        }
+
+        ++found;
+      });
+
+  return found;
+}
+
+// How to reach the firmware that turns a processor on, and what to ask it.
+//
+// Both are read rather than assumed. The conduit is whichever instruction traps to whatever
+// implements PSCI -- hvc when it is the hypervisor level above this kernel, smc when it is the
+// secure world -- and getting it wrong is an exception rather than a refusal. The function
+// identifier is spelled out by the binding as well, so there is nothing to look up: a board using
+// the 32-bit calling convention names a different number here and this asks for the one it names.
+bool devicetreePsci(const FdtHeader *fdt, bool &hypervisorCall, uint32_t &cpuOn) {
+  bool found = false;
+  bool inPsci = false;
+
+  walk(
+      fdt,
+      [&](unsigned depth, const char *node) { inPsci = (depth == 2) && !strcmp(node, "psci"); },
+      [&](unsigned depth, const char *, const char *name, const uint32_t *value, uint32_t length) {
+        if ((depth != 2) || !inPsci) {
+          return;
+        }
+
+        if (!strcmp(name, "method")) {
+          hypervisorCall = length && !strcmp(reinterpret_cast<const char *>(value), "hvc");
+          found = true;
+        } else if (!strcmp(name, "cpu_on")) {
+          cpuOn = readBigEndian(*value);
+        }
+      },
+      [&](unsigned, const char *) {});
+
+  return found;
+}
+
 // The ramdisk, from /chosen. This board's boot archive is what QEMU was given with -initrd, and the
 // two properties below are where it says it put it -- the same pair the arm64 Linux boot protocol
 // uses, written into the tree whether or not the pointer to that tree was ever handed over.

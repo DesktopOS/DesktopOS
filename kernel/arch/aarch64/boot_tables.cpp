@@ -64,13 +64,14 @@ constinit std::array<Pte, 512> BootTtbr0L1 Aligned(kPageSize) = [] {
   return table;
 }();
 
-// The stack every processor boots on, and the one the initialization thread runs on until the
-// process manager gives it one of its own.
+// The stack this processor boots on, and the one the initialization thread runs on until the
+// process manager gives it one of its own. A secondary is given a stack of its own, out of the
+// pool, by the time it is started.
 uintptr_t InitialStack[0x600] Aligned(kPageSize);
 
-// There is no application processor trampoline: the virt board holds its secondary cores powered
-// off until the kernel issues a PSCI CPU_ON, so there is nothing to place below 1 MB and nothing to
-// reserve. Both exist because kernel/memory/init.cpp and kernel/process/init.cpp name them.
+// There is no application processor trampoline: a secondary is started at an address of the
+// kernel's choosing rather than at one the firmware fixes, so there is nothing to place below 1 MB
+// and nothing for kernel/memory/init.cpp to mark.
 static ApStartupData BootApStartupData;
 void *StartApCode = nullptr;
 ApStartupData *StartApData = &BootApStartupData;

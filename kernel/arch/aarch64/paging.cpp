@@ -36,6 +36,11 @@
 //   before it puts the new one up. x86-64 can simply overwrite.
 
 namespace desktop::kernel {
+namespace boot {
+// The kernel's own translation root, once archPrepareKernelAddressSpace has built it. Out here
+// rather than beside KernelRoot below because a processor being started is given it.
+physaddr_t KernelRootPhysical;
+} // namespace boot
 
 // A page table entry is published with a store and a barrier, and the caller invalidates whatever
 // the old value might still be cached as. The store is through a volatile reference so the compiler
@@ -111,7 +116,6 @@ Pte *tableBelow(const Pte *entry) {
 // kernel image cannot be remapped a page at a time underneath the instruction stream doing the
 // remapping.
 Pte *KernelRoot = KernelPageDirectory;
-physaddr_t KernelRootPhysical;
 
 Pte *rootTable(const void *address) {
   if (isKernelAddress(address)) {
@@ -479,18 +483,40 @@ void destroyUserAddressSpace(physaddr_t root) {
   freePage(root);
 }
 
-// Takes this processor off an address space that is about to be destroyed. There is one processor,
-// so there is nobody to ask: the x86-64 counterpart sends an inter-processor interrupt because
-// another processor may still be standing on the root.
-void abandonAddressSpace(physaddr_t root, physaddr_t replacement) {
-  if (currentPageDirectory() != root) {
+namespace {
+struct AbandonRequest {
+  physaddr_t root;
+  physaddr_t replacement;
+};
+
+void abandonAddressSpaceWorker(void *context) {
+  auto request = static_cast<const AbandonRequest *>(context);
+
+  // The register rather than the cached copy in the control block. A processor that has not yet run
+  // the scheduler has never written the cached one, and startProcessors leaves the two disagreeing
+  // until it does; what decides whether this processor is translating through the doomed tables is
+  // the value the processor is actually using.
+  if (currentPageDirectory() != request->root) {
     return;
   }
 
-  switchPageTables(replacement);
-  currentPcb()->pageDirectory = replacement;
+  switchPageTables(request->replacement);
+  currentPcb()->pageDirectory = request->replacement;
+
+  // The process is about to be taken apart, and the control block holds a bare pointer to it. The
+  // system process is what this processor is running in now, and it is never collected.
   currentPcb()->currentProcess = Process::system();
   invalidateLocalTlb();
+}
+} // namespace
+
+// Gets every processor off an address space that is about to be destroyed. Not just this one: a
+// thread of the dying process was last running somewhere, and nothing moves that processor's TTBR0
+// until it switches threads -- so a processor left standing on these tables translates through
+// pages that have gone back to the free list and are zeroed by the next allocation.
+void abandonAddressSpace(physaddr_t root, physaddr_t replacement) {
+  AbandonRequest request{root, replacement};
+  ipiCall(abandonAddressSpaceWorker, &request);
 }
 
 // TTBR0, which is the process half. TTBR1 is the kernel's and is written once, by
@@ -514,6 +540,8 @@ void switchAddressSpace(physaddr_t pageDirectory) {
   switchPageTables(pageDirectory);
   invalidateLocalTlb();
 }
+
+physaddr_t kernelPageDirectory() { return boot::KernelRootPhysical; }
 
 physaddr_t currentPageDirectory() {
   physaddr_t address;

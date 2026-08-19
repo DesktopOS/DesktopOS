@@ -895,15 +895,16 @@ else
   # onto directly, and being system registers rather than MMIO they are usable
   # before there is a memory manager to map anything with.
   #
-  # -smp 1 because secondary cores are held powered off by PSCI until the kernel
-  # turns them on, and it does not yet.
+  # Four processors, which the kernel turns on itself: the virt board holds them
+  # powered off until it issues a PSCI CPU_ON, and where they are and how to ask
+  # come out of the devicetree.
   qemu_machine_args = [
     '-M',
     'virt,gic-version=3',
     '-cpu',
     'cortex-a72',
     '-smp',
-    '1',
+    '4',
     # virt has no display device, but QEMU still opens an empty window without
     # this. The PC target deliberately keeps its window: that is where the VGA
     # console goes.

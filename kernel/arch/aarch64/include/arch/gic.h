@@ -23,6 +23,13 @@ constexpr unsigned kSoftwareInterruptCount = 16;
 // those run at.
 constexpr unsigned kSchedulerInterrupt = 0;
 constexpr unsigned kDpcInterrupt = 1;
+
+// And the third, which is one processor asking every other to run something for it. At Irql::kIpi,
+// above the two above and below the timer, exactly as the x86-64 vector is.
+constexpr unsigned kIpiInterrupt = 2;
+
+// And the fourth, which is a panic telling every other processor to stop writing to the console.
+constexpr unsigned kHaltInterrupt = 3;
 constexpr unsigned kPrivateInterruptBase = 16;
 constexpr unsigned kSharedInterruptBase = 32;
 
@@ -56,13 +63,30 @@ void initializeInterruptProtection();
 
 void initializeInterruptController(physaddr_t distributor, physaddr_t redistributor);
 
+// The half of the controller that belongs to one processor: its own redistributor, and its own CPU
+// interface. Called once by the processor the kernel booted on, from the function above, and once
+// by every processor the kernel starts afterwards.
+void initializeProcessorInterrupts();
+
 // Unmasks an interrupt and gives it the priority that goes with the protection level it is to be
 // serviced at. Handlers are attached separately, through installInterruptHandler.
 void enableInterrupt(unsigned interrupt, Irql irql);
 
-// Raises a software generated interrupt on this processor. The only way to see the controller work
-// before there is a device wired to it.
+// Raises a software generated interrupt on the processor with the given affinity, or on this one.
+//
+// Not the interrupt routing mode bit at 40, which is the obvious way to say "everyone" and means
+// every processor *except* this one -- so using it to interrupt yourself sends the interrupt
+// nowhere at all, silently.
+void sendInterrupt(uint64_t affinity, unsigned interrupt);
 void sendSelfInterrupt(unsigned interrupt);
+
+// This processor's affinity, as MPIDR_EL1 gives it: the identifier a target is named by above, and
+// what the interrupt controller routes a shared interrupt to.
+inline uint64_t readAffinity() {
+  uint64_t mpidr;
+  asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+  return mpidr & 0xff00ffffff;
+}
 
 struct TrapFrame;
 
@@ -70,4 +94,7 @@ struct TrapFrame;
 // choose another thread -- which the caller has to act on, because switching threads means leaving
 // on a stack this cannot get to.
 uint64_t dispatchInterrupt(TrapFrame *frame);
+
+// The body of the interprocessor interrupt, in processor.cpp beside the call that raises it.
+void runInterprocessorCalls();
 } // namespace desktop::kernel

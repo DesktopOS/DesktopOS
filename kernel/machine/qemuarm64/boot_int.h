@@ -67,6 +67,16 @@ size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t 
 // Where the boot archive is, from /chosen. False when this machine was started without one.
 bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range);
 
+// The affinity of every processor, from /cpus, in the order the tree lists them -- which puts the
+// one this kernel booted on first. Returns how many there are, more than `capacity` if there were
+// more than would fit.
+size_t devicetreeProcessors(const FdtHeader *fdt, uint64_t *affinities, size_t capacity);
+
+// How a processor is turned on: whether the PSCI conduit is hvc or smc, and the function identifier
+// to ask CPU_ON by. False when the tree describes no PSCI at all, which is a board whose secondary
+// cores are started some other way.
+bool devicetreePsci(const FdtHeader *fdt, bool &hypervisorCall, uint32_t &cpuOn);
+
 // The register windows of the node whose compatible list contains `compatible`, in the order the
 // node's reg property gives them. Returns how many it found, or zero if there is no such node.
 size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryRange *ranges,

@@ -48,6 +48,12 @@ void desktop::kernel::asmoffsets() {
   ENTRY(CurrentThread, currentThread);
 #undef ENTRY
 
+  // ApStartupData, which a secondary processor reads before it has a stack to call anything from.
+#define ENTRY(sym, mem) OFFSET(Ap##sym, desktop::kernel::boot::ApStartupData, mem)
+  ENTRY(Stack, stack);
+  ENTRY(KernelRoot, kernelRoot);
+#undef ENTRY
+
   // Thread
   OFFSET(ThContext, desktop::kernel::Thread, context_);
   OFFSET(ThFunction, desktop::kernel::Thread, function_);

@@ -42,8 +42,16 @@ constexpr size_t kDistributorRoute = 0x6000;
 constexpr uint32_t kDistributorControlAffinityRouting = 1 << 4;
 constexpr uint32_t kDistributorControlEnableGroup1 = 1 << 1;
 
-// Redistributor. Each processor's frame is two 64 KB pages: the first carries the wake protocol,
-// the second the registers for that processor's private interrupts.
+// Redistributor. Each processor's frame is two 64 KB pages: the first carries the wake protocol and
+// the identity below, the second the registers for that processor's private interrupts.
+constexpr size_t kRedistributorStride = 0x20000;
+
+// GICR_TYPER. Bits 63:32 are the affinity of the processor this frame belongs to, packed as the
+// four levels in order rather than spread out as MPIDR_EL1 spreads them; bit 4 says whether this is
+// the last frame in the region, which is what makes the walk below terminate.
+constexpr size_t kRedistributorType = 0x0008;
+constexpr uint64_t kRedistributorTypeLast = 1 << 4;
+
 constexpr size_t kRedistributorWake = 0x0014;
 constexpr size_t kRedistributorPrivateBase = 0x10000;
 constexpr size_t kRedistributorGroup = kRedistributorPrivateBase + 0x0080;
@@ -59,7 +67,9 @@ constexpr uint32_t kWakeChildrenAsleep = 1 << 2;
 constexpr unsigned kSpuriousInterrupt = 1023;
 
 volatile uint8_t *Distributor;
-volatile uint8_t *Redistributor;
+// The base of the region rather than one frame: which frame belongs to this processor is a question
+// only this processor can answer, and it is answered below.
+volatile uint8_t *RedistributorBase;
 
 uint32_t readRegister(volatile uint8_t *base, size_t offset) {
   return *reinterpret_cast<volatile uint32_t *>(base + offset);
@@ -77,6 +87,27 @@ void writePriority(volatile uint8_t *base, size_t offset, unsigned interrupt, ui
 
 boost::intrusive::slist<Interrupt> IsrList[kInterruptCount];
 Spinlock IsrListLock[kInterruptCount];
+
+// This processor's redistributor, found by matching the affinity its GICR_TYPER reports against
+// MPIDR_EL1 rather than by indexing the region with a processor number. Which frame belongs to
+// which processor is the hardware's to say, and a board that orders them differently from the
+// devicetree is a board this would otherwise program the wrong frame of -- silently, since every
+// frame answers.
+volatile uint8_t *thisRedistributor() {
+  auto affinity = readAffinity();
+  auto packed = (affinity & 0xffffff) | (((affinity >> 32) & 0xff) << 24);
+
+  for (auto frame = RedistributorBase;; frame += kRedistributorStride) {
+    auto type = *reinterpret_cast<volatile const uint64_t *>(frame + kRedistributorType);
+    if ((type >> 32) == packed) {
+      return frame;
+    }
+
+    if (type & kRedistributorTypeLast) {
+      panic("This processor has no redistributor");
+    }
+  }
+}
 
 // The level each interrupt is serviced at, remembered when it was given its priority. Acknowledging
 // raises the GIC's own running priority, which is what keeps other interrupts out; this is what
@@ -108,7 +139,7 @@ void initializeInterruptProtection() {
 
 void initializeInterruptController(physaddr_t distributor, physaddr_t redistributor) {
   Distributor = static_cast<volatile uint8_t *>(deviceAddress(distributor));
-  Redistributor = static_cast<volatile uint8_t *>(deviceAddress(redistributor));
+  RedistributorBase = static_cast<volatile uint8_t *>(deviceAddress(redistributor));
 
   // Affinity routing first and on its own: the architecture leaves the effect of the enables
   // undefined while it is being turned on, and a route written before it is set goes nowhere.
@@ -127,18 +158,29 @@ void initializeInterruptController(physaddr_t distributor, physaddr_t redistribu
   writeRegister(Distributor, kDistributorControl,
                 kDistributorControlAffinityRouting | kDistributorControlEnableGroup1);
 
+  initializeProcessorInterrupts();
+
+  DbgPrintf("GICv3 at %p and %p, %u interrupt lines", distributor, redistributor, lines * 32);
+}
+
+// What every processor does for itself. The distributor above is programmed once and is shared;
+// everything here is a register file or a system register that belongs to one processor, so a
+// secondary has to do all of it again and none of it for anyone else.
+void initializeProcessorInterrupts() {
+  auto redistributor = thisRedistributor();
+
   // Wake this processor's redistributor and wait for it to say its children are awake. Until that
   // happens nothing it forwards arrives.
-  auto wake = readRegister(Redistributor, kRedistributorWake) & ~kWakeProcessorSleep;
-  writeRegister(Redistributor, kRedistributorWake, wake);
-  while (readRegister(Redistributor, kRedistributorWake) & kWakeChildrenAsleep) {
+  auto wake = readRegister(redistributor, kRedistributorWake) & ~kWakeProcessorSleep;
+  writeRegister(redistributor, kRedistributorWake, wake);
+  while (readRegister(redistributor, kRedistributorWake) & kWakeChildrenAsleep) {
     cpuRelax();
   }
 
   // The software generated and private interrupts, which live in the redistributor rather than in
   // the distributor. All group 1, all masked until something asks for one.
-  writeRegister(Redistributor, kRedistributorClearEnable, 0xffffffff);
-  writeRegister(Redistributor, kRedistributorGroup, 0xffffffff);
+  writeRegister(redistributor, kRedistributorClearEnable, 0xffffffff);
+  writeRegister(redistributor, kRedistributorGroup, 0xffffffff);
 
   // Group 1 delivery on. The system register interface and the priority mask are already up --
   // initializeInterruptProtection did them, long before this.
@@ -153,8 +195,6 @@ void initializeInterruptController(physaddr_t distributor, physaddr_t redistribu
   // QEMU starts a processor with the whole of DAIF masked, so without this nothing is ever
   // delivered no matter what the controller and the mask say.
   asm volatile("msr daifclr, #2" ::: "memory");
-
-  DbgPrintf("GICv3 at %p and %p, %u interrupt lines", distributor, redistributor, lines * 32);
 }
 
 void enableInterrupt(unsigned interrupt, Irql irql) {
@@ -175,42 +215,40 @@ void enableInterrupt(unsigned interrupt, Irql irql) {
   new (&IsrListLock[interrupt]) Spinlock(irql);
 
   if (interrupt < kSharedInterruptBase) {
-    // Private to this processor, so it is the redistributor that owns it.
-    writePriority(Redistributor, kRedistributorPriority, interrupt, priority);
-    writeRegister(Redistributor, kRedistributorSetEnable, 1u << interrupt);
+    // Private to this processor, so it is this processor's redistributor that owns it -- and every
+    // other processor has to ask for the same interrupt itself.
+    auto redistributor = thisRedistributor();
+    writePriority(redistributor, kRedistributorPriority, interrupt, priority);
+    writeRegister(redistributor, kRedistributorSetEnable, 1u << interrupt);
     return;
   }
 
   // Shared, so it needs somewhere to go as well as a priority. Routed to this processor by its
   // affinity, which is what MPIDR_EL1 holds -- the low 32 bits are affinity 0 through 2 and bits
   // 32 to 39 are affinity 3, which is where GICD_IROUTER wants it.
-  uint64_t mpidr;
-  asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
-  auto route = (mpidr & 0x00ffffff) | ((mpidr >> 32) & 0xff) << 32;
+  auto affinity = readAffinity();
+  auto route = (affinity & 0x00ffffff) | ((affinity >> 32) & 0xff) << 32;
 
   *reinterpret_cast<volatile uint64_t *>(Distributor + kDistributorRoute + interrupt * 8) = route;
   writePriority(Distributor, kDistributorPriority, interrupt, priority);
   writeRegister(Distributor, kDistributorSetEnable + (interrupt / 32) * 4, 1u << (interrupt % 32));
 }
 
-void sendSelfInterrupt(unsigned interrupt) {
-  uint64_t mpidr;
-  asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
-
-  // ICC_SGI1R_EL1 names its targets by affinity and a bitmap of the sixteen processors sharing the
-  // lowest level of it, with the interrupt number in bits 27:24.
-  //
-  // Not the interrupt routing mode bit at 40, which is the obvious way to say "everyone" and means
-  // every processor *except* this one -- so using it to interrupt yourself sends the interrupt
-  // nowhere at all, silently.
-  uint64_t value = (static_cast<uint64_t>(interrupt & 0xf) << 24) | (((mpidr >> 8) & 0xff) << 16) |
-                   (((mpidr >> 16) & 0xff) << 32) | (((mpidr >> 32) & 0xff) << 48) |
-                   (1UL << (mpidr & 0xf));
+// ICC_SGI1R_EL1 names its target by the top three affinity levels and a bitmap of the sixteen
+// processors sharing the lowest one, with the interrupt number in bits 27:24. So one write reaches
+// one processor here, and would reach up to sixteen on a machine whose affinity 0 is a core number
+// within a cluster -- which is what the virt board's is.
+void sendInterrupt(uint64_t affinity, unsigned interrupt) {
+  uint64_t value = (static_cast<uint64_t>(interrupt & 0xf) << 24) |
+                   (((affinity >> 8) & 0xff) << 16) | (((affinity >> 16) & 0xff) << 32) |
+                   (((affinity >> 32) & 0xff) << 48) | (1UL << (affinity & 0xf));
 
   asm volatile("msr s3_0_c12_c11_5, %0\n"
                "isb" ::"r"(value)
                : "memory");
 }
+
+void sendSelfInterrupt(unsigned interrupt) { sendInterrupt(readAffinity(), interrupt); }
 
 void installInterruptHandler(int irq, IsrFunction isr, void *context) {
   if ((irq < 0) || (static_cast<unsigned>(irq) >= kInterruptCount) || !isr) {

@@ -60,9 +60,21 @@ void idleForever() {
   }
 }
 
-// Nothing to stop. The virt board's secondary cores are held powered off by PSCI until the kernel
-// issues CPU_ON, and it does not yet.
-void stopOtherProcessors() {}
+// Every other processor, told to stop. There is nothing to acknowledge and nothing to wait for:
+// this is the tail of a panic, and what it is for is that no other processor carries on writing to
+// the console over the report.
+//
+// The interrupt routing mode bit means every processor except this one, which is exactly what is
+// wanted here and is the one place it is. Its handler halts rather than returning.
+void stopOtherProcessors() {
+  if (NumProcessors <= 1) {
+    return;
+  }
+
+  asm volatile("msr s3_0_c12_c11_5, %0\n"
+               "isb" ::"r"((1UL << 40) | (static_cast<uint64_t>(kHaltInterrupt) << 24))
+               : "memory");
+}
 
 void writeThreadPointer(void *address) { asm volatile("msr tpidr_el0, %0" ::"r"(address)); }
 
@@ -134,15 +146,72 @@ ProcessorControlBlock *pcb(int number) {
 
 uint_fast32_t processorCount() { return NumProcessors; }
 
-void invokeScheduler(int number) { sendSelfInterrupt(kSchedulerInterrupt); }
+void invokeScheduler(int number) { sendInterrupt(pcb(number)->apicId, kSchedulerInterrupt); }
 
-void invokeDpc(int number) { sendSelfInterrupt(kDpcInterrupt); }
+void invokeDpc(int number) { sendInterrupt(pcb(number)->apicId, kDpcInterrupt); }
 
-// Every path that would interrupt another processor is this processor, because there is only one.
-// Calling the routine directly is what x86-64 does in the same situation.
+// Runs `function` on every processor, this one included, and does not return until all of them have
+// finished with it. The shape is the x86-64 counterpart's and so is the reasoning: the bit each
+// target reads is the *requester's* number, so that a processor asked by two others answers both.
 void ipiCall(IpiFunction function, void *context) {
-  InterruptProtection::Region ipr(Irql::kIpi);
-  (*function)(context);
+  // Nobody to ask. Calling it here is not an optimisation -- an interrupt sent to every processor
+  // except this one reaches nothing, and waiting for an acknowledgement that cannot come is a hang.
+  if (NumProcessors <= 1) {
+    InterruptProtection::Region ipr(Irql::kIpi);
+    (*function)(context);
+    return;
+  }
+
+  InterruptProtection::Region ipr(Irql::kSync);
+
+  currentPcb()->ipiContext = context;
+  currentPcb()->ipiFunction = function;
+  currentPcb()->ipiOutstandingProcessors = 0;
+
+  auto requester = uint_fast64_t{1} << currentPcb()->number;
+
+  for (uint_fast32_t i = 0; i < NumProcessors; ++i) {
+    ++currentPcb()->ipiOutstandingProcessors;
+    pcb(i)->ipiRequesters.fetch_or(requester, std::memory_order_release);
+  }
+
+  // Every other processor, and then this one. Two writes rather than one because the routing mode
+  // bit excludes the processor doing the writing, and this processor has just put itself on the
+  // list above.
+  asm volatile("msr s3_0_c12_c11_5, %0\n"
+               "isb" ::"r"((1UL << 40) | (static_cast<uint64_t>(kIpiInterrupt) << 24))
+               : "memory");
+
+  sendSelfInterrupt(kIpiInterrupt);
+
+  while (currentPcb()->ipiOutstandingProcessors.load(std::memory_order_acquire) != 0) {
+    cpuRelax();
+  }
+
+  currentPcb()->ipiContext = nullptr;
+  currentPcb()->ipiFunction = nullptr;
+}
+
+// What the interprocessor interrupt runs. Taken all at once rather than read back each time round:
+// the set is only ever added to, so a request arriving during the loop is either in this batch or
+// in the next one, and the outer loop is what makes sure there is a next one -- two requesters can
+// coalesce into a single interrupt at the controller, so returning on an empty batch is the only
+// safe place to stop.
+void runInterprocessorCalls() {
+  for (;;) {
+    auto requesters = currentPcb()->ipiRequesters.exchange(0, std::memory_order_acquire);
+    if (!requesters) {
+      return;
+    }
+
+    // The index of each set bit is the number of a requesting processor.
+    for (; requesters; requesters &= requesters - 1) {
+      auto i = __builtin_ctzl(requesters);
+
+      (*pcb(i)->ipiFunction)(pcb(i)->ipiContext);
+      --pcb(i)->ipiOutstandingProcessors;
+    }
+  }
 }
 
 int idleThread(void *context) {

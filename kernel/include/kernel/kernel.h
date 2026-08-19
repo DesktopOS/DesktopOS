@@ -85,7 +85,12 @@ struct ProcessorControlBlock {
 
   void *tss;
   unsigned number;
-  uint8_t apicId;
+
+  // How the interrupt controller names this processor, which is what one processor interrupts
+  // another by. The local APIC identifier on x86-64 and the affinity in MPIDR_EL1 on aarch64, which
+  // is why it is wider than either architecture's own field: the ARM one is four affinity levels
+  // and does not fit in a byte.
+  uint64_t apicId;
 };
 
 ProcessorControlBlock *currentPcb();
