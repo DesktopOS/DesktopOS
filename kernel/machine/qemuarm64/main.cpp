@@ -139,7 +139,7 @@ static void loadBootArchive() {
   // become a pageset, so that a program can read what the system booted from rather than the kernel
   // having to hand out one file at a time. It costs the archive's own size and nothing else, since
   // this is the copy the boot loader already placed rather than a second one.
-  unmapIoSpace(address, BootArchiveRange.size);
+  unmapIoSpace(address);
   BootArchivePageset =
       PhysicalPageset::create(BootArchiveRange.start, alignUp(BootArchiveRange.size, kPageSize));
 }

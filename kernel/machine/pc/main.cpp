@@ -113,7 +113,7 @@ static void loadBootArchive() {
   // become a pageset, so that a program can read what the system booted from rather than the kernel
   // having to hand out one file at a time. It costs the archive's own size and nothing else, since
   // this is the copy the boot loader already placed rather than a second one.
-  unmapIoSpace(address, size);
+  unmapIoSpace(address);
   BootArchivePageset = PhysicalPageset::create(module->modStart, alignUp(size, kPageSize));
 }
 
@@ -214,7 +214,7 @@ int initializationThread(void *context) {
 
   // Unmap the multiboot structure. The boot loader may have placed this structure within an
   // already in-use page, so it is not safe to free the physical pages.
-  unmapIoSpace(const_cast<multiboot_tag *>(Multiboot), MultibootSize);
+  unmapIoSpace(const_cast<multiboot_tag *>(Multiboot));
 
   printf("Desktop Operating System\n");
   printf("Copyright (C) Andrew Harper\n\n");

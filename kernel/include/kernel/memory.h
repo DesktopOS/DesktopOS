@@ -21,7 +21,7 @@ typedef boost::intrusive_ptr<AddressSpace> AddressSpaceRef;
 void *mapIoSpace(physaddr_t address, size_t size, MemoryPermissions permissions,
                  MemoryCache cache = MemoryCache::kWriteBack);
 
-void unmapIoSpace(void *address, size_t size);
+void unmapIoSpace(void *address);
 
 constexpr unsigned kPageSize = 0x1000;
 
@@ -65,12 +65,26 @@ inline bool isUserRange(const void *address, size_t length) {
   return (length <= kUserAddressLimit) && (start <= kUserAddressLimit - length);
 }
 
+// The kernel's own address space, a buddy allocator over one gigabyte at kPoolBase.
+//
+// A reservation is a block of 2^order pages, so a request is rounded up to a power of two. The
+// rounding is paid in address space and nowhere else: the pages of a block past the ones asked for
+// are reserved rather than mapped, and cost a page table entry each.
+//
+// `reserveMapping` takes address space alone and `commitPages` puts memory behind part of it, which
+// is how a kernel stack gets a guard page. `allocatePool` does both in one step.
+//
+// Freeing is by address, as freePage is: the order was recorded when the block was handed out, so
+// the caller does not have to remember a size. An address that is not the start of a reservation is
+// a kernel bug with no caller in a position to do anything about it, so it panics rather than
+// throwing.
 void *allocatePool(size_t size, MemoryPermissions permissions);
 void commitPages(void *start, size_t size, MemoryPermissions permissions);
 void decommitPages(void *address, size_t size);
-void freeReservation(void *address, size_t size);
+void freeReservation(void *address);
 void protectPages(void *start, size_t size, MemoryPermissions permissions);
 void *reserveMapping(size_t size);
+void initializePool();
 
 // User address spaces.
 //
@@ -170,6 +184,12 @@ constexpr physaddr_t kNoAddressLimit = ~physaddr_t{0};
 physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit = kNoAddressLimit);
 physaddr_t allocatePage(bool zeroed);
 
+// Whether an address names memory the page database knows about, which is what says the direct map
+// reaches it. The map deliberately does not distinguish RAM from the holes inside it, so this is
+// the question to ask before turning a physical address that did not come from the allocator into a
+// pointer.
+bool isPhysicalMemory(physaddr_t address);
+
 // Gives back the block that begins at `address`, whatever its order -- the size was written where
 // the address points when the block was handed out, so the caller does not have to remember it.
 //
@@ -184,10 +204,26 @@ void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions,
 
 void unmapPage(void *address, bool freePage);
 
+// Takes one mapping down without invalidating anything, and reports what it was. The translation is
+// still live in every processor's cache when this returns, so the caller has to invalidate before
+// it gives the page back -- which is the point: a range does that once for all of its pages rather
+// than once for each. Zero for a page that was reserved rather than mapped, which is not an error,
+// since a reservation may have been committed in part or not at all.
+physaddr_t detachPage(void *address);
+
+// The same for a run of pages, with one shootdown for the run instead of one for each. Pages of the
+// run that are reserved rather than mapped are skipped, which is what lets a reservation be given
+// back without the caller knowing which parts of it were ever committed.
+void unmapPageRange(void *address, size_t pages, bool freePages);
+
 // Removes a translation, or every translation if no address is given, from every processor. It is
 // an interprocessor interrupt that busy-waits for all of them to answer, so it is not cheap and the
 // callers that take down a range trade one of these against a flush of everything.
 void invalidateTlb(void *address = nullptr);
+
+// A run of addresses in one shootdown. Past a threshold it flushes everything instead, because the
+// cost of carrying the addresses overtakes what keeping the rest of the translations is worth.
+void invalidateTlbRange(void *address, size_t pages);
 
 // Gets every processor off `root` and onto `replacement` before the tables behind `root` are freed.
 // A processor still translating through pages that have gone back to the free list faults on its

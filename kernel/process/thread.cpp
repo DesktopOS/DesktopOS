@@ -187,7 +187,7 @@ Thread::~Thread() {
   }
 
   if (kernelStackBase_) {
-    freeReservation(kernelStackBase_, (kMKernelStackPages + 1) * kPageSize);
+    freeReservation(kernelStackBase_);
   }
 }
 

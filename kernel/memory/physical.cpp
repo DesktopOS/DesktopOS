@@ -38,6 +38,8 @@ MemoryRegion *findRegion(physaddr_t address) {
   return nullptr;
 }
 
+bool isPhysicalMemory(physaddr_t address) { return findRegion(address) != nullptr; }
+
 PageInfo *getPageInfo(physaddr_t address) {
   auto region = findRegion(address);
   return region ? &region->info[address / kPageSize - region->basePfn] : nullptr;

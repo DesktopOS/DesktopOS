@@ -9,6 +9,7 @@
 #include <boost/core/noncopyable.hpp>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <elf.h>
 #include <link.h>
 
@@ -49,6 +50,22 @@ template <class T> T addPtr(T ptr, size_t offset) {
 template <typename T, std::size_t N> constexpr std::size_t countof(T const (&)[N]) { return N; }
 
 template <class T> bool isPowerOf2(T value) { return value && !(value & (value - 1)); }
+
+// The exponent of the smallest power of two that is not less than `value`. Zero for zero and for
+// one alike, so that a request for nothing and a request for one both name the smallest block an
+// allocator has.
+template <class T> unsigned ceilLog2(T value) {
+  return (value <= 1)
+             ? 0
+             : static_cast<unsigned>(64 - __builtin_clzll(static_cast<uint64_t>(value) - 1));
+}
+
+// Which bit of a word is the lowest one set. Undefined for zero, which every caller has already
+// ruled out by asking whether there was anything set at all.
+inline unsigned lowestSetBit(uint64_t value) {
+  assert(value);
+  return static_cast<unsigned>(__builtin_ctzll(value));
+}
 
 // The mask is widened to T before it is applied. Built from `alignment` alone it would be an
 // unsigned int, and masking a 64-bit value with it silently discards everything above bit 31 --

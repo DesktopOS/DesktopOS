@@ -34,6 +34,21 @@ static void invalidateTlbAddressIpiWorker(void *address) {
   asm volatile("invlpg (%0)" ::"r"(address));
 }
 
+// What invalidateTlbRange hands each processor. The addresses are consecutive, so a start and a
+// count say as much as a list would and fit in a structure the sender can keep on its stack.
+struct InvalidateRangeRequest {
+  void *address;
+  size_t pages;
+};
+
+static void invalidateTlbRangeIpiWorker(void *context) {
+  auto request = static_cast<const InvalidateRangeRequest *>(context);
+
+  for (size_t i = 0; i < request->pages; ++i) {
+    asm volatile("invlpg (%0)" ::"r"(addPtr(request->address, i * kPageSize)));
+  }
+}
+
 static void invalidateTlbGlobalIpiWorker(void *context) {
   asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov "
                "%%rax, %%cr4" ::
@@ -128,6 +143,31 @@ void invalidateTlb(void *address) {
   } else {
     ipiCall(invalidateTlbGlobalIpiWorker);
   }
+}
+
+void invalidateTlbRange(void *address, size_t pages) {
+  if (!pages) {
+    return;
+  }
+
+  // One address or a thousand, the interprocessor interrupt costs the same: what changes is how
+  // long each processor spends in the handler. Past the threshold, flushing everything is less work
+  // than walking the list.
+  if (pages > kTlbFlushThreshold) {
+    invalidateTlb();
+    return;
+  }
+
+  if (processorCount() == 0) {
+    for (size_t i = 0; i < pages; ++i) {
+      asm volatile("invlpg (%0)" ::"r"(addPtr(address, i * kPageSize)));
+    }
+
+    return;
+  }
+
+  InvalidateRangeRequest request{address, pages};
+  ipiCall(invalidateTlbRangeIpiWorker, &request);
 }
 
 void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions, MemoryCache cache) {
@@ -537,16 +577,28 @@ void switchAddressSpace(physaddr_t pageDirectory) {
   switchPageTables(pageDirectory);
 }
 
-void unmapPage(void *address, bool shouldFreePage) {
+physaddr_t detachPage(void *address) {
   auto pte = getPte(address, 1);
   assert(pte->present() || pte->reserved());
 
   if (!pte->present()) {
-    shouldFreePage = false;
+    return 0;
   }
 
   auto physical = pte->physicalAddress();
   pte->update(Pte(Pte::Type::kReserved));
+  return physical;
+}
+
+// One page, shot down on its own. Page zero is reserved as the invalid physical address, so the
+// zero detachPage returns for a page that was reserved rather than mapped cannot be a page that was
+// really there -- and a page that was not mapped has no translation to remove and nothing to give
+// back.
+void unmapPage(void *address, bool shouldFreePage) {
+  auto physical = detachPage(address);
+  if (!physical) {
+    return;
+  }
 
   invalidateTlb(address);
 

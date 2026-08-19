@@ -27,8 +27,9 @@
 //   TLB maintenance is explicit and it is broadcast. Every page table write needs a
 //   `dsb ishst; tlbi ...is; dsb ish; isb` around it, which x86-64 never had to express because
 //   invlpg is implicit enough; in exchange the inner-shareable TLBI reaches every processor in
-//   hardware, so the shootdown IPI and the threshold that decides when a range is large enough to
-//   flush wholesale have no counterpart here, and neither does the batching that goes with them.
+//   hardware, so the shootdown IPI has no counterpart here. Batching a range still pays, because
+//   the barriers are what a page at a time was spending, and so does the threshold past which
+//   flushing everything beats naming addresses one by one.
 //
 //   Replacing a live translation is break-before-make. Writing one valid entry over another that
 //   names a different page is architecturally a misprogrammed translation, whatever the
@@ -36,6 +37,12 @@
 //   before it puts the new one up. x86-64 can simply overwrite.
 
 namespace desktop::kernel {
+
+// Where invalidateTlbRange stops naming addresses and flushes everything instead. The same number
+// the x86-64 port uses, for the same reason: past it, the work of walking the list overtakes what
+// keeping the other translations is worth.
+static constexpr size_t kTlbFlushThreshold = 33;
+
 namespace boot {
 // The kernel's own translation root, once archPrepareKernelAddressSpace has built it. Out here
 // rather than beside KernelRoot below because a processor being started is given it.
@@ -74,6 +81,34 @@ void invalidateTlb(void *address) {
   asm volatile("dsb ishst\n"
                "tlbi vmalle1is\n"
                "dsb ish\n"
+               "isb" ::
+                   : "memory");
+}
+
+// A run of addresses. There is no interprocessor interrupt to save here -- the invalidation is
+// broadcast by the instruction itself -- but the barriers around it are per call rather than per
+// address, and those are what a page at a time was paying for.
+//
+// The threshold is the same one the x86-64 port uses to decide a range is not worth naming
+// address by address.
+void invalidateTlbRange(void *address, size_t pages) {
+  if (!pages) {
+    return;
+  }
+
+  if (pages > kTlbFlushThreshold) {
+    invalidateTlb();
+    return;
+  }
+
+  asm volatile("dsb ishst" ::: "memory");
+
+  for (size_t i = 0; i < pages; ++i) {
+    asm volatile(
+        "tlbi vaae1is, %0" ::"r"((reinterpret_cast<uintptr_t>(address) + i * kPageSize) >> 12));
+  }
+
+  asm volatile("dsb ish\n"
                "isb" ::
                    : "memory");
 }
@@ -203,16 +238,28 @@ void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions, 
   pte->update(isKernelAddress(address) ? entry.global(true) : entry.user(true));
 }
 
-void unmapPage(void *address, bool shouldFreePage) {
+physaddr_t detachPage(void *address) {
   auto pte = getPte(address, 1);
   assert(pte && (pte->present() || pte->reserved()));
 
   if (!pte->present()) {
-    shouldFreePage = false;
+    return 0;
   }
 
   auto physical = pte->physicalAddress();
   pte->update(Pte(Pte::Type::kReserved));
+  return physical;
+}
+
+// One page, shot down on its own. Page zero is reserved as the invalid physical address, so the
+// zero detachPage returns for a page that was reserved rather than mapped cannot be a page that was
+// really there -- and a page that was not mapped has no translation to remove and nothing to give
+// back.
+void unmapPage(void *address, bool shouldFreePage) {
+  auto physical = detachPage(address);
+  if (!physical) {
+    return;
+  }
 
   invalidateTlb(address);
 

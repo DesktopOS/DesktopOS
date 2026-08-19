@@ -21,6 +21,27 @@
 using namespace desktop;
 using namespace desktop::kernel;
 
+namespace {
+// ACPICA reads and writes single registers by physical address, and did so by reserving a page of
+// kernel address space, touching it and giving it back -- a search and a shootdown for every access
+// to one register.
+//
+// Where the address is memory, the direct map already reaches it, and that is most of them: the
+// tables, and the registers ACPI describes in memory space, are RAM. Only what is not falls back to
+// a mapping. The cache attribute is the same either way, because mapIoSpace defaulted to write-back
+// here, which is what the direct map is.
+void *mapRegister(ACPI_PHYSICAL_ADDRESS address, UINT32 width, MemoryPermissions permissions) {
+  return isPhysicalMemory(address) ? physicalAddressToVirtual(address)
+                                   : mapIoSpace(address, width / 8, permissions);
+}
+
+void unmapRegister(ACPI_PHYSICAL_ADDRESS address, void *memory) {
+  if (!isPhysicalMemory(address)) {
+    unmapIoSpace(memory);
+  }
+}
+} // namespace
+
 ACPI_CPU_FLAGS
 AcpiOsAcquireLock(ACPI_SPINLOCK Handle) {
   // The flags ACPICA carries from here to AcpiOsReleaseLock are what the interrupt protection level
@@ -145,7 +166,7 @@ AcpiOsReadMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 *Value, UINT32 Width) {
   *Value = 0;
 
   try {
-    auto memory = mapIoSpace(Address, Width / 8, MemoryPermissions::kRead);
+    auto memory = mapRegister(Address, Width, MemoryPermissions::kRead);
 
     switch (Width) {
     case 64:
@@ -169,7 +190,7 @@ AcpiOsReadMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 *Value, UINT32 Width) {
       return AE_BAD_PARAMETER;
     }
 
-    unmapIoSpace(memory, Width / 8);
+    unmapRegister(Address, memory);
   } catch (OutOfMemoryException) {
     return AE_NO_MEMORY;
   }
@@ -301,7 +322,7 @@ AcpiOsTableOverride(ACPI_TABLE_HEADER *ExistingTable, ACPI_TABLE_HEADER **NewTab
 ACPI_STATUS
 AcpiOsTerminate(void) { return AE_OK; }
 
-void AcpiOsUnmapMemory(void *LogicalAddress, ACPI_SIZE Size) { unmapIoSpace(LogicalAddress, Size); }
+void AcpiOsUnmapMemory(void *LogicalAddress, ACPI_SIZE Size) { unmapIoSpace(LogicalAddress); }
 
 void AcpiOsWaitEventsComplete(void) {}
 
@@ -324,7 +345,7 @@ AcpiOsWaitSemaphore(ACPI_SEMAPHORE Handle, UINT32 Units, UINT16 Timeout) {
 ACPI_STATUS
 AcpiOsWriteMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 Value, UINT32 Width) {
   try {
-    auto memory = mapIoSpace(Address, Width / 8, MemoryPermissions::kReadWrite);
+    auto memory = mapRegister(Address, Width, MemoryPermissions::kReadWrite);
 
     switch (Width) {
     case 64:
@@ -348,7 +369,7 @@ AcpiOsWriteMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 Value, UINT32 Width) {
       return AE_BAD_PARAMETER;
     }
 
-    unmapIoSpace(memory, Width / 8);
+    unmapRegister(Address, memory);
   } catch (OutOfMemoryException) {
     return AE_NO_MEMORY;
   }

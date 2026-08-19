@@ -258,6 +258,8 @@ void mapPageRange(void *address, physaddr_t physical, size_t size, MemoryPermiss
 }
 
 void initializeMemory() {
+  initializePool();
+
   // Mark the page at address 0 as reserved, so that 0 can be used as an invalid physical address.
   //
   // Only if it is available to begin with. On a board whose RAM does not start at zero -- which is
@@ -310,6 +312,16 @@ void initializeMemory() {
 
   machineMapEarlyDevices();
   archActivateKernelAddressSpace();
+
+  dumpPoolMemory();
+
+#ifdef DBG
+  // After archActivateKernelAddressSpace and not before it, because reserveMapping builds page
+  // tables in whichever address space is loaded. Unlike the physical test this one cannot assume it
+  // is starting from nothing -- the early device mappings above are already reservations -- so it
+  // compares against a snapshot of its own rather than against empty.
+  poolSelfTest();
+#endif
 }
 
 // Reserved rather than in use, despite the name, because nothing reserved at boot is ever given

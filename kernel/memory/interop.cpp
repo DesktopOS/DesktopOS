@@ -83,8 +83,10 @@ extern "C" void *__mmap(void *addr, size_t len, int prot, int flags, int fildes,
 }
 WeakAlias(__mmap, mmap);
 
+// The length is ignored. The pool recorded how large the reservation was when it made it, and what
+// dlmalloc thinks it asked for is the one number that could disagree.
 extern "C" int __munmap(void *addr, size_t len) noexcept {
-  desktop::kernel::freePool(addr, len);
+  desktop::kernel::freePool(addr);
   return 0;
 }
 WeakAlias(__munmap, munmap);

@@ -82,6 +82,7 @@ kernel_cpp_sources = files(
   'memory/physical.cpp',
   'memory/physical_test.cpp',
   'memory/pool.cpp',
+  'memory/pool_test.cpp',
   'memory/vmar.cpp',
   'object/channel.cpp',
   'object/handle_table.cpp',

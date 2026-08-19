@@ -144,7 +144,19 @@ void dumpPhysicalMemory();
 
 #ifdef DBG
 void physicalSelfTest();
+void poolSelfTest();
 #endif
 
-void freePool(void *address, size_t size);
+// The pool's largest block is the whole of it, so its orders run further than the physical
+// allocator's -- there is no ceiling on a reservation short of the region itself.
+constexpr unsigned kPoolMaxOrder = 18;
+constexpr unsigned kPoolOrderCount = kPoolMaxOrder + 1;
+
+// What the statistics print and what the self test compares. Read without the pool lock, which is
+// what both callers want: a number that was true a moment ago is what a total is either way.
+size_t poolFreePages();
+uint32_t poolFreeBlocks(unsigned order);
+
+void dumpPoolMemory();
+void freePool(void *address);
 } // namespace desktop::kernel
