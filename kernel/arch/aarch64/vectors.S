@@ -117,15 +117,31 @@ exceptionEntry:
     mrs x1, sp_el0
     str x1, [sp, #TrSp]
 
+    // The interrupt protection level, which travels with the frame because a context switch happens
+    // inside an interrupt and comes back on a different thread's stack -- so the level to return to
+    // cannot be kept anywhere but here.
+    mrs x1, s3_0_c4_c6_0
+    str x1, [sp, #TrPreviousIrql]
+
     mov x1, sp
     bl _ZN7desktop6kernel17exceptionDispatchEmPNS0_9TrapFrameE
 
-    // Falls through: dispatch returns for anything it decided the interrupted code can carry on
-    // from, and does not return at all for anything else.
+    // Dispatch returns for anything the interrupted code can carry on from, and does not return at
+    // all for anything else.
+    //
+    // A scheduler interrupt is the one thing it cannot finish for itself: choosing another thread
+    // means leaving on a different stack from the one this arrived on, and there is no way to say
+    // that in C++. It sets a flag instead, and the switch happens here, where the frame is complete
+    // and nothing of the kernel's is above it.
+    cbz x0, exceptionReturn
+    bl switchThread
 
 .global exceptionReturn
 .type exceptionReturn, @function
 exceptionReturn:
+    ldr x1, [sp, #TrPreviousIrql]
+    msr s3_0_c4_c6_0, x1
+
     ldr x1, [sp, #TrElr]
     msr elr_el1, x1
     ldr x1, [sp, #TrSpsr]

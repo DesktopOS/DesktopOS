@@ -16,6 +16,13 @@ namespace desktop::kernel {
 // what one processor interrupts another with; the next sixteen are private to a processor and are
 // where the timers arrive; everything from 32 up is a shared peripheral.
 constexpr unsigned kSoftwareInterruptCount = 16;
+
+// The two software generated interrupts the kernel raises on itself: one to make a processor look
+// at what it should be running, and one to make it run its deferred procedure calls. They are the
+// counterparts of the x86-64 scheduler and DPC vectors, and their priorities come from the levels
+// those run at.
+constexpr unsigned kSchedulerInterrupt = 0;
+constexpr unsigned kDpcInterrupt = 1;
 constexpr unsigned kPrivateInterruptBase = 16;
 constexpr unsigned kSharedInterruptBase = 32;
 
@@ -58,5 +65,9 @@ void enableInterrupt(unsigned interrupt, Irql irql);
 void sendSelfInterrupt(unsigned interrupt);
 
 struct TrapFrame;
-void dispatchInterrupt(TrapFrame *frame);
+
+// Services every interrupt that has arrived, and says whether one of them asked this processor to
+// choose another thread -- which the caller has to act on, because switching threads means leaving
+// on a stack this cannot get to.
+uint64_t dispatchInterrupt(TrapFrame *frame);
 } // namespace desktop::kernel

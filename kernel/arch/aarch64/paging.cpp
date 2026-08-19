@@ -10,6 +10,7 @@
 #include <kernel/boot.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
+#include <kernel/process.h>
 #include <kernel/processor.h>
 
 // The address space the kernel boots into is the two block descriptors start.S installs, which is
@@ -212,6 +213,63 @@ void unmapPage(void *address, bool shouldFreePage) {
   }
 }
 
+// Frees every table a user address space is made of, and the pages under them. The kernel's half is
+// not walked because it is not here: TTBR1 is a root of its own, so this root describes the process
+// and nothing else -- where the x86-64 counterpart has to stop at level 4 entry 256 to avoid
+// freeing the kernel out from under every other process.
+void destroyUserAddressSpace(physaddr_t root) {
+  auto level0 = static_cast<Pte *>(physicalAddressToVirtual(root));
+
+  for (unsigned index0 = 0; index0 < 512; ++index0) {
+    if (!level0[index0].table()) {
+      continue;
+    }
+
+    auto level1 = tableBelow(&level0[index0]);
+    for (unsigned index1 = 0; index1 < 512; ++index1) {
+      if (!level1[index1].table()) {
+        continue;
+      }
+
+      auto level2 = tableBelow(&level1[index1]);
+      for (unsigned index2 = 0; index2 < 512; ++index2) {
+        if (!level2[index2].table()) {
+          continue;
+        }
+
+        auto level3 = tableBelow(&level2[index2]);
+        for (unsigned index3 = 0; index3 < 512; ++index3) {
+          if (level3[index3].present()) {
+            freePage(level3[index3].physicalAddress());
+          }
+        }
+
+        freePage(level2[index2].physicalAddress());
+      }
+
+      freePage(level1[index1].physicalAddress());
+    }
+
+    freePage(level0[index0].physicalAddress());
+  }
+
+  freePage(root);
+}
+
+// Takes this processor off an address space that is about to be destroyed. There is one processor,
+// so there is nobody to ask: the x86-64 counterpart sends an inter-processor interrupt because
+// another processor may still be standing on the root.
+void abandonAddressSpace(physaddr_t root, physaddr_t replacement) {
+  if (currentPageDirectory() != root) {
+    return;
+  }
+
+  switchPageTables(replacement);
+  currentPcb()->pageDirectory = replacement;
+  currentPcb()->currentProcess = Process::system();
+  invalidateLocalTlb();
+}
+
 // TTBR0, which is the process half. TTBR1 is the kernel's and is written once, by
 // archActivateKernelAddressSpace, and never again -- so unlike the x86-64 CR3 reload this switches
 // a process without disturbing anything of the kernel's, and there are no global pages to preserve
@@ -220,6 +278,18 @@ void switchPageTables(physaddr_t address) {
   asm volatile("msr ttbr0_el1, %0\n"
                "isb" ::"r"(address)
                : "memory");
+}
+
+// Only TTBR0 changes, and there are no global pages to preserve across it: unlike the x86-64 CR3
+// reload, which swaps the kernel's mappings out and back in with the process's, the kernel lives in
+// TTBR1 and is not part of what is being switched.
+void switchAddressSpace(physaddr_t pageDirectory) {
+  if (currentPageDirectory() == pageDirectory) {
+    return;
+  }
+
+  switchPageTables(pageDirectory);
+  invalidateLocalTlb();
 }
 
 physaddr_t currentPageDirectory() {

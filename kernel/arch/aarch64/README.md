@@ -29,14 +29,38 @@ configuration builds the kernel and nothing above it.
 | Kernel heap | works |
 | GICv3, interrupt dispatch | works |
 | Generic timer, monotonic clock, PL031 wall clock | works |
-| Timer queue, `sleep` | not started -- needs the scheduler |
 | Interrupt protection level (ICC_PMR_EL1) | works |
-| Context switch, scheduler, idle thread | not started |
+| Context switch, scheduler, idle thread | works |
+| Timer queue, `sleep` | works |
+| Thread termination | **has a known defect — see below** |
 | SMP, user mode, syscalls, boot archive | not started |
 
-The next piece is the context switch: `asmoffsets.cpp` already names what it needs, and a
-`ProcessorControlBlock` in `TPIDR_EL1` is what `currentThread()` is waiting on. `requestTimer` and
-`sleep` panic until that exists, because both are queue operations that need a thread to block.
+The next piece is the thread-termination defect below, and then user space.
+
+## The known defect
+
+**Several kernel threads exiting at once can wedge the reaper.** `reaperThread` spins on
+`thread->getState() != kTerminated`, and the state that clears it is set by `Thread::completeSwitch`
+when the scheduler switches off the dying thread's stack. Sometimes that thread is observed still in
+`kRunning` while the reaper spins, so it is neither current nor on a run queue, and nothing will ever
+advance it.
+
+What is known:
+
+- A boot that idles is stable, and so is one thread exiting. It takes several exiting close together.
+- The GIC is not losing the interrupt: every software generated interrupt was confirmed pending
+  immediately after being raised, and at the point of the spin nothing is pending, the running
+  priority is idle, and the reaper is at passive level. So the scheduler is not being *prevented*
+  from running -- it is not being *asked*.
+- `completeSwitch` does run, with sensible previous/current pairs.
+- The reaper has been seen waiting on a thread in `kWaitProcessing` and in `kRunning`, never in
+  `kTerminating`. `Thread::terminateSelf` calls `reapThread` before it sets `kTerminating`, so the
+  reaper can pick a thread up before it has asked to be descheduled -- that window is what to look
+  at first, along with `completeSwitch`'s early return when the incoming and outgoing thread are the
+  same.
+
+The x86-64 port has the same shape and does not show it, so the difference is likely to be *when*
+the scheduler's interrupt is delivered rather than anything about the switch itself.
 
 ## What is worth knowing before adding to it
 
@@ -90,6 +114,12 @@ lower one. The first allocation in `archPrepareKernelAddressSpace` is what finds
 is the priority mask; a second switch that also had to be open would be a second thing to get wrong.
 Only the tail of a panic and the wait in the idle loop set it. QEMU starts a processor with the
 whole of DAIF masked, so it has to be cleared once — `initializeInterruptController` does it.
+
+**Both software generated interrupts are at dispatch level, and the scheduler's deliberately not
+above it.** Raising to dispatch has to keep the scheduler out as well as deferred calls, because the
+scheduler's own lock is a dispatch-level lock -- an interrupt that preempts the code holding it and
+then asks for it again is a deadlock on one processor. The x86-64 port arranges the same thing by
+giving the two adjacent vectors in one priority class (`0x20` and `0x21`).
 
 **`-mgeneral-regs-only` is not usable.** The kernel flag group reaches `kernel_libc`, and llvm-libc's
 maths cannot compile without floating point, so an interrupt can always land on code using the FP and

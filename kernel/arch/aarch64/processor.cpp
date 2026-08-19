@@ -12,6 +12,7 @@
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
+#include <vector>
 
 namespace desktop::kernel {
 
@@ -84,8 +85,68 @@ void dumpTrapFrame(const TrapFrame *frame) {
   DbgPrintf("Link register: %p", frame->x[30]);
 }
 
-// The per-processor block is reached through TPIDR_EL1, and there is not one yet: the boot
-// processor's is built when the scheduler is, and the register is written then. Until then nothing
-// is running that has a thread, and saying so is more useful than pretending otherwise.
-Thread *currentThread() { return nullptr; }
+uint_fast32_t NumProcessors;
+std::vector<ProcessorControlBlock *> *Processors;
+
+// TPIDR_EL1 is the kernel's own per-processor register -- the counterpart of the x86-64 GS base,
+// and unreadable from EL0, which is what makes it safe to keep a kernel pointer in.
+ProcessorControlBlock *currentPcb() {
+  ProcessorControlBlock *pcb;
+  asm volatile("mrs %0, tpidr_el1" : "=r"(pcb));
+  return pcb;
+}
+
+// <kernel/kernel.h> asks for these to be one instruction, so that a thread preempted part-way
+// through cannot finish the read against a different processor's block. AArch64 cannot do it: there
+// is no addressing mode that reads through a system register, so this is an mrs and a load.
+//
+// Which is harmless while there is one processor -- a thread preempted between the two resumes on
+// the processor it left, so the block it read is still its own -- and is a real hazard the moment
+// there is a second. Bringing up the other cores means fixing this first, and the fix is either to
+// mask interrupts around the pair or to keep the thread rather than the block in TPIDR_EL1, which
+// makes currentThread one instruction and currentPcb two.
+Process *currentProcess() { return currentPcb()->currentProcess; }
+
+Thread *currentThread() { return currentPcb()->currentThread; }
+
+ProcessorControlBlock *pcb(int number) {
+  if (number == -1) {
+    return currentPcb();
+  }
+
+  return Processors->at(number);
+}
+
+uint_fast32_t processorCount() { return NumProcessors; }
+
+void invokeScheduler(int number) { sendSelfInterrupt(kSchedulerInterrupt); }
+
+void invokeDpc(int number) { sendSelfInterrupt(kDpcInterrupt); }
+
+// Every path that would interrupt another processor is this processor, because there is only one.
+// Calling the routine directly is what x86-64 does in the same situation.
+void ipiCall(IpiFunction function, void *context) {
+  InterruptProtection::Region ipr(Irql::kIpi);
+  (*function)(context);
+}
+
+int idleThread(void *context) {
+  // Release the startup lock once this thread is running and the boot stack is no longer needed.
+  *reinterpret_cast<bool *>(context) = true;
+
+  idleForever();
+}
+
+// Nothing to record. On x86-64 a trap from ring three lands on the stack the task state segment
+// names, so the segment has to be repointed at every switch. Here a trap from EL0 lands on SP_EL1,
+// and SP_EL1 is the register the kernel is already running on -- returning to EL0 pops the incoming
+// thread's trap frame off its own kernel stack, which leaves SP_EL1 at the top of exactly the stack
+// the next trap should land on.
+void setKernelStack(void *top) {}
+
+ProcessorControlBlock::ProcessorControlBlock(unsigned number)
+    : self(this), currentProcess(nullptr), currentThread(nullptr), dpcLock(Irql::kHigh),
+      ipiContext(nullptr), ipiFunction(nullptr), ipiOutstandingProcessors(0), ipiRequesters(0),
+      pageDirectory(0), previousThread(nullptr), quantumStart(0), tss(nullptr), number(number),
+      apicId(0) {}
 } // namespace desktop::kernel

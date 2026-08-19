@@ -58,14 +58,26 @@ struct TrapFrame {
 
   FpuState fpu;
 
-  // ESR_EL1 and FAR_EL1, which say what the exception was and what address caused it. errorCode
-  // shares its storage with the interrupt protection level to return to, exactly as the x86-64
-  // frame does: an entry is one or the other, never both.
-  union {
-    uint64_t errorCode;
-    uint64_t previousIrql;
-  };
+  // ESR_EL1 and FAR_EL1, which say what the exception was and what address caused it.
+  //
+  // Separate fields rather than the union the x86-64 frame keeps them in. There an entry carries an
+  // error code or a protection level and never both, because only the scheduler's vector saves a
+  // level; here every exception saves one, and every exception has a syndrome.
+  uint64_t errorCode;
   uint64_t faultAddress;
+
+  // ICC_PMR_EL1 as it stood when the exception was taken, which is the interrupt protection level
+  // the interrupted code was running at. Stored raw rather than converted, because what the return
+  // path has to do with it is put it back.
+  //
+  // This is what makes the protection level part of a thread's context: a switch happens inside an
+  // interrupt and leaves on another thread's stack, so the level to return to has to travel with
+  // the frame rather than in a register or a variable.
+  uint64_t previousIrql;
+
+  // Pads the frame to a multiple of 16, which the stack pointer has to be a multiple of on entry
+  // and which SCTLR_EL1.SA enforces.
+  uint64_t reserved;
 
   // The state a return from exception restores: where to resume, the processor state to resume
   // with, and the stack pointer the interrupted code was using. SP_EL0 rather than the handler's

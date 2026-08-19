@@ -34,6 +34,8 @@ void Dpc::handler(TrapFrame *frame) {
   DpcLock.release(previous);
 }
 
+void runDeferredProcedureCalls() { Dpc::handler(nullptr); }
+
 bool Dpc::queue(int number) {
   Lock::Region queueLock(pcb(number)->dpcLock);
   Lock::Region dpcLock(lock_);

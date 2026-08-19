@@ -148,7 +148,7 @@ void terminateOrPanic(const char *what, TrapFrame *frame) {
 }
 } // namespace
 
-void exceptionDispatch(uint64_t vector, TrapFrame *frame) {
+uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame) {
   switch (static_cast<ExceptionVector>(vector)) {
   case ExceptionVector::kCurrentSynchronous:
   case ExceptionVector::kLowerSynchronous:
@@ -157,8 +157,7 @@ void exceptionDispatch(uint64_t vector, TrapFrame *frame) {
 
   case ExceptionVector::kCurrentIrq:
   case ExceptionVector::kLowerIrq:
-    dispatchInterrupt(frame);
-    return;
+    return dispatchInterrupt(frame);
 
   case ExceptionVector::kCurrentFiq:
   case ExceptionVector::kLowerFiq:

@@ -13,8 +13,10 @@
 kernel_cpp_sources += files(
   'asmoffsets.cpp',
   'boot_tables.cpp',
+  'context.cpp',
   'exception.cpp',
   'gic.cpp',
+  'init.cpp',
   'paging.cpp',
   'processor.cpp',
   'time.cpp',
@@ -86,7 +88,7 @@ asmoffsets = custom_target(
   ],
 )
 
-foreach name : ['vectors']
+foreach name : ['kernel', 'vectors']
   kernel_asm_sources += custom_target(
     name + '.gen.S',
     output: name + '.gen.S',

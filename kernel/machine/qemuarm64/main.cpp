@@ -150,6 +150,16 @@ static void initializeRealtimeClock() {
   DbgPrintf("Real time clock reads %u seconds since the epoch", seconds);
 }
 
+int initializationThread(void *context) {
+  console::setForegroundColor(Color::kBrightWhite);
+  DbgPrintf("Desktop has booted");
+
+  // Nothing to hand control to yet: user space is not built for this architecture, so there is no
+  // loader to start. The scheduler runs, the idle thread runs, and the timer preempts them both.
+  DbgPrintf("aarch64 has no user space yet; the system idles from here.");
+  return 0;
+}
+
 void startup(uintptr_t devicetree) {
   initializeExceptionHandling();
   initializeDebugging();
@@ -192,7 +202,9 @@ void startup(uintptr_t devicetree) {
   initializeTimer();
   initializeRealtimeClock();
 
-  DbgPrintf("The scheduler is not implemented yet; halting.");
-  haltForever();
+  initializeKernel();
+
+  // The process manager starts the system initialization thread and does not return.
+  initializeProcessManager();
 }
 } // namespace desktop::kernel::boot

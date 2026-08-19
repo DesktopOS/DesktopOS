@@ -77,6 +77,9 @@ constexpr bool fromUserMode(const TrapFrame *frame) {
 extern "C" void exceptionVectors();
 extern "C" void exceptionReturn() NoReturn;
 
-void exceptionDispatch(uint64_t vector, TrapFrame *frame);
+// Returns non-zero when the interrupted code should not simply be resumed: the scheduler has been
+// asked to choose again, and doing that means coming back on another thread's stack. The vector
+// path in vectors.S is what acts on it.
+uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame);
 
 } // namespace desktop::kernel

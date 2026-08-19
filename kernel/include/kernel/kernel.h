@@ -27,11 +27,17 @@ public:
 
 private:
   static void handler(TrapFrame *frame);
+  friend void runDeferredProcedureCalls();
 
   void *context_;
   DpcFunction function_;
   Spinlock lock_;
 };
+
+// Runs everything this processor has deferred. The port raises an interrupt to get here -- a vector
+// on x86-64, a software generated interrupt on aarch64 -- so the caller is a port rather than the
+// class, and reaching Dpc::handler through a friend keeps the queue itself private to it.
+void runDeferredProcedureCalls();
 
 class InterruptProtection {
 public:

@@ -8,9 +8,12 @@
 #include <arch/context.h>
 #include <arch/gic.h>
 #include <arch/time.h>
+#include <atomic>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/process.h>
 #include <kernel/processor.h>
+#include <kernel/timer.h>
 
 // The ARM generic timer, which is a good deal less work than the x86-64 counterpart: CNTFRQ_EL0
 // states the frequency rather than leaving it to be measured against another clock, CNTPCT_EL0 is
@@ -24,6 +27,14 @@ namespace desktop::kernel {
 
 uint64_t RealtimeClockOffset;
 uint64_t CounterTicksInOneMicrosecond;
+
+// The timer queue, which is portable in everything but where the deadline is programmed. These are
+// the same declarations kernel/arch/x86_64/time.cpp carries, for the same reason: the queues and
+// their lock are named by kernel/kernel/timer.cpp and defined by whichever port is built.
+static std::atomic<uint64_t> NextDueTime(-1);
+MaxTimerQueue TimerQueueMax;
+MinTimerQueue TimerQueueMin;
+Spinlock TimerQueueLock(Irql::kTimer);
 
 namespace {
 constexpr uint64_t kTimerEnable = 1 << 0;
@@ -54,12 +65,81 @@ void setTimerTicks(uint64_t ticks) {
   asm volatile("msr cntp_ctl_el0, %0" ::"r"(kTimerEnable));
 }
 
+void disarmTimer() { asm volatile("msr cntp_ctl_el0, %0" ::"r"(kTimerMask)); }
+} // namespace
+
+void processTimers(void *context) {
+  auto now = getMonotonicTicks();
+
+  auto previous = TimerQueueLock.acquire();
+  while (!TimerQueueMin.empty()) {
+    auto timer = TimerQueueMin.begin();
+
+    // Stop once the earliest minimum expiration is still in the future, and ask for a deadline at
+    // the earliest maximum instead.
+    //
+    // The expiration is read out before the lock goes, and the lock goes before the timer is asked
+    // for: requestTimer queues a deferred procedure call, which is more than a queue lock held at
+    // timer level should cover.
+    if (timer->getMinExpiration() > now) {
+      auto expiration = TimerQueueMax.begin()->getMaxExpiration();
+      TimerQueueLock.release(previous);
+      requestTimer(expiration);
+      return;
+    }
+
+    TimerQueueMin.erase(TimerQueueMin.begin());
+    auto range = TimerQueueMax.equal_range(*timer);
+    for (auto itr = range.first; itr != range.second; ++itr) {
+      if (&(*itr) == &(*timer)) {
+        TimerQueueMax.erase(itr);
+        break;
+      }
+    }
+
+    TimerQueueLock.release(previous);
+
+    timer->maxExpiration_ = 0;
+    timer->minExpiration_ = 0;
+    timer->signal();
+    timer->close();
+
+    previous = TimerQueueLock.acquire();
+  }
+
+  TimerQueueLock.release(previous);
+}
+
+namespace {
+void setTimer(void *context) {
+  auto next = NextDueTime.load();
+  auto now = getMonotonicTicks();
+
+  setTimerTicks((next < now) ? 0 : (next - now) * CounterTicksInOneMicrosecond);
+}
+
+Dpc ProcessTimersDpc(processTimers);
+Dpc SetTimerDpc(setTimer);
+
 bool timerIsr(void *) {
   ++TimerTicks;
 
-  // Disarm, because the interrupt stays asserted for as long as the condition holds and this timer
-  // is a one-shot with nothing to re-arm it yet.
-  asm volatile("msr cntp_ctl_el0, %0" ::"r"(kTimerMask));
+  // Disarm first: the interrupt stays asserted for as long as the comparator condition holds, so
+  // leaving it armed would re-enter this the moment the level is lowered.
+  disarmTimer();
+
+  auto now = getMonotonicTicks();
+  if (NextDueTime <= now) {
+    NextDueTime = -1;
+  } else {
+    setTimer(nullptr);
+  }
+
+  ProcessTimersDpc.queue();
+
+  // The other reason a timer is ever set. A thread whose quantum is up is preempted from here and
+  // nowhere else: every other path into the scheduler runs because a thread became ready.
+  reschedule();
   return true;
 }
 } // namespace
@@ -109,10 +189,31 @@ void requestTimerTicks(uint64_t microseconds) {
 }
 
 void requestTimer(uint64_t microseconds) {
-  panic("The timer queue needs a scheduler, which is not implemented on aarch64");
+  for (;;) {
+    auto current = NextDueTime.load();
+
+    // Already due to fire before then, so there is nothing to ask for.
+    if (current <= microseconds) {
+      return;
+    }
+
+    if (!NextDueTime.compare_exchange_weak(current, microseconds)) {
+      cpuRelax();
+      continue;
+    }
+
+    SetTimerDpc.queue(0);
+    return;
+  }
 }
 
 void sleep(uint64_t minTime, uint64_t maxTime) {
-  panic("Sleeping needs a scheduler, which is not implemented on aarch64");
+  auto timer = currentThread()->timer_;
+  timer->set(Timer::Type::kRelative, minTime, maxTime);
+  timer->wait();
+
+  // The wait can end without the timer having fired, since a thread asked to terminate is taken out
+  // of it. Left armed, it would be a deadline the thread's next wait has to work around.
+  timer->cancel();
 }
 } // namespace desktop::kernel

@@ -77,6 +77,13 @@ void writePriority(volatile uint8_t *base, size_t offset, unsigned interrupt, ui
 
 boost::intrusive::slist<Interrupt> IsrList[kInterruptCount];
 Spinlock IsrListLock[kInterruptCount];
+
+// The level each interrupt is serviced at, remembered when it was given its priority. Acknowledging
+// raises the GIC's own running priority, which is what keeps other interrupts out; this is what
+// keeps the *kernel* out of anything that runs below the level -- a lock taken at dispatch level by
+// an interrupt handler has to be seen as such, or the handler can take one the interrupted code was
+// already holding.
+Irql InterruptLevel[kInterruptCount];
 } // namespace
 
 // The per-processor half of the controller, which is system registers and nothing else -- no
@@ -156,6 +163,16 @@ void enableInterrupt(unsigned interrupt, Irql irql) {
   }
 
   auto priority = priorityForIrql(irql);
+  InterruptLevel[interrupt] = irql;
+
+  // The list is walked with the handler still on it -- dispatchInterrupt calls the handler inside
+  // the region -- so the lock's level is the level the handler runs at, and not the other way
+  // round. Built here rather than at startup because that is where the level becomes known; the
+  // x86-64 port can do it up front only because its vectors and its levels are one numbering.
+  //
+  // Safe to rebuild: nothing can be holding it, because the interrupt it belongs to has never been
+  // delivered.
+  new (&IsrListLock[interrupt]) Spinlock(irql);
 
   if (interrupt < kSharedInterruptBase) {
     // Private to this processor, so it is the redistributor that owns it.
@@ -212,17 +229,35 @@ void installInterruptHandler(int irq, IsrFunction isr, void *context) {
 // keeps anything of equal or lower importance out until the end-of-interrupt below drops it again.
 // So the protection level is not something this has to raise for itself -- the hardware has already
 // done it, and this only has to tell the rest of the kernel what happened.
-void dispatchInterrupt(TrapFrame *frame) {
+uint64_t dispatchInterrupt(TrapFrame *frame) {
+  uint64_t reschedule = 0;
+
   for (;;) {
     uint64_t acknowledged;
     asm volatile("mrs %0, s3_0_c12_c12_0" : "=r"(acknowledged));
 
     auto interrupt = static_cast<unsigned>(acknowledged & 0xffffff);
     if (interrupt == kSpuriousInterrupt) {
-      return;
+      return reschedule;
+    }
+
+    // The scheduler's own interrupt has no handler and cannot have one: what it asks for is a
+    // change of stack, which happens on the way out of the vector rather than in a function called
+    // from inside it.
+    if (interrupt == kSchedulerInterrupt) {
+      // Raised for the switch itself, not for a handler: Thread::selectThread takes the scheduler's
+      // lock, which is a dispatch level lock, and nothing may ask for the scheduler again until it
+      // is done. exceptionReturn puts the level back from whichever thread's frame it ends up on.
+      reschedule = 1;
+      setIrql(Irql::kDispatch);
+      asm volatile("msr s3_0_c12_c12_1, %0" ::"r"(acknowledged) : "memory");
+      continue;
     }
 
     if (interrupt < kInterruptCount) {
+      // The lock is what raises to the level this interrupt is serviced at, and the handler runs
+      // inside it -- so a handler cannot take a lock the code it interrupted was already holding at
+      // a lower level.
       Lock::Region lock(IsrListLock[interrupt], Lock::Access::kShared);
 
       bool handled = false;
