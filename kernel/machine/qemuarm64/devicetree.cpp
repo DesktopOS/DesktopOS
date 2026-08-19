@@ -23,6 +23,75 @@ constexpr uint32_t kMaximumSize = 0x200000;
 // Everything in a flattened devicetree is big-endian, whatever the machine is.
 uint32_t readBigEndian(uint32_t value) { return __builtin_bswap32(value); }
 
+// The five tokens the structure block is made of.
+constexpr uint32_t kTokenBeginNode = 1;
+constexpr uint32_t kTokenEndNode = 2;
+constexpr uint32_t kTokenProperty = 3;
+constexpr uint32_t kTokenNop = 4;
+constexpr uint32_t kTokenEnd = 9;
+
+// A property value is a run of 32-bit big-endian cells, and how many of them make up an address or
+// a length is whatever the parent node's #address-cells and #size-cells say. Read a cell at a time
+// rather than as a 64-bit quantity: the value is only guaranteed to be four-byte aligned, and the
+// cell count can be one.
+uint64_t readCells(const uint32_t *&cells, uint32_t count) {
+  uint64_t value = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    value = (value << 32) | readBigEndian(*cells++);
+  }
+
+  return value;
+}
+
+// Walks the structure block, calling visit() for every property with the depth of the node holding
+// it (the root is depth 1), that node's name, the property's name, and its value. Nodes are
+// reported to enter() and leave() so a caller can accumulate across one node's properties, which is
+// what reading a memory node takes: whether it is one is a property, and so is its address range,
+// and the two arrive in whichever order the writer chose.
+template <class Enter, class Visit, class Leave>
+void walk(const FdtHeader *fdt, Enter &&enter, Visit &&visit, Leave &&leave) {
+  auto base = reinterpret_cast<const uint8_t *>(fdt);
+  auto structure = reinterpret_cast<const uint32_t *>(base + readBigEndian(fdt->structureOffset));
+  auto end = structure + readBigEndian(fdt->structureSize) / sizeof(uint32_t);
+  auto strings = reinterpret_cast<const char *>(base + readBigEndian(fdt->stringsOffset));
+
+  const char *node = "";
+  unsigned depth = 0;
+
+  while (structure < end) {
+    switch (readBigEndian(*structure++)) {
+    case kTokenBeginNode: {
+      node = reinterpret_cast<const char *>(structure);
+
+      // The name is NUL terminated and then padded out to the next four byte boundary.
+      structure += (strlen(node) + 4) / sizeof(uint32_t);
+      enter(++depth, node);
+      break;
+    }
+
+    case kTokenEndNode:
+      leave(depth--, node);
+      break;
+
+    case kTokenProperty: {
+      auto length = readBigEndian(structure[0]);
+      auto name = strings + readBigEndian(structure[1]);
+      auto value = structure + 2;
+      structure = value + (length + 3) / sizeof(uint32_t);
+      visit(depth, node, name, value, length);
+      break;
+    }
+
+    case kTokenNop:
+      break;
+
+    case kTokenEnd:
+    default:
+      return;
+    }
+  }
+}
+
 const FdtHeader *validate(physaddr_t physical) {
   if (physical < kRamBase || physical >= kRamBase + kLargePageSize) {
     return nullptr;
@@ -69,5 +138,98 @@ const FdtHeader *findDevicetree(uintptr_t fromRegister) {
   }
 
   return nullptr;
+}
+// The /memory nodes. A node is one when its device_type says so, which is what the specification
+// makes the test rather than the memory@address name it conventionally carries -- and since the two
+// properties that matter can arrive in either order, the reg value is remembered as the node is
+// read and decoded when the node closes.
+//
+// #address-cells and #size-cells come from the root, whose properties the specification requires to
+// precede its subnodes, so one pass is enough. The defaults are what the specification names for a
+// node that does not say.
+size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity) {
+  uint32_t addressCells = 2;
+  uint32_t sizeCells = 1;
+
+  const uint32_t *reg = nullptr;
+  uint32_t regLength = 0;
+  bool isMemory = false;
+  size_t found = 0;
+
+  walk(
+      fdt,
+      [&](unsigned depth, const char *) {
+        if (depth == 2) {
+          reg = nullptr;
+          regLength = 0;
+          isMemory = false;
+        }
+      },
+      [&](unsigned depth, const char *, const char *name, const uint32_t *value, uint32_t length) {
+        if (depth == 1) {
+          if (!strcmp(name, "#address-cells")) {
+            addressCells = readBigEndian(*value);
+          } else if (!strcmp(name, "#size-cells")) {
+            sizeCells = readBigEndian(*value);
+          }
+        } else if (depth == 2) {
+          if (!strcmp(name, "device_type")) {
+            isMemory = length && !strcmp(reinterpret_cast<const char *>(value), "memory");
+          } else if (!strcmp(name, "reg")) {
+            reg = value;
+            regLength = length;
+          }
+        }
+      },
+      [&](unsigned depth, const char *) {
+        if ((depth != 2) || !isMemory || !reg) {
+          return;
+        }
+
+        // One reg value can describe several banks, as an address and a length repeated.
+        auto stride = (addressCells + sizeCells) * sizeof(uint32_t);
+        for (uint32_t offset = 0; offset + stride <= regLength; offset += stride) {
+          auto cells = reg + offset / sizeof(uint32_t);
+          auto start = readCells(cells, addressCells);
+          auto size = readCells(cells, sizeCells);
+
+          if (found < capacity) {
+            ranges[found] = {start, size};
+          }
+
+          ++found;
+        }
+      });
+
+  return found;
+}
+
+// The memory reservation block, which is a list of address and length pairs terminated by a pair of
+// zeroes. It sits outside the structure block and predates it, so it is read directly.
+//
+// Honoured rather than assumed empty: QEMU's virt board reserves nothing, but the same code is what
+// a board whose firmware keeps memory for itself will need, and finding that out by overwriting it
+// is expensive.
+size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity) {
+  auto base = reinterpret_cast<const uint8_t *>(fdt);
+  auto entry = reinterpret_cast<const uint32_t *>(base + readBigEndian(fdt->reservedMemoryOffset));
+  size_t found = 0;
+
+  for (;;) {
+    auto cells = entry;
+    auto start = readCells(cells, 2);
+    auto size = readCells(cells, 2);
+    entry += 4;
+
+    if (!start && !size) {
+      return found;
+    }
+
+    if (found < capacity) {
+      ranges[found] = {start, size};
+    }
+
+    ++found;
+  }
 }
 } // namespace desktop::kernel::boot

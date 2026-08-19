@@ -30,6 +30,53 @@
 
 namespace desktop::kernel {
 
+// A page table entry is published with a store and a barrier, and the caller invalidates whatever
+// the old value might still be cached as. The store is through a volatile reference so the compiler
+// cannot split, reorder or elide it, and dsb ishst is what makes it visible to the table walkers of
+// every processor in the inner shareable domain before anything after it happens.
+//
+// The imported DesktopRPI code had a seq_cst fence here and no TLB maintenance anywhere at all,
+// which on this architecture is a correctness bug rather than a missed optimisation: nothing
+// invalidates a stale translation by itself.
+void Pte::update(Pte pte) {
+  *const_cast<volatile uint64_t *>(&mAsInt) = pte.mAsInt;
+  asm volatile("dsb ishst" ::: "memory");
+}
+
+// Broadcast, in hardware. The inner shareable variants of TLBI reach every processor in the domain,
+// so there is no counterpart here to the x86-64 shootdown IPI or to the threshold that decides when
+// a range is large enough to be worth flushing wholesale instead.
+//
+// vaae1is rather than vae1is: "all ASID" invalidates the address in every address space, which is
+// what a kernel mapping -- global, and so tagged with no ASID -- needs.
+void invalidateTlb(void *address) {
+  if (address) {
+    asm volatile("dsb ishst\n"
+                 "tlbi vaae1is, %0\n"
+                 "dsb ish\n"
+                 "isb" ::"r"(reinterpret_cast<uintptr_t>(address) >> 12)
+                 : "memory");
+    return;
+  }
+
+  asm volatile("dsb ishst\n"
+               "tlbi vmalle1is\n"
+               "dsb ish\n"
+               "isb" ::
+                   : "memory");
+}
+
+// The same, for this processor alone. There is no cheaper instruction than the broadcast one on
+// this architecture -- the non-shareable variants are not faster, they are just less correct -- so
+// this exists to satisfy the interface rather than to save anything.
+void invalidateLocalTlb() {
+  asm volatile("dsb nshst\n"
+               "tlbi vmalle1\n"
+               "dsb nsh\n"
+               "isb" ::
+                   : "memory");
+}
+
 void freePte(void *address) { panic("Paging is not implemented on aarch64"); }
 
 void mapPage(void *address, physaddr_t physical, MemoryPermissions permissions, MemoryCache cache) {

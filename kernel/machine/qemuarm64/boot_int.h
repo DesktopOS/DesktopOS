@@ -46,6 +46,21 @@ inline const void *physicalToBootVirtual(physaddr_t address) {
   return reinterpret_cast<const void *>(address + 0xffffffff80000000UL);
 }
 
+// A range of physical addresses, as the devicetree describes one.
+struct MemoryRange {
+  physaddr_t start;
+  uint64_t size;
+};
+
 const FdtHeader *findDevicetree(uintptr_t fromRegister);
+
+// The /memory nodes, and the ranges the firmware has asked not be touched. Both write into the
+// caller's array and return how many they found, which is more than `capacity` if there were more
+// than would fit -- a memory map that does not fit is something to report, not to silently
+// truncate.
+size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
+size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
+
+void parseMemoryMap();
 void startup(uintptr_t devicetree);
 } // namespace desktop::kernel::boot

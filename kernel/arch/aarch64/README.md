@@ -21,7 +21,9 @@ configuration builds the kernel and nothing above it.
 | Devicetree located and validated | works |
 | Exception vectors, ESR decode, trap frame | works |
 | Stack traces through a fault | works |
-| Physical memory map, page database | not started |
+| Physical memory map from the devicetree | works |
+| Page database, direct map | works |
+| TLB maintenance | works |
 | Paging against `kernel/memory/` | not started -- `paging.cpp` panics |
 | GIC, interrupt dispatch | not started |
 | Generic timer | not started -- `time.cpp` panics |
