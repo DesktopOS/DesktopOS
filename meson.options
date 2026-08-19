@@ -21,14 +21,6 @@ option(
 )
 
 option(
-  'kernel_allocator',
-  type: 'combo',
-  choices: ['slab', 'dlmalloc'],
-  value: 'slab',
-  description: 'Kernel heap allocator backend',
-)
-
-option(
   'hdrgen_python',
   type: 'string',
   value: 'python3',

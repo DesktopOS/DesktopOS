@@ -209,25 +209,12 @@ kernel_upstream = static_library(
 #############################################################
 # Kernel heap
 #############################################################
-if get_option('kernel_allocator') == 'dlmalloc'
-  kernel_malloc = static_library(
-    'kernel_malloc',
-    files('runtime/malloc.c', 'runtime/aligned_alloc.c'),
-    sources: libc_generated_headers,
-    c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + [
-      '-DUSE_LOCKS=2',
-      '-include',
-      kernel_src / 'include' / 'kernel' / 'heap_lock.h',
-    ],
-  )
-else
-  kernel_malloc = static_library(
-    'kernel_malloc',
-    files('runtime/slab_allocator.cpp'),
-    sources: libc_generated_headers,
-    cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + werror_flags,
-  )
-endif
+kernel_malloc = static_library(
+  'kernel_malloc',
+  files('runtime/slab_allocator.cpp'),
+  sources: libc_generated_headers,
+  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + werror_flags,
+)
 
 #############################################################
 # libc++ and libc++abi

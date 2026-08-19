@@ -21,7 +21,6 @@
 #include <kernel/lock.h>
 #include <kernel/memory.h>
 #include <kernel/runtime.h>
-#include <sys/mman.h>
 
 namespace desktop::kernel {
 

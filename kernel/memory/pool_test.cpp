@@ -16,8 +16,8 @@ namespace {
 constexpr size_t kBlocksPerOrder = 4;
 
 // The largest order the test asks for. Well below the pool's own largest block, because four blocks
-// of that would be four times the pool -- and high enough to reach the sizes dlmalloc asks for when
-// an allocation goes past its mmap threshold.
+// of that would be four times the pool -- and high enough to reach the sizes the kernel heap asks
+// for when an allocation is too large for a slab.
 constexpr unsigned kHighestTestOrder = 7;
 
 struct Snapshot {

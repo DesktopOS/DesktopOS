@@ -14,8 +14,7 @@
  *
  * It is llvm-libc's own list with the pthread entries removed. The pthread
  * types are not lost: ../pthread.h defines them, for the reasons set out there.
- * Nothing that includes <sys/types.h> here wants them -- the only consumer is
- * dlmalloc, for off_t and size_t.
+ * Nothing that includes <sys/types.h> here wants them.
  */
 #pragma once
 #include <__llvm-libc-common.h>

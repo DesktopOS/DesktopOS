@@ -301,8 +301,8 @@ static void checkCommittable(size_t index, size_t pages) {
 // The addresses of the pages being given back have to outlive the invalidation -- a page returned
 // while an entry still names it can be handed to another processor and zeroed underneath whoever is
 // still translating through the stale entry it left behind -- and this is where they wait. A fixed
-// array rather than a vector because dlmalloc calls munmap with the heap lock held, and a vector
-// growing here would ask the heap for room from inside it.
+// array rather than a vector because the kernel heap gives slabs back through here, and a vector
+// growing would ask the heap for room from inside it.
 //
 // A run that gives nothing back never fills it, and so costs one invalidation however long it is.
 static constexpr size_t kUnmapBatch = 64;

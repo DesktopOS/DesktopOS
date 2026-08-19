@@ -28,9 +28,9 @@
  * one.
  *
  * The surface is deliberately only what libc++ 22 uses via
- * libcxx/include/__thread/support/pthread.h, plus what dlmalloc reaches for
- * under USE_LOCKS. It is not a POSIX implementation and should not grow into
- * one by accident: add to it only when a real call site appears.
+ * libcxx/include/__thread/support/pthread.h. It is not a POSIX implementation
+ * and should not grow into one by accident: add to it only when a real call
+ * site appears.
  */
 #pragma once
 /* __BEGIN_C_DECLS / __END_C_DECLS / __restrict, shared with the generated
@@ -43,9 +43,8 @@ __BEGIN_C_DECLS
 /*
  * All four lock types are plain words operated on with the compiler's atomic
  * builtins. They are POD and zero-initialisable, which is what lets the
- * PTHREAD_*_INITIALIZER macros below be simple aggregate initialisers -- libc++
- * relies on that for its constinit globals, and dlmalloc for its static
- * malloc_global_mutex.
+ * PTHREAD_*_INITIALIZER macros below be simple aggregate initialisers, which
+ * libc++ relies on for its constinit globals.
  */
 
 typedef struct {

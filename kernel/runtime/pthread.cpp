@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   pthread surface for libc++ and dlmalloc
+ *   pthread surface for libc++
  *   Desktop Kernel Core Component
  **********************************************************/
 /*
