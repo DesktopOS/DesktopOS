@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <arch/context.h>
+#include <arch/exception.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
@@ -63,7 +64,18 @@ void dumpTrapFrame(const TrapFrame *frame) {
   DbgPrintf("Exception syndrome: %llx", frame->errorCode);
   DbgPrintf("Fault address: %p", frame->faultAddress);
   DbgPrintf("Processor state: %llx", frame->spsr);
-  DbgPrintf("Stack pointer: %p", frame->sp);
+
+  // Which stack pointer was in use is what the saved mode says. A frame from the kernel was taken
+  // on SP_EL1 and its value is not saved anywhere, because it is this frame's own address plus the
+  // frame -- SP_EL0 is whatever user mode last left there, and reporting that for a kernel fault
+  // says nothing and looks like a null stack pointer.
+  if (fromUserMode(frame)) {
+    DbgPrintf("Stack pointer: %p (EL0)", frame->sp);
+  } else {
+    DbgPrintf("Stack pointer: %p", reinterpret_cast<uintptr_t>(frame) + sizeof(*frame));
+  }
+
+  DbgPrintf("Link register: %p", frame->x[30]);
 }
 
 // The per-processor block is reached through TPIDR_EL1, and there is not one yet: the boot

@@ -23,6 +23,7 @@
 .extern _ZN7desktop6kernel10DirectMap3E
 .extern _ZN7desktop6kernel19KernelPageDirectoryE
 .extern _ZN7desktop6kernel4boot7startupEm
+.extern exceptionVectors
 
 // TCR_EL1: T0SZ and T1SZ of 16 for a 48-bit address space at each end, a 4 KB granule for both
 // (TG0 encodes it as 0 and TG1 as 2 -- the two fields disagree, which is a classic way to program a
@@ -189,32 +190,3 @@ hang:
     wfe
     b hang
 .size _start, . - _start
-
-// A placeholder vector table, replaced when exception handling is written. Every entry lands in one
-// stub that says so on the serial port and stops -- which is the whole point of having it this
-// early. Without it a fault is a silent reset loop, and the first thing a new port does is fault.
-//
-// VBAR_EL1 requires 2 KB alignment and the sixteen entries are 0x80 bytes apart.
-.balign 2048
-exceptionVectors:
-.macro VECTOR_STUB
-.balign 0x80
-    b exceptionStub
-.endm
-
-.rept 16
-    VECTOR_STUB
-.endr
-
-.balign 4
-exceptionStub:
-    // The PL011 through the device gigabyte the kernel L1 table maps at kernel_mapping_addr, which
-    // is live from the moment the MMU is on and needs no page table work of its own.
-    ldr x0, =0xffffffff89000000
-    mov w1, #'X'
-    str w1, [x0]
-    mov w1, #'\n'
-    str w1, [x0]
-1:
-    wfe
-    b 1b

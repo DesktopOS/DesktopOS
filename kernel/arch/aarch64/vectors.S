@@ -1,0 +1,177 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Exception vectors
+ *   Desktop Kernel Core Component
+ **********************************************************/
+
+#include <arch/asmoffsets.h>
+
+// VBAR_EL1 points at a table of sixteen entries, 0x80 bytes apart, selected by where the exception
+// came from and what kind it was:
+//
+//     0x000   current EL, SP_EL0        synchronous, IRQ, FIQ, SError
+//     0x200   current EL, SP_ELx        synchronous, IRQ, FIQ, SError
+//     0x400   lower EL, AArch64         synchronous, IRQ, FIQ, SError
+//     0x600   lower EL, AArch32         synchronous, IRQ, FIQ, SError
+//
+// The kernel runs at EL1h, which is to say on SP_EL1, so the first four are unreachable and exist
+// only to be reported if they ever are reached. The last four are unreachable for a different
+// reason: nothing in this system is AArch32.
+//
+// An entry has 32 instructions to work with, which is not enough to save a trap frame in, so each
+// one records which vector it was and branches to the common path below.
+
+// vectorIndex is carried between expansions rather than passed in, because passing a computed
+// argument to a macro needs .altmacro and its % operator, which changes how every other macro in
+// the file is parsed.
+.macro VECTOR
+.balign 0x80
+    sub sp, sp, #SizeofTr
+    stp x0, x1, [sp, #(TrX + 0)]
+    mov x0, #vectorIndex
+    b exceptionEntry
+.set vectorIndex, vectorIndex + 1
+.endm
+
+.text
+.balign 2048
+.global exceptionVectors
+exceptionVectors:
+.set vectorIndex, 0
+.rept 16
+    VECTOR
+.endr
+
+// The common entry. x0 holds the vector index, x0 and x1 are already saved, and sp points at a
+// trap frame that is otherwise still to be filled in.
+//
+// Every register is saved, not just the caller-saved ones. An exception is not a function call:
+// there is no callee that has already spilled x19-x28 on the interrupted code's behalf, and the
+// frame is also what a debugger and a panic read the interrupted state out of.
+.balign 4
+.type exceptionEntry, @function
+exceptionEntry:
+.cfi_startproc simple
+.cfi_signal_frame
+.cfi_def_cfa sp, SizeofTr
+.cfi_rel_offset lr, (TrX + 8 * 30)
+    stp x2, x3, [sp, #(TrX + 8 * 2)]
+    stp x4, x5, [sp, #(TrX + 8 * 4)]
+    stp x6, x7, [sp, #(TrX + 8 * 6)]
+    stp x8, x9, [sp, #(TrX + 8 * 8)]
+    stp x10, x11, [sp, #(TrX + 8 * 10)]
+    stp x12, x13, [sp, #(TrX + 8 * 12)]
+    stp x14, x15, [sp, #(TrX + 8 * 14)]
+    stp x16, x17, [sp, #(TrX + 8 * 16)]
+    stp x18, x19, [sp, #(TrX + 8 * 18)]
+    stp x20, x21, [sp, #(TrX + 8 * 20)]
+    stp x22, x23, [sp, #(TrX + 8 * 22)]
+    stp x24, x25, [sp, #(TrX + 8 * 24)]
+    stp x26, x27, [sp, #(TrX + 8 * 26)]
+    stp x28, x29, [sp, #(TrX + 8 * 28)]
+    str x30, [sp, #(TrX + 8 * 30)]
+
+    // The whole floating point and SIMD file, and the two control registers with it. FPCR carries
+    // the rounding mode and the exception masks, which are processor state that nothing else puts
+    // back -- so without this a thread that sets a rounding mode imposes it on every other thread
+    // and on the kernel. This is the store the frame layout is 16-byte aligned for.
+    //
+    // Saved unconditionally rather than only for traps from user mode, because the kernel itself
+    // uses these registers: the flag group that would have kept it from doing so reaches
+    // llvm-libc, whose maths cannot be compiled without them.
+    stp q0, q1, [sp, #(TrQ + 16 * 0)]
+    stp q2, q3, [sp, #(TrQ + 16 * 2)]
+    stp q4, q5, [sp, #(TrQ + 16 * 4)]
+    stp q6, q7, [sp, #(TrQ + 16 * 6)]
+    stp q8, q9, [sp, #(TrQ + 16 * 8)]
+    stp q10, q11, [sp, #(TrQ + 16 * 10)]
+    stp q12, q13, [sp, #(TrQ + 16 * 12)]
+    stp q14, q15, [sp, #(TrQ + 16 * 14)]
+    stp q16, q17, [sp, #(TrQ + 16 * 16)]
+    stp q18, q19, [sp, #(TrQ + 16 * 18)]
+    stp q20, q21, [sp, #(TrQ + 16 * 20)]
+    stp q22, q23, [sp, #(TrQ + 16 * 22)]
+    stp q24, q25, [sp, #(TrQ + 16 * 24)]
+    stp q26, q27, [sp, #(TrQ + 16 * 26)]
+    stp q28, q29, [sp, #(TrQ + 16 * 28)]
+    stp q30, q31, [sp, #(TrQ + 16 * 30)]
+    mrs x1, fpsr
+    str w1, [sp, #TrFpsr]
+    mrs x1, fpcr
+    str w1, [sp, #TrFpcr]
+
+    // What the exception was, what address caused it, and the state to return to. SP_EL0 rather
+    // than the current stack pointer: this frame is sitting on SP_EL1, and what the interrupted
+    // code was using is the other one.
+    mrs x1, esr_el1
+    str x1, [sp, #TrErrorCode]
+    mrs x1, far_el1
+    str x1, [sp, #TrFaultAddress]
+    mrs x1, elr_el1
+    str x1, [sp, #TrElr]
+.cfi_rel_offset pc, TrElr
+    mrs x1, spsr_el1
+    str x1, [sp, #TrSpsr]
+    mrs x1, sp_el0
+    str x1, [sp, #TrSp]
+
+    mov x1, sp
+    bl _ZN7desktop6kernel17exceptionDispatchEmPNS0_9TrapFrameE
+
+    // Falls through: dispatch returns for anything it decided the interrupted code can carry on
+    // from, and does not return at all for anything else.
+
+.global exceptionReturn
+.type exceptionReturn, @function
+exceptionReturn:
+    ldr x1, [sp, #TrElr]
+    msr elr_el1, x1
+    ldr x1, [sp, #TrSpsr]
+    msr spsr_el1, x1
+    ldr x1, [sp, #TrSp]
+    msr sp_el0, x1
+
+    ldr w1, [sp, #TrFpsr]
+    msr fpsr, x1
+    ldr w1, [sp, #TrFpcr]
+    msr fpcr, x1
+    ldp q0, q1, [sp, #(TrQ + 16 * 0)]
+    ldp q2, q3, [sp, #(TrQ + 16 * 2)]
+    ldp q4, q5, [sp, #(TrQ + 16 * 4)]
+    ldp q6, q7, [sp, #(TrQ + 16 * 6)]
+    ldp q8, q9, [sp, #(TrQ + 16 * 8)]
+    ldp q10, q11, [sp, #(TrQ + 16 * 10)]
+    ldp q12, q13, [sp, #(TrQ + 16 * 12)]
+    ldp q14, q15, [sp, #(TrQ + 16 * 14)]
+    ldp q16, q17, [sp, #(TrQ + 16 * 16)]
+    ldp q18, q19, [sp, #(TrQ + 16 * 18)]
+    ldp q20, q21, [sp, #(TrQ + 16 * 20)]
+    ldp q22, q23, [sp, #(TrQ + 16 * 22)]
+    ldp q24, q25, [sp, #(TrQ + 16 * 24)]
+    ldp q26, q27, [sp, #(TrQ + 16 * 26)]
+    ldp q28, q29, [sp, #(TrQ + 16 * 28)]
+    ldp q30, q31, [sp, #(TrQ + 16 * 30)]
+
+    ldp x2, x3, [sp, #(TrX + 8 * 2)]
+    ldp x4, x5, [sp, #(TrX + 8 * 4)]
+    ldp x6, x7, [sp, #(TrX + 8 * 6)]
+    ldp x8, x9, [sp, #(TrX + 8 * 8)]
+    ldp x10, x11, [sp, #(TrX + 8 * 10)]
+    ldp x12, x13, [sp, #(TrX + 8 * 12)]
+    ldp x14, x15, [sp, #(TrX + 8 * 14)]
+    ldp x16, x17, [sp, #(TrX + 8 * 16)]
+    ldp x18, x19, [sp, #(TrX + 8 * 18)]
+    ldp x20, x21, [sp, #(TrX + 8 * 20)]
+    ldp x22, x23, [sp, #(TrX + 8 * 22)]
+    ldp x24, x25, [sp, #(TrX + 8 * 24)]
+    ldp x26, x27, [sp, #(TrX + 8 * 26)]
+    ldp x28, x29, [sp, #(TrX + 8 * 28)]
+    ldr x30, [sp, #(TrX + 8 * 30)]
+    ldp x0, x1, [sp, #(TrX + 0)]
+
+    add sp, sp, #SizeofTr
+    eret
+.cfi_endproc
+.size exceptionEntry, . - exceptionEntry

@@ -31,6 +31,7 @@ static void releaseIdentityMap() {
 }
 
 void startup(uintptr_t devicetree) {
+  initializeExceptionHandling();
   initializeDebugging();
   releaseIdentityMap();
 
@@ -42,10 +43,16 @@ void startup(uintptr_t devicetree) {
     panic("The boot loader did not supply a devicetree");
   }
 
-  // The port stops here. Everything below this line on the PC -- the memory map, the page database,
-  // the kernel's own address space, the console, the scheduler -- is still to be written, and each
-  // piece is added in the order kernel/machine/pc/main.cpp calls them.
-  DbgPrintf("Nothing further is implemented yet; halting.");
+  // The port stops here. What comes next, in this order, is the memory map out of the devicetree,
+  // the page database, and the kernel's own address space -- and only then _init, which runs the
+  // static constructors.
+  //
+  // That last one is worth knowing about before starting: the constructors allocate, so they need
+  // a heap, which needs paging. The PC runs _init from startup.S before any of this and gets away
+  // with it only because its boot page tables are built in assembly, so reservePte works from the
+  // first instruction. Here the equivalent tables map two gigabytes with block descriptors and
+  // nothing finer, which is enough to run out of and not enough to allocate from.
+  DbgPrintf("Memory management is not implemented yet; halting.");
   haltForever();
 }
 } // namespace desktop::kernel::boot

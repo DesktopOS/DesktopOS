@@ -19,7 +19,7 @@ configuration builds the kernel and nothing above it.
 | Entry, EL2→EL1 descent, MMU, high half | works |
 | PL011 console and `DbgPrintf` | works |
 | Devicetree located and validated | works |
-| Exception vectors | a stub that reports and stops |
+| Exception vectors, ESR decode, trap frame | works |
 | Physical memory map, page database | not started |
 | Paging against `kernel/memory/` | not started -- `paging.cpp` panics |
 | GIC, interrupt dispatch | not started |
@@ -28,8 +28,8 @@ configuration builds the kernel and nothing above it.
 | Context switch, scheduler, idle thread | not started |
 | SMP, user mode, syscalls, boot archive | not started |
 
-The next piece is a real vector table and `exception.cpp`, because everything after it is easier to
-debug once a fault says what it was.
+The next piece is memory: the map out of the devicetree, the page database, and paging against
+`kernel/memory/`. Everything else waits on it, including the static constructors — see below.
 
 ## What is worth knowing before adding to it
 
@@ -65,6 +65,14 @@ analogue of x86's CR8 -- but those system registers are not usable until `ICC_SR
 which happens when the GIC is brought up. Until then `processor.cpp` keeps a software level and
 masks IRQs outright, which is coarse and assumes one processor. Note that the polarity inverts: in
 the GIC a lower priority value is a higher priority, so raising IRQL lowers PMR.
+
+**`_init` is not called yet, and that is a dependency rather than an oversight.** The static
+constructors allocate, so they need a heap, which needs paging. The PC runs `_init` from `startup.S`
+before any of this and gets away with it only because its boot page tables are built in assembly, so
+`reservePte` works from the first instruction; the block descriptors `start.S` installs here are
+enough to run out of and not enough to allocate from. Until `_init` runs, `KernelExecutable` is
+uninitialised and a panic prints an empty stack trace — `dl_iterate_phdr` reports no modules rather
+than faulting, which is what keeps that from turning into a recursive panic.
 
 **`-mgeneral-regs-only` is not usable.** The kernel flag group reaches `kernel_libc`, and llvm-libc's
 maths cannot compile without floating point, so an interrupt can always land on code using the FP and

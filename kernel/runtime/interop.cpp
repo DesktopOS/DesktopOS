@@ -27,6 +27,18 @@ extern "C" int dladdr(const void *addr, Dl_info *info) noexcept {
 // dlpi_addr stays zero and libunwind finds GNU_EH_FRAME where the program header puts it.
 extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t size, void *data),
                                void *data) noexcept {
+  // KernelExecutable has a dynamic initializer, so between the start of the image and the call to
+  // _init there is a window in which it is still zero. A panic in that window is exactly when a
+  // stack trace is worth most, and reading program headers through a null image header turns it
+  // into a second fault inside the unwinder -- which is what a recursive panic looks like from the
+  // outside, with the original cause already off the top of the screen.
+  //
+  // Report no modules instead. libunwind then finds no unwind information and stops, which is the
+  // truth: nothing has told it where the module is yet.
+  if (!KernelExecutable.ehdr()) {
+    return 0;
+  }
+
   struct dl_phdr_info info = {};
 
   info.dlpi_name = KernelExecutable.name();
