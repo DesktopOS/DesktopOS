@@ -15,6 +15,7 @@
 #include <base/system/time.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/allocator.hpp>
 #include <string.h>
 #include <tcb.h>
 
@@ -88,7 +89,14 @@ int Sysdeps<TcbSet>::operator()(void *pointer) {
   auto result =
       desktop::base::setThreadPointer(desktop::base::threadPointerFor(static_cast<Tcb *>(pointer)));
 
-  return failed(result) ? errorOf(result) : 0;
+  if (failed(result)) {
+    return errorOf(result);
+  }
+
+  if (static_cast<Tcb *>(pointer)->tid) {
+    allocatorThreadInit();
+  }
+  return 0;
 }
 
 int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {

@@ -10,6 +10,7 @@
 #include <boost/intrusive/slist.hpp>
 #include <cstdint>
 #include <desktop/types.h>
+#include <kernel/heap.h>
 #include <kernel/lock.h>
 #include <kernel/memory.h>
 #include <kernel/process.h>
@@ -101,6 +102,9 @@ struct ProcessorControlBlock {
   Spinlock pageMagazineLock;
   physaddr_t pageMagazine[kPageMagazineCapacity];
   unsigned pageMagazineCount;
+
+  Spinlock heapMagazineLock;
+  HeapMagazine heapMagazines[kHeapClassCount]{};
 
   void *tss;
   unsigned number;

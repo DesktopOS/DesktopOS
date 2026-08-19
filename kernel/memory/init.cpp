@@ -6,7 +6,9 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "memory_int.h"
+
 #include <arch/boot.h>
+#include <kernel/heap.h>
 
 namespace desktop::kernel::boot {
 
@@ -321,6 +323,7 @@ void initializeMemory() {
   // is starting from nothing -- the early device mappings above are already reservations -- so it
   // compares against a snapshot of its own rather than against empty.
   poolSelfTest();
+  heapSelfTest();
 #endif
 }
 

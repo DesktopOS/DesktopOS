@@ -928,9 +928,11 @@ acpica_sources = files(
 #############################################################
 
 mlibc = meson.current_source_dir() / 'mlibc'
+mimalloc = meson.current_source_dir() / 'mimalloc'
 
 foreach name, probe : {
   'mlibc': mlibc / 'options' / 'ansi' / 'meson.build',
+  'mimalloc': mimalloc / 'include' / 'mimalloc.h',
   'frigg': meson.current_source_dir() / 'frigg' / 'include' / 'frg' / 'list.hpp',
   'freestnd-cxx-hdrs': meson.current_source_dir() / 'freestnd-cxx-hdrs' / arch / 'include' / 'type_traits',
   'libsmarter': meson.current_source_dir() / 'libsmarter' / 'include' / 'smarter.hpp',
@@ -1033,6 +1035,7 @@ configure_file(
 # the libraries above them get this set; mlibc's own translation units get the
 # larger one below.
 mlibc_c_include = [
+  '-I' + src_root / 'library' / 'base' / 'mlibc' / 'include',
   '-I' + mlibc / 'options' / 'internal' / 'include',
   '-I' + mlibc / 'options' / 'internal' / (mlibc_cpu + '-include'),
   '-I' + mlibc / 'options' / 'ansi' / 'include',
@@ -1041,8 +1044,9 @@ mlibc_c_include = [
   '-I' + mlibc / 'options' / 'lsb' / 'include',
   '-I' + mlibc / 'options' / 'rtld' / 'include',
   '-I' + mlibc / 'options' / 'rtld' / mlibc_cpu,
+  '-I' + mlibc / 'options' / 'rtld' / 'generic',
   '-I' + mlibc / 'sysdeps' / 'generic-helpers' / 'include',
-  '-I' + src_root / 'library' / 'base' / 'mlibc' / 'include',
+  '-I' + mimalloc / 'include',
   # mlibc-config.h and internal-config.h, generated above.
   '-I' + meson.current_build_dir(),
 ]
@@ -1104,6 +1108,42 @@ endforeach
 compiler_rt_sources = files(compiler_rt_paths)
 
 mlibc_sources_tool = find_program(src_root / 'tools' / 'mlibc-sources.py')
+mlibc_overlay_tool = find_program(src_root / 'tools' / 'mlibc-overlay.py')
+
+mlibc_stdlib_overlay = custom_target(
+  'mlibc-stdlib-overlay',
+  input: mlibc / 'options' / 'ansi' / 'generic' / 'stdlib.cpp',
+  output: 'mlibc-stdlib.cpp',
+  command: [mlibc_overlay_tool, 'stdlib', '@INPUT@', '@OUTPUT@'],
+)
+
+mlibc_rtld_main_overlay = custom_target(
+  'mlibc-rtld-main-overlay',
+  input: mlibc / 'options' / 'rtld' / 'generic' / 'main.cpp',
+  output: 'mlibc-rtld-main.cpp',
+  command: [mlibc_overlay_tool, 'rtld-main', '@INPUT@', '@OUTPUT@'],
+)
+
+mimalloc_prim_overlay = custom_target(
+  'mimalloc-prim-overlay',
+  input: mimalloc / 'include' / 'mimalloc' / 'prim.h',
+  output: 'mimalloc-prim.h',
+  command: [mlibc_overlay_tool, 'mimalloc-prim', '@INPUT@', '@OUTPUT@'],
+)
+
+mimalloc_alloc_overlay = custom_target(
+  'mimalloc-alloc-overlay',
+  input: mimalloc / 'src' / 'alloc.c',
+  output: 'mimalloc-alloc.c',
+  command: [mlibc_overlay_tool, 'mimalloc-alloc', '@INPUT@', '@OUTPUT@'],
+)
+
+mimalloc_alloc_aligned_overlay = custom_target(
+  'mimalloc-alloc-aligned-overlay',
+  input: mimalloc / 'src' / 'alloc-aligned.c',
+  output: 'mimalloc-alloc-aligned.c',
+  command: [mlibc_overlay_tool, 'mimalloc-alloc-aligned', '@INPUT@', '@OUTPUT@'],
+)
 
 mlibc_source_groups = {}
 
@@ -1119,7 +1159,7 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
     check: true,
   )
 
-  paths = []
+  sources = []
   foreach path : found.stdout().strip().split('\n')
     # options/internal/gcc-extra/cxxabi.cpp is nothing but placeholder operator
     # deletes, which abort: mlibc never writes a delete expression and only
@@ -1133,13 +1173,40 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
     # reports through abort_message rather than failing an assertion -- and two
     # definitions of it in one library is a duplicate symbol. The static guards
     # the file is named for are libc++abi's cxa_guard.cpp now.
-    if path != 'options/internal/gcc-extra/cxxabi.cpp' and path != 'options/internal/gcc/guard-abi.cpp'
-      paths += mlibc / path
+    if path == 'options/internal/generic/allocator.cpp'
+      sources += files(src_root / 'library' / 'base' / 'mlibc' / 'allocator.cpp')
+    elif path == 'options/ansi/generic/stdlib.cpp'
+      sources += mlibc_stdlib_overlay
+    elif path == 'options/rtld/generic/main.cpp'
+      sources += mlibc_rtld_main_overlay
+    elif path != 'options/internal/gcc-extra/cxxabi.cpp' and path != 'options/internal/gcc/guard-abi.cpp'
+      sources += files(mlibc / path)
     endif
   endforeach
 
-  mlibc_source_groups += {group: files(paths)}
+  mlibc_source_groups += {group: sources}
 endforeach
+
+mimalloc_sources = [
+  mimalloc_alloc_overlay,
+  mimalloc_alloc_aligned_overlay,
+] + files(
+  'mimalloc/src/alloc-posix.c',
+  'mimalloc/src/arena.c',
+  'mimalloc/src/arena-meta.c',
+  'mimalloc/src/bitmap.c',
+  'mimalloc/src/heap.c',
+  'mimalloc/src/init.c',
+  'mimalloc/src/libc.c',
+  'mimalloc/src/options.c',
+  'mimalloc/src/os.c',
+  'mimalloc/src/page.c',
+  'mimalloc/src/page-map.c',
+  'mimalloc/src/random.c',
+  'mimalloc/src/stats.c',
+  'mimalloc/src/theap.c',
+  'mimalloc/src/threadlocal.c',
+)
 
 #############################################################
 # mlibc: compiler flags

@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+
+import argparse
+from pathlib import Path
+
+
+def replace_function(source: str, signature: str, replacement: str) -> str:
+    start = source.find(signature)
+    if start < 0:
+        raise RuntimeError(f"mlibc overlay could not find {signature!r}")
+
+    opening = source.find("{", start + len(signature))
+    if opening < 0:
+        raise RuntimeError(f"mlibc overlay found no body for {signature!r}")
+
+    depth = 0
+    for index in range(opening, len(source)):
+        if source[index] == "{":
+            depth += 1
+        elif source[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[:start] + replacement.rstrip() + source[index + 1 :]
+
+    raise RuntimeError(f"mlibc overlay found an unterminated body for {signature!r}")
+
+
+def overlay_stdlib(source: str) -> str:
+    source = replace_function(
+        source,
+        "void *malloc(size_t size)",
+        """void *malloc(size_t size) {
+\tauto pointer = getAllocator().allocate(size);
+\tif(!pointer)
+\t\terrno = ENOMEM;
+\treturn pointer;
+}""",
+    )
+    source = replace_function(
+        source,
+        "void *realloc(void *ptr, size_t size)",
+        """void *realloc(void *ptr, size_t size) {
+\tauto pointer = getAllocator().reallocate(ptr, size);
+\tif(!pointer)
+\t\terrno = ENOMEM;
+\treturn pointer;
+}""",
+    )
+    source = replace_function(
+        source,
+        "void *aligned_alloc(size_t alignment, size_t size)",
+        """void *aligned_alloc(size_t alignment, size_t size) {
+\tif(!alignment || (alignment & (alignment - 1)) || (size & (alignment - 1))) {
+\t\terrno = EINVAL;
+\t\treturn nullptr;
+\t}
+\tif(alignment < sizeof(void *))
+\t\talignment = sizeof(void *);
+\tauto pointer = getAllocator().allocate_aligned(size, alignment);
+\tif(!pointer)
+\t\terrno = ENOMEM;
+\treturn pointer;
+}""",
+    )
+    source = replace_function(
+        source,
+        "void *calloc(size_t count, size_t size)",
+        """void *calloc(size_t count, size_t size) {
+\tif(size && count > (SIZE_MAX / size)) {
+\t\terrno = ENOMEM;
+\t\treturn nullptr;
+\t}
+\tauto pointer = getAllocator().allocate_zeroed(count, size);
+\tif(!pointer)
+\t\terrno = ENOMEM;
+\treturn pointer;
+}""",
+    )
+    return replace_function(
+        source,
+        "int posix_memalign(void **out, size_t align, size_t size)",
+        """int posix_memalign(void **out, size_t align, size_t size) {
+\tif(align < sizeof(void *) || (align & (align - 1)))
+\t\treturn EINVAL;
+\tauto pointer = getAllocator().allocate_aligned(size, align);
+\tif(!pointer)
+\t\treturn ENOMEM;
+\t*out = pointer;
+\treturn 0;
+}""",
+    )
+
+
+def overlay_rtld_main(source: str) -> str:
+    declaration = "static constinit Tcb earlyTcb{};"
+    replacement = """alignas(64) static constinit unsigned char earlyTcbStorage[8192 + sizeof(Tcb)]{};
+Tcb *const earlyTcb = reinterpret_cast<Tcb *>(earlyTcbStorage + 4096);"""
+    if source.count(declaration) != 1:
+        raise RuntimeError("mlibc overlay could not find the early TCB")
+    source = source.replace(declaration, replacement)
+    source = source.replace("earlyTcb.", "earlyTcb->")
+    source = source.replace("&earlyTcb", "earlyTcb")
+    return source
+
+
+def overlay_mimalloc_prim(source: str) -> str:
+    declaration = """static inline mi_threadid_t _mi_prim_thread_id(void) mi_attr_noexcept {
+  const mi_threadid_t tid = __mi_prim_thread_id();
+  mi_assert_internal(tid > 1);
+  mi_assert_internal((tid & MI_PAGE_FLAG_MASK) == 0);  // bottom 2 bits are clear?
+  return tid;
+}"""
+    replacement = "#if !defined(MI_PRIM_THREAD_ID)\n" + declaration + "\n#endif"
+    if source.count(declaration) != 1:
+        raise RuntimeError("mimalloc overlay could not find the default thread ID wrapper")
+    return source.replace(declaration, replacement)
+
+
+def overlay_mimalloc_alloc(source: str) -> str:
+    signature = (
+        "static mi_decl_forceinline void* mi_page_malloc_zero(mi_theap_t* theap, mi_page_t* page, "
+        "size_t size, bool zero, size_t* usable) mi_attr_noexcept\n{"
+    )
+    replacement = (
+        signature
+        + """
+  if mi_unlikely(page == NULL) {
+    return _mi_malloc_generic(theap, size, (zero ? 1 : 0), usable);
+  }"""
+    )
+    if source.count(signature) != 1:
+        raise RuntimeError("mimalloc overlay could not find the small allocation fast path")
+    return source.replace(signature, replacement)
+
+
+def overlay_mimalloc_alloc_aligned(source: str) -> str:
+    condition = "if mi_likely(page->free != NULL)"
+    if source.count(condition) != 1:
+        raise RuntimeError("mimalloc overlay could not find the aligned allocation fast path")
+    return source.replace(condition, "if mi_likely(page != NULL && page->free != NULL)")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "kind",
+        choices=["stdlib", "rtld-main", "mimalloc-prim", "mimalloc-alloc", "mimalloc-alloc-aligned"],
+    )
+    parser.add_argument("input", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+
+    source = args.input.read_text()
+    if args.kind == "stdlib":
+        source = overlay_stdlib(source)
+    elif args.kind == "rtld-main":
+        source = overlay_rtld_main(source)
+    elif args.kind == "mimalloc-prim":
+        source = overlay_mimalloc_prim(source)
+    elif args.kind == "mimalloc-alloc":
+        source = overlay_mimalloc_alloc(source)
+    elif args.kind == "mimalloc-alloc-aligned":
+        source = overlay_mimalloc_alloc_aligned(source)
+    args.output.write_text(source)
+
+
+if __name__ == "__main__":
+    main()

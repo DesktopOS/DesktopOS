@@ -33,9 +33,11 @@
 #include <capnp/message.h>
 #include <capnp/serialize.h>
 #include <desktop/types.h>
+#include <errno.h>
 #include <iostream>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
+#include <malloc.h>
 #include <mutex>
 #include <pthread.h>
 #include <service_registry.capnp.h>
@@ -2237,6 +2239,171 @@ static int useStandardLibrary() {
   return 0;
 }
 
+namespace {
+struct AllocatorWork {
+  void **pointers;
+  size_t count;
+};
+
+void *freeTransferredAllocations(void *context) {
+  auto &work = *static_cast<AllocatorWork *>(context);
+  for (size_t i = 0; i < work.count; ++i) {
+    free(work.pointers[i]);
+  }
+  return malloc(4097);
+}
+
+void *churnAllocator(void *) {
+  for (size_t turn = 0; turn < 2000; ++turn) {
+    size_t size = 1 + ((turn * 37) % 65536);
+    auto pointer = static_cast<unsigned char *>(malloc(size));
+    if (!pointer) {
+      return reinterpret_cast<void *>(1);
+    }
+    pointer[0] = static_cast<unsigned char>(turn);
+    pointer[size - 1] = static_cast<unsigned char>(turn >> 8);
+    free(pointer);
+  }
+  return nullptr;
+}
+} // namespace
+
+static int useAllocator() {
+  int failures = 0;
+  auto report = [&failures](int before, const char *stage) {
+    if (failures != before) {
+      printf("Allocator %s checks failed %d time(s).\n", stage, failures - before);
+    }
+  };
+
+  int before = failures;
+  void *zero = malloc(0);
+  free(zero);
+  zero = calloc(0, 128);
+  free(zero);
+  zero = realloc(nullptr, 0);
+  free(zero);
+  report(before, "zero-size");
+
+  before = failures;
+  auto original = static_cast<unsigned char *>(malloc(257));
+  if (!original) {
+    printf("Allocator could not create the preservation test object.\n");
+    return 1;
+  }
+  for (size_t i = 0; i < 257; ++i) {
+    original[i] = static_cast<unsigned char>(i);
+  }
+  auto grown = static_cast<unsigned char *>(realloc(original, 32769));
+  if (!grown) {
+    free(original);
+    printf("Allocator could not grow an object.\n");
+    return 1;
+  }
+  for (size_t i = 0; i < 257; ++i) {
+    failures += grown[i] != static_cast<unsigned char>(i);
+  }
+  auto shrunk = static_cast<unsigned char *>(realloc(grown, 113));
+  if (!shrunk) {
+    free(grown);
+    printf("Allocator could not shrink an object.\n");
+    return 1;
+  }
+  for (size_t i = 0; i < 113; ++i) {
+    failures += shrunk[i] != static_cast<unsigned char>(i);
+  }
+  failures += malloc_usable_size(shrunk) < 113;
+  free(shrunk);
+  report(before, "reallocation");
+
+  before = failures;
+  for (size_t size = 1; size <= 32768; size = (size < 32 ? size + 1 : size * 2)) {
+    void *pointer = malloc(size);
+    if (!pointer || (reinterpret_cast<uintptr_t>(pointer) & 15)) {
+      printf("Allocator returned %p for %llu bytes.\n", pointer,
+             static_cast<unsigned long long>(size));
+      ++failures;
+    }
+    free(pointer);
+  }
+  report(before, "fundamental alignment");
+
+  before = failures;
+  for (size_t alignment = 16; alignment <= (1u << 20); alignment <<= 1) {
+    void *pointer = aligned_alloc(alignment, alignment * 2);
+    failures += !pointer || (reinterpret_cast<uintptr_t>(pointer) & (alignment - 1));
+    free(pointer);
+
+    pointer = nullptr;
+    failures += posix_memalign(&pointer, alignment, alignment + 1) != 0;
+    failures += !pointer || (reinterpret_cast<uintptr_t>(pointer) & (alignment - 1));
+    free(pointer);
+  }
+  report(before, "extended alignment");
+
+  before = failures;
+  void *unchanged = reinterpret_cast<void *>(0x1234);
+  failures += posix_memalign(&unchanged, 3, 64) != EINVAL;
+  failures += unchanged != reinterpret_cast<void *>(0x1234);
+  errno = 0;
+  failures += aligned_alloc(3, 96) != nullptr || errno != EINVAL;
+  errno = 0;
+  failures += calloc(SIZE_MAX, 2) != nullptr || errno != ENOMEM;
+  errno = 0;
+  failures += malloc(SIZE_MAX) != nullptr || errno != ENOMEM;
+  report(before, "rejection and exhaustion");
+
+  before = failures;
+  constexpr size_t kTransferred = 256;
+  void *pointers[kTransferred];
+  for (size_t i = 0; i < kTransferred; ++i) {
+    pointers[i] = malloc(1 + i * 31);
+    failures += pointers[i] == nullptr;
+  }
+  AllocatorWork work{pointers, kTransferred};
+  pthread_t consumer;
+  if (pthread_create(&consumer, nullptr, freeTransferredAllocations, &work)) {
+    printf("Allocator cross-thread consumer could not start.\n");
+    return failures + 1;
+  }
+  void *returned = nullptr;
+  pthread_join(consumer, &returned);
+  failures += returned == nullptr;
+  free(returned);
+  report(before, "cross-thread transfer");
+
+  before = failures;
+  constexpr size_t kChurnThreads = 8;
+  pthread_t churners[kChurnThreads];
+  for (auto &thread : churners) {
+    if (pthread_create(&thread, nullptr, churnAllocator, nullptr)) {
+      printf("Allocator churn thread could not start.\n");
+      return failures + 1;
+    }
+  }
+  for (auto &thread : churners) {
+    void *result = nullptr;
+    pthread_join(thread, &result);
+    failures += result != nullptr;
+  }
+  report(before, "contention");
+
+  before = failures;
+  for (size_t turn = 0; turn < 32; ++turn) {
+    pthread_t thread;
+    if (pthread_create(&thread, nullptr, churnAllocator, nullptr)) {
+      return failures + 1;
+    }
+    void *result = nullptr;
+    pthread_join(thread, &result);
+    failures += result != nullptr;
+  }
+  report(before, "thread lifecycle");
+
+  printf("Allocator conformance and contention checks: %s.\n", failures ? "failed" : "passed");
+  return failures;
+}
+
 // Exercises futexes: the check that closes the window between losing a compare and exchange and
 // parking, and the parking itself.
 //
@@ -3279,6 +3446,10 @@ int main(int argc, char *argv[], char *[]) {
   strcpy(greeting, "Allocated from the heap.");
   printf("%s\n", greeting);
   free(greeting);
+
+  if (auto result = useAllocator()) {
+    return result;
+  }
 
   timespec now;
   if (clock_gettime(CLOCK_REALTIME, &now)) {

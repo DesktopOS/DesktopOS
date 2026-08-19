@@ -12,6 +12,7 @@
 #include <base/system/thread.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/allocator.hpp>
 #include <mlibc/debug.hpp>
 #include <mlibc/tcb.hpp>
 #include <mlibc/thread.hpp>
@@ -76,6 +77,8 @@ extern "C" void __mlibc_enter_thread(void *entry, void *user_arg, Tcb *tcb) {
   while (!__atomic_load_n(&tcb->tid, __ATOMIC_RELAXED)) {
     mlibc::sysdep<FutexWait>(&tcb->tid, 0, nullptr);
   }
+
+  mlibc::allocatorThreadInit();
 
   // Cancellation is enabled only now, for the same reason: a cancel arriving earlier would be one
   // acted on by a thread that is not yet fully itself.
@@ -191,6 +194,7 @@ void Sysdeps<ThreadExit>::operator()() {
   // The code is zero because a thread's is not readable anywhere -- what a thread returned is in
   // its control block, which is where pthread_join reads it from, and the kernel has nowhere to
   // keep a second answer.
+  allocatorThreadDone();
   desktop::base::exitThread(0);
 }
 

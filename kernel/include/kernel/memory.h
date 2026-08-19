@@ -81,6 +81,7 @@ inline bool isUserRange(const void *address, size_t length) {
 void *allocatePool(size_t size, MemoryPermissions permissions);
 void commitPages(void *start, size_t size, MemoryPermissions permissions);
 void decommitPages(void *address, size_t size);
+void freePool(void *address);
 void freeReservation(void *address);
 void protectPages(void *start, size_t size, MemoryPermissions permissions);
 void *reserveMapping(size_t size);
