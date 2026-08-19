@@ -26,7 +26,19 @@ public:
 private:
   const ElfW(Ehdr) * ehdr_;
   static constexpr unsigned char kMClass = ELFCLASS64;
+
+  // The one machine this kernel will load an image for, which is the one it is itself built for --
+  // the first thing constructed with this class is the kernel's own image. Taken from the compiler
+  // rather than from the architecture headers because <kernel/runtime.h> is reached from user mode
+  // through the loader as well, where there is no <arch/...> on the path.
+#if defined(__x86_64__)
   static constexpr ElfW(Half) kMMachine = EM_X86_64;
+#elif defined(__aarch64__)
+  static constexpr ElfW(Half) kMMachine = EM_AARCH64;
+#else
+#error "No ELF machine type for this architecture"
+#endif
+
   const char *name_;
 };
 

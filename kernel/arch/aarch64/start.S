@@ -24,6 +24,7 @@
 .extern _ZN7desktop6kernel19KernelPageDirectoryE
 .extern _ZN7desktop6kernel4boot7startupEm
 .extern exceptionVectors
+.extern _init
 
 // TCR_EL1: T0SZ and T1SZ of 16 for a 48-bit address space at each end, a 4 KB granule for both
 // (TG0 encodes it as 0 and TG1 as 2 -- the two fields disagree, which is a classic way to program a
@@ -181,6 +182,11 @@ highHalf:
     // rather than walking into whatever the firmware left behind.
     mov x29, xzr
     mov x30, xzr
+
+    // Static constructors, before any C++ that could read a global with a dynamic initializer.
+    // KernelExecutable is one, and libunwind reaches it through dl_iterate_phdr, so a panic before
+    // this point prints no stack trace. The PC does the same thing at the same point, in startup.S.
+    bl _init
 
     mov x0, x19
     bl _ZN7desktop6kernel4boot7startupEm
