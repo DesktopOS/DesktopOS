@@ -54,6 +54,12 @@ void Thread::prepareKernelStack() {
   if (function_) {
     frame->elr = reinterpret_cast<uintptr_t>(kernelThreadStart);
     frame->spsr = kSpsrKernelMode;
+
+    // SP_EL0 is where this port keeps the thread that is running, and the trap return restores it
+    // from here like everything else. A kernel thread never leaves EL1, so the register is only
+    // ever that -- where a user thread's frame carries the stack it left EL0 on, and the vector
+    // entry writes the thread over it on the way back in.
+    frame->sp = reinterpret_cast<uintptr_t>(this);
   } else {
     // A user thread needs no trampoline: the return from exception restores the mode as well as the
     // stack pointer, so giving it EL0t is the whole of the privilege change. x0 is where AAPCS64

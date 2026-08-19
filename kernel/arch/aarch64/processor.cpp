@@ -97,17 +97,32 @@ ProcessorControlBlock *currentPcb() {
 }
 
 // <kernel/kernel.h> asks for these to be one instruction, so that a thread preempted part-way
-// through cannot finish the read against a different processor's block. AArch64 cannot do it: there
-// is no addressing mode that reads through a system register, so this is an mrs and a load.
+// through cannot finish the read against a different processor's block -- which is what a load
+// through a per-processor pointer does the moment there is more than one processor to be moved
+// between.
 //
-// Which is harmless while there is one processor -- a thread preempted between the two resumes on
-// the processor it left, so the block it read is still its own -- and is a real hazard the moment
-// there is a second. Bringing up the other cores means fixing this first, and the fix is either to
-// mask interrupts around the pair or to keep the thread rather than the block in TPIDR_EL1, which
-// makes currentThread one instruction and currentPcb two.
-Process *currentProcess() { return currentPcb()->currentProcess; }
+// AArch64 has no addressing mode that reads through a system register, so a per-processor field
+// cannot be reached in one instruction the way x86-64 reaches one through gs. What it has is a
+// second register: SP_EL0 is unused while the kernel is running on SP_EL1, so the thread lives
+// there. This is Linux's arrangement and it is what the vector entry and the context switch
+// maintain.
+//
+// The process comes through the thread rather than from the per-processor block, which is what
+// makes it safe as well: a Thread is the same object wherever it is running, so a load through one
+// answers about this thread whatever happens between the two instructions.
+Thread *currentThread() {
+  Thread *thread;
+  asm volatile("mrs %0, sp_el0" : "=r"(thread));
+  return thread;
+}
 
-Thread *currentThread() { return currentPcb()->currentThread; }
+// The block still answers this one until there is a thread to ask. Boot runs on the initial stack
+// with SP_EL0 at zero and creates the system process before it creates anything to run it, and
+// Process::create records itself here for exactly that stretch.
+Process *currentProcess() {
+  auto thread = currentThread();
+  return thread ? thread->process() : currentPcb()->currentProcess;
+}
 
 ProcessorControlBlock *pcb(int number) {
   if (number == -1) {

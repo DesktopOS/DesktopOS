@@ -23,8 +23,7 @@
 _ZN7desktop6kernel17kernelThreadStartEv:
 .cfi_startproc
 .cfi_undefined x30
-    mrs x19, tpidr_el1
-    ldr x19, [x19, #PcbCurrentThread]
+    mrs x19, sp_el0
 
     ldr x0, [x19, #ThContext]
     ldr x1, [x19, #ThFunction]
@@ -75,6 +74,11 @@ switchThread:
     ldr x1, [x0, #PcbCurrentThread]
     ldr x2, [x1, #ThKernelStackPointer]
     mov sp, x2
+
+    // And the thread that is running, which SP_EL0 holds at EL1. The trap return further up the
+    // incoming thread's stack will load the same value out of its frame; this is what makes the
+    // register right for the code in between, which includes completeSwitch.
+    msr sp_el0, x1
 
     // The stack has been switched, so the outgoing thread is no longer standing on its own. Only
     // now may it be handed to anyone who will act on its kernel stack -- a run queue it is resumed

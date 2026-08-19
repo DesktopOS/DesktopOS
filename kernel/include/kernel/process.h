@@ -184,6 +184,12 @@ public:
   unsigned getId();
   Priority getPriority();
   ProcessRef getProcess();
+
+  // The same, without taking a reference. For callers that are the thread itself, or are holding it
+  // some other way, and would otherwise pay two atomic operations to look at something that cannot
+  // go away underneath them: a thread holds its process, so this is live for as long as the thread
+  // the caller already has is.
+  Process *process() const { return process_.get(); }
   State getState();
   void setPriority(Priority priority);
 

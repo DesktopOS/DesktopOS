@@ -117,6 +117,19 @@ exceptionEntry:
     mrs x1, sp_el0
     str x1, [sp, #TrSp]
 
+    // SP_EL0 becomes the thread that is running, which is what makes currentThread() a single
+    // instruction -- and a single instruction is what it has to be, because a thread preempted
+    // between a read of the per-processor block and a load through it finishes the load against the
+    // block of the processor it left.
+    //
+    // Safe to read the pair here, and only here: taking an exception masks interrupts in PSTATE, so
+    // nothing can move this thread between the two instructions below. An entry from EL1 is
+    // rewriting the register with what it already held; an entry from EL0 is replacing the user
+    // stack pointer, which the frame now carries.
+    mrs x1, tpidr_el1
+    ldr x1, [x1, #PcbCurrentThread]
+    msr sp_el0, x1
+
     // The interrupt protection level, which travels with the frame because a context switch happens
     // inside an interrupt and comes back on a different thread's stack -- so the level to return to
     // cannot be kept anywhere but here.
