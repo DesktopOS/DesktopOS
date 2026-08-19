@@ -117,12 +117,16 @@ base_port_flags = base_port_c_flags + user_cxx_flags
 # crt1.S, even though both are where something begins: the Clone sysdep takes its
 # address, so it has to be in the same library as the sysdep. A thread is
 # something the C library makes, and a program is not.
+#
+# tlsdesc.S is here because it has to be in libbase.so: what calls it is compiled
+# into every object the loader binds, and what fills in the pointer to it is the
+# loader, which finds it by name in whatever it has loaded.
 base_port_library = static_library(
   'base_port',
   files(
     'mlibc/sysdeps.cpp',
     'mlibc/thread.cpp',
-  ) + [base_arch_dir / 'thread_entry.S'],
+  ) + [base_arch_dir / 'thread_entry.S', base_arch_dir / 'tlsdesc.S'],
   # These call the system call interface, so the generated part of it has to be
   # written before they compile.
   sources: system_call_generated_headers,

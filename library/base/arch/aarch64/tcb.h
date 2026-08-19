@@ -21,7 +21,19 @@
 // that records the wrong thread as its holder.
 namespace desktop::base {
 
+// Whether the thread-local blocks are above the thread pointer or below it, which is the other half
+// of the same fact and is what decides where a control block goes in the allocation that holds
+// both.
+constexpr bool kTlsAboveThreadPointer = true;
+
 inline void *threadPointerFor(Tcb *block) {
   return reinterpret_cast<char *>(block) + sizeof(Tcb) - TP_TCB_OFFSET;
+}
+
+// And back again, which is what places a control block once the thread pointer has been chosen. The
+// thread pointer is what gets placed rather than the block, because every offset the loader
+// assigned is measured from it and is only aligned as the object asked if the pointer is.
+inline Tcb *blockAtThreadPointer(void *pointer) {
+  return reinterpret_cast<Tcb *>(static_cast<char *>(pointer) + TP_TCB_OFFSET - sizeof(Tcb));
 }
 } // namespace desktop::base

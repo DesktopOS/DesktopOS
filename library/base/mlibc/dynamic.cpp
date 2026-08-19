@@ -108,11 +108,12 @@ bool tcb_available_flag = false;
 
 extern "C" {
 
-// A thread control block, and the thread-local storage that goes under it.
+// A thread control block, and the thread-local storage that goes with it.
 //
-// x86_64 puts the blocks below the thread pointer, so the allocation is the storage followed by the
-// control block and the pointer lands between them. Every offset the loader assigned is negative
-// from here, which is why they can be added to this address without knowing anything else.
+// What is placed is the thread pointer, not the block: every offset the loader assigned is measured
+// from the pointer and is only as aligned as the object asked if the pointer is. The block is then
+// derived from it, and which side of it the storage is on is the architecture's -- see
+// arch/<cpu_family>/tcb.h.
 //
 // Called for every thread and not only the first: mlibc's thread creation calls it for each one. So
 // nothing here may read state it also writes, and no two callers may be given the same block.
@@ -131,17 +132,22 @@ Tcb *__rtld_allocateTcb() {
   // block this is trying to make. The first thread would fault on a null one before it had ever run
   // a line of the program. mlibc's own rtld has a separate allocator for exactly this reason; this
   // has the kernel, which is simpler and is already what the heap is built on.
-  auto extent = initial + strictest + sizeof(Tcb) + slots * sizeof(void *) + sizeof(Keys);
+  // The last term is slack for the rounding below, and is free: the kernel hands out whole pages,
+  // so a request short of one by a few bytes and a request that reaches it cost the same.
+  auto extent = initial + strictest + sizeof(Tcb) + slots * sizeof(void *) + sizeof(Keys) +
+                alignof(uintptr_t);
 
   uintptr_t allocation = 0;
   if (desktop::base::allocate(0, extent, &allocation) != desktop::SystemCallError::kSuccess) {
     return nullptr;
   }
 
-  // The storage below and the control block above, because that is where x86_64 puts them: every
-  // offset the loader assigned is negative from the thread pointer.
-  auto address = alignUp(allocation + initial, strictest);
-  auto tcb = new (reinterpret_cast<void *>(address)) Tcb;
+  // Far enough into the allocation for whatever sits on the near side of the thread pointer: the
+  // control block where the storage is above it, and the storage where it is below.
+  auto pointer = alignUp(
+      allocation + (desktop::base::kTlsAboveThreadPointer ? sizeof(Tcb) : initial), strictest);
+
+  auto tcb = new (desktop::base::blockAtThreadPointer(reinterpret_cast<void *>(pointer))) Tcb;
 
   // Nothing is zeroed here. The pages arrived that way, which is what an anonymous allocation
   // means, and every field left alone below wants zero.
@@ -150,7 +156,13 @@ Tcb *__rtld_allocateTcb() {
   tcb->cancelBits = 1;
   tcb->isJoinable = 1;
 
-  auto after = reinterpret_cast<uintptr_t>(tcb) + sizeof(Tcb);
+  // The vector and the keys go past everything else, which is not the same place on both layouts:
+  // where the storage is above the thread pointer, the far side of the control block is the first
+  // block rather than the end of the allocation.
+  auto after = desktop::base::kTlsAboveThreadPointer
+                   ? alignUp(pointer + initial, alignof(uintptr_t))
+                   : reinterpret_cast<uintptr_t>(tcb) + sizeof(Tcb);
+
   tcb->dtvSize = slots;
   tcb->dtvPointers = reinterpret_cast<void **>(after);
   tcb->localKeys = reinterpret_cast<Keys *>(after + slots * sizeof(void *));
@@ -164,7 +176,7 @@ Tcb *__rtld_allocateTcb() {
       continue;
     }
 
-    auto block = reinterpret_cast<char *>(tcb) + module.tlsOffset;
+    auto block = reinterpret_cast<char *>(pointer) + module.tlsOffset;
     tcb->dtvPointers[module.tlsIndex] = block;
 
     // The template, then zeroes. calloc left the rest zero, which is what the part of a segment

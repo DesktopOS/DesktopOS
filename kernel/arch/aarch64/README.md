@@ -33,18 +33,19 @@ one board that goes with it.
 | Timer queue, `sleep`, thread termination | works |
 | User address spaces, faults, system calls | works |
 | Boot archive, `Loader`, ring three | works |
-| Dynamic linking | not started — programs are linked statically here |
+| Dynamic linking, thread-local storage | works |
 | SMP | not started |
 
-`ninja -C build-arm64 run` reaches the same end state the PC does: the `Loader` starts `Test`,
-`Test` drives `TestService` over RPC, and it exits with code 0.
+`ninja -C build-arm64 run` reaches the same end state the PC does: the `Loader` binds `Test` against
+the three shared objects, `Test` drives `TestService` over RPC, and it exits with code 0.
 
-The two things left are the ones above. Dynamic linking needs the `Loader` to learn this
-architecture: `services/loader/dynamic.cpp` applies the `R_X86_64_` relocation types by name, and it
-lays thread-local blocks out downwards from the thread pointer, which is variant II and the opposite
-of what this architecture wants. Until then the top-level `meson.build` empties `dynamic_programs`
-here, and a static program gets its thread-local storage from mlibc's own rtld, which has known both
-layouts for as long as mlibc has had an aarch64 port.
+SMP is what is left. The secondary cores are held powered off by PSCI until the kernel issues
+`CPU_ON`, and it does not; `invokeScheduler`, `invokeDpc`, `ipiCall` and `stopOtherProcessors` all
+ignore the processor they are given because there has only ever been one; and each core needs its own
+redistributor frame found rather than the first one assumed. Before any of that,
+`currentProcess()` and `currentThread()` have to stop being an `mrs` of `TPIDR_EL1` and a load
+through it -- a thread preempted between the two can finish the read against another processor's
+block. Keeping the current thread in `SP_EL0`, as Linux does, makes both of them one instruction.
 
 ## What is worth knowing before adding to it
 
@@ -91,6 +92,21 @@ thing by repointing its self map.
 `dsb ishst; tlbi ...is; dsb ish; isb` around it, which x86-64 never had to express. In exchange the
 inner-shareable TLBI reaches every processor in hardware, so the shootdown IPI and its batching
 threshold have no counterpart here.
+
+**Thread-local storage is variant I, and the compiler asks for it through descriptors.** The blocks
+sit above the thread pointer where x86-64 puts them below, and the control block ends
+`TP_TCB_OFFSET` past it rather than beginning at it -- `library/base/arch/<cpu_family>/tcb.h` is the
+one place either fact is written down, and both the `TcbSet` sysdep and `__rtld_allocateTcb` go
+through it. The executable's block is assigned before any library's on both architectures, because a
+non-position-independent program's own thread-locals are local-exec and the linker has already
+resolved them against the offset the ABI gives the first block.
+
+This clang has no `-mtls-dialect` for AArch64 and emits `R_AARCH64_TLSDESC` rather than the module
+and offset pair x86-64 gets. A descriptor is two words -- a function and its argument -- and the
+program calls the function to get the offset. Nothing here loads objects after start-up, so every
+descriptor is bound to `__desktop_tlsdesc_static` in `library/base/arch/`, which returns the second
+word. Its calling convention is the descriptor's own rather than AAPCS64: everything but `x0` belongs
+to the caller, which is why it is two instructions of assembly and not a C function.
 
 **`Irql` is `ICC_PMR_EL1`, and the polarity inverts.** In the GIC a lower priority value is a more
 important interrupt, and the mask excludes everything numerically greater than or equal to itself,

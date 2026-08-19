@@ -500,21 +500,6 @@ if user_space_supported
   subdir('services')
   subdir('apps')
 
-  # Every program is linked statically on aarch64 for now. The Loader's own
-  # relocation and thread local storage code is still x86-64's: it applies the
-  # R_X86_64_ types by name and lays thread local blocks out downwards from the
-  # thread pointer, which is variant II and the opposite of what this
-  # architecture wants. A static program does neither -- it enters mlibc's own
-  # rtld, which has known both layouts for as long as mlibc has had an aarch64
-  # port -- so this is what lets ring three run here before that work is done.
-  #
-  # The shared objects are still built and still go into the boot archive. They
-  # are what the next step binds against, and building them is what keeps them
-  # known to link.
-  if arch != 'x86_64'
-    dynamic_programs = []
-  endif
-
   # -ftype-visibility=default undoes -fvisibility=hidden for vtables and RTTI
   # alone, and is the same decision library/capnp/meson.build makes about
   # upstream's headers, seen from the other side. A class an upstream header

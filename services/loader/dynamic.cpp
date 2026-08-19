@@ -164,7 +164,7 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
       object.relocationCount = entry->d_un.d_val / sizeof(Elf64_Rela);
       break;
 
-    // The leading run of the table that is R_X86_64_RELATIVE. Those need no symbol, so knowing
+    // The leading run of the table that is relative. Those need no symbol, so knowing
     // where they stop is what lets the majority of the work skip the lookup entirely.
     case DT_RELACOUNT:
       object.relativeCount = entry->d_un.d_val;
@@ -514,6 +514,12 @@ void placeObject(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
   }
 }
 
+// What a thread-local descriptor's function pointer is bound to. It is in the base library, which
+// every dynamically linked program here is bound against, and it is named rather than found by any
+// other means because the loader and the library have to agree on exactly one thing: what answers a
+// descriptor.
+constexpr const char *kTlsDescriptorResolver = "__desktop_tlsdesc_static";
+
 // Applies one object's relocations, writing through the placement rather than into the process.
 void relocateObject(const std::vector<Object> &objects, const Object &object,
                     const Placement &placement, size_t &applied, size_t &unresolved) {
@@ -535,7 +541,7 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
       return target;
     };
 
-    if (knownRelative || (type == R_X86_64_RELATIVE)) {
+    if (knownRelative || (type == kRelocationRelative)) {
       *reinterpret_cast<uint64_t *>(at(sizeof(uint64_t))) = object.base + entry.r_addend;
       ++applied;
       return;
@@ -551,7 +557,7 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
       // A copy takes its value from somewhere else by definition: the executable has room for the
       // object in its own memory and the definition being copied is the library's. Searching itself
       // would find the room it just made and copy it onto itself.
-      symbol = resolve(objects, name, definer, type == R_X86_64_COPY ? &object : nullptr);
+      symbol = resolve(objects, name, definer, type == kRelocationCopy ? &object : nullptr);
 
       // A weak reference that nothing defines is zero, which is what makes it possible to ask
       // whether something is there.
@@ -574,7 +580,7 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
     // The bytes come from the placement where the definition is in writable memory and has already
     // been relocated, and from the file where it is not, a read-only segment being loaded as it was
     // written.
-    if (type == R_X86_64_COPY) {
+    if (type == kRelocationCopy) {
       if (!symbol) {
         printf("%s copies a symbol nothing defines.\n", object.name.c_str());
         throw desktop::NotFoundException();
@@ -597,32 +603,67 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
       return;
     }
 
+    // Where a thread-local symbol sits relative to the thread pointer, which is what both of the
+    // forms below are asking for. No symbol means this object's own storage rather than nothing: a
+    // thread-local that nothing outside can name still lives somewhere, and where it lives is here.
+    auto threadOffset = [&] {
+      auto owner = symbol ? definer : &object;
+      return owner->tlsOffset + static_cast<intptr_t>(symbol ? symbol->st_value : 0) +
+             entry.r_addend;
+    };
+
+    // A descriptor is two words rather than one, so it is taken as a pair: a function for the
+    // program to call and the argument it is called with. Every object here is in the initial set
+    // and none is loaded afterwards, so the offset is known now and the function that returns it is
+    // the two-instruction one in the base library.
+    if (type == kRelocationTlsDescriptor) {
+      auto descriptor = reinterpret_cast<uint64_t *>(at(2 * sizeof(uint64_t)));
+
+      const Object *resolverDefiner = nullptr;
+      auto resolver = resolve(objects, kTlsDescriptorResolver, resolverDefiner);
+      if (!resolver) {
+        printf("%s wants thread-local descriptors and nothing defines %s.\n", object.name.c_str(),
+               kTlsDescriptorResolver);
+        throw desktop::NotFoundException();
+      }
+
+      descriptor[0] = resolverDefiner->base + resolver->st_value;
+      descriptor[1] = static_cast<uint64_t>(threadOffset());
+      ++applied;
+      return;
+    }
+
     auto value = reinterpret_cast<uint64_t *>(at(sizeof(uint64_t)));
 
     switch (type) {
-    case R_X86_64_64:
+    case kRelocationAbsolute:
       *value = (symbol ? definer->base + symbol->st_value : 0) + entry.r_addend;
       break;
 
-    case R_X86_64_GLOB_DAT:
-    case R_X86_64_JUMP_SLOT:
+    case kRelocationGlobalData:
+    case kRelocationJumpSlot:
       *value = symbol ? definer->base + symbol->st_value : 0;
       break;
 
     // Which object's thread-local block the symbol is in. mlibc treats this as opaque -- it is a
     // SharedObject * it never dereferences -- so it is the index of the object's slot in the
     // thread's vector, which is what makes finding it later a subscript.
-    case R_X86_64_DTPMOD64:
-      // No symbol means this object's own storage rather than nothing. A thread-local that nothing
-      // outside can name still lives somewhere, and where it lives is here -- writing the slot that
-      // belongs to nothing instead resolves every access to it against a null block.
+    case kRelocationTlsModule:
+      // Writing the slot that belongs to nothing instead would resolve every access to an
+      // unnamed thread-local against a null block.
       *value = static_cast<uint64_t>(symbol ? definer->tlsIndex : object.tlsIndex);
       break;
 
     // And where in that block. A thread-local symbol's value is already an offset within its own
     // object's segment, so nothing about where the object was placed comes into it.
-    case R_X86_64_DTPOFF64:
+    case kRelocationTlsOffset:
       *value = (symbol ? symbol->st_value : 0) + entry.r_addend;
+      break;
+
+    // The same question the descriptor above answers, asked by an object that knew at link time
+    // that its block would be in the initial set and so needs no function call to find it.
+    case kRelocationTlsPointer:
+      *value = static_cast<uint64_t>(threadOffset());
       break;
 
     default:
@@ -634,7 +675,7 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
     ++applied;
   };
 
-  // The leading run named by DT_RELACOUNT is all R_X86_64_RELATIVE, and is most of the table.
+  // The leading run named by DT_RELACOUNT is all relative, and is most of the table.
   // Saying so here is what keeps the symbol lookup off the majority of the work.
   for (size_t i = 0; i < object.relocationCount; ++i) {
     apply(object.relocations[i], i < object.relativeCount);
@@ -651,15 +692,57 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::base::PagesetRef a
                uintptr_t &entryPoint) {
   Placement placement;
 
+  // Thread-local blocks first, and in an order of their own: the executable's block comes before
+  // every library's, whatever the dependency order below is.
+  //
+  // That is not a preference. A program is linked non-position-independent, so its own
+  // thread-locals are local-exec and the linker has already resolved them against the offset the
+  // ABI gives the first block. There is no relocation left here to correct them with, so putting
+  // the block anywhere else is silently reading and writing somebody else's storage.
+  //
+  // Which side of the thread pointer the blocks are on, and how much room is reserved at it before
+  // the first one, is the architecture's -- see arch/<cpu_family>/machine.h. Slot zero is left
+  // alone either way: a thread's vector entry of zero is what an object with no thread-local
+  // storage relocates to.
+  size_t tlsIndex = 1;
+  uint64_t tlsExtent = kTlsReserved;
+
+  auto assignTls = [&](Object &object) {
+    if (!object.tlsSize) {
+      return;
+    }
+
+    object.tlsIndex = tlsIndex++;
+    auto align = object.tlsAlign ? object.tlsAlign : 1;
+
+    if (kTlsAboveThreadPointer) {
+      // Each block begins where the last one ended, rounded up to what it asked for.
+      tlsExtent = (tlsExtent + align - 1) & ~(align - 1);
+      object.tlsOffset = static_cast<intptr_t>(tlsExtent);
+      tlsExtent += object.tlsSize;
+    } else {
+      // Each block ends where the last one began, so the size is added first and the offset is the
+      // running total negated.
+      tlsExtent += object.tlsSize;
+      tlsExtent = (tlsExtent + align - 1) & ~(align - 1);
+      object.tlsOffset = -static_cast<intptr_t>(tlsExtent);
+    }
+  };
+
+  for (auto &object : objects) {
+    if (object.executable) {
+      assignTls(object);
+    }
+  }
+
+  for (auto &object : objects) {
+    if (!object.executable) {
+      assignTls(object);
+    }
+  }
+
   // Where everything goes, decided before anything is placed: a relocation in the first object can
   // name a symbol in the last, so every base has to be known before any of them is used.
-  //
-  // The thread-local slots are assigned here too, and go downwards from the thread pointer, which
-  // is where x86_64 puts them. Slot zero is left alone: a dynamic vector entry of zero is what an
-  // object with no thread-local storage relocates to.
-  size_t tlsIndex = 1;
-  size_t tlsExtent = 0;
-
   for (auto &object : objects) {
     // An executable is placed where it says; a shared object wherever there is room, which is what
     // zero asks vmarReserve for.
@@ -681,17 +764,6 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::base::PagesetRef a
     start = reservation.start();
     reservations.push_back(std::move(reservation));
     object.base = object.executable ? 0 : start;
-
-    if (object.tlsSize) {
-      object.tlsIndex = tlsIndex++;
-
-      // Each block sits below the one before it, aligned as the object asked. The offset is
-      // negative because the thread pointer is the top of the whole arrangement.
-      tlsExtent += object.tlsSize;
-      auto align = object.tlsAlign ? object.tlsAlign : 1;
-      tlsExtent = (tlsExtent + align - 1) & ~(align - 1);
-      object.tlsOffset = -static_cast<intptr_t>(tlsExtent);
-    }
 
     if (object.executable) {
       auto header = static_cast<const Elf64_Ehdr *>(object.payload.base);
@@ -832,8 +904,12 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
         }
       }
 
-      auto below = static_cast<uint64_t>(-object.tlsOffset);
-      table->tlsInitialSize = below > table->tlsInitialSize ? below : table->tlsInitialSize;
+      // How far from the thread pointer this object's storage reaches, on whichever side of it the
+      // architecture puts the blocks. The largest of them is how much room a thread has to make.
+      auto reach = kTlsAboveThreadPointer ? static_cast<uint64_t>(object.tlsOffset) + object.tlsSize
+                                          : static_cast<uint64_t>(-object.tlsOffset);
+
+      table->tlsInitialSize = reach > table->tlsInitialSize ? reach : table->tlsInitialSize;
       table->tlsAlign = object.tlsAlign > table->tlsAlign ? object.tlsAlign : table->tlsAlign;
       table->tlsSlots = object.tlsIndex >= table->tlsSlots ? object.tlsIndex + 1 : table->tlsSlots;
     }

@@ -44,12 +44,14 @@ struct Module {
   uint64_t tlsSize;
   uint64_t tlsAlign;
 
-  // Where this object's block sits in a thread's initial storage, negative from the thread pointer
-  // as the x86_64 layout puts it, and which slot of the thread's vector points at it.
+  // Where this object's block sits, as an offset from the thread pointer -- which is what a
+  // thread-local relocation means by an offset, and so is signed: negative where the blocks are
+  // below the thread pointer and positive where they are above it. And which slot of the thread's
+  // vector points at it.
   //
-  // The slot is what a DTPMOD64 relocation was bound to. mlibc treats that value as opaque -- it is
-  // a pointer to a type it never defines -- so the loader makes it an index and finding the block
-  // is a subscript rather than a search.
+  // The slot is what a module relocation was bound to. mlibc treats that value as opaque -- it is a
+  // pointer to a type it never defines -- so the loader makes it an index and finding the block is
+  // a subscript rather than a search.
   int64_t tlsOffset;
   uint64_t tlsIndex;
 };
@@ -59,9 +61,9 @@ struct Module {
 struct Modules {
   uint64_t count;
 
-  // How much room a thread's initial storage takes, and the strictest alignment any module in it
-  // asked for. Both are for allocating one: the blocks sit below the thread pointer, so this is how
-  // far below it the allocation has to begin.
+  // How far from the thread pointer a thread's initial storage reaches, and the strictest alignment
+  // any module in it asked for. Both are for allocating one: which side of the thread pointer the
+  // blocks are on is the architecture's, so this is a distance rather than a direction.
   uint64_t tlsInitialSize;
   uint64_t tlsAlign;
 

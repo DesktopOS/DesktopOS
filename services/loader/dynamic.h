@@ -47,7 +47,7 @@ struct Object {
   size_t stringSize = 0;
 
   // The two relocation tables. DT_RELA carries everything but the PLT, and its leading
-  // DT_RELACOUNT entries are R_X86_64_RELATIVE and need no symbol looked up -- which is most of
+  // DT_RELACOUNT entries are relative and need no symbol looked up -- which is most of
   // them, so it is worth knowing.
   const Elf64_Rela *relocations = nullptr;
   size_t relocationCount = 0;
