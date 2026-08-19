@@ -56,6 +56,18 @@ public:
 };
 
 struct ProcessorControlBlock {
+  // Single pages this processor has taken from the buddy allocator and not handed out yet.
+  //
+  // The lock is what the magazine exists to avoid: a page at a time through the allocator is one
+  // cache line bouncing between four processors on every fault, and a batch amortises it away.
+  // Nothing larger than a page and nothing with an address bound on it is ever cached, because a
+  // page in here has forgotten which region it came from and a bounded request has to know.
+  //
+  // The capacity is deliberately more than twice the batch, so that a caller alternating an
+  // allocation with a free at the boundary does not refill and drain on every other call.
+  static constexpr unsigned kPageMagazineCapacity = 64;
+  static constexpr unsigned kPageMagazineBatch = 16;
+
   ProcessorControlBlock(unsigned number);
 
   ProcessorControlBlock *self;
@@ -82,6 +94,13 @@ struct ProcessorControlBlock {
   // do: the reset is two writes, and a total accumulated between them is charged to the incoming
   // thread rather than the outgoing one.
   std::atomic_uint_fast64_t quantumStart;
+
+  // A lock rather than this processor's exclusive access, so that a processor with nothing left
+  // can empty every other processor's magazine before it reports being out of memory. Uncontended
+  // in the fast path, which is the only path that matters.
+  Spinlock pageMagazineLock;
+  physaddr_t pageMagazine[kPageMagazineCapacity];
+  unsigned pageMagazineCount;
 
   void *tss;
   unsigned number;
@@ -140,4 +159,9 @@ void setKernelStack(void *top);
 // comes up; a processor's own block is reached through currentPcb() rather than through these.
 extern uint_fast32_t NumProcessors;
 extern std::vector<ProcessorControlBlock *> *Processors;
+
+// Whether the page allocator may keep pages in the control blocks above. False until the boot
+// processor has one: currentPcb() reads a register that initializeKernel programs, and
+// archPrepareKernelAddressSpace allocates before then.
+extern bool PageMagazinesEnabled;
 } // namespace desktop::kernel

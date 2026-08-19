@@ -49,12 +49,6 @@ inline const void *physicalToBootVirtual(physaddr_t address) {
   return reinterpret_cast<const void *>(address + 0xffffffff80000000UL);
 }
 
-// A range of physical addresses, as the devicetree describes one.
-struct MemoryRange {
-  physaddr_t start;
-  uint64_t size;
-};
-
 const FdtHeader *findDevicetree(uintptr_t fromRegister);
 
 // The /memory nodes, and the ranges the firmware has asked not be touched. Both write into the

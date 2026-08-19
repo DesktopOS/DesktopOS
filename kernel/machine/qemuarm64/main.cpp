@@ -43,15 +43,9 @@ static void releaseIdentityMap() {
                    : "memory");
 }
 
-// The memory map, out of the devicetree, in place of the PC's multiboot tags. The portable page
-// database wants two numbers and then a list of what is free: the highest address that exists, and
-// the top of the range the database itself is placed in.
-//
-// The database is an entry per page from physical zero, so on a board whose RAM starts a gigabyte
-// up -- as this one's does -- the entries below it describe memory that is not there. They stay
-// reserved, which is what they would be anyway.
+// The memory map, out of the devicetree, in place of the PC's multiboot tags.
 void parseMemoryMap() {
-  MemoryRange banks[8];
+  MemoryRange banks[kMaxMemoryRanges];
   auto count = devicetreeMemory(Devicetree, banks, countof(banks));
   if (!count) {
     panic("The devicetree describes no memory");
@@ -61,26 +55,18 @@ void parseMemoryMap() {
     panic("The devicetree describes more memory banks than this kernel expects");
   }
 
-  physaddr_t highestAvailable = 0;
   for (size_t i = 0; i < count; ++i) {
     DbgPrintf("Memory bank %p-%p (%llu MB)", banks[i].start, banks[i].start + banks[i].size,
               banks[i].size / 0x100000);
-    highestAvailable = std::max(highestAvailable, banks[i].start + banks[i].size);
   }
 
-  // The database goes at the top of the highest bank, which on a single-bank board is the top of
-  // memory. The PC picks the range starting at 1 MB instead, because that is the one its firmware
-  // guarantees is contiguous; here the devicetree says what is contiguous, so there is nothing to
-  // guess.
-  initializePageDatabase(highestAvailable, highestAvailable);
+  // One region per bank, so a board whose RAM starts a gigabyte up pays nothing for the gigabyte
+  // below it. Where a bank crosses four gigabytes the database cuts it in two itself.
+  initializePageDatabase(banks, count);
 
-  for (size_t i = 0; i < count; ++i) {
-    markPageRangeFree(banks[i].start, banks[i].size);
-  }
-
-  // Everything the firmware asked to keep. Done after the banks are free rather than before,
-  // because marking a page in use is only allowed once it exists and is free.
-  MemoryRange reserved[8];
+  // Everything the firmware asked to keep. Done after the database exists rather than before,
+  // because a page can only be reserved once it is known to be there.
+  MemoryRange reserved[kMaxMemoryRanges];
   auto reservations = devicetreeReservations(Devicetree, reserved, countof(reserved));
   if (reservations > countof(reserved)) {
     panic("The devicetree reserves more ranges than this kernel expects");

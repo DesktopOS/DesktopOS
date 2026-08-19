@@ -151,9 +151,30 @@ void remapUserPage(physaddr_t root, void *address, physaddr_t physical,
 // reach a user page's contents through the direct map without switching address spaces.
 physaddr_t userPhysicalAddress(physaddr_t root, void *address);
 
-// The page frame allocator. `zeroed` asks for a page that has already been cleared, which the
-// caller would otherwise have to do through the direct map itself.
+// The page frame allocator, a buddy allocator over the runs of physical memory the firmware
+// reported.
+//
+// `order` asks for 2^order pages, contiguous and aligned to their own size. The ceiling is four
+// megabytes, which clears a two megabyte mapping and any ring a device is likely to want with a
+// doubling in hand; asking for more is a bug rather than a shortage, and panics.
+//
+// `limit` bounds where the pages may come from, for a device that cannot address all of memory.
+// The bound is honoured a region at a time, and regions are cut at four gigabytes precisely so
+// that the only bound anyone passes lands on a cut and the answer is exact.
+//
+// `zeroed` asks for the pages to arrive cleared. The clearing happens after the block has left
+// the allocator, so no other processor waits on it.
+constexpr unsigned kMaxAllocationOrder = 10;
+constexpr physaddr_t kNoAddressLimit = ~physaddr_t{0};
+
+physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit = kNoAddressLimit);
 physaddr_t allocatePage(bool zeroed);
+
+// Gives back the block that begins at `address`, whatever its order -- the size was written where
+// the address points when the block was handed out, so the caller does not have to remember it.
+//
+// An address that is not the first page of an allocated block is a kernel bug with no caller in a
+// position to do anything about it, so this panics rather than throwing.
 void freePage(physaddr_t address);
 
 // The kernel half of the address space, which every address space shares. These edit the loaded

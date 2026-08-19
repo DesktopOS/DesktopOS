@@ -15,6 +15,19 @@ extern void *__executable_start Weak;
 extern void *__kernel_mapping_start Weak;
 
 namespace desktop::kernel::boot {
+// A range of physical addresses, as a machine's firmware describes one: a devicetree /memory node,
+// a Multiboot2 map entry, a register window. Here rather than beside either machine because the
+// page database is built out of a list of them.
+struct MemoryRange {
+  physaddr_t start;
+  uint64_t size;
+};
+
+// The most ranges a machine may hand to initializePageDatabase. A devicetree names one node per
+// bank and a PC's map rarely calls four entries available, so this is room to spare rather than a
+// number anything is near.
+constexpr size_t kMaxMemoryRanges = 16;
+
 int initializationThread(void *context);
 
 // The parts of bringing up memory that are not the memory manager's to know about, called from
@@ -39,10 +52,24 @@ void initializeDebugging();
 void initializeExceptionHandling();
 void initializeKernel();
 void initializeMemory();
-void initializePageDatabase(physaddr_t highestAvailable, physaddr_t topOfRange);
 void initializeProcessManager();
 void initializeProcessors();
-void markPageRangeFree(physaddr_t address, size_t size);
+
+// Builds the page database over the memory the machine found. The ranges need not be sorted,
+// page aligned or free of duplicates; what comes back is one region per usable run, with every
+// page of it available and none of it allocatable yet.
+//
+// Ranges are cut where a cut makes a later answer cheap -- at four gigabytes, so that a request
+// bounded below it is a choice of region rather than a search inside one -- and truncated to what
+// the direct map can reach.
+void initializePageDatabase(const MemoryRange *ranges, size_t count);
+
+// Takes pages out of what the machine may allocate, permanently: the kernel image, the boot
+// archive, a firmware reservation, the page database's own pages. Every page must be one the
+// database knows about and one that nothing has claimed yet.
+//
+// Only before initializeMemory publishes the free memory. A reservation made after that point is
+// a bug, and the page states are arranged so that it is a loud one.
 void markPageRangeInUse(physaddr_t address, size_t size);
 
 template <class T> physaddr_t virtualAddressToPhysical(T address) {

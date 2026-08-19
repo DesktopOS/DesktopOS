@@ -233,9 +233,11 @@ static void startProcessor(uint8_t apicId) {
 
   StartApData->initFinished = false;
 
-  // Allocate a PCB for the processor.
-  StartApData->pcb = new ProcessorControlBlock(NumProcessors++);
+  // Allocate a PCB for the processor. Counted only once it is in the table, because a processor
+  // already running walks the two together to reach every magazine.
+  StartApData->pcb = new ProcessorControlBlock(NumProcessors);
   Processors->push_back(StartApData->pcb);
+  ++NumProcessors;
   StartApData->pcb->apicId = apicId;
   StartApData->pcb->currentProcess = currentPcb()->currentProcess;
   StartApData->pcb->pageDirectory = StartApData->pageDirectory;
@@ -341,8 +343,11 @@ void initializeKernel() {
   protectPages(StartApCode, kPageSize, MemoryPermissions::kReadExecute);
 
   // Allocate a PCB for the processor and set up initial information.
-  StartApData->pcb = new ProcessorControlBlock(NumProcessors++);
+  // Counted only once it is in the table, because a processor already running walks the two
+  // together to reach every magazine and a count that leads the table is an index off the end.
+  StartApData->pcb = new ProcessorControlBlock(NumProcessors);
   Processors->push_back(StartApData->pcb);
+  ++NumProcessors;
   StartApData->pcb->apicId = readApicRegister(ApicRegister::kLocalApicId) >> 24;
   StartApData->pcb->tss = &TssBsp;
   asm volatile("mov %%cr3, %0" : "=r"(StartApData->pcb->pageDirectory));
@@ -360,6 +365,10 @@ void initializeKernel() {
 
   // Perform non-BSP-specific processor initialization.
   initializeProcessor();
+
+  // Pages may be kept in control blocks from here on. Not before: currentPcb() reads a register
+  // this function programs, and archPrepareKernelAddressSpace allocates well before it runs.
+  PageMagazinesEnabled = true;
 }
 
 void initializeProcessors() {

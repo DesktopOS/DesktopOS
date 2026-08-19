@@ -7,71 +7,417 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <cstdio>
+
 namespace desktop::kernel {
 
-PageList freePageList;
-PageList zeroPageList;
-static Spinlock pageListLock;
-PageDatabaseEntry *pageDatabase;
-PageDatabaseEntry *pageDatabaseEnd;
+MemoryRegion Regions[kMaxRegions];
+size_t RegionCount;
+bool PageMagazinesEnabled;
 
-static void zeroPage(physaddr_t physical);
+// One lock over every region rather than one each. Nothing holds two at once, so per-region locks
+// would cost nothing and buy nothing either: these machines have one to three regions, and what
+// keeps four processors off this lock is the per-processor magazine below, not the granularity.
+static Spinlock regionLock;
 
-physaddr_t allocatePage(bool zeroed) {
-  Lock::Region lock(pageListLock);
+MemoryRegion *findRegion(physaddr_t address) {
+  auto pfn = address / kPageSize;
 
-  if (zeroed) {
-    if (zeroPageList.empty()) {
-      if (freePageList.empty()) {
-        throw OutOfMemoryException();
+  // The table is sorted, so the scan stops at the first region past the address rather than
+  // walking all of them. That is what makes an address in a hole cheap.
+  for (size_t i = 0; i < RegionCount; ++i) {
+    if (pfn < Regions[i].basePfn) {
+      return nullptr;
+    }
+
+    if (pfn - Regions[i].basePfn < Regions[i].pages) {
+      return &Regions[i];
+    }
+  }
+
+  return nullptr;
+}
+
+PageInfo *getPageInfo(physaddr_t address) {
+  auto region = findRegion(address);
+  return region ? &region->info[address / kPageSize - region->basePfn] : nullptr;
+}
+
+static FreeBlockLink *linkAt(const MemoryRegion &region, uint32_t index) {
+  return static_cast<FreeBlockLink *>(
+      physicalAddressToVirtual(region.base + uint64_t{index} * kPageSize));
+}
+
+static void pushBlock(MemoryRegion &region, uint32_t index, unsigned order) {
+  auto link = linkAt(region, index);
+  link->previous = kNoBlock;
+  link->next = region.freeList[order];
+
+  if (link->next != kNoBlock) {
+    linkAt(region, link->next)->previous = index;
+  }
+
+  region.freeList[order] = index;
+  ++region.freeBlocks[order];
+}
+
+static void unlinkBlock(MemoryRegion &region, uint32_t index, unsigned order) {
+  auto link = linkAt(region, index);
+
+  if (link->previous == kNoBlock) {
+    region.freeList[order] = link->next;
+  } else {
+    linkAt(region, link->previous)->next = link->next;
+  }
+
+  if (link->next != kNoBlock) {
+    linkAt(region, link->next)->previous = link->previous;
+  }
+
+  --region.freeBlocks[order];
+}
+
+// Writes a block's first page and every page behind it.
+//
+// The tails cost 2^order two-byte stores and are not optional. A buddy test reads the two bytes at
+// an aligned index, and a page inside a block sits at plenty of aligned indices; left carrying
+// what it said in a previous life, one of them would eventually read as a free block of the order
+// being merged and a free would swallow memory that is in use.
+static void markBlock(MemoryRegion &region, uint32_t index, unsigned order, PageState state) {
+  region.info[index] = PageInfo{static_cast<uint8_t>(order), state};
+
+  for (uint32_t i = 1; i < pagesInOrder(order); ++i) {
+    region.info[index + i] = PageInfo{0, PageState::kTail};
+  }
+}
+
+// Puts a run of available pages onto the free lists as the largest aligned blocks that fit in it,
+// largest first -- the same shape the run would have coalesced into had it been freed a page at a
+// time, so the first allocation has nothing left to merge.
+//
+// The alignment is measured on the page frame number and not on the offset into the region,
+// because a region begins wherever the firmware said and 0x100000 is not aligned to anything the
+// allocator cares about.
+static void insertRun(MemoryRegion &region, uint32_t index, uint32_t count) {
+  while (count) {
+    auto pfn = region.basePfn + index;
+    auto order = kMaxOrder;
+
+    while (order && ((pfn & (pagesInOrder(order) - 1)) || (pagesInOrder(order) > count))) {
+      --order;
+    }
+
+    markBlock(region, index, order, PageState::kFree);
+    pushBlock(region, index, order);
+    region.freePages += pagesInOrder(order);
+
+    index += pagesInOrder(order);
+    count -= pagesInOrder(order);
+  }
+}
+
+void publishFreePages() {
+  for (size_t i = 0; i < RegionCount; ++i) {
+    auto &region = Regions[i];
+
+    for (uint32_t page = 0; page < region.pages;) {
+      if (region.info[page].state != PageState::kAvailable) {
+        ++page;
+        continue;
       }
 
-      auto &entry = freePageList.front();
-      freePageList.pop_front();
-      zeroPage(entry.physicalAddress());
-      return entry.physicalAddress();
+      auto run = page;
+      while ((run < region.pages) && (region.info[run].state == PageState::kAvailable)) {
+        ++run;
+      }
+
+      insertRun(region, page, run - page);
+      page = run;
     }
-
-    auto &entry = zeroPageList.front();
-    zeroPageList.pop_front();
-    return entry.physicalAddress();
   }
-
-  if (freePageList.empty()) {
-    if (zeroPageList.empty()) {
-      throw OutOfMemoryException();
-    }
-
-    auto &entry = zeroPageList.front();
-    zeroPageList.pop_front();
-    return entry.physicalAddress();
-  }
-
-  auto &entry = freePageList.front();
-  freePageList.pop_front();
-  return entry.physicalAddress();
 }
+
+// The whole of the locked work. Returns zero rather than throwing, so that a caller can try
+// harder -- emptying the magazines -- before it gives up.
+static physaddr_t takeBlock(unsigned order, physaddr_t limit) {
+  Lock::Region lock(regionLock);
+
+  // Highest region first, so that low memory stays available for the requests that can only come
+  // from there -- a device bounded at four gigabytes, and on a PC the 640 KB below the first hole,
+  // which is the only memory a processor coming out of reset can address at all.
+  for (auto i = RegionCount; i--;) {
+    auto &region = Regions[i];
+
+    // The bound is honoured a region at a time, which is exact because the regions were cut at the
+    // only boundary anyone passes.
+    if (region.base + uint64_t{region.pages} * kPageSize > limit) {
+      continue;
+    }
+
+    for (auto available = order; available <= kMaxOrder; ++available) {
+      if (region.freeList[available] == kNoBlock) {
+        continue;
+      }
+
+      auto index = region.freeList[available];
+      unlinkBlock(region, index, available);
+
+      // Split down, keeping the lower half each time and giving the upper half back. Keeping the
+      // lower half is what makes the address that comes out the address the block started at.
+      while (available > order) {
+        --available;
+        auto buddy = index + pagesInOrder(available);
+        markBlock(region, buddy, available, PageState::kFree);
+        pushBlock(region, buddy, available);
+      }
+
+      markBlock(region, index, order, PageState::kInUse);
+      region.freePages -= pagesInOrder(order);
+
+      return region.base + uint64_t{index} * kPageSize;
+    }
+  }
+
+  return 0;
+}
+
+// The other half of the locked work: everything freePage does once the address is known to be a
+// page in a region. Separate so that a magazine can hand a page back without re-entering the fast
+// path that put it there.
+//
+// The state is checked here and not by the caller, because a check outside the lock is two
+// processors freeing the same page and both finding it in use.
+static void releaseBlock(MemoryRegion &region, uint32_t index) {
+  Lock::Region lock(regionLock);
+
+  switch (region.info[index].state) {
+  case PageState::kInUse:
+    break;
+
+  case PageState::kFree:
+  case PageState::kMagazine:
+    panic("A physical page was freed twice");
+
+  case PageState::kTail:
+    panic("A physical page was freed at an address inside a block rather than at its start");
+
+  default:
+    panic("A reserved physical page was freed");
+  }
+
+  auto order = static_cast<unsigned>(region.info[index].order);
+
+  // Counted at the size the block arrived as, before the merge loop below rewrites the order.
+  region.freePages += pagesInOrder(order);
+
+  // Merge upwards for as long as the other half of the block this one was split out of is itself
+  // free and unsplit. On page frame numbers, because the exclusive-or that names a buddy is only
+  // an exclusive-or on the address: an offset into a region that starts at 0x100000 is not.
+  auto pfn = region.basePfn + index;
+
+  while (order < kMaxOrder) {
+    auto buddyPfn = pfn ^ pagesInOrder(order);
+
+    // Both ends. A region that does not begin on a largest-block boundary -- which on the PC is
+    // every region -- has blocks whose buddy lies below its base.
+    if ((buddyPfn < region.basePfn) || (buddyPfn - region.basePfn >= region.pages)) {
+      break;
+    }
+
+    auto buddyIndex = static_cast<uint32_t>(buddyPfn - region.basePfn);
+    if ((region.info[buddyIndex].state != PageState::kFree) ||
+        (region.info[buddyIndex].order != order)) {
+      break;
+    }
+
+    unlinkBlock(region, buddyIndex, order);
+
+    // Whichever of the two is not the lower stops being a block at all. Left readable as a free
+    // block at its old order, a later merge would join with something that no longer exists.
+    if (buddyPfn < pfn) {
+      region.info[index].state = PageState::kTail;
+      pfn = buddyPfn;
+      index = buddyIndex;
+    } else {
+      region.info[buddyIndex].state = PageState::kTail;
+    }
+
+    ++order;
+  }
+
+  markBlock(region, index, order, PageState::kFree);
+  pushBlock(region, index, order);
+}
+
+// The two bytes describing a page known to be in a region, without the search.
+static PageInfo &infoAt(MemoryRegion &region, physaddr_t address) {
+  return region.info[address / kPageSize - region.basePfn];
+}
+
+// The magazine's state writes are not made under the allocator lock, and do not need to be. A page
+// a magazine holds is never kFree, and kFree is the only thing the buddy test reads a neighbour's
+// state for -- so the only reader that could see one of these stores is one that stops on it
+// either way.
+//
+// Where the two locks do meet, the magazine's is taken first: refilling one goes on to take the
+// allocator lock, and nothing goes the other way.
+
+// Every processor's magazine back into the regions.
+//
+// Not an interprocessor interrupt, although one exists: an interrupt handler runs above dispatch
+// level, and a handler that took a dispatch level lock would be raising to a level below the one
+// it is already at, which the interrupt protection level panics on. Taking each magazine's own
+// lock from the thread that ran out is what that lock is there for.
+static void drainMagazines() {
+  for (uint_fast32_t i = 0; i < NumProcessors; ++i) {
+    auto processor = (*Processors)[i];
+    Lock::Region lock(processor->pageMagazineLock);
+
+    while (processor->pageMagazineCount) {
+      auto page = processor->pageMagazine[--processor->pageMagazineCount];
+      auto region = findRegion(page);
+      infoAt(*region, page).state = PageState::kInUse;
+      releaseBlock(*region, static_cast<uint32_t>(page / kPageSize - region->basePfn));
+    }
+  }
+}
+
+// Single unbounded pages only. A block with an address bound on it has to come from a region
+// chosen for its address, and a page that has been through a magazine no longer says where it
+// came from.
+static physaddr_t takeCachedPage() {
+  auto processor = currentPcb();
+
+  {
+    Lock::Region lock(processor->pageMagazineLock);
+
+    // A whole batch under one acquisition of the allocator lock, and only once there is nothing
+    // left to hand out -- refilling while the magazine still has pages would take the lock as
+    // often as no magazine at all. A short batch is not a failure: what the regions have left is
+    // what this processor gets, and running out entirely is what the drain below is for.
+    if (!processor->pageMagazineCount) {
+      for (unsigned i = 0; i < ProcessorControlBlock::kPageMagazineBatch; ++i) {
+        auto page = takeBlock(0, kNoAddressLimit);
+        if (!page) {
+          break;
+        }
+
+        infoAt(*findRegion(page), page).state = PageState::kMagazine;
+        processor->pageMagazine[processor->pageMagazineCount++] = page;
+      }
+    }
+
+    if (processor->pageMagazineCount) {
+      auto page = processor->pageMagazine[--processor->pageMagazineCount];
+      infoAt(*findRegion(page), page).state = PageState::kInUse;
+      return page;
+    }
+  }
+
+  // The regions have nothing left, but the other processors are holding memory this one cannot
+  // see. Empty them and ask once more before reporting a shortage.
+  drainMagazines();
+  return takeBlock(0, kNoAddressLimit);
+}
+
+// The other half. Returns whether the page was taken, so that a caller it refuses falls through to
+// the regions -- and so that a page whose state is not what a page being freed should have falls
+// through to the panic there rather than being cached a second time.
+static bool cachePage(MemoryRegion &region, physaddr_t address) {
+  auto processor = currentPcb();
+  Lock::Region lock(processor->pageMagazineLock);
+
+  auto &info = infoAt(region, address);
+  if ((processor->pageMagazineCount == ProcessorControlBlock::kPageMagazineCapacity) ||
+      (info.state != PageState::kInUse) || info.order) {
+    return false;
+  }
+
+  info.state = PageState::kMagazine;
+  processor->pageMagazine[processor->pageMagazineCount++] = address;
+  return true;
+}
+
+physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit) {
+  if (order > kMaxOrder) {
+    panic("A physical allocation larger than the allocator's largest block was requested");
+  }
+
+  auto address = (order || (limit != kNoAddressLimit) || !PageMagazinesEnabled)
+                     ? takeBlock(order, limit)
+                     : takeCachedPage();
+
+  if (!address) {
+    throw OutOfMemoryException();
+  }
+
+  // Outside every lock. The block belongs to this caller before a byte of it is touched, so
+  // nothing else is waiting on the four kilobytes -- or four megabytes -- this costs.
+  if (zeroed) {
+    memset(physicalAddressToVirtual(address), 0, bytesInOrder(order));
+  }
+
+  return address;
+}
+
+physaddr_t allocatePage(bool zeroed) { return allocatePages(0, zeroed, kNoAddressLimit); }
 
 void freePage(physaddr_t address) {
-  auto entry = getPageEntry(address);
-  if (!entry) {
-    throw AccessViolationException();
+  if (address % kPageSize) {
+    panic("A physical address that is not page aligned was freed");
   }
 
-  entry->type(PageDatabaseEntry::Type::kFree);
-
-  Lock::Region lock(pageListLock);
-  freePageList.push_front(*entry);
-}
-
-PageDatabaseEntry *getPageEntry(physaddr_t address) {
-  auto entry = &pageDatabase[address / kPageSize];
-  if (entry < pageDatabaseEnd) {
-    return entry;
-  } else {
-    return nullptr;
+  auto region = findRegion(address);
+  if (!region) {
+    panic("A physical address that is not memory was freed");
   }
+
+  // A single page goes back to this processor rather than to the regions. Anything larger is
+  // worth coalescing straight away, and a magazine holding four megabytes would be keeping it
+  // from every other processor.
+  //
+  // cachePage refuses anything that is not a page this processor may take, which is what sends a
+  // page freed twice to the panic below rather than into a magazine for the second time.
+  if (PageMagazinesEnabled && cachePage(*region, address)) {
+    return;
+  }
+
+  releaseBlock(*region, static_cast<uint32_t>(address / kPageSize - region->basePfn));
 }
 
-void zeroPage(physaddr_t physical) { memset(physicalAddressToVirtual(physical), 0, kPageSize); }
+void dumpPhysicalMemory() {
+  uint64_t free = 0;
+  uint64_t reserved = 0;
+  uint64_t total = 0;
+
+  for (size_t i = 0; i < RegionCount; ++i) {
+    free += Regions[i].freePages;
+    reserved += Regions[i].reservedPages;
+    total += Regions[i].pages;
+  }
+
+  DbgPrintf("Physical memory: %llu MB free, %llu MB reserved, %llu MB total in %zu regions",
+            free * kPageSize / 0x100000, reserved * kPageSize / 0x100000,
+            total * kPageSize / 0x100000, RegionCount);
+
+#ifdef DBG
+  for (size_t i = 0; i < RegionCount; ++i) {
+    auto &region = Regions[i];
+
+    // Built into one line rather than printed an order at a time, because DbgPrintf puts a file
+    // and a line number in front of every call and eleven of those would bury the numbers.
+    char blocks[256];
+    size_t offset = 0;
+    for (unsigned order = 0; (order < kOrderCount) && (offset < sizeof(blocks)); ++order) {
+      auto written = snprintf(blocks + offset, sizeof(blocks) - offset, " %u:%u", order,
+                              region.freeBlocks[order]);
+      offset = std::min(offset + written, sizeof(blocks) - 1);
+    }
+
+    DbgPrintf("  Region %zu %012llx-%012llx, %llu MB free, blocks%s", i, region.base,
+              region.base + uint64_t{region.pages} * kPageSize,
+              uint64_t{region.freePages} * kPageSize / 0x100000, blocks);
+  }
+#endif
+}
 } // namespace desktop::kernel

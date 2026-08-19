@@ -97,8 +97,9 @@ constexpr size_t kBootStackPages = 4;
 void initializeKernel() {
   Processors = new std::vector<ProcessorControlBlock *>;
 
-  auto block = new ProcessorControlBlock(NumProcessors++);
+  auto block = new ProcessorControlBlock(NumProcessors);
   Processors->push_back(block);
+  ++NumProcessors;
   StartApData->pcb = block;
   block->pageDirectory = currentPageDirectory();
 
@@ -108,6 +109,10 @@ void initializeKernel() {
   installInterruptHandler(kIpiInterrupt, ipiIsr, nullptr);
   installInterruptHandler(kHaltInterrupt, haltIsr, nullptr);
   enableProcessorInterrupts();
+
+  // Pages may be kept in control blocks from here on. Not before: currentPcb() reads a register
+  // this function programs, and archPrepareKernelAddressSpace allocates well before it runs.
+  PageMagazinesEnabled = true;
 }
 
 // Where a processor the kernel started arrives, from start.S, on a stack of its own with the MMU on

@@ -144,20 +144,30 @@ static void parseMultibootInfo() {
 
   MultibootSize =
       reinterpret_cast<uintptr_t>(tag) + sizeof(*tag) - reinterpret_cast<uintptr_t>(Multiboot);
+
+  // The structure itself, which GRUB placed in memory it then reported as available.
+  //
+  // initializationThread maps it again and reads the module list out of it long after the
+  // allocator went live, so the pages have to stop being allocatable before anything can take
+  // them. Nothing noticed while the free list handed out the highest page first and this
+  // structure sits near the bottom of memory; a buddy allocator makes no such promise.
+  markPageRangeInUse(virtualAddressToPhysical(Multiboot), MultibootSize);
 }
 
 static void parseMultibootMmap(const multiboot_tag_mmap *mmap) {
-  multiboot_uint64_t highestAvailable = 0;
-  multiboot_uint64_t topOfRange = 0;
+  MemoryRange ranges[kMaxMemoryRanges];
+  size_t count = 0;
 
   for (auto entry = reinterpret_cast<const multiboot_mmap_entry *>(mmap->entries);
        entry < reinterpret_cast<const multiboot_mmap_entry *>(addPtr(mmap, mmap->size));
        entry = addPtr(entry, mmap->entrySize)) {
     if (entry->type == MULTIBOOT_MEMORY_AVAILABLE) {
-      highestAvailable = std::max(highestAvailable, entry->addr + entry->len);
-      if (entry->addr == 0x100000) {
-        topOfRange = entry->addr + entry->len;
+      if (count == countof(ranges)) {
+        panic("The memory map provided by the boot loader has more ranges than this kernel "
+              "expects");
       }
+
+      ranges[count++] = MemoryRange{entry->addr, entry->len};
     }
 
 #ifdef DBG
@@ -189,24 +199,9 @@ static void parseMultibootMmap(const multiboot_tag_mmap *mmap) {
 #endif
   }
 
-  initializePageDatabase(highestAvailable, topOfRange);
-
-  for (auto entry = reinterpret_cast<const multiboot_mmap_entry *>(mmap->entries);
-       entry < reinterpret_cast<const multiboot_mmap_entry *>(addPtr(mmap, mmap->size));
-       entry = addPtr(entry, mmap->entrySize)) {
-    switch (entry->type) {
-    case MULTIBOOT_MEMORY_AVAILABLE:
-      markPageRangeFree(entry->addr, entry->len);
-      break;
-
-    case MULTIBOOT_MEMORY_RESERVED:
-    case MULTIBOOT_MEMORY_ACPI_RECLAIMABLE:
-    case MULTIBOOT_MEMORY_NVS:
-    case MULTIBOOT_MEMORY_BADRAM:
-      // These ranges remain reserved, as configured by InitializePageDatabase.
-      break;
-    }
-  }
+  // Everything the map did not call available is simply not in a region, so there is nothing left
+  // to say about it.
+  initializePageDatabase(ranges, count);
 }
 
 int initializationThread(void *context) {
