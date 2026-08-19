@@ -7,6 +7,7 @@
  **********************************************************/
 #include <arch/context.h>
 #include <arch/exception.h>
+#include <arch/gic.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
@@ -16,27 +17,32 @@ namespace desktop::kernel {
 
 void cpuRelax() { asm volatile("yield"); }
 
-// Provisional. The interrupt protection level belongs in ICC_PMR_EL1, which is the GIC's priority
-// mask and the direct analogue of x86's CR8 -- but the GICv3 system register interface is not
-// usable until ICC_SRE_EL1.SRE has been set, and that happens when the interrupt controller is
-// brought up. Until then this is a software level plus the one thing the processor can do on its
-// own, which is mask IRQs outright.
+// ICC_PMR_EL1, the GIC's priority mask, which is what x86's CR8 is: the processor compares an
+// arriving interrupt's priority against it and holds anything that does not outrank it.
 //
-// Coarse, and knowingly so: every level above kNormal masks everything, so a raise to kDispatch
-// keeps out interrupts that should have been let through. Nothing takes interrupts yet, so nothing
-// can tell. It also relies on there being one processor, which is true for the same reason.
-static Irql CurrentIrql = Irql::kNormal;
-
-Irql getIrql() { return CurrentIrql; }
+// The inversion is the thing to keep hold of. A GIC priority is more important the lower its number
+// and the mask excludes everything numerically greater than or equal to itself, so raising the
+// protection level lowers the mask. priorityForIrql in <arch/gic.h> is where that is written down,
+// and it is used both here and when an interrupt is given its priority, so the two cannot drift.
+//
+// Before initializeInterruptController has set ICC_SRE_EL1.SRE these registers are not accessible,
+// which is why the controller sets the level itself once they are rather than leaving whatever
+// reset put there.
+Irql getIrql() {
+  uint64_t mask;
+  asm volatile("mrs %0, s3_0_c4_c6_0" : "=r"(mask));
+  return static_cast<Irql>(static_cast<unsigned>(Irql::kHigh) - (mask >> 4));
+}
 
 void setIrql(Irql irql) {
-  CurrentIrql = irql;
+  asm volatile("msr s3_0_c4_c6_0, %0" ::"r"(static_cast<uint64_t>(priorityForIrql(irql)))
+               : "memory");
 
-  if (irql == Irql::kNormal) {
-    asm volatile("msr daifclr, #2" ::: "memory");
-  } else {
-    asm volatile("msr daifset, #2" ::: "memory");
-  }
+  // Lowering the mask has to let a pending interrupt in before the next instruction runs, and
+  // raising it has to keep one out. Neither is guaranteed without this.
+  asm volatile("dsb sy\n"
+               "isb" ::
+                   : "memory");
 }
 
 void haltForever() {

@@ -311,6 +311,14 @@ void reservePte(void *address);
 // one the image was loaded into.
 constexpr uintptr_t kKernelMappingBase = 0xffffffff80000000;
 
+// Anything in the gigabyte of Device memory below RAM, by its physical address. Usable from the
+// instruction after the MMU comes on and unaffected by the address space the kernel later builds
+// for itself, because that carries the same block descriptor over.
+inline void *deviceAddress(physaddr_t address) {
+  assert(address < kLargePageSize);
+  return reinterpret_cast<void *>(kKernelMappingBase + address);
+}
+
 extern Pte DirectMap3[512];
 extern Pte KernelPageDirectory[512];
 

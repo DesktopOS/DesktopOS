@@ -79,5 +79,4 @@ extern "C" void exceptionReturn() NoReturn;
 
 void exceptionDispatch(uint64_t vector, TrapFrame *frame);
 
-extern Spinlock IsrListLock[16];
 } // namespace desktop::kernel

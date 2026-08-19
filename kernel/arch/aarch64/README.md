@@ -27,9 +27,9 @@ configuration builds the kernel and nothing above it.
 | Paging against `kernel/memory/` | works |
 | Kernel address space, per-segment permissions | works |
 | Kernel heap | works |
-| GIC, interrupt dispatch | not started |
+| GICv3, interrupt dispatch | works |
 | Generic timer | not started -- `time.cpp` panics |
-| Interrupt protection level | provisional, see below |
+| Interrupt protection level (ICC_PMR_EL1) | works |
 | Context switch, scheduler, idle thread | not started |
 | SMP, user mode, syscalls, boot archive | not started |
 
@@ -73,11 +73,21 @@ thing by repointing its self map.
 inner-shareable TLBI reaches every processor in hardware, so the shootdown IPI and its batching
 threshold have no counterpart here.
 
-**`Irql` is provisional.** It belongs in `ICC_PMR_EL1`, the GIC's priority mask and the direct
-analogue of x86's CR8 -- but those system registers are not usable until `ICC_SRE_EL1.SRE` is set,
-which happens when the GIC is brought up. Until then `processor.cpp` keeps a software level and
-masks IRQs outright, which is coarse and assumes one processor. Note that the polarity inverts: in
-the GIC a lower priority value is a higher priority, so raising IRQL lowers PMR.
+**`Irql` is `ICC_PMR_EL1`, and the polarity inverts.** In the GIC a lower priority value is a more
+important interrupt, and the mask excludes everything numerically greater than or equal to itself,
+so raising the protection level *lowers* the mask. `priorityForIrql` in `<arch/gic.h>` is the one
+place that is written down, and it is used both to set the mask and to give an interrupt its
+priority, so the two cannot drift apart.
+
+The mask has to hold something sensible before the first lock in the boot path, which is why
+`initializeExceptionHandling` calls `initializeInterruptProtection` -- ICC_PMR_EL1 resets to zero,
+zero admits nothing, so it reads back as the highest level and every raise looks like an attempt to
+lower one. The first allocation in `archPrepareKernelAddressSpace` is what finds that out.
+
+**`PSTATE.I` is the master switch and stays clear.** What decides whether an interrupt is delivered
+is the priority mask; a second switch that also had to be open would be a second thing to get wrong.
+Only the tail of a panic and the wait in the idle loop set it. QEMU starts a processor with the
+whole of DAIF masked, so it has to be cleared once — `initializeInterruptController` does it.
 
 **`-mgeneral-regs-only` is not usable.** The kernel flag group reaches `kernel_libc`, and llvm-libc's
 maths cannot compile without floating point, so an interrupt can always land on code using the FP and

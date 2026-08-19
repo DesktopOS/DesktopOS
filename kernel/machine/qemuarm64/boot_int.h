@@ -61,6 +61,11 @@ const FdtHeader *findDevicetree(uintptr_t fromRegister);
 size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
 size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
 
+// The register windows of the node whose compatible list contains `compatible`, in the order the
+// node's reg property gives them. Returns how many it found, or zero if there is no such node.
+size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryRange *ranges,
+                           size_t capacity);
+
 void parseMemoryMap();
 void startup(uintptr_t devicetree);
 } // namespace desktop::kernel::boot

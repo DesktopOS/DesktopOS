@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "boot_int.h"
+#include <arch/gic.h>
 
 char **__environ;
 
@@ -16,6 +17,7 @@ namespace desktop::kernel::boot {
 // come out of here: how much memory there is, where the interrupt controller lives, what the timer
 // is wired to. Nothing reads it yet.
 static const FdtHeader *Devicetree;
+static physaddr_t DevicetreePhysical;
 
 // The identity map exists only to carry the instruction stream across enabling the MMU, and start.S
 // is long past that by the time anything here runs. Leaving TTBR0 loaded would leave the low half
@@ -99,8 +101,20 @@ static void markKernelPages() {
 // The devicetree itself, which QEMU leaves in RAM below the kernel. Nothing has copied it out, and
 // the memory map was just read from it, so it has to stop being free before anything can allocate.
 static void markDevicetreePages() {
-  auto physical = virtualAddressToPhysical(Devicetree);
-  markPageRangeInUse(physical, __builtin_bswap32(Devicetree->totalSize));
+  markPageRangeInUse(DevicetreePhysical, __builtin_bswap32(Devicetree->totalSize));
+}
+
+// The interrupt controller, where the devicetree says it is. The first register window is the
+// distributor and the second the redistributors; the node is matched on its compatible string
+// rather than on an address, so a board with the controller somewhere else needs nothing here.
+static void initializeInterruptController() {
+  MemoryRange windows[4];
+  auto count = devicetreeRegisters(Devicetree, "arm,gic-v3", windows, countof(windows));
+  if (count < 2) {
+    panic("The devicetree describes no GICv3");
+  }
+
+  desktop::kernel::initializeInterruptController(windows[0].start, windows[1].start);
 }
 
 void startup(uintptr_t devicetree) {
@@ -116,7 +130,20 @@ void startup(uintptr_t devicetree) {
     panic("The boot loader did not supply a devicetree");
   }
 
+  DevicetreePhysical = virtualAddressToPhysical(Devicetree);
+
   parseMemoryMap();
+
+  // The devicetree has been reached so far through the block descriptors start.S came up on, and
+  // the address space initializeMemory is about to build does not carry them: the kernel's gigabyte
+  // is remapped from the program headers, and the blob is not in one of those. The direct map does
+  // survive, and it exists from the moment the page database was built a few lines ago, so that is
+  // where the blob is read from for the rest of boot.
+  //
+  // The PC has the same problem with its multiboot structure and solves it the same way, a little
+  // later -- see the top of initializationThread in kernel/machine/pc/main.cpp.
+  Devicetree = static_cast<const FdtHeader *>(physicalAddressToVirtual(DevicetreePhysical));
+
   markKernelPages();
   markDevicetreePages();
 
@@ -127,6 +154,8 @@ void startup(uintptr_t devicetree) {
   console::initialize();
   printf("Desktop Operating System\n");
   printf("Copyright (C) Andrew Harper\n\n");
+
+  initializeInterruptController();
 
   DbgPrintf("The scheduler is not implemented yet; halting.");
   haltForever();

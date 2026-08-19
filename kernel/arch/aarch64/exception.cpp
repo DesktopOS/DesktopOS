@@ -7,6 +7,7 @@
  **********************************************************/
 #include <arch/context.h>
 #include <arch/exception.h>
+#include <arch/gic.h>
 #include <kernel/boot.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
@@ -148,11 +149,6 @@ void terminateOrPanic(const char *what, TrapFrame *frame) {
 } // namespace
 
 void exceptionDispatch(uint64_t vector, TrapFrame *frame) {
-  // The interrupt protection level the interrupted code was running at, saved where the syndrome
-  // is not needed. Nothing restores it yet -- there is no interrupt controller to raise it -- but
-  // the field has to be written before anything reads it.
-  auto entryIrql = getIrql();
-
   switch (static_cast<ExceptionVector>(vector)) {
   case ExceptionVector::kCurrentSynchronous:
   case ExceptionVector::kLowerSynchronous:
@@ -161,9 +157,8 @@ void exceptionDispatch(uint64_t vector, TrapFrame *frame) {
 
   case ExceptionVector::kCurrentIrq:
   case ExceptionVector::kLowerIrq:
-    // Nothing can deliver one: the GIC is not brought up, and every interrupt source it would route
-    // is still masked at reset. Arriving here means something else enabled one.
-    panic("Interrupt taken before the interrupt controller exists", frame);
+    dispatchInterrupt(frame);
+    return;
 
   case ExceptionVector::kCurrentFiq:
   case ExceptionVector::kLowerFiq:
@@ -201,6 +196,10 @@ void initializeExceptionHandling() {
   // says rather than being a comment about somewhere else.
   asm volatile("msr vbar_el1, %0\n"
                "isb" ::"r"(&exceptionVectors));
+
+  // The interrupt protection level lives in a GIC system register, and nothing may take a lock
+  // until it holds something sensible.
+  initializeInterruptProtection();
 
   // Unmask system errors. IRQs stay masked until there is an interrupt controller to have raised
   // them; SError is a report about memory that has already gone wrong, and losing it buys nothing.

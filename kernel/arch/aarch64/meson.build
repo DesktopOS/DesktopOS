@@ -14,6 +14,7 @@ kernel_cpp_sources += files(
   'asmoffsets.cpp',
   'boot_tables.cpp',
   'exception.cpp',
+  'gic.cpp',
   'paging.cpp',
   'processor.cpp',
   'time.cpp',

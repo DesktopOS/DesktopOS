@@ -232,4 +232,74 @@ size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t 
     ++found;
   }
 }
+
+// A node is matched on its compatible property, which is a list of NUL-separated strings ordered
+// most specific first -- so this looks through the whole list rather than at the first entry.
+//
+// The register windows come from reg, decoded with the cell counts the node's parent declares. Only
+// nodes directly under the root are looked at, which is where a board puts its interrupt controller
+// and its timer, and it means the parent is always the root.
+size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryRange *ranges,
+                           size_t capacity) {
+  uint32_t addressCells = 2;
+  uint32_t sizeCells = 1;
+
+  const uint32_t *reg = nullptr;
+  uint32_t regLength = 0;
+  bool matched = false;
+  size_t found = 0;
+
+  walk(
+      fdt,
+      [&](unsigned depth, const char *) {
+        if (depth == 2) {
+          reg = nullptr;
+          regLength = 0;
+          matched = false;
+        }
+      },
+      [&](unsigned depth, const char *, const char *name, const uint32_t *value, uint32_t length) {
+        if (depth == 1) {
+          if (!strcmp(name, "#address-cells")) {
+            addressCells = readBigEndian(*value);
+          } else if (!strcmp(name, "#size-cells")) {
+            sizeCells = readBigEndian(*value);
+          }
+        } else if ((depth == 2) && !found) {
+          if (!strcmp(name, "compatible")) {
+            auto entry = reinterpret_cast<const char *>(value);
+            auto end = entry + length;
+            for (; entry < end; entry += strlen(entry) + 1) {
+              if (!strcmp(entry, compatible)) {
+                matched = true;
+                break;
+              }
+            }
+          } else if (!strcmp(name, "reg")) {
+            reg = value;
+            regLength = length;
+          }
+        }
+      },
+      [&](unsigned depth, const char *) {
+        if ((depth != 2) || !matched || !reg || found) {
+          return;
+        }
+
+        auto stride = (addressCells + sizeCells) * sizeof(uint32_t);
+        for (uint32_t offset = 0; offset + stride <= regLength; offset += stride) {
+          auto cells = reg + offset / sizeof(uint32_t);
+          auto start = readCells(cells, addressCells);
+          auto size = readCells(cells, sizeCells);
+
+          if (found < capacity) {
+            ranges[found] = {start, size};
+          }
+
+          ++found;
+        }
+      });
+
+  return found;
+}
 } // namespace desktop::kernel::boot
