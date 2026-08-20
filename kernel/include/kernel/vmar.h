@@ -49,7 +49,11 @@ public:
 
   struct Mapping {
     Kind kind;
+
+    // The current way the addresses may be reached, and the immutable ceiling established when
+    // the mapping was created. vmarProtect changes the first but may never exceed the second.
     MemoryPermissions permissions;
+    MemoryPermissions maximumPermissions;
     MemoryCache cache;
 
     // The pageset this span shows, and a reference rather than a pointer: nothing else keeps a
@@ -117,6 +121,11 @@ private:
   // where the pageset's pages appear, and the first touch of one is what fetches it.
   uintptr_t map(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
                 MemoryCache cache, PagesetRef pageset, size_t pagesetOffset);
+
+  // Changes the current permissions over a fully mapped range without exceeding any mapping's
+  // original ceiling. False when a hole is present. Every check and allocation happens before the
+  // mapping records or page table entries change.
+  bool protect(uintptr_t start, size_t size, MemoryPermissions permissions);
 
   void release(uintptr_t start, size_t size);
   void releaseAll();

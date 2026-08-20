@@ -71,6 +71,7 @@ public:
   uintptr_t allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size);
   uintptr_t mapIn(Vmar &vmar, uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
                   MemoryCache cache, PagesetRef pageset, size_t pagesetOffset);
+  bool protectIn(Vmar &vmar, uintptr_t start, size_t size, MemoryPermissions permissions);
   void releaseIn(Vmar &vmar, uintptr_t start, size_t size);
 
   // Backs the page containing the address, producing what a reservation promised but has not

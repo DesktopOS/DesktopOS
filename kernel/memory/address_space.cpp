@@ -98,6 +98,12 @@ uintptr_t AddressSpace::mapIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
   return vmar.map(requestedStart, size, permissions, cache, std::move(pageset), pagesetOffset);
 }
 
+bool AddressSpace::protectIn(Vmar &vmar, uintptr_t start, size_t size,
+                             MemoryPermissions permissions) {
+  Lock::Region lock(regionLock_);
+  return vmar.protect(start, size, permissions);
+}
+
 physaddr_t AddressSpace::physicalAddress(void *address) {
   return userPhysicalAddress(root_, address);
 }

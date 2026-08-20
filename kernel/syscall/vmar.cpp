@@ -138,11 +138,11 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
 
 // Whether a protection value names a way a mapping can be reached. Asked as a number rather than
 // by casting first, because the value came from user memory and need not be one the enumeration
-// has. kNoAccess sits below the floor deliberately: the entry it asks for is one every access
-// faults on, which is what leaving the addresses unmapped already does, and a page table entry
-// cannot encode it.
+// has. kNoAccess is meaningful to vmarProtect, which retains an existing mapping while making every
+// access fault; vmarMap rejects it separately because a new inaccessible mapping says no more than
+// leaving the addresses free.
 static bool isProtection(long value) {
-  return (value >= static_cast<long>(MemoryPermissions::kRead)) &&
+  return (value >= static_cast<long>(MemoryPermissions::kNoAccess)) &&
          (value <= static_cast<long>(MemoryPermissions::kReadWriteExecute));
 }
 
@@ -156,14 +156,16 @@ static bool isCache(long value) { return value == static_cast<long>(MemoryCache:
 
 // The rights a handle has to carry for a mapping to be reachable that way. MemoryPermissions names
 // the combinations that exist rather than one bit each, so the two are related by this rather than
-// by a cast; every value it lists includes read, which is why nothing here produces kNone. Asked
-// only of a value isProtection has already accepted, so kNoAccess never reaches it.
+// by a cast. kNoAccess produces kNone because it grants no way to reach the memory; the callers
+// that create a new mapping reject it before asking here.
 //
 // One function for both kinds rather than two the same shape. A protection is a question about
 // memory, and a VMAR and a pageset each answer it with rights of their own; what differs between
 // them is the enumeration the answer is spelled in.
 template <RightsSet T> static T rightsFor(MemoryPermissions protection) {
   switch (protection) {
+  case MemoryPermissions::kNoAccess:
+    return T::kNone;
   case MemoryPermissions::kReadWrite:
     return T::kRead | T::kWrite;
   case MemoryPermissions::kReadExecute:
@@ -198,7 +200,9 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
     return SystemCallError::kBadFile;
   }
 
-  if (!local.size || !isProtection(local.protection) || !isCache(local.cacheAttributes)) {
+  if (!local.size || !isProtection(local.protection) ||
+      (local.protection == static_cast<long>(MemoryPermissions::kNoAccess)) ||
+      !isCache(local.cacheAttributes)) {
     return SystemCallError::kInvalid;
   }
 
@@ -234,6 +238,39 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   }
 
   callerSpace.copyIn(start, &address, sizeof(address));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size, long protection) {
+  auto slot = slotOf(vmar);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!size || !isProtection(protection)) {
+    return SystemCallError::kInvalid;
+  }
+
+  VmarRights rights;
+  auto reservation = currentProcess()->handles().lookup<Vmar>(slot, rights);
+  if (!reservation) {
+    return SystemCallError::kBadFile;
+  }
+
+  // The handle used for this call is one ceiling and the mappings are the other. kAlloc is not
+  // asked: this changes how existing memory is reached rather than placing anything new. A holder
+  // that may release the range with no rights may likewise make it inaccessible with no rights.
+  auto permissions = static_cast<MemoryPermissions>(protection);
+  if (!hasRights(rights, rightsFor<VmarRights>(permissions))) {
+    return SystemCallError::kAccess;
+  }
+
+  // The reservation validates every span and prepares its complete replacement before changing
+  // anything. False is the one non-exceptional failure: at least one page names no mapping.
+  if (!reservation->space().protectIn(*reservation, start, size, permissions)) {
+    return SystemCallError::kNotFound;
+  }
+
   return SystemCallError::kSuccess;
 }
 

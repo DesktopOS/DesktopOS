@@ -172,6 +172,253 @@ static int useMemory() {
   return 0;
 }
 
+// Exercises changing the protection of existing memory. A protection is both a live page-table
+// property and a promise bounded by the mapping that created it: removing access must preserve the
+// pages, restoring access must not exceed that original promise, and a range that cannot be changed
+// in full must not be changed at all.
+static int protectMemory() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kReservationSize = 8 * kPageSize;
+
+  auto expect = [](const char *operation, desktop::SystemCallError actual,
+                   desktop::SystemCallError expected) {
+    printf("%s: %ld (expected %ld).\n", operation, static_cast<long>(actual),
+           static_cast<long>(expected));
+    return actual == expected;
+  };
+
+  uintptr_t reserved = 0;
+  desktop::VmarHandle vmar;
+  auto error =
+      desktop::base::vmarReserve(desktop::kCurrentAddressSpace, kReservationSize, &reserved, &vmar);
+  if (!expect("Reserving memory to protect", error, desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  uintptr_t allocated = 0;
+  error = desktop::base::vmarAlloc(vmar, reserved, 4 * kPageSize, &allocated);
+  if (!expect("Allocating memory to protect", error, desktop::SystemCallError::kSuccess) ||
+      allocated != reserved) {
+    return 1;
+  }
+
+  auto first = reinterpret_cast<char *>(allocated);
+  auto second = reinterpret_cast<size_t *>(allocated + kPageSize);
+  auto third = reinterpret_cast<unsigned char *>(allocated + 2 * kPageSize);
+  auto fourth = reinterpret_cast<size_t *>(allocated + 3 * kPageSize);
+  strcpy(first, "Protection keeps this string.\n");
+  *second = 0x12345678;
+  *fourth = 0x87654321;
+
+  error = desktop::base::vmarProtect(vmar, allocated + kPageSize, 1,
+                                     static_cast<long>(desktop::MemoryPermissions::kRead));
+  if (!expect("Making one page read-only", error, desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  const char output[] = "A kernel write after restoring protection.\n";
+  error = desktop::base::write(1, output, sizeof(output) - 1, second);
+  if (!expect("Writing through a read-only out parameter", error,
+              desktop::SystemCallError::kAccess) ||
+      *second != 0x12345678) {
+    return 1;
+  }
+
+  error = desktop::base::vmarProtect(vmar, allocated + kPageSize, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+  if (!expect("Restoring write access", error, desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  error = desktop::base::write(1, output, sizeof(output) - 1, second);
+  if (!expect("Writing through the restored out parameter", error,
+              desktop::SystemCallError::kSuccess) ||
+      *second != sizeof(output) - 1) {
+    return 1;
+  }
+
+  error = desktop::base::vmarProtect(vmar, allocated, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+  if (!expect("Removing all access", error, desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  size_t written = 0;
+  error = desktop::base::write(1, first, strlen("Protection keeps this string.\n"), &written);
+  if (!expect("Reading no-access memory", error, desktop::SystemCallError::kAccess)) {
+    return 1;
+  }
+
+  error =
+      desktop::base::write(1, output, sizeof(output) - 1, reinterpret_cast<size_t *>(allocated));
+  if (!expect("Writing no-access memory", error, desktop::SystemCallError::kAccess)) {
+    return 1;
+  }
+
+  error = desktop::base::vmarProtect(vmar, allocated, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kRead));
+  if (!expect("Restoring read access", error, desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  error = desktop::base::write(1, first, strlen("Protection keeps this string.\n"), &written);
+  if (!expect("Reading restored memory", error, desktop::SystemCallError::kSuccess) ||
+      strcmp(first, "Protection keeps this string.\n")) {
+    return 1;
+  }
+
+  // The preceding calls split one allocation into adjacent spans with different protections. One
+  // request across both must still be one operation, including when it restores them together.
+  error = desktop::base::vmarProtect(vmar, allocated, 2 * kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+  if (!expect("Protecting adjacent mapping spans", error, desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  error = desktop::base::vmarProtect(vmar, allocated, 2 * kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+  if (!expect("Restoring adjacent mapping spans", error, desktop::SystemCallError::kSuccess) ||
+      strcmp(first, "Protection keeps this string.\n")) {
+    return 1;
+  }
+
+  // A page with no PTE yet remains demand-paged while inaccessible. Restoring it must produce the
+  // same fresh zero page its first access would otherwise have produced.
+  error = desktop::base::vmarProtect(vmar, allocated + 2 * kPageSize, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+  if (!expect("Protecting an untouched page", error, desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  error = desktop::base::vmarProtect(vmar, allocated + 2 * kPageSize, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+  if (!expect("Restoring an untouched page", error, desktop::SystemCallError::kSuccess) || *third) {
+    return 1;
+  }
+
+  // The fifth page is a hole. The fourth is mapped, but it must remain writable when a request
+  // covering both is rejected.
+  error = desktop::base::vmarProtect(vmar, allocated + 3 * kPageSize, 2 * kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kRead));
+  if (!expect("Protecting across a hole", error, desktop::SystemCallError::kNotFound)) {
+    return 1;
+  }
+
+  error = desktop::base::write(1, output, sizeof(output) - 1, fourth);
+  if (!expect("Writing the unchanged prefix after failure", error,
+              desktop::SystemCallError::kSuccess) ||
+      *fourth != sizeof(output) - 1) {
+    return 1;
+  }
+
+  desktop::PagesetHandle pageset;
+  error = desktop::base::pagesetCreate(kPageSize, &pageset);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::pagesetAlloc(pageset, 0, kPageSize);
+  }
+
+  desktop::VmarMapRequest request{};
+  request.vmar = vmar;
+  request.requestedStart = allocated + 5 * kPageSize;
+  request.size = kPageSize;
+  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
+  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.pageset = pageset;
+
+  uintptr_t readOnly = 0;
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::vmarMap(&request, &readOnly);
+  }
+
+  if (!expect("Mapping memory with a read-only ceiling", error,
+              desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  error = desktop::base::vmarProtect(vmar, readOnly, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+  if (!expect("Exceeding the original mapping protection", error,
+              desktop::SystemCallError::kAccess)) {
+    return 1;
+  }
+
+  error = desktop::base::vmarProtect(vmar, readOnly, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+  if (!expect("Removing access from a read-only mapping", error,
+              desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  error = desktop::base::vmarProtect(vmar, readOnly, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kRead));
+  if (!expect("Restoring the read-only mapping", error, desktop::SystemCallError::kSuccess) ||
+      *reinterpret_cast<unsigned char *>(readOnly)) {
+    return 1;
+  }
+
+  desktop::VmarHandle reader;
+  error = desktop::base::handleDuplicate(vmar, desktop::VmarRights::kRead, &reader);
+  if (!expect("Duplicating a read-only VMAR handle", error, desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  error = desktop::base::vmarProtect(reader, allocated, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+  if (!expect("Exceeding the VMAR handle rights", error, desktop::SystemCallError::kAccess)) {
+    return 1;
+  }
+
+  error = desktop::base::vmarProtect(reader, allocated, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kRead));
+  if (!expect("Protecting through a read-only VMAR handle", error,
+              desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  error = desktop::base::vmarProtect(vmar, allocated, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+  if (!expect("Restoring through the full-rights VMAR handle", error,
+              desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  if (!expect("Protecting zero bytes",
+              desktop::base::vmarProtect(vmar, allocated, 0,
+                                         static_cast<long>(desktop::MemoryPermissions::kRead)),
+              desktop::SystemCallError::kInvalid) ||
+      !expect("Protecting from an unaligned address",
+              desktop::base::vmarProtect(vmar, allocated + 1, kPageSize,
+                                         static_cast<long>(desktop::MemoryPermissions::kRead)),
+              desktop::SystemCallError::kInvalid) ||
+      !expect("Protecting outside the VMAR",
+              desktop::base::vmarProtect(vmar, reserved + kReservationSize, kPageSize,
+                                         static_cast<long>(desktop::MemoryPermissions::kRead)),
+              desktop::SystemCallError::kOutOfBounds) ||
+      !expect("Using an invalid protection",
+              desktop::base::vmarProtect(vmar, allocated, kPageSize, -1),
+              desktop::SystemCallError::kInvalid) ||
+      !expect("Using a VMAR handle named nothing",
+              desktop::base::vmarProtect(desktop::VmarHandle(0), allocated, kPageSize,
+                                         static_cast<long>(desktop::MemoryPermissions::kRead)),
+              desktop::SystemCallError::kBadFile)) {
+    return 1;
+  }
+
+  // Leave one resident page protected while closing the VMAR, exercising the ownership path that
+  // frees an inaccessible page without first making it present again.
+  error = desktop::base::vmarProtect(vmar, allocated + 2 * kPageSize, kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+  if (!expect("Leaving a resident page inaccessible", error, desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+
+  printf("Closing protected memory: %ld, %ld, %ld.\n",
+         static_cast<long>(desktop::base::handleClose(reader)),
+         static_cast<long>(desktop::base::handleClose(pageset)),
+         static_cast<long>(desktop::base::handleClose(vmar)));
+  return 0;
+}
+
 // Exercises mapping a pageset, which is the first memory in this system that is not one process's
 // own private pages at one address.
 //
@@ -467,6 +714,31 @@ static int copyPageset() {
   strcpy(copy + 3 * kPageSize, "Written to the page the pageset never had.");
   printf("Written through it: \"%s\", while the pageset still says \"%s\".\n", copy, source);
 
+  // Every kind of COW entry is present now: shared, copied by user mode, copied for a kernel write,
+  // and private anonymous. Removing access must retain all four and restoring it must preserve
+  // which pages belong to this mapping rather than to the pageset.
+  error = desktop::base::vmarProtect(vmar, view, kExtent,
+                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+  size_t protectedWrite = 0;
+  auto refused = desktop::base::write(1, copy, 1, &protectedWrite);
+  auto restored = desktop::base::vmarProtect(
+      vmar, view, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+  if (error != desktop::SystemCallError::kSuccess || refused != desktop::SystemCallError::kAccess ||
+      restored != desktop::SystemCallError::kSuccess || strcmp(copy, "Written through the copy.") ||
+      strcmp(copy + kPageSize, "Written through the copy's second page.") ||
+      strcmp(source, "The pageset's first page.") ||
+      strcmp(source + kPageSize, "Written to the pageset once more.")) {
+    printf("Protecting and restoring copied memory failed: %ld, %ld, %ld.\n",
+           static_cast<long>(error), static_cast<long>(refused), static_cast<long>(restored));
+    return 1;
+  }
+
+  strcpy(copy, "Written after restoring the copy.");
+  if (strcmp(source, "The pageset's first page.")) {
+    printf("A restored copied page changed the pageset behind it.\n");
+    return 1;
+  }
+
   // The same addresses again, which are ordinary local memory now: nothing left to copy, and the
   // pages that are there are left where they are.
   uintptr_t again = 0;
@@ -475,9 +747,9 @@ static int copyPageset() {
 
   // A writable mapping is refused, because a copy of it would stop showing the writes that
   // everything else mapping those pages can still make. kInvalid, which is 22.
-  uintptr_t refused = 0;
+  uintptr_t refusedAddress = 0;
   printf("Allocating over the writable mapping: %ld.\n",
-         static_cast<long>(desktop::base::vmarAlloc(vmar, shared, kExtent, &refused)));
+         static_cast<long>(desktop::base::vmarAlloc(vmar, shared, kExtent, &refusedAddress)));
 
   // A range that begins where nothing is and ends inside a read-only mapping, to show that the two
   // are one operation: zeroes where there was nothing, the pageset's page where the mapping was.
@@ -3477,6 +3749,10 @@ int main(int argc, char *argv[], char *[]) {
          static_cast<long>(desktop::base::handleClose(desktop::Handle(0x100000000))));
 
   if (auto result = useMemory()) {
+    return result;
+  }
+
+  if (auto result = protectMemory()) {
     return result;
   }
 

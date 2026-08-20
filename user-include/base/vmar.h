@@ -94,6 +94,12 @@ public:
     return start;
   }
 
+  // Changes the current protection of a fully mapped range. The original mapping establishes the
+  // ceiling, so a temporary downgrade can be restored but cannot grant anything new.
+  void protect(uintptr_t start, size_t size, MemoryPermissions protection) const {
+    check(vmarProtect(handle_, start, size, static_cast<long>(protection)));
+  }
+
   // Takes a range of addresses out of `addressSpace`, at `requestedStart` or wherever the operating
   // system chooses when that is zero.
   //

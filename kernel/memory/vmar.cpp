@@ -25,6 +25,25 @@ static bool executable(MemoryPermissions permissions) {
          (permissions == MemoryPermissions::kReadWriteExecute);
 }
 
+// MemoryPermissions lists combinations rather than exposing its bits. This spelling is used only
+// to compare a requested protection with the immutable ceiling a mapping began with.
+static unsigned permissionBits(MemoryPermissions permissions) {
+  switch (permissions) {
+  case MemoryPermissions::kNoAccess:
+    return 0;
+  case MemoryPermissions::kRead:
+    return 1;
+  case MemoryPermissions::kReadWrite:
+    return 1 | 2;
+  case MemoryPermissions::kReadExecute:
+    return 1 | 4;
+  case MemoryPermissions::kReadWriteExecute:
+    return 1 | 2 | 4;
+  }
+
+  throw InvalidParameterException();
+}
+
 Vmar::Vmar(AddressSpaceRef space) : space_(std::move(space)), start_(0), limit_(0) {}
 
 Vmar::~Vmar() {
@@ -46,7 +65,11 @@ uintptr_t Vmar::allocate(uintptr_t requestedStart, size_t size) {
 
   // Anonymous memory is read/write and says so in the record rather than in the entry, because the
   // entry does not exist until the page is touched.
-  Mapping mapping{Kind::kAnonymous, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, nullptr,
+  Mapping mapping{Kind::kAnonymous,
+                  MemoryPermissions::kReadWrite,
+                  MemoryPermissions::kReadWrite,
+                  MemoryCache::kWriteBack,
+                  nullptr,
                   0};
 
   if (!requestedStart) {
@@ -90,6 +113,10 @@ bool Vmar::fault(uintptr_t page, bool write, bool fetch) {
   }
 
   const auto &record = mapping->payload;
+  if (record.permissions == MemoryPermissions::kNoAccess) {
+    return false;
+  }
+
   if (write && !writable(record.permissions)) {
     return false;
   }
@@ -208,9 +235,9 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
       return 0;
     }
 
-    mappings_.allocateAt(
-        address, rounded,
-        Mapping{Kind::kPageset, permissions, cache, std::move(pageset), pagesetOffset - address});
+    mappings_.allocateAt(address, rounded,
+                         Mapping{Kind::kPageset, permissions, permissions, cache,
+                                 std::move(pageset), pagesetOffset - address});
 
     return address;
   }
@@ -229,12 +256,65 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
   // Mapping the same part of the same pageset the same way over addresses that already show it is
   // not a conflict: the payloads are equal, so allocateAt leaves what is there alone.
   if (!mappings_.allocateAt(requestedStart, rounded,
-                            Mapping{Kind::kPageset, permissions, cache, std::move(pageset),
-                                    pagesetOffset - requestedStart})) {
+                            Mapping{Kind::kPageset, permissions, permissions, cache,
+                                    std::move(pageset), pagesetOffset - requestedStart})) {
     throw AlreadyExistsException();
   }
 
   return requestedStart;
+}
+
+bool Vmar::protect(uintptr_t start, size_t size, MemoryPermissions permissions) {
+  auto rounded = alignUp(size, kPageSize);
+  if (!size || (rounded < size) || (start % kPageSize)) {
+    throw InvalidParameterException();
+  }
+
+  if ((start < start_) || (start >= limit_) || (rounded > limit_ - start)) {
+    throw OutOfBoundsException();
+  }
+
+  auto requested = permissionBits(permissions);
+  auto limit = start + rounded;
+  auto cursor = start;
+  std::vector<RangeAllocator<Mapping>::Span> replacements;
+
+  // Coverage and every ceiling before building a new table. A hole says this is not an existing
+  // mapping all the way through; a ceiling violation is refused before any earlier span changes.
+  for (const auto &span : mappings_) {
+    if (span.limit <= cursor) {
+      continue;
+    }
+    if ((span.start > cursor) || (cursor == limit)) {
+      break;
+    }
+
+    auto from = cursor;
+    auto to = std::min(span.limit, limit);
+    if (requested & ~permissionBits(span.payload.maximumPermissions)) {
+      throw AccessViolationException();
+    }
+
+    auto replacement = span.payload;
+    replacement.permissions = permissions;
+    replacements.push_back({from, to, std::move(replacement)});
+    cursor = to;
+  }
+
+  if (cursor != limit) {
+    return false;
+  }
+
+  // The replacement table is constructed transactionally. Once this returns, every operation
+  // below edits an existing leaf or invalidates translations and cannot fail.
+  mappings_.replace(start, rounded, replacements);
+
+  for (const auto &span : replacements) {
+    protectUserPages(space_->root(), reinterpret_cast<void *>(span.start), span.limit - span.start,
+                     permissions, span.payload.cache, span.payload.kind == Kind::kCopyOnWrite);
+  }
+
+  return true;
 }
 
 void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
@@ -270,46 +350,45 @@ void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
       break;
 
     case Kind::kPageset:
-      // A mapping that can be written through shows memory something else may be writing to, and a
-      // private copy of it would quietly stop showing those writes. Only a read-only mapping is a
-      // view something can be copied out of at the moment it is asked for.
-      if (writable(span.payload.permissions)) {
+      // A mapping created writable shows memory something else may be writing to, and a private
+      // copy of it would quietly stop showing those writes. A temporary read-only protection does
+      // not change that original contract, so the immutable ceiling is what decides.
+      if (writable(span.payload.maximumPermissions)) {
         throw InvalidOperationException();
       }
 
       // The pageset and the offset come across, because they are where the pages still are. The
       // permissions and cache do not: what is being described now is local memory, which is
       // read/write and write-back however the window onto the pageset was set up.
-      locals.push_back(Local{from, to,
-                             Mapping{Kind::kCopyOnWrite, anonymous.permissions, anonymous.cache,
-                                     span.payload.pageset, span.payload.base}});
+      locals.push_back(
+          Local{from, to,
+                Mapping{Kind::kCopyOnWrite, anonymous.permissions, anonymous.maximumPermissions,
+                        anonymous.cache, span.payload.pageset, span.payload.base}});
       break;
     }
   }
 
-  // Room for what the rewrite will insert, asked for while failing still costs nothing: releasing
-  // the range can split a span in two, and each local span can arrive with a run of anonymous
-  // memory in front of it. Past this point nothing may allocate, because the records that were
-  // there are gone and there is no way back to them.
-  mappings_.reserve(mappings_.size() + 2 * locals.size() + 2);
-  mappings_.release(start, size);
-
   // No entry is disturbed by any of this. A page with no entry faults in when it is touched, and
   // one with a read-only entry over a pageset page already looks exactly like a copy-on-write page
   // that has not been written to -- which is what it now is.
+  std::vector<RangeAllocator<Mapping>::Span> replacements;
+  replacements.reserve(2 * locals.size() + 1);
+
   auto cursor = start;
   for (const auto &local : locals) {
     if (local.start > cursor) {
-      mappings_.allocateAt(cursor, local.start - cursor, anonymous);
+      replacements.push_back({cursor, local.start, anonymous});
     }
 
-    mappings_.allocateAt(local.start, local.limit - local.start, local.mapping);
+    replacements.push_back({local.start, local.limit, local.mapping});
     cursor = local.limit;
   }
 
   if (cursor < limit) {
-    mappings_.allocateAt(cursor, limit - cursor, anonymous);
+    replacements.push_back({cursor, limit, anonymous});
   }
+
+  mappings_.replace(start, size, replacements);
 }
 
 void Vmar::release(uintptr_t start, size_t size) {

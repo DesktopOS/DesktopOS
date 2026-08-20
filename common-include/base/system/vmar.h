@@ -129,6 +129,26 @@ SystemCall SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t siz
 // On return, start will contain the starting virtual address. If any part of the operation fails,
 // the entire call fails and the memory region remains unchanged.
 SystemCall SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start);
+
+// Changes the protection of existing mappings within a virtual memory address range.
+//
+// The start address must be page-aligned and the operating system may round the size up. Every
+// page in the resulting range must be mapped and must fit within the specified VMAR; a hole fails
+// with kNotFound and a range outside the VMAR with kOutOfBounds.
+//
+// Protection may be kNoAccess. A page remains part of its mapping and keeps its contents while no
+// access is allowed, so a later call can restore it.
+//
+// A mapping's protection can never exceed the protection it was created with. Reducing protection
+// does not lower that immutable ceiling: a later call may restore any combination the original
+// mapping conveyed, provided the VMAR handle passed to that call also carries the corresponding
+// read, write and execute rights. No kAlloc right is required.
+//
+// A range may cross adjacent mappings when every one permits the requested protection. If any
+// validation, coverage, rights or memory check fails, every mapping and page in the range keeps the
+// protection it had before the call.
+SystemCall SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size,
+                                       long protection);
 } // namespace desktop::base
 
 // At the end rather than beside the other includes: what it defines are the declarations above, so

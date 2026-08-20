@@ -67,4 +67,15 @@ inline SystemCallError release(uintptr_t start, size_t size) {
 
   return result != SystemCallError::kSuccess ? result : vmarFree(vmar, start, size);
 }
+
+// Changes the protection of memory returned by allocate. The allocation began read/write, so that
+// is its ceiling even after a temporary downgrade or kNoAccess interval.
+inline SystemCallError protect(uintptr_t start, size_t size, MemoryPermissions protection) {
+  VmarHandle vmar;
+  auto result = processVmar(&vmar);
+
+  return result != SystemCallError::kSuccess
+             ? result
+             : vmarProtect(vmar, start, size, static_cast<long>(protection));
+}
 } // namespace desktop::base

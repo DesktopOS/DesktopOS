@@ -7,8 +7,10 @@
  **********************************************************/
 #pragma once
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace desktop::kernel {
@@ -53,6 +55,55 @@ public:
   // rewriting several spans at once has no way back to the ones it replaced, so it asks for the
   // room the rewrite could need before it begins and the insertions that follow cannot allocate.
   void reserve(size_t spans) { spans_.reserve(spans); }
+
+  // Replaces every span in a range with `replacements`, which must tile the range exactly and in
+  // order. The complete new table is built beside the live one and swapped in only once it is
+  // finished, so an allocation or payload copy that throws leaves the allocator untouched.
+  void replace(uintptr_t start, size_t size, const std::vector<Span> &replacements) {
+    assert(size && (size <= limit_) && (start >= start_) && (start <= limit_ - size));
+
+    auto limit = start + size;
+    auto cursor = start;
+    for (const auto &span : replacements) {
+      assert((span.start == cursor) && (span.start < span.limit) && (span.limit <= limit));
+      cursor = span.limit;
+    }
+    assert(cursor == limit);
+
+    std::vector<Span> updated;
+    updated.reserve(spans_.size() + replacements.size() + 2);
+
+    auto append = [&](Span span) {
+      if (!updated.empty() && (updated.back().limit == span.start) &&
+          (updated.back().payload == span.payload)) {
+        updated.back().limit = span.limit;
+      } else {
+        updated.push_back(std::move(span));
+      }
+    };
+
+    for (const auto &span : spans_) {
+      if (span.limit <= start) {
+        append(span);
+      } else if (span.start < start) {
+        append(Span{span.start, start, span.payload});
+      }
+    }
+
+    for (const auto &replacement : replacements) {
+      append(replacement);
+    }
+
+    for (const auto &span : spans_) {
+      if (span.start >= limit) {
+        append(span);
+      } else if (span.limit > limit) {
+        append(Span{limit, span.limit, span.payload});
+      }
+    }
+
+    spans_.swap(updated);
+  }
 
   // The lowest free range that fits, or zero when nothing does.
   //
