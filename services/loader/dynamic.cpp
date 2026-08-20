@@ -221,7 +221,7 @@ bool readObject(const Payload &payload, const char *name, Object &object) {
     return false;
   }
 
-  auto header = static_cast<const Elf64_Ehdr *>(payload.base);
+  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
   if (memcmp(header->e_ident, ELFMAG, SELFMAG) || (header->e_ident[EI_CLASS] != ELFCLASS64) ||
       (header->e_ident[EI_DATA] != ELFDATA2LSB) || (header->e_machine != kElfMachine)) {
     printf("%s is not a little-endian 64-bit %s object.\n", name, kElfMachineName);
@@ -248,7 +248,7 @@ bool readObject(const Payload &payload, const char *name, Object &object) {
     return false;
   }
 
-  object.phdrs = reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.base) +
+  object.phdrs = reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.data) +
                                                       header->e_phoff);
   object.phdrCount = header->e_phnum;
 
@@ -266,7 +266,7 @@ bool readObject(const Payload &payload, const char *name, Object &object) {
     }
 
     if (phdr.p_type == PT_TLS) {
-      object.tlsImage = static_cast<const uint8_t *>(payload.base) + phdr.p_offset;
+      object.tlsImage = static_cast<const uint8_t *>(payload.data) + phdr.p_offset;
       object.tlsImageSize = phdr.p_filesz;
       object.tlsSize = phdr.p_memsz;
       object.tlsAlign = phdr.p_align ? phdr.p_align : 1;
@@ -305,7 +305,7 @@ const void *Object::at(uintptr_t address) const {
     // Against the file size rather than the memory size: what is being asked for is bytes to read,
     // and the part of a segment past its file content is zeroes that are not in the file at all.
     if ((address >= phdr.p_vaddr) && (address - phdr.p_vaddr < phdr.p_filesz)) {
-      return static_cast<const uint8_t *>(payload.base) + phdr.p_offset + (address - phdr.p_vaddr);
+      return static_cast<const uint8_t *>(payload.data) + phdr.p_offset + (address - phdr.p_vaddr);
     }
   }
 
@@ -317,13 +317,13 @@ bool isDynamic(const Payload &payload) {
     return false;
   }
 
-  auto header = static_cast<const Elf64_Ehdr *>(payload.base);
+  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
   auto table = static_cast<size_t>(header->e_phnum) * sizeof(Elf64_Phdr);
   if ((header->e_phoff >= payload.size) || (table > payload.size - header->e_phoff)) {
     return false;
   }
 
-  auto phdrs = reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.base) +
+  auto phdrs = reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.data) +
                                                     header->e_phoff);
 
   for (Elf64_Half i = 0; i < header->e_phnum; ++i) {
@@ -335,7 +335,7 @@ bool isDynamic(const Payload &payload) {
   return false;
 }
 
-bool resolveGraph(const void *archive, size_t archiveSize, const Payload &program,
+bool resolveGraph(const desktop::BootArchive &archive, const Payload &program,
                   const char *programName, std::vector<Object> &objects) {
   objects.clear();
 
@@ -370,7 +370,7 @@ bool resolveGraph(const void *archive, size_t archiveSize, const Payload &progra
       // By the name the object asked for. A soname is the whole of what a DT_NEEDED says, and with
       // no file system there is nowhere to look it up but the archive it came in.
       Payload payload{};
-      if (!findPayload(archive, archiveSize, name.c_str(), payload)) {
+      if (!archive.find(name, payload)) {
         printf("The boot archive has no %s, which %s needs.\n", name.c_str(),
                objects[i].name.c_str());
         return false;
@@ -508,7 +508,7 @@ void placeObject(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
     // produced beyond them is already zero, which is what the part of a segment past its file
     // content has to be.
     memcpy(reinterpret_cast<void *>(span.scratch + (address - start)),
-           static_cast<const uint8_t *>(object.payload.base) + phdr.p_offset, phdr.p_filesz);
+           static_cast<const uint8_t *>(object.payload.data) + phdr.p_offset, phdr.p_filesz);
 
     placement.spans.push_back(std::move(span));
   }
@@ -766,7 +766,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::base::PagesetRef a
     object.base = object.executable ? 0 : start;
 
     if (object.executable) {
-      auto header = static_cast<const Elf64_Ehdr *>(object.payload.base);
+      auto header = static_cast<const Elf64_Ehdr *>(object.payload.data);
       entryPoint = object.base + header->e_entry;
     }
   }
@@ -882,7 +882,7 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
     //
     // PT_PHDR says the answer outright. Without one, the headers are wherever the segment covering
     // their file offset put them.
-    auto header64 = static_cast<const Elf64_Ehdr *>(object.payload.base);
+    auto header64 = static_cast<const Elf64_Ehdr *>(object.payload.data);
     module.phdrs = 0;
 
     for (size_t j = 0; j < object.phdrCount; ++j) {

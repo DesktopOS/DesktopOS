@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <capnp/message.h>
 #include <capnp/serialize.h>
+#include <desktop/boot_archive.h>
 #include <desktop/types.h>
 #include <errno.h>
 #include <iostream>
@@ -1093,29 +1094,6 @@ static int usePagesets() {
   return 0;
 }
 
-// The part of the boot archive format a reader needs. tools/mkbootarchive.py writes it and is the
-// authoritative description; it is fixed and little-endian so that one parser serves every machine.
-struct ArchiveHeader {
-  char magic[8];
-  uint32_t version;
-
-  // Both are lower bounds rather than sizeof: a later version may append fields, so a reader steps
-  // by these.
-  uint32_t headerSize;
-  uint32_t entrySize;
-
-  uint32_t entryCount;
-  uint32_t payloadAlignment;
-  uint32_t reserved;
-  uint64_t archiveSize;
-} __attribute__((packed, aligned(8)));
-
-struct ArchiveEntry {
-  char name[64];
-  uint64_t offset;
-  uint64_t size;
-} __attribute__((packed, aligned(8)));
-
 // Reads what the system booted from, and maps memory the system never allocated.
 //
 // There is no file system yet, so the archive the boot loader delivered is the only place a program
@@ -1168,38 +1146,35 @@ static int readBootArchive() {
   printf("Mapping the boot archive writable: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&writable, &nowhere)));
 
-  auto header = reinterpret_cast<const ArchiveHeader *>(start);
-  printf("Mapped it at %p: \"%.8s\" version %llu, %llu files in %llu bytes.\n",
-         reinterpret_cast<void *>(start), header->magic,
-         static_cast<unsigned long long>(header->version),
-         static_cast<unsigned long long>(header->entryCount),
-         static_cast<unsigned long long>(header->archiveSize));
+  desktop::BootArchive reader(reinterpret_cast<const void *>(start), extent);
+  if (!reader) {
+    printf("The mapped boot archive is invalid: %s.\n",
+           desktop::bootArchiveStatusMessage(reader.status()));
+    return 1;
+  }
 
-  const ArchiveEntry *image = nullptr;
-  for (uint32_t i = 0; i < header->entryCount; ++i) {
-    auto entry = reinterpret_cast<const ArchiveEntry *>(start + header->headerSize +
-                                                        static_cast<size_t>(i) * header->entrySize);
+  printf("Mapped it at %p: %llu files.\n", reinterpret_cast<void *>(start),
+         static_cast<unsigned long long>(reader.count()));
+  for (auto file : reader) {
+    printf("  %.*s, %llu bytes at offset %llu.\n", static_cast<int>(file.path.size()),
+           file.path.data(), static_cast<unsigned long long>(file.size),
+           static_cast<unsigned long long>(file.offset));
+  }
 
-    printf("  %s, %llu bytes at offset %llu.\n", entry->name,
-           static_cast<unsigned long long>(entry->size),
-           static_cast<unsigned long long>(entry->offset));
-
-    if (!strcmp(entry->name, "Test")) {
-      image = entry;
-    }
+  desktop::BootArchive::File image;
+  if (!reader.find("Test", image)) {
+    printf("The boot archive does not contain Test.\n");
+    return 1;
   }
 
   // The names alone would be there whether or not the payloads did, so read one. It is this very
   // program, which arrived as an ELF image at an offset the header named. Finding the magic where
   // it should be is what says a binary payload came through whole rather than a name and some
   // zeroes.
-  if (image) {
-    auto elf = reinterpret_cast<const char *>(start + image->offset);
-    printf("The image this program was loaded from %s with the ELF magic.\n",
-           memcmp(elf, "\177ELF", 4) ? "does not begin" : "begins");
-  }
-
-  return 0;
+  auto beginsWithElf = !memcmp(image.data, "\177ELF", 4);
+  printf("The image this program was loaded from %s with the ELF magic.\n",
+         beginsWithElf ? "begins" : "does not begin");
+  return beginsWithElf ? 0 : 1;
 }
 
 // Exercises handle rights.

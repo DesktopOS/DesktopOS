@@ -19,7 +19,7 @@ program_sources += {
     'loader/dynamic.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
-  ),
+  ) + boot_archive_source,
   'TestService': files('testservice/testservice.cpp'),
 }
 

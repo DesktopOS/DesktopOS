@@ -97,7 +97,7 @@ struct Object {
 // has to be linked against them, and one without is complete as it stands.
 bool isDynamic(const Payload &payload);
 
-bool resolveGraph(const void *archive, size_t archiveSize, const Payload &program,
+bool resolveGraph(const desktop::BootArchive &archive, const Payload &program,
                   const char *programName, std::vector<Object> &objects);
 
 // Places a resolved graph in an address space and relocates it.

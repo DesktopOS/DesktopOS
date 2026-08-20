@@ -79,6 +79,7 @@ struct Archive {
   desktop::base::Vmar vmar;
   const void *base = nullptr;
   size_t size = 0;
+  desktop::BootArchive reader;
 };
 
 Archive mapArchive() {
@@ -94,6 +95,12 @@ Archive mapArchive() {
       archive.vmar.map(archive.pageset, extent, desktop::MemoryPermissions::kRead,
                        desktop::MemoryCache::kWriteBack, 0, archive.vmar.start()));
   archive.size = extent;
+  archive.reader = desktop::BootArchive(archive.base, archive.size);
+  if (!archive.reader) {
+    printf("Cannot read the boot archive: %s.\n",
+           desktop::bootArchiveStatusMessage(archive.reader.status()));
+    throw desktop::InvalidFormatException();
+  }
 
   printf("The boot archive is %llu bytes, mapped at %p.\n", static_cast<unsigned long long>(extent),
          archive.base);
@@ -166,7 +173,7 @@ struct Session {
 void buildProcess(const Archive &archive, const char *name, desktop::base::Channel &serviceRegistry,
                   desktop::base::Channel &provider, Launched &launched) {
   loader::Payload payload{};
-  if (!loader::findPayload(archive.base, archive.size, name, payload)) {
+  if (!archive.reader.find(name, payload)) {
     printf("The boot archive has no entry named %s.\n", name);
     throw desktop::NotFoundException();
   }
@@ -205,7 +212,7 @@ void buildProcess(const Archive &archive, const char *name, desktop::base::Chann
     // Everything it is made of, placed and bound before it runs. The table is what tells it what
     // those objects were, since nothing in a relocated image says so.
     std::vector<loader::Object> objects;
-    if (!loader::resolveGraph(archive.base, archive.size, payload, name, objects)) {
+    if (!loader::resolveGraph(archive.reader, payload, name, objects)) {
       throw desktop::InvalidFormatException();
     }
 
@@ -269,27 +276,28 @@ public:
   // findable -- a service that silently did not exist would be discovered as a kNotFound much later
   // and much further away.
   void readManifests() {
-    loader::eachPayload(
-        archive_.base, archive_.size, [&](const char *entry, const loader::Payload &payload) {
-          if (!isManifest(entry)) {
-            return;
-          }
+    for (const auto &payload : archive_.reader) {
+      if (!isManifest(payload.name)) {
+        continue;
+      }
 
-          loader::Declaration declaration;
-          std::string error;
-          if (!loader::parseManifest(static_cast<const char *>(payload.base), declaration, error)) {
-            printf("%s is not a manifest: %s.\n", entry, error.c_str());
-            return;
-          }
+      loader::Declaration declaration;
+      std::string error;
+      if (!loader::parseManifest(static_cast<const char *>(payload.data), declaration, error)) {
+        printf("%.*s is not a manifest: %s.\n", static_cast<int>(payload.path.size()),
+               payload.path.data(), error.c_str());
+        continue;
+      }
 
-          printf("%s declares %s providing", entry, declaration.program.c_str());
-          for (const auto &service : declaration.services) {
-            printf(" %s", service.c_str());
-          }
+      printf("%.*s declares %s providing", static_cast<int>(payload.path.size()),
+             payload.path.data(), declaration.program.c_str());
+      for (const auto &service : declaration.services) {
+        printf(" %s", service.c_str());
+      }
 
-          printf(".\n");
-          declarations_.push_back(std::move(declaration));
-        });
+      printf(".\n");
+      declarations_.push_back(std::move(declaration));
+    }
   }
 
   // Starts a program and keeps what belongs to it.
@@ -463,9 +471,8 @@ private:
 
   // A manifest is an archive entry whose name ends this way. By suffix rather than by a list
   // somewhere, so that adding a service is adding a file.
-  static bool isManifest(const char *name) {
-    std::string_view entry(name);
-    return entry.size() > 5 && entry.substr(entry.size() - 5) == ".json";
+  static bool isManifest(std::string_view name) {
+    return name.size() > 5 && name.substr(name.size() - 5) == ".json";
   }
 
   const loader::Declaration *declarationFor(const std::string &service) const {

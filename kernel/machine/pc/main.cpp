@@ -97,16 +97,19 @@ static void loadBootArchive() {
   void *address = mapIoSpace(module->modStart, size, MemoryPermissions::kRead);
 
   BootArchive archive(address, size);
-  for (auto file : archive) {
-    // The one image the kernel starts, and the only one it knows the name of. What it does with the
-    // rest of the archive is the Loader's business: this is the last program built in here.
-    if (!strcmp(file.name, "Loader")) {
-      // Build the process here rather than remembering the image: loading copies every segment
-      // into the new address space, so the archive can be released below as usual. The thread comes
-      // back suspended and is started once the console it will write to exists.
-      LoaderThread = loadInitialProcess(file.name, file.data);
-    }
+  if (!archive) {
+    panic(bootArchiveStatusMessage(archive.status()));
   }
+
+  BootArchive::File loader;
+  if (!archive.find("Loader", loader)) {
+    panic("The boot archive does not contain Loader");
+  }
+
+  // Build the process here rather than remembering the image: loading copies every segment into
+  // the new address space, so the archive can be released below as usual. The thread comes back
+  // suspended and is started once the console it will write to exists.
+  LoaderThread = loadInitialProcess(loader.name.data(), loader.data);
 
   // Unmap the kernel's own view of the archive. The pages stay where they are and stay in use: they
   // become a pageset, so that a program can read what the system booted from rather than the kernel

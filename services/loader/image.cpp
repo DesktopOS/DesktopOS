@@ -19,30 +19,6 @@
 
 namespace loader {
 namespace {
-
-// The part of the boot archive format a reader needs. tools/mkbootarchive.py writes it and is the
-// authoritative description; it is fixed and little-endian so that one parser serves every machine.
-struct ArchiveHeader {
-  char magic[8];
-  uint32_t version;
-
-  // Both are lower bounds rather than sizeof: a later version may append fields, so a reader steps
-  // by these.
-  uint32_t headerSize;
-  uint32_t entrySize;
-
-  uint32_t entryCount;
-  uint32_t payloadAlignment;
-  uint32_t reserved;
-  uint64_t archiveSize;
-} __attribute__((packed, aligned(8)));
-
-struct ArchiveEntry {
-  char name[64];
-  uint64_t offset;
-  uint64_t size;
-} __attribute__((packed, aligned(8)));
-
 uintptr_t alignDown(uintptr_t value) { return value & ~(kPageSize - 1); }
 uintptr_t alignUp(uintptr_t value) { return alignDown(value + kPageSize - 1); }
 
@@ -125,15 +101,15 @@ bool isLoadable(const Payload &payload, const Elf64_Ehdr *header) {
 }
 
 const Elf64_Phdr *programHeaders(const Payload &payload) {
-  auto header = static_cast<const Elf64_Ehdr *>(payload.base);
-  return reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.base) +
+  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
+  return reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.data) +
                                               header->e_phoff);
 }
 
 // The bounds of everything the image loads, page aligned. Zero for the limit when there is nothing
 // to load or when a segment is not somewhere it could go.
 bool imageBounds(const Payload &payload, uintptr_t &base, uintptr_t &limit) {
-  auto header = static_cast<const Elf64_Ehdr *>(payload.base);
+  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
   auto phdrs = programHeaders(payload);
 
   base = UINTPTR_MAX;
@@ -254,7 +230,7 @@ void placePrivateSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef 
 
   if (fileEnd > whole) {
     auto source =
-        static_cast<const uint8_t *>(payload.base) + phdr.p_offset + (whole - phdr.p_vaddr);
+        static_cast<const uint8_t *>(payload.data) + phdr.p_offset + (whole - phdr.p_vaddr);
     placeTailPage(vmar, whole, source, fileEnd - whole);
   }
 
@@ -262,59 +238,10 @@ void placePrivateSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef 
 }
 } // namespace
 
-bool eachPayload(const void *archive, size_t archiveSize,
-                 const std::function<void(const char *, const Payload &)> &visit) {
-  if (archiveSize < sizeof(ArchiveHeader)) {
-    return false;
-  }
-
-  auto base = static_cast<const uint8_t *>(archive);
-  auto header = static_cast<const ArchiveHeader *>(archive);
-
-  if (memcmp(header->magic, "DTOPARCH", sizeof(header->magic)) || (header->version != 1) ||
-      (header->entrySize < sizeof(ArchiveEntry))) {
-    return false;
-  }
-
-  for (uint32_t i = 0; i < header->entryCount; ++i) {
-    // Stepped by the sizes the header gave rather than by sizeof, so that a later version that
-    // appended a field is still read correctly by this.
-    auto entry = reinterpret_cast<const ArchiveEntry *>(base + header->headerSize +
-                                                        static_cast<size_t>(i) * header->entrySize);
-
-    // Arranged so that the addition cannot wrap. One entry that does not fit makes the archive
-    // untrustworthy rather than that one file unreadable, because what said where it was is the
-    // same table that says where every other one is.
-    if ((entry->offset > archiveSize) || (entry->size > archiveSize - entry->offset)) {
-      return false;
-    }
-
-    Payload payload{base + entry->offset, entry->offset, entry->size};
-    visit(entry->name, payload);
-  }
-
-  return true;
-}
-
-bool findPayload(const void *archive, size_t archiveSize, const char *name, Payload &payload) {
-  auto found = false;
-
-  // Every entry rather than stopping at the match, which costs a handful of string compares on an
-  // archive of five files and keeps one walk of the format rather than two.
-  eachPayload(archive, archiveSize, [&](const char *entry, const Payload &each) {
-    if (!found && !strcmp(entry, name)) {
-      payload = each;
-      found = true;
-    }
-  });
-
-  return found;
-}
-
 desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space,
                                desktop::base::PagesetRef archive, const Payload &payload,
                                Layout &layout) {
-  auto header = static_cast<const Elf64_Ehdr *>(payload.base);
+  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
   if (!isLoadable(payload, header) || !imageBounds(payload, layout.base, layout.limit)) {
     throw desktop::InvalidFormatException();
   }

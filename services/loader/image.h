@@ -9,8 +9,8 @@
 #include <base/pageset.h>
 #include <base/system/handle.h>
 #include <base/vmar.h>
+#include <desktop/boot_archive.h>
 #include <elf.h>
-#include <functional>
 #include <machine.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -27,13 +27,8 @@ inline constexpr size_t kPageSize = 0x1000;
 // for the same reason: it is what the C library needs before it can place anything of its own.
 inline constexpr size_t kStackSize = 8 * kPageSize;
 
-// One file in the boot archive: where its bytes are in the archive's pageset, and where they are in
-// this process, which has the archive mapped in order to read them.
-struct Payload {
-  const void *base;
-  size_t offset;
-  size_t size;
-};
+// One file in the boot archive, using the shared reader's validated view directly.
+using Payload = desktop::BootArchive::File;
 
 // Where an image ended up. The entry point and the stack pointer are what a thread is created with;
 // the bounds are for saying what was done.
@@ -60,19 +55,6 @@ struct Bootstrap {
   // made of more than one. Zero for a statically linked program, which is made of itself.
   uint64_t modules = 0;
 };
-
-// Finds a file in a mapped boot archive. False if the archive carries no such name.
-//
-// The format is tools/mkbootarchive.py's, which is the authoritative description of it.
-bool findPayload(const void *archive, size_t archiveSize, const char *name, Payload &payload);
-
-// Every file in a mapped boot archive, in the order it was packed. False if the archive is not one.
-//
-// The visitor is given each name and payload. Enumeration rather than lookup because the manifests
-// are found by what they are called rather than by being listed somewhere: adding a service is
-// adding a file, and something has to go and look.
-bool eachPayload(const void *archive, size_t archiveSize,
-                 const std::function<void(const char *, const Payload &)> &visit);
 
 // Places an image's loadable segments in an address space, which is not this process's.
 //

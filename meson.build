@@ -144,6 +144,11 @@ mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkboo
 mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
 
+# One parser built into each side of the system. The kernel and user mode have different C
+# libraries and cannot share an object, but they compile this exact source rather than carrying
+# separate implementations of the boot archive format.
+boot_archive_source = files('common/boot_archive.cpp')
+
 #############################################################
 # Flag groups
 #############################################################
