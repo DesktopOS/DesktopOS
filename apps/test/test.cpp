@@ -72,6 +72,22 @@
 // anonymous memory system call the heap is built on, clock_gettime is the one call that reads
 // something back out of the kernel, and handleClose is the one that reaches the handle table.
 
+// Storage the linker puts in PT_GNU_RELRO. That range is writable while the loader applies its
+// relocations and has to be read-only by the time main runs. Naming the section explicitly keeps
+// this a direct test of that contract rather than an incidental test of whichever variables the
+// toolchain currently chooses to put there.
+[[gnu::used, gnu::section(".data.rel.ro")]] static size_t RelroProbe = 0x52454c524f;
+
+static int protectRelocations() {
+  const char output[] = "A write through a RELRO address must fail.\n";
+  auto destination = reinterpret_cast<size_t *>(&RelroProbe);
+  auto result = desktop::base::write(1, output, sizeof(output) - 1, destination);
+
+  printf("Writing through RELRO: %ld (expected %ld).\n", static_cast<long>(result),
+         static_cast<long>(desktop::SystemCallError::kAccess));
+  return result == desktop::SystemCallError::kAccess ? 0 : 1;
+}
+
 // Exercises reservations and the memory that comes out of them.
 //
 // The interesting property is that none of it is backed until it is read or written: vmarAlloc
@@ -3904,6 +3920,10 @@ int main(int argc, char *argv[], char *[]) {
   strcpy(greeting, "Allocated from the heap.");
   printf("%s\n", greeting);
   free(greeting);
+
+  if (auto result = protectRelocations()) {
+    return result;
+  }
 
   if (auto result = useAllocator()) {
     return result;

@@ -797,8 +797,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::base::PagesetRef a
   // And only now into the process, so that it never sees a page that has not been bound.
   //
   // The scratch mappings go as each one is handed over, which is what stops this process from being
-  // able to write to a program it has finished building. RELRO is not honoured yet: a writable
-  // segment stays writable, which leaves the tables it holds writable for the life of the process.
+  // able to write to a program it has finished building.
   for (auto &span : placement.spans) {
     mapAt(span.vmar, span.start, span.limit - span.start, span.permissions, span.pageset, 0);
 
@@ -808,6 +807,28 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::base::PagesetRef a
     // a second failure from letting go of what it no longer needs would replace it with worse news.
     span.scratchVmar.reset();
     span.pageset.reset();
+  }
+
+  // The parts the linker needed writable only while they were being relocated become read-only
+  // once every object is in place. A RELRO header need not begin or end on a page boundary, while
+  // protection does, so the pages it touches are the range protected -- the linker lays the image
+  // out with anything that must remain writable on the following page.
+  //
+  // This happens after every mapping above because a RELRO range may cross adjacent mappings. The
+  // process has no thread yet, so it cannot observe the interval between mapping and protection.
+  for (size_t i = 0; i < objects.size(); ++i) {
+    const auto &object = objects[i];
+
+    for (size_t j = 0; j < object.phdrCount; ++j) {
+      const auto &phdr = object.phdrs[j];
+      if ((phdr.p_type != PT_GNU_RELRO) || !phdr.p_memsz) {
+        continue;
+      }
+
+      auto start = alignDown(object.base + phdr.p_vaddr);
+      auto limit = alignUp(object.base + phdr.p_vaddr + phdr.p_memsz);
+      reservations[i].protect(start, limit - start, desktop::MemoryPermissions::kRead);
+    }
   }
 
   printf("Placed %llu objects and applied %llu relocations, %llu names unanswered.\n",

@@ -14,7 +14,7 @@ own, and starts the first thread.
 places every object, and **applies every relocation from outside the process** -- patched into the
 private pagesets it fills before they are handed over. There is no interpreter inside the process
 and no `PT_INTERP`, because there is nothing left for one to do: by the time the first instruction
-runs, every symbol is bound.
+runs, every symbol is bound and every `PT_GNU_RELRO` range has become read-only.
 
 That is possible because every relocation offset in these objects falls inside a writable segment
 and nothing has `TEXTREL`, so the pages needing patching are exactly the ones already mapped in the
@@ -39,9 +39,8 @@ carrying a C library or an encoding any more.
 The kernel is not involved in any of it: `kernel/process/loader.cpp` starts the loader and nothing
 else, knows nothing about `PT_DYNAMIC` or `PT_INTERP`, and is meant to stay that way.
 
-What is left is RELRO, which section 6 describes and which nothing honours yet, and `dlopen`, which
-would be the loader mapping and relocating an object on request over the channel every process is
-created holding rather than anything new inside one.
+What is left is `dlopen`, which would be the loader mapping and relocating an object on request over
+the channel every process is created holding rather than anything new inside one.
 
 ## 2a. What an executable adds
 
@@ -207,8 +206,9 @@ calls.
 ## 6. RELRO
 
 All three have a `GNU_RELRO` segment. Honouring it means re-protecting that range read-only after
-relocations are applied and before control reaches the object's code. Skipping it is survivable and
-leaves the GOT writable for the life of the process.
+relocations are applied and before control reaches the object's code. The loader does that after it
+has handed every relocated pageset into the process and before it starts the first thread, using
+`vmarProtect` on the page-aligned range each segment covers.
 
 ## 7. `__rtld_allocateTcb` is called per thread
 
