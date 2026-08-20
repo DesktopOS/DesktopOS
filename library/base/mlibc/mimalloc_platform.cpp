@@ -11,7 +11,8 @@ uintptr_t __desktop_mimalloc_thread_id(void) {
 }
 
 long __desktop_mimalloc_allocate(uintptr_t requested, size_t size, uintptr_t *address) {
-  return static_cast<long>(desktop::base::allocate(requested, size, address));
+  return static_cast<long>(
+      desktop::base::allocate(requested, size, desktop::MemoryPermissions::kReadWrite, address));
 }
 
 long __desktop_mimalloc_release(uintptr_t address, size_t size) {

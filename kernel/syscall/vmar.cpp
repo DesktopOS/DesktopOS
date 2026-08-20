@@ -91,73 +91,17 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
   return SystemCallError::kSuccess;
 }
 
-SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size,
-                          uintptr_t *start) {
-  auto slot = slotOf(vmar);
-  if (!slot) {
-    return SystemCallError::kBadFile;
-  }
-
-  if (!size) {
-    return SystemCallError::kInvalid;
-  }
-
-  auto &caller = *currentProcess();
-  auto &callerSpace = caller.addressSpace();
-
-  // Checked against the caller's address space, while the allocation happens in the one the
-  // reservation is in. The two are the same only when a process is allocating for itself.
-  if (!isWritable(callerSpace, start)) {
-    return SystemCallError::kAccess;
-  }
-
-  VmarRights rights;
-  auto reservation = caller.handles().lookup<Vmar>(slot, rights);
-  if (!reservation) {
-    return SystemCallError::kBadFile;
-  }
-
-  // kAlloc to put something in the reservation, and read and write because that is what the memory
-  // this places is reachable with. There is no argument for asking otherwise: the protection is not
-  // the caller's to choose here, so the rights it needs are known rather than derived.
-  if (!hasRights(rights, VmarRights::kAlloc | VmarRights::kRead | VmarRights::kWrite)) {
-    return SystemCallError::kAccess;
-  }
-
-  // A region outside the reservation, an unaligned start, an overlap that is not already the same
-  // kind of memory and a writable pageset mapping in the way all throw, and reach user mode as an
-  // errno through the dispatcher.
-  auto address = reservation->space().allocateIn(*reservation, requestedStart, size);
-  if (!address) {
-    return SystemCallError::kNoMemory;
-  }
-
-  callerSpace.copyIn(start, &address, sizeof(address));
-  return SystemCallError::kSuccess;
-}
-
 // Whether a protection value names a way a mapping can be reached. Asked as a number rather than
 // by casting first, because the value came from user memory and need not be one the enumeration
-// has. kNoAccess is meaningful to vmarProtect, which retains an existing mapping while making every
-// access fault; vmarMap rejects it separately because a new inaccessible mapping says no more than
-// leaving the addresses free.
+// has.
 static bool isProtection(long value) {
   return (value >= static_cast<long>(MemoryPermissions::kNoAccess)) &&
          (value <= static_cast<long>(MemoryPermissions::kReadWriteExecute));
 }
 
-// The cache attribute a mapping of a pageset may ask for, which for now is the one the memory
-// already has. Every page an anonymous pageset produces is also in the kernel's direct map as
-// write-back, and the kernel reads user memory through that map rather than through the mapping --
-// so a second view of the same page with a different type is two views that need not agree. The
-// other attributes belong to a pageset over memory that is not RAM, which is where they will mean
-// something the direct map does not contradict.
-static bool isCache(long value) { return value == static_cast<long>(MemoryCache::kWriteBack); }
-
 // The rights a handle has to carry for a mapping to be reachable that way. MemoryPermissions names
 // the combinations that exist rather than one bit each, so the two are related by this rather than
-// by a cast. kNoAccess produces kNone because it grants no way to reach the memory; the callers
-// that create a new mapping reject it before asking here.
+// by a cast. kNoAccess produces kNone because it grants no way to reach the memory.
 //
 // One function for both kinds rather than two the same shape. A protection is a question about
 // memory, and a VMAR and a pageset each answer it with rights of their own; what differs between
@@ -176,6 +120,59 @@ template <RightsSet T> static T rightsFor(MemoryPermissions protection) {
     return T::kRead;
   }
 }
+
+SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size, long protection,
+                          uintptr_t *start) {
+  auto slot = slotOf(vmar);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!size || !isProtection(protection)) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &caller = *currentProcess();
+  auto &callerSpace = caller.addressSpace();
+
+  // Checked against the caller's address space, while the allocation happens in the one the
+  // reservation is in. The two are the same only when a process is allocating for itself.
+  if (!isWritable(callerSpace, start)) {
+    return SystemCallError::kAccess;
+  }
+
+  VmarRights rights;
+  auto reservation = caller.handles().lookup<Vmar>(slot, rights);
+  if (!reservation) {
+    return SystemCallError::kBadFile;
+  }
+
+  // kAlloc to put something in the reservation, and whichever ways the new memory may be reached.
+  // An inaccessible allocation asks only for kAlloc: it claims addresses but conveys no access.
+  auto permissions = static_cast<MemoryPermissions>(protection);
+  if (!hasRights(rights, VmarRights::kAlloc | rightsFor<VmarRights>(permissions))) {
+    return SystemCallError::kAccess;
+  }
+
+  // A region outside the reservation, an unaligned start, an overlap that is not already local
+  // memory and a writable pageset mapping in the way all throw, and reach user mode as an errno
+  // through the dispatcher.
+  auto address = reservation->space().allocateIn(*reservation, requestedStart, size, permissions);
+  if (!address) {
+    return SystemCallError::kNoMemory;
+  }
+
+  callerSpace.copyIn(start, &address, sizeof(address));
+  return SystemCallError::kSuccess;
+}
+
+// The cache attribute a mapping of a pageset may ask for, which for now is the one the memory
+// already has. Every page an anonymous pageset produces is also in the kernel's direct map as
+// write-back, and the kernel reads user memory through that map rather than through the mapping --
+// so a second view of the same page with a different type is two views that need not agree. The
+// other attributes belong to a pageset over memory that is not RAM, which is where they will mean
+// something the direct map does not contradict.
+static bool isCache(long value) { return value == static_cast<long>(MemoryCache::kWriteBack); }
 
 SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   auto &caller = *currentProcess();
@@ -200,9 +197,7 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
     return SystemCallError::kBadFile;
   }
 
-  if (!local.size || !isProtection(local.protection) ||
-      (local.protection == static_cast<long>(MemoryPermissions::kNoAccess)) ||
-      !isCache(local.cacheAttributes)) {
+  if (!local.size || !isProtection(local.protection) || !isCache(local.cacheAttributes)) {
     return SystemCallError::kInvalid;
   }
 

@@ -38,9 +38,10 @@ void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permis
   allocateUserPages(root_, address, size, permissions);
 }
 
-uintptr_t AddressSpace::allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size) {
+uintptr_t AddressSpace::allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
+                                   MemoryPermissions permissions) {
   Lock::Region lock(regionLock_);
-  return vmar.allocate(requestedStart, size);
+  return vmar.allocate(requestedStart, size, permissions);
 }
 
 void AddressSpace::copyIn(void *address, const void *source, size_t size) {

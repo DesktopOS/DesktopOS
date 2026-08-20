@@ -107,7 +107,7 @@ private:
   static VmarRef create(AddressSpaceRef space);
   void attach(uintptr_t start, uintptr_t limit);
 
-  uintptr_t allocate(uintptr_t requestedStart, size_t size);
+  uintptr_t allocate(uintptr_t requestedStart, size_t size, MemoryPermissions permissions);
 
   // Makes every address of a range local memory: the read-only pageset spans it runs through become
   // copy-on-write spans of the same pages, and everything else becomes anonymous. Anything in the

@@ -54,7 +54,8 @@ namespace desktop::base {
 SystemCall SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size,
                                        uintptr_t *start, VmarHandle *vmar);
 
-// Allocates local memory within the specified virtual memory address range.
+// Allocates local memory within the specified virtual memory address range with the requested
+// protection.
 //
 // The operating system may round the specified size up. The start address must be page-aligned. The
 // entire memory region must fit within the specified VMAR. If the requested start address is 0, the
@@ -84,6 +85,9 @@ SystemCall SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t s
 // A writable pageset mapping is refused because copying it would silently disconnect the caller
 // from writes that other mappings of those pages can still make and see.
 //
+// Protection may be kNoAccess. Such a mapping still claims its addresses, but its immutable
+// protection ceiling is also kNoAccess, so it can never be made accessible with vmarProtect.
+//
 // A page is allocated when it is first touched rather than here, so a region larger than the memory
 // backing it costs nothing until it is used. That is not a state the list above can distinguish:
 // an allocated page reads as zero whether or not it has been touched yet, so one that has not is an
@@ -92,7 +96,7 @@ SystemCall SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t s
 // On return, start will contain the starting virtual address. If any part of the operation fails,
 // the entire call fails and the memory region remains unchanged.
 SystemCall SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size,
-                                     uintptr_t *start);
+                                     long protection, uintptr_t *start);
 
 // Releases a range within a virtual memory address range.
 //
@@ -117,8 +121,9 @@ SystemCall SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t siz
 // page the pageset has not claimed faults the way an address nothing covers does, because a pageset
 // says which of its pages exist and a mapping only says where they appear.
 //
-// Protection may not be kNoAccess: a mapping nothing is allowed to touch is one whose every access
-// is a fault, which is what leaving the addresses unmapped already does.
+// Protection may be kNoAccess. Unlike leaving the addresses unmapped, the mapping claims them and
+// keeps the pageset alive. Its immutable protection ceiling is also kNoAccess, so vmarProtect can
+// never make it accessible.
 //
 // The pages belong to the pageset rather than to the mapping. Releasing the addresses, or releasing
 // the whole reservation, takes the mapping away and leaves the pages, which is what lets the same

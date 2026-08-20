@@ -68,7 +68,8 @@ public:
   // Allocates within a reservation and releases part of one. They are here rather than on Vmar
   // because the lock that orders them is here: the page fault handler has to find the reservation
   // covering an address before it can ask it anything.
-  uintptr_t allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size);
+  uintptr_t allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
+                       MemoryPermissions permissions);
   uintptr_t mapIn(Vmar &vmar, uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
                   MemoryCache cache, PagesetRef pageset, size_t pagesetOffset);
   bool protectIn(Vmar &vmar, uintptr_t start, size_t size, MemoryPermissions permissions);

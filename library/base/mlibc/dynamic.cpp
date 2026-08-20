@@ -138,7 +138,8 @@ Tcb *__rtld_allocateTcb() {
                 alignof(uintptr_t);
 
   uintptr_t allocation = 0;
-  if (desktop::base::allocate(0, extent, &allocation) != desktop::SystemCallError::kSuccess) {
+  if (desktop::base::allocate(0, extent, desktop::MemoryPermissions::kReadWrite, &allocation) !=
+      desktop::SystemCallError::kSuccess) {
     return nullptr;
   }
 

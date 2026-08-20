@@ -56,13 +56,14 @@ public:
   size_t size() const { return size_; }
 
   // Anonymous, zeroed memory within the reservation, at `requestedStart` or wherever the operating
-  // system chooses when that is zero. Returns where it went.
+  // system chooses when that is zero. Protection is both its initial state and immutable ceiling.
+  // Returns where it went.
   //
   // Pages are produced as they are touched, so a region larger than the memory behind it costs only
   // the addresses until it is used.
-  uintptr_t alloc(size_t size, uintptr_t requestedStart = 0) const {
+  uintptr_t alloc(size_t size, MemoryPermissions protection, uintptr_t requestedStart = 0) const {
     uintptr_t start = 0;
-    check(vmarAlloc(handle_, requestedStart, size, &start));
+    check(vmarAlloc(handle_, requestedStart, size, static_cast<long>(protection), &start));
 
     return start;
   }

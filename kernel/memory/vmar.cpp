@@ -57,20 +57,15 @@ Vmar::~Vmar() {
   space_->unreserve(*this);
 }
 
-uintptr_t Vmar::allocate(uintptr_t requestedStart, size_t size) {
+uintptr_t Vmar::allocate(uintptr_t requestedStart, size_t size, MemoryPermissions permissions) {
   auto rounded = alignUp(size, kPageSize);
   if (!size || (rounded < size)) {
     throw InvalidParameterException();
   }
 
-  // Anonymous memory is read/write and says so in the record rather than in the entry, because the
+  // Anonymous memory says how it may be reached in the record rather than in an entry, because an
   // entry does not exist until the page is touched.
-  Mapping mapping{Kind::kAnonymous,
-                  MemoryPermissions::kReadWrite,
-                  MemoryPermissions::kReadWrite,
-                  MemoryCache::kWriteBack,
-                  nullptr,
-                  0};
+  Mapping mapping{Kind::kAnonymous, permissions, permissions, MemoryCache::kWriteBack, nullptr, 0};
 
   if (!requestedStart) {
     return mappings_.allocate(rounded, kPageSize, mapping);
@@ -333,13 +328,10 @@ void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
 
     switch (span.payload.kind) {
     case Kind::kAnonymous:
-      // Memory that is already here and already local, which the fill below writes again to no
-      // effect. Asked here as well so that a range this would refuse is refused before any of the
-      // region has changed.
-      if (!(span.payload == anonymous)) {
-        throw AlreadyExistsException();
-      }
-
+      // Memory that is already here and already local is skipped, including its current and
+      // maximum permissions. vmarAlloc fills holes rather than changing existing local memory;
+      // vmarProtect is the call that changes how an existing mapping may be reached.
+      locals.push_back(Local{from, to, span.payload});
       break;
 
     case Kind::kCopyOnWrite:

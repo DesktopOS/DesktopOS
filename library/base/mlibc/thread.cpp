@@ -113,7 +113,8 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
     *stack_base = *stack;
   } else {
     uintptr_t allocated = 0;
-    if (failed(desktop::base::allocate(0, *stack_size, &allocated))) {
+    if (failed(desktop::base::allocate(0, *stack_size, desktop::MemoryPermissions::kReadWrite,
+                                       &allocated))) {
       return EAGAIN;
     }
 

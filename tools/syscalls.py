@@ -5,7 +5,7 @@ The interface is declared once, in common-include/base/system/, as ordinary C++ 
 carrying the SystemCall marker:
 
     SystemCall SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size,
-                                         uintptr_t *start);
+                                         long protection, uintptr_t *start);
 
 Everything that used to be written out three times -- the number, the kernel's cast of each
 argument register, and user mode's cast back into one -- is produced from that. Five files come out

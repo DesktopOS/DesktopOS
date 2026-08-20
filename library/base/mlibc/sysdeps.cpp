@@ -105,7 +105,7 @@ int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
   // through here and are never written before they are read. A page is produced when it is first
   // touched rather than now, and it is zero when it arrives either way.
   uintptr_t start = 0;
-  auto result = desktop::base::allocate(0, size, &start);
+  auto result = desktop::base::allocate(0, size, desktop::MemoryPermissions::kReadWrite, &start);
   if (failed(result)) {
     return errorOf(result);
   }
@@ -134,13 +134,14 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
 
   auto requested = reinterpret_cast<uintptr_t>(hint);
   uintptr_t start = 0;
-  auto result = desktop::base::allocate(requested, size, &start);
+  auto result =
+      desktop::base::allocate(requested, size, desktop::MemoryPermissions::kReadWrite, &start);
 
   // The hint is what mmap says it is: a preference, unless MAP_FIXED makes it a requirement. It can
   // only ever be met when it lands inside the reservation this process allocates from, so a hint
   // that came from somewhere else is dropped rather than turned into a failure.
   if (failed(result) && requested && !(flags & MAP_FIXED)) {
-    result = desktop::base::allocate(0, size, &start);
+    result = desktop::base::allocate(0, size, desktop::MemoryPermissions::kReadWrite, &start);
   }
 
   if (failed(result)) {

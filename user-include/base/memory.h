@@ -47,17 +47,20 @@ inline VmarRef processVmar() {
 }
 
 // Anonymous, zeroed memory out of that reservation, which is where the C library's heap and every
-// thread control block come from.
+// thread control block come from. Protection is both how the new memory may be reached and the
+// immutable ceiling for later calls to protect.
 //
 // requestedStart is a page aligned address to place it at, or zero to let the system choose. Pages
 // are produced as they are touched, so a region larger than the memory behind it costs only the
 // addresses until it is used.
-inline SystemCallError allocate(uintptr_t requestedStart, size_t size, uintptr_t *start) {
+inline SystemCallError allocate(uintptr_t requestedStart, size_t size, MemoryPermissions protection,
+                                uintptr_t *start) {
   VmarHandle vmar;
   auto result = processVmar(&vmar);
 
-  return result != SystemCallError::kSuccess ? result
-                                             : vmarAlloc(vmar, requestedStart, size, start);
+  return result != SystemCallError::kSuccess
+             ? result
+             : vmarAlloc(vmar, requestedStart, size, static_cast<long>(protection), start);
 }
 
 // Gives a range from allocate back. Part of it that is already free is not an error.
@@ -68,8 +71,8 @@ inline SystemCallError release(uintptr_t start, size_t size) {
   return result != SystemCallError::kSuccess ? result : vmarFree(vmar, start, size);
 }
 
-// Changes the protection of memory returned by allocate. The allocation began read/write, so that
-// is its ceiling even after a temporary downgrade or kNoAccess interval.
+// Changes the protection of memory returned by allocate without exceeding the protection it was
+// allocated with.
 inline SystemCallError protect(uintptr_t start, size_t size, MemoryPermissions protection) {
   VmarHandle vmar;
   auto result = processVmar(&vmar);

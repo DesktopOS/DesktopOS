@@ -241,7 +241,8 @@ void placeSharedSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef a
 // exactly the difference between the part of the segment the file describes and the part it does
 // not.
 void placePrivateSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
-                         const Payload &payload, const Elf64_Phdr &phdr) {
+                         const Payload &payload, const Elf64_Phdr &phdr,
+                         desktop::MemoryPermissions permissions) {
   auto start = alignDown(phdr.p_vaddr);
   auto fileEnd = phdr.p_vaddr + phdr.p_filesz;
   auto whole = alignDown(fileEnd);
@@ -257,7 +258,7 @@ void placePrivateSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef 
     placeTailPage(vmar, whole, source, fileEnd - whole);
   }
 
-  vmar.alloc(alignUp(phdr.p_vaddr + phdr.p_memsz) - start, start);
+  vmar.alloc(alignUp(phdr.p_vaddr + phdr.p_memsz) - start, permissions, start);
 }
 } // namespace
 
@@ -347,7 +348,7 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space,
     }
 
     if (phdr.p_flags & PF_W) {
-      placePrivateSegment(vmar, archive, payload, phdr);
+      placePrivateSegment(vmar, archive, payload, phdr, permissions);
     } else {
       placeSharedSegment(vmar, archive, payload, phdr, permissions);
     }

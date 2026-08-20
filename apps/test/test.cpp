@@ -106,7 +106,8 @@ static int useMemory() {
          static_cast<unsigned long long>(static_cast<uint64_t>(vmar)));
 
   uintptr_t start = 0;
-  error = desktop::base::vmarAlloc(vmar, 0, kRegionSize, &start);
+  error = desktop::base::vmarAlloc(
+      vmar, 0, kRegionSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &start);
   if (error != desktop::SystemCallError::kSuccess) {
     printf("vmarAlloc failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -125,7 +126,9 @@ static int useMemory() {
   // pages already spoken for are skipped rather than replaced, which is what the second page below
   // still holding its string shows.
   uintptr_t again = 0;
-  error = desktop::base::vmarAlloc(vmar, start + kPageSize, kRegionSize, &again);
+  error =
+      desktop::base::vmarAlloc(vmar, start + kPageSize, kRegionSize,
+                               static_cast<long>(desktop::MemoryPermissions::kReadWrite), &again);
   printf("Allocating across what is already there: %ld, at %p, which still says \"%s\".\n",
          static_cast<long>(error), reinterpret_cast<void *>(again),
          reinterpret_cast<char *>(memory + kPageSize));
@@ -133,10 +136,71 @@ static int useMemory() {
   // A start outside the reservation is kOutOfBounds, which is ERANGE, which is 34; one that is not
   // page aligned is kInvalid, which is EINVAL, which is 22.
   uintptr_t rejected = 0;
-  printf(
-      "Allocating outside the reservation: %ld. Unaligned: %ld.\n",
-      static_cast<long>(desktop::base::vmarAlloc(vmar, reserved + (1 << 20), kPageSize, &rejected)),
-      static_cast<long>(desktop::base::vmarAlloc(vmar, start + 1, kPageSize, &rejected)));
+  printf("Allocating outside the reservation: %ld. Unaligned: %ld.\n",
+         static_cast<long>(desktop::base::vmarAlloc(
+             vmar, reserved + (1 << 20), kPageSize,
+             static_cast<long>(desktop::MemoryPermissions::kReadWrite), &rejected)),
+         static_cast<long>(desktop::base::vmarAlloc(
+             vmar, start + 1, kPageSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite),
+             &rejected)));
+
+  // Protection belongs to the allocation from the beginning, and is also its immutable ceiling.
+  // A kernel write through a read-only address is refused, and neither it nor an inaccessible
+  // allocation can later be raised above what it began with.
+  uintptr_t readOnly = 0;
+  error = desktop::base::vmarAlloc(vmar, reserved + 32 * kPageSize, kPageSize,
+                                   static_cast<long>(desktop::MemoryPermissions::kRead), &readOnly);
+  const char protectedMessage[] = "This must not be written into read-only memory.\n";
+  auto readOnlyWrite = desktop::base::write(1, protectedMessage, sizeof(protectedMessage) - 1,
+                                            reinterpret_cast<size_t *>(readOnly));
+  auto readOnlyRaise = desktop::base::vmarProtect(
+      vmar, readOnly, kPageSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+
+  uintptr_t inaccessible = 0;
+  auto noAccess = desktop::base::vmarAlloc(vmar, reserved + 33 * kPageSize, kPageSize,
+                                           static_cast<long>(desktop::MemoryPermissions::kNoAccess),
+                                           &inaccessible);
+  size_t inaccessibleRead = 0;
+  auto refusedRead =
+      desktop::base::write(1, reinterpret_cast<void *>(inaccessible), 1, &inaccessibleRead);
+  auto noAccessRaise = desktop::base::vmarProtect(
+      vmar, inaccessible, kPageSize, static_cast<long>(desktop::MemoryPermissions::kRead));
+
+  if ((error != desktop::SystemCallError::kSuccess) ||
+      (readOnlyWrite != desktop::SystemCallError::kAccess) ||
+      (readOnlyRaise != desktop::SystemCallError::kAccess) ||
+      (noAccess != desktop::SystemCallError::kSuccess) ||
+      (refusedRead != desktop::SystemCallError::kAccess) ||
+      (noAccessRaise != desktop::SystemCallError::kAccess) ||
+      (desktop::base::vmarAlloc(vmar, reserved + 34 * kPageSize, kPageSize, -1, &rejected) !=
+       desktop::SystemCallError::kInvalid)) {
+    printf("Creating protected allocations failed: %ld, %ld, %ld, %ld, %ld, %ld.\n",
+           static_cast<long>(error), static_cast<long>(readOnlyWrite),
+           static_cast<long>(readOnlyRaise), static_cast<long>(noAccess),
+           static_cast<long>(refusedRead), static_cast<long>(noAccessRaise));
+    return 1;
+  }
+
+  // kNoAccess conveys no way to reach memory, so a VMAR handle carrying only kAlloc is enough to
+  // create it. The same handle cannot create a readable mapping.
+  desktop::VmarHandle allocator;
+  error = desktop::base::handleDuplicate(vmar, desktop::VmarRights::kAlloc, &allocator);
+  uintptr_t guard = 0;
+  auto guardResult = error == desktop::SystemCallError::kSuccess
+                         ? desktop::base::vmarAlloc(
+                               allocator, reserved + 35 * kPageSize, kPageSize,
+                               static_cast<long>(desktop::MemoryPermissions::kNoAccess), &guard)
+                         : error;
+  auto readableResult =
+      desktop::base::vmarAlloc(allocator, reserved + 36 * kPageSize, kPageSize,
+                               static_cast<long>(desktop::MemoryPermissions::kRead), &rejected);
+  if ((guardResult != desktop::SystemCallError::kSuccess) ||
+      (readableResult != desktop::SystemCallError::kAccess)) {
+    printf("Allocating through an alloc-only VMAR failed: %ld, %ld.\n",
+           static_cast<long>(guardResult), static_cast<long>(readableResult));
+    return 1;
+  }
+  desktop::base::handleClose(allocator);
 
   // A pointer into memory that has never been touched, handed to the kernel as somewhere to put a
   // result. The kernel reaches user memory through its own mapping of the page rather than through
@@ -154,7 +218,8 @@ static int useMemory() {
          static_cast<long>(desktop::base::vmarFree(vmar, start, 5 * kPageSize)));
 
   uintptr_t reused = 0;
-  error = desktop::base::vmarAlloc(vmar, 0, kRegionSize, &reused);
+  error = desktop::base::vmarAlloc(
+      vmar, 0, kRegionSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &reused);
   printf("Allocating again: %ld, at %p, which is %s the first address.\n", static_cast<long>(error),
          reinterpret_cast<void *>(reused), (reused == start) ? "the same as" : "different from");
 
@@ -167,7 +232,9 @@ static int useMemory() {
   // does the memory that came out of it. Touching that memory would kill this thread, which is
   // correct and not something a program that wants to keep running should demonstrate.
   printf("Allocating from the closed reservation: %ld.\n",
-         static_cast<long>(desktop::base::vmarAlloc(vmar, 0, kPageSize, &rejected)));
+         static_cast<long>(desktop::base::vmarAlloc(
+             vmar, 0, kPageSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite),
+             &rejected)));
 
   return 0;
 }
@@ -196,7 +263,9 @@ static int protectMemory() {
   }
 
   uintptr_t allocated = 0;
-  error = desktop::base::vmarAlloc(vmar, reserved, 4 * kPageSize, &allocated);
+  error = desktop::base::vmarAlloc(vmar, reserved, 4 * kPageSize,
+                                   static_cast<long>(desktop::MemoryPermissions::kReadWrite),
+                                   &allocated);
   if (!expect("Allocating memory to protect", error, desktop::SystemCallError::kSuccess) ||
       allocated != reserved) {
     return 1;
@@ -498,10 +567,10 @@ static int mapPageset() {
          reinterpret_cast<void *>(third), static_cast<long>(error),
          reinterpret_cast<char *>(third));
 
-  // An offset that is not page aligned, protection nothing may touch, and a cache attribute that
-  // would contradict the one the kernel already has these pages under, are all kInvalid, which is
-  // 22. A window running off the end of the pageset is kOutOfBounds, which is 34. A pageset handle
-  // that names a reservation instead is kBadFile, which is 9.
+  // An offset that is not page aligned and a cache attribute that would contradict the one the
+  // kernel already has these pages under are kInvalid, which is 22. A window running off the end
+  // of the pageset is kOutOfBounds, which is 34. A pageset handle that names a reservation instead
+  // is kBadFile, which is 9.
   auto rejected = request;
   uintptr_t nowhere = 0;
   rejected.pagesetOffset = 1;
@@ -515,8 +584,20 @@ static int mapPageset() {
 
   rejected = request;
   rejected.protection = static_cast<long>(desktop::MemoryPermissions::kNoAccess);
-  printf("Protection nothing may touch: %ld.\n",
-         static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
+  uintptr_t inaccessible = 0;
+  error = desktop::base::vmarMap(&rejected, &inaccessible);
+  size_t inaccessibleRead = 0;
+  auto refusedRead =
+      desktop::base::write(1, reinterpret_cast<void *>(inaccessible), 1, &inaccessibleRead);
+  auto refusedRaise = desktop::base::vmarProtect(
+      vmar, inaccessible, kExtent, static_cast<long>(desktop::MemoryPermissions::kRead));
+  printf("Mapping protection nothing may touch: %ld, then reading and raising it: %ld, %ld.\n",
+         static_cast<long>(error), static_cast<long>(refusedRead), static_cast<long>(refusedRaise));
+  if ((error != desktop::SystemCallError::kSuccess) ||
+      (refusedRead != desktop::SystemCallError::kAccess) ||
+      (refusedRaise != desktop::SystemCallError::kAccess)) {
+    return 1;
+  }
 
   rejected = request;
   rejected.cacheAttributes = static_cast<long>(desktop::MemoryCache::kUncacheable);
@@ -674,7 +755,8 @@ static int copyPageset() {
   printf("A read-only mapping at %p begins \"%s\".\n", reinterpret_cast<void *>(view), copy);
 
   uintptr_t taken = 0;
-  error = desktop::base::vmarAlloc(vmar, view, kExtent, &taken);
+  error = desktop::base::vmarAlloc(
+      vmar, view, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &taken);
   printf("Allocating over the whole of it: %ld, at %p.\n", static_cast<long>(error),
          reinterpret_cast<void *>(taken));
   if (error != desktop::SystemCallError::kSuccess) {
@@ -703,7 +785,8 @@ static int copyPageset() {
   // effect, so the copy has to be taken before the out parameter is stored -- otherwise the address
   // written to would be the pageset's page and every other mapping would see it.
   auto into = reinterpret_cast<uintptr_t *>(copy + 2 * kPageSize);
-  error = desktop::base::vmarAlloc(vmar, 0, kPageSize, into);
+  error = desktop::base::vmarAlloc(vmar, 0, kPageSize,
+                                   static_cast<long>(desktop::MemoryPermissions::kReadWrite), into);
   printf("An out parameter written into an uncopied page: %ld, and the pageset's third page still "
          "says \"%s\".\n",
          static_cast<long>(error), source + 2 * kPageSize);
@@ -742,14 +825,19 @@ static int copyPageset() {
   // The same addresses again, which are ordinary local memory now: nothing left to copy, and the
   // pages that are there are left where they are.
   uintptr_t again = 0;
-  printf("Allocating over it a second time: %ld, and it still says \"%s\".\n",
-         static_cast<long>(desktop::base::vmarAlloc(vmar, view, kExtent, &again)), copy);
+  printf(
+      "Allocating over it a second time: %ld, and it still says \"%s\".\n",
+      static_cast<long>(desktop::base::vmarAlloc(
+          vmar, view, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &again)),
+      copy);
 
   // A writable mapping is refused, because a copy of it would stop showing the writes that
   // everything else mapping those pages can still make. kInvalid, which is 22.
   uintptr_t refusedAddress = 0;
   printf("Allocating over the writable mapping: %ld.\n",
-         static_cast<long>(desktop::base::vmarAlloc(vmar, shared, kExtent, &refusedAddress)));
+         static_cast<long>(desktop::base::vmarAlloc(
+             vmar, shared, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite),
+             &refusedAddress)));
 
   // A range that begins where nothing is and ends inside a read-only mapping, to show that the two
   // are one operation: zeroes where there was nothing, the pageset's page where the mapping was.
@@ -761,7 +849,9 @@ static int copyPageset() {
   error = desktop::base::vmarMap(&edge, &mapped);
   if (error == desktop::SystemCallError::kSuccess) {
     uintptr_t straddling = 0;
-    error = desktop::base::vmarAlloc(vmar, mapped - 2 * kPageSize, 4 * kPageSize, &straddling);
+    error = desktop::base::vmarAlloc(vmar, mapped - 2 * kPageSize, 4 * kPageSize,
+                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite),
+                                     &straddling);
 
     auto across = reinterpret_cast<char *>(mapped - 2 * kPageSize);
     printf("Allocating across the edge of a read-only mapping: %ld. It reads as %u, then \"%s\".\n",
@@ -3495,7 +3585,8 @@ static int useObjects() {
 
     // The value comes back rather than going through a pointer, which is the whole difference
     // between this and vmarAlloc.
-    auto memory = reinterpret_cast<unsigned char *>(vmar.alloc(4 * kPageSize));
+    auto memory = reinterpret_cast<unsigned char *>(
+        vmar.alloc(4 * kPageSize, desktop::MemoryPermissions::kReadWrite));
     strcpy(reinterpret_cast<char *>(memory), "Written through the wrapper.");
     printf("Allocated %p, which says \"%s\".\n", static_cast<void *>(memory),
            reinterpret_cast<char *>(memory));
@@ -3571,7 +3662,7 @@ static int useObjects() {
   }
 
   try {
-    vmar.alloc(kPageSize, vmar.start() + (1 << 20));
+    vmar.alloc(kPageSize, desktop::MemoryPermissions::kReadWrite, vmar.start() + (1 << 20));
     printf("Allocating outside the reservation did not raise.\n");
     ++failures;
   } catch (const desktop::OutOfBoundsException &thrown) {
@@ -3585,7 +3676,7 @@ static int useObjects() {
   }
 
   try {
-    vmar.alloc(kPageSize, vmar.start() + 1);
+    vmar.alloc(kPageSize, desktop::MemoryPermissions::kReadWrite, vmar.start() + 1);
     printf("Allocating at an unaligned address did not raise.\n");
     ++failures;
   } catch (const desktop::InvalidParameterException &) {
@@ -3598,7 +3689,7 @@ static int useObjects() {
   vmar.close();
 
   try {
-    vmar.alloc(kPageSize);
+    vmar.alloc(kPageSize, desktop::MemoryPermissions::kReadWrite);
     printf("Allocating from a closed reservation did not raise.\n");
     ++failures;
   } catch (const desktop::BadHandleException &) {
