@@ -257,8 +257,8 @@ void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPerm
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
 }
 
-void remapUserPage(physaddr_t root, void *address, physaddr_t physical,
-                   MemoryPermissions permissions, MemoryCache cache) {
+void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
+                         MemoryPermissions permissions, MemoryCache cache) {
   assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
 
   // No walk that builds anything. The entry is already there, so every table above it is too, and
@@ -266,12 +266,58 @@ void remapUserPage(physaddr_t root, void *address, physaddr_t physical,
   auto pte = findUserPte(root, address);
   assert(pte && pte->present());
 
-  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
+  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true).copied(true));
 
   // Unlike a mapping made where there was none, this one contradicts something. The entry it
   // replaces was walked and may be cached on any processor, including ones that are not in this
   // address space now but were a moment ago.
   invalidateTlb(address);
+}
+
+// A copy-on-write mapping grants write only to pages already copied out of its pageset. The
+// mapping record still carries write so that a fault on a shared page is allowed to take the copy;
+// the leaf stays read-only until then.
+static MemoryPermissions effectivePermissions(MemoryPermissions permissions, bool copyOnWrite,
+                                              bool copied) {
+  if (!copyOnWrite || copied) {
+    return permissions;
+  }
+
+  switch (permissions) {
+  case MemoryPermissions::kReadWrite:
+    return MemoryPermissions::kRead;
+  case MemoryPermissions::kReadWriteExecute:
+    return MemoryPermissions::kReadExecute;
+  default:
+    return permissions;
+  }
+}
+
+void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions,
+                      MemoryCache cache, bool copyOnWrite) {
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+
+  for (auto va = start; va < end; va += kPageSize) {
+    auto page = reinterpret_cast<void *>(va);
+    auto pte = findUserPte(root, page);
+    if (!pte || (!pte->present() && !pte->protectedPage())) {
+      continue;
+    }
+
+    auto physical = pte->physicalAddress();
+    auto copied = pte->copied();
+
+    if (permissions == MemoryPermissions::kNoAccess) {
+      pte->update(Pte(Pte::Type::kProtected, physical).copied(copied));
+      continue;
+    }
+
+    auto applied = effectivePermissions(permissions, copyOnWrite, copied);
+    pte->update(Pte(Pte::Type::kPhysical, physical, applied, cache).user(true).copied(copied));
+  }
+
+  invalidateTlbRange(reinterpret_cast<void *>(start), (end - start) / kPageSize);
 }
 
 void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions) {
@@ -295,7 +341,7 @@ void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermis
 enum class Ownership {
   kNone,   // every one of them belongs to a pageset
   kAll,    // every one of them was produced here
-  kCopied, // both, and the entry's write bit says which
+  kCopied, // both, and the entry's copied bit says which
 };
 
 // Takes the entries down, and gives the pages back only if this address space is what owns them.
@@ -323,12 +369,12 @@ static void releaseUserPages(physaddr_t root, void *address, size_t size, Owners
 
     // Unmapping a range that was never mapped is not an error: the C library frees on paths where
     // it cannot know whether the mapping survived.
-    if (!pte || !pte->present()) {
+    if (!pte || (!pte->present() && !pte->protectedPage())) {
       continue;
     }
 
     auto owned =
-        (ownership == Ownership::kAll) || ((ownership == Ownership::kCopied) && pte->writable());
+        (ownership == Ownership::kAll) || ((ownership == Ownership::kCopied) && pte->copied());
 
     auto physical = pte->physicalAddress();
     pte->update(Pte(Pte::Type::kInvalid));
@@ -435,7 +481,7 @@ void destroyUserAddressSpace(physaddr_t root) {
 
         auto level1 = tableBelow(&level2[i2]);
         for (unsigned i1 = 0; i1 < 512; ++i1) {
-          if (level1[i1].present()) {
+          if (level1[i1].present() || level1[i1].protectedPage()) {
             freePage(level1[i1].physicalAddress());
           }
         }

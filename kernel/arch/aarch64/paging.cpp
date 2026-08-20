@@ -33,8 +33,8 @@
 //
 //   Replacing a live translation is break-before-make. Writing one valid entry over another that
 //   names a different page is architecturally a misprogrammed translation, whatever the
-//   invalidation afterwards says, so remapUserPage takes the old entry down and shoots it down
-//   before it puts the new one up. x86-64 can simply overwrite.
+//   invalidation afterwards says, so remapCopiedUserPage takes the old entry down and shoots it
+//   down before it puts the new one up. x86-64 can simply overwrite.
 
 namespace desktop::kernel {
 
@@ -349,8 +349,8 @@ void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPerm
 // entry straight over another is architecturally a misprogrammed translation -- a processor is
 // entitled to have both cached and to use either -- so the old one goes down and is shot down
 // before the new one goes up.
-void remapUserPage(physaddr_t root, void *address, physaddr_t physical,
-                   MemoryPermissions permissions, MemoryCache cache) {
+void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
+                         MemoryPermissions permissions, MemoryCache cache) {
   assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
 
   auto pte = findUserPte(root, address);
@@ -359,7 +359,66 @@ void remapUserPage(physaddr_t root, void *address, physaddr_t physical,
   pte->update(Pte(Pte::Type::kInvalid));
   invalidateTlb(address);
 
-  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
+  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true).copied(true));
+}
+
+static MemoryPermissions effectivePermissions(MemoryPermissions permissions, bool copyOnWrite,
+                                              bool copied) {
+  if (!copyOnWrite || copied) {
+    return permissions;
+  }
+
+  switch (permissions) {
+  case MemoryPermissions::kReadWrite:
+    return MemoryPermissions::kRead;
+  case MemoryPermissions::kReadWriteExecute:
+    return MemoryPermissions::kReadExecute;
+  default:
+    return permissions;
+  }
+}
+
+void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions,
+                      MemoryCache cache, bool copyOnWrite) {
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+  bool invalidated = false;
+
+  // Break every live entry before making its replacement. Protected entries are already invalid
+  // in hardware and were shot down when they became protected, so they need no first step.
+  for (auto va = start; va < end; va += kPageSize) {
+    auto pte = findUserPte(root, reinterpret_cast<void *>(va));
+    if (!pte || !pte->present()) {
+      continue;
+    }
+
+    auto replacement = Pte(Pte::Type::kProtected, pte->physicalAddress()).copied(pte->copied());
+    pte->update(replacement);
+    invalidated = true;
+  }
+
+  if (invalidated) {
+    invalidateTlbRange(reinterpret_cast<void *>(start), (end - start) / kPageSize);
+  }
+
+  if (permissions == MemoryPermissions::kNoAccess) {
+    return;
+  }
+
+  // Invalid-to-valid needs no further maintenance: an invalid translation may not be retained by
+  // a table walk, and any entry that was live above was invalidated before reaching this pass.
+  for (auto va = start; va < end; va += kPageSize) {
+    auto pte = findUserPte(root, reinterpret_cast<void *>(va));
+    if (!pte || !pte->protectedPage()) {
+      continue;
+    }
+
+    auto copied = pte->copied();
+    auto applied = effectivePermissions(permissions, copyOnWrite, copied);
+    pte->update(Pte(Pte::Type::kPhysical, pte->physicalAddress(), applied, cache)
+                    .user(true)
+                    .copied(copied));
+  }
 }
 
 void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions) {
@@ -384,7 +443,7 @@ namespace {
 enum class Ownership {
   kNone,   // every one of them belongs to a pageset
   kAll,    // every one of them was produced here
-  kCopied, // both, and the entry's write bit says which
+  kCopied, // both, and the entry's copied bit says which
 };
 
 // Takes the entries down, and gives the pages back only if this address space is what owns them.
@@ -406,12 +465,12 @@ void releaseUserPages(physaddr_t root, void *address, size_t size, Ownership own
 
     // Unmapping a range that was never mapped is not an error: the C library frees on paths where
     // it cannot know whether the mapping survived.
-    if (!pte || !pte->present()) {
+    if (!pte || (!pte->present() && !pte->protectedPage())) {
       continue;
     }
 
     auto owned =
-        (ownership == Ownership::kAll) || ((ownership == Ownership::kCopied) && pte->writable());
+        (ownership == Ownership::kAll) || ((ownership == Ownership::kCopied) && pte->copied());
 
     auto physical = pte->physicalAddress();
     pte->update(Pte(Pte::Type::kInvalid));
@@ -513,7 +572,7 @@ void destroyUserAddressSpace(physaddr_t root) {
 
         auto level3 = tableBelow(&level2[index2]);
         for (unsigned index3 = 0; index3 < 512; ++index3) {
-          if (level3[index3].present()) {
+          if (level3[index3].present() || level3[index3].protectedPage()) {
             freePage(level3[index3].physicalAddress());
           }
         }

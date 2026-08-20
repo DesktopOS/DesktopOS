@@ -131,9 +131,8 @@ void freeUserPages(physaddr_t root, void *address, size_t size);
 void unmapUserPages(physaddr_t root, void *address, size_t size);
 
 // The same again, for a range where the two are mixed. A copy-on-write range holds pages copied
-// into it and pages still shown from the pageset behind it, and the entry's write bit is what says
-// which: a page is copied and made writable in the same breath, so a writable entry names a copy
-// this address space made and a read-only one names the pageset's page.
+// into it and pages still shown from the pageset behind it, and a software bit in the entry says
+// which independently of its current protection.
 void freeCopiedUserPages(physaddr_t root, void *address, size_t size);
 
 // Writes into an address space without loading it, by reaching each destination page through the
@@ -155,12 +154,22 @@ void switchAddressSpace(physaddr_t pageDirectory);
 void mapUserPage(physaddr_t root, void *address, physaddr_t physical, MemoryPermissions permissions,
                  MemoryCache cache);
 
-// Points an entry that is already there at a different page, and shoots down the translation it
-// replaces. mapUserPage refuses to write over a live entry, which is what catches a mapping made
-// twice; this is the one case where writing over one is the point. The page that was there is left
-// alone, because whether it may be given back is the caller's to know.
-void remapUserPage(physaddr_t root, void *address, physaddr_t physical,
-                   MemoryPermissions permissions, MemoryCache cache);
+// Points an entry that is already there at a private copy of its former page, marks the copy as
+// belonging to this address space, and shoots down the translation it replaces. The ownership bit
+// is separate from write permission so that vmarProtect can make a copied page read-only without
+// making it look shared again.
+void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
+                         MemoryPermissions permissions, MemoryCache cache);
+
+// Changes the permissions of every physical page currently present in a mapped range. Pages a
+// demand mapping has not produced yet are skipped; its mapping record supplies the permissions
+// when it eventually faults. kNoAccess retains a physical page in a software-only entry, and a
+// later call restores it with `cache`.
+//
+// A shared page in a copy-on-write mapping stays read-only even when `permissions` carries write,
+// so that its first write still returns through the fault path to take the copy.
+void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions,
+                      MemoryCache cache, bool copyOnWrite);
 
 // The physical page backing `address` in `root`, or 0 if nothing is mapped there. Lets a caller
 // reach a user page's contents through the direct map without switching address spaces.

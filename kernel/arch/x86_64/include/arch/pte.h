@@ -20,7 +20,7 @@ public:
   // software types deliberately occupy encodings the hardware never inspects,
   // because it stops at the present bit. Do not add an odd-valued type that is
   // not a real hardware mapping.
-  enum class Type { kInvalid = 0, kPhysical = 1, kReserved = 2 };
+  enum class Type { kInvalid = 0, kPhysical = 1, kReserved = 2, kProtected = 4 };
 
   // Produces an invalid entry, and is constexpr so that the page table arrays
   // boot fills from assembly can be declared constinit. That matters: those
@@ -43,6 +43,14 @@ public:
                          MemoryPermissions perm = MemoryPermissions::kRead,
                          MemoryCache cacheType = MemoryCache::kWriteBack)
       : mAsInt(0) {
+    if (type == Type::kProtected) {
+      assert(address % kPageSize == 0);
+      protectedEntry = {};
+      protectedEntry.mType = static_cast<uint64_t>(type);
+      protectedEntry.mPfn = address / kPageSize;
+      return;
+    }
+
     if (type != Type::kPhysical) {
       software = {};
       software.mType = static_cast<uint64_t>(type);
@@ -124,6 +132,20 @@ public:
 
   constexpr bool user() const { return hardware.mUser; }
 
+  // A copied page belongs to this address space rather than to the pageset a copy-on-write
+  // mapping still names. Kept in a bit the processor ignores so that changing hardware
+  // permissions does not erase the ownership decision.
+  constexpr Pte &copied(bool copied) {
+    assert(present() || protectedPage());
+    hardware.mCopied = copied;
+    return *this;
+  }
+
+  constexpr bool copied() const {
+    assert(present() || protectedPage());
+    return hardware.mCopied;
+  }
+
   constexpr bool invalid() const { return software.mType == static_cast<uint64_t>(Type::kInvalid); }
 
   constexpr Pte &permissions(MemoryPermissions permissions) {
@@ -140,7 +162,7 @@ public:
   }
 
   constexpr physaddr_t physicalAddress() const {
-    assert(present());
+    assert(present() || protectedPage());
     return hardware.mPfn * kPageSize;
   }
 
@@ -152,6 +174,12 @@ public:
   }
 
   constexpr bool present() const { return hardware.mPresent; }
+
+  // A physical page retained behind kNoAccess. The processor sees an invalid entry, while the
+  // kernel keeps enough information to restore or release the page later.
+  constexpr bool protectedPage() const {
+    return software.mType == static_cast<uint64_t>(Type::kProtected);
+  }
 
   // Whether a write through this entry is allowed. The permissions setter above is not readable
   // back -- kRead and kNoAccess share an encoding -- so this asks the one question a caller
@@ -176,7 +204,8 @@ private:
       uint64_t mDirty : 1;
       uint64_t mPat : 1;
       uint64_t mGlobal : 1;
-      uint64_t mIgnored : 3;
+      uint64_t mCopied : 1;
+      uint64_t mIgnored : 2;
       uint64_t mPfn : 40;
       uint64_t mIgnored2 : 7;
       uint64_t mKey : 4;
@@ -184,9 +213,18 @@ private:
     } hardware;
 
     struct {
-      uint64_t mType : 2;
-      uint64_t mIgnored : 62;
+      uint64_t mType : 3;
+      uint64_t mIgnored : 61;
     } software;
+
+    struct {
+      uint64_t mType : 3;
+      uint64_t mIgnored : 6;
+      uint64_t mCopied : 1;
+      uint64_t mIgnored2 : 2;
+      uint64_t mPfn : 40;
+      uint64_t mIgnored3 : 12;
+    } protectedEntry;
 
     uint64_t mAsInt;
   };
@@ -206,7 +244,6 @@ static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).p
 static_assert(Pte(Pte::Type::kReserved).reserved());
 static_assert(Pte(Pte::Type::kInvalid).invalid());
 static_assert(!Pte(Pte::Type::kReserved).invalid());
-
 // The user bit is off unless asked for, and asking for it does not disturb the rest of the entry.
 static_assert(!Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user());
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).user(true).user());

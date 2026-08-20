@@ -164,11 +164,11 @@ bool Vmar::fault(uintptr_t page, bool write, bool fetch) {
 
   try {
     if (present) {
-      remapUserPage(space_->root(), address, physical, permissions, record.cache);
+      remapCopiedUserPage(space_->root(), address, physical, permissions, record.cache);
     } else {
       // No shootdown. Neither a missing leaf nor a missing table above it is cached, so no
       // processor holds a translation for this address that the new entry contradicts. Replacing
-      // one is the other story, and remapUserPage tells it.
+      // one is the other story, and remapCopiedUserPage tells it.
       mapUserPage(space_->root(), address, physical, permissions, record.cache);
     }
   } catch (...) {
