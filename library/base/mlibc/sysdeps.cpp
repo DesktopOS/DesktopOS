@@ -37,6 +37,28 @@ using desktop::SystemCallError;
 bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; }
 
 int errorOf(SystemCallError error) { return static_cast<int>(error); }
+
+bool permissionsOf(int protection, desktop::MemoryPermissions &permissions) {
+  switch (protection) {
+  case PROT_NONE:
+    permissions = desktop::MemoryPermissions::kNoAccess;
+    return true;
+  case PROT_READ:
+    permissions = desktop::MemoryPermissions::kRead;
+    return true;
+  case PROT_READ | PROT_WRITE:
+    permissions = desktop::MemoryPermissions::kReadWrite;
+    return true;
+  case PROT_READ | PROT_EXEC:
+    permissions = desktop::MemoryPermissions::kReadExecute;
+    return true;
+  case PROT_READ | PROT_WRITE | PROT_EXEC:
+    permissions = desktop::MemoryPermissions::kReadWriteExecute;
+    return true;
+  default:
+    return false;
+  }
+}
 } // namespace
 
 namespace mlibc {
@@ -122,7 +144,6 @@ int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
 
 int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int fd, off_t offset,
                                void **window) {
-  (void)prot;
   (void)offset;
 
   // Only the anonymous case. Mapping a file needs a descriptor table and a page cache, neither of
@@ -132,16 +153,35 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
     return ENOSYS;
   }
 
+  desktop::MemoryPermissions permissions;
+  if (!permissionsOf(prot, permissions)) {
+    return EINVAL;
+  }
+
   auto requested = reinterpret_cast<uintptr_t>(hint);
+  if (flags & MAP_FIXED) {
+    constexpr size_t kPageSize = 0x1000;
+    if (!requested || (requested % kPageSize)) {
+      return EINVAL;
+    }
+
+    // MAP_FIXED replaces whatever occupies the exact range. vmarAlloc deliberately preserves
+    // existing local mappings, so make these addresses free before asking it to place the new
+    // mapping. Protection was validated above so an invalid value never destroys the old range.
+    auto released = desktop::base::release(requested, size);
+    if (failed(released)) {
+      return errorOf(released);
+    }
+  }
+
   uintptr_t start = 0;
-  auto result =
-      desktop::base::allocate(requested, size, desktop::MemoryPermissions::kReadWrite, &start);
+  auto result = desktop::base::allocate(requested, size, permissions, &start);
 
   // The hint is what mmap says it is: a preference, unless MAP_FIXED makes it a requirement. It can
   // only ever be met when it lands inside the reservation this process allocates from, so a hint
   // that came from somewhere else is dropped rather than turned into a failure.
   if (failed(result) && requested && !(flags & MAP_FIXED)) {
-    result = desktop::base::allocate(0, size, desktop::MemoryPermissions::kReadWrite, &start);
+    result = desktop::base::allocate(0, size, permissions, &start);
   }
 
   if (failed(result)) {

@@ -48,6 +48,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <sys/mman.h>
 #include <testservice.capnp.h>
 #include <testservice.rpc.h>
 #include <thread>
@@ -237,6 +238,100 @@ static int useMemory() {
              &rejected)));
 
   return 0;
+}
+
+// Exercises the C library's anonymous mmap path. Its protection is carried all the way into the
+// VMAR mapping rather than being advisory, and MAP_FIXED replaces an inaccessible reservation
+// instead of being swallowed by vmarAlloc's preserve-existing rule.
+static int mapAnonymousMemory() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
+  int failures = 0;
+
+  auto writable =
+      static_cast<char *>(mmap(nullptr, kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0));
+  if (writable == MAP_FAILED) {
+    printf("Mapping read/write anonymous memory failed with %d.\n", errno);
+    return 1;
+  }
+  strcpy(writable, "Written through anonymous mmap.");
+  failures += strcmp(writable, "Written through anonymous mmap.") != 0;
+  failures += munmap(writable, kPageSize) != 0;
+
+  auto readOnly = mmap(nullptr, kPageSize, PROT_READ, kAnonymous, -1, 0);
+  if (readOnly == MAP_FAILED) {
+    printf("Mapping read-only anonymous memory failed with %d.\n", errno);
+    return 1;
+  }
+  const char output[] = "A write into read-only mmap memory must fail.\n";
+  auto refusedWrite =
+      desktop::base::write(1, output, sizeof(output) - 1, static_cast<size_t *>(readOnly));
+  failures += refusedWrite != desktop::SystemCallError::kAccess;
+  failures += munmap(readOnly, kPageSize) != 0;
+
+  // Reserve three inaccessible pages and replace only the middle one. The two guard pages remain
+  // claimed and inaccessible while MAP_FIXED creates a fresh read/write mapping between them.
+  auto guarded = static_cast<char *>(mmap(nullptr, 3 * kPageSize, PROT_NONE, kAnonymous, -1, 0));
+  if (guarded == MAP_FAILED) {
+    printf("Mapping inaccessible anonymous memory failed with %d.\n", errno);
+    return 1;
+  }
+
+  auto middle = static_cast<char *>(
+      mmap(guarded + kPageSize, kPageSize, PROT_READ | PROT_WRITE, kAnonymous | MAP_FIXED, -1, 0));
+  if (middle == MAP_FAILED) {
+    printf("Replacing the middle of an inaccessible mapping failed with %d.\n", errno);
+    munmap(guarded, 3 * kPageSize);
+    return 1;
+  }
+  failures += middle != guarded + kPageSize;
+  strcpy(middle, "Accessible between two guards.");
+
+  size_t read = 0;
+  auto firstGuard = desktop::base::write(1, guarded, 1, &read);
+  auto lastGuard = desktop::base::write(1, guarded + 2 * kPageSize, 1, &read);
+  failures += firstGuard != desktop::SystemCallError::kAccess;
+  failures += lastGuard != desktop::SystemCallError::kAccess;
+  failures += strcmp(middle, "Accessible between two guards.") != 0;
+  failures += munmap(guarded, 3 * kPageSize) != 0;
+
+  // Protection is checked before MAP_FIXED releases anything. A rejected write-only request must
+  // leave the mapping and its contents untouched.
+  auto preserved =
+      static_cast<char *>(mmap(nullptr, kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0));
+  if (preserved == MAP_FAILED) {
+    return failures + 1;
+  }
+  strcpy(preserved, "Preserved after an invalid replacement.");
+  errno = 0;
+  auto invalidFixed = mmap(preserved, kPageSize, PROT_WRITE, kAnonymous | MAP_FIXED, -1, 0);
+  failures += invalidFixed != MAP_FAILED || errno != EINVAL;
+  failures += strcmp(preserved, "Preserved after an invalid replacement.") != 0;
+  failures += munmap(preserved, kPageSize) != 0;
+
+  // Every combination not represented by MemoryPermissions is rejected rather than silently
+  // granting read access, including execute-only and unknown bits.
+  constexpr int invalidProtections[] = {PROT_WRITE, PROT_EXEC, PROT_WRITE | PROT_EXEC, 8};
+  for (auto protection : invalidProtections) {
+    errno = 0;
+    auto invalid = mmap(nullptr, kPageSize, protection, kAnonymous, -1, 0);
+    failures += invalid != MAP_FAILED || errno != EINVAL;
+    if (invalid != MAP_FAILED) {
+      munmap(invalid, kPageSize);
+    }
+  }
+
+  // A non-fixed hint remains a preference. This one is outside the process VMAR, so a successful
+  // mapping must have fallen back to an address chosen by the kernel.
+  auto hinted = mmap(reinterpret_cast<void *>(kPageSize), kPageSize, PROT_READ | PROT_EXEC,
+                     kAnonymous, -1, 0);
+  failures += hinted == MAP_FAILED || hinted == reinterpret_cast<void *>(kPageSize);
+  if (hinted != MAP_FAILED) {
+    failures += munmap(hinted, kPageSize) != 0;
+  }
+
+  printf("Anonymous mmap protection and replacement checks: %s.\n", failures ? "failed" : "passed");
+  return failures;
 }
 
 // Exercises changing the protection of existing memory. A protection is both a live page-table
@@ -3840,6 +3935,10 @@ int main(int argc, char *argv[], char *[]) {
          static_cast<long>(desktop::base::handleClose(desktop::Handle(0x100000000))));
 
   if (auto result = useMemory()) {
+    return result;
+  }
+
+  if (auto result = mapAnonymousMemory()) {
     return result;
   }
 
