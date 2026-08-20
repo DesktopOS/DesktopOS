@@ -20,3 +20,4 @@ program_schemas += {
 }
 
 dynamic_programs += ['Test', 'Hello']
+app_programs += ['Test', 'Hello']

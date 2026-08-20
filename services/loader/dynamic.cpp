@@ -14,10 +14,13 @@
 #include <desktop/types.h>
 #include <stdio.h>
 #include <string.h>
+#include <string_view>
 #include <utility>
 
 namespace loader {
 namespace {
+
+constexpr std::string_view kLibrariesDirectory = "/Desktop/Libraries";
 
 uintptr_t alignDown(uintptr_t value) { return value & ~(kPageSize - 1); }
 uintptr_t alignUp(uintptr_t value) { return alignDown(value + kPageSize - 1); }
@@ -368,9 +371,10 @@ bool resolveGraph(const desktop::BootArchive &archive, const Payload &program,
       }
 
       // By the name the object asked for. A soname is the whole of what a DT_NEEDED says, and with
-      // no file system there is nowhere to look it up but the archive it came in.
+      // no broader file system there is nowhere to look it up but /Desktop/Libraries in the boot
+      // archive it came in.
       Payload payload{};
-      if (!archive.find(name, payload)) {
+      if (!archive.findIn(kLibrariesDirectory, name, payload)) {
         printf("The boot archive has no %s, which %s needs.\n", name.c_str(),
                objects[i].name.c_str());
         return false;

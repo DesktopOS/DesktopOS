@@ -102,8 +102,8 @@ static void loadBootArchive() {
   }
 
   BootArchive::File loader;
-  if (!archive.find("Loader", loader)) {
-    panic("The boot archive does not contain Loader");
+  if (!archive.find("/Desktop/Services/Loader", loader)) {
+    panic("The boot archive does not contain /Desktop/Services/Loader");
   }
 
   // Build the process here rather than remembering the image: loading copies every segment into

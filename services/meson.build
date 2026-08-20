@@ -53,6 +53,7 @@ program_extra_flags += {
 # Everything but the Loader. The Loader is what the kernel starts and what binds
 # every other image, so it is the one program that cannot be bound itself.
 dynamic_programs += ['TestService']
+service_programs += ['Loader', 'TestService']
 
 # The manifests, which declare what each service program provides. They are read
 # by the Loader out of the boot archive rather than compiled into anything, which

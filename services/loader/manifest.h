@@ -18,8 +18,9 @@ namespace loader {
 //       "services": ["testservice"]
 //     }
 //
-// `program` is an entry in the boot archive rather than a path: there is no file system yet, so
-// what can be started is what was packed at build time.
+// `program` is one logical name rather than a path. The Loader resolves it directly within
+// /Desktop/Services, so what can be started is still what was packed at build time without making
+// archive layout part of a service declaration.
 //
 // Declared rather than registered, which is the point of the arrangement. What services exist is
 // known before any of them runs, so the Loader can start one because somebody asked for it rather

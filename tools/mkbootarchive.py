@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Pack the boot archive -- the single blob of named files the kernel is handed at boot.
+"""Pack the boot archive -- the single path tree the kernel is handed at boot.
 
 This replaces the list of separate GRUB `module2` lines that used to carry one file each.
 One blob rather than N is what makes the same set of files deliverable on machines whose
 firmware has no concept of multiple modules: the PC gets it as a Multiboot2 module, and an
 ARM board gets it as a ramdisk pointed at by the device tree.
-Only the delivery differs; the parser in kernel/runtime/boot_archive.cpp is shared.
+Only the delivery differs; common/boot_archive.cpp is the reader on both sides of the system.
 
-Format (little-endian throughout; kernel/include/internal/boot_archive.h mirrors it):
+Format (little-endian throughout; common/boot_archive.cpp mirrors it):
 
     Header, at offset 0                                       40 bytes
         char     magic[8]            "DTOPARCH"
@@ -20,7 +20,7 @@ Format (little-endian throughout; kernel/include/internal/boot_archive.h mirrors
         uint64   archiveSize         total bytes, including trailing padding
 
     Entry, at headerSize + index * entrySize                  80 bytes
-        char     name[64]            NUL-terminated, so at most 63 characters
+        char     path[64]            canonical absolute ASCII path, NUL-terminated
         uint64   offset              from the start of the archive
         uint64   size                payload bytes, excluding padding
 
@@ -35,9 +35,11 @@ Two guarantees the kernel relies on:
     `+ 1` in the layout loop below. That is what lets a text payload be handed to a parser as
     a C string without first copying it somewhere NUL-terminated.
 
-Entries are written in the order given on the command line, and the kernel loads them in that
-order, so the caller controls load order. Nothing here depends on the clock or the filesystem
-beyond file contents, so the output is reproducible.
+Directories are implicit in the paths. The reader can enumerate the direct files in one without
+storing directory records, and an empty directory therefore has no representation in this archive.
+
+Entries are written in the order given on the command line. Nothing here depends on the clock or
+the filesystem beyond file contents, so the output is reproducible.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ import struct
 import sys
 
 MAGIC = b"DTOPARCH"
-VERSION = 1
+VERSION = 2
 HEADER_SIZE = 40
 ENTRY_SIZE = 80
 NAME_SIZE = 64
@@ -101,31 +103,49 @@ def build(entries: list[tuple[str, bytes]], alignment: int) -> bytes:
     return bytes(archive)
 
 
+def path_error(path: str) -> str | None:
+    if not path.isascii():
+        return "path must be ASCII"
+
+    if len(path.encode("ascii")) >= NAME_SIZE:
+        return f"path is too long (limit {NAME_SIZE - 1:d})"
+
+    if not path.startswith("/"):
+        return "path must be absolute"
+
+    if path == "/" or path.endswith("/"):
+        return "path must name a file"
+
+    components = path.split("/")[1:]
+    if any(not component for component in components):
+        return "path has an empty component"
+
+    if any(component in (".", "..") for component in components):
+        return 'path cannot contain "." or ".."'
+
+    return None
+
+
 def read_entries(pairs: list[list[str]]) -> list[tuple[str, bytes]]:
     entries = []
     seen = set()
 
-    for name, path in pairs:
-        # One byte is reserved for the terminator, which struct.pack supplies by zero-padding.
-        if len(name.encode("ascii", "replace")) >= NAME_SIZE:
-            sys.stderr.write(f"mkbootarchive: entry name too long (limit {NAME_SIZE - 1:d}): {name}\n")
+    for archive_path, source_path in pairs:
+        if error := path_error(archive_path):
+            sys.stderr.write(f"mkbootarchive: {error}: {archive_path}\n")
             raise SystemExit(1)
 
-        if not name.isascii():
-            sys.stderr.write(f"mkbootarchive: entry name must be ASCII: {name}\n")
+        if archive_path in seen:
+            sys.stderr.write(f"mkbootarchive: duplicate archive path: {archive_path}\n")
+            raise SystemExit(1)
+        seen.add(archive_path)
+
+        if not os.path.isfile(source_path):
+            sys.stderr.write(f"mkbootarchive: missing input: {source_path}\n")
             raise SystemExit(1)
 
-        if name in seen:
-            sys.stderr.write(f"mkbootarchive: duplicate entry name: {name}\n")
-            raise SystemExit(1)
-        seen.add(name)
-
-        if not os.path.isfile(path):
-            sys.stderr.write(f"mkbootarchive: missing input: {path}\n")
-            raise SystemExit(1)
-
-        with open(path, "rb") as handle:
-            entries.append((name, handle.read()))
+        with open(source_path, "rb") as handle:
+            entries.append((archive_path, handle.read()))
 
     return entries
 
@@ -138,8 +158,8 @@ def main() -> int:
         nargs=2,
         action="append",
         default=[],
-        metavar=("NAME", "PATH"),
-        help="a file to pack under NAME; repeat once per entry, in load order",
+        metavar=("ARCHIVE_PATH", "FILE"),
+        help="a file to pack at an absolute archive path; repeat once per entry",
     )
     parser.add_argument(
         "--alignment",

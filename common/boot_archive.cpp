@@ -12,7 +12,7 @@
 namespace desktop {
 namespace {
 constexpr char kMagic[8] = {'D', 'T', 'O', 'P', 'A', 'R', 'C', 'H'};
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 constexpr size_t kNameSize = 64;
 
 struct Header {
@@ -27,7 +27,7 @@ struct Header {
 } __attribute__((packed, aligned(8)));
 
 struct Entry {
-  char name[kNameSize];
+  char path[kNameSize];
   uint64_t offset;
   uint64_t size;
 } __attribute__((packed, aligned(8)));
@@ -37,10 +37,10 @@ static_assert(sizeof(Entry) == 80);
 
 bool isPowerOfTwo(uint32_t value) { return value && !(value & (value - 1)); }
 
-std::string_view entryName(const Entry &entry) {
-  auto end = static_cast<const char *>(memchr(entry.name, '\0', sizeof(entry.name)));
-  return std::string_view(entry.name,
-                          end ? static_cast<size_t>(end - entry.name) : sizeof(entry.name));
+std::string_view entryPath(const Entry &entry) {
+  auto end = static_cast<const char *>(memchr(entry.path, '\0', sizeof(entry.path)));
+  return std::string_view(entry.path,
+                          end ? static_cast<size_t>(end - entry.path) : sizeof(entry.path));
 }
 
 bool overlaps(const Entry &left, const Entry &right) {
@@ -48,6 +48,33 @@ bool overlaps(const Entry &left, const Entry &right) {
   auto leftSize = left.size + 1;
   auto rightSize = right.size + 1;
   return (left.offset < right.offset + rightSize) && (right.offset < left.offset + leftSize);
+}
+
+bool isCanonicalPath(std::string_view path) {
+  if ((path.size() < 2) || (path.front() != '/') || (path.back() == '/')) {
+    return false;
+  }
+
+  size_t component = 1;
+  while (component < path.size()) {
+    auto slash = path.find('/', component);
+    auto end = slash == std::string_view::npos ? path.size() : slash;
+    auto name = path.substr(component, end - component);
+
+    if (name.empty() || (name == ".") || (name == "..")) {
+      return false;
+    }
+
+    for (auto character : name) {
+      if (static_cast<unsigned char>(character) > 0x7f) {
+        return false;
+      }
+    }
+
+    component = end + 1;
+  }
+
+  return true;
 }
 } // namespace
 
@@ -65,6 +92,8 @@ const char *bootArchiveStatusMessage(BootArchiveStatus status) {
     return "the boot archive header is corrupt";
   case BootArchiveStatus::kInvalidEntry:
     return "the boot archive entry table is corrupt";
+  case BootArchiveStatus::kInvalidPath:
+    return "the boot archive contains a noncanonical path";
   }
 
   return "the boot archive is corrupt";
@@ -115,7 +144,7 @@ BootArchive::BootArchive(const void *archive, size_t size)
 
   for (uint32_t i = 0; i < count_; ++i) {
     auto each = static_cast<const Entry *>(entry(i));
-    if (!memchr(each->name, '\0', sizeof(each->name)) ||
+    if (!memchr(each->path, '\0', sizeof(each->path)) ||
         (each->offset % header->payloadAlignment) || (each->offset < payloadStart) ||
         (each->offset >= header->archiveSize) ||
         (each->size >= header->archiveSize - each->offset) || base_[each->offset + each->size]) {
@@ -124,9 +153,15 @@ BootArchive::BootArchive(const void *archive, size_t size)
       return;
     }
 
+    if (!isCanonicalPath(entryPath(*each))) {
+      status_ = BootArchiveStatus::kInvalidPath;
+      count_ = 0;
+      return;
+    }
+
     for (uint32_t j = 0; j < i; ++j) {
       auto prior = static_cast<const Entry *>(entry(j));
-      if ((entryName(*each) == entryName(*prior)) || overlaps(*each, *prior)) {
+      if ((entryPath(*each) == entryPath(*prior)) || overlaps(*each, *prior)) {
         status_ = BootArchiveStatus::kInvalidEntry;
         count_ = 0;
         return;
@@ -139,7 +174,7 @@ BootArchive::BootArchive(const void *archive, size_t size)
 
 BootArchive::File BootArchive::file(uint32_t index) const {
   auto item = static_cast<const Entry *>(entry(index));
-  auto path = entryName(*item);
+  auto path = entryPath(*item);
   auto slash = path.rfind('/');
   auto name = slash == std::string_view::npos ? path : path.substr(slash + 1);
   return {path, name, base_ + item->offset, static_cast<size_t>(item->offset),

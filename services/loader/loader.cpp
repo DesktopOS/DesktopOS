@@ -48,6 +48,9 @@ using desktop::SystemCallError;
 
 // What the loader starts. One name for now, and the archive says where the bytes are.
 constexpr char kProgram[] = "Test";
+constexpr std::string_view kAppsDirectory = "/Desktop/Apps";
+constexpr std::string_view kServicesDirectory = "/Desktop/Services";
+constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
 
 // Names the phase a failure came out of, and passes the failure on.
 //
@@ -134,9 +137,9 @@ struct Launched {
 // coroutines refer to one of these for as long as it exists -- the server's loop and the reaper --
 // and a vector that grew underneath them would move what they are holding.
 struct Session {
-  // The program, which is its archive entry. Its own copy rather than the caller's, because what
-  // asked for it is gone long before it ends and this is what says which one ended -- and because
-  // it is what a later open matches against to find this instance already running.
+  // The program's logical name. Its own copy rather than the caller's, because what asked for it is
+  // gone long before it ends and this is what says which one ended -- and because it is what a
+  // later open matches against to find this instance already running.
   std::string name;
 
   Launched launched;
@@ -170,11 +173,13 @@ struct Session {
 //
 // Raises on anything that stops the process being built, and leaves what it had got as far as in
 // `launched` -- which the caller drops, and dropping is what gives it back.
-void buildProcess(const Archive &archive, const char *name, desktop::base::Channel &serviceRegistry,
-                  desktop::base::Channel &provider, Launched &launched) {
+void buildProcess(const Archive &archive, std::string_view directory, const char *name,
+                  desktop::base::Channel &serviceRegistry, desktop::base::Channel &provider,
+                  Launched &launched) {
   loader::Payload payload{};
-  if (!archive.reader.find(name, payload)) {
-    printf("The boot archive has no entry named %s.\n", name);
+  if (!archive.reader.findIn(directory, name, payload)) {
+    printf("The boot archive has no %s in %.*s.\n", name, static_cast<int>(directory.size()),
+           directory.data());
     throw desktop::NotFoundException();
   }
 
@@ -276,7 +281,7 @@ public:
   // findable -- a service that silently did not exist would be discovered as a kNotFound much later
   // and much further away.
   void readManifests() {
-    for (const auto &payload : archive_.reader) {
+    for (const auto &payload : archive_.reader.filesIn(kPackageManifestDirectory)) {
       if (!isManifest(payload.name)) {
         continue;
       }
@@ -326,7 +331,8 @@ public:
       auto session = std::make_unique<Session>();
       session->name = name;
 
-      buildProcess(archive_, name, registry.second, provided.second, session->launched);
+      buildProcess(archive_, service ? kServicesDirectory : kAppsDirectory, name, registry.second,
+                   provided.second, session->launched);
 
       // Only now, because until the process is built there is a path on which the session is
       // dropped, and a channel this had already moved into it is one nothing would close.
@@ -469,8 +475,8 @@ private:
   // it is this one and it is already running.
   static constexpr const char *kLoaderService = "loader";
 
-  // A manifest is an archive entry whose name ends this way. By suffix rather than by a list
-  // somewhere, so that adding a service is adding a file.
+  // A package manifest is a file in the manifest directory whose name ends this way. By suffix
+  // rather than by a list somewhere, so that adding a service is adding a file.
   static bool isManifest(std::string_view name) {
     return name.size() > 5 && name.substr(name.size() - 5) == ".json";
   }

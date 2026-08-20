@@ -21,6 +21,7 @@ enum class BootArchiveStatus {
   kUnsupportedVersion,
   kInvalidHeader,
   kInvalidEntry,
+  kInvalidPath,
 };
 
 const char *bootArchiveStatusMessage(BootArchiveStatus status);
@@ -31,8 +32,7 @@ const char *bootArchiveStatusMessage(BootArchiveStatus status);
 class BootArchive {
 public:
   struct File {
-    // `path` is the complete entry name. `name` is the component after its last slash, or the whole
-    // entry for the version-one flat archive.
+    // `path` is the complete absolute path. `name` is its final component.
     std::string_view path;
     std::string_view name;
     const void *data = nullptr;
@@ -54,14 +54,17 @@ public:
     uint32_t index_;
   };
 
+  class DirectoryRange;
+
   class DirectoryIterator {
   public:
-    DirectoryIterator(const BootArchive *archive, std::string_view directory, uint32_t index);
     File operator*() const;
     DirectoryIterator &operator++();
     bool operator==(const DirectoryIterator &other) const;
 
   private:
+    friend class DirectoryRange;
+    DirectoryIterator(const BootArchive *archive, std::string_view directory, uint32_t index);
     void seek();
 
     const BootArchive *archive_;
@@ -94,8 +97,7 @@ public:
   Iterator end() const { return Iterator(this, count_); }
   uint32_t count() const { return count_; }
 
-  // An exact entry name. The final version of the format makes this an absolute path; version one
-  // calls the same field a name, which keeps this useful while its two readers are consolidated.
+  // An exact absolute path.
   bool find(std::string_view path, File &file) const;
 
   // A file named by one component directly inside `directory`, without constructing a path.

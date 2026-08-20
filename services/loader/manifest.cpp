@@ -16,6 +16,11 @@ namespace {
 // What a manifest may say. Anything else is refused by name, so that the error names the key rather
 // than leaving a caller to work out why an attribute it wrote had no effect.
 bool isKnownKey(std::string_view key) { return (key == "program") || (key == "services"); }
+
+bool isProgramName(std::string_view name) {
+  return !name.empty() && (name != ".") && (name != "..") &&
+         (name.find('/') == std::string_view::npos);
+}
 } // namespace
 
 bool parseManifest(const char *text, Declaration &declaration, std::string &error) {
@@ -45,13 +50,13 @@ bool parseManifest(const char *text, Declaration &declaration, std::string &erro
 
   auto program = object->if_contains("program");
   if (!program || !program->is_string()) {
-    error = "\"program\" is required and names an entry in the boot archive";
+    error = "\"program\" is required and names a service program";
     return false;
   }
 
   declaration.program = program->get_string().c_str();
-  if (declaration.program.empty()) {
-    error = "\"program\" is empty";
+  if (!isProgramName(declaration.program)) {
+    error = "\"program\" is not a single service name";
     return false;
   }
 

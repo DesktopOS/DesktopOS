@@ -5,12 +5,14 @@ and the loader loads them.
 
 The loader process itself exists -- `services/loader` -- and both halves are now written.
 
-**Static images.** It reads an `ET_EXEC` out of the boot archive, maps the read-only and
+**Static images.** It resolves logical application and service names within `/Desktop/Apps` and
+`/Desktop/Services`, reads an `ET_EXEC` out of the boot archive, maps the read-only and
 read-execute segments straight out of the archive's pageset, builds the writable ones as read-only
 mappings that `vmarAlloc` turns copy-on-write, writes a System V entry stack into a pageset of its
 own, and starts the first thread.
 
-**Dynamic images.** It reads `PT_DYNAMIC`, resolves `DT_NEEDED` against the archive by soname,
+**Dynamic images.** It reads `PT_DYNAMIC`, resolves each `DT_NEEDED` soname within
+`/Desktop/Libraries`,
 places every object, and **applies every relocation from outside the process** -- patched into the
 private pagesets it fills before they are handed over. There is no interpreter inside the process
 and no `PT_INTERP`, because there is nothing left for one to do: by the time the first instruction

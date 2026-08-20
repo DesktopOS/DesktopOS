@@ -411,6 +411,15 @@ src_root = meson.project_source_root()
 # kernel/include, reachable via -Iinclude; they now come from upstream directly.
 subdir('external')
 
+# The archive writer runs on the build machine, so its format and path tests do too. Reuse the
+# configured Python that already generates llvm-libc's headers rather than adding another toolchain
+# discovery path.
+test(
+  'boot archive writer',
+  libc_python,
+  args: files('tools/mkbootarchive_test.py'),
+)
+
 # Generates the system call numbers, dispatch and stubs from the declarations in
 # common-include/base/system. Before the include lists below, which pick up the
 # build directory it writes into, and before both consumers.
@@ -512,6 +521,8 @@ if user_space_supported
   program_schemas = {}
   program_extra_flags = {}
   dynamic_programs = []
+  app_programs = []
+  service_programs = []
   capnp_schemas = {}
   service_manifests = []
 
@@ -758,20 +769,55 @@ if user_space_supported
   # a machine whose firmware has no module concept gets the same bytes as a
   # ramdisk. See the docstring in that script for the format.
   #
-  # Loader is what the kernel starts: it builds a process from that image and hands
-  # the archive on to it as a pageset. Everything after that the Loader starts
-  # itself, out of this same archive.
-  #
-  # The order below is the order the entries are written and the order a reader
-  # walks them, so Loader is first.
+  # Loader is what the kernel starts, from /Desktop/Services. It builds a process
+  # from an image in /Desktop/Apps or /Desktop/Services and hands the archive on to
+  # it as a pageset. Everything after that the Loader starts itself, out of this
+  # same archive.
   #
   # The shared objects are here because every program but the Loader is bound
   # against them, and the archive is how anything reaches the machine before there
   # is a file system. They are named by their sonames, which is both what a
   # DT_NEEDED entry in one of them says about another and what the Loader looks
-  # them up by: it resolves a dependency against these names and nothing else,
-  # there being no search path to resolve it against.
+  # them up by, within /Desktop/Libraries.
   #############################################################
+
+  boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
+
+  foreach name : app_programs
+    boot_archive_command += [
+      '--entry',
+      '/Desktop/Apps/' + name,
+      program_bin_map[name],
+    ]
+  endforeach
+
+  boot_libraries = {
+    'libbase.so': base_shared_library[0],
+    'libc++.so': cxx_shared_library[0],
+    'libbase-cpp.so': base_cpp_shared_library[0],
+  }
+  foreach name, file : boot_libraries
+    boot_archive_command += ['--entry', '/Desktop/Libraries/' + name, file]
+  endforeach
+
+  foreach name : service_programs
+    boot_archive_command += [
+      '--entry',
+      '/Desktop/Services/' + name,
+      program_bin_map[name],
+    ]
+  endforeach
+
+  # Every package manifest declared by a service lands in the one directory the
+  # Loader scans. Adding another manifest to service_manifests is enough to pack
+  # and discover it; there is no parallel hard-coded command entry to update.
+  foreach manifest : service_manifests
+    boot_archive_command += [
+      '--entry',
+      '/Desktop/Manifests/Packages/' + fs.name(manifest),
+      manifest,
+    ]
+  endforeach
 
   boot_archive = custom_target(
     'Boot.img',
@@ -781,38 +827,7 @@ if user_space_supported
       cxx_shared_library[0],
       base_cpp_shared_library[0],
     ],
-    command: [
-      mkbootarchive_tool,
-      '--output',
-      '@OUTPUT@',
-      '--entry',
-      'Loader',
-      program_bin_map['Loader'],
-      '--entry',
-      'Test',
-      program_bin_map['Test'],
-      '--entry',
-      'Hello',
-      program_bin_map['Hello'],
-      '--entry',
-      'TestService',
-      program_bin_map['TestService'],
-      # The manifest, whose name ends in .json because that is how the Loader
-      # finds it: it walks the archive rather than being told where to look, so
-      # declaring a service is adding a file here and nothing else.
-      '--entry',
-      'testservice.json',
-      service_manifests[0],
-      '--entry',
-      'libbase.so',
-      base_shared_library[0],
-      '--entry',
-      'libc++.so',
-      cxx_shared_library[0],
-      '--entry',
-      'libbase-cpp.so',
-      base_cpp_shared_library[0],
-    ],
+    command: boot_archive_command,
     build_by_default: true,
   )
 

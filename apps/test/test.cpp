@@ -1155,15 +1155,72 @@ static int readBootArchive() {
 
   printf("Mapped it at %p: %llu files.\n", reinterpret_cast<void *>(start),
          static_cast<unsigned long long>(reader.count()));
+  if (reader.count() != 8) {
+    printf("The boot archive should contain 8 files.\n");
+    return 1;
+  }
+
   for (auto file : reader) {
     printf("  %.*s, %llu bytes at offset %llu.\n", static_cast<int>(file.path.size()),
            file.path.data(), static_cast<unsigned long long>(file.size),
            static_cast<unsigned long long>(file.offset));
   }
 
+  struct ExpectedDirectory {
+    std::string_view path;
+    size_t files;
+  };
+  constexpr ExpectedDirectory directories[] = {
+      {"/Desktop/Apps", 2},
+      {"/Desktop/Libraries", 3},
+      {"/Desktop/Services", 2},
+      {"/Desktop/Manifests/Packages", 1},
+  };
+
+  for (const auto &directory : directories) {
+    size_t files = 0;
+    for ([[maybe_unused]] auto file : reader.filesIn(directory.path)) {
+      ++files;
+    }
+
+    printf("  %.*s has %llu direct file(s), expecting %llu.\n",
+           static_cast<int>(directory.path.size()), directory.path.data(),
+           static_cast<unsigned long long>(files),
+           static_cast<unsigned long long>(directory.files));
+    if (files != directory.files) {
+      return 1;
+    }
+  }
+
+  constexpr std::string_view expectedPaths[] = {
+      "/Desktop/Apps/Test",
+      "/Desktop/Apps/Hello",
+      "/Desktop/Libraries/libbase.so",
+      "/Desktop/Libraries/libc++.so",
+      "/Desktop/Libraries/libbase-cpp.so",
+      "/Desktop/Services/Loader",
+      "/Desktop/Services/TestService",
+      "/Desktop/Manifests/Packages/testservice.json",
+  };
+  for (auto path : expectedPaths) {
+    desktop::BootArchive::File expected;
+    if (!reader.find(path, expected)) {
+      printf("The boot archive does not contain %.*s.\n", static_cast<int>(path.size()),
+             path.data());
+      return 1;
+    }
+  }
+
+  // Packages are below Manifests rather than direct files in it. This is the distinction the
+  // non-recursive directory walk has to preserve for a later filesystem to use it as a directory.
+  if (reader.filesIn("/Desktop/Manifests").begin() != reader.filesIn("/Desktop/Manifests").end()) {
+    printf("/Desktop/Manifests unexpectedly has a direct file.\n");
+    return 1;
+  }
+
   desktop::BootArchive::File image;
-  if (!reader.find("Test", image)) {
-    printf("The boot archive does not contain Test.\n");
+  if (!reader.find("/Desktop/Apps/Test", image)) {
+    printf("The boot archive does not contain /Desktop/Apps/Test.\n");
     return 1;
   }
 
@@ -2515,6 +2572,19 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
 
   if (refused.ok()) {
     printf("  it should not have succeeded.\n");
+    ++failures;
+  }
+
+  // The RPC names an application, not a place in the boot archive. Keeping that distinction is
+  // what allows the path tree to become part of a broader filesystem without making callers carry
+  // its layout as an API.
+  auto absolute = loader.launchRequest();
+  absolute.setName("/Desktop/Apps/Hello");
+
+  auto pathRefused = co_await absolute.send();
+  printf("  asking with an archive path answered %ld.\n", static_cast<long>(pathRefused.status()));
+  if (pathRefused.ok()) {
+    printf("  a launch name should be one component, not an archive path.\n");
     ++failures;
   }
 

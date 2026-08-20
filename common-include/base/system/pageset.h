@@ -52,7 +52,8 @@ SystemCall SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size,
 // The archive the system booted from, which is where the first program's own image came from.
 //
 // On return, pageset will contain a handle to a pageset over it and size will contain its extent,
-// rounded up to whole pages. The format is what tools/mkbootarchive.py writes.
+// rounded up to whole pages. tools/mkbootarchive.py writes the format and
+// <desktop/boot_archive.h> reads it.
 //
 // It is the same memory the kernel read at boot rather than a copy, so every caller gets a handle
 // to one pageset. The handle therefore carries neither kWrite nor kAlloc: a writable mapping would
