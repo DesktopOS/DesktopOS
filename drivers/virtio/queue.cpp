@@ -80,34 +80,55 @@ bool Queue::create(uint16_t size, void *memory, uint64_t physical, size_t extent
   return true;
 }
 
-bool Queue::offer(uint64_t address, uint32_t length, bool deviceWritable, uint16_t &descriptor) {
-  if (!available_) {
+bool Queue::offer(const Buffer *buffers, size_t count, uint16_t &head) {
+  // Checked before anything is taken, so that a chain that does not fit leaves the queue exactly as
+  // it was rather than half built out of descriptors nothing will ever give back.
+  if (!count || (count > available_)) {
     return false;
   }
 
-  auto index = free_;
-  free_ = descriptors_[index].next;
-  --available_;
+  auto first = free_;
+  auto previous = uint16_t{0};
 
-  descriptors_[index].address = address;
-  descriptors_[index].length = length;
-  descriptors_[index].flags = deviceWritable ? kDescriptorWrite : 0;
-  descriptors_[index].next = 0;
+  for (size_t i = 0; i < count; ++i) {
+    auto index = free_;
+    free_ = descriptors_[index].next;
+    --available_;
 
-  driverRing_[offered_ % size_] = index;
+    descriptors_[index].address = buffers[i].address;
+    descriptors_[index].length = buffers[i].length;
+    descriptors_[index].flags = buffers[i].deviceWritable ? kDescriptorWrite : 0;
+    descriptors_[index].next = 0;
 
-  // The descriptor and the ring entry both have to be visible before the index that says they are
+    // Linked backwards, once the next one is known. The chain flag belongs to the descriptor
+    // pointing on rather than to the one pointed at.
+    if (i) {
+      descriptors_[previous].flags |= kDescriptorNext;
+      descriptors_[previous].next = index;
+    }
+
+    previous = index;
+  }
+
+  driverRing_[offered_ % size_] = first;
+
+  // The descriptors and the ring entry all have to be visible before the index that says they are
   // there. This is the fence that makes the ring a queue rather than a race.
   std::atomic_thread_fence(std::memory_order_seq_cst);
 
   ++offered_;
   *driverIndex_ = offered_;
 
-  descriptor = index;
+  head = first;
   return true;
 }
 
-bool Queue::take(uint16_t &descriptor, uint32_t &length) {
+bool Queue::offer(uint64_t address, uint32_t length, bool deviceWritable, uint16_t &head) {
+  Buffer buffer{address, length, deviceWritable};
+  return offer(&buffer, 1, head);
+}
+
+bool Queue::take(uint16_t &head, uint32_t &length) {
   // Read once and fenced after, so that what is read out of the ring below is what the device wrote
   // before it moved the index rather than whatever the ring holds by the time this looks.
   auto used = *deviceIndex_;
@@ -127,11 +148,26 @@ bool Queue::take(uint16_t &descriptor, uint32_t &length) {
 
   ++taken_;
 
-  descriptors_[index].next = free_;
-  free_ = index;
-  ++available_;
+  // The whole chain, walked before anything is relinked: the free list runs through the same `next`
+  // field the chain does, so writing one would lose the other.
+  auto current = index;
+  for (;;) {
+    auto chained = (descriptors_[current].flags & kDescriptorNext) != 0;
+    auto next = descriptors_[current].next;
 
-  descriptor = index;
+    descriptors_[current].flags = 0;
+    descriptors_[current].next = free_;
+    free_ = current;
+    ++available_;
+
+    if (!chained || (next >= size_)) {
+      break;
+    }
+
+    current = next;
+  }
+
+  head = index;
   return true;
 }
 } // namespace virtio

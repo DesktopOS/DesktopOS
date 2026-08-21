@@ -24,9 +24,10 @@ namespace virtio {
 // implements it, but split is what every device offers and it is one ring layout rather than a
 // negotiation, so it is the one to have first.
 //
-// Single-descriptor requests only: one buffer per request, no chaining. That is the whole of what
-// an entropy device needs, and the shape a block device wants -- a header, a payload and a status
-// byte chained together -- is what the phase that adds one will grow this into.
+// Buffers are offered as a chain, because that is the shape a device expects a request in: a block
+// read is a header the device reads, a payload it writes and a status byte it writes, and the three
+// are one request precisely because they are chained. A device with nothing to say beyond "fill
+// this" is a chain of one, which is what an entropy read is.
 class Queue {
 public:
   // The three rings, at the offsets this lays them out at within the memory it was given.
@@ -51,16 +52,28 @@ public:
   uint16_t size() const { return size_; }
   const Layout &layout() const { return layout_; }
 
-  // Offers one buffer to the device. `deviceWritable` says which way it goes: set for a buffer the
-  // device fills, clear for one it reads.
-  //
-  // False when every descriptor is already outstanding. The caller is expected to have taken the
-  // completions it was told about before asking for another.
-  bool offer(uint64_t address, uint32_t length, bool deviceWritable, uint16_t &descriptor);
+  // One buffer of a request. `deviceWritable` says which way it goes: set for a buffer the device
+  // fills, clear for one it reads.
+  struct Buffer {
+    uint64_t address;
+    uint32_t length;
+    bool deviceWritable;
+  };
 
-  // Takes one completion, if there is one. `length` is how much the device wrote, which for a
-  // buffer it only read is zero.
-  bool take(uint16_t &descriptor, uint32_t &length);
+  // Offers a request to the device, as one chain of buffers in the order the device expects them.
+  //
+  // False when there are not that many descriptors free. The caller is expected to have taken the
+  // completions it was told about before asking for another, and nothing here is consumed when it
+  // fails -- a chain is offered whole or not at all.
+  bool offer(const Buffer *buffers, size_t count, uint16_t &head);
+
+  // The single-buffer case, which is a chain of one.
+  bool offer(uint64_t address, uint32_t length, bool deviceWritable, uint16_t &head);
+
+  // Takes one completion, if there is one. `head` is the first descriptor of the chain that
+  // completed and `length` is how much the device wrote across it, which for a request it only read
+  // is zero. The whole chain goes back to the free list.
+  bool take(uint16_t &head, uint32_t &length);
 
 private:
   // The three ring structures, exactly as the specification lays them out. Packed because their

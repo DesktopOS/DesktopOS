@@ -45,6 +45,7 @@ public:
   static constexpr uint32_t kInterruptConfigurationChanged = 2;
 
   // The device kinds this tree has a driver for, out of the many the specification numbers.
+  static constexpr uint32_t kDeviceBlock = 2;
   static constexpr uint32_t kDeviceEntropy = 4;
 
   // Points this at a mapped register window, checking that a device is really there.

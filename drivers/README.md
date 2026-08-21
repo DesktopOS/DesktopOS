@@ -8,12 +8,13 @@ That is the whole of the model. The rest of this file is what each of those word
 already in the tree to build it on, and what has to be written.
 
 This is the document the implementation phases are written against, and the table at the end says
-which phase owns which part. **Phases 1 to 5 are built, and a device is driven.** The kernel
+which phase owns which part. **Phases 1 to 6 are built, and two device classes work.** The kernel
 enumerates both machines and hands user space the table; device memory, DMA memory and interrupt
 lines are behind System rights a manifest grants; the Device Manager matches devices to drivers and
-hands each one over; and `VirtioEntropy` maps a transport's registers uncached, negotiates with it,
-puts a buffer in a queue the device reads by physical address, waits on a real interrupt, and comes
-back with bytes that differ on every boot. What is left is more devices and the other architecture.
+hands each one over; and two virtio drivers map their transports uncached, negotiate, drive split
+virtqueues the device reads by physical address, and wait on real interrupts. `entropy/0` returns
+bytes that differ on every boot and `block/0` reads a disk whose every sector says which sector it
+is. What is left is the other architecture, which is Phase 7.
 
 ## The shape
 
@@ -387,6 +388,23 @@ The transport and the queue are compiled into the driver rather than built as a 
 way the Loader keeps its ELF work in files of its own. There is one virtio driver; when there are
 three, a shared object in the boot archive is the question to ask.
 
+### A transfer goes through the pool, not into the caller's memory
+
+A block read is asked for into a pageset the caller supplies, and the device never sees it. A device
+reads and writes by physical address with nothing to translate one, and an ordinary pageset is pages
+gathered one at a time from wherever the allocator had them -- neither contiguous nor knowable from
+the driver. So the driver maps the caller's pageset for the length of one call and copies through
+the pool the Device Manager minted, which is the memory that *is* contiguous and whose address it
+was told.
+
+That is also what bounds a transfer: one request moves as much as the pool's payload area holds, and
+`transferred` says how much moved so a caller knows where to ask from next.
+
+**The buffer handle moves**, as every handle in this system does, so a caller that will read again
+duplicates first and pays a system call for it. The shape that avoids this is a buffer registered
+once and named by later calls; it is what to add when something does enough block IO for it to
+matter, and nothing does yet.
+
 ### DMA
 
 `pagesetCreateContiguous`, over `allocatePages(order, zeroed, limit)`, wrapped in a
@@ -540,7 +558,7 @@ close. Rebinding after that is a policy nobody has written.
 | 3 | The interrupt object: `interruptCreate`/`interruptAck`, mask, unmask, remove | done |
 | 4 | System grant, the Device Manager, `bind` against a null driver | done |
 | 5 | virtio-mmio transport and virtqueues; the entropy driver, end to end on aarch64 | done |
-| 6 | The block class and the virtio-block driver | user |
+| 6 | The block class and the virtio-block driver | done |
 | 7 | x86-64 parity: IOAPIC beyond sixteen lines, MSI, ECAM, a PCI bus driver, virtio-pci | both |
 
 Phase 7 is the large one, and it is the reason for the shape of everything before it. It adds the

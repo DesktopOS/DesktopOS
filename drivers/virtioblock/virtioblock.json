@@ -1,0 +1,6 @@
+{
+  "program": "VirtioBlock",
+  "services": ["driver.virtio-block"],
+  "devices": ["dt:virtio,mmio"],
+  "class": "block"
+}

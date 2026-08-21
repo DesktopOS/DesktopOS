@@ -31,6 +31,8 @@
 #include <base/vmar.h>
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
 #include <algorithm>
+#include <block.capnp.h>
+#include <block.rpc.h>
 #include <capnp/message.h>
 #include <capnp/serialize.h>
 #include <desktop/boot_archive.h>
@@ -1219,8 +1221,8 @@ static int readBootArchive() {
 
   printf("Mapped it at %p: %llu files.\n", reinterpret_cast<void *>(start),
          static_cast<unsigned long long>(reader.count()));
-  if (reader.count() != 14) {
-    printf("The boot archive should contain 14 files.\n");
+  if (reader.count() != 16) {
+    printf("The boot archive should contain 16 files.\n");
     return 1;
   }
 
@@ -1237,8 +1239,8 @@ static int readBootArchive() {
   constexpr ExpectedDirectory kDirectories[] = {
       {"/Desktop/Apps", 2},
       {"/Desktop/Libraries", 3},
-      {"/Desktop/Services", 5},
-      {"/Desktop/Manifests/Packages", 4},
+      {"/Desktop/Services", 6},
+      {"/Desktop/Manifests/Packages", 5},
   };
 
   for (const auto &directory : kDirectories) {
@@ -1267,10 +1269,12 @@ static int readBootArchive() {
       "/Desktop/Services/DeviceManager",
       "/Desktop/Services/NullDriver",
       "/Desktop/Services/VirtioEntropy",
+      "/Desktop/Services/VirtioBlock",
       "/Desktop/Manifests/Packages/testservice.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
       "/Desktop/Manifests/Packages/nulldriver.json",
       "/Desktop/Manifests/Packages/virtioentropy.json",
+      "/Desktop/Manifests/Packages/virtioblock.json",
   };
   for (auto path : kExpectedPaths) {
     desktop::BootArchive::File expected;
@@ -2994,6 +2998,11 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
   // The entropy class, which is the first one a real driver serves. A machine with no such device
   // is not a failure -- the PC has no virtio-mmio at all until PCI arrives -- so this asks and goes
   // on if the answer is nothing.
+  //
+  // Everything below awaits in this coroutine rather than spawning tasks and running the executor
+  // again. A nested run() works until the first thing after it suspends: stop() clears the flag the
+  // outer loop is running on, so that loop exits and everything past that point is skipped without
+  // ever failing.
   auto entropyRequest = devices.listRequest();
   entropyRequest.setClass("entropy");
 
@@ -3014,51 +3023,137 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
       desktop::rpc::Entropy::Client entropy(entropyTransport);
       entropyTransport.start();
 
-      // Twice, and both are printed. What this proves is the whole of the phase: the driver mapped
-      // a device's registers uncached, negotiated with it, put a buffer in a queue the device reads
+      // Twice, and both are printed. What this proves is the whole of the driver: it mapped a
+      // device's registers uncached, negotiated with it, put a buffer in a queue the device reads
       // by physical address, waited on a real interrupt, and came back with what the device wrote.
       // Two reads that came back identical would mean it was reading its own zeroed buffer.
-      unsigned char first[16] = {};
-      unsigned char second[16] = {};
-      auto read = [&](unsigned char *into) -> desktop::base::Task {
+      unsigned char taken[2][16] = {};
+      for (auto &into : taken) {
         auto request = entropy.readRequest();
-        request.setCount(sizeof(first));
+        request.setCount(sizeof(into));
 
         auto answer = co_await request.send();
-        if (!answer.ok() || (answer.results().getData().size() != sizeof(first))) {
+        if (!answer.ok() || (answer.results().getData().size() != sizeof(into))) {
           printf("  reading entropy failed with %ld.\n", static_cast<long>(answer.status()));
           ++failures;
-        } else {
-          memcpy(into, answer.results().getData().begin(), sizeof(first));
+          break;
         }
 
-        executor.stop();
-        co_return;
-      };
-
-      executor.spawn(read(first));
-      executor.run();
-      executor.spawn(read(second));
-      executor.run();
+        memcpy(into, answer.results().getData().begin(), sizeof(into));
+      }
 
       printf("  %s gave", name.cStr());
-      for (auto value : first) {
+      for (auto value : taken[0]) {
         printf(" %02x", value);
       }
 
       printf(" then");
-      for (auto value : second) {
+      for (auto value : taken[1]) {
         printf(" %02x", value);
       }
 
       printf(".\n");
-      if (!memcmp(first, second, sizeof(first))) {
+      if (!memcmp(taken[0], taken[1], sizeof(taken[0]))) {
         printf("  two reads of an entropy device came back the same.\n");
         ++failures;
       }
 
       entropyTransport.stop();
       desktop::base::handleClose(entropyDevice.handles.device);
+    }
+  }
+
+  // The block class, and a disk whose every sector says which sector it is. What that buys is the
+  // difference between a driver that reads and one that reads the right thing: an image of
+  // identical sectors would come back correct from a driver off by a sector in either direction.
+  auto blockRequest = devices.listRequest();
+  blockRequest.setClass("block");
+
+  auto blockList = co_await blockRequest.send();
+  if (blockList.ok() && blockList.results().getDevices().size()) {
+    auto name = blockList.results().getDevices()[0];
+    auto openBlock = devices.openRequest();
+    openBlock.setName(name);
+
+    auto blockDevice = co_await openBlock.send();
+    if (!blockDevice.ok()) {
+      printf("  opening %s failed with %ld.\n", name.cStr(),
+             static_cast<long>(blockDevice.status()));
+      ++failures;
+    } else {
+      desktop::base::rpc::Client blockTransport(executor, blockDevice.handles.device,
+                                                desktop::rpc::Block::kInterfaceId);
+      desktop::rpc::Block::Client disk(blockTransport);
+      blockTransport.start();
+
+      auto described = co_await disk.infoRequest().send();
+      if (!described.ok()) {
+        printf("  asking %s about itself failed with %ld.\n", name.cStr(),
+               static_cast<long>(described.status()));
+        ++failures;
+      } else {
+        printf("  %s is %llu blocks of %u bytes%s.\n", name.cStr(),
+               static_cast<unsigned long long>(described.results().getBlockCount()),
+               described.results().getBlockSize(),
+               described.results().getReadOnly() ? ", read only" : "");
+
+        if ((described.results().getBlockSize() != 512) ||
+            (described.results().getBlockCount() != 2048)) {
+          printf("  the disk the build makes is 2048 blocks of 512 bytes.\n");
+          ++failures;
+        }
+      }
+
+      // Somewhere to read into. Its pages are wherever the allocator had one, which is exactly why
+      // the driver cannot point the device at it and has to copy through the pool it was given.
+      constexpr size_t kBufferSize = 0x1000;
+      auto buffer = desktop::base::PagesetRef::create(kBufferSize);
+      buffer.alloc(0, kBufferSize);
+
+      auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBufferSize);
+      auto mapped = reinterpret_cast<const unsigned char *>(
+          vmar.map(buffer, kBufferSize, desktop::MemoryPermissions::kReadWrite,
+                   desktop::MemoryCache::kWriteBack, 0, vmar.start()));
+
+      // Sector zero and a sector further in, because a driver that ignores the block it was asked
+      // for reads the same thing twice and one that is off by one reads a neighbour. The number the
+      // sector carries catches both.
+      constexpr uint64_t kSectors[] = {0, 7};
+      for (auto sector : kSectors) {
+        // Duplicated because sending a handle gives it away, and this buffer is wanted again.
+        auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
+
+        auto request = disk.readRequest();
+        request.setBlock(sector);
+        request.setCount(1);
+        request.setOffset(0);
+        request.handles.buffer = copy.handle();
+
+        auto answer = co_await request.send();
+        if (!answer.ok() || (answer.results().getTransferred() != 1)) {
+          printf("  reading block %llu failed with %ld.\n", static_cast<unsigned long long>(sector),
+                 static_cast<long>(answer.status()));
+          ++failures;
+          continue;
+        }
+
+        copy.release();
+
+        uint64_t number = 0;
+        memcpy(&number, mapped + 8, sizeof(number));
+        printf("  block %llu reads \"%.8s\", sector %llu, filled with %02x.\n",
+               static_cast<unsigned long long>(sector), mapped,
+               static_cast<unsigned long long>(number), mapped[16]);
+
+        if ((memcmp(mapped, "DTOPDISK", 8) != 0) || (number != sector) ||
+            (mapped[16] != (sector & 0xff))) {
+          printf("  that is not what tools/mkdisk.py wrote there.\n");
+          ++failures;
+        }
+      }
+
+      blockTransport.stop();
+      desktop::base::handleClose(blockDevice.handles.device);
     }
   }
 

@@ -141,6 +141,7 @@ inline_offsets_tool = find_program(meson.project_source_root() / 'tools' / 'inli
 link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split.py')
 mkarm64image_tool = find_program(meson.project_source_root() / 'tools' / 'mkarm64image.py')
 mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkbootarchive.py')
+mkdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkdisk.py')
 mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
 
@@ -876,6 +877,21 @@ if user_space_supported
 
   alias_target('iso', iso)
 
+  #############################################################
+  # Disk
+  #
+  # A disk for the virt board's virtio-blk, made rather than checked in: it is a
+  # megabyte of pattern that tools/mkdisk.py describes in one page, where a
+  # binary in the tree would be a megabyte nobody could read.
+  #############################################################
+
+  disk_image = custom_target(
+    'Disk.img',
+    output: 'Disk.img',
+    command: [mkdisk_tool, '--output', '@OUTPUT@', '--sectors', '2048'],
+    build_by_default: true,
+  )
+
 endif  # user_space_supported
 
 # The boot medium is what differs most between the two machines, and it is not a
@@ -970,8 +986,16 @@ else
     # reading, and a request that is one buffer the device fills.
     '-device',
     'virtio-rng-device',
+    # And a disk, whose every sector says which sector it is -- see
+    # tools/mkdisk.py. There is no filesystem, so what a block driver is checked
+    # against is that the bytes at a sector are the bytes written to that sector,
+    # which an image of identical sectors could not show.
+    '-drive',
+    'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
+    '-device',
+    'virtio-blk-device,drive=disk0',
   ]
-  qemu_depends = [arm64_image, boot_archive]
+  qemu_depends = [arm64_image, boot_archive, disk_image]
 endif
 
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)

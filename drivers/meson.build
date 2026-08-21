@@ -23,19 +23,29 @@ program_sources += {
     'virtio/transport.cpp',
     'virtio/queue.cpp',
   ),
+  'VirtioBlock': files(
+    'virtioblock/virtioblock.cpp',
+    'virtio/transport.cpp',
+    'virtio/queue.cpp',
+  ),
 }
 
-capnp_schemas += {'entropy': 'drivers/entropy.capnp'}
+capnp_schemas += {
+  'entropy': 'drivers/entropy.capnp',
+  'block': 'drivers/block.capnp',
+}
 
 program_schemas += {
   'NullDriver': ['device', 'service_registry'],
   'VirtioEntropy': ['device', 'entropy', 'service_registry'],
+  'VirtioBlock': ['device', 'block', 'service_registry'],
 }
 
-dynamic_programs += ['NullDriver', 'VirtioEntropy']
-service_programs += ['NullDriver', 'VirtioEntropy']
+dynamic_programs += ['NullDriver', 'VirtioEntropy', 'VirtioBlock']
+service_programs += ['NullDriver', 'VirtioEntropy', 'VirtioBlock']
 
 service_manifests += files(
   'nulldriver/nulldriver.json',
   'virtioentropy/virtioentropy.json',
+  'virtioblock/virtioblock.json',
 )
