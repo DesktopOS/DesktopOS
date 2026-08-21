@@ -11,11 +11,31 @@
 #   it into /Desktop/Services beside the rest.
 #############################################################
 
-program_sources += {'NullDriver': files('nulldriver/nulldriver.cpp')}
+program_sources += {
+  'NullDriver': files('nulldriver/nulldriver.cpp'),
+  # The transport and the queue are files of the driver's rather than a library
+  # of their own, the way the Loader keeps its ELF work in files of its own.
+  # There is one virtio driver; when there are three, a shared object in the
+  # boot archive is the question to ask, and this is a few hundred lines until
+  # then.
+  'VirtioEntropy': files(
+    'virtioentropy/virtioentropy.cpp',
+    'virtio/transport.cpp',
+    'virtio/queue.cpp',
+  ),
+}
 
-program_schemas += {'NullDriver': ['device', 'service_registry']}
+capnp_schemas += {'entropy': 'drivers/entropy.capnp'}
 
-dynamic_programs += ['NullDriver']
-service_programs += ['NullDriver']
+program_schemas += {
+  'NullDriver': ['device', 'service_registry'],
+  'VirtioEntropy': ['device', 'entropy', 'service_registry'],
+}
 
-service_manifests += files('nulldriver/nulldriver.json')
+dynamic_programs += ['NullDriver', 'VirtioEntropy']
+service_programs += ['NullDriver', 'VirtioEntropy']
+
+service_manifests += files(
+  'nulldriver/nulldriver.json',
+  'virtioentropy/virtioentropy.json',
+)

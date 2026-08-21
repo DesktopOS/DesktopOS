@@ -1,0 +1,373 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Virtio entropy driver
+ *   Desktop Drivers
+ **********************************************************/
+#include "../virtio/queue.h"
+#include "../virtio/transport.h"
+
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/handle.h>
+#include <base/interrupt.h>
+#include <base/pageset.h>
+#include <base/process.h>
+#include <base/rpc/server.h>
+#include <base/vmar.h>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <entropy.capnp.h>
+#include <entropy.rpc.h>
+#include <memory>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <stdio.h>
+#include <string>
+#include <vector>
+
+namespace {
+constexpr size_t kPageSize = 0x1000;
+
+// The queue this asks for, bounded well below what any device offers. One request is outstanding at
+// a time here, so the ring exists to be a ring and not to hold a backlog.
+constexpr uint16_t kQueueSize = 8;
+
+// Where in the pool the rings stop and the bytes begin. A page, which is far more than the rings of
+// eight descriptors need and keeps the two from sharing a cache line for no reason.
+constexpr size_t kBufferOffset = kPageSize;
+
+// The most one read returns. A caller that wants more asks again; a device that has less gives
+// less.
+constexpr uint32_t kMaxRead = 1024;
+
+// One device this driver took.
+struct BoundDevice {
+  std::string name;
+  virtio::Transport transport;
+  virtio::Queue queue;
+
+  desktop::base::Pageset registers;
+  desktop::base::Vmar registerMapping;
+  desktop::base::Interrupt interrupt;
+  desktop::base::Pageset dma;
+  desktop::base::Vmar dmaMapping;
+
+  uint8_t *buffer = nullptr;
+  uint64_t bufferAddress = 0;
+  size_t bufferSize = 0;
+
+  desktop::base::Channel provider;
+  std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer;
+  std::vector<std::unique_ptr<desktop::rpc::Entropy::Server>> callers;
+};
+
+// What a driver does with a register window: maps it so that reads and writes reach the device
+// rather than a cache.
+//
+// kStrongUncacheable is Device-nGnRnE on aarch64, which is what a transport's registers want: no
+// gathering, no reordering, no early write acknowledgement. A write-back mapping of these would let
+// the processor merge two register writes into one wider access the device does not implement, and
+// hold a status read that the driver is spinning on.
+uint8_t *mapRegisters(BoundDevice &device, ::Device::Reader description) {
+  auto extent =
+      static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize());
+  auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
+
+  device.registerMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded);
+  auto base = device.registerMapping.map(
+      device.registers, rounded, desktop::MemoryPermissions::kReadWrite,
+      desktop::MemoryCache::kStrongUncacheable, 0, device.registerMapping.start());
+
+  return reinterpret_cast<uint8_t *>(base) + description.getRegisterOffset();
+}
+} // namespace
+
+// What a caller gets when it opens an entropy device.
+class EntropyService : public desktop::rpc::Entropy::Service {
+public:
+  EntropyService(desktop::base::Executor &executor, BoundDevice &device)
+      : executor_(executor), device_(device) {}
+
+  desktop::base::rpc::Handled read(ReadContext context) override {
+    auto wanted = context.params().getCount();
+    if (!wanted) {
+      context.results().initData(0);
+      context.reply();
+      co_return;
+    }
+
+    if (wanted > kMaxRead) {
+      wanted = kMaxRead;
+    }
+
+    if (wanted > device_.bufferSize) {
+      wanted = static_cast<uint32_t>(device_.bufferSize);
+    }
+
+    // One request at a time. The device fills whatever buffer it is given and there is no ordering
+    // between callers, so serialising here costs nothing that matters and means the ring never has
+    // to say which completion belongs to whom.
+    if (busy_) {
+      context.fail(desktop::SystemCallError::kNotReady);
+      co_return;
+    }
+
+    busy_ = true;
+
+    uint16_t descriptor = 0;
+    if (!device_.queue.offer(device_.bufferAddress, wanted, true, descriptor)) {
+      busy_ = false;
+      context.fail(desktop::SystemCallError::kNotReady);
+      co_return;
+    }
+
+    device_.transport.notify(0);
+
+    // Waiting for the device the same way this program waits for anything: the interrupt is an
+    // object, and awaiting it is awaiting an object. Nothing here knows it is an interrupt.
+    uint32_t filled = 0;
+    for (;;) {
+      auto status = co_await desktop::base::Awaitable(executor_, device_.interrupt.handle());
+      if (status != desktop::SystemCallError::kSuccess) {
+        busy_ = false;
+        context.fail(status);
+        co_return;
+      }
+
+      // The device is told first and the kernel second. The device goes on asserting the line until
+      // its interrupt status is acknowledged, so acknowledging the object first would unmask a line
+      // that is still raised and arrive straight back here.
+      auto raised = device_.transport.interruptStatus();
+      if (raised) {
+        device_.transport.acknowledgeInterrupt(raised);
+      }
+
+      device_.interrupt.acknowledge();
+
+      uint16_t completed = 0;
+      if (device_.queue.take(completed, filled)) {
+        break;
+      }
+    }
+
+    if (filled > wanted) {
+      filled = wanted;
+    }
+
+    auto data = context.results().initData(filled);
+    memcpy(data.begin(), device_.buffer, filled);
+
+    busy_ = false;
+    context.reply();
+    co_return;
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  BoundDevice &device_;
+  bool busy_ = false;
+};
+
+// The manager's end: one connect per caller, each getting a server of its own on the channel it
+// was handed.
+class DeviceServer : public desktop::rpc::DeviceProvider::Service {
+public:
+  DeviceServer(desktop::base::Executor &executor, BoundDevice &device)
+      : executor_(executor), device_(device), service_(executor, device) {}
+
+  desktop::base::rpc::Handled connect(ConnectContext context) override {
+    auto server = std::make_unique<desktop::rpc::Entropy::Server>(
+        executor_, context.paramHandles.client, service_);
+    server->start();
+    device_.callers.push_back(std::move(server));
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  BoundDevice &device_;
+  EntropyService service_;
+};
+
+class VirtioEntropy : public desktop::rpc::DriverProvider::Service {
+public:
+  explicit VirtioEntropy(desktop::base::Executor &executor) : executor_(executor) {}
+
+  desktop::base::rpc::Handled bind(BindContext context) override {
+    auto description = context.params().getDevice();
+    std::string name = description.getName().cStr();
+
+    // Claimed first, so that every way out of here closes them. A decline leaves nothing behind:
+    // the handles moved into this table when the message arrived, and the interrupt's line stays
+    // held until this process closes it.
+    auto device = std::make_unique<BoundDevice>();
+    device->name = name;
+    device->registers = desktop::base::Pageset(desktop::base::PagesetRef(
+        context.paramHandles.registers,
+        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
+    device->interrupt =
+        desktop::base::Interrupt{desktop::base::InterruptRef(context.paramHandles.interrupt)};
+    device->dma = desktop::base::Pageset(desktop::base::PagesetRef(
+        context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
+
+    if (!device->registers.valid() || !device->interrupt.valid() || !device->dma.valid()) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    const char *reason = nullptr;
+    try {
+      auto registers = mapRegisters(*device, description);
+      if (!device->transport.attach(registers, reason)) {
+        // An empty transport is the ordinary answer, not a fault. The virt board publishes
+        // thirty-two of them whatever is plugged in, and which device is in one can only be learned
+        // by mapping it and reading the register that says.
+        if (reason) {
+          printf("VirtioEntropy declines %s: %s.\n", name.c_str(), reason);
+        }
+
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+    } catch (const std::exception &thrown) {
+      printf("VirtioEntropy could not map %s: %s.\n", name.c_str(), thrown.what());
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (device->transport.deviceId() != virtio::Transport::kDeviceEntropy) {
+      printf("VirtioEntropy declines %s: it is virtio device %u.\n", name.c_str(),
+             device->transport.deviceId());
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    try {
+      if (!start(*device, description)) {
+        device->transport.fail();
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+    } catch (const std::exception &thrown) {
+      printf("VirtioEntropy could not start %s: %s.\n", name.c_str(), thrown.what());
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto pair = desktop::base::Channel::create();
+    device->provider = std::move(pair.first);
+
+    servers_.push_back(std::make_unique<DeviceServer>(executor_, *device));
+    device->providerServer = std::make_unique<desktop::rpc::DeviceProvider::Server>(
+        executor_, device->provider.handle(), *servers_.back());
+    device->providerServer->start();
+
+    printf("VirtioEntropy took %s: virtio device %u from vendor %x, interrupt %u.\n", name.c_str(),
+           device->transport.deviceId(), device->transport.vendorId(),
+           description.getInterruptNumber());
+
+    context.handles.provider = pair.second.release();
+    devices_.push_back(std::move(device));
+    context.reply();
+    co_return;
+  }
+
+private:
+  // Everything between reset and ready: features settled, one queue laid out in memory the device
+  // can reach, and the buffer it will fill.
+  bool start(BoundDevice &device, ::Device::Reader description) {
+    auto extent = static_cast<size_t>(description.getDmaSize());
+
+    device.dmaMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+    auto base = reinterpret_cast<uint8_t *>(
+        device.dmaMapping.map(device.dma, extent, desktop::MemoryPermissions::kReadWrite,
+                              desktop::MemoryCache::kWriteBack, 0, device.dmaMapping.start()));
+
+    device.transport.begin();
+
+    // Nothing beyond the version bit. An entropy device defines no features of its own, so what is
+    // being agreed here is only that both sides are speaking virtio 1.
+    uint64_t settled = 0;
+    if (!device.transport.negotiate(0, settled)) {
+      printf("VirtioEntropy and %s could not agree on features.\n", device.name.c_str());
+      return false;
+    }
+
+    auto maximum = device.transport.queueSizeMax(0);
+    if (!maximum) {
+      printf("%s has no request queue.\n", device.name.c_str());
+      return false;
+    }
+
+    auto size = maximum < kQueueSize ? maximum : kQueueSize;
+    if (!device.queue.create(size, base, description.getDmaAddress(), kBufferOffset)) {
+      printf("%s's queue does not fit in the memory it was given.\n", device.name.c_str());
+      return false;
+    }
+
+    device.buffer = base + kBufferOffset;
+    device.bufferAddress = description.getDmaAddress() + kBufferOffset;
+    device.bufferSize = extent - kBufferOffset;
+
+    device.transport.startQueue(0, size, device.queue.layout().descriptors,
+                                device.queue.layout().driverRing, device.queue.layout().deviceRing);
+    device.transport.finish();
+    return true;
+  }
+
+  desktop::base::Executor &executor_;
+  std::vector<std::unique_ptr<BoundDevice>> devices_;
+  std::vector<std::unique_ptr<DeviceServer>> servers_;
+};
+
+// What the Loader says to this process when the Device Manager opened the name it declared.
+class ProviderImplementation : public desktop::rpc::Provider::Service {
+public:
+  ProviderImplementation(desktop::base::Executor &executor, VirtioEntropy &driver)
+      : executor_(executor), driver_(driver) {}
+
+  desktop::base::rpc::Handled connect(ConnectContext context) override {
+    auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
+        executor_, context.paramHandles.client, driver_);
+    server->start();
+    callers_.push_back(std::move(server));
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  VirtioEntropy &driver_;
+  std::vector<std::unique_ptr<desktop::rpc::DriverProvider::Server>> callers_;
+};
+
+int main(int, char *argv[], char *[]) {
+  printf("%s is running.\n", argv[0]);
+
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    printf("%s has no port to run on.\n", argv[0]);
+    return 1;
+  }
+
+  VirtioEntropy driver(executor);
+  ProviderImplementation answering(executor, driver);
+  desktop::rpc::Provider::Server server(executor, provider, answering);
+  server.start();
+
+  executor.run();
+
+  printf("%s's loop ended, which it should not have.\n", argv[0]);
+  return 1;
+}

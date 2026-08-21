@@ -956,6 +956,20 @@ else
     # Multiboot2 module instead.
     '-initrd',
     boot_archive.full_path(),
+    # Modern virtio, which is what drivers/virtio implements. QEMU's virtio-mmio
+    # defaults force-legacy on, and a legacy transport is a different register
+    # interface: one page-frame-number register instead of three addresses, a
+    # guest page size to write, and a queue whose three rings have to be laid out
+    # contiguously. There is no reason to carry both when the machine is ours to
+    # configure, and the transport says so rather than guessing when it sees a
+    # version it does not implement.
+    '-global',
+    'virtio-mmio.force-legacy=false',
+    # Something on one of the thirty-two transports. Entropy because it is the
+    # simplest device virtio defines: one queue, no configuration space worth
+    # reading, and a request that is one buffer the device fills.
+    '-device',
+    'virtio-rng-device',
   ]
   qemu_depends = [arm64_image, boot_archive]
 endif

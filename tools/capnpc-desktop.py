@@ -108,8 +108,16 @@ def enumerant_names(request, node_id: int) -> dict[int, str]:
     raise GenerateError(f"the schema has no enum with id {node_id:#x}")
 
 
-def find_annotation(request) -> tuple[int, dict[int, str]]:
-    """The $handle annotation's id, and the names of the HandleType values it takes."""
+def find_annotation(request) -> tuple[int | None, dict[int, str]]:
+    """The $handle annotation's id, and the names of the HandleType values it takes.
+
+    None when no node in the request declares it, which means no field in this schema is a handle.
+    That is an ordinary schema and not a mistake: a class interface can be all data. capnp only puts
+    an imported node in the request when something references it, so a schema that imports the
+    annotation and never uses it looks exactly the same as one that never imported it -- there is no
+    way from here to tell a class with no handles from a schema that forgot the import, and refusing
+    both would refuse the wrong one.
+    """
     for node in request.nodes:
         if node.which() != "annotation":
             continue
@@ -124,10 +132,7 @@ def find_annotation(request) -> tuple[int, dict[int, str]]:
 
         return node.id, enumerant_names(request, kind.enum.typeId)
 
-    raise GenerateError(
-        f'no "{ANNOTATION_NAME}" annotation is in scope. An interface schema reaches it with:\n'
-        '    using Rpc = import "/base/rpc/desktop.capnp";'
-    )
+    return None, {}
 
 
 def capitalise(name: str) -> str:

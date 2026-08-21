@@ -8,13 +8,12 @@ That is the whole of the model. The rest of this file is what each of those word
 already in the tree to build it on, and what has to be written.
 
 This is the document the implementation phases are written against, and the table at the end says
-which phase owns which part. **Phases 1 to 4 are built.** The kernel enumerates both machines and
-hands user space the table; device memory, DMA memory and interrupt lines exist and are behind
-System rights a manifest grants; and the Device Manager matches the table against what the driver
-manifests declare and hands each device to the driver that claims it. On the virt board 33 devices
-bind -- thirty-two virtio-mmio transports and the RTC -- and on the PC the HPET binds while COM1 is
-declined, because everything about COM1 is reached through I/O ports a program cannot touch. What is
-missing is a driver that drives something, which is Phase 5.
+which phase owns which part. **Phases 1 to 5 are built, and a device is driven.** The kernel
+enumerates both machines and hands user space the table; device memory, DMA memory and interrupt
+lines are behind System rights a manifest grants; the Device Manager matches devices to drivers and
+hands each one over; and `VirtioEntropy` maps a transport's registers uncached, negotiates with it,
+puts a buffer in a queue the device reads by physical address, waits on a real interrupt, and comes
+back with bytes that differ on every boot. What is left is more devices and the other architecture.
 
 ## The shape
 
@@ -290,6 +289,12 @@ work, not a later tidy-up.
 Masking itself is `GICD_ICENABLER` / `GICD_ISENABLER` on aarch64, and the mask bit in the IOAPIC
 redirection entry on x86-64, where `writeIoApicIrq` already writes those entries.
 
+**There are two acknowledgements and their order matters.** The kernel object's `acknowledge` lifts
+the mask, and the device's own interrupt-status register is what stops it asserting the line. A
+driver that acknowledges the object first unmasks a line the device is still holding up, and the
+interrupt arrives again immediately. So a handler quiets the device, then the object -- see
+`EntropyService::read`, which is the shape every driver's wait loop takes.
+
 **A fourth, found while building it: nothing reachable from interrupt context may belong to the
 object.** The obvious shape -- handler and deferred call take the `Interrupt *` as their context --
 has a hole at teardown that no amount of ordering closes. Mask, then remove the handler, and the
@@ -365,6 +370,22 @@ still refused. `ContiguousPageset` and `directMapped()` are checked in
 `kernel/memory/pageset_test.cpp` beside the allocator's own self tests. The first real uncached
 mapping of a real device happens in Phase 5, when a driver reads the magic value out of a
 virtio-mmio transport, and that is the end-to-end proof.
+
+### The transport a driver actually talks to
+
+`drivers/virtio` implements the **modern** MMIO transport, which is virtio 1.x with the `Version`
+register reading 2. Not the legacy one, which is a different register interface: one page-frame
+number where this has three ring addresses, a guest page size to write, and a queue whose three
+rings must be laid out contiguously with a device-chosen alignment between them.
+
+QEMU's `virtio-mmio` defaults `force-legacy` **on**, so the run target passes
+`-global virtio-mmio.force-legacy=false`. Carrying both transports would be two things to keep right
+for no gain on a machine whose command line is ours to write, and `Transport::attach` refuses a
+version it does not implement by name rather than misreading registers.
+
+The transport and the queue are compiled into the driver rather than built as a shared object, the
+way the Loader keeps its ELF work in files of its own. There is one virtio driver; when there are
+three, a shared object in the boot archive is the question to ask.
 
 ### DMA
 
@@ -518,7 +539,7 @@ close. Rebinding after that is a policy nobody has written.
 | 2 | Device memory: cache attributes over non-RAM, `ContiguousPageset`, copy-on-write refused | done |
 | 3 | The interrupt object: `interruptCreate`/`interruptAck`, mask, unmask, remove | done |
 | 4 | System grant, the Device Manager, `bind` against a null driver | done |
-| 5 | virtio-mmio transport and virtqueues; the entropy driver, end to end on aarch64 | user |
+| 5 | virtio-mmio transport and virtqueues; the entropy driver, end to end on aarch64 | done |
 | 6 | The block class and the virtio-block driver | user |
 | 7 | x86-64 parity: IOAPIC beyond sixteen lines, MSI, ECAM, a PCI bus driver, virtio-pci | both |
 

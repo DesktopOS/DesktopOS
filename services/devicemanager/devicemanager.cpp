@@ -229,7 +229,10 @@ public:
           auto request = driver.provider->bindRequest();
           auto description = request.initDevice();
           description.setNode(device.index);
-          description.setName(device.name.data());
+          // Sized rather than passed as a C string. The table's strings are NUL terminated and a
+          // view of one carries that, but nothing in the type says so, and a reader built from a
+          // pointer alone would be one more thing depending on it.
+          description.setName(capnp::Text::Reader(device.name.data(), device.name.size()));
 
           unsigned count = 0;
           for ([[maybe_unused]] auto entry : device.identifiers) {
@@ -239,7 +242,7 @@ public:
           auto names = description.initIdentifiers(count);
           unsigned at = 0;
           for (auto entry : device.identifiers) {
-            names.set(at++, entry.data());
+            names.set(at++, capnp::Text::Reader(entry.data(), entry.size()));
           }
 
           if (device.registerCount) {

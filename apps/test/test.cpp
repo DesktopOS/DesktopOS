@@ -38,6 +38,8 @@
 #include <desktop/types.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <entropy.capnp.h>
+#include <entropy.rpc.h>
 #include <errno.h>
 #include <iostream>
 #include <loader.capnp.h>
@@ -1217,8 +1219,8 @@ static int readBootArchive() {
 
   printf("Mapped it at %p: %llu files.\n", reinterpret_cast<void *>(start),
          static_cast<unsigned long long>(reader.count()));
-  if (reader.count() != 12) {
-    printf("The boot archive should contain 12 files.\n");
+  if (reader.count() != 14) {
+    printf("The boot archive should contain 14 files.\n");
     return 1;
   }
 
@@ -1235,8 +1237,8 @@ static int readBootArchive() {
   constexpr ExpectedDirectory kDirectories[] = {
       {"/Desktop/Apps", 2},
       {"/Desktop/Libraries", 3},
-      {"/Desktop/Services", 4},
-      {"/Desktop/Manifests/Packages", 3},
+      {"/Desktop/Services", 5},
+      {"/Desktop/Manifests/Packages", 4},
   };
 
   for (const auto &directory : kDirectories) {
@@ -1264,9 +1266,11 @@ static int readBootArchive() {
       "/Desktop/Services/TestService",
       "/Desktop/Services/DeviceManager",
       "/Desktop/Services/NullDriver",
+      "/Desktop/Services/VirtioEntropy",
       "/Desktop/Manifests/Packages/testservice.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
       "/Desktop/Manifests/Packages/nulldriver.json",
+      "/Desktop/Manifests/Packages/virtioentropy.json",
   };
   for (auto path : kExpectedPaths) {
     desktop::BootArchive::File expected;
@@ -2986,6 +2990,77 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
   printf("  opened %s and got channel %llu.\n", names[0].cStr(),
          static_cast<unsigned long long>(static_cast<uint64_t>(opened.handles.device)));
   desktop::base::handleClose(opened.handles.device);
+
+  // The entropy class, which is the first one a real driver serves. A machine with no such device
+  // is not a failure -- the PC has no virtio-mmio at all until PCI arrives -- so this asks and goes
+  // on if the answer is nothing.
+  auto entropyRequest = devices.listRequest();
+  entropyRequest.setClass("entropy");
+
+  auto entropyList = co_await entropyRequest.send();
+  if (entropyList.ok() && entropyList.results().getDevices().size()) {
+    auto name = entropyList.results().getDevices()[0];
+    auto openEntropy = devices.openRequest();
+    openEntropy.setName(name);
+
+    auto entropyDevice = co_await openEntropy.send();
+    if (!entropyDevice.ok()) {
+      printf("  opening %s failed with %ld.\n", name.cStr(),
+             static_cast<long>(entropyDevice.status()));
+      ++failures;
+    } else {
+      desktop::base::rpc::Client entropyTransport(executor, entropyDevice.handles.device,
+                                                  desktop::rpc::Entropy::kInterfaceId);
+      desktop::rpc::Entropy::Client entropy(entropyTransport);
+      entropyTransport.start();
+
+      // Twice, and both are printed. What this proves is the whole of the phase: the driver mapped
+      // a device's registers uncached, negotiated with it, put a buffer in a queue the device reads
+      // by physical address, waited on a real interrupt, and came back with what the device wrote.
+      // Two reads that came back identical would mean it was reading its own zeroed buffer.
+      unsigned char first[16] = {};
+      unsigned char second[16] = {};
+      auto read = [&](unsigned char *into) -> desktop::base::Task {
+        auto request = entropy.readRequest();
+        request.setCount(sizeof(first));
+
+        auto answer = co_await request.send();
+        if (!answer.ok() || (answer.results().getData().size() != sizeof(first))) {
+          printf("  reading entropy failed with %ld.\n", static_cast<long>(answer.status()));
+          ++failures;
+        } else {
+          memcpy(into, answer.results().getData().begin(), sizeof(first));
+        }
+
+        executor.stop();
+        co_return;
+      };
+
+      executor.spawn(read(first));
+      executor.run();
+      executor.spawn(read(second));
+      executor.run();
+
+      printf("  %s gave", name.cStr());
+      for (auto value : first) {
+        printf(" %02x", value);
+      }
+
+      printf(" then");
+      for (auto value : second) {
+        printf(" %02x", value);
+      }
+
+      printf(".\n");
+      if (!memcmp(first, second, sizeof(first))) {
+        printf("  two reads of an entropy device came back the same.\n");
+        ++failures;
+      }
+
+      entropyTransport.stop();
+      desktop::base::handleClose(entropyDevice.handles.device);
+    }
+  }
 
   // A name no device answers to is refused rather than answered with something.
   auto missingRequest = devices.openRequest();
