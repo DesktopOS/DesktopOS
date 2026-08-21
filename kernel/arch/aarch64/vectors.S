@@ -152,6 +152,17 @@ exceptionEntry:
 .global exceptionReturn
 .type exceptionReturn, @function
 exceptionReturn:
+    // A synchronous exception enabled IRQ delivery while its handler ran. Close it again before
+    // restoring ELR_EL1 and SPSR_EL1: they are the two halves of one return state, but an interrupt
+    // taken between their writes replaces both with its own state. Returning from that interrupt
+    // would then leave this path to combine its ELR with our SPSR (or the reverse) at the final
+    // eret. In particular, a scheduler interrupt between the two writes can return to this very
+    // routine in user mode.
+    //
+    // An IRQ exception already has PSTATE.I set, so this is harmless on that path. The final eret
+    // restores the interrupted PSTATE, including its interrupt mask, atomically with its ELR.
+    msr daifset, #2
+
     ldr x1, [sp, #TrPreviousIrql]
     msr s3_0_c4_c6_0, x1
 
