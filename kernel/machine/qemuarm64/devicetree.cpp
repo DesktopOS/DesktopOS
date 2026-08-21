@@ -188,9 +188,10 @@ size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capaci
         }
 
         // One reg value can describe several banks, as an address and a length repeated.
-        auto stride = (addressCells + sizeCells) * sizeof(uint32_t);
-        for (uint32_t offset = 0; offset + stride <= regLength; offset += stride) {
-          auto cells = reg + offset / sizeof(uint32_t);
+        auto stride = addressCells + sizeCells;
+        auto cellCount = regLength / sizeof(uint32_t);
+        for (uint32_t offset = 0; offset + stride <= cellCount; offset += stride) {
+          auto cells = reg + offset;
           auto start = readCells(cells, addressCells);
           auto size = readCells(cells, sizeCells);
 
@@ -420,9 +421,10 @@ size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryR
           return;
         }
 
-        auto stride = (addressCells + sizeCells) * sizeof(uint32_t);
-        for (uint32_t offset = 0; offset + stride <= regLength; offset += stride) {
-          auto cells = reg + offset / sizeof(uint32_t);
+        auto stride = addressCells + sizeCells;
+        auto cellCount = regLength / sizeof(uint32_t);
+        for (uint32_t offset = 0; offset + stride <= cellCount; offset += stride) {
+          auto cells = reg + offset;
           auto start = readCells(cells, addressCells);
           auto size = readCells(cells, sizeCells);
 
@@ -487,9 +489,9 @@ size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsign
           return;
         }
 
-        auto stride = kCells * sizeof(uint32_t);
-        for (uint32_t offset = 0; offset + stride <= propertyLength; offset += stride) {
-          auto cells = property + offset / sizeof(uint32_t);
+        auto cellCount = propertyLength / sizeof(uint32_t);
+        for (uint32_t offset = 0; offset + kCells <= cellCount; offset += kCells) {
+          auto cells = property + offset;
           auto kind = readBigEndian(cells[0]);
           auto number = readBigEndian(cells[1]);
 

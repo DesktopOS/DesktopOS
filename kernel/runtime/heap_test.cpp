@@ -48,8 +48,9 @@ void heapSelfTest() {
   auto growing = static_cast<unsigned char *>(malloc(127));
   assert(growing);
   memset(growing, 0x5a, 127);
-  growing = static_cast<unsigned char *>(realloc(growing, 32768));
-  assert(growing);
+  auto grown = static_cast<unsigned char *>(realloc(growing, 32768));
+  assert(grown);
+  growing = grown;
   for (size_t i = 0; i < 127; ++i) {
     assert(growing[i] == 0x5a);
   }

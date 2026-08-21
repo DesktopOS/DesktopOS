@@ -164,8 +164,13 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     // actor to modify its awaiting list.
     Lock::Region lock(objects[i]->lock_);
 
-    if (((objects[i]->flags_ & InternalFlags::kWaitableNotify) && (objects[i]->signal_)) ||
-        ((objects[i]->flags_ & InternalFlags::kWaitableSync) && (--objects[i]->signal_ >= 0))) {
+    bool signalled = (objects[i]->flags_ & InternalFlags::kWaitableNotify) && objects[i]->signal_;
+    if (!signalled && (objects[i]->flags_ & InternalFlags::kWaitableSync)) {
+      --objects[i]->signal_;
+      signalled = objects[i]->signal_ >= 0;
+    }
+
+    if (signalled) {
       // The object is signalled (with decremented signal count if needed), so the wait is
       // satisfied.
       earlyAbort = i;

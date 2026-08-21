@@ -149,9 +149,9 @@ public:
   // Releases the handle, dropping the reference it holds. Returns false if it named nothing.
   bool remove(handle value);
 
-  // Releases every handle at once, which is what a process gives up when it is taken apart. The
-  // table stays usable and empty afterwards rather than becoming unusable, because the destructor
-  // is not the only caller.
+  // Releases every handle without allocating, which is what a process gives up when it is taken
+  // apart. The table stays usable and empty afterwards rather than becoming unusable, because the
+  // destructor is not the only caller.
   void clear();
 
 private:

@@ -1713,6 +1713,10 @@ static int useChannel() {
   // is told what reading it would take. kOutOfBounds is ERANGE, which is 34.
   const char large[] = "This one does not fit in four bytes.";
   error = desktop::base::channelWrite(first, large, sizeof(large), nullptr, 0);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Writing the large channel message failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
 
   size = 4;
   handles = 0;
@@ -3243,6 +3247,10 @@ static int useTimers() {
   clock_gettime(CLOCK_MONOTONIC, &before);
 
   error = desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 50000, 5000);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Arming the bound timer failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
 
   desktop::PortPacket fired{};
   auto took = waitOne(port, fired, -1);

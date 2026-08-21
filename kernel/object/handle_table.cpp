@@ -22,36 +22,34 @@ HandleTable::HandleTable() : firstFree_(kEndOfFreeList) {}
 HandleTable::~HandleTable() { clear(); }
 
 void HandleTable::clear() {
-  // Deliberately outlives the lock below, for the reason remove() gives: dropping the last
-  // reference to an object runs its destructor, which is arbitrary kernel code and may reach back
-  // into this table.
-  std::vector<ObjectRef> released;
+  // One slot at a time, so that releasing a table allocates nothing. The process has no threads by
+  // the time it reaches here, so nothing can add a new handle behind the cursor.
+  for (uint32_t slot = 0;; ++slot) {
+    // Both deliberately outlive the lock below. Dropping the last object reference runs arbitrary
+    // kernel code, and cancelling a binding reaches the lock of whatever it watched.
+    ObjectRef released;
+    Bindings detached;
 
-  // The same, and for the same reason: cancelling one reaches the lock of whatever it was watching.
-  Bindings detached;
+    {
+      Lock::Region lock(lock_);
+      if (slot == entries_.size()) {
+        return;
+      }
 
-  {
-    Lock::Region lock(lock_);
-    released.reserve(entries_.size());
-
-    // Slot by slot rather than by discarding the table, so that the generations survive. They are
-    // what makes a handle whose object is gone name nothing; a table that started again from an
-    // empty one would hand the same value back out for something else.
-    for (uint32_t slot = 0; slot < entries_.size(); ++slot) {
       auto &entry = entries_[slot];
       if (!entry.object) {
         continue;
       }
 
-      released.push_back(std::move(entry.object));
+      released = std::move(entry.object);
       detached.splice_after(detached.before_begin(), entry.bindings);
       entry.rights = HandleRights();
       entry.nextFree = firstFree_;
       firstFree_ = slot;
     }
-  }
 
-  cancelBindings(detached, SystemCallError::kCanceled);
+    cancelBindings(detached, SystemCallError::kCanceled);
+  }
 }
 
 handle HandleTable::add(ObjectRef object, HandleRights rights) {
