@@ -78,12 +78,12 @@ void pagesetSelfTest() {
   // One page, a size that rounds up to a block larger than it asked for, and the largest block the
   // allocator will hand out in one piece.
   checkContiguous(kPageSize, kNoAddressLimit);
-  checkContiguous(5 * kPageSize, kNoAddressLimit);
+  checkContiguous(size_t{5} * kPageSize, kNoAddressLimit);
   checkContiguous(bytesInOrder(kMaxAllocationOrder), kNoAddressLimit);
 
   // Below four gigabytes, which is where the regions are cut so that this bound is exact rather
   // than a search.
-  checkContiguous(2 * kPageSize, physaddr_t{1} << 32);
+  checkContiguous(size_t{2} * kPageSize, physaddr_t{1} << 32);
 
   // Every one of those went out of scope with its last reference, so the allocator has all of it
   // back. This is the check that says the destructor gives up the whole block and not one page.

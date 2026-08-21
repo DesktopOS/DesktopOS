@@ -20,6 +20,15 @@ namespace desktop::kernel {
 enum class Irql : uint64_t {
   kNormal = 0,
   kDispatch = 2,
+
+  // Where a device's interrupt is serviced. Above dispatch, so that a handler cannot be interrupted
+  // by the deferred work it queues, and below everything the kernel reserves for itself.
+  //
+  // Three because x86-64 has no choice: its protection level is the task priority register's upper
+  // nibble, and a device vector is 0x30 through 0x3f, so a device interrupt raises to three
+  // whatever anyone would prefer. aarch64 is free to use any level and uses this one, so that a
+  // driver is serviced at the same level on both.
+  kDevice = 3,
   kSync = 0xc,
   kTimer = 0xd,
   kIpi = 0xe,
@@ -31,6 +40,31 @@ typedef bool (*IsrFunction)(void *context);
 uint64_t getMonotonicTicks();
 uint64_t getRealtimeClock();
 void installInterruptHandler(int irq, IsrFunction isr, void *context);
+
+// Takes a registration back off a line, named the way it was made. Nothing is left pointing into
+// whatever the handler belonged to, which is what lets an interrupt a process owned outlive that
+// process safely.
+void removeInterruptHandler(int irq, IsrFunction isr, void *context);
+
+// Programs how a line is signalled and enables it at the controller.
+//
+// `level` and `activeLow` are the two the firmware descriptions carry, and are what the device
+// table's kInterruptLevel and kInterruptActiveLow say. `irql` is the protection level the handler
+// runs at; x86-64 ignores it, because its levels and its vectors are one numbering and a device
+// vector fixes the level at kDevice.
+void configureInterrupt(int irq, bool level, bool activeLow, Irql irql);
+
+// Stops and restarts delivery of one line without disturbing anything else about it.
+//
+// This is what makes a user mode driver possible. The handler masks before it returns, because the
+// end-of-interrupt written on the way out of the vector would otherwise let a level triggered
+// device that nobody has quieted yet raise the line again immediately, forever. Unmasking is the
+// driver saying it has dealt with the device.
+void maskInterrupt(int irq);
+void unmaskInterrupt(int irq);
+
+// How many lines this machine's controller has, which bounds every irq above.
+unsigned interruptLineCount();
 void panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
 uint_fast32_t processorCount();
 void sleep(uint64_t minTime, uint64_t maxTime = 0);

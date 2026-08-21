@@ -12,7 +12,12 @@
 #include <kernel/processor.h>
 
 namespace desktop::kernel {
-struct Interrupt : public boost::intrusive::slist_base_hook<> {
+// One registration on an interrupt line. Several may share a line, and each is asked in turn until
+// one says it recognised the interrupt.
+//
+// Named for what it holds rather than for the line, because Interrupt is the kernel object a
+// program holds a handle to -- see <kernel/interrupt.h>.
+struct Isr : public boost::intrusive::slist_base_hook<> {
   void *context;
   IsrFunction isr;
 };

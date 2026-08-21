@@ -53,6 +53,8 @@ HANDLE_KINDS = {
     "thread": ("desktop::ThreadHandle", "kThread"),
     "timer": ("desktop::TimerHandle", "kTimer"),
     "vmar": ("desktop::VmarHandle", "kVmar"),
+    "system": ("desktop::SystemHandle", "kSystem"),
+    "interrupt": ("desktop::InterruptHandle", "kInterrupt"),
 }
 
 LINE_LENGTH = 120

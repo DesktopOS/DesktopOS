@@ -80,6 +80,10 @@ void enableInterrupt(unsigned interrupt, Irql irql);
 void sendInterrupt(uint64_t affinity, unsigned interrupt);
 void sendSelfInterrupt(unsigned interrupt);
 
+// Raises a shared interrupt from software. The only way to deliver one on a board where nothing is
+// wired to that line, and so what the interrupt object's self test uses; nothing else should.
+void setInterruptPending(unsigned interrupt);
+
 // This processor's affinity, as MPIDR_EL1 gives it: the identifier a target is named by above, and
 // what the interrupt controller routes a shared interrupt to.
 inline uint64_t readAffinity() {

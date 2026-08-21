@@ -1,5 +1,5 @@
 {
   "program": "TestService",
   "services": ["testservice"],
-  "system": ["contiguous-memory"]
+  "system": ["contiguous-memory", "interrupts"]
 }

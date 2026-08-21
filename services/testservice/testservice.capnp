@@ -34,5 +34,6 @@ interface TestService {
 
   # Reports the System handle this manifest granted and exercises both its allowed operation and
   # the two things deliberately stripped from it.
-  authority @3 () -> (rights :UInt64, contiguous :Int64, physical :Int64, duplicate :Int64);
+  authority @3 () -> (rights :UInt64, contiguous :Int64, physical :Int64, duplicate :Int64,
+                      interrupt :Int64, acknowledge :Int64);
 }

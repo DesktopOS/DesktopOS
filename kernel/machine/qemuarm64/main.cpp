@@ -9,6 +9,7 @@
 #include <arch/gic.h>
 #include <arch/pte.h>
 #include <arch/time.h>
+#include <kernel/interrupt.h>
 
 char **__environ;
 
@@ -237,6 +238,10 @@ int initializationThread(void *context) {
   loadBootArchive();
   startProcessors();
   buildDeviceTable();
+
+#ifdef DBG
+  interruptSelfTest();
+#endif
 
   console::setForegroundColor(Color::kBrightWhite);
   DbgPrintf("Desktop has booted");

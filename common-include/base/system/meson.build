@@ -28,6 +28,7 @@ system_call_headers = files(
   'console.h',
   'futex.h',
   'handle.h',
+  'interrupt.h',
   'object.h',
   'pageset.h',
   'port.h',

@@ -212,7 +212,8 @@ enum class ObjectType : uint32_t {
   kThread,
   kTimer,
   kVmar,
-  kSystem
+  kSystem,
+  kInterrupt
 };
 
 // The kind belonging to a kind of handle, so that what a receiver was told can be checked against
@@ -390,8 +391,10 @@ enum class SystemRights : uint64_t {
   kObserve = static_cast<uint64_t>(CommonRights::kObserve),
   kCreatePhysicalPageset = 1ull << 3,
   kCreateContiguousPageset = 1ull << 4,
+  kCreateInterrupt = 1ull << 5,
 
-  kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset
+  kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
+         kCreateInterrupt
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;
@@ -400,6 +403,31 @@ template <> struct RightsOf<SystemTag> {
 };
 template <> struct ObjectTypeOf<SystemTag> {
   static constexpr ObjectType kValue = ObjectType::kSystem;
+};
+
+struct InterruptTag;
+using InterruptHandle = TypedHandle<InterruptTag>;
+
+// kAck is the whole of what holding a device's interrupt lets you do beyond being told about it:
+// say that the device has been quieted, so that the line may be raised again. A handle without it
+// is a handle that can watch a line and never restart it, which is what a monitor would want and
+// what a driver cannot work with.
+enum class InterruptRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  kAck = 1ull << 3,
+
+  kAll = kDuplicate | kTransfer | kObserve | kAck
+};
+
+template <> inline constexpr bool kIsRights<InterruptRights> = true;
+template <> struct RightsOf<InterruptTag> {
+  using Type = InterruptRights;
+};
+template <> struct ObjectTypeOf<InterruptTag> {
+  static constexpr ObjectType kValue = ObjectType::kInterrupt;
 };
 
 struct ProcessTag;

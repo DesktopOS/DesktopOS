@@ -37,6 +37,11 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
+  if (name == "interrupts") {
+    right = desktop::SystemRights::kCreateInterrupt;
+    return true;
+  }
+
   return false;
 }
 } // namespace

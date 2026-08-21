@@ -101,4 +101,47 @@ void writeIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
 
   throw InvalidOperationException();
 }
+
+// Stops and restarts delivery of one line, leaving the vector, the destination and the trigger mode
+// as they were. Bit 16 of the low half of the redirection entry is the mask.
+//
+// Read-modify-write under the same lock writeIoApicIrq takes, because the index register and the
+// data window are two writes that another processor must not get between.
+void maskIoApicIrq(int irq, bool masked) {
+  Lock::Region lock(IoApicLock);
+
+  for (auto itr = IoApics.cbegin(); itr != IoApics.cend(); ++itr) {
+    if (itr->irqBase <= irq) {
+      *(itr->address) = 0x10 + irq * 2;
+      auto value = *(itr->address + 4);
+
+      if (masked) {
+        value |= 1u << 16;
+      } else {
+        value &= ~(1u << 16);
+      }
+
+      *(itr->address) = 0x10 + irq * 2;
+      *(itr->address + 4) = value;
+      return;
+    }
+  }
+
+  throw InvalidOperationException();
+}
+
+// What the redirection entry says now, for the self test that has no other way to see whether the
+// mask took.
+uint32_t readIoApicIrq(int irq) {
+  Lock::Region lock(IoApicLock);
+
+  for (auto itr = IoApics.cbegin(); itr != IoApics.cend(); ++itr) {
+    if (itr->irqBase <= irq) {
+      *(itr->address) = 0x10 + irq * 2;
+      return *(itr->address + 4);
+    }
+  }
+
+  throw InvalidOperationException();
+}
 } // namespace desktop::kernel

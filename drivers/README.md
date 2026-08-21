@@ -8,11 +8,12 @@ That is the whole of the model. The rest of this file is what each of those word
 already in the tree to build it on, and what has to be written.
 
 This is the document the implementation phases are written against, and the table at the end says
-which phase owns which part. **Phases 1 and 2 are built.** The kernel enumerates both machines and
+which phase owns which part. **Phases 1 to 3 are built.** The kernel enumerates both machines and
 hands user space the table, which `apps/test` reads back: the virt board describes 46 devices in
 3700 bytes -- thirty-two virtio-mmio slots, the PL011, the PL031 and the GIC among them -- and the
-PC describes 18 in 1256, out of the ACPI namespace. Device memory and DMA memory exist and are
-guarded. Everything from Phase 3 on is still to write.
+PC describes 18 in 1256, out of the ACPI namespace. Device memory, DMA memory and interrupt lines
+all exist and are all behind System rights a manifest grants. Everything from Phase 4 on is still to
+write.
 
 ## The shape
 
@@ -144,8 +145,12 @@ can no longer audit.
 
 This is a capability rather than an identity or a privileged-process bit. The syscall checks the
 authority presented at the point of use, ordinary handle transfer is delegation, and the manifest
-is the complete answer to which initially launched programs receive which powers. A future
-`interruptCreate` belongs behind another System right in the same way.
+is the complete answer to which initially launched programs receive which powers.
+
+`interruptCreate` is the third, behind `kCreateInterrupt` and the manifest name `interrupts`.
+`TestService` is granted contiguous memory and interrupts and not physical memory, which is what
+demonstrates both directions at once: it takes a line and acknowledges it, and is refused a physical
+pageset and refused the right to duplicate its own authority.
 
 Syscall filtering remains useful as optional attack-surface reduction, but not as the authority
 model. A filter can say that a process may enter a call, but it cannot identify which authority is
@@ -275,6 +280,32 @@ work, not a later tidy-up.
 
 Masking itself is `GICD_ICENABLER` / `GICD_ISENABLER` on aarch64, and the mask bit in the IOAPIC
 redirection entry on x86-64, where `writeIoApicIrq` already writes those entries.
+
+**A fourth, found while building it: nothing reachable from interrupt context may belong to the
+object.** The obvious shape -- handler and deferred call take the `Interrupt *` as their context --
+has a hole at teardown that no amount of ordering closes. Mask, then remove the handler, and the
+removal waits for a handler already running because it takes the lock the dispatcher holds while it
+calls them; but that handler has by then already touched an object whose count reached zero, and
+taking a reference to keep it alive resurrects an object that is being destroyed.
+
+So the arrival count and the deferred call are static arrays indexed by line number, and both the
+handler and the deferred call are given the number rather than the object. They outlive every object
+that ever holds that line, and the deferred call finds the object again through a registry it reads
+under the same lock the destructor takes: either it sees the object, in which case the destructor is
+waiting on that lock and the object is alive, or it sees nothing and there is nothing to do.
+
+The deferred calls are made on first use and never freed. There are at most as many as the machine
+has lines, which is a bounded cost worth paying to have nothing in interrupt context whose lifetime
+is anybody's to get wrong.
+
+**And one that is not this design's to fix.** `Object::wait` with a timeout that expires does not
+give a counting object back the count it took when it registered: `processWaitBlocks` restores it
+only when `aborted` is set, and the committed path passes `false` -- the timer's block is the last
+in `awaiting_`, so every object block before it is processed with the flag still clear. A waiter
+that times out and waits again therefore loses one arrival. It predates this work and no driver
+reaches it, because a driver waits through a port and `objectWaitAsync` rather than through
+`Object::wait`. The self test avoids it by waiting out the interval and then polling with a zero
+timeout, which takes the `timeout == 0` path and restores the count correctly.
 
 ### What x86-64 needs before it can carry a real device
 
@@ -476,7 +507,7 @@ close. Rebinding after that is a policy nobody has written.
 | 0 | This document | done |
 | 1 | The device table: format, both enumerators, `pagesetDeviceTable` | done |
 | 2 | Device memory: cache attributes over non-RAM, `ContiguousPageset`, copy-on-write refused | done |
-| 3 | The interrupt object: `interruptCreate`/`interruptAck`, mask, unmask, remove | kernel |
+| 3 | The interrupt object: `interruptCreate`/`interruptAck`, mask, unmask, remove | done |
 | 4 | System grant, the Device Manager, `bind` against a null driver | user |
 | 5 | virtio-mmio transport and virtqueues; the entropy driver, end to end on aarch64 | user |
 | 6 | The block class and the virtio-block driver | user |

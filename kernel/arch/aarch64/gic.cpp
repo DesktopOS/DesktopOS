@@ -34,6 +34,8 @@ constexpr size_t kDistributorGroup = 0x0080;
 constexpr size_t kDistributorSetEnable = 0x0100;
 constexpr size_t kDistributorClearEnable = 0x0180;
 constexpr size_t kDistributorPriority = 0x0400;
+constexpr size_t kDistributorSetPending = 0x0200;
+constexpr size_t kDistributorConfig = 0x0c00;
 constexpr size_t kDistributorRoute = 0x6000;
 
 // Affinity routing has to be enabled before a route can be written, and the enable bits do nothing
@@ -71,6 +73,11 @@ volatile uint8_t *Distributor;
 // only this processor can answer, and it is answered below.
 volatile uint8_t *RedistributorBase;
 
+// Guards the read-modify-write of GICD_ICFGR, which several processors could otherwise do at once
+// on different interrupts sharing one register. Dispatch level, which is the lowest a spinlock may
+// be: holding one means not being preempted, and that is what dispatch level says.
+Spinlock ConfigurationLock;
+
 uint32_t readRegister(const volatile uint8_t *base, size_t offset) {
   return *reinterpret_cast<const volatile uint32_t *>(base + offset);
 }
@@ -86,7 +93,7 @@ void writePriority(volatile uint8_t *base, size_t offset, unsigned interrupt, ui
 }
 
 // Boost's empty intrusive list allocates nothing, but its constructor is not declared noexcept.
-boost::intrusive::slist<Interrupt>
+boost::intrusive::slist<Isr>
     IsrList[kInterruptCount]; // NOLINT(bugprone-throwing-static-initialization)
 Spinlock IsrListLock[kInterruptCount];
 
@@ -254,17 +261,106 @@ void sendInterrupt(uint64_t affinity, unsigned interrupt) {
 
 void sendSelfInterrupt(unsigned interrupt) { sendInterrupt(readAffinity(), interrupt); }
 
+// Two bits per interrupt, of which only the upper one means anything: set for edge triggered, clear
+// for level. Polarity is not the GIC's to know -- the distributor sees whatever the board wired
+// into it -- so a description that says active low is recorded by the device table and does nothing
+// here.
+//
+// Only shared interrupts are configured here. The first sixteen are software generated and have no
+// trigger to set, and a private interrupt belongs to a processor rather than to a device -- nothing
+// a driver can be handed is one.
+void configureInterrupt(int irq, bool level, bool, Irql irql) {
+  if ((irq < 0) || (static_cast<unsigned>(irq) >= kInterruptCount)) {
+    throw InvalidParameterException();
+  }
+
+  auto interrupt = static_cast<unsigned>(irq);
+  if (interrupt >= kSharedInterruptBase) {
+    auto index = interrupt / 16;
+    auto shift = (interrupt % 16) * 2;
+    auto offset = kDistributorConfig + index * size_t{4};
+
+    Lock::Region lock(ConfigurationLock);
+    auto value = readRegister(Distributor, offset) & ~(uint32_t{3} << shift);
+    writeRegister(Distributor, offset, value | (level ? 0u : (uint32_t{2} << shift)));
+  }
+
+  enableInterrupt(interrupt, irql);
+}
+
+void maskInterrupt(int irq) {
+  if ((irq < 0) || (static_cast<unsigned>(irq) >= kInterruptCount)) {
+    throw InvalidParameterException();
+  }
+
+  auto interrupt = static_cast<unsigned>(irq);
+  if (interrupt < kSharedInterruptBase) {
+    writeRegister(thisRedistributor(), kRedistributorClearEnable, 1u << interrupt);
+    return;
+  }
+
+  writeRegister(Distributor, kDistributorClearEnable + (interrupt / 32) * size_t{4},
+                1u << (interrupt % 32));
+}
+
+void unmaskInterrupt(int irq) {
+  if ((irq < 0) || (static_cast<unsigned>(irq) >= kInterruptCount)) {
+    throw InvalidParameterException();
+  }
+
+  auto interrupt = static_cast<unsigned>(irq);
+  if (interrupt < kSharedInterruptBase) {
+    writeRegister(thisRedistributor(), kRedistributorSetEnable, 1u << interrupt);
+    return;
+  }
+
+  writeRegister(Distributor, kDistributorSetEnable + (interrupt / 32) * size_t{4},
+                1u << (interrupt % 32));
+}
+
+unsigned interruptLineCount() { return kInterruptCount; }
+
+// Raises a shared interrupt from software, which is the only way to deliver one on a board where
+// nothing is wired to that line. For the self test in kernel/object/interrupt_test.cpp and for
+// nothing else.
+void setInterruptPending(unsigned interrupt) {
+  writeRegister(Distributor, kDistributorSetPending + (interrupt / 32) * size_t{4},
+                1u << (interrupt % 32));
+}
+
+void removeInterruptHandler(int irq, IsrFunction isr, void *context) {
+  if ((irq < 0) || (static_cast<unsigned>(irq) >= kInterruptCount)) {
+    throw InvalidParameterException();
+  }
+
+  Isr *removed = nullptr;
+  {
+    Lock::Region lock(IsrListLock[irq]);
+    for (auto itr = IsrList[irq].begin(); itr != IsrList[irq].end(); ++itr) {
+      if ((itr->isr == isr) && (itr->context == context)) {
+        removed = &*itr;
+        IsrList[irq].erase(itr);
+        break;
+      }
+    }
+  }
+
+  // Outside the lock, which is held at the level the handler runs at: freeing memory there would
+  // put the heap's lock underneath a device interrupt's.
+  delete removed;
+}
+
 void installInterruptHandler(int irq, IsrFunction isr, void *context) {
   if ((irq < 0) || (static_cast<unsigned>(irq) >= kInterruptCount) || !isr) {
     throw InvalidParameterException();
   }
 
-  auto interrupt = new Interrupt();
-  interrupt->context = context;
-  interrupt->isr = isr;
+  auto entry = new Isr();
+  entry->context = context;
+  entry->isr = isr;
 
   Lock::Region lock(IsrListLock[irq]);
-  IsrList[irq].push_front(*interrupt);
+  IsrList[irq].push_front(*entry);
 }
 
 // Acknowledging an interrupt raises the running priority to that interrupt's own, which is what

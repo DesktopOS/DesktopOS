@@ -55,6 +55,11 @@ void setApicTimer(unsigned timeMs);
 void writeApicRegister(ApicRegister reg, uint32_t value);
 void writeIoApicIrq(int irq, bool activeHigh = true, IrqTriggerMode mode = IrqTriggerMode::kEdge);
 
+// Stops and restarts delivery of one line, leaving everything else about its redirection entry as
+// it was, and what that entry says now.
+void maskIoApicIrq(int irq, bool masked);
+uint32_t readIoApicIrq(int irq);
+
 extern volatile uint32_t *ApicBase;
 extern uint32_t ApicCyclesInOneMillisecond;
 extern std::vector<IoApic> IoApics;

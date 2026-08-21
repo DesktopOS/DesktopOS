@@ -10,6 +10,7 @@
 #include <base/error.h>
 #include <base/executor.h>
 #include <base/handle.h>
+#include <base/interrupt.h>
 #include <base/memory.h>
 #include <base/object.h>
 #include <base/pageset.h>
@@ -737,6 +738,15 @@ static int mapPageset() {
   auto refusedCache = desktop::base::vmarMap(&rejected, &nowhere);
   printf("An uncacheable mapping of ordinary memory: %ld.\n", static_cast<long>(refusedCache));
   if (refusedCache != desktop::SystemCallError::kInvalid) {
+    return 1;
+  }
+
+  // Taking a device's interrupt line is authority a program either was granted or can never have.
+  // Test receives no System handle, so it has nothing even to present.
+  desktop::InterruptHandle line;
+  auto refusedInterrupt = desktop::base::interruptCreate(desktop::SystemHandle(), 0, 0, &line);
+  printf("Taking an interrupt line: %ld.\n", static_cast<long>(refusedInterrupt));
+  if (refusedInterrupt != desktop::SystemCallError::kBadFile) {
     return 1;
   }
 
@@ -2817,21 +2827,28 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   }
 
   auto authorityResults = authority.results();
-  constexpr auto kExpectedRights =
-      desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset;
-  printf("  turn %d: System rights 0x%llx; contiguous, physical and duplicate answered %lld, "
-         "%lld and %lld.\n",
+  constexpr auto kExpectedRights = desktop::SystemRights::kTransfer |
+                                   desktop::SystemRights::kCreateContiguousPageset |
+                                   desktop::SystemRights::kCreateInterrupt;
+  printf("  turn %d: System rights 0x%llx; contiguous, physical, duplicate, interrupt and "
+         "acknowledge answered %lld, %lld, %lld, %lld and %lld.\n",
          turn, static_cast<unsigned long long>(authorityResults.getRights()),
          static_cast<long long>(authorityResults.getContiguous()),
          static_cast<long long>(authorityResults.getPhysical()),
-         static_cast<long long>(authorityResults.getDuplicate()));
+         static_cast<long long>(authorityResults.getDuplicate()),
+         static_cast<long long>(authorityResults.getInterrupt()),
+         static_cast<long long>(authorityResults.getAcknowledge()));
 
   if ((authorityResults.getRights() != static_cast<uint64_t>(kExpectedRights)) ||
       (authorityResults.getContiguous() !=
        static_cast<int64_t>(desktop::SystemCallError::kSuccess)) ||
       (authorityResults.getPhysical() != static_cast<int64_t>(desktop::SystemCallError::kAccess)) ||
       (authorityResults.getDuplicate() !=
-       static_cast<int64_t>(desktop::SystemCallError::kAccess))) {
+       static_cast<int64_t>(desktop::SystemCallError::kAccess)) ||
+      (authorityResults.getInterrupt() !=
+       static_cast<int64_t>(desktop::SystemCallError::kSuccess)) ||
+      (authorityResults.getAcknowledge() !=
+       static_cast<int64_t>(desktop::SystemCallError::kSuccess))) {
     ++failures;
   }
 

@@ -8,6 +8,7 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
+#include <base/interrupt.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
@@ -31,6 +32,15 @@
 // caller, all of them on one thread, because the channel a message arrived on is the only thing
 // that says who sent it.
 namespace {
+
+// A line nothing on either machine is wired to. The virt board's controller has ninety-six and the
+// top one is past every device the devicetree describes; a PC has sixteen legacy lines and this is
+// the one no part of a PC claims.
+#ifdef __aarch64__
+constexpr uint32_t kSpareLine = 95;
+#else
+constexpr uint32_t kSpareLine = 5;
+#endif
 
 struct Authority {
   desktop::SystemHandle handle;
@@ -97,13 +107,27 @@ public:
     auto physical = desktop::base::pagesetCreatePhysical(system_, 0, 0, &physicalPages);
 
     desktop::SystemHandle duplicateHandle;
-    constexpr auto kGranted =
-        desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset;
+    constexpr auto kGranted = desktop::SystemRights::kTransfer |
+                              desktop::SystemRights::kCreateContiguousPageset |
+                              desktop::SystemRights::kCreateInterrupt;
     auto duplicate = desktop::base::handleDuplicate(system_, kGranted, &duplicateHandle);
     if (duplicate == desktop::SystemCallError::kSuccess) {
       desktop::base::handleClose(duplicateHandle);
     }
 
+    // A line no device on either machine is wired to, taken and given straight back. This is the
+    // half of the interrupt work that only a program can prove: that a service holding nothing but
+    // what its manifest granted can own a device's interrupt line.
+    desktop::InterruptHandle line;
+    auto interrupt = desktop::base::interruptCreate(system_, kSpareLine, 0, &line);
+    auto acknowledge = desktop::SystemCallError::kBadFile;
+    if (interrupt == desktop::SystemCallError::kSuccess) {
+      acknowledge = desktop::base::interruptAck(line);
+      desktop::base::handleClose(line);
+    }
+
+    context.results().setInterrupt(static_cast<int64_t>(interrupt));
+    context.results().setAcknowledge(static_cast<int64_t>(acknowledge));
     context.results().setRights(static_cast<uint64_t>(kGranted));
     context.results().setContiguous(static_cast<int64_t>(contiguous));
     context.results().setPhysical(static_cast<int64_t>(physical));
@@ -168,8 +192,9 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  constexpr auto kExpectedRights =
-      desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset;
+  constexpr auto kExpectedRights = desktop::SystemRights::kTransfer |
+                                   desktop::SystemRights::kCreateContiguousPageset |
+                                   desktop::SystemRights::kCreateInterrupt;
   if (!authority.handle.isValid() || (authority.type != desktop::ObjectType::kSystem) ||
       (static_cast<uint64_t>(authority.rights) != static_cast<uint64_t>(kExpectedRights))) {
     printf("%s received the wrong System authority.\n", argv[0]);

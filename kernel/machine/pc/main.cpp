@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "boot_int.h"
+#include <kernel/interrupt.h>
 
 char **__environ;
 
@@ -257,6 +258,10 @@ int initializationThread(void *context) {
   // AcpiInitializeObjects has: a walk before this reports devices the firmware would have said were
   // not there.
   buildDeviceTable();
+
+#ifdef DBG
+  interruptSelfTest();
+#endif
 
   console::setForegroundColor(Color::kBrightWhite);
   DbgPrintf("Desktop has booted");
