@@ -1,0 +1,492 @@
+# What a driver is here
+
+A driver is a process. It is started because a device matched it, it is handed that device's
+registers, its interrupt and a block of memory the device can reach, and it can touch nothing else.
+It holds no privilege: everything it can do, it can do because something gave it a handle.
+
+That is the whole of the model. The rest of this file is what each of those words means, what is
+already in the tree to build it on, and what has to be written.
+
+Nothing here is implemented yet. This is the document the implementation phases are written
+against; the table at the end says which phase owns which part.
+
+## The shape
+
+```
+  kernel   ACPICA ─┐
+                   ├──► device table ──► pageset ──┐
+           FDT    ─┘                               │
+                                                   ▼
+  Loader ──Platform (manifest-gated)──────►  Device Manager ──ServiceRegistry::open──┐
+             mmio / interrupt / dma                 │                                │
+                                                    │ DriverProvider.bind            ▼
+                                                    │  (pageset, interrupt,      VirtioBlock
+                                                    │   dma pool)                     │
+                                                    │◄────── DeviceProvider ──────────┘
+                                                    │
+  any program ──ServiceRegistry::open("devices")──► DeviceRegistry.open("block/0") ──► Block
+```
+
+Four processes and one kernel table. The Loader already exists and already does most of what is
+asked of it here; the Device Manager and the drivers are new; the device table is the one new thing
+the kernel produces.
+
+## Why the kernel still enumerates
+
+The kernel keeps ACPICA and the devicetree walker and hands user space a **normalized device
+table**, rather than handing out the RSDP and the DTB and letting user space parse them.
+
+ACPICA is the reason. It is already in the kernel, already initialized to
+`ACPI_FULL_INITIALIZATION` with the AML interpreter running, and the kernel needs it for interrupt
+routing whatever user space does. A second copy in ring three would be two interpreters over one
+namespace, which is two answers to what the hardware is.
+
+So the split is drawn one level up: the kernel owns *"what is on this board"* and user space owns
+*"what to do about it"*. User space never sees an ACPI object or an FDT node. It sees devices, and
+a device from a devicetree and a device from an ACPI namespace are the same kind of thing.
+
+The cost is honest and worth writing down: adding a firmware description format means changing the
+kernel. There is no third format in sight for the machines this runs on, and the day there is, the
+device table is the interface it has to produce rather than a shape to be rethought.
+
+## The device table
+
+One flat, versioned, self-describing blob, written once during boot into a `PhysicalPageset`, and
+handed to any process that asks by a syscall that mirrors `pagesetBootArchive` exactly:
+
+```cpp
+SystemCall SystemCallError pagesetDeviceTable(PagesetHandle *pageset, size_t *size);
+```
+
+Read-only, no allocation, one pageset for every caller. `kernel/runtime/boot_archive.cpp` is the
+template, down to the global it is kept in.
+
+    Header    magic "DTOPDEVS", version, headerSize, nodeSize,
+              nodeCount, registerOffset, interruptOffset, stringsOffset, tableSize
+    Node      parent, name, identifiers, status,
+              registerCount / registerFirst, interruptCount / interruptFirst
+    Register  { uint64 address; uint64 size; }
+    Interrupt { uint32 number; uint32 flags; }      // trigger, polarity
+    Strings   NUL-terminated
+
+`headerSize` and `nodeSize` are stored rather than assumed, the way the boot archive stores them, so
+a field can be appended without breaking a reader that steps through the array. A node's
+`identifiers` is one offset into the string block naming a NUL-separated, double-NUL-terminated
+list.
+
+### Identifiers are namespaced strings
+
+    dt:virtio,mmio          a devicetree compatible string
+    acpi:PNP0501            an ACPI _HID or _CID
+    pci:1af4:1001           a PCI vendor and device
+    pci-class:01:80:00      a PCI class, subclass and interface
+
+The prefix is not decoration. It is what makes it impossible for a devicetree string and an ACPI
+identifier to collide, and what lets one manifest name devices on both machines without the reader
+having to know which machine it is on.
+
+### A device orders its own identifiers, and the first claim wins
+
+Matching needs no scoring rule, no priority field and no tie-break, because the ordering is already
+known where the device is described. A devicetree `compatible` property is ordered most-specific
+first by the binding that defines it. ACPI `_HID` is more specific than any `_CID`. The enumerator
+preserves that order, and the rule is one line:
+
+> Walk a device's identifiers in order. The first identifier that any driver manifest claims
+> selects that driver.
+
+A manifest that claims `pci:1af4:1001` beats one that claims `pci-class:01:80:00` for the same
+device without either of them saying so, because the device listed the specific one first.
+
+### What each enumerator has to do
+
+**x86-64.** A namespace walk with `AcpiGetDevices`, `AcpiGetObjectInfo` for `_HID`/`_CID`/`_UID`, and
+`AcpiWalkResources` for `_CRS`. All of it is already compiled into the kernel and one call away --
+`external/meson.build` builds `nsxfeval.c`, `nsxfname.c` and the whole `rsxface.c` resource decoder
+set. Nothing but the MADT has ever been read.
+
+One thing to fix first: `AcpiOsPrintf` in `kernel/machine/pc/acpi_os.cpp` is a stub that consumes its
+arguments and prints nothing. A namespace walk that misbehaves debugs blind until that is a real
+implementation.
+
+**aarch64.** `kernel/machine/qemuarm64/devicetree.cpp` is a hand-written 500-line walker, and it
+needs real extension rather than a new caller. What is there is a generic `walk(fdt, enter, visit,
+leave)` over the token stream with `readCells()` honouring `#address-cells` and `#size-cells` -- and
+that part is right and stays. What is missing is everything above it: the walk only ever inspects
+depths 1, 2 and 3, there is no path lookup, no phandle resolution, no `ranges` translation and no
+generic property read.
+
+Extending it rather than vendoring libfdt, because the part that would be gained is the part that
+already works. What has to be added is depth-general cell inheritance, `compatible` as a list,
+`reg`, `interrupts` and `status` -- and `status` matters: a node that says `disabled` is not a
+device and must not reach the table.
+
+## Platform: the one privilege, lent once
+
+`pagesetCreatePhysical` is the whole of what stands between a program and every byte of physical
+memory, and it is gated on process identity:
+
+```cpp
+if (caller.getId() != initialProcessId()) {
+  return SystemCallError::kAccess;
+}
+```
+
+`kernel/include/kernel/loader.h` already names the problem this causes:
+
+> It is an identity and not a capability: a process cannot acquire it, but neither can it hand it to
+> a helper it trusts.
+
+The answer taken here is not a new kernel object. It is that the Loader keeps the privilege and
+lends its **use** over a channel, to exactly one program, named in a manifest:
+
+```capnp
+interface Platform {
+  mmio      @0 (address :UInt64, size :UInt64)      -> (pages :UInt32 $Rpc.handle(pageset));
+  interrupt @1 (number :UInt32, flags :UInt32)      -> (interrupt :UInt32 $Rpc.handle(interrupt));
+  dma       @2 (size :UInt64, addressLimit :UInt64) -> (pages :UInt32 $Rpc.handle(pageset),
+                                                        address :UInt64);
+}
+```
+
+A manifest saying `"platform": true` makes the Loader create this channel pair when it starts that
+program, pass one end through `processCreate` alongside the service registry, and record it in
+`loader::Bootstrap` as `kAuxPlatform`. `services/loader/image.h` says that is where it belongs:
+
+> A struct rather than parameters because this is the whole of what a program is given, and a
+> manifest that comes to grant something more should add a field here rather than an argument to
+> everything between here and the stack it is written on.
+
+`Platform` is deliberately **not** reachable through `ServiceRegistry`. There is no name to open. A
+program was given the channel at birth or it has no way to ever hold one, which is what makes the
+manifest the complete answer to who may reach hardware.
+
+One program declares it. Nothing else in the system ever holds one.
+
+## The Device Manager
+
+A service like any other. It is given `Platform`, it reads the device table, it reads the manifests
+out of the boot archive, and it does three things.
+
+**It matches.** For each device, walk its identifiers in order; for each identifier, find the
+manifest that claims it.
+
+**It mints.** For a match, ask `Platform` for that device's first register window, its interrupt,
+and a block of contiguous memory for the device to read and write. Three handles.
+
+**It binds.** Open the driver's service name, and hand the three handles over.
+
+Starting a driver needs no new mechanism at all. **A driver is a service**, so
+`ServiceRegistry::open("driver.virtio-block")` demand-starts the program if it is not running and
+comes back with a channel -- and demand start, per-caller identity, session tracking and reaping all
+come for free from what the Loader does today for `TestService`.
+
+```capnp
+interface DriverProvider {
+  # kNotFound declines: this driver does not serve this device. The manager goes on to the next
+  # driver that claims one of the device's identifiers.
+  bind @0 (device     :Device,
+           registers  :UInt32 $Rpc.handle(pageset),
+           interrupt  :UInt32 $Rpc.handle(interrupt),
+           dma        :UInt32 $Rpc.handle(pageset),
+           dmaAddress :UInt64)
+       -> (provider :UInt32 $Rpc.handle(channel));
+}
+```
+
+### A bind may be declined, and that is load-bearing
+
+The QEMU `virt` board publishes **thirty-two** virtio-mmio slots and every one of them carries the
+same `compatible` string. Most are empty. Which device is in a slot is not in the devicetree at all
+-- it is in the transport's `DeviceID` register, which is to say it can only be learned by mapping
+the device and reading it.
+
+So `bind` returns `kNotFound` to mean *this is not mine*, and the manager tries the next driver. The
+virtio drivers each claim `dt:virtio,mmio`, each read `DeviceID`, and each decline what is not
+theirs.
+
+That one decision is what keeps a bus abstraction out of the early phases. It does not scale to PCI
+-- mapping every PCI function into every PCI driver in turn is not a thing to do -- which is why the
+PCI phase adds `publish` rather than more declining. See below.
+
+### The directory of devices
+
+The channel `bind` returns speaks `DeviceProvider { connect(client) }` -- the same shape as the
+Loader's `Provider`, for the same reason: a channel is point to point and has no third party, so a
+driver does not listen, it is told, and what it is told carries the new caller's end.
+
+What everything else in the system talks to:
+
+```capnp
+interface DeviceRegistry {
+  list @0 (class :Text) -> (devices :List(Text));
+  open @1 (name  :Text) -> (device  :UInt32 $Rpc.handle(channel));
+}
+```
+
+The Device Manager declares itself as the service `devices`, so every program reaches it through the
+one channel it was created holding and nothing needs a new bootstrap field. Device names are flat,
+like every other name in this system: `block/0`, `entropy/0`, `net/0`.
+
+## Interrupts
+
+A new kernel object, waitable through machinery that already exists, so that a driver awaiting an
+interrupt writes the same `co_await` it uses for a channel or a timer.
+
+```cpp
+SystemCall SystemCallError interruptCreate(uint32_t number, long flags, InterruptHandle *interrupt);
+SystemCall SystemCallError interruptAck(InterruptHandle interrupt);
+```
+
+`ObjectType::kInterrupt`, `InterruptRights { kAck }` on top of the common three. It **counts**, like
+a semaphore and like a channel's queued messages, rather than latching: a driver that drains its
+device gets one packet for however many arrived, and `objectWaitAsync` re-offers it while the count
+is not zero. `Timer` is the working template for the whole object -- hardware interrupt, `Dpc`,
+`Object::signal()`, port observer -- and `processTimers` in `kernel/arch/x86_64/time.cpp` is the
+code to copy.
+
+The life of one interrupt:
+
+    device raises  ─►  ISR: mask the line, queue a Dpc, return true
+                            │
+                            ▼
+                       Dpc at kDispatch: signal(1)
+                            │
+                            ▼
+                       observer fires  ─►  packet on the driver's port
+                            │
+                            ▼
+                       driver services the device, then interruptAck
+                            │
+                            ▼
+                       unmask
+
+Three things this has to get right. Each of them is something the tree already tells us, and each of
+them is a hang rather than a wrong answer if it is got wrong.
+
+**The ISR cannot signal.** Device interrupts run at Irql 3. `Object::lock_` and `Port::packetsLock_`
+are `kDispatch` spinlocks, which is Irql 2. Signalling from the ISR is taking a lower-level lock at a
+higher level, which is the deadlock the whole Irql scheme exists to prevent. The ISR masks and
+queues a `Dpc`; the DPC signals.
+
+**End-of-interrupt is already written unconditionally, by the stub, after the handler returns** --
+`kernel.S` on x86-64, `dispatchInterrupt` on aarch64, and in both cases for unhandled interrupts
+too. That is survivable *only because the ISR masked the line first*. EOI on a masked line does not
+re-fire. Without the mask, a level-triggered device handed to a process that has not yet quiesced it
+re-raises immediately and forever, and the machine is gone. This is the single most dangerous thing
+in the design.
+
+**Nothing can currently be uninstalled.** `installInterruptHandler` has no inverse on either
+architecture -- the handler goes on an intrusive list and stays -- and `AcpiOsRemoveInterruptHandler`
+throws `NotImplementedException`. Closing an interrupt handle has to remove the ISR, or a driver
+that exits leaves a handler pointing into a dead process. `removeInterruptHandler` is part of this
+work, not a later tidy-up.
+
+Masking itself is `GICD_ICENABLER` / `GICD_ISENABLER` on aarch64, and the mask bit in the IOAPIC
+redirection entry on x86-64, where `writeIoApicIrq` already writes those entries.
+
+### What x86-64 needs before it can carry a real device
+
+`IsrList[16]`, sixteen hand-written stubs in `kernel.S`, vectors `0x30`-`0x3f`, no vector allocator,
+no MSI, and the IOAPIC destination hardcoded to the boot processor. That is enough for the legacy
+lines and nothing else, and it is why the PCI phase is the large one. aarch64 has 96 SPIs and a GIC
+that already routes them.
+
+## Memory
+
+### Registers
+
+`PhysicalPageset` already exists and its header already says what it is for -- *"the boot archive,
+and one day a device's registers"*. `MemoryCache` already has `kStrongUncacheable`, `kUncacheable`
+and `kWriteCombining`, `VmarMapRequest` already carries the attribute, and both architectures already
+encode it into the leaf entry: PAT on x86-64 with the MSR programmed at boot, MAIR on aarch64 where
+`kStrongUncacheable` becomes Device-nGnRnE outer-shareable, which is exactly what a virtio-mmio
+register window wants.
+
+The whole thing is blocked by one line in `kernel/syscall/vmar.cpp`:
+
+```cpp
+static bool isCache(long value) { return value == static_cast<long>(MemoryCache::kWriteBack); }
+```
+
+and the comment above it says why, and says where the fix goes:
+
+> The other attributes belong to a pageset over memory that is not RAM, which is where they will mean
+> something the direct map does not contradict.
+
+That is the rule. A non-write-back attribute is permitted over a pageset that is **not** RAM, and
+refused over one that is -- because a page of RAM is also in the kernel's write-back direct map, and
+two mappings of one page with two attributes is an architecturally undefined thing on both ports.
+`Pageset` gains a virtual saying which it is.
+
+The same distinction settles a second thing. `kernel/memory/vmar.cpp` notes that a copy-on-write
+mapping of a physical pageset would `memcpy` through the direct map, which is meaningless for memory
+that is not RAM, and that this is unreachable today only because of the initial-process gate. This
+work removes that gate's usefulness, so the case has to be refused outright.
+
+### DMA
+
+`Platform.dma` over `allocatePages(order, zeroed, limit)`, wrapped in a `ContiguousPageset` that
+knows its physical base and frees itself when the last handle closes.
+
+The kernel side is better prepared than it looks. `order` gives 2^order pages contiguous and aligned
+to their own size, up to 4 MB. `limit` already exists for *"a device that cannot address all of
+memory"*, the regions are already pre-cut at exactly 4 GB so the bound is a choice of region rather
+than a search, and the allocator already walks regions highest-first so that low memory stays
+available for the requests that can only come from there.
+
+What it does not have: arbitrary alignment, boundary constraints of the "must not cross 64 KB" kind,
+and anything above 4 MB. Say so before a driver needs one of them.
+
+**The Device Manager mints one pool per device at bind time and the driver suballocates it.** That is
+what keeps the fast path free of round trips while keeping the driver holding no minting right,
+which was the point. A driver that needs to grow its pool asks over its device channel; that is a
+method to add when something needs it, not before.
+
+### The invariant that will change
+
+**There is no IOMMU and no SMMU anywhere in this system.** Not a line, on either architecture. So a
+physical address is a bus address, and a driver programming a physical address into a device is
+programming the real one.
+
+That is written down here because it is the assumption that breaks when device isolation arrives,
+and everything that assumes it should be findable on that day: `Platform.dma` reporting a physical
+address at all, the driver writing it into a descriptor, and the absence of any per-device address
+space to translate it through.
+
+## The manifest
+
+One file per program, in one directory, and it is the whole of what that program may do.
+
+```json
+{
+  "program": "VirtioBlock",
+  "services": ["driver.virtio-block"],
+  "devices":  ["dt:virtio,mmio", "pci:1af4:1001", "pci:1af4:1042"],
+  "class":    "block"
+}
+```
+
+and, for the one program that gets hardware:
+
+```json
+{
+  "program":  "DeviceManager",
+  "services": ["devices"],
+  "platform": true
+}
+```
+
+Two programs read these and each cares about different keys: the Loader reads `program`, `services`
+and `platform`; the Device Manager reads `program`, `devices` and `class`. **Both must accept the
+full set.** The Loader rejects an unknown key by name today, deliberately -- `services/loader/
+manifest.h` says a misspelled attribute quietly ignored is a service running with a default nobody
+chose -- and that rule is worth more than the small cost of teaching both readers every key.
+
+`manifest.h` also already says this is where this was always going to go:
+
+> so that permissions and whatever else a service needs said about it have somewhere to be said that
+> is not code.
+
+Drivers live in `drivers/` in the source tree, and are packed into `/Desktop/Services` with their
+manifests in `/Desktop/Manifests/Packages` like any other service. There is no third archive
+directory and no change to how the Loader resolves a program name, because a driver is not a
+different kind of program -- it is a service that declared some devices.
+
+## Class interfaces
+
+A device class is a Cap'n Proto interface. A driver that binds a device publishes it under a class,
+and everything that uses devices talks to the class rather than to the driver.
+
+```capnp
+interface Entropy {
+  read @0 (count :UInt32) -> (data :Data);
+}
+
+interface Block {
+  info  @0 () -> (blockSize :UInt32, blockCount :UInt64, readOnly :Bool);
+  read  @1 (block :UInt64, count :UInt32,
+            buffer :UInt32 $Rpc.handle(pageset), offset :UInt64) -> ();
+  write @2 (block :UInt64, count :UInt32,
+            buffer :UInt32 $Rpc.handle(pageset), offset :UInt64) -> ();
+}
+```
+
+Small payloads travel in the message; bulk travels through a pageset the caller supplies and the
+driver maps. A block read does not copy through the RPC layer.
+
+One interface per channel is not a style choice -- `base::rpc::Server` is constructed with one
+`interfaceId` and refuses a message that names another at the door. So a device is a channel
+speaking its class, and a driver serving three devices of two classes is three servers.
+
+## What the envelope constrains
+
+Worth knowing before designing an interface, because it is not obvious from the schema language.
+
+A `$handle` field is a `UInt32` in the payload carrying nothing but a present-or-absent marker; the
+handle itself travels in the channel's handle array beside the message, and the generator emits a
+struct of **named, typed fields** to put them there and take them back. Handles are therefore
+positional against named fields, and **a list of handles is not expressible**.
+
+So a method carries a fixed number of handles. A device with several register windows is
+`bind` taking the first and a `region(index)` method supplying the rest -- a method called
+repeatedly, not a list. Design around it rather than into it.
+
+Two other things the transport already settles, so nothing here re-invents them:
+
+- **The channel is the identity.** The kernel attests which channel a message arrived on and nothing
+  else about who sent it. There is no peer credential to ask for. One channel per caller is what
+  having callers you can tell apart consists of, which is why `Provider::connect` and
+  `DeviceProvider::connect` both hand over a fresh end rather than sharing one.
+- **A handle arrives with its kind and its rights.** `HandleInfo` carries both, the generated
+  `take()` checks the kind, and `ok()` on a response already means every handle was what the schema
+  said it would be. There is no way to forget to check.
+
+## What is not here
+
+Named so that their absence is a decision rather than an oversight.
+
+**Hot-plug.** The device table is a snapshot taken at boot. On these machines the hardware does not
+change. When it does, that is a second mechanism beside the table -- an interface the Device Manager
+watches -- and not a reason to have made the table an interface from the start.
+
+**Device isolation.** No IOMMU. See above.
+
+**Power management.** No `_PS0`/`_PS3`, no runtime suspend, no D-states. ACPICA can do it and nothing
+asks.
+
+**Port I/O.** IOPL is zero for every user thread and the TSS descriptor limit is `0x67`, which is
+`sizeof(Tss) - 1` with no I/O permission bitmap -- so every port access from ring three faults, by
+two independent mechanisms. A legacy x86 device driven from user space would need a privileged call
+that grows the TSS and swaps a per-process bitmap on context switch. Nothing needs it: virtio is
+memory-mapped on both transports.
+
+**Driver restart.** The Loader reaps a process that dies and the Device Manager will see its channel
+close. Rebinding after that is a policy nobody has written.
+
+## Phases
+
+| | | |
+|---|---|---|
+| 0 | This document | |
+| 1 | The device table: format, both enumerators, `pagesetDeviceTable` | kernel |
+| 2 | Device memory: cache attributes over non-RAM, `ContiguousPageset`, copy-on-write refused | kernel |
+| 3 | The interrupt object: `interruptCreate`/`interruptAck`, mask, unmask, remove | kernel |
+| 4 | `Platform`, the Device Manager, `bind` against a null driver | user |
+| 5 | virtio-mmio transport and virtqueues; the entropy driver, end to end on aarch64 | user |
+| 6 | The block class and the virtio-block driver | user |
+| 7 | x86-64 parity: IOAPIC beyond sixteen lines, MSI, ECAM, a PCI bus driver, virtio-pci | both |
+
+Phase 7 is the large one, and it is the reason for the shape of everything before it. It adds the
+one thing the model does not have yet: a **bus driver**, which enumerates its own children and calls
+back
+
+```capnp
+publish @n (parent :UInt32, identifiers :List(Text), ...) -> ();
+```
+
+so that a PCI function becomes a device in the table's own terms and matches a driver by the same
+rule everything else does. That is why `bind` may decline rather than a bus abstraction existing
+from the start: declining is enough for thirty-two identical mmio slots, and publishing is what is
+actually needed for a bus, and doing the second one first would have been designing for a phase that
+had not arrived.
