@@ -33,6 +33,7 @@
 #include <capnp/message.h>
 #include <capnp/serialize.h>
 #include <desktop/boot_archive.h>
+#include <desktop/device_table.h>
 #include <desktop/types.h>
 #include <errno.h>
 #include <iostream>
@@ -1250,6 +1251,127 @@ static int readBootArchive() {
   printf("The image this program was loaded from %s with the ELF magic.\n",
          beginsWithElf ? "begins" : "does not begin");
   return beginsWithElf ? 0 : 1;
+}
+
+// Reads what the kernel found on this machine.
+//
+// The table is built out of ACPI on the PC and out of the flattened devicetree on the virt board,
+// and nothing below can tell which: a device is a name, a list of identifiers, some register
+// windows and some interrupts either way. That is the whole point of the table existing, so this
+// checks the shape rather than the contents, and prints the contents so that a person can see
+// whether the machine was described the way they expected.
+static int readDeviceTable() {
+  constexpr size_t kPageSize = 0x1000;
+
+  desktop::PagesetHandle table;
+  size_t extent = 0;
+  auto error = desktop::base::pagesetDeviceTable(&table, &extent);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("pagesetDeviceTable failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  printf("The device table is %llu bytes, handle %llu.\n", static_cast<unsigned long long>(extent),
+         static_cast<unsigned long long>(static_cast<uint64_t>(table)));
+
+  uintptr_t reserved = 0;
+  desktop::VmarHandle vmar;
+  error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, extent + kPageSize, &reserved,
+                                     &vmar);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Reserving somewhere to read it failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  desktop::VmarMapRequest request{};
+  request.vmar = vmar;
+  request.size = extent;
+  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
+  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.pageset = table;
+
+  uintptr_t start = 0;
+  error = desktop::base::vmarMap(&request, &start);
+  if (error != desktop::SystemCallError::kSuccess) {
+    printf("Mapping the device table failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // The same thing the boot archive's handle refuses, for the same reason: every caller is handed
+  // the one pageset, so a writable mapping would change what every other reader sees.
+  desktop::VmarMapRequest writable = request;
+  writable.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  uintptr_t nowhere = 0;
+  printf("Mapping the device table writable: %ld.\n",
+         static_cast<long>(desktop::base::vmarMap(&writable, &nowhere)));
+
+  auto base = reinterpret_cast<const void *>(start);
+  desktop::DeviceTable devices(base, extent);
+  if (!devices) {
+    printf("The mapped device table is invalid: %s.\n",
+           desktop::deviceTableStatusMessage(devices.status()));
+    return 1;
+  }
+
+  printf("Mapped it at %p: %llu devices.\n", base,
+         static_cast<unsigned long long>(devices.count()));
+  if (!devices.count()) {
+    printf("The device table describes nothing, and every machine has something.\n");
+    return 1;
+  }
+
+  for (auto device : devices) {
+    printf("  %.*s\n", static_cast<int>(device.name.size()), device.name.data());
+
+    for (auto identifier : device.identifiers) {
+      printf("    is %.*s\n", static_cast<int>(identifier.size()), identifier.data());
+    }
+
+    for (uint32_t i = 0; i < device.registerCount; ++i) {
+      printf("    at %llx, %llu bytes\n",
+             static_cast<unsigned long long>(device.registers[i].address),
+             static_cast<unsigned long long>(device.registers[i].size));
+    }
+
+    for (uint32_t i = 0; i < device.interruptCount; ++i) {
+      auto flags = device.interrupts[i].flags;
+      printf("    raises %u, %s triggered, active %s\n", device.interrupts[i].number,
+             (flags & desktop::kInterruptLevel) ? "level" : "edge",
+             (flags & desktop::kInterruptActiveLow) ? "low" : "high");
+    }
+  }
+
+  // A device with no identifiers is one nothing could ever match, and the builder is supposed to
+  // leave those out rather than put them in front of every driver that looks.
+  for (auto device : devices) {
+    if (device.identifiers.begin() == device.identifiers.end()) {
+      printf("  %.*s has no identifiers.\n", static_cast<int>(device.name.size()),
+             device.name.data());
+      return 1;
+    }
+  }
+
+  // Looking up the first device's own first identifier has to find that device, since find answers
+  // in table order and nothing before it can claim it.
+  auto first = devices.node(0);
+  auto identifier = *first.identifiers.begin();
+  desktop::DeviceTable::Node found;
+  if (!devices.find(identifier, found) || (found.index != first.index)) {
+    printf("Looking up %.*s did not find the device that claims it.\n",
+           static_cast<int>(identifier.size()), identifier.data());
+    return 1;
+  }
+
+  // And the reader refuses a blob that does not hold the table it says it does, rather than reading
+  // past the end of what it was handed.
+  desktop::DeviceTable truncated(base, sizeof(uint64_t));
+  printf("Reading the table out of eight bytes: %s.\n",
+         desktop::deviceTableStatusMessage(truncated.status()));
+  if (truncated.valid()) {
+    return 1;
+  }
+
+  return 0;
 }
 
 // Exercises handle rights.
@@ -4104,6 +4226,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = readBootArchive()) {
+    return result;
+  }
+
+  if (auto result = readDeviceTable()) {
     return result;
   }
 

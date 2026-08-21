@@ -149,6 +149,10 @@ syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.p
 # separate implementations of the boot archive format.
 boot_archive_source = files('common/boot_archive.cpp')
 
+# The same arrangement for the device table, and for the same reason: the kernel writes it and a
+# program reads it, and they cannot share an object.
+device_table_source = files('common/device_table.cpp')
+
 #############################################################
 # Flag groups
 #############################################################

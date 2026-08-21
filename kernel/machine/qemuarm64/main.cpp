@@ -220,9 +220,23 @@ static void startProcessors() {
   desktop::kernel::boot::startProcessors(affinities, count, hypervisorCall, cpuOn);
 }
 
+// What the board has, out of the tree the firmware handed over, written where user space can read
+// it. Here rather than in startup() because the builder collects on the kernel heap, and because
+// nothing before this point needs it: the table is read by the first program, not by the kernel.
+void buildDeviceTable() {
+  DeviceTableBuilder builder;
+  auto found = devicetreeDevices(Devicetree, builder);
+
+  DbgPrintf("The devicetree describes %llu devices", static_cast<unsigned long long>(found));
+  if (!builder.build()) {
+    DbgPrintf("This machine boots without a device table, and so without drivers");
+  }
+}
+
 int initializationThread(void *context) {
   loadBootArchive();
   startProcessors();
+  buildDeviceTable();
 
   console::setForegroundColor(Color::kBrightWhite);
   DbgPrintf("Desktop has booted");

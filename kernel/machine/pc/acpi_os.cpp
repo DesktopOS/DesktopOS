@@ -5,9 +5,11 @@
  *   ACPI OS services layer
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <algorithm>
 #include <arch/descriptor.h>
 #include <arch/port.h>
 #include <cstdarg>
+#include <cstdio>
 #include <cstdlib>
 #include <kernel/acpi.h>
 #include <kernel/debug.h>
@@ -155,9 +157,28 @@ AcpiOsPredefinedOverride(const ACPI_PREDEFINED_NAMES *InitVal, ACPI_STRING *NewV
   return AE_OK;
 }
 
+// Where everything ACPICA has to say goes: AcpiError and AcpiWarning report through here, and so
+// does every namespace and resource trace. Through debugWrite rather than DbgPrintf because ACPICA
+// writes a line in several calls and puts its own newlines in, so a filename and a line number per
+// call would break each of its lines into several of ours.
+//
+// A fragment longer than the buffer is truncated rather than split. ACPICA's longest single call is
+// a table header, well inside this, and a diagnostic that loses its tail is still a diagnostic --
+// where one that is not printed at all is a namespace walk debugging blind.
+void AcpiOsVprintf(const char *Format, std::va_list Args) {
+  char buffer[256];
+  auto length = vsnprintf(buffer, sizeof(buffer), Format, Args);
+  if (length <= 0) {
+    return;
+  }
+
+  debugWrite(buffer, std::min(static_cast<size_t>(length), sizeof(buffer) - 1));
+}
+
 void ACPI_INTERNAL_VAR_XFACE AcpiOsPrintf(const char *Format, ...) {
   std::va_list args;
   va_start(args, Format);
+  AcpiOsVprintf(Format, args);
   va_end(args);
 }
 

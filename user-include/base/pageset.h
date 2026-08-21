@@ -53,6 +53,10 @@ public:
   // carries neither kWrite nor kAlloc.
   static Pageset bootArchive();
 
+  // What the kernel found on this machine, as <desktop/device_table.h> reads it. NotFoundException
+  // on a machine whose startup builds no table.
+  static Pageset deviceTable();
+
 protected:
   size_t size_ = 0;
 };
@@ -75,6 +79,14 @@ inline Pageset PagesetRef::bootArchive() {
   PagesetHandle pageset;
   size_t size = 0;
   check(pagesetBootArchive(&pageset, &size));
+
+  return Pageset(PagesetRef(pageset, size));
+}
+
+inline Pageset PagesetRef::deviceTable() {
+  PagesetHandle pageset;
+  size_t size = 0;
+  check(pagesetDeviceTable(&pageset, &size));
 
   return Pageset(PagesetRef(pageset, size));
 }

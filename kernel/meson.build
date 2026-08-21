@@ -69,7 +69,7 @@ kernel_local_include = [
 # Portable subsystems. Anything that is specific to the instruction set belongs
 # under arch/, and anything specific to the board or its firmware belongs under
 # machine/; both are appended by the subdir() calls below.
-kernel_cpp_sources = boot_archive_source + files(
+kernel_cpp_sources = boot_archive_source + device_table_source + files(
   'kernel/dpc.cpp',
   'kernel/interop.cpp',
   'kernel/interrupt_protection.cpp',
@@ -95,6 +95,7 @@ kernel_cpp_sources = boot_archive_source + files(
   'process/reaper.cpp',
   'process/thread.cpp',
   'runtime/boot_archive.cpp',
+  'runtime/device_table.cpp',
   'runtime/elf_executable.cpp',
   'runtime/exception.cpp',
   'runtime/heap_test.cpp',

@@ -7,6 +7,7 @@
  **********************************************************/
 #include "syscall_int.h"
 #include <kernel/boot_archive.h>
+#include <kernel/device_table.h>
 #include <kernel/loader.h>
 #include <kernel/pageset.h>
 
@@ -89,6 +90,33 @@ SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size) {
 
   auto extent = static_cast<size_t>(BootArchivePageset->getSize());
   auto value = PagesetHandle(caller.handles().add(BootArchivePageset, kArchiveRights));
+
+  space.copyIn(pageset, &value, sizeof(value));
+  space.copyIn(size, &extent, sizeof(extent));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError pagesetDeviceTable(PagesetHandle *pageset, size_t *size) {
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  if (!isWritable(space, pageset) || !isWritable(space, size)) {
+    return SystemCallError::kAccess;
+  }
+
+  // A machine whose startup builds no table has none to hand out. Distinct from a table with no
+  // devices in it, which is a machine that was asked and had nothing to say.
+  if (!DeviceTablePageset) {
+    return SystemCallError::kNotFound;
+  }
+
+  // No kExecute, unlike the boot archive: nothing is ever run out of a device table. The rest is
+  // the same and for the same reason, since this is also one pageset shared by every caller.
+  constexpr auto kTableRights =
+      PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead;
+
+  auto extent = static_cast<size_t>(DeviceTablePageset->getSize());
+  auto value = PagesetHandle(caller.handles().add(DeviceTablePageset, kTableRights));
 
   space.copyIn(pageset, &value, sizeof(value));
   space.copyIn(size, &extent, sizeof(extent));

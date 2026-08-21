@@ -18,6 +18,7 @@ kernel_cpp_sources += files(
   'acpi.cpp',
   'acpi_os.cpp',
   'console.cpp',
+  'devices.cpp',
   'init.cpp',
   'main.cpp',
   'serial.cpp',

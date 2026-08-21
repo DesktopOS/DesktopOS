@@ -213,6 +213,19 @@ static void parseMultibootMmap(const multiboot_tag_mmap *mmap) {
   initializePageDatabase(ranges, count);
 }
 
+// What the machine has, out of the namespace the firmware describes it with, written where user
+// space can read it. The builder collects on the kernel heap, which is why this is here and not in
+// startup().
+void buildDeviceTable() {
+  DeviceTableBuilder builder;
+  auto found = acpiDevices(builder);
+
+  DbgPrintf("The ACPI namespace describes %llu devices", static_cast<unsigned long long>(found));
+  if (!builder.build()) {
+    DbgPrintf("This machine boots without a device table, and so without drivers");
+  }
+}
+
 int initializationThread(void *context) {
   // After switching to the new page tables, the existing multiboot mapping may no longer be
   // valid.
@@ -239,6 +252,11 @@ int initializationThread(void *context) {
   // After the IO APICs, because \_PIC(1) tells the firmware that the APIC interrupt model is the
   // one in use, which is only true once they have been programmed.
   acpi::enable();
+
+  // And after that, because the namespace is not loaded and _STA has not run until
+  // AcpiInitializeObjects has: a walk before this reports devices the firmware would have said were
+  // not there.
+  buildDeviceTable();
 
   console::setForegroundColor(Color::kBrightWhite);
   DbgPrintf("Desktop has booted");

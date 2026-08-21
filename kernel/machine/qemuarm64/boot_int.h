@@ -14,6 +14,7 @@
 #include <kernel/boot_archive.h>
 #include <kernel/console.h>
 #include <kernel/debug.h>
+#include <kernel/device_table.h>
 #include <kernel/kernel.h>
 #include <kernel/loader.h>
 #include <kernel/memory.h>
@@ -80,6 +81,11 @@ size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryR
 // its interrupts property into the numbers the GIC uses.
 size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsigned *interrupts,
                             size_t capacity);
+
+// Every device the tree describes, added to the builder. Returns how many, which is how many nodes
+// carried a compatible property, were not disabled, and sit where their addresses are the
+// processor's. See the definition for what that last one leaves out.
+size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder);
 
 void parseMemoryMap();
 void startup(uintptr_t devicetree);

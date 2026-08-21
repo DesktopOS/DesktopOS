@@ -9,7 +9,7 @@
 #############################################################
 
 program_sources += {
-  'Test': files('test/test.cpp') + boot_archive_source,
+  'Test': files('test/test.cpp') + boot_archive_source + device_table_source,
   'Hello': files('hello/hello.cpp'),
 }
 

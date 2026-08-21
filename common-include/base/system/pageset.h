@@ -60,6 +60,20 @@ SystemCall SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size,
 // change what every other reader sees, and there is nothing to allocate into a pageset whose pages
 // all exist already.
 SystemCall SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size);
+
+// What the kernel found on this machine, as <desktop/device_table.h> describes it.
+//
+// On return, pageset will contain a handle to a pageset over the table and size will contain its
+// extent, rounded up to whole pages. How much of that is table rather than the padding at the end
+// of the last page is in the blob's own header, which is what the reader goes by.
+//
+// kNotFound on a machine whose startup builds no table, which is a thing that is missing rather
+// than a request that was wrong -- and is not the same answer as a table describing no devices.
+//
+// The handle carries neither kWrite nor kAlloc, for the reason the boot archive's does not: every
+// caller gets a handle to the one pageset, so a writable mapping would change what every other
+// reader sees, and there is nothing to allocate into a pageset whose pages all exist already.
+SystemCall SystemCallError pagesetDeviceTable(PagesetHandle *pageset, size_t *size);
 } // namespace desktop::base
 
 // At the end rather than beside the other includes: what it defines are the declarations above, so

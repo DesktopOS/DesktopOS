@@ -7,8 +7,11 @@ It holds no privilege: everything it can do, it can do because something gave it
 That is the whole of the model. The rest of this file is what each of those words means, what is
 already in the tree to build it on, and what has to be written.
 
-Nothing here is implemented yet. This is the document the implementation phases are written
-against; the table at the end says which phase owns which part.
+This is the document the implementation phases are written against, and the table at the end says
+which phase owns which part. **Phase 1 is built**: the kernel enumerates both machines and hands
+user space the table, which `apps/test` reads back. The virt board describes 46 devices in 3700
+bytes -- thirty-two virtio-mmio slots, the PL011, the PL031 and the GIC among them -- and the PC
+describes 18 in 1256, out of the ACPI namespace. Everything from Phase 2 on is still to write.
 
 ## The shape
 
@@ -468,8 +471,8 @@ close. Rebinding after that is a policy nobody has written.
 
 | | | |
 |---|---|---|
-| 0 | This document | |
-| 1 | The device table: format, both enumerators, `pagesetDeviceTable` | kernel |
+| 0 | This document | done |
+| 1 | The device table: format, both enumerators, `pagesetDeviceTable` | done |
 | 2 | Device memory: cache attributes over non-RAM, `ContiguousPageset`, copy-on-write refused | kernel |
 | 3 | The interrupt object: `interruptCreate`/`interruptAck`, mask, unmask, remove | kernel |
 | 4 | `Platform`, the Device Manager, `bind` against a null driver | user |

@@ -506,4 +506,186 @@ size_t devicetreeInterrupts(const FdtHeader *fdt, const char *compatible, unsign
 
   return found;
 }
+
+// Every device the tree describes, as the device table means one.
+//
+// A node is a device when it has a compatible property. That is what the specification makes the
+// test -- a node without one is something the writer used to organise its own description, and a
+// container no driver can ever claim does not belong in front of every driver that looks.
+//
+// Each compatible string becomes one `dt:` identifier, in the order the property lists them, which
+// the binding that defines the property already orders most specific first. Nothing here sorts
+// them: an order invented by the kernel would be a specificity ranking it has no way to know.
+//
+// Addresses are only written down where they are known to be the processor's. A node directly below
+// the root always is; below that it is only true when every bus in between passes addresses through
+// unchanged, which is what an empty ranges property says. A bus that translates -- the PCIe host
+// bridge is the one on this board -- has its children left out entirely rather than described with
+// an address that means something only to the bus, because a wrong physical address handed to a
+// driver is worse than a device nobody knew about. Translation arrives with the phase that
+// enumerates that bridge from user space.
+size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
+  // Deeper than anything these boards describe, and a bound rather than a guess: a tree that nests
+  // past this has its deeper nodes left out, which is visible, where an unbounded walk over a
+  // corrupt tree is a kernel stack that ran out.
+  constexpr unsigned kMaxDepth = 16;
+
+  // Three cells because the interrupt controller's #interrupt-cells says so, and this kernel
+  // requires a GICv3, whose binding fixes it at three: the kind of interrupt, its number within
+  // that kind, and its trigger flags.
+  constexpr uint32_t kInterruptCells = 3;
+  constexpr uint32_t kKindPrivate = 1;
+
+  // The low four bits of the flags cell, as the GIC binding defines them.
+  constexpr uint32_t kTriggerMask = 0xf;
+  constexpr uint32_t kEdgeFalling = 2;
+  constexpr uint32_t kLevelHigh = 4;
+  constexpr uint32_t kLevelLow = 8;
+
+  // What a node inherits from the node above it. #address-cells and #size-cells are not inherited
+  // -- the specification gives each node its own defaults -- so these are what a node declared for
+  // its children rather than what it uses itself, and a node's reg is read with its parent's.
+  struct Level {
+    uint32_t addressCells = 2;
+    uint32_t sizeCells = 1;
+    bool translatable = false;
+    bool emptyRanges = false;
+  };
+
+  std::vector<Level> levels(kMaxDepth);
+  std::vector<DeviceTableEntry> pending(kMaxDepth);
+
+  // Held as the node is read and decoded when it closes, because the properties that matter arrive
+  // in whichever order the writer chose and reg cannot be read before the cell counts are known.
+  std::vector<const uint32_t *> reg(kMaxDepth, nullptr);
+  std::vector<uint32_t> regLength(kMaxDepth, 0);
+  std::vector<const uint32_t *> interrupts(kMaxDepth, nullptr);
+  std::vector<uint32_t> interruptLength(kMaxDepth, 0);
+  std::vector<bool> disabled(kMaxDepth, false);
+
+  size_t found = 0;
+
+  walk(
+      fdt,
+      [&](unsigned depth, const char *name) {
+        if (depth >= kMaxDepth) {
+          return;
+        }
+
+        auto &level = levels[depth];
+        level = Level();
+        level.translatable = (depth == 2) || ((depth > 2) && levels[depth - 1].translatable &&
+                                              levels[depth - 1].emptyRanges);
+
+        pending[depth].clear();
+        pending[depth].name = name;
+        reg[depth] = nullptr;
+        regLength[depth] = 0;
+        interrupts[depth] = nullptr;
+        interruptLength[depth] = 0;
+        disabled[depth] = false;
+      },
+      [&](unsigned depth, const char *, const char *name, const uint32_t *value, uint32_t length) {
+        if (!depth || (depth >= kMaxDepth)) {
+          return;
+        }
+
+        if (!strcmp(name, "#address-cells")) {
+          levels[depth].addressCells = readBigEndian(*value);
+        } else if (!strcmp(name, "#size-cells")) {
+          levels[depth].sizeCells = readBigEndian(*value);
+        } else if (!strcmp(name, "ranges")) {
+          // Present and empty is a bus that passes its children's addresses through unchanged.
+          // Present and not empty is one that translates them, and nothing here can follow that.
+          levels[depth].emptyRanges = !length;
+        } else if (!strcmp(name, "compatible")) {
+          auto entry = reinterpret_cast<const char *>(value);
+          auto end = entry + length;
+          for (; entry < end; entry += strlen(entry) + 1) {
+            if (*entry) {
+              pending[depth].identifier(std::string("dt:") + entry);
+            }
+          }
+        } else if (!strcmp(name, "status")) {
+          // Anything but okay is a device the firmware is telling us not to use. Absent means it is
+          // in use, which is why this only ever sets the flag.
+          auto text = reinterpret_cast<const char *>(value);
+          auto okay = length && (!strcmp(text, "okay") || !strcmp(text, "ok"));
+          disabled[depth] = !okay;
+        } else if (!strcmp(name, "reg")) {
+          reg[depth] = value;
+          regLength[depth] = length;
+        } else if (!strcmp(name, "interrupts")) {
+          interrupts[depth] = value;
+          interruptLength[depth] = length;
+        }
+      },
+      [&](unsigned depth, const char *) {
+        if (!depth || (depth >= kMaxDepth)) {
+          return;
+        }
+
+        // The root describes the machine rather than anything on it, and carries a compatible
+        // property saying which board this is. It is not a device and is not reported as one.
+        if (depth == 1) {
+          return;
+        }
+
+        auto &device = pending[depth];
+        if (disabled[depth] || !device.describesDevice()) {
+          return;
+        }
+
+        if (!levels[depth].translatable) {
+          DbgPrintf("%s sits where its addresses are not the processor's, so it is left out",
+                    device.name.c_str());
+          return;
+        }
+
+        if (reg[depth]) {
+          // The parent's cell counts, not this node's: a node's own #address-cells describes what
+          // it says about its children.
+          auto addressCells = levels[depth - 1].addressCells;
+          auto sizeCells = levels[depth - 1].sizeCells;
+          auto stride = addressCells + sizeCells;
+          auto cellCount = regLength[depth] / sizeof(uint32_t);
+
+          for (uint32_t offset = 0; stride && (offset + stride <= cellCount); offset += stride) {
+            auto cells = reg[depth] + offset;
+            auto start = readCells(cells, addressCells);
+            auto size = readCells(cells, sizeCells);
+            device.reg(start, size);
+          }
+        }
+
+        if (interrupts[depth]) {
+          auto cellCount = interruptLength[depth] / sizeof(uint32_t);
+          for (uint32_t offset = 0; offset + kInterruptCells <= cellCount;
+               offset += kInterruptCells) {
+            auto cells = interrupts[depth] + offset;
+            auto kind = readBigEndian(cells[0]);
+            auto number = readBigEndian(cells[1]);
+            auto trigger = readBigEndian(cells[2]) & kTriggerMask;
+
+            uint32_t flags = 0;
+            if ((trigger == kLevelHigh) || (trigger == kLevelLow)) {
+              flags |= kInterruptLevel;
+            }
+
+            if ((trigger == kEdgeFalling) || (trigger == kLevelLow)) {
+              flags |= kInterruptActiveLow;
+            }
+
+            device.interrupt((kind == kKindPrivate) ? kPrivateInterruptBase + number
+                                                    : kSharedInterruptBase + number,
+                             flags);
+          }
+        }
+
+        builder.add(device);
+        ++found;
+      });
+
+  return found;
+}
 } // namespace desktop::kernel::boot
