@@ -907,15 +907,31 @@ if machine == 'pc'
   # model is qemu64, which is deliberately conservative and stops short of
   # SSSE3 -- so a build that targets core2 was always entitled to emit
   # instructions this VM does not implement.
+  # q35 rather than QEMU's default i440FX, which is the difference between a PC
+  # whose PCI configuration space can be reached from ring three and one whose
+  # cannot. i440FX publishes no MCFG table, so configuration space is only at the
+  # CF8/CFC I/O ports -- and a program cannot touch a port, by two independent
+  # mechanisms. q35 memory maps it, which is what every machine built this century
+  # does and what a user mode bus driver needs.
   qemu_machine_args = [
+    '-M',
+    'q35',
     '-cdrom',
     iso.full_path(),
     '-cpu',
     'core2duo',
     '-smp',
     '4',
+    # The same two devices the virt board is given, on the bus this machine has
+    # them on.
+    '-device',
+    'virtio-rng-pci',
+    '-drive',
+    'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
+    '-device',
+    'virtio-blk-pci,drive=disk0',
   ]
-  qemu_depends = iso
+  qemu_depends = [iso, disk_image]
 else
   qemu_binary = 'qemu-system-aarch64'
 

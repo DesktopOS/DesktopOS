@@ -1,0 +1,442 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   PCI bus driver
+ *   Desktop Drivers
+ **********************************************************/
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/handle.h>
+#include <base/interrupt.h>
+#include <base/pageset.h>
+#include <base/process.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <base/vmar.h>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <memory>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <stdio.h>
+#include <string>
+#include <vector>
+
+namespace {
+constexpr size_t kPageSize = 0x1000;
+
+// Configuration space, memory mapped: four kilobytes per function, eight functions per device,
+// thirty-two devices per bus. So a function's registers are at
+// (bus << 20) | (device << 15) | (function << 12) from the base of the window.
+constexpr unsigned kFunctionShift = 12;
+constexpr unsigned kDeviceShift = 15;
+constexpr unsigned kBusShift = 20;
+constexpr unsigned kFunctionsPerDevice = 8;
+constexpr unsigned kDevicesPerBus = 32;
+
+// The header fields this reads. Everything else in the first sixty-four bytes is either written by
+// firmware or means nothing to enumeration.
+constexpr size_t kVendorId = 0x00;
+constexpr size_t kDeviceId = 0x02;
+constexpr size_t kClassCode = 0x09;
+constexpr size_t kHeaderType = 0x0e;
+constexpr size_t kBaseAddress = 0x10;
+constexpr size_t kSubsystemVendor = 0x2c;
+constexpr size_t kSubsystemId = 0x2e;
+constexpr size_t kSecondaryBus = 0x19;
+
+constexpr uint16_t kNoVendor = 0xffff;
+constexpr uint8_t kHeaderTypeMask = 0x7f;
+constexpr uint8_t kHeaderTypeBridge = 1;
+constexpr uint8_t kHeaderMultiFunction = 0x80;
+
+// A base address register that is memory rather than I/O, and how wide it is. An I/O register is
+// not something this can publish: a program cannot touch a port at all.
+constexpr uint32_t kBaseAddressIo = 1;
+constexpr uint32_t kBaseAddressTypeMask = 6;
+constexpr uint32_t kBaseAddressType64 = 4;
+constexpr uint32_t kBaseAddressMemoryMask = ~uint32_t{0xf};
+
+constexpr unsigned kBaseAddressCount = 6;
+
+// One function found on the bus.
+struct Function {
+  uint8_t bus;
+  uint8_t device;
+  uint8_t function;
+  uint16_t vendor;
+  uint16_t identifier;
+  uint16_t subsystemVendor;
+  uint16_t subsystem;
+  uint8_t classCode;
+  uint8_t subclass;
+  uint8_t interface;
+};
+
+// Configuration space is device memory: every access has to be exactly as wide as it is declared,
+// and none of them may be merged or reordered with another.
+class Configuration {
+public:
+  void attach(volatile uint8_t *base, size_t extent) {
+    base_ = base;
+    extent_ = extent;
+  }
+
+  bool covers(unsigned bus) const { return (size_t{bus + 1} << kBusShift) <= extent_; }
+
+  volatile uint8_t *of(unsigned bus, unsigned device, unsigned function) const {
+    return base_ + (size_t{bus} << kBusShift) + (size_t{device} << kDeviceShift) +
+           (size_t{function} << kFunctionShift);
+  }
+
+  static uint8_t read8(volatile uint8_t *header, size_t offset) { return header[offset]; }
+
+  static uint16_t read16(volatile uint8_t *header, size_t offset) {
+    return *reinterpret_cast<volatile uint16_t *>(header + offset);
+  }
+
+  static uint32_t read32(volatile uint8_t *header, size_t offset) {
+    return *reinterpret_cast<volatile uint32_t *>(header + offset);
+  }
+
+  static void write32(volatile uint8_t *header, size_t offset, uint32_t value) {
+    *reinterpret_cast<volatile uint32_t *>(header + offset) = value;
+  }
+
+private:
+  volatile uint8_t *base_ = nullptr;
+  size_t extent_ = 0;
+};
+
+// Two digits of hexadecimal, and four, without pulling a formatting library into a driver.
+std::string hex(uint64_t value, int digits) {
+  static const char kDigits[] = "0123456789abcdef";
+  std::string text(static_cast<size_t>(digits), '0');
+  for (int i = digits - 1; i >= 0; --i) {
+    text[static_cast<size_t>(i)] = kDigits[value & 0xf];
+    value >>= 4;
+  }
+
+  return text;
+}
+} // namespace
+
+// A bus has nothing to say to a caller, and still has to take one: every bound device is reachable
+// by the name the manager gave it. What is worth talking to on a PCI bus is the functions on it,
+// and each of those is a device of its own.
+class Callers : public desktop::rpc::DeviceProvider::Service {
+public:
+  desktop::base::rpc::Handled connect(ConnectContext context) override {
+    held_.emplace_back(desktop::base::ChannelRef(context.paramHandles.client));
+    context.reply();
+    co_return;
+  }
+
+private:
+  std::vector<desktop::base::Channel> held_;
+};
+
+// What a PCI bus is: a window onto configuration space, and everything findable through it.
+//
+// This is the one driver that tells the Device Manager things rather than being told them. Nothing
+// outside it can see a PCI function -- configuration space is reachable only through this window,
+// and a program cannot reach the I/O ports that are the other way to it -- so a function nobody
+// publishes is a function no driver can ever be given.
+class PciBus : public desktop::rpc::DriverProvider::Service {
+public:
+  explicit PciBus(desktop::base::Executor &executor) : executor_(executor) {}
+
+  desktop::base::rpc::Handled bind(BindContext context) override {
+    auto description = context.params().getDevice();
+    std::string name = description.getName().cStr();
+
+    registers_ = desktop::base::Pageset(desktop::base::PagesetRef(
+        context.paramHandles.registers,
+        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
+    dma_ = desktop::base::Pageset(desktop::base::PagesetRef(
+        context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
+    desktop::base::Interrupt line{desktop::base::InterruptRef(context.paramHandles.interrupt)};
+    desktop::base::Channel told{desktop::base::ChannelRef(context.paramHandles.manager)};
+
+    if (!registers_.valid() || !told.valid()) {
+      printf("PciBus declines %s: it was given no configuration space to read, or no way to say "
+             "what is on it.\n",
+             name.c_str());
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto extent = static_cast<size_t>(description.getRegisterSize());
+
+    try {
+      auto rounded =
+          (static_cast<size_t>(description.getRegisterOffset()) + extent + kPageSize - 1) &
+          ~(kPageSize - 1);
+      mapping_ = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded);
+      auto base = mapping_.map(registers_, rounded, desktop::MemoryPermissions::kReadWrite,
+                               desktop::MemoryCache::kStrongUncacheable, 0, mapping_.start());
+
+      configuration_.attach(
+          reinterpret_cast<volatile uint8_t *>(base) + description.getRegisterOffset(), extent);
+    } catch (const std::exception &thrown) {
+      printf("PciBus could not map %s's configuration space: %s.\n", name.c_str(), thrown.what());
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    printf("PciBus took %s: %llu bytes of configuration space at %llx.\n", name.c_str(),
+           static_cast<unsigned long long>(extent),
+           static_cast<unsigned long long>(description.getRegisterAddress()));
+
+    transport_ = std::make_unique<desktop::base::rpc::Client>(
+        executor_, told.handle(), desktop::rpc::DeviceManager::kInterfaceId);
+    manager_ = std::make_unique<desktop::rpc::DeviceManager::Client>(*transport_);
+    transport_->start();
+    told_ = std::move(told);
+
+    node_ = description.getNode();
+
+    // A bus is nothing to open, and still has to take a caller: every bound device is reachable by
+    // the name the manager gave it.
+    auto pair = desktop::base::Channel::create();
+    provider_ = std::move(pair.first);
+    providerServer_ = std::make_unique<desktop::rpc::DeviceProvider::Server>(
+        executor_, provider_.handle(), callers_);
+    providerServer_->start();
+    context.handles.provider = pair.second.release();
+
+    // Answered before anything is enumerated. The manager is inside the bind that is waiting for
+    // this reply and cannot take a published device until it comes back, so a bus that enumerated
+    // first would be one talking to somebody who is not listening.
+    context.reply();
+
+    // Spawned rather than awaited: Task carries nothing back, and there is nothing to carry. The
+    // manager hears about what is on this bus through publish, not through this reply.
+    executor_.spawn(enumerate());
+    co_return;
+  }
+
+private:
+  // Bus zero, and every bus a bridge on it leads to.
+  desktop::base::Task enumerate() {
+    std::vector<uint8_t> buses{0};
+
+    for (size_t at = 0; at < buses.size(); ++at) {
+      auto bus = buses[at];
+      if (!configuration_.covers(bus)) {
+        continue;
+      }
+
+      for (unsigned device = 0; device < kDevicesPerBus; ++device) {
+        auto header = configuration_.of(bus, device, 0);
+        if (Configuration::read16(header, kVendorId) == kNoVendor) {
+          continue;
+        }
+
+        // Only a multi-function device has functions past the first, and probing the rest of one
+        // that is not is reading registers that alias function zero.
+        auto functions = (Configuration::read8(header, kHeaderType) & kHeaderMultiFunction)
+                             ? kFunctionsPerDevice
+                             : 1;
+
+        for (unsigned function = 0; function < functions; ++function) {
+          auto space = configuration_.of(bus, device, function);
+          if (Configuration::read16(space, kVendorId) == kNoVendor) {
+            continue;
+          }
+
+          Function found = {};
+          found.bus = bus;
+          found.device = static_cast<uint8_t>(device);
+          found.function = static_cast<uint8_t>(function);
+          found.vendor = Configuration::read16(space, kVendorId);
+          found.identifier = Configuration::read16(space, kDeviceId);
+          found.interface = Configuration::read8(space, kClassCode);
+          found.subclass = Configuration::read8(space, kClassCode + 1);
+          found.classCode = Configuration::read8(space, kClassCode + 2);
+          found.subsystemVendor = Configuration::read16(space, kSubsystemVendor);
+          found.subsystem = Configuration::read16(space, kSubsystemId);
+
+          auto type = Configuration::read8(space, kHeaderType) & kHeaderTypeMask;
+          if (type == kHeaderTypeBridge) {
+            // A bridge is not published as a device: what is behind it is, and this walks there.
+            // Its own registers are how firmware told it which buses it forwards, and firmware has
+            // already numbered them.
+            auto secondary = Configuration::read8(space, kSecondaryBus);
+            if (secondary && (secondary != bus)) {
+              buses.push_back(secondary);
+            }
+
+            continue;
+          }
+
+          auto request = manager_->publishRequest();
+          auto name = describe(request, found, space);
+
+          auto response = co_await request.send();
+          if (!response.ok()) {
+            printf("Publishing %s failed with %ld.\n", name.c_str(),
+                   static_cast<long>(response.status()));
+            continue;
+          }
+
+          ++published_;
+        }
+      }
+    }
+
+    printf("PciBus published %llu function(s).\n", static_cast<unsigned long long>(published_));
+    co_return;
+  }
+
+  // One function, said to the manager in the terms everything else is said in. Returns the name it
+  // gave the function, for the diagnostic if the call fails.
+  std::string describe(desktop::rpc::DeviceManager::PublishRequest &request, const Function &found,
+                       volatile uint8_t *space) {
+    request.setParent(node_);
+
+    auto name = "pci" + hex(found.bus, 2) + ":" + hex(found.device, 2) + "." +
+                std::to_string(found.function);
+    request.setName(capnp::Text::Reader(name.data(), name.size()));
+
+    // Most specific first, which is the order everything downstream depends on: the device this
+    // particular vendor made, then that device fitted into a subsystem, then anything of its class.
+    // A driver for one card claims the first; a driver for every card of a kind claims the last.
+    std::vector<std::string> identifiers;
+    identifiers.push_back("pci:" + hex(found.vendor, 4) + ":" + hex(found.identifier, 4));
+    if (found.subsystemVendor && (found.subsystemVendor != kNoVendor)) {
+      identifiers.push_back("pci-subsystem:" + hex(found.subsystemVendor, 4) + ":" +
+                            hex(found.subsystem, 4));
+    }
+
+    identifiers.push_back("pci-class:" + hex(found.classCode, 2) + ":" + hex(found.subclass, 2) +
+                          ":" + hex(found.interface, 2));
+
+    auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
+    for (unsigned i = 0; i < identifiers.size(); ++i) {
+      names.set(i, capnp::Text::Reader(identifiers[i].data(), identifiers[i].size()));
+    }
+
+    // The base address registers, as firmware left them. Nothing here assigns one: the addresses a
+    // bridge forwards are the firmware's to divide up, and a driver that moved one would be moving
+    // it out from under whatever else the firmware placed around it.
+    std::vector<uint64_t> addresses;
+    std::vector<uint64_t> sizes;
+
+    for (unsigned index = 0; index < kBaseAddressCount; ++index) {
+      auto offset = kBaseAddress + index * 4;
+      auto low = Configuration::read32(space, offset);
+      if (!low || (low & kBaseAddressIo)) {
+        continue;
+      }
+
+      auto wide = (low & kBaseAddressTypeMask) == kBaseAddressType64;
+      uint64_t address = low & kBaseAddressMemoryMask;
+      if (wide) {
+        address |= uint64_t{Configuration::read32(space, offset + 4)} << 32;
+      }
+
+      // How large it is, which a register only says when it is asked: all ones written back reads
+      // as the size, in the bits the register does not implement. Put back afterwards, because what
+      // is in there is where firmware decided this lives.
+      Configuration::write32(space, offset, ~uint32_t{0});
+      auto probed = Configuration::read32(space, offset);
+      Configuration::write32(space, offset, low);
+
+      uint64_t mask = probed & kBaseAddressMemoryMask;
+      if (wide) {
+        auto high = Configuration::read32(space, offset + 4);
+        Configuration::write32(space, offset + 4, ~uint32_t{0});
+        auto probedHigh = Configuration::read32(space, offset + 4);
+        Configuration::write32(space, offset + 4, high);
+        mask |= uint64_t{probedHigh} << 32;
+        ++index;
+      } else {
+        mask |= ~uint64_t{0xffffffff};
+      }
+
+      auto size = ~mask + 1;
+      if (address && size) {
+        addresses.push_back(address);
+        sizes.push_back(size);
+      }
+    }
+
+    auto regions = request.initRegisters(static_cast<unsigned>(addresses.size()));
+    for (unsigned i = 0; i < addresses.size(); ++i) {
+      regions[i].setAddress(addresses[i]);
+      regions[i].setSize(sizes[i]);
+    }
+
+    // No interrupt yet. A function's line is either a message it sends, which needs a vector this
+    // driver cannot allocate, or a pin routed through tables neither firmware description puts in
+    // the device table -- and publishing a number that is not the one the device raises would be
+    // worse than publishing none.
+    request.setInterruptNumber(0);
+    request.setInterruptFlags(0);
+    return name;
+  }
+
+  desktop::base::Executor &executor_;
+  desktop::base::Pageset registers_;
+  desktop::base::Pageset dma_;
+  desktop::base::Vmar mapping_;
+  desktop::base::Channel told_;
+  std::unique_ptr<desktop::base::rpc::Client> transport_;
+  std::unique_ptr<desktop::rpc::DeviceManager::Client> manager_;
+  Configuration configuration_;
+  desktop::base::Channel provider_;
+  std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer_;
+  Callers callers_;
+  uint32_t node_ = 0;
+  size_t published_ = 0;
+};
+
+// What the Loader says to this process when the Device Manager opened the name it declared.
+class ProviderImplementation : public desktop::rpc::Provider::Service {
+public:
+  ProviderImplementation(desktop::base::Executor &executor, PciBus &driver)
+      : executor_(executor), driver_(driver) {}
+
+  desktop::base::rpc::Handled connect(ConnectContext context) override {
+    auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
+        executor_, context.paramHandles.client, driver_);
+    server->start();
+    callers_.push_back(std::move(server));
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  PciBus &driver_;
+  std::vector<std::unique_ptr<desktop::rpc::DriverProvider::Server>> callers_;
+};
+
+int main(int, char *argv[], char *[]) {
+  printf("%s is running.\n", argv[0]);
+
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    printf("%s has no port to run on.\n", argv[0]);
+    return 1;
+  }
+
+  PciBus driver(executor);
+  ProviderImplementation answering(executor, driver);
+  desktop::rpc::Provider::Server server(executor, provider, answering);
+  server.start();
+
+  executor.run();
+
+  printf("%s's loop ended, which it should not have.\n", argv[0]);
+  return 1;
+}

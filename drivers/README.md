@@ -8,13 +8,13 @@ That is the whole of the model. The rest of this file is what each of those word
 already in the tree to build it on, and what has to be written.
 
 This is the document the implementation phases are written against, and the table at the end says
-which phase owns which part. **Phases 1 to 6 are built, and two device classes work.** The kernel
-enumerates both machines and hands user space the table; device memory, DMA memory and interrupt
-lines are behind System rights a manifest grants; the Device Manager matches devices to drivers and
-hands each one over; and two virtio drivers map their transports uncached, negotiate, drive split
-virtqueues the device reads by physical address, and wait on real interrupts. `entropy/0` returns
-bytes that differ on every boot and `block/0` reads a disk whose every sector says which sector it
-is. What is left is the other architecture, which is Phase 7.
+which phase owns which part. **Phases 1 to 6 are built, and Phase 7 is half built.** Two virtio
+drivers on the virt board map their transports uncached, negotiate, drive split virtqueues and wait
+on real interrupts: `entropy/0` returns bytes that differ on every boot and `block/0` reads a disk
+whose every sector says which sector it is. On the PC, a user mode PCI bus driver now enumerates
+configuration space and publishes what it finds -- including the virtio functions -- but nothing
+drives them yet, because a PCI function's interrupt needs a message vector the kernel cannot yet
+allocate.
 
 ## The shape
 
@@ -158,6 +158,34 @@ model. A filter can say that a process may enter a call, but it cannot identify 
 being exercised, be delegated as an object, or express the existing duplicate/transfer rules. It
 also makes permission ambient process state. Adding a filter later can make an already confined
 program unable to call more things; it must not make an otherwise unauthorized call succeed.
+
+## A bus is a device whose children only it can see
+
+Everything above describes devices the kernel found. A PCI function is not one of them: configuration
+space is reachable only through a memory window, a program cannot touch the I/O ports that are the
+other way to it, and the kernel does not enumerate PCI. So a function nobody publishes is a function
+no driver can ever be given.
+
+`DeviceManager.publish` is the one thing a driver says to the manager rather than the other way
+round. What it publishes joins the same work list the kernel's own devices are on and is matched
+against the same manifests by the same rule, so a driver cannot tell whether the device it was
+handed came out of firmware or off a bus. A bus behind a bus needs nothing new, because its children
+land on that same list.
+
+It is authority, so it is declared: a manifest saying `"bus": true` is what makes the manager hand
+that driver a channel to say anything on. What a bus publishes decides which physical addresses get
+minted into a pageset for somebody else, which is not something a driver comes to hold by being a
+driver.
+
+**One rule made this one driver work on both machines.** A PCI host bridge's first register window
+is its configuration space. The virt board's devicetree already says that -- `pcie@10000000`'s `reg`
+*is* the ECAM window -- so the kernel's ACPI enumerator puts the MCFG window in front of what `_CRS`
+gave, and `PciBus` maps `registers[0]` and is looking at configuration space on either machine.
+
+That also forced the PC target from QEMU's default i440FX to **q35**. i440FX publishes no MCFG at
+all: its configuration space is only at the CF8/CFC I/O ports, and a program cannot reach a port by
+two independent mechanisms. A PC whose PCI cannot be enumerated from ring three is not a PC this
+system can drive.
 
 ## The Device Manager
 

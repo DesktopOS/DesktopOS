@@ -13,6 +13,7 @@
 
 program_sources += {
   'NullDriver': files('nulldriver/nulldriver.cpp'),
+  'PciBus': files('pcibus/pcibus.cpp'),
   # The transport and the queue are files of the driver's rather than a library
   # of their own, the way the Loader keeps its ELF work in files of its own.
   # There is one virtio driver; when there are three, a shared object in the
@@ -37,15 +38,17 @@ capnp_schemas += {
 
 program_schemas += {
   'NullDriver': ['device', 'service_registry'],
+  'PciBus': ['device', 'service_registry'],
   'VirtioEntropy': ['device', 'entropy', 'service_registry'],
   'VirtioBlock': ['device', 'block', 'service_registry'],
 }
 
-dynamic_programs += ['NullDriver', 'VirtioEntropy', 'VirtioBlock']
-service_programs += ['NullDriver', 'VirtioEntropy', 'VirtioBlock']
+dynamic_programs += ['NullDriver', 'PciBus', 'VirtioEntropy', 'VirtioBlock']
+service_programs += ['NullDriver', 'PciBus', 'VirtioEntropy', 'VirtioBlock']
 
 service_manifests += files(
   'nulldriver/nulldriver.json',
+  'pcibus/pcibus.json',
   'virtioentropy/virtioentropy.json',
   'virtioblock/virtioblock.json',
 )

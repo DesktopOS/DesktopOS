@@ -19,7 +19,7 @@ namespace {
 // than leaving a caller to work out why an attribute it wrote had no effect.
 bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
-         (key == "class");
+         (key == "class") || (key == "bus");
 }
 
 bool isProgramName(std::string_view name) {
@@ -196,6 +196,21 @@ bool parseManifest(const char *text, Declaration &declaration, std::string &erro
       error = "\"class\" is empty";
       return false;
     }
+  }
+
+  auto bus = object->if_contains("bus");
+  if (bus) {
+    if (!bus->is_bool()) {
+      error = "\"bus\" says whether this drives a bus, which is true or false";
+      return false;
+    }
+
+    declaration.bus = bus->get_bool();
+  }
+
+  if (declaration.bus && declaration.devices.empty()) {
+    error = "\"bus\" belongs to a driver, which is a program that declares devices";
+    return false;
   }
 
   // The two go together. A program that claims devices and does not say what it presents them as

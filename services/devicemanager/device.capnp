@@ -40,6 +40,32 @@ struct Device {
   dmaSize @8 :UInt64;
 }
 
+# One register window of a device a bus driver found.
+struct Region {
+  address @0 :UInt64;
+  size @1 :UInt64;
+}
+
+# What a bus driver says back to the manager: here is something on my bus.
+#
+# This is the one thing a driver tells the manager rather than the other way round, and it exists
+# because a bus is a device whose children only it can see. Nothing outside a PCI bus driver can
+# read configuration space, so nothing else can know that a function is there, what it is, or where
+# its registers were assigned -- and a device nobody published is a device no driver can be given.
+#
+# The published device joins the table's own devices and is matched the same way, against the same
+# manifests, by the same rule. A driver does not know or care whether the device it was handed came
+# out of firmware or out of a bus.
+interface DeviceManager {
+  publish @0 (parent          :UInt32,
+              name            :Text,
+              identifiers     :List(Text),
+              registers       :List(Region),
+              interruptNumber :UInt32,
+              interruptFlags  :UInt32)
+          -> ();
+}
+
 # What a driver answers so that devices can be given to it.
 #
 # A driver is a service like any other, so nothing new starts one: the Device Manager opens the name
@@ -58,10 +84,14 @@ interface DriverProvider {
   #
   # The channel that comes back is how callers reach the device. It speaks DeviceProvider, and the
   # manager holds it for as long as the device exists.
+  #
+  # `manager` is how a bus driver says what is on its bus, and is absent for everything else. A
+  # driver that was given one is being told it may publish; one that was not has no way to.
   bind @0 (device     :Device,
            registers  :UInt32 $Rpc.handle(pageset),
            interrupt  :UInt32 $Rpc.handle(interrupt),
-           dma        :UInt32 $Rpc.handle(pageset))
+           dma        :UInt32 $Rpc.handle(pageset),
+           manager    :UInt32 $Rpc.handle(channel))
        -> (provider :UInt32 $Rpc.handle(channel));
 }
 

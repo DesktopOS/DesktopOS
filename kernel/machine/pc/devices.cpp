@@ -106,6 +106,40 @@ ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
   return AE_OK;
 }
 
+// Where configuration space is memory mapped, out of the MCFG table.
+//
+// A PCI bus is enumerated by reading configuration space, and the only way to reach it from ring
+// three is a window in memory: the other way is a pair of I/O ports, and a program cannot touch
+// one. So a host bridge with no MCFG entry is a bus nothing outside the kernel can enumerate, and
+// saying so at boot is better than a bus driver that maps nothing and reports no devices.
+//
+// The window is the whole of what the segment describes: two hundred and fifty-six buses of two
+// hundred and fifty-six functions of four kilobytes each, less whatever bus range the entry names.
+bool configurationWindow(uint16_t segment, DeviceRegister &window) {
+  char signature[] = ACPI_SIG_MCFG;
+  ACPI_TABLE_HEADER *header = nullptr;
+  if (AcpiGetTable(signature, 1, &header) != AE_OK) {
+    return false;
+  }
+
+  auto entry = reinterpret_cast<const ACPI_MCFG_ALLOCATION *>(
+      reinterpret_cast<const uint8_t *>(header) + sizeof(ACPI_TABLE_MCFG));
+  auto end = reinterpret_cast<const uint8_t *>(header) + header->Length;
+
+  for (; reinterpret_cast<const uint8_t *>(entry + 1) <= end; ++entry) {
+    if (entry->PciSegment != segment) {
+      continue;
+    }
+
+    auto buses = uint64_t{entry->EndBusNumber} - entry->StartBusNumber + 1;
+    window.address = entry->Address + (uint64_t{entry->StartBusNumber} << 20);
+    window.size = buses << 20;
+    return true;
+  }
+
+  return false;
+}
+
 // One device out of the namespace.
 //
 // _HID first and then every _CID, which is the order the specification puts them in and so the
@@ -154,6 +188,24 @@ ACPI_STATUS readDevice(ACPI_HANDLE object, UINT32, void *context, void **) {
   // have nothing memory mapped at all, and the identifiers are still worth writing down.
   char crs[] = METHOD_NAME__CRS;
   AcpiWalkResources(object, crs, readResource, &device);
+
+  // A PCI host bridge's first register window is its configuration space, which is what the virt
+  // board's devicetree already makes the first entry of its own bridge's reg. It is not in _CRS --
+  // that describes what the bridge forwards rather than how it is programmed -- so it comes from
+  // the MCFG table and goes in front of what _CRS gave.
+  //
+  // One rule on both machines: a driver that claims a host bridge maps registers[0] and is looking
+  // at configuration space.
+  if (device.identifiers.front() == "acpi:PNP0A03" ||
+      device.identifiers.front() == "acpi:PNP0A08") {
+    DeviceRegister window = {};
+    if (configurationWindow(0, window)) {
+      device.registers.insert(device.registers.begin(), window);
+    } else {
+      DbgPrintf("%s has no MCFG entry, so nothing outside the kernel can enumerate it",
+                device.name.c_str());
+    }
+  }
 
   builder.add(device);
   return AE_OK;

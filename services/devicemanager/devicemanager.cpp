@@ -73,6 +73,11 @@ struct Driver {
   std::string deviceClass;
   std::vector<std::string> identifiers;
 
+  // Whether this driver may say what is on its bus. Declared, like everything else a program may
+  // do: publishing decides which physical addresses get minted into a pageset for somebody, so it
+  // is not something a driver comes to hold by being a driver.
+  bool bus = false;
+
   // Built the first time a device is offered to this driver, and kept afterwards: one channel
   // serves every device it takes, and opening the name again would start a second conversation with
   // a program that is already running.
@@ -91,6 +96,21 @@ struct Driver {
   }
 };
 
+// One device waiting to be matched.
+//
+// The kernel's table and a bus driver's children go into the same list and are matched by the same
+// rule, which is the whole point of publishing: a driver cannot tell where the device it was handed
+// came from, and nothing about matching changes when a bus is what found it.
+struct Pending {
+  uint32_t node = desktop::DeviceTable::kNoNode;
+  std::string name;
+  std::vector<std::string> identifiers;
+  std::vector<desktop::DeviceRegister> registers;
+  uint32_t interruptNumber = 0;
+  uint32_t interruptFlags = 0;
+  bool hasInterrupt = false;
+};
+
 // One device a driver took, and the channel callers reach it through.
 struct Bound {
   std::string name;
@@ -103,10 +123,11 @@ struct Bound {
 
 // Matches the devices the kernel found against the drivers the archive declares, hands each device
 // to the driver that claims it, and answers for what bound.
-class DeviceManager : public desktop::rpc::DeviceRegistry::Service {
+class Manager : public desktop::rpc::DeviceRegistry::Service,
+                public desktop::rpc::DeviceManager::Service {
 public:
-  DeviceManager(desktop::base::Executor &executor, desktop::SystemHandle system,
-                desktop::ChannelHandle registry)
+  Manager(desktop::base::Executor &executor, desktop::SystemHandle system,
+          desktop::ChannelHandle registry)
       : executor_(executor), system_(system),
         registryTransport_(executor, registry, desktop::rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
@@ -138,6 +159,7 @@ public:
       Driver driver;
       driver.service = declaration.services.front();
       driver.deviceClass = declaration.deviceClass;
+      driver.bus = declaration.bus;
       driver.identifiers = std::move(declaration.devices);
 
       printf("%s drives", driver.service.c_str());
@@ -145,27 +167,60 @@ public:
         printf(" %s", identifier.c_str());
       }
 
-      printf(" as %s.\n", driver.deviceClass.c_str());
+      printf(" as %s%s.\n", driver.deviceClass.c_str(), driver.bus ? ", and drives a bus" : "");
       drivers_.push_back(std::move(driver));
     }
   }
 
-  // Every device in the table, offered to the drivers that claim it.
+  // Everything the kernel found, as the work list matching walks.
+  void enqueue(const desktop::DeviceTable &table) {
+    for (auto device : table) {
+      Pending pending;
+      pending.node = device.index;
+      pending.name = std::string(device.name);
+
+      for (auto identifier : device.identifiers) {
+        pending.identifiers.emplace_back(identifier);
+      }
+
+      for (uint32_t i = 0; i < device.registerCount; ++i) {
+        pending.registers.push_back(device.registers[i]);
+      }
+
+      if (device.interruptCount) {
+        pending.hasInterrupt = true;
+        pending.interruptNumber = device.interrupts[0].number;
+        pending.interruptFlags = device.interrupts[0].flags;
+      }
+
+      queue_.push_back(std::move(pending));
+    }
+  }
+
+  // Every device on the list, offered to the drivers that claim it.
   //
   // Identifiers are walked in the order the device lists them, which the firmware already ordered
   // most specific first, and the first driver that takes one decides. So there is no score and no
   // priority anywhere: a device that says what particular thing it is before it says what kind of
   // thing it is gets the particular driver when one exists.
   //
+  // The list grows while this walks it. A bus driver publishes its children from inside the bind
+  // that gave it its bus, so the loop is over an index rather than an iterator and re-reads the
+  // vector every turn -- and a bus behind a bus is nothing special, because its children land on
+  // the same list as everything else.
+  //
   // One coroutine rather than a call per device, because every step of an offer waits for a reply
   // and Task cannot carry one back.
-  desktop::base::Task bind(const desktop::DeviceTable &table) {
-    for (auto device : table) {
+  desktop::base::Task bind() {
+    for (size_t at = 0; at < queue_.size(); ++at) {
+      // Copied out, because publishing during the awaits below can move the vector underneath this.
+      auto device = queue_[at];
       auto taken = false;
 
-      for (auto identifier : device.identifiers) {
-        for (auto &driver : drivers_) {
-          if (taken || !driver.claims(identifier)) {
+      for (const auto &identifier : device.identifiers) {
+        for (size_t which = 0; !taken && (which < drivers_.size()); ++which) {
+          auto &driver = drivers_[which];
+          if (!driver.claims(identifier)) {
             continue;
           }
 
@@ -197,6 +252,7 @@ public:
           desktop::base::Pageset registers;
           desktop::base::Interrupt line;
           desktop::base::Pageset dma;
+          desktop::base::Channel manager;
           uint64_t offset = 0;
           uintptr_t dmaAddress = 0;
 
@@ -205,7 +261,7 @@ public:
             // virtio-mmio transports into one page, so seven of every eight begin part way through
             // one, and a driver handed a pageset and no offset would be reading the registers of
             // whichever transport shares its page.
-            if (device.registerCount && device.registers[0].size) {
+            if (!device.registers.empty() && device.registers[0].size) {
               auto address = device.registers[0].address;
               auto page = address & ~uint64_t{kPageSize - 1};
               offset = address - page;
@@ -214,67 +270,74 @@ public:
                   static_cast<size_t>(offset + device.registers[0].size));
             }
 
-            if (device.interruptCount) {
-              line = desktop::base::InterruptRef::create(system_, device.interrupts[0].number,
-                                                         device.interrupts[0].flags);
+            if (device.hasInterrupt) {
+              line = desktop::base::InterruptRef::create(system_, device.interruptNumber,
+                                                         device.interruptFlags);
             }
 
             dma = desktop::base::PagesetRef::createContiguous(system_, kDmaPoolSize, 0, dmaAddress);
           } catch (const std::exception &thrown) {
-            printf("%.*s could not be prepared: %s.\n", static_cast<int>(device.name.size()),
-                   device.name.data(), thrown.what());
+            printf("%s could not be prepared: %s.\n", device.name.c_str(), thrown.what());
             continue;
+          }
+
+          // A bus driver is given a way to say what is on its bus. Nothing else is: publishing
+          // decides which physical addresses this manager will mint for somebody, and a driver that
+          // was not declared a bus has no channel to say anything on.
+          desktop::base::ChannelPair told;
+          if (driver.bus) {
+            told = desktop::base::Channel::create();
+            manager = std::move(told.first);
+
+            managers_.push_back(std::make_unique<desktop::rpc::DeviceManager::Server>(
+                executor_, manager.handle(), *this));
+            managers_.back()->start();
+
+            // Kept, because the server reads that channel from a coroutine that outlives this turn
+            // of the loop. Letting the local close it at the end of the iteration would close the
+            // manager's end of the conversation before the bus had said anything on it.
+            managerChannels_.push_back(std::move(manager));
           }
 
           auto request = driver.provider->bindRequest();
           auto description = request.initDevice();
-          description.setNode(device.index);
-          // Sized rather than passed as a C string. The table's strings are NUL terminated and a
-          // view of one carries that, but nothing in the type says so, and a reader built from a
-          // pointer alone would be one more thing depending on it.
+          description.setNode(device.node);
           description.setName(capnp::Text::Reader(device.name.data(), device.name.size()));
 
-          unsigned count = 0;
-          for ([[maybe_unused]] auto entry : device.identifiers) {
-            ++count;
+          auto names =
+              description.initIdentifiers(static_cast<unsigned>(device.identifiers.size()));
+          for (unsigned i = 0; i < device.identifiers.size(); ++i) {
+            names.set(
+                i, capnp::Text::Reader(device.identifiers[i].data(), device.identifiers[i].size()));
           }
 
-          auto names = description.initIdentifiers(count);
-          unsigned at = 0;
-          for (auto entry : device.identifiers) {
-            names.set(at++, capnp::Text::Reader(entry.data(), entry.size()));
-          }
-
-          if (device.registerCount) {
+          if (!device.registers.empty()) {
             description.setRegisterAddress(device.registers[0].address);
             description.setRegisterSize(device.registers[0].size);
           }
 
           description.setRegisterOffset(offset);
-          if (device.interruptCount) {
-            description.setInterruptNumber(device.interrupts[0].number);
-          }
-
+          description.setInterruptNumber(device.hasInterrupt ? device.interruptNumber : 0);
           description.setDmaAddress(dmaAddress);
           description.setDmaSize(kDmaPoolSize);
 
           request.handles.registers = registers.handle();
           request.handles.interrupt = line.handle();
           request.handles.dma = dma.handle();
+          request.handles.manager = told.second.handle();
 
           auto response = co_await request.send();
           if (!response.ok()) {
             // A decline is the ordinary answer, not a failure: every virtio-mmio transport on the
             // virt board carries the same compatible string and most of the slots are empty.
             if (response.status() != desktop::SystemCallError::kNotFound) {
-              printf("%s would not take %.*s: %ld.\n", driver.service.c_str(),
-                     static_cast<int>(device.name.size()), device.name.data(),
+              printf("%s would not take %s: %ld.\n", driver.service.c_str(), device.name.c_str(),
                      static_cast<long>(response.status()));
             }
 
             // Left to the wrappers, which covers both cases: what was written is the driver's and
-            // closing it here is answered rather than fatal, and what was not written is still
-            // here and has to go.
+            // closing it here is answered rather than fatal, and what was not written is still here
+            // and has to go.
             continue;
           }
 
@@ -282,35 +345,75 @@ public:
           registers.release();
           line.release();
           dma.release();
+          told.second.release();
 
-          Bound taken_device;
-          taken_device.deviceClass = driver.deviceClass;
-          taken_device.name =
-              driver.deviceClass + "/" + std::to_string(indexIn(driver.deviceClass));
-          taken_device.provider =
+          Bound bound;
+          bound.deviceClass = driver.deviceClass;
+          bound.name = driver.deviceClass + "/" + std::to_string(indexIn(driver.deviceClass));
+          bound.provider =
               desktop::base::Channel(desktop::base::ChannelRef(response.handles.provider));
-          taken_device.transport = std::make_unique<desktop::base::rpc::Client>(
-              executor_, taken_device.provider.handle(),
-              desktop::rpc::DeviceProvider::kInterfaceId);
-          taken_device.connect =
-              std::make_unique<desktop::rpc::DeviceProvider::Client>(*taken_device.transport);
-          taken_device.transport->start();
+          bound.transport = std::make_unique<desktop::base::rpc::Client>(
+              executor_, bound.provider.handle(), desktop::rpc::DeviceProvider::kInterfaceId);
+          bound.connect = std::make_unique<desktop::rpc::DeviceProvider::Client>(*bound.transport);
+          bound.transport->start();
 
-          printf("%s took %.*s as %s.\n", driver.service.c_str(),
-                 static_cast<int>(device.name.size()), device.name.data(),
-                 taken_device.name.c_str());
+          printf("%s took %s as %s.\n", driver.service.c_str(), device.name.c_str(),
+                 bound.name.c_str());
 
-          bound_.push_back(std::move(taken_device));
+          bound_.push_back(std::move(bound));
           taken = true;
+        }
+
+        if (taken) {
+          break;
         }
       }
     }
 
-    printf("%llu device(s) bound.\n", static_cast<unsigned long long>(bound_.size()));
+    printf("%llu device(s) bound out of %llu found.\n",
+           static_cast<unsigned long long>(bound_.size()),
+           static_cast<unsigned long long>(queue_.size()));
 
     // Ends the first of the two turns main takes on this executor. Everything below binding is
     // answering, and nothing may be answered until binding is done.
     executor_.stop();
+    co_return;
+  }
+
+  // What a bus driver says back: here is something on my bus.
+  //
+  // It joins the same list everything else is on, so it is matched against the same manifests by
+  // the same rule -- and because the loop above walks that list by index, a device published while
+  // it is running is picked up on a later turn without anything having to notice.
+  desktop::base::rpc::Handled publish(PublishContext context) override {
+    Pending pending;
+    pending.node = context.params().getParent();
+    pending.name = context.params().getName().cStr();
+
+    for (auto identifier : context.params().getIdentifiers()) {
+      pending.identifiers.emplace_back(identifier.cStr());
+    }
+
+    for (auto region : context.params().getRegisters()) {
+      pending.registers.push_back({region.getAddress(), region.getSize()});
+    }
+
+    auto number = context.params().getInterruptNumber();
+    if (number) {
+      pending.hasInterrupt = true;
+      pending.interruptNumber = number;
+      pending.interruptFlags = context.params().getInterruptFlags();
+    }
+
+    printf("A bus published %s:", pending.name.c_str());
+    for (const auto &identifier : pending.identifiers) {
+      printf(" %s", identifier.c_str());
+    }
+
+    printf(".\n");
+    queue_.push_back(std::move(pending));
+
+    context.reply();
     co_return;
   }
 
@@ -389,13 +492,16 @@ private:
   desktop::base::rpc::Client registryTransport_;
   desktop::rpc::ServiceRegistry::Client registry_;
   std::vector<Driver> drivers_;
+  std::vector<Pending> queue_;
   std::vector<Bound> bound_;
+  std::vector<std::unique_ptr<desktop::rpc::DeviceManager::Server>> managers_;
+  std::vector<desktop::base::Channel> managerChannels_;
 };
 
 // What the Loader says to this process when somebody opened the name it declared.
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
-  ProviderImplementation(desktop::base::Executor &executor, DeviceManager &manager)
+  ProviderImplementation(desktop::base::Executor &executor, Manager &manager)
       : executor_(executor), manager_(manager) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
@@ -411,7 +517,7 @@ public:
 
 private:
   desktop::base::Executor &executor_;
-  DeviceManager &manager_;
+  Manager &manager_;
   std::vector<std::unique_ptr<desktop::rpc::DeviceRegistry::Server>> callers_;
 };
 
@@ -438,7 +544,7 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  DeviceManager manager(executor, system, bootstrap);
+  Manager manager(executor, system, bootstrap);
 
   try {
     auto archive = mapRead(desktop::base::PagesetRef::bootArchive());
@@ -470,7 +576,8 @@ int main(int, char *argv[], char *[]) {
     ProviderImplementation answering(executor, manager);
     desktop::rpc::Provider::Server server(executor, provider, answering);
 
-    executor.spawn(manager.bind(devices));
+    manager.enqueue(devices);
+    executor.spawn(manager.bind());
     executor.run();
 
     server.start();

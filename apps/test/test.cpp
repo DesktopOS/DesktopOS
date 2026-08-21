@@ -1221,43 +1221,15 @@ static int readBootArchive() {
 
   printf("Mapped it at %p: %llu files.\n", reinterpret_cast<void *>(start),
          static_cast<unsigned long long>(reader.count()));
-  if (reader.count() != 16) {
-    printf("The boot archive should contain 16 files.\n");
-    return 1;
-  }
-
   for (auto file : reader) {
     printf("  %.*s, %llu bytes at offset %llu.\n", static_cast<int>(file.path.size()),
            file.path.data(), static_cast<unsigned long long>(file.size),
            static_cast<unsigned long long>(file.offset));
   }
 
-  struct ExpectedDirectory {
-    std::string_view path;
-    size_t files;
-  };
-  constexpr ExpectedDirectory kDirectories[] = {
-      {"/Desktop/Apps", 2},
-      {"/Desktop/Libraries", 3},
-      {"/Desktop/Services", 6},
-      {"/Desktop/Manifests/Packages", 5},
-  };
-
-  for (const auto &directory : kDirectories) {
-    size_t files = 0;
-    for ([[maybe_unused]] auto file : reader.filesIn(directory.path)) {
-      ++files;
-    }
-
-    printf("  %.*s has %llu direct file(s), expecting %llu.\n",
-           static_cast<int>(directory.path.size()), directory.path.data(),
-           static_cast<unsigned long long>(files),
-           static_cast<unsigned long long>(directory.files));
-    if (files != directory.files) {
-      return 1;
-    }
-  }
-
+  // What the build packs. Every count below is derived from this, so adding a program to the
+  // archive is adding a line here rather than a line here and a set of numbers that have to agree
+  // with it -- which is what went wrong every time a phase added a driver.
   constexpr std::string_view kExpectedPaths[] = {
       "/Desktop/Apps/Test",
       "/Desktop/Apps/Hello",
@@ -1268,14 +1240,56 @@ static int readBootArchive() {
       "/Desktop/Services/TestService",
       "/Desktop/Services/DeviceManager",
       "/Desktop/Services/NullDriver",
+      "/Desktop/Services/PciBus",
       "/Desktop/Services/VirtioEntropy",
       "/Desktop/Services/VirtioBlock",
       "/Desktop/Manifests/Packages/testservice.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
       "/Desktop/Manifests/Packages/nulldriver.json",
+      "/Desktop/Manifests/Packages/pcibus.json",
       "/Desktop/Manifests/Packages/virtioentropy.json",
       "/Desktop/Manifests/Packages/virtioblock.json",
   };
+
+  constexpr size_t kExpectedCount = sizeof(kExpectedPaths) / sizeof(kExpectedPaths[0]);
+  if (reader.count() != kExpectedCount) {
+    printf("The boot archive should contain %llu files.\n",
+           static_cast<unsigned long long>(kExpectedCount));
+    return 1;
+  }
+
+  // Every directory those paths name, holding as many files as they name -- which catches a file
+  // the archive has that nothing expects as well as one that is missing.
+  constexpr std::string_view kDirectories[] = {
+      "/Desktop/Apps",
+      "/Desktop/Libraries",
+      "/Desktop/Services",
+      "/Desktop/Manifests/Packages",
+  };
+
+  for (auto directory : kDirectories) {
+    size_t expected = 0;
+    for (auto path : kExpectedPaths) {
+      if (path.starts_with(directory) && (path.size() > directory.size() + 1) &&
+          (path[directory.size()] == '/') &&
+          (path.find('/', directory.size() + 1) == std::string_view::npos)) {
+        ++expected;
+      }
+    }
+
+    size_t files = 0;
+    for ([[maybe_unused]] auto file : reader.filesIn(directory)) {
+      ++files;
+    }
+
+    printf("  %.*s has %llu direct file(s), expecting %llu.\n", static_cast<int>(directory.size()),
+           directory.data(), static_cast<unsigned long long>(files),
+           static_cast<unsigned long long>(expected));
+    if (files != expected) {
+      return 1;
+    }
+  }
+
   for (auto path : kExpectedPaths) {
     desktop::BootArchive::File expected;
     if (!reader.find(path, expected)) {

@@ -44,6 +44,13 @@ struct Declaration {
   // recognises is refused by name and that rule is worth more than the duplication.
   std::vector<std::string> devices;
   std::string deviceClass;
+
+  // Whether this program may say what is on the bus it drives. Only a bus driver can see its own
+  // children -- nothing outside a PCI driver can read configuration space -- so publishing is the
+  // one thing a driver tells the Device Manager rather than the other way round, and what it
+  // publishes decides which physical addresses are minted into a pageset for somebody else. That
+  // makes it authority, and authority is declared.
+  bool bus = false;
 };
 
 // Reads one manifest. False, with `error` saying why, if it is not one.
