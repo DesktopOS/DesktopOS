@@ -47,6 +47,39 @@ SystemCallError interruptCreate(SystemHandle system, uint32_t number, uint32_t f
   return SystemCallError::kSuccess;
 }
 
+SystemCallError interruptCreateMessage(SystemHandle system, InterruptHandle *interrupt,
+                                       uint64_t *address, uint32_t *data) {
+  auto &caller = *currentProcess();
+
+  SystemRights rights;
+  auto authority = caller.handles().lookup<System>(slotOf(system), rights);
+  if (!authority) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kCreateInterrupt)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, interrupt) || !isWritable(space, address) || !isWritable(space, data)) {
+    return SystemCallError::kAccess;
+  }
+
+  uint64_t target = 0;
+  uint32_t message = 0;
+
+  // A machine with no message interrupts, and one that has run out of them, both throw and reach
+  // user mode as an errno through the dispatcher.
+  auto created = Interrupt::createMessage(target, message);
+  auto value = InterruptHandle(caller.handles().add(created, InterruptRights::kAll));
+
+  space.copyIn(interrupt, &value, sizeof(value));
+  space.copyIn(address, &target, sizeof(target));
+  space.copyIn(data, &message, sizeof(message));
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError interruptAck(InterruptHandle interrupt) {
   auto slot = slotOf(interrupt);
   if (!slot) {

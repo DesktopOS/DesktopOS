@@ -320,6 +320,16 @@ void unmaskInterrupt(int irq) {
 
 unsigned interruptLineCount() { return kInterruptCount; }
 
+// None. A message signalled interrupt on this architecture goes through the interrupt translation
+// service, which is a device of its own with tables to build and a device identifier space to map;
+// the board this runs on publishes one -- its@8080000 is in the device table -- and nothing needs
+// it, because every device here is reached over a wire.
+bool allocateMessageInterrupt(unsigned &) { return false; }
+
+void releaseMessageInterrupt(unsigned) {}
+
+bool messageInterruptTarget(unsigned, uint64_t &, uint32_t &) { return false; }
+
 // Raises a shared interrupt from software, which is the only way to deliver one on a board where
 // nothing is wired to that line. For the self test in kernel/object/interrupt_test.cpp and for
 // nothing else.

@@ -80,6 +80,27 @@ void Interrupt::deliver(void *context) {
   notifications.flush();
 }
 
+InterruptRef Interrupt::createMessage(uint64_t &address, uint32_t &data) {
+  unsigned number = 0;
+  if (!allocateMessageInterrupt(number)) {
+    throw NotImplementedException();
+  }
+
+  if (!messageInterruptTarget(number, address, data)) {
+    releaseMessageInterrupt(number);
+    throw NotImplementedException();
+  }
+
+  try {
+    auto object = create(number, 0);
+    static_cast<Interrupt *>(object.get())->message_ = true;
+    return object;
+  } catch (...) {
+    releaseMessageInterrupt(number);
+    throw;
+  }
+}
+
 InterruptRef Interrupt::create(unsigned number, uint32_t flags) {
   if ((number >= interruptLineCount()) || (number >= kMaxLines)) {
     throw InvalidParameterException();
@@ -158,6 +179,10 @@ Interrupt::~Interrupt() {
   maskInterrupt(static_cast<int>(number_));
   removeInterruptHandler(static_cast<int>(number_), handler,
                          reinterpret_cast<void *>(uintptr_t{number_}));
+
+  if (message_) {
+    releaseMessageInterrupt(number_);
+  }
 
   // A deferred call queued by one of those handlers may still be on its way. It reads the registry
   // under this lock, so clearing the slot here is what tells it there is nobody left to signal.

@@ -56,6 +56,16 @@ public:
   // the number is not one this machine's controller has.
   static InterruptRef create(unsigned number, uint32_t flags);
 
+  // Takes one of the lines nothing is wired to, for a device that raises its interrupt by writing a
+  // message, and says what it has to write and where.
+  //
+  // The caller programs the device with those two values. Nothing here can: the address and the
+  // data live in the device's own registers, which belong to whoever was handed them, and a kernel
+  // that reached in to write them would need to know what kind of device it was.
+  //
+  // NotImplementedException on a machine with no message interrupts.
+  static InterruptRef createMessage(uint64_t &address, uint32_t &data);
+
   // The driver saying it has dealt with the device, which unmasks the line. Harmless on a line that
   // is not masked: a driver that was woken by something else and looked anyway is not an error.
   void acknowledge();
@@ -80,6 +90,10 @@ private:
   static void deliver(void *context);
 
   const unsigned number_;
+
+  // Whether the line came out of the message pool and has to go back to it. A wired line belongs to
+  // the board and is claimed by its number; a message line has no number until one is handed out.
+  bool message_ = false;
 };
 
 #ifdef DBG

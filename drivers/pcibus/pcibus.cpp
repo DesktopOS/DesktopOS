@@ -90,14 +90,14 @@ public:
            (size_t{function} << kFunctionShift);
   }
 
-  static uint8_t read8(volatile uint8_t *header, size_t offset) { return header[offset]; }
+  static uint8_t read8(const volatile uint8_t *header, size_t offset) { return header[offset]; }
 
-  static uint16_t read16(volatile uint8_t *header, size_t offset) {
-    return *reinterpret_cast<volatile uint16_t *>(header + offset);
+  static uint16_t read16(const volatile uint8_t *header, size_t offset) {
+    return *reinterpret_cast<const volatile uint16_t *>(header + offset);
   }
 
-  static uint32_t read32(volatile uint8_t *header, size_t offset) {
-    return *reinterpret_cast<volatile uint32_t *>(header + offset);
+  static uint32_t read32(const volatile uint8_t *header, size_t offset) {
+    return *reinterpret_cast<const volatile uint32_t *>(header + offset);
   }
 
   static void write32(volatile uint8_t *header, size_t offset, uint32_t value) {
@@ -325,7 +325,7 @@ private:
     std::vector<uint64_t> sizes;
 
     for (unsigned index = 0; index < kBaseAddressCount; ++index) {
-      auto offset = kBaseAddress + index * 4;
+      auto offset = kBaseAddress + size_t{index} * 4;
       auto low = Configuration::read32(space, offset);
       if (!low || (low & kBaseAddressIo)) {
         continue;

@@ -44,6 +44,20 @@ SystemCall SystemCallError interruptCreate(SystemHandle system, uint32_t number,
 //
 // Acknowledging a line that is not masked is harmless: a driver woken by something else that looked
 // at its device anyway is not an error.
+// Takes a line for a device that raises its interrupt by writing a message rather than by holding a
+// wire up, and says what it has to write and where.
+//
+// The caller programs the device with `address` and `data` -- into its MSI or MSI-X capability, for
+// a PCI function. Nothing else can: those registers are the device's, and a kernel that wrote them
+// would have to know what kind of device this is.
+//
+// There is no number to ask for and none comes back. A wired line is the board's and is claimed by
+// its number; a message line has no identity until one is handed out, which is what this does.
+//
+// kNotImplemented on a machine that has none. The system handle must carry kCreateInterrupt.
+SystemCall SystemCallError interruptCreateMessage(SystemHandle system, InterruptHandle *interrupt,
+                                                  uint64_t *address, uint32_t *data);
+
 SystemCall SystemCallError interruptAck(InterruptHandle interrupt);
 } // namespace desktop::base
 

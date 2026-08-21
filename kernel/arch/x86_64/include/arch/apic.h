@@ -45,6 +45,15 @@ constexpr uint8_t kIrq0Vector = 0x30;
 constexpr uint8_t kSystemCallVector = 0x80;
 constexpr uint8_t kIpiVector = 0xe0;
 
+// Where a message signalled interrupt is written. The local controller's own address, which is
+// fixed by the architecture and is not the same thing as the controller's register window.
+constexpr uint64_t kLocalInterruptBase = 0xfee00000;
+
+// The protection level a vector is serviced at, which the architecture decides rather than this
+// kernel: the task priority register holds a vector's upper nibble while it is being handled, so a
+// device given vector 0x40 is serviced at level four and nothing can ask for otherwise.
+constexpr Irql irqlForVector(unsigned vector) { return static_cast<Irql>(vector >> 4); }
+
 uint32_t readApicRegister(ApicRegister reg);
 void sendIpi(uint8_t vector, uint8_t apicId = currentPcb()->apicId,
              ApicDeliveryMode mode = ApicDeliveryMode::kFixed);

@@ -65,6 +65,16 @@ void unmaskInterrupt(int irq);
 
 // How many lines this machine's controller has, which bounds every irq above.
 unsigned interruptLineCount();
+
+// Takes one of the lines nothing is wired to, for a device that raises its interrupt by writing a
+// message rather than by holding a wire up, and says what it has to write and where.
+//
+// False on a machine that has none. On aarch64 that is every machine here: message interrupts go
+// through the GIC's interrupt translation service, which is a device of its own with tables to
+// build, and the boards this runs on reach their devices another way.
+bool allocateMessageInterrupt(unsigned &line);
+void releaseMessageInterrupt(unsigned line);
+bool messageInterruptTarget(unsigned line, uint64_t &address, uint32_t &data);
 void panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
 uint_fast32_t processorCount();
 void sleep(uint64_t minTime, uint64_t maxTime = 0);

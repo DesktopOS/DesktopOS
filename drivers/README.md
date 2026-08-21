@@ -324,6 +324,15 @@ driver that acknowledges the object first unmasks a line the device is still hol
 interrupt arrives again immediately. So a handler quiets the device, then the object -- see
 `EntropyService::read`, which is the shape every driver's wait loop takes.
 
+**A fifth, found when a PC first delivered one: a lock's level is the level its handler runs at.**
+`InterruptProtection::raise` panics rather than lowering, so a lock built at dispatch level and
+taken by a handler running above it is a panic on the first interrupt that line ever carries. The
+GIC port had always built its per-line lock at the level `enableInterrupt` was given; the x86-64
+port built all sixteen at startup, at dispatch level, and had never delivered a device interrupt to
+find out -- the timer is its own vector with its own handler, so `isrDispatch` had never run at all.
+It now builds the lock in `configureInterrupt` from the vector's own upper nibble, which is what the
+task priority register holds while that vector is being serviced.
+
 **A fourth, found while building it: nothing reachable from interrupt context may belong to the
 object.** The obvious shape -- handler and deferred call take the `Interrupt *` as their context --
 has a hole at teardown that no amount of ordering closes. Mask, then remove the handler, and the
@@ -350,12 +359,32 @@ reaches it, because a driver waits through a port and `objectWaitAsync` rather t
 `Object::wait`. The self test avoids it by waiting out the interval and then polling with a zero
 timeout, which takes the `timeout == 0` path and restores the count correctly.
 
-### What x86-64 needs before it can carry a real device
+### Messages, and why they need no mask
 
-`IsrList[16]`, sixteen hand-written stubs in `kernel.S`, vectors `0x30`-`0x3f`, no vector allocator,
-no MSI, and the IOAPIC destination hardcoded to the boot processor. That is enough for the legacy
-lines and nothing else, and it is why the PCI phase is the large one. aarch64 has 96 SPIs and a GIC
-that already routes them.
+A PCI function does not have a wire. It raises its interrupt by writing a value to an address, and
+`interruptCreateMessage` is what hands out a line for one: there is no number to ask for, because a
+message line has no identity until one is given out -- the vector *is* the identity. What comes back
+is the address and the data the driver programs into the device, which only the driver can do: those
+registers are the device's, and a kernel that wrote them would have to know what kind of device it
+was.
+
+Masking a message line is a no-op, and loses nothing. Masking exists because a level triggered
+device holds its wire up until somebody quiets it, so an unmasked line would be raised again the
+instant end-of-interrupt is written. A message is not a wire being held up -- it is one write the
+device made, and it will make another when it has something else to say. The count the interrupt
+object keeps is what stops the second message being lost while the driver works on the first.
+
+aarch64 has none. Message interrupts there go through the GIC's interrupt translation service, which
+is a device of its own with tables to build; the virt board publishes one -- `its@8080000` is in the
+device table -- and nothing needs it, because every device on that board is reached over a wire.
+
+### What x86-64 needed before it could carry a real device
+
+It had `IsrList[16]`, sixteen hand-written stubs in `kernel.S`, vectors `0x30`-`0x3f`, no vector
+allocator, no MSI, and the IOAPIC destination hardcoded to the boot processor. That is enough for the
+legacy lines and nothing else. It now has forty-eight: the sixteen wired ones, and thirty-two at
+`0x40`-`0x5f` for messages. Growing it is adding stubs there, declarations in `<arch/exception.h>`
+and gates in `init.cpp`, in step.
 
 ## Memory
 

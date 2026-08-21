@@ -307,6 +307,38 @@ void initializeExceptionHandling() {
   new (&Idt[kIrq0Vector + 0xd]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3d);
   new (&Idt[kIrq0Vector + 0xe]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3e);
   new (&Idt[kIrq0Vector + 0xf]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt3f);
+  new (&Idt[kIrq0Vector + 0x10]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt40);
+  new (&Idt[kIrq0Vector + 0x11]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt41);
+  new (&Idt[kIrq0Vector + 0x12]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt42);
+  new (&Idt[kIrq0Vector + 0x13]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt43);
+  new (&Idt[kIrq0Vector + 0x14]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt44);
+  new (&Idt[kIrq0Vector + 0x15]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt45);
+  new (&Idt[kIrq0Vector + 0x16]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt46);
+  new (&Idt[kIrq0Vector + 0x17]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt47);
+  new (&Idt[kIrq0Vector + 0x18]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt48);
+  new (&Idt[kIrq0Vector + 0x19]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt49);
+  new (&Idt[kIrq0Vector + 0x1a]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4a);
+  new (&Idt[kIrq0Vector + 0x1b]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4b);
+  new (&Idt[kIrq0Vector + 0x1c]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4c);
+  new (&Idt[kIrq0Vector + 0x1d]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4d);
+  new (&Idt[kIrq0Vector + 0x1e]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4e);
+  new (&Idt[kIrq0Vector + 0x1f]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt4f);
+  new (&Idt[kIrq0Vector + 0x20]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt50);
+  new (&Idt[kIrq0Vector + 0x21]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt51);
+  new (&Idt[kIrq0Vector + 0x22]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt52);
+  new (&Idt[kIrq0Vector + 0x23]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt53);
+  new (&Idt[kIrq0Vector + 0x24]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt54);
+  new (&Idt[kIrq0Vector + 0x25]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt55);
+  new (&Idt[kIrq0Vector + 0x26]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt56);
+  new (&Idt[kIrq0Vector + 0x27]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt57);
+  new (&Idt[kIrq0Vector + 0x28]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt58);
+  new (&Idt[kIrq0Vector + 0x29]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt59);
+  new (&Idt[kIrq0Vector + 0x2a]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5a);
+  new (&Idt[kIrq0Vector + 0x2b]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5b);
+  new (&Idt[kIrq0Vector + 0x2c]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5c);
+  new (&Idt[kIrq0Vector + 0x2d]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5d);
+  new (&Idt[kIrq0Vector + 0x2e]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5e);
+  new (&Idt[kIrq0Vector + 0x2f]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5f);
   // The only gate reachable from ring three. Descriptor privilege level 3 is what makes int 0x80
   // legal for user code; every other vector stays at 0, so a program that tries one gets a general
   // protection fault instead of entering the kernel.
