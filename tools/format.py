@@ -14,7 +14,7 @@ Usage:
     tools/format.py --check          report only, non-zero exit -- for CI
     tools/format.py --staged         reformat staged files, then restage them
     tools/format.py --lint           run clang-tidy over changed C/C++ files
-    tools/format.py --lint --all     run clang-tidy over the whole tree
+    tools/format.py --lint --all     lint all configured first-party sources
 
 Vendored third-party source is excluded (see VENDORED below). Those trees also
 carry a `.clang-format` with `DisableFormat: true`, so an editor formatting on
@@ -26,6 +26,7 @@ the exclusion is expressed twice rather than in one ignore file.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -81,6 +82,7 @@ VENDORED_FILES = (
 )
 
 C_FAMILY = (".c", ".cc", ".cpp", ".h", ".hpp", ".ipp", ".inl")
+C_SOURCES = (".c", ".cc", ".cpp")
 
 # kernel/stdc/meson.build is ours even though the source beside it is not, so
 # meson files are matched by name rather than filtered through VENDORED.
@@ -95,6 +97,18 @@ CLANG_SEARCH_DIRS = (
     "/usr/local/opt/llvm/bin",
     "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
 )
+
+CLANG_TIDY_DATABASES = (
+    ("build-x86_64", "meson setup build-x86_64 --cross-file cross/x86_64-elf.ini"),
+    ("build-aarch64", "meson setup build-aarch64 --cross-file cross/aarch64-elf.ini"),
+)
+
+# This source feeds a Meson custom target, so Meson omits it from the
+# compilation database. clang-tidy can infer its command from nearby x86_64
+# sources, and keeping the exception here makes that coverage explicit.
+CLANG_TIDY_EXTRA_UNITS = {
+    "kernel/arch/x86_64/asmoffsets.cpp": ("build-x86_64",),
+}
 
 
 def find_tool(name: str, *, required: bool = True) -> str | None:
@@ -140,6 +154,13 @@ def tracked_files() -> list[str]:
 def staged_files() -> list[str]:
     """Files staged for commit, excluding deletions."""
     return git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
+
+
+def changed_files() -> list[str]:
+    """Tracked and untracked worktree changes, excluding deletions."""
+    changed = git("diff", "--name-only", "--diff-filter=ACMR", "-z", "HEAD")
+    changed += git("ls-files", "--others", "--exclude-standard", "-z")
+    return sorted(set(changed))
 
 
 def partially_staged() -> set[str]:
@@ -255,41 +276,115 @@ def run_meson_format(tool: str, paths: list[str], check: bool) -> tuple[int, lis
     return len(offenders), offenders
 
 
-def run_clang_tidy(tool: str, paths: list[str]) -> int:
-    """Run clang-tidy against build-x86_64/compile_commands.json."""
-    if not paths:
+def clang_tidy_units() -> dict[str, set[str]] | None:
+    """Load tracked, first-party translation units from each build database."""
+    tracked = set(tracked_files())
+    databases: dict[str, set[str]] = {}
+
+    for build_name, setup_command in CLANG_TIDY_DATABASES:
+        database_path = os.path.join(ROOT, build_name, "compile_commands.json")
+        if not os.path.isfile(database_path):
+            sys.stderr.write(
+                f"format: {build_name}/compile_commands.json not found. Configure first with:\n    {setup_command}\n"
+            )
+            return None
+
+        try:
+            with open(database_path, encoding="utf-8") as handle:
+                commands = json.load(handle)
+        except (OSError, json.JSONDecodeError) as error:
+            sys.stderr.write(f"format: cannot read {build_name}/compile_commands.json: {error}\n")
+            return None
+
+        units: set[str] = set()
+        for command in commands:
+            source = command.get("file")
+            if not isinstance(source, str):
+                continue
+            if not os.path.isabs(source):
+                directory = command.get("directory")
+                if not isinstance(directory, str):
+                    directory = os.path.join(ROOT, build_name)
+                source = os.path.join(directory, source)
+            relative = os.path.relpath(os.path.realpath(source), ROOT)
+            if relative in tracked and not is_vendored(relative) and os.path.splitext(relative)[1] in C_SOURCES:
+                units.add(relative)
+        databases[build_name] = units
+
+    for source, build_names in CLANG_TIDY_EXTRA_UNITS.items():
+        if source not in tracked:
+            continue
+        for build_name in build_names:
+            databases[build_name].add(source)
+
+    return databases
+
+
+def run_clang_tidy(tool: str, paths: list[str], all_files: bool) -> int:
+    """Run clang-tidy with every source's architecture-specific build flags."""
+    if not paths and not all_files:
+        print("format: no changed C/C++ files to lint")
         return 0
-    build_dir = os.path.join(ROOT, "build-x86_64")
-    if not os.path.isfile(os.path.join(build_dir, "compile_commands.json")):
-        sys.stderr.write(
-            "format: build-x86_64/compile_commands.json not found. Configure first with:\n"
-            "    meson setup build-x86_64 --cross-file cross/x86_64-elf.ini\n"
-        )
+
+    databases = clang_tidy_units()
+    if databases is None:
         return 1
 
-    # Headers have no entry in compile_commands.json; clang-tidy reaches them
-    # through the translation units that include them, via HeaderFilterRegex.
-    sources = [path for path in paths if os.path.splitext(path)[1] in (".c", ".cc", ".cpp")]
-    if not sources:
-        print("format: no C/C++ sources to lint (headers are covered via their includers)")
-        return 0
+    requested = {
+        os.path.relpath(os.path.realpath(path if os.path.isabs(path) else os.path.join(ROOT, path)), ROOT)
+        for path in paths
+    }
+    has_header = any(os.path.splitext(path)[1] not in C_SOURCES for path in requested)
 
-    print(f"format: clang-tidy on {len(sources)} file(s) -- this is slow, it compiles each one")
+    if all_files or has_header:
+        tasks = {(build_name, source) for build_name, units in databases.items() for source in units}
+        if has_header and not all_files:
+            print("format: header changes require checking every configured translation unit")
+    else:
+        tasks = {
+            (build_name, source) for source in requested for build_name, units in databases.items() if source in units
+        }
+        covered = {source for _, source in tasks}
+        missing = sorted(requested - covered)
+        if missing:
+            sys.stderr.write(
+                "format: these sources are not present in a supported compilation database:\n"
+                + "".join(f"    {source}\n" for source in missing)
+                + "format: reconfigure Meson after adding a source, or lint a supported target.\n"
+            )
+            return 1
 
-    def one(path: str) -> int:
+    ordered_tasks = sorted(tasks)
+    print(
+        f"format: clang-tidy on {len(ordered_tasks)} architecture/source pair(s) -- this is slow, it compiles each one",
+        flush=True,
+    )
+
+    def one(task: tuple[str, str]) -> tuple[int, str, str]:
+        build_name, source = task
         result = subprocess.run(
-            [tool, "-p", build_dir, "--quiet", path],
+            [tool, "-p", os.path.join(ROOT, build_name), "--quiet", source],
             cwd=ROOT,
             capture_output=True,
             text=True,
             check=False,
         )
-        if result.stdout.strip():
-            sys.stdout.write(result.stdout)
-        return 1 if result.returncode != 0 else 0
+        return result.returncode, result.stdout, result.stderr
 
-    with ThreadPoolExecutor() as pool:
-        return sum(pool.map(one, sources))
+    with ThreadPoolExecutor(max_workers=min(8, len(ordered_tasks) or 1)) as pool:
+        results = list(pool.map(one, ordered_tasks))
+
+    failures = 0
+    for (build_name, source), (returncode, stdout, stderr) in zip(ordered_tasks, results, strict=True):
+        if stdout:
+            sys.stdout.write(stdout)
+        if stderr:
+            sys.stderr.write(stderr)
+        if returncode:
+            failures += 1
+            if not stdout and not stderr:
+                sys.stderr.write(f"format: clang-tidy failed for {source} using {build_name}\n")
+    return failures
 
 
 def main() -> int:
@@ -297,14 +392,21 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="report only; exit non-zero if anything is unformatted")
     parser.add_argument("--staged", action="store_true", help="operate on staged files and restage them")
     parser.add_argument("--lint", action="store_true", help="run clang-tidy instead of formatting")
-    parser.add_argument("--all", action="store_true", help="with --lint, cover the whole tree rather than changes")
+    parser.add_argument(
+        "--all", action="store_true", help="with --lint, cover all configured first-party sources rather than changes"
+    )
     parser.add_argument("paths", nargs="*", help="limit to these paths")
     options = parser.parse_args()
+
+    if options.all and not options.lint:
+        parser.error("--all is only valid with --lint")
+    if options.all and (options.paths or options.staged):
+        parser.error("--all cannot be combined with paths or --staged")
 
     if options.staged:
         candidates = staged_files()
         blocked = partially_staged() & set(candidates)
-        if blocked and not options.check:
+        if blocked and not options.check and not options.lint:
             sys.stderr.write(
                 "format: these files have unstaged changes as well as staged ones:\n"
                 + "".join(f"    {path}\n" for path in sorted(blocked))
@@ -315,6 +417,8 @@ def main() -> int:
             return 1
     elif options.paths:
         candidates = options.paths
+    elif options.lint and not options.all:
+        candidates = changed_files()
     else:
         candidates = tracked_files()
 
@@ -324,9 +428,7 @@ def main() -> int:
         tidy = find_tool("clang-tidy")
         if not tidy:
             return 1
-        if options.all:
-            c_family, _, _ = classify(tracked_files())
-        return 1 if run_clang_tidy(tidy, c_family) else 0
+        return 1 if run_clang_tidy(tidy, c_family, options.all) else 0
 
     failures = 0
     offenders: list[str] = []

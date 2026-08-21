@@ -4,12 +4,11 @@
 #   Static analysis rules.
 #
 #   Run with:  tools/format.py --lint          (changed files)
-#              tools/format.py --lint --all    (whole first-party tree)
+#              tools/format.py --lint --all    (all configured first-party TUs)
 #
-#   clang-tidy reads build-x86_64/compile_commands.json, so it sees the real
-#   cross-compile flags (-target x86_64-pc-elf, -ffreestanding, the musl and
-#   libc++ include paths). It does not need its own configuration for any of
-#   that. Reconfigure meson before linting if you have added source files.
+#   clang-tidy reads both architecture compile databases, so it sees the real
+#   cross-compile flags (-target, -ffreestanding, and the active libc and C++
+#   include paths). Reconfigure Meson before linting after adding source files.
 #
 #   The check list below is deliberately conservative. A freestanding kernel
 #   breaks most of the assumptions the "modern C++" checks are built on --
@@ -54,6 +53,7 @@ Checks: >
   misc-unused-using-decls,
 
   clang-analyzer-core.*,
+  -clang-analyzer-core.FixedAddressDereference,
   clang-analyzer-cplusplus.*,
   clang-analyzer-deadcode.*,
   clang-analyzer-unix.Malloc,
@@ -76,6 +76,8 @@ Checks: >
 #       interface rather than chosen for footprint.
 #   performance-no-int-to-ptr
 #       Physical-address-to-pointer casts are the entire memory subsystem.
+#   clang-analyzer-core.FixedAddressDereference
+#       The kernel deliberately accesses fixed MMIO and firmware mappings.
 
 # The naming convention, adopted from the aarch64 kernel in ~/Developer/DesktopRPI
 # and applied to the tree in four mechanical passes. Recorded here so it is
@@ -106,7 +108,10 @@ CheckOptions:
   readability-identifier-naming.StructCase: CamelCase
   readability-identifier-naming.EnumCase: CamelCase
   readability-identifier-naming.FunctionCase: camelBack
+  readability-identifier-naming.FunctionIgnoredRegexp: '^(__.*|_init|malloc_usable_size|mi_.*|intrusive_ptr_(add_ref|release))$'
   readability-identifier-naming.MethodCase: camelBack
+  readability-identifier-naming.MethodIgnoredRegexp: '^(await_ready|await_suspend|await_resume|get_return_object|initial_suspend|final_suspend|return_void|unhandled_exception|allocate_aligned|allocate_zeroed|get_size)$'
+  readability-identifier-naming.StructIgnoredRegexp: '^(__.*|uint128_t|enable_bitmask_operators|promise_type|lazy_eternal)$'
   readability-identifier-naming.EnumConstantCase: CamelCase
   readability-identifier-naming.EnumConstantPrefix: k
   readability-identifier-naming.GlobalConstantCase: CamelCase
@@ -117,6 +122,7 @@ CheckOptions:
   readability-identifier-naming.ClassConstantPrefix: k
   readability-identifier-naming.ConstexprVariableCase: CamelCase
   readability-identifier-naming.ConstexprVariablePrefix: k
+  readability-identifier-naming.ConstexprVariableIgnoredRegexp: '^usesRtNetlink$'
   readability-identifier-naming.PublicMemberCase: camelBack
   readability-identifier-naming.ProtectedMemberCase: camelBack
   readability-identifier-naming.ProtectedMemberSuffix: _
@@ -126,61 +132,16 @@ CheckOptions:
 # Only diagnose our own headers. Without this, every translation unit that
 # includes <boost/...> or ACPICA's headers reports thousands of upstream
 # findings.
-HeaderFilterRegex: 'DesktopOS/(kernel|programs|library|user-include|common-include/desktop)/'
+HeaderFilterRegex: 'DesktopOS/(apps|common|kernel|library|user-include|common-include|services)/'
 
 # clang-tidy 19+ -- subtracts the vendored trees that sit underneath the
 # directories matched above. POSIX ERE has no negative lookahead, so the
 # exclusion has to be a separate pattern rather than part of HeaderFilterRegex.
-ExcludeHeaderFilterRegex: '(external|common-include/(musl|json)|kernel/(unwind|stdc)|library/stdc)/|kernel/machine/pc/multiboot2\.h'
+ExcludeHeaderFilterRegex: '(external|common-include/(musl|json)|kernel/(unwind|stdc)|library/(stdc|base/mlibc/include/abi-bits))/|kernel/machine/pc/include/machine/multiboot2\.h|kernel/include/(unwind|libunwind|__libunwind_config)\.h|kernel/include/mach-o/compact_unwind_encoding\.h|library/crt/defs\.h'
 
-# Nothing is fatal yet, because the tree does not start from zero. Baseline at
-# the time this config landed, from `tools/format.py --lint --all`:
-#
-#     503 total
-#     237  readability-braces-around-statements
-#     107  bugprone-casting-through-void
-#      38  bugprone-assignment-in-if-condition
-#      24  bugprone-throwing-static-initialization
-#      16  bugprone-implicit-widening-of-multiplication-result
-#      81  everything else
-#
-# The first one is stylistic and auto-fixable in bulk:
-#
-#     clang-tidy -p build --checks='-*,readability-braces-around-statements' \
-#         --fix <files>
-#
-# The second is worth reading rather than fixing mechanically -- casting through
-# void* is how a lot of the low-level interop works, and some of those 107 are
-# load bearing while others are genuine type confusion.
-#
-# readability-identifier-naming reports 19 distinct findings, and every one is
-# a deliberate exception rather than something left to do. Anything new is a
-# real finding.
-#
-#    2  intrusive_ptr_add_ref and intrusive_ptr_release in desktop/object.h.
-#       boost::intrusive_ptr calls them by ADL, so the spelling is an interface
-#       with Boost. The private copy of Boost that used to be vendored here had
-#       been renamed to match the convention instead; the submodule cannot be.
-#   11  C linkage, so the name is an ABI contract: __cxa_atexit, __map_file,
-#       __mmap, __munmap, __clock_gettime, MallocAbort, _init (called from
-#       startup.S) and the four __llvm_libc_* hooks. Renaming any of them
-#       breaks the link or, worse, links against the wrong thing.
-#    1  __llvm_libc_stdio_cookie -- same, but a type rather than a function.
-#    1  Object::Delete. The convention wants 'delete', which is a keyword;
-#       clang-tidy says so itself and declines to fix it.
-#    2  PageDatabaseEntry::mappingPte_ and type_. They sit in an anonymous
-#       union, which clang-tidy treats as public, so the trailing underscore
-#       reads as a violation. It is not optional -- both share a name with the
-#       accessor that reads them, and dropping it makes the constructor
-#       self-assign its parameters. That bug shipped once already; see the
-#       commit that renamed members.
-#    1  enable_bitmask_operators -- a trait template, conventionally lower
-#       case, and named by the Flags() macro in desktop/types.h.
-#    1  uint128_t -- deliberately spelled like the C type it stands in for.
-#
-# Set this to a specific check once its count reaches zero, so it cannot
-# regress. Do not set it to '*' while the baseline is non-zero.
-WarningsAsErrors: ''
+# Every enabled check is enforced. Intentional ABI spellings and external
+# protocol types are excluded above, so any new diagnostic is a regression.
+WarningsAsErrors: '*'
 
 # Apply .clang-format to any code clang-tidy rewrites with --fix.
 FormatStyle: file
