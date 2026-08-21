@@ -18,7 +18,8 @@ namespace {
 // What a manifest may say. Anything else is refused by name, so that the error names the key rather
 // than leaving a caller to work out why an attribute it wrote had no effect.
 bool isKnownKey(std::string_view key) {
-  return (key == "program") || (key == "services") || (key == "system");
+  return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
+         (key == "class");
 }
 
 bool isProgramName(std::string_view name) {
@@ -146,6 +147,63 @@ bool parseManifest(const char *text, Declaration &declaration, std::string &erro
 
       declaration.system = declaration.system | right;
     }
+  }
+
+  auto devices = object->if_contains("devices");
+  if (devices) {
+    if (!devices->is_array()) {
+      error = "\"devices\" is an array of device identifiers";
+      return false;
+    }
+
+    for (const auto &entry : devices->get_array()) {
+      if (!entry.is_string()) {
+        error = "\"devices\" holds identifiers, which are strings";
+        return false;
+      }
+
+      declaration.devices.emplace_back(entry.get_string().c_str());
+      if (declaration.devices.back().empty()) {
+        error = "a device identifier is empty";
+        return false;
+      }
+
+      // Namespaced, so that a devicetree compatible string and an ACPI identifier cannot collide.
+      // Checked here rather than left to the matcher, because an identifier with no prefix matches
+      // nothing and would otherwise be a driver that quietly never binds.
+      if (declaration.devices.back().find(':') == std::string::npos) {
+        error = "device identifier \"" + declaration.devices.back() + "\" names no namespace";
+        return false;
+      }
+
+      if (std::find(declaration.devices.begin(), declaration.devices.end() - 1,
+                    declaration.devices.back()) != declaration.devices.end() - 1) {
+        error = "device \"" + declaration.devices.back() + "\" is repeated";
+        return false;
+      }
+    }
+  }
+
+  auto deviceClass = object->if_contains("class");
+  if (deviceClass) {
+    if (!deviceClass->is_string()) {
+      error = "\"class\" names a device class, which is a string";
+      return false;
+    }
+
+    declaration.deviceClass = deviceClass->get_string().c_str();
+    if (declaration.deviceClass.empty()) {
+      error = "\"class\" is empty";
+      return false;
+    }
+  }
+
+  // The two go together. A program that claims devices and does not say what it presents them as
+  // has bound something nothing can then ask for, and a class with no devices is a name for a kind
+  // of thing this program will never have one of.
+  if (declaration.devices.empty() != declaration.deviceClass.empty()) {
+    error = "\"devices\" and \"class\" are declared together or not at all";
+    return false;
   }
 
   return true;

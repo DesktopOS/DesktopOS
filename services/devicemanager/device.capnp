@@ -1,0 +1,88 @@
+@0xb4f1a0c9e35d7268;
+
+using Rpc = import "/base/rpc/desktop.capnp";
+
+# One device, as the Device Manager offers it to a driver.
+#
+# Everything here is already in the device table, which the Device Manager read and the driver
+# cannot: a driver holds no system authority of its own and could not make a pageset over those
+# registers if it knew where they were. So this is what the manager found, said again in terms of
+# the handles it is sending beside it.
+struct Device {
+  # Where in the device table this came from, and what the firmware called it. Neither means
+  # anything to a match; they are what a diagnostic says to name the device a driver is talking
+  # about.
+  node @0 :UInt32;
+  name @1 :Text;
+
+  # Ordered most specific first, as the firmware gave them. A driver that serves more than one kind
+  # of device reads these to know which it has.
+  identifiers @2 :List(Text);
+
+  # The registers, as a physical address and as a window within the pageset sent beside this.
+  #
+  # The two are not the same number. A pageset begins on a page and a device does not have to: the
+  # virt board packs eight virtio-mmio transports into one page, so seven of every eight begin part
+  # way through one. `registerOffset` is where in the mapping the device actually starts, and a
+  # driver that maps the pageset and ignores it is a driver reading somebody else's registers.
+  registerAddress @3 :UInt64;
+  registerOffset @4 :UInt64;
+  registerSize @5 :UInt64;
+
+  # The line the interrupt sent beside this stands for. A device with none sends no handle and this
+  # is zero.
+  interruptNumber @6 :UInt32;
+
+  # The physical address of the memory sent beside this, and how much of it there is. A device reads
+  # and writes by physical address and there is no IOMMU on either architecture to translate one, so
+  # this is what a driver writes into a descriptor.
+  dmaAddress @7 :UInt64;
+  dmaSize @8 :UInt64;
+}
+
+# What a driver answers so that devices can be given to it.
+#
+# A driver is a service like any other, so nothing new starts one: the Device Manager opens the name
+# its manifest declares, the Loader starts it if it was not running, and this is what the manager
+# speaks on the channel that comes back.
+interface DriverProvider {
+  # Takes a device, or says this driver does not serve it.
+  #
+  # kNotFound is a decline rather than a failure, and the manager goes on to the next driver that
+  # claims one of the device's identifiers. It is not an edge case: every virtio-mmio transport on
+  # the virt board carries the same compatible string and most of the thirty-two slots are empty,
+  # and which device is in one can only be learned by mapping it and reading the register that says.
+  #
+  # A driver that declines closes what it was handed. Nothing else will: the handles moved into its
+  # table when the message arrived, and the line the interrupt holds stays held until it does.
+  #
+  # The channel that comes back is how callers reach the device. It speaks DeviceProvider, and the
+  # manager holds it for as long as the device exists.
+  bind @0 (device     :Device,
+           registers  :UInt32 $Rpc.handle(pageset),
+           interrupt  :UInt32 $Rpc.handle(interrupt),
+           dma        :UInt32 $Rpc.handle(pageset))
+       -> (provider :UInt32 $Rpc.handle(channel));
+}
+
+# What the Device Manager says to a driver when somebody opened one of its devices.
+#
+# The same shape as the Loader's Provider, for the same reason: a channel is point to point and has
+# no third party, so a driver does not listen for callers, it is told about them and is handed the
+# end each one will speak on.
+interface DeviceProvider {
+  connect @0 (client :UInt32 $Rpc.handle(channel)) -> ();
+}
+
+# The directory of devices, which is what everything else in the system talks to.
+#
+# Reached by opening the service name `devices`, so every program can ask through the one channel it
+# was created holding.
+interface DeviceRegistry {
+  # The devices of a class, by name. An empty class names all of them.
+  list @0 (class :Text) -> (devices :List(Text));
+
+  # A channel to the device under this name, speaking whatever interface its class defines.
+  # kNotFound is a name no bound device answers to.
+  open @1 (name :Text) -> (device :UInt32 $Rpc.handle(channel));
+}

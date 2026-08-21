@@ -1,0 +1,5 @@
+{
+  "program": "DeviceManager",
+  "services": ["devices"],
+  "system": ["physical-memory", "contiguous-memory", "interrupts"]
+}

@@ -8,12 +8,13 @@ That is the whole of the model. The rest of this file is what each of those word
 already in the tree to build it on, and what has to be written.
 
 This is the document the implementation phases are written against, and the table at the end says
-which phase owns which part. **Phases 1 to 3 are built.** The kernel enumerates both machines and
-hands user space the table, which `apps/test` reads back: the virt board describes 46 devices in
-3700 bytes -- thirty-two virtio-mmio slots, the PL011, the PL031 and the GIC among them -- and the
-PC describes 18 in 1256, out of the ACPI namespace. Device memory, DMA memory and interrupt lines
-all exist and are all behind System rights a manifest grants. Everything from Phase 4 on is still to
-write.
+which phase owns which part. **Phases 1 to 4 are built.** The kernel enumerates both machines and
+hands user space the table; device memory, DMA memory and interrupt lines exist and are behind
+System rights a manifest grants; and the Device Manager matches the table against what the driver
+manifests declare and hands each device to the driver that claims it. On the virt board 33 devices
+bind -- thirty-two virtio-mmio transports and the RTC -- and on the PC the HPET binds while COM1 is
+declined, because everything about COM1 is reached through I/O ports a program cannot touch. What is
+missing is a driver that drives something, which is Phase 5.
 
 ## The shape
 
@@ -171,6 +172,14 @@ window, its interrupt, and a block of contiguous memory for the device to read a
 handles.
 
 **It binds.** Open the driver's service name, and hand the three handles over.
+
+Two things that only became clear in the writing. A pageset begins on a page and a device does not
+have to: the virt board packs eight virtio-mmio transports into one page, so seven of every eight
+begin part way through one. `bind` therefore carries a `registerOffset` beside the pageset, and a
+driver that maps the pageset and ignores it is a driver reading its neighbour's registers. And the
+manager binds before it answers its first caller -- the Loader is inside the `open("devices")` that
+started it and is waiting on the `connect` reply, so holding that reply until enumeration is done is
+what makes the first `list` see a finished machine rather than one halfway through.
 
 Starting a driver needs no new mechanism at all. **A driver is a service**, so
 `ServiceRegistry::open("driver.virtio-block")` demand-starts the program if it is not running and
@@ -508,7 +517,7 @@ close. Rebinding after that is a policy nobody has written.
 | 1 | The device table: format, both enumerators, `pagesetDeviceTable` | done |
 | 2 | Device memory: cache attributes over non-RAM, `ContiguousPageset`, copy-on-write refused | done |
 | 3 | The interrupt object: `interruptCreate`/`interruptAck`, mask, unmask, remove | done |
-| 4 | System grant, the Device Manager, `bind` against a null driver | user |
+| 4 | System grant, the Device Manager, `bind` against a null driver | done |
 | 5 | virtio-mmio transport and virtqueues; the entropy driver, end to end on aarch64 | user |
 | 6 | The block class and the virtio-block driver | user |
 | 7 | x86-64 parity: IOAPIC beyond sixteen lines, MSI, ECAM, a PCI bus driver, virtio-pci | both |

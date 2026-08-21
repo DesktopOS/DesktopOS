@@ -15,9 +15,11 @@ namespace loader {
 // One program and the services it provides, as a manifest in the boot archive declares them.
 //
 //     {
-//       "program": "TestService",
-//       "services": ["testservice"],
-//       "system": ["contiguous-memory"]
+//       "program": "VirtioBlock",
+//       "services": ["driver.virtio-block"],
+//       "system": ["contiguous-memory", "interrupts"],
+//       "devices": ["dt:virtio,mmio", "pci:1af4:1001"],
+//       "class": "block"
 //     }
 //
 // `program` is one logical name rather than a path. The Loader resolves it directly within
@@ -32,6 +34,16 @@ struct Declaration {
   std::string program;
   std::vector<std::string> services;
   desktop::SystemRights system = desktop::SystemRights::kNone;
+
+  // The device identifiers this program drives, as <desktop/device_table.h> spells them, and the
+  // class of device it presents once it has one. Both empty for a program that is not a driver.
+  //
+  // Read by the Device Manager rather than by the Loader, which is why they are declared in the one
+  // manifest rather than in a second file: what a program may do belongs in one place, and the two
+  // readers each take the keys they care about. Both have to know every key, because a key nobody
+  // recognises is refused by name and that rule is worth more than the duplication.
+  std::vector<std::string> devices;
+  std::string deviceClass;
 };
 
 // Reads one manifest. False, with `error` saying why, if it is not one.

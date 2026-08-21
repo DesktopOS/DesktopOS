@@ -21,6 +21,14 @@ program_sources += {
     'loader/json.cpp',
   ) + boot_archive_source,
   'TestService': files('testservice/testservice.cpp'),
+  # The manifest parser is the Loader's, compiled again here rather than copied:
+  # a driver's declaration and a service's are one schema in one file, and the
+  # two readers take the keys each cares about.
+  'DeviceManager': files(
+    'devicemanager/devicemanager.cpp',
+    'loader/manifest.cpp',
+    'loader/json.cpp',
+  ) + boot_archive_source + device_table_source,
 }
 
 # Paths from the source root, because the schema's directory is also the
@@ -29,11 +37,13 @@ capnp_schemas += {
   'loader': 'services/loader/loader.capnp',
   'service_registry': 'services/loader/service_registry.capnp',
   'testservice': 'services/testservice/testservice.capnp',
+  'device': 'services/devicemanager/device.capnp',
 }
 
 program_schemas += {
   'Loader': ['loader', 'service_registry'],
   'TestService': ['testservice', 'service_registry'],
+  'DeviceManager': ['device', 'service_registry'],
 }
 
 # Boost is here because the Loader reads the service manifests with boost::json
@@ -45,6 +55,7 @@ program_schemas += {
 # include path rather than a relative include, so that adding an architecture
 # adds a directory and changes nothing else.
 program_extra_flags += {
+  'DeviceManager': boost_include,
   'Loader': boost_include + [
     '-I' + meson.current_source_dir() / 'loader' / 'arch' / host_machine.cpu_family(),
   ],
@@ -52,13 +63,16 @@ program_extra_flags += {
 
 # Everything but the Loader. The Loader is what the kernel starts and what binds
 # every other image, so it is the one program that cannot be bound itself.
-dynamic_programs += ['TestService']
-service_programs += ['Loader', 'TestService']
+dynamic_programs += ['TestService', 'DeviceManager']
+service_programs += ['Loader', 'TestService', 'DeviceManager']
 
 # The manifests, which declare what each service program provides. They are read
 # by the Loader out of the boot archive rather than compiled into anything, which
 # is the point: what services exist is data.
-service_manifests += files('testservice/testservice.json')
+service_manifests += files(
+  'testservice/testservice.json',
+  'devicemanager/devicemanager.json',
+)
 
 # Manifest policy is ordinary JSON and can be exercised on the build machine without booting an
 # image. Compile Boost.JSON's one implementation unit beside it, exactly as Loader does.

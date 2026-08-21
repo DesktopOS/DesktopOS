@@ -36,6 +36,8 @@
 #include <desktop/boot_archive.h>
 #include <desktop/device_table.h>
 #include <desktop/types.h>
+#include <device.capnp.h>
+#include <device.rpc.h>
 #include <errno.h>
 #include <iostream>
 #include <loader.capnp.h>
@@ -1215,8 +1217,8 @@ static int readBootArchive() {
 
   printf("Mapped it at %p: %llu files.\n", reinterpret_cast<void *>(start),
          static_cast<unsigned long long>(reader.count()));
-  if (reader.count() != 8) {
-    printf("The boot archive should contain 8 files.\n");
+  if (reader.count() != 12) {
+    printf("The boot archive should contain 12 files.\n");
     return 1;
   }
 
@@ -1233,8 +1235,8 @@ static int readBootArchive() {
   constexpr ExpectedDirectory kDirectories[] = {
       {"/Desktop/Apps", 2},
       {"/Desktop/Libraries", 3},
-      {"/Desktop/Services", 2},
-      {"/Desktop/Manifests/Packages", 1},
+      {"/Desktop/Services", 4},
+      {"/Desktop/Manifests/Packages", 3},
   };
 
   for (const auto &directory : kDirectories) {
@@ -1260,7 +1262,11 @@ static int readBootArchive() {
       "/Desktop/Libraries/libbase-cpp.so",
       "/Desktop/Services/Loader",
       "/Desktop/Services/TestService",
+      "/Desktop/Services/DeviceManager",
+      "/Desktop/Services/NullDriver",
       "/Desktop/Manifests/Packages/testservice.json",
+      "/Desktop/Manifests/Packages/devicemanager.json",
+      "/Desktop/Manifests/Packages/nulldriver.json",
   };
   for (auto path : kExpectedPaths) {
     desktop::BootArchive::File expected;
@@ -2927,6 +2933,102 @@ static int useServices() {
   return failures;
 }
 
+// Asks the Device Manager what bound.
+//
+// Opening "devices" is what starts the manager, which reads the device table, matches it against
+// what the driver manifests declare, and hands each device to the driver that claims it -- so by
+// the time this call is answered the machine has been enumerated and bound. That ordering is not
+// incidental: the manager finishes binding before it answers its first caller, precisely so that
+// the first list() sees a finished machine rather than one halfway through.
+static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executor,
+                                                desktop::rpc::DeviceRegistry::Client &devices,
+                                                int &failures) {
+  auto listRequest = devices.listRequest();
+  listRequest.setClass("");
+
+  auto listed = co_await listRequest.send();
+  if (!listed.ok()) {
+    printf("  listing devices failed with %ld.\n", static_cast<long>(listed.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto names = listed.results().getDevices();
+  printf("  the device manager bound %u device(s).\n", names.size());
+  for (auto name : names) {
+    printf("    %s\n", name.cStr());
+  }
+
+  // Every machine this runs on has something a driver takes. Nothing here says how many, because
+  // that is a property of the board and not of the model.
+  if (!names.size()) {
+    printf("  nothing bound, and both machines have something that should.\n");
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  // And a bound device can be reached by the name it was given, which goes all the way through:
+  // the manager tells the driver about the caller, the driver takes the channel, and what comes
+  // back is one end of a conversation with a device.
+  auto openRequest = devices.openRequest();
+  openRequest.setName(names[0]);
+
+  auto opened = co_await openRequest.send();
+  if (!opened.ok()) {
+    printf("  opening %s failed with %ld.\n", names[0].cStr(), static_cast<long>(opened.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  printf("  opened %s and got channel %llu.\n", names[0].cStr(),
+         static_cast<unsigned long long>(static_cast<uint64_t>(opened.handles.device)));
+  desktop::base::handleClose(opened.handles.device);
+
+  // A name no device answers to is refused rather than answered with something.
+  auto missingRequest = devices.openRequest();
+  missingRequest.setName("nothing/0");
+
+  auto missing = co_await missingRequest.send();
+  printf("  opening a device name nothing answers to said %ld.\n",
+         static_cast<long>(missing.status()));
+  if (missing.ok()) {
+    ++failures;
+  }
+
+  executor.stop();
+  co_return;
+}
+
+static int useDevices() {
+  printf("Asking what the device manager bound:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
+    printf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel,
+                                       desktop::rpc::DeviceRegistry::kInterfaceId);
+  desktop::rpc::DeviceRegistry::Client devices(transport);
+
+  transport.start();
+  executor.spawn(deviceRegistryCaller(executor, devices, failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 // Exercises the C++ runtime: the containers and streams a program links libc++ for, the run time
 // types RTTI makes available, and an exception whose unwind crosses the C library.
 //
@@ -4377,6 +4479,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useServices()) {
+    return result;
+  }
+
+  if (auto result = useDevices()) {
     return result;
   }
 

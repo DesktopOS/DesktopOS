@@ -14,9 +14,10 @@ program_sources += {
 }
 
 # Both sides of an interface name it: the test service answers testservice, the
-# Loader answers loader and service_registry, and Test calls all three.
+# Loader answers loader and service_registry, the Device Manager answers device,
+# and Test calls all of them.
 program_schemas += {
-  'Test': ['testservice', 'loader', 'service_registry'],
+  'Test': ['testservice', 'loader', 'service_registry', 'device'],
 }
 
 dynamic_programs += ['Test', 'Hello']

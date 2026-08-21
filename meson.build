@@ -519,7 +519,7 @@ if user_space_supported
   # starts them and not in how they are compiled or linked.
   #############################################################
 
-  # Filled in by the two subdirectories below. Sources are files() so that each
+  # Filled in by the three subdirectories below. Sources are files() so that each
   # declares paths relative to itself; the rest are keyed by program name.
   program_sources = {}
   program_schemas = {}
@@ -531,6 +531,7 @@ if user_space_supported
   service_manifests = []
 
   subdir('services')
+  subdir('drivers')
   subdir('apps')
 
   # -ftype-visibility=default undoes -fvisibility=hidden for vtables and RTTI

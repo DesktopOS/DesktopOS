@@ -47,6 +47,23 @@ int expectRefused(const char *text, const char *expected) {
   return 0;
 }
 
+int expectDriver(const char *text) {
+  loader::Declaration declaration;
+  std::string error;
+  if (!loader::parseManifest(text, declaration, error)) {
+    std::fprintf(stderr, "A driver manifest was refused: %s.\n", error.c_str());
+    return 1;
+  }
+
+  if ((declaration.devices.size() != 2) || (declaration.devices.front() != "dt:virtio,mmio") ||
+      (declaration.devices.back() != "pci:1af4:1001") || (declaration.deviceClass != "block")) {
+    std::fprintf(stderr, "A driver manifest produced the wrong declaration.\n");
+    return 1;
+  }
+
+  return 0;
+}
+
 loader::Declaration declaration(const char *program, const char *service) {
   loader::Declaration result;
   result.program = program;
@@ -77,6 +94,31 @@ int main() {
       "repeated");
   failures +=
       expectRefused(R"({"program":"Program","services":["service","service"]})", "repeated");
+
+  // A driver names the devices it drives and the class it presents them as, and the two are
+  // declared together: devices with no class bind something nothing can then ask for, and a class
+  // with no devices names a kind of thing this program will never have one of.
+  failures += expectDriver(
+      R"({"program":"Program","services":["service"],"devices":["dt:virtio,mmio","pci:1af4:1001"],"class":"block"})");
+
+  failures +=
+      expectRefused(R"({"program":"Program","services":["service"],"devices":"dt:x"})", "array");
+  failures += expectRefused(
+      R"({"program":"Program","services":["service"],"devices":[1],"class":"c"})", "strings");
+  failures += expectRefused(
+      R"({"program":"Program","services":["service"],"devices":["dt:x","dt:x"],"class":"c"})",
+      "repeated");
+
+  // An identifier with no namespace matches nothing, which would be a driver that quietly never
+  // binds rather than one that was written wrong.
+  failures += expectRefused(
+      R"({"program":"Program","services":["service"],"devices":["virtio,mmio"],"class":"c"})",
+      "namespace");
+
+  failures += expectRefused(R"({"program":"Program","services":["service"],"devices":["dt:x"]})",
+                            "together");
+  failures +=
+      expectRefused(R"({"program":"Program","services":["service"],"class":"block"})", "together");
 
   std::vector<loader::Declaration> declarations;
   std::string error;
