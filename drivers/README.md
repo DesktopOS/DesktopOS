@@ -21,8 +21,8 @@ guarded. Everything from Phase 3 on is still to write.
                    ├──► device table ──► pageset ──┐
            FDT    ─┘                               │
                                                    ▼
-  Loader ──Platform (manifest-gated)──────►  Device Manager ──ServiceRegistry::open──┐
-             mmio / interrupt / dma                 │                                │
+  Loader ──System handle (manifest-gated)─►  Device Manager ──ServiceRegistry::open──┐
+          physical / contiguous memory              │                                │
                                                     │ DriverProvider.bind            ▼
                                                     │  (pageset, interrupt,      VirtioBlock
                                                     │   dma pool)                     │
@@ -125,58 +125,45 @@ already works. What has to be added is depth-general cell inheritance, `compatib
 `reg`, `interrupts` and `status` -- and `status` matters: a node that says `disabled` is not a
 device and must not reach the table.
 
-## Platform: the one privilege, lent once
+## System authority: privileged operations as handle rights
 
 `pagesetCreatePhysical` is the whole of what stands between a program and every byte of physical
-memory, and it is gated on process identity:
+memory. It and `pagesetCreateContiguous` take a `SystemHandle`, and each requires its own right:
 
 ```cpp
-if (caller.getId() != initialProcessId()) {
-  return SystemCallError::kAccess;
-}
+pagesetCreatePhysical(SystemHandle system, ...);   // kCreatePhysicalPageset
+pagesetCreateContiguous(SystemHandle system, ...); // kCreateContiguousPageset
 ```
 
-`kernel/include/kernel/loader.h` already names the problem this causes:
+The kernel creates one all-rights System handle for the initial Loader. A service manifest can name
+a subset under `system`; when that service starts, the Loader duplicates its root handle with only
+those operation rights plus `kTransfer` and puts it on the process's initial stack as `kAuxSystem`.
+It deliberately omits `kDuplicate`: the grant may move between processes, but there can be only one
+live copy outside the Loader and a recipient cannot attenuate it into an authority graph the Loader
+can no longer audit.
 
-> It is an identity and not a capability: a process cannot acquire it, but neither can it hand it to
-> a helper it trusts.
+This is a capability rather than an identity or a privileged-process bit. The syscall checks the
+authority presented at the point of use, ordinary handle transfer is delegation, and the manifest
+is the complete answer to which initially launched programs receive which powers. A future
+`interruptCreate` belongs behind another System right in the same way.
 
-The answer taken here is not a new kernel object. It is that the Loader keeps the privilege and
-lends its **use** over a channel, to exactly one program, named in a manifest:
-
-```capnp
-interface Platform {
-  mmio      @0 (address :UInt64, size :UInt64)      -> (pages :UInt32 $Rpc.handle(pageset));
-  interrupt @1 (number :UInt32, flags :UInt32)      -> (interrupt :UInt32 $Rpc.handle(interrupt));
-  dma       @2 (size :UInt64, addressLimit :UInt64) -> (pages :UInt32 $Rpc.handle(pageset),
-                                                        address :UInt64);
-}
-```
-
-A manifest saying `"platform": true` makes the Loader create this channel pair when it starts that
-program, pass one end through `processCreate` alongside the service registry, and record it in
-`loader::Bootstrap` as `kAuxPlatform`. `services/loader/image.h` says that is where it belongs:
-
-> A struct rather than parameters because this is the whole of what a program is given, and a
-> manifest that comes to grant something more should add a field here rather than an argument to
-> everything between here and the stack it is written on.
-
-`Platform` is deliberately **not** reachable through `ServiceRegistry`. There is no name to open. A
-program was given the channel at birth or it has no way to ever hold one, which is what makes the
-manifest the complete answer to who may reach hardware.
-
-One program declares it. Nothing else in the system ever holds one.
+Syscall filtering remains useful as optional attack-surface reduction, but not as the authority
+model. A filter can say that a process may enter a call, but it cannot identify which authority is
+being exercised, be delegated as an object, or express the existing duplicate/transfer rules. It
+also makes permission ambient process state. Adding a filter later can make an already confined
+program unable to call more things; it must not make an otherwise unauthorized call succeed.
 
 ## The Device Manager
 
-A service like any other. It is given `Platform`, it reads the device table, it reads the manifests
-out of the boot archive, and it does three things.
+A service like any other. It is given a narrowed System handle, it reads the device table, it reads
+the manifests out of the boot archive, and it does three things.
 
 **It matches.** For each device, walk its identifiers in order; for each identifier, find the
 manifest that claims it.
 
-**It mints.** For a match, ask `Platform` for that device's first register window, its interrupt,
-and a block of contiguous memory for the device to read and write. Three handles.
+**It mints.** For a match, use the System handle to make a pageset for that device's first register
+window, its interrupt, and a block of contiguous memory for the device to read and write. Three
+handles.
 
 **It binds.** Open the driver's service name, and hand the three handles over.
 
@@ -327,25 +314,25 @@ has to rather than allowing a second view of a page the kernel is already lookin
 
 The same predicate settles a second thing. `kernel/memory/vmar.cpp` notes that a copy-on-write
 mapping over a pageset would `memcpy` through the direct map, which is meaningless for memory that
-is not RAM, and that this was unreachable only because of the initial-process gate. `Vmar::alloc`
+is not RAM, and that this was unreachable before System authority could be delegated. `Vmar::alloc`
 now refuses to build a copy-on-write span over a pageset that is not direct mapped, which is what
 keeps both addresses in that `memcpy` meaningful whatever else changes.
 
-**On verifying this.** Only the initial process can mint a pageset over memory that is not RAM, so
-no ordinary program can reach the *positive* path -- there is nothing an `apps/test` could map
-uncached. What `apps/test` checks is the refusals, including the boot archive one above, which is
-what proves the predicate is about the memory and not about the kind. `ContiguousPageset` and
-`directMapped()` are checked in `kernel/memory/pageset_test.cpp` beside the allocator's own self
-tests. The first real uncached mapping of a real device happens in Phase 5, when a driver reads the
-magic value out of a virtio-mmio transport, and that is the end-to-end proof.
+**On verifying this.** Only a process with `kCreatePhysicalPageset` can mint a pageset over memory
+that is not RAM. `apps/test` has no System handle and checks the refusal; the manifest integration
+test gives TestService only contiguous-memory and proves physical creation and duplication are
+still refused. `ContiguousPageset` and `directMapped()` are checked in
+`kernel/memory/pageset_test.cpp` beside the allocator's own self tests. The first real uncached
+mapping of a real device happens in Phase 5, when a driver reads the magic value out of a
+virtio-mmio transport, and that is the end-to-end proof.
 
 ### DMA
 
 `pagesetCreateContiguous`, over `allocatePages(order, zeroed, limit)`, wrapped in a
 `ContiguousPageset` that knows its physical base and frees itself when the last handle closes. It
-stands behind the same gate `pagesetCreatePhysical` does, and for a related reason: it is the one
-call that tells a program where memory is, which is the other half of what pointing a device at a
-buffer takes. `Platform.dma` is how the Device Manager will reach it.
+requires a separate System right from `pagesetCreatePhysical`, and for a related reason: it is the
+one call that tells a program where memory is, which is the other half of what pointing a device at
+a buffer takes. The Device Manager reaches it directly with its manifest-granted System handle.
 
 The kernel side is better prepared than it looks. `order` gives 2^order pages contiguous and aligned
 to their own size, up to 4 MB. `limit` already exists for *"a device that cannot address all of
@@ -368,9 +355,9 @@ physical address is a bus address, and a driver programming a physical address i
 programming the real one.
 
 That is written down here because it is the assumption that breaks when device isolation arrives,
-and everything that assumes it should be findable on that day: `Platform.dma` reporting a physical
-address at all, the driver writing it into a descriptor, and the absence of any per-device address
-space to translate it through.
+and everything that assumes it should be findable on that day: `pagesetCreateContiguous` reporting
+a physical address at all, the driver writing it into a descriptor, and the absence of any
+per-device address space to translate it through.
 
 ## The manifest
 
@@ -391,12 +378,12 @@ and, for the one program that gets hardware:
 {
   "program":  "DeviceManager",
   "services": ["devices"],
-  "platform": true
+  "system":   ["physical-memory", "contiguous-memory"]
 }
 ```
 
 Two programs read these and each cares about different keys: the Loader reads `program`, `services`
-and `platform`; the Device Manager reads `program`, `devices` and `class`. **Both must accept the
+and `system`; the Device Manager reads `program`, `devices` and `class`. **Both must accept the
 full set.** The Loader rejects an unknown key by name today, deliberately -- `services/loader/
 manifest.h` says a misspelled attribute quietly ignored is a service running with a default nobody
 chose -- and that rule is worth more than the small cost of teaching both readers every key.
@@ -490,7 +477,7 @@ close. Rebinding after that is a policy nobody has written.
 | 1 | The device table: format, both enumerators, `pagesetDeviceTable` | done |
 | 2 | Device memory: cache attributes over non-RAM, `ContiguousPageset`, copy-on-write refused | done |
 | 3 | The interrupt object: `interruptCreate`/`interruptAck`, mask, unmask, remove | kernel |
-| 4 | `Platform`, the Device Manager, `bind` against a null driver | user |
+| 4 | System grant, the Device Manager, `bind` against a null driver | user |
 | 5 | virtio-mmio transport and virtqueues; the entropy driver, end to end on aarch64 | user |
 | 6 | The block class and the virtio-block driver | user |
 | 7 | x86-64 parity: IOAPIC beyond sixteen lines, MSI, ECAM, a PCI bus driver, virtio-pci | both |

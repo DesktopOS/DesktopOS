@@ -7,19 +7,37 @@
  **********************************************************/
 #include "manifest.h"
 
+#include <algorithm>
 #include <boost/json/parse.hpp>
 #include <boost/json/value.hpp>
+#include <utility>
 
 namespace loader {
 namespace {
 
 // What a manifest may say. Anything else is refused by name, so that the error names the key rather
 // than leaving a caller to work out why an attribute it wrote had no effect.
-bool isKnownKey(std::string_view key) { return (key == "program") || (key == "services"); }
+bool isKnownKey(std::string_view key) {
+  return (key == "program") || (key == "services") || (key == "system");
+}
 
 bool isProgramName(std::string_view name) {
   return !name.empty() && (name != ".") && (name != "..") &&
          (name.find('/') == std::string_view::npos);
+}
+
+bool systemRight(std::string_view name, desktop::SystemRights &right) {
+  if (name == "physical-memory") {
+    right = desktop::SystemRights::kCreatePhysicalPageset;
+    return true;
+  }
+
+  if (name == "contiguous-memory") {
+    right = desktop::SystemRights::kCreateContiguousPageset;
+    return true;
+  }
+
+  return false;
 }
 } // namespace
 
@@ -47,6 +65,10 @@ bool parseManifest(const char *text, Declaration &declaration, std::string &erro
       return false;
     }
   }
+
+  // A caller may reuse its storage. Nothing from a previous document is part of this one, and a
+  // failed parse never becomes a declaration because the Loader only adds successful results.
+  declaration = Declaration();
 
   auto program = object->if_contains("program");
   if (!program || !program->is_string()) {
@@ -77,6 +99,12 @@ bool parseManifest(const char *text, Declaration &declaration, std::string &erro
       error = "a service name is empty";
       return false;
     }
+
+    if (std::find(declaration.services.begin(), declaration.services.end() - 1,
+                  declaration.services.back()) != declaration.services.end() - 1) {
+      error = "service \"" + declaration.services.back() + "\" is repeated";
+      return false;
+    }
   }
 
   // A program declaring nothing is a program nothing can ask for, which is a manifest that meant to
@@ -86,6 +114,56 @@ bool parseManifest(const char *text, Declaration &declaration, std::string &erro
     return false;
   }
 
+  auto system = object->if_contains("system");
+  if (system) {
+    if (!system->is_array()) {
+      error = "\"system\" is an array of rights";
+      return false;
+    }
+
+    for (const auto &entry : system->get_array()) {
+      if (!entry.is_string()) {
+        error = "\"system\" holds right names, which are strings";
+        return false;
+      }
+
+      auto name = std::string_view(entry.get_string().data(), entry.get_string().size());
+      desktop::SystemRights right;
+      if (!systemRight(name, right)) {
+        error = "unknown system right \"" + std::string(name) + "\"";
+        return false;
+      }
+
+      if (hasRights(declaration.system, right)) {
+        error = "system right \"" + std::string(name) + "\" is repeated";
+        return false;
+      }
+
+      declaration.system = declaration.system | right;
+    }
+  }
+
+  return true;
+}
+
+bool addDeclaration(Declaration declaration, std::vector<Declaration> &declarations,
+                    std::string &error) {
+  for (const auto &existing : declarations) {
+    if (existing.program == declaration.program) {
+      error = "program \"" + declaration.program + "\" is already declared";
+      return false;
+    }
+
+    for (const auto &service : declaration.services) {
+      if (std::find(existing.services.begin(), existing.services.end(), service) !=
+          existing.services.end()) {
+        error = "service \"" + service + "\" is already declared";
+        return false;
+      }
+    }
+  }
+
+  declarations.push_back(std::move(declaration));
   return true;
 }
 } // namespace loader

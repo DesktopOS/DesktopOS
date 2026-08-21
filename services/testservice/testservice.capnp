@@ -31,4 +31,8 @@ interface TestService {
   describe @0 (detail :Text) -> (sample :Sample);
   attach @1 (name :Text) -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64);
   forget @2 () -> ();
+
+  # Reports the System handle this manifest granted and exercises both its allowed operation and
+  # the two things deliberately stripped from it.
+  authority @3 () -> (rights :UInt64, contiguous :Int64, physical :Int64, duplicate :Int64);
 }

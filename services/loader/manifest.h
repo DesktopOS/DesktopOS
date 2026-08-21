@@ -6,6 +6,7 @@
  *   Desktop Loader
  **********************************************************/
 #pragma once
+#include <base/system/handle.h>
 #include <string>
 #include <vector>
 
@@ -15,7 +16,8 @@ namespace loader {
 //
 //     {
 //       "program": "TestService",
-//       "services": ["testservice"]
+//       "services": ["testservice"],
+//       "system": ["contiguous-memory"]
 //     }
 //
 // `program` is one logical name rather than a path. The Loader resolves it directly within
@@ -29,6 +31,7 @@ namespace loader {
 struct Declaration {
   std::string program;
   std::vector<std::string> services;
+  desktop::SystemRights system = desktop::SystemRights::kNone;
 };
 
 // Reads one manifest. False, with `error` saying why, if it is not one.
@@ -41,4 +44,11 @@ struct Declaration {
 // attribute that is quietly ignored is a service running with a default nobody chose, and the whole
 // reason for declaring this rather than writing it is that what a service may do should be visible.
 bool parseManifest(const char *text, Declaration &declaration, std::string &error);
+
+// Adds a parsed declaration to the set the Loader will use. A program has one declaration and a
+// service name has one provider; refusing conflicts makes a program's authority independent of
+// which of its names was opened first. False leaves `declarations` unchanged and describes the
+// conflict in `error`.
+bool addDeclaration(Declaration declaration, std::vector<Declaration> &declarations,
+                    std::string &error);
 } // namespace loader

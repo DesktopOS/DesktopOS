@@ -59,3 +59,17 @@ service_programs += ['Loader', 'TestService']
 # by the Loader out of the boot archive rather than compiled into anything, which
 # is the point: what services exist is data.
 service_manifests += files('testservice/testservice.json')
+
+# Manifest policy is ordinary JSON and can be exercised on the build machine without booting an
+# image. Compile Boost.JSON's one implementation unit beside it, exactly as Loader does.
+manifest_test = executable(
+  'manifest-test',
+  files('loader/manifest_test.cpp', 'loader/manifest.cpp', 'loader/json.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_build_root() / 'common-include',
+  ] + boost_include,
+)
+test('service manifests', manifest_test)

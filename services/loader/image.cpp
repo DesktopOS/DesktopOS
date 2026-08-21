@@ -355,6 +355,7 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
       {desktop::base::kAuxBootstrap, static_cast<uintptr_t>(handles.serviceRegistry)},
       {desktop::base::kAuxProvider, static_cast<uintptr_t>(handles.provider)},
       {desktop::base::kAuxModules, static_cast<uintptr_t>(handles.modules)},
+      {desktop::base::kAuxSystem, static_cast<uintptr_t>(handles.system)},
       {kAuxNull, 0},
   };
 

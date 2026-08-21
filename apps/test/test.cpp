@@ -2806,6 +2806,35 @@ static int useLoader() {
 static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
                                              desktop::rpc::TestService::Client &testService,
                                              int turn, int &failures) {
+  auto authorityRequest = testService.authorityRequest();
+  auto authority = co_await authorityRequest.send();
+  if (!authority.ok()) {
+    printf("  turn %d: checking System authority failed with %ld.\n", turn,
+           static_cast<long>(authority.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto authorityResults = authority.results();
+  constexpr auto kExpectedRights =
+      desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset;
+  printf("  turn %d: System rights 0x%llx; contiguous, physical and duplicate answered %lld, "
+         "%lld and %lld.\n",
+         turn, static_cast<unsigned long long>(authorityResults.getRights()),
+         static_cast<long long>(authorityResults.getContiguous()),
+         static_cast<long long>(authorityResults.getPhysical()),
+         static_cast<long long>(authorityResults.getDuplicate()));
+
+  if ((authorityResults.getRights() != static_cast<uint64_t>(kExpectedRights)) ||
+      (authorityResults.getContiguous() !=
+       static_cast<int64_t>(desktop::SystemCallError::kSuccess)) ||
+      (authorityResults.getPhysical() != static_cast<int64_t>(desktop::SystemCallError::kAccess)) ||
+      (authorityResults.getDuplicate() !=
+       static_cast<int64_t>(desktop::SystemCallError::kAccess))) {
+    ++failures;
+  }
+
   auto request = testService.describeRequest();
   request.setDetail("a service somebody had to start");
 

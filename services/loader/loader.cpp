@@ -17,6 +17,7 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system.h>
 #include <base/thread.h>
 #include <base/vmar.h>
 #include <desktop/types.h>
@@ -168,14 +169,14 @@ struct Session {
 
 // Builds a process out of an image and starts it. The handles it is built holding are the caller's
 // to have prepared: the service registry every process gets, and for a service the channel its
-// callers will arrive on. Both are taken by reference because processCreate moves what it is given,
-// which is a thing the caller has to be told about.
+// callers will arrive on, and an optional narrowed System handle. They are taken by reference
+// because processCreate moves what it is given, which is a thing the caller has to be told about.
 //
 // Raises on anything that stops the process being built, and leaves what it had got as far as in
 // `launched` -- which the caller drops, and dropping is what gives it back.
 void buildProcess(const Archive &archive, std::string_view directory, const char *name,
                   desktop::base::Channel &serviceRegistry, desktop::base::Channel &provider,
-                  Launched &launched) {
+                  desktop::base::System &system, Launched &launched) {
   loader::Payload payload{};
   if (!archive.reader.findIn(directory, name, payload)) {
     printf("The boot archive has no %s in %.*s.\n", name, static_cast<int>(directory.size()),
@@ -190,8 +191,21 @@ void buildProcess(const Archive &archive, std::string_view directory, const char
   // The far ends go in as the process is made. It is the one moment a handle can be put into a
   // table that is not this process's, and everything the program is ever given afterwards arrives
   // over what goes in here.
-  desktop::Handle handles[] = {serviceRegistry.handle(), provider.handle()};
-  size_t count = provider.valid() ? 2 : 1;
+  desktop::Handle handles[3] = {serviceRegistry.handle()};
+  size_t count = 1;
+
+  size_t providerIndex = 0;
+  if (provider.valid()) {
+    providerIndex = count;
+    handles[count++] = provider.handle();
+  }
+
+  size_t systemIndex = 0;
+  if (system.valid()) {
+    systemIndex = count;
+    handles[count++] = system.handle();
+  }
+
   auto created = phase("Creating the process", [&] {
     return desktop::base::Process::create(name, strlen(name), handles, count);
   });
@@ -200,6 +214,7 @@ void buildProcess(const Archive &archive, std::string_view directory, const char
   // that raised moved neither and the caller still holds both.
   serviceRegistry.release();
   provider.release();
+  system.release();
 
   launched.process = std::move(created.process);
   launched.space = std::move(created.space);
@@ -208,8 +223,11 @@ void buildProcess(const Archive &archive, std::string_view directory, const char
   // reads them off its own initial stack.
   loader::Bootstrap bootstrap;
   bootstrap.serviceRegistry = static_cast<uint64_t>(handles[0]);
-  if (count > 1) {
-    bootstrap.provider = static_cast<uint64_t>(handles[1]);
+  if (providerIndex) {
+    bootstrap.provider = static_cast<uint64_t>(handles[providerIndex]);
+  }
+  if (systemIndex) {
+    bootstrap.system = static_cast<uint64_t>(handles[systemIndex]);
   }
 
   loader::Layout layout{};
@@ -240,12 +258,15 @@ void buildProcess(const Archive &archive, std::string_view directory, const char
     return loader::buildStack(launched.space, layout, name, bootstrap, stackTop);
   });
 
-  printf(
-      "%s is at %llx-%llx, entered at %llx with a stack at %llx, holding %llu and %llu.\n", name,
-      static_cast<unsigned long long>(layout.base), static_cast<unsigned long long>(layout.limit),
-      static_cast<unsigned long long>(layout.entryPoint), static_cast<unsigned long long>(stackTop),
-      static_cast<unsigned long long>(bootstrap.serviceRegistry),
-      static_cast<unsigned long long>(bootstrap.provider));
+  printf("%s is at %llx-%llx, entered at %llx with a stack at %llx, holding %llu, %llu and "
+         "%llu.\n",
+         name, static_cast<unsigned long long>(layout.base),
+         static_cast<unsigned long long>(layout.limit),
+         static_cast<unsigned long long>(layout.entryPoint),
+         static_cast<unsigned long long>(stackTop),
+         static_cast<unsigned long long>(bootstrap.serviceRegistry),
+         static_cast<unsigned long long>(bootstrap.provider),
+         static_cast<unsigned long long>(bootstrap.system));
 
   // The thread runs whether or not anything still names it, so the handle has done its work by the
   // end of this scope. The reservations have not: they are the process's memory rather than a step
@@ -294,14 +315,21 @@ public:
         continue;
       }
 
+      auto program = declaration.program;
+      auto services = declaration.services;
+      if (!loader::addDeclaration(std::move(declaration), declarations_, error)) {
+        printf("%.*s conflicts with another manifest: %s.\n", static_cast<int>(payload.path.size()),
+               payload.path.data(), error.c_str());
+        continue;
+      }
+
       printf("%.*s declares %s providing", static_cast<int>(payload.path.size()),
-             payload.path.data(), declaration.program.c_str());
-      for (const auto &service : declaration.services) {
+             payload.path.data(), program.c_str());
+      for (const auto &service : services) {
         printf(" %s", service.c_str());
       }
 
       printf(".\n");
-      declarations_.push_back(std::move(declaration));
     }
   }
 
@@ -310,7 +338,8 @@ public:
   // A service gets the channel its callers will arrive on, which is what makes it a service rather
   // than a program that happens to be running. Null rather than a raised failure, because asking
   // for a name the archive does not carry is an ordinary thing for a program to do.
-  Session *start(const char *name, bool service) {
+  Session *start(const char *name, bool service,
+                 desktop::SystemRights systemRights = desktop::SystemRights::kNone) {
     try {
       // Both ends before the process, because one of them has to be in hand when it is created and
       // the other is what the loader keeps in order to answer it.
@@ -320,6 +349,14 @@ public:
       desktop::base::ChannelPair provided;
       if (service) {
         provided = desktop::base::Channel::create();
+      }
+
+      // The child may move this grant but cannot make a second live copy or attenuate one. The
+      // Loader keeps the all-rights source and can prepare another grant independently.
+      desktop::base::System system;
+      if (systemRights != desktop::SystemRights::kNone) {
+        system = desktop::base::SystemRef(desktop::base::systemHandle())
+                     .duplicate(desktop::SystemRights::kTransfer | systemRights);
       }
 
       // Before anything is added, so that what a launch reclaims is whatever the launch before it
@@ -332,7 +369,7 @@ public:
       session->name = name;
 
       buildProcess(archive_, service ? kServicesDirectory : kAppsDirectory, name, registry.second,
-                   provided.second, session->launched);
+                   provided.second, system, session->launched);
 
       // Only now, because until the process is built there is a path on which the session is
       // dropped, and a channel this had already moved into it is one nothing would close.
@@ -403,7 +440,7 @@ public:
       printf("%s is not running, so opening %s starts it.\n", declaration->program.c_str(),
              name.c_str());
 
-      instance = start(declaration->program.c_str(), true);
+      instance = start(declaration->program.c_str(), true, declaration->system);
       if (!instance) {
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;

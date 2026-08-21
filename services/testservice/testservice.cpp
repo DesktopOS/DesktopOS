@@ -5,10 +5,13 @@
  *   Test service
  *   Desktop Core Program
  **********************************************************/
+#include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
+#include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
+#include <exception>
 #include <memory>
 #include <service_registry.rpc.h>
 #include <stdio.h>
@@ -29,10 +32,43 @@
 // that says who sent it.
 namespace {
 
+struct Authority {
+  desktop::SystemHandle handle;
+  desktop::HandleRights rights;
+  desktop::ObjectType type = desktop::ObjectType::kNone;
+};
+
+// A handle's kind and rights are reported when it arrives over a channel, which is the one point a
+// receiver needs both. Move the startup handle through a private channel once so this test can
+// prove the manifest supplied exactly what it declared; the arrived handle is the one used below.
+Authority inspectAuthority() {
+  auto system = desktop::base::systemHandle();
+  if (!system.isValid()) {
+    return {};
+  }
+
+  auto pair = desktop::base::Channel::create();
+  desktop::Handle sent = system;
+  pair.first.write(nullptr, 0, &sent, 1);
+
+  desktop::HandleInfo arrived{};
+  size_t bytes = 0;
+  size_t handles = 1;
+  pair.second.read(nullptr, &bytes, &arrived, &handles);
+  if (bytes || (handles != 1)) {
+    return {};
+  }
+
+  return {desktop::SystemHandle(static_cast<uint64_t>(arrived.handle)), arrived.rights,
+          arrived.type};
+}
+
 // What this actually answers, which is deliberately the interface apps/test already exercises. The
 // point being demonstrated is the reaching, not the talking.
 class TestServiceImplementation : public desktop::rpc::TestService::Service {
 public:
+  explicit TestServiceImplementation(desktop::SystemHandle system) : system_(system) {}
+
   desktop::base::rpc::Handled describe(DescribeContext context) override {
     auto detail = context.params().getDetail();
     printf("TestService was asked to describe \"%s\".\n", detail.cStr());
@@ -45,6 +81,39 @@ public:
     context.reply();
     co_return;
   }
+
+  desktop::base::rpc::Handled authority(AuthorityContext context) override {
+    desktop::PagesetHandle contiguousPages;
+    uintptr_t address = 0;
+    auto contiguous =
+        desktop::base::pagesetCreateContiguous(system_, 4096, 0, &contiguousPages, &address);
+    if (contiguous == desktop::SystemCallError::kSuccess) {
+      desktop::base::handleClose(contiguousPages);
+    }
+
+    // Zero size ensures an accidentally overpowered handle stops at ordinary argument validation
+    // rather than naming physical memory. The intended weaker handle is refused before that check.
+    desktop::PagesetHandle physicalPages;
+    auto physical = desktop::base::pagesetCreatePhysical(system_, 0, 0, &physicalPages);
+
+    desktop::SystemHandle duplicateHandle;
+    constexpr auto kGranted =
+        desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset;
+    auto duplicate = desktop::base::handleDuplicate(system_, kGranted, &duplicateHandle);
+    if (duplicate == desktop::SystemCallError::kSuccess) {
+      desktop::base::handleClose(duplicateHandle);
+    }
+
+    context.results().setRights(static_cast<uint64_t>(kGranted));
+    context.results().setContiguous(static_cast<int64_t>(contiguous));
+    context.results().setPhysical(static_cast<int64_t>(physical));
+    context.results().setDuplicate(static_cast<int64_t>(duplicate));
+    context.reply();
+    co_return;
+  }
+
+private:
+  desktop::SystemHandle system_;
 };
 
 // The other half: what the Loader says to this process when somebody opened its name.
@@ -91,6 +160,22 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
+  Authority authority;
+  try {
+    authority = inspectAuthority();
+  } catch (const std::exception &thrown) {
+    printf("%s could not inspect its System handle: %s.\n", argv[0], thrown.what());
+    return 1;
+  }
+
+  constexpr auto kExpectedRights =
+      desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset;
+  if (!authority.handle.isValid() || (authority.type != desktop::ObjectType::kSystem) ||
+      (static_cast<uint64_t>(authority.rights) != static_cast<uint64_t>(kExpectedRights))) {
+    printf("%s received the wrong System authority.\n", argv[0]);
+    return 1;
+  }
+
   desktop::base::Executor executor;
   if (!executor.valid()) {
     printf("%s has no port to run on.\n", argv[0]);
@@ -100,7 +185,7 @@ int main(int, char *argv[], char *[]) {
   printf("%s is answering on channel %llu.\n", argv[0],
          static_cast<unsigned long long>(static_cast<uint64_t>(provider)));
 
-  TestServiceImplementation service;
+  TestServiceImplementation service(authority.handle);
   ProviderImplementation provided(executor, service);
   desktop::rpc::Provider::Server server(executor, provider, provided);
   server.start();
