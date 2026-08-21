@@ -5,6 +5,7 @@
  *   Virtio block driver
  *   Desktop Drivers
  **********************************************************/
+#include "../virtio/pci.h"
 #include "../virtio/queue.h"
 #include "../virtio/transport.h"
 
@@ -14,6 +15,7 @@
 #include <base/interrupt.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
 #include <block.capnp.h>
@@ -72,8 +74,26 @@ constexpr size_t kPayloadOffset = kPageSize;
 
 struct BoundDevice {
   std::string name;
-  virtio::Transport transport;
+
+  // One of the two, held by the interface the driver actually uses. Which bus a device is on is
+  // settled where it is bound and nowhere else: everything below this line reads the same either
+  // way.
+  virtio::Transport *transport = nullptr;
+  virtio::MmioTransport mmio;
+  virtio::PciTransport pci;
   virtio::Queue queue;
+
+  // The windows a PCI function's capabilities named, mapped. Empty for an MMIO device, which has
+  // one window and it is the one bind carried.
+  std::vector<desktop::base::Pageset> regions;
+  std::vector<desktop::base::Vmar> regionMappings;
+  volatile uint8_t *bars[6] = {};
+
+  // What the device has to be programmed with to raise its interrupt. Kept rather than used where
+  // it arrives: a device reset clears the MSI-X capability, so the programming comes after one.
+  bool onPci = false;
+  uint64_t messageAddress = 0;
+  uint32_t messageData = 0;
 
   desktop::base::Pageset registers;
   desktop::base::Vmar registerMapping;
@@ -238,7 +258,7 @@ private:
         co_return;
       }
 
-      device_.transport.notify(0);
+      device_.transport->notify(0);
 
       for (;;) {
         auto status = co_await desktop::base::Awaitable(executor_, device_.interrupt.handle());
@@ -251,9 +271,9 @@ private:
         // The device first and the kernel second. The device goes on asserting the line until its
         // interrupt status is acknowledged, so acknowledging the object first would unmask a line
         // that is still raised and arrive straight back here.
-        auto raised = device_.transport.interruptStatus();
+        auto raised = device_.transport->interruptStatus();
         if (raised) {
-          device_.transport.acknowledgeInterrupt(raised);
+          device_.transport->acknowledgeInterrupt(raised);
         }
 
         device_.interrupt.acknowledge();
@@ -335,15 +355,45 @@ public:
     device->dma = desktop::base::Pageset(desktop::base::PagesetRef(
         context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
 
-    if (!device->registers.valid() || !device->interrupt.valid() || !device->dma.valid()) {
+    desktop::base::Channel told{desktop::base::ChannelRef(context.paramHandles.manager)};
+
+    if (!device->registers.valid() || !device->dma.valid()) {
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
 
+    // Which bus this is on, which is the one thing about a device that decides how it is reached.
+    // A transport carried a wire and its registers in the window bind named; a PCI function's
+    // window is its configuration space, and everything else about it has to be read out of there.
+    auto onPci = false;
+    for (auto identifier : description.getIdentifiers()) {
+      std::string_view text = identifier.cStr();
+      if (text.starts_with("pci:")) {
+        onPci = true;
+        break;
+      }
+    }
+
     const char *reason = nullptr;
+
     try {
       auto registers = mapRegisters(*device, description);
-      if (!device->transport.attach(registers, reason)) {
+
+      if (!onPci) {
+        if (!device->mmio.attach(registers, reason)) {
+          // An empty transport is the ordinary answer, not a fault. The virt board publishes
+          // thirty-two of them whatever is plugged in, and which device is in one can only be
+          // learned by mapping it and reading the register that says.
+          if (reason) {
+            printf("VirtioBlock declines %s: %s.\n", name.c_str(), reason);
+          }
+
+          context.fail(desktop::SystemCallError::kNotFound);
+          co_return;
+        }
+
+        device->transport = &device->mmio;
+      } else if (!device->pci.probe(registers, reason)) {
         if (reason) {
           printf("VirtioBlock declines %s: %s.\n", name.c_str(), reason);
         }
@@ -357,14 +407,95 @@ public:
       co_return;
     }
 
-    if (device->transport.deviceId() != virtio::Transport::kDeviceBlock) {
+    // A PCI function's registers are wherever its capabilities said, which is not where bind
+    // pointed. Each is asked for by the number the capability gave, which is why the bus driver
+    // publishes a window per base address register including the empty ones.
+    if (onPci) {
+      desktop::base::rpc::Client transport(executor_, told.handle(),
+                                           desktop::rpc::DeviceManager::kInterfaceId);
+      desktop::rpc::DeviceManager::Client manager(transport);
+      transport.start();
+
+      auto needed = device->pci.neededRegisters();
+      for (unsigned bar = 0; bar < 6; ++bar) {
+        if (!(needed & (1u << bar))) {
+          continue;
+        }
+
+        auto request = manager.regionRequest();
+        request.setIndex(1 + bar);
+
+        auto response = co_await request.send();
+        if (!response.ok()) {
+          printf("VirtioBlock declines %s: register %u is not there.\n", name.c_str(), bar);
+          context.fail(desktop::SystemCallError::kNotFound);
+          co_return;
+        }
+
+        try {
+          auto offset = static_cast<size_t>(response.results().getOffset());
+          auto extent = offset + static_cast<size_t>(response.results().getSize());
+          auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
+
+          device->regions.emplace_back(desktop::base::PagesetRef(response.handles.pages, rounded));
+          device->regionMappings.push_back(
+              desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded));
+
+          auto mapped = device->regionMappings.back().map(
+              device->regions.back(), rounded, desktop::MemoryPermissions::kReadWrite,
+              desktop::MemoryCache::kStrongUncacheable, 0, device->regionMappings.back().start());
+
+          device->bars[bar] = reinterpret_cast<volatile uint8_t *>(mapped) + offset;
+        } catch (const std::exception &thrown) {
+          printf("VirtioBlock could not map %s's register %u: %s.\n", name.c_str(), bar,
+                 thrown.what());
+          context.fail(desktop::SystemCallError::kNotFound);
+          co_return;
+        }
+      }
+
+      if (!device->pci.attach(device->bars, reason)) {
+        printf("VirtioBlock declines %s: %s.\n", name.c_str(), reason);
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+
+      device->transport = &device->pci;
+      device->onPci = true;
+
+      // The interrupt, which for a PCI function is a message it sends rather than a wire it holds
+      // up. The manager allocates the vector, because that is authority; this programs the device
+      // with it, because those are the device's own registers.
+      auto request = manager.messageInterruptRequest();
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        printf("VirtioBlock declines %s: it has no interrupt (%ld).\n", name.c_str(),
+               static_cast<long>(response.status()));
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+
+      device->interrupt =
+          desktop::base::Interrupt{desktop::base::InterruptRef(response.handles.interrupt)};
+      device->messageAddress = response.results().getAddress();
+      device->messageData = response.results().getData();
+
+      transport.stop();
+    }
+
+    if (!device->interrupt.valid()) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (device->transport->deviceId() != virtio::Transport::kDeviceBlock) {
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
 
     try {
       if (!start(*device, description)) {
-        device->transport.fail();
+        device->transport->fail();
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
       }
@@ -406,10 +537,22 @@ private:
                               desktop::MemoryCache::kWriteBack, 0, device.dmaMapping.start()));
     device.poolAddress = description.getDmaAddress();
 
-    device.transport.begin();
+    device.transport->begin();
+
+    // After the reset and not before it. A device reset clears the MSI-X capability -- the enable
+    // bit and every table entry with it -- so a function programmed before begin() is one that
+    // quietly falls back to asserting a pin, which on this machine is a wire nothing routes.
+    if (device.onPci) {
+      const char *reason = nullptr;
+      if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
+                                          reason)) {
+        printf("%s could not be given an interrupt: %s.\n", device.name.c_str(), reason);
+        return false;
+      }
+    }
 
     uint64_t settled = 0;
-    if (!device.transport.negotiate(kFeatureReadOnly, settled)) {
+    if (!device.transport->negotiate(kFeatureReadOnly, settled)) {
       printf("VirtioBlock and %s could not agree on features.\n", device.name.c_str());
       return false;
     }
@@ -418,8 +561,8 @@ private:
 
     // The capacity is in the device's own configuration space rather than in any register the
     // transport defines, and it is in 512-byte sectors whatever the device calls a block.
-    uint64_t capacity = device.transport.readConfiguration(kConfigurationCapacity);
-    capacity |= uint64_t{device.transport.readConfiguration(kConfigurationCapacity + 4)} << 32;
+    uint64_t capacity = device.transport->readConfiguration(kConfigurationCapacity);
+    capacity |= uint64_t{device.transport->readConfiguration(kConfigurationCapacity + 4)} << 32;
     device.capacity = capacity;
 
     if (!capacity) {
@@ -427,7 +570,7 @@ private:
       return false;
     }
 
-    auto maximum = device.transport.queueSizeMax(0);
+    auto maximum = device.transport->queueSizeMax(0);
     if (!maximum) {
       printf("%s has no request queue.\n", device.name.c_str());
       return false;
@@ -443,9 +586,10 @@ private:
     device.payloadAddress = device.poolAddress + kPayloadOffset;
     device.payloadSize = extent - kPayloadOffset;
 
-    device.transport.startQueue(0, size, device.queue.layout().descriptors,
-                                device.queue.layout().driverRing, device.queue.layout().deviceRing);
-    device.transport.finish();
+    device.transport->startQueue(0, size, device.queue.layout().descriptors,
+                                 device.queue.layout().driverRing,
+                                 device.queue.layout().deviceRing);
+    device.transport->finish();
     return true;
   }
 

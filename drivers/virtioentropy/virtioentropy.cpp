@@ -5,6 +5,7 @@
  *   Virtio entropy driver
  *   Desktop Drivers
  **********************************************************/
+#include "../virtio/pci.h"
 #include "../virtio/queue.h"
 #include "../virtio/transport.h"
 
@@ -14,6 +15,7 @@
 #include <base/interrupt.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
 #include <device.capnp.h>
@@ -45,8 +47,26 @@ constexpr uint32_t kMaxRead = 1024;
 // One device this driver took.
 struct BoundDevice {
   std::string name;
-  virtio::Transport transport;
+
+  // One of the two, held by the interface the driver actually uses. Which bus a device is on is
+  // settled here and nowhere else: everything below this line reads the same either way.
+  virtio::Transport *transport = nullptr;
+  virtio::MmioTransport mmio;
+  virtio::PciTransport pci;
   virtio::Queue queue;
+
+  // The windows a PCI function's capabilities named, mapped. Empty for an MMIO device, which has
+  // one window and it is the one bind carried.
+  std::vector<desktop::base::Pageset> regions;
+  std::vector<desktop::base::Vmar> regionMappings;
+  volatile uint8_t *bars[6] = {};
+
+  // What the device has to be programmed with to raise its interrupt, and whether it is on a bus
+  // where that is how interrupts happen. Kept rather than used where they arrive: a device reset
+  // clears the MSI-X capability, so the programming has to come after one.
+  bool onPci = false;
+  uint64_t messageAddress = 0;
+  uint32_t messageData = 0;
 
   desktop::base::Pageset registers;
   desktop::base::Vmar registerMapping;
@@ -123,11 +143,12 @@ public:
       co_return;
     }
 
-    device_.transport.notify(0);
+    device_.transport->notify(0);
 
     // Waiting for the device the same way this program waits for anything: the interrupt is an
     // object, and awaiting it is awaiting an object. Nothing here knows it is an interrupt.
     uint32_t filled = 0;
+
     for (;;) {
       auto status = co_await desktop::base::Awaitable(executor_, device_.interrupt.handle());
       if (status != desktop::SystemCallError::kSuccess) {
@@ -139,9 +160,9 @@ public:
       // The device is told first and the kernel second. The device goes on asserting the line until
       // its interrupt status is acknowledged, so acknowledging the object first would unmask a line
       // that is still raised and arrive straight back here.
-      auto raised = device_.transport.interruptStatus();
+      auto raised = device_.transport->interruptStatus();
       if (raised) {
-        device_.transport.acknowledgeInterrupt(raised);
+        device_.transport->acknowledgeInterrupt(raised);
       }
 
       device_.interrupt.acknowledge();
@@ -213,19 +234,45 @@ public:
         desktop::base::Interrupt{desktop::base::InterruptRef(context.paramHandles.interrupt)};
     device->dma = desktop::base::Pageset(desktop::base::PagesetRef(
         context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
+    desktop::base::Channel told{desktop::base::ChannelRef(context.paramHandles.manager)};
 
-    if (!device->registers.valid() || !device->interrupt.valid() || !device->dma.valid()) {
+    if (!device->registers.valid() || !device->dma.valid()) {
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
 
+    // Which bus this is on, which is the one thing about a device that decides how it is reached.
+    // A transport carried a wire and its registers in the window bind named; a PCI function's
+    // window is its configuration space, and everything else about it has to be read out of there.
+    auto onPci = false;
+    for (auto identifier : description.getIdentifiers()) {
+      std::string_view text = identifier.cStr();
+      if (text.starts_with("pci:")) {
+        onPci = true;
+        break;
+      }
+    }
+
     const char *reason = nullptr;
+
     try {
       auto registers = mapRegisters(*device, description);
-      if (!device->transport.attach(registers, reason)) {
-        // An empty transport is the ordinary answer, not a fault. The virt board publishes
-        // thirty-two of them whatever is plugged in, and which device is in one can only be learned
-        // by mapping it and reading the register that says.
+
+      if (!onPci) {
+        if (!device->mmio.attach(registers, reason)) {
+          // An empty transport is the ordinary answer, not a fault. The virt board publishes
+          // thirty-two of them whatever is plugged in, and which device is in one can only be
+          // learned by mapping it and reading the register that says.
+          if (reason) {
+            printf("VirtioEntropy declines %s: %s.\n", name.c_str(), reason);
+          }
+
+          context.fail(desktop::SystemCallError::kNotFound);
+          co_return;
+        }
+
+        device->transport = &device->mmio;
+      } else if (!device->pci.probe(registers, reason)) {
         if (reason) {
           printf("VirtioEntropy declines %s: %s.\n", name.c_str(), reason);
         }
@@ -239,16 +286,97 @@ public:
       co_return;
     }
 
-    if (device->transport.deviceId() != virtio::Transport::kDeviceEntropy) {
+    // A PCI function's registers are wherever its capabilities said, which is not where bind
+    // pointed. Each is asked for by the number the capability gave, which is why the bus driver
+    // publishes a window per base address register including the empty ones.
+    if (onPci) {
+      desktop::base::rpc::Client transport(executor_, told.handle(),
+                                           desktop::rpc::DeviceManager::kInterfaceId);
+      desktop::rpc::DeviceManager::Client manager(transport);
+      transport.start();
+
+      auto needed = device->pci.neededRegisters();
+      for (unsigned bar = 0; bar < 6; ++bar) {
+        if (!(needed & (1u << bar))) {
+          continue;
+        }
+
+        auto request = manager.regionRequest();
+        request.setIndex(1 + bar);
+
+        auto response = co_await request.send();
+        if (!response.ok()) {
+          printf("VirtioEntropy declines %s: register %u is not there.\n", name.c_str(), bar);
+          context.fail(desktop::SystemCallError::kNotFound);
+          co_return;
+        }
+
+        try {
+          auto offset = static_cast<size_t>(response.results().getOffset());
+          auto extent = offset + static_cast<size_t>(response.results().getSize());
+          auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
+
+          device->regions.emplace_back(desktop::base::PagesetRef(response.handles.pages, rounded));
+          device->regionMappings.push_back(
+              desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded));
+
+          auto mapped = device->regionMappings.back().map(
+              device->regions.back(), rounded, desktop::MemoryPermissions::kReadWrite,
+              desktop::MemoryCache::kStrongUncacheable, 0, device->regionMappings.back().start());
+
+          device->bars[bar] = reinterpret_cast<volatile uint8_t *>(mapped) + offset;
+        } catch (const std::exception &thrown) {
+          printf("VirtioEntropy could not map %s's register %u: %s.\n", name.c_str(), bar,
+                 thrown.what());
+          context.fail(desktop::SystemCallError::kNotFound);
+          co_return;
+        }
+      }
+
+      if (!device->pci.attach(device->bars, reason)) {
+        printf("VirtioEntropy declines %s: %s.\n", name.c_str(), reason);
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+
+      device->transport = &device->pci;
+      device->onPci = true;
+
+      // The interrupt, which for a PCI function is a message it sends rather than a wire it holds
+      // up. The manager allocates the vector, because that is authority; this programs the device
+      // with it, because those are the device's own registers.
+      auto request = manager.messageInterruptRequest();
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        printf("VirtioEntropy declines %s: it has no interrupt (%ld).\n", name.c_str(),
+               static_cast<long>(response.status()));
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+
+      device->interrupt =
+          desktop::base::Interrupt{desktop::base::InterruptRef(response.handles.interrupt)};
+      device->messageAddress = response.results().getAddress();
+      device->messageData = response.results().getData();
+
+      transport.stop();
+    }
+
+    if (!device->interrupt.valid()) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (device->transport->deviceId() != virtio::Transport::kDeviceEntropy) {
       printf("VirtioEntropy declines %s: it is virtio device %u.\n", name.c_str(),
-             device->transport.deviceId());
+             device->transport->deviceId());
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
 
     try {
       if (!start(*device, description)) {
-        device->transport.fail();
+        device->transport->fail();
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
       }
@@ -267,7 +395,7 @@ public:
     device->providerServer->start();
 
     printf("VirtioEntropy took %s: virtio device %u from vendor %x, interrupt %u.\n", name.c_str(),
-           device->transport.deviceId(), device->transport.vendorId(),
+           device->transport->deviceId(), device->transport->vendorId(),
            description.getInterruptNumber());
 
     context.handles.provider = pair.second.release();
@@ -287,17 +415,29 @@ private:
         device.dmaMapping.map(device.dma, extent, desktop::MemoryPermissions::kReadWrite,
                               desktop::MemoryCache::kWriteBack, 0, device.dmaMapping.start()));
 
-    device.transport.begin();
+    device.transport->begin();
+
+    // After the reset and not before it. A device reset clears the MSI-X capability -- the enable
+    // bit and every table entry with it -- so a function programmed before begin() is one that
+    // quietly falls back to asserting a pin, which on this machine is a wire nothing routes.
+    if (device.onPci) {
+      const char *reason = nullptr;
+      if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
+                                          reason)) {
+        printf("%s could not be given an interrupt: %s.\n", device.name.c_str(), reason);
+        return false;
+      }
+    }
 
     // Nothing beyond the version bit. An entropy device defines no features of its own, so what is
     // being agreed here is only that both sides are speaking virtio 1.
     uint64_t settled = 0;
-    if (!device.transport.negotiate(0, settled)) {
+    if (!device.transport->negotiate(0, settled)) {
       printf("VirtioEntropy and %s could not agree on features.\n", device.name.c_str());
       return false;
     }
 
-    auto maximum = device.transport.queueSizeMax(0);
+    auto maximum = device.transport->queueSizeMax(0);
     if (!maximum) {
       printf("%s has no request queue.\n", device.name.c_str());
       return false;
@@ -313,9 +453,10 @@ private:
     device.bufferAddress = description.getDmaAddress() + kBufferOffset;
     device.bufferSize = extent - kBufferOffset;
 
-    device.transport.startQueue(0, size, device.queue.layout().descriptors,
-                                device.queue.layout().driverRing, device.queue.layout().deviceRing);
-    device.transport.finish();
+    device.transport->startQueue(0, size, device.queue.layout().descriptors,
+                                 device.queue.layout().driverRing,
+                                 device.queue.layout().deviceRing);
+    device.transport->finish();
     return true;
   }
 

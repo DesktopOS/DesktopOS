@@ -57,6 +57,29 @@ struct Region {
 # manifests, by the same rule. A driver does not know or care whether the device it was handed came
 # out of firmware or out of a bus.
 interface DeviceManager {
+  # A register window of the device this channel was created for, beyond the first.
+  #
+  # bind carries one, because handles travel positionally against named fields and a list of them is
+  # not expressible. A device with more than one window is therefore asked, one call per window --
+  # which a PCI function is, always: its first window is its configuration space and its base address
+  # registers follow.
+  #
+  # kOutOfBounds is an index the device does not have. The channel is the device, so there is nothing
+  # to name and no way to ask about somebody else's.
+  region @1 (index :UInt32) -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64);
+
+  # A line for a device that raises its interrupt by writing a message, and what it has to write.
+  #
+  # bind carries a wired interrupt when the device has one. A PCI function does not: its pin would
+  # have to be routed through tables neither firmware description publishes, so it sends a message
+  # instead -- and the vector for one is the kernel's to allocate, which needs authority a driver
+  # does not hold. So the driver asks, and programs its own MSI-X capability with the answer.
+  #
+  # kNoCall on a machine with no message interrupts.
+  messageInterrupt @2 () -> (interrupt :UInt32 $Rpc.handle(interrupt),
+                             address   :UInt64,
+                             data      :UInt32);
+
   publish @0 (parent          :UInt32,
               name            :Text,
               identifiers     :List(Text),

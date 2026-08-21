@@ -22,11 +22,13 @@ program_sources += {
   'VirtioEntropy': files(
     'virtioentropy/virtioentropy.cpp',
     'virtio/transport.cpp',
+    'virtio/pci.cpp',
     'virtio/queue.cpp',
   ),
   'VirtioBlock': files(
     'virtioblock/virtioblock.cpp',
     'virtio/transport.cpp',
+    'virtio/pci.cpp',
     'virtio/queue.cpp',
   ),
 }

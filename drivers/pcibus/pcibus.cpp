@@ -196,6 +196,7 @@ public:
     told_ = std::move(told);
 
     node_ = description.getNode();
+    base_ = description.getRegisterAddress();
 
     // A bus is nothing to open, and still has to take a caller: every bound device is reachable by
     // the name the manager gave it.
@@ -318,11 +319,26 @@ private:
       names.set(i, capnp::Text::Reader(identifiers[i].data(), identifiers[i].size()));
     }
 
+    // Configuration space first, which is the same rule a host bridge's own registers follow: what
+    // a driver maps first is what tells it what it has. A virtio function's capabilities are in
+    // here, and so is the MSI-X capability it programs to be interrupted at all -- neither is in a
+    // base address register, and a driver given only those could not start.
+    std::vector<uint64_t> addresses;
+    std::vector<uint64_t> sizes;
+
+    addresses.push_back(base_ + (uint64_t{found.bus} << kBusShift) +
+                        (uint64_t{found.device} << kDeviceShift) +
+                        (uint64_t{found.function} << kFunctionShift));
+    sizes.push_back(uint64_t{1} << kFunctionShift);
+
     // The base address registers, as firmware left them. Nothing here assigns one: the addresses a
     // bridge forwards are the firmware's to divide up, and a driver that moved one would be moving
     // it out from under whatever else the firmware placed around it.
-    std::vector<uint64_t> addresses;
-    std::vector<uint64_t> sizes;
+    // One slot per register, empty ones included, so that a register's number is its index here. A
+    // driver reads which register a structure is in out of a capability, and that number has to
+    // mean something without it having to know which of them this driver decided to leave out.
+    addresses.resize(1 + kBaseAddressCount, 0);
+    sizes.resize(1 + kBaseAddressCount, 0);
 
     for (unsigned index = 0; index < kBaseAddressCount; ++index) {
       auto offset = kBaseAddress + size_t{index} * 4;
@@ -351,15 +367,14 @@ private:
         auto probedHigh = Configuration::read32(space, offset + 4);
         Configuration::write32(space, offset + 4, high);
         mask |= uint64_t{probedHigh} << 32;
-        ++index;
       } else {
         mask |= ~uint64_t{0xffffffff};
       }
 
       auto size = ~mask + 1;
       if (address && size) {
-        addresses.push_back(address);
-        sizes.push_back(size);
+        addresses[1 + index] = address;
+        sizes[1 + index] = size;
       }
     }
 
@@ -389,6 +404,7 @@ private:
   desktop::base::Channel provider_;
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer_;
   Callers callers_;
+  uint64_t base_ = 0;
   uint32_t node_ = 0;
   size_t published_ = 0;
 };

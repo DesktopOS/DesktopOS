@@ -8,13 +8,13 @@ That is the whole of the model. The rest of this file is what each of those word
 already in the tree to build it on, and what has to be written.
 
 This is the document the implementation phases are written against, and the table at the end says
-which phase owns which part. **Phases 1 to 6 are built, and Phase 7 is half built.** Two virtio
-drivers on the virt board map their transports uncached, negotiate, drive split virtqueues and wait
-on real interrupts: `entropy/0` returns bytes that differ on every boot and `block/0` reads a disk
-whose every sector says which sector it is. On the PC, a user mode PCI bus driver now enumerates
-configuration space and publishes what it finds -- including the virtio functions -- but nothing
-drives them yet, because a PCI function's interrupt needs a message vector the kernel cannot yet
-allocate.
+which phase owns which part. **All seven are built, and both machines drive the same two devices.**
+The kernel enumerates each machine and hands user space one table; device memory, DMA memory and
+interrupt lines are behind System rights a manifest grants; the Device Manager matches devices to
+drivers and hands each one over; a user mode PCI bus driver publishes what is on its bus; and one
+entropy driver and one block driver work over virtio-mmio on the virt board and virtio-pci on the
+PC without knowing which. `entropy/0` returns bytes that differ on every boot and `block/0` reads a
+disk whose every sector says which sector it is, on both.
 
 ## The shape
 
@@ -429,6 +429,39 @@ still refused. `ContiguousPageset` and `directMapped()` are checked in
 mapping of a real device happens in Phase 5, when a driver reads the magic value out of a
 virtio-mmio transport, and that is the end-to-end proof.
 
+### Two buses, one driver
+
+`virtio::Transport` is an interface with two implementations. A virtio device is the same device
+over either bus -- the same features to agree on, the same status to walk through, the same queues
+in the same layout -- so what differs is only where the registers are, and that is all the interface
+hides. Neither driver asks which bus it is on except once, at bind, to decide which transport to
+build.
+
+A PCI function's registers are not where `bind` pointed. Its first window is configuration space,
+and everything else about it has to be read out of there: a chain of capabilities says which base
+address register each virtio structure is in and where. So the driver maps configuration space,
+probes, asks the Device Manager for each register the capabilities named, and only then attaches --
+which is why `region` exists, and why the bus driver publishes a window per base address register
+including the empty ones, so that a register's number is its index.
+
+**Three things a PCI driver must do that nothing else here had to.**
+
+*Turn the function on.* Firmware decodes and assigns addresses, but it only enables what it used
+itself, so a device nothing booted from has its memory windows closed and may not write to memory at
+all. Bus mastering is not only about the queues: **a message signalled interrupt is a memory write**,
+so a function without it cannot raise one however carefully its MSI-X table is programmed. It falls
+back to asserting a pin, which on a machine that routes none is an interrupt that never arrives.
+That was the last bug in this phase and it presented as a device that completed every request and
+never once interrupted.
+
+*Program MSI-X after the reset, not before.* A virtio device reset clears the MSI-X capability --
+the enable bit and every table entry with it -- so a function programmed before `begin()` quietly
+falls back to a pin as well.
+
+*Ask for the vector rather than allocating one.* The manager holds the authority to allocate one and
+the driver holds the registers to program with it, and neither can do the other's half. That is what
+`DeviceManager.messageInterrupt` is.
+
 ### The transport a driver actually talks to
 
 `drivers/virtio` implements the **modern** MMIO transport, which is virtio 1.x with the `Version`
@@ -616,7 +649,7 @@ close. Rebinding after that is a policy nobody has written.
 | 4 | System grant, the Device Manager, `bind` against a null driver | done |
 | 5 | virtio-mmio transport and virtqueues; the entropy driver, end to end on aarch64 | done |
 | 6 | The block class and the virtio-block driver | done |
-| 7 | x86-64 parity: IOAPIC beyond sixteen lines, MSI, ECAM, a PCI bus driver, virtio-pci | both |
+| 7 | x86-64 parity: IOAPIC beyond sixteen lines, MSI, ECAM, a PCI bus driver, virtio-pci | done |
 
 Phase 7 is the large one, and it is the reason for the shape of everything before it. It adds the
 one thing the model does not have yet: a **bus driver**, which enumerates its own children and calls

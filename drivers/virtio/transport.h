@@ -11,19 +11,25 @@
 
 namespace virtio {
 
-// The modern MMIO transport, which is virtio 1.x with Version reading 2.
+// What a virtio device looks like from a driver, whichever bus it is on.
 //
-// Not the legacy one. A legacy transport is a different register interface -- one page frame number
-// where this has three addresses, a guest page size to write, and a queue whose three rings have to
-// be laid out contiguously with a device-chosen alignment between them -- and carrying both would
-// be two transports to keep right for no gain on a machine whose command line is ours to write.
-// QEMU defaults its virtio-mmio to legacy, so the run target asks for the other one, and attach()
-// refuses by name rather than misreading registers if it ever arrives anyway.
+// A virtio device is the same device over MMIO and over PCI: the same features to agree on, the
+// same status to walk through, the same queues in the same layout. What differs is only where the
+// registers are and how they are reached, so that is what this abstracts and nothing else -- a
+// driver written against it does not know which bus its device is on, and neither of the two in
+// this tree asks.
 //
-// One of these is one device. It owns nothing: the registers belong to the pageset the Device
+// Legacy transports are not implemented on either bus. A legacy device is a different register
+// interface, and carrying both would be two of them to keep right for no gain on a machine whose
+// command line is ours to write; each transport refuses a version it does not implement by name
+// rather than misreading registers.
+//
+// One of these is one device. It owns nothing: the registers belong to the pagesets the Device
 // Manager handed over, and this is the arithmetic for reaching them.
 class Transport {
 public:
+  virtual ~Transport() = default;
+
   // Device status, written in the order the specification requires and never out of it. A device is
   // told what the driver has understood one step at a time, and the last of them is what makes it
   // start looking at its queues.
@@ -48,6 +54,55 @@ public:
   static constexpr uint32_t kDeviceBlock = 2;
   static constexpr uint32_t kDeviceEntropy = 4;
 
+  uint32_t deviceId() const { return deviceId_; }
+  uint32_t vendorId() const { return vendorId_; }
+
+  // Puts the device back to the state it starts in, and takes it through acknowledge and driver.
+  // Everything a driver does to set a device up happens between this and finish().
+  virtual void begin() = 0;
+
+  // Offers the driver's features against the device's and settles what both will use.
+  //
+  // `wanted` is what the driver understands beyond the version bit, as a mask of the low 64
+  // features. False when the device would not accept the result, which the specification makes a
+  // one-way door: a device that clears FEATURES_OK is one this driver cannot drive.
+  virtual bool negotiate(uint64_t wanted, uint64_t &settled) = 0;
+
+  // Says the driver is ready. After this the device may use the queues.
+  virtual void finish() = 0;
+
+  // Gives up, in the way the specification provides for: the device is told that the driver failed
+  // rather than left half configured with nobody coming back.
+  virtual void fail() = 0;
+
+  virtual uint16_t queueSizeMax(uint16_t queue) = 0;
+
+  // Points a queue at its three rings and starts it. The addresses are physical, because that is
+  // what the device reads them with and there is nothing on either architecture to translate one.
+  virtual void startQueue(uint16_t queue, uint16_t size, uint64_t descriptors, uint64_t driverRing,
+                          uint64_t deviceRing) = 0;
+
+  virtual void notify(uint16_t queue) = 0;
+
+  // What the device raised, and telling it that has been seen. The interrupt line stays masked
+  // until the driver acknowledges the kernel object, and the device goes on asserting until it is
+  // acknowledged here, so both have to happen and this is the one that quiets the device.
+  virtual uint32_t interruptStatus() = 0;
+  virtual void acknowledgeInterrupt(uint32_t status) = 0;
+
+  // The device's own configuration space, which begins after the transport's registers.
+  virtual uint32_t readConfiguration(size_t offset) = 0;
+
+protected:
+  uint32_t deviceId_ = 0;
+  uint32_t vendorId_ = 0;
+  uint32_t status_ = 0;
+};
+
+// The modern MMIO transport: virtio 1.x with the Version register reading 2, which is what the virt
+// board's thirty-two transports are once the run target asks for it.
+class MmioTransport : public Transport {
+public:
   // Points this at a mapped register window, checking that a device is really there.
   //
   // False for a window with no device in it, which is not a failure: the virt board publishes
@@ -55,44 +110,17 @@ public:
   // of zero. `reason` says why for the cases that are worth reporting.
   bool attach(volatile void *registers, const char *&reason);
 
-  uint32_t deviceId() const { return deviceId_; }
-  uint32_t vendorId() const { return vendorId_; }
-
-  // Puts the device back to the state it starts in, and takes it through acknowledge and driver.
-  // Everything a driver does to set a device up happens between this and finish().
-  void begin();
-
-  // Offers the driver's features against the device's and settles what both will use.
-  //
-  // `wanted` is what the driver understands beyond the version bit, as a mask of the low 64
-  // features. False when the device would not accept the result, which the specification makes a
-  // one-way door: a device that clears FEATURES_OK is one this driver cannot drive.
-  bool negotiate(uint64_t wanted, uint64_t &settled);
-
-  // Says the driver is ready. After this the device may use the queues.
-  void finish();
-
-  // Gives up, in the way the specification provides for: the device is told that the driver failed
-  // rather than left half configured with nobody coming back.
-  void fail();
-
-  uint16_t queueSizeMax(uint16_t queue);
-
-  // Points a queue at its three rings and starts it. The addresses are physical, because that is
-  // what the device reads them with and there is nothing on either architecture to translate one.
+  void begin() override;
+  bool negotiate(uint64_t wanted, uint64_t &settled) override;
+  void finish() override;
+  void fail() override;
+  uint16_t queueSizeMax(uint16_t queue) override;
   void startQueue(uint16_t queue, uint16_t size, uint64_t descriptors, uint64_t driverRing,
-                  uint64_t deviceRing);
-
-  void notify(uint16_t queue);
-
-  // What the device raised, and telling it that has been seen. The interrupt line stays masked
-  // until the driver acknowledges the kernel object, and the device goes on asserting until it is
-  // acknowledged here, so both have to happen and this is the one that quiets the device.
-  uint32_t interruptStatus();
-  void acknowledgeInterrupt(uint32_t status);
-
-  // The device's own configuration space, which begins after the transport's registers.
-  uint32_t readConfiguration(size_t offset);
+                  uint64_t deviceRing) override;
+  void notify(uint16_t queue) override;
+  uint32_t interruptStatus() override;
+  void acknowledgeInterrupt(uint32_t status) override;
+  uint32_t readConfiguration(size_t offset) override;
 
 private:
   uint32_t read(size_t offset) const;
@@ -100,8 +128,5 @@ private:
   void writeStatus(uint32_t bits);
 
   volatile uint8_t *registers_ = nullptr;
-  uint32_t deviceId_ = 0;
-  uint32_t vendorId_ = 0;
-  uint32_t status_ = 0;
 };
 } // namespace virtio

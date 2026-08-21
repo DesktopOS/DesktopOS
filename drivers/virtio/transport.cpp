@@ -47,15 +47,15 @@ constexpr uint32_t kMagicValue = 0x74726976;
 constexpr uint32_t kModernVersion = 2;
 } // namespace
 
-uint32_t Transport::read(size_t offset) const {
+uint32_t MmioTransport::read(size_t offset) const {
   return *reinterpret_cast<volatile const uint32_t *>(registers_ + offset);
 }
 
-void Transport::write(size_t offset, uint32_t value) {
+void MmioTransport::write(size_t offset, uint32_t value) {
   *reinterpret_cast<volatile uint32_t *>(registers_ + offset) = value;
 }
 
-bool Transport::attach(volatile void *registers, const char *&reason) {
+bool MmioTransport::attach(volatile void *registers, const char *&reason) {
   registers_ = static_cast<volatile uint8_t *>(registers);
   reason = nullptr;
 
@@ -86,12 +86,12 @@ bool Transport::attach(volatile void *registers, const char *&reason) {
   return true;
 }
 
-void Transport::writeStatus(uint32_t bits) {
+void MmioTransport::writeStatus(uint32_t bits) {
   status_ |= bits;
   write(kStatus, status_);
 }
 
-void Transport::begin() {
+void MmioTransport::begin() {
   // Zero is a reset, and the specification requires waiting for it to read back as zero: a device
   // that has not finished resetting is one whose registers do not yet mean anything.
   write(kStatus, 0);
@@ -103,7 +103,7 @@ void Transport::begin() {
   writeStatus(kStatusDriver);
 }
 
-bool Transport::negotiate(uint64_t wanted, uint64_t &settled) {
+bool MmioTransport::negotiate(uint64_t wanted, uint64_t &settled) {
   write(kDeviceFeaturesSelect, 0);
   uint64_t offered = read(kDeviceFeatures);
   write(kDeviceFeaturesSelect, 1);
@@ -131,17 +131,17 @@ bool Transport::negotiate(uint64_t wanted, uint64_t &settled) {
   return (read(kStatus) & kStatusFeaturesOk) != 0;
 }
 
-void Transport::finish() { writeStatus(kStatusDriverOk); }
+void MmioTransport::finish() { writeStatus(kStatusDriverOk); }
 
-void Transport::fail() { writeStatus(kStatusFailed); }
+void MmioTransport::fail() { writeStatus(kStatusFailed); }
 
-uint16_t Transport::queueSizeMax(uint16_t queue) {
+uint16_t MmioTransport::queueSizeMax(uint16_t queue) {
   write(kQueueSelect, queue);
   return static_cast<uint16_t>(read(kQueueSizeMax));
 }
 
-void Transport::startQueue(uint16_t queue, uint16_t size, uint64_t descriptors, uint64_t driverRing,
-                           uint64_t deviceRing) {
+void MmioTransport::startQueue(uint16_t queue, uint16_t size, uint64_t descriptors,
+                               uint64_t driverRing, uint64_t deviceRing) {
   write(kQueueSelect, queue);
   write(kQueueSize, size);
 
@@ -158,7 +158,7 @@ void Transport::startQueue(uint16_t queue, uint16_t size, uint64_t descriptors, 
   write(kQueueReady, 1);
 }
 
-void Transport::notify(uint16_t queue) {
+void MmioTransport::notify(uint16_t queue) {
   // Everything the device is being told about is in memory, and this write is what tells it. The
   // fence is what orders the two; without it the device can be looking at a ring that does not yet
   // hold what the notification says it does.
@@ -166,9 +166,9 @@ void Transport::notify(uint16_t queue) {
   write(kQueueNotify, queue);
 }
 
-uint32_t Transport::interruptStatus() { return read(kInterruptStatus); }
+uint32_t MmioTransport::interruptStatus() { return read(kInterruptStatus); }
 
-void Transport::acknowledgeInterrupt(uint32_t status) { write(kInterruptAcknowledge, status); }
+void MmioTransport::acknowledgeInterrupt(uint32_t status) { write(kInterruptAcknowledge, status); }
 
-uint32_t Transport::readConfiguration(size_t offset) { return read(kConfiguration + offset); }
+uint32_t MmioTransport::readConfiguration(size_t offset) { return read(kConfiguration + offset); }
 } // namespace virtio

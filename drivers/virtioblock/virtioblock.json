@@ -1,6 +1,6 @@
 {
   "program": "VirtioBlock",
   "services": ["driver.virtio-block"],
-  "devices": ["dt:virtio,mmio"],
+  "devices": ["dt:virtio,mmio", "pci:1af4:1001"],
   "class": "block"
 }

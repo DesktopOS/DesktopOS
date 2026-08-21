@@ -34,9 +34,10 @@ static_assert(countof(IsrList) == countof(IsrListLock));
 // Which message lines are taken. A legacy line is claimed by whoever asks for that number, but a
 // message line has no number of its own until one is handed out -- the vector *is* the identity, so
 // this is what hands them out.
+constexpr int kMessageLineCount = countof(IsrList) - kMessageLineBase;
+
 Spinlock MessageLineLock;
-bool MessageLineTaken[countof(IsrList) -
-                      kMessageLineBase]; // NOLINT(bugprone-throwing-static-initialization)
+bool MessageLineTaken[kMessageLineCount];
 
 bool isMessageLine(int irq) { return irq >= kMessageLineBase; }
 
@@ -136,7 +137,7 @@ void unmaskInterrupt(int irq) {
 bool allocateMessageInterrupt(unsigned &line) {
   Lock::Region lock(MessageLineLock);
 
-  for (size_t i = 0; i < countof(MessageLineTaken); ++i) {
+  for (int i = 0; i < kMessageLineCount; ++i) {
     if (!MessageLineTaken[i]) {
       MessageLineTaken[i] = true;
       line = static_cast<unsigned>(kMessageLineBase + i);

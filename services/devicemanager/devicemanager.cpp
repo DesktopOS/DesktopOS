@@ -121,11 +121,37 @@ struct Bound {
 };
 } // namespace
 
+class Manager;
+
+// One driver's conversation about one device.
+//
+// Publishing is refused unless the driver's manifest declared it a bus. What a bus publishes
+// decides which physical addresses this manager will mint into a pageset for somebody else, so it
+// is not something a driver comes to hold by being handed a device.
+//
+// Declared here and defined below Manager, because it is held by one and calls the other.
+class DeviceChannel : public desktop::rpc::DeviceManager::Service {
+public:
+  DeviceChannel(Manager &manager, Pending device, bool bus)
+      : manager_(manager), device_(std::move(device)), bus_(bus) {}
+
+  desktop::base::rpc::Handled publish(PublishContext context) override;
+  desktop::base::rpc::Handled region(RegionContext context) override;
+  desktop::base::rpc::Handled messageInterrupt(MessageInterruptContext context) override;
+
+private:
+  Manager &manager_;
+  Pending device_;
+  bool bus_;
+};
+
 // Matches the devices the kernel found against the drivers the archive declares, hands each device
 // to the driver that claims it, and answers for what bound.
-class Manager : public desktop::rpc::DeviceRegistry::Service,
-                public desktop::rpc::DeviceManager::Service {
+class Manager : public desktop::rpc::DeviceRegistry::Service {
 public:
+  // Out of line, because the members below hold a type that is not complete here.
+  ~Manager();
+
   Manager(desktop::base::Executor &executor, desktop::SystemHandle system,
           desktop::ChannelHandle registry)
       : executor_(executor), system_(system),
@@ -281,23 +307,10 @@ public:
             continue;
           }
 
-          // A bus driver is given a way to say what is on its bus. Nothing else is: publishing
-          // decides which physical addresses this manager will mint for somebody, and a driver that
-          // was not declared a bus has no channel to say anything on.
-          desktop::base::ChannelPair told;
-          if (driver.bus) {
-            told = desktop::base::Channel::create();
-            manager = std::move(told.first);
-
-            managers_.push_back(std::make_unique<desktop::rpc::DeviceManager::Server>(
-                executor_, manager.handle(), *this));
-            managers_.back()->start();
-
-            // Kept, because the server reads that channel from a coroutine that outlives this turn
-            // of the loop. Letting the local close it at the end of the iteration would close the
-            // manager's end of the conversation before the bus had said anything on it.
-            managerChannels_.push_back(std::move(manager));
-          }
+          // Every driver gets one: it is how a device with more than one register window reaches
+          // the rest of them, which a PCI function always has. Only a bus declared as one may
+          // publish on it, which the channel itself refuses.
+          manager = openDeviceChannel(device, driver.bus);
 
           auto request = driver.provider->bindRequest();
           auto description = request.initDevice();
@@ -324,7 +337,7 @@ public:
           request.handles.registers = registers.handle();
           request.handles.interrupt = line.handle();
           request.handles.dma = dma.handle();
-          request.handles.manager = told.second.handle();
+          request.handles.manager = manager.handle();
 
           auto response = co_await request.send();
           if (!response.ok()) {
@@ -345,7 +358,7 @@ public:
           registers.release();
           line.release();
           dma.release();
-          told.second.release();
+          manager.release();
 
           Bound bound;
           bound.deviceClass = driver.deviceClass;
@@ -385,37 +398,79 @@ public:
   // It joins the same list everything else is on, so it is matched against the same manifests by
   // the same rule -- and because the loop above walks that list by index, a device published while
   // it is running is picked up on a later turn without anything having to notice.
-  desktop::base::rpc::Handled publish(PublishContext context) override {
-    Pending pending;
-    pending.node = context.params().getParent();
-    pending.name = context.params().getName().cStr();
-
-    for (auto identifier : context.params().getIdentifiers()) {
-      pending.identifiers.emplace_back(identifier.cStr());
+  // A window of a device, minted on demand. bind carries the first; this is how a driver reaches
+  // the rest, which for a PCI function is every base address register it has.
+  desktop::base::rpc::Handled regionOf(const Pending &device, uint32_t index,
+                                       desktop::rpc::DeviceManager::RegionContext context) {
+    if (index >= device.registers.size()) {
+      context.fail(desktop::SystemCallError::kOutOfBounds);
+      co_return;
     }
 
-    for (auto region : context.params().getRegisters()) {
-      pending.registers.push_back({region.getAddress(), region.getSize()});
-    }
+    try {
+      auto address = device.registers[index].address;
+      auto page = address & ~uint64_t{kPageSize - 1};
+      auto offset = address - page;
+      auto pageset = desktop::base::PagesetRef::createPhysical(
+          system_, static_cast<uintptr_t>(page),
+          static_cast<size_t>(offset + device.registers[index].size));
 
-    auto number = context.params().getInterruptNumber();
-    if (number) {
-      pending.hasInterrupt = true;
-      pending.interruptNumber = number;
-      pending.interruptFlags = context.params().getInterruptFlags();
+      context.results().setOffset(offset);
+      context.results().setSize(device.registers[index].size);
+      context.handles.pages = pageset.release();
+    } catch (const std::exception &thrown) {
+      printf("%s's window %u could not be minted: %s.\n", device.name.c_str(), index,
+             thrown.what());
+      context.fail(desktop::SystemCallError::kAccess);
+      co_return;
     }
-
-    printf("A bus published %s:", pending.name.c_str());
-    for (const auto &identifier : pending.identifiers) {
-      printf(" %s", identifier.c_str());
-    }
-
-    printf(".\n");
-    queue_.push_back(std::move(pending));
 
     context.reply();
     co_return;
   }
+
+  // A line for a device that raises its interrupt by writing one. The manager holds the authority
+  // to allocate a vector; the driver holds the registers to program with it, and neither can do the
+  // other's half.
+  desktop::base::rpc::Handled
+  messageInterruptFor(desktop::rpc::DeviceManager::MessageInterruptContext context) {
+    uint64_t address = 0;
+    uint32_t data = 0;
+
+    try {
+      auto line = desktop::base::InterruptRef::createMessage(system_, address, data);
+      context.results().setAddress(address);
+      context.results().setData(data);
+      context.handles.interrupt = line.release();
+    } catch (const std::exception &thrown) {
+      printf("A message interrupt could not be allocated: %s.\n", thrown.what());
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  // What a bus driver says back: here is something on my bus.
+  //
+  // It joins the same list everything else is on, so it is matched against the same manifests by
+  // the same rule -- and because the loop above walks that list by index, a device published while
+  // it is running is picked up on a later turn without anything having to notice.
+  void add(Pending device) {
+    printf("A bus published %s:", device.name.c_str());
+    for (const auto &identifier : device.identifiers) {
+      printf(" %s", identifier.c_str());
+    }
+
+    printf(".\n");
+    queue_.push_back(std::move(device));
+  }
+
+  // The manager's end of one driver's conversation about one device, built per bind so that the
+  // channel is the device: region needs no index into anything and publish needs no way to say
+  // which bus is speaking.
+  desktop::base::Channel openDeviceChannel(const Pending &device, bool bus);
 
   desktop::base::rpc::Handled list(ListContext context) override {
     std::string wanted = context.params().getClass().cStr();
@@ -494,9 +549,69 @@ private:
   std::vector<Driver> drivers_;
   std::vector<Pending> queue_;
   std::vector<Bound> bound_;
-  std::vector<std::unique_ptr<desktop::rpc::DeviceManager::Server>> managers_;
-  std::vector<desktop::base::Channel> managerChannels_;
+  std::vector<std::unique_ptr<DeviceChannel>> channels_;
+  std::vector<std::unique_ptr<desktop::rpc::DeviceManager::Server>> servers_;
+  std::vector<desktop::base::Channel> held_;
 };
+
+desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
+  if (!bus_) {
+    printf("%s is not a bus and may not publish.\n", device_.name.c_str());
+    context.fail(desktop::SystemCallError::kAccess);
+    co_return;
+  }
+
+  Pending published;
+  published.node = context.params().getParent();
+  published.name = context.params().getName().cStr();
+
+  for (auto identifier : context.params().getIdentifiers()) {
+    published.identifiers.emplace_back(identifier.cStr());
+  }
+
+  for (auto region : context.params().getRegisters()) {
+    published.registers.push_back({region.getAddress(), region.getSize()});
+  }
+
+  auto number = context.params().getInterruptNumber();
+  if (number) {
+    published.hasInterrupt = true;
+    published.interruptNumber = number;
+    published.interruptFlags = context.params().getInterruptFlags();
+  }
+
+  manager_.add(std::move(published));
+  context.reply();
+  co_return;
+}
+
+desktop::base::rpc::Handled DeviceChannel::region(RegionContext context) {
+  // Read before the context is handed on, because the order the two arguments are evaluated in is
+  // nobody's to rely on.
+  auto index = context.params().getIndex();
+  return manager_.regionOf(device_, index, std::move(context));
+}
+
+desktop::base::rpc::Handled DeviceChannel::messageInterrupt(MessageInterruptContext context) {
+  return manager_.messageInterruptFor(std::move(context));
+}
+
+Manager::~Manager() = default;
+
+desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bus) {
+  auto pair = desktop::base::Channel::create();
+
+  channels_.push_back(std::make_unique<DeviceChannel>(*this, device, bus));
+  servers_.push_back(std::make_unique<desktop::rpc::DeviceManager::Server>(
+      executor_, pair.first.handle(), *channels_.back()));
+  servers_.back()->start();
+
+  // Kept, because the server reads that channel from a coroutine that outlives the bind it was made
+  // for. Letting the caller's local close it would close this end before the driver had said
+  // anything on it.
+  held_.push_back(std::move(pair.first));
+  return std::move(pair.second);
+}
 
 // What the Loader says to this process when somebody opened the name it declared.
 class ProviderImplementation : public desktop::rpc::Provider::Service {

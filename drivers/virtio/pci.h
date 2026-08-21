@@ -1,0 +1,97 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Virtio PCI transport
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include "transport.h"
+
+namespace virtio {
+
+// The modern PCI transport: virtio 1.x on a PCI function, which is the same device the MMIO
+// transport drives reached a different way.
+//
+// Nothing about it is at a fixed offset. A function's configuration space carries a chain of
+// capabilities, and the virtio ones say which base address register each of the four structures is
+// in and where in it -- so attaching is a walk, and a driver has to map whatever registers the walk
+// names rather than a window somebody decided in advance.
+//
+// Two steps, because the second needs memory this cannot get for itself. `probe` reads the
+// capabilities out of configuration space and says which registers it needs; the driver maps those
+// and calls `attach`. What sits between them is a round trip to the Device Manager, which is why it
+// cannot be one call.
+class PciTransport : public Transport {
+public:
+  // The four structures the specification defines, and the one this does not use.
+  static constexpr uint8_t kCapabilityCommon = 1;
+  static constexpr uint8_t kCapabilityNotify = 2;
+  static constexpr uint8_t kCapabilityInterrupt = 3;
+  static constexpr uint8_t kCapabilityDevice = 4;
+
+  // Where one structure lives: which base address register, and where in it.
+  struct Region {
+    bool present = false;
+    uint8_t bar = 0;
+    uint32_t offset = 0;
+    uint32_t length = 0;
+  };
+
+  // Reads the capability chain. False for a function with no virtio capabilities, which is a device
+  // that is not virtio however its identifiers read, or a legacy one -- and either way not this.
+  bool probe(volatile void *configuration, const char *&reason);
+
+  // Which base address registers the structures found by `probe` are in, as a bitmap. The driver
+  // maps each and hands the mappings back.
+  uint32_t neededRegisters() const { return needed_; }
+
+  // Points the transport at the mapped registers. `bars` is indexed by base address register number
+  // and holds null for the ones that were not needed.
+  bool attach(volatile uint8_t *const *bars, const char *&reason);
+
+  // Where the interrupt this device sends has to be written, and with what. Programmed into the
+  // function's MSI-X capability, which is the only way a PCI function can raise an interrupt here:
+  // a wire would have to be routed through tables neither firmware description publishes.
+  //
+  // False for a function with no MSI-X capability, or one whose table this cannot reach.
+  bool useMessageInterrupt(volatile uint8_t *const *bars, uint64_t address, uint32_t data,
+                           const char *&reason);
+
+  void begin() override;
+  bool negotiate(uint64_t wanted, uint64_t &settled) override;
+  void finish() override;
+  void fail() override;
+  uint16_t queueSizeMax(uint16_t queue) override;
+  void startQueue(uint16_t queue, uint16_t size, uint64_t descriptors, uint64_t driverRing,
+                  uint64_t deviceRing) override;
+  void notify(uint16_t queue) override;
+  uint32_t interruptStatus() override;
+  void acknowledgeInterrupt(uint32_t status) override;
+  uint32_t readConfiguration(size_t offset) override;
+
+private:
+  void writeStatus(uint32_t bits);
+  void selectQueue(uint16_t queue);
+
+  volatile uint8_t *configuration_ = nullptr;
+  volatile uint8_t *common_ = nullptr;
+  volatile uint8_t *notify_ = nullptr;
+  volatile uint8_t *interrupt_ = nullptr;
+  volatile uint8_t *device_ = nullptr;
+
+  Region common_region_;
+  Region notify_region_;
+  Region interrupt_region_;
+  Region device_region_;
+
+  uint32_t notifyMultiplier_ = 0;
+  uint32_t needed_ = 0;
+
+  // The MSI-X table, where the address and data a device raises its interrupt with are written.
+  uint8_t messageBar_ = 0;
+  uint32_t messageOffset_ = 0;
+  uint16_t messageCapability_ = 0;
+  bool message_ = false;
+};
+} // namespace virtio
