@@ -324,6 +324,11 @@ void initializeMemory() {
   // compares against a snapshot of its own rather than against empty.
   poolSelfTest();
   heapSelfTest();
+
+  // Last, because it is the only one of these built on the heap the two above have just finished
+  // proving: a pageset is an object, and a contiguous one holds a block of the allocator the
+  // physical test has already been over.
+  pagesetSelfTest();
 #endif
 }
 

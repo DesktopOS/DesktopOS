@@ -166,13 +166,21 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
   return SystemCallError::kSuccess;
 }
 
-// The cache attribute a mapping of a pageset may ask for, which for now is the one the memory
-// already has. Every page an anonymous pageset produces is also in the kernel's direct map as
-// write-back, and the kernel reads user memory through that map rather than through the mapping --
-// so a second view of the same page with a different type is two views that need not agree. The
-// other attributes belong to a pageset over memory that is not RAM, which is where they will mean
-// something the direct map does not contradict.
-static bool isCache(long value) { return value == static_cast<long>(MemoryCache::kWriteBack); }
+// Whether the value names a cache attribute at all. Which of them a particular pageset may be
+// mapped with is a second question, and one that cannot be asked until the pageset is in hand --
+// see the check below the lookup in vmarMap.
+static bool isCache(long value) {
+  switch (static_cast<MemoryCache>(value)) {
+  case MemoryCache::kStrongUncacheable:
+  case MemoryCache::kUncacheable:
+  case MemoryCache::kWriteCombining:
+  case MemoryCache::kWriteThrough:
+  case MemoryCache::kWriteBack:
+    return true;
+  }
+
+  return false;
+}
 
 SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   auto &caller = *currentProcess();
@@ -220,12 +228,22 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
     return SystemCallError::kAccess;
   }
 
+  // Anything but write-back is refused over pages the kernel's direct map also reaches. That map is
+  // write-back, the kernel reads user memory through it rather than through this mapping, and two
+  // views of one page with two cache types is architecturally undefined on both ports.
+  //
+  // A pageset over memory that is not RAM has no second view to contradict, which is where the
+  // other attributes mean something -- and is the whole of how a device's registers get mapped.
+  auto cache = static_cast<MemoryCache>(local.cacheAttributes);
+  if ((cache != MemoryCache::kWriteBack) && pageset->directMapped()) {
+    return SystemCallError::kInvalid;
+  }
+
   // An unaligned start or pageset offset, a window running off the end of the pageset, a region
   // outside the reservation and an overlap that is not already this same mapping all throw, and
   // reach user mode as an errno through the dispatcher.
   auto address = reservation->space().mapIn(*reservation, local.requestedStart, local.size,
-                                            static_cast<MemoryPermissions>(local.protection),
-                                            static_cast<MemoryCache>(local.cacheAttributes),
+                                            static_cast<MemoryPermissions>(local.protection), cache,
                                             std::move(pageset), local.pagesetOffset);
 
   if (!address) {

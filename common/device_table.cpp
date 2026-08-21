@@ -122,7 +122,7 @@ DeviceTable::DeviceTable(const void *base, size_t size) {
   Header header;
   memcpy(&header, bytes, sizeof(header));
 
-  if (memcmp(header.magic, kMagic, sizeof(kMagic))) {
+  if (memcmp(header.magic, kMagic, sizeof(kMagic)) != 0) {
     status_ = DeviceTableStatus::kInvalidMagic;
     return;
   }

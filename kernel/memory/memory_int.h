@@ -144,6 +144,7 @@ void dumpPhysicalMemory();
 #ifdef DBG
 void physicalSelfTest();
 void poolSelfTest();
+void pagesetSelfTest();
 #endif
 
 // The pool's largest block is the whole of it, so its orders run further than the physical

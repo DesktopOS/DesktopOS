@@ -63,6 +63,16 @@ public:
   // Rounded up to whole pages, which is the size the pageset really has.
   uint64_t getSize() const;
 
+  // Whether the kernel's direct map also reaches these pages, which is what decides whether a
+  // mapping of them may ask for a cache attribute other than write-back, and whether a copy of one
+  // of them can be taken at all.
+  //
+  // The question is not what the caller wants the memory to behave like. It is whether anything
+  // else is already looking at those pages another way: the direct map is write-back, the kernel
+  // reads user memory through it rather than through the mapping, and two views of one page with
+  // two cache types is architecturally undefined on both ports.
+  virtual bool directMapped() const = 0;
+
 protected:
   explicit Pageset(size_t size);
 
@@ -94,6 +104,9 @@ public:
   ~AnonymousPageset();
 
   static PagesetRef create(size_t size);
+
+  // Every page comes from the allocator, so the direct map reaches all of them.
+  bool directMapped() const override { return true; }
 
 private:
   // The largest pageset this will create. The bound is really on the table below, which is one
@@ -159,8 +172,49 @@ class PhysicalPageset : public Pageset {
 public:
   static PagesetRef create(physaddr_t address, size_t size);
 
+  bool directMapped() const override { return directMapped_; }
+
 private:
   PhysicalPageset(physaddr_t address, size_t size);
+
+  void claim(size_t index, size_t count) override;
+  physaddr_t producePage(size_t index) override;
+
+  const physaddr_t address_;
+
+  // Answered once, at creation, rather than on every mapping: the page database is walked to answer
+  // it and the answer cannot change. A range with RAM anywhere in it counts as reached, which is
+  // the conservative way round -- it refuses a cache attribute that might have been safe rather
+  // than allowing one that is not.
+  const bool directMapped_;
+};
+
+// A pageset over pages the allocator handed out as one block, which is what pagesetCreateContiguous
+// makes.
+//
+// It exists for devices. A device reads and writes memory by physical address, and there is no
+// IOMMU on either architecture to translate one, so a buffer a device is pointed at has to be
+// contiguous in physical memory and has to have an address the driver can be told. An anonymous
+// pageset can offer neither: its pages arrive one at a time, from wherever the allocator had one.
+//
+// Every page exists from the start, as with a physical pageset. Unlike one, the memory is the
+// kernel's and goes back to the allocator when the last reference is gone.
+class ContiguousPageset : public Pageset {
+public:
+  ~ContiguousPageset();
+
+  // `limit` is the highest physical address the pages may occupy, for a device that cannot address
+  // all of memory, or kNoAddressLimit for one that can. The size is rounded up to whole pages and
+  // then to the allocator's next block, so the pages are aligned to their own extent.
+  static PagesetRef create(size_t size, physaddr_t limit);
+
+  // Where the block is, which is the whole reason for this existing.
+  physaddr_t address() const { return address_; }
+
+  bool directMapped() const override { return true; }
+
+private:
+  ContiguousPageset(physaddr_t address, size_t size);
 
   void claim(size_t index, size_t count) override;
   physaddr_t producePage(size_t index) override;

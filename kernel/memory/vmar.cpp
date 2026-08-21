@@ -171,8 +171,8 @@ bool Vmar::fault(uintptr_t page, bool write, bool fetch) {
     // this copy-on-write rather than a snapshot.
     //
     // The pages are reached through the direct map, which covers real memory. A pageset made out of
-    // physical addresses that are not memory cannot be copied this way, and only the initial
-    // process can make one.
+    // physical addresses that are not memory cannot be copied this way, and alloc refuses to build
+    // a copy-on-write span over one -- so both addresses here name RAM.
     physical = allocatePage(false);
     memcpy(physicalAddressToVirtual(physical), physicalAddressToVirtual(shared), kPageSize);
   } else {
@@ -341,6 +341,14 @@ void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
       // copy of it would quietly stop showing those writes. A temporary read-only protection does
       // not change that original contract, so the immutable ceiling is what decides.
       if (writable(span.payload.maximumPermissions)) {
+        throw InvalidOperationException();
+      }
+
+      // And the copy is taken through the direct map, which reaches RAM and nothing else. A pageset
+      // over memory that is not RAM has no page this could copy from, so such a mapping cannot be
+      // made local at all -- which is what keeps the memcpy in fault() below reachable only where
+      // both of its addresses mean something.
+      if (!span.payload.pageset->directMapped()) {
         throw InvalidOperationException();
       }
 

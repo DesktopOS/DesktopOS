@@ -110,8 +110,12 @@ physaddr_t AnonymousPageset::producePage(size_t index) {
   return slot;
 }
 
+// The first and last page decide it. A range with RAM at either end is treated as reached by the
+// direct map even if the middle is a hole, which refuses more than it has to rather than allowing a
+// second view of a page the kernel is already looking at write-back.
 PhysicalPageset::PhysicalPageset(physaddr_t address, size_t size)
-    : Pageset(size), address_(address) {}
+    : Pageset(size), address_(address),
+      directMapped_(isPhysicalMemory(address) || isPhysicalMemory(address + size - 1)) {}
 
 // Every page of one of these is there already, so a claim has nothing to say about it.
 void PhysicalPageset::claim(size_t, size_t) {}
@@ -133,4 +137,47 @@ PagesetRef PhysicalPageset::create(physaddr_t address, size_t size) {
 }
 
 physaddr_t PhysicalPageset::producePage(size_t index) { return address_ + index * kPageSize; }
+
+ContiguousPageset::ContiguousPageset(physaddr_t address, size_t size)
+    : Pageset(size), address_(address) {}
+
+ContiguousPageset::~ContiguousPageset() {
+  // One call for the whole block, whatever its order: the size was written where the address points
+  // when the block was handed out, so the allocator does not have to be told it again.
+  freePage(address_);
+}
+
+// Every page of one of these is there already, so a claim has nothing to say about it.
+void ContiguousPageset::claim(size_t, size_t) {}
+
+PagesetRef ContiguousPageset::create(size_t size, physaddr_t limit) {
+  auto rounded = roundSize(size);
+  auto pages = rounded / kPageSize;
+
+  unsigned order = 0;
+  while ((size_t{1} << order) < pages) {
+    ++order;
+  }
+
+  // The allocator panics rather than throwing on an order it cannot serve, and a request from user
+  // mode is not something to bring the machine down over.
+  if (order > kMaxAllocationOrder) {
+    throw OutOfBoundsException();
+  }
+
+  // Zeroed, because these pages have been somewhere and whoever asked for them has no claim on what
+  // was in them. The extent is the block's rather than what was asked for -- an order rounds up --
+  // so the pageset describes every page it actually holds and none of it is left uncleared.
+  auto block = bytesInOrder(order);
+  auto address = allocatePages(order, true, limit);
+
+  try {
+    return (new ContiguousPageset(address, block))->makeShared<Pageset>();
+  } catch (...) {
+    freePage(address);
+    throw;
+  }
+}
+
+physaddr_t ContiguousPageset::producePage(size_t index) { return address_ + index * kPageSize; }
 } // namespace desktop::kernel

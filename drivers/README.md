@@ -8,10 +8,11 @@ That is the whole of the model. The rest of this file is what each of those word
 already in the tree to build it on, and what has to be written.
 
 This is the document the implementation phases are written against, and the table at the end says
-which phase owns which part. **Phase 1 is built**: the kernel enumerates both machines and hands
-user space the table, which `apps/test` reads back. The virt board describes 46 devices in 3700
-bytes -- thirty-two virtio-mmio slots, the PL011, the PL031 and the GIC among them -- and the PC
-describes 18 in 1256, out of the ACPI namespace. Everything from Phase 2 on is still to write.
+which phase owns which part. **Phases 1 and 2 are built.** The kernel enumerates both machines and
+hands user space the table, which `apps/test` reads back: the virt board describes 46 devices in
+3700 bytes -- thirty-two virtio-mmio slots, the PL011, the PL031 and the GIC among them -- and the
+PC describes 18 in 1256, out of the ACPI namespace. Device memory and DMA memory exist and are
+guarded. Everything from Phase 3 on is still to write.
 
 ## The shape
 
@@ -306,31 +307,45 @@ encode it into the leaf entry: PAT on x86-64 with the MSR programmed at boot, MA
 `kStrongUncacheable` becomes Device-nGnRnE outer-shareable, which is exactly what a virtio-mmio
 register window wants.
 
-The whole thing is blocked by one line in `kernel/syscall/vmar.cpp`:
-
-```cpp
-static bool isCache(long value) { return value == static_cast<long>(MemoryCache::kWriteBack); }
-```
-
-and the comment above it says why, and says where the fix goes:
+The whole thing was blocked by one line in `kernel/syscall/vmar.cpp`, which permitted write-back and
+nothing else, and whose own comment said where the fix went:
 
 > The other attributes belong to a pageset over memory that is not RAM, which is where they will mean
 > something the direct map does not contradict.
 
-That is the rule. A non-write-back attribute is permitted over a pageset that is **not** RAM, and
-refused over one that is -- because a page of RAM is also in the kernel's write-back direct map, and
-two mappings of one page with two attributes is an architecturally undefined thing on both ports.
-`Pageset` gains a virtual saying which it is.
+That is the rule, and the thing to be careful about is what "not RAM" attaches to. It is **not** the
+kind of pageset. The boot archive and the device table are both `PhysicalPageset`s and both are RAM,
+so both are refused a cache attribute exactly as a pageset a program allocated for itself is. What
+matters is whether the kernel's direct map -- which is write-back, and which is how the kernel reads
+user memory -- also reaches those pages, because two views of one page with two cache types is
+architecturally undefined on both ports.
 
-The same distinction settles a second thing. `kernel/memory/vmar.cpp` notes that a copy-on-write
-mapping of a physical pageset would `memcpy` through the direct map, which is meaningless for memory
-that is not RAM, and that this is unreachable today only because of the initial-process gate. This
-work removes that gate's usefulness, so the case has to be refused outright.
+So `Pageset` gains `directMapped()`, named for the reason it exists rather than for the memory it
+describes. `PhysicalPageset` answers it once at construction, from `isPhysicalMemory` at both ends of
+its range, treating a range with RAM anywhere in it as reached -- which refuses more than it strictly
+has to rather than allowing a second view of a page the kernel is already looking at.
+
+The same predicate settles a second thing. `kernel/memory/vmar.cpp` notes that a copy-on-write
+mapping over a pageset would `memcpy` through the direct map, which is meaningless for memory that
+is not RAM, and that this was unreachable only because of the initial-process gate. `Vmar::alloc`
+now refuses to build a copy-on-write span over a pageset that is not direct mapped, which is what
+keeps both addresses in that `memcpy` meaningful whatever else changes.
+
+**On verifying this.** Only the initial process can mint a pageset over memory that is not RAM, so
+no ordinary program can reach the *positive* path -- there is nothing an `apps/test` could map
+uncached. What `apps/test` checks is the refusals, including the boot archive one above, which is
+what proves the predicate is about the memory and not about the kind. `ContiguousPageset` and
+`directMapped()` are checked in `kernel/memory/pageset_test.cpp` beside the allocator's own self
+tests. The first real uncached mapping of a real device happens in Phase 5, when a driver reads the
+magic value out of a virtio-mmio transport, and that is the end-to-end proof.
 
 ### DMA
 
-`Platform.dma` over `allocatePages(order, zeroed, limit)`, wrapped in a `ContiguousPageset` that
-knows its physical base and frees itself when the last handle closes.
+`pagesetCreateContiguous`, over `allocatePages(order, zeroed, limit)`, wrapped in a
+`ContiguousPageset` that knows its physical base and frees itself when the last handle closes. It
+stands behind the same gate `pagesetCreatePhysical` does, and for a related reason: it is the one
+call that tells a program where memory is, which is the other half of what pointing a device at a
+buffer takes. `Platform.dma` is how the Device Manager will reach it.
 
 The kernel side is better prepared than it looks. `order` gives 2^order pages contiguous and aligned
 to their own size, up to 4 MB. `limit` already exists for *"a device that cannot address all of
@@ -473,7 +488,7 @@ close. Rebinding after that is a policy nobody has written.
 |---|---|---|
 | 0 | This document | done |
 | 1 | The device table: format, both enumerators, `pagesetDeviceTable` | done |
-| 2 | Device memory: cache attributes over non-RAM, `ContiguousPageset`, copy-on-write refused | kernel |
+| 2 | Device memory: cache attributes over non-RAM, `ContiguousPageset`, copy-on-write refused | done |
 | 3 | The interrupt object: `interruptCreate`/`interruptAck`, mask, unmask, remove | kernel |
 | 4 | `Platform`, the Device Manager, `bind` against a null driver | user |
 | 5 | virtio-mmio transport and virtqueues; the entropy driver, end to end on aarch64 | user |

@@ -68,6 +68,40 @@ SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size, PagesetHan
   return SystemCallError::kSuccess;
 }
 
+SystemCallError pagesetCreateContiguous(size_t size, uintptr_t addressLimit, PagesetHandle *pageset,
+                                        uintptr_t *address) {
+  auto &caller = *currentProcess();
+
+  // The same gate pagesetCreatePhysical stands behind, and for a related reason: this is the one
+  // call that tells a program where memory is, which is the other half of what pointing a device at
+  // a buffer takes.
+  if (caller.getId() != initialProcessId()) {
+    return SystemCallError::kAccess;
+  }
+
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, pageset) || !isWritable(space, address)) {
+    return SystemCallError::kAccess;
+  }
+
+  // Zero is no bound rather than a bound of zero, which nothing could satisfy.
+  auto limit = addressLimit ? static_cast<physaddr_t>(addressLimit) : kNoAddressLimit;
+
+  // A size past the allocator's largest block, and memory it cannot find, both throw and reach user
+  // mode as an errno through the dispatcher.
+  auto created = ContiguousPageset::create(size, limit);
+  auto base = static_cast<ContiguousPageset *>(created.get())->address();
+  auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
+
+  space.copyIn(pageset, &value, sizeof(value));
+  space.copyIn(address, &base, sizeof(base));
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();

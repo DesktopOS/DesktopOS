@@ -49,6 +49,11 @@ public:
   // AccessViolationException.
   static Pageset createPhysical(uintptr_t address, size_t size);
 
+  // A pageset over one contiguous block of memory, with `address` set to where that block is.
+  // `addressLimit` bounds where the pages may come from, or zero for no bound. Only the process the
+  // system started with may ask; everything else is AccessViolationException.
+  static Pageset createContiguous(size_t size, uintptr_t addressLimit, uintptr_t &address);
+
   // The archive the system booted from. Every caller gets a handle to the one pageset, so it
   // carries neither kWrite nor kAlloc.
   static Pageset bootArchive();
@@ -71,6 +76,14 @@ inline Pageset PagesetRef::create(size_t size) {
 inline Pageset PagesetRef::createPhysical(uintptr_t address, size_t size) {
   PagesetHandle pageset;
   check(pagesetCreatePhysical(address, size, &pageset));
+
+  return Pageset(PagesetRef(pageset, size));
+}
+
+inline Pageset PagesetRef::createContiguous(size_t size, uintptr_t addressLimit,
+                                            uintptr_t &address) {
+  PagesetHandle pageset;
+  check(pagesetCreateContiguous(size, addressLimit, &pageset, &address));
 
   return Pageset(PagesetRef(pageset, size));
 }

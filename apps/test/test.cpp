@@ -729,10 +729,27 @@ static int mapPageset() {
     return 1;
   }
 
+  // Ordinary memory is in the kernel's direct map as write-back, and a second view of it with
+  // another cache type is two views that need not agree. What the attribute is for is memory that
+  // is not RAM, which this pageset is not.
   rejected = request;
   rejected.cacheAttributes = static_cast<long>(desktop::MemoryCache::kUncacheable);
-  printf("An uncacheable mapping of ordinary memory: %ld.\n",
-         static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
+  auto refusedCache = desktop::base::vmarMap(&rejected, &nowhere);
+  printf("An uncacheable mapping of ordinary memory: %ld.\n", static_cast<long>(refusedCache));
+  if (refusedCache != desktop::SystemCallError::kInvalid) {
+    return 1;
+  }
+
+  // Contiguous memory is the one call that says where memory is, which is half of what pointing a
+  // device at a buffer takes. An ordinary program may not ask.
+  desktop::PagesetHandle contiguous;
+  uintptr_t physical = 0;
+  auto refusedContiguous =
+      desktop::base::pagesetCreateContiguous(4 * kPageSize, 0, &contiguous, &physical);
+  printf("Asking for contiguous memory: %ld.\n", static_cast<long>(refusedContiguous));
+  if (refusedContiguous != desktop::SystemCallError::kAccess) {
+    return 1;
+  }
 
   rejected = request;
   rejected.pageset = desktop::PagesetHandle(static_cast<uint64_t>(vmar));
@@ -1164,6 +1181,19 @@ static int readBootArchive() {
   uintptr_t nowhere = 0;
   printf("Mapping the boot archive writable: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&writable, &nowhere)));
+
+  // The archive's pages are at a physical address the kernel was told about rather than ones it
+  // allocated, and they are still RAM -- the direct map reaches them, so an uncached view of them
+  // is refused exactly as it is for memory a program allocated itself. What the attribute is for is
+  // a pageset over something that is not memory, which is a device's registers and nothing a
+  // program can make for itself.
+  desktop::VmarMapRequest uncached = request;
+  uncached.cacheAttributes = static_cast<long>(desktop::MemoryCache::kStrongUncacheable);
+  auto refusedUncached = desktop::base::vmarMap(&uncached, &nowhere);
+  printf("Mapping the boot archive uncached: %ld.\n", static_cast<long>(refusedUncached));
+  if (refusedUncached != desktop::SystemCallError::kInvalid) {
+    return 1;
+  }
 
   desktop::BootArchive reader(reinterpret_cast<const void *>(start), extent);
   if (!reader) {
