@@ -3053,6 +3053,11 @@ void *announce(void *context) {
 
   return nullptr;
 }
+
+void *markThreadRun(void *context) {
+  *static_cast<bool *>(context) = true;
+  return nullptr;
+}
 } // namespace
 
 // Exercises threads: the sysdeps that put a second one in this process, and what the C and C++
@@ -3072,6 +3077,47 @@ static int useThreads() {
   // holder of everything the other had locked. The main thread's comes from the same kernel
   // counter as every other, rather than the constant mlibc falls back to without a sysdep for it.
   printf("The main thread is %d.\n", gettid());
+
+  // mlibc's default is one page. A smaller request is rounded up by PrepareStack, while zero is a
+  // deliberate opt-out; both threads running proves the protected and unprotected allocation
+  // paths leave a usable, correctly positioned stack above whatever guard they selected.
+  constexpr size_t kPageSize = 0x1000;
+  pthread_attr_t stackAttributes;
+  if (auto error = pthread_attr_init(&stackAttributes)) {
+    printf("pthread_attr_init failed with %d.\n", error);
+    return 1;
+  }
+
+  size_t defaultGuardSize = 0;
+  if (auto error = pthread_attr_getguardsize(&stackAttributes, &defaultGuardSize);
+      error || defaultGuardSize != kPageSize) {
+    printf("The default pthread guard is %zu bytes, expecting %zu (error %d).\n", defaultGuardSize,
+           kPageSize, error);
+    pthread_attr_destroy(&stackAttributes);
+    return 1;
+  }
+
+  auto exerciseGuardSize = [&stackAttributes](size_t guardSize) {
+    bool ran = false;
+    pthread_t thread;
+    auto error = pthread_attr_setguardsize(&stackAttributes, guardSize);
+    if (!error) {
+      error = pthread_create(&thread, &stackAttributes, markThreadRun, &ran);
+    }
+    if (!error) {
+      error = pthread_join(thread, nullptr);
+    }
+
+    printf("A thread with a requested guard of %zu bytes %s (error %d).\n", guardSize,
+           ran ? "ran" : "did not run", error);
+    return !error && ran;
+  };
+
+  auto guardSizesWorked = exerciseGuardSize(1) && exerciseGuardSize(0);
+  pthread_attr_destroy(&stackAttributes);
+  if (!guardSizesWorked) {
+    return 1;
+  }
 
   Handshake handshake;
   pthread_t announcer;

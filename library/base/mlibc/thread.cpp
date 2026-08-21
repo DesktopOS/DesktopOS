@@ -6,6 +6,7 @@
  *   Desktop Base Library
  **********************************************************/
 #include <abi-bits/errno.h>
+#include <abi-bits/vm-flags.h>
 #include <base/memory.h>
 #include <base/system/handle.h>
 #include <base/system/process.h>
@@ -49,6 +50,7 @@ int errorOf(SystemCallError error) { return static_cast<int>(error); }
 // What a thread gets when the caller did not ask for a size. Upstream's default, and the same two
 // megabytes glibc and musl use.
 constexpr size_t kDefaultStackSize = 0x200000;
+constexpr size_t kPageSize = 0x1000;
 } // namespace
 
 // thread_entry.S. Declared as a function taking nothing because there is no signature that
@@ -99,22 +101,39 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
     *stack_size = kDefaultStackSize;
   }
 
-  // No guard page, and saying so rather than leaving the caller's request standing: what makes a
-  // guard is a range that faults, and there is no call in the memory interface that makes a mapped
-  // range inaccessible. The Linux port maps the whole thing PROT_NONE and protects the stack part
-  // back, which needs a VmProtect this port does not have.
-  //
-  // pthread_attr_getguardsize reads this back, so a program is told nothing it did not get.
-  *guard_size = 0;
-
   if (*stack) {
     // A stack the caller placed with pthread_attr_setstack. It owns the memory and is entitled to
-    // get it back, so nothing here allocates or frees.
+    // get it back, so nothing here allocates, protects or frees. POSIX makes its guard the caller's
+    // responsibility, and pthread_attr_getguardsize has to report that this implementation added
+    // none.
+    *guard_size = 0;
     *stack_base = *stack;
   } else {
+    // The guard is a whole number of pages even when pthread_attr_setguardsize asked for less than
+    // one. It sits below the usable stack on both supported architectures, whose stacks grow down.
+    // Overflow is an allocation failure from pthread_create's point of view, and is caught before
+    // either the address space or the caller's result is changed.
+    if (*guard_size > SIZE_MAX - (kPageSize - 1)) {
+      return EAGAIN;
+    }
+    *guard_size = (*guard_size + kPageSize - 1) & ~(kPageSize - 1);
+    if (*stack_size > SIZE_MAX - *guard_size) {
+      return EAGAIN;
+    }
+    auto allocationSize = *guard_size + *stack_size;
+
     uintptr_t allocated = 0;
-    if (failed(desktop::base::allocate(0, *stack_size, desktop::MemoryPermissions::kReadWrite,
+    if (failed(desktop::base::allocate(0, allocationSize, desktop::MemoryPermissions::kReadWrite,
                                        &allocated))) {
+      return EAGAIN;
+    }
+
+    // The allocation begins read/write because that is its immutable protection ceiling. Taking
+    // access away from the low pages can then be undone by the same mapping machinery, while an
+    // allocation made inaccessible initially could never be raised for the usable stack.
+    if (*guard_size &&
+        sysdep<VmProtect>(reinterpret_cast<void *>(allocated), *guard_size, PROT_NONE)) {
+      desktop::base::release(allocated, allocationSize);
       return EAGAIN;
     }
 
@@ -131,7 +150,8 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
   // -- the top is aligned and three pushes leave it eight past one. AArch64 cannot do that:
   // SCTLR_EL1.SA faults on a misaligned stack pointer the moment it is used, so the trampoline
   // never sees one, and a fourth word is reserved here to keep the alignment through the call.
-  auto sp = reinterpret_cast<uintptr_t *>(reinterpret_cast<uintptr_t>(*stack_base) + *stack_size);
+  auto sp = reinterpret_cast<uintptr_t *>(reinterpret_cast<uintptr_t>(*stack_base) + *guard_size +
+                                          *stack_size);
 
 #if defined(__aarch64__)
   --sp;
