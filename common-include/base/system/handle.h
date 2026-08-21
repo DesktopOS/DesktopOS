@@ -211,7 +211,8 @@ enum class ObjectType : uint32_t {
   kSemaphore,
   kThread,
   kTimer,
-  kVmar
+  kVmar,
+  kSystem
 };
 
 // The kind belonging to a kind of handle, so that what a receiver was told can be checked against
@@ -370,6 +371,35 @@ template <> struct RightsOf<PortTag> {
 };
 template <> struct ObjectTypeOf<PortTag> {
   static constexpr ObjectType kValue = ObjectType::kPort;
+};
+
+struct SystemTag;
+using SystemHandle = TypedHandle<SystemTag>;
+
+// Authority over operations that act on the system as a whole rather than on an object the caller
+// already names. The kernel creates exactly one all-rights handle for the initial Loader; every
+// other one is a weaker duplicate the Loader chose to hand on.
+//
+// These rights deliberately describe operations rather than syscall numbers. The latter are
+// generated build details and may move, while the authority to create a pageset over physical
+// memory has the same meaning however the call table is laid out.
+enum class SystemRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  kCreatePhysicalPageset = 1ull << 3,
+  kCreateContiguousPageset = 1ull << 4,
+
+  kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset
+};
+
+template <> inline constexpr bool kIsRights<SystemRights> = true;
+template <> struct RightsOf<SystemTag> {
+  using Type = SystemRights;
+};
+template <> struct ObjectTypeOf<SystemTag> {
+  static constexpr ObjectType kValue = ObjectType::kSystem;
 };
 
 struct ProcessTag;

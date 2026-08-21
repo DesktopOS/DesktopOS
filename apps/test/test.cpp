@@ -741,13 +741,14 @@ static int mapPageset() {
   }
 
   // Contiguous memory is the one call that says where memory is, which is half of what pointing a
-  // device at a buffer takes. An ordinary program may not ask.
+  // device at a buffer takes. An ordinary program receives no System handle and cannot ask.
   desktop::PagesetHandle contiguous;
   uintptr_t physical = 0;
+  auto system = desktop::base::systemHandle();
   auto refusedContiguous =
-      desktop::base::pagesetCreateContiguous(4 * kPageSize, 0, &contiguous, &physical);
+      desktop::base::pagesetCreateContiguous(system, 4 * kPageSize, 0, &contiguous, &physical);
   printf("Asking for contiguous memory: %ld.\n", static_cast<long>(refusedContiguous));
-  if (refusedContiguous != desktop::SystemCallError::kAccess) {
+  if (system.isValid() || (refusedContiguous != desktop::SystemCallError::kBadFile)) {
     return 1;
   }
 

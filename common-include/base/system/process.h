@@ -9,8 +9,14 @@
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
 #include <stddef.h>
+#include <stdint.h>
 
 namespace desktop::base {
+
+// The auxiliary-vector entry carrying the System handle a process was created holding. Kept with
+// the shared process interface because both the kernel's one-process loader and the user-mode
+// Loader write it, while the base library reads it before main.
+inline constexpr uintptr_t kAuxSystem = 0x1003;
 
 // Creates a process with nothing in it but the handles given: an address space with no image, no
 // stack and no threads, and a handle table of its own. Everything else a process needs in order to

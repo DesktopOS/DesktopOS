@@ -8,8 +8,8 @@
 #include "syscall_int.h"
 #include <kernel/boot_archive.h>
 #include <kernel/device_table.h>
-#include <kernel/loader.h>
 #include <kernel/pageset.h>
+#include <kernel/system.h>
 
 // The kernel side of common-include/base/system/pageset.h.
 namespace desktop::kernel::syscall {
@@ -41,14 +41,20 @@ SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size, PagesetHandle *pageset) {
+SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, size_t size,
+                                      PagesetHandle *pageset) {
   auto &caller = *currentProcess();
 
+  SystemRights rights;
+  auto authority = caller.handles().lookup<System>(slotOf(system), rights);
+  if (!authority) {
+    return SystemCallError::kBadFile;
+  }
+
   // The whole of what stands between a program and every byte of physical memory, which is why it
-  // is asked before anything else: naming an address the kernel is using would hand out the
-  // kernel. An identity is a poor thing to check -- see initialProcessId -- and this call is one of
-  // the reasons a real answer is needed.
-  if (caller.getId() != initialProcessId()) {
+  // is asked before any request parameter is acted on: naming an address the kernel is using would
+  // hand out the kernel.
+  if (!hasRights(rights, SystemRights::kCreatePhysicalPageset)) {
     return SystemCallError::kAccess;
   }
 
@@ -68,14 +74,20 @@ SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size, PagesetHan
   return SystemCallError::kSuccess;
 }
 
-SystemCallError pagesetCreateContiguous(size_t size, uintptr_t addressLimit, PagesetHandle *pageset,
-                                        uintptr_t *address) {
+SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintptr_t addressLimit,
+                                        PagesetHandle *pageset, uintptr_t *address) {
   auto &caller = *currentProcess();
 
-  // The same gate pagesetCreatePhysical stands behind, and for a related reason: this is the one
-  // call that tells a program where memory is, which is the other half of what pointing a device at
-  // a buffer takes.
-  if (caller.getId() != initialProcessId()) {
+  SystemRights rights;
+  auto authority = caller.handles().lookup<System>(slotOf(system), rights);
+  if (!authority) {
+    return SystemCallError::kBadFile;
+  }
+
+  // The same authority pagesetCreatePhysical stands behind, and for a related reason: this is the
+  // one call that tells a program where memory is, which is the other half of what pointing a
+  // device at a buffer takes.
+  if (!hasRights(rights, SystemRights::kCreateContiguousPageset)) {
     return SystemCallError::kAccess;
   }
 

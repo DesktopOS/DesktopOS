@@ -36,6 +36,7 @@ namespace {
 // Read off the initial stack before anything else runs, and never written again.
 uint64_t BootstrapValue;
 uint64_t ProviderValue;
+uint64_t SystemValue;
 
 // The auxiliary vector's value for a tag, or zero if it does not carry one.
 //
@@ -76,12 +77,15 @@ namespace desktop::base {
 ChannelHandle bootstrapChannel() { return ChannelHandle(BootstrapValue); }
 
 ChannelHandle providerChannel() { return ChannelHandle(ProviderValue); }
+
+SystemHandle systemHandle() { return SystemHandle(SystemValue); }
 } // namespace desktop::base
 
 extern "C" void __mlibc_entry(uintptr_t *entryStack,
                               int (*mainFunction)(int argc, char *argv[], char *env[])) {
   BootstrapValue = auxiliaryValue(entryStack, desktop::base::kAuxBootstrap);
   ProviderValue = auxiliaryValue(entryStack, desktop::base::kAuxProvider);
+  SystemValue = auxiliaryValue(entryStack, desktop::base::kAuxSystem);
 
   __dlapi_enter(entryStack);
 

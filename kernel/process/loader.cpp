@@ -7,7 +7,9 @@
  **********************************************************/
 #include "process_int.h"
 
+#include <base/system/process.h>
 #include <kernel/loader.h>
+#include <kernel/system.h>
 
 namespace desktop::kernel {
 
@@ -89,7 +91,7 @@ ImageLayout loadImage(AddressSpace &space, const std::string &name, const void *
 // on the way to main, so an error here shows up as a fault inside it rather than as anything that
 // names the stack.
 void *buildEntryStack(AddressSpace &space, const std::string &name,
-                      const std::vector<std::string> &args, void *entryPoint) {
+                      const std::vector<std::string> &args, void *entryPoint, SystemHandle system) {
   space.allocate(reinterpret_cast<void *>(kUserStackTop - kUserStackSize), kUserStackSize,
                  MemoryPermissions::kReadWrite);
 
@@ -130,6 +132,7 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
       {kAuxSecure, 0},
       {kAuxRandom, randomAddress},
       {kAuxExecFn, argumentAddresses.front()},
+      {desktop::base::kAuxSystem, static_cast<uintptr_t>(static_cast<uint64_t>(system))},
       {kAuxNull, 0},
   };
 
@@ -167,13 +170,6 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
   return reinterpret_cast<void *>(top);
 }
 
-// The id of the first process built here. An id rather than a reference, because what it is for is
-// recognising a caller rather than reaching one, and because a reference would keep the process
-// alive after it exits.
-static unsigned InitialProcessId;
-
-unsigned initialProcessId() { return InitialProcessId; }
-
 ThreadRef loadInitialProcess(const std::string &name, const void *image,
                              const std::vector<std::string> &args) {
   if (!image) {
@@ -182,11 +178,10 @@ ThreadRef loadInitialProcess(const std::string &name, const void *image,
 
   auto process = Process::create(name);
 
-  // The first one only. A later one is another process the kernel happened to build, not the one
-  // the system started with.
-  if (!InitialProcessId) {
-    InitialProcessId = process->getId();
-  }
+  // The kernel creates authority once, here, for the one process it starts. Every later process is
+  // built by this Loader and can receive only a duplicate it chose to pass through processCreate.
+  auto system = SystemHandle(process->handles().add(System::create(), SystemRights::kAll));
+
   auto &space = process->addressSpace();
   auto layout = loadImage(space, name, image);
 
@@ -203,7 +198,7 @@ ThreadRef loadInitialProcess(const std::string &name, const void *image,
 
   space.setArena(arenaStart, arenaLimit);
 
-  auto stackTop = buildEntryStack(space, name, args, layout.entryPoint);
+  auto stackTop = buildEntryStack(space, name, args, layout.entryPoint, system);
   DbgPrintf("Process entry point %p, stack top %p, mappings %p-%p", layout.entryPoint, stackTop,
             arenaStart, arenaLimit);
 

@@ -32,7 +32,7 @@ ImageLayout loadImage(AddressSpace &space, const std::string &name, const void *
 // Allocates a stack at the top of the lower half of `space` and writes the System V initial process
 // stack into it, returning the stack pointer the entry point begins with.
 void *buildEntryStack(AddressSpace &space, const std::string &name,
-                      const std::vector<std::string> &args, void *entryPoint);
+                      const std::vector<std::string> &args, void *entryPoint, SystemHandle system);
 
 // The whole of what the kernel does for a process it builds itself, and the only caller of the two
 // above. It is ordinary process creation with the loader's work done here: an empty process, an
@@ -46,13 +46,4 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
 // side of the boundary.
 ThreadRef loadInitialProcess(const std::string &name, const void *image,
                              const std::vector<std::string> &args = std::vector<std::string>());
-
-// The process the kernel built, or zero before there is one.
-//
-// It is the closest thing to a privilege this system has. Nothing distinguishes one process from
-// another yet -- no rights on a handle, no user a process belongs to -- so a call that must not be
-// made by just anybody has only this to ask, and asking it is a placeholder for a real answer
-// rather than a design. It is an identity and not a capability: a process cannot acquire it, but
-// neither can it hand it to a helper it trusts.
-unsigned initialProcessId();
 } // namespace desktop::kernel

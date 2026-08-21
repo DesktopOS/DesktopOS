@@ -54,9 +54,9 @@ inline constexpr uintptr_t kAuxProvider = 0x1001;
 // arrives over it: a handle table is reachable only by the process it belongs to, so the one handle
 // that was put there before the process ran is the only thing that can bring in a second.
 //
-// Invalid is what the first process sees. The kernel starts that one, and the kernel hands out no
-// handles -- a program that finds nothing here is the one at the bottom, which has to build what it
-// needs out of the reserved handles instead.
+// Invalid is what the first process sees. The kernel starts that one with system authority but no
+// channel -- a program that finds nothing here is the one at the bottom, which has to build its
+// communication graph out of the reserved handles instead.
 ChannelHandle bootstrapChannel();
 
 // The channel a service was started to answer on, or an invalid handle for a program that is not
@@ -71,6 +71,11 @@ ChannelHandle bootstrapChannel();
 // channel cannot be both without both ends being both, which is a protocol nobody would want to
 // write down.
 ChannelHandle providerChannel();
+
+// Authority over system-wide operations granted when this process was built, or an invalid handle
+// when its service manifest granted none. The kernel gives the initial Loader the all-rights root;
+// every other value is a narrowed handle the Loader installed at process creation.
+SystemHandle systemHandle();
 
 class ProcessRef;
 

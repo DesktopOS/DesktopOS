@@ -44,10 +44,10 @@ SystemCall SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, si
 // freed when the last mapping goes away: the memory was not the operating system's to begin with.
 //
 // This says nothing about what is at that address, so it is not a call an ordinary program may
-// make. Until there is something to check a caller against, the only one permitted is the process
-// the system started with, and everything else is refused with kAccess.
-SystemCall SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size,
-                                                 PagesetHandle *pageset);
+// make. `system` must name the System object and carry kCreatePhysicalPageset. An invalid or
+// wrong-kind handle is kBadFile; a handle without the right is kAccess.
+SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address,
+                                                 size_t size, PagesetHandle *pageset);
 
 // Creates a pageset over pages the operating system allocates as one contiguous block, and says
 // where that block is.
@@ -63,11 +63,12 @@ SystemCall SystemCallError pagesetCreatePhysical(uintptr_t address, size_t size,
 // This exists for devices, and is the only call that says where memory is. A device reads and
 // writes by physical address and there is nothing on either architecture to translate one, so a
 // buffer a device is pointed at has to be contiguous and its address has to be knowable. That is
-// also why it is not a call an ordinary program may make: until there is something to check a
-// caller against, the only one permitted is the process the system started with, and everything
-// else is refused with kAccess.
-SystemCall SystemCallError pagesetCreateContiguous(size_t size, uintptr_t addressLimit,
-                                                   PagesetHandle *pageset, uintptr_t *address);
+// also why it is not a call an ordinary program may make: `system` must name the System object and
+// carry kCreateContiguousPageset. An invalid or wrong-kind handle is kBadFile; a handle without the
+// right is kAccess.
+SystemCall SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size,
+                                                   uintptr_t addressLimit, PagesetHandle *pageset,
+                                                   uintptr_t *address);
 
 // The archive the system booted from, which is where the first program's own image came from.
 //
