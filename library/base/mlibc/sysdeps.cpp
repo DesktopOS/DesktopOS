@@ -198,6 +198,17 @@ int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
   return failed(result) ? errorOf(result) : 0;
 }
 
+int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
+  desktop::MemoryPermissions permissions;
+  if (!permissionsOf(prot, permissions)) {
+    return EINVAL;
+  }
+
+  auto result = desktop::base::protect(reinterpret_cast<uintptr_t>(pointer), size, permissions);
+
+  return failed(result) ? errorOf(result) : 0;
+}
+
 int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;

@@ -272,6 +272,23 @@ static int mapAnonymousMemory() {
     return 1;
   }
   strcpy(writable, "Written through anonymous mmap.");
+
+  // mprotect is the C library path to the same protection operation. No access has to refuse both
+  // directions through a system call, and restoring the mapping has to uncover the same bytes.
+  failures += mprotect(writable, kPageSize, PROT_NONE) != 0;
+  const char protectedOutput[] = "A write into protected mmap memory must fail.\n";
+  size_t accessed = 0;
+  auto refusedRead = desktop::base::write(1, writable, 1, &accessed);
+  auto refusedProtectedWrite = desktop::base::write(1, protectedOutput, sizeof(protectedOutput) - 1,
+                                                    reinterpret_cast<size_t *>(writable));
+  failures += refusedRead != desktop::SystemCallError::kAccess;
+  failures += refusedProtectedWrite != desktop::SystemCallError::kAccess;
+  failures += mprotect(writable, kPageSize, PROT_READ | PROT_WRITE) != 0;
+  failures += strcmp(writable, "Written through anonymous mmap.") != 0;
+
+  // An invalid request must neither change the mapping nor lose its contents.
+  errno = 0;
+  failures += mprotect(writable, kPageSize, PROT_WRITE) != -1 || errno != EINVAL;
   failures += strcmp(writable, "Written through anonymous mmap.") != 0;
   failures += munmap(writable, kPageSize) != 0;
 
