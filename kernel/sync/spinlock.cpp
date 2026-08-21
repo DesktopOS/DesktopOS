@@ -9,7 +9,7 @@
 
 namespace desktop::kernel {
 
-Spinlock::Spinlock(Irql irql) : requiredIrql_(irql), value_(0) {
+Spinlock::Spinlock(Irql irql) noexcept : requiredIrql_(irql), value_(0) {
   if ((irql < Irql::kDispatch) || (irql > Irql::kHigh)) {
     panic("Invalid interrupt protection level supplied to spinlock");
   }

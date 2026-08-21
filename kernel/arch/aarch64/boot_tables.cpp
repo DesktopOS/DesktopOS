@@ -42,7 +42,9 @@ namespace boot {
 //
 // Both are global: they outlive every address space switch, and there is nothing to switch them
 // with in any case.
-constinit std::array<Pte, 512> KernelL1 Aligned(kPageSize) = [] {
+// The Pte operations used here are noexcept; clang-tidy does not model them through std::array.
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
+constinit std::array<Pte, 512> KernelL1 Aligned(kPageSize) = []() noexcept {
   std::array<Pte, 512> table{};
   table[510] = Pte::largePage(0, MemoryPermissions::kReadWrite, MemoryCache::kStrongUncacheable)
                    .global(true);
@@ -58,7 +60,8 @@ constinit std::array<Pte, 512> KernelL1 Aligned(kPageSize) = [] {
 // writable, executable identity map is the kind of thing that makes a null dereference succeed.
 constinit Pte BootTtbr0L0[512] Aligned(kPageSize) = {};
 
-constinit std::array<Pte, 512> BootTtbr0L1 Aligned(kPageSize) = [] {
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
+constinit std::array<Pte, 512> BootTtbr0L1 Aligned(kPageSize) = []() noexcept {
   std::array<Pte, 512> table{};
   table[1] = Pte::largePage(0x40000000, MemoryPermissions::kReadWriteExecute).global(true);
   return table;

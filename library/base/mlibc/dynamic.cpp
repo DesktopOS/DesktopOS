@@ -58,7 +58,7 @@ const desktop::base::Modules *Modules;
 
 // What mlibc asks about the environment it was started in. Nothing here reads LD_ variables or
 // debugs the loader, so every answer is the quiet one.
-constexpr mlibc::RtldConfig Config{false, false, false};
+constexpr mlibc::RtldConfig kConfig{false, false, false};
 
 // The auxiliary vector's value for a tag, or zero if it does not carry one. The layout is the
 // System V one the loader wrote and crt1.S passed on untouched.
@@ -205,7 +205,7 @@ void *__dlapi_get_tls(struct __abi_tls_entry *entry) {
 // from. Its own constructor asks for this, which is why it is answered before any of them run.
 uintptr_t *__dlapi_entrystack() { return EntryStack; }
 
-const mlibc::RtldConfig &__dlapi_get_config() { return Config; }
+const mlibc::RtldConfig &__dlapi_get_config() { return kConfig; }
 
 // Every object, for whoever is walking them. This is what dl_iterate_phdr becomes, and the reason
 // it matters is unwinding: libunwind finds an object's frame descriptions through it, so an

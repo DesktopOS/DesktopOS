@@ -35,7 +35,7 @@ public:
   enum class Type { kInterrupt, kTrap };
 
   IdtEntry(enum Type type = Type::kInterrupt, InterruptHandler handler = unexpectedTrap,
-           int dpl = 0, int ist = 0);
+           int dpl = 0, int ist = 0) noexcept;
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-private-field"

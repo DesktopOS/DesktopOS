@@ -33,8 +33,9 @@ volatile uint32_t *const kUart = reinterpret_cast<volatile uint32_t *>(kUartBase
 
 static void serialWrite(char c) {
   // Wait for the transmit FIFO to have room.
-  while (kUart[kFlagRegister] & kFlagTransmitFull)
+  while (kUart[kFlagRegister] & kFlagTransmitFull) {
     ;
+  }
 
   kUart[kDataRegister] = static_cast<uint8_t>(c);
 }

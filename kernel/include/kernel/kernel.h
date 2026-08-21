@@ -23,7 +23,7 @@ typedef void (*IpiFunction)(void *);
 class Dpc : public boost::intrusive::slist_base_hook<>, private boost::noncopyable {
 public:
   typedef void (*DpcFunction)(void *context);
-  Dpc(DpcFunction function, void *context = nullptr);
+  Dpc(DpcFunction function, void *context = nullptr) noexcept;
   bool queue(int number = -1);
 
 private:

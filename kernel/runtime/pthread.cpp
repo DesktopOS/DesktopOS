@@ -224,7 +224,9 @@ int pthread_rwlock_unlock(pthread_rwlock_t *lock) {
 // This is what libc++ drives std::call_once with, and it is the one primitive
 // here that genuinely runs during boot.
 
-int pthread_once(pthread_once_t *control, void (*routine)(void)) {
+// clang-tidy does not recognize that the atomic builtins below write through control.
+int pthread_once(pthread_once_t *control, // NOLINT(readability-non-const-parameter)
+                 void (*routine)(void)) {
   enum { kNotRun = 0, kRunning = 1, kComplete = 2 };
 
   int expected = kNotRun;

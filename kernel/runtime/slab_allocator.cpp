@@ -18,8 +18,8 @@
 namespace desktop::kernel {
 namespace {
 
-constexpr size_t kSlabSize = 64 * 1024;
-constexpr size_t kSmallAllocationLimit = 16 * 1024;
+constexpr size_t kSlabSize = size_t{64} * 1024;
+constexpr size_t kSmallAllocationLimit = size_t{16} * 1024;
 constexpr size_t kMinimumAlignment = 16;
 constexpr uintptr_t kAllocatedMagic = 0x4b48454150414c4c;
 constexpr uintptr_t kFreeMagic = 0x4b48454150465245;
@@ -165,7 +165,7 @@ Slab *createSlab(size_t classIndex) {
     header->slab = slab;
     header->mapping = nullptr;
     header->usable = kClassSizes[classIndex];
-    auto entry = static_cast<FreeEntry *>(static_cast<void *>(pointer));
+    auto entry = reinterpret_cast<FreeEntry *>(pointer);
     entry->next = slab->freeList;
     slab->freeList = entry;
   }
@@ -359,8 +359,8 @@ void *allocateSmall(size_t size) {
 }
 
 void *allocateDirect(size_t size, size_t alignment) {
-  constexpr size_t overhead = sizeof(AllocationHeader) + kRedzoneSize;
-  if ((alignment > SIZE_MAX - overhead) || (size > SIZE_MAX - overhead - alignment + 1)) {
+  constexpr size_t kOverhead = sizeof(AllocationHeader) + kRedzoneSize;
+  if ((alignment > SIZE_MAX - kOverhead) || (size > SIZE_MAX - kOverhead - alignment + 1)) {
     errno = ENOMEM;
     return nullptr;
   }

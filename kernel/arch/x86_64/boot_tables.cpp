@@ -34,7 +34,9 @@ ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 // designated initializers and this table is sparse. The mangled symbol name is
 // unchanged either way -- variable manglings do not encode the type -- so
 // boot.asm still resolves it, and nothing in C++ indexes this table.
-constinit std::array<Pte, 512> Identity3 Aligned(kPageSize) = [] {
+// The Pte operations used here are noexcept; clang-tidy does not model them through std::array.
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
+constinit std::array<Pte, 512> Identity3 Aligned(kPageSize) = []() noexcept {
   std::array<Pte, 512> table{};
   table[0] = Pte::largePage(0, MemoryPermissions::kReadExecute).global(true);
   table[510] = Pte::largePage(0, MemoryPermissions::kReadWriteExecute).global(true);
@@ -70,7 +72,7 @@ void archPrepareKernelAddressSpace() {
 // INIT-SIPI starts in real mode and can only be sent somewhere it can address. The addresses have
 // to match what startup.S was assembled to run at.
 void archReserveBootPages() {
-  markPageRangeInUse(reinterpret_cast<physaddr_t>(StartApCode), 2 * kPageSize);
+  markPageRangeInUse(reinterpret_cast<physaddr_t>(StartApCode), size_t{2} * kPageSize);
 }
 
 void archActivateKernelAddressSpace() {
@@ -79,7 +81,7 @@ void archActivateKernelAddressSpace() {
 
   // Identity map the AP startup pages. After the switch, because the trampoline runs with paging
   // off and needs the two addresses to mean the same thing in the address space it will enter.
-  mapPageRange(StartApCode, reinterpret_cast<physaddr_t>(StartApCode), 2 * kPageSize,
+  mapPageRange(StartApCode, reinterpret_cast<physaddr_t>(StartApCode), size_t{2} * kPageSize,
                MemoryPermissions::kReadWrite);
 }
 } // namespace desktop::kernel::boot

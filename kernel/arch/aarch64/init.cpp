@@ -80,7 +80,7 @@ int64_t psciCall(uint32_t function, uint64_t first, uint64_t second, uint64_t th
   // Which instruction it is cannot be a parameter, so the branch is here rather than inside one
   // asm. Both are a trap to whatever implements the interface -- the hypervisor level above this
   // kernel, or the secure world -- and the devicetree is what says which one that is.
-  if (PsciHypervisorCall) {
+  if (PsciHypervisorCall) { // NOLINT(bugprone-branch-clone): the trap instruction is the branch.
     asm volatile("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");
   } else {
     asm volatile("smc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");

@@ -21,6 +21,8 @@ namespace {
 // A collision costs a walk of the bucket and nothing else, since a waiter that does not match the
 // key is stepped over.
 struct FutexBucket {
+  FutexBucket() noexcept = default;
+
   Spinlock lock;
   boost::intrusive::slist<FutexWaiter> waiters;
 };

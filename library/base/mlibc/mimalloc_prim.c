@@ -12,7 +12,7 @@ extern uint64_t __desktop_mimalloc_clock_millis(void);
 extern void __desktop_mimalloc_stderr(const char *message, size_t length);
 extern void __desktop_mimalloc_yield(void);
 
-static uintptr_t align_up(uintptr_t value, size_t alignment) {
+static uintptr_t alignUp(uintptr_t value, size_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
 }
 
@@ -40,13 +40,16 @@ int _mi_prim_alloc(void *hint, size_t size, size_t alignment, bool commit, bool 
   *address = NULL;
   *is_large = false;
   *is_zero = true;
-  if (!commit)
+  if (!commit) {
     return ENOSYS;
+  }
 
-  if (alignment < kPageSize)
+  if (alignment < kPageSize) {
     alignment = kPageSize;
-  if (size > SIZE_MAX - alignment)
+  }
+  if (size > SIZE_MAX - alignment) {
     return ENOMEM;
+  }
 
   uintptr_t allocation = 0;
   uintptr_t requested = (uintptr_t)hint;
@@ -60,16 +63,19 @@ int _mi_prim_alloc(void *hint, size_t size, size_t alignment, bool commit, bool 
 
   size_t total = size + alignment;
   long error = __desktop_mimalloc_allocate(0, total, &allocation);
-  if (error)
+  if (error) {
     return (int)error;
+  }
 
-  uintptr_t aligned = align_up(allocation, alignment);
+  uintptr_t aligned = alignUp(allocation, alignment);
   size_t prefix = aligned - allocation;
   size_t suffix = total - prefix - size;
-  if (prefix)
+  if (prefix) {
     __desktop_mimalloc_release(allocation, prefix);
-  if (suffix)
+  }
+  if (suffix) {
     __desktop_mimalloc_release(aligned + size, suffix);
+  }
 
   *address = (void *)aligned;
   return 0;
@@ -130,7 +136,9 @@ void _mi_prim_out_stderr(const char *message) {
   __desktop_mimalloc_stderr(message, strlen(message));
 }
 
-int _mi_prim_getenv(const char *name, char *result, size_t result_size) {
+int _mi_prim_getenv(const char *name,
+                    char *result, // NOLINT(readability-non-const-parameter)
+                    size_t result_size) {
   (void)name;
   (void)result;
   (void)result_size;
@@ -154,8 +162,9 @@ void _mi_prim_thread_yield(void) { __desktop_mimalloc_yield(); }
 bool _mi_is_redirected(void) { return false; }
 
 bool _mi_allocator_init(const char **message) {
-  if (message)
+  if (message) {
     *message = NULL;
+  }
   return true;
 }
 

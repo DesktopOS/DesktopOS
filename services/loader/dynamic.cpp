@@ -225,7 +225,7 @@ bool readObject(const Payload &payload, const char *name, Object &object) {
   }
 
   auto header = static_cast<const Elf64_Ehdr *>(payload.data);
-  if (memcmp(header->e_ident, ELFMAG, SELFMAG) || (header->e_ident[EI_CLASS] != ELFCLASS64) ||
+  if (memcmp(header->e_ident, ELFMAG, SELFMAG) != 0 || (header->e_ident[EI_CLASS] != ELFCLASS64) ||
       (header->e_ident[EI_DATA] != ELFDATA2LSB) || (header->e_machine != kElfMachine)) {
     printf("%s is not a little-endian 64-bit %s object.\n", name, kElfMachineName);
     return false;

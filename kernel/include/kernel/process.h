@@ -176,7 +176,7 @@ public:
   // The kernel allocates no stack. A thread's stack is memory in the address space like any other,
   // which whoever creates the thread has already placed and knows the extent of; the kernel would
   // have to guess at both the size and the address.
-  static ThreadRef create(ProcessRef process, void *entryPoint, void *stackTop,
+  static ThreadRef create(const ProcessRef &process, void *entryPoint, void *stackTop,
                           void *argument = nullptr);
 
   static ThreadRef current();

@@ -11,7 +11,7 @@
 
 namespace desktop::kernel {
 
-Dpc::Dpc(DpcFunction function, void *context)
+Dpc::Dpc(DpcFunction function, void *context) noexcept
     : context_(context), function_(function), lock_(Irql::kHigh) {}
 
 void Dpc::handler(TrapFrame *frame) {

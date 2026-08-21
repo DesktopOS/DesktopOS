@@ -66,7 +66,7 @@ bool isLoadable(const Payload &payload, const Elf64_Ehdr *header) {
     return false;
   }
 
-  if (memcmp(header->e_ident, ELFMAG, SELFMAG)) {
+  if (memcmp(header->e_ident, ELFMAG, SELFMAG) != 0) {
     printf("The image does not begin with the ELF magic.\n");
     return false;
   }

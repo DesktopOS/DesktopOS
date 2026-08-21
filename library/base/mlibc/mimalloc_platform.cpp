@@ -23,8 +23,9 @@ uint64_t __desktop_mimalloc_clock_millis(void) {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
   if (desktop::base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds) !=
-      desktop::SystemCallError::kSuccess)
+      desktop::SystemCallError::kSuccess) {
     return 0;
+  }
   return seconds * 1000 + nanoseconds / 1000000;
 }
 

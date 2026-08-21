@@ -18,20 +18,20 @@ namespace desktop::kernel {
 
 #ifdef DBG
 void heapSelfTest() {
-  constexpr size_t sizes[] = {0,   1,    16,   17,   48,    95,    256,
-                              513, 1024, 3072, 8192, 16384, 16385, 65536};
-  void *allocations[sizeof(sizes) / sizeof(sizes[0])]{};
+  constexpr size_t kSizes[] = {0,   1,    16,   17,   48,    95,    256,
+                               513, 1024, 3072, 8192, 16384, 16385, 65536};
+  void *allocations[sizeof(kSizes) / sizeof(kSizes[0])]{};
 
-  for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
-    allocations[i] = malloc(sizes[i]);
+  for (size_t i = 0; i < sizeof(kSizes) / sizeof(kSizes[0]); ++i) {
+    allocations[i] = malloc(kSizes[i]);
     assert(allocations[i]);
     assert(!(reinterpret_cast<uintptr_t>(allocations[i]) & 15));
-    memset(allocations[i], static_cast<int>(i), sizes[i]);
+    memset(allocations[i], static_cast<int>(i), kSizes[i]);
   }
 
-  for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+  for (size_t i = 0; i < sizeof(kSizes) / sizeof(kSizes[0]); ++i) {
     auto bytes = static_cast<unsigned char *>(allocations[i]);
-    for (size_t j = 0; j < sizes[i]; ++j) {
+    for (size_t j = 0; j < kSizes[i]; ++j) {
       assert(bytes[j] == static_cast<unsigned char>(i));
     }
     free(allocations[i]);
@@ -56,7 +56,7 @@ void heapSelfTest() {
   }
   free(growing);
 
-  for (size_t alignment = sizeof(void *); alignment <= 1024 * 1024; alignment <<= 1) {
+  for (size_t alignment = sizeof(void *); alignment <= size_t{1024} * 1024; alignment <<= 1) {
     void *aligned = nullptr;
     assert(!posix_memalign(&aligned, alignment, alignment));
     assert(aligned);

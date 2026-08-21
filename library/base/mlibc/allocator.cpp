@@ -20,8 +20,9 @@ void *MemoryAllocator::allocate_aligned(size_t size, size_t alignment) {
 
 void *MemoryAllocator::allocate_zeroed(size_t count, size_t size) {
   size_t total = 0;
-  if (__builtin_mul_overflow(count, size, &total))
+  if (__builtin_mul_overflow(count, size, &total)) {
     return nullptr;
+  }
   return total < kFundamentalAlignment ? mi_calloc_aligned(count, size, kFundamentalAlignment)
                                        : mi_calloc(count, size);
 }

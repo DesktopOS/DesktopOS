@@ -106,7 +106,7 @@ BootArchive::BootArchive(const void *archive, size_t size)
   }
 
   auto header = reinterpret_cast<const Header *>(base_);
-  if (memcmp(header->magic, kMagic, sizeof(header->magic))) {
+  if (memcmp(header->magic, kMagic, sizeof(header->magic)) != 0) {
     status_ = BootArchiveStatus::kInvalidMagic;
     return;
   }

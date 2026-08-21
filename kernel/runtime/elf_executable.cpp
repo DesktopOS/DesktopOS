@@ -29,10 +29,12 @@ const char *ElfExecutable::name() const { return name_; }
 
 const ElfW(Phdr) * ElfExecutable::phdr(ElfW(Half) index) const {
   return reinterpret_cast<const ElfW(Phdr) *>(
-      addPtr(ehdr(), ehdr()->e_phoff + ehdr()->e_phentsize * index));
+      addPtr(ehdr(), ehdr()->e_phoff + ElfW(Off){ehdr()->e_phentsize} * index));
 }
 } // namespace desktop
 
 namespace desktop::kernel {
-ElfExecutable KernelExecutable("Kernel", &__executable_start);
+// A linked kernel cannot recover from its own ELF image being invalid.
+ElfExecutable KernelExecutable( // NOLINT(bugprone-throwing-static-initialization)
+    "Kernel", reinterpret_cast<const void *>(&__executable_start));
 } // namespace desktop::kernel

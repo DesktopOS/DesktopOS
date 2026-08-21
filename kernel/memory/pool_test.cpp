@@ -94,10 +94,10 @@ void poolSelfTest() {
 
   // A reservation with nothing behind it, which is how a kernel stack gets its guard page: the
   // first page stays unmapped and the rest is committed and given back separately.
-  auto guarded = reserveMapping(5 * kPageSize);
-  commitPages(addPtr(guarded, kPageSize), 4 * kPageSize, MemoryPermissions::kReadWrite);
-  memset(addPtr(guarded, kPageSize), 0, 4 * kPageSize);
-  decommitPages(addPtr(guarded, kPageSize), 4 * kPageSize);
+  auto guarded = reserveMapping(size_t{5} * kPageSize);
+  commitPages(addPtr(guarded, kPageSize), size_t{4} * kPageSize, MemoryPermissions::kReadWrite);
+  memset(addPtr(guarded, kPageSize), 0, size_t{4} * kPageSize);
+  decommitPages(addPtr(guarded, kPageSize), size_t{4} * kPageSize);
   freeReservation(guarded);
 
   takeSnapshot(after);

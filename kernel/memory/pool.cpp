@@ -49,7 +49,7 @@ static constexpr size_t summaryWordsInOrder(unsigned order) {
   return (wordsInOrder(order) + 63) / 64;
 }
 
-static constexpr size_t orderOffset(unsigned order) {
+static constexpr size_t orderOffset(unsigned order) noexcept {
   size_t offset = 0;
   for (unsigned i = 0; i < order; ++i) {
     offset += wordsInOrder(i);
@@ -58,7 +58,7 @@ static constexpr size_t orderOffset(unsigned order) {
   return offset;
 }
 
-static constexpr size_t summaryOffset(unsigned order) {
+static constexpr size_t summaryOffset(unsigned order) noexcept {
   size_t offset = 0;
   for (unsigned i = 0; i < order; ++i) {
     offset += summaryWordsInOrder(i);

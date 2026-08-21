@@ -71,8 +71,8 @@ volatile uint8_t *Distributor;
 // only this processor can answer, and it is answered below.
 volatile uint8_t *RedistributorBase;
 
-uint32_t readRegister(volatile uint8_t *base, size_t offset) {
-  return *reinterpret_cast<volatile uint32_t *>(base + offset);
+uint32_t readRegister(const volatile uint8_t *base, size_t offset) {
+  return *reinterpret_cast<const volatile uint32_t *>(base + offset);
 }
 
 void writeRegister(volatile uint8_t *base, size_t offset, uint32_t value) {
@@ -85,7 +85,9 @@ void writePriority(volatile uint8_t *base, size_t offset, unsigned interrupt, ui
   base[offset + interrupt] = priority;
 }
 
-boost::intrusive::slist<Interrupt> IsrList[kInterruptCount];
+// Boost's empty intrusive list allocates nothing, but its constructor is not declared noexcept.
+boost::intrusive::slist<Interrupt>
+    IsrList[kInterruptCount]; // NOLINT(bugprone-throwing-static-initialization)
 Spinlock IsrListLock[kInterruptCount];
 
 // This processor's redistributor, found by matching the affinity its GICR_TYPER reports against
@@ -149,10 +151,10 @@ void initializeInterruptController(physaddr_t distributor, physaddr_t redistribu
   // count comes from the distributor: ITLinesNumber is the number of 32-interrupt blocks, less one.
   auto lines = (readRegister(Distributor, kDistributorType) & 0x1f) + 1;
   for (unsigned block = 1; block < lines; ++block) {
-    writeRegister(Distributor, kDistributorClearEnable + block * 4, 0xffffffff);
+    writeRegister(Distributor, kDistributorClearEnable + block * size_t{4}, 0xffffffff);
 
     // Group 1, which is the only group delivered as an IRQ.
-    writeRegister(Distributor, kDistributorGroup + block * 4, 0xffffffff);
+    writeRegister(Distributor, kDistributorGroup + block * size_t{4}, 0xffffffff);
   }
 
   writeRegister(Distributor, kDistributorControl,
@@ -229,9 +231,11 @@ void enableInterrupt(unsigned interrupt, Irql irql) {
   auto affinity = readAffinity();
   auto route = (affinity & 0x00ffffff) | ((affinity >> 32) & 0xff) << 32;
 
-  *reinterpret_cast<volatile uint64_t *>(Distributor + kDistributorRoute + interrupt * 8) = route;
+  *reinterpret_cast<volatile uint64_t *>(Distributor + kDistributorRoute + interrupt * size_t{8}) =
+      route;
   writePriority(Distributor, kDistributorPriority, interrupt, priority);
-  writeRegister(Distributor, kDistributorSetEnable + (interrupt / 32) * 4, 1u << (interrupt % 32));
+  writeRegister(Distributor, kDistributorSetEnable + (interrupt / 32) * size_t{4},
+                1u << (interrupt % 32));
 }
 
 // ICC_SGI1R_EL1 names its target by the top three affinity levels and a bitmap of the sixteen

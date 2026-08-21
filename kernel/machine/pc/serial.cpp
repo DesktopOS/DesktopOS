@@ -13,8 +13,9 @@ namespace desktop {
 
 static void serialWrite(char c) {
   // Wait for port to be ready.
-  while (!(kernel::readPort8(0x3f8 + 5) & 0x20))
+  while (!(kernel::readPort8(0x3f8 + 5) & 0x20)) {
     ;
+  }
 
   kernel::writePort8(0x3f8, c);
 }

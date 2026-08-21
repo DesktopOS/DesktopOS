@@ -57,7 +57,8 @@ public:
   // enumeration belonging to what is being installed and so cannot be handed another kind's.
   handle add(ObjectRef object, HandleRights rights);
 
-  template <typename T> handle add(boost::intrusive_ptr<T> object, typename T::Rights rights) {
+  template <typename T>
+  handle add(const boost::intrusive_ptr<T> &object, typename T::Rights rights) {
     return add(ObjectRef(object), HandleRights(rights));
   }
 

@@ -16,11 +16,13 @@
 
 namespace desktop::kernel {
 
-static boost::intrusive::slist<Interrupt> IsrList[16];
+// Boost's empty intrusive list allocates nothing, but its constructor is not declared noexcept.
+static boost::intrusive::slist<Interrupt>
+    IsrList[16]; // NOLINT(bugprone-throwing-static-initialization)
 Spinlock IsrListLock[16];
 static_assert(countof(IsrList) == countof(IsrListLock));
 
-IdtEntry::IdtEntry(enum Type type, InterruptHandler handler, int dpl, int ist) {
+IdtEntry::IdtEntry(enum Type type, InterruptHandler handler, int dpl, int ist) noexcept {
   memset(this, 0, sizeof(*this));
 
   if (type == IdtEntry::Type::kInterrupt) {

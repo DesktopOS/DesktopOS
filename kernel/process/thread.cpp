@@ -159,12 +159,12 @@ Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *cont
       process_(process), queuedPriority_(0), threadPointer_(nullptr), timer_(Timer::create()),
       userStackTop_(stackTop), state_(State::kCreating), terminate_(false) {
   kernelStackBase_ =
-      reinterpret_cast<uintptr_t *>(reserveMapping((kMKernelStackPages + 1) * kPageSize));
+      reinterpret_cast<uintptr_t *>(reserveMapping(size_t{kMKernelStackPages + 1} * kPageSize));
 
-  commitPages(addPtr(kernelStackBase_, kPageSize), kMKernelStackPages * kPageSize,
+  commitPages(addPtr(kernelStackBase_, kPageSize), size_t{kMKernelStackPages} * kPageSize,
               MemoryPermissions::kReadWrite);
 
-  kernelStackPointer_ = addPtr(kernelStackBase_, (kMKernelStackPages + 1) * kPageSize - 8);
+  kernelStackPointer_ = addPtr(kernelStackBase_, size_t{kMKernelStackPages + 1} * kPageSize - 8);
   prepareKernelStack();
 
   queuedPriority_ = getAbsolutePriority();
@@ -183,7 +183,7 @@ Thread::~Thread() {
   assert(awaiting_.empty());
 
   if (kernelStackPointer_) {
-    decommitPages(addPtr(kernelStackBase_, kPageSize), kMKernelStackPages * kPageSize);
+    decommitPages(addPtr(kernelStackBase_, kPageSize), size_t{kMKernelStackPages} * kPageSize);
   }
 
   if (kernelStackBase_) {
@@ -221,7 +221,8 @@ ThreadRef Thread::create(ThreadFunction address, void *context) {
   return thread;
 }
 
-ThreadRef Thread::create(ProcessRef process, void *entryPoint, void *stackTop, void *argument) {
+ThreadRef Thread::create(const ProcessRef &process, void *entryPoint, void *stackTop,
+                         void *argument) {
   if (!process || process->isSystem() || !entryPoint || !stackTop) {
     throw InvalidParameterException();
   }
@@ -257,7 +258,7 @@ handle Thread::getId() { return id_; }
 // The fixed top of the kernel stack, which is where a trap from user mode has to land. This is not
 // kernelStackPointer_: that tracks where the thread is currently suspended and moves as it runs.
 void *Thread::kernelStackTop() const {
-  return addPtr(kernelStackBase_, (kMKernelStackPages + 1) * kPageSize);
+  return addPtr(kernelStackBase_, size_t{kMKernelStackPages + 1} * kPageSize);
 }
 
 Thread::Priority Thread::getPriority() { return priority_; }
@@ -285,7 +286,7 @@ int Thread::processWaitBlocks(bool aborted) {
   Object::Notifications pending;
 
   for (auto itr = awaiting_.begin(); itr != awaiting_.end(); ++itr) {
-    auto block = *itr;
+    const auto &block = *itr;
     auto object = block->object;
 
     {

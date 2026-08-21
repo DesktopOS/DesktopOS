@@ -328,16 +328,11 @@ void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
 
     switch (span.payload.kind) {
     case Kind::kAnonymous:
+    case Kind::kCopyOnWrite:
       // Memory that is already here and already local is skipped, including its current and
       // maximum permissions. vmarAlloc fills holes rather than changing existing local memory;
-      // vmarProtect is the call that changes how an existing mapping may be reached.
-      locals.push_back(Local{from, to, span.payload});
-      break;
-
-    case Kind::kCopyOnWrite:
-      // Already local memory with a copy still to take, which is exactly what this produces. Kept
-      // as it is rather than made again, so that the pageset and offset its unwritten pages still
-      // come from survive.
+      // vmarProtect is the call that changes how an existing mapping may be reached. A copy still
+      // to take is kept as it is so that its pageset and offset survive.
       locals.push_back(Local{from, to, span.payload});
       break;
 

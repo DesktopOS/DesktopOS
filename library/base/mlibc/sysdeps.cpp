@@ -231,19 +231,17 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
 //
 // There is no file system and no descriptor table yet, so open, read, close and seek have nothing
 // to act on. Write is the exception only because the console is not reached through a descriptor.
-int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int *fd) {
+int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int *) {
   (void)pathname;
   (void)flags;
   (void)mode;
-  (void)fd;
   return ENOSYS;
 }
 
-int Sysdeps<Read>::operator()(int fd, void *buffer, size_t count, ssize_t *read) {
+int Sysdeps<Read>::operator()(int fd, void *buffer, size_t count, ssize_t *) {
   (void)fd;
   (void)buffer;
   (void)count;
-  (void)read;
   return ENOSYS;
 }
 
@@ -252,11 +250,10 @@ int Sysdeps<Close>::operator()(int fd) {
   return ENOSYS;
 }
 
-int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *newOffset) {
+int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *) {
   (void)fd;
   (void)offset;
   (void)whence;
-  (void)newOffset;
 
   // ESPIPE rather than ENOSYS: the console is the only thing open, and it is not seekable. mlibc's
   // stdio asks this of every stream to decide whether it can be buffered by position.

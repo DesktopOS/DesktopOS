@@ -27,8 +27,9 @@ template <typename T> struct lazy_eternal {
   constexpr lazy_eternal() = default;
 
   template <typename Self> auto &get(this Self &self) {
-    if (__atomic_load_n(&self.initialized_, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&self.initialized_, __ATOMIC_ACQUIRE)) {
       return *self.box_.get();
+    }
 
     {
       frg::unique_lock lock{self.lock_};

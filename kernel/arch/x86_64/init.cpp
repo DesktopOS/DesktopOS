@@ -76,8 +76,9 @@ static void calibrateTimer() {
   writeApicRegister(ApicRegister::kInitialCount, 0xffffffff);
 
   // Loop until PIT triggers.
-  while ((readPort8(kControlPortB) & 0x20) == 0)
+  while ((readPort8(kControlPortB) & 0x20) == 0) {
     ;
+  }
 
   TscCyclesInOneMicrosecond = __rdtsc() - start;
   TscCyclesInOneMicrosecond /= 32000;
@@ -244,7 +245,7 @@ static void startProcessor(uint8_t apicId) {
 
   // Allocate the TSS and panic stack.
   auto tss = new Tss();
-  tss->ist1 = addPtr(allocatePool(3 * kPageSize, MemoryPermissions::kReadWrite), 0x2ff0);
+  tss->ist1 = addPtr(allocatePool(size_t{3} * kPageSize, MemoryPermissions::kReadWrite), 0x2ff0);
   StartApData->pcb->tss = tss;
 
   // Create a GDT based on the BSP GDT, and set up the TSS descriptor.
@@ -337,7 +338,7 @@ void initializeKernel() {
       reinterpret_cast<uintptr_t>(&StartApEnd) - reinterpret_cast<uintptr_t>(&StartAp16);
 
   assert(apCodeSize <= kPageSize);
-  memcpy(StartApCode, &StartAp16, apCodeSize);
+  memcpy(StartApCode, reinterpret_cast<const void *>(&StartAp16), apCodeSize);
 
   // Apply proper protections to the AP startup code page.
   protectPages(StartApCode, kPageSize, MemoryPermissions::kReadExecute);

@@ -32,8 +32,9 @@ uint64_t CounterTicksInOneMicrosecond;
 // the same declarations kernel/arch/x86_64/time.cpp carries, for the same reason: the queues and
 // their lock are named by kernel/kernel/timer.cpp and defined by whichever port is built.
 static std::atomic<uint64_t> NextDueTime(-1);
-MaxTimerQueue TimerQueueMax;
-MinTimerQueue TimerQueueMin;
+// Boost's empty intrusive sets allocate nothing, but their constructors are not declared noexcept.
+MaxTimerQueue TimerQueueMax; // NOLINT(bugprone-throwing-static-initialization)
+MinTimerQueue TimerQueueMin; // NOLINT(bugprone-throwing-static-initialization)
 Spinlock TimerQueueLock(Irql::kTimer);
 
 namespace {

@@ -345,8 +345,8 @@ static int mapAnonymousMemory() {
 
   // Every combination not represented by MemoryPermissions is rejected rather than silently
   // granting read access, including execute-only and unknown bits.
-  constexpr int invalidProtections[] = {PROT_WRITE, PROT_EXEC, PROT_WRITE | PROT_EXEC, 8};
-  for (auto protection : invalidProtections) {
+  constexpr int kInvalidProtections[] = {PROT_WRITE, PROT_EXEC, PROT_WRITE | PROT_EXEC, 8};
+  for (auto protection : kInvalidProtections) {
     errno = 0;
     auto invalid = mmap(nullptr, kPageSize, protection, kAnonymous, -1, 0);
     failures += invalid != MAP_FAILED || errno != EINVAL;
@@ -461,7 +461,7 @@ static int protectMemory() {
 
   error = desktop::base::write(1, first, strlen("Protection keeps this string.\n"), &written);
   if (!expect("Reading restored memory", error, desktop::SystemCallError::kSuccess) ||
-      strcmp(first, "Protection keeps this string.\n")) {
+      strcmp(first, "Protection keeps this string.\n") != 0) {
     return 1;
   }
 
@@ -476,7 +476,7 @@ static int protectMemory() {
   error = desktop::base::vmarProtect(vmar, allocated, 2 * kPageSize,
                                      static_cast<long>(desktop::MemoryPermissions::kReadWrite));
   if (!expect("Restoring adjacent mapping spans", error, desktop::SystemCallError::kSuccess) ||
-      strcmp(first, "Protection keeps this string.\n")) {
+      strcmp(first, "Protection keeps this string.\n") != 0) {
     return 1;
   }
 
@@ -936,17 +936,18 @@ static int copyPageset() {
   auto restored = desktop::base::vmarProtect(
       vmar, view, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite));
   if (error != desktop::SystemCallError::kSuccess || refused != desktop::SystemCallError::kAccess ||
-      restored != desktop::SystemCallError::kSuccess || strcmp(copy, "Written through the copy.") ||
-      strcmp(copy + kPageSize, "Written through the copy's second page.") ||
-      strcmp(source, "The pageset's first page.") ||
-      strcmp(source + kPageSize, "Written to the pageset once more.")) {
+      restored != desktop::SystemCallError::kSuccess ||
+      strcmp(copy, "Written through the copy.") != 0 ||
+      strcmp(copy + kPageSize, "Written through the copy's second page.") != 0 ||
+      strcmp(source, "The pageset's first page.") != 0 ||
+      strcmp(source + kPageSize, "Written to the pageset once more.") != 0) {
     printf("Protecting and restoring copied memory failed: %ld, %ld, %ld.\n",
            static_cast<long>(error), static_cast<long>(refused), static_cast<long>(restored));
     return 1;
   }
 
   strcpy(copy, "Written after restoring the copy.");
-  if (strcmp(source, "The pageset's first page.")) {
+  if (strcmp(source, "The pageset's first page.") != 0) {
     printf("A restored copied page changed the pageset behind it.\n");
     return 1;
   }
@@ -1187,14 +1188,14 @@ static int readBootArchive() {
     std::string_view path;
     size_t files;
   };
-  constexpr ExpectedDirectory directories[] = {
+  constexpr ExpectedDirectory kDirectories[] = {
       {"/Desktop/Apps", 2},
       {"/Desktop/Libraries", 3},
       {"/Desktop/Services", 2},
       {"/Desktop/Manifests/Packages", 1},
   };
 
-  for (const auto &directory : directories) {
+  for (const auto &directory : kDirectories) {
     size_t files = 0;
     for ([[maybe_unused]] auto file : reader.filesIn(directory.path)) {
       ++files;
@@ -1209,7 +1210,7 @@ static int readBootArchive() {
     }
   }
 
-  constexpr std::string_view expectedPaths[] = {
+  constexpr std::string_view kExpectedPaths[] = {
       "/Desktop/Apps/Test",
       "/Desktop/Apps/Hello",
       "/Desktop/Libraries/libbase.so",
@@ -1219,7 +1220,7 @@ static int readBootArchive() {
       "/Desktop/Services/TestService",
       "/Desktop/Manifests/Packages/testservice.json",
   };
-  for (auto path : expectedPaths) {
+  for (auto path : kExpectedPaths) {
     desktop::BootArchive::File expected;
     if (!reader.find(path, expected)) {
       printf("The boot archive does not contain %.*s.\n", static_cast<int>(path.size()),
@@ -3847,7 +3848,9 @@ static int useObjects() {
     // nothing to close and the reservation goes exactly once.
     auto duplicated = copy.handle();
     auto moved = std::move(copy);
-    if (copy.valid() || !(moved.handle() == duplicated)) {
+    // Owned's move contract explicitly leaves the source empty and valid() only reads that handle.
+    if (copy.valid() || // NOLINT(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+        !(moved.handle() == duplicated)) {
       printf("Moving a wrapper left the source valid, or moved the wrong handle.\n");
       ++failures;
     }

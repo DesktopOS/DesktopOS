@@ -101,7 +101,7 @@ void initializePool();
 // which also keeps the initial stack pointer canonical: kUserAddressLimit itself is the first
 // non-canonical address, and iretq faults rather than loading one into rsp.
 constexpr uintptr_t kUserStackTop = kUserAddressLimit - 0x1000;
-constexpr size_t kUserStackSize = 8 * 0x1000;
+constexpr size_t kUserStackSize = size_t{8} * 0x1000;
 
 // Where the arena of a process built through processCreate begins. The kernel's own loader narrows
 // the arena of the one process it starts, because it places that image outside the reservation

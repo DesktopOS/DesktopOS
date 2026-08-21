@@ -10,8 +10,9 @@ void *memalign(size_t alignment, size_t size) {
     return nullptr;
   }
   auto pointer = getAllocator().allocate_aligned(size, alignment);
-  if (!pointer)
+  if (!pointer) {
     errno = ENOMEM;
+  }
   return pointer;
 }
 

@@ -17,8 +17,9 @@ namespace desktop::kernel {
 
 static std::atomic<uint64_t> NextDueTime(-1);
 uint64_t RealtimeClockOffset;
-MaxTimerQueue TimerQueueMax;
-MinTimerQueue TimerQueueMin;
+// Boost's empty intrusive sets allocate nothing, but their constructors are not declared noexcept.
+MaxTimerQueue TimerQueueMax; // NOLINT(bugprone-throwing-static-initialization)
+MinTimerQueue TimerQueueMin; // NOLINT(bugprone-throwing-static-initialization)
 Spinlock TimerQueueLock(Irql::kTimer);
 uint64_t TscCyclesInOneMicrosecond;
 

@@ -129,7 +129,7 @@ const FdtHeader *findDevicetree(uintptr_t fromRegister) {
     return header;
   }
 
-  for (physaddr_t candidate = kRamBase; candidate < kRamBase + kPageSize * 16;
+  for (physaddr_t candidate = kRamBase; candidate < kRamBase + physaddr_t{kPageSize} * 16;
        candidate += kPageSize) {
     if (auto header = validate(candidate)) {
       DbgPrintf("Devicetree at %p, %u bytes (found below the kernel; x0 held %p)", candidate,
@@ -316,7 +316,7 @@ bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range) {
       fdt, [](unsigned, const char *) {},
       [&](unsigned depth, const char *node, const char *name, const uint32_t *value,
           uint32_t length) {
-        if ((depth != 2) || strcmp(node, "chosen") || ((length != 4) && (length != 8))) {
+        if ((depth != 2) || strcmp(node, "chosen") != 0 || ((length != 4) && (length != 8))) {
           return;
         }
 

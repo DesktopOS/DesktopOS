@@ -39,14 +39,16 @@ public:
   // a channel.
   static constexpr ObjectType kType = ObjectTypeOf<Tag>::kValue;
 
-  constexpr ObjectRef() = default;
+  // ObjectRef is itself the public value wrapper; direct construction is intentional despite CRTP.
+  constexpr ObjectRef() = default; // NOLINT(bugprone-crtp-constructor-accessibility)
 
   // Implicit, because a reference is a handle and nothing else: making one is naming what is
   // already there, and the reserved handles in <base/system/handle.h> are constants of the handle
   // type that every call taking a reference should accept as they are. Owned's constructor is
   // explicit for the opposite reason -- it is the point where something becomes responsible for
   // closing what the handle names.
-  constexpr ObjectRef(HandleType handle) : handle_(handle) {}
+  constexpr ObjectRef(HandleType handle) // NOLINT(bugprone-crtp-constructor-accessibility)
+      : handle_(handle) {}
 
   constexpr HandleType handle() const { return handle_; }
 

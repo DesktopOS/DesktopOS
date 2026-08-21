@@ -123,14 +123,7 @@ void Object::unsignal() {
 bool Object::wait(int64_t timeout) {
   ObjectRef objects[1];
   objects[0] = makeShared();
-
-  if (waitMultiple(1, objects, timeout) == 0) {
-    // The specified object was signalled.
-    return true;
-  }
-
-  // The timeout was reached.
-  return false;
+  return waitMultiple(1, objects, timeout) == 0;
 }
 
 int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
@@ -194,7 +187,7 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   // If a non-infinite, non-zero timeout is specified and no signalled object has been found, set
   // up a wait block and then set the thread's timer to the requested timeout value. The order is
   // important to ensure that the wait will be satisfied even if the timer expires immediately.
-  if ((timeout > 0) && (timeout != -1) && (thread->state_ != Thread::State::kWaitAborted)) {
+  if ((timeout > 0) && (thread->state_ != Thread::State::kWaitAborted)) {
     auto timer = thread->timer_;
 
     {
@@ -256,12 +249,14 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
 void Object::wake(int count, Notifications &pending) {
   assert(count >= 0);
 
-  while (count && waiters_.size()) {
+  while (count && !waiters_.empty()) {
     --count;
 
     // Find a waiter to wake.
     auto itr = waiters_.begin();
-    auto block = *itr;
+    // The set erasure below invalidates the element reference, so this copy owns the wait block for
+    // the rest of the iteration.
+    auto block = *itr; // NOLINT(performance-unnecessary-copy-initialization)
     auto thread = block->thread;
 
     // Remove wait block from waiters list and mark it as signalled.
@@ -380,5 +375,5 @@ void Object::Notifications::flush() {
 }
 
 WaitBlock::WaitBlock(ObjectRef object, class Thread *thread, int number)
-    : object(object), thread(thread), number(number), signalled(false) {}
+    : object(std::move(object)), thread(thread), number(number), signalled(false) {}
 } // namespace desktop::kernel

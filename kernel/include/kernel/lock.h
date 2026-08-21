@@ -40,7 +40,7 @@ public:
 
 class Spinlock : public Lock {
 public:
-  explicit Spinlock(Irql requiredIrql = Irql::kDispatch);
+  explicit Spinlock(Irql requiredIrql = Irql::kDispatch) noexcept;
   Irql acquire(Access access = Access::kExclusive) override;
   void release(Irql previous) override;
 
