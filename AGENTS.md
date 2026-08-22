@@ -4,3 +4,6 @@
 ## Commits
 - Commit changes to master once you're done.
 - Write a description to accompany the commit.
+
+## C++ Coding
+- Except for anonymous namespaces, do not define new top level namespaces -- everything should be directly within the desktop namespace or a namespace under it.
