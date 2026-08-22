@@ -42,6 +42,10 @@ def main() -> int:
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--iso", required=True)
     parser.add_argument("--memory", default="512")
+    parser.add_argument(
+        "--disk",
+        help="raw disk image to attach as virtio-blk-pci; without one there is no block/0",
+    )
     parser.add_argument("--port", type=int, default=1234)
     parser.add_argument(
         "--no-wait",
@@ -58,18 +62,37 @@ def main() -> int:
         )
         return 1
 
+    # The same machine meson.build's "run" target builds, which this used to
+    # differ from: without -M q35 there is no MCFG and so no PCI configuration
+    # space a user mode bus driver can reach, and QEMU's default qemu64 stops
+    # short of the SSSE3 that -march=core2 entitles the build to emit. Debugging
+    # a machine the project cannot run on is worse than not debugging.
+    #
     # fmt: off
     # Kept as flag/value pairs -- one QEMU option per line reads far better than
     # the one-token-per-line the formatter would otherwise produce here.
     command = [
         options.qemu,
+        "-M", "q35",
+        "-cpu", "core2duo",
+        "-smp", "4",
         "-cdrom", options.iso,
         "-boot", "d",
         "-m", options.memory,
-        "-serial", "stdio",
+        # Where the kernel talks -- see kernel/machine/pc/debugcon.cpp. The
+        # 16550 is left in place though nothing drives it, because ACPI still
+        # describes it and the device table is one device poorer without it.
+        "-debugcon", "stdio",
+        "-device", "virtio-rng-pci",
         "-no-reboot",
         "-gdb", f"tcp::{options.port:d}",
     ]
+
+    if options.disk:
+        command += [
+            "-drive", "if=none,format=raw,id=disk0,file=" + options.disk,
+            "-device", "virtio-blk-pci,drive=disk0",
+        ]
     # fmt: on
     if not options.no_wait:
         command.append("-S")

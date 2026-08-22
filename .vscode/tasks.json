@@ -42,7 +42,7 @@
     {
       "label": "qemu-debug",
       "type": "shell",
-      "command": "python3 tools/qemu-debug.py --iso build-x86_64/Desktop.iso",
+      "command": "python3 tools/qemu-debug.py --iso build-x86_64/Desktop.iso --disk build-x86_64/Disk.img",
       "dependsOn": "iso",
       "isBackground": true,
       "problemMatcher": {

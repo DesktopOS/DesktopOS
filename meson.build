@@ -916,6 +916,14 @@ if machine == 'pc'
   qemu_machine_args = [
     '-M',
     'q35',
+    # Everything the kernel emits goes out QEMU's debug console at port 0xe9 --
+    # see kernel/machine/pc/debugcon.cpp. The 16550 at 0x3f8 is left alone
+    # rather than removed with -serial none: nothing drives it any more, but it
+    # is still a device ACPI describes, and taking it away is one device fewer
+    # in the table and the end of the only acpi:PNP0501 drivers/nulldriver has
+    # to decline.
+    '-debugcon',
+    'stdio',
     '-cdrom',
     iso.full_path(),
     '-cpu',
@@ -1010,6 +1018,10 @@ else
     'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
     '-device',
     'virtio-blk-device,drive=disk0',
+    # The PL011 is this board's console and its debug port both, so unlike the
+    # PC there is one stream and it is a serial one.
+    '-serial',
+    'stdio',
   ]
   qemu_depends = [arm64_image, boot_archive, disk_image]
 endif
@@ -1020,8 +1032,6 @@ if qemu.found()
   qemu_common = [qemu] + qemu_machine_args + [
     '-m',
     get_option('qemu_memory'),
-    '-serial',
-    'stdio',
     '-no-reboot',
     '-no-shutdown',
   ] + get_option('qemu_extra_args')

@@ -144,7 +144,9 @@ void writeChar(char chr) {
 // written.
 //
 // White on red, and the screen is cleared to red on the first call, which is what makes a panic
-// unmistakable from across a room.
+// unmistakable from across a room. Every character also goes out the debug port, because the
+// framebuffer is not always somewhere anyone is looking -- QEMU is run with -display none, and a
+// banner painted into memory nobody reads is a panic that reports itself nowhere.
 void panicWrite(const char *message) {
   static unsigned x;
   static unsigned y;
@@ -157,7 +159,18 @@ void panicWrite(const char *message) {
     }
   }
 
+  machineDebugPut('\r');
+  machineDebugPut('\n');
+
   for (; *message; ++message) {
+    // Straight to the port rather than through debugWrite, which takes a lock. The machine may be
+    // in any condition at all by the time this runs, that lock included.
+    if (*message == '\n') {
+      machineDebugPut('\r');
+    }
+
+    machineDebugPut(*message);
+
     if (*message == '\n') {
       x = 0;
       ++y;
