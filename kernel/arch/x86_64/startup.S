@@ -30,8 +30,8 @@
 
 # Segments
 #define KCODE64 8
-#define KCODE32 0x10
-#define KDATA 0x18
+#define KCODE32 0x18
+#define KDATA 0x10
 #define TSS 0x20
 
 .extern _init
