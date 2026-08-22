@@ -7,6 +7,7 @@
  **********************************************************/
 #include <arch/boot.h>
 #include <arch/context.h>
+#include <arch/descriptor.h>
 #include <kernel/boot.h>
 #include <kernel/kernel.h>
 
@@ -54,6 +55,8 @@ void desktop::kernel::asmoffsets() {
 // renamed; the symbols are referenced from .S files and must not move.
 #define ENTRY(sym, mem) OFFSET(Pcb##sym, desktop::kernel::ProcessorControlBlock, mem)
   ENTRY(CurrentThread, currentThread);
+  ENTRY(KernelStack, kernelStack);
+  ENTRY(UserStack, userStack);
 #undef ENTRY
 
   // Thread
@@ -87,7 +90,14 @@ void desktop::kernel::asmoffsets() {
   ENTRY(PreviousIrql, previousIrql);
   ENTRY(Rip, rip);
   ENTRY(Cs, cs);
+  ENTRY(Rflags, rflags);
   ENTRY(Rsp, rsp);
   ENTRY(Ss, ss);
 #undef ENTRY
+
+  // The selectors the system call entry stub writes into the frame it builds. They are the ones
+  // sysretq will put back, so the definition they come from is arch/descriptor.h's rather than a
+  // second spelling in the assembly.
+  DEFINE(SelUserCode, desktop::kernel::kUserCodeSelector);
+  DEFINE(SelUserData, desktop::kernel::kUserDataSelector);
 }

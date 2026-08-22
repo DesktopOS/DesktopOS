@@ -17,9 +17,9 @@
 // from common-include/base/system by tools/syscalls.py, and the handlers themselves are in
 // kernel/syscall.
 //
-// systemCallEntry, in kernel.S, is what reaches here. It is the ordinary exception entry: a call
-// arrives through int 0x80 on a descriptor privilege level 3 trap gate, so the frame it builds is
-// the same one every exception builds, and nothing here needs to know that.
+// systemCallEntry, in kernel.S, is what reaches here. It builds the same frame every exception
+// builds out of what the syscall instruction leaves in registers, so nothing here needs to know
+// how the call arrived.
 namespace desktop::kernel {
 
 void systemCallHandler(TrapFrame *frame) {

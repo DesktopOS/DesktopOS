@@ -17,14 +17,15 @@
 // does so through a header in user-include and never learns how the trap is made, while the
 // kernel's handlers are desktop::kernel::syscall and are defined in kernel/syscall.
 //
-// Calls are made with int 0x80 through a descriptor privilege level 3 trap gate. Entering through a
-// gate rather than with the syscall instruction is what keeps the whole thing this small: the
-// processor performs the stack and privilege change itself, and the trap frame the existing
-// exception path already builds is exactly the register state a call needs.
+// Calls are made with the syscall instruction, which is what the architecture provides for the
+// purpose: it switches privilege without reading a descriptor, and sysretq returns without
+// reloading one. It performs no stack switch of its own, so kernel/arch/x86_64/kernel.S builds by
+// hand the frame a gate would have pushed -- from there on a call looks like any other trap.
 //
 // The number goes in rax, and the result comes back in rax. Arguments are passed in rdi, rsi, rdx,
-// r10, r8, r9 -- the ordinary System V order except that r10 stands in for rcx. The substitution
-// will matter if this ever moves to the syscall instruction, which clobbers rcx and r11.
+// r10, r8, r9 -- the ordinary System V order except that r10 stands in for rcx, which the
+// instruction overwrites with the return address. It overwrites r11 with the flags as well, so
+// neither register survives a call.
 //
 // Every call returns SystemCallError, and a call that has something to say says it through an out
 // parameter. The result register carries an error and nothing else, so there is no value a caller

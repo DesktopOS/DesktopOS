@@ -122,6 +122,22 @@ static void initializeProcessor() {
   writeMsr(kIA32GsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
   writeMsr(kIA32KernelGsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
 
+  // Point the syscall instruction at the system call entry. The selectors are the bases the
+  // processor counts from rather than the ones it loads: syscall takes kernel ss from eight bytes
+  // past the kernel code descriptor, and sysretq takes user ss and cs from eight and sixteen bytes
+  // past kUserCode32Selector, with the requested privilege level forced to three.
+  //
+  // Long mode is what makes this instruction available, so the feature bit is checked rather than
+  // acted on. A processor that reached here without it could not have got this far.
+  CpuidRegisters extended;
+  cpuid(0x80000001, &extended);
+  assert(extended.edx & (1 << 11));
+
+  writeMsr(kIA32Star,
+           (uint64_t{kUserCode32Selector} << 48) | (uint64_t{kKernelCodeSelector} << 32));
+  writeMsr(kIA32Lstar, reinterpret_cast<uint64_t>(systemCallEntry));
+  writeMsr(kIA32Fmask, kSystemCallFlagMask);
+
   // Enable the APIC.
   writeApicRegister(ApicRegister::kSpuriousInterruptVector,
                     readApicRegister(ApicRegister::kSpuriousInterruptVector) | 0x100);
@@ -339,10 +355,6 @@ void initializeExceptionHandling() {
   new (&Idt[kIrq0Vector + 0x2d]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5d);
   new (&Idt[kIrq0Vector + 0x2e]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5e);
   new (&Idt[kIrq0Vector + 0x2f]) IdtEntry(IdtEntry::Type::kInterrupt, interrupt5f);
-  // The only gate reachable from ring three. Descriptor privilege level 3 is what makes int 0x80
-  // legal for user code; every other vector stays at 0, so a program that tries one gets a general
-  // protection fault instead of entering the kernel.
-  new (&Idt[kSystemCallVector]) IdtEntry(IdtEntry::Type::kTrap, systemCallEntry, 3);
   new (&Idt[0xd0]) IdtEntry(IdtEntry::Type::kInterrupt, interruptd0);
   new (&Idt[kIpiVector]) IdtEntry(IdtEntry::Type::kInterrupt, interrupte0);
   new (&Idt[0xff]) IdtEntry(IdtEntry::Type::kInterrupt, spuriousInterrupt);

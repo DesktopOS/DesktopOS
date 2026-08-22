@@ -45,5 +45,11 @@ IdtEntry Idt[256] Aligned(8);
 
 Tss TssBsp = {.ist1 = PanicStackBsp + 0x5fe};
 
-void setKernelStack(void *top) { reinterpret_cast<Tss *>(currentPcb()->tss)->rsp0 = top; }
+// Both, because the two ways into the kernel from ring three read different ones. An interrupt or
+// an exception has the processor load rsp0 out of the task state segment; the system call entry
+// stub has nothing loaded for it and reads the control block itself.
+void setKernelStack(void *top) {
+  reinterpret_cast<Tss *>(currentPcb()->tss)->rsp0 = top;
+  currentPcb()->kernelStack = top;
+}
 } // namespace desktop::kernel

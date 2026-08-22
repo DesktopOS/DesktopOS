@@ -107,6 +107,14 @@ struct ProcessorControlBlock {
   HeapMagazine heapMagazines[kHeapClassCount]{};
 
   void *tss;
+
+  // Where a system call from ring three lands, and where it parks the user stack pointer while it
+  // builds its frame. The syscall instruction switches no stack of its own, so the entry stub does
+  // it by hand out of these. Unused on aarch64, where the exception vectors get sp_el1 from the
+  // processor.
+  void *kernelStack;
+  void *userStack;
+
   unsigned number;
 
   // How the interrupt controller names this processor, which is what one processor interrupts

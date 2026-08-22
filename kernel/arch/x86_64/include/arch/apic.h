@@ -42,7 +42,6 @@ struct IoApic {
 constexpr uint8_t kDpcVector = 0x20;
 constexpr uint8_t kSchedulerVector = 0x21;
 constexpr uint8_t kIrq0Vector = 0x30;
-constexpr uint8_t kSystemCallVector = 0x80;
 constexpr uint8_t kIpiVector = 0xe0;
 
 // Where a message signalled interrupt is written. The local controller's own address, which is

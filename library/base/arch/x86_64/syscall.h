@@ -15,7 +15,9 @@
 //
 // The number goes in rax and the result comes back in it: the value on success, or the negation of
 // an errno. Arguments take rdi, rsi, rdx, r10, r8 and r9 -- System V order with r10 standing in for
-// rcx. Memory is clobbered because the kernel reads and writes through the pointers passed to it.
+// rcx, which the syscall instruction overwrites with the return address. r11 goes the same way,
+// holding the flags, so both are clobbers here. Memory is clobbered because the kernel reads and
+// writes through the pointers passed to it.
 //
 // The overloads past four arguments have no caller yet. They are here because the register order is
 // the property of the interface rather than of any one call, and an unused inline function costs
@@ -24,31 +26,34 @@ namespace desktop::base {
 
 inline long systemCall(long number) {
   long result;
-  __asm__ __volatile__("int $0x80" : "=a"(result) : "a"(number) : "memory", "cc");
+  __asm__ __volatile__("syscall" : "=a"(result) : "a"(number) : "rcx", "r11", "memory", "cc");
   return result;
 }
 
 inline long systemCall(long number, long first) {
   long result;
-  __asm__ __volatile__("int $0x80" : "=a"(result) : "a"(number), "D"(first) : "memory", "cc");
+  __asm__ __volatile__("syscall"
+                       : "=a"(result)
+                       : "a"(number), "D"(first)
+                       : "rcx", "r11", "memory", "cc");
   return result;
 }
 
 inline long systemCall(long number, long first, long second) {
   long result;
-  __asm__ __volatile__("int $0x80"
+  __asm__ __volatile__("syscall"
                        : "=a"(result)
                        : "a"(number), "D"(first), "S"(second)
-                       : "memory", "cc");
+                       : "rcx", "r11", "memory", "cc");
   return result;
 }
 
 inline long systemCall(long number, long first, long second, long third) {
   long result;
-  __asm__ __volatile__("int $0x80"
+  __asm__ __volatile__("syscall"
                        : "=a"(result)
                        : "a"(number), "D"(first), "S"(second), "d"(third)
-                       : "memory", "cc");
+                       : "rcx", "r11", "memory", "cc");
   return result;
 }
 
@@ -57,10 +62,10 @@ inline long systemCall(long number, long first, long second, long third) {
 inline long systemCall(long number, long first, long second, long third, long fourth) {
   long result;
   register long fourthRegister __asm__("r10") = fourth;
-  __asm__ __volatile__("int $0x80"
+  __asm__ __volatile__("syscall"
                        : "=a"(result)
                        : "a"(number), "D"(first), "S"(second), "d"(third), "r"(fourthRegister)
-                       : "memory", "cc");
+                       : "rcx", "r11", "memory", "cc");
   return result;
 }
 
@@ -68,11 +73,11 @@ inline long systemCall(long number, long first, long second, long third, long fo
   long result;
   register long fourthRegister __asm__("r10") = fourth;
   register long fifthRegister __asm__("r8") = fifth;
-  __asm__ __volatile__("int $0x80"
+  __asm__ __volatile__("syscall"
                        : "=a"(result)
                        : "a"(number), "D"(first), "S"(second), "d"(third), "r"(fourthRegister),
                          "r"(fifthRegister)
-                       : "memory", "cc");
+                       : "rcx", "r11", "memory", "cc");
   return result;
 }
 
@@ -82,11 +87,11 @@ inline long systemCall(long number, long first, long second, long third, long fo
   register long fourthRegister __asm__("r10") = fourth;
   register long fifthRegister __asm__("r8") = fifth;
   register long sixthRegister __asm__("r9") = sixth;
-  __asm__ __volatile__("int $0x80"
+  __asm__ __volatile__("syscall"
                        : "=a"(result)
                        : "a"(number), "D"(first), "S"(second), "d"(third), "r"(fourthRegister),
                          "r"(fifthRegister), "r"(sixthRegister)
-                       : "memory", "cc");
+                       : "rcx", "r11", "memory", "cc");
   return result;
 }
 } // namespace desktop::base

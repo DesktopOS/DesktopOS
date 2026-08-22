@@ -2,14 +2,7 @@
 
 #include <arch/asmoffsets.h>
 
-.macro start_exception
-.cfi_startproc simple
-.cfi_signal_frame
-    sub rsp, TrPreviousIrql
-    and rsp, 0xfffffffffffffff0
-.cfi_def_cfa rsp, SizeofTr
-.cfi_rel_offset rsp, TrRsp
-.cfi_rel_offset rip, TrRip
+.macro save_registers
     mov qword ptr [rsp+TrRax], rax
 .cfi_rel_offset rax, TrRax
     mov qword ptr [rsp+TrRcx], rcx
@@ -33,12 +26,39 @@
     # mxcsr. Those are processor state that nothing else puts back, so without this a program that
     # sets a rounding mode imposes it on every other thread and on the kernel.
     #
-    # This is the store the entry macro aligned rsp for. fxsave64 rather than fxsave: the two differ
-    # in whether the saved x87 instruction and data pointers are the full 64 bits.
+    # Both entry paths reach this with rsp 16 byte aligned, which is what the store requires.
+    # fxsave64 rather than fxsave: the two differ in whether the saved x87 instruction and data
+    # pointers are the full 64 bits.
     fxsave64 [rsp+TrFpu]
 .irp i, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 .cfi_rel_offset xmm\i, TrXmm + 16 * \i
 .endr
+.endm
+
+
+.macro restore_registers
+    mov rax, qword ptr [rsp+TrRax]
+    mov rcx, qword ptr [rsp+TrRcx]
+    mov rdx, qword ptr [rsp+TrRdx]
+    mov rsi, qword ptr [rsp+TrRsi]
+    mov rdi, qword ptr [rsp+TrRdi]
+    mov r8, qword ptr [rsp+TrR8]
+    mov r9, qword ptr [rsp+TrR9]
+    mov r10, qword ptr [rsp+TrR10]
+    mov r11, qword ptr [rsp+TrR11]
+    fxrstor64 [rsp+TrFpu]
+.endm
+
+
+.macro start_exception
+.cfi_startproc simple
+.cfi_signal_frame
+    sub rsp, TrPreviousIrql
+    and rsp, 0xfffffffffffffff0
+.cfi_def_cfa rsp, SizeofTr
+.cfi_rel_offset rsp, TrRsp
+.cfi_rel_offset rip, TrRip
+    save_registers
 
     # Every handler below reads the processor control block through gs, so a trap that arrived from
     # user mode has to swap in the kernel gs base before any of them runs. The saved cs is the only
@@ -62,10 +82,10 @@
 
 
 .macro end_exception
-    # A thread that has been asked to terminate dies here, on its own way back to ring three. It is
-    # the only place that covers every way out of the kernel -- system calls, exceptions and
-    # interrupts all end in this macro -- and the only one where the thread is running its own code
-    # at passive level with nothing of the kernel's left on its stack to unwind.
+    # A thread that has been asked to terminate dies here, on its own way back to ring three. Every
+    # exception and interrupt ends in this macro, and the system call entry does the same thing for
+    # the same reason: this is the one point where the thread is running its own code at passive
+    # level with nothing of the kernel's left on its stack to unwind.
     #
     # Only frames returning to ring three are asked. A kernel thread never leaves through one, and
     # the current thread pointer is null this early in boot, which is the same test.
@@ -84,16 +104,7 @@
     sti
     call _ZN7desktop6kernel22terminateCurrentThreadEv
 2:
-    mov rax, qword ptr [rsp+TrRax]
-    mov rcx, qword ptr [rsp+TrRcx]
-    mov rdx, qword ptr [rsp+TrRdx]
-    mov rsi, qword ptr [rsp+TrRsi]
-    mov rdi, qword ptr [rsp+TrRdi]
-    mov r8, qword ptr [rsp+TrR8]
-    mov r9, qword ptr [rsp+TrR9]
-    mov r10, qword ptr [rsp+TrR10]
-    mov r11, qword ptr [rsp+TrR11]
-    fxrstor64 [rsp+TrFpu]
+    restore_registers
 
     # Restore the user gs base if this frame is on its way back to ring three. The general purpose
     # registers are already reloaded, but neither test nor swapgs disturbs them, and the flags this
@@ -230,17 +241,85 @@ start_function _ZN7desktop6kernel12nmiInterruptEv
     end_exception
 
 
-# System call entry, reached by int 0x80 through a descriptor privilege level 3 trap gate.
+# System call entry, reached by the syscall instruction. IA32_LSTAR points here.
 #
-# It is a trap gate rather than an interrupt gate, so the interrupt flag survives the transition and
-# a call can be preempted like any other kernel work. Nothing here has to raise the interrupt
-# protection level: a call runs at passive level, which is what lets it take the same locks the rest
-# of the kernel does.
+# syscall pushes nothing and switches no stack. It leaves the return address in rcx, the caller's
+# flags in r11 masked by IA32_FMASK, and rsp still on the user stack -- so the frame the rest of the
+# kernel works in terms of is built here rather than by the processor. Everything the frame needs is
+# either in a register or in the processor control block, which is why the swapgs comes first.
+#
+# The interrupt flag is one of the ones IA32_FMASK clears, so nothing can arrive between there and
+# the kernel stack. A call itself runs at passive level with interrupts on, which is what lets it
+# take the same locks the rest of the kernel does.
 .extern _ZN7desktop6kernel17systemCallHandlerEPNS0_9TrapFrameE
 start_function _ZN7desktop6kernel15systemCallEntryEv
-    start_exception
+.cfi_startproc simple
+.cfi_signal_frame
+    swapgs
+    mov qword ptr gs:PcbUserStack, rsp
+    mov rsp, qword ptr gs:PcbKernelStack
+    sub rsp, SizeofTr
+.cfi_def_cfa rsp, SizeofTr
+.cfi_rel_offset rsp, TrRsp
+.cfi_rel_offset rip, TrRip
+
+    # The registers first, because every one of them is live: rax carries the call number, rcx and
+    # r11 the return address and flags, and the rest the arguments. Storing them is what frees rax
+    # to address the frame.
+    save_registers
+
+    # The five words a gate would have pushed. The selectors are constants because there is no other
+    # ring three a syscall can arrive from, and they are the two the processor will put back.
+    mov rax, qword ptr gs:PcbUserStack
+    mov qword ptr [rsp+TrSs], SelUserData
+    mov qword ptr [rsp+TrRsp], rax
+    mov qword ptr [rsp+TrRflags], r11
+    mov qword ptr [rsp+TrCs], SelUserCode
+    mov qword ptr [rsp+TrRip], rcx
+
+    mov rdi, rsp
+    cld
+    sti
     call _ZN7desktop6kernel17systemCallHandlerEPNS0_9TrapFrameE
-    end_exception
+    cli
+
+    # A thread that has been asked to terminate dies here, as it does on every other way out of the
+    # kernel. There is no ring or null thread to test for: this path is only ever reached from ring
+    # three by a thread that is running.
+    mov rax, qword ptr gs:PcbCurrentThread
+    cmp byte ptr [rax+ThTerminate], 0
+    je 1f
+    sti
+    call _ZN7desktop6kernel22terminateCurrentThreadEv
+1:
+    # sysretq faults in ring zero, with the user stack already loaded, if the address it is given is
+    # not canonical. A frame that fails the test leaves through iretq instead, which reports the
+    # fault to the thread that caused it. The test comes before the registers are reloaded so that
+    # rax is still scratch and the call's result is not lost on the way to the slow path.
+    mov rcx, qword ptr [rsp+TrRip]
+    mov rax, rcx
+    shl rax, 16
+    sar rax, 16
+    cmp rax, rcx
+    jne 2f
+
+    restore_registers
+
+    # sysretq takes rip from rcx and flags from r11, and restores no stack pointer, so rsp is loaded
+    # here. It has to be the last thing read out of the frame.
+    mov rcx, qword ptr [rsp+TrRip]
+    mov r11, qword ptr [rsp+TrRflags]
+    mov rsp, qword ptr [rsp+TrRsp]
+    swapgs
+    sysretq
+
+2:
+    restore_registers
+    swapgs
+    add rsp, TrRip
+.cfi_def_cfa_offset SizeofTr - TrRip
+    iretq
+.cfi_endproc
 
 
 start_function _ZN7desktop6kernel17kernelThreadStartEv
