@@ -9,7 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace virtio {
+namespace desktop::virtio {
 
 // What a virtio device looks like from a driver, whichever bus it is on.
 //
@@ -129,4 +129,4 @@ private:
 
   volatile uint8_t *registers_ = nullptr;
 };
-} // namespace virtio
+} // namespace desktop::virtio

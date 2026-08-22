@@ -78,10 +78,10 @@ struct BoundDevice {
   // One of the two, held by the interface the driver actually uses. Which bus a device is on is
   // settled where it is bound and nowhere else: everything below this line reads the same either
   // way.
-  virtio::Transport *transport = nullptr;
-  virtio::MmioTransport mmio;
-  virtio::PciTransport pci;
-  virtio::Queue queue;
+  desktop::virtio::Transport *transport = nullptr;
+  desktop::virtio::MmioTransport mmio;
+  desktop::virtio::PciTransport pci;
+  desktop::virtio::Queue queue;
 
   // The windows a PCI function's capabilities named, mapped. Empty for an MMIO device, which has
   // one window and it is the one bind carried.
@@ -245,7 +245,7 @@ private:
 
       // Three descriptors, which is what makes a block request a chain: the device reads the
       // header, reads or writes the payload, and writes the status byte.
-      virtio::Queue::Buffer buffers[] = {
+      desktop::virtio::Queue::Buffer buffers[] = {
           {device_.poolAddress + kRequestOffset, sizeof(Request), false},
           {device_.payloadAddress, static_cast<uint32_t>(length), !writing},
           {device_.poolAddress + kStatusOffset, 1, true},
@@ -488,7 +488,7 @@ public:
       co_return;
     }
 
-    if (device->transport->deviceId() != virtio::Transport::kDeviceBlock) {
+    if (device->transport->deviceId() != desktop::virtio::Transport::kDeviceBlock) {
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }

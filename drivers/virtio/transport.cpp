@@ -9,7 +9,7 @@
 
 #include <atomic>
 
-namespace virtio {
+namespace desktop::virtio {
 namespace {
 
 // The register file, at the offsets the specification fixes. Every one is thirty-two bits and every
@@ -171,4 +171,4 @@ uint32_t MmioTransport::interruptStatus() { return read(kInterruptStatus); }
 void MmioTransport::acknowledgeInterrupt(uint32_t status) { write(kInterruptAcknowledge, status); }
 
 uint32_t MmioTransport::readConfiguration(size_t offset) { return read(kConfiguration + offset); }
-} // namespace virtio
+} // namespace desktop::virtio

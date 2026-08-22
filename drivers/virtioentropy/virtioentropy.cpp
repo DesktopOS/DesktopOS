@@ -50,10 +50,10 @@ struct BoundDevice {
 
   // One of the two, held by the interface the driver actually uses. Which bus a device is on is
   // settled here and nowhere else: everything below this line reads the same either way.
-  virtio::Transport *transport = nullptr;
-  virtio::MmioTransport mmio;
-  virtio::PciTransport pci;
-  virtio::Queue queue;
+  desktop::virtio::Transport *transport = nullptr;
+  desktop::virtio::MmioTransport mmio;
+  desktop::virtio::PciTransport pci;
+  desktop::virtio::Queue queue;
 
   // The windows a PCI function's capabilities named, mapped. Empty for an MMIO device, which has
   // one window and it is the one bind carried.
@@ -367,7 +367,7 @@ public:
       co_return;
     }
 
-    if (device->transport->deviceId() != virtio::Transport::kDeviceEntropy) {
+    if (device->transport->deviceId() != desktop::virtio::Transport::kDeviceEntropy) {
       printf("VirtioEntropy declines %s: it is virtio device %u.\n", name.c_str(),
              device->transport->deviceId());
       context.fail(desktop::SystemCallError::kNotFound);

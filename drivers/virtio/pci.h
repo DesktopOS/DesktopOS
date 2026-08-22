@@ -8,7 +8,7 @@
 #pragma once
 #include "transport.h"
 
-namespace virtio {
+namespace desktop::virtio {
 
 // The modern PCI transport: virtio 1.x on a PCI function, which is the same device the MMIO
 // transport drives reached a different way.
@@ -94,4 +94,4 @@ private:
   uint16_t messageCapability_ = 0;
   bool message_ = false;
 };
-} // namespace virtio
+} // namespace desktop::virtio

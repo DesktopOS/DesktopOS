@@ -11,7 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace virtio {
+namespace desktop::virtio {
 
 // One split virtqueue, laid out in memory a device can reach.
 //
@@ -113,4 +113,4 @@ private:
   uint16_t free_ = 0;
   uint16_t available_ = 0;
 };
-} // namespace virtio
+} // namespace desktop::virtio

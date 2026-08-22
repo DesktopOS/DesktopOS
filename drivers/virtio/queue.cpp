@@ -10,7 +10,7 @@
 #include <atomic>
 #include <cstring>
 
-namespace virtio {
+namespace desktop::virtio {
 namespace {
 
 // What the specification requires of each ring's address in the modern transport. The three are
@@ -170,4 +170,4 @@ bool Queue::take(uint16_t &head, uint32_t &length) {
   head = index;
   return true;
 }
-} // namespace virtio
+} // namespace desktop::virtio

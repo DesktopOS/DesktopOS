@@ -9,7 +9,7 @@
 
 #include <atomic>
 
-namespace virtio {
+namespace desktop::virtio {
 namespace {
 
 // Configuration space, as far as this reads it.
@@ -327,4 +327,4 @@ void PciTransport::acknowledgeInterrupt(uint32_t) {}
 uint32_t PciTransport::readConfiguration(size_t offset) {
   return device_ ? read32(device_, offset) : 0;
 }
-} // namespace virtio
+} // namespace desktop::virtio
