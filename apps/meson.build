@@ -17,7 +17,16 @@ program_sources += {
 # Loader answers loader and service_registry, the Device Manager answers device,
 # and Test calls all of them.
 program_schemas += {
-  'Test': ['testservice', 'loader', 'service_registry', 'device', 'entropy', 'block'],
+  'Test': [
+    'testservice',
+    'loader',
+    'service_registry',
+    'device',
+    'entropy',
+    'block',
+    'volume',
+    'filesystem',
+  ],
 }
 
 dynamic_programs += ['Test', 'Hello']

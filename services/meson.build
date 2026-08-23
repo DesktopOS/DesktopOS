@@ -21,6 +21,10 @@ program_sources += {
     'loader/json.cpp',
   ) + boot_archive_source,
   'TestService': files('testservice/testservice.cpp'),
+  'Volumes': files('volumes/volumes.cpp'),
+  # The format is in a file of its own because it reads no disk: fat.cpp says what bytes mean and
+  # filesystem.cpp does the reading, which is what keeps the awaits out of the format.
+  'FileSystem': files('filesystem/filesystem.cpp', 'filesystem/fat.cpp'),
   # The manifest parser is the Loader's, compiled again here rather than copied:
   # a driver's declaration and a service's are one schema in one file, and the
   # two readers take the keys each cares about.
@@ -38,12 +42,16 @@ capnp_schemas += {
   'service_registry': 'services/loader/service_registry.capnp',
   'testservice': 'services/testservice/testservice.capnp',
   'device': 'services/devicemanager/device.capnp',
+  'volume': 'services/volumes/volume.capnp',
+  'filesystem': 'services/filesystem/filesystem.capnp',
 }
 
 program_schemas += {
   'Loader': ['loader', 'service_registry'],
   'TestService': ['testservice', 'service_registry'],
   'DeviceManager': ['device', 'service_registry'],
+  'Volumes': ['volume', 'block', 'device', 'service_registry'],
+  'FileSystem': ['filesystem', 'volume', 'block', 'service_registry'],
 }
 
 # Boost is here because the Loader reads the service manifests with boost::json
@@ -63,8 +71,8 @@ program_extra_flags += {
 
 # Everything but the Loader. The Loader is what the kernel starts and what binds
 # every other image, so it is the one program that cannot be bound itself.
-dynamic_programs += ['TestService', 'DeviceManager']
-service_programs += ['Loader', 'TestService', 'DeviceManager']
+dynamic_programs += ['TestService', 'DeviceManager', 'Volumes', 'FileSystem']
+service_programs += ['Loader', 'TestService', 'DeviceManager', 'Volumes', 'FileSystem']
 
 # The manifests, which declare what each service program provides. They are read
 # by the Loader out of the boot archive rather than compiled into anything, which
@@ -72,6 +80,8 @@ service_programs += ['Loader', 'TestService', 'DeviceManager']
 service_manifests += files(
   'testservice/testservice.json',
   'devicemanager/devicemanager.json',
+  'volumes/volumes.json',
+  'filesystem/filesystem.json',
 )
 
 # Manifest policy is ordinary JSON and can be exercised on the build machine without booting an

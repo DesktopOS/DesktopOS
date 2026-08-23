@@ -43,6 +43,8 @@
 #include <entropy.capnp.h>
 #include <entropy.rpc.h>
 #include <errno.h>
+#include <filesystem.capnp.h>
+#include <filesystem.rpc.h>
 #include <iostream>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
@@ -65,6 +67,8 @@
 #include <typeinfo>
 #include <utility>
 #include <vector>
+#include <volume.capnp.h>
+#include <volume.rpc.h>
 
 // What the system runs to prove it works. It is statically linked against the base library, which
 // supplies the entry point, the C library and everything under it; there is no dynamic loader.
@@ -1239,12 +1243,16 @@ static int readBootArchive() {
       "/Desktop/Services/Loader",
       "/Desktop/Services/TestService",
       "/Desktop/Services/DeviceManager",
+      "/Desktop/Services/Volumes",
+      "/Desktop/Services/FileSystem",
       "/Desktop/Services/NullDriver",
       "/Desktop/Services/PciBus",
       "/Desktop/Services/VirtioEntropy",
       "/Desktop/Services/VirtioBlock",
       "/Desktop/Manifests/Packages/testservice.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
+      "/Desktop/Manifests/Packages/volumes.json",
+      "/Desktop/Manifests/Packages/filesystem.json",
       "/Desktop/Manifests/Packages/nulldriver.json",
       "/Desktop/Manifests/Packages/pcibus.json",
       "/Desktop/Manifests/Packages/virtioentropy.json",
@@ -3091,21 +3099,39 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
   // The block class, and a disk whose every sector says which sector it is. What that buys is the
   // difference between a driver that reads and one that reads the right thing: an image of
   // identical sectors would come back correct from a driver off by a sector in either direction.
+  //
+  // Which of the disks that is has to be asked rather than assumed. There are two -- the pattern
+  // image and the volume the system mounts -- and which of them the bus enumerates first is a
+  // property of the machine. The pattern disk is the one whose first sector says it is.
   auto blockRequest = devices.listRequest();
   blockRequest.setClass("block");
 
   auto blockList = co_await blockRequest.send();
   if (blockList.ok() && blockList.results().getDevices().size()) {
-    auto name = blockList.results().getDevices()[0];
-    auto openBlock = devices.openRequest();
-    openBlock.setName(name);
+    // Somewhere to read into. Its pages are wherever the allocator had one, which is exactly why
+    // the driver cannot point the device at it and has to copy through the pool it was given.
+    constexpr size_t kBufferSize = 0x1000;
+    auto buffer = desktop::base::PagesetRef::create(kBufferSize);
+    buffer.alloc(0, kBufferSize);
 
-    auto blockDevice = co_await openBlock.send();
-    if (!blockDevice.ok()) {
-      printf("  opening %s failed with %ld.\n", name.cStr(),
-             static_cast<long>(blockDevice.status()));
-      ++failures;
-    } else {
+    auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBufferSize);
+    auto mapped = reinterpret_cast<const unsigned char *>(
+        vmar.map(buffer, kBufferSize, desktop::MemoryPermissions::kReadWrite,
+                 desktop::MemoryCache::kWriteBack, 0, vmar.start()));
+
+    bool checked = false;
+    for (auto name : blockList.results().getDevices()) {
+      auto openBlock = devices.openRequest();
+      openBlock.setName(name);
+
+      auto blockDevice = co_await openBlock.send();
+      if (!blockDevice.ok()) {
+        printf("  opening %s failed with %ld.\n", name.cStr(),
+               static_cast<long>(blockDevice.status()));
+        ++failures;
+        continue;
+      }
+
       desktop::base::rpc::Client blockTransport(executor, blockDevice.handles.device,
                                                 desktop::rpc::Block::kInterfaceId);
       desktop::rpc::Block::Client disk(blockTransport);
@@ -3116,34 +3142,22 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
         printf("  asking %s about itself failed with %ld.\n", name.cStr(),
                static_cast<long>(described.status()));
         ++failures;
-      } else {
-        printf("  %s is %llu blocks of %u bytes%s.\n", name.cStr(),
-               static_cast<unsigned long long>(described.results().getBlockCount()),
-               described.results().getBlockSize(),
-               described.results().getReadOnly() ? ", read only" : "");
-
-        if ((described.results().getBlockSize() != 512) ||
-            (described.results().getBlockCount() != 2048)) {
-          printf("  the disk the build makes is 2048 blocks of 512 bytes.\n");
-          ++failures;
-        }
+        blockTransport.stop();
+        desktop::base::handleClose(blockDevice.handles.device);
+        continue;
       }
 
-      // Somewhere to read into. Its pages are wherever the allocator had one, which is exactly why
-      // the driver cannot point the device at it and has to copy through the pool it was given.
-      constexpr size_t kBufferSize = 0x1000;
-      auto buffer = desktop::base::PagesetRef::create(kBufferSize);
-      buffer.alloc(0, kBufferSize);
-
-      auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBufferSize);
-      auto mapped = reinterpret_cast<const unsigned char *>(
-          vmar.map(buffer, kBufferSize, desktop::MemoryPermissions::kReadWrite,
-                   desktop::MemoryCache::kWriteBack, 0, vmar.start()));
+      printf("  %s is %llu blocks of %u bytes%s.\n", name.cStr(),
+             static_cast<unsigned long long>(described.results().getBlockCount()),
+             described.results().getBlockSize(),
+             described.results().getReadOnly() ? ", read only" : "");
 
       // Sector zero and a sector further in, because a driver that ignores the block it was asked
       // for reads the same thing twice and one that is off by one reads a neighbour. The number the
-      // sector carries catches both.
+      // sector carries catches both. Sector zero is read first on every disk, because it is also
+      // what says whether this is the pattern disk at all.
       constexpr uint64_t kSectors[] = {0, 7};
+      bool pattern = false;
       for (auto sector : kSectors) {
         // Duplicated because sending a handle gives it away, and this buffer is wanted again.
         auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
@@ -3159,10 +3173,22 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
           printf("  reading block %llu failed with %ld.\n", static_cast<unsigned long long>(sector),
                  static_cast<long>(answer.status()));
           ++failures;
-          continue;
+          break;
         }
 
         copy.release();
+
+        if (!sector) {
+          pattern = memcmp(mapped, "DTOPDISK", 8) == 0;
+          if (!pattern) {
+            break;
+          }
+
+          if (described.results().getBlockCount() != 2048) {
+            printf("  the pattern disk the build makes is 2048 blocks.\n");
+            ++failures;
+          }
+        }
 
         uint64_t number = 0;
         memcpy(&number, mapped + 8, sizeof(number));
@@ -3177,8 +3203,14 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
         }
       }
 
+      checked = checked || pattern;
       blockTransport.stop();
       desktop::base::handleClose(blockDevice.handles.device);
+    }
+
+    if (!checked) {
+      printf("  no disk on this machine holds what tools/mkdisk.py writes.\n");
+      ++failures;
     }
   }
 
@@ -3231,6 +3263,412 @@ static int useDevices() {
 // walked back out through mlibc's frames, which have no landing pads of their own and are only
 // walkable because everything in user mode is compiled with unwind tables. Without them the walk
 // stops inside qsort and std::terminate runs instead.
+// Asks the partition layer what it cut out of the disks.
+//
+// Opening "volumes" is what starts it, and starting it is what makes it read a master boot record
+// off every block device the Device Manager bound -- so, as with the Device Manager itself, the
+// first list() sees a finished answer rather than one halfway through.
+static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executor,
+                                                desktop::rpc::VolumeRegistry::Client &volumes,
+                                                int &failures) {
+  auto listed = co_await volumes.listRequest().send();
+  if (!listed.ok()) {
+    printf("  listing volumes failed with %ld.\n", static_cast<long>(listed.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto names = listed.results().getVolumes();
+  printf("  the partition layer found %u volume(s).\n", names.size());
+  for (auto name : names) {
+    printf("    %s\n", name.cStr());
+  }
+
+  // The build gives both machines a disk with one partition on it, so a machine that mounted
+  // nothing either did not read the table or read it wrongly.
+  if (!names.size()) {
+    printf("  the volume image the build makes has a partition, and nothing found it.\n");
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto openRequest = volumes.openRequest();
+  openRequest.setName(names[0]);
+
+  auto opened = co_await openRequest.send();
+  if (!opened.ok()) {
+    printf("  opening %s failed with %ld.\n", names[0].cStr(), static_cast<long>(opened.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client transport(executor, opened.handles.volume,
+                                       desktop::rpc::Block::kInterfaceId);
+  desktop::rpc::Block::Client volume(transport);
+  transport.start();
+
+  auto described = co_await volume.infoRequest().send();
+  if (!described.ok()) {
+    printf("  asking %s about itself failed with %ld.\n", names[0].cStr(),
+           static_cast<long>(described.status()));
+    ++failures;
+    transport.stop();
+    desktop::base::handleClose(opened.handles.volume);
+    executor.stop();
+    co_return;
+  }
+
+  auto blocks = described.results().getBlockCount();
+  printf("  %s is %llu blocks of %u bytes.\n", names[0].cStr(),
+         static_cast<unsigned long long>(blocks), described.results().getBlockSize());
+
+  constexpr size_t kBufferSize = 0x1000;
+  auto buffer = desktop::base::PagesetRef::create(kBufferSize);
+  buffer.alloc(0, kBufferSize);
+
+  auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBufferSize);
+  auto mapped = reinterpret_cast<const unsigned char *>(
+      vmar.map(buffer, kBufferSize, desktop::MemoryPermissions::kReadWrite,
+               desktop::MemoryCache::kWriteBack, 0, vmar.start()));
+
+  // Block zero of a volume is the volume's own first block and not the disk's, which is the whole
+  // of what this layer does. What is there is the FAT boot sector tools/mkfatimage.py had mtools
+  // write, and what says so is the signature at its end -- the master boot record has one too, so
+  // the sector count beside it is what tells the two apart.
+  auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
+
+  auto request = volume.readRequest();
+  request.setBlock(0);
+  request.setCount(1);
+  request.setOffset(0);
+  request.handles.buffer = copy.handle();
+
+  auto answer = co_await request.send();
+  if (!answer.ok() || (answer.results().getTransferred() != 1)) {
+    printf("  reading the volume's first block failed with %ld.\n",
+           static_cast<long>(answer.status()));
+    ++failures;
+  } else {
+    copy.release();
+
+    uint16_t signature = static_cast<uint16_t>(mapped[510] | (mapped[511] << 8));
+    uint16_t bytesPerSector = static_cast<uint16_t>(mapped[11] | (mapped[12] << 8));
+    printf("  its first block reads \"%.8s\", %u bytes to a sector, signature %04x.\n", mapped + 3,
+           bytesPerSector, signature);
+
+    if ((signature != 0xaa55) || (bytesPerSector != 512)) {
+      printf("  that is not the boot sector of the volume the build makes.\n");
+      ++failures;
+    }
+  }
+
+  // And the bound, which is the other half of what a partition is. A caller holding a volume holds
+  // the disk's channel at one remove, so a block past the end of the partition has to be refused
+  // here rather than passed on to a disk that would happily read it.
+  auto beyond = buffer.duplicate(desktop::PagesetRights::kAll);
+
+  auto refused = volume.readRequest();
+  refused.setBlock(blocks);
+  refused.setCount(1);
+  refused.setOffset(0);
+  refused.handles.buffer = beyond.handle();
+  beyond.release();
+
+  auto declined = co_await refused.send();
+  printf("  reading one block past the end of %s said %ld.\n", names[0].cStr(),
+         static_cast<long>(declined.status()));
+  if (declined.ok()) {
+    printf("  a volume must not answer for a block outside itself.\n");
+    ++failures;
+  }
+
+  transport.stop();
+  desktop::base::handleClose(opened.handles.volume);
+  executor.stop();
+  co_return;
+}
+
+static int useVolumes() {
+  printf("Asking what the partition layer found:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("volumes", channel); status != desktop::SystemCallError::kSuccess) {
+    printf("  opening \"volumes\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel,
+                                       desktop::rpc::VolumeRegistry::kInterfaceId);
+  desktop::rpc::VolumeRegistry::Client volumes(transport);
+
+  transport.start();
+  executor.spawn(volumeRegistryCaller(executor, volumes, failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
+// What tools/mkfatimage.py wrote into /Desktop/Test/Sectors.txt at one byte of it, which is the
+// same self-describing sector tools/mkdisk.py fills the pattern disk with.
+static unsigned char expectedByte(uint64_t offset) {
+  constexpr uint64_t kSectorSize = 512;
+  auto sector = offset / kSectorSize;
+  auto within = offset % kSectorSize;
+
+  if (within < 8) {
+    return static_cast<unsigned char>("DTOPDISK"[within]);
+  }
+
+  if (within < 16) {
+    return static_cast<unsigned char>((sector >> (8 * (within - 8))) & 0xff);
+  }
+
+  return static_cast<unsigned char>(sector & 0xff);
+}
+
+// Walks the volume the build made and reads a file off it.
+//
+// Everything below is a capability rather than a path. Mounting produces a directory, and a
+// directory produces the things in it -- so reaching Sectors.txt is three openings and not one
+// string, and there is no name this could have been given that would have reached anywhere else.
+static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
+                                            desktop::rpc::FileSystem::Client &fileSystem,
+                                            int &failures) {
+  auto mountRequest = fileSystem.mountRequest();
+  mountRequest.setVolume("volume/0");
+
+  auto mounted = co_await mountRequest.send();
+  if (!mounted.ok()) {
+    printf("  mounting volume/0 failed with %ld.\n", static_cast<long>(mounted.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client rootTransport(executor, mounted.handles.root,
+                                           desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client root(rootTransport);
+  rootTransport.start();
+
+  auto listRequest = root.listRequest();
+  listRequest.setCursor(0);
+
+  auto listed = co_await listRequest.send();
+  if (!listed.ok()) {
+    printf("  listing the root failed with %ld.\n", static_cast<long>(listed.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  printf("  the root of volume/0 holds:\n");
+  bool desktopFound = false;
+  for (auto entry : listed.results().getEntries()) {
+    printf("    %s%s\n", entry.getName().cStr(), entry.getDirectory() ? "/" : "");
+    if (!strcmp(entry.getName().cStr(), "Desktop") && entry.getDirectory()) {
+      desktopFound = true;
+    }
+  }
+
+  if (!desktopFound) {
+    printf("  the volume the build makes has a Desktop directory, and nothing found it.\n");
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  // Two openings, because a long name spanning several records and a name mtools stored as
+  // eight-and-three both have to come back as they were written.
+  auto desktopRequest = root.openDirectoryRequest();
+  desktopRequest.setName("Desktop");
+
+  auto desktop = co_await desktopRequest.send();
+  if (!desktop.ok()) {
+    printf("  opening Desktop failed with %ld.\n", static_cast<long>(desktop.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client desktopTransport(executor, desktop.handles.directory,
+                                              desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client desktopDirectory(desktopTransport);
+  desktopTransport.start();
+
+  auto testRequest = desktopDirectory.openDirectoryRequest();
+  testRequest.setName("Test");
+
+  auto test = co_await testRequest.send();
+  if (!test.ok()) {
+    printf("  opening Desktop/Test failed with %ld.\n", static_cast<long>(test.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client testTransport(executor, test.handles.directory,
+                                           desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client testDirectory(testTransport);
+  testTransport.start();
+
+  // A name that has to have come from a long name record: the short one beside it is SECTORS TXT,
+  // upper case and space padded, which is not what this asks for.
+  auto openRequest = testDirectory.openRequest();
+  openRequest.setName("Sectors.txt");
+
+  auto opened = co_await openRequest.send();
+  if (!opened.ok()) {
+    printf("  opening Desktop/Test/Sectors.txt failed with %ld.\n",
+           static_cast<long>(opened.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client fileTransport(executor, opened.handles.file,
+                                           desktop::rpc::File::kInterfaceId);
+  desktop::rpc::File::Client file(fileTransport);
+  fileTransport.start();
+
+  auto described = co_await file.infoRequest().send();
+  if (!described.ok()) {
+    printf("  asking about Sectors.txt failed with %ld.\n", static_cast<long>(described.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  constexpr uint64_t kExpectedSize = 600 * 512;
+  auto size = described.results().getSize();
+  printf("  Desktop/Test/Sectors.txt is %llu bytes.\n", static_cast<unsigned long long>(size));
+  if (size != kExpectedSize) {
+    printf("  the file the build writes is %llu.\n",
+           static_cast<unsigned long long>(kExpectedSize));
+    ++failures;
+  }
+
+  constexpr size_t kBufferSize = 0x4000;
+  auto buffer = desktop::base::PagesetRef::create(kBufferSize);
+  buffer.alloc(0, kBufferSize);
+
+  auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBufferSize);
+  auto mapped = reinterpret_cast<const unsigned char *>(
+      vmar.map(buffer, kBufferSize, desktop::MemoryPermissions::kReadWrite,
+               desktop::MemoryCache::kWriteBack, 0, vmar.start()));
+
+  // Offsets chosen to line up with nothing: the file offset is not a multiple of the sector size or
+  // the cluster size, the length is not either, and the place in the buffer it lands is not a
+  // multiple of anything. A reader that walks the chain correctly and one that assumes alignment
+  // both work on a request that is aligned, which is why this one is not.
+  struct {
+    uint64_t offset;
+    uint32_t length;
+    uint64_t into;
+    uint32_t expected;
+  } const reads[] = {
+      {1234, 5000, 7, 5000},
+      {0, 40, 0, 40},
+      {kExpectedSize - 100, 500, 33, 100},
+      {kExpectedSize, 16, 0, 0},
+  };
+
+  for (const auto &want : reads) {
+    // Duplicated because sending a handle gives it away, and this buffer is wanted again.
+    auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
+
+    auto request = file.readRequest();
+    request.setOffset(want.offset);
+    request.setLength(want.length);
+    request.setBufferOffset(want.into);
+    request.handles.buffer = copy.handle();
+    copy.release();
+
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      printf("  reading %u bytes at %llu failed with %ld.\n", want.length,
+             static_cast<unsigned long long>(want.offset), static_cast<long>(answer.status()));
+      ++failures;
+      continue;
+    }
+
+    auto moved = answer.results().getTransferred();
+    printf("  reading %u bytes at %llu moved %u.\n", want.length,
+           static_cast<unsigned long long>(want.offset), moved);
+    if (moved != want.expected) {
+      printf("  it should have moved %u.\n", want.expected);
+      ++failures;
+      continue;
+    }
+
+    uint32_t wrong = 0;
+    for (uint32_t index = 0; index < moved; ++index) {
+      if (mapped[want.into + index] != expectedByte(want.offset + index)) {
+        ++wrong;
+      }
+    }
+
+    if (wrong) {
+      printf("  %u of those %u bytes are not what tools/mkfatimage.py wrote.\n", wrong, moved);
+      ++failures;
+    }
+  }
+
+  // And a name the directory does not hold, which is refused rather than answered with something.
+  auto missing = testDirectory.openRequest();
+  missing.setName("Nothing.txt");
+
+  auto refused = co_await missing.send();
+  printf("  opening a name the directory does not hold said %ld.\n",
+         static_cast<long>(refused.status()));
+  if (refused.ok()) {
+    ++failures;
+  }
+
+  fileTransport.stop();
+  testTransport.stop();
+  desktopTransport.stop();
+  rootTransport.stop();
+  executor.stop();
+  co_return;
+}
+
+static int useFileSystem() {
+  printf("Reading a file off the volume:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("filesystem", channel);
+      status != desktop::SystemCallError::kSuccess) {
+    printf("  opening \"filesystem\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::FileSystem::kInterfaceId);
+  desktop::rpc::FileSystem::Client fileSystem(transport);
+
+  transport.start();
+  executor.spawn(fileSystemCaller(executor, fileSystem, failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 static int useStandardLibrary() {
   std::vector<std::string> words = {"the", "quick", "brown", "fox"};
   std::sort(words.begin(), words.end());
@@ -4678,6 +5116,14 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useDevices()) {
+    return result;
+  }
+
+  if (auto result = useVolumes()) {
+    return result;
+  }
+
+  if (auto result = useFileSystem()) {
     return result;
   }
 

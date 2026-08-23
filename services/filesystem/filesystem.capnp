@@ -1,0 +1,58 @@
+@0xb2756ba1fa4a47be;
+
+using Rpc = import "/base/rpc/desktop.capnp";
+
+# What a directory says about one of the things in it. Not a handle: naming what is there and
+# reaching it are separate steps, because listing a directory of a thousand files should not mint a
+# thousand channels.
+struct DirectoryEntry {
+  name @0 :Text;
+  size @1 :UInt64;
+  directory @2 :Bool;
+}
+
+# Volumes are mounted, and what a mount produces is a directory.
+interface FileSystem {
+  # The volume named as the partition layer names it, in services/volumes/volume.capnp. kNotFound is
+  # a name no volume answers to and kBadFormat a volume this cannot read.
+  #
+  # Mounting the same volume twice hands back a second channel to the same root rather than reading
+  # it again.
+  mount @0 (volume :Text) -> (root :UInt32 $Rpc.handle(channel));
+}
+
+# A directory, and the whole of what a caller holding one may reach.
+#
+# Resolution is one component per call rather than a path, which is not a limitation being worked
+# around. A Directory handle is the capability: there is no ambient root for a path to start from
+# and nothing for a ".." in one to escape to, so what a program can open is exactly what it was
+# given a directory of. This is the reasoning Loader.launch gives for taking one name resolved
+# within /Desktop/Apps rather than an archive path.
+interface Directory {
+  # kNotFound is a name this directory does not hold, and kInvalid a name that holds a directory.
+  open @0 (name :Text) -> (file :UInt32 $Rpc.handle(channel));
+
+  # And the same for the directories, which are a different call because they answer with a
+  # different interface and a channel speaks one.
+  openDirectory @1 (name :Text) -> (directory :UInt32 $Rpc.handle(channel));
+
+  # A batch at a time, because a directory is larger than a message. `cursor` is zero to begin and
+  # afterwards whatever the last answer's `next` was; `more` says whether asking again is worth it.
+  list @2 (cursor :UInt32) -> (entries :List(DirectoryEntry), next :UInt32, more :Bool);
+}
+
+interface File {
+  info @0 () -> (size :UInt64);
+
+  # Reads into memory the caller supplies, for the reason Block.read gives: a transfer is as large
+  # as the caller wants it to be, and copying it through an RPC payload would make every read two
+  # copies more than it has to be. `bufferOffset` is where in that pageset the data goes.
+  #
+  # `transferred` is how many bytes moved, which is fewer than asked for at the end of the file and
+  # may be fewer than asked for anywhere. A caller that wants the rest asks again.
+  #
+  # **The handle moves.** Sending it is giving it away, so a caller that will read again duplicates
+  # first -- the same bargain, and the same eventual fix, that Block.read describes.
+  read @1 (offset :UInt64, length :UInt32, buffer :UInt32 $Rpc.handle(pageset), bufferOffset :UInt64)
+        -> (transferred :UInt32);
+}

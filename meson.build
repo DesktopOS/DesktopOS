@@ -142,8 +142,21 @@ link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split
 mkarm64image_tool = find_program(meson.project_source_root() / 'tools' / 'mkarm64image.py')
 mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkbootarchive.py')
 mkdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkdisk.py')
+mkfatimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkfatimage.py')
 mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
+
+# mtools formats and fills the volume image's FAT partition. Checked here rather than left to fail
+# inside the writer, so that a missing tool is a configuration error naming the install line and not
+# a build that gets as far as making an image and then cannot put anything in it. See the docstring
+# in tools/mkfatimage.py for why the partition table is written there and the filesystem is not.
+foreach tool : ['mformat', 'mmd', 'mcopy']
+  if not find_program(tool, dirs: extra_bin_dirs, required: false).found()
+    error(
+      'Required tool "' + tool + '" was not found on PATH.\n' + 'Install it with:  brew install mtools',
+    )
+  endif
+endforeach
 
 # One parser built into each side of the system. The kernel and user mode have different C
 # libraries and cannot share an object, but they compile this exact source rather than carrying
@@ -423,6 +436,12 @@ test(
   'boot archive writer',
   libc_python,
   args: files('tools/mkbootarchive_test.py'),
+)
+
+test(
+  'volume image writer',
+  libc_python,
+  args: files('tools/mkfatimage_test.py'),
 )
 
 # Generates the system call numbers, dispatch and stubs from the declarations in
@@ -892,6 +911,43 @@ if user_space_supported
     build_by_default: true,
   )
 
+  #############################################################
+  # Volume
+  #
+  # The disk the system reads files off, as against the one above, which exists to be read rather
+  # than to hold anything. One MBR partition holding a FAT32 filesystem: tools/mkfatimage.py writes
+  # the partition table itself and leaves the filesystem interior to mtools.
+  #
+  # What goes on it is what the boot archive already carries, so that the step which moves programs
+  # off the archive and onto a filesystem has somewhere to move them to. Sectors.txt is beside them
+  # because a file that fits in one cluster cannot show that a cluster chain is walked correctly; it
+  # is the same self-describing sectors Disk.img is made of, so a wrong cluster reads as a wrong
+  # sector number rather than as plausible bytes.
+  #############################################################
+
+  volume_command = [mkfatimage_tool, '--output', '@OUTPUT@']
+  volume_inputs = []
+
+  foreach name : app_programs
+    volume_command += ['--entry', '/Desktop/Apps/' + name, program_bin_map[name]]
+    volume_inputs += program_bin_map[name]
+  endforeach
+
+  foreach name, file : boot_libraries
+    volume_command += ['--entry', '/Desktop/Libraries/' + name, file]
+    volume_inputs += file
+  endforeach
+
+  volume_command += ['--fixture', '/Desktop/Test/Sectors.txt', '600']
+
+  volume_image = custom_target(
+    'Volume.img',
+    output: 'Volume.img',
+    input: volume_inputs,
+    command: volume_command,
+    build_by_default: true,
+  )
+
 endif  # user_space_supported
 
 # The boot medium is what differs most between the two machines, and it is not a
@@ -938,8 +994,14 @@ if machine == 'pc'
     'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
     '-device',
     'virtio-blk-pci,drive=disk0',
+    # And the volume, which is a second block device rather than a partition of the first: the disk
+    # above is the block driver's fixture and stays a raw pattern, and what mounts is this.
+    '-drive',
+    'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
+    '-device',
+    'virtio-blk-pci,drive=volume0',
   ]
-  qemu_depends = [iso, disk_image]
+  qemu_depends = [iso, disk_image, volume_image]
 else
   qemu_binary = 'qemu-system-aarch64'
 
@@ -1018,12 +1080,17 @@ else
     'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
     '-device',
     'virtio-blk-device,drive=disk0',
+    # And the volume, for the same reason it is a second device on the PC.
+    '-drive',
+    'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
+    '-device',
+    'virtio-blk-device,drive=volume0',
     # The PL011 is this board's console and its debug port both, so unlike the
     # PC there is one stream and it is a serial one.
     '-serial',
     'stdio',
   ]
-  qemu_depends = [arm64_image, boot_archive, disk_image]
+  qemu_depends = [arm64_image, boot_archive, disk_image, volume_image]
 endif
 
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
