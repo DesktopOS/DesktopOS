@@ -11,9 +11,9 @@
 #include <arch/pte.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
-#include <kernel/lock.h>
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
+#include <kernel/spinlock.h>
 
 // GICv3. The counterpart of kernel/arch/x86_64/apic.cpp, and the reason the QEMU command line pins
 // gic-version=3: its CPU interface is a set of system registers rather than a window of memory, so
@@ -280,7 +280,7 @@ void configureInterrupt(int irq, bool level, bool, Irql irql) {
     auto shift = (interrupt % 16) * 2;
     auto offset = kDistributorConfig + index * size_t{4};
 
-    Lock::Region lock(ConfigurationLock);
+    Spinlock::Region lock(ConfigurationLock);
     auto value = readRegister(Distributor, offset) & ~(uint32_t{3} << shift);
     writeRegister(Distributor, offset, value | (level ? 0u : (uint32_t{2} << shift)));
   }
@@ -345,7 +345,7 @@ void removeInterruptHandler(int irq, IsrFunction isr, void *context) {
 
   Isr *removed = nullptr;
   {
-    Lock::Region lock(IsrListLock[irq]);
+    Spinlock::Region lock(IsrListLock[irq]);
     for (auto itr = IsrList[irq].begin(); itr != IsrList[irq].end(); ++itr) {
       if ((itr->isr == isr) && (itr->context == context)) {
         removed = &*itr;
@@ -369,7 +369,7 @@ void installInterruptHandler(int irq, IsrFunction isr, void *context) {
   entry->context = context;
   entry->isr = isr;
 
-  Lock::Region lock(IsrListLock[irq]);
+  Spinlock::Region lock(IsrListLock[irq]);
   IsrList[irq].push_front(*entry);
 }
 
@@ -406,7 +406,7 @@ uint64_t dispatchInterrupt(TrapFrame *frame) {
       // The lock is what raises to the level this interrupt is serviced at, and the handler runs
       // inside it -- so a handler cannot take a lock the code it interrupted was already holding at
       // a lower level.
-      Lock::Region lock(IsrListLock[interrupt], Lock::Access::kShared);
+      Spinlock::Region lock(IsrListLock[interrupt], Spinlock::Access::kShared);
 
       bool handled = false;
       for (auto itr = IsrList[interrupt].cbegin(); itr != IsrList[interrupt].cend(); ++itr) {

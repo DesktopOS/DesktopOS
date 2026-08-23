@@ -11,8 +11,8 @@
 #include <boost/intrusive_ptr.hpp>
 #include <cstddef>
 #include <cstdint>
-#include <kernel/lock.h>
 #include <kernel/object.h>
+#include <kernel/spinlock.h>
 #include <vector>
 
 namespace desktop::kernel {

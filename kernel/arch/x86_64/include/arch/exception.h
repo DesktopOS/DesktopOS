@@ -7,8 +7,8 @@
  **********************************************************/
 #pragma once
 #include <boost/intrusive/slist.hpp>
-#include <kernel/lock.h>
 #include <kernel/processor.h>
+#include <kernel/spinlock.h>
 
 // The entry points the IDT is filled with. Each is a stub in arch/x86_64/kernel.S that builds a
 // TrapFrame and calls into C++, so none of them is callable as an ordinary function.

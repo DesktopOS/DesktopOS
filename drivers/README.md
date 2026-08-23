@@ -350,15 +350,6 @@ The deferred calls are made on first use and never freed. There are at most as m
 has lines, which is a bounded cost worth paying to have nothing in interrupt context whose lifetime
 is anybody's to get wrong.
 
-**And one that is not this design's to fix.** `Object::wait` with a timeout that expires does not
-give a counting object back the count it took when it registered: `processWaitBlocks` restores it
-only when `aborted` is set, and the committed path passes `false` -- the timer's block is the last
-in `awaiting_`, so every object block before it is processed with the flag still clear. A waiter
-that times out and waits again therefore loses one arrival. It predates this work and no driver
-reaches it, because a driver waits through a port and `objectWaitAsync` rather than through
-`Object::wait`. The self test avoids it by waiting out the interval and then polling with a zero
-timeout, which takes the `timeout == 0` path and restores the count correctly.
-
 ### Messages, and why they need no mask
 
 A PCI function does not have a wire. It raises its interrupt by writing a value to an address, and

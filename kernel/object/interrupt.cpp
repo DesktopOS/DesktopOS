@@ -41,7 +41,7 @@ std::atomic<unsigned> Pending[kMaxLines];
 Dpc *Deferred[kMaxLines];
 } // namespace
 
-Interrupt::Interrupt(unsigned number) : Object(InternalFlags::kWaitableSync, 0), number_(number) {}
+Interrupt::Interrupt(unsigned number) : Object(Kind::kCounting, 0), number_(number) {}
 
 // Masks the line and nothing else that could wait.
 //
@@ -64,7 +64,7 @@ void Interrupt::deliver(void *context) {
   // takes that port's lock, and no object's lock is ever held while another object's is taken.
   Notifications notifications;
   {
-    Lock::Region lock(OwnersLock);
+    Spinlock::Region lock(OwnersLock);
     auto owner = Owners[number];
     if (owner) {
       auto count = Pending[number].exchange(0, std::memory_order_relaxed);
@@ -117,7 +117,7 @@ InterruptRef Interrupt::create(unsigned number, uint32_t flags) {
   // until the last of those, and by then both of the things an arrival needs are in place: the
   // deferred call has somewhere to look, and the dispatcher has something to call.
   {
-    Lock::Region lock(OwnersLock);
+    Spinlock::Region lock(OwnersLock);
     if (Owners[number]) {
       throw AlreadyExistsException();
     }
@@ -149,7 +149,7 @@ InterruptRef Interrupt::create(unsigned number, uint32_t flags) {
       removeInterruptHandler(static_cast<int>(number), handler, context);
     }
 
-    Lock::Region lock(OwnersLock);
+    Spinlock::Region lock(OwnersLock);
     Owners[number] = nullptr;
     throw;
   }
@@ -166,7 +166,7 @@ Interrupt::~Interrupt() {
   // installed nothing -- and tearing down on its way out would take the line away from whoever
   // actually holds it.
   {
-    Lock::Region lock(OwnersLock);
+    Spinlock::Region lock(OwnersLock);
     if (Owners[number_] != this) {
       return;
     }
@@ -189,7 +189,7 @@ Interrupt::~Interrupt() {
   //
   // Nothing can have taken the line in the meantime: a create for it sees this object still in the
   // slot and is refused, which is the answer it would have got a moment earlier anyway.
-  Lock::Region lock(OwnersLock);
+  Spinlock::Region lock(OwnersLock);
   Owners[number_] = nullptr;
 }
 

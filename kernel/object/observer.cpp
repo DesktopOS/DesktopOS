@@ -51,7 +51,7 @@ void Observer::rearm() {
   Object::Notifications pending;
 
   {
-    Lock::Region lock(object->lock_);
+    Spinlock::Region lock(object->lock_);
 
     // Off its source already, which is either a broadcast source that has said the one thing it had
     // to say, or a binding somebody gave up while this was being asked. Either way there is nothing
@@ -71,7 +71,7 @@ void Observer::rearm() {
 }
 
 void Observer::detachFromSource() {
-  Lock::Region lock(object->lock_);
+  Spinlock::Region lock(object->lock_);
   cancelled.store(true, std::memory_order_release);
 
   if (ObserverHook::is_linked()) {

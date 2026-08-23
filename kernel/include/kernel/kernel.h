@@ -11,9 +11,9 @@
 #include <cstdint>
 #include <desktop/types.h>
 #include <kernel/heap.h>
-#include <kernel/lock.h>
 #include <kernel/memory.h>
 #include <kernel/process.h>
+#include <kernel/spinlock.h>
 #include <kernel/timer.h>
 #include <vector>
 

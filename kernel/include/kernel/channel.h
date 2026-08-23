@@ -13,8 +13,8 @@
 #include <cstdint>
 #include <deque>
 #include <kernel/handle_table.h>
-#include <kernel/lock.h>
 #include <kernel/object.h>
+#include <kernel/spinlock.h>
 #include <memory>
 #include <vector>
 

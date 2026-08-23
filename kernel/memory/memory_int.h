@@ -18,9 +18,9 @@
 #include <kernel/boot.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
-#include <kernel/lock.h>
 #include <kernel/memory.h>
 #include <kernel/runtime.h>
+#include <kernel/spinlock.h>
 
 namespace desktop::kernel {
 

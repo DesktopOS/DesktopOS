@@ -12,10 +12,9 @@
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
 #include <desktop/types.h>
-#include <kernel/lock.h>
 #include <kernel/observer.h>
+#include <kernel/spinlock.h>
 #include <memory>
-#include <set>
 
 namespace desktop::kernel {
 class Object;
@@ -28,9 +27,20 @@ typedef std::shared_ptr<WaitBlock> WaitBlockRef;
 // of it by whoever gives that binding up, with nothing but the registration itself to name it.
 typedef boost::intrusive::list<Observer, boost::intrusive::base_hook<ObserverHook>> Observers;
 
-// What a thread waiting on an object is registered in its waiter set as. One per object per wait,
+struct WaiterTag;
+
+// A block's place in the waiter list of the object it is queued on. Intrusive because linking one
+// in must not be able to fail: by then a counting object's count has already been taken, and an
+// allocation that threw there would lose that count for good.
+typedef boost::intrusive::list_base_hook<boost::intrusive::tag<WaiterTag>> WaiterHook;
+
+// What a thread waiting on an object is registered in its waiter list as. One per object per wait,
 // so a thread inside waitMultiple holds several and the first to be signalled wakes it.
-struct WaitBlock {
+//
+// The waiting thread owns these; an object's list below only borrows. A block is taken off its
+// object under that object's lock, and the thread that owns it cannot reach the point where it lets
+// go without taking the same lock -- so a block on a waiter list is one that is still there.
+struct WaitBlock : public WaiterHook {
   WaitBlock(ObjectRef object, Thread *thread, int number);
 
   ObjectRef object;
@@ -38,6 +48,9 @@ struct WaitBlock {
   int number;
   bool signalled;
 };
+
+// The threads blocked on an object, oldest first, which is the order wake hands the signal out in.
+typedef boost::intrusive::list<WaitBlock, boost::intrusive::base_hook<WaiterHook>> Waiters;
 
 class Object : private boost::noncopyable {
 public:
@@ -101,24 +114,32 @@ public:
   friend class Thread;
 
 protected:
-  enum InternalFlags {
-    kNone = 0,
-    kWaitableNotify = 1,
-    kWaitableSync = 2,
+  // What kind of readiness this object has, decided when it is built and never after.
+  enum class Kind {
+    // Nothing to wait for. Most objects are a handle to something and never become ready at all.
+    kNone,
+
+    // Signalled once and then signalled for good: every waiter wakes, and a wait made afterwards
+    // does not block. A process or a thread that has ended, a timer that has expired.
+    kBroadcast,
+
+    // A count of arrivals, one of which each waiter takes. A channel holding messages, a port
+    // holding packets, a semaphore.
+    kCounting,
   };
 
-  explicit Object(InternalFlags flags = InternalFlags::kNone, int signal = 0);
+  explicit Object(Kind kind = Kind::kNone, int signal = 0);
 
   template <typename T = Object> boost::intrusive_ptr<T> makeShared() {
     return boost::intrusive_ptr<T>(static_cast<T *>(this));
   }
 
-  int signal(int count = 1, int maxCount = INT_MAX);
+  void signal(int count = 1, int maxCount = INT_MAX);
 
   // The same, for a caller holding a lock of its own that the delivery must not run inside.
   // Channel::send is the one: it signals the far end through a bare pointer that only its core lock
   // makes safe to follow, so the signal has to happen in there and the delivery cannot.
-  int signal(int count, int maxCount, Notifications &pending);
+  void signal(int count, int maxCount, Notifications &pending);
 
   void unsignal();
 
@@ -140,7 +161,7 @@ private:
   // a lock this processor is holding and never comes back.
   //
   // The object lock must already be held.
-  int signalLocked(int count, int maxCount, Notifications &pending);
+  void signalLocked(int count, int maxCount, Notifications &pending);
 
   // Whether there is something for a watcher to see. For a broadcast object that is the whole of
   // the question, since it is signalled or it is not; for a counting one it is whether anything is
@@ -159,20 +180,16 @@ private:
   // The object lock must already be held.
   void wake(int count, Notifications &pending);
 
-  std::atomic<std::underlying_type<InternalFlags>::type> flags_;
+  const Kind kind_;
   std::atomic<int> refCount_;
   int signal_;
-  std::set<WaitBlockRef> waiters_;
+  Waiters waiters_;
 
   // Watchers, kept apart from the waiters above because the two have nothing in common at the point
   // of use: waking a thread is a lock-free handshake on a state word that must touch nothing else,
   // and firing a watcher is a splice. Keeping them in separate containers is also what leaves the
-  // thread path exactly as quick as it was, since it walks its set until its count is spent and
+  // thread path exactly as quick as it was, since it walks its list until its count is spent and
   // never sees one of these.
   Observers observers_;
 };
 } // namespace desktop::kernel
-
-namespace desktop {
-Flags(kernel::Object::InternalFlags);
-} // namespace desktop

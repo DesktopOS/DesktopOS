@@ -14,7 +14,7 @@ static Process *SystemProcess;
 
 Process::Process(unsigned id, const std::string &name, AddressSpaceRef addressSpace,
                  std::unique_ptr<HandleTable> handles)
-    : Object(InternalFlags::kWaitableNotify), addressSpace_(std::move(addressSpace)), exitCode_(0),
+    : Object(Kind::kBroadcast), addressSpace_(std::move(addressSpace)), exitCode_(0),
       handles_(std::move(handles)), id_(id), imageName_(name), priority_(Priority::kNormal),
       state_(State::kRunning) {
   if (!id) {
@@ -78,7 +78,7 @@ AddressSpace &Process::addressSpace() const {
 }
 
 void Process::addThread(Thread *thread) {
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
 
   // A process that is already ending takes no new threads. Without this, a thread created in the
   // window between the exit and the last of the existing threads reaching the reaper would be
@@ -91,14 +91,14 @@ void Process::addThread(Thread *thread) {
 }
 
 void Process::removeThread(Thread *thread) {
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
   threads_.remove(thread);
 }
 
 std::vector<ThreadRef> Process::threads() {
   std::vector<ThreadRef> snapshot;
 
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
   snapshot.reserve(threads_.size());
 
   for (auto thread : threads_) {
@@ -119,7 +119,7 @@ void Process::exit(long code) {
   }
 
   {
-    Lock::Region lock(lock_);
+    Spinlock::Region lock(lock_);
     if (state_ != State::kRunning) {
       return;
     }
@@ -145,7 +145,7 @@ void Process::teardown() {
   AddressSpaceRef released;
 
   {
-    Lock::Region lock(lock_);
+    Spinlock::Region lock(lock_);
 
     // Whether the thread that just died was the last one is decided here, under the lock a thread
     // being created takes, rather than by the reaper looking first and acting after. Moving to

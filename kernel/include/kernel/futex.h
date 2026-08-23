@@ -10,8 +10,8 @@
 #include <boost/intrusive/slist.hpp>
 #include <cstdint>
 #include <desktop/types.h>
-#include <kernel/lock.h>
 #include <kernel/memory.h>
+#include <kernel/spinlock.h>
 
 namespace desktop::kernel {
 class Thread;

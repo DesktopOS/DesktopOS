@@ -39,10 +39,8 @@ constexpr uint64_t kArrivalTimeout = 100000;
 
 // And how long to give one that must not arrive, before saying it did not.
 //
-// Waited out rather than waited for. Object::wait with a timeout that expires does not give a
-// counting object its count back -- see the note in kernel/object/interrupt_test.cpp's comment on
-// this constant -- so a test that timed out here would go on to lose the next arrival it was
-// waiting for, and blame the interrupt for it.
+// Waited out rather than waited for, so that what is being checked is the controller alone: a wait
+// that has to expire to answer would be reporting on the wait path as much as on the mask.
 #ifdef __aarch64__
 constexpr uint64_t kSettleTime = 20000;
 #endif

@@ -1755,6 +1755,17 @@ static int usePort() {
   printf("Waiting 50000 microseconds for a packet nobody sent: %ld, after %lld.\n",
          static_cast<long>(timedOut), static_cast<long long>(elapsed));
 
+  // And that the wait above gave back what it took to make it. A port is a counting object, and a
+  // wait registers for one of the count before it blocks; a timeout that kept it would leave this
+  // packet unreported and every packet after it one behind.
+  desktop::PortPacket afterTimeout{};
+  afterTimeout.key = 99;
+  auto sent = desktop::base::portSend(port, &afterTimeout);
+  desktop::PortPacket recovered{};
+  auto took = waitOne(port, recovered, 0);
+  printf("Sending one after the timeout -- send: %ld, take: %ld, key %lld.\n",
+         static_cast<long>(sent), static_cast<long>(took), static_cast<long long>(recovered.key));
+
   // Every type but kUser belongs to the kernel, and a program that sends one is refused rather than
   // being able to forge a packet a waiter would trust. kInvalid is EINVAL, which is 22.
   desktop::PortPacket forged{};

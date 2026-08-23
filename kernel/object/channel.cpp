@@ -13,8 +13,8 @@
 namespace desktop::kernel {
 
 Channel::Channel(ChannelCoreRef core, unsigned index)
-    : Object(InternalFlags::kWaitableSync), core_(std::move(core)), index_(index) {
-  Lock::Region lock(core_->lock);
+    : Object(Kind::kCounting), core_(std::move(core)), index_(index) {
+  Spinlock::Region lock(core_->lock);
   core_->sides[index_].endpoint = this;
 }
 
@@ -29,7 +29,7 @@ Channel::~Channel() {
   Object::Notifications pending;
 
   {
-    Lock::Region lock(core_->lock);
+    Spinlock::Region lock(core_->lock);
     auto &side = core_->sides[index_];
 
     // First, and while the lock is held. A writer reaches this end through that pointer and must
@@ -80,11 +80,11 @@ Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize,
   if (!wait(0)) {
     // Nothing to read. Which of the two answers that is depends on whether anything could ever
     // arrive, and the far end being gone is what settles it.
-    Lock::Region lock(core_->lock);
+    Spinlock::Region lock(core_->lock);
     return core_->sides[index_ ^ 1].endpoint ? ReceiveResult::kEmpty : ReceiveResult::kPeerClosed;
   }
 
-  Lock::Region lock(core_->lock);
+  Spinlock::Region lock(core_->lock);
   auto &side = core_->sides[index_];
 
   // A claimed signal stands for a message that was queued before it, with one exception: the far
@@ -120,7 +120,7 @@ Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize,
 
 void Channel::returnMessage(ChannelMessage &&message) {
   {
-    Lock::Region lock(core_->lock);
+    Spinlock::Region lock(core_->lock);
     auto &side = core_->sides[index_];
 
     side.queuedBytes += message.size;
@@ -138,7 +138,7 @@ Channel::SendResult Channel::send(ChannelMessage &&message, HandleTable &table,
   // Declared before the lock, so that it is still here to be delivered once the lock has gone.
   Object::Notifications pending;
 
-  Lock::Region lock(core_->lock);
+  Spinlock::Region lock(core_->lock);
   auto &side = core_->sides[index_ ^ 1];
 
   if (!side.endpoint) {

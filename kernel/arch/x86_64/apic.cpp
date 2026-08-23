@@ -73,7 +73,7 @@ void writeApicRegister(ApicRegister reg, uint32_t value) {
 
 void writeIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
   // Lock IO APIC access and mask interrupts.
-  Lock::Region lock(IoApicLock);
+  Spinlock::Region lock(IoApicLock);
 
   for (auto itr = IoApics.cbegin(); itr != IoApics.cend(); ++itr) {
     // The IO APIC vector is sorted from highest base IRQ to lowest.
@@ -108,7 +108,7 @@ void writeIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
 // Read-modify-write under the same lock writeIoApicIrq takes, because the index register and the
 // data window are two writes that another processor must not get between.
 void maskIoApicIrq(int irq, bool masked) {
-  Lock::Region lock(IoApicLock);
+  Spinlock::Region lock(IoApicLock);
 
   for (auto itr = IoApics.cbegin(); itr != IoApics.cend(); ++itr) {
     if (itr->irqBase <= irq) {
@@ -133,7 +133,7 @@ void maskIoApicIrq(int irq, bool masked) {
 // What the redirection entry says now, for the self test that has no other way to see whether the
 // mask took.
 uint32_t readIoApicIrq(int irq) {
-  Lock::Region lock(IoApicLock);
+  Spinlock::Region lock(IoApicLock);
 
   for (auto itr = IoApics.cbegin(); itr != IoApics.cend(); ++itr) {
     if (itr->irqBase <= irq) {

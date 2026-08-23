@@ -31,7 +31,7 @@ void HandleTable::clear() {
     Bindings detached;
 
     {
-      Lock::Region lock(lock_);
+      Spinlock::Region lock(lock_);
       if (slot == entries_.size()) {
         return;
       }
@@ -57,7 +57,7 @@ handle HandleTable::add(ObjectRef object, HandleRights rights) {
     throw InvalidParameterException();
   }
 
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
   reserveLocked(1);
   return installLocked(std::move(object), rights);
 }
@@ -69,7 +69,7 @@ void HandleTable::addAll(TransferredHandle *objects, size_t count, handle *value
     }
   }
 
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
 
   // Every slot first, so that the loop below cannot stop halfway with some of a message's handles
   // installed and the rest of them nowhere.
@@ -81,7 +81,7 @@ void HandleTable::addAll(TransferredHandle *objects, size_t count, handle *value
 }
 
 void HandleTable::reserve(size_t count) {
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
   reserveLocked(count);
 }
 
@@ -140,7 +140,7 @@ HandleTable::TakeResult HandleTable::take(const handle *values, size_t count,
   // Outlives the lock, for the reason clear() gives.
   Bindings detached;
 
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
 
   // Checked in full before anything is removed, so that the pass below cannot stop halfway and
   // leave the caller having lost the handles it named ahead of the one that was wrong.
@@ -216,7 +216,7 @@ HandleTable::Entry *HandleTable::find(handle value) {
 // levels lower to whichever one won. It is benign today only because the one other shared caller
 // arrives at passive level; a shared lookup is worth having once that is fixed.
 ObjectRef HandleTable::lookup(handle value, HandleRights &rights) {
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
   auto entry = find(value);
   if (!entry) {
     rights = HandleRights();
@@ -230,7 +230,7 @@ ObjectRef HandleTable::lookup(handle value, HandleRights &rights) {
 }
 
 bool HandleTable::bind(handle value, Observer &observer) {
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
   auto entry = find(value);
   if (!entry) {
     return false;
@@ -242,7 +242,7 @@ bool HandleTable::bind(handle value, Observer &observer) {
 }
 
 ObserverRef HandleTable::unbind(handle value, const Port *port, uintptr_t key) {
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
   auto entry = find(value);
   if (!entry) {
     return nullptr;
@@ -283,7 +283,7 @@ bool HandleTable::remove(handle value) {
   Bindings detached;
 
   {
-    Lock::Region lock(lock_);
+    Spinlock::Region lock(lock_);
     auto entry = find(value);
     if (!entry) {
       return false;

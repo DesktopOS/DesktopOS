@@ -58,7 +58,7 @@ static void schedule() {
     return;
   }
 
-  Lock::Region lock(SchedulerLock);
+  Spinlock::Region lock(SchedulerLock);
 
   // The highest priority queue with anything in it, which is what every decision below is made
   // against: a lower queue is never a reason to interrupt a thread the higher one could not.
@@ -153,8 +153,8 @@ void reschedule() { QuantumExpiredDpc.queue(); }
 
 Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *context,
                void *entryPoint, void *stackTop)
-    : Object(InternalFlags::kWaitableNotify), context_(context), entryPoint_(entryPoint),
-      function_(address), futex_(Semaphore::create(0, INT_MAX)), id_(id), kernelStackBase_(nullptr),
+    : Object(Kind::kBroadcast), context_(context), entryPoint_(entryPoint), function_(address),
+      futex_(Semaphore::create(0, INT_MAX)), id_(id), kernelStackBase_(nullptr),
       kernelStackPointer_(nullptr), nvContext_(new NvContext()), priority_(Priority::kNormal),
       process_(process), queuedPriority_(0), threadPointer_(nullptr), timer_(Timer::create()),
       userStackTop_(stackTop), state_(State::kCreating), terminate_(false) {
@@ -179,7 +179,7 @@ Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *cont
 
 Thread::~Thread() {
   // Every wait block is taken down by processWaitBlocks on the way through terminateSelf. One left
-  // here would be a shared_ptr in some other object's waiter set holding a raw pointer to this.
+  // here would still be linked into some other object's waiter list, naming a thread that is gone.
   assert(awaiting_.empty());
 
   if (kernelStackPointer_) {
@@ -198,7 +198,7 @@ void Thread::addToRunQueue() {
   state_ = State::kReady;
 
   {
-    Lock::Region lock(SchedulerLock);
+    Spinlock::Region lock(SchedulerLock);
     RunQueue[priority]->push_back(this);
   }
 
@@ -277,48 +277,66 @@ void Thread::setThreadPointer(void *address) {
   }
 }
 
-int Thread::processWaitBlocks(bool aborted) {
-  int ret = -1;
-
+int Thread::processWaitBlocks(bool abandonAll) {
   // One list for every object this walks, delivered once at the end. Giving a count back can be
   // what a watcher of that object was waiting for, and none of that may happen inside the object
   // lock this takes below.
   Object::Notifications pending;
 
-  for (auto itr = awaiting_.begin(); itr != awaiting_.end(); ++itr) {
-    const auto &block = *itr;
+  // Every block comes off its object before any of them is answered for, because taking one off is
+  // what settles whether it was signalled: a block no signaller can still reach is a block whose
+  // answer will not change. Only then is there a first signalled block to name, and until there is,
+  // there is no telling which of the others are counts to give back.
+  for (const auto &block : awaiting_) {
     auto object = block->object;
+    Spinlock::Region lock(object->lock_);
 
-    {
-      Lock::Region lock(object->lock_);
-
-      // Erase the wait block from the object waiters list (if it hasn't been already).
-      object->waiters_.erase(block);
-
-      // If this is an aborted wait (meaning we will not be acquiring the object), increment
-      // the signal. If the object signalled this wait block (and this can be examined
-      // atomically since the object lock is held), call Signal so that an additional waiter
-      // can be released. If not signalled, this thread had no ownership, so simply increment
-      // the signal count.
-      if (aborted && (object->flags_ & InternalFlags::kWaitableSync)) {
-        if (block->signalled) {
-          // The locked form: this is inside the object's own critical section, and the lock is not
-          // recursive.
-          object->signalLocked(1, INT_MAX, pending);
-        } else {
-          ++object->signal_;
-        }
-      }
-    }
-
-    // If this is the lowest index signalled object, it is the one for which the wait will be
-    // satisfied. Set aborted to true to signify that all other object waits must be abandoned.
-    if (block->signalled && (ret == -1)) {
-      ret = block->number;
-      aborted = true;
+    if (block->WaiterHook::is_linked()) {
+      object->waiters_.erase(Waiters::s_iterator_to(*block));
     }
   }
 
+  // The first block that was signalled, which is the object this wait acquired. There is none when
+  // the caller says every block is abandoned: either an object was found already signalled before
+  // any of these were registered, and its count was taken there, or nothing was acquired at all.
+  const WaitBlock *acquired = nullptr;
+  if (!abandonAll) {
+    for (const auto &block : awaiting_) {
+      if (block->signalled) {
+        acquired = block.get();
+        break;
+      }
+    }
+  }
+
+  // One object satisfies a wait, and every other object this thread queued for is abandoned -- the
+  // ones ahead of it just as much as the ones behind, and all of them when the wait timed out or
+  // was abandoned outright. Each of those took a count when it registered that no longer has a
+  // waiter behind it, and a count left taken is one the next waiter blocks for and never sees.
+  for (const auto &block : awaiting_) {
+    auto object = block->object;
+    if ((block.get() == acquired) || (object->kind_ != Object::Kind::kCounting)) {
+      continue;
+    }
+
+    Spinlock::Region lock(object->lock_);
+
+    // A block that was signalled was handed its count by a signaller, so giving that count back has
+    // to go back through the signal path: there may be another waiter for it to wake. One that was
+    // not signalled was handed nothing, and the count it took when it registered goes straight
+    // back.
+    if (block->signalled) {
+      // The locked form: this is inside the object's own critical section, and the lock is not
+      // recursive.
+      object->signalLocked(1, INT_MAX, pending);
+    } else {
+      ++object->signal_;
+    }
+  }
+
+  // The timer's block carries -1, so a wait that only its deadline satisfied reports a timeout the
+  // same way one that acquired nothing at all does.
+  int ret = acquired ? acquired->number : -1;
   awaiting_.clear();
 
   // Every way out of a wait comes through here, which is why the timeout is taken back here. A wait
@@ -340,7 +358,7 @@ void Thread::selectThread() {
   Thread *current = currentPcb()->currentThread;
   Thread *selected = nullptr;
 
-  Lock::Region lock(SchedulerLock);
+  Spinlock::Region lock(SchedulerLock);
   for (int i = kMaxPriority; i >= 0; --i) {
     if (RunQueue[i]->empty()) {
       continue;
@@ -416,7 +434,7 @@ void Thread::completeSwitch() {
   Thread *reapable = nullptr;
 
   {
-    Lock::Region lock(SchedulerLock);
+    Spinlock::Region lock(SchedulerLock);
 
     switch (previous->state_.load()) {
     case State::kRunning:

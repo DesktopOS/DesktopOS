@@ -40,7 +40,7 @@ void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permis
 
 uintptr_t AddressSpace::allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
                                    MemoryPermissions permissions) {
-  Lock::Region lock(regionLock_);
+  Spinlock::Region lock(regionLock_);
   return vmar.allocate(requestedStart, size, permissions);
 }
 
@@ -79,7 +79,7 @@ bool AddressSpace::fault(void *address, bool write, bool fetch) {
     return false;
   }
 
-  Lock::Region lock(regionLock_);
+  Spinlock::Region lock(regionLock_);
   auto region = regions_.find(page);
   if (!region) {
     return false;
@@ -95,13 +95,13 @@ bool AddressSpace::isSystem() const { return !owned_; }
 uintptr_t AddressSpace::mapIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
                               MemoryPermissions permissions, MemoryCache cache, PagesetRef pageset,
                               size_t pagesetOffset) {
-  Lock::Region lock(regionLock_);
+  Spinlock::Region lock(regionLock_);
   return vmar.map(requestedStart, size, permissions, cache, std::move(pageset), pagesetOffset);
 }
 
 bool AddressSpace::protectIn(Vmar &vmar, uintptr_t start, size_t size,
                              MemoryPermissions permissions) {
-  Lock::Region lock(regionLock_);
+  Spinlock::Region lock(regionLock_);
   return vmar.protect(start, size, permissions);
 }
 
@@ -121,7 +121,7 @@ uintptr_t AddressSpace::reserve(uintptr_t requestedStart, size_t size, VmarRef &
   uintptr_t address;
 
   {
-    Lock::Region lock(regionLock_);
+    Spinlock::Region lock(regionLock_);
 
     if (requestedStart) {
       // Asked before allocateAt, which refuses both this and an overlap, so that a caller can tell
@@ -162,7 +162,7 @@ uintptr_t AddressSpace::reserve(uintptr_t requestedStart, size_t size, VmarRef &
 }
 
 void AddressSpace::releaseIn(Vmar &vmar, uintptr_t start, size_t size) {
-  Lock::Region lock(regionLock_);
+  Spinlock::Region lock(regionLock_);
   vmar.release(start, size);
 }
 
@@ -173,7 +173,7 @@ void AddressSpace::setArena(uintptr_t start, uintptr_t limit) {
     throw InvalidParameterException();
   }
 
-  Lock::Region lock(regionLock_);
+  Spinlock::Region lock(regionLock_);
 
   if (regions_.limit()) {
     throw InvalidOperationException();
@@ -218,7 +218,7 @@ bool AddressSpace::touch(const void *address, size_t size, bool write) {
 }
 
 void AddressSpace::unreserve(Vmar &vmar) {
-  Lock::Region lock(regionLock_);
+  Spinlock::Region lock(regionLock_);
   vmar.releaseAll();
   regions_.release(vmar.start_, vmar.limit_ - vmar.start_);
 }

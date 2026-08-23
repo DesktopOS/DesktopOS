@@ -69,7 +69,7 @@ AnonymousPageset::~AnonymousPageset() {
 }
 
 void AnonymousPageset::claim(size_t index, size_t count) {
-  Lock::Region lock(pagesLock_);
+  Spinlock::Region lock(pagesLock_);
 
   for (auto slot = index; slot < index + count; ++slot) {
     if (pages_[slot] == kUnallocated) {
@@ -93,7 +93,7 @@ PagesetRef AnonymousPageset::create(size_t size) {
 }
 
 physaddr_t AnonymousPageset::producePage(size_t index) {
-  Lock::Region lock(pagesLock_);
+  Spinlock::Region lock(pagesLock_);
   auto &slot = pages_[index];
 
   if (slot == kUnallocated) {

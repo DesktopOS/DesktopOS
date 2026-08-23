@@ -129,7 +129,6 @@ kernel_cpp_sources = boot_archive_source + device_table_source + files(
   'syscall/time.cpp',
   'syscall/vmar.cpp',
   'sync/futex.cpp',
-  'sync/lock.cpp',
   'sync/semaphore.cpp',
   'sync/spinlock.cpp',
 )

@@ -9,8 +9,8 @@
 #include <boost/intrusive/set.hpp>
 #include <cstdint>
 #include <desktop/types.h>
-#include <kernel/lock.h>
 #include <kernel/object.h>
+#include <kernel/spinlock.h>
 
 namespace desktop::kernel {
 class Timer;

@@ -8,8 +8,8 @@
 #pragma once
 #include <atomic>
 #include <desktop/types.h>
-#include <kernel/lock.h>
 #include <kernel/object.h>
+#include <kernel/spinlock.h>
 
 namespace desktop::kernel {
 class Semaphore;
@@ -23,7 +23,7 @@ public:
 
   static SemaphoreRef create(int initialCount, int maxCount);
 
-  int release(int count = 1);
+  void release(int count = 1);
 
 private:
   Semaphore(int initialCount, int maxCount);

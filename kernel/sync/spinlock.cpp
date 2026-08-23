@@ -9,6 +9,24 @@
 
 namespace desktop::kernel {
 
+// The level this processor was at before the lock raised it is the region's, not the lock's. One
+// region is one acquisition, which is exactly what the level belongs to.
+Spinlock::Region::Region(Spinlock &lock, Access access)
+    : lock_(&lock), previous_(lock.acquire(access)) {}
+
+Spinlock::Region::~Region() {
+  if (lock_) {
+    lock_->release(previous_);
+  }
+}
+
+void Spinlock::Region::release() {
+  if (lock_) {
+    lock_->release(previous_);
+    lock_ = nullptr;
+  }
+}
+
 Spinlock::Spinlock(Irql irql) noexcept : requiredIrql_(irql), value_(0) {
   if ((irql < Irql::kDispatch) || (irql > Irql::kHigh)) {
     panic("Invalid interrupt protection level supplied to spinlock");
@@ -18,7 +36,7 @@ Spinlock::Spinlock(Irql irql) noexcept : requiredIrql_(irql), value_(0) {
 Irql Spinlock::acquire(Access access) {
   // Raised before the lock is taken, because the point of the level is to keep this processor from
   // being interrupted into something that would want the same lock. The level it was at goes back
-  // to the caller rather than into the lock, for the reason Lock::acquire gives.
+  // to the caller rather than into the lock, for the reason acquire gives.
   auto previousIrql = InterruptProtection::raise(requiredIrql_);
 
   if (access == Access::kExclusive) {

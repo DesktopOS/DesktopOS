@@ -217,7 +217,7 @@ private:
   void addToRunQueue();
   void *kernelStackTop() const;
   void prepareKernelStack();
-  int processWaitBlocks(bool aborted);
+  int processWaitBlocks(bool abandonAll);
 
   // Asks a thread that is not the caller to terminate, and pushes it towards the point where it
   // will. The thread kills itself from its own context, at the return to ring three: nothing else

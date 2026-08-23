@@ -17,7 +17,7 @@ static SemaphoreRef ReaperSemaphore;
 
 void reapThread(Thread *thread) {
   {
-    Lock::Region lock(DeadThreadsLock);
+    Spinlock::Region lock(DeadThreadsLock);
 
     // The reference the caller transferred, taken over by the list. Constructed from the pointer
     // rather than from a ThreadRef so that the count is not raised and lowered around a value that
@@ -34,7 +34,7 @@ int reaperThread(void *context) {
 
     ThreadRef thread;
     {
-      Lock::Region lock(DeadThreadsLock);
+      Spinlock::Region lock(DeadThreadsLock);
       assert(!DeadThreads.empty());
       thread = std::move(DeadThreads.front());
       DeadThreads.pop_front();

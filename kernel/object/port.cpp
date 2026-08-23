@@ -13,7 +13,7 @@
 namespace desktop::kernel {
 
 Port::Port(std::vector<PortPacket> packets)
-    : Object(InternalFlags::kWaitableSync), packets_(std::move(packets)), head_(0), count_(0),
+    : Object(Kind::kCounting), packets_(std::move(packets)), head_(0), count_(0),
       preferReady_(false) {}
 
 // No cap on the count. What bounds the ring is the check send makes against kMaxPackets while it
@@ -32,7 +32,7 @@ PortRef Port::create() {
 
 void Port::post(Observer &observer, Object::Notifications &pending) {
   {
-    Lock::Region lock(packetsLock_);
+    Spinlock::Region lock(packetsLock_);
     observer.reference();
     ready_.push_back(observer);
   }
@@ -58,7 +58,7 @@ size_t Port::claimPackets(size_t max, int64_t timeout) {
 
 void Port::take(Delivery *deliveries, size_t number) {
   {
-    Lock::Region lock(packetsLock_);
+    Spinlock::Region lock(packetsLock_);
 
     for (size_t i = 0; i < number; ++i) {
       // Every claim stands for a packet queued before it was made, so there is one here for each.
@@ -109,7 +109,7 @@ void Port::rearm(Delivery *deliveries, size_t number) {
 
 bool Port::send(const PortPacket &packet) {
   {
-    Lock::Region lock(packetsLock_);
+    Spinlock::Region lock(packetsLock_);
     if (count_ >= kMaxPackets) {
       return false;
     }

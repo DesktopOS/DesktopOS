@@ -8,11 +8,12 @@
 #include "object_int.h"
 
 #include <kernel/port.h>
+#include <list>
 
 namespace desktop::kernel {
 
-Object::Object(InternalFlags flags, int signal) : flags_(flags), refCount_(0), signal_(signal) {
-  if (isSet(flags, InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync) || (signal < 0)) {
+Object::Object(Kind kind, int signal) : kind_(kind), refCount_(0), signal_(signal) {
+  if (signal < 0) {
     throw InvalidParameterException();
   }
 }
@@ -32,61 +33,57 @@ void intrusive_ptr_release(Object *object) { object->close(); }
 
 void Object::reference() { ++refCount_; }
 
-int Object::signal(int count, int maxCount) {
+void Object::signal(int count, int maxCount) {
   Notifications pending;
-  int previous = signal(count, maxCount, pending);
+  signal(count, maxCount, pending);
 
   // Outside the lock the signal was taken under, which is the whole point of collecting them.
   pending.flush();
-  return previous;
 }
 
-int Object::signal(int count, int maxCount, Notifications &pending) {
-  if ((flags_ & (InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync)) == 0) {
+void Object::signal(int count, int maxCount, Notifications &pending) {
+  if (kind_ == Kind::kNone) {
     throw InvalidOperationException();
   }
 
-  Lock::Region lock(lock_);
-  return signalLocked(count, maxCount, pending);
+  Spinlock::Region lock(lock_);
+  signalLocked(count, maxCount, pending);
 }
 
 // Object lock must already be held when calling this function!
-int Object::signalLocked(int count, int maxCount, Notifications &pending) {
-  int oldCount = signal_;
-
-  // WaitableNotify objects wake all waiters (and further attempts to wait succeed without
-  // blocking). A signal of 1 represents a signalled object, and 0 represents non-signalled.
-  if (flags_ & InternalFlags::kWaitableNotify) {
+void Object::signalLocked(int count, int maxCount, Notifications &pending) {
+  // A broadcast object wakes every waiter, and a wait made afterwards succeeds without blocking. A
+  // signal of 1 represents a signalled object, and 0 represents non-signalled.
+  if (kind_ == Kind::kBroadcast) {
     if (count != 1) {
       throw InvalidParameterException();
     }
 
     signal_ = 1;
     wake(INT_MAX, pending);
-  } else {
-    // WaitableSync objects wake up to as many waiters as specified by count. The signal is
-    // incremented by count as well. The sum is taken in sixty-four bits, so a count large enough
-    // to overflow it is refused by the comparison rather than wrapping past it.
-    int64_t updated = static_cast<int64_t>(signal_) + count;
-    if ((count < 1) || (updated > maxCount)) {
-      throw InvalidParameterException();
-    }
-
-    // A signal count below zero is the number of blocked waiters, since only a wait that took it
-    // below zero blocked. Those are the ones there is now something for, and any count past them
-    // raises the signal instead of waking anybody.
-    int woken = static_cast<int>(std::min<int64_t>(count, std::max(-signal_, 0)));
-
-    signal_ = static_cast<int>(updated);
-    wake(woken, pending);
+    return;
   }
 
-  return oldCount;
+  // A counting object wakes up to as many waiters as specified by count, and raises the count by
+  // count as well. The sum is taken in sixty-four bits, so a count large enough to overflow it is
+  // refused by the comparison rather than wrapping past it.
+  int64_t updated = static_cast<int64_t>(signal_) + count;
+  if ((count < 1) || (updated > maxCount)) {
+    throw InvalidParameterException();
+  }
+
+  // A signal count below zero is the number of blocked waiters, since only a wait that took it
+  // below zero blocked. Those are the ones there is now something for, and any count past them
+  // raises the signal instead of waking anybody.
+  int woken = static_cast<int>(std::min<int64_t>(count, std::max(-signal_, 0)));
+
+  signal_ = static_cast<int>(updated);
+  wake(woken, pending);
 }
 
 // Object lock must already be held when calling this function!
 bool Object::isSignalledLocked() const {
-  if (flags_ & InternalFlags::kWaitableNotify) {
+  if (kind_ == Kind::kBroadcast) {
     return signal_ != 0;
   }
 
@@ -95,7 +92,7 @@ bool Object::isSignalledLocked() const {
 
 // Object lock must already be held when calling this function!
 uint64_t Object::signalCountLocked() const {
-  if (flags_ & InternalFlags::kWaitableNotify) {
+  if (kind_ == Kind::kBroadcast) {
     return 1;
   }
 
@@ -105,18 +102,18 @@ uint64_t Object::signalCountLocked() const {
 int Object::claimSignals(int max) {
   assert(max >= 0);
 
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
   int taken = std::min(max, std::max(signal_, 0));
   signal_ -= taken;
   return taken;
 }
 
 void Object::unsignal() {
-  if ((flags_ & InternalFlags::kWaitableNotify) == 0) {
+  if (kind_ != Kind::kBroadcast) {
     throw InvalidOperationException();
   }
 
-  Lock::Region lock(lock_);
+  Spinlock::Region lock(lock_);
   signal_ = 0;
 }
 
@@ -128,14 +125,30 @@ bool Object::wait(int64_t timeout) {
 
 int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   for (int i = 0; i < number; ++i) {
-    if ((objects[i]->flags_ & (InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync)) ==
-        0) {
+    if (objects[i]->kind_ == Kind::kNone) {
       throw InvalidOperationException();
     }
   }
 
   auto thread = currentThread();
   assert(thread->state_ == Thread::State::kRunning);
+
+  // Every block this wait can need, built before any object is touched. Allocation is the only
+  // thing in here that can fail, and a failure once a counting object's count has been taken would
+  // lose that count for good -- so all of it happens while there is still nothing to unwind, and
+  // registering a block below is a splice that cannot throw.
+  std::list<WaitBlockRef> blocks;
+  for (int i = 0; i < number; ++i) {
+    blocks.push_back(std::make_shared<WaitBlock>(objects[i], thread, i));
+  }
+
+  // A deadline is one more thing to be woken by rather than a case of its own, so it needs a block
+  // like any other object. Held apart from the rest until the timer is armed, because a wait
+  // satisfied before then is one the timer never joins.
+  std::list<WaitBlockRef> deadline;
+  if (timeout > 0) {
+    deadline.push_back(std::make_shared<WaitBlock>(thread->timer_, thread, -1));
+  }
 
   // Place the thread into the first wait state: WaitProcessing. In this state, the wait can be
   // aborted by finding a signalled object. It can also be aborted if an object for which a wait
@@ -155,26 +168,37 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     // All operations on object signal and waiter lists requires the object lock to be held.
     // The thread does not require a lock, as the thread itself (while running) is the only
     // actor to modify its awaiting list.
-    Lock::Region lock(objects[i]->lock_);
+    Spinlock::Region lock(objects[i]->lock_);
 
-    bool signalled = (objects[i]->flags_ & InternalFlags::kWaitableNotify) && objects[i]->signal_;
-    if (!signalled && (objects[i]->flags_ & InternalFlags::kWaitableSync)) {
+    bool signalled;
+    if (objects[i]->kind_ == Kind::kBroadcast) {
+      signalled = objects[i]->signal_ != 0;
+    } else {
+      // Taken as the wait is registered rather than when it is satisfied, so that the count belongs
+      // to this thread from the moment it is queued for one. Below zero is how many waiters are
+      // queued for a count that has not arrived yet.
       --objects[i]->signal_;
       signalled = objects[i]->signal_ >= 0;
     }
 
     if (signalled) {
       // The object is signalled (with decremented signal count if needed), so the wait is
-      // satisfied.
+      // satisfied. This object's block and every block behind it go unregistered, and are let go
+      // of when this call returns.
       earlyAbort = i;
       thread->state_ = Thread::State::kWaitAborted;
-    } else {
-      // Construct a wait block and insert it in the object's waiters list and the thread's
-      // awaiting list.
-      auto block = std::make_shared<WaitBlock>(objects[i], thread, i);
-      objects[i]->waiters_.insert(block);
-      thread->awaiting_.push_back(block);
+      break;
     }
+
+    // The block built for this object, which is at the head: every object ahead of it took one, and
+    // an object found signalled stops the loop rather than taking one.
+    auto &block = *blocks.front();
+    assert(block.number == i);
+
+    // Registered with the object and kept by the thread. Both move a block that already exists, so
+    // neither can fail now that the count above has been taken.
+    objects[i]->waiters_.push_back(block);
+    thread->awaiting_.splice(thread->awaiting_.end(), blocks, blocks.begin());
   }
 
   // If a timeout of 0 is specified and the wait has not been aborted, no signalled objects were
@@ -184,17 +208,16 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     return -1;
   }
 
-  // If a non-infinite, non-zero timeout is specified and no signalled object has been found, set
-  // up a wait block and then set the thread's timer to the requested timeout value. The order is
-  // important to ensure that the wait will be satisfied even if the timer expires immediately.
+  // If a non-infinite, non-zero timeout is specified and no signalled object has been found, arm
+  // the thread's timer, registering for it first. The order is important to ensure that the wait
+  // will be satisfied even if the timer expires immediately.
   if ((timeout > 0) && (thread->state_ != Thread::State::kWaitAborted)) {
     auto timer = thread->timer_;
 
     {
-      Lock::Region lock(timer->lock_);
-      auto block = std::make_shared<WaitBlock>(timer, thread, -1);
-      timer->waiters_.insert(block);
-      thread->awaiting_.push_back(block);
+      Spinlock::Region lock(timer->lock_);
+      timer->waiters_.push_back(*deadline.front());
+      thread->awaiting_.splice(thread->awaiting_.end(), deadline);
     }
 
     timer->set(Timer::Type::kRelative, timeout);
@@ -214,7 +237,7 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
       // If the thread was not in WaitProcessing, the wait must have been aborted.
       assert(expected == Thread::State::kWaitAborted);
 
-      // Clear the wait blocks. Whether this counts as abandoning them turns on why the abort
+      // Clear the wait blocks. Whether every one of them is abandoned turns on why the abort
       // happened, and the two reasons are opposite.
       //
       // With an early abort, the object that satisfies this wait was found already signalled in the
@@ -252,16 +275,15 @@ void Object::wake(int count, Notifications &pending) {
   while (count && !waiters_.empty()) {
     --count;
 
-    // Find a waiter to wake.
-    auto itr = waiters_.begin();
-    // The set erasure below invalidates the element reference, so this copy owns the wait block for
-    // the rest of the iteration.
-    auto block = *itr; // NOLINT(performance-unnecessary-copy-initialization)
-    auto thread = block->thread;
+    // Oldest first, which is what makes waiting on an object first come first served. The block
+    // belongs to the thread that is waiting, and that thread cannot reach the point where it lets
+    // go without taking this lock -- so it is here for as long as this critical section is.
+    auto &block = waiters_.front();
+    auto thread = block.thread;
 
     // Remove wait block from waiters list and mark it as signalled.
-    waiters_.erase(itr);
-    block->signalled = true;
+    waiters_.pop_front();
+    block.signalled = true;
 
   retry:
     std::underlying_type<Thread::State>::type expected = Thread::State::kWaitProcessing;
@@ -304,7 +326,7 @@ void Object::wake(int count, Notifications &pending) {
     // says it and the registration is finished. A counting one is a level, and its registration
     // outlives the packet -- what a packet from one of those means is that the count was not zero,
     // and it is the consumer draining until there is nothing left that says how much there was.
-    if (flags_ & InternalFlags::kWaitableNotify) {
+    if (kind_ == Kind::kBroadcast) {
       itr = observers_.erase(itr);
 
       // The list's reference goes to the delivery, or is dropped if a packet of this one is already
@@ -331,14 +353,14 @@ void Object::wake(int count, Notifications &pending) {
 void Object::observe(Observer &observer) {
   // Asked here rather than by the caller, which was handed a handle and told nothing about what it
   // names. Something that cannot be waited on has no readiness to report and never will.
-  if ((flags_ & (InternalFlags::kWaitableNotify | InternalFlags::kWaitableSync)) == 0) {
+  if (kind_ == Kind::kNone) {
     throw InvalidOperationException();
   }
 
   Notifications pending;
 
   {
-    Lock::Region lock(lock_);
+    Spinlock::Region lock(lock_);
     observer.reference();
     observers_.push_back(observer);
 

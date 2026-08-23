@@ -69,7 +69,7 @@ void installInterruptHandler(int irq, IsrFunction isr, void *context) {
   entry->context = context;
   entry->isr = isr;
 
-  Lock::Region lock(IsrListLock[irq]);
+  Spinlock::Region lock(IsrListLock[irq]);
   IsrList[irq].push_front(*entry);
 }
 
@@ -135,7 +135,7 @@ void unmaskInterrupt(int irq) {
 
 // One of the lines nothing is wired to, for a device that raises its interrupt by writing one.
 bool allocateMessageInterrupt(unsigned &line) {
-  Lock::Region lock(MessageLineLock);
+  Spinlock::Region lock(MessageLineLock);
 
   for (int i = 0; i < kMessageLineCount; ++i) {
     if (!MessageLineTaken[i]) {
@@ -153,7 +153,7 @@ void releaseMessageInterrupt(unsigned line) {
     return;
   }
 
-  Lock::Region lock(MessageLineLock);
+  Spinlock::Region lock(MessageLineLock);
   MessageLineTaken[line - kMessageLineBase] = false;
 }
 
@@ -187,7 +187,7 @@ void removeInterruptHandler(int irq, IsrFunction isr, void *context) {
 
   Isr *removed = nullptr;
   {
-    Lock::Region lock(IsrListLock[irq]);
+    Spinlock::Region lock(IsrListLock[irq]);
     for (auto itr = IsrList[irq].begin(); itr != IsrList[irq].end(); ++itr) {
       if ((itr->isr == isr) && (itr->context == context)) {
         removed = &*itr;
@@ -205,7 +205,7 @@ void removeInterruptHandler(int irq, IsrFunction isr, void *context) {
 void isrDispatch(TrapFrame *frame, int vector) {
   auto irq = vector - kIrq0Vector;
 
-  Lock::Region lock(IsrListLock[irq], Lock::Access::kShared);
+  Spinlock::Region lock(IsrListLock[irq], Spinlock::Access::kShared);
   for (auto itr = IsrList[irq].cbegin(); itr != IsrList[irq].cend(); ++itr) {
     if (itr->isr(itr->context)) {
       DbgPrintf("IRQ %d handled", irq);

@@ -257,7 +257,7 @@ void drainHeapMagazines() {
 
   for (uint_fast32_t processorIndex = 0; processorIndex < NumProcessors; ++processorIndex) {
     auto processor = (*Processors)[processorIndex];
-    Lock::Region magazineLock(processor->heapMagazineLock);
+    Spinlock::Region magazineLock(processor->heapMagazineLock);
     for (size_t classIndex = 0; classIndex < kHeapClassCount; ++classIndex) {
       auto &magazine = processor->heapMagazines[classIndex];
       drainMagazineLocked(classIndex, magazine, magazine.count);
@@ -272,7 +272,7 @@ void removeMagazineEntries(Slab *slab) {
 
   for (uint_fast32_t processorIndex = 0; processorIndex < NumProcessors; ++processorIndex) {
     auto processor = (*Processors)[processorIndex];
-    Lock::Region lock(processor->heapMagazineLock);
+    Spinlock::Region lock(processor->heapMagazineLock);
     auto &magazine = processor->heapMagazines[slab->classIndex];
     size_t output = 0;
     for (size_t i = 0; i < magazine.count; ++i) {
@@ -332,7 +332,7 @@ void *allocateSmall(size_t size) {
     if (PageMagazinesEnabled) {
       auto processor = currentPcb();
       {
-        Lock::Region lock(processor->heapMagazineLock);
+        Spinlock::Region lock(processor->heapMagazineLock);
         auto &magazine = processor->heapMagazines[classIndex];
         if (!magazine.count) {
           refillMagazine(classIndex, magazine);
@@ -406,7 +406,7 @@ void freeSmall(void *pointer, AllocationHeader *header) {
   uint64_t remaining;
   if (PageMagazinesEnabled) {
     auto processor = currentPcb();
-    Lock::Region lock(processor->heapMagazineLock);
+    Spinlock::Region lock(processor->heapMagazineLock);
     auto &magazine = processor->heapMagazines[classIndex];
     if (magazine.count == kHeapMagazineCapacity) {
       drainMagazineLocked(classIndex, magazine, kHeapMagazineBatch);

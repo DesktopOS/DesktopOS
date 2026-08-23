@@ -45,7 +45,7 @@ SystemCallError futexWait(physaddr_t key, const int *value, int expected, int64_
   auto &bucket = bucketOf(key);
 
   {
-    Lock::Region lock(bucket.lock);
+    Spinlock::Region lock(bucket.lock);
 
     // Read under the bucket lock, which is what closes the window this call exists to close: a
     // waker changes the word and then takes this lock, so a value that still matches here is one
@@ -68,7 +68,7 @@ SystemCallError futexWait(physaddr_t key, const int *value, int expected, int64_
   bool woken = thread->futex().wait(timeout);
 
   {
-    Lock::Region lock(bucket.lock);
+    Spinlock::Region lock(bucket.lock);
 
     // Still queued, so nobody took it: this is a timeout, or a thread pulled out of the wait on its
     // way to being terminated.
@@ -92,7 +92,7 @@ void futexWake(physaddr_t key, size_t count) {
   boost::intrusive::slist<FutexWaiter> taken;
 
   {
-    Lock::Region lock(bucket.lock);
+    Spinlock::Region lock(bucket.lock);
 
     for (auto itr = bucket.waiters.begin(); count && (itr != bucket.waiters.end());) {
       if (itr->key != key) {

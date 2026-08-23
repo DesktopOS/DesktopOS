@@ -11,7 +11,7 @@
 
 namespace desktop::kernel {
 
-Timer::Timer() : Object(InternalFlags::kWaitableNotify), maxExpiration_(0), minExpiration_(0) {}
+Timer::Timer() : Object(Kind::kBroadcast), maxExpiration_(0), minExpiration_(0) {}
 
 Timer::~Timer() {}
 
@@ -41,7 +41,7 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
 
   // All timer operations are protected by the timer queue lock.
   {
-    Lock::Region lock(TimerQueueLock);
+    Spinlock::Region lock(TimerQueueLock);
 
     creationTime_ = getMonotonicTicks();
     type_ = type;
@@ -76,7 +76,7 @@ void Timer::set(Type type, uint64_t minExpiration, uint64_t maxExpiration) {
   reference();
 
   {
-    Lock::Region lock(TimerQueueLock);
+    Spinlock::Region lock(TimerQueueLock);
     TimerQueueMax.insert(*this);
     TimerQueueMin.insert(*this);
   }
@@ -91,7 +91,7 @@ bool Timer::cancel() {
   TimerRef self(this);
 
   {
-    Lock::Region lock(TimerQueueLock);
+    Spinlock::Region lock(TimerQueueLock);
     if (!TimerMinHook::is_linked()) {
       return false;
     }

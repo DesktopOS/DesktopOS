@@ -142,7 +142,7 @@ void publishFreePages() {
 // The whole of the locked work. Returns zero rather than throwing, so that a caller can try
 // harder -- emptying the magazines -- before it gives up.
 static physaddr_t takeBlock(unsigned order, physaddr_t limit) {
-  Lock::Region lock(regionLock);
+  Spinlock::Region lock(regionLock);
 
   // Highest region first, so that low memory stays available for the requests that can only come
   // from there -- a device bounded at four gigabytes, and on a PC the 640 KB below the first hole,
@@ -190,7 +190,7 @@ static physaddr_t takeBlock(unsigned order, physaddr_t limit) {
 // The state is checked here and not by the caller, because a check outside the lock is two
 // processors freeing the same page and both finding it in use.
 static void releaseBlock(MemoryRegion &region, uint32_t index) {
-  Lock::Region lock(regionLock);
+  Spinlock::Region lock(regionLock);
 
   switch (region.info[index].state) {
   case PageState::kInUse:
@@ -273,7 +273,7 @@ static PageInfo &infoAt(MemoryRegion &region, physaddr_t address) {
 static void drainMagazines() {
   for (uint_fast32_t i = 0; i < NumProcessors; ++i) {
     auto processor = (*Processors)[i];
-    Lock::Region lock(processor->pageMagazineLock);
+    Spinlock::Region lock(processor->pageMagazineLock);
 
     while (processor->pageMagazineCount) {
       auto page = processor->pageMagazine[--processor->pageMagazineCount];
@@ -291,7 +291,7 @@ static physaddr_t takeCachedPage() {
   auto processor = currentPcb();
 
   {
-    Lock::Region lock(processor->pageMagazineLock);
+    Spinlock::Region lock(processor->pageMagazineLock);
 
     // A whole batch under one acquisition of the allocator lock, and only once there is nothing
     // left to hand out -- refilling while the magazine still has pages would take the lock as
@@ -327,7 +327,7 @@ static physaddr_t takeCachedPage() {
 // through to the panic there rather than being cached a second time.
 static bool cachePage(MemoryRegion &region, physaddr_t address) {
   auto processor = currentPcb();
-  Lock::Region lock(processor->pageMagazineLock);
+  Spinlock::Region lock(processor->pageMagazineLock);
 
   auto &info = infoAt(region, address);
   if ((processor->pageMagazineCount == ProcessorControlBlock::kPageMagazineCapacity) ||

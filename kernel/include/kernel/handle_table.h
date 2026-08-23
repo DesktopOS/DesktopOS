@@ -10,8 +10,8 @@
 #include <boost/core/noncopyable.hpp>
 #include <cstdint>
 #include <desktop/types.h>
-#include <kernel/lock.h>
 #include <kernel/object.h>
+#include <kernel/spinlock.h>
 #include <vector>
 
 namespace desktop::kernel {

@@ -200,7 +200,7 @@ static size_t pageIndex(const void *address) {
 // The whole of the locked work behind a reservation. Returns kNoPoolBlock rather than throwing, so
 // that the caller reports the shortage in its own terms.
 static size_t takeBlock(unsigned order) {
-  Lock::Region lock(poolLock);
+  Spinlock::Region lock(poolLock);
 
   for (auto available = order; available < kPoolOrderCount; ++available) {
     auto index = findFree(available);
@@ -234,7 +234,7 @@ static size_t takeBlock(unsigned order) {
 // else can reach them while it does. The state is checked here and not by the caller, because a
 // check outside the lock is two processors freeing the same reservation and both finding it in use.
 static unsigned claimBlock(size_t index) {
-  Lock::Region lock(poolLock);
+  Spinlock::Region lock(poolLock);
 
   auto order = orderAt(index);
   if (order == kPoolOrderCount) {
@@ -249,7 +249,7 @@ static unsigned claimBlock(size_t index) {
 }
 
 static void releaseBlock(size_t index, unsigned order) {
-  Lock::Region lock(poolLock);
+  Spinlock::Region lock(poolLock);
 
   FreePages += size_t{1} << order;
   clearStart(order, index);
@@ -278,7 +278,7 @@ static void releaseBlock(size_t index, unsigned order) {
 // panic before a page table entry is touched. Under the lock because the block it reads is one
 // another processor may be splitting or merging.
 static void checkCommittable(size_t index, size_t pages) {
-  Lock::Region lock(poolLock);
+  Spinlock::Region lock(poolLock);
 
   size_t base;
   auto order = orderCovering(index, base);

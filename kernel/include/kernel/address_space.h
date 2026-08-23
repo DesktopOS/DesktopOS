@@ -9,11 +9,11 @@
 #include <base/system/handle.h>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
-#include <kernel/lock.h>
 #include <kernel/memory.h>
 #include <kernel/object.h>
 #include <kernel/pageset.h>
 #include <kernel/range_allocator.h>
+#include <kernel/spinlock.h>
 
 namespace desktop::kernel {
 

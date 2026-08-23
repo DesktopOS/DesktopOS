@@ -8,8 +8,8 @@
 #pragma once
 #include <arch/context.h>
 #include <boost/intrusive/slist.hpp>
-#include <kernel/lock.h>
 #include <kernel/processor.h>
+#include <kernel/spinlock.h>
 
 namespace desktop::kernel {
 // One registration on an interrupt line. Several may share a line, and each is asked in turn until

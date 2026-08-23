@@ -8,5 +8,5 @@
 #pragma once
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
-#include <kernel/lock.h>
 #include <kernel/semaphore.h>
+#include <kernel/spinlock.h>

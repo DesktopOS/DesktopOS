@@ -22,7 +22,7 @@ void Dpc::handler(TrapFrame *frame) {
   while (!DpcQueue.empty()) {
     auto &dpc = DpcQueue.front();
     {
-      Lock::Region lock(dpc.lock_);
+      Spinlock::Region lock(dpc.lock_);
       DpcQueue.pop_front();
     }
 
@@ -37,8 +37,8 @@ void Dpc::handler(TrapFrame *frame) {
 void runDeferredProcedureCalls() { Dpc::handler(nullptr); }
 
 bool Dpc::queue(int number) {
-  Lock::Region queueLock(pcb(number)->dpcLock);
-  Lock::Region dpcLock(lock_);
+  Spinlock::Region queueLock(pcb(number)->dpcLock);
+  Spinlock::Region dpcLock(lock_);
 
   if (is_linked()) {
     return false;
