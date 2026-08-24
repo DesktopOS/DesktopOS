@@ -155,21 +155,22 @@ void Reader::State::release(unsigned pool, size_t index) noexcept {
 }
 
 Held &Held::operator=(Held &&other) noexcept {
-  if (this != &other) {
-    if (reader_) {
-      reader_->state_->release(pool_, index_);
-    }
-
-    reader_ = other.reader_;
-    pool_ = other.pool_;
-    index_ = other.index_;
-    other.reader_ = nullptr;
-  }
-
+  // Swapped rather than given back and then taken over. Whatever this was holding goes back when
+  // `other` is destroyed, which is the one place a buffer is ever released and is also why this
+  // needs no self-assignment check.
+  std::swap(reader_, other.reader_);
+  std::swap(pool_, other.pool_);
+  std::swap(index_, other.index_);
   return *this;
 }
 
 Held::~Held() {
+  // The analyser reads a coroutine promise's `T value{}` as leaving its members untouched, so every
+  // co_return of one of these looks to it like a swap against garbage and the branch below is where
+  // it says so. Held has one constructor and it sets all three members; there is nothing here to
+  // fix.
+  //
+  // NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Branch)
   if (reader_) {
     reader_->state_->release(pool_, index_);
   }

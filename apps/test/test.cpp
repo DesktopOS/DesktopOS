@@ -3067,16 +3067,17 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // The RPC names an application, not a place in the boot archive. Keeping that distinction is
-  // what allows the path tree to become part of a broader filesystem without making callers carry
-  // its layout as an API.
+  // A bare name is an application of the archive and a path is somewhere in the namespace, which is
+  // what a program off a volume is asked for by -- useNamespace does that one, where the namespace
+  // is already assembled. This is the same call reaching nowhere, which still has to be answered.
   auto absolute = loader.launchRequest();
-  absolute.setName("/Desktop/Apps/Hello");
+  absolute.setName("/Nowhere/Apps/Hello");
 
   auto pathRefused = co_await absolute.send();
-  printf("  asking with an archive path answered %ld.\n", static_cast<long>(pathRefused.status()));
+  printf("  asking with a path that names nothing answered %ld.\n",
+         static_cast<long>(pathRefused.status()));
   if (pathRefused.ok()) {
-    printf("  a launch name should be one component, not an archive path.\n");
+    printf("  a path the namespace does not hold should not start anything.\n");
     ++failures;
   }
 
@@ -4282,6 +4283,53 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
          static_cast<long>(missing.status));
   if (missing.ok()) {
     ++failures;
+  }
+
+  // And a program run off the volume, through the namespace, which is where the two views of
+  // /Desktop stop being two. Nothing was copied to start it: its read-execute segments are windows
+  // onto the pageset the file system caches that file in, the same pageset a reader of the file
+  // would be handed, and its libraries came off the volume beside it the same way.
+  desktop::ChannelHandle loaderChannel;
+  if (auto status = openService("loader", loaderChannel);
+      status != desktop::SystemCallError::kSuccess) {
+    printf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    ++failures;
+  } else {
+    desktop::base::rpc::Client loaderTransport(executor, loaderChannel,
+                                               desktop::rpc::Loader::kInterfaceId);
+    desktop::rpc::Loader::Client loader(loaderTransport);
+    loaderTransport.start();
+
+    auto fromVolume = "/Volumes/" + mount + "/Desktop/Apps/Hello";
+    auto request = loader.launchRequest();
+    request.setName(fromVolume.c_str());
+
+    auto started = co_await request.send();
+    if (!started.ok()) {
+      printf("  launching %s failed with %ld.\n", fromVolume.c_str(),
+             static_cast<long>(started.status()));
+      ++failures;
+    } else {
+      constexpr long kHelloExitCode = 7;
+      auto process = started.handles.process;
+
+      if (auto status = co_await desktop::base::Awaitable(executor, process);
+          status != desktop::SystemCallError::kSuccess) {
+        printf("  waiting for it failed with %ld.\n", static_cast<long>(status));
+        ++failures;
+      } else {
+        long code = -1;
+        desktop::base::processGetExitCode(process, &code);
+        printf("  %s ran and exited with code %ld, expecting %ld.\n", fromVolume.c_str(), code,
+               kHelloExitCode);
+        failures += code != kHelloExitCode;
+      }
+
+      desktop::base::handleClose(process);
+    }
+
+    loaderTransport.stop();
+    desktop::base::handleClose(loaderChannel);
   }
 
   volumesTransport.stop();

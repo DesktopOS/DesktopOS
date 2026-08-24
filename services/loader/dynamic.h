@@ -27,8 +27,11 @@ struct Object {
   // archive entry for the executable, which nothing names by DT_NEEDED.
   std::string name;
 
-  // Where its bytes are, in the archive and in this process's mapping of it.
+  // Where its bytes are, in this process's mapping of them, and the pageset they live in. The
+  // second is per object rather than per graph, because a program off a volume is one pageset per
+  // file while a program out of the archive is one pageset for all of them.
   Payload payload;
+  desktop::base::PagesetRef pages;
 
   // Where it will be loaded, and how much address space it takes. An executable says where it goes
   // and gets a bias of zero; a shared object is placed and gets the bias of wherever that was.
@@ -90,20 +93,21 @@ struct Object {
 // The whole of what a program is built from, in the order the objects have to be initialised: a
 // dependency before whatever needs it, and the executable last.
 //
-// Resolved by name against the boot archive, because a soname is all a DT_NEEDED gives and there is
-// no file system to look one up in. False, having said which name, if something is missing or is
-// not an object this can load.
+// Resolved by name against `libraries`, because a soname is all a DT_NEEDED gives. Which source
+// that is decides where a program's libraries come from: the archive for everything the system
+// starts with, and a directory of the namespace for a program loaded off a volume. False, having
+// said which name, if something is missing or is not an object this can load.
 // Whether an image is made of more than itself: a program with a PT_DYNAMIC names other objects and
 // has to be linked against them, and one without is complete as it stands.
 bool isDynamic(const Payload &payload);
 
-bool resolveGraph(const desktop::BootArchive &archive, const Payload &program,
-                  const char *programName, std::vector<Object> &objects);
+bool resolveGraph(const Source &libraries, const Located &program, const char *programName,
+                  std::vector<Object> &objects);
 
 // Places a resolved graph in an address space and relocates it.
 //
 // Each object is given somewhere to live, its read-only and read-execute segments become mappings
-// of the archive itself -- shared by every process built from the same image, and correct
+// of the pageset it came in -- shared by every process built from the same image, and correct
 // unrelocated because none of these objects has TEXTREL -- and its writable segments become
 // pagesets of their own that this process fills.
 //
@@ -118,9 +122,8 @@ bool resolveGraph(const desktop::BootArchive &archive, const Payload &program,
 //
 // Raises on anything that stops the graph being placed. Whatever was reserved before that is in
 // `reservations` by then and is the caller's to drop, which releasing it is.
-void loadGraph(desktop::base::AddressSpaceRef space, desktop::base::PagesetRef archive,
-               std::vector<Object> &objects, std::vector<desktop::base::Vmar> &reservations,
-               uintptr_t &entryPoint);
+void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &objects,
+               std::vector<desktop::base::Vmar> &reservations, uintptr_t &entryPoint);
 
 // Writes the table describing a loaded graph into the process it was loaded into, and says where it
 // landed.

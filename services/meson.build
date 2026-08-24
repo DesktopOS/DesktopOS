@@ -19,7 +19,7 @@ program_sources += {
     'loader/dynamic.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
-  ) + boot_archive_source,
+  ) + boot_archive_source + vfs_client_source,
   'TestService': files('testservice/testservice.cpp'),
   'Volumes': files('volumes/volumes.cpp'),
   # The reading, the caching and the paging are library/filesystem, shared by every format. What is
@@ -58,7 +58,7 @@ capnp_schemas += {
 }
 
 program_schemas += {
-  'Loader': ['loader', 'service_registry'],
+  'Loader': ['loader', 'service_registry', 'vfs', 'filesystem'],
   'TestService': ['testservice', 'service_registry'],
   'DeviceManager': ['device', 'service_registry'],
   'Volumes': ['volume', 'block', 'device', 'service_registry'],

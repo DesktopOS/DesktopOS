@@ -20,8 +20,6 @@
 namespace loader {
 namespace {
 
-constexpr std::string_view kLibrariesDirectory = "/Desktop/Libraries";
-
 uintptr_t alignDown(uintptr_t value) { return value & ~(kPageSize - 1); }
 uintptr_t alignUp(uintptr_t value) { return alignDown(value + kPageSize - 1); }
 
@@ -213,11 +211,13 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
   return true;
 }
 
-// Reads an object's headers out of the archive: what it is, where its segments want to be, and what
-// it says about itself.
-bool readObject(const Payload &payload, const char *name, Object &object) {
+// Reads an object's headers out of wherever it was found: what it is, where its segments want to
+// be, and what it says about itself.
+bool readObject(const Located &image, const char *name, Object &object) {
+  const auto &payload = image.payload;
   object.name = name;
   object.payload = payload;
+  object.pages = image.pages;
 
   if (payload.size < sizeof(Elf64_Ehdr)) {
     printf("%s is too small to be an object.\n", name);
@@ -338,8 +338,8 @@ bool isDynamic(const Payload &payload) {
   return false;
 }
 
-bool resolveGraph(const desktop::BootArchive &archive, const Payload &program,
-                  const char *programName, std::vector<Object> &objects) {
+bool resolveGraph(const Source &libraries, const Located &program, const char *programName,
+                  std::vector<Object> &objects) {
   objects.clear();
 
   Object root;
@@ -370,18 +370,18 @@ bool resolveGraph(const desktop::BootArchive &archive, const Payload &program,
         continue;
       }
 
-      // By the name the object asked for. A soname is the whole of what a DT_NEEDED says, and with
-      // no broader file system there is nowhere to look it up but /Desktop/Libraries in the boot
-      // archive it came in.
-      Payload payload{};
-      if (!archive.findIn(kLibrariesDirectory, name, payload)) {
-        printf("The boot archive has no %s, which %s needs.\n", name.c_str(),
+      // By the name the object asked for, in whatever the caller said its libraries are kept in:
+      // the archive for a program the system starts with, and a directory of the namespace for one
+      // loaded off a volume. A soname is the whole of what a DT_NEEDED says either way.
+      Located found;
+      if (!libraries.find(name, found)) {
+        printf("%s has no %s, which %s needs.\n", libraries.describe(), name.c_str(),
                objects[i].name.c_str());
         return false;
       }
 
       Object object;
-      if (!readObject(payload, name.c_str(), object)) {
+      if (!readObject(found, name.c_str(), object)) {
         return false;
       }
 
@@ -458,12 +458,12 @@ void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
 
 // Puts one object's segments where they go.
 //
-// The read-only and read-execute ones are windows onto the archive, shared with every other process
-// built from the same image and needing no copy, which is correct only because none of these
-// objects relocates anything outside a writable segment. The writable ones become pagesets of their
-// own, filled here with the file's bytes and left mapped so that relocation can patch them.
-void placeObject(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
-                 const Object &object, Placement &placement) {
+// The read-only and read-execute ones are windows onto the pageset the object came in, shared with
+// every other process built from the same image and needing no copy, which is correct only because
+// none of these objects relocates anything outside a writable segment. The writable ones become
+// pagesets of their own, filled here with the file's bytes and left mapped so that relocation can
+// patch them.
+void placeObject(desktop::base::VmarRef vmar, const Object &object, Placement &placement) {
   for (size_t i = 0; i < object.phdrCount; ++i) {
     const auto &phdr = object.phdrs[i];
     if (phdr.p_type != PT_LOAD) {
@@ -486,7 +486,7 @@ void placeObject(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
       mapAt(vmar, start, limit - start,
             (phdr.p_flags & PF_X) ? desktop::MemoryPermissions::kReadExecute
                                   : desktop::MemoryPermissions::kRead,
-            archive, object.payload.offset + alignDown(phdr.p_offset));
+            object.pages, object.payload.offset + alignDown(phdr.p_offset));
       continue;
     }
 
@@ -691,9 +691,8 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
 }
 } // namespace
 
-void loadGraph(desktop::base::AddressSpaceRef space, desktop::base::PagesetRef archive,
-               std::vector<Object> &objects, std::vector<desktop::base::Vmar> &reservations,
-               uintptr_t &entryPoint) {
+void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &objects,
+               std::vector<desktop::base::Vmar> &reservations, uintptr_t &entryPoint) {
   Placement placement;
 
   // Thread-local blocks first, and in an order of their own: the executable's block comes before
@@ -776,7 +775,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::base::PagesetRef a
   }
 
   for (size_t i = 0; i < objects.size(); ++i) {
-    placeObject(reservations[i], archive, objects[i], placement);
+    placeObject(reservations[i], objects[i], placement);
   }
 
   size_t applied = 0;

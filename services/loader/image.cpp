@@ -238,9 +238,9 @@ void placePrivateSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef 
 }
 } // namespace
 
-desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space,
-                               desktop::base::PagesetRef archive, const Payload &payload,
+desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Located &image,
                                Layout &layout) {
+  const auto &payload = image.payload;
   auto header = static_cast<const Elf64_Ehdr *>(payload.data);
   if (!isLoadable(payload, header) || !imageBounds(payload, layout.base, layout.limit)) {
     throw desktop::InvalidFormatException();
@@ -275,16 +275,16 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space,
     }
 
     if (phdr.p_flags & PF_W) {
-      placePrivateSegment(vmar, archive, payload, phdr, permissions);
+      placePrivateSegment(vmar, image.pages, payload, phdr, permissions);
     } else {
-      placeSharedSegment(vmar, archive, payload, phdr, permissions);
+      placeSharedSegment(vmar, image.pages, payload, phdr, permissions);
     }
 
     printf("  Segment %hu: %llx +%llx (%llx in file), flags %x, %s.\n", i,
            static_cast<unsigned long long>(phdr.p_vaddr),
            static_cast<unsigned long long>(phdr.p_memsz),
            static_cast<unsigned long long>(phdr.p_filesz), phdr.p_flags,
-           (phdr.p_flags & PF_W) ? "copy-on-write" : "shared with the archive");
+           (phdr.p_flags & PF_W) ? "copy-on-write" : "shared with the image");
   }
 
   return vmar;

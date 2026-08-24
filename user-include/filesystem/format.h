@@ -60,7 +60,10 @@ class Reader;
 // read that failed must not leave a mounted volume one buffer poorer.
 class Held {
 public:
-  Held() = default;
+  // Written out rather than defaulted, so that every member is set in one place. A defaulted
+  // constructor over default member initialisers is the same thing to the compiler and not to the
+  // static analyser, which reads it as leaving them untouched.
+  Held() : reader_(nullptr), pool_(0), index_(0) {}
   Held(Reader &reader, unsigned pool, size_t index)
       : reader_(&reader), pool_(pool), index_(index) {}
   Held(Held &&other) noexcept : reader_(other.reader_), pool_(other.pool_), index_(other.index_) {
@@ -80,9 +83,9 @@ public:
   const base::PagesetRef &pages() const;
 
 private:
-  Reader *reader_ = nullptr;
-  unsigned pool_ = 0;
-  size_t index_ = 0;
+  Reader *reader_;
+  unsigned pool_;
+  size_t index_;
 };
 
 // Reading the volume, which is the half of a file system a format does not do.

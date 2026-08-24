@@ -14,6 +14,7 @@
 #include <machine.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string>
 
 namespace loader {
 
@@ -27,8 +28,40 @@ inline constexpr size_t kPageSize = 0x1000;
 // for the same reason: it is what the C library needs before it can place anything of its own.
 inline constexpr size_t kStackSize = 8 * kPageSize;
 
-// One file in the boot archive, using the shared reader's validated view directly.
+// One file in the boot archive, using the shared reader's validated view directly. It is also what
+// a file reached through the namespace is described by, the three fields a loader needs of one --
+// where its bytes are readable, how many there are, and where they begin in the pageset holding
+// them -- being the same either way.
 using Payload = desktop::BootArchive::File;
+
+// One image and the pages it lives in.
+//
+// The pageset is what the read-execute segments become windows onto, so a process built from an
+// image shares its text with every other process built from the same one. For the archive that is
+// one pageset holding every file; for the namespace it is one pageset per file, which is what a
+// file is. Nothing above this line has to know which.
+struct Located {
+  Payload payload;
+  desktop::base::PagesetRef pages;
+};
+
+// Where the loader finds an image by name.
+//
+// Two of them. The archive is a single mapping holding every file the system booted with, so
+// finding one in it is arithmetic. The namespace is a directory somebody walked and mapped, so
+// finding one there is a lookup in what was mapped -- and it is mapped in advance, before a graph
+// is resolved, because resolving one is not something that can wait for a message.
+class Source {
+public:
+  virtual ~Source() = default;
+
+  // The object called `name`, or false for a name this source does not hold. A soname is the whole
+  // of what a DT_NEEDED says, so this is asked nothing else.
+  virtual bool find(const std::string &name, Located &into) const = 0;
+
+  // What to call this source when saying a name was not in it.
+  virtual const char *describe() const = 0;
+};
 
 // Where an image ended up. The entry point and the stack pointer are what a thread is created with;
 // the bounds are for saying what was done.
@@ -59,19 +92,18 @@ struct Bootstrap {
 
 // Places an image's loadable segments in an address space, which is not this process's.
 //
-// The read-only and read-execute segments become mappings of the archive itself, so the bytes are
-// never copied and every process built from the same image shares them. The writable ones become
-// mappings of it that vmarAlloc turns copy-on-write, so a process writing to its own data is the
-// thing that gives it a page of its own.
+// The read-only and read-execute segments become mappings of the pageset the image lives in, so the
+// bytes are never copied and every process built from the same image shares them. The writable ones
+// become mappings of it that vmarAlloc turns copy-on-write, so a process writing to its own data is
+// the thing that gives it a page of its own.
 //
-// `archive` names the pageset the payload lives in. What comes back is the reservation the image
-// was placed in, which the caller holds for as long as the process does -- a reservation lives
-// exactly as long as a handle names it, so dropping this is releasing the image.
+// What comes back is the reservation the image was placed in, which the caller holds for as long as
+// the process does -- a reservation lives exactly as long as a handle names it, so dropping this is
+// releasing the image.
 //
 // Raises on anything that stops the image being placed, and places nothing when it does: the
 // reservation is only handed over once every segment is in it.
-desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space,
-                               desktop::base::PagesetRef archive, const Payload &payload,
+desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Located &image,
                                Layout &layout);
 
 // Builds the initial stack of a process and returns the reservation holding it, with `stackTop`

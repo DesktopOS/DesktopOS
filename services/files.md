@@ -274,6 +274,15 @@ There is no bootstrap problem in that, only an ordering one: the Loader implemen
 registry the namespace is opened through, so it opens its own. The archive stays the source for
 everything that has to exist before a volume can be mounted.
 
+What that came to is a `Source` -- the one thing the loader asks of wherever images come from, which
+is an object by name -- and a pageset per object rather than one for the whole graph. The archive is
+one mapping of every file, so finding one in it is arithmetic and every object shares its pageset. A
+directory of the namespace is walked and mapped before the graph is resolved, because resolving one
+is straight-line code and reaching a namespace is a message per component; a libraries directory
+holds a handful of files, and a mapping of a file is demand paged, so the pages nothing reads cost
+nothing. A bare name is an application of the archive and a path is somewhere in the namespace, and
+below that distinction the two are the same code.
+
 ## A file system is a service
 
 Two branches of a `mount` method is not a plug-in point. The matching machinery already exists one
@@ -422,7 +431,7 @@ not.
 | 2 | One pageset, three sources; the slot shrinks to eight bytes | done |
 | 3 | Faults in runs; mapping ahead; `touch` may wait | done |
 | 4 | `library/filesystem` and the `Format` contract; `File.map`; one pageset per file | done |
-| 5 | The Loader runs a program off a volume, through the namespace | |
+| 5 | The Loader runs a program off a volume, through the namespace | done |
 | 6 | Probe-based mounting; `fat` and `archive` as separate services | |
 | 7 | POSIX: a descriptor table, `open`/`read`/`seek`/`close`/`stat`, file-backed `mmap` | |
 | 8 | Reverse mappings: supply moves, and pages can be reclaimed | |

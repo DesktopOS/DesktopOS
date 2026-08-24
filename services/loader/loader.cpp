@@ -9,10 +9,14 @@
 #include "image.h"
 #include "manifest.h"
 
+#include "../vfs/client.h"
+
+#include <base/async.h>
 #include <base/channel.h>
 #include <base/error.h>
 #include <base/executor.h>
 #include <base/handle.h>
+#include <base/name.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -22,14 +26,19 @@
 #include <base/vmar.h>
 #include <desktop/types.h>
 #include <exception>
+#include <filesystem.capnp.h>
+#include <filesystem.rpc.h>
 #include <loader.rpc.h>
 #include <memory>
 #include <service_registry.rpc.h>
 #include <stdio.h>
 #include <string.h>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <vfs.capnp.h>
+#include <vfs.rpc.h>
 
 // The first user mode program. The kernel starts this one, having copied it into a fresh address
 // space itself, and it starts everything else: given a name in the boot archive it makes a process,
@@ -52,6 +61,21 @@ constexpr char kProgram[] = "Test";
 constexpr std::string_view kAppsDirectory = "/Desktop/Apps";
 constexpr std::string_view kServicesDirectory = "/Desktop/Services";
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
+
+// What a program's libraries are kept in, relative to the directory tree it was found in. The
+// archive lays them out this way and so does a volume, which is what lets one rule serve both.
+constexpr std::string_view kLibrariesDirectory = "/Desktop/Libraries";
+
+// The namespace, which is how a program off a volume is reached. Opened through the loader's own
+// service registry: it is the registry, so there is no bootstrap problem here, only the ordering
+// one -- everything that has to exist before a volume can be mounted comes out of the archive.
+constexpr const char *kNamespaceService = "vfs";
+
+// And what the libraries directory of an install is called, which is the last component of
+// kLibrariesDirectory and is what a namespace path is built from.
+constexpr std::string_view kLibrariesName = "Libraries";
+
+constexpr size_t kPageSize = 0x1000;
 
 // Names the phase a failure came out of, and passes the failure on.
 //
@@ -121,6 +145,177 @@ Archive mapArchive() {
 //
 // The address space handle goes with them, and is what a later phase reaches for when it wants to
 // place something else in a process that is already running.
+// The boot archive as a source of images.
+//
+// One mapping holding every file the system booted with, so finding one is arithmetic in the table
+// at its front and every object of every graph shares the one pageset.
+class ArchiveSource : public loader::Source {
+public:
+  ArchiveSource(const Archive &archive, std::string_view directory)
+      : archive_(archive), directory_(directory) {}
+
+  bool find(const std::string &name, loader::Located &into) const override {
+    if (!archive_.reader.findIn(directory_, name, into.payload)) {
+      return false;
+    }
+
+    into.pages = archive_.pageset;
+    return true;
+  }
+
+  const char *describe() const override { return "The boot archive"; }
+
+private:
+  const Archive &archive_;
+  std::string_view directory_;
+};
+
+// A directory of the namespace as a source of images.
+//
+// Materialised rather than looked up when asked: every file in the directory is opened and mapped
+// before a graph is resolved, because resolving one is straight-line code and reaching a namespace
+// is a message per component. A libraries directory holds a handful of files, so what this costs is
+// a handful of mappings -- and a mapping of a file is demand paged, so the pages nothing reads cost
+// nothing at all.
+// One image of the namespace, mapped where this process can read it.
+//
+// Held by pointer wherever there are several, because a Located handed out of one names the pageset
+// it holds.
+struct MappedImage {
+  std::string name;
+  loader::Payload payload;
+  desktop::base::Pageset pages;
+  desktop::base::Vmar reservation;
+};
+
+// Maps one, which is what File.map is for: the pageset that comes back is the one the file system
+// keeps that file's pages in, so this mapping and the read-execute segments the process ends up
+// with are windows onto the same pages. Nothing is copied anywhere, and nothing is read until the
+// relocations or the first instruction reach it.
+desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
+                                    desktop::ChannelHandle channel, MappedImage &into);
+
+class NamespaceSource : public loader::Source {
+public:
+  bool find(const std::string &name, loader::Located &into) const override {
+    for (const auto &file : files_) {
+      if (desktop::base::sameName(file->name, name)) {
+        into.payload = file->payload;
+        into.pages = file->pages;
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  const char *describe() const override { return where_.c_str(); }
+
+  // Opens every file of `directory` and maps it. False if the directory could not be listed; a file
+  // that will not map is reported and left out, because a libraries directory with something odd in
+  // it should still supply the libraries.
+  desktop::base::Async<bool> fill(desktop::base::Executor &executor,
+                                  desktop::rpc::Directory::Client &directory, std::string where);
+
+private:
+  std::string where_;
+  std::vector<std::unique_ptr<MappedImage>> files_;
+};
+
+desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
+                                    desktop::ChannelHandle channel, MappedImage &into) {
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::File::kInterfaceId);
+  desktop::rpc::File::Client file(transport);
+  transport.start();
+
+  auto placed = co_await file.mapRequest().send();
+  transport.stop();
+
+  if (!placed.ok()) {
+    printf("Mapping %s failed with %ld.\n", into.name.c_str(), static_cast<long>(placed.status()));
+    desktop::base::handleClose(channel);
+    co_return false;
+  }
+
+  auto window = placed.results().getOffset();
+  auto size = placed.results().getSize();
+  auto extent = (window + size + kPageSize - 1) & ~uint64_t{kPageSize - 1};
+
+  try {
+    // A pageset arriving over a channel says nothing about how large it is, so what it is adopted
+    // as is what the window says it has to be. The whole of it is mapped rather than the file's own
+    // pages, so that an offset into the pageset is an offset into this mapping too.
+    into.pages = desktop::base::Pageset(
+        desktop::base::PagesetRef(placed.handles.pages, static_cast<size_t>(extent)));
+    into.reservation =
+        desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, static_cast<size_t>(extent));
+
+    auto at = into.reservation.map(into.pages, static_cast<size_t>(extent),
+                                   desktop::MemoryPermissions::kRead,
+                                   desktop::MemoryCache::kWriteBack, 0, into.reservation.start());
+
+    into.payload.data = reinterpret_cast<const void *>(at + window);
+    into.payload.offset = static_cast<size_t>(window);
+    into.payload.size = static_cast<size_t>(size);
+  } catch (const std::exception &thrown) {
+    printf("Mapping %s failed: %s.\n", into.name.c_str(), thrown.what());
+    desktop::base::handleClose(channel);
+    co_return false;
+  }
+
+  desktop::base::handleClose(channel);
+  co_return true;
+}
+
+desktop::base::Async<bool> NamespaceSource::fill(desktop::base::Executor &executor,
+                                                 desktop::rpc::Directory::Client &directory,
+                                                 std::string where) {
+  where_ = std::move(where);
+
+  for (uint32_t cursor = 0;;) {
+    auto request = directory.listRequest();
+    request.setCursor(cursor);
+
+    auto listed = co_await request.send();
+    if (!listed.ok()) {
+      printf("Listing %s failed with %ld.\n", where_.c_str(), static_cast<long>(listed.status()));
+      co_return false;
+    }
+
+    for (auto entry : listed.results().getEntries()) {
+      if (entry.getDirectory()) {
+        continue;
+      }
+
+      std::string name = entry.getName().cStr();
+
+      auto opening = directory.openRequest();
+      opening.setName(name.c_str());
+
+      auto opened = co_await opening.send();
+      if (!opened.ok()) {
+        printf("Opening %s in %s failed with %ld.\n", name.c_str(), where_.c_str(),
+               static_cast<long>(opened.status()));
+        continue;
+      }
+
+      auto mapped = std::make_unique<MappedImage>();
+      mapped->name = name;
+      if (co_await mapImage(executor, opened.handles.file, *mapped)) {
+        files_.push_back(std::move(mapped));
+      }
+    }
+
+    if (!listed.results().getMore()) {
+      break;
+    }
+
+    cursor = listed.results().getNext();
+  }
+
+  co_return true;
+}
+
 struct Launched {
   desktop::base::Process process;
   desktop::base::AddressSpace space;
@@ -167,26 +362,27 @@ struct Session {
   bool ended = false;
 };
 
-// Builds a process out of an image and starts it. The handles it is built holding are the caller's
-// to have prepared: the service registry every process gets, and for a service the channel its
-// callers will arrive on, and an optional narrowed System handle. They are taken by reference
-// because processCreate moves what it is given, which is a thing the caller has to be told about.
+// Builds a process out of an image and starts it.
+//
+// `image` is the program's bytes and the pages they live in, and `libraries` is where anything it
+// says it needs will be looked for. Both come from the caller, which is what makes this the same
+// path whether the program came out of the boot archive or off a volume.
+//
+// The handles it is built holding are the caller's to have prepared: the service registry every
+// process gets, and for a service the channel its callers will arrive on, and an optional narrowed
+// System handle. They are taken by reference because processCreate moves what it is given, which is
+// a thing the caller has to be told about.
 //
 // Raises on anything that stops the process being built, and leaves what it had got as far as in
 // `launched` -- which the caller drops, and dropping is what gives it back.
-void buildProcess(const Archive &archive, std::string_view directory, const char *name,
+void buildProcess(const loader::Located &image, const loader::Source &libraries, const char *name,
                   desktop::base::Channel &serviceRegistry, desktop::base::Channel &provider,
                   desktop::base::System &system, Launched &launched) {
-  loader::Payload payload{};
-  if (!archive.reader.findIn(directory, name, payload)) {
-    printf("The boot archive has no %s in %.*s.\n", name, static_cast<int>(directory.size()),
-           directory.data());
-    throw desktop::NotFoundException();
-  }
+  const auto &payload = image.payload;
 
-  printf("Loading %s: %llu bytes at offset %llu in the archive.\n", name,
+  printf("Loading %s: %llu bytes at offset %llu, with libraries from %s.\n", name,
          static_cast<unsigned long long>(payload.size),
-         static_cast<unsigned long long>(payload.offset));
+         static_cast<unsigned long long>(payload.offset), libraries.describe());
 
   // The far ends go in as the process is made. It is the one moment a handle can be put into a
   // table that is not this process's, and everything the program is ever given afterwards arrives
@@ -235,22 +431,19 @@ void buildProcess(const Archive &archive, std::string_view directory, const char
     // Everything it is made of, placed and bound before it runs. The table is what tells it what
     // those objects were, since nothing in a relocated image says so.
     std::vector<loader::Object> objects;
-    if (!loader::resolveGraph(archive.reader, payload, name, objects)) {
+    if (!loader::resolveGraph(libraries, image, name, objects)) {
       throw desktop::InvalidFormatException();
     }
 
-    phase("Loading the object graph", [&] {
-      loader::loadGraph(launched.space, archive.pageset, objects, launched.image,
-                        layout.entryPoint);
-    });
+    phase("Loading the object graph",
+          [&] { loader::loadGraph(launched.space, objects, launched.image, layout.entryPoint); });
 
     launched.image.push_back(phase("Placing the module table", [&] {
       return loader::placeModules(launched.space, objects, bootstrap.modules);
     }));
   } else {
-    launched.image.push_back(phase("Placing the image", [&] {
-      return loader::placeImage(launched.space, archive.pageset, payload, layout);
-    }));
+    launched.image.push_back(phase(
+        "Placing the image", [&] { return loader::placeImage(launched.space, image, layout); }));
   }
 
   uintptr_t stackTop = 0;
@@ -338,8 +531,28 @@ public:
   // A service gets the channel its callers will arrive on, which is what makes it a service rather
   // than a program that happens to be running. Null rather than a raised failure, because asking
   // for a name the archive does not carry is an ordinary thing for a program to do.
+  // The archive's copy of a program, which is where everything the system starts with comes from.
   Session *start(const char *name, bool service,
                  desktop::SystemRights systemRights = desktop::SystemRights::kNone) {
+    ArchiveSource programs(archive_, service ? kServicesDirectory : kAppsDirectory);
+    ArchiveSource libraries(archive_, kLibrariesDirectory);
+
+    loader::Located image;
+    if (!programs.find(name, image)) {
+      printf("The boot archive has no %s in %.*s.\n", name,
+             static_cast<int>((service ? kServicesDirectory : kAppsDirectory).size()),
+             (service ? kServicesDirectory : kAppsDirectory).data());
+      return nullptr;
+    }
+
+    return startWith(name, service, systemRights, image, libraries);
+  }
+
+  // The rest of starting one, once somebody has said where its bytes are and where its libraries
+  // will be found. Everything below here is the same for a program out of the archive and one off a
+  // volume, which is the point of the split.
+  Session *startWith(const char *name, bool service, desktop::SystemRights systemRights,
+                     const loader::Located &image, const loader::Source &libraries) {
     try {
       // Both ends before the process, because one of them has to be in hand when it is created and
       // the other is what the loader keeps in order to answer it.
@@ -368,8 +581,8 @@ public:
       auto session = std::make_unique<Session>();
       session->name = name;
 
-      buildProcess(archive_, service ? kServicesDirectory : kAppsDirectory, name, registry.second,
-                   provided.second, system, session->launched);
+      buildProcess(image, libraries, name, registry.second, provided.second, system,
+                   session->launched);
 
       // Only now, because until the process is built there is a path on which the session is
       // dropped, and a channel this had already moved into it is one nothing would close.
@@ -426,11 +639,32 @@ public:
       co_return;
     }
 
+    auto status = SystemCallError::kSuccess;
+    auto service = co_await connectTo(name, status);
+    if (!service.isValid()) {
+      context.fail(status);
+      co_return;
+    }
+
+    context.handles.service = service;
+    context.reply();
+    co_return;
+  }
+
+  // A channel to whichever service provides `name`, starting the program that declares it if it is
+  // not already running. An invalid handle is a failure, and `status` says which.
+  //
+  // What ServiceRegistry::open answers with, and what the loader uses when it wants a service
+  // itself -- which it does to reach the namespace. It asks itself rather than sending a message,
+  // there being nobody else to ask: it is the registry.
+  desktop::base::Async<desktop::ChannelHandle> connectTo(const std::string &name,
+                                                         SystemCallError &status) {
+    status = SystemCallError::kNotFound;
+
     auto declaration = declarationFor(name);
     if (!declaration) {
       printf("Nothing declares a service called %s.\n", name.c_str());
-      context.fail(desktop::SystemCallError::kNotFound);
-      co_return;
+      co_return desktop::ChannelHandle();
     }
 
     // Started because somebody asked for it, which is the whole point of declaring rather than
@@ -442,16 +676,15 @@ public:
 
       instance = start(declaration->program.c_str(), true, declaration->system);
       if (!instance) {
-        context.fail(desktop::SystemCallError::kNotFound);
-        co_return;
+        co_return desktop::ChannelHandle();
       }
     }
 
     auto pair = desktop::base::Channel::create();
 
     // The service is told, rather than listening: it is handed this caller's end and answers when
-    // it has taken it. Awaiting the reply is what makes open mean the service accepted, rather than
-    // meaning a message was written at something that may never read it.
+    // it has taken it. Awaiting the reply is what makes opening mean the service accepted, rather
+    // than meaning a message was written at something that may never read it.
     //
     // The wait is safe even against a process that has not started yet -- a channel holds what is
     // written to it whether or not anything is reading -- and a process that dies instead of
@@ -467,24 +700,123 @@ public:
       // Both ends go on the way out. The far one is gone if the call was written and still here if
       // it was not, and closing what has already gone is answered rather than fatal -- which is
       // exactly why letting the wrappers do it covers both.
-      context.fail(response.status());
-      co_return;
+      status = response.status();
+      co_return desktop::ChannelHandle();
     }
 
     // Written, so the far end is the service's now. Released rather than left to be closed, which
     // would only be answered with kBadFile.
     pair.second.release();
 
-    context.handles.service = pair.first.release();
-    context.reply();
-    co_return;
+    status = SystemCallError::kSuccess;
+    co_return pair.first.release();
+  }
+
+  // A program off a volume, reached through the namespace.
+  //
+  // The archive stays where everything that has to exist before a volume can be mounted comes from;
+  // this is for everything after that. What it costs over the archive path is the walk and the
+  // mappings, and nothing else: an image is a pageset and an offset into it either way, so the
+  // placement below this is the same code.
+  desktop::base::Async<Session *> startFromNamespace(const std::string &path) {
+    // Where the program is, and where its libraries are. Strip the program's own name and the
+    // directory holding it, and what is left is the install the two share -- so
+    // /Volumes/DESKTOPOS/Desktop/Apps/Hello has its libraries in
+    // /Volumes/DESKTOPOS/Desktop/Libraries, which is the layout the archive uses as well.
+    auto lastSlash = path.rfind('/');
+    if (!lastSlash || (lastSlash == std::string::npos)) {
+      printf("%s does not name a program inside a directory.\n", path.c_str());
+      co_return nullptr;
+    }
+
+    auto name = path.substr(lastSlash + 1);
+    auto directory = path.substr(0, lastSlash);
+    auto install = directory.rfind('/');
+    if (install == std::string::npos) {
+      printf("%s does not name a program inside an install.\n", path.c_str());
+      co_return nullptr;
+    }
+
+    auto librariesPath = directory.substr(0, install) + '/' + std::string(kLibrariesName);
+
+    auto status = SystemCallError::kSuccess;
+    auto service = co_await connectTo(kNamespaceService, status);
+    if (!service.isValid()) {
+      printf("The loader could not reach the namespace: %ld.\n", static_cast<long>(status));
+      co_return nullptr;
+    }
+
+    desktop::base::rpc::Client namespaceTransport(executor_, service,
+                                                  desktop::rpc::Vfs::kInterfaceId);
+    desktop::rpc::Vfs::Client namespaces(namespaceTransport);
+    namespaceTransport.start();
+
+    auto rooted = co_await namespaces.rootRequest().send();
+    if (!rooted.ok()) {
+      printf("The namespace would not answer with a root: %ld.\n",
+             static_cast<long>(rooted.status()));
+      co_return nullptr;
+    }
+
+    desktop::base::rpc::Client rootTransport(executor_, rooted.handles.root,
+                                             desktop::rpc::Directory::kInterfaceId);
+    desktop::rpc::Directory::Client root(rootTransport);
+    rootTransport.start();
+
+    auto opened = co_await desktop::vfs::openPath(executor_, root, path);
+    if (!opened.ok() || !opened.file.isValid()) {
+      printf("Walking to %s said %ld.\n", path.c_str(), static_cast<long>(opened.status));
+      co_return nullptr;
+    }
+
+    MappedImage program;
+    program.name = name;
+    if (!co_await mapImage(executor_, opened.file, program)) {
+      co_return nullptr;
+    }
+
+    // Everything it could need, mapped before the graph is resolved. Resolving one is straight-line
+    // code and walking a namespace is not, which is why the libraries are fetched by the directory
+    // rather than by the name each DT_NEEDED asks for.
+    auto found = co_await desktop::vfs::openPath(executor_, root, librariesPath);
+    if (!found.ok() || !found.directory.isValid()) {
+      printf("Walking to %s said %ld.\n", librariesPath.c_str(), static_cast<long>(found.status));
+      co_return nullptr;
+    }
+
+    desktop::base::rpc::Client librariesTransport(executor_, found.directory,
+                                                  desktop::rpc::Directory::kInterfaceId);
+    desktop::rpc::Directory::Client libraryDirectory(librariesTransport);
+    librariesTransport.start();
+
+    NamespaceSource libraries;
+    auto filled = co_await libraries.fill(executor_, libraryDirectory, librariesPath);
+    librariesTransport.stop();
+    desktop::base::handleClose(found.directory);
+
+    if (!filled) {
+      co_return nullptr;
+    }
+
+    loader::Located image{program.payload, program.pages};
+    auto *session = startWith(name.c_str(), false, desktop::SystemRights::kNone, image, libraries);
+
+    rootTransport.stop();
+    namespaceTransport.stop();
+    desktop::base::handleClose(rooted.handles.root);
+    desktop::base::handleClose(service);
+    co_return session;
   }
 
   desktop::base::rpc::Handled launch(LaunchContext context) override {
-    auto requested = context.params().getName();
-    printf("A program asked for %s to be started.\n", requested.cStr());
+    std::string requested = context.params().getName().cStr();
+    printf("A program asked for %s to be started.\n", requested.c_str());
 
-    auto session = start(requested.cStr(), false);
+    // A name is something in the archive and a path is something in the namespace. Which is the
+    // whole of the difference from here: both end in startWith, and neither knows where the other
+    // one's bytes came from.
+    auto *session = requested.starts_with('/') ? co_await startFromNamespace(requested)
+                                               : start(requested.c_str(), false);
     if (!session) {
       // Nothing distinguishes an archive with no such entry from an image that would not load, at
       // this level: both are the name not naming something startable.
