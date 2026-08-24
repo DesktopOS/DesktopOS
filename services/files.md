@@ -262,11 +262,17 @@ that moves. A file is reached the same way it is reached today and only what a `
 changes.
 
 The one thing that becomes true is that **the Loader can load a program from any file system.**
-`loader::placeImage` already takes a pageset and already maps read-execute segments shared with
-whatever produced them and writable segments copy-on-write over it; the only reason it is
-archive-only is that the archive was the only pageset a file could be. Once a file is one, a
-program on a volume loads by the same code, and `/Desktop` stops being a second private view of
-bytes the namespace also serves.
+`loader::placeImage` already takes a pageset and an offset into it, and already maps read-execute
+segments shared with whatever produced them and writable segments copy-on-write over it; the only
+reason it is archive-only is that the archive was the only pageset a file could be. Placing an
+image therefore needs nothing. What needs changing is everything that finds one --
+`resolveGraph`, `loadGraph` and the manifest reading all walk the archive's table -- so this is a
+phase about the Loader reaching the namespace rather than about images, and it is where `/Desktop`
+stops being a second private view of bytes the namespace also serves.
+
+There is no bootstrap problem in that, only an ordering one: the Loader implements the service
+registry the namespace is opened through, so it opens its own. The archive stays the source for
+everything that has to exist before a volume can be mounted.
 
 ## A file system is a service
 
@@ -330,6 +336,10 @@ than by a timer.
 
 **Only pager-sourced pages are evictable.** A zero-sourced page has nowhere to go and a
 fixed-source page was never the kernel's. Anonymous memory needs swap, and swap is not here.
+
+This is also what lets a file system collect. A cached file can be dropped when nothing holds a
+channel to it and the kernel has dropped its pages, and the second half of that is what does not
+exist yet -- which is why nothing in `library/filesystem` is ever destroyed today.
 
 ## Writing
 
@@ -411,8 +421,8 @@ not.
 | 1 | Concurrency: a staging pool, several block transfers in flight | done |
 | 2 | One pageset, three sources; the slot shrinks to eight bytes | done |
 | 3 | Faults in runs; mapping ahead; `touch` may wait | done |
-| 4 | `library/filesystem` and the `Format` contract; `File.map`; the Loader runs a program off a volume | |
-| 5 | One pageset per file | |
+| 4 | `library/filesystem` and the `Format` contract; `File.map`; one pageset per file | done |
+| 5 | The Loader runs a program off a volume, through the namespace | |
 | 6 | Probe-based mounting; `fat` and `archive` as separate services | |
 | 7 | POSIX: a descriptor table, `open`/`read`/`seek`/`close`/`stat`, file-backed `mmap` | |
 | 8 | Reverse mappings: supply moves, and pages can be reclaimed | |
@@ -427,6 +437,8 @@ A faulting thread has no sensible way to retry, so those have to become queues b
 faults.
 
 Phase 2 is the one everything else is shaped by. Phases 4 through 6 are the file system side and
-can be read as one piece of work split where it can be committed. Phase 7 is independent of 8 and
+can be read as one piece of work split where it can be committed. One pageset per file is inside 4
+rather than after it, because keying the cache on what the format calls a file is simpler than not
+doing so: the alternative is a pageset per open channel, which is a second thing to take out. Phase 7 is independent of 8 and
 could be done either way round; it is written first only because a descriptor table is what makes
 the cache easy to put under load, and 8 is what the load then needs.

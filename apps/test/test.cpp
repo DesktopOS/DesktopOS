@@ -3766,6 +3766,10 @@ struct MappedFile {
   const unsigned char *at = nullptr;
   uint64_t size = 0;
 
+  // Where in the pageset the file begins, which is zero for a volume's file and not for the
+  // archive's: the archive is one pageset holding every file, and each of them is a window onto it.
+  uint64_t offset = 0;
+
   // What was mapped, which is the file rounded up to whole pages. The bytes between `size` and this
   // are the slack at the end of the last page, and map() promises they read as zero.
   uint64_t extent = 0;
@@ -3783,6 +3787,7 @@ static desktop::base::Async<MappedFile> mapFile(desktop::rpc::File::Client &file
   }
 
   auto window = placed.results().getOffset();
+  mapped.offset = window;
   mapped.size = placed.results().getSize();
   mapped.extent = (mapped.size + kFilePage - 1) & ~(kFilePage - 1);
   if (!mapped.extent) {
@@ -4144,6 +4149,33 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     } else {
       printf("  %s is an image, reached %s.\n", want.path,
              want.folded ? "in a case nobody wrote" : "by name");
+
+      // The archive is one pageset holding every file the system booted with, and mapping a file of
+      // it hands back a window onto that very pageset rather than a copy. Mapping the pageset
+      // directly and finding the same bytes at the offset map() reported is what says so.
+      //
+      // A volume's files share the same way -- one pageset per file, handed to every opener -- and
+      // that sharing cannot be seen from out here at all, which is the point of it: two programs
+      // reading one file touch the same physical pages and neither can tell.
+      desktop::PagesetHandle archive;
+      size_t extent = 0;
+      if (desktop::base::pagesetBootArchive(&archive, &extent) !=
+          desktop::SystemCallError::kSuccess) {
+        ++failures;
+      } else {
+        desktop::base::Pageset whole(desktop::base::PagesetRef(archive, extent));
+        auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+        const auto *bytes = reinterpret_cast<const unsigned char *>(
+            reservation.map(whole, extent, desktop::MemoryPermissions::kRead,
+                            desktop::MemoryCache::kWriteBack, 0, reservation.start()));
+
+        auto shared = (image.offset + image.size <= extent) &&
+                      !memcmp(bytes + image.offset, image.at, static_cast<size_t>(image.size));
+
+        printf("  and is a window at %llu onto the archive the kernel read: %s.\n",
+               static_cast<unsigned long long>(image.offset), shared ? "yes" : "no");
+        failures += shared ? 0 : 1;
+      }
     }
 
     transport.stop();
