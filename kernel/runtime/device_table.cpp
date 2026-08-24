@@ -202,7 +202,7 @@ bool DeviceTableBuilder::build() {
          interrupts.size() * sizeof(DeviceInterrupt));
   memcpy(base + header.stringsOffset, text.data(), text.size());
 
-  DeviceTablePageset = PhysicalPageset::create(physical, extent);
+  DeviceTablePageset = Pageset::createPhysical(physical, extent);
 
   DbgPrintf("The device table describes %u devices in %u bytes", header.nodeCount,
             header.tableSize);

@@ -30,8 +30,8 @@ uint64_t freePages() {
 // One contiguous pageset, checked for the three things a device needs of it: the pages are where it
 // was told, they follow one another, and they are aligned to their own extent.
 void checkContiguous(size_t size, physaddr_t limit) {
-  auto pageset = ContiguousPageset::create(size, limit);
-  auto base = static_cast<ContiguousPageset *>(pageset.get())->address();
+  auto pageset = Pageset::createContiguous(size, limit);
+  auto base = pageset->address();
   auto extent = pageset->getSize();
 
   if (base % extent) {
@@ -94,7 +94,7 @@ void pagesetSelfTest() {
   // Past the allocator's largest block is refused rather than a panic from inside it.
   auto refused = false;
   try {
-    ContiguousPageset::create(bytesInOrder(kMaxAllocationOrder) + kPageSize, kNoAddressLimit);
+    Pageset::createContiguous(bytesInOrder(kMaxAllocationOrder) + kPageSize, kNoAddressLimit);
   } catch (const std::exception &) {
     refused = true;
   }
@@ -106,21 +106,21 @@ void pagesetSelfTest() {
   // And the discriminator the mapping rules are built on. An anonymous pageset is RAM, a physical
   // pageset over RAM is RAM whatever it is called, and one over an address the page database does
   // not cover is the only kind a mapping may name a cache attribute for.
-  if (!AnonymousPageset::create(kPageSize)->directMapped()) {
+  if (!Pageset::createAnonymous(kPageSize)->directMapped()) {
     panic("An anonymous pageset says the direct map does not reach it");
   }
 
   // A page from the allocator, which is RAM by definition. Freed after the pageset is gone, because
   // a physical pageset does not own what it describes and would not have released it.
   auto page = allocatePage(false);
-  auto reachable = PhysicalPageset::create(page, kPageSize)->directMapped();
+  auto reachable = Pageset::createPhysical(page, kPageSize)->directMapped();
   freePage(page);
 
   if (!reachable) {
     panic("A physical pageset over RAM says the direct map does not reach it");
   }
 
-  if (PhysicalPageset::create(kNotMemory, kPageSize)->directMapped()) {
+  if (Pageset::createPhysical(kNotMemory, kPageSize)->directMapped()) {
     panic("A physical pageset over a hole says the direct map reaches it");
   }
 }

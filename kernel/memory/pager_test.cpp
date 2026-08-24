@@ -26,8 +26,7 @@ void expect(bool condition, const char *message) {
 void pagerSelfTest() {
   auto port = Port::create();
   auto pager = Pager::create(port);
-  auto pageset = PagerPageset::create(pager->state(), kKey, 4 * kPagerPageSize);
-  auto target = boost::dynamic_pointer_cast<PagerPageset>(pageset);
+  auto target = Pageset::createPaged(pager->state(), kKey, 4 * kPagerPageSize);
   target->publish();
 
   auto first = target->fault(0, true);
@@ -45,8 +44,7 @@ void pagerSelfTest() {
              (delivery.packet.pager.length == kPagerPageSize),
          "A pager read packet did not describe its page");
 
-  auto sourceRef = AnonymousPageset::create(2 * kPagerPageSize);
-  auto source = boost::dynamic_pointer_cast<AnonymousPageset>(sourceRef);
+  auto source = Pageset::createAnonymous(2 * kPagerPageSize);
   source->allocate(0, 2 * kPagerPageSize);
   auto sourcePage = source->fault(0);
   expect(sourcePage.kind == PagesetFault::Kind::kReady,
@@ -67,14 +65,34 @@ void pagerSelfTest() {
              (failed.error == SystemCallError::kUnexpected),
          "A pager did not retain a permanent page failure");
 
+  // Claiming pages of one of these costs nothing and cannot fail. Every offset is part of it from
+  // the moment it exists, so there is no state pagesetAlloc has to be able to produce -- which is
+  // why this used to throw and now simply agrees.
+  target->allocate(0, 4 * kPagerPageSize);
+
+  // Every error pagerFailPages accepts has to survive being folded into a slot, which is the whole
+  // of what a permanently failed page remembers now that a slot is eight bytes rather than
+  // thirty-two.
+  constexpr SystemCallError kErrors[] = {SystemCallError::kNotFound, SystemCallError::kNoMemory,
+                                         SystemCallError::kTimedOut, SystemCallError::kCanceled};
+  constexpr size_t kErrorCount = sizeof(kErrors) / sizeof(kErrors[0]);
+
+  auto errors = Pageset::createPaged(pager->state(), kKey + 2, kErrorCount * kPagerPageSize);
+  for (size_t index = 0; index < kErrorCount; ++index) {
+    errors->fail(index * kPagerPageSize, kPagerPageSize, kErrors[index]);
+
+    auto answer = errors->fault(index * kPagerPageSize);
+    expect((answer.kind == PagesetFault::Kind::kFailed) && (answer.error == kErrors[index]),
+           "A permanently failed page did not remember what failed it");
+  }
+
   expect(target->detach(true), "A pager-backed pageset could not be detached");
   port->take(&delivery, 1);
   expect((delivery.packet.type == PortPacket::Type::kPager) && (delivery.packet.key == kKey) &&
              (delivery.packet.pager.command == PagerCommand::kComplete),
          "A detached pageset did not produce its completion packet");
 
-  auto secondRef = PagerPageset::create(pager->state(), kKey + 1, kPagerPageSize);
-  auto second = boost::dynamic_pointer_cast<PagerPageset>(secondRef);
+  auto second = Pageset::createPaged(pager->state(), kKey + 1, kPagerPageSize);
   auto waiting = second->fault(0, true);
   expect(waiting.kind == PagesetFault::Kind::kWait,
          "A second pager-backed pageset did not request its page");

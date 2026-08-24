@@ -31,7 +31,7 @@ SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset) {
 
   // A size that overflows the rounding, and one past what a pageset may be, both throw and reach
   // user mode as an errno through the dispatcher.
-  auto created = AnonymousPageset::create(size);
+  auto created = Pageset::createAnonymous(size);
 
   // No unwinding if this throws. The reference here is the only one, so letting go of it destroys
   // the pageset on the way out.
@@ -67,7 +67,7 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
     return SystemCallError::kAccess;
   }
 
-  auto created = PhysicalPageset::create(address, size);
+  auto created = Pageset::createPhysical(address, size);
   auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
 
   space.copyIn(pageset, &value, sizeof(value));
@@ -105,8 +105,8 @@ SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintpt
 
   // A size past the allocator's largest block, and memory it cannot find, both throw and reach user
   // mode as an errno through the dispatcher.
-  auto created = ContiguousPageset::create(size, limit);
-  auto base = static_cast<ContiguousPageset *>(created.get())->address();
+  auto created = Pageset::createContiguous(size, limit);
+  auto base = created->address();
   auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
 
   space.copyIn(pageset, &value, sizeof(value));

@@ -118,7 +118,7 @@ static void loadBootArchive() {
   // having to hand out one file at a time. It costs the archive's own size and nothing else, since
   // this is the copy the boot loader already placed rather than a second one.
   unmapIoSpace(address);
-  BootArchivePageset = PhysicalPageset::create(module->modStart, alignUp(size, kPageSize));
+  BootArchivePageset = Pageset::createPhysical(module->modStart, alignUp(size, kPageSize));
 }
 
 static void markKernelPages() {

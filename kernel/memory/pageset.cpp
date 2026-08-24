@@ -8,43 +8,57 @@
 #include "memory_int.h"
 
 #include <cstring>
+#include <kernel/pager.h>
 #include <kernel/pageset.h>
+#include <kernel/port.h>
 #include <limits>
 #include <utility>
 
 namespace desktop::kernel {
 
-Pageset::Pageset(size_t size) : size_(size) {}
+Pageset::Pageset(Source source, Ownership ownership, size_t size, bool directMapped,
+                 physaddr_t base, std::vector<physaddr_t> slots, std::shared_ptr<PagerState> pager,
+                 uintptr_t key, PagerRequestRef completion)
+    : size_(size), source_(source), ownership_(ownership), directMapped_(directMapped), base_(base),
+      slots_(std::move(slots)), pager_(std::move(pager)), key_(key),
+      completion_(std::move(completion)) {}
 
-void Pageset::allocate(size_t offset, size_t size) {
-  if (offset % kPageSize) {
-    throw InvalidParameterException();
+// Nothing is locked here. This runs when the last reference is gone, and a mapping holds one for as
+// long as it exists, so there is neither a fault to race with nor a page table still translating
+// through any of these.
+Pageset::~Pageset() {
+  if (pager_ && PagerPagesetHook::is_linked()) {
+    detach(published_);
+    pager_->remove(*this);
   }
 
-  auto rounded = roundSize(size);
-
-  // Arranged so that neither comparison can wrap, which a request larger than the whole pageset
-  // would otherwise do.
-  if ((offset >= size_) || (rounded > size_ - offset)) {
-    throw OutOfBoundsException();
+  // Whatever is still outstanding was finished by the detach above; this is only the references the
+  // list itself holds.
+  while (!outstanding_.empty()) {
+    auto &request = outstanding_.front();
+    outstanding_.pop_front();
+    intrusive_ptr_release(&request);
   }
 
-  // The whole range was found to be inside the pageset before anything is claimed, and claiming a
-  // page cannot fail, so there is no half-done state for a caller to be left in.
-  claim(offset / kPageSize, rounded / kPageSize);
+  switch (ownership_) {
+  case Ownership::kNothing:
+    break;
+
+  case Ownership::kPages:
+    for (auto slot : slots_) {
+      if (present(slot)) {
+        freePage(slot);
+      }
+    }
+    break;
+
+  case Ownership::kBlock:
+    // One call for the whole block, whatever its order: the size was written where the address
+    // points when the block was handed out, so the allocator does not have to be told it again.
+    freePage(base_);
+    break;
+  }
 }
-
-PagesetFault Pageset::fault(size_t offset, bool allowPager) {
-  // A mapping cannot reach past the end of what it maps, so this is the check that says a bug
-  // somewhere else produces no page rather than reading off the end of the pageset.
-  if (offset >= size_) {
-    return {PagesetFault::Kind::kAbsent};
-  }
-
-  return producePage(offset / kPageSize, allowPager);
-}
-
-uint64_t Pageset::getSize() const { return size_; }
 
 size_t Pageset::roundSize(size_t size) {
   auto rounded = alignUp(size, kPageSize);
@@ -55,31 +69,22 @@ size_t Pageset::roundSize(size_t size) {
   return rounded;
 }
 
-AnonymousPageset::AnonymousPageset(size_t size, std::vector<physaddr_t> pages)
-    : Pageset(size), pages_(std::move(pages)) {}
-
-// Nothing is locked here. This runs when the last reference is gone, and a mapping holds one for as
-// long as it exists, so there is neither a fault to race with nor a page table still translating
-// through any of these.
-AnonymousPageset::~AnonymousPageset() {
-  for (auto page : pages_) {
-    if (materialized(page)) {
-      freePage(page);
-    }
+physaddr_t Pageset::failedSlot(SystemCallError error) {
+  auto value = static_cast<physaddr_t>(error);
+  if (value >= kErrorLimit) {
+    // Nothing pagerFailPages accepts is this large, and a failure the slot cannot carry is better
+    // reported as one it can than silently truncated into a different error.
+    value = static_cast<physaddr_t>(SystemCallError::kUnexpected);
   }
+
+  return kFailed | (value << kErrorShift);
 }
 
-void AnonymousPageset::claim(size_t index, size_t count) {
-  Spinlock::Region lock(pagesLock_);
-
-  for (auto slot = index; slot < index + count; ++slot) {
-    if (pages_[slot] == kUnallocated) {
-      pages_[slot] = kAllocated;
-    }
-  }
+SystemCallError Pageset::errorOf(physaddr_t slot) {
+  return static_cast<SystemCallError>((slot >> kErrorShift) & (kErrorLimit - 1));
 }
 
-PagesetRef AnonymousPageset::create(size_t size) {
+PagesetRef Pageset::createAnonymous(size_t size) {
   auto rounded = roundSize(size);
   if (rounded > kMaxSize) {
     throw InvalidParameterException();
@@ -88,54 +93,14 @@ PagesetRef AnonymousPageset::create(size_t size) {
   // Built before the object is, because the constructor must not be able to throw. It is also the
   // only thing here that can, so a request that runs the kernel out of memory has created nothing
   // by the time it says so.
-  std::vector<physaddr_t> pages(rounded / kPageSize, kUnallocated);
+  std::vector<physaddr_t> slots(rounded / kPageSize, kUnallocated);
 
-  return (new AnonymousPageset(rounded, std::move(pages)))->makeShared<Pageset>();
+  return (new Pageset(Source::kZero, Ownership::kPages, rounded, true, 0, std::move(slots), nullptr,
+                      0, nullptr))
+      ->makeShared<Pageset>();
 }
 
-PagesetFault AnonymousPageset::producePage(size_t index, bool) {
-  Spinlock::Region lock(pagesLock_);
-  auto &slot = pages_[index];
-
-  if (slot == kUnallocated) {
-    return {PagesetFault::Kind::kAbsent};
-  }
-
-  // Zeroed, because this page has never been anywhere and the process about to see it has no claim
-  // on whatever was in it. Under the lock, so that two processors faulting on the same offset agree
-  // on which page it is rather than each producing one and one of them leaking.
-  if (slot == kAllocated) {
-    slot = allocatePage(true);
-  }
-
-  return {PagesetFault::Kind::kReady, slot};
-}
-
-bool AnonymousPageset::copyPage(size_t offset, void *destination) {
-  if ((offset % kPageSize) || (offset >= getSize())) {
-    throw OutOfBoundsException();
-  }
-
-  auto page = producePage(offset / kPageSize, false);
-  if (page.kind != PagesetFault::Kind::kReady) {
-    return false;
-  }
-
-  memcpy(destination, physicalAddressToVirtual(page.physical), kPageSize);
-  return true;
-}
-
-// The first and last page decide it. A range with RAM at either end is treated as reached by the
-// direct map even if the middle is a hole, which refuses more than it has to rather than allowing a
-// second view of a page the kernel is already looking at write-back.
-PhysicalPageset::PhysicalPageset(physaddr_t address, size_t size)
-    : Pageset(size), address_(address),
-      directMapped_(isPhysicalMemory(address) || isPhysicalMemory(address + size - 1)) {}
-
-// Every page of one of these is there already, so a claim has nothing to say about it.
-void PhysicalPageset::claim(size_t, size_t) {}
-
-PagesetRef PhysicalPageset::create(physaddr_t address, size_t size) {
+PagesetRef Pageset::createPhysical(physaddr_t address, size_t size) {
   if (address % kPageSize) {
     throw InvalidParameterException();
   }
@@ -148,26 +113,19 @@ PagesetRef PhysicalPageset::create(physaddr_t address, size_t size) {
     throw OutOfBoundsException();
   }
 
-  return (new PhysicalPageset(address, rounded))->makeShared<Pageset>();
+  // The first and last page decide it. A range with RAM at either end is treated as reached by the
+  // direct map even if the middle is a hole, which refuses more than it has to rather than allowing
+  // a second view of a page the kernel is already looking at write-back. Answered once, at
+  // creation, rather than on every mapping: the page database is walked to answer it and the answer
+  // cannot change.
+  auto reached = isPhysicalMemory(address) || isPhysicalMemory(address + rounded - 1);
+
+  return (new Pageset(Source::kFixed, Ownership::kNothing, rounded, reached, address, {}, nullptr,
+                      0, nullptr))
+      ->makeShared<Pageset>();
 }
 
-PagesetFault PhysicalPageset::producePage(size_t index, bool) {
-  return {PagesetFault::Kind::kReady, address_ + index * kPageSize};
-}
-
-ContiguousPageset::ContiguousPageset(physaddr_t address, size_t size)
-    : Pageset(size), address_(address) {}
-
-ContiguousPageset::~ContiguousPageset() {
-  // One call for the whole block, whatever its order: the size was written where the address points
-  // when the block was handed out, so the allocator does not have to be told it again.
-  freePage(address_);
-}
-
-// Every page of one of these is there already, so a claim has nothing to say about it.
-void ContiguousPageset::claim(size_t, size_t) {}
-
-PagesetRef ContiguousPageset::create(size_t size, physaddr_t limit) {
+PagesetRef Pageset::createContiguous(size_t size, physaddr_t limit) {
   auto rounded = roundSize(size);
   auto pages = rounded / kPageSize;
 
@@ -189,14 +147,381 @@ PagesetRef ContiguousPageset::create(size_t size, physaddr_t limit) {
   auto address = allocatePages(order, true, limit);
 
   try {
-    return (new ContiguousPageset(address, block))->makeShared<Pageset>();
+    return (new Pageset(Source::kFixed, Ownership::kBlock, block, true, address, {}, nullptr, 0,
+                        nullptr))
+        ->makeShared<Pageset>();
   } catch (...) {
     freePage(address);
     throw;
   }
 }
 
-PagesetFault ContiguousPageset::producePage(size_t index, bool) {
-  return {PagesetFault::Kind::kReady, address_ + index * kPageSize};
+PagesetRef Pageset::createPaged(const std::shared_ptr<PagerState> &pager, uintptr_t key,
+                                size_t size) {
+  auto rounded = roundSize(size);
+  if (rounded > kMaxSize) {
+    throw InvalidParameterException();
+  }
+
+  auto port = pager->port();
+  if (!port) {
+    throw InvalidOperationException();
+  }
+
+  // Every offset of one of these exists from the start. Which page of it is present is a question
+  // the pager answers, so there is nothing for allocate() to add and no state in which an offset is
+  // both inside the pageset and not part of it.
+  std::vector<physaddr_t> slots(rounded / kPageSize, kAllocated);
+  auto completion = PagerRequest::create(std::move(port), key, PagerCommand::kComplete, 0, 0);
+
+  auto created = (new Pageset(Source::kPager, Ownership::kPages, rounded, true, 0, std::move(slots),
+                              pager, key, std::move(completion)))
+                     ->makeShared<Pageset>();
+
+  pager->attach(*created);
+  return created;
+}
+
+std::pair<size_t, size_t> Pageset::pageRange(size_t offset, size_t size) const {
+  if (!size || (offset % kPageSize) || (size % kPageSize)) {
+    throw InvalidParameterException();
+  }
+
+  // Arranged so that neither comparison can wrap, which a request larger than the whole pageset
+  // would otherwise do.
+  if ((offset >= size_) || (size > size_ - offset)) {
+    throw OutOfBoundsException();
+  }
+
+  return {offset / kPageSize, size / kPageSize};
+}
+
+void Pageset::allocate(size_t offset, size_t size) {
+  auto [first, count] = pageRange(offset, roundSize(size));
+
+  // Every page of a fixed pageset is there already, so a claim has nothing to say about it.
+  if (source_ == Source::kFixed) {
+    return;
+  }
+
+  // The whole range was found to be inside the pageset before anything is claimed, and claiming a
+  // page cannot fail, so there is no half-done state for a caller to be left in.
+  Spinlock::Region lock(pagesLock_);
+  for (auto slot = first; slot < first + count; ++slot) {
+    if (slots_[slot] == kUnallocated) {
+      slots_[slot] = kAllocated;
+    }
+  }
+}
+
+PagerRequest *Pageset::requestFor(size_t at) const {
+  for (const auto &request : outstanding_) {
+    if (request.covers(at)) {
+      return const_cast<PagerRequest *>(&request);
+    }
+  }
+
+  return nullptr;
+}
+
+void Pageset::retire(PagerRequest &request) {
+  outstanding_.erase(outstanding_.iterator_to(request));
+  intrusive_ptr_release(&request);
+}
+
+PagesetFault Pageset::fault(size_t offset, bool allowPager) {
+  // A mapping cannot reach past the end of what it maps, so this is the check that says a bug
+  // somewhere else produces no page rather than reading off the end of the pageset.
+  if (offset >= size_) {
+    return {PagesetFault::Kind::kAbsent};
+  }
+
+  auto index = offset / kPageSize;
+
+  // Arithmetic, and every page of it is there. No table, no lock, nothing to produce.
+  if (source_ == Source::kFixed) {
+    return {PagesetFault::Kind::kReady, base_ + index * kPageSize};
+  }
+
+  if (source_ == Source::kZero) {
+    Spinlock::Region lock(pagesLock_);
+    return produce(index);
+  }
+
+  // A page the pager has not been asked for needs a request, and making one allocates -- so it is
+  // made before the lock is taken and dropped again if this loses the race to another faulter.
+  {
+    Spinlock::Region lock(pagesLock_);
+    auto answer = produce(index);
+    if ((answer.kind != PagesetFault::Kind::kWait) || answer.request || !allowPager) {
+      return answer;
+    }
+  }
+
+  auto port = pager_->port();
+  if (!port) {
+    return {PagesetFault::Kind::kFailed, 0, nullptr, SystemCallError::kCanceled};
+  }
+
+  auto candidate =
+      PagerRequest::create(std::move(port), key_, PagerCommand::kRead, offset, kPageSize);
+
+  Spinlock::Region lock(pagesLock_);
+  if (detached_) {
+    return {PagesetFault::Kind::kFailed, 0, nullptr, SystemCallError::kCanceled};
+  }
+
+  if (slots_[index] == kAllocated) {
+    slots_[index] = kPending;
+    outstanding_.push_back(*candidate);
+
+    // The list keeps the request alive on its own, because a pending slot is eight bytes and has
+    // nowhere to put a reference. Released by retire() or by the destructor.
+    intrusive_ptr_add_ref(candidate.get());
+  }
+
+  return produce(index);
+}
+
+PagesetFault Pageset::produce(size_t index) {
+  auto slot = slots_[index];
+
+  if (present(slot)) {
+    return {PagesetFault::Kind::kReady, slot};
+  }
+
+  switch (tagOf(slot)) {
+  case kUnallocated:
+    return {PagesetFault::Kind::kAbsent};
+
+  case kAllocated:
+    if (source_ == Source::kZero) {
+      // Zeroed, because this page has never been anywhere and the process about to see it has no
+      // claim on whatever was in it. Under the lock, so that two processors faulting on the same
+      // offset agree on which page it is rather than each producing one and one of them leaking.
+      slots_[index] = allocatePage(true);
+      return {PagesetFault::Kind::kReady, slots_[index]};
+    }
+
+    // A page of a detached pageset that never arrived is one that never will.
+    if (detached_) {
+      return {PagesetFault::Kind::kFailed, 0, nullptr, SystemCallError::kCanceled};
+    }
+
+    // Nobody has asked the pager yet, so there is nothing to wait on. fault() is where that turns
+    // into a request, and where a caller that may not make one is told no.
+    return {PagesetFault::Kind::kWait};
+
+  case kPending: {
+    auto *request = requestFor(index * kPageSize);
+    return {PagesetFault::Kind::kWait, 0, PagerRequestRef(request)};
+  }
+
+  case kFailed:
+    return {PagesetFault::Kind::kFailed, 0, nullptr, errorOf(slot)};
+
+  default:
+    break;
+  }
+
+  __builtin_unreachable();
+}
+
+bool Pageset::copyPage(size_t offset, void *destination) {
+  if ((offset % kPageSize) || (offset >= size_)) {
+    throw OutOfBoundsException();
+  }
+
+  auto page = fault(offset, false);
+  if (page.kind != PagesetFault::Kind::kReady) {
+    return false;
+  }
+
+  memcpy(destination, physicalAddressToVirtual(page.physical), kPageSize);
+  return true;
+}
+
+void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t size) {
+  if (!pager_) {
+    throw InvalidOperationException();
+  }
+
+  // A pageset supplying itself is not a transfer, and letting it through would take this lock
+  // twice.
+  if (&from == this) {
+    throw InvalidParameterException();
+  }
+
+  auto [first, count] = pageRange(offset, size);
+  from.pageRange(fromOffset, size);
+
+  {
+    Spinlock::Region lock(pagesLock_);
+    if (detached_) {
+      throw InvalidOperationException();
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+      auto slot = slots_[first + i];
+      if (present(slot) || (tagOf(slot) == kFailed)) {
+        throw AlreadyExistsException();
+      }
+    }
+  }
+
+  // Copied rather than moved, for now. Moving the frame is what this wants to do and what
+  // services/files.md says it will do, and it needs the reverse mappings that phase come to add:
+  // a page taken out from under a mapping of the source leaves that mapping translating to memory
+  // this pageset now owns and will one day free.
+  std::vector<physaddr_t> arrived(count, 0);
+  std::vector<PagerRequestRef> wake;
+
+  try {
+    for (size_t i = 0; i < count; ++i) {
+      arrived[i] = allocatePage(false);
+      if (!from.copyPage(fromOffset + i * kPageSize, physicalAddressToVirtual(arrived[i]))) {
+        throw NotFoundException();
+      }
+    }
+
+    Spinlock::Region lock(pagesLock_);
+    if (detached_) {
+      throw InvalidOperationException();
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+      auto slot = slots_[first + i];
+      if (present(slot) || (tagOf(slot) == kFailed)) {
+        throw AlreadyExistsException();
+      }
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+      wake.push_back(settle(first + i, arrived[i]));
+      arrived[i] = 0;
+    }
+  } catch (...) {
+    for (auto physical : arrived) {
+      if (physical) {
+        freePage(physical);
+      }
+    }
+
+    throw;
+  }
+
+  // Outside the lock, because finishing wakes threads and a wake must not run with the innermost
+  // lock of the fault path held.
+  for (auto &request : wake) {
+    if (request) {
+      request->finish();
+    }
+  }
+}
+
+void Pageset::fail(size_t offset, size_t size, SystemCallError error) {
+  if (!pager_) {
+    throw InvalidOperationException();
+  }
+
+  auto [first, count] = pageRange(offset, size);
+  std::vector<PagerRequestRef> wake;
+
+  {
+    Spinlock::Region lock(pagesLock_);
+    if (detached_) {
+      throw InvalidOperationException();
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+      auto slot = slots_[first + i];
+      if (present(slot) || (tagOf(slot) == kFailed)) {
+        throw AlreadyExistsException();
+      }
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+      wake.push_back(settle(first + i, failedSlot(error)));
+    }
+  }
+
+  for (auto &request : wake) {
+    if (request) {
+      request->finish();
+    }
+  }
+}
+
+PagerRequestRef Pageset::settle(size_t index, physaddr_t slot) {
+  PagerRequestRef finished;
+  auto *request = (tagOf(slots_[index]) == kPending) ? requestFor(index * kPageSize) : nullptr;
+
+  slots_[index] = slot;
+
+  // The request goes when the last page it covers stops waiting on it, which for a request that
+  // covers one page is now. Whoever asked is woken by the caller, outside the lock.
+  if (request && !stillPending(*request)) {
+    finished = PagerRequestRef(request);
+    retire(*request);
+  }
+
+  return finished;
+}
+
+bool Pageset::stillPending(const PagerRequest &request) const {
+  auto first = request.offset() / kPageSize;
+  auto count = request.length() / kPageSize;
+
+  for (size_t i = 0; i < count; ++i) {
+    if (tagOf(slots_[first + i]) == kPending) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+bool Pageset::detach(bool complete) {
+  // False rather than a throw, and for the destructor's sake: this is one of the two things
+  // ~Pageset does and a destructor that could throw is a destructor that must not be written this
+  // way. A pageset with no pager has nothing to detach, and nothing that could ask reaches here
+  // anyway -- pagerDetachPageset has already established that the pageset is one this pager made.
+  if (!pager_) {
+    return false;
+  }
+
+  {
+    Spinlock::Region lock(pagesLock_);
+    if (detached_) {
+      return false;
+    }
+
+    detached_ = true;
+  }
+
+  // One page at a time avoids allocating in Pager::~Pager, where shutdown must not be able to stop
+  // halfway because the kernel was already out of memory.
+  for (size_t index = 0; index < slots_.size(); ++index) {
+    PagerRequestRef request;
+    {
+      Spinlock::Region lock(pagesLock_);
+      auto slot = slots_[index];
+      if (!present(slot) && (tagOf(slot) != kFailed)) {
+        request = settle(index, failedSlot(SystemCallError::kCanceled));
+      }
+    }
+
+    if (request) {
+      request->finish();
+    }
+  }
+
+  if (complete && pager_->active()) {
+    completion_->announce();
+  } else {
+    completion_->finish();
+  }
+
+  return true;
 }
 } // namespace desktop::kernel

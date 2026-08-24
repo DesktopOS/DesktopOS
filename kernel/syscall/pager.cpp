@@ -63,17 +63,18 @@ SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size
     return SystemCallError::kAccess;
   }
 
-  auto created = PagerPageset::create(owner->state(), key, size);
+  auto created = Pageset::createPaged(owner->state(), key, size);
   constexpr auto kPagesetRights = PagesetRights::kDuplicate | PagesetRights::kTransfer |
                                   PagesetRights::kRead | PagesetRights::kExecute;
   auto value = PagesetHandle(caller.handles().add(created, kPagesetRights));
-  static_cast<PagerPageset *>(created.get())->publish();
+  created->publish();
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
 
-static boost::intrusive_ptr<PagerPageset> managedPageset(Process &caller, Pager &pager,
-                                                         PagesetHandle value) {
+// The pageset a handle names, if it is one this pager made. A pager may only act on its own, which
+// is the whole of what the handle checks below are for.
+static PagesetRef managedPageset(Process &caller, Pager &pager, PagesetHandle value) {
   auto slot = slotOf(value);
   if (!slot) {
     return nullptr;
@@ -81,11 +82,11 @@ static boost::intrusive_ptr<PagerPageset> managedPageset(Process &caller, Pager 
 
   PagesetRights rights;
   auto pageset = caller.handles().lookup<Pageset>(slot, rights);
-  auto target = boost::dynamic_pointer_cast<PagerPageset>(pageset);
-  if (!target || (target->pager().get() != pager.state().get())) {
+  if (!pageset || (pageset->pager().get() != pager.state().get())) {
     return nullptr;
   }
-  return target;
+
+  return pageset;
 }
 
 SystemCallError pagerSupplyPages(PagerHandle pager, PagesetHandle target, size_t targetOffset,
@@ -116,15 +117,14 @@ SystemCallError pagerSupplyPages(PagerHandle pager, PagesetHandle target, size_t
 
   PagesetRights sourceRights;
   auto sourcePageset = caller.handles().lookup<Pageset>(sourceSlot, sourceRights);
-  auto anonymous = boost::dynamic_pointer_cast<AnonymousPageset>(sourcePageset);
-  if (!anonymous) {
+  if (!sourcePageset || (sourcePageset == destination)) {
     return SystemCallError::kInvalid;
   }
   if (!hasRights(sourceRights, PagesetRights::kRead)) {
     return SystemCallError::kAccess;
   }
 
-  destination->supply(targetOffset, *anonymous, sourceOffset, size);
+  destination->supply(targetOffset, *sourcePageset, sourceOffset, size);
   return SystemCallError::kSuccess;
 }
 

@@ -104,11 +104,14 @@ states, the dirty bit, the two-level table. Writing them once is the point.
 
 Three things fall out that are worth having on their own.
 
-**Supply moves rather than copies.** `pagerSupplyPages` allocates a fresh page and memcpys the
-source into it. With one slot representation there is nothing to copy: the source's slot is
-emptied and the frame is installed in the target. The source keeps its extent and its allocation,
-so a mapping of a page that was given away faults a fresh zero page afterwards -- the same bargain
-`vmarAlloc` already documents for copy-on-write, and stated in the same place.
+**Supply can one day move rather than copy.** `pagerSupplyPages` allocates a fresh page and memcpys
+the source into it, and with one slot representation there is nothing to copy: the source's slot is
+emptied and the frame is installed in the target. That is where this is going, and it cannot go
+there yet -- **the move needs the reverse mappings**. A page taken out from under a mapping of the
+source leaves that mapping translating to a frame this pageset now owns and will one day free,
+which is a use-after-free across two processes and not a shortcut. Refusing to move out of a mapped
+source is not a fix either, because writing the buffer through a mapping is how a pager fills one.
+So the move is listed with the reverse mappings that make it safe, and until then supply copies.
 
 **`pagesetAlloc` means something on every kind.** `PagerPageset::claim` throws today, because
 every offset of a pager-backed pageset exists from creation. That is a property of how
@@ -285,10 +288,11 @@ Probing is a read of the volume's first block, which is what `readGeometry` alre
 makes it a cheap question to ask of everyone. A format that cannot be recognised from its first
 block would have to say so; none in sight does.
 
-## Reclaim
+## Reverse mappings
 
-The kernel must be able to take a page back, and it cannot today for a specific reason: a pageset
-holds no reference back to the mappings of it. `AnonymousPageset` says so outright, and it is true
+Two things need them: taking a page back, and moving one from a pager's buffer into the cache
+instead of copying it. Both come down to the same missing edge, and the kernel does not have it
+today for a specific reason: a pageset holds no reference back to the mappings of it. `AnonymousPageset` says so outright, and it is true
 for a good reason -- a pageset that pointed at address spaces would be a cycle nothing collects,
 and the lock that protects a pageset's pages is deliberately the innermost lock a fault takes.
 
@@ -302,6 +306,11 @@ that **nothing ever holds one of these locks across the other.**
   A mapper that stopped mapping the pageset in between finds nothing to unmap, which is checked
   under that address space's own lock and is not an error.
 - Finally it takes the pages lock, frees the frame, and returns the slot to having no page.
+
+Supply moves on the same walk, minus the last step: the source's mappings of the page are taken
+down, the slot is emptied, and the frame is installed in the target rather than freed. A mapping of
+a page that was given away then faults a fresh zero page, which is what `vmarAlloc` already
+documents of a copy-on-write page whose source moved on.
 
 A fault that races a reclaim meets a slot in a state of its own with a `PagerRequest` on it, and
 waits on the same broadcast object every other faulter waits on, then starts over and refetches.
@@ -399,14 +408,14 @@ not.
 | | | |
 |---|---|---|
 | 0 | This document | done |
-| 1 | Concurrency: a staging pool, several block transfers in flight | |
-| 2 | One pageset, three sources; supply moves; the slot shrinks to eight bytes | |
+| 1 | Concurrency: a staging pool, several block transfers in flight | done |
+| 2 | One pageset, three sources; the slot shrinks to eight bytes | done |
 | 3 | Faults in runs; mapping ahead; `touch` may wait | |
 | 4 | `library/filesystem` and the `Format` contract; `File.map`; the Loader runs a program off a volume | |
 | 5 | One pageset per file | |
 | 6 | Probe-based mounting; `fat` and `archive` as separate services | |
 | 7 | POSIX: a descriptor table, `open`/`read`/`seek`/`close`/`stat`, file-backed `mmap` | |
-| 8 | Reclaim: reverse mappings, accessed bits, a watermark | |
+| 8 | Reverse mappings: supply moves, and pages can be reclaimed | |
 | 9 | Writing | |
 | 10 | Pinning and scatter-gather transfers | |
 
@@ -417,8 +426,7 @@ one thread -- and demand paging turns one sequential reader into as many faulter
 A faulting thread has no sensible way to retry, so those have to become queues before anything
 faults.
 
-Phase 2 is the largest and the one everything else is shaped by. Phases 4 through 6 are the file
-system side and can be read as one piece of work split where it can be committed. Phase 7 is
-independent of 8 and could be done either way round; it is written second because a page cache
-that cannot be reclaimed is a page cache that eventually stops the machine, and finding that out
-through `read()` rather than through a test is the worse order.
+Phase 2 is the one everything else is shaped by. Phases 4 through 6 are the file system side and
+can be read as one piece of work split where it can be committed. Phase 7 is independent of 8 and
+could be done either way round; it is written first only because a descriptor table is what makes
+the cache easy to put under load, and 8 is what the load then needs.

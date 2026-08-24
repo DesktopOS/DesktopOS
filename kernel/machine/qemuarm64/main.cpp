@@ -148,7 +148,7 @@ static void loadBootArchive() {
   // this is the copy the boot loader already placed rather than a second one.
   unmapIoSpace(address);
   BootArchivePageset =
-      PhysicalPageset::create(BootArchiveRange.start, alignUp(BootArchiveRange.size, kPageSize));
+      Pageset::createPhysical(BootArchiveRange.start, alignUp(BootArchiveRange.size, kPageSize));
 }
 
 // The interrupt controller, where the devicetree says it is. The first register window is the

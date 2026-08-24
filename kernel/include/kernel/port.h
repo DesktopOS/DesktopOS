@@ -12,7 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <kernel/object.h>
-#include <kernel/pager.h>
+#include <kernel/pageset.h>
 #include <kernel/spinlock.h>
 #include <vector>
 
