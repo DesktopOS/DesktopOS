@@ -47,6 +47,7 @@
 #include <entropy.capnp.h>
 #include <entropy.rpc.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <iostream>
@@ -64,11 +65,13 @@
 #include <string.h>
 #include <string>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <testservice.capnp.h>
 #include <testservice.rpc.h>
 #include <thread>
 #include <time.h>
 #include <typeinfo>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 #include <vfs.capnp.h>
@@ -4371,6 +4374,130 @@ static int useNamespace() {
   return failures;
 }
 
+// Reading a file the way a C program does, which is the whole point of everything below it.
+//
+// open() walks the namespace and maps what it finds; read() is a memcpy out of that mapping and
+// sends no message at all; lseek() is arithmetic. mmap() of the same descriptor places the very
+// pages the descriptor is reading through, because a file is a pageset and there is only one of it.
+static int usePosixFiles() {
+  printf("Reading a file through the C library:\n");
+
+  constexpr const char *kPath = "/Volumes/DESKTOPOS/Desktop/Test/Sectors.txt";
+  constexpr uint64_t kExpectedSize = uint64_t{600} * 512;
+  int failures = 0;
+
+  struct stat described = {};
+  if (stat(kPath, &described)) {
+    printf("  stat said errno %d.\n", errno);
+    return 1;
+  }
+
+  printf("  stat says %llu bytes, %s.\n", static_cast<unsigned long long>(described.st_size),
+         S_ISREG(described.st_mode) ? "a regular file" : "not a regular file");
+  failures +=
+      (static_cast<uint64_t>(described.st_size) != kExpectedSize) || !S_ISREG(described.st_mode);
+
+  auto descriptor = open(kPath, O_RDONLY);
+  if (descriptor < 0) {
+    printf("  open said errno %d.\n", errno);
+    return failures + 1;
+  }
+
+  // An offset and a length that line up with nothing, as everything else reading this file uses.
+  constexpr off_t kOffset = 1234;
+  constexpr size_t kLength = 5000;
+
+  if (lseek(descriptor, kOffset, SEEK_SET) != kOffset) {
+    printf("  lseek said errno %d.\n", errno);
+    ++failures;
+  }
+
+  std::vector<unsigned char> buffer(kLength);
+  auto moved = read(descriptor, buffer.data(), buffer.size());
+  if (moved != static_cast<ssize_t>(kLength)) {
+    printf("  read moved %lld, expecting %llu.\n", static_cast<long long>(moved),
+           static_cast<unsigned long long>(kLength));
+    ++failures;
+  } else {
+    uint32_t wrong = 0;
+    for (size_t index = 0; index < kLength; ++index) {
+      if (buffer[index] != expectedByte(static_cast<uint64_t>(kOffset) + index)) {
+        ++wrong;
+      }
+    }
+
+    printf("  read %llu bytes at %lld, %u of them wrong.\n",
+           static_cast<unsigned long long>(kLength), static_cast<long long>(kOffset), wrong);
+    failures += wrong != 0;
+  }
+
+  // The position moved by what was read, which is what makes a second read continue rather than
+  // repeat.
+  auto where = lseek(descriptor, 0, SEEK_CUR);
+  auto expected = static_cast<long long>(kOffset) + static_cast<long long>(kLength);
+  if (static_cast<long long>(where) != expected) {
+    printf("  the position is %lld, expecting %lld.\n", static_cast<long long>(where), expected);
+    ++failures;
+  }
+
+  // And the end of it, which is where a read stops rather than fails.
+  if (lseek(descriptor, 0, SEEK_END) != static_cast<off_t>(kExpectedSize)) {
+    ++failures;
+  }
+
+  unsigned char nothing = 0;
+  if (read(descriptor, &nothing, 1)) {
+    printf("  reading past the end moved something.\n");
+    ++failures;
+  }
+
+  struct stat byDescriptor = {};
+  if (fstat(descriptor, &byDescriptor) ||
+      (static_cast<uint64_t>(byDescriptor.st_size) != kExpectedSize)) {
+    printf("  fstat did not agree with stat.\n");
+    ++failures;
+  }
+
+  // The same file mapped, which is the same pages the reads above came out of. A shared mapping is
+  // a window onto the cache itself, so what it shows is what the file holds.
+  auto *mapped = static_cast<const unsigned char *>(
+      mmap(nullptr, kExpectedSize, PROT_READ, MAP_SHARED, descriptor, 0));
+  if (mapped == MAP_FAILED) {
+    printf("  mmap said errno %d.\n", errno);
+    ++failures;
+  } else {
+    uint32_t wrong = 0;
+    for (uint64_t index = 0; index < kExpectedSize; ++index) {
+      if (mapped[index] != expectedByte(index)) {
+        ++wrong;
+      }
+    }
+
+    printf("  mmap of the whole file reads %llu bytes, %u of them wrong.\n",
+           static_cast<unsigned long long>(kExpectedSize), wrong);
+    failures += wrong != 0;
+    munmap(const_cast<unsigned char *>(mapped), kExpectedSize);
+  }
+
+  if (close(descriptor)) {
+    printf("  close said errno %d.\n", errno);
+    ++failures;
+  }
+
+  // And a directory, which is not something a program may read bytes out of.
+  if ((open("/Volumes/DESKTOPOS/Desktop/Test", O_RDONLY) >= 0) || (errno != EISDIR)) {
+    printf("  opening a directory should have said EISDIR.\n");
+    ++failures;
+  }
+
+  if ((open("/Nothing/Here", O_RDONLY) >= 0) || (errno != ENOENT)) {
+    printf("  opening a name nothing holds should have said ENOENT.\n");
+    ++failures;
+  }
+
+  return failures;
+}
+
 static int useStandardLibrary() {
   std::vector<std::string> words = {"the", "quick", "brown", "fox"};
   std::sort(words.begin(), words.end());
@@ -5834,6 +5961,12 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useNamespace()) {
+    return result;
+  }
+
+  // After the namespace, because this is the namespace reached through the C library rather than
+  // through its own interface.
+  if (auto result = usePosixFiles()) {
     return result;
   }
 

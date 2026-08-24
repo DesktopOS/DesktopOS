@@ -217,6 +217,7 @@ base_dynamic_library = static_library(
 base_library = static_library(
   'base',
   files(
+    'files.cpp',
     'memory.cpp',
       # The generated stubs need no ordering edge of the kind base_port_library gets
       # below: the headers they include come out of the same target they do, so

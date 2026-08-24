@@ -167,6 +167,12 @@ boot_archive_source = files('common/boot_archive.cpp')
 # why -- so the walk is compiled into whoever wants it, exactly as the two parsers below are.
 vfs_client_source = files('services/vfs/client.cpp')
 
+# The descriptor table, which is what open, read, seek, close, stat and mmap are built on. A program
+# that links this can reach files through the C library; one that does not gets ENOSYS from it, the
+# table in <base/files.h> being empty. Compiled in rather than a library for the reason the two
+# below are, and because it is what installs itself into libbase from above.
+base_files_source = files('library/base-files/files.cpp') + files('services/vfs/client.cpp')
+
 # The half of a file system that is the same in every format: reading the volume, caching the pages
 # of every open file, and answering the page faults on them. A source list rather than a library for
 # the reason the two above are: it is compiled into each program that speaks it, and the schema it

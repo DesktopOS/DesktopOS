@@ -383,20 +383,39 @@ needs a pageset that can grow with it. `pagesetResize` is named here and not des
 Nothing above mentions a file descriptor, because nothing above needs one. But `open`, `read`,
 `write` and `mmap` have to be buildable on it, and they are:
 
-    open()   walk from the process's root directory handle, File.map(), one vmarMap. Once.
+    open()   walk from the root the namespace answers with, File.map(), one vmarMap. Once.
     read()   memcpy from the mapping. No system call.
     pread()  the same, without touching the offset.
     lseek()  arithmetic on the descriptor.
     mmap()   vmarMap of the descriptor's own pageset for MAP_SHARED,
              vmarAlloc over it for MAP_PRIVATE, which is the copy-on-write
              path vmarAlloc already documents and placeImage already uses.
-    stat()   File.info.
+    stat()   File.map, for the length it reports.
+
+The root is the namespace's own rather than one the process was handed, which is the one thing here
+that is still ambient: a program reaches files because it can open "vfs" by name. Handing a root
+over at process creation is what makes a container a process given a different one, and it is a
+bootstrap handle beside the service registry rather than anything above this line changing.
 
 There is one obstacle and it is a layering one. The sysdeps live in `libbase.so` and the RPC stack
 is linked above it per program, so a sysdep cannot reach an executor or a Cap'n Proto client. The
 answer is the one `__desktop_processVmar` already uses for the same shape: a small table of
-function pointers that a library sitting above registers at startup, and which a program that does
-not link it leaves empty. Those programs keep today's `ENOSYS`, which is what they have now.
+function pointers in `<base/files.h>` that `library/base-files` installs from a static constructor,
+and which a program that links none of it leaves empty. Those programs keep the `ENOSYS` they
+always had.
+
+Two things that only showed up once it was running, both of them the C library asking the same
+question of a descriptor that is not a file:
+
+- **The console has to answer `seek`.** stdio asks it of every stream to decide whether to buffer by
+  position, and `ESPIPE` -- not seekable -- is a different answer from `EBADF`, which is a stream it
+  stops writing to. The three descriptors a program starts with are not reached through the
+  descriptor table at all, so the table has to say so rather than not know them.
+- **And `fstat`.** A console reported as a regular file of no length is one stdio would try to seek,
+  so the table reports a kind and not only a size.
+
+A file library that answers for descriptors it does not own is the price of the C library treating
+them all alike, and it is a small one.
 
 ## What is not here
 
@@ -442,7 +461,7 @@ not.
 | 4 | `library/filesystem` and the `Format` contract; `File.map`; one pageset per file | done |
 | 5 | The Loader runs a program off a volume, through the namespace | done |
 | 6 | Probe-based mounting; `fat` and `archive` as separate services | done |
-| 7 | POSIX: a descriptor table, `open`/`read`/`seek`/`close`/`stat`, file-backed `mmap` | |
+| 7 | POSIX: a descriptor table, `open`/`read`/`seek`/`close`/`stat`, file-backed `mmap` | done |
 | 8 | Reverse mappings: supply moves, and pages can be reclaimed | |
 | 9 | Writing | |
 | 10 | Pinning and scatter-gather transfers | |

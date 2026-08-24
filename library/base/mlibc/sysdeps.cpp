@@ -7,12 +7,15 @@
  **********************************************************/
 #include <abi-bits/errno.h>
 #include <abi-bits/vm-flags.h>
+#include <base/files.h>
 #include <base/memory.h>
+#include <base/pageset.h>
 #include <base/system/console.h>
 #include <base/system/futex.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
 #include <base/system/time.h>
+#include <base/system/vmar.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/allocator.hpp>
@@ -142,20 +145,92 @@ int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
   return failed(result) ? errorOf(result) : 0;
 }
 
-int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int fd, off_t offset,
-                               void **window) {
-  (void)offset;
+// A file descriptor's pages, placed. `offset` is where in the file the mapping begins, which the
+// pageset's own window has to be added to: a file of the boot archive is a window onto the one
+// pageset every file of it shares.
+static int mapFile(int fd, void *hint, size_t size, off_t offset,
+                   desktop::MemoryPermissions permissions, int flags, void **window) {
+  constexpr size_t kPageSize = 0x1000;
 
-  // Only the anonymous case. Mapping a file needs a descriptor table and a page cache, neither of
-  // which exists; refusing is what lets mlibc fall back rather than hand back a window of zeroes
-  // that a program would take for file contents.
-  if (!(flags & MAP_ANONYMOUS) || (fd >= 0)) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
     return ENOSYS;
   }
+
+  if (offset < 0 || (static_cast<uint64_t>(offset) % kPageSize)) {
+    return EINVAL;
+  }
+
+  desktop::PagesetHandle pages;
+  uint64_t at = 0;
+  uint64_t extent = 0;
+  if (auto error = files->pages(fd, &pages, &at, &extent)) {
+    return error;
+  }
+
+  // Closed however this ends. The table handed over a duplicate precisely so that a mapping and the
+  // descriptor it came from can outlive one another.
+  desktop::base::Pageset owned(desktop::base::PagesetRef(pages, 0));
+
+  auto rounded = (size + kPageSize - 1) & ~(kPageSize - 1);
+  auto start = at + static_cast<uint64_t>(offset);
+
+  desktop::VmarHandle vmar;
+  if (auto error = desktop::base::processVmar(&vmar); failed(error)) {
+    return errorOf(error);
+  }
+
+  desktop::VmarMapRequest request{};
+  request.vmar = vmar;
+  request.requestedStart = (flags & MAP_FIXED) ? reinterpret_cast<uintptr_t>(hint) : 0;
+  request.size = rounded;
+
+  // Read-only however the caller asked, for a private mapping: the copy-on-write below is what
+  // makes it writable, and a writable window onto the pageset would be a writable window onto the
+  // page cache everybody else is reading.
+  auto shared = (flags & MAP_PRIVATE) != 0;
+  request.protection = static_cast<long>(shared ? desktop::MemoryPermissions::kRead : permissions);
+  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.pageset = pages;
+  request.pagesetOffset = static_cast<size_t>(start);
+
+  uintptr_t placed = 0;
+  if (auto error = desktop::base::vmarMap(&request, &placed); failed(error)) {
+    return errorOf(error);
+  }
+
+  if (shared) {
+    uintptr_t made = 0;
+    if (auto error =
+            desktop::base::vmarAlloc(vmar, placed, rounded, static_cast<long>(permissions), &made);
+        failed(error)) {
+      desktop::base::vmarFree(vmar, placed, rounded);
+      return errorOf(error);
+    }
+  }
+
+  *window = reinterpret_cast<void *>(placed);
+  return 0;
+}
+
+int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int fd, off_t offset,
+                               void **window) {
 
   desktop::MemoryPermissions permissions;
   if (!permissionsOf(prot, permissions)) {
     return EINVAL;
+  }
+
+  // A file, which is a pageset: what mmap has to do is place that pageset's pages at some
+  // addresses, and that is what vmarMap is. MAP_PRIVATE goes one step further and allocates over
+  // the mapping, which is the copy-on-write that vmarAlloc documents and that the Loader already
+  // uses to place a writable segment of an image.
+  if (!(flags & MAP_ANONYMOUS) && (fd >= 0)) {
+    return mapFile(fd, hint, size, offset, permissions, flags, window);
+  }
+
+  if (!(flags & MAP_ANONYMOUS)) {
+    return ENOSYS;
   }
 
   auto requested = reinterpret_cast<uintptr_t>(hint);
@@ -224,40 +299,107 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   return 0;
 }
 
-// Everything below is declined rather than implemented. mlibc requires these to exist because a
-// program can reach them from the standard headers, not because it needs them to start: returning
-// ENOSYS turns each into a failed call in the program rather than a link error or a stub that
-// pretends to have worked.
+// Everything below goes through the table in <base/files.h>, which whichever library provides files
+// installs before a program's own code runs.
 //
-// There is no file system and no descriptor table yet, so open, read, close and seek have nothing
-// to act on. Write is the exception only because the console is not reached through a descriptor.
-int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int *) {
-  (void)pathname;
-  (void)flags;
+// It has to be a table rather than a call. Reaching a file system means a Cap'n Proto client on an
+// executor, and both are linked above this library rather than in it -- so a program that links no
+// file library leaves the table empty and gets the ENOSYS these used to return outright. Write is
+// not among them, the console not being reached through a descriptor.
+int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int *fd) {
+  // Nothing is created and nothing is truncated, so the mode a caller would have created it with
+  // has nothing to say. Read-only is enforced below, where the flags are looked at.
   (void)mode;
-  return ENOSYS;
+
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->open(pathname, flags, fd) : ENOSYS;
 }
 
-int Sysdeps<Read>::operator()(int fd, void *buffer, size_t count, ssize_t *) {
-  (void)fd;
-  (void)buffer;
-  (void)count;
-  return ENOSYS;
+int Sysdeps<Read>::operator()(int fd, void *buffer, size_t count, ssize_t *transferred) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  long moved = 0;
+  auto error = files->read(fd, buffer, count, &moved);
+  if (!error) {
+    *transferred = static_cast<ssize_t>(moved);
+  }
+
+  return error;
 }
 
 int Sysdeps<Close>::operator()(int fd) {
-  (void)fd;
-  return ENOSYS;
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->close(fd) : ENOSYS;
 }
 
-int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *) {
-  (void)fd;
-  (void)offset;
-  (void)whence;
+int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *position) {
+  const auto *files = desktop::base::fileOperations();
 
-  // ESPIPE rather than ENOSYS: the console is the only thing open, and it is not seekable. mlibc's
-  // stdio asks this of every stream to decide whether it can be buffered by position.
-  return ESPIPE;
+  // ESPIPE rather than ENOSYS for a program with no file library: the console is then the only
+  // thing open and it is not seekable, and mlibc's stdio asks this of every stream to decide
+  // whether it can be buffered by position.
+  if (!files) {
+    return ESPIPE;
+  }
+
+  int64_t reached = 0;
+  auto error = files->seek(fd, offset, whence, &reached);
+  if (!error) {
+    *position = static_cast<off_t>(reached);
+  }
+
+  return error;
+}
+
+int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path, int flags,
+                              struct stat *statbuf) {
+  (void)flags;
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  // A descriptor or a path, which is the whole of what these four targets are. The two that name
+  // something relative to a descriptor need a directory descriptor, and there are none.
+  auto byPath = (fsfdt == mlibc::fsfd_target::path);
+  if (!byPath && (fsfdt != mlibc::fsfd_target::fd)) {
+    return ENOSYS;
+  }
+
+  uint64_t size = 0;
+  auto kind = desktop::base::FileKind::kRegular;
+  if (auto error = files->measure(byPath ? -1 : fd, byPath ? path : nullptr, &size, &kind)) {
+    return error;
+  }
+
+  // What there is to say. There are no owners, no times and no links yet, so the fields that would
+  // carry them are left as zero rather than invented -- a program that reads one gets a value that
+  // is obviously nothing rather than one that looks like an answer.
+  *statbuf = {};
+
+  switch (kind) {
+  case desktop::base::FileKind::kDirectory:
+    statbuf->st_mode = static_cast<mode_t>(S_IFDIR | 0555);
+    break;
+
+  case desktop::base::FileKind::kCharacter:
+    statbuf->st_mode = static_cast<mode_t>(S_IFCHR | 0666);
+    break;
+
+  case desktop::base::FileKind::kRegular:
+    statbuf->st_mode = static_cast<mode_t>(S_IFREG | 0444);
+    break;
+  }
+
+  statbuf->st_size = static_cast<off_t>(size);
+  statbuf->st_nlink = 1;
+  statbuf->st_blksize = 0x1000;
+  statbuf->st_blocks = static_cast<blkcnt_t>((size + 511) / 512);
+  return 0;
 }
 
 // The contended path of every lock mlibc has. The uncontended one is a compare and exchange that

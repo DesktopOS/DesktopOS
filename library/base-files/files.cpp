@@ -1,0 +1,487 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   The descriptor table
+ *   Desktop File Library
+ **********************************************************/
+#include "../../services/vfs/client.h"
+
+#include <abi-bits/errno.h>
+#include <abi-bits/fcntl.h>
+#include <abi-bits/seek-whence.h>
+#include <base/executor.h>
+#include <base/files.h>
+#include <base/handle.h>
+#include <base/pageset.h>
+#include <base/process.h>
+#include <base/rpc/client.h>
+#include <base/vmar.h>
+#include <filesystem.capnp.h>
+#include <filesystem.rpc.h>
+#include <memory>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <string.h>
+#include <string>
+#include <utility>
+#include <vector>
+#include <vfs.capnp.h>
+#include <vfs.rpc.h>
+
+// What open, read, seek, close, stat and mmap are built on.
+//
+// **There is nothing here that a file system had to be told about.** A file is a pageset, so
+// opening one is a walk and a map, reading one is a memcpy out of that mapping, and seeking is
+// arithmetic. Only open and stat send a message at all; the calls a program makes in a loop send
+// none. See services/files.md.
+//
+// This is above the RPC stack and libbase is below it, so what connects the two is the table in
+// <base/files.h>: this installs itself into it before a program's own code runs, and a program that
+// does not link this library leaves it empty and gets ENOSYS from the C library instead.
+namespace desktop::files {
+namespace {
+
+constexpr size_t kPageSize = 0x1000;
+
+// The three the C library has before anything is opened. Nothing here answers for them -- writing
+// to one goes to the console, which is not reached through a descriptor at all -- so the first file
+// a program opens is the fourth.
+constexpr int kFirstDescriptor = 3;
+
+// The three above, which this answers for without owning: the C library asks the same questions of
+// every descriptor, and a console told it was a bad one is a stream stdio stops using. Writing to
+// one does not come through here at all -- Write goes straight to the console syscall.
+bool isConsole(int descriptor) { return (descriptor >= 0) && (descriptor < kFirstDescriptor); }
+
+// One open file: the pages it lives in, where this process put them, and how far a reader has got.
+//
+// The channel it was opened on is not kept. What a descriptor is for is the bytes, and the bytes
+// are the pageset; the file system holds the file for as long as anything holds a handle to its
+// pages, so closing the channel here costs nothing and saves a channel per open file.
+struct Descriptor {
+  bool open = false;
+  base::Pageset pages;
+  base::Vmar reservation;
+  const uint8_t *at = nullptr;
+
+  // Where in the pageset the file begins, which is not always zero: the boot archive is one pageset
+  // holding every file it has, and each of them is a window onto it.
+  uint64_t window = 0;
+  uint64_t size = 0;
+  uint64_t position = 0;
+};
+
+// Everything the process holds on behalf of its descriptors.
+//
+// One executor of its own rather than the program's. A system dependency is a synchronous call made
+// from inside the C library, so the message it sends has to be waited for there and then; running a
+// loop of this library's own is what that means, and it is on a port of its own so that a program
+// running an executor of its own has nothing taken off it.
+class Files {
+public:
+  int open(const char *path, int flags, int *descriptor);
+  int read(int descriptor, void *buffer, size_t count, long *transferred);
+  int seek(int descriptor, int64_t offset, int whence, int64_t *position);
+  int close(int descriptor);
+  int measure(int descriptor, const char *path, uint64_t *size, base::FileKind *kind);
+  int pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size);
+
+private:
+  // The namespace, opened on the first call that needs it rather than at startup: opening it starts
+  // the whole storage stack, and a program that never opens a file should not pay for that.
+  bool reach();
+
+  Descriptor *find(int descriptor) {
+    auto index = static_cast<size_t>(descriptor - kFirstDescriptor);
+    if ((descriptor < kFirstDescriptor) || (index >= descriptors_.size()) ||
+        !descriptors_[index]->open) {
+      return nullptr;
+    }
+
+    return descriptors_[index].get();
+  }
+
+  int place(std::unique_ptr<Descriptor> opened);
+
+  // Walks to a path and maps what it names. The status is an errno.
+  int locate(const char *path, Descriptor &into, bool &directory);
+
+  base::Executor executor_;
+  bool reached_ = false;
+
+  std::unique_ptr<base::rpc::Client> namespaceTransport_;
+  std::unique_ptr<base::rpc::Client> rootTransport_;
+  std::unique_ptr<rpc::Directory::Client> root_;
+
+  // Held by pointer and never moved, because a mapping handed out names the pageset one holds.
+  std::vector<std::unique_ptr<Descriptor>> descriptors_;
+};
+
+Files &files() {
+  // Built on first use rather than at startup, so that a program linking this library but never
+  // opening a file makes no port and no executor.
+  static Files instance;
+  return instance;
+}
+
+// The one message this library sends that is not about a file: which channel the namespace is on.
+base::Task reachNamespace(base::Executor &executor, ChannelHandle bootstrap, ChannelHandle &found) {
+  base::rpc::Client transport(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId);
+  rpc::ServiceRegistry::Client registry(transport);
+  transport.start();
+
+  auto request = registry.openRequest();
+  request.setName("vfs");
+
+  auto opened = co_await request.send();
+  if (opened.ok()) {
+    found = opened.handles.service;
+  }
+
+  transport.stop();
+  executor.stop();
+}
+
+base::Task rootOf(base::Executor &executor, rpc::Vfs::Client &namespaces, ChannelHandle &found) {
+  auto rooted = co_await namespaces.rootRequest().send();
+  if (rooted.ok()) {
+    found = rooted.handles.root;
+  }
+
+  executor.stop();
+}
+
+bool Files::reach() {
+  if (reached_) {
+    return root_ != nullptr;
+  }
+
+  reached_ = true;
+
+  auto bootstrap = base::bootstrapChannel();
+  if (!bootstrap.isValid() || !executor_.valid()) {
+    return false;
+  }
+
+  ChannelHandle service;
+  executor_.spawn(reachNamespace(executor_, bootstrap, service));
+  executor_.run();
+
+  if (!service.isValid()) {
+    return false;
+  }
+
+  namespaceTransport_ =
+      std::make_unique<base::rpc::Client>(executor_, service, rpc::Vfs::kInterfaceId);
+  rpc::Vfs::Client namespaces(*namespaceTransport_);
+  namespaceTransport_->start();
+
+  ChannelHandle rooted;
+  executor_.spawn(rootOf(executor_, namespaces, rooted));
+  executor_.run();
+
+  if (!rooted.isValid()) {
+    return false;
+  }
+
+  rootTransport_ =
+      std::make_unique<base::rpc::Client>(executor_, rooted, rpc::Directory::kInterfaceId);
+  root_ = std::make_unique<rpc::Directory::Client>(*rootTransport_);
+  rootTransport_->start();
+  return true;
+}
+
+// Walks to a path, and maps what it named if it named a file.
+base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::string path,
+                Descriptor &into, bool &directory, int &error) {
+  error = ENOENT;
+
+  auto opened = co_await vfs::openPath(executor, root, path);
+  if (!opened.ok()) {
+    error = (opened.status == SystemCallError::kInvalid) ? EINVAL : ENOENT;
+    executor.stop();
+    co_return;
+  }
+
+  if (opened.directory.isValid()) {
+    directory = true;
+    error = 0;
+    base::handleClose(opened.directory);
+    executor.stop();
+    co_return;
+  }
+
+  base::rpc::Client transport(executor, opened.file, rpc::File::kInterfaceId);
+  rpc::File::Client file(transport);
+  transport.start();
+
+  auto placed = co_await file.mapRequest().send();
+  transport.stop();
+  base::handleClose(opened.file);
+
+  if (!placed.ok()) {
+    error = EIO;
+    executor.stop();
+    co_return;
+  }
+
+  into.window = placed.results().getOffset();
+  into.size = placed.results().getSize();
+
+  auto extent = (into.window + into.size + kPageSize - 1) & ~uint64_t{kPageSize - 1};
+  if (!extent) {
+    extent = kPageSize;
+  }
+
+  try {
+    // A pageset arriving over a channel says nothing about how large it is, so what it is adopted
+    // as is what the window says it has to be. The whole of it is mapped rather than the file's own
+    // pages, so that an offset into the pageset is an offset into this mapping too -- which is what
+    // a read has to be arithmetic on.
+    into.pages = base::Pageset(base::PagesetRef(placed.handles.pages, static_cast<size_t>(extent)));
+    into.reservation = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(extent));
+    into.at = reinterpret_cast<const uint8_t *>(into.reservation.map(
+                  into.pages, static_cast<size_t>(extent), MemoryPermissions::kRead,
+                  MemoryCache::kWriteBack, 0, into.reservation.start())) +
+              into.window;
+    error = 0;
+  } catch (...) {
+    error = ENOMEM;
+  }
+
+  executor.stop();
+}
+
+int Files::locate(const char *path, Descriptor &into, bool &directory) {
+  if (!path || !*path) {
+    return ENOENT;
+  }
+
+  if (!reach()) {
+    return ENOSYS;
+  }
+
+  auto error = ENOENT;
+  executor_.spawn(walk(executor_, *root_, path, into, directory, error));
+  executor_.run();
+  return error;
+}
+
+int Files::place(std::unique_ptr<Descriptor> opened) {
+  for (size_t index = 0; index < descriptors_.size(); ++index) {
+    if (!descriptors_[index]->open) {
+      descriptors_[index] = std::move(opened);
+      return static_cast<int>(index) + kFirstDescriptor;
+    }
+  }
+
+  descriptors_.push_back(std::move(opened));
+  return static_cast<int>(descriptors_.size()) - 1 + kFirstDescriptor;
+}
+
+int Files::open(const char *path, int flags, int *descriptor) {
+  // Read only, because nothing here can write yet and a program told its write succeeded would be
+  // told a lie. O_RDONLY is zero, so this is what the access mode has to be.
+  if ((flags & O_ACCMODE) != O_RDONLY) {
+    return EROFS;
+  }
+
+  if (flags & (O_CREAT | O_TRUNC | O_APPEND)) {
+    return EROFS;
+  }
+
+  auto opened = std::make_unique<Descriptor>();
+  auto directory = false;
+  if (auto error = locate(path, *opened, directory)) {
+    return error;
+  }
+
+  if (directory) {
+    return EISDIR;
+  }
+
+  opened->open = true;
+  *descriptor = place(std::move(opened));
+  return 0;
+}
+
+int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
+  if (isConsole(descriptor)) {
+    // Nothing can be read from the console yet, and standard input that answers with nothing is
+    // standard input at its end -- which is a state a program knows what to do with, unlike an
+    // error. The two output descriptors are not for reading at all.
+    if (descriptor != 0) {
+      return EBADF;
+    }
+
+    *transferred = 0;
+    return 0;
+  }
+
+  auto *file = find(descriptor);
+  if (!file) {
+    return EBADF;
+  }
+
+  // Which is the whole of reading a file: the pages are already here, and the first touch of one
+  // that has not arrived is a fault the file system answers.
+  auto left = (file->position < file->size) ? file->size - file->position : 0;
+  auto moved = (count < left) ? count : static_cast<size_t>(left);
+  if (moved) {
+    memcpy(buffer, file->at + file->position, moved);
+    file->position += moved;
+  }
+
+  *transferred = static_cast<long>(moved);
+  return 0;
+}
+
+int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
+  // ESPIPE, which is what stdio asks this to find out: a stream it cannot seek is one it buffers by
+  // line rather than by position. EBADF instead would be a stream it stops writing to.
+  if (isConsole(descriptor)) {
+    return ESPIPE;
+  }
+
+  auto *file = find(descriptor);
+  if (!file) {
+    return EBADF;
+  }
+
+  int64_t from = 0;
+  switch (whence) {
+  case SEEK_SET:
+    from = 0;
+    break;
+  case SEEK_CUR:
+    from = static_cast<int64_t>(file->position);
+    break;
+  case SEEK_END:
+    from = static_cast<int64_t>(file->size);
+    break;
+  default:
+    return EINVAL;
+  }
+
+  auto reached = from + offset;
+  if (reached < 0) {
+    return EINVAL;
+  }
+
+  // Past the end is allowed, as it is everywhere: a read from there answers nothing, and there is
+  // nothing to write that would make a hole.
+  file->position = static_cast<uint64_t>(reached);
+  *position = reached;
+  return 0;
+}
+
+int Files::close(int descriptor) {
+  // Answered rather than refused, and it changes nothing: the console is not reached through a
+  // descriptor, so there is nothing here for closing one to have closed.
+  if (isConsole(descriptor)) {
+    return 0;
+  }
+
+  auto *file = find(descriptor);
+  if (!file) {
+    return EBADF;
+  }
+
+  *file = Descriptor{};
+  return 0;
+}
+
+int Files::measure(int descriptor, const char *path, uint64_t *size, base::FileKind *kind) {
+  if (descriptor >= 0) {
+    // The three a program starts with. Nothing here answers for them, but the C library asks: stdio
+    // calls fstat on every stream it opens to decide how to buffer it, and a console told it was a
+    // regular file of no length is a console stdio would try to seek.
+    if (descriptor < kFirstDescriptor) {
+      *size = 0;
+      *kind = base::FileKind::kCharacter;
+      return 0;
+    }
+
+    auto *file = find(descriptor);
+    if (!file) {
+      return EBADF;
+    }
+
+    *size = file->size;
+    *kind = base::FileKind::kRegular;
+    return 0;
+  }
+
+  // By path, which means walking to it and mapping it to find out how long it is. The mapping is
+  // dropped again: what was asked for is the size, and a program that wants the bytes opens it.
+  Descriptor measured;
+  auto directory = false;
+  if (auto error = locate(path, measured, directory)) {
+    return error;
+  }
+
+  *size = measured.size;
+  *kind = directory ? base::FileKind::kDirectory : base::FileKind::kRegular;
+  return 0;
+}
+
+int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size) {
+  if (isConsole(descriptor)) {
+    return ENODEV;
+  }
+
+  auto *file = find(descriptor);
+  if (!file) {
+    return EBADF;
+  }
+
+  try {
+    // A duplicate, because a mapping made from this outlives the descriptor and closing one must
+    // not take the other's pages with it.
+    auto shared = file->pages.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
+                                        PagesetRights::kRead | PagesetRights::kExecute);
+    *pages = shared.release();
+  } catch (...) {
+    return ENOMEM;
+  }
+
+  *offset = file->window;
+  *size = file->size;
+  return 0;
+}
+
+int openFile(const char *path, int flags, int *descriptor) {
+  return files().open(path, flags, descriptor);
+}
+
+int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
+  return files().read(descriptor, buffer, count, transferred);
+}
+
+int seekFile(int descriptor, int64_t offset, int whence, int64_t *position) {
+  return files().seek(descriptor, offset, whence, position);
+}
+
+int closeFile(int descriptor) { return files().close(descriptor); }
+
+int measureFile(int descriptor, const char *path, uint64_t *size, base::FileKind *kind) {
+  return files().measure(descriptor, path, size, kind);
+}
+
+int filePages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size) {
+  return files().pages(descriptor, pages, offset, size);
+}
+
+constexpr base::FileOperations kOperations = {openFile,  readFile,    seekFile,
+                                              closeFile, measureFile, filePages};
+
+// Installed before the program's own code runs, which is what linking this library means. A static
+// constructor is the only place with that timing, and all it does is write one pointer.
+struct Install {
+  Install() { base::setFileOperations(&kOperations); }
+};
+
+const Install Installed;
+} // namespace
+} // namespace desktop::files
