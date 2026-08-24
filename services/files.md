@@ -295,13 +295,22 @@ A manifest names what it can read, beside the `devices` and `system` keys it can
 { "program": "FatFs", "services": ["filesystem.fat"], "filesystems": ["fat"] }
 ```
 
-`FileSystem` gains `probe(source)`, mount coordination asks each registered file system in turn,
-and the first that recognises the volume mounts it. A new format is a decoder and a manifest
-entry.
+`FileSystem` gains `probe(source)`, the namespace asks every file system in turn, and the first
+that recognises the source mounts it. A new format is a decoder and a manifest entry.
 
-Probing is a read of the volume's first block, which is what `readGeometry` already does and what
-makes it a cheap question to ask of everyone. A format that cannot be recognised from its first
-block would have to say so; none in sight does.
+**The names in that key match nothing.** They are there to be said in a log -- which format claimed
+a volume -- because a volume already says what it is in its first block, and a name in a manifest
+that had to agree with what somebody wrote on a disk would be a second place for the answer to be
+wrong. What makes a program a candidate is having the key at all.
+
+**Probing is mounting.** What a probe reads is the whole of what a mount reads, so what it finds is
+kept and the mount that follows a successful probe answers out of it. A source nothing recognises
+costs one read of its first block per format, and a format asked about a source that is not a
+volume at all answers without reading anything.
+
+The namespace reads the manifests itself, out of the boot archive, the way the Device Manager reads
+the same manifests to match drivers. It is one file per program either way, and each reader takes
+the keys it cares about.
 
 ## Reverse mappings
 
@@ -432,7 +441,7 @@ not.
 | 3 | Faults in runs; mapping ahead; `touch` may wait | done |
 | 4 | `library/filesystem` and the `Format` contract; `File.map`; one pageset per file | done |
 | 5 | The Loader runs a program off a volume, through the namespace | done |
-| 6 | Probe-based mounting; `fat` and `archive` as separate services | |
+| 6 | Probe-based mounting; `fat` and `archive` as separate services | done |
 | 7 | POSIX: a descriptor table, `open`/`read`/`seek`/`close`/`stat`, file-backed `mmap` | |
 | 8 | Reverse mappings: supply moves, and pages can be reclaimed | |
 | 9 | Writing | |

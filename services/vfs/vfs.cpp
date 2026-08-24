@@ -5,6 +5,7 @@
  *   Namespace
  *   Desktop Core Program
  **********************************************************/
+#include "../loader/manifest.h"
 #include "naming.h"
 
 #include <base/async.h>
@@ -12,9 +13,12 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/name.h>
+#include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/vmar.h>
+#include <desktop/boot_archive.h>
 #include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
@@ -56,6 +60,9 @@ constexpr const char *kVolumesMount = "Volumes";
 // What the file system service calls the blob the machine booted from.
 constexpr const char *kArchiveSource = "archive";
 
+// Where the package manifests are, which is where what a program may do is declared.
+constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
+
 class Namespace;
 
 // A directory of mount points, and nothing else.
@@ -69,6 +76,10 @@ public:
   struct Point {
     std::string name;
     std::string source;
+
+    // Which file system recognised it, so that opening the mount point again asks the same one. A
+    // second file system asked for a source it does not read would answer nothing.
+    size_t format = 0;
   };
 
   Mounts(Namespace &owner, std::vector<Point> points) : owner_(owner), points_(std::move(points)) {}
@@ -137,12 +148,12 @@ public:
   // Mounts a source again and answers with the fresh root. Sending a handle gives it away, so the
   // one this holds cannot be handed out; asking for another is what the file system service's own
   // caching is there for.
-  base::Async<ChannelHandle> remount(const std::string &source) {
-    if (!fileSystem_) {
+  base::Async<ChannelHandle> remount(const std::string &source, size_t format) {
+    if (format >= formats_.size()) {
       co_return ChannelHandle();
     }
 
-    auto request = fileSystem_->mountRequest();
+    auto request = formats_[format]->client->mountRequest();
     request.setSource(source.c_str());
 
     auto mounted = co_await request.send();
@@ -157,44 +168,42 @@ public:
 
   // Builds the tree, before anyone can ask for it.
   base::Task assemble() {
-    auto reached = co_await open("filesystem");
-    if (!reached.isValid()) {
+    (void)co_await reachFormats();
+    if (formats_.empty()) {
+      printf("Nothing declares a file system, so there is nothing to mount.\n");
       executor_.stop();
       co_return;
     }
 
-    fileSystemTransport_ =
-        std::make_unique<base::rpc::Client>(executor_, reached, rpc::FileSystem::kInterfaceId);
-    fileSystem_ = std::make_unique<rpc::FileSystem::Client>(*fileSystemTransport_);
-    fileSystemTransport_->start();
-
     // The system's files first, because a machine with no disks at all should still have /Desktop.
     std::vector<Mounts::Point> roots;
-    auto system = co_await mountable(kArchiveSource);
-    if (system.first) {
-      roots.push_back({kSystemMount, kArchiveSource});
+    auto system = co_await recognise(kArchiveSource);
+    if (system.format != kNoFormat) {
+      roots.push_back({kSystemMount, kArchiveSource, system.format});
     } else {
       printf("Nothing could be mounted at /%s.\n", kSystemMount);
     }
 
-    // Then every volume that will mount, each under what it calls itself.
+    // Then every volume something recognises, each under what it calls itself.
     std::vector<Mounts::Point> volumes;
     auto listed = co_await volumeNames();
     for (const auto &name : listed) {
-      auto mounted = co_await mountable(name);
-      if (!mounted.first) {
-        printf("%s holds no file system this can read.\n", name.c_str());
+      auto found = co_await recognise(name);
+      if (found.format == kNoFormat) {
+        printf("%s holds no file system anything here can read.\n", name.c_str());
         continue;
       }
 
       std::vector<std::string> taken;
+      taken.reserve(volumes.size());
       for (const auto &point : volumes) {
         taken.push_back(point.name);
       }
 
-      auto point = mountPointName(mounted.second, taken);
-      printf("/%s/%s is %s.\n", kVolumesMount, point.c_str(), name.c_str());
-      volumes.push_back({std::move(point), name});
+      auto point = mountPointName(found.label, taken);
+      printf("/%s/%s is %s, read by %s.\n", kVolumesMount, point.c_str(), name.c_str(),
+             formats_[found.format]->service.c_str());
+      volumes.push_back({std::move(point), name, found.format});
     }
 
     roots.push_back({kVolumesMount, std::string()});
@@ -275,27 +284,107 @@ private:
     co_return names;
   }
 
-  // Mounts a source to find out whether it can be, and what it calls itself. The root that comes
-  // back is closed: what is wanted here is the label and the answer, and a caller that opens the
-  // mount point later gets a root of its own.
-  base::Async<std::pair<bool, std::string>> mountable(const std::string &source) {
-    auto request = fileSystem_->mountRequest();
-    request.setSource(source.c_str());
+  // One file system service, opened.
+  struct Format {
+    std::string service;
+    std::unique_ptr<base::rpc::Client> transport;
+    std::unique_ptr<rpc::FileSystem::Client> client;
+  };
 
-    auto mounted = co_await request.send();
-    if (!mounted.ok()) {
-      co_return std::pair<bool, std::string>{false, std::string()};
+  static constexpr size_t kNoFormat = ~size_t{0};
+
+  struct Recognised {
+    size_t format = kNoFormat;
+    std::string label;
+  };
+
+  // Every program whose manifest declares a file system, opened by the first service name it
+  // provides.
+  //
+  // Read out of the boot archive here rather than asked of the Loader, the way the Device Manager
+  // reads the same manifests to match drivers: what a program may do is declared in one file, and
+  // each reader takes the keys it cares about.
+  base::Async<bool> reachFormats() {
+    try {
+      auto pages = base::PagesetRef::bootArchive();
+      auto extent = pages.size();
+      auto reservation = base::Vmar::reserve(kCurrentAddressSpace, extent);
+      auto at = reinterpret_cast<const void *>(
+          reservation.map(pages, extent, MemoryPermissions::kRead, MemoryCache::kWriteBack, 0,
+                          reservation.start()));
+
+      BootArchive archive(at, extent);
+      for (const auto &payload : archive.filesIn(kPackageManifestDirectory)) {
+        if ((payload.name.size() <= 5) ||
+            (payload.name.substr(payload.name.size() - 5) != ".json")) {
+          continue;
+        }
+
+        loader::Declaration declaration;
+        std::string error;
+        if (!loader::parseManifest(static_cast<const char *>(payload.data), declaration, error)) {
+          continue;
+        }
+
+        if (declaration.filesystems.empty() || declaration.services.empty()) {
+          continue;
+        }
+
+        names_.push_back(declaration.services.front());
+      }
+    } catch (const std::exception &thrown) {
+      printf("The namespace could not read the manifests: %s.\n", thrown.what());
+      co_return false;
     }
 
-    base::handleClose(mounted.handles.root);
-    co_return std::pair<bool, std::string>{true, mounted.results().getLabel().cStr()};
+    for (const auto &name : names_) {
+      auto reached = co_await open(name.c_str());
+      if (!reached.isValid()) {
+        continue;
+      }
+
+      auto format = std::make_unique<Format>();
+      format->service = name;
+      format->transport =
+          std::make_unique<base::rpc::Client>(executor_, reached, rpc::FileSystem::kInterfaceId);
+      format->client = std::make_unique<rpc::FileSystem::Client>(*format->transport);
+      format->transport->start();
+      formats_.push_back(std::move(format));
+    }
+
+    co_return true;
+  }
+
+  // Which file system reads `source`, and what it calls itself.
+  //
+  // Every one of them is asked, in the order the manifests were read, and the first that says yes
+  // is the answer. There is no table mapping a volume to a format: a volume says what it is in its
+  // first block, and asking is what reads it.
+  base::Async<Recognised> recognise(const std::string &source) {
+    Recognised found;
+
+    for (size_t index = 0; index < formats_.size(); ++index) {
+      auto request = formats_[index]->client->probeRequest();
+      request.setSource(source.c_str());
+
+      auto probed = co_await request.send();
+      if (!probed.ok() || !probed.results().getRecognised()) {
+        continue;
+      }
+
+      found.format = index;
+      found.label = probed.results().getLabel().cStr();
+      break;
+    }
+
+    co_return found;
   }
 
   base::Executor &executor_;
   base::rpc::Client registryTransport_;
   rpc::ServiceRegistry::Client registry_;
-  std::unique_ptr<base::rpc::Client> fileSystemTransport_;
-  std::unique_ptr<rpc::FileSystem::Client> fileSystem_;
+  std::vector<std::string> names_;
+  std::vector<std::unique_ptr<Format>> formats_;
   std::unique_ptr<base::rpc::Client> volumesTransport_;
   std::unique_ptr<Mounts> root_;
   std::unique_ptr<Mounts> volumes_;
@@ -319,7 +408,7 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
   }
 
   auto source = point->source;
-  auto root = co_await owner_.remount(source);
+  auto root = co_await owner_.remount(source, point->format);
   if (!root.isValid()) {
     context.fail(SystemCallError::kUnexpected);
     co_return;

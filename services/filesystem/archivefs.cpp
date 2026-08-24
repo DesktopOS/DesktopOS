@@ -2,19 +2,16 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   File system
+ *   The boot archive as a file system
  *   Desktop Core Program
  **********************************************************/
 #include "archive.h"
-#include "fatformat.h"
 
-#include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/pageset.h>
 #include <base/process.h>
-#include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
 #include <coroutine>
@@ -22,35 +19,32 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/entry.h>
-#include <filesystem/volume.h>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <stdio.h>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
-#include <volume.capnp.h>
-#include <volume.rpc.h>
 
-// A file system, read only, over anything that speaks the Block class.
+// The one file system that is already in memory.
 //
-// It knows nothing about disks or partitions. It opens "volumes", asks the partition layer for one
-// by name, and everything after that is block numbers within it -- which is what the partition
-// layer exists to make true, and why a volume speaks Block rather than something of its own.
+// It reads nothing and pages nothing: the kernel hands the archive over as a pageset before this
+// program starts, so a file of it is a window onto that one pageset rather than a cache of its own.
+// That is the degenerate case File.map exists in the shape it does for, and it is why none of
+// library/filesystem is here.
 //
-// Almost nothing else is here. Reading a volume, caching its files' pages and answering the page
-// faults on them is library/filesystem, which every format shares; fatformat.cpp is the one format
-// this program carries and is only the questions the library asks. What is left below is the
-// archive, which is a file system already in memory and needs none of that, and the mounting that
-// chooses between the two.
+// A service of its own rather than a branch of the FAT one, because what a program can read is
+// declared in its manifest and matched by asking it. This one answers to a source called "archive"
+// and to nothing else, which is the whole of its probe.
 namespace desktop::filesystem {
 namespace {
 
 constexpr size_t kPageSize = 0x1000;
 
-// The one source that is not a volume. It is a name rather than a flag because a mount is asked for
-// by name, and "archive" is what the thing is called everywhere else in the system.
+// The name the archive is asked for by. It is a name rather than a flag because a mount is asked
+// for by name, and "archive" is what the thing is called everywhere else in the system.
 constexpr const char *kArchiveSource = "archive";
 
 // What the archive holds is the system's own files, and the namespace puts them at /Desktop by rule
@@ -241,35 +235,15 @@ base::rpc::Handled ArchiveDirectory::openDirectory(OpenDirectoryContext context)
 
 class Mounter : public rpc::FileSystem::Service {
 public:
-  Mounter(base::Executor &executor, ChannelHandle bootstrap)
-      : executor_(executor),
-        registryTransport_(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId),
-        registry_(registryTransport_) {
-    registryTransport_.start();
-  }
-
-  // Opens the partition layer once, before any caller can ask for a mount.
-  base::Task reach() {
-    auto request = registry_.openRequest();
-    request.setName("volumes");
-
-    auto opened = co_await request.send();
-    if (!opened.ok()) {
-      printf("The file system could not reach the partition layer: %ld.\n",
-             static_cast<long>(opened.status()));
-    } else {
-      volumesTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service,
-                                                              rpc::VolumeRegistry::kInterfaceId);
-      volumes_ = std::make_unique<rpc::VolumeRegistry::Client>(*volumesTransport_);
-      volumesTransport_->start();
-    }
-
-    executor_.stop();
-  }
+  explicit Mounter(base::Executor &executor) : executor_(executor) {}
 
   // Maps the archive and builds the tree its paths imply. Once: every later mount of it serves
   // another Directory out of the same tree.
   bool mountArchive() {
+    if (archive_) {
+      return true;
+    }
+
     try {
       auto mapping = mapRead(base::PagesetRef::bootArchive());
       auto volume = std::make_unique<ArchiveVolume>(executor_, std::move(mapping), kArchiveRoot);
@@ -288,94 +262,31 @@ public:
     return true;
   }
 
+  base::rpc::Handled probe(ProbeContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    auto recognised = (wanted == kArchiveSource) && mountArchive();
+
+    context.results().setRecognised(recognised);
+    context.results().setLabel(recognised ? kArchiveLabel : "");
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled mount(MountContext context) override {
     std::string wanted = context.params().getSource().cStr();
-
-    // Mounted already, so the same root rather than a second reading of it. This is what lets the
-    // namespace answer a second opening of a mount point by mounting again, rather than by giving
-    // away the one handle it holds -- and it is also what makes two openings of one file share a
-    // pageset, since the cache is the volume's.
-    for (auto &mounted : mounted_) {
-      if (mounted.name == wanted) {
-        context.handles.root = mounted.volume->serveRoot();
-        context.results().setLabel(mounted.volume->label().c_str());
-        context.reply();
-        co_return;
-      }
-    }
-
-    if (wanted == kArchiveSource) {
-      if (!archive_ && !mountArchive()) {
-        context.fail(SystemCallError::kBadFormat);
-        co_return;
-      }
-
-      context.handles.root = archive_->serveDirectory(archive::Tree::kRoot);
-      context.results().setLabel(kArchiveLabel);
-      context.reply();
-      co_return;
-    }
-
-    if (!volumes_) {
+    if ((wanted != kArchiveSource) || !mountArchive()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    auto request = volumes_->openRequest();
-    request.setName(wanted.c_str());
-
-    auto opened = co_await request.send();
-    if (!opened.ok()) {
-      printf("Opening the volume %s failed with %ld.\n", wanted.c_str(),
-             static_cast<long>(opened.status()));
-      context.fail(opened.status());
-      co_return;
-    }
-
-    std::unique_ptr<Volume> volume;
-    try {
-      volume = std::make_unique<Volume>(executor_, std::make_unique<FatFormat>(),
-                                        std::make_unique<Reader>(executor_, opened.handles.volume));
-    } catch (const std::exception &thrown) {
-      printf("Mounting %s failed: %s.\n", wanted.c_str(), thrown.what());
-      context.fail(SystemCallError::kNoMemory);
-      co_return;
-    }
-
-    auto mounted = co_await volume->mount();
-    if (!mounted) {
-      printf("%s is not a volume this can read.\n", wanted.c_str());
-
-      // Held rather than destroyed: a started rpc::Client is read by a detached coroutine, and a
-      // volume that would not mount is rare enough that keeping it costs nothing worth reclaiming.
-      retired_.push_back(std::move(volume));
-      context.fail(SystemCallError::kBadFormat);
-      co_return;
-    }
-
-    printf("%s calls itself \"%s\".\n", wanted.c_str(), volume->label().c_str());
-
-    context.results().setLabel(volume->label().c_str());
-    context.handles.root = volume->serveRoot();
-    mounted_.push_back({wanted, std::move(volume)});
+    context.handles.root = archive_->serveDirectory(archive::Tree::kRoot);
+    context.results().setLabel(kArchiveLabel);
     context.reply();
     co_return;
   }
 
 private:
   base::Executor &executor_;
-  base::rpc::Client registryTransport_;
-  rpc::ServiceRegistry::Client registry_;
-  std::unique_ptr<base::rpc::Client> volumesTransport_;
-  std::unique_ptr<rpc::VolumeRegistry::Client> volumes_;
-
-  struct Mounted {
-    std::string name;
-    std::unique_ptr<Volume> volume;
-  };
-
-  std::vector<Mounted> mounted_;
-  std::vector<std::unique_ptr<Volume>> retired_;
   std::unique_ptr<ArchiveVolume> archive_;
 };
 
@@ -406,9 +317,7 @@ int main(int, char *argv[], char *[]) {
   printf("%s is running.\n", argv[0]);
 
   auto provider = desktop::base::providerChannel();
-  auto bootstrap = desktop::base::bootstrapChannel();
-
-  if (!provider.isValid() || !bootstrap.isValid()) {
+  if (!provider.isValid()) {
     printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
     return 1;
   }
@@ -419,19 +328,11 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  desktop::filesystem::Mounter mounter(executor, bootstrap);
+  desktop::filesystem::Mounter mounter(executor);
 
   try {
-    // Reaching the partition layer first and answering afterwards, on the one executor, as the
-    // Device Manager and the partition layer both do. The Loader is inside the open() that started
-    // this process and is waiting for the connect below, so nothing can ask for a mount until this
-    // has somewhere to mount from.
     desktop::filesystem::ProviderImplementation answering(executor, mounter);
     desktop::rpc::Provider::Server server(executor, provider, answering);
-
-    executor.spawn(mounter.reach());
-    executor.run();
-
     server.start();
     executor.run();
   } catch (const std::exception &thrown) {
@@ -439,6 +340,6 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  printf("The file system's loop ended, which it should not have.\n");
+  printf("The archive file system's loop ended, which it should not have.\n");
   return 1;
 }

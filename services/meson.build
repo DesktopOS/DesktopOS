@@ -22,19 +22,28 @@ program_sources += {
   ) + boot_archive_source + vfs_client_source,
   'TestService': files('testservice/testservice.cpp'),
   'Volumes': files('volumes/volumes.cpp'),
-  # The reading, the caching and the paging are library/filesystem, shared by every format. What is
-  # here is the FAT32 format -- fat.cpp for what the bytes mean and fatformat.cpp for the questions
-  # the library asks -- plus the archive, whose bytes are mapped before this program starts and so
-  # needs none of the library at all.
-  'FileSystem': files(
-    'filesystem/filesystem.cpp',
+  # One program per format, because what a program can read is declared in its manifest and matched
+  # by asking it. The reading, the caching and the paging are library/filesystem and are shared;
+  # fat.cpp says what the bytes mean and fatformat.cpp answers the three questions the library asks.
+  'FatFs': files(
+    'filesystem/fatfs.cpp',
     'filesystem/fat.cpp',
     'filesystem/fatformat.cpp',
-    'filesystem/archive.cpp',
-  ) + boot_archive_source + filesystem_library_source,
+  ) + filesystem_library_source,
+  # And the archive, which is a file system already in memory: its bytes are in a pageset before the
+  # program starts, so a file of it is a window onto that pageset and none of the library applies.
+  'ArchiveFs': files('filesystem/archivefs.cpp', 'filesystem/archive.cpp') + boot_archive_source,
   # The naming rule is a file of its own so that what a mount point is called can be exercised on
   # the build machine, the way manifest policy is.
-  'Vfs': files('vfs/vfs.cpp', 'vfs/naming.cpp'),
+  # The manifest parser is the Loader's, compiled again here for the reason the Device Manager
+  # compiles it: the namespace has to know which programs declare a file system, and that is
+  # declared in the one manifest each program already has.
+  'Vfs': files(
+    'vfs/vfs.cpp',
+    'vfs/naming.cpp',
+    'loader/manifest.cpp',
+    'loader/json.cpp',
+  ) + boot_archive_source,
   # The manifest parser is the Loader's, compiled again here rather than copied:
   # a driver's declaration and a service's are one schema in one file, and the
   # two readers take the keys each cares about.
@@ -62,7 +71,8 @@ program_schemas += {
   'TestService': ['testservice', 'service_registry'],
   'DeviceManager': ['device', 'service_registry'],
   'Volumes': ['volume', 'block', 'device', 'service_registry'],
-  'FileSystem': ['filesystem', 'volume', 'block', 'service_registry'],
+  'FatFs': ['filesystem', 'volume', 'block', 'service_registry'],
+  'ArchiveFs': ['filesystem', 'service_registry'],
   'Vfs': ['vfs', 'filesystem', 'volume', 'service_registry'],
 }
 
@@ -76,6 +86,7 @@ program_schemas += {
 # adds a directory and changes nothing else.
 program_extra_flags += {
   'DeviceManager': boost_include,
+  'Vfs': boost_include,
   'Loader': boost_include + [
     '-I' + meson.current_source_dir() / 'loader' / 'arch' / host_machine.cpu_family(),
   ],
@@ -83,13 +94,14 @@ program_extra_flags += {
 
 # Everything but the Loader. The Loader is what the kernel starts and what binds
 # every other image, so it is the one program that cannot be bound itself.
-dynamic_programs += ['TestService', 'DeviceManager', 'Volumes', 'FileSystem', 'Vfs']
+dynamic_programs += ['TestService', 'DeviceManager', 'Volumes', 'FatFs', 'ArchiveFs', 'Vfs']
 service_programs += [
   'Loader',
   'TestService',
   'DeviceManager',
   'Volumes',
-  'FileSystem',
+  'FatFs',
+  'ArchiveFs',
   'Vfs',
 ]
 
@@ -100,7 +112,8 @@ service_manifests += files(
   'testservice/testservice.json',
   'devicemanager/devicemanager.json',
   'volumes/volumes.json',
-  'filesystem/filesystem.json',
+  'filesystem/fatfs.json',
+  'filesystem/archivefs.json',
   'vfs/vfs.json',
 )
 

@@ -45,6 +45,15 @@ struct Declaration {
   std::vector<std::string> devices;
   std::string deviceClass;
 
+  // The file system formats this program can read, and empty for a program that reads none.
+  //
+  // Read by the namespace rather than by the Loader, for the reason `devices` is read by the Device
+  // Manager: what a program may do belongs in one manifest, and each reader takes the keys it cares
+  // about. What the names are for is saying so in a log -- which format claimed a volume -- because
+  // the matching itself is done by asking each of them, not by comparing a name to anything. A
+  // volume says what it is in its first block and nowhere else.
+  std::vector<std::string> filesystems;
+
   // Whether this program may say what is on the bus it drives. Only a bus driver can see its own
   // children -- nothing outside a PCI driver can read configuration space -- so publishing is the
   // one thing a driver tells the Device Manager rather than the other way round, and what it

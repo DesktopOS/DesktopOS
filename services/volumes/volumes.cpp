@@ -316,8 +316,10 @@ public:
       }
     }
 
+    // Quiet, because asking for a name this layer does not have is an ordinary thing now: a file
+    // system is asked whether it reads every source there is, including the ones that were never
+    // volumes, and the answer it gives comes from trying to open one.
     if (!named) {
-      printf("Nothing answers to the volume name %s.\n", wanted.c_str());
       context.fail(SystemCallError::kNotFound);
       co_return;
     }

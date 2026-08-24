@@ -1,0 +1,5 @@
+{
+  "program": "ArchiveFs",
+  "services": ["filesystem.archive"],
+  "filesystems": ["archive"]
+}

@@ -25,6 +25,18 @@ interface FileSystem {
   # it again -- which is what lets the namespace answer a second opening of a mount point without
   # having to give away the handle it holds.
   mount @0 (source :Text) -> (root :UInt32 $Rpc.handle(channel), label :Text);
+
+  # Whether this can read `source`, and what the volume calls itself if it can.
+  #
+  # How a volume is matched to a format. Every program whose manifest declares a `filesystems` key
+  # is asked, and the first that recognises the volume is the one that mounts it. There is no table
+  # anywhere saying which format a volume holds, because a volume already says so in its first
+  # block -- and a name in a manifest that had to agree with what somebody wrote on a disk would be
+  # a second place for that answer to be wrong.
+  #
+  # Probing is mounting, so a source recognised here is one the mount above then answers out of what
+  # it read. A source nothing recognises costs one read of its first block per format.
+  probe @1 (source :Text) -> (recognised :Bool, label :Text);
 }
 
 # A directory, and the whole of what a caller holding one may reach.

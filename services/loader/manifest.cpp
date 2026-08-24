@@ -19,7 +19,7 @@ namespace {
 // than leaving a caller to work out why an attribute it wrote had no effect.
 bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
-         (key == "class") || (key == "bus");
+         (key == "class") || (key == "bus") || (key == "filesystems");
 }
 
 bool isProgramName(std::string_view name) {
@@ -179,6 +179,33 @@ bool parseManifest(const char *text, Declaration &declaration, std::string &erro
       if (std::find(declaration.devices.begin(), declaration.devices.end() - 1,
                     declaration.devices.back()) != declaration.devices.end() - 1) {
         error = "device \"" + declaration.devices.back() + "\" is repeated";
+        return false;
+      }
+    }
+  }
+
+  auto filesystems = object->if_contains("filesystems");
+  if (filesystems) {
+    if (!filesystems->is_array()) {
+      error = "\"filesystems\" is an array of format names";
+      return false;
+    }
+
+    for (const auto &entry : filesystems->get_array()) {
+      if (!entry.is_string()) {
+        error = "\"filesystems\" holds format names, which are strings";
+        return false;
+      }
+
+      declaration.filesystems.emplace_back(entry.get_string().c_str());
+      if (declaration.filesystems.back().empty()) {
+        error = "a format name is empty";
+        return false;
+      }
+
+      if (std::find(declaration.filesystems.begin(), declaration.filesystems.end() - 1,
+                    declaration.filesystems.back()) != declaration.filesystems.end() - 1) {
+        error = "format \"" + declaration.filesystems.back() + "\" is repeated";
         return false;
       }
     }

@@ -64,6 +64,22 @@ int expectDriver(const char *text) {
   return 0;
 }
 
+int expectFileSystem(const char *text) {
+  loader::Declaration declaration;
+  std::string error;
+  if (!loader::parseManifest(text, declaration, error)) {
+    std::fprintf(stderr, "A file system manifest was refused: %s.\n", error.c_str());
+    return 1;
+  }
+
+  if ((declaration.filesystems.size() != 1) || (declaration.filesystems.front() != "fat")) {
+    std::fprintf(stderr, "A file system manifest produced the wrong declaration.\n");
+    return 1;
+  }
+
+  return 0;
+}
+
 loader::Declaration declaration(const char *program, const char *service) {
   loader::Declaration result;
   result.program = program;
@@ -114,6 +130,19 @@ int main() {
   failures += expectRefused(
       R"({"program":"Program","services":["service"],"devices":["virtio,mmio"],"class":"c"})",
       "namespace");
+
+  // A file system names the formats it reads. Which is not what matches it to a volume -- a volume
+  // says what it is in its first block and every file system is asked -- so unlike `devices` there
+  // is nothing that has to be declared alongside it.
+  failures +=
+      expectFileSystem(R"({"program":"Program","services":["service"],"filesystems":["fat"]})");
+
+  failures +=
+      expectRefused(R"({"program":"Program","services":["service"],"filesystems":"fat"})", "array");
+  failures +=
+      expectRefused(R"({"program":"Program","services":["service"],"filesystems":[1]})", "strings");
+  failures += expectRefused(
+      R"({"program":"Program","services":["service"],"filesystems":["fat","fat"]})", "repeated");
 
   failures += expectRefused(R"({"program":"Program","services":["service"],"devices":["dt:x"]})",
                             "together");

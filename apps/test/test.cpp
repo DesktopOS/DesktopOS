@@ -1502,7 +1502,8 @@ static int readBootArchive() {
       "/Desktop/Services/TestService",
       "/Desktop/Services/DeviceManager",
       "/Desktop/Services/Volumes",
-      "/Desktop/Services/FileSystem",
+      "/Desktop/Services/FatFs",
+      "/Desktop/Services/ArchiveFs",
       "/Desktop/Services/Vfs",
       "/Desktop/Services/NullDriver",
       "/Desktop/Services/PciBus",
@@ -1511,7 +1512,8 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/testservice.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
       "/Desktop/Manifests/Packages/volumes.json",
-      "/Desktop/Manifests/Packages/filesystem.json",
+      "/Desktop/Manifests/Packages/fatfs.json",
+      "/Desktop/Manifests/Packages/archivefs.json",
       "/Desktop/Manifests/Packages/vfs.json",
       "/Desktop/Manifests/Packages/nulldriver.json",
       "/Desktop/Manifests/Packages/pcibus.json",
@@ -4045,10 +4047,13 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 static int useFileSystem() {
   printf("Reading a file off the volume:\n");
 
+  // By the name the FAT format's manifest declares. There is a service per format now, matched to a
+  // volume by asking each of them -- which the namespace does; this asks the one directly, because
+  // what it is checking is the reading rather than the matching.
   desktop::ChannelHandle channel;
-  if (auto status = openService("filesystem", channel);
+  if (auto status = openService("filesystem.fat", channel);
       status != desktop::SystemCallError::kSuccess) {
-    printf("  opening \"filesystem\" failed with %ld.\n", static_cast<long>(status));
+    printf("  opening \"filesystem.fat\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
 
