@@ -1,0 +1,424 @@
+# What a file is here
+
+A file is a pageset. Its pages are the page cache. The file system is its pager.
+
+That is the whole of the model. Reading a file is mapping it and touching memory: no system call,
+no message, and no copy once a page has arrived. Two programs reading one file touch the same
+physical pages, because there is one pageset and both of them mapped it. A page the machine needs
+back is a page the kernel unmaps and frees, and the fault that follows asks the file system for it
+again -- which is safe for exactly the reason it is a file: the bytes are still on the disk.
+
+The rest of this file is what each of those words means, what is already in the tree to build it
+on, and what has to be written. The table at the end says which phase owns which part.
+
+## The shape
+
+```
+  program ──ServiceRegistry::open("vfs")──► Vfs.root() ──► Directory
+                                                              │ open(name)
+                                                              ▼
+                                                            File.map()
+                                                              │
+                                                     pageset handle + window
+                                                              │ vmarMap
+                                                              ▼
+  kernel                                            touching memory is reading
+                                                              │ fault
+           ┌──────────────────────────────────────────────────┘
+           │   Pageset, Pager source. These pages are the page cache.
+           │
+           └── kPager/kRead {key, offset, length} ──► a file system service
+                                                            │ extent(inode, offset)
+                                                            │ Block.read into scratch
+                        ◄──── pagerSupplyPages (moves) ──────┘
+                                                            │
+                                            services/volumes ──► a block driver ──► disk
+```
+
+Four processes and one kernel object, and the kernel object is the interesting one. Everything
+below `Vfs` already exists; everything to the right of the fault does not.
+
+## Why the kernel owns the cache
+
+The alternative was a cache in the file system service: a pageset per open file that the service
+fills and hands out. It is simpler and it is wrong, for one reason.
+
+**Only the kernel can take a page back.** Reclaim means unmapping a page from every address space
+that has it mapped, shooting down their translations, and freeing the frame. A user space service
+holding a pageset handle can do none of those things, and giving it a way to would be giving it a
+way to unmap other processes' memory. So the decision of which page goes has to be the kernel's,
+which means the accounting has to be the kernel's, which means the pages have to be.
+
+There is a second reason and it is nearly as good. The kernel already has this object. A
+`Pageset` is a container of physical pages that outlives every mapping of it and that any number
+of address spaces can have a window onto -- which is a page cache with the name filed off. Putting
+a second one above it would be two things claiming the same pages.
+
+So the split is: **the kernel owns the pages, the file system owns the contents.** The file system
+says what bytes belong at an offset and where to get them; it never decides how long they stay.
+
+## One pageset, three sources
+
+`Pageset` is a size, a table of per-page slots, and a *source* that answers for a slot that has no
+page yet.
+
+```cpp
+class Pageset : public Object {
+public:
+  using Rights = PagesetRights;
+
+  void allocate(size_t offset, size_t size);
+  PagesetFault fault(size_t offset, size_t length, bool allowPager = true);
+  void supply(size_t offset, Pageset &from, size_t fromOffset, size_t size);
+  void fail(size_t offset, size_t size, SystemCallError error);
+  bool directMapped() const;
+
+private:
+  std::unique_ptr<Source> source_;
+  ...
+};
+```
+
+**`Zero`** is what `pagesetCreate` makes. A slot with no page produces a zeroed page, which is
+anonymous memory.
+
+**`Fixed`** is what `pagesetCreatePhysical`, `pagesetCreateContiguous`, `pagesetBootArchive` and
+`pagesetDeviceTable` make. The page at an index is `base + index * kPageSize` and it is present
+from the moment the pageset exists, so there is no slot table at all: a pageset over a whole
+device aperture costs what a pageset over one page of it does. This is the arithmetic
+`PhysicalPageset` and `ContiguousPageset` already do, kept exactly.
+
+**`Pager`** is what `pagerCreatePageset` makes. A slot with no page posts a `kPager/kRead` packet
+to a port and the faulter waits. It holds the shared pager state, the hook that lets the pager
+find every pageset it made, and the preallocated completion request that makes detach unable to
+fail for want of memory.
+
+### Why one class rather than four
+
+Because the container is the same in all of them and only the source differs. `AnonymousPageset`
+and `PagerPageset` are today two flat tables of `physaddr_t` with two small state machines over
+them -- `kUnallocated`/`kAllocated`/present against
+`kMissing`/`kPending`/`kPresent`/`kFailed` -- and every one of the things this document goes on to
+add would otherwise have to be written into both of them: the reverse mappings, the reclaim
+states, the dirty bit, the two-level table. Writing them once is the point.
+
+Three things fall out that are worth having on their own.
+
+**Supply moves rather than copies.** `pagerSupplyPages` allocates a fresh page and memcpys the
+source into it. With one slot representation there is nothing to copy: the source's slot is
+emptied and the frame is installed in the target. The source keeps its extent and its allocation,
+so a mapping of a page that was given away faults a fresh zero page afterwards -- the same bargain
+`vmarAlloc` already documents for copy-on-write, and stated in the same place.
+
+**`pagesetAlloc` means something on every kind.** `PagerPageset::claim` throws today, because
+every offset of a pager-backed pageset exists from creation. That is a property of how
+`pagerCreatePageset` is used rather than of what the object is, and a sparse file wants the other
+behaviour.
+
+**A slot is eight bytes.** A `physaddr_t` with the state in the low bits, exactly as
+`AnonymousPageset` already encodes `kUnallocated` and `kAllocated`: every page the allocator hands
+out is page-aligned, so the low twelve bits of a slot are free and no address a slot can hold
+collides with a sentinel. The pending request and the retained error, which only a pending or a
+failed page has, move to a small side table keyed by index. `PagerPageset::Page` is thirty-two
+bytes today, so a gigabyte file's metadata falls from eight megabytes to two.
+
+Two megabytes is still eight bytes per page of a file nobody has read, which is the flat table's
+real cost and not something a smaller slot fixes. The answer is a second level whose leaves are
+allocated when a range is first allocated rather than when the pageset is made. It is not done
+here because the fault path may not allocate -- a slot the fault handler can index is a slot it
+can fill without asking anyone for memory -- and making that true of a two-level table is a
+separate piece of work with its own way of being wrong.
+
+## The fault, end to end
+
+A hardware fault reaches `AddressSpace::fault`, which finds the reservation covering the address
+under the region lock, asks it, and releases the lock before doing anything else. The reservation
+asks the pageset. What comes back is one of four things, and the interesting two are the ones this
+model turns on: **a page that is not there** and **a page that is not there yet** are different
+answers. The first fails the mapping. The second is a question user space can still answer.
+
+For a pager source, a slot with no page becomes a `PagerRequest`: one port packet and one
+broadcast wait, shared by every thread faulting anywhere in the run it covers. Every later faulter
+gets the same request back, so a page a hundred threads want costs one message. The packet goes on
+a queue of the port's that cannot fail and cannot allocate, because the packet's storage is the
+request's own -- a fault must not be able to fail because a port's ring was full.
+
+The faulter waits. The pager reads the packet, fetches the bytes, calls `pagerSupplyPages`, and
+every waiter wakes and **starts over** rather than trusting anything it saw before the wait.
+Supply, failure, detach, unmap and a protection change all wake through that same object, which is
+why starting over is the only correct thing to do and why there is only one way to be woken.
+
+### A fault asks for a run
+
+A pager request today covers one page. Sequential reading of a megabyte is then two hundred and
+fifty-six faults, two hundred and fifty-six messages and two hundred and fifty-six replies, which
+is a worse read path than the one this replaces.
+
+So a miss walks forward over slots in the same state and builds **one** request covering the run,
+marking every page of it pending against that request. Supplying more than was asked is already
+permitted -- it was put there for readahead -- so the shape of the answer does not change.
+
+And when the fault resolves, the mapping installs a translation for every already-present page of
+the run rather than only the faulting one. That costs a loop over slots the handler has already
+looked at, and it is what makes a second pass over a file that is entirely cached cost almost
+nothing.
+
+### A pager may not fault on its own pages
+
+`AddressSpace::touch` is what every system call that takes a user pointer goes through. It faults
+with the pager disabled, so a pointer into a page the pager has not supplied is refused rather
+than waited for. The reason is exact and has to survive: a pager that could block inside a system
+call on a page of its own pageset would deadlock against itself, and a pager whose staging buffer
+could fault would recurse.
+
+But the rule as written is broader than the reason. A program that maps a file and hands a pointer
+into it to `channelWrite` is not a pager and cannot deadlock, and today it gets `kAccess` from a
+mapping that is perfectly valid. So the guard narrows to what it is guarding: a thread that is
+servicing a pager request does not wait, and everything else does.
+
+## What a file system supplies
+
+A file system says where a byte is. It does not move bytes, it does not own pages, and it does not
+know what a fault is. Everything else lives in `library/filesystem`, which is compiled into each
+file system service the way `services/vfs/client.cpp` is compiled into each of its callers.
+
+```
+library/filesystem      the pager loop -- one port, requests in, supplies out
+                        the block reader -- a pool of staging buffers, several transfers in flight
+                        readahead and run coalescing
+                        the cache: one pageset per file, keyed by inode
+                        the Directory and File servers
+                        mount registration and probing
+        ▲          ▲
+        │          │    struct Format {
+        │          │      bool probe(Block &, Geometry &);
+        │          │      Async<bool> list(Inode, std::vector<Entry> &);
+        │          │      Async<Extent> extent(Inode, uint64_t fileOffset);
+        │          │    };
+        │          │
+  services/filesystem/fat     services/filesystem/archive
+```
+
+`extent(inode, fileOffset)` answers with a device block and how many consecutive bytes of the file
+live from it. That is the whole contract, and it is enough: given a pager request for a run of
+offsets, the library asks for the extents that cover it, coalesces adjacent ones, issues the block
+reads, and supplies. A file system that has no extents -- a compressed one, a network one -- would
+need a second entry point that produces bytes rather than locations, and that is a real extension
+rather than something to design in now.
+
+`services/filesystem/fat.cpp` already has the pieces and already has the discipline this asks for:
+it decodes bytes and reads nothing, so that the awaits are in one file and the byte layout is in
+another. Its chain walk becomes `extent`, its `Scanner` becomes `list`, and `readGeometry` becomes
+`probe`.
+
+### The archive is the degenerate case
+
+The boot archive is already in memory, in a pageset, at a known address. Its files do not need
+a pager and must not have one: paging in a page from a page that is already there is a message and
+a copy in exchange for nothing.
+
+So `File.map()` answers with a pageset **and a window into it**:
+
+```capnp
+interface File {
+  info @0 () -> (size :UInt64);
+  map  @1 () -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64);
+}
+```
+
+The archive hands back the one pageset it already has and the offset of the file within it, which
+works because `tools/mkbootarchive.py` page-aligns every payload. A FAT file hands back a pageset
+of its own and an offset of zero. Both are files and a caller cannot tell which it has.
+
+The window earns its place twice more: it is what makes a file smaller than a page well defined,
+and it is what a file system that packs several small files into one pageset would need. Bytes
+between `size` and the end of the last page read as zero -- which the archive format already
+guarantees with its trailing zero byte, and which the library supplies for everything else.
+
+### There is no `File.read`
+
+It was removed rather than kept beside `map`, for three reasons in increasing order of
+seriousness.
+
+It is a copy that does not have to happen. It is a message that does not have to be sent. And a
+file system service that implemented it would have to read its own file's bytes, which means
+either touching a mapping of a pageset it is the pager for -- a deadlock -- or keeping a second
+path to the same bytes that does not go through the cache, which is the thing this whole design
+exists to stop.
+
+A terminal, a pipe and a socket are not files and are not mappable. When they exist they get a
+`Stream` interface, and a `Directory` will hand out either. That is a distinction POSIX also makes
+and hides; here it is in the type.
+
+## The namespace does not change
+
+`Vfs` serves one method, `root()`, and there is deliberately no `resolve(path)` anywhere: a
+`Directory` handle is the capability, a path is walked one component at a time by the caller
+through `services/vfs/client.cpp`, and a container is a process handed a different root. None of
+that moves. A file is reached the same way it is reached today and only what a `File` can do
+changes.
+
+The one thing that becomes true is that **the Loader can load a program from any file system.**
+`loader::placeImage` already takes a pageset and already maps read-execute segments shared with
+whatever produced them and writable segments copy-on-write over it; the only reason it is
+archive-only is that the archive was the only pageset a file could be. Once a file is one, a
+program on a volume loads by the same code, and `/Desktop` stops being a second private view of
+bytes the namespace also serves.
+
+## A file system is a service
+
+Two branches of a `mount` method is not a plug-in point. The matching machinery already exists one
+layer down -- `services/devicemanager` reads manifests, matches identifiers, and hands each device
+to whoever claimed it -- and file systems get the same treatment rather than a second one.
+
+A manifest names what it can read, beside the `devices` and `system` keys it can already carry:
+
+```json
+{ "program": "FatFs", "services": ["filesystem.fat"], "filesystems": ["fat"] }
+```
+
+`FileSystem` gains `probe(source)`, mount coordination asks each registered file system in turn,
+and the first that recognises the volume mounts it. A new format is a decoder and a manifest
+entry.
+
+Probing is a read of the volume's first block, which is what `readGeometry` already does and what
+makes it a cheap question to ask of everyone. A format that cannot be recognised from its first
+block would have to say so; none in sight does.
+
+## Reclaim
+
+The kernel must be able to take a page back, and it cannot today for a specific reason: a pageset
+holds no reference back to the mappings of it. `AnonymousPageset` says so outright, and it is true
+for a good reason -- a pageset that pointed at address spaces would be a cycle nothing collects,
+and the lock that protects a pageset's pages is deliberately the innermost lock a fault takes.
+
+So the reverse mapping is a separate list with a separate lock, and the rule that keeps it safe is
+that **nothing ever holds one of these locks across the other.**
+
+- `Vmar::map` registers its span with the pageset; `Vmar::release` and `unmap` remove it.
+- Reclaim takes the reverse-map lock, copies the list of mappers into a local vector holding a
+  reference to each address space and reservation, and drops the lock.
+- It then takes each address space's region lock in turn, unmaps the page, and shoots down.
+  A mapper that stopped mapping the pageset in between finds nothing to unmap, which is checked
+  under that address space's own lock and is not an error.
+- Finally it takes the pages lock, frees the frame, and returns the slot to having no page.
+
+A fault that races a reclaim meets a slot in a state of its own with a `PagerRequest` on it, and
+waits on the same broadcast object every other faulter waits on, then starts over and refetches.
+There is one waiting mechanism in this system and reclaim does not add a second.
+
+Victims are chosen by a clock over pager-sourced pages, clearing and re-reading the hardware
+accessed bit through the reverse mapping. The sweep is driven by a low watermark checked where
+pages are allocated, and runs on a thread of its own so that the allocation that noticed does not
+have to wait for it.
+
+**The two machines do not answer that question the same way.** On x86-64 the processor sets
+`mAccessed` and clearing it costs nothing but a shootdown. On aarch64 a cleared access flag makes
+the next touch *fault*, which is why `Pte` sets it to one and says the kernel never ages a page
+this way. So on aarch64 aging costs a fault per swept page per sweep -- acceptable for a sweep
+that only runs under pressure, and the reason the sweep has to be driven by a watermark rather
+than by a timer.
+
+**Only pager-sourced pages are evictable.** A zero-sourced page has nowhere to go and a
+fixed-source page was never the kernel's. Anonymous memory needs swap, and swap is not here.
+
+## Writing
+
+Not built. Written down because the read path has to be shaped so that it can be, and because two
+of the decisions above only make sense against it.
+
+A supplied page is mapped read-only even in a writable mapping. The first write faults, and that
+fault posts a `kPager/kWrite` for the range -- which is where a format allocates backing store,
+extends a FAT chain, or refuses because the volume is full, **before** the write is allowed to
+happen. Then the page becomes writable and the slot becomes dirty. Discovering at writeback time
+that there was nowhere to put the bytes is the failure mode this avoids, and it is the reason the
+fault is asked rather than assumed.
+
+Writeback is a `kPager/kFlush` for a range. The pager may map the range and read it, and that does
+not break the rule about a pager faulting on its own pages, because the kernel holds those pages
+present for as long as the request is outstanding -- the rule is about pages that are *missing*.
+
+`File` gains `flush` and `setSize`, `Directory` gains `create` and `remove`, and a file that grows
+needs a pageset that can grow with it. `pagesetResize` is named here and not designed.
+
+## POSIX, briefly
+
+Nothing above mentions a file descriptor, because nothing above needs one. But `open`, `read`,
+`write` and `mmap` have to be buildable on it, and they are:
+
+    open()   walk from the process's root directory handle, File.map(), one vmarMap. Once.
+    read()   memcpy from the mapping. No system call.
+    pread()  the same, without touching the offset.
+    lseek()  arithmetic on the descriptor.
+    mmap()   vmarMap of the descriptor's own pageset for MAP_SHARED,
+             vmarAlloc over it for MAP_PRIVATE, which is the copy-on-write
+             path vmarAlloc already documents and placeImage already uses.
+    stat()   File.info.
+
+There is one obstacle and it is a layering one. The sysdeps live in `libbase.so` and the RPC stack
+is linked above it per program, so a sysdep cannot reach an executor or a Cap'n Proto client. The
+answer is the one `__desktop_processVmar` already uses for the same shape: a small table of
+function pointers that a library sitting above registers at startup, and which a program that does
+not link it leaves empty. Those programs keep today's `ENOSYS`, which is what they have now.
+
+## What is not here
+
+Named so that their absence is a decision rather than an oversight.
+
+**Swap.** Only pages that can be refetched can be dropped, so anonymous memory stays. Adding swap
+means a fourth source whose fetch goes to a swap device, which is the same shape as a file and is
+why this is a matter of writing it rather than of rethinking anything.
+
+**Zero-copy DMA.** A device reads and writes by physical address, there is no IOMMU on either
+machine, and an ordinary pageset's pages are neither contiguous nor knowable from user space. So a
+block transfer bounces through the contiguous pool the Device Manager minted, and that copy is the
+last one in the path. Removing it needs `pagesetPin` behind a System right a driver manifest
+grants, a pin count in the slot so a pinned page is not reclaimed, and a scatter-gather descriptor
+chain in the driver. Worth doing and not first.
+
+**A registered buffer.** `drivers/block.capnp` already names this: a handle moves when it is sent,
+so a caller that transfers repeatedly duplicates its buffer every time and pays a system call for
+it. The shape that avoids it is a buffer registered once and named by later calls. Demand paging
+makes the block layer's callers repeat far more than they do now, so this becomes worth having --
+but it is a change to the block class, not to what a file is.
+
+**A dentry cache.** Every `openDirectory` re-reads the directory and mints a new server. Directory
+contents are a much smaller thing to cache than file contents and the mechanism is not shared with
+any of the above, so it waits until something is slow because of it.
+
+**Mandatory locking, atime, and holes.** No `flock`, nothing records when a file was read, and a
+sparse file's holes are pages the format says are zero rather than a state the pageset knows
+about.
+
+**Hot-plug.** Volumes are enumerated once. The partition layer's own note about mount point names
+being stable only while labels are unique is the first thing that has to be fixed when they are
+not.
+
+## Phases
+
+| | | |
+|---|---|---|
+| 0 | This document | done |
+| 1 | Concurrency: a staging pool, several block transfers in flight | |
+| 2 | One pageset, three sources; supply moves; the slot shrinks to eight bytes | |
+| 3 | Faults in runs; mapping ahead; `touch` may wait | |
+| 4 | `library/filesystem` and the `Format` contract; `File.map`; the Loader runs a program off a volume | |
+| 5 | One pageset per file | |
+| 6 | Probe-based mounting; `fat` and `archive` as separate services | |
+| 7 | POSIX: a descriptor table, `open`/`read`/`seek`/`close`/`stat`, file-backed `mmap` | |
+| 8 | Reclaim: reverse mappings, accessed bits, a watermark | |
+| 9 | Writing | |
+| 10 | Pinning and scatter-gather transfers | |
+
+Phase 1 is first and is not part of the model, because everything after it makes the problem it
+fixes worse. There are three places today where a second concurrent request is answered
+`kNotReady` -- a mount's one staging buffer, a device's one outstanding transfer, and a service's
+one thread -- and demand paging turns one sequential reader into as many faulters as it has pages.
+A faulting thread has no sensible way to retry, so those have to become queues before anything
+faults.
+
+Phase 2 is the largest and the one everything else is shaped by. Phases 4 through 6 are the file
+system side and can be read as one piece of work split where it can be committed. Phase 7 is
+independent of 8 and could be done either way round; it is written second because a page cache
+that cannot be reclaimed is a page cache that eventually stops the machine, and finding that out
+through `read()` rather than through a test is the worse order.
