@@ -313,9 +313,12 @@ public:
   }
 
 private:
+  // A volume cannot hold two names that differ only in case -- the format forbids it, being what
+  // makes the match case insensitive in the first place -- so the first that matches is the only
+  // one that can.
   const fat::Entry *find(const char *name, bool directory) const {
     for (const auto &entry : entries_) {
-      if ((entry.name == name) && (entry.directory == directory)) {
+      if ((entry.directory == directory) && fat::sameName(entry.name, name)) {
         return &entry;
       }
     }

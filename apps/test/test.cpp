@@ -3623,6 +3623,48 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     }
   }
 
+  // The same file, asked for in a case nobody wrote it in. FAT preserves the case a name was
+  // created with and ignores it when matching, so both of these are the one name -- and a lookup
+  // comparing bytes would have answered this one kNotFound.
+  auto shouted = testDirectory.openRequest();
+  shouted.setName("SECTORS.TXT");
+
+  auto again = co_await shouted.send();
+  if (!again.ok()) {
+    printf("  opening SECTORS.TXT failed with %ld.\n", static_cast<long>(again.status()));
+    ++failures;
+  } else {
+    desktop::base::rpc::Client againTransport(executor, again.handles.file,
+                                              desktop::rpc::File::kInterfaceId);
+    desktop::rpc::File::Client same(againTransport);
+    againTransport.start();
+
+    auto measured = co_await same.infoRequest().send();
+    if (!measured.ok() || (measured.results().getSize() != size)) {
+      printf("  SECTORS.TXT is not the file Sectors.txt is.\n");
+      ++failures;
+    } else {
+      printf("  SECTORS.TXT reaches the same %llu bytes.\n",
+             static_cast<unsigned long long>(measured.results().getSize()));
+    }
+
+    againTransport.stop();
+    desktop::base::handleClose(again.handles.file);
+  }
+
+  // And the directories too, which are the same lookup: this is the name the volume holds as
+  // "Desktop", asked for as nothing that appears on it.
+  auto lowered = root.openDirectoryRequest();
+  lowered.setName("dESKTOP");
+
+  auto folded = co_await lowered.send();
+  printf("  opening the root's dESKTOP said %ld.\n", static_cast<long>(folded.status()));
+  if (!folded.ok()) {
+    ++failures;
+  } else {
+    desktop::base::handleClose(folded.handles.directory);
+  }
+
   // And a name the directory does not hold, which is refused rather than answered with something.
   auto missing = testDirectory.openRequest();
   missing.setName("Nothing.txt");

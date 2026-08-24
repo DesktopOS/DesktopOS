@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The on-disk format, and nothing else.
@@ -64,6 +65,18 @@ void fatEntry(const Geometry &geometry, uint32_t cluster, uint64_t &block, uint3
 
 // The entry at `offset` in a FAT block that has been read.
 uint32_t readEntry(const uint8_t *block, uint32_t offset);
+
+// Whether two names name the same thing.
+//
+// What a lookup compares with, rather than ==. FAT preserves the case a name was created with and
+// ignores it when matching, so "Sectors.txt" and "SECTORS.TXT" are one name and a listing still
+// reports the one that was written.
+//
+// The folding is ASCII only. Matching the rest of Unicode means the upcase table a volume carries
+// beside its boot block, which nothing here writes and nothing here has yet had to read -- so a
+// name outside ASCII compares byte for byte, which the multi-byte encoding makes safe rather than
+// merely tolerable: a continuation byte is never a letter this would have folded.
+bool sameName(std::string_view entry, std::string_view wanted);
 
 // One directory entry, decoded: a long name if it had one, the short name if it did not.
 struct Entry {

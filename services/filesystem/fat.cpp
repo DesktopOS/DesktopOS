@@ -108,6 +108,11 @@ void appendUtf8(std::string &into, uint32_t point) {
   }
 }
 
+char upper(char character) {
+  return ((character >= 'a') && (character <= 'z')) ? static_cast<char>(character - 'a' + 'A')
+                                                    : character;
+}
+
 // A long name is UTF-16 and a path here is bytes, so it is converted once the whole of it has
 // arrived. A lone surrogate is a name no writer should have produced and is not worth a failure.
 std::string toUtf8(const std::u16string &from) {
@@ -234,6 +239,22 @@ bool readGeometry(const uint8_t *bootBlock, size_t size, Geometry &geometry, con
   if (!geometry.holds(geometry.rootCluster)) {
     error = "the root directory is not in the data area";
     return false;
+  }
+
+  return true;
+}
+
+bool sameName(std::string_view entry, std::string_view wanted) {
+  // Folding an ASCII letter does not change how many bytes it takes, so a difference in length is
+  // a difference in name and there is nothing to compare.
+  if (entry.size() != wanted.size()) {
+    return false;
+  }
+
+  for (size_t index = 0; index < entry.size(); ++index) {
+    if (upper(entry[index]) != upper(wanted[index])) {
+      return false;
+    }
   }
 
   return true;
