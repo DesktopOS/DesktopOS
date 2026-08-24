@@ -13,6 +13,7 @@
 #include <base/interrupt.h>
 #include <base/memory.h>
 #include <base/object.h>
+#include <base/pager.h>
 #include <base/pageset.h>
 #include <base/port.h>
 #include <base/system/futex.h>
@@ -33,6 +34,7 @@
 #include "../../services/vfs/client.h"
 
 #include <algorithm>
+#include <atomic>
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <capnp/message.h>
@@ -1153,6 +1155,188 @@ static int usePagesets() {
 
   printf("Created, filled and closed %d pagesets of a gigabyte each.\n", kTurns);
   return 0;
+}
+
+namespace {
+constexpr size_t kPagerPageSize = 0x1000;
+
+struct PagerAccess {
+  volatile unsigned char *address;
+  std::atomic<int> *ready;
+  std::atomic<bool> *go;
+  unsigned char value = 0;
+};
+
+void *readPagedByte(void *context) {
+  auto &access = *static_cast<PagerAccess *>(context);
+  access.ready->fetch_add(1, std::memory_order_release);
+  while (!access.go->load(std::memory_order_acquire)) {
+  }
+  access.value = *access.address;
+  return nullptr;
+}
+
+struct PagerAnswer {
+  desktop::PortHandle port;
+  desktop::PagerHandle pager;
+  desktop::PagesetHandle target;
+  desktop::PagesetHandle source;
+  size_t expectedOffset;
+  size_t sourceOffset;
+  size_t size;
+  int failures = 0;
+};
+
+void *answerPageRequest(void *context) {
+  auto &answer = *static_cast<PagerAnswer *>(context);
+  desktop::PortPacket packet{};
+  size_t count = 1;
+  auto error = desktop::base::portWait(answer.port, &packet, &count, -1);
+  if ((error != desktop::SystemCallError::kSuccess) || (count != 1) ||
+      (packet.type != desktop::PortPacket::Type::kPager) ||
+      (packet.pager.command != desktop::PagerCommand::kRead) ||
+      (packet.pager.offset != answer.expectedOffset) || (packet.pager.length != kPagerPageSize)) {
+    ++answer.failures;
+    desktop::base::pagerFailPages(answer.pager, answer.target, answer.expectedOffset,
+                                  kPagerPageSize,
+                                  static_cast<long>(desktop::SystemCallError::kUnexpected));
+    return nullptr;
+  }
+
+  error = desktop::base::pagerSupplyPages(answer.pager, answer.target, answer.expectedOffset,
+                                          answer.source, answer.sourceOffset, answer.size);
+  if (error != desktop::SystemCallError::kSuccess) {
+    ++answer.failures;
+    desktop::base::pagerFailPages(answer.pager, answer.target, answer.expectedOffset,
+                                  kPagerPageSize,
+                                  static_cast<long>(desktop::SystemCallError::kUnexpected));
+  }
+  return nullptr;
+}
+
+void *writePagedByte(void *context) {
+  auto address = static_cast<volatile unsigned char *>(context);
+  *address = 0x5a;
+  return nullptr;
+}
+} // namespace
+
+// Exercises the userspace pager as a backing object rather than as a virtual-address handler. The
+// same pageset is mapped at several addresses, one request supplies the backing page for all of
+// them, and a private mapping takes its copy only after the pager has supplied the source.
+static int usePager() {
+  constexpr uintptr_t kKey = 0x7465737450616765;
+  int failures = 0;
+
+  auto port = desktop::base::Port::create();
+  auto pager = desktop::base::Pager::create(port);
+  auto target = pager.createPageset(kKey, 4 * kPagerPageSize);
+  auto source = desktop::base::Pageset::create(3 * kPagerPageSize);
+  source.alloc(0, 3 * kPagerPageSize);
+
+  auto sourceVmar =
+      desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 4 * kPagerPageSize);
+  auto sourceAddress =
+      sourceVmar.map(source, 3 * kPagerPageSize, desktop::MemoryPermissions::kReadWrite);
+  auto sourceBytes = reinterpret_cast<unsigned char *>(sourceAddress);
+  memset(sourceBytes, 0, 3 * kPagerPageSize);
+  sourceBytes[0] = 0x31;
+  sourceBytes[kPagerPageSize] = 0x42;
+  sourceBytes[2 * kPagerPageSize] = 0x53;
+
+  auto mappings =
+      desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 8 * kPagerPageSize);
+  auto first = mappings.map(target, 4 * kPagerPageSize, desktop::MemoryPermissions::kRead);
+  auto alias = mappings.map(target, kPagerPageSize, desktop::MemoryPermissions::kRead,
+                            desktop::MemoryCache::kWriteBack, 0);
+
+  // Pointer validation is deliberately nonblocking. The unread page cannot be used as a packet
+  // buffer by a system call, and that failed validation must not itself queue a pager request.
+  auto inaccessible =
+      desktop::base::portSend(port, reinterpret_cast<const desktop::PortPacket *>(first));
+  failures += inaccessible != desktop::SystemCallError::kAccess;
+  desktop::PortPacket none{};
+  size_t noneCount = 1;
+  failures +=
+      desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kNotReady;
+
+  std::atomic<int> ready = 0;
+  std::atomic<bool> go = false;
+  PagerAccess accesses[2] = {
+      {reinterpret_cast<volatile unsigned char *>(first), &ready, &go},
+      {reinterpret_cast<volatile unsigned char *>(first), &ready, &go},
+  };
+  pthread_t readers[2];
+  for (size_t i = 0; i < 2; ++i) {
+    if (pthread_create(&readers[i], nullptr, readPagedByte, &accesses[i])) {
+      return failures + 1;
+    }
+  }
+
+  PagerAnswer firstAnswer{port, pager, target, source, 0, 0, kPagerPageSize};
+  pthread_t responder;
+  if (pthread_create(&responder, nullptr, answerPageRequest, &firstAnswer)) {
+    return failures + 1;
+  }
+  while (ready.load(std::memory_order_acquire) != 2) {
+  }
+  go.store(true, std::memory_order_release);
+
+  for (auto &reader : readers) {
+    pthread_join(reader, nullptr);
+  }
+  pthread_join(responder, nullptr);
+  failures += firstAnswer.failures;
+  failures += (accesses[0].value != 0x31) || (accesses[1].value != 0x31);
+  failures += *reinterpret_cast<const unsigned char *>(alias) != 0x31;
+
+  noneCount = 1;
+  failures +=
+      desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kNotReady;
+
+  // Turn a second mapping into private memory before touching it. Its first write must request the
+  // source page, then copy it, then retry the write without changing the shared page beside it.
+  auto sharedSecond = first + kPagerPageSize;
+  auto privateSecond = mappings.map(target, kPagerPageSize, desktop::MemoryPermissions::kRead,
+                                    desktop::MemoryCache::kWriteBack, kPagerPageSize);
+  mappings.alloc(kPagerPageSize, desktop::MemoryPermissions::kReadWrite, privateSecond);
+
+  PagerAnswer secondAnswer{
+      port, pager, target, source, kPagerPageSize, kPagerPageSize, 2 * kPagerPageSize};
+  if (pthread_create(&responder, nullptr, answerPageRequest, &secondAnswer)) {
+    return failures + 1;
+  }
+  pthread_t writer;
+  if (pthread_create(&writer, nullptr, writePagedByte, reinterpret_cast<void *>(privateSecond))) {
+    return failures + 1;
+  }
+  pthread_join(writer, nullptr);
+  pthread_join(responder, nullptr);
+  failures += secondAnswer.failures;
+  failures += *reinterpret_cast<const unsigned char *>(sharedSecond) != 0x42;
+  failures += *reinterpret_cast<const unsigned char *>(privateSecond) != 0x5a;
+  failures += *reinterpret_cast<const unsigned char *>(first + 2 * kPagerPageSize) != 0x53;
+
+  noneCount = 1;
+  failures +=
+      desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kNotReady;
+
+  failures +=
+      desktop::base::pagerFailPages(pager, target, 3 * kPagerPageSize, kPagerPageSize,
+                                    static_cast<long>(desktop::SystemCallError::kUnexpected)) !=
+      desktop::SystemCallError::kSuccess;
+  failures +=
+      desktop::base::pagerDetachPageset(pager, target) != desktop::SystemCallError::kSuccess;
+
+  desktop::PortPacket complete{};
+  size_t completeCount = 1;
+  auto completed = desktop::base::portWait(port, &complete, &completeCount, -1);
+  failures += (completed != desktop::SystemCallError::kSuccess) || (completeCount != 1) ||
+              (complete.type != desktop::PortPacket::Type::kPager) || (complete.key != kKey) ||
+              (complete.pager.command != desktop::PagerCommand::kComplete);
+
+  printf("Userspace pager checks: %s.\n", failures ? "failed" : "passed");
+  return failures;
 }
 
 // Reads what the system booted from, and maps memory the system never allocated.
@@ -5325,6 +5509,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = usePagesets()) {
+    return result;
+  }
+
+  if (auto result = usePager()) {
     return result;
   }
 
