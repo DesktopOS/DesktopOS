@@ -11,6 +11,7 @@
 #include <concepts>
 #include <coroutine>
 #include <desktop/export.h>
+#include <memory>
 
 namespace desktop::base::rpc {
 
@@ -111,10 +112,11 @@ struct Export Handled {
 // accept() of this system. A service is told about a caller and given that caller's channel; it
 // builds one of these on it and goes back to waiting.
 //
-// This has to outlive every Executor::run that could resume its loop. The loop is a detached
+// This should outlive every Executor::run that could resume its loop. The loop is a detached
 // coroutine holding a reference to this, and stop() is read where the loop next wakes rather than
-// where it is called -- so destroying one while its executor still has the binding leaves a
-// coroutine that will resume into freed memory. An executor per service, torn down together, is
+// where it is called -- so a server destroyed while its executor still has the binding is one the
+// loop would resume into. It ends the loop instead, see alive_ below, but that is a frame that has
+// not run and a message that will not be answered. An executor per service, torn down together, is
 // the arrangement that cannot get this wrong; finished() below is what a service holding many of
 // these asks instead, since it cannot tear its executor down for each one.
 class Export Server {
@@ -131,19 +133,20 @@ public:
       : executor_(executor), channel_(channel), interfaceId_(interfaceId), handler_(handler),
         state_(state) {}
 
+  ~Server();
+
   Server(const Server &) = delete;
   Server &operator=(const Server &) = delete;
 
   void start();
   void stop() { running_ = false; }
 
-  // Whether the loop has ended, which is the one thing that makes destroying this safe.
+  // Whether the loop has ended.
   //
   // Having asked it to stop is not enough: stop() is read where the loop next wakes, and until it
-  // has woken there is still a frame that will resume into whatever this was. This is set by the
-  // loop itself as the last thing it does, and nothing suspends between that and the frame going --
-  // so a caller on the executor's thread that sees it true is looking at a server nothing can
-  // reach any more.
+  // has woken there is still a frame with a message left in it. This is set by the loop itself as
+  // the last thing it does, and nothing suspends between that and the frame going -- so a caller on
+  // the executor's thread that sees it true is looking at a server nothing can reach any more.
   //
   // What ends a loop without being asked to is the far end closing, which is what a process exiting
   // does to the channel it was created holding. That is how a loader learns a session is over.
@@ -171,5 +174,9 @@ private:
   void *state_;
   bool running_ = false;
   bool finished_ = false;
+
+  // Whether this still exists, as the loop can ask it. Client's alive_ says why, of the other
+  // direction and for the same reason.
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 } // namespace desktop::base::rpc

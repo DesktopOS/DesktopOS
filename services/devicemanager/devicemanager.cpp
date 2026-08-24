@@ -37,13 +37,19 @@ constexpr size_t kPageSize = 0x1000;
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
 
 // What each device gets to talk to itself with. A split virtqueue of a hundred and twenty-eight
-// descriptors is a little over three kilobytes across its three regions, so this is room for
-// several and is the smallest amount worth handing out.
+// descriptors is a little over three kilobytes across its three regions, so a page holds the rings
+// of any queue a driver here will build and the rest is what data moves through.
+//
+// A quarter of a megabyte, because a block driver has to be able to move several transfers at once:
+// its callers are page faults now, and a fault that is refused has no sensible way to ask again. It
+// is also exactly a block the allocator hands out in one piece, so a pool asked for is a pool
+// allocated rather than one rounded up to the next power of two with the difference wasted.
 //
 // One pool per device, minted at bind time, because that is what keeps a driver's fast path free of
-// round trips while leaving it holding no authority to make memory of its own. A driver that needs
-// to grow one asks over its device channel, which is a method to add when something needs it.
-constexpr size_t kDmaPoolSize = 4 * kPageSize;
+// round trips while leaving it holding no authority to make memory of its own. One size for every
+// device, which the entropy driver spends four bytes of; a size per driver would be a manifest key
+// and a field in the device description, and is what to add when the waste is worth a schema.
+constexpr size_t kDmaPoolSize = 64 * kPageSize;
 
 // A blob mapped read-only, which is how both of the things this program reads arrive: neither is a
 // file, because there is no filesystem, and both are pagesets the kernel hands to whoever asks.

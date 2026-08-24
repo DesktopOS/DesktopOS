@@ -190,10 +190,10 @@ public:
 
   // Opens "devices", asks for the block class, and reads a partition table off each disk.
   //
-  // One coroutine start to finish rather than a task per disk. The block drivers underneath take
-  // one request at a time and answer a second concurrent one kNotReady rather than queueing it, so
-  // serial is the only arrangement that does not have to know that. It costs a boot the latency of
-  // one sector read per disk.
+  // One coroutine start to finish rather than a task per disk. It used to have to be: the block
+  // drivers underneath took one request at a time and answered a second concurrent one kNotReady.
+  // They queue now, so this could fan out -- and does not, because what it would save is the
+  // latency of one sector read per disk and what it would cost is a join.
   base::Task discover() {
     auto request = registry_.openRequest();
     request.setName("devices");

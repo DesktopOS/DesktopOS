@@ -49,6 +49,12 @@ void Handled::promise_type::unhandled_exception() noexcept {
   target_.server->fail(header, status);
 }
 
+Server::~Server() {
+  // What reads this is the loop, where it next wakes. There is nothing else to do here: the channel
+  // is not this object's, and a call still being answered owns its own message.
+  *alive_ = false;
+}
+
 void Server::start() {
   if (!running_) {
     running_ = true;
@@ -93,6 +99,10 @@ SystemCallError Server::fail(const MessageHeader &to, SystemCallError status) {
 }
 
 Task Server::serve() {
+  // Copied into the frame before anything can suspend, because after a suspension there may be no
+  // server left to read it from.
+  auto alive = alive_;
+
   while (running_) {
     Message message;
     auto status = message.receive(channel_);
@@ -100,6 +110,13 @@ Task Server::serve() {
     if (status == SystemCallError::kNotReady) {
       // A channel is a counting source, so this binding repeats and the wait can be made again.
       co_await Awaitable(executor_, channel_);
+
+      // Everything below this line touches the server, and this is the one place the server can
+      // have gone while this frame was suspended.
+      if (!*alive) {
+        co_return;
+      }
+
       continue;
     }
 

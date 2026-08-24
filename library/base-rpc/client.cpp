@@ -10,7 +10,13 @@
 
 namespace desktop::base::rpc {
 
-Client::~Client() { stop(); }
+Client::~Client() {
+  stop();
+
+  // Last, so that anything stop() woke was woken by a client that still existed. What reads this is
+  // the reader, where it next wakes.
+  *alive_ = false;
+}
 
 uint32_t Client::nextTxid() {
   // Zero is what a message with no transaction carries, so a call never has it. Wrapping is fine:
@@ -111,6 +117,10 @@ SystemCallError Client::notify(uint16_t ordinal, capnp::MessageBuilder &request,
 }
 
 Task Client::reader() {
+  // Copied into the frame before anything can suspend, because after a suspension there may be no
+  // client left to read it from.
+  auto alive = alive_;
+
   while (running_) {
     Message message;
     auto status = message.receive(channel_);
@@ -118,6 +128,13 @@ Task Client::reader() {
     if (status == SystemCallError::kNotReady) {
       // A channel is a counting source, so this binding repeats and the wait can be made again.
       co_await Awaitable(executor_, channel_);
+
+      // Everything below this line touches the client, and this is the one place the client can
+      // have gone while this frame was suspended.
+      if (!*alive) {
+        co_return;
+      }
+
       continue;
     }
 

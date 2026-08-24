@@ -24,8 +24,11 @@ namespace desktop::base::rpc {
 // a call cannot simply read the channel itself: a caller that read would take a reply meant for
 // another coroutine and have nowhere to put it.
 //
-// Like Server, this has to outlive every Executor::run that could resume its reader: the reader is
+// Like Server, this should outlive every Executor::run that could resume its reader: the reader is
 // a detached coroutine holding a reference to this, and it sees stop() only where it next wakes.
+// One destroyed before then ends its reader rather than being read through -- see alive_ -- but the
+// reader is still a frame that has not run, and a caller that waits for finished() is one that
+// knows its channel is no longer being read.
 //
 // One thread drives the executor. The outstanding calls below are written by whoever makes a call
 // and by the reader that completes one, with nothing between them, so two threads running the same
@@ -50,10 +53,9 @@ public:
   // for a reply that is not coming.
   void stop();
 
-  // Whether the reader has ended, which is the one thing that makes destroying this safe. Having
-  // asked it to stop is not enough: stop() is read where the reader next wakes, and until it has
-  // woken there is still a frame that will resume into whatever this was. Server::finished() says
-  // the same of the other direction and for the same reason.
+  // Whether the reader has ended. Having asked it to stop is not enough: stop() is read where the
+  // reader next wakes, and until it has woken there is still a frame with work left in it.
+  // Server::finished() says the same of the other direction and for the same reason.
   //
   // What ends a reader without being asked is the far end closing, which is what a process exiting
   // does to a channel a loader was speaking to it over.
@@ -132,6 +134,15 @@ private:
   uint32_t txid_ = 0;
   bool running_ = false;
   bool finished_ = false;
+
+  // Whether this still exists, as the reader can ask it.
+  //
+  // The reader holds a reference to this and wakes where it was left rather than where stop() was
+  // called, so a client destroyed while its reader is suspended is one the reader would resume
+  // into. Shared rather than a member for the obvious reason: the answer has to outlive the thing
+  // it is about. Cleared by the destructor and not by stop(), because a client that was stopped and
+  // is still there is one whose reader can finish the way it always did.
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
   // Linear rather than keyed: a client has a handful of calls in flight, and a scan of a handful is
   // cheaper than the map that would avoid it.

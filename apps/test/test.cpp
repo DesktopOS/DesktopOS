@@ -3575,6 +3575,65 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     ++failures;
   }
 
+  // Several reads at once, which is what a file system doing demand paging asks for.
+  //
+  // Not a speed check: it is the check that a request arriving while others are outstanding is
+  // queued rather than refused. Everything under this used to answer the second one kNotReady,
+  // which is an answer a page fault has no way to act on. Ten is more than the driver has slots
+  // for, so the last of them wait for one to come back.
+  constexpr uint32_t kAtOnce = 10;
+  constexpr size_t kOverlapPage = 0x1000;
+  constexpr size_t kOverlapSize = kAtOnce * kOverlapPage;
+
+  auto overlapping = desktop::base::PagesetRef::create(kOverlapSize);
+  overlapping.alloc(0, kOverlapSize);
+
+  auto overlapVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kOverlapSize);
+  auto landed = reinterpret_cast<const unsigned char *>(
+      overlapVmar.map(overlapping, kOverlapSize, desktop::MemoryPermissions::kReadWrite,
+                      desktop::MemoryCache::kWriteBack, 0, overlapVmar.start()));
+
+  std::vector<desktop::rpc::Block::ReadSend> sent;
+  sent.reserve(kAtOnce);
+
+  for (uint32_t index = 0; index < kAtOnce; ++index) {
+    auto share = overlapping.duplicate(desktop::PagesetRights::kAll);
+
+    auto concurrent = volume.readRequest();
+    concurrent.setBlock(0);
+    concurrent.setCount(1);
+    concurrent.setOffset(uint64_t{index} * kOverlapPage);
+    concurrent.handles.buffer = share.handle();
+    share.release();
+
+    // Sent here and awaited below: the call is written before there is anything to wait on, so by
+    // the end of this loop every one of them is outstanding.
+    sent.push_back(concurrent.send());
+  }
+
+  uint32_t answered = 0;
+  for (uint32_t index = 0; index < kAtOnce; ++index) {
+    auto answer = co_await sent[index];
+    if (!answer.ok() || (answer.results().getTransferred() != 1)) {
+      printf("  one of %u overlapping reads said %ld.\n", kAtOnce,
+             static_cast<long>(answer.status()));
+      ++failures;
+      continue;
+    }
+
+    // Every one of them read the volume's first block, so every one of them has to have landed it.
+    const auto *at = landed + uint64_t{index} * kOverlapPage;
+    if ((at[510] | (at[511] << 8)) != 0xaa55) {
+      printf("  overlapping read %u landed something that is not the boot sector.\n", index);
+      ++failures;
+      continue;
+    }
+
+    ++answered;
+  }
+
+  printf("  %u of %u overlapping reads of one volume were answered.\n", answered, kAtOnce);
+
   transport.stop();
   desktop::base::handleClose(opened.handles.volume);
   executor.stop();
@@ -3820,6 +3879,69 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
       ++failures;
     }
   }
+
+  // Several reads of one file at once, which is the shape a page fault on a mapped file will have.
+  //
+  // The file system had one buffer per mounted volume and answered a second concurrent read
+  // kNotReady; it has a pool and a queue now, and eight is more than the pool holds so the last of
+  // them wait for a buffer. Each lands in a page of its own so that what arrived can be checked
+  // against what was asked for.
+  constexpr uint32_t kFileAtOnce = 8;
+  constexpr uint32_t kFileChunk = 0x1000;
+  constexpr size_t kFileTotal = size_t{kFileAtOnce} * kFileChunk;
+
+  auto shares = desktop::base::PagesetRef::create(kFileTotal);
+  shares.alloc(0, kFileTotal);
+
+  auto sharesVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kFileTotal);
+  auto shared = reinterpret_cast<const unsigned char *>(
+      sharesVmar.map(shares, kFileTotal, desktop::MemoryPermissions::kReadWrite,
+                     desktop::MemoryCache::kWriteBack, 0, sharesVmar.start()));
+
+  std::vector<desktop::rpc::File::ReadSend> reading;
+  reading.reserve(kFileAtOnce);
+
+  for (uint32_t index = 0; index < kFileAtOnce; ++index) {
+    auto share = shares.duplicate(desktop::PagesetRights::kAll);
+
+    auto concurrent = file.readRequest();
+    concurrent.setOffset(uint64_t{index} * kFileChunk);
+    concurrent.setLength(kFileChunk);
+    concurrent.setBufferOffset(uint64_t{index} * kFileChunk);
+    concurrent.handles.buffer = share.handle();
+    share.release();
+
+    reading.push_back(concurrent.send());
+  }
+
+  uint32_t read = 0;
+  for (uint32_t index = 0; index < kFileAtOnce; ++index) {
+    auto answer = co_await reading[index];
+    if (!answer.ok() || (answer.results().getTransferred() != kFileChunk)) {
+      printf("  one of %u overlapping reads of Sectors.txt said %ld.\n", kFileAtOnce,
+             static_cast<long>(answer.status()));
+      ++failures;
+      continue;
+    }
+
+    uint32_t wrong = 0;
+    for (uint32_t byte = 0; byte < kFileChunk; ++byte) {
+      auto at = uint64_t{index} * kFileChunk + byte;
+      if (shared[at] != expectedByte(at)) {
+        ++wrong;
+      }
+    }
+
+    if (wrong) {
+      printf("  overlapping read %u landed %u bytes that are not the file.\n", index, wrong);
+      ++failures;
+      continue;
+    }
+
+    ++read;
+  }
+
+  printf("  %u of %u overlapping reads of one file were answered.\n", read, kFileAtOnce);
 
   // The same file, asked for in a case nobody wrote it in. FAT preserves the case a name was
   // created with and ignores it when matching, so both of these are the one name -- and a lookup

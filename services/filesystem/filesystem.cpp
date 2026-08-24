@@ -22,6 +22,7 @@
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <coroutine>
+#include <deque>
 #include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
@@ -49,11 +50,17 @@ namespace {
 
 constexpr size_t kPageSize = 0x1000;
 
-// What one read of a volume moves. The driver underneath bounces every transfer through a four page
-// pool it was given at bind, so a request larger than that comes back short rather than failing --
-// which is why every loop below is written around `transferred` rather than around asking for the
-// whole thing.
-constexpr size_t kStagingSize = 4 * kPageSize;
+// What one read of a volume moves. The driver underneath bounces every transfer through a slot of
+// its own, so a request larger than one of those comes back short rather than failing -- which is
+// why every loop below is written around `transferred` rather than around asking for the whole
+// thing. This is that slot's size, so the common read is one transfer rather than four.
+constexpr size_t kStagingSize = 8 * kPageSize;
+
+// How many reads of one volume can be in flight. Several rather than one, because the driver
+// underneath runs several transfers at once and a volume with a single buffer could use none of
+// that. Four rather than more because a buffer is a pageset, a reservation and a mapping held for
+// as long as the volume is mounted, and nothing yet asks for more of them at once.
+constexpr size_t kStagingBuffers = 4;
 
 // A chain longer than this is a volume whose file allocation table loops, which is the one way a
 // corrupt table can be made to cost this process everything it has rather than one bad answer.
@@ -61,10 +68,8 @@ constexpr size_t kMaximumChain = 1u << 22;
 
 // Somewhere for a read to land before it is looked at or copied on.
 //
-// One per mounted volume rather than one per operation, because making one costs a pageset, a
-// reservation and a mapping. The flag is what a second concurrent read of the same volume meets,
-// and it answers kNotReady -- which is what the block driver under it already does with a second
-// request, so this adds no rule that was not there.
+// Made at mount rather than per operation, because one costs a pageset, a reservation and a
+// mapping.
 class Staging {
 public:
   Staging()
@@ -76,17 +81,6 @@ public:
                          MemoryCache::kWriteBack, 0, reservation_.start()));
   }
 
-  bool take() {
-    if (busy_) {
-      return false;
-    }
-
-    busy_ = true;
-    return true;
-  }
-
-  void give() { busy_ = false; }
-
   const uint8_t *bytes() const { return bytes_; }
 
   // Duplicated per read, because sending a handle gives it away and this buffer is wanted again.
@@ -96,8 +90,129 @@ private:
   base::Pageset pages_;
   base::Vmar reservation_;
   const uint8_t *bytes_ = nullptr;
-  bool busy_ = false;
 };
+
+class StagingPool;
+
+// A buffer taken from the pool, given back however the read that took it ends.
+//
+// A guard rather than a matching pair of calls because the paths below throw: a read that could not
+// reach the caller's buffer used to leave the volume's one buffer marked busy forever, which was a
+// mount that answered nothing again.
+class Held {
+public:
+  Held(StagingPool &pool, size_t index) : pool_(&pool), index_(index) {}
+  Held(Held &&other) noexcept : pool_(other.pool_), index_(other.index_) { other.pool_ = nullptr; }
+  Held(const Held &) = delete;
+  Held &operator=(const Held &) = delete;
+  Held &operator=(Held &&) = delete;
+  ~Held();
+
+  Staging &operator*() const;
+  Staging *operator->() const { return &**this; }
+
+private:
+  StagingPool *pool_;
+  size_t index_;
+};
+
+class StagingAwaiter;
+
+// The buffers one mounted volume reads through, and whoever is waiting for one.
+//
+// A read that finds them all taken waits rather than being answered kNotReady. Being told to come
+// back is only useful to a caller that can choose when, and the callers this is being built for are
+// page faults.
+class StagingPool {
+public:
+  explicit StagingPool(base::Executor &executor) : executor_(executor) {
+    buffers_.reserve(kStagingBuffers);
+    for (size_t index = 0; index < kStagingBuffers; ++index) {
+      buffers_.push_back(std::make_unique<Staging>());
+      free_[freeCount_++] = index;
+    }
+  }
+
+  base::Executor &executor() { return executor_; }
+  Staging &at(size_t index) { return *buffers_[index]; }
+
+  // A buffer if one is free, or kNone.
+  static constexpr size_t kNone = ~size_t{0};
+
+  size_t take() {
+    if (!freeCount_) {
+      return kNone;
+    }
+
+    return free_[--freeCount_];
+  }
+
+  // Handed straight to the longest-waiting read if there is one, rather than marked free and taken
+  // again: a read arriving in between would otherwise take the buffer somebody was woken for.
+  //
+  // Cannot fail and cannot allocate, because ~Held is what calls it.
+  void release(size_t index) noexcept;
+
+  void wait(StagingAwaiter &awaiter) { waiting_.push_back(&awaiter); }
+
+private:
+  base::Executor &executor_;
+  std::vector<std::unique_ptr<Staging>> buffers_;
+
+  // A fixed list rather than a growable one, because giving a buffer back must not be able to fail:
+  // it happens in a destructor, on the way out of a read that may itself be failing.
+  size_t free_[kStagingBuffers] = {};
+  size_t freeCount_ = 0;
+
+  std::deque<StagingAwaiter *> waiting_;
+};
+
+// Waits for a buffer and answers with it held.
+class StagingAwaiter {
+public:
+  explicit StagingAwaiter(StagingPool &pool) : pool_(pool) {}
+
+  bool await_ready() {
+    index_ = pool_.take();
+    return index_ != StagingPool::kNone;
+  }
+
+  void await_suspend(std::coroutine_handle<> handle) {
+    handle_ = handle;
+    pool_.wait(*this);
+  }
+
+  Held await_resume() const { return Held(pool_, index_); }
+
+  void grant(size_t index) {
+    index_ = index;
+    pool_.executor().ready(handle_);
+  }
+
+private:
+  StagingPool &pool_;
+  std::coroutine_handle<> handle_;
+  size_t index_ = StagingPool::kNone;
+};
+
+void StagingPool::release(size_t index) noexcept {
+  if (waiting_.empty()) {
+    free_[freeCount_++] = index;
+    return;
+  }
+
+  auto *next = waiting_.front();
+  waiting_.pop_front();
+  next->grant(index);
+}
+
+Held::~Held() {
+  if (pool_) {
+    pool_->release(index_);
+  }
+}
+
+Staging &Held::operator*() const { return pool_->at(index_); }
 
 // The one source that is not a volume. It is a name rather than a flag because a mount is asked for
 // by name, and "archive" is what the thing is called everywhere else in the system.
@@ -168,15 +283,15 @@ struct Mount {
   ChannelHandle channel;
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Block::Client> block;
-  std::unique_ptr<Staging> staging;
+  std::unique_ptr<StagingPool> staging;
   fat::Geometry geometry;
 };
 
 // Reads `count` blocks into the staging buffer, looping over short transfers. False means the
 // volume would not answer, which is reported by the caller in terms of what it was reading.
-base::Async<bool> readBlocks(Mount &mount, uint64_t block, uint32_t count) {
+base::Async<bool> readBlocks(Mount &mount, Staging &staging, uint64_t block, uint32_t count) {
   for (uint32_t done = 0; done < count;) {
-    auto lent = mount.staging->lend();
+    auto lent = staging.lend();
 
     auto request = mount.block->readRequest();
     request.setBlock(block + done);
@@ -212,7 +327,7 @@ base::Async<bool> readBlocks(Mount &mount, uint64_t block, uint32_t count) {
 // cluster of an open file, which at this volume's cluster size is a megabyte of chain for every
 // half gigabyte of file -- the trade to revisit when there is a file that large, and the reason for
 // the ceiling rather than a loop that trusts the table.
-base::Async<std::vector<uint32_t>> chainOf(Mount &mount, uint32_t first) {
+base::Async<std::vector<uint32_t>> chainOf(Mount &mount, Staging &staging, uint32_t first) {
   std::vector<uint32_t> chain;
 
   // A file of no length is written with no first cluster, which is not a broken chain but an empty
@@ -240,12 +355,12 @@ base::Async<std::vector<uint32_t>> chainOf(Mount &mount, uint32_t first) {
     // One block of the table holds a run of consecutive entries, and a chain laid out in order
     // walks that run -- so the common case reads the table once per several hundred clusters.
     if (!anyCached || (block != cached)) {
-      if (!co_await readBlocks(mount, block, 1)) {
+      if (!co_await readBlocks(mount, staging, block, 1)) {
         chain.clear();
         co_return chain;
       }
 
-      memcpy(table.data(), mount.staging->bytes(), table.size());
+      memcpy(table.data(), staging.bytes(), table.size());
       cached = block;
       anyCached = true;
     }
@@ -526,9 +641,9 @@ base::rpc::Handled ArchiveDirectory::openDirectory(OpenDirectoryContext context)
 }
 
 // Reads every record of a directory, following its chain.
-base::Async<bool> loadDirectory(Mount &mount, uint32_t first, fat::Scanner &scanner,
-                                std::vector<fat::Entry> &into) {
-  auto chain = co_await chainOf(mount, first);
+base::Async<bool> loadDirectory(Mount &mount, Staging &staging, uint32_t first,
+                                fat::Scanner &scanner, std::vector<fat::Entry> &into) {
+  auto chain = co_await chainOf(mount, staging, first);
   if (chain.empty()) {
     printf("A directory on %s occupies no clusters.\n", mount.name.c_str());
     co_return false;
@@ -547,11 +662,11 @@ base::Async<bool> loadDirectory(Mount &mount, uint32_t first, fat::Scanner &scan
 
       auto blocks = want / mount.geometry.bytesPerBlock;
       auto at = mount.geometry.blockOf(cluster) + done / mount.geometry.bytesPerBlock;
-      if (!co_await readBlocks(mount, at, blocks)) {
+      if (!co_await readBlocks(mount, staging, at, blocks)) {
         co_return false;
       }
 
-      if (!scanner.scan(mount.staging->bytes(), want, into)) {
+      if (!scanner.scan(staging.bytes(), want, into)) {
         co_return true;
       }
 
@@ -570,13 +685,8 @@ base::rpc::Handled Directory::open(OpenContext context) {
   }
 
   auto &mount = volume_.mount();
-  if (!mount.staging->take()) {
-    context.fail(SystemCallError::kNotReady);
-    co_return;
-  }
-
-  auto chain = co_await chainOf(mount, entry->cluster);
-  mount.staging->give();
+  auto staging = co_await StagingAwaiter(*mount.staging);
+  auto chain = co_await chainOf(mount, *staging, entry->cluster);
 
   // A file of some length whose chain came back empty is one the table could not be walked for.
   if (entry->size && chain.empty()) {
@@ -597,15 +707,11 @@ base::rpc::Handled Directory::openDirectory(OpenDirectoryContext context) {
   }
 
   auto &mount = volume_.mount();
-  if (!mount.staging->take()) {
-    context.fail(SystemCallError::kNotReady);
-    co_return;
-  }
+  auto staging = co_await StagingAwaiter(*mount.staging);
 
   fat::Scanner scanner;
   std::vector<fat::Entry> entries;
-  auto read = co_await loadDirectory(mount, entry->cluster, scanner, entries);
-  mount.staging->give();
+  auto read = co_await loadDirectory(mount, *staging, entry->cluster, scanner, entries);
 
   if (!read) {
     context.fail(SystemCallError::kBadFormat);
@@ -636,11 +742,7 @@ base::rpc::Handled File::read(ReadContext context) {
   }
 
   auto &mount = volume_.mount();
-  if (!mount.staging->take()) {
-    base::handleClose(buffer);
-    context.fail(SystemCallError::kNotReady);
-    co_return;
-  }
+  auto staging = co_await StagingAwaiter(*mount.staging);
 
   auto perCluster = mount.geometry.bytesPerCluster();
   auto perBlock = mount.geometry.bytesPerBlock;
@@ -687,23 +789,21 @@ base::rpc::Handled File::read(ReadContext context) {
       // wanted bytes begin in and takes as many as they reach into.
       auto blockSkip = skip / perBlock;
       auto blockCount = (skip % perBlock + want + perBlock - 1) / perBlock;
-      if (!co_await readBlocks(mount, mount.geometry.blockOf(chain_[index]) + blockSkip,
+      if (!co_await readBlocks(mount, *staging, mount.geometry.blockOf(chain_[index]) + blockSkip,
                                blockCount)) {
         break;
       }
 
-      memcpy(into + moved, mount.staging->bytes() + (skip % perBlock), want);
+      memcpy(into + moved, staging->bytes() + (skip % perBlock), want);
       moved += want;
     }
   } catch (const std::exception &thrown) {
-    mount.staging->give();
     base::handleClose(buffer);
     printf("Reading %s failed: %s.\n", mount.name.c_str(), thrown.what());
     context.fail(SystemCallError::kAccess);
     co_return;
   }
 
-  mount.staging->give();
   base::handleClose(buffer);
 
   context.results().setTransferred(moved);
@@ -824,7 +924,7 @@ public:
     }
 
     try {
-      mount.staging = std::make_unique<Staging>();
+      mount.staging = std::make_unique<StagingPool>(executor_);
     } catch (const std::exception &thrown) {
       printf("Mounting %s failed: %s.\n", wanted.c_str(), thrown.what());
       retired_.push_back(std::move(mount));
@@ -832,16 +932,20 @@ public:
       co_return;
     }
 
+    // Held for the rest of this, which reads the boot block and then the root directory through it.
+    // Nothing else can be asking of this volume yet: it is not mounted until this returns.
+    auto staging = co_await StagingAwaiter(*mount.staging);
+
     // The block size the volume reports rather than the one the boot block claims, checked against
     // each other below: they are two writers' opinions of the same number.
-    if (!co_await readBlocks(mount, 0, 1)) {
+    if (!co_await readBlocks(mount, *staging, 0, 1)) {
       retired_.push_back(std::move(mount));
       context.fail(SystemCallError::kUnexpected);
       co_return;
     }
 
     const char *error = nullptr;
-    if (!fat::readGeometry(mount.staging->bytes(), kStagingSize, mount.geometry, error)) {
+    if (!fat::readGeometry(staging->bytes(), kStagingSize, mount.geometry, error)) {
       printf("%s is not a volume this can read: %s.\n", wanted.c_str(), error);
       retired_.push_back(std::move(mount));
       context.fail(SystemCallError::kBadFormat);
@@ -873,7 +977,7 @@ public:
 
     fat::Scanner scanner;
     std::vector<fat::Entry> entries;
-    if (!co_await loadDirectory(volume->mount(), root, scanner, entries)) {
+    if (!co_await loadDirectory(volume->mount(), *staging, root, scanner, entries)) {
       retiredVolumes_.push_back(std::move(volume));
       context.fail(SystemCallError::kBadFormat);
       co_return;
