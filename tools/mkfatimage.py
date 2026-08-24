@@ -190,7 +190,9 @@ def main() -> int:
         default=DEFAULT_PARTITION_OFFSET,
         help="where the partition begins, in bytes (default: %(default)d)",
     )
-    parser.add_argument("--label", default="DESKTOP", help="volume label (default: %(default)s)")
+    # Not "DESKTOP": the namespace mounts this volume at /Volumes/<label> and the system's own files
+    # at /Desktop, and two things a boot log calls the same name is a way to read it wrongly.
+    parser.add_argument("--label", default="DESKTOPOS", help="volume label (default: %(default)s)")
     parser.add_argument(
         "--entry",
         nargs=2,

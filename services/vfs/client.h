@@ -1,0 +1,53 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Path walking
+ *   Desktop Core Program
+ **********************************************************/
+#pragma once
+#include <base/async.h>
+#include <base/executor.h>
+#include <base/system/handle.h>
+#include <filesystem.rpc.h>
+#include <string_view>
+
+// Walking a path, on the caller's side.
+//
+// This is the half of the namespace that is deliberately not a service. Paths are convenient and
+// resolving them where the tree lives would be simpler -- and would make the namespace ambient
+// authority: every program able to open it by name would reach everything in it. Here instead, a
+// walk starts from a Directory handle the caller already holds and can reach only what is under it,
+// so the same string names different files to two processes holding different roots. That is the
+// whole of what containment costs, and it is why it is free.
+//
+// Compiled into whoever wants it, the way common/boot_archive.cpp is: add `+ vfs_client_source` to
+// a program's sources.
+namespace desktop::vfs {
+
+// What a walk ended at. Exactly one of the two is valid, and `directory` is what a path naming a
+// directory answers with -- the caller says which it wanted by which one it reads.
+struct Opened {
+  SystemCallError status = SystemCallError::kNotFound;
+  ChannelHandle file;
+  ChannelHandle directory;
+
+  bool ok() const { return status == SystemCallError::kSuccess; }
+};
+
+// Walks `path` from `from`, one component per call, and answers with what the last component named.
+//
+// A leading slash is allowed and means nothing: the walk starts at `from` whether or not one is
+// there, because `from` is the only root there is. Empty components are skipped, so "//a//b" is
+// "a/b".
+//
+// **".." is refused**, and not because the server would allow it. A directory handle is a
+// capability, so there is nothing above `from` for a walk to reach and no answer ".." could have;
+// resolving it silently would teach callers a path shape this system does not have. "." is refused
+// for the same reason -- it means the walk was written expecting a different kind of path.
+//
+// The channel `from` speaks is not consumed: every directory this opens along the way is closed
+// behind it, and only the last is handed back.
+base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &from,
+                             std::string_view path);
+} // namespace desktop::vfs

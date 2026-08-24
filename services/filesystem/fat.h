@@ -9,7 +9,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
-#include <string_view>
 #include <vector>
 
 // The on-disk format, and nothing else.
@@ -41,6 +40,12 @@ struct Geometry {
   uint64_t firstFatBlock = 0;
   uint64_t firstDataBlock = 0;
 
+  // What the boot block calls the volume, trailing spaces trimmed. The weaker of the two places a
+  // label is kept: the record in the root directory is what a rename updates and this is what was
+  // written when the volume was made. Empty when the field holds the "NO NAME" every formatter
+  // writes into it, which is a way of saying nothing rather than a label.
+  std::string bootLabel;
+
   uint32_t bytesPerCluster() const { return bytesPerBlock * blocksPerCluster; }
 
   bool holds(uint32_t cluster) const {
@@ -66,18 +71,6 @@ void fatEntry(const Geometry &geometry, uint32_t cluster, uint64_t &block, uint3
 // The entry at `offset` in a FAT block that has been read.
 uint32_t readEntry(const uint8_t *block, uint32_t offset);
 
-// Whether two names name the same thing.
-//
-// What a lookup compares with, rather than ==. FAT preserves the case a name was created with and
-// ignores it when matching, so "Sectors.txt" and "SECTORS.TXT" are one name and a listing still
-// reports the one that was written.
-//
-// The folding is ASCII only. Matching the rest of Unicode means the upcase table a volume carries
-// beside its boot block, which nothing here writes and nothing here has yet had to read -- so a
-// name outside ASCII compares byte for byte, which the multi-byte encoding makes safe rather than
-// merely tolerable: a continuation byte is never a letter this would have folded.
-bool sameName(std::string_view entry, std::string_view wanted);
-
 // One directory entry, decoded: a long name if it had one, the short name if it did not.
 struct Entry {
   std::string name;
@@ -97,12 +90,21 @@ public:
   // been reached -- at which point nothing further need be read.
   bool scan(const uint8_t *records, size_t size, std::vector<Entry> &into);
 
+  // The volume label, if a record of the root directory carried one. It is a record rather than a
+  // field because renaming a volume rewrites it, which is why this is the authoritative one -- and
+  // why it is only ever found by scanning the root, since no other directory may hold one.
+  //
+  // Eleven raw bytes, space padded, and *not* an eight-and-three name: there is no extension and no
+  // dot goes in, so the short name decoder must not be pointed at it.
+  const std::string &label() const { return label_; }
+
 private:
   void forget();
 
   // The name so far, in the encoding the records carry it in. Converted once, where the short entry
   // that ends the run arrives, so that a surrogate pair split across two records still decodes.
   std::u16string longName_;
+  std::string label_;
   unsigned expected_ = 0;
   uint8_t checksum_ = 0;
 };

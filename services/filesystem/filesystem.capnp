@@ -11,14 +11,20 @@ struct DirectoryEntry {
   directory @2 :Bool;
 }
 
-# Volumes are mounted, and what a mount produces is a directory.
+# Sources are mounted, and what a mount produces is a directory.
 interface FileSystem {
-  # The volume named as the partition layer names it, in services/volumes/volume.capnp. kNotFound is
-  # a name no volume answers to and kBadFormat a volume this cannot read.
+  # `source` is either a volume, named as the partition layer names it in
+  # services/volumes/volume.capnp, or the literal "archive" for the blob the system booted from.
+  # kNotFound is a source nothing answers to and kBadFormat one this cannot read.
   #
-  # Mounting the same volume twice hands back a second channel to the same root rather than reading
-  # it again.
-  mount @0 (volume :Text) -> (root :UInt32 $Rpc.handle(channel));
+  # `label` is what the volume calls itself, which is what the namespace names its mount point
+  # after. Empty for a volume that carries no label; what to call that one is a policy this has no
+  # business having, so it says what it found and nothing more.
+  #
+  # Mounting the same source twice hands back a second channel to the same root rather than reading
+  # it again -- which is what lets the namespace answer a second opening of a mount point without
+  # having to give away the handle it holds.
+  mount @0 (source :Text) -> (root :UInt32 $Rpc.handle(channel), label :Text);
 }
 
 # A directory, and the whole of what a caller holding one may reach.

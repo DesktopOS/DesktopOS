@@ -9,7 +9,7 @@
 #############################################################
 
 program_sources += {
-  'Test': files('test/test.cpp') + boot_archive_source + device_table_source,
+  'Test': files('test/test.cpp') + boot_archive_source + device_table_source + vfs_client_source,
   'Hello': files('hello/hello.cpp'),
 }
 
@@ -26,6 +26,7 @@ program_schemas += {
     'block',
     'volume',
     'filesystem',
+    'vfs',
   ],
 }
 

@@ -30,6 +30,8 @@
 #include <base/system/thread.h>
 #include <base/vmar.h>
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
+#include "../../services/vfs/client.h"
+
 #include <algorithm>
 #include <block.capnp.h>
 #include <block.rpc.h>
@@ -67,6 +69,8 @@
 #include <typeinfo>
 #include <utility>
 #include <vector>
+#include <vfs.capnp.h>
+#include <vfs.rpc.h>
 #include <volume.capnp.h>
 #include <volume.rpc.h>
 
@@ -1245,6 +1249,7 @@ static int readBootArchive() {
       "/Desktop/Services/DeviceManager",
       "/Desktop/Services/Volumes",
       "/Desktop/Services/FileSystem",
+      "/Desktop/Services/Vfs",
       "/Desktop/Services/NullDriver",
       "/Desktop/Services/PciBus",
       "/Desktop/Services/VirtioEntropy",
@@ -1253,6 +1258,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/devicemanager.json",
       "/Desktop/Manifests/Packages/volumes.json",
       "/Desktop/Manifests/Packages/filesystem.json",
+      "/Desktop/Manifests/Packages/vfs.json",
       "/Desktop/Manifests/Packages/nulldriver.json",
       "/Desktop/Manifests/Packages/pcibus.json",
       "/Desktop/Manifests/Packages/virtioentropy.json",
@@ -3445,7 +3451,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
                                             desktop::rpc::FileSystem::Client &fileSystem,
                                             int &failures) {
   auto mountRequest = fileSystem.mountRequest();
-  mountRequest.setVolume("volume/0");
+  mountRequest.setSource("volume/0");
 
   auto mounted = co_await mountRequest.send();
   if (!mounted.ok()) {
@@ -3453,6 +3459,14 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     ++failures;
     executor.stop();
     co_return;
+  }
+
+  // The label is what the namespace names a mount point after, so a volume that comes back without
+  // one would land under a name nothing wrote.
+  printf("  volume/0 calls itself \"%s\".\n", mounted.results().getLabel().cStr());
+  if (!mounted.results().getLabel().size()) {
+    printf("  the volume the build makes is given a label.\n");
+    ++failures;
   }
 
   desktop::base::rpc::Client rootTransport(executor, mounted.handles.root,
@@ -3705,6 +3719,255 @@ static int useFileSystem() {
 
   transport.start();
   executor.spawn(fileSystemCaller(executor, fileSystem, failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
+// Walks the one namespace.
+//
+// What is being checked is that the tree exists and that a path reaches through it into two
+// different file systems -- the blob the machine booted from at /Desktop and a FAT volume under
+// /Volumes -- without the caller knowing that either is there. Every walk starts from a handle, so
+// nothing here could have reached outside what it was given even if it had asked to.
+static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
+                                           desktop::rpc::Vfs::Client &vfs, int &failures) {
+  auto got = co_await vfs.rootRequest().send();
+  if (!got.ok()) {
+    printf("  asking for the root failed with %ld.\n", static_cast<long>(got.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client rootTransport(executor, got.handles.root,
+                                           desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client root(rootTransport);
+  rootTransport.start();
+
+  auto listRequest = root.listRequest();
+  listRequest.setCursor(0);
+
+  auto listed = co_await listRequest.send();
+  if (!listed.ok()) {
+    printf("  listing the root failed with %ld.\n", static_cast<long>(listed.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  printf("  the root holds:\n");
+  bool system = false;
+  bool volumes = false;
+  for (auto entry : listed.results().getEntries()) {
+    printf("    %s%s\n", entry.getName().cStr(), entry.getDirectory() ? "/" : "");
+    system = system || !strcmp(entry.getName().cStr(), "Desktop");
+    volumes = volumes || !strcmp(entry.getName().cStr(), "Volumes");
+  }
+
+  if (!system || !volumes) {
+    printf("  the root of the namespace is Desktop and Volumes.\n");
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  // /Desktop is the archive. This is the same payload readBootArchive already reads straight out of
+  // the pageset, so reaching it here is the namespace and the raw reader agreeing about one file.
+  constexpr size_t kBufferSize = 0x4000;
+  auto buffer = desktop::base::PagesetRef::create(kBufferSize);
+  buffer.alloc(0, kBufferSize);
+
+  auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBufferSize);
+  auto mapped = reinterpret_cast<const unsigned char *>(
+      vmar.map(buffer, kBufferSize, desktop::MemoryPermissions::kReadWrite,
+               desktop::MemoryCache::kWriteBack, 0, vmar.start()));
+
+  struct {
+    const char *path;
+    bool folded;
+  } const images[] = {{"/Desktop/Apps/Test", false}, {"/desktop/apps/test", true}};
+
+  for (const auto &want : images) {
+    auto opened = co_await desktop::vfs::openPath(executor, root, want.path);
+    if (!opened.ok() || !opened.file.isValid()) {
+      printf("  walking to %s failed with %ld.\n", want.path, static_cast<long>(opened.status));
+      ++failures;
+      continue;
+    }
+
+    desktop::base::rpc::Client transport(executor, opened.file, desktop::rpc::File::kInterfaceId);
+    desktop::rpc::File::Client image(transport);
+    transport.start();
+
+    auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
+
+    auto request = image.readRequest();
+    request.setOffset(0);
+    request.setLength(4);
+    request.setBufferOffset(0);
+    request.handles.buffer = copy.handle();
+    copy.release();
+
+    auto answer = co_await request.send();
+    if (!answer.ok() || (answer.results().getTransferred() != 4)) {
+      printf("  reading %s failed with %ld.\n", want.path, static_cast<long>(answer.status()));
+      ++failures;
+    } else if (memcmp(mapped,
+                      "\x7f"
+                      "ELF",
+                      4)) {
+      printf("  %s does not begin with an ELF header.\n", want.path);
+      ++failures;
+    } else {
+      printf("  %s is an image, reached %s.\n", want.path,
+             want.folded ? "in a case nobody wrote" : "by name");
+    }
+
+    transport.stop();
+    desktop::base::handleClose(opened.file);
+  }
+
+  // The one shape the archive cannot express by itself. /Desktop/Manifests holds no files at all --
+  // only another directory -- so BootArchive::filesIn finds nothing there, and reaching through it
+  // is what says the tree was built from the paths rather than asked for.
+  auto nested =
+      co_await desktop::vfs::openPath(executor, root, "/Desktop/Manifests/Packages/vfs.json");
+  printf("  walking to a manifest two directories down said %ld.\n",
+         static_cast<long>(nested.status));
+  if (!nested.ok() || !nested.file.isValid()) {
+    ++failures;
+  } else {
+    desktop::base::handleClose(nested.file);
+  }
+
+  // And through the other file system, whose name came off the volume rather than out of this
+  // program: /Volumes is listed to find what the label produced.
+  auto volumesOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes");
+  if (!volumesOpened.ok() || !volumesOpened.directory.isValid()) {
+    printf("  walking to /Volumes failed with %ld.\n", static_cast<long>(volumesOpened.status));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client volumesTransport(executor, volumesOpened.directory,
+                                              desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client mounted(volumesTransport);
+  volumesTransport.start();
+
+  auto mountsRequest = mounted.listRequest();
+  mountsRequest.setCursor(0);
+
+  auto mounts = co_await mountsRequest.send();
+  if (!mounts.ok() || !mounts.results().getEntries().size()) {
+    printf("  /Volumes holds nothing, and the build gives both machines a volume.\n");
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  std::string mount = mounts.results().getEntries()[0].getName().cStr();
+  printf("  /Volumes holds %s.\n", mount.c_str());
+
+  // The label tools/mkfatimage.py writes, which is deliberately not "Desktop" -- two things in this
+  // tree called the same name is a way to read a boot log wrongly.
+  if (mount != "DESKTOPOS") {
+    printf("  the volume the build makes is labelled DESKTOPOS.\n");
+    ++failures;
+  }
+
+  auto path = "/Volumes/" + mount + "/Desktop/Test/Sectors.txt";
+  auto sectors = co_await desktop::vfs::openPath(executor, root, path);
+  if (!sectors.ok() || !sectors.file.isValid()) {
+    printf("  walking to %s failed with %ld.\n", path.c_str(), static_cast<long>(sectors.status));
+    ++failures;
+  } else {
+    desktop::base::rpc::Client transport(executor, sectors.file, desktop::rpc::File::kInterfaceId);
+    desktop::rpc::File::Client file(transport);
+    transport.start();
+
+    // An offset that lines up with nothing, as the file system test uses, because a walk that
+    // reached the right file is only half of what this is checking.
+    constexpr uint64_t kOffset = 1234;
+    constexpr uint32_t kLength = 3000;
+    auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
+
+    auto request = file.readRequest();
+    request.setOffset(kOffset);
+    request.setLength(kLength);
+    request.setBufferOffset(11);
+    request.handles.buffer = copy.handle();
+    copy.release();
+
+    auto answer = co_await request.send();
+    if (!answer.ok() || (answer.results().getTransferred() != kLength)) {
+      printf("  reading through the namespace failed with %ld.\n",
+             static_cast<long>(answer.status()));
+      ++failures;
+    } else {
+      uint32_t wrong = 0;
+      for (uint32_t index = 0; index < kLength; ++index) {
+        if (mapped[11 + index] != expectedByte(kOffset + index)) {
+          ++wrong;
+        }
+      }
+
+      printf("  %s reads %u bytes, %u of them wrong.\n", path.c_str(), kLength, wrong);
+      if (wrong) {
+        ++failures;
+      }
+    }
+
+    transport.stop();
+    desktop::base::handleClose(sectors.file);
+  }
+
+  // A path shape this system does not have. The walker refuses it rather than resolving it, because
+  // a directory handle is the capability and there is nothing above the root for it to mean.
+  auto escaped = co_await desktop::vfs::openPath(executor, root, "/Volumes/../Desktop");
+  printf("  walking through \"..\" said %ld.\n", static_cast<long>(escaped.status));
+  if (escaped.ok()) {
+    printf("  a walk must not resolve \"..\".\n");
+    ++failures;
+  }
+
+  auto missing = co_await desktop::vfs::openPath(executor, root, "/Nothing/Here");
+  printf("  walking to a mount point that does not exist said %ld.\n",
+         static_cast<long>(missing.status));
+  if (missing.ok()) {
+    ++failures;
+  }
+
+  volumesTransport.stop();
+  desktop::base::handleClose(volumesOpened.directory);
+  rootTransport.stop();
+  desktop::base::handleClose(got.handles.root);
+  executor.stop();
+  co_return;
+}
+
+static int useNamespace() {
+  printf("Walking the namespace:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
+    printf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::rpc::Vfs::Client vfs(transport);
+
+  transport.start();
+  executor.spawn(namespaceCaller(executor, vfs, failures));
   executor.run();
 
   desktop::base::handleClose(channel);
@@ -5166,6 +5429,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useFileSystem()) {
+    return result;
+  }
+
+  if (auto result = useNamespace()) {
     return result;
   }
 

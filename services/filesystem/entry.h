@@ -1,0 +1,64 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Directory entries
+ *   Desktop Core Program
+ **********************************************************/
+#pragma once
+#include <base/name.h>
+#include <stdint.h>
+#include <string>
+#include <vector>
+
+// What every backend's directories have in common.
+//
+// A backend decides what a name costs to open -- the FAT one walks a cluster chain and waits for a
+// disk, the archive one indexes memory that is already mapped -- but what a directory *is* does not
+// vary: a list of names, each with a size and a flag saying whether it is another directory. So
+// listing one and finding a name in one are written once here, and each backend supplies only the
+// part that differs.
+namespace desktop::filesystem {
+
+// How many entries one list() answers with. A message is bounded and a directory is not.
+constexpr uint32_t kListBatch = 64;
+
+// Fills a Directory::list reply from `entries`, starting at `cursor`. False when the cursor names a
+// position that is not in the directory, which is the caller having invented one rather than having
+// been given it.
+template <typename Results, typename Entries>
+bool listEntries(Results results, const Entries &entries, uint32_t cursor) {
+  if (cursor > entries.size()) {
+    return false;
+  }
+
+  auto remaining = static_cast<uint32_t>(entries.size()) - cursor;
+  auto count = remaining < kListBatch ? remaining : kListBatch;
+
+  auto listed = results.initEntries(count);
+  for (uint32_t index = 0; index < count; ++index) {
+    const auto &entry = entries[cursor + index];
+    listed[index].setName(entry.name.c_str());
+    listed[index].setSize(entry.size);
+    listed[index].setDirectory(entry.directory);
+  }
+
+  results.setNext(cursor + count);
+  results.setMore(cursor + count < entries.size());
+  return true;
+}
+
+// A volume cannot hold two names that differ only in case -- the format forbids it, which is what
+// makes matching them case insensitive in the first place -- so the first that matches is the only
+// one that can.
+template <typename Entries>
+const auto *findEntry(const Entries &entries, const char *name, bool directory) {
+  for (const auto &entry : entries) {
+    if ((entry.directory == directory) && base::sameName(entry.name, name)) {
+      return &entry;
+    }
+  }
+
+  return decltype(&entries[0]){nullptr};
+}
+} // namespace desktop::filesystem

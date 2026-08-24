@@ -22,9 +22,18 @@ program_sources += {
   ) + boot_archive_source,
   'TestService': files('testservice/testservice.cpp'),
   'Volumes': files('volumes/volumes.cpp'),
-  # The format is in a file of its own because it reads no disk: fat.cpp says what bytes mean and
-  # filesystem.cpp does the reading, which is what keeps the awaits out of the format.
-  'FileSystem': files('filesystem/filesystem.cpp', 'filesystem/fat.cpp'),
+  # A format per file, because each says what bytes mean and reads nothing: fat.cpp for the volumes
+  # and archive.cpp for the blob the system booted from, with filesystem.cpp doing all the reading.
+  # That is what keeps the awaits out of the formats -- and why the archive backend has none at all,
+  # its bytes being mapped already.
+  'FileSystem': files(
+    'filesystem/filesystem.cpp',
+    'filesystem/fat.cpp',
+    'filesystem/archive.cpp',
+  ) + boot_archive_source,
+  # The naming rule is a file of its own so that what a mount point is called can be exercised on
+  # the build machine, the way manifest policy is.
+  'Vfs': files('vfs/vfs.cpp', 'vfs/naming.cpp'),
   # The manifest parser is the Loader's, compiled again here rather than copied:
   # a driver's declaration and a service's are one schema in one file, and the
   # two readers take the keys each cares about.
@@ -44,6 +53,7 @@ capnp_schemas += {
   'device': 'services/devicemanager/device.capnp',
   'volume': 'services/volumes/volume.capnp',
   'filesystem': 'services/filesystem/filesystem.capnp',
+  'vfs': 'services/vfs/vfs.capnp',
 }
 
 program_schemas += {
@@ -52,6 +62,7 @@ program_schemas += {
   'DeviceManager': ['device', 'service_registry'],
   'Volumes': ['volume', 'block', 'device', 'service_registry'],
   'FileSystem': ['filesystem', 'volume', 'block', 'service_registry'],
+  'Vfs': ['vfs', 'filesystem', 'volume', 'service_registry'],
 }
 
 # Boost is here because the Loader reads the service manifests with boost::json
@@ -71,8 +82,15 @@ program_extra_flags += {
 
 # Everything but the Loader. The Loader is what the kernel starts and what binds
 # every other image, so it is the one program that cannot be bound itself.
-dynamic_programs += ['TestService', 'DeviceManager', 'Volumes', 'FileSystem']
-service_programs += ['Loader', 'TestService', 'DeviceManager', 'Volumes', 'FileSystem']
+dynamic_programs += ['TestService', 'DeviceManager', 'Volumes', 'FileSystem', 'Vfs']
+service_programs += [
+  'Loader',
+  'TestService',
+  'DeviceManager',
+  'Volumes',
+  'FileSystem',
+  'Vfs',
+]
 
 # The manifests, which declare what each service program provides. They are read
 # by the Loader out of the boot archive rather than compiled into anything, which
@@ -82,6 +100,7 @@ service_manifests += files(
   'devicemanager/devicemanager.json',
   'volumes/volumes.json',
   'filesystem/filesystem.json',
+  'vfs/vfs.json',
 )
 
 # Manifest policy is ordinary JSON and can be exercised on the build machine without booting an
@@ -97,3 +116,16 @@ manifest_test = executable(
   ] + boost_include,
 )
 test('service manifests', manifest_test)
+
+# And what a mount point is called, which is policy of the same kind and testable the same way.
+naming_test = executable(
+  'naming-test',
+  files('vfs/naming_test.cpp', 'vfs/naming.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'vfs',
+  ],
+)
+test('mount point naming', naming_test)

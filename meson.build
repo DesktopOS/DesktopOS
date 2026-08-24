@@ -163,6 +163,10 @@ endforeach
 # separate implementations of the boot archive format.
 boot_archive_source = files('common/boot_archive.cpp')
 
+# Walking a path is the caller's job rather than the namespace's -- see services/vfs/client.h for
+# why -- so the walk is compiled into whoever wants it, exactly as the two parsers below are.
+vfs_client_source = files('services/vfs/client.cpp')
+
 # The same arrangement for the device table, and for the same reason: the kernel writes it and a
 # program reads it, and they cannot share an object.
 device_table_source = files('common/device_table.cpp')

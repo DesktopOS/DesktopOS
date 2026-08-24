@@ -5,11 +5,15 @@
  *   File system
  *   Desktop Core Program
  **********************************************************/
+#include "archive.h"
+#include "entry.h"
 #include "fat.h"
 
+#include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
+#include <base/name.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -51,85 +55,9 @@ constexpr size_t kPageSize = 0x1000;
 // whole thing.
 constexpr size_t kStagingSize = 4 * kPageSize;
 
-// How many entries one list() answers with. A message is bounded and a directory is not.
-constexpr uint32_t kListBatch = 64;
-
 // A chain longer than this is a volume whose file allocation table loops, which is the one way a
 // corrupt table can be made to cost this process everything it has rather than one bad answer.
 constexpr size_t kMaximumChain = 1u << 22;
-
-// A coroutine that can be awaited, which base::Task deliberately is not.
-//
-// A Task is detached: final_suspend destroys the frame and there is nowhere to record who was
-// waiting, so nothing can be resumed when it finishes. Everything below reads a disk to answer a
-// question -- what is in this directory, which clusters does this file occupy -- and each of those
-// is asked from more than one handler. Writing them as coroutines that return a value is what keeps
-// the reads in one place and the awaits at the point of the read.
-//
-// The frame lives until the awaiting expression ends, which is what makes co_await of a temporary
-// of this type correct: the value is taken out of the promise in await_resume, and the destructor
-// that runs at the end of the full expression is what frees the frame.
-template <typename T> class Read {
-public:
-  struct promise_type;
-  using Frame = std::coroutine_handle<promise_type>;
-
-  struct promise_type {
-    T value{};
-    std::exception_ptr thrown;
-    std::coroutine_handle<> waiter;
-
-    Read get_return_object() noexcept { return Read(Frame::from_promise(*this)); }
-
-    // Eager, unlike Task: this is called to get an answer, so running until it first has to wait is
-    // what was asked for.
-    std::suspend_never initial_suspend() const noexcept { return {}; }
-
-    // Suspends rather than destroying, so the value survives to be taken, and hands control
-    // straight to whoever was waiting rather than going back through the loop.
-    struct Finish {
-      bool await_ready() const noexcept { return false; }
-
-      std::coroutine_handle<> await_suspend(Frame self) const noexcept {
-        auto waiter = self.promise().waiter;
-        return waiter ? waiter : std::noop_coroutine();
-      }
-
-      void await_resume() const noexcept {}
-    };
-
-    Finish final_suspend() noexcept { return {}; }
-    void return_value(T produced) { value = std::move(produced); }
-
-    // Kept rather than terminating on: a pageset that will not map and a message that will not
-    // decode are both ordinary here, and the handler that awaited this is where they become an
-    // error reply.
-    void unhandled_exception() noexcept { thrown = std::current_exception(); }
-  };
-
-  explicit Read(Frame frame) noexcept : frame_(frame) {}
-  Read(const Read &) = delete;
-  Read &operator=(const Read &) = delete;
-  ~Read() {
-    if (frame_) {
-      frame_.destroy();
-    }
-  }
-
-  bool await_ready() const noexcept { return frame_.done(); }
-  void await_suspend(std::coroutine_handle<> waiter) noexcept { frame_.promise().waiter = waiter; }
-
-  T await_resume() {
-    if (frame_.promise().thrown) {
-      std::rethrow_exception(frame_.promise().thrown);
-    }
-
-    return std::move(frame_.promise().value);
-  }
-
-private:
-  Frame frame_;
-};
 
 // Somewhere for a read to land before it is looked at or copied on.
 //
@@ -171,6 +99,68 @@ private:
   bool busy_ = false;
 };
 
+// The one source that is not a volume. It is a name rather than a flag because a mount is asked for
+// by name, and "archive" is what the thing is called everywhere else in the system.
+constexpr const char *kArchiveSource = "archive";
+
+// What the archive holds is the system's own files, and the namespace puts them at /Desktop by rule
+// rather than by label -- so this is for anything that prints what it mounted, and nothing else.
+constexpr const char *kArchiveLabel = "Desktop";
+
+// Where in the archive the system's files are. Its paths were written as absolute system paths, so
+// mounting its /Desktop at the namespace's /Desktop makes the two agree exactly rather than nesting
+// one inside the other. A real system volume would have these files at its own root, and this line
+// is what disappears when the ramdisk is replaced by one.
+constexpr std::string_view kArchiveRoot = "/Desktop";
+
+// A pageset mapped read only for as long as this holds it, which is how the archive is reached: the
+// kernel hands it over as a pageset and it is read in place rather than copied out. The same shape
+// the Device Manager uses on the same pageset, for the same reason.
+struct Mapping {
+  base::Pageset pageset;
+  base::Vmar vmar;
+  const void *base = nullptr;
+  size_t size = 0;
+};
+
+Mapping mapRead(base::Pageset pageset) {
+  Mapping mapping;
+  auto extent = pageset.size();
+
+  mapping.vmar = base::Vmar::reserve(kCurrentAddressSpace, extent);
+  mapping.base = reinterpret_cast<const void *>(mapping.vmar.map(
+      pageset, extent, MemoryPermissions::kRead, MemoryCache::kWriteBack, 0, mapping.vmar.start()));
+  mapping.size = extent;
+  mapping.pageset = std::move(pageset);
+  return mapping;
+}
+
+// The caller's memory, mapped from the page its offset falls in.
+//
+// A pageset arriving over a channel says nothing about how large it is -- there is no call to ask
+// -- so this is where a buffer too small for what was asked says so: the mapping fails and the
+// throw becomes an error reply. The reservation is returned beside the address because it is what
+// unmaps, and the copy has to happen before it does.
+struct Landing {
+  base::Vmar reservation;
+  uint8_t *at = nullptr;
+};
+
+Landing land(PagesetHandle buffer, uint64_t bufferOffset, uint32_t length) {
+  auto first = bufferOffset & ~uint64_t{kPageSize - 1};
+  auto within = static_cast<size_t>(bufferOffset - first);
+  auto span = (within + length + kPageSize - 1) & ~size_t{kPageSize - 1};
+
+  Landing landing;
+  landing.reservation = base::Vmar::reserve(kCurrentAddressSpace, span);
+  landing.at = reinterpret_cast<uint8_t *>(landing.reservation.map(
+                   base::PagesetRef(buffer), span, MemoryPermissions::kReadWrite,
+                   MemoryCache::kWriteBack, first, landing.reservation.start())) +
+               within;
+
+  return landing;
+}
+
 // Everything one mounted volume needs, held for as long as this process runs: what it is called,
 // how to read it, what its geometry says, and the one buffer reads land in.
 struct Mount {
@@ -184,7 +174,7 @@ struct Mount {
 
 // Reads `count` blocks into the staging buffer, looping over short transfers. False means the
 // volume would not answer, which is reported by the caller in terms of what it was reading.
-Read<bool> readBlocks(Mount &mount, uint64_t block, uint32_t count) {
+base::Async<bool> readBlocks(Mount &mount, uint64_t block, uint32_t count) {
   for (uint32_t done = 0; done < count;) {
     auto lent = mount.staging->lend();
 
@@ -222,7 +212,7 @@ Read<bool> readBlocks(Mount &mount, uint64_t block, uint32_t count) {
 // cluster of an open file, which at this volume's cluster size is a megabyte of chain for every
 // half gigabyte of file -- the trade to revisit when there is a file that large, and the reason for
 // the ceiling rather than a loop that trusts the table.
-Read<std::vector<uint32_t>> chainOf(Mount &mount, uint32_t first) {
+base::Async<std::vector<uint32_t>> chainOf(Mount &mount, uint32_t first) {
   std::vector<uint32_t> chain;
 
   // A file of no length is written with no first cluster, which is not a broken chain but an empty
@@ -289,41 +279,18 @@ public:
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override;
 
   base::rpc::Handled list(ListContext context) override {
-    auto cursor = context.params().getCursor();
-    if (cursor > entries_.size()) {
+    if (!listEntries(context.results(), entries_, context.params().getCursor())) {
       context.fail(SystemCallError::kOutOfBounds);
       co_return;
     }
 
-    auto remaining = static_cast<uint32_t>(entries_.size()) - cursor;
-    auto count = remaining < kListBatch ? remaining : kListBatch;
-
-    auto listed = context.results().initEntries(count);
-    for (uint32_t index = 0; index < count; ++index) {
-      const auto &entry = entries_[cursor + index];
-      listed[index].setName(entry.name.c_str());
-      listed[index].setSize(entry.size);
-      listed[index].setDirectory(entry.directory);
-    }
-
-    context.results().setNext(cursor + count);
-    context.results().setMore(cursor + count < entries_.size());
     context.reply();
     co_return;
   }
 
 private:
-  // A volume cannot hold two names that differ only in case -- the format forbids it, being what
-  // makes the match case insensitive in the first place -- so the first that matches is the only
-  // one that can.
   const fat::Entry *find(const char *name, bool directory) const {
-    for (const auto &entry : entries_) {
-      if ((entry.directory == directory) && fat::sameName(entry.name, name)) {
-        return &entry;
-      }
-    }
-
-    return nullptr;
+    return findEntry(entries_, name, directory);
   }
 
   Volume &volume_;
@@ -400,15 +367,173 @@ private:
   std::vector<base::Channel> held_;
 };
 
+// The archive's side, which is the whole of a file system that is already in memory.
+//
+// Nothing here waits. The archive was mapped once at mount and every question about it is answered
+// out of the tree built then, so unlike the FAT backend these handlers reply on the loop's own
+// stack
+// -- there is no staging buffer to contend for and no request in flight to be second behind.
+class ArchiveVolume;
+
+class ArchiveDirectory : public rpc::Directory::Service {
+public:
+  ArchiveDirectory(ArchiveVolume &volume, size_t node) : volume_(volume), node_(node) {}
+
+  base::rpc::Handled open(OpenContext context) override;
+  base::rpc::Handled openDirectory(OpenDirectoryContext context) override;
+  base::rpc::Handled list(ListContext context) override;
+
+private:
+  ArchiveVolume &volume_;
+  size_t node_;
+};
+
+class ArchiveFile : public rpc::File::Service {
+public:
+  explicit ArchiveFile(archive::File file) : file_(file) {}
+
+  base::rpc::Handled info(InfoContext context) override {
+    context.results().setSize(file_.size);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled read(ReadContext context) override {
+    auto buffer = context.paramHandles.buffer;
+    auto offset = context.params().getOffset();
+    auto length = context.params().getLength();
+
+    if (offset < file_.size) {
+      auto available = file_.size - offset;
+      if (length > available) {
+        length = static_cast<uint32_t>(available);
+      }
+    } else {
+      length = 0;
+    }
+
+    try {
+      if (length) {
+        auto landing = land(buffer, context.params().getBufferOffset(), length);
+        memcpy(landing.at, static_cast<const uint8_t *>(file_.data) + offset, length);
+      }
+    } catch (const std::exception &thrown) {
+      base::handleClose(buffer);
+      printf("Reading out of the archive failed: %s.\n", thrown.what());
+      context.fail(SystemCallError::kAccess);
+      co_return;
+    }
+
+    base::handleClose(buffer);
+    context.results().setTransferred(length);
+    context.reply();
+    co_return;
+  }
+
+private:
+  archive::File file_;
+};
+
+// One mounted archive and everything served out of it. Nothing here is ever destroyed, for the
+// reason Volume gives.
+class ArchiveVolume {
+public:
+  ArchiveVolume(base::Executor &executor, Mapping mapping, std::string_view root)
+      : executor_(executor), mapping_(std::move(mapping)), reader_(mapping_.base, mapping_.size) {
+    built_ = tree_.build(reader_, root);
+  }
+
+  bool built() const { return built_; }
+  const archive::Tree &tree() const { return tree_; }
+
+  ChannelHandle serveDirectory(size_t node) {
+    auto directory = std::make_unique<ArchiveDirectory>(*this, node);
+    auto pair = base::Channel::create();
+
+    auto server =
+        std::make_unique<rpc::Directory::Server>(executor_, pair.second.handle(), *directory);
+    server->start();
+
+    directories_.push_back(std::move(directory));
+    directoryServers_.push_back(std::move(server));
+    held_.push_back(std::move(pair.second));
+
+    return pair.first.release();
+  }
+
+  ChannelHandle serveFile(archive::File file) {
+    auto served = std::make_unique<ArchiveFile>(file);
+    auto pair = base::Channel::create();
+
+    auto server = std::make_unique<rpc::File::Server>(executor_, pair.second.handle(), *served);
+    server->start();
+
+    files_.push_back(std::move(served));
+    fileServers_.push_back(std::move(server));
+    held_.push_back(std::move(pair.second));
+
+    return pair.first.release();
+  }
+
+private:
+  base::Executor &executor_;
+  Mapping mapping_;
+  BootArchive reader_;
+  archive::Tree tree_;
+  bool built_ = false;
+  std::vector<std::unique_ptr<ArchiveDirectory>> directories_;
+  std::vector<std::unique_ptr<ArchiveFile>> files_;
+  std::vector<std::unique_ptr<rpc::Directory::Server>> directoryServers_;
+  std::vector<std::unique_ptr<rpc::File::Server>> fileServers_;
+  std::vector<base::Channel> held_;
+};
+
+base::rpc::Handled ArchiveDirectory::list(ListContext context) {
+  if (!listEntries(context.results(), volume_.tree().node(node_).entries,
+                   context.params().getCursor())) {
+    context.fail(SystemCallError::kOutOfBounds);
+    co_return;
+  }
+
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled ArchiveDirectory::open(OpenContext context) {
+  const auto *entry =
+      findEntry(volume_.tree().node(node_).entries, context.params().getName().cStr(), false);
+  if (!entry) {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
+  context.handles.file = volume_.serveFile(volume_.tree().file(entry->index));
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled ArchiveDirectory::openDirectory(OpenDirectoryContext context) {
+  const auto *entry =
+      findEntry(volume_.tree().node(node_).entries, context.params().getName().cStr(), true);
+  if (!entry) {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
+  context.handles.directory = volume_.serveDirectory(entry->index);
+  context.reply();
+  co_return;
+}
+
 // Reads every record of a directory, following its chain.
-Read<bool> loadDirectory(Mount &mount, uint32_t first, std::vector<fat::Entry> &into) {
+base::Async<bool> loadDirectory(Mount &mount, uint32_t first, fat::Scanner &scanner,
+                                std::vector<fat::Entry> &into) {
   auto chain = co_await chainOf(mount, first);
   if (chain.empty()) {
     printf("A directory on %s occupies no clusters.\n", mount.name.c_str());
     co_return false;
   }
 
-  fat::Scanner scanner;
   auto perCluster = mount.geometry.bytesPerCluster();
 
   for (auto cluster : chain) {
@@ -477,8 +602,9 @@ base::rpc::Handled Directory::openDirectory(OpenDirectoryContext context) {
     co_return;
   }
 
+  fat::Scanner scanner;
   std::vector<fat::Entry> entries;
-  auto read = co_await loadDirectory(mount, entry->cluster, entries);
+  auto read = co_await loadDirectory(mount, entry->cluster, scanner, entries);
   mount.staging->give();
 
   if (!read) {
@@ -521,18 +647,8 @@ base::rpc::Handled File::read(ReadContext context) {
   uint32_t moved = 0;
 
   try {
-    // The caller's memory, mapped from the page its offset falls in. A pageset arriving over a
-    // channel says nothing about how large it is, so this is where a buffer too small for what was
-    // asked says so -- the map fails, and the throw becomes an error reply.
-    auto first = bufferOffset & ~uint64_t{kPageSize - 1};
-    auto within = static_cast<size_t>(bufferOffset - first);
-    auto span = (within + length + kPageSize - 1) & ~size_t{kPageSize - 1};
-
-    auto reservation = base::Vmar::reserve(kCurrentAddressSpace, span);
-    auto into = reinterpret_cast<uint8_t *>(
-                    reservation.map(base::PagesetRef(buffer), span, MemoryPermissions::kReadWrite,
-                                    MemoryCache::kWriteBack, first, reservation.start())) +
-                within;
+    auto landing = land(buffer, bufferOffset, length);
+    auto into = landing.at;
 
     while (moved < length) {
       auto at = offset + moved;
@@ -623,21 +739,60 @@ public:
     executor_.stop();
   }
 
+  // Maps the archive and builds the tree its paths imply. Once: every later mount of it serves
+  // another Directory out of the same tree.
+  bool mountArchive() {
+    try {
+      auto mapping = mapRead(base::PagesetRef::bootArchive());
+      auto volume = std::make_unique<ArchiveVolume>(executor_, std::move(mapping), kArchiveRoot);
+      if (!volume->built()) {
+        printf("The boot archive holds nothing under %.*s.\n",
+               static_cast<int>(kArchiveRoot.size()), kArchiveRoot.data());
+        return false;
+      }
+
+      archive_ = std::move(volume);
+    } catch (const std::exception &thrown) {
+      printf("The boot archive could not be mounted: %s.\n", thrown.what());
+      return false;
+    }
+
+    return true;
+  }
+
   base::rpc::Handled mount(MountContext context) override {
-    std::string wanted = context.params().getVolume().cStr();
+    std::string wanted = context.params().getSource().cStr();
+
+    // Mounted already, so the same root rather than a second reading of it. This is what lets the
+    // namespace answer a second opening of a mount point by mounting again, rather than by giving
+    // away the one handle it holds.
+    for (auto &mounted : mounted_) {
+      if (mounted.name == wanted) {
+        context.handles.root = mounted.volume->serveDirectory(mounted.root);
+        context.results().setLabel(mounted.label.c_str());
+        context.reply();
+        co_return;
+      }
+    }
+
+    if (wanted == kArchiveSource) {
+      if (archive_) {
+        context.handles.root = archive_->serveDirectory(archive::Tree::kRoot);
+      } else if (!mountArchive()) {
+        context.fail(SystemCallError::kBadFormat);
+        co_return;
+      } else {
+        context.handles.root = archive_->serveDirectory(archive::Tree::kRoot);
+      }
+
+      context.results().setLabel(kArchiveLabel);
+      context.reply();
+      co_return;
+    }
 
     if (!volumes_) {
       context.fail(SystemCallError::kNotFound);
       co_return;
-    }
-
-    // Mounted already, so the same root rather than a second reading of it.
-    for (auto &mounted : mounted_) {
-      if (mounted.name == wanted) {
-        context.handles.root = mounted.volume->serveDirectory(mounted.root);
-        context.reply();
-        co_return;
-      }
     }
 
     auto request = volumes_->openRequest();
@@ -716,15 +871,22 @@ public:
     auto root = mount.geometry.rootCluster;
     auto volume = std::make_unique<Volume>(executor_, std::move(mount));
 
+    fat::Scanner scanner;
     std::vector<fat::Entry> entries;
-    if (!co_await loadDirectory(volume->mount(), root, entries)) {
+    if (!co_await loadDirectory(volume->mount(), root, scanner, entries)) {
       retiredVolumes_.push_back(std::move(volume));
       context.fail(SystemCallError::kBadFormat);
       co_return;
     }
 
+    // The record in the root directory is what a rename rewrites, so it wins; the boot block's copy
+    // is what was written when the volume was made, and is the fallback rather than the answer.
+    auto label = scanner.label().empty() ? volume->mount().geometry.bootLabel : scanner.label();
+    printf("%s calls itself \"%s\".\n", wanted.c_str(), label.c_str());
+
+    context.results().setLabel(label.c_str());
     context.handles.root = volume->serveDirectory(entries);
-    mounted_.push_back({wanted, std::move(volume), std::move(entries)});
+    mounted_.push_back({wanted, std::move(volume), std::move(entries), label});
     context.reply();
     co_return;
   }
@@ -739,6 +901,7 @@ private:
     std::string name;
     std::unique_ptr<Volume> volume;
     std::vector<fat::Entry> root;
+    std::string label;
   };
 
   std::vector<Mounted> mounted_;
@@ -749,6 +912,7 @@ private:
   // its channel forever costs nothing worth reclaiming.
   std::vector<Mount> retired_;
   std::vector<std::unique_ptr<Volume>> retiredVolumes_;
+  std::unique_ptr<ArchiveVolume> archive_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {
