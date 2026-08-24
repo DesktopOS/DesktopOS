@@ -7,6 +7,7 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <kernel/pager.h>
 #include <kernel/vmar.h>
 #include <utility>
 
@@ -70,22 +71,48 @@ AddressSpaceRef AddressSpace::createSystem() {
   return space;
 }
 
-bool AddressSpace::fault(void *address, bool write, bool fetch) {
+AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fetch,
+                                              bool allowPager) {
   auto page = reinterpret_cast<uintptr_t>(pageAlign(address));
 
   // findUserPte asserts on anything the lower half does not contain, and a reservation is never
   // placed outside it, so this is a refusal rather than a check.
   if (page >= kUserAddressLimit) {
-    return false;
+    return {false, SystemCallError::kAccess};
   }
 
-  Spinlock::Region lock(regionLock_);
-  auto region = regions_.find(page);
-  if (!region) {
-    return false;
-  }
+  for (;;) {
+    Vmar::FaultAnswer answer{Vmar::FaultAnswer::Kind::kRejected};
+    {
+      Spinlock::Region lock(regionLock_);
+      auto region = regions_.find(page);
+      if (!region) {
+        return {false, SystemCallError::kAccess};
+      }
 
-  return region->payload->fault(page, write, fetch);
+      answer = region->payload->fault(page, write, fetch, allowPager);
+    }
+
+    if (answer.kind == Vmar::FaultAnswer::Kind::kResolved) {
+      return {true, SystemCallError::kSuccess};
+    }
+    if (answer.kind == Vmar::FaultAnswer::Kind::kRejected) {
+      return {false, answer.error};
+    }
+
+    // A nonblocking lookup reports the state without manufacturing a request. Hardware faults are
+    // the only callers allowed to reach the wait below.
+    if (!allowPager || !answer.request) {
+      return {false, SystemCallError::kAccess};
+    }
+
+    answer.request->announce();
+    if (!answer.request->wait()) {
+      return {false, SystemCallError::kCanceled};
+    }
+    // Supply, failure, detach, unmap and protection changes all wake through the same request.
+    // Start over rather than trusting any mapping state observed before the wait.
+  }
 }
 
 void AddressSpace::free(void *address, size_t size) { freeUserPages(root_, address, size); }
@@ -209,7 +236,7 @@ bool AddressSpace::touch(const void *address, size_t size, bool write) {
 
     // Taken one page at a time. The lock this ends up in does not recurse, and a range crossing
     // two reservations is a range each of them answers for separately.
-    if (!fault(page, write, false)) {
+    if (!fault(page, write, false, false).resolved) {
       return false;
     }
   }

@@ -16,6 +16,14 @@
 // inside desktop::base and so would not find a name declared there.
 namespace desktop {
 
+enum class PagerCommand : uint16_t {
+  // A missing page whose contents the pager must supply or fail.
+  kRead = 1,
+
+  // The final packet for a pageset explicitly detached from a live pager.
+  kComplete = 2,
+};
+
 // What is queued on a port and what comes back off it.
 //
 // The key is the sender's, and the kernel does nothing with it but carry it: a waiter uses it to
@@ -35,6 +43,10 @@ struct PortPacket {
     kSignal = 1,
 
     kChannel = 2,
+
+    // A request from a pager-backed pageset. The key identifies the pageset the way the pager
+    // chose when it created it, and the payload identifies the range within that backing object.
+    kPager = 3,
   } type;
 
   // A SystemCallError as a number. Success for a source that became ready, and kCanceled for the
@@ -52,9 +64,21 @@ struct PortPacket {
       uint64_t reserved[3];
     } signal;
 
+    struct {
+      PagerCommand command;
+      uint16_t flags;
+      uint32_t reserved0;
+      uint64_t offset;
+      uint64_t length;
+      uint64_t reserved1;
+    } pager;
+
     unsigned char user[32];
   };
 };
+
+static_assert(sizeof(((desktop::PortPacket *)nullptr)->pager) ==
+              sizeof(((desktop::PortPacket *)nullptr)->user));
 } // namespace desktop
 
 namespace desktop::base {

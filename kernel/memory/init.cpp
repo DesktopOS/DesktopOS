@@ -329,6 +329,7 @@ void initializeMemory() {
   // proving: a pageset is an object, and a contiguous one holds a block of the allocator the
   // physical test has already been over.
   pagesetSelfTest();
+  pagerSelfTest();
 #endif
 }
 

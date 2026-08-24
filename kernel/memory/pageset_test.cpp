@@ -50,12 +50,12 @@ void checkContiguous(size_t size, physaddr_t limit) {
   // both ends right. Written through as well as read, because pages that overlap another
   // allocation is the failure this is here to catch.
   for (uint64_t offset = 0; offset < extent; offset += kPageSize) {
-    auto page = pageset->fault(offset);
-    if (page != base + offset) {
+    auto fault = pageset->fault(offset);
+    if ((fault.kind != PagesetFault::Kind::kReady) || (fault.physical != base + offset)) {
       panic("A contiguous pageset is not contiguous");
     }
 
-    auto memory = static_cast<uint8_t *>(physicalAddressToVirtual(page));
+    auto memory = static_cast<uint8_t *>(physicalAddressToVirtual(fault.physical));
     if (*memory) {
       panic("A contiguous pageset handed out a page that was not cleared");
     }

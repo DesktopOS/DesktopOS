@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <kernel/object.h>
+#include <kernel/pager.h>
 #include <kernel/spinlock.h>
 #include <vector>
 
@@ -41,6 +42,8 @@ public:
 
   ObjectType type() const override { return ObjectType::kPort; }
 
+  ~Port();
+
   static PortRef create();
 
   // Queues a packet, or returns false if the port is full. The bound is what stops a sender from
@@ -61,6 +64,10 @@ public:
   // made it.
   void post(Observer &observer, Object::Notifications &pending);
 
+  // Queues a pager request. Its storage belongs to the request, so this is not bounded by the
+  // user-sender ring and cannot fail after the fault has committed to waiting for it.
+  void post(PagerRequest &request);
+
   // The most one call will hand back. It bounds an array of the below on a kernel stack that is
   // four pages and has an unwinder's worth of frames to fit alongside it.
   static constexpr size_t kMaxBatch = 16;
@@ -70,6 +77,7 @@ public:
   struct Delivery {
     PortPacket packet;
     ObserverRef observer;
+    PagerRequestRef pager;
   };
 
   // Claims up to max packets, waiting for the first. The timeout is in microseconds, with -1
@@ -118,10 +126,13 @@ private:
                           boost::intrusive::cache_last<true>>
       ready_;
 
-  // Which of the two queues the next packet comes from. Alternating rather than preferring one,
-  // because a port kept busy by its bindings would otherwise never look at what was sent to it, and
-  // one kept busy by senders would hold every source it is watching at arm's length.
-  bool preferReady_;
+  boost::intrusive::slist<PagerRequest, boost::intrusive::base_hook<QueueHook>,
+                          boost::intrusive::cache_last<true>>
+      pagerReady_;
+
+  // Which of the three queues the next packet comes from. Rotating rather than preferring one,
+  // because a port kept busy by one producer would otherwise starve the others.
+  unsigned nextQueue_;
 
   // Its own lock rather than Object::lock_, for the reason AddressSpace and HandleTable each have
   // one: that lock is taken by Object::waitMultiple on arbitrary objects, and putting this queue

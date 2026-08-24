@@ -13,8 +13,18 @@
 namespace desktop::kernel {
 
 Port::Port(std::vector<PortPacket> packets)
-    : Object(Kind::kCounting), packets_(std::move(packets)), head_(0), count_(0),
-      preferReady_(false) {}
+    : Object(Kind::kCounting), packets_(std::move(packets)), head_(0), count_(0), nextQueue_(0) {}
+
+Port::~Port() {
+  // Pager requests do not hold the port after they have been queued, so the last port handle can
+  // disappear with unread requests still here. Give back the queue's references before the
+  // intrusive list checks that it is empty.
+  while (!pagerReady_.empty()) {
+    auto &request = pagerReady_.front();
+    pagerReady_.pop_front();
+    request.close();
+  }
+}
 
 // No cap on the count. What bounds the ring is the check send makes against kMaxPackets while it
 // holds the queue lock, and the packets bindings produce are not in the ring at all -- so a cap of
@@ -43,6 +53,16 @@ void Port::post(Observer &observer, Object::Notifications &pending) {
   signal(1, INT_MAX, pending);
 }
 
+void Port::post(PagerRequest &request) {
+  {
+    Spinlock::Region lock(packetsLock_);
+    request.reference();
+    pagerReady_.push_back(request);
+  }
+
+  announce();
+}
+
 size_t Port::claimPackets(size_t max, int64_t timeout) {
   assert(max);
 
@@ -62,15 +82,24 @@ void Port::take(Delivery *deliveries, size_t number) {
 
     for (size_t i = 0; i < number; ++i) {
       // Every claim stands for a packet queued before it was made, so there is one here for each.
-      assert(count_ || !ready_.empty());
-
-      bool takeReady = !ready_.empty() && (!count_ || preferReady_);
-      preferReady_ = !takeReady;
+      assert(count_ || !ready_.empty() || !pagerReady_.empty());
 
       auto &delivery = deliveries[i];
       delivery.packet = {};
+      delivery.observer.reset();
+      delivery.pager.reset();
 
-      if (takeReady) {
+      unsigned selected = nextQueue_;
+      for (unsigned checked = 0; checked < 3; ++checked) {
+        selected = (nextQueue_ + checked) % 3;
+        if (((selected == 0) && count_) || ((selected == 1) && !ready_.empty()) ||
+            ((selected == 2) && !pagerReady_.empty())) {
+          break;
+        }
+      }
+      nextQueue_ = (selected + 1) % 3;
+
+      if (selected == 1) {
         auto &observer = ready_.front();
         ready_.pop_front();
 
@@ -81,6 +110,11 @@ void Port::take(Delivery *deliveries, size_t number) {
         delivery.packet.type = PortPacket::Type::kSignal;
         delivery.packet.status = static_cast<int32_t>(observer.status);
         delivery.packet.signal.count = observer.count;
+      } else if (selected == 2) {
+        auto &request = pagerReady_.front();
+        pagerReady_.pop_front();
+        delivery.pager.reset(&request, false);
+        delivery.packet = request.packet();
       } else {
         delivery.packet = packets_[head_];
         head_ = (head_ + 1) % kMaxPackets;

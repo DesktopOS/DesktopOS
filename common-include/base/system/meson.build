@@ -30,6 +30,7 @@ system_call_headers = files(
   'handle.h',
   'interrupt.h',
   'object.h',
+  'pager.h',
   'pageset.h',
   'port.h',
   'process.h',

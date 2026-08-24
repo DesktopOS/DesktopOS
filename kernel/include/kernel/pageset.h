@@ -18,7 +18,21 @@
 namespace desktop::kernel {
 
 class Pageset;
+class PagerRequest;
 typedef boost::intrusive_ptr<Pageset> PagesetRef;
+typedef boost::intrusive_ptr<PagerRequest> PagerRequestRef;
+void intrusive_ptr_add_ref(PagerRequest *request);
+void intrusive_ptr_release(PagerRequest *request);
+
+// What asking a pageset for one page found. A missing anonymous page and a pager page that has to
+// wait are deliberately different: the first means the mapping has nothing to show, while the
+// second is an answer userspace can still produce.
+struct PagesetFault {
+  enum class Kind { kReady, kAbsent, kWait, kFailed } kind;
+  physaddr_t physical = 0;
+  PagerRequestRef request;
+  SystemCallError error = SystemCallError::kSuccess;
+};
 
 // A container of physical pages, which vmarMap places in a reservation.
 //
@@ -58,7 +72,7 @@ public:
   //
   // The page is kept, so every mapping of that offset -- in this address space or any other, now or
   // later -- is handed the same page. That is the whole of what sharing means here.
-  physaddr_t fault(size_t offset);
+  PagesetFault fault(size_t offset, bool allowPager = true);
 
   // Rounded up to whole pages, which is the size the pageset really has.
   uint64_t getSize() const;
@@ -87,7 +101,7 @@ protected:
 
   // The page at an index within the pageset, produced if this is the first time anything has asked
   // for it, or zero if that page is not claimed. The index is within the pageset.
-  virtual physaddr_t producePage(size_t index) = 0;
+  virtual PagesetFault producePage(size_t index, bool allowPager) = 0;
 
 private:
   const size_t size_;
@@ -105,8 +119,16 @@ public:
 
   static PagesetRef create(size_t size);
 
+  // The flat page table both anonymous and pager-backed pagesets build up front has this bound.
+  static constexpr size_t kMaxSize = 0x40000000;
+
   // Every page comes from the allocator, so the direct map reaches all of them.
   bool directMapped() const override { return true; }
+
+  // Copies one allocated page into kernel memory, producing its zero-filled physical page if this
+  // is its first use. False for a page pagesetAlloc never claimed. The pager supply path uses this
+  // rather than a user pointer, so filling a fault can never recursively fault on its own buffer.
+  bool copyPage(size_t offset, void *destination);
 
 private:
   // The largest pageset this will create. The bound is really on the table below, which is one
@@ -114,8 +136,6 @@ private:
   // out of a pool that is itself made of committed pages. Refusing a larger request is what keeps
   // one call from spending the kernel's memory describing pages nothing has asked for yet, and the
   // number can rise when the table stops being flat.
-  static constexpr size_t kMaxSize = 0x40000000;
-
   // A slot is one of three things and the value says which: a page that is not allocated, one that
   // is allocated but has nothing behind it yet, or the page behind it.
   //
@@ -131,7 +151,7 @@ private:
   AnonymousPageset(size_t size, std::vector<physaddr_t> pages);
 
   void claim(size_t index, size_t count) override;
-  physaddr_t producePage(size_t index) override;
+  PagesetFault producePage(size_t index, bool allowPager) override;
 
   // One slot per page, sized once and never resized. Flat and eager because the page fault handler
   // writes into it and may not allocate: a slot it can index is a slot it can fill without asking
@@ -178,7 +198,7 @@ private:
   PhysicalPageset(physaddr_t address, size_t size);
 
   void claim(size_t index, size_t count) override;
-  physaddr_t producePage(size_t index) override;
+  PagesetFault producePage(size_t index, bool allowPager) override;
 
   const physaddr_t address_;
 
@@ -217,7 +237,7 @@ private:
   ContiguousPageset(physaddr_t address, size_t size);
 
   void claim(size_t index, size_t count) override;
-  physaddr_t producePage(size_t index) override;
+  PagesetFault producePage(size_t index, bool allowPager) override;
 
   const physaddr_t address_;
 };

@@ -145,6 +145,7 @@ void dumpPhysicalMemory();
 void physicalSelfTest();
 void poolSelfTest();
 void pagesetSelfTest();
+void pagerSelfTest();
 #endif
 
 // The pool's largest block is the whole of it, so its orders run further than the physical

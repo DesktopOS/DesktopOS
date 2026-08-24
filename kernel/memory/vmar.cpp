@@ -101,23 +101,23 @@ VmarRef Vmar::create(AddressSpaceRef space) {
   return (new Vmar(std::move(space)))->makeShared<Vmar>();
 }
 
-bool Vmar::fault(uintptr_t page, bool write, bool fetch) {
+Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allowPager) {
   auto mapping = mappings_.find(page);
   if (!mapping) {
-    return false;
+    return {FaultAnswer::Kind::kRejected};
   }
 
   const auto &record = mapping->payload;
   if (record.permissions == MemoryPermissions::kNoAccess) {
-    return false;
+    return {FaultAnswer::Kind::kRejected};
   }
 
   if (write && !writable(record.permissions)) {
-    return false;
+    return {FaultAnswer::Kind::kRejected};
   }
 
   if (fetch && !executable(record.permissions)) {
-    return false;
+    return {FaultAnswer::Kind::kRejected};
   }
 
   auto address = reinterpret_cast<void *>(page);
@@ -130,7 +130,7 @@ bool Vmar::fault(uintptr_t page, bool write, bool fetch) {
   // the only kind that can be here, because a mapping that forbids writing refused this above and
   // anonymous memory is never mapped read-only.
   if (present && (!write || pte->writable())) {
-    return true;
+    return {FaultAnswer::Kind::kResolved};
   }
 
   // What the pageset has at this offset, which is what a pageset mapping shows and what a
@@ -138,13 +138,23 @@ bool Vmar::fault(uintptr_t page, bool write, bool fetch) {
   physaddr_t shared = 0;
 
   if (record.kind != Kind::kAnonymous) {
-    shared = record.pageset->fault(record.base + page);
+    auto backing = record.pageset->fault(record.base + page, allowPager);
+
+    if (backing.kind == PagesetFault::Kind::kWait) {
+      return {FaultAnswer::Kind::kWait, std::move(backing.request), SystemCallError::kNotReady};
+    }
+    if (backing.kind == PagesetFault::Kind::kFailed) {
+      return {FaultAnswer::Kind::kRejected, nullptr, backing.error};
+    }
+    if (backing.kind == PagesetFault::Kind::kReady) {
+      shared = backing.physical;
+    }
 
     // The pageset decides whether there is a page at all. One it has not allocated is a page a
     // pageset mapping shows the place of and nothing more, so the access fails the way an access to
     // an address nothing covers does.
-    if (!shared && (record.kind == Kind::kPageset)) {
-      return false;
+    if ((backing.kind == PagesetFault::Kind::kAbsent) && (record.kind == Kind::kPageset)) {
+      return {FaultAnswer::Kind::kRejected};
     }
   }
 
@@ -203,7 +213,7 @@ bool Vmar::fault(uintptr_t page, bool write, bool fetch) {
     throw;
   }
 
-  return true;
+  return {FaultAnswer::Kind::kResolved};
 }
 
 uintptr_t Vmar::limit() const { return limit_; }

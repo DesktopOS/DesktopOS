@@ -75,10 +75,16 @@ public:
   bool protectIn(Vmar &vmar, uintptr_t start, size_t size, MemoryPermissions permissions);
   void releaseIn(Vmar &vmar, uintptr_t start, size_t size);
 
+  struct FaultResult {
+    bool resolved;
+    SystemCallError error;
+  };
+
   // Backs the page containing the address, producing what a reservation promised but has not
-  // handed out yet. False when no reservation covers it, or when the one that does forbids the
-  // access -- both of which are the faulting thread's problem rather than the kernel's.
-  bool fault(void *address, bool write, bool fetch);
+  // handed out yet. Pager waits are permitted only for a hardware fault from user mode; a system
+  // call validating a pointer asks without them so that a pager can never fault recursively on its
+  // own request or staging buffers.
+  FaultResult fault(void *address, bool write, bool fetch, bool allowPager = true);
 
   // The same for a range, and for a caller that is not a fault: a system call reaching user memory
   // through the direct map never touches it, so the fault the process would have taken has to be

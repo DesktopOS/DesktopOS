@@ -91,6 +91,12 @@ public:
 private:
   friend class AddressSpace;
 
+  struct FaultAnswer {
+    enum class Kind { kResolved, kRejected, kWait } kind;
+    PagerRequestRef request;
+    SystemCallError error = SystemCallError::kAccess;
+  };
+
   // One span of a range being made local, and what it will say. Worked out before any of it is
   // written, because a range that has to be refused has to be refused with the region as it was
   // found.
@@ -136,7 +142,7 @@ private:
   void unmap(const Mapping &mapping, uintptr_t start, size_t size);
 
   // Backs the page, unless nothing here claims it or what does forbids the access.
-  bool fault(uintptr_t page, bool write, bool fetch);
+  FaultAnswer fault(uintptr_t page, bool write, bool fetch, bool allowPager);
 
   RangeAllocator<Mapping> mappings_;
   AddressSpaceRef space_;

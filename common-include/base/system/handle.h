@@ -213,7 +213,8 @@ enum class ObjectType : uint32_t {
   kTimer,
   kVmar,
   kSystem,
-  kInterrupt
+  kInterrupt,
+  kPager
 };
 
 // The kind belonging to a kind of handle, so that what a receiver was told can be checked against
@@ -347,6 +348,30 @@ template <> struct RightsOf<PagesetTag> {
 };
 template <> struct ObjectTypeOf<PagesetTag> {
   static constexpr ObjectType kValue = ObjectType::kPageset;
+};
+
+struct PagerTag;
+using PagerHandle = TypedHandle<PagerTag>;
+
+// Creating pager-backed pagesets and answering their requests are separate rights so that a
+// service may hand one worker authority over pagesets that already exist without letting it mint
+// new backing objects of its own.
+enum class PagerRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kCreatePageset = 1ull << 3,
+  kManagePageset = 1ull << 4,
+
+  kAll = kDuplicate | kTransfer | kCreatePageset | kManagePageset
+};
+
+template <> inline constexpr bool kIsRights<PagerRights> = true;
+template <> struct RightsOf<PagerTag> {
+  using Type = PagerRights;
+};
+template <> struct ObjectTypeOf<PagerTag> {
+  static constexpr ObjectType kValue = ObjectType::kPager;
 };
 
 struct PortTag;

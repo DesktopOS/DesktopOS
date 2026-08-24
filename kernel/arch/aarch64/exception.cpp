@@ -201,9 +201,13 @@ void pageFaultHandler(TrapFrame *frame) {
     // leaving would unwind into an EL0 program counter with no unwind information and reach
     // std::terminate -- taking the system down over a process that ran out of memory.
     try {
-      if (currentProcess()->addressSpace().fault(reinterpret_cast<void *>(address), write, fetch)) {
+      auto result =
+          currentProcess()->addressSpace().fault(reinterpret_cast<void *>(address), write, fetch);
+      if (result.resolved) {
         return;
       }
+      DbgPrintf("Page fault in process %u at %p was declined with %ld", currentProcess()->getId(),
+                address, static_cast<long>(result.error));
     } catch (const std::exception &e) {
       DbgPrintf("Page fault in process %u at %p could not be resolved: %s",
                 currentProcess()->getId(), address, e.what());

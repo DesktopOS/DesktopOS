@@ -7,6 +7,7 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <cstring>
 #include <kernel/pageset.h>
 #include <limits>
 #include <utility>
@@ -33,14 +34,14 @@ void Pageset::allocate(size_t offset, size_t size) {
   claim(offset / kPageSize, rounded / kPageSize);
 }
 
-physaddr_t Pageset::fault(size_t offset) {
+PagesetFault Pageset::fault(size_t offset, bool allowPager) {
   // A mapping cannot reach past the end of what it maps, so this is the check that says a bug
   // somewhere else produces no page rather than reading off the end of the pageset.
   if (offset >= size_) {
-    return 0;
+    return {PagesetFault::Kind::kAbsent};
   }
 
-  return producePage(offset / kPageSize);
+  return producePage(offset / kPageSize, allowPager);
 }
 
 uint64_t Pageset::getSize() const { return size_; }
@@ -92,12 +93,12 @@ PagesetRef AnonymousPageset::create(size_t size) {
   return (new AnonymousPageset(rounded, std::move(pages)))->makeShared<Pageset>();
 }
 
-physaddr_t AnonymousPageset::producePage(size_t index) {
+PagesetFault AnonymousPageset::producePage(size_t index, bool) {
   Spinlock::Region lock(pagesLock_);
   auto &slot = pages_[index];
 
   if (slot == kUnallocated) {
-    return 0;
+    return {PagesetFault::Kind::kAbsent};
   }
 
   // Zeroed, because this page has never been anywhere and the process about to see it has no claim
@@ -107,7 +108,21 @@ physaddr_t AnonymousPageset::producePage(size_t index) {
     slot = allocatePage(true);
   }
 
-  return slot;
+  return {PagesetFault::Kind::kReady, slot};
+}
+
+bool AnonymousPageset::copyPage(size_t offset, void *destination) {
+  if ((offset % kPageSize) || (offset >= getSize())) {
+    throw OutOfBoundsException();
+  }
+
+  auto page = producePage(offset / kPageSize, false);
+  if (page.kind != PagesetFault::Kind::kReady) {
+    return false;
+  }
+
+  memcpy(destination, physicalAddressToVirtual(page.physical), kPageSize);
+  return true;
 }
 
 // The first and last page decide it. A range with RAM at either end is treated as reached by the
@@ -136,7 +151,9 @@ PagesetRef PhysicalPageset::create(physaddr_t address, size_t size) {
   return (new PhysicalPageset(address, rounded))->makeShared<Pageset>();
 }
 
-physaddr_t PhysicalPageset::producePage(size_t index) { return address_ + index * kPageSize; }
+PagesetFault PhysicalPageset::producePage(size_t index, bool) {
+  return {PagesetFault::Kind::kReady, address_ + index * kPageSize};
+}
 
 ContiguousPageset::ContiguousPageset(physaddr_t address, size_t size)
     : Pageset(size), address_(address) {}
@@ -179,5 +196,7 @@ PagesetRef ContiguousPageset::create(size_t size, physaddr_t limit) {
   }
 }
 
-physaddr_t ContiguousPageset::producePage(size_t index) { return address_ + index * kPageSize; }
+PagesetFault ContiguousPageset::producePage(size_t index, bool) {
+  return {PagesetFault::Kind::kReady, address_ + index * kPageSize};
+}
 } // namespace desktop::kernel
