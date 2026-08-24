@@ -29,11 +29,14 @@ void pagerSelfTest() {
   auto target = Pageset::createPaged(pager->state(), kKey, 4 * kPagerPageSize);
   target->publish();
 
+  // One fault claims the run it can, which for a pageset smaller than kFaultRun is all of it -- so
+  // a second fault anywhere in it waits on the same request rather than asking again.
   auto first = target->fault(0, true);
   auto again = target->fault(0, true);
+  auto ahead = target->fault(3 * kPagerPageSize, true);
   expect((first.kind == PagesetFault::Kind::kWait) && first.request &&
-             (again.request == first.request),
-         "A pager did not coalesce two faults on one page");
+             (again.request == first.request) && (ahead.request == first.request),
+         "A pager did not coalesce two faults on one run");
 
   first.request->announce();
   Port::Delivery delivery{};
@@ -41,8 +44,8 @@ void pagerSelfTest() {
   expect((delivery.packet.type == PortPacket::Type::kPager) && (delivery.packet.key == kKey) &&
              (delivery.packet.pager.command == PagerCommand::kRead) &&
              (delivery.packet.pager.offset == 0) &&
-             (delivery.packet.pager.length == kPagerPageSize),
-         "A pager read packet did not describe its page");
+             (delivery.packet.pager.length == 4 * kPagerPageSize),
+         "A pager read packet did not describe its run");
 
   auto source = Pageset::createAnonymous(2 * kPagerPageSize);
   source->allocate(0, 2 * kPagerPageSize);
@@ -58,6 +61,13 @@ void pagerSelfTest() {
              (prefetched.kind == PagesetFault::Kind::kReady) &&
              (*static_cast<uint8_t *>(physicalAddressToVirtual(supplied.physical)) == 0xa7),
          "A pager did not install supplied and prefetched pages");
+
+  // Part of the run answered leaves the rest of it waiting on the same request, which is what a
+  // pager that supplies less than it was asked for produces.
+  auto waitingStill = target->fault(3 * kPagerPageSize, true);
+  expect((waitingStill.kind == PagesetFault::Kind::kWait) &&
+             (waitingStill.request == first.request),
+         "Supplying part of a run stopped the rest of it waiting on the request");
 
   target->fail(2 * kPagerPageSize, kPagerPageSize, SystemCallError::kUnexpected);
   auto failed = target->fault(2 * kPagerPageSize);

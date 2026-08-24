@@ -79,6 +79,14 @@ public:
   size_t length() const { return length_; }
   bool covers(size_t at) const { return (at >= offset_) && (at < offset_ + length_); }
 
+  // Narrows what this asks for, before it is announced.
+  //
+  // A fault works out the run it wants under the pages lock, makes the request outside it -- making
+  // one allocates and that lock does not allow it -- and may find fewer pages still free when it
+  // comes back. What it claimed is what this request covers, and what it covers is what decides
+  // when the request is finished with.
+  void shorten(size_t length);
+
 private:
   PagerRequest(PortRef port, uintptr_t key, PagerCommand command, size_t offset, size_t length);
 
@@ -86,7 +94,7 @@ private:
   const uintptr_t key_;
   const PagerCommand command_;
   const size_t offset_;
-  const size_t length_;
+  size_t length_;
   Spinlock queueLock_;
   bool queued_ = false;
   std::atomic<bool> finished_ = false;
@@ -117,6 +125,19 @@ public:
   ObjectType type() const override { return ObjectType::kPageset; }
 
   ~Pageset();
+
+  // How many pages one fault asks a pager for.
+  //
+  // A request costs a message, a wait and a reply, and a program reading a file sequentially faults
+  // on every page of it -- so one page at a time makes a megabyte two hundred and fifty-six round
+  // trips, which is a worse read path than the one demand paging replaces. Sixteen is long enough
+  // that the round trip stops dominating and short enough that touching one page of a large file
+  // does not make the pager read sixty-four kilobytes nothing will look at.
+  //
+  // The whole run is claimed, not just asked about: a page of it is one this request will answer
+  // for, so a second faulter anywhere in it waits here rather than asking again. Which is also what
+  // keeps two requests from ever overlapping, and so from both supplying the same page.
+  static constexpr size_t kFaultRun = 16;
 
   // The largest pageset with a page table, which is every kind but the fixed one.
   //
@@ -290,6 +311,10 @@ private:
 
   // Whether any page a request covers is still waiting on it. Called with pagesLock_ held.
   bool stillPending(const PagerRequest &request) const;
+
+  // How many pages from here on nothing has asked the pager about yet, bounded by kFaultRun and by
+  // the end of the pageset. Called with pagesLock_ held.
+  size_t missingRun(size_t index) const;
 
   const size_t size_;
   const Source source_;

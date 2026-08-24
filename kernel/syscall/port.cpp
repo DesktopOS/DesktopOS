@@ -129,6 +129,10 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, in
     return SystemCallError::kAccess;
   }
 
+  // Whatever this thread was holding, it is asking for the next thing now. Cleared before the wait
+  // rather than after it, so a thread parked here is not one a page fault will refuse.
+  currentThread()->setServicingPager(false);
+
   auto taken = target->claimPackets(requested, timeout);
   if (!taken) {
     return SystemCallError::kNotReady;
@@ -153,6 +157,13 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, in
   // Once they have really been delivered, so that a binding is offered its source again only after
   // the packet saying it was ready has reached the caller.
   target->rearm(deliveries, taken);
+
+  for (size_t i = 0; i < taken; ++i) {
+    if (deliveries[i].packet.type == PortPacket::Type::kPager) {
+      currentThread()->setServicingPager(true);
+      break;
+    }
+  }
 
   space.copyIn(count, &taken, sizeof(taken));
   return SystemCallError::kSuccess;

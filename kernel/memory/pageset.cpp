@@ -248,14 +248,18 @@ PagesetFault Pageset::fault(size_t offset, bool allowPager) {
     return produce(index);
   }
 
-  // A page the pager has not been asked for needs a request, and making one allocates -- so it is
-  // made before the lock is taken and dropped again if this loses the race to another faulter.
+  // A page the pager has not been asked for needs a request, and making one allocates -- so the run
+  // it will cover is worked out here, the request is made outside the lock, and what it really
+  // claims is settled when the lock comes back.
+  size_t run = 0;
   {
     Spinlock::Region lock(pagesLock_);
     auto answer = produce(index);
     if ((answer.kind != PagesetFault::Kind::kWait) || answer.request || !allowPager) {
       return answer;
     }
+
+    run = missingRun(index);
   }
 
   auto port = pager_->port();
@@ -264,15 +268,25 @@ PagesetFault Pageset::fault(size_t offset, bool allowPager) {
   }
 
   auto candidate =
-      PagerRequest::create(std::move(port), key_, PagerCommand::kRead, offset, kPageSize);
+      PagerRequest::create(std::move(port), key_, PagerCommand::kRead, offset, run * kPageSize);
 
   Spinlock::Region lock(pagesLock_);
   if (detached_) {
     return {PagesetFault::Kind::kFailed, 0, nullptr, SystemCallError::kCanceled};
   }
 
-  if (slots_[index] == kAllocated) {
-    slots_[index] = kPending;
+  // Only the pages nobody has asked about, which may be fewer than the run was: what changed in
+  // between is another faulter claiming some of them, and those are already waiting on a request of
+  // their own. The request says what it claimed rather than what it hoped for, because what it
+  // covers is what decides when it is finished with.
+  size_t claimed = 0;
+  while ((claimed < run) && (slots_[index + claimed] == kAllocated)) {
+    slots_[index + claimed] = kPending;
+    ++claimed;
+  }
+
+  if (claimed) {
+    candidate->shorten(claimed * kPageSize);
     outstanding_.push_back(*candidate);
 
     // The list keeps the request alive on its own, because a pending slot is eight bytes and has
@@ -281,6 +295,20 @@ PagesetFault Pageset::fault(size_t offset, bool allowPager) {
   }
 
   return produce(index);
+}
+
+size_t Pageset::missingRun(size_t index) const {
+  auto limit = slots_.size() - index;
+  if (limit > kFaultRun) {
+    limit = kFaultRun;
+  }
+
+  size_t run = 0;
+  while ((run < limit) && (slots_[index + run] == kAllocated)) {
+    ++run;
+  }
+
+  return run;
 }
 
 PagesetFault Pageset::produce(size_t index) {

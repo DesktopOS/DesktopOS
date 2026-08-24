@@ -123,6 +123,19 @@ private:
   // what a copy-on-write page looks like before its copy, and fault is where one costs anything.
   void privatise(uintptr_t start, size_t size, const Mapping &anonymous);
 
+  // Maps every page after `from` that this mapping covers and the pageset already has, up to the
+  // end of `span` and to kMapAhead pages.
+  //
+  // A fault that asked a pager for a run comes back with the whole run present, and without this
+  // the program would take another fifteen traps to look at it. Nothing is produced here: the
+  // pageset is asked without being allowed to wait, so the first page it does not have ends the run
+  // -- and what follows that page is what the next fault will ask the pager for.
+  void mapAhead(const Vmar::Mapping &record, uintptr_t from, uintptr_t limit);
+
+  // How far. Long enough to cover a fault's run, which is what makes the pair of them one trap per
+  // run rather than one per page.
+  static constexpr size_t kMapAhead = 16;
+
   // Shows a window onto a pageset at these addresses. Like allocate, it produces no page: it says
   // where the pageset's pages appear, and the first touch of one is what fetches it.
   uintptr_t map(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,

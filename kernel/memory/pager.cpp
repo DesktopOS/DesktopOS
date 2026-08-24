@@ -32,6 +32,11 @@ PagerRequestRef PagerRequest::create(PortRef port, uintptr_t key, PagerCommand c
       ->makeShared<PagerRequest>();
 }
 
+void PagerRequest::shorten(size_t length) {
+  assert(length && (length <= length_) && !queued_);
+  length_ = length;
+}
+
 void PagerRequest::announce() {
   Spinlock::Region lock(queueLock_);
   if (queued_ || finished_.load(std::memory_order_acquire)) {

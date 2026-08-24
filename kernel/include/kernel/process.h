@@ -166,6 +166,21 @@ public:
 
   ~Thread();
 
+  // Whether this thread is answering a pager request, which is the one thing that must not wait for
+  // one.
+  //
+  // A system call handed a pointer into a page a pager has not supplied waits for it, the same as a
+  // load from that address does -- a program that maps a file and passes part of it to a system
+  // call is doing nothing the hardware would refuse. But a thread that took a pager packet off a
+  // port is the thread expected to answer it, so one that waited here would be waiting for itself.
+  //
+  // Set where portWait hands over a pager packet and cleared where that thread next asks for one,
+  // which is a pager loop's own shape. It is conservative in the one direction that is safe: a
+  // thread holding a packet is refused even for a pageset that has nothing to do with it, and gets
+  // the kAccess it would have got before any of this.
+  bool servicingPager() const { return servicingPager_; }
+  void setServicingPager(bool servicing) { servicingPager_ = servicing; }
+
   // Creates a kernel thread of the process the caller is running in, beginning at `address` with
   // `context` in its first argument.
   static ThreadRef create(ThreadFunction address, void *context = nullptr);
@@ -258,6 +273,10 @@ private:
   TimerRef timer_;
   void *userStackTop_;
   std::atomic<uint32_t> state_;
+
+  // Whether this thread is answering a pager request. Read and written only by the thread itself,
+  // so it needs neither a lock nor an atomic.
+  bool servicingPager_ = false;
 
   // Set by requestTerminate, from any processor, and tested by the trap return in assembly on the
   // way back to ring three. A byte rather than a flag inside state_ because the two answer

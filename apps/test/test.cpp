@@ -1182,8 +1182,15 @@ struct PagerAnswer {
   desktop::PagesetHandle target;
   desktop::PagesetHandle source;
   size_t expectedOffset;
+  size_t expectedLength;
   size_t sourceOffset;
   size_t size;
+
+  // A page of `target` the pager has not supplied. If given, this thread checks that it is refused
+  // as a system call buffer while it holds the request -- which is the one case that would be
+  // waiting for itself.
+  const void *refused = nullptr;
+
   int failures = 0;
 };
 
@@ -1195,12 +1202,22 @@ void *answerPageRequest(void *context) {
   if ((error != desktop::SystemCallError::kSuccess) || (count != 1) ||
       (packet.type != desktop::PortPacket::Type::kPager) ||
       (packet.pager.command != desktop::PagerCommand::kRead) ||
-      (packet.pager.offset != answer.expectedOffset) || (packet.pager.length != kPagerPageSize)) {
+      (packet.pager.offset != answer.expectedOffset) ||
+      (packet.pager.length != answer.expectedLength)) {
     ++answer.failures;
     desktop::base::pagerFailPages(answer.pager, answer.target, answer.expectedOffset,
-                                  kPagerPageSize,
+                                  answer.expectedLength,
                                   static_cast<long>(desktop::SystemCallError::kUnexpected));
     return nullptr;
+  }
+
+  // This thread is the one expected to answer, so it is the one that may not wait for the answer.
+  if (answer.refused) {
+    auto refused = desktop::base::portSend(
+        answer.port, static_cast<const desktop::PortPacket *>(answer.refused));
+    if (refused != desktop::SystemCallError::kAccess) {
+      ++answer.failures;
+    }
   }
 
   error = desktop::base::pagerSupplyPages(answer.pager, answer.target, answer.expectedOffset,
@@ -1208,7 +1225,7 @@ void *answerPageRequest(void *context) {
   if (error != desktop::SystemCallError::kSuccess) {
     ++answer.failures;
     desktop::base::pagerFailPages(answer.pager, answer.target, answer.expectedOffset,
-                                  kPagerPageSize,
+                                  answer.expectedLength,
                                   static_cast<long>(desktop::SystemCallError::kUnexpected));
   }
   return nullptr;
@@ -1230,19 +1247,23 @@ static int usePager() {
 
   auto port = desktop::base::Port::create();
   auto pager = desktop::base::Pager::create(port);
+
+  // Four pages, which is fewer than one fault asks for, so the first touch of any of them claims
+  // the lot and one request answers for all four.
   auto target = pager.createPageset(kKey, 4 * kPagerPageSize);
-  auto source = desktop::base::Pageset::create(3 * kPagerPageSize);
-  source.alloc(0, 3 * kPagerPageSize);
+  auto source = desktop::base::Pageset::create(4 * kPagerPageSize);
+  source.alloc(0, 4 * kPagerPageSize);
 
   auto sourceVmar =
       desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 4 * kPagerPageSize);
-  auto sourceAddress =
-      sourceVmar.map(source, 3 * kPagerPageSize, desktop::MemoryPermissions::kReadWrite);
-  auto sourceBytes = reinterpret_cast<unsigned char *>(sourceAddress);
-  memset(sourceBytes, 0, 3 * kPagerPageSize);
+  auto sourceBytes = reinterpret_cast<unsigned char *>(
+      sourceVmar.map(source, 4 * kPagerPageSize, desktop::MemoryPermissions::kReadWrite));
+
+  memset(sourceBytes, 0, 4 * kPagerPageSize);
   sourceBytes[0] = 0x31;
   sourceBytes[kPagerPageSize] = 0x42;
   sourceBytes[2 * kPagerPageSize] = 0x53;
+  sourceBytes[3 * kPagerPageSize] = 0x64;
 
   auto mappings =
       desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 8 * kPagerPageSize);
@@ -1250,16 +1271,7 @@ static int usePager() {
   auto alias = mappings.map(target, kPagerPageSize, desktop::MemoryPermissions::kRead,
                             desktop::MemoryCache::kWriteBack, 0);
 
-  // Pointer validation is deliberately nonblocking. The unread page cannot be used as a packet
-  // buffer by a system call, and that failed validation must not itself queue a pager request.
-  auto inaccessible =
-      desktop::base::portSend(port, reinterpret_cast<const desktop::PortPacket *>(first));
-  failures += inaccessible != desktop::SystemCallError::kAccess;
-  desktop::PortPacket none{};
-  size_t noneCount = 1;
-  failures +=
-      desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kNotReady;
-
+  // Two threads on one page, so that the one request is what both of them wait on.
   std::atomic<int> ready = 0;
   std::atomic<bool> go = false;
   PagerAccess accesses[2] = {
@@ -1273,7 +1285,15 @@ static int usePager() {
     }
   }
 
-  PagerAnswer firstAnswer{port, pager, target, source, 0, 0, kPagerPageSize};
+  PagerAnswer firstAnswer{port,
+                          pager,
+                          target,
+                          source,
+                          0,
+                          4 * kPagerPageSize,
+                          0,
+                          4 * kPagerPageSize,
+                          reinterpret_cast<const void *>(first)};
   pthread_t responder;
   if (pthread_create(&responder, nullptr, answerPageRequest, &firstAnswer)) {
     return failures + 1;
@@ -1290,39 +1310,89 @@ static int usePager() {
   failures += (accesses[0].value != 0x31) || (accesses[1].value != 0x31);
   failures += *reinterpret_cast<const unsigned char *>(alias) != 0x31;
 
-  noneCount = 1;
+  // The run the fault claimed, all of it supplied by that one request and all of it mapped by the
+  // fault that resolved it. Reading these costs no further packet, which the check below says.
+  failures += *reinterpret_cast<const unsigned char *>(first + kPagerPageSize) != 0x42;
+  failures += *reinterpret_cast<const unsigned char *>(first + 2 * kPagerPageSize) != 0x53;
+  failures += *reinterpret_cast<const unsigned char *>(first + 3 * kPagerPageSize) != 0x64;
+
+  desktop::PortPacket none{};
+  size_t noneCount = 1;
   failures +=
       desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kNotReady;
 
-  // Turn a second mapping into private memory before touching it. Its first write must request the
-  // source page, then copy it, then retry the write without changing the shared page beside it.
-  auto sharedSecond = first + kPagerPageSize;
-  auto privateSecond = mappings.map(target, kPagerPageSize, desktop::MemoryPermissions::kRead,
-                                    desktop::MemoryCache::kWriteBack, kPagerPageSize);
-  mappings.alloc(kPagerPageSize, desktop::MemoryPermissions::kReadWrite, privateSecond);
+  // A supplied page is a page a system call may be handed a pointer into. What it sends is whatever
+  // the pager put there, so it is taken off the port again to leave nothing behind.
+  failures += desktop::base::portSend(port, reinterpret_cast<const desktop::PortPacket *>(first)) !=
+              desktop::SystemCallError::kSuccess;
+  noneCount = 1;
+  failures +=
+      desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kSuccess;
 
-  PagerAnswer secondAnswer{
-      port, pager, target, source, kPagerPageSize, kPagerPageSize, 2 * kPagerPageSize};
-  if (pthread_create(&responder, nullptr, answerPageRequest, &secondAnswer)) {
+  // And an unsupplied one is waited for rather than refused, which is what lets a program map a
+  // file and pass part of it to a system call. Its own pageset, because everything in the one above
+  // has arrived by now.
+  auto blocked = pager.createPageset(kKey + 1, kPagerPageSize);
+  auto blockedVmar = desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, kPagerPageSize);
+  auto blockedAt = blockedVmar.map(blocked, kPagerPageSize, desktop::MemoryPermissions::kRead);
+
+  PagerAnswer blockedAnswer{port,           pager, blocked,        source, 0,
+                            kPagerPageSize, 0,     kPagerPageSize, nullptr};
+  if (pthread_create(&responder, nullptr, answerPageRequest, &blockedAnswer)) {
     return failures + 1;
   }
+
+  auto waited =
+      desktop::base::portSend(port, reinterpret_cast<const desktop::PortPacket *>(blockedAt));
+  pthread_join(responder, nullptr);
+  failures += blockedAnswer.failures;
+  failures += waited != desktop::SystemCallError::kSuccess;
+
+  noneCount = 1;
+  failures +=
+      desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kSuccess;
+
+  // Turn a mapping into private memory before touching it. Its first write must request the source
+  // page, then copy it, then retry the write without changing the shared page beside it. Its own
+  // pageset again, so that the write is what asks for the page.
+  auto copied = pager.createPageset(kKey + 2, 2 * kPagerPageSize);
+  auto copiedVmar =
+      desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 4 * kPagerPageSize);
+  auto sharedAt = copiedVmar.map(copied, 2 * kPagerPageSize, desktop::MemoryPermissions::kRead);
+  auto privateAt = copiedVmar.map(copied, kPagerPageSize, desktop::MemoryPermissions::kRead,
+                                  desktop::MemoryCache::kWriteBack, kPagerPageSize);
+  copiedVmar.alloc(kPagerPageSize, desktop::MemoryPermissions::kReadWrite, privateAt);
+
+  // The private mapping shows the pageset's second page, so that is the offset its first write asks
+  // for -- and the run stops there, because the page before it is not one this fault reached.
+  PagerAnswer copiedAnswer{port,           pager,          copied,         source, kPagerPageSize,
+                           kPagerPageSize, kPagerPageSize, kPagerPageSize, nullptr};
+  if (pthread_create(&responder, nullptr, answerPageRequest, &copiedAnswer)) {
+    return failures + 1;
+  }
+
   pthread_t writer;
-  if (pthread_create(&writer, nullptr, writePagedByte, reinterpret_cast<void *>(privateSecond))) {
+  if (pthread_create(&writer, nullptr, writePagedByte, reinterpret_cast<void *>(privateAt))) {
     return failures + 1;
   }
   pthread_join(writer, nullptr);
   pthread_join(responder, nullptr);
-  failures += secondAnswer.failures;
-  failures += *reinterpret_cast<const unsigned char *>(sharedSecond) != 0x42;
-  failures += *reinterpret_cast<const unsigned char *>(privateSecond) != 0x5a;
-  failures += *reinterpret_cast<const unsigned char *>(first + 2 * kPagerPageSize) != 0x53;
+  failures += copiedAnswer.failures;
+
+  // The private page took its copy and the pageset's own page is untouched, which the second
+  // mapping of the same offset is what shows.
+  failures += *reinterpret_cast<const unsigned char *>(privateAt) != 0x5a;
+  failures += *reinterpret_cast<const unsigned char *>(sharedAt + kPagerPageSize) != 0x42;
 
   noneCount = 1;
   failures +=
       desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kNotReady;
 
+  // A page nothing will ever produce, and the completion the pager is owed for the pageset it can
+  // stop hearing about.
+  auto broken = pager.createPageset(kKey + 3, kPagerPageSize);
   failures +=
-      desktop::base::pagerFailPages(pager, target, 3 * kPagerPageSize, kPagerPageSize,
+      desktop::base::pagerFailPages(pager, broken, 0, kPagerPageSize,
                                     static_cast<long>(desktop::SystemCallError::kUnexpected)) !=
       desktop::SystemCallError::kSuccess;
   failures +=

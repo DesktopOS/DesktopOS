@@ -213,7 +213,43 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
     throw;
   }
 
+  // A window onto a pageset shows whatever the pageset has, so the pages after this one can be
+  // mapped now rather than at a trap each. A copy-on-write span is left alone: what it shows past
+  // its first write is a mixture of its own pages and the pageset's, and bringing that forward
+  // would mean deciding which without being asked.
+  if (record.kind == Kind::kPageset) {
+    mapAhead(record, page + kPageSize, mapping->limit);
+  }
+
   return {FaultAnswer::Kind::kResolved};
+}
+
+void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
+  auto end = from + kMapAhead * kPageSize;
+  if (end > limit) {
+    end = limit;
+  }
+
+  for (auto at = from; at < end; at += kPageSize) {
+    auto address = reinterpret_cast<void *>(at);
+    auto pte = findUserPte(space_->root(), address);
+    if (pte && pte->present()) {
+      continue;
+    }
+
+    auto backing = record.pageset->fault(record.base + at, false);
+    if (backing.kind != PagesetFault::Kind::kReady) {
+      return;
+    }
+
+    try {
+      mapUserPage(space_->root(), address, backing.physical, record.permissions, record.cache);
+    } catch (...) {
+      // Nothing was owed. This is work brought forward, and a table that could not be built is a
+      // fault the program takes when it reaches that page, which is where it would have taken it.
+      return;
+    }
+  }
 }
 
 uintptr_t Vmar::limit() const { return limit_; }

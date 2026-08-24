@@ -410,7 +410,7 @@ not.
 | 0 | This document | done |
 | 1 | Concurrency: a staging pool, several block transfers in flight | done |
 | 2 | One pageset, three sources; the slot shrinks to eight bytes | done |
-| 3 | Faults in runs; mapping ahead; `touch` may wait | |
+| 3 | Faults in runs; mapping ahead; `touch` may wait | done |
 | 4 | `library/filesystem` and the `Format` contract; `File.map`; the Loader runs a program off a volume | |
 | 5 | One pageset per file | |
 | 6 | Probe-based mounting; `fat` and `archive` as separate services | |

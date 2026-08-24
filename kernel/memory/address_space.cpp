@@ -236,7 +236,12 @@ bool AddressSpace::touch(const void *address, size_t size, bool write) {
 
     // Taken one page at a time. The lock this ends up in does not recurse, and a range crossing
     // two reservations is a range each of them answers for separately.
-    if (!fault(page, write, false, false).resolved) {
+    //
+    // A page a pager has not supplied is waited for, the same as a load from that address waits: a
+    // program that maps a file and hands part of it to a system call is not asking for anything the
+    // hardware would refuse it. The exception is the thread answering that pager, which would be
+    // waiting for itself -- see Thread::servicingPager.
+    if (!fault(page, write, false, !currentThread()->servicingPager()).resolved) {
       return false;
     }
   }
