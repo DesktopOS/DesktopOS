@@ -1,0 +1,58 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   A mounted volume and everything served out of it
+ *   Desktop File System Library
+ **********************************************************/
+#pragma once
+#include <base/pager.h>
+#include <base/port.h>
+#include <base/system/handle.h>
+#include <filesystem/format.h>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace desktop::filesystem {
+
+// One mounted volume: a format that says where bytes are, a reader that moves them, and the pages
+// of every file anything has opened.
+//
+// **The pages are the cache.** A file is a pageset this volume is the pager for, and reading the
+// file is mapping it and touching memory. Two openings of one file are handed the same pageset, so
+// there is one copy of a file's pages however many programs are looking at it -- which is the whole
+// of the caching model, and the reason a file is keyed by what the format calls it rather than by
+// the channel it was opened on.
+//
+// Nothing here is ever destroyed yet. A directory or a file handed out is reachable for as long as
+// the caller holds its channel, and collecting one needs the kernel to have dropped its pages
+// first, which is the phase that adds reclaim. This process ends when the machine has no further
+// use for it, and what it holds goes with it.
+class Volume {
+public:
+  Volume(base::Executor &executor, std::unique_ptr<Format> format, std::unique_ptr<Reader> reader);
+  ~Volume();
+
+  Volume(const Volume &) = delete;
+  Volume &operator=(const Volume &) = delete;
+
+  // Probes the format, reads the root directory, and starts answering pager requests. False for a
+  // volume this format cannot read, which is how mounting chooses one.
+  base::Async<bool> mount();
+
+  const std::string &label() const;
+
+  // A channel speaking Directory, rooted at the volume's root. A fresh one per caller, for the
+  // reason every provider in this system gives: a channel end is one endpoint.
+  ChannelHandle serveRoot();
+
+  // Everything this holds, out of line so that the header costs its includers nothing but the base
+  // library and the format contract. Named here rather than hidden because the services it serves
+  // are written against it.
+  struct State;
+
+private:
+  std::unique_ptr<State> state_;
+};
+} // namespace desktop::filesystem

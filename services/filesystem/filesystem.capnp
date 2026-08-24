@@ -47,18 +47,29 @@ interface Directory {
   list @2 (cursor :UInt32) -> (entries :List(DirectoryEntry), next :UInt32, more :Bool);
 }
 
+# A file, which is its pages.
+#
+# **There is deliberately no read.** A file is a pageset, so reading one is mapping it and touching
+# memory: no system call, no message and no copy once a page has arrived. A read method would be a
+# copy that does not have to happen, a message that does not have to be sent, and -- worse -- a file
+# system service having to read its own file's bytes, which means either faulting on a pageset it is
+# itself the pager for or keeping a second path to those bytes that does not go through the cache.
+# See services/files.md.
+#
+# A terminal, a pipe and a socket are not files and are not mappable. When they exist they get an
+# interface of their own and a Directory hands out either.
 interface File {
   info @0 () -> (size :UInt64);
 
-  # Reads into memory the caller supplies, for the reason Block.read gives: a transfer is as large
-  # as the caller wants it to be, and copying it through an RPC payload would make every read two
-  # copies more than it has to be. `bufferOffset` is where in that pageset the data goes.
+  # The file's pages, and the window of them that is the file.
   #
-  # `transferred` is how many bytes moved, which is fewer than asked for at the end of the file and
-  # may be fewer than asked for anywhere. A caller that wants the rest asks again.
+  # Every caller that opens the same file is handed a window onto the same pageset, which is what
+  # makes the cache one copy of a file rather than one per reader. The handle carries read and
+  # execute and nothing else: the pages are the cache, and one writable mapping of them would be a
+  # writable mapping for everybody.
   #
-  # **The handle moves.** Sending it is giving it away, so a caller that will read again duplicates
-  # first -- the same bargain, and the same eventual fix, that Block.read describes.
-  read @1 (offset :UInt64, length :UInt32, buffer :UInt32 $Rpc.handle(pageset), bufferOffset :UInt64)
-        -> (transferred :UInt32);
+  # `offset` is where in the pageset the file begins, which is not always zero: the boot archive
+  # already holds its files page-aligned in one pageset and hands out windows onto it. Bytes between
+  # `size` and the end of the last page read as zero.
+  map @1 () -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64);
 }

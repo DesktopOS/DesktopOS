@@ -7,7 +7,7 @@
  **********************************************************/
 #include "archive.h"
 
-#include "entry.h"
+#include <filesystem/entry.h>
 
 namespace desktop::filesystem::archive {
 namespace {

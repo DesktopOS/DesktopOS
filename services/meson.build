@@ -22,15 +22,16 @@ program_sources += {
   ) + boot_archive_source,
   'TestService': files('testservice/testservice.cpp'),
   'Volumes': files('volumes/volumes.cpp'),
-  # A format per file, because each says what bytes mean and reads nothing: fat.cpp for the volumes
-  # and archive.cpp for the blob the system booted from, with filesystem.cpp doing all the reading.
-  # That is what keeps the awaits out of the formats -- and why the archive backend has none at all,
-  # its bytes being mapped already.
+  # The reading, the caching and the paging are library/filesystem, shared by every format. What is
+  # here is the FAT32 format -- fat.cpp for what the bytes mean and fatformat.cpp for the questions
+  # the library asks -- plus the archive, whose bytes are mapped before this program starts and so
+  # needs none of the library at all.
   'FileSystem': files(
     'filesystem/filesystem.cpp',
     'filesystem/fat.cpp',
+    'filesystem/fatformat.cpp',
     'filesystem/archive.cpp',
-  ) + boot_archive_source,
+  ) + boot_archive_source + filesystem_library_source,
   # The naming rule is a file of its own so that what a mount point is called can be exercised on
   # the build machine, the way manifest policy is.
   'Vfs': files('vfs/vfs.cpp', 'vfs/naming.cpp'),

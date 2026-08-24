@@ -167,6 +167,16 @@ boot_archive_source = files('common/boot_archive.cpp')
 # why -- so the walk is compiled into whoever wants it, exactly as the two parsers below are.
 vfs_client_source = files('services/vfs/client.cpp')
 
+# The half of a file system that is the same in every format: reading the volume, caching the pages
+# of every open file, and answering the page faults on them. A source list rather than a library for
+# the reason the two above are: it is compiled into each program that speaks it, and the schema it
+# serves is generated per program. Its headers are in user-include/filesystem, beside the base
+# library's own.
+filesystem_library_source = files(
+  'library/filesystem/reader.cpp',
+  'library/filesystem/volume.cpp',
+)
+
 # The same arrangement for the device table, and for the same reason: the kernel writes it and a
 # program reads it, and they cannot share an object.
 device_table_source = files('common/device_table.cpp')

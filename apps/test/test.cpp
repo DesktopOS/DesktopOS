@@ -3755,6 +3755,53 @@ static unsigned char expectedByte(uint64_t offset) {
   return static_cast<unsigned char>(sector & 0xff);
 }
 
+// A file, mapped.
+//
+// Which is the whole of reading one: File.map answers with the pageset the file system keeps that
+// file's pages in -- the cache itself rather than a copy of part of it -- so touching this memory
+// is what fetches from the disk, and every byte after the first of a run costs nothing at all.
+struct MappedFile {
+  desktop::base::Pageset pages;
+  desktop::base::Vmar vmar;
+  const unsigned char *at = nullptr;
+  uint64_t size = 0;
+
+  // What was mapped, which is the file rounded up to whole pages. The bytes between `size` and this
+  // are the slack at the end of the last page, and map() promises they read as zero.
+  uint64_t extent = 0;
+
+  bool ok() const { return at != nullptr; }
+};
+
+static desktop::base::Async<MappedFile> mapFile(desktop::rpc::File::Client &file) {
+  constexpr uint64_t kFilePage = 0x1000;
+  MappedFile mapped;
+
+  auto placed = co_await file.mapRequest().send();
+  if (!placed.ok()) {
+    co_return mapped;
+  }
+
+  auto window = placed.results().getOffset();
+  mapped.size = placed.results().getSize();
+  mapped.extent = (mapped.size + kFilePage - 1) & ~(kFilePage - 1);
+  if (!mapped.extent) {
+    mapped.extent = kFilePage;
+  }
+
+  // A pageset arriving over a channel says nothing about how large it is, so what it is adopted as
+  // is what the window says it has to be.
+  mapped.pages = desktop::base::Pageset(
+      desktop::base::PagesetRef(placed.handles.pages, static_cast<size_t>(window + mapped.extent)));
+  mapped.vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace,
+                                             static_cast<size_t>(mapped.extent));
+  mapped.at = reinterpret_cast<const unsigned char *>(mapped.vmar.map(
+      mapped.pages, static_cast<size_t>(mapped.extent), desktop::MemoryPermissions::kRead,
+      desktop::MemoryCache::kWriteBack, window, mapped.vmar.start()));
+
+  co_return mapped;
+}
+
 // Walks the volume the build made and reads a file off it.
 //
 // Everything below is a capability rather than a path. Mounting produces a directory, and a
@@ -3884,134 +3931,49 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  constexpr size_t kBufferSize = 0x4000;
-  auto buffer = desktop::base::PagesetRef::create(kBufferSize);
-  buffer.alloc(0, kBufferSize);
+  auto mapped = co_await mapFile(file);
+  if (!mapped.ok()) {
+    printf("  mapping Sectors.txt failed.\n");
+    ++failures;
+    executor.stop();
+    co_return;
+  }
 
-  auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBufferSize);
-  auto mapped = reinterpret_cast<const unsigned char *>(
-      vmar.map(buffer, kBufferSize, desktop::MemoryPermissions::kReadWrite,
-               desktop::MemoryCache::kWriteBack, 0, vmar.start()));
+  // Every byte of it. Seventy-five pages is five runs, so this is five pager requests and the disk
+  // reads behind each, and a wrong byte is the fetch path putting the volume's bytes in the wrong
+  // place. Nothing here is a system call: the first touch of a run faults and the rest of the run
+  // is already mapped by the time that fault returns.
+  uint32_t wrong = 0;
+  for (uint64_t index = 0; index < mapped.size; ++index) {
+    if (mapped.at[index] != expectedByte(index)) {
+      ++wrong;
+    }
+  }
 
-  // Offsets chosen to line up with nothing: the file offset is not a multiple of the sector size or
-  // the cluster size, the length is not either, and the place in the buffer it lands is not a
-  // multiple of anything. A reader that walks the chain correctly and one that assumes alignment
-  // both work on a request that is aligned, which is why this one is not.
+  printf("  Sectors.txt maps %llu bytes, %u of them wrong.\n",
+         static_cast<unsigned long long>(mapped.size), wrong);
+  failures += wrong != 0;
+
+  // Offsets that line up with nothing: not a multiple of the sector size, not of the cluster size,
+  // and not of the page size either. A fetch that walks the chain correctly and one that assumes
+  // alignment both work on a range that is aligned, which is why these are not.
   struct {
     uint64_t offset;
     uint32_t length;
-    uint64_t into;
-    uint32_t expected;
-  } const reads[] = {
-      {1234, 5000, 7, 5000},
-      {0, 40, 0, 40},
-      {kExpectedSize - 100, 500, 33, 100},
-      {kExpectedSize, 16, 0, 0},
-  };
+  } const spans[] = {{1234, 5000}, {0, 40}, {kExpectedSize - 100, 100}};
 
-  for (const auto &want : reads) {
-    // Duplicated because sending a handle gives it away, and this buffer is wanted again.
-    auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
-
-    auto request = file.readRequest();
-    request.setOffset(want.offset);
-    request.setLength(want.length);
-    request.setBufferOffset(want.into);
-    request.handles.buffer = copy.handle();
-    copy.release();
-
-    auto answer = co_await request.send();
-    if (!answer.ok()) {
-      printf("  reading %u bytes at %llu failed with %ld.\n", want.length,
-             static_cast<unsigned long long>(want.offset), static_cast<long>(answer.status()));
-      ++failures;
-      continue;
-    }
-
-    auto moved = answer.results().getTransferred();
-    printf("  reading %u bytes at %llu moved %u.\n", want.length,
-           static_cast<unsigned long long>(want.offset), moved);
-    if (moved != want.expected) {
-      printf("  it should have moved %u.\n", want.expected);
-      ++failures;
-      continue;
-    }
-
-    uint32_t wrong = 0;
-    for (uint32_t index = 0; index < moved; ++index) {
-      if (mapped[want.into + index] != expectedByte(want.offset + index)) {
-        ++wrong;
+  for (const auto &want : spans) {
+    uint32_t bad = 0;
+    for (uint32_t index = 0; index < want.length; ++index) {
+      if (mapped.at[want.offset + index] != expectedByte(want.offset + index)) {
+        ++bad;
       }
     }
 
-    if (wrong) {
-      printf("  %u of those %u bytes are not what tools/mkfatimage.py wrote.\n", wrong, moved);
-      ++failures;
-    }
+    printf("  %u bytes at %llu: %s.\n", want.length, static_cast<unsigned long long>(want.offset),
+           bad ? "wrong" : "right");
+    failures += bad != 0;
   }
-
-  // Several reads of one file at once, which is the shape a page fault on a mapped file will have.
-  //
-  // The file system had one buffer per mounted volume and answered a second concurrent read
-  // kNotReady; it has a pool and a queue now, and eight is more than the pool holds so the last of
-  // them wait for a buffer. Each lands in a page of its own so that what arrived can be checked
-  // against what was asked for.
-  constexpr uint32_t kFileAtOnce = 8;
-  constexpr uint32_t kFileChunk = 0x1000;
-  constexpr size_t kFileTotal = size_t{kFileAtOnce} * kFileChunk;
-
-  auto shares = desktop::base::PagesetRef::create(kFileTotal);
-  shares.alloc(0, kFileTotal);
-
-  auto sharesVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kFileTotal);
-  auto shared = reinterpret_cast<const unsigned char *>(
-      sharesVmar.map(shares, kFileTotal, desktop::MemoryPermissions::kReadWrite,
-                     desktop::MemoryCache::kWriteBack, 0, sharesVmar.start()));
-
-  std::vector<desktop::rpc::File::ReadSend> reading;
-  reading.reserve(kFileAtOnce);
-
-  for (uint32_t index = 0; index < kFileAtOnce; ++index) {
-    auto share = shares.duplicate(desktop::PagesetRights::kAll);
-
-    auto concurrent = file.readRequest();
-    concurrent.setOffset(uint64_t{index} * kFileChunk);
-    concurrent.setLength(kFileChunk);
-    concurrent.setBufferOffset(uint64_t{index} * kFileChunk);
-    concurrent.handles.buffer = share.handle();
-    share.release();
-
-    reading.push_back(concurrent.send());
-  }
-
-  uint32_t read = 0;
-  for (uint32_t index = 0; index < kFileAtOnce; ++index) {
-    auto answer = co_await reading[index];
-    if (!answer.ok() || (answer.results().getTransferred() != kFileChunk)) {
-      printf("  one of %u overlapping reads of Sectors.txt said %ld.\n", kFileAtOnce,
-             static_cast<long>(answer.status()));
-      ++failures;
-      continue;
-    }
-
-    uint32_t wrong = 0;
-    for (uint32_t byte = 0; byte < kFileChunk; ++byte) {
-      auto at = uint64_t{index} * kFileChunk + byte;
-      if (shared[at] != expectedByte(at)) {
-        ++wrong;
-      }
-    }
-
-    if (wrong) {
-      printf("  overlapping read %u landed %u bytes that are not the file.\n", index, wrong);
-      ++failures;
-      continue;
-    }
-
-    ++read;
-  }
-
-  printf("  %u of %u overlapping reads of one file were answered.\n", read, kFileAtOnce);
 
   // The same file, asked for in a case nobody wrote it in. FAT preserves the case a name was
   // created with and ignores it when matching, so both of these are the one name -- and a lookup
@@ -4150,16 +4112,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   }
 
   // /Desktop is the archive. This is the same payload readBootArchive already reads straight out of
-  // the pageset, so reaching it here is the namespace and the raw reader agreeing about one file.
-  constexpr size_t kBufferSize = 0x4000;
-  auto buffer = desktop::base::PagesetRef::create(kBufferSize);
-  buffer.alloc(0, kBufferSize);
-
-  auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBufferSize);
-  auto mapped = reinterpret_cast<const unsigned char *>(
-      vmar.map(buffer, kBufferSize, desktop::MemoryPermissions::kReadWrite,
-               desktop::MemoryCache::kWriteBack, 0, vmar.start()));
-
+  // the pageset, so reaching it here is the namespace and the raw reader agreeing about one file --
+  // and mapping it hands back a window onto that very pageset rather than a cache of its own.
   struct {
     const char *path;
     bool folded;
@@ -4174,23 +4128,14 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     }
 
     desktop::base::rpc::Client transport(executor, opened.file, desktop::rpc::File::kInterfaceId);
-    desktop::rpc::File::Client image(transport);
+    desktop::rpc::File::Client imageFile(transport);
     transport.start();
 
-    auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
-
-    auto request = image.readRequest();
-    request.setOffset(0);
-    request.setLength(4);
-    request.setBufferOffset(0);
-    request.handles.buffer = copy.handle();
-    copy.release();
-
-    auto answer = co_await request.send();
-    if (!answer.ok() || (answer.results().getTransferred() != 4)) {
-      printf("  reading %s failed with %ld.\n", want.path, static_cast<long>(answer.status()));
+    auto image = co_await mapFile(imageFile);
+    if (!image.ok()) {
+      printf("  mapping %s failed.\n", want.path);
       ++failures;
-    } else if (memcmp(mapped,
+    } else if (memcmp(image.at,
                       "\x7f"
                       "ELF",
                       4)) {
@@ -4268,24 +4213,15 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     // reached the right file is only half of what this is checking.
     constexpr uint64_t kOffset = 1234;
     constexpr uint32_t kLength = 3000;
-    auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
 
-    auto request = file.readRequest();
-    request.setOffset(kOffset);
-    request.setLength(kLength);
-    request.setBufferOffset(11);
-    request.handles.buffer = copy.handle();
-    copy.release();
-
-    auto answer = co_await request.send();
-    if (!answer.ok() || (answer.results().getTransferred() != kLength)) {
-      printf("  reading through the namespace failed with %ld.\n",
-             static_cast<long>(answer.status()));
+    auto through = co_await mapFile(file);
+    if (!through.ok() || (through.size < kOffset + kLength)) {
+      printf("  mapping through the namespace failed.\n");
       ++failures;
     } else {
       uint32_t wrong = 0;
       for (uint32_t index = 0; index < kLength; ++index) {
-        if (mapped[11 + index] != expectedByte(kOffset + index)) {
+        if (through.at[kOffset + index] != expectedByte(kOffset + index)) {
           ++wrong;
         }
       }
