@@ -8,10 +8,26 @@
 #pragma once
 #include <desktop/types.h>
 
+// Both forms name the arguments, and the one that is compiled out never reaches them: `if (false)`
+// is a branch the optimiser removes and the compiler still type-checks.
+//
+// That is what makes the two builds compile the same code. A macro that expanded to nothing left
+// every argument unreferenced, so a variable only a DbgPrintf read was an unused variable in a
+// build without DBG -- and with warnings as errors, a build without DBG did not compile at all.
+// It also left the arguments unparsed there, so a mistake inside one was a mistake only one of the
+// two builds could find.
 #ifdef DBG
-#define DbgPrintf(...) debugPrintf(__FILE__, __LINE__, __VA_ARGS__);
+#define DbgPrintf(...)                                                                             \
+  do {                                                                                             \
+    debugPrintf(__FILE__, __LINE__, __VA_ARGS__);                                                  \
+  } while (false)
 #else
-#define DbgPrintf(...)
+#define DbgPrintf(...)                                                                             \
+  do {                                                                                             \
+    if (false) {                                                                                   \
+      debugPrintf(__FILE__, __LINE__, __VA_ARGS__);                                                \
+    }                                                                                              \
+  } while (false)
 #endif
 
 namespace desktop {

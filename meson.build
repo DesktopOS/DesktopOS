@@ -308,8 +308,7 @@ preproc_flags = standard_flags + arch_preproc_flags[arch] + [
   '-fexceptions',
   '-D__ELF__',
   '-D__LLVM_LIBC__=1',
-  '-DDBG',
-]
+] + (get_option('debug_build') ? ['-DDBG'] : [])
 
 c_flags = preproc_flags + [
   '-nostdlibinc',

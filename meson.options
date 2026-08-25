@@ -33,3 +33,10 @@ option(
   value: 'python3',
   description: 'Interpreter used to describe RPC interfaces from their schemas; needs pycapnp',
 )
+
+option(
+  'debug_build',
+  type: 'boolean',
+  value: true,
+  description: 'Define DBG, which turns on DbgPrintf, the kernel self-tests and the extra checking that goes with them. Off is what a release build is; the debug port still works either way, since a panic and a log line both need it',
+)
