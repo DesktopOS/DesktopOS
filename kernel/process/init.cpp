@@ -27,6 +27,10 @@ void initializeProcessManager() {
   // and there is nowhere to hand either of them until it exists.
   createReaper();
 
+  // And the sweep that gives the file cache back when memory runs short. After the reaper, which is
+  // where memory a dead process was holding comes from, and before anything can fill a cache.
+  createReclaimer();
+
   Thread::create(initializationThread)->start();
 
   // Both threads are queued and nothing is running on this processor, so this is where the

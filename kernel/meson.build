@@ -87,6 +87,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + files(
   'memory/pageset_test.cpp',
   'memory/physical.cpp',
   'memory/physical_test.cpp',
+  'memory/reclaim.cpp',
   'memory/pool.cpp',
   'memory/pool_test.cpp',
   'memory/vmar.cpp',

@@ -21,6 +21,20 @@ typedef boost::intrusive_ptr<AddressSpace> AddressSpaceRef;
 void *mapIoSpace(physaddr_t address, size_t size, MemoryPermissions permissions,
                  MemoryCache cache = MemoryCache::kWriteBack);
 
+// Gives back up to `wanted` pages of the file cache, and answers how many it gave.
+//
+// The cache is every pageset a pager fills, and a page of one can be dropped because it can be
+// asked for again -- which is what makes it the only memory in the system that can be reclaimed at
+// all. A page given back leaves its offset claimed and empty, so the next touch of it is a fault
+// the pager answers exactly as it answered the first.
+//
+// Takes no lock of its caller's, and must not be called holding one: it reaches address spaces to
+// take pages out of their tables, which is the outer of the two locks a fault takes.
+size_t reclaimPages(size_t wanted);
+
+// Starts the thread that watches how much memory is left. Called once, where the reaper is.
+void createReclaimer();
+
 void unmapIoSpace(void *address);
 
 constexpr unsigned kPageSize = 0x1000;

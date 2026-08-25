@@ -52,6 +52,10 @@ using PagesetMappingHook =
 class Vmar;
 typedef boost::intrusive_ptr<Vmar> VmarRef;
 
+// The list of every pageset whose pages can be given back, which is every pageset a pager fills.
+struct ReclaimTag;
+using ReclaimHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ReclaimTag>>;
+
 // One entry of a pageset's reverse map: a reservation that maps it, and the pageset it maps.
 //
 // **Per reservation rather than per page or per span.** A span is a payload of a range allocator
@@ -142,7 +146,7 @@ private:
 // of them. Four classes meant two copies of that table and two state machines over it, and would
 // have meant two of everything the page cache goes on to need: the reverse mappings, the reclaim
 // states, the dirty bit. See services/files.md.
-class Pageset : public Object, public PagerPagesetHook {
+class Pageset : public Object, public PagerPagesetHook, public ReclaimHook {
 public:
   // What a handle to one of these permits. HandleTable::lookup reads it off this, so a handler that
   // resolved a pageset can only check a pageset's rights.
@@ -261,6 +265,15 @@ public:
   // Holds no lock of this pageset's while it takes an address space's, which is the whole of why
   // the reverse map is safe: the two are never held together in that order.
   void revoke(size_t offset, physaddr_t frame);
+
+  // Gives back up to `wanted` of this pageset's pages and answers how many it gave, walking from
+  // where the last call left off so that no page is always the one chosen.
+  //
+  // **Only a pager fills a pageset whose pages can be given back.** One of those can be asked for
+  // again, which is the whole of what makes dropping it safe; a zero-sourced page has nowhere to
+  // come from a second time and a fixed one was never the kernel's. Nothing here is a policy: what
+  // to give back and when is reclaim.cpp's, and this is what it does it with.
+  size_t reclaimSome(size_t wanted);
 
   // Copies one claimed page into kernel memory, producing its zero-filled physical page if this is
   // its first use. False for a page nothing claimed, or one a pager has not supplied.
@@ -430,6 +443,10 @@ private:
   boost::intrusive::list<PagesetMapping, boost::intrusive::base_hook<PagesetMappingHook>> mappings_;
   size_t mappingCount_ = 0;
   Spinlock mappingsLock_;
+
+  // Where the next sweep of this pageset begins. A cursor rather than the start, so that a pageset
+  // swept twice does not give back the same pages twice and keep the rest for ever.
+  size_t reclaimCursor_ = 0;
 
   bool detached_ = false;
   bool published_ = false;

@@ -16,6 +16,15 @@ namespace {
 constexpr uintptr_t kKey = 0x7061676572;
 constexpr size_t kPagerPageSize = kPageSize;
 
+uint64_t freePages() {
+  uint64_t total = 0;
+  for (size_t i = 0; i < RegionCount; ++i) {
+    total += Regions[i].freePages;
+  }
+
+  return total;
+}
+
 void expect(bool condition, const char *message) {
   if (!condition) {
     panic(message);
@@ -110,6 +119,34 @@ void pagerSelfTest() {
   expect((delivery.packet.type == PortPacket::Type::kPager) && (delivery.packet.key == kKey) &&
              (delivery.packet.pager.command == PagerCommand::kComplete),
          "A detached pageset did not produce its completion packet");
+
+  // Giving a page back. A pager-backed page can be dropped because it can be asked for again, and
+  // what says it really went is that the offset is waiting on the pager once more rather than
+  // holding what it held.
+  auto reclaimable = Pageset::createPaged(pager->state(), kKey + 3, 2 * kPagerPageSize);
+  auto filling = Pageset::createAnonymous(2 * kPagerPageSize);
+  filling->allocate(0, 2 * kPagerPageSize);
+
+  auto filled = filling->fault(0);
+  expect(filled.kind == PagesetFault::Kind::kReady, "A source page was not produced");
+  *static_cast<uint8_t *>(physicalAddressToVirtual(filled.physical)) = 0xb3;
+
+  reclaimable->supply(0, *filling, 0, 2 * kPagerPageSize);
+
+  auto before = freePages();
+  expect(reclaimable->reclaimSome(1) == 1, "A supplied page could not be given back");
+  expect(freePages() == before + 1, "Giving a page back did not free it");
+
+  // The page it took, asked for again -- which is a request rather than a page, and is the whole
+  // point: what was dropped is something the pager can produce a second time.
+  auto refetched = reclaimable->fault(0, true);
+  expect((refetched.kind == PagesetFault::Kind::kWait) && refetched.request,
+         "A reclaimed page did not go back to being one the pager is asked for");
+  refetched.request->finish();
+
+  // And a pageset with nothing to give back says so rather than working at it.
+  expect(!Pageset::createAnonymous(kPagerPageSize)->reclaimSome(1),
+         "Anonymous memory offered a page it could never produce again");
 
   auto second = Pageset::createPaged(pager->state(), kKey + 1, kPagerPageSize);
   auto waiting = second->fault(0, true);

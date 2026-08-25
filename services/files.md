@@ -351,17 +351,27 @@ A fault that races a reclaim meets a slot in a state of its own with a `PagerReq
 waits on the same broadcast object every other faulter waits on, then starts over and refetches.
 There is one waiting mechanism in this system and reclaim does not add a second.
 
-Victims are chosen by a clock over pager-sourced pages, clearing and re-reading the hardware
-accessed bit through the reverse mapping. The sweep is driven by a low watermark checked where
-pages are allocated, and runs on a thread of its own so that the allocation that noticed does not
-have to wait for it.
+A page is given back in one order and it is the order that makes it need no waiting at all: the
+frame is taken out of the slot **first**, leaving the offset claimed and empty, and only then out of
+the tables. A faulter arriving in between asks the pager and is given a page of its own, and the
+walk cannot touch that one because it names the frame it took. There is no reclaiming state and
+nothing waits on one.
 
-**The two machines do not answer that question the same way.** On x86-64 the processor sets
-`mAccessed` and clearing it costs nothing but a shootdown. On aarch64 a cleared access flag makes
-the next touch *fault*, which is why `Pte` sets it to one and says the kernel never ages a page
-this way. So on aarch64 aging costs a fault per swept page per sweep -- acceptable for a sweep
-that only runs under pressure, and the reason the sweep has to be driven by a watermark rather
-than by a timer.
+Victims are chosen by a clock over each pageset's slots. The sweep is a thread of its own at low
+priority, because giving memory back is work to do when the system is otherwise idle, and it looks
+at how much is left rather than being told: telling it means signalling from inside the allocator,
+and the allocator is reached from under the innermost lock a page fault takes. A wakeup that finds
+nothing to do costs less than getting that wrong.
+
+**What is not chosen by is age.** The reverse map is one entry per reservation, which is what
+finding the address spaces that could be showing a page needs; reading a page's accessed bit needs
+one entry per *page*, which is a chain of translations per frame and a different structure. Until
+that exists the clock is a clock and not an approximation of one.
+
+That structure would also have to answer the two machines differently. On x86-64 the processor sets
+`mAccessed` and clearing it costs a shootdown. On aarch64 a cleared access flag makes the next touch
+*fault*, which is why `Pte` sets it to one and says outright that the kernel never ages a page this
+way -- so aging there costs a fault per swept page per sweep.
 
 **Only pager-sourced pages are evictable.** A zero-sourced page has nowhere to go and a
 fixed-source page was never the kernel's. Anonymous memory needs swap, and swap is not here.
@@ -473,7 +483,7 @@ not.
 | 5 | The Loader runs a program off a volume, through the namespace | done |
 | 6 | Probe-based mounting; `fat` and `archive` as separate services | done |
 | 7 | POSIX: a descriptor table, `open`/`read`/`seek`/`close`/`stat`, file-backed `mmap` | done |
-| 8 | Reverse mappings: supply moves, and pages can be reclaimed | |
+| 8 | Reverse mappings: supply moves, and pages can be reclaimed | done |
 | 9 | Writing | |
 | 10 | Pinning and scatter-gather transfers | |
 

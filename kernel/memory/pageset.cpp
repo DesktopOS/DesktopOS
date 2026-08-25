@@ -16,6 +16,54 @@
 #include <utility>
 
 namespace desktop::kernel {
+namespace {
+
+// Every pageset a pager fills, which is every page in the system that can be given back.
+//
+// A global list rather than a walk of the pagers, because what reclaim wants is pages and a pager
+// is one level away from them. Its own lock, taken by nothing that holds any other: the sweep
+// copies this list and lets go of it before it reaches anything.
+// An empty intrusive list, which allocates nothing and cannot throw. The analyser cannot see that
+// through boost's constructor and would rather this were constinit, which the list is not.
+//
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
+boost::intrusive::list<Pageset, boost::intrusive::base_hook<ReclaimHook>> Reclaimable;
+size_t ReclaimableCount = 0;
+Spinlock ReclaimLock;
+} // namespace
+
+void reclaimableAdd(Pageset &pageset) {
+  Spinlock::Region lock(ReclaimLock);
+  Reclaimable.push_back(pageset);
+  ++ReclaimableCount;
+}
+
+void reclaimableRemove(Pageset &pageset) {
+  Spinlock::Region lock(ReclaimLock);
+  if (pageset.ReclaimHook::is_linked()) {
+    Reclaimable.erase(Reclaimable.iterator_to(pageset));
+    --ReclaimableCount;
+  }
+}
+
+size_t reclaimableCopy(std::vector<PagesetRef> &into) {
+  for (;;) {
+    size_t wanted = 0;
+    {
+      Spinlock::Region lock(ReclaimLock);
+      wanted = ReclaimableCount;
+      if (into.capacity() >= wanted) {
+        for (auto &pageset : Reclaimable) {
+          into.emplace_back(&pageset);
+        }
+
+        return into.size();
+      }
+    }
+
+    into.reserve(wanted + 4);
+  }
+}
 
 Pageset::Pageset(Source source, Ownership ownership, size_t size, bool directMapped,
                  physaddr_t base, std::vector<physaddr_t> slots, std::shared_ptr<PagerState> pager,
@@ -28,6 +76,8 @@ Pageset::Pageset(Source source, Ownership ownership, size_t size, bool directMap
 // long as it exists, so there is neither a fault to race with nor a page table still translating
 // through any of these.
 Pageset::~Pageset() {
+  reclaimableRemove(*this);
+
   if (pager_ && PagerPagesetHook::is_linked()) {
     detach(published_);
     pager_->remove(*this);
@@ -180,6 +230,9 @@ PagesetRef Pageset::createPaged(const std::shared_ptr<PagerState> &pager, uintpt
                      ->makeShared<Pageset>();
 
   pager->attach(*created);
+
+  // The only kind whose pages can be given back, so the only kind the sweep has to know about.
+  reclaimableAdd(*created);
   return created;
 }
 
@@ -413,6 +466,44 @@ bool Pageset::copyPage(size_t offset, void *destination) {
 
   memcpy(destination, physicalAddressToVirtual(page.physical), kPageSize);
   return true;
+}
+
+size_t Pageset::reclaimSome(size_t wanted) {
+  if ((source_ != Source::kPager) || !wanted) {
+    return 0;
+  }
+
+  size_t freed = 0;
+  for (size_t looked = 0; (freed < wanted) && (looked < slots_.size()); ++looked) {
+    size_t index = 0;
+    physaddr_t frame = 0;
+
+    {
+      Spinlock::Region lock(pagesLock_);
+      index = reclaimCursor_;
+      reclaimCursor_ = (reclaimCursor_ + 1) % slots_.size();
+
+      // A detached pageset has nothing left to ask for, so a page taken from it would be one
+      // nothing could bring back.
+      if (detached_ || !present(slots_[index])) {
+        continue;
+      }
+
+      // Claimed and empty again, which for a pager source is a page to ask for once more.
+      //
+      // Emptied before the entries are taken down rather than after, and that order is what makes
+      // this need no waiting at all: a faulter arriving in between asks the pager and is given a
+      // page of its own, and the revoke below cannot touch it because it names the frame this took.
+      frame = slots_[index];
+      slots_[index] = kAllocated;
+    }
+
+    revoke(index * kPageSize, frame);
+    freePage(frame);
+    ++freed;
+  }
+
+  return freed;
 }
 
 physaddr_t Pageset::takePage(size_t offset) {
