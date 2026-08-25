@@ -143,6 +143,7 @@ mkarm64image_tool = find_program(meson.project_source_root() / 'tools' / 'mkarm6
 mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkbootarchive.py')
 mkdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkdisk.py')
 mkfatimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkfatimage.py')
+mkfont_tool = find_program(meson.project_source_root() / 'tools' / 'mkfont.py')
 mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
 
@@ -189,6 +190,16 @@ vfs_client_source = files('services/vfs/client.cpp')
 # table in <base/files.h> being empty. Compiled in rather than a library for the reason the two
 # below are, and because it is what installs itself into libbase from above.
 base_files_source = files('library/base-files/files.cpp') + files('services/vfs/client.cpp')
+
+# The console's glyphs, generated from the art in tools/mkfont.py. A generated
+# source rather than a checked-in table, for the reason the system calls and the
+# RPC stubs are generated: what a glyph looks like is written once, as pixels,
+# and the array nobody reads is derived from it.
+console_font = custom_target(
+  'font.cpp',
+  output: 'font.cpp',
+  command: [mkfont_tool, '@OUTPUT@'],
+)
 
 # The half of logging that needs a channel, which is the client of the Logger service. A program
 # that links this sends its log lines to the Logger; one that does not leaves the table in
@@ -854,6 +865,7 @@ if user_space_supported
   boot_service_programs = [
     'Loader',
     'Logger',
+    'Console',
     'DeviceManager',
     'Volumes',
     'FatFs',
@@ -866,6 +878,7 @@ if user_space_supported
   ]
   boot_service_manifests = files(
     'services/logger/logger.json',
+    'services/console/console.json',
     'services/devicemanager/devicemanager.json',
     'services/volumes/volumes.json',
     'services/filesystem/fatfs.json',

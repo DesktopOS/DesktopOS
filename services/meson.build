@@ -26,6 +26,9 @@ program_sources += {
   # implementation unit comes with it, for the configuration file.
   'Logger': files('logger/logger.cpp', 'logger/filter.cpp', 'loader/json.cpp') + boot_archive_source,
   'Volumes': files('volumes/volumes.cpp') + base_log_source,
+  # The glyphs come from console_font, which tools/mkfont.py writes out of the art
+  # it holds; font.h beside the console is what both of them agree on.
+  'Console': files('console/console.cpp') + [console_font] + base_log_source,
   # One program per format, because what a program can read is declared in its manifest and matched
   # by asking it. The reading, the caching and the paging are library/filesystem and are shared;
   # fat.cpp says what the bytes mean and fatformat.cpp answers the three questions the library asks.
@@ -65,6 +68,7 @@ capnp_schemas += {
   'service_registry': 'services/loader/service_registry.capnp',
   'testservice': 'services/testservice/testservice.capnp',
   'logger': 'services/logger/logger.capnp',
+  'console': 'services/console/console.capnp',
   'device': 'services/devicemanager/device.capnp',
   'volume': 'services/volumes/volume.capnp',
   'filesystem': 'services/filesystem/filesystem.capnp',
@@ -80,6 +84,7 @@ program_schemas += {
   'Loader': ['loader', 'service_registry', 'vfs', 'filesystem'],
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
+  'Console': ['console', 'display', 'device', 'service_registry', 'logger'],
   'DeviceManager': ['device', 'service_registry', 'logger'],
   'Volumes': ['volume', 'block', 'device', 'service_registry', 'logger'],
   'FatFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
@@ -96,6 +101,9 @@ program_schemas += {
 # include path rather than a relative include, so that adding an architecture
 # adds a directory and changes nothing else.
 program_extra_flags += {
+  # font.h is beside the console, and the generated glyph table that includes it
+  # is built into the build directory rather than next to it.
+  'Console': ['-I' + meson.current_source_dir() / 'console'],
   'DeviceManager': boost_include,
   'Logger': boost_include,
   'Vfs': boost_include,
@@ -109,6 +117,7 @@ program_extra_flags += {
 dynamic_programs += [
   'TestService',
   'Logger',
+  'Console',
   'DeviceManager',
   'Volumes',
   'FatFs',
@@ -119,6 +128,7 @@ service_programs += [
   'Loader',
   'TestService',
   'Logger',
+  'Console',
   'DeviceManager',
   'Volumes',
   'FatFs',
@@ -132,6 +142,7 @@ service_programs += [
 service_manifests += files(
   'testservice/testservice.json',
   'logger/logger.json',
+  'console/console.json',
   'devicemanager/devicemanager.json',
   'volumes/volumes.json',
   'filesystem/fatfs.json',

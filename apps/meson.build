@@ -10,13 +10,18 @@
 
 program_sources += {
   'Test': files('test/test.cpp') + boot_archive_source + device_table_source + base_files_source + base_log_source,
-  'Hello': files('hello/hello.cpp'),
+  # The descriptor table and the log client, for the reason Test has them: an app's
+  # output is a program's answer and belongs on the console, and a program with no
+  # descriptor table has no console to reach. Without them Hello's three lines are
+  # the last thing left printing into the log.
+  'Hello': files('hello/hello.cpp') + base_files_source + base_log_source,
 }
 
 # Both sides of an interface name it: the test service answers testservice, the
 # Loader answers loader and service_registry, the Device Manager answers device,
 # and Test calls all of them.
 program_schemas += {
+  'Hello': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
   'Test': [
     'testservice',
     'loader',
@@ -29,6 +34,7 @@ program_schemas += {
     'vfs',
     'logger',
     'display',
+    'console',
   ],
 }
 

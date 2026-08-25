@@ -7,6 +7,9 @@
  **********************************************************/
 #include "../../services/vfs/client.h"
 
+#include <console.capnp.h>
+#include <console.rpc.h>
+
 #include <abi-bits/errno.h>
 #include <abi-bits/fcntl.h>
 #include <abi-bits/seek-whence.h>
@@ -94,6 +97,11 @@ private:
   // the whole storage stack, and a program that never opens a file should not pay for that.
   bool reach();
 
+  // The console, opened once on first use. Separate from reach() because the two are independent:
+  // a program that only prints never opens the namespace, and one that only reads files never
+  // opens the console.
+  bool reachConsole();
+
   Descriptor *find(int descriptor) {
     auto index = static_cast<size_t>(descriptor - kFirstDescriptor);
     if ((descriptor < kFirstDescriptor) || (index >= descriptors_.size()) ||
@@ -118,6 +126,10 @@ private:
 
   // Held by pointer and never moved, because a mapping handed out names the pageset one holds.
   std::vector<std::unique_ptr<Descriptor>> descriptors_;
+
+  bool consoleReached_ = false;
+  std::unique_ptr<base::rpc::Client> consoleTransport_;
+  std::unique_ptr<rpc::Stream::Client> console_;
 };
 
 Files &files() {
@@ -192,6 +204,43 @@ bool Files::reach() {
   root_ = std::make_unique<rpc::Directory::Client>(*rootTransport_);
   rootTransport_->start();
   return true;
+}
+
+// The one message the console needs before it can be written to: which channel it is on.
+base::Task reachConsoleService(base::Executor &executor, ChannelHandle bootstrap,
+                               ChannelHandle &found) {
+  base::rpc::Client transport(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId);
+  rpc::ServiceRegistry::Client registry(transport);
+  transport.start();
+
+  auto request = registry.openRequest();
+  request.setName("console");
+
+  auto opened = co_await request.send();
+  if (opened.ok()) {
+    found = opened.handles.service;
+  }
+
+  transport.stop();
+  executor.stop();
+}
+
+// One write, which is a message and not a memcpy: a console is not a file and its bytes are not
+// pages. See services/files.md on why the two are different in the type.
+base::Task writeToConsole(base::Executor &executor, rpc::Stream::Client &console,
+                          const void *buffer, size_t count, long &written, int &error) {
+  auto request = console.writeRequest();
+  request.setData(capnp::Data::Reader(static_cast<const kj::byte *>(buffer), count));
+
+  auto sent = co_await request.send();
+  if (!sent.ok()) {
+    error = EIO;
+  } else {
+    written = static_cast<long>(sent.results().getWritten());
+    error = 0;
+  }
+
+  executor.stop();
 }
 
 // Walks to a path, and maps what it named if it named a file.
@@ -346,10 +395,26 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
     return EBADF;
   }
 
-  // The debug port, until there is a console to send this to instead. Standard output reaching the
-  // log is the arrangement this whole piece of work exists to end, and what ends it is phase 5 --
-  // this becomes a Stream the process was given, and the fallback stays for the window before one
-  // can be reached.
+  if (!count) {
+    *transferred = 0;
+    return 0;
+  }
+
+  if (reachConsole()) {
+    long written = 0;
+    int error = EIO;
+    executor_.spawn(writeToConsole(executor_, *console_, buffer, count, written, error));
+    executor_.run();
+
+    if (!error) {
+      *transferred = written;
+      return 0;
+    }
+  }
+
+  // The debug port, for a program whose console cannot be reached: before the Device Manager has
+  // bound a display, or on a machine that has none. Output landing in the log is not where it
+  // belongs, and it is better than a program that cannot say anything at all.
   size_t written = 0;
   auto error = base::debugWrite(buffer, count, &written);
   if (error != SystemCallError::kSuccess) {
@@ -358,6 +423,33 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
 
   *transferred = static_cast<long>(written);
   return 0;
+}
+
+bool Files::reachConsole() {
+  if (consoleReached_) {
+    return console_ != nullptr;
+  }
+
+  consoleReached_ = true;
+
+  auto bootstrap = base::bootstrapChannel();
+  if (!bootstrap.isValid() || !executor_.valid()) {
+    return false;
+  }
+
+  ChannelHandle service;
+  executor_.spawn(reachConsoleService(executor_, bootstrap, service));
+  executor_.run();
+
+  if (!service.isValid()) {
+    return false;
+  }
+
+  consoleTransport_ =
+      std::make_unique<base::rpc::Client>(executor_, service, rpc::Stream::kInterfaceId);
+  console_ = std::make_unique<rpc::Stream::Client>(*consoleTransport_);
+  consoleTransport_->start();
+  return true;
 }
 
 int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {

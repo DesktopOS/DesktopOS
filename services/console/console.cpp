@@ -1,0 +1,487 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Console
+ *   Desktop Core Program
+ **********************************************************/
+#include "font.h"
+
+#include <base/async.h>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/handle.h>
+#include <base/log.h>
+#include <base/pageset.h>
+#include <base/process.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <base/vmar.h>
+#include <console.capnp.h>
+#include <console.rpc.h>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <display.capnp.h>
+#include <display.rpc.h>
+#include <exception>
+#include <memory>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <string>
+#include <vector>
+
+// Where a program's output goes.
+//
+// It renders glyphs into a framebuffer and it does nothing else. The pixels are a pageset the
+// Display handed out, so drawing a character is writing to memory and the only message is the one
+// that says which rectangle changed -- which is what makes a console affordable as a program rather
+// than as something in the kernel.
+//
+// **Nothing here uses printf.** This is what printf reaches, so a line printed from inside it would
+// be a program writing to itself. What it has to say it says through the Logger, like every other
+// service.
+namespace {
+
+// The cell a character occupies, which is wider and taller than the glyph in it. The glyph is eight
+// by eight and the cell is eight by twelve: the extra rows are the leading, and they are what stops
+// a screenful of text reading as one block.
+constexpr uint32_t kCellWidth = desktop::console::kFontWidth;
+constexpr uint32_t kCellHeight = 12;
+
+// Where in the cell the glyph sits. One row above it, three below, which is where a descender goes.
+constexpr uint32_t kGlyphTop = 1;
+
+// White on black, which is what a console has always been. Little-endian 0xXXRRGGBB, as
+// drivers/display.capnp says.
+constexpr uint32_t kForeground = 0x00c8c8c8;
+constexpr uint32_t kBackground = 0x00000000;
+
+// One tab stop. Eight columns, which is what everything that has ever printed a tab assumed.
+constexpr uint32_t kTabWidth = 8;
+
+class Screen {
+public:
+  bool attach(desktop::base::Executor &executor, desktop::ChannelHandle device);
+
+  // Draws one character and moves the cursor. Nothing reaches the display until flush().
+  void put(char character);
+
+  // Puts everything drawn since the last one on the screen, and says whether the device took it.
+  // One message per write rather than per character, which is what makes a line of text one round
+  // trip. False is a device that refused, which a caller reports and carries on from: what was
+  // drawn is still in the framebuffer, and the next flush covers it.
+  desktop::base::Async<bool> flush(desktop::rpc::Display::Client &display);
+
+  bool valid() const { return pixels_ != nullptr; }
+  uint32_t columns() const { return columns_; }
+  uint32_t rows() const { return rows_; }
+
+private:
+  uint32_t *rowAt(uint32_t y) {
+    return reinterpret_cast<uint32_t *>(pixels_ + static_cast<size_t>(y) * stride_);
+  }
+
+  void fill(uint32_t top, uint32_t height, uint32_t colour);
+  void draw(char character);
+  void newline();
+  void scroll();
+  void dirty(uint32_t top, uint32_t height);
+
+  uint8_t *pixels_ = nullptr;
+  desktop::base::Pageset frame_;
+  desktop::base::Vmar mapping_;
+
+  uint32_t width_ = 0;
+  uint32_t height_ = 0;
+  uint32_t stride_ = 0;
+  uint32_t columns_ = 0;
+  uint32_t rows_ = 0;
+  uint32_t x_ = 0;
+  uint32_t y_ = 0;
+
+  // The rows that have changed since the last flush, as a span rather than a set. A console writes
+  // in lines and scrolls whole screens, so one span is what almost every write touches and a set
+  // would be bookkeeping for the case that does not happen.
+  uint32_t dirtyTop_ = 0;
+  uint32_t dirtyBottom_ = 0;
+};
+
+void Screen::fill(uint32_t top, uint32_t height, uint32_t colour) {
+  auto bottom = top + height;
+  bottom = (bottom > height_) ? height_ : bottom;
+
+  for (auto y = top; y < bottom; ++y) {
+    auto *row = rowAt(y);
+    for (uint32_t x = 0; x < width_; ++x) {
+      row[x] = colour;
+    }
+  }
+}
+
+void Screen::dirty(uint32_t top, uint32_t height) {
+  auto bottom = top + height;
+  bottom = (bottom > height_) ? height_ : bottom;
+
+  if (dirtyBottom_ == dirtyTop_) {
+    dirtyTop_ = top;
+    dirtyBottom_ = bottom;
+    return;
+  }
+
+  dirtyTop_ = (top < dirtyTop_) ? top : dirtyTop_;
+  dirtyBottom_ = (bottom > dirtyBottom_) ? bottom : dirtyBottom_;
+}
+
+void Screen::draw(char character) {
+  // Anything outside the printable range is drawn as a space rather than as nothing, so that a byte
+  // nobody expected takes a column and shows as a gap instead of vanishing.
+  auto index = static_cast<uint32_t>(0);
+  if ((character >= desktop::console::kFontFirst) && (character <= desktop::console::kFontLast)) {
+    index = static_cast<uint32_t>(character - desktop::console::kFontFirst);
+  }
+
+  const auto *glyph = desktop::console::kFont[index];
+  auto left = x_ * kCellWidth;
+  auto top = y_ * kCellHeight;
+
+  for (uint32_t line = 0; line < kCellHeight; ++line) {
+    auto *row = rowAt(top + line) + left;
+    auto bits = ((line >= kGlyphTop) && (line < kGlyphTop + desktop::console::kFontHeight))
+                    ? glyph[line - kGlyphTop]
+                    : 0;
+
+    for (uint32_t column = 0; column < kCellWidth; ++column) {
+      row[column] = (bits & (0x80u >> column)) ? kForeground : kBackground;
+    }
+  }
+
+  dirty(top, kCellHeight);
+}
+
+void Screen::scroll() {
+  // Up by one line, by moving the pixels. A ring of rows would save the copy and cost a translation
+  // on every write and a scanout the device would have to be told about twice; a screen is a
+  // megabyte and this happens once a line.
+  auto moved = static_cast<size_t>(stride_) * (height_ - kCellHeight);
+  __builtin_memmove(pixels_, pixels_ + static_cast<size_t>(stride_) * kCellHeight, moved);
+
+  fill(height_ - kCellHeight, kCellHeight, kBackground);
+  dirty(0, height_);
+}
+
+void Screen::newline() {
+  x_ = 0;
+
+  if (++y_ >= rows_) {
+    y_ = rows_ - 1;
+    scroll();
+  }
+}
+
+void Screen::put(char character) {
+  switch (character) {
+  case '\n':
+    newline();
+    return;
+
+  case '\r':
+    x_ = 0;
+    return;
+
+  case '\t':
+    // To the next stop, drawn as spaces rather than skipped over: what is behind the cursor is
+    // whatever was there before, and a tab that moved without drawing would leave it.
+    do {
+      put(' ');
+    } while (x_ % kTabWidth);
+    return;
+
+  case '\b':
+    if (x_) {
+      --x_;
+    } else if (y_) {
+      --y_;
+      x_ = columns_ - 1;
+    }
+
+    draw(' ');
+    return;
+
+  default:
+    break;
+  }
+
+  draw(character);
+
+  if (++x_ >= columns_) {
+    newline();
+  }
+}
+
+desktop::base::Async<bool> Screen::flush(desktop::rpc::Display::Client &display) {
+  if (dirtyBottom_ == dirtyTop_) {
+    co_return true;
+  }
+
+  auto top = dirtyTop_;
+  auto height = dirtyBottom_ - dirtyTop_;
+  dirtyTop_ = 0;
+  dirtyBottom_ = 0;
+
+  auto request = display.flushRequest();
+  request.setX(0);
+  request.setY(top);
+  request.setWidth(width_);
+  request.setHeight(height);
+
+  auto shown = co_await request.send();
+  if (!shown.ok()) {
+    desktop::base::logWarning("Putting %u rows on the screen failed with %ld.", height,
+                              static_cast<long>(shown.status()));
+    co_return false;
+  }
+
+  co_return true;
+}
+} // namespace
+
+namespace {
+
+// Opens display/0 and maps what it hands out.
+//
+// This is the whole of what the console asks of a device: the mode, and the pixels. Everything
+// after it is arithmetic on memory.
+desktop::base::Task attachDisplay(desktop::base::Executor &executor,
+                                  desktop::rpc::DeviceRegistry::Client &devices,
+                                  desktop::ChannelHandle &found) {
+  auto request = devices.openRequest();
+  request.setName("display/0");
+
+  auto opened = co_await request.send();
+  if (!opened.ok()) {
+    desktop::base::logError("Nothing answers to display/0: %ld.",
+                            static_cast<long>(opened.status()));
+  } else {
+    found = opened.handles.device;
+  }
+
+  executor.stop();
+}
+
+desktop::base::Task readMode(desktop::base::Executor &executor,
+                             desktop::rpc::Display::Client &display, uint32_t &width,
+                             uint32_t &height, uint32_t &stride, desktop::PagesetHandle &pages,
+                             uint64_t &size) {
+  auto mode = co_await display.modeRequest().send();
+  if (!mode.ok()) {
+    desktop::base::logError("Asking display/0 for its mode failed with %ld.",
+                            static_cast<long>(mode.status()));
+    executor.stop();
+    co_return;
+  }
+
+  width = mode.results().getWidth();
+  height = mode.results().getHeight();
+  stride = mode.results().getStride();
+
+  auto frame = co_await display.frameRequest().send();
+  if (!frame.ok()) {
+    desktop::base::logError("Asking display/0 for its framebuffer failed with %ld.",
+                            static_cast<long>(frame.status()));
+    executor.stop();
+    co_return;
+  }
+
+  pages = frame.handles.pages;
+  size = frame.results().getSize();
+  executor.stop();
+}
+} // namespace
+
+bool Screen::attach(desktop::base::Executor &executor, desktop::ChannelHandle device) {
+  desktop::base::rpc::Client transport(executor, device, desktop::rpc::Display::kInterfaceId);
+  desktop::rpc::Display::Client display(transport);
+  transport.start();
+
+  desktop::PagesetHandle pages;
+  uint64_t size = 0;
+  executor.spawn(readMode(executor, display, width_, height_, stride_, pages, size));
+  executor.run();
+  transport.stop();
+
+  if (!pages.isValid() || !width_ || !height_ || (stride_ < width_ * 4)) {
+    return false;
+  }
+
+  auto extent = static_cast<size_t>(size);
+
+  try {
+    frame_ = desktop::base::Pageset(desktop::base::PagesetRef(pages, extent));
+    mapping_ = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+    pixels_ = reinterpret_cast<uint8_t *>(
+        mapping_.map(frame_, extent, desktop::MemoryPermissions::kReadWrite,
+                     desktop::MemoryCache::kWriteBack, 0, mapping_.start()));
+  } catch (const std::exception &thrown) {
+    desktop::base::logError("Could not map the framebuffer: %s.", thrown.what());
+    return false;
+  }
+
+  columns_ = width_ / kCellWidth;
+  rows_ = height_ / kCellHeight;
+
+  if (!columns_ || !rows_) {
+    desktop::base::logError("A %ux%u display holds no characters of %ux%u.", width_, height_,
+                            kCellWidth, kCellHeight);
+    pixels_ = nullptr;
+    return false;
+  }
+
+  fill(0, height_, kBackground);
+  dirty(0, height_);
+  return true;
+}
+
+namespace {
+
+// One caller's stream. Every caller writes to the same screen, because there is one screen -- what
+// a caller has of its own is a channel, which is what will make redirection mean something when a
+// process is handed one that is not this.
+class StreamService : public desktop::rpc::Stream::Service {
+public:
+  StreamService(Screen &screen, desktop::rpc::Display::Client &display)
+      : screen_(screen), display_(display) {}
+
+  desktop::base::rpc::Handled write(WriteContext context) override {
+    auto data = context.params().getData();
+
+    for (auto byte : data) {
+      screen_.put(static_cast<char>(byte));
+    }
+
+    // One flush for the whole write rather than one per character, which is what makes a line of
+    // text a single round trip to the device. A device that refused has already been reported;
+    // the bytes were still written, so the caller is told so.
+    (void)co_await screen_.flush(display_);
+
+    context.results().setWritten(data.size());
+    context.reply();
+    co_return;
+  }
+
+private:
+  Screen &screen_;
+  desktop::rpc::Display::Client &display_;
+};
+
+class ProviderImplementation : public desktop::rpc::Provider::Service {
+public:
+  ProviderImplementation(desktop::base::Executor &executor, StreamService &service)
+      : executor_(executor), service_(service) {}
+
+  desktop::base::rpc::Handled connect(ConnectContext context) override {
+    auto server = std::make_unique<desktop::rpc::Stream::Server>(
+        executor_, context.paramHandles.client, service_);
+    server->start();
+    callers_.push_back(std::move(server));
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  StreamService &service_;
+  std::vector<std::unique_ptr<desktop::rpc::Stream::Server>> callers_;
+};
+
+desktop::base::Task openDevices(desktop::base::Executor &executor, desktop::ChannelHandle bootstrap,
+                                desktop::ChannelHandle &found) {
+  desktop::base::rpc::Client transport(executor, bootstrap,
+                                       desktop::rpc::ServiceRegistry::kInterfaceId);
+  desktop::rpc::ServiceRegistry::Client registry(transport);
+  transport.start();
+
+  auto request = registry.openRequest();
+  request.setName("devices");
+
+  auto opened = co_await request.send();
+  if (opened.ok()) {
+    found = opened.handles.service;
+  }
+
+  transport.stop();
+  executor.stop();
+}
+} // namespace
+
+int main(int, char *argv[], char *[]) {
+  desktop::base::logInfo("Running.");
+
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
+    return 1;
+  }
+
+  auto bootstrap = desktop::base::bootstrapChannel();
+  if (!bootstrap.isValid()) {
+    desktop::base::logWarning("Created holding no channel, so there is no display to reach.");
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::logWarning("No port to run on.");
+    return 1;
+  }
+
+  desktop::ChannelHandle devices;
+  executor.spawn(openDevices(executor, bootstrap, devices));
+  executor.run();
+
+  if (!devices.isValid()) {
+    desktop::base::logError("Could not reach the device registry.");
+    return 1;
+  }
+
+  desktop::ChannelHandle device;
+
+  {
+    desktop::base::rpc::Client transport(executor, devices,
+                                         desktop::rpc::DeviceRegistry::kInterfaceId);
+    desktop::rpc::DeviceRegistry::Client registry(transport);
+    transport.start();
+    executor.spawn(attachDisplay(executor, registry, device));
+    executor.run();
+    transport.stop();
+  }
+
+  if (!device.isValid()) {
+    return 1;
+  }
+
+  Screen screen;
+  if (!screen.attach(executor, device)) {
+    return 1;
+  }
+
+  // Held for as long as this program runs: every write flushes through it, so the transport is the
+  // console's own rather than something a caller brings.
+  desktop::base::rpc::Client displayTransport(executor, device,
+                                              desktop::rpc::Display::kInterfaceId);
+  desktop::rpc::Display::Client display(displayTransport);
+  displayTransport.start();
+
+  desktop::base::logInfo("%u columns of %u rows on a %ux%u display.", screen.columns(),
+                         screen.rows(), screen.columns() * kCellWidth, screen.rows() * kCellHeight);
+
+  StreamService streams(screen, display);
+  ProviderImplementation answering(executor, streams);
+  desktop::rpc::Provider::Server server(executor, provider, answering);
+  server.start();
+
+  executor.run();
+
+  desktop::base::logError("The loop ended, which it should not have.");
+  return 1;
+}
