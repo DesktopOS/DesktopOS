@@ -1,0 +1,146 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Logging
+ *   Desktop Base Library
+ **********************************************************/
+#include <base/log.h>
+#include <base/system/debug.h>
+#include <stdio.h>
+#include <string.h>
+
+// The bottom of logging: where a line is formatted, and where it goes when nothing better has been
+// installed. Everything that needs a channel is in library/base-log, above the RPC stack.
+namespace desktop::base {
+namespace {
+
+// One pointer, set once by whatever library provides logging and read by every call below. Not
+// atomic and not locked: it is written before the program's own code runs, from a static
+// constructor, and only ever read afterwards. The same arrangement as files.cpp beside it.
+const LogOperations *Installed = nullptr;
+
+// What this program's lines are tagged with. A pointer rather than a copy, because what is set here
+// is either a literal or the process name, and both outlive the program's logging.
+const char *Tag = nullptr;
+
+// Four characters each, so that lines at different levels start in the same column and a reader
+// scanning for the ones that matter is scanning one place.
+const char *nameOf(LogLevel level) {
+  switch (level) {
+  case LogLevel::kTrace:
+    return "TRCE";
+  case LogLevel::kDebug:
+    return "DBUG";
+  case LogLevel::kInfo:
+    return "INFO";
+  case LogLevel::kWarning:
+    return "WARN";
+  case LogLevel::kError:
+    return "ERR ";
+  case LogLevel::kFatal:
+    return "FATL";
+  }
+
+  return "????";
+}
+
+// Straight to the kernel's debug port. This is where a line goes when there is no Logger to send it
+// to, which is the case for a program linking no log library, for anything running before the
+// Logger has been started, and for the Loader that starts it.
+//
+// It formats the level and the tag itself rather than sending them separately, because the port
+// takes bytes and nothing on the other end of it knows what a field is.
+void writeToPort(LogLevel level, const char *tag, const char *message, size_t length) {
+  char line[kMaxLogLength + 64];
+
+  auto used = snprintf(line, sizeof(line), "%s %s: ", nameOf(level), tag ? tag : "?");
+  if (used < 0) {
+    return;
+  }
+
+  auto at = static_cast<size_t>(used);
+  if (at >= sizeof(line) - 1) {
+    at = sizeof(line) - 2;
+  }
+
+  auto room = sizeof(line) - at - 2;
+  auto moved = (length < room) ? length : room;
+  memcpy(line + at, message, moved);
+  at += moved;
+  line[at++] = '\n';
+
+  size_t written = 0;
+  debugWrite(line, at, &written);
+}
+} // namespace
+
+void setLogOperations(const LogOperations *operations) { Installed = operations; }
+
+const LogOperations *logOperations() { return Installed; }
+
+void setLogTag(const char *tag) { Tag = tag; }
+
+const char *logTag() { return Tag; }
+
+bool logEnabled(LogLevel level) {
+  const auto *operations = Installed;
+
+  // Nothing installed means the port, and the port keeps everything: filtering is the Logger's job
+  // and there is no Logger. A build that wanted less than everything from a program that cannot
+  // reach one would have to say so at compile time, and nothing needs that yet.
+  return operations ? operations->enabled(level, Tag) : true;
+}
+
+void logTaggedv(LogLevel level, const char *tag, const char *format, va_list arguments) {
+  const auto *operations = Installed;
+
+  if (operations && !operations->enabled(level, tag)) {
+    return;
+  }
+
+  // On the stack and of a fixed size, because this has to work from anywhere -- including from the
+  // handler for having run out of memory, where allocating a line would be the second failure.
+  char message[kMaxLogLength];
+  auto used = vsnprintf(message, sizeof(message), format, arguments);
+
+  if (used < 0) {
+    return;
+  }
+
+  auto length = static_cast<size_t>(used);
+
+  // vsnprintf reports what it would have written. A line longer than the buffer is sent truncated
+  // and marked, so that a reader sees that something is missing rather than a sentence that stops.
+  if (length >= sizeof(message)) {
+    length = sizeof(message) - 1;
+    static constexpr char kElision[] = "...";
+    memcpy(message + length - (sizeof(kElision) - 1), kElision, sizeof(kElision) - 1);
+  }
+
+  if (operations) {
+    operations->write(level, tag, message, length);
+    return;
+  }
+
+  writeToPort(level, tag, message, length);
+}
+
+void logTagged(LogLevel level, const char *tag, const char *format, ...) {
+  va_list arguments;
+  va_start(arguments, format);
+  logTaggedv(level, tag, format, arguments);
+  va_end(arguments);
+}
+
+void logv(LogLevel level, const char *format, va_list arguments) {
+  logTaggedv(level, Tag, format, arguments);
+}
+
+void log(LogLevel level, const char *format, ...) {
+  va_list arguments;
+  va_start(arguments, format);
+  logTaggedv(level, Tag, format, arguments);
+  va_end(arguments);
+}
+} // namespace desktop::base

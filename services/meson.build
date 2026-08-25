@@ -21,6 +21,10 @@ program_sources += {
     'loader/json.cpp',
   ) + boot_archive_source + vfs_client_source,
   'TestService': files('testservice/testservice.cpp'),
+  # The filter is a file of its own so that what is kept and what is thrown away can be exercised on
+  # the build machine, the way manifest policy and mount point naming are. Boost.JSON's one
+  # implementation unit comes with it, for the configuration file.
+  'Logger': files('logger/logger.cpp', 'logger/filter.cpp', 'loader/json.cpp') + boot_archive_source,
   'Volumes': files('volumes/volumes.cpp'),
   # One program per format, because what a program can read is declared in its manifest and matched
   # by asking it. The reading, the caching and the paging are library/filesystem and are shared;
@@ -60,6 +64,7 @@ capnp_schemas += {
   'loader': 'services/loader/loader.capnp',
   'service_registry': 'services/loader/service_registry.capnp',
   'testservice': 'services/testservice/testservice.capnp',
+  'logger': 'services/logger/logger.capnp',
   'device': 'services/devicemanager/device.capnp',
   'volume': 'services/volumes/volume.capnp',
   'filesystem': 'services/filesystem/filesystem.capnp',
@@ -69,6 +74,7 @@ capnp_schemas += {
 program_schemas += {
   'Loader': ['loader', 'service_registry', 'vfs', 'filesystem'],
   'TestService': ['testservice', 'service_registry'],
+  'Logger': ['logger', 'service_registry'],
   'DeviceManager': ['device', 'service_registry'],
   'Volumes': ['volume', 'block', 'device', 'service_registry'],
   'FatFs': ['filesystem', 'volume', 'block', 'service_registry'],
@@ -86,6 +92,7 @@ program_schemas += {
 # adds a directory and changes nothing else.
 program_extra_flags += {
   'DeviceManager': boost_include,
+  'Logger': boost_include,
   'Vfs': boost_include,
   'Loader': boost_include + [
     '-I' + meson.current_source_dir() / 'loader' / 'arch' / host_machine.cpu_family(),
@@ -94,10 +101,19 @@ program_extra_flags += {
 
 # Everything but the Loader. The Loader is what the kernel starts and what binds
 # every other image, so it is the one program that cannot be bound itself.
-dynamic_programs += ['TestService', 'DeviceManager', 'Volumes', 'FatFs', 'ArchiveFs', 'Vfs']
+dynamic_programs += [
+  'TestService',
+  'Logger',
+  'DeviceManager',
+  'Volumes',
+  'FatFs',
+  'ArchiveFs',
+  'Vfs',
+]
 service_programs += [
   'Loader',
   'TestService',
+  'Logger',
   'DeviceManager',
   'Volumes',
   'FatFs',
@@ -110,6 +126,7 @@ service_programs += [
 # is the point: what services exist is data.
 service_manifests += files(
   'testservice/testservice.json',
+  'logger/logger.json',
   'devicemanager/devicemanager.json',
   'volumes/volumes.json',
   'filesystem/fatfs.json',
@@ -130,6 +147,23 @@ manifest_test = executable(
   ] + boost_include,
 )
 test('service manifests', manifest_test)
+
+# What a log filter keeps, which is the one part of the Logger that is a decision rather than
+# plumbing. Boost.JSON's implementation unit comes with it for the configuration file, exactly as
+# above.
+log_filter_test = executable(
+  'log-filter-test',
+  files('logger/filter_test.cpp', 'logger/filter.cpp', 'loader/json.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_build_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'logger',
+  ] + boost_include,
+)
+test('log filtering', log_filter_test)
 
 # And what a mount point is called, which is policy of the same kind and testable the same way.
 naming_test = executable(

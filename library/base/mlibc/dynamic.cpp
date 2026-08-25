@@ -10,6 +10,7 @@
 // something a loader defines. Without it this file and libbase.so disagree about which.
 #include <internal-config.h>
 
+#include <base/log.h>
 #include <base/memory.h>
 #include <base/module.h>
 #include <base/process.h>
@@ -311,6 +312,12 @@ void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char
   // below, through __dlapi_entrystack, which is why nothing here has to tell it.
   auto argc = static_cast<int>(*entryStack);
   auto argv = reinterpret_cast<char **>(entryStack + 1);
+
+  // The program's name is what its log lines are tagged with. Before the constructors below rather
+  // than after, so that a static constructor that says something says it under the right name.
+  if (argc > 0) {
+    desktop::base::setLogTag(argv[0]);
+  }
 
   for (uint64_t i = 0; Modules && (i < Modules->count); ++i) {
     const auto &module = Modules->modules[i];

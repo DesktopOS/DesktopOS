@@ -40,3 +40,24 @@ annotation handle @0xa90665240d42bad6 (field, param) :HandleType;
 #
 # capnp turns the second into an implicit struct whose fields carry the annotation through, so the
 # generator walks fields either way and does not have to know which spelling produced them.
+
+annotation oneWay @0x8ac7a994bcf57158 (method) :Void;
+# Marks a method as fire and forget: the caller sends and does not wait, and the service answers
+# nothing.
+#
+#     write @0 (level :Level, tag :Text, message :Text) -> () $oneWay;
+#
+# The encoding for this already exists -- MessageKind::kOneWay carries no transaction, and a server
+# loop already hands one to a handler -- and what was missing was a way to say so in a schema. So
+# this annotation changes what the generator emits and nothing below it: `send()` returns the status
+# of the write rather than something to await, and the service's context has no reply(), no fail()
+# and no reply target, because there is nowhere for any of them to go.
+#
+# A method marked this way may not declare results. One that did would be describing an answer that
+# cannot be sent, and it is refused when the schema is compiled rather than discovered by a caller
+# waiting for something that never arrives.
+#
+# What it costs is that a caller learns nothing except whether the message was written. A full
+# channel means the message was dropped, and for a log line that is the right trade -- a caller
+# whose speed is set by the logger's is worse than a line that went missing. It is the wrong trade
+# for almost everything else, which is why this is per method rather than a property of a channel.

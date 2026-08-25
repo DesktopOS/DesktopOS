@@ -1,0 +1,103 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Logging
+ *   Desktop Base Library
+ **********************************************************/
+#pragma once
+#include <desktop/export.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+
+namespace desktop::base {
+
+// How much a line matters. The order is the order, and a filter keeps everything at or above the
+// level it was set to.
+//
+// The names are the ones every logging system has, and they are worth having for the same reason:
+// what a level does is let somebody who is not the author decide, later and without rebuilding,
+// how much of what a program has to say they want to hear.
+enum class LogLevel : uint32_t {
+  // Every step of something, for when a thing is being brought up and nothing works yet.
+  kTrace,
+
+  // What a program did, at the granularity of one operation.
+  kDebug,
+
+  // Something worth knowing happened: a service started, a volume mounted, a driver claimed a
+  // device. This is the default and it is what a quiet, working boot consists of.
+  kInfo,
+
+  // Something is wrong and the program carried on.
+  kWarning,
+
+  // Something is wrong and the program did not do what was asked.
+  kError,
+
+  // The program is about to stop.
+  kFatal
+};
+
+// Says something, at a level, under this program's tag.
+//
+// A log line is the system talking about itself, and it does not go where printf goes. This is the
+// whole of the distinction services/output.md is about: what a service says about what it is doing
+// is a log line, and what a program answers with is its output. **A service or a driver should
+// reach for this and not for printf.**
+//
+// The format string is the C library's. The line is formatted here rather than at the far end,
+// because the arguments are this program's and only this program knows how long they live.
+Export void log(LogLevel level, const char *format, ...) __attribute__((format(printf, 2, 3)));
+Export void logv(LogLevel level, const char *format, va_list arguments);
+
+// The same, under a tag that is not this program's. For a program speaking on behalf of something
+// else -- a driver naming the device rather than itself.
+Export void logTagged(LogLevel level, const char *tag, const char *format, ...)
+    __attribute__((format(printf, 3, 4)));
+Export void logTaggedv(LogLevel level, const char *tag, const char *format, va_list arguments);
+
+// What this program's lines are tagged with. Defaults to the name the process was created with,
+// which is what almost every existing call site spells out by hand in its format string.
+Export void setLogTag(const char *tag);
+Export const char *logTag();
+
+// The longest line that will be sent whole. The rest is dropped, with the line marked so that a
+// reader knows something is missing rather than seeing a sentence that stops.
+//
+// A fixed buffer because this must work from anywhere, including out of memory: a logger that
+// allocates is one that cannot report the failure to allocate.
+inline constexpr size_t kMaxLogLength = 1024;
+
+// What a log line can be sent through, as a table of function pointers rather than as a call.
+//
+// Because of where the two halves live, which is the arrangement <base/files.h> already uses for
+// the same reason: reaching the Logger means a Cap'n Proto client on an executor, and both are
+// linked above this library rather than in it.
+//
+// What is different is what an empty table means. No file library means a program genuinely cannot
+// open a file, so those calls answer ENOSYS. But a program with no log library can still log: the
+// kernel's port is one system call away, and that is where the line goes. So the fallback is not an
+// error path, it is the other target -- and it is the one the Loader uses for everything it says
+// before it has started the Logger it would otherwise send to.
+struct LogOperations {
+  // Already formatted and already filtered by level. `length` excludes the terminator.
+  void (*write)(LogLevel level, const char *tag, const char *message, size_t length);
+
+  // Whether a line at this level would be kept, so that a caller can skip formatting one that
+  // would be thrown away. A table that does not filter answers true.
+  bool (*enabled)(LogLevel level, const char *tag);
+};
+
+// Installs them, which whatever provides logging does once before anything can ask. Null
+// uninstalls, which nothing has a reason to do.
+Export void setLogOperations(const LogOperations *operations);
+
+// What is installed, or null in a program that links no log library.
+Export const LogOperations *logOperations();
+
+// Whether a line at this level would be kept. Worth asking before building an expensive message and
+// not worth asking before an ordinary one.
+Export bool logEnabled(LogLevel level);
+} // namespace desktop::base

@@ -9,7 +9,7 @@
 #############################################################
 
 program_sources += {
-  'Test': files('test/test.cpp') + boot_archive_source + device_table_source + base_files_source,
+  'Test': files('test/test.cpp') + boot_archive_source + device_table_source + base_files_source + base_log_source,
   'Hello': files('hello/hello.cpp'),
 }
 
@@ -27,6 +27,7 @@ program_schemas += {
     'volume',
     'filesystem',
     'vfs',
+    'logger',
   ],
 }
 

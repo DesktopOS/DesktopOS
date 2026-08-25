@@ -36,6 +36,9 @@ import sys
 # every handle field from being recognised.
 ANNOTATION_NAME = "handle"
 
+# The method annotation that makes a call fire and forget. Looked up by name for the same reason.
+ONE_WAY_ANNOTATION_NAME = "oneWay"
+
 # $Cxx.namespace, declared by capnp's own c++.capnp. Its id is fixed by that file rather than by
 # anything here, which is why this one is a constant and the handle annotation's is looked up.
 CXX_NAMESPACE_ANNOTATION = 0xB9C6F99EBF805F2C
@@ -135,6 +138,29 @@ def find_annotation(request) -> tuple[int | None, dict[int, str]]:
     return None, {}
 
 
+def find_one_way_annotation(request) -> int | None:
+    """The $oneWay annotation's id, or None when nothing in this schema references it."""
+    for node in request.nodes:
+        if node.which() != "annotation":
+            continue
+
+        if node.displayName.rsplit(":", 1)[-1] != ONE_WAY_ANNOTATION_NAME:
+            continue
+
+        if node.annotation.type.which() != "void":
+            raise GenerateError(f"the {ONE_WAY_ANNOTATION_NAME} annotation takes a value")
+
+        return node.id
+
+    return None
+
+
+def returns_nothing(by_id, struct_id: int) -> bool:
+    """Whether a method's result struct has no fields, which is what `-> ()` compiles to."""
+    node = by_id.get(struct_id)
+    return node is None or not list(node.struct.fields)
+
+
 def capitalise(name: str) -> str:
     """A field's capnp accessor suffix: `channel` is reached through getChannel and setChannel."""
     return name[:1].upper() + name[1:]
@@ -181,11 +207,15 @@ def handles_of(request, by_id, struct_id: int, annotation_id: int, values: dict[
 
 
 class Method:
-    def __init__(self, ordinal: int, name: str, params: list[Handle], results: list[Handle]):
+    def __init__(self, ordinal: int, name: str, params: list[Handle], results: list[Handle], one_way: bool = False):
         self.ordinal = ordinal
         self.name = name
         self.params = params
         self.results = results
+
+        # Fire and forget: sent as MessageKind::kOneWay, answered by nothing. See $oneWay in
+        # user-include/base/rpc/desktop.capnp.
+        self.one_way = one_way
 
 
 class Interface:
@@ -216,6 +246,7 @@ def interfaces_in(request, file_id: int) -> list[Interface]:
     """Every interface declared at the top level of one requested file."""
     by_id = {node.id: node for node in request.nodes}
     annotation_id, values = find_annotation(request)
+    one_way_id = find_one_way_annotation(request)
     scope = capnp_scope(request, file_id)
 
     found = []
@@ -229,12 +260,19 @@ def interfaces_in(request, file_id: int) -> list[Interface]:
         # A method's ordinal is its index here. codeOrder is the order it was written in, which is
         # allowed to differ once a schema has been rearranged, and is not what goes on the wire.
         for ordinal, method in enumerate(node.interface.methods):
+            one_way = one_way_id is not None and any(a.id == one_way_id for a in method.annotations)
+
+            # Refused here rather than left to produce a caller that waits for what cannot arrive.
+            if one_way and not returns_nothing(by_id, method.resultStructType):
+                raise GenerateError(f"{name}.{method.name} is ${ONE_WAY_ANNOTATION_NAME} and declares results")
+
             methods.append(
                 Method(
                     ordinal,
                     method.name,
                     handles_of(request, by_id, method.paramStructType, annotation_id, values, f"{name}.{method.name}"),
                     handles_of(request, by_id, method.resultStructType, annotation_id, values, f"{name}.{method.name}"),
+                    one_way,
                 )
             )
 
@@ -334,6 +372,9 @@ def claim(
 
 
 def emit_response(out: list[str], interface: Interface, method: Method) -> None:
+    if method.one_way:
+        return
+
     name = capitalise(method.name)
     results = f"{interface.scope}{interface.name}::{name}Results"
 
@@ -406,6 +447,10 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
     params = f"{interface.scope}{interface.name}::{name}Params"
     room = max(len(method.params), 1)
 
+    if method.one_way:
+        emit_one_way_request(out, interface, method)
+        return
+
     out.append(f"  // Suspends until {method.name} is answered.")
     out.append(f"  class {name}Send {{")
     out.append("  public:")
@@ -460,12 +505,108 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
     out.append("")
 
 
+def emit_one_way_request(out: list[str], interface: Interface, method: Method) -> None:
+    """A $oneWay call: written and let go of. There is no response class because nothing answers."""
+    name = capitalise(method.name)
+    params = f"{interface.scope}{interface.name}::{name}Params"
+    room = max(len(method.params), 1)
+
+    out.append(f"  // A {method.name} call being built. It is $oneWay, so sending it is not a coroutine and")
+    out.append("  // there is nothing to wait for: what comes back says whether the message was written, and")
+    out.append("  // a full channel means it was dropped.")
+    out.append(f"  class {name}Request : public {params}::Builder {{")
+    out.append("  public:")
+    out.append(f"    explicit {name}Request(::desktop::base::rpc::Client &client)")
+    out.append(f"        : {name}Request(client, std::make_unique<capnp::MallocMessageBuilder>()) {{}}")
+
+    if method.params:
+        out.append("")
+        out.append("    // Set these rather than the marker fields; the markers are written when this is sent.")
+        out.append(f"    {name}ParamsHandles handles;")
+
+    out.append("")
+    out.append("    ::desktop::SystemCallError send() {")
+    out.append(f"      desktop::Handle carried[{room}] = {{}};")
+    out.append("      size_t count = 0;")
+
+    if method.params:
+        out.append("      handles.put(*this, carried, count);")
+
+    out.append("")
+    out.append(f"      return client_->notify({method.ordinal}, *builder_, carried, count);")
+    out.append("    }")
+    out.append("")
+    out.append("  private:")
+    out.append(f"    {name}Request(::desktop::base::rpc::Client &client,")
+    out.append("                   std::unique_ptr<capnp::MallocMessageBuilder> builder)")
+    out.append(f"        : {params}::Builder(builder->initRoot<{params}>()), client_(&client),")
+    out.append("          builder_(std::move(builder)) {}")
+    out.append("")
+    out.append("    ::desktop::base::rpc::Client *client_;")
+    out.append("    std::unique_ptr<capnp::MallocMessageBuilder> builder_;")
+    out.append("  };")
+    out.append("")
+
+
+def emit_one_way_context(out: list[str], interface: Interface, method: Method) -> None:
+    """A $oneWay call as the service sees it: the parameters, and nothing to answer with."""
+    name = capitalise(method.name)
+    scope = f"{interface.scope}{interface.name}"
+    params = f"{scope}::{name}Params"
+
+    out.append(f"  // One {method.name} call, as the service sees it. It is $oneWay, so there is no reply(), no")
+    out.append("  // fail() and no reply target -- an exception escaping the handler has nowhere to be")
+    out.append("  // reported, which is what Handled's empty bind() already means.")
+    out.append(f"  class {name}Context {{")
+    out.append("  public:")
+    out.append(f"    {name}Context(::desktop::base::rpc::Server &server, ::desktop::base::rpc::Message message)")
+    out.append("        : message_(std::move(message)) {")
+    out.append("      // Nothing is kept of it. A one-way call has no transaction to answer on, so the server is")
+    out.append("      // not something this needs to remember.")
+    out.append("      (void)server;")
+    out.append("    }")
+    out.append("")
+    out.append(f"    {params}::Reader params() const {{ return reader_->getRoot<{params}>(); }}")
+
+    if method.params:
+        out.append("")
+        out.append("    // What the caller sent, already taken and kind checked.")
+        out.append(f"    {name}ParamsHandles paramHandles;")
+
+    out.append("")
+    out.append("    // Builds the reader and claims the parameter handles. A message that does not survive this")
+    out.append("    // is dropped rather than refused, there being no transaction to refuse it on.")
+    out.append("    ::desktop::SystemCallError decode() {")
+    out.append("      auto refuse = [] { return ::desktop::SystemCallError::kInvalid; };")
+    out.append("")
+    out.append("      try {")
+    out.append("        reader_ = std::make_unique<capnp::FlatArrayMessageReader>(message_.payload());")
+    out.append("")
+    claim(out, "        ", "paramHandles", "message_", "reader_", params, method.params)
+    out.append("      } catch (const kj::Exception &) {")
+    out.append("        return refuse();")
+    out.append("      }")
+    out.append("")
+    out.append("      return ::desktop::SystemCallError::kSuccess;")
+    out.append("    }")
+    out.append("")
+    out.append("  private:")
+    out.append("    ::desktop::base::rpc::Message message_;")
+    out.append("    std::unique_ptr<capnp::FlatArrayMessageReader> reader_;")
+    out.append("  };")
+    out.append("")
+
+
 def emit_context(out: list[str], interface: Interface, method: Method) -> None:
     name = capitalise(method.name)
     scope = f"{interface.scope}{interface.name}"
     params = f"{scope}::{name}Params"
     results = f"{scope}::{name}Results"
     room = max(len(method.results), 1)
+
+    if method.one_way:
+        emit_one_way_context(out, interface, method)
+        return
 
     out.append(f"  // One {method.name} call, as the service sees it.")
     out.append(f"  class {name}Context {{")
@@ -580,7 +721,13 @@ def emit_service(out: list[str], interface: Interface) -> None:
         name = capitalise(method.name)
         out.append("")
         out.append(f"    virtual ::desktop::base::rpc::Handled {method.name}({name}Context context) {{")
-        out.append("      context.fail(::desktop::SystemCallError::kNotFound);")
+
+        if method.one_way:
+            out.append("      // Nowhere to say it was not implemented, so it is dropped. That is what $oneWay means.")
+            out.append("      (void)context;")
+        else:
+            out.append("      context.fail(::desktop::SystemCallError::kNotFound);")
+
         out.append("      co_return;")
         out.append("    }")
 
@@ -622,7 +769,13 @@ def emit_server(out: list[str], interface: Interface) -> None:
         out.append(f"      case {method.ordinal}: {{")
         out.append(f"        {name}Context context(server, std::move(message));")
         out.append("        if (auto error = context.decode(); error != ::desktop::SystemCallError::kSuccess) {")
-        out.append("          context.fail(error);")
+
+        if method.one_way:
+            out.append("          // No transaction to answer on, so a message this malformed is dropped.")
+            out.append("          (void)error;")
+        else:
+            out.append("          context.fail(error);")
+
         out.append("          return {};")
         out.append("        }")
         out.append("")
@@ -633,7 +786,13 @@ def emit_server(out: list[str], interface: Interface) -> None:
     out.append("      default:")
     out.append("        // An ordinal this build does not have. Its handles are still this process's to close.")
     out.append("        message.closeHandles();")
-    out.append("        server.fail(header, ::desktop::SystemCallError::kNotFound);")
+    out.append("")
+    out.append("        // Only a call is owed an answer. A one-way message carries no transaction, so a reply")
+    out.append("        // to it would be one the far end refuses on arrival.")
+    out.append("        if (header.kind == ::desktop::base::rpc::MessageKind::kCall) {")
+    out.append("          server.fail(header, ::desktop::SystemCallError::kNotFound);")
+    out.append("        }")
+    out.append("")
     out.append("        return {};")
     out.append("      }")
     out.append("    }")

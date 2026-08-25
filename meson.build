@@ -158,6 +158,11 @@ boot_configuration = configure_file(
   configuration: boot_configuration_data,
 )
 
+# What the Logger keeps. A plain file rather than a configured one, there being nothing in it the
+# build knows: it is the one place somebody says how much of what the system has to say they want to
+# hear, and editing it and rebooting is the whole of changing that. See services/output.md.
+log_configuration = files('binaries/boot/Log.json')
+
 # mtools formats and fills the volume image's FAT partition. Checked here rather than left to fail
 # inside the writer, so that a missing tool is a configuration error naming the install line and not
 # a build that gets as far as making an image and then cannot put anything in it. See the docstring
@@ -184,6 +189,13 @@ vfs_client_source = files('services/vfs/client.cpp')
 # table in <base/files.h> being empty. Compiled in rather than a library for the reason the two
 # below are, and because it is what installs itself into libbase from above.
 base_files_source = files('library/base-files/files.cpp') + files('services/vfs/client.cpp')
+
+# The half of logging that needs a channel, which is the client of the Logger service. A program
+# that links this sends its log lines to the Logger; one that does not leaves the table in
+# <base/log.h> empty and reaches the kernel's debug port instead -- which is not an error but the
+# other target, and is where the Loader's own lines go before it has started the Logger. Compiled in
+# rather than a library for the reason the two above are.
+base_log_source = files('library/base-log/log.cpp')
 
 # The half of a file system that is the same in every format: reading the volume, caching the pages
 # of every open file, and answering the page faults on them. A source list rather than a library for
@@ -841,6 +853,7 @@ if user_space_supported
   boot_app_programs = ['Test']
   boot_service_programs = [
     'Loader',
+    'Logger',
     'DeviceManager',
     'Volumes',
     'FatFs',
@@ -851,6 +864,7 @@ if user_space_supported
     'VirtioBlock',
   ]
   boot_service_manifests = files(
+    'services/logger/logger.json',
     'services/devicemanager/devicemanager.json',
     'services/volumes/volumes.json',
     'services/filesystem/fatfs.json',
@@ -905,6 +919,9 @@ if user_space_supported
     '--entry',
     '/Desktop/Configuration/Boot.json',
     boot_configuration,
+    '--entry',
+    '/Desktop/Configuration/Log.json',
+    log_configuration[0],
   ]
 
   boot_archive = custom_target(
@@ -915,6 +932,7 @@ if user_space_supported
       cxx_shared_library[0],
       base_cpp_shared_library[0],
       boot_configuration,
+      log_configuration[0],
     ],
     command: boot_archive_command,
     build_by_default: true,
@@ -1013,8 +1031,12 @@ if user_space_supported
     '--entry',
     '/Configuration/Boot.json',
     boot_configuration,
+    '--entry',
+    '/Configuration/Log.json',
+    log_configuration[0],
   ]
   volume_inputs += boot_configuration
+  volume_inputs += log_configuration
 
   foreach name : service_programs
     volume_command += ['--entry', '/Services/' + name, program_bin_map[name]]

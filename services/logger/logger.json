@@ -1,0 +1,4 @@
+{
+  "program": "Logger",
+  "services": ["logger"]
+}

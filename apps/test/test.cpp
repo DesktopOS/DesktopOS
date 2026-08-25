@@ -11,6 +11,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
+#include <base/log.h>
 #include <base/memory.h>
 #include <base/object.h>
 #include <base/pager.h>
@@ -1519,6 +1520,7 @@ static int readBootArchive() {
       "/Desktop/Libraries/libc++.so",
       "/Desktop/Libraries/libbase-cpp.so",
       "/Desktop/Services/Loader",
+      "/Desktop/Services/Logger",
       "/Desktop/Services/DeviceManager",
       "/Desktop/Services/Volumes",
       "/Desktop/Services/FatFs",
@@ -1527,6 +1529,7 @@ static int readBootArchive() {
       "/Desktop/Services/PciBus",
       "/Desktop/Services/VirtioEntropy",
       "/Desktop/Services/VirtioBlock",
+      "/Desktop/Manifests/Packages/logger.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
       "/Desktop/Manifests/Packages/volumes.json",
       "/Desktop/Manifests/Packages/fatfs.json",
@@ -1536,6 +1539,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/virtioentropy.json",
       "/Desktop/Manifests/Packages/virtioblock.json",
       "/Desktop/Configuration/Boot.json",
+      "/Desktop/Configuration/Log.json",
   };
 
   constexpr size_t kExpectedCount = sizeof(kExpectedPaths) / sizeof(kExpectedPaths[0]);
@@ -3199,6 +3203,58 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   }
 
   executor.stop();
+}
+
+// Exercises logging, which is the other half of what a program can say.
+//
+// What is being shown is that these lines went somewhere different from the printf lines around
+// them, and that the level decided which of them went at all. The Logger's configuration keeps info
+// and above, so the first two of these six are dropped before they are formatted and the last four
+// reach the port with a level and this program's name on them.
+//
+// It is also the one end-to-end exercise of a $oneWay method. Nothing is awaited here: send()
+// returns whether the message was written and there is no reply to wait for, which is why this test
+// is straight-line code where every other service test is a coroutine.
+static int useLogging() {
+  printf("Saying six things at six levels, of which the configured level keeps four:\n");
+
+  desktop::base::log(desktop::base::LogLevel::kTrace, "A trace line, which is dropped.");
+  desktop::base::log(desktop::base::LogLevel::kDebug, "A debug line, which is dropped.");
+  desktop::base::log(desktop::base::LogLevel::kInfo, "An info line, which is kept.");
+  desktop::base::log(desktop::base::LogLevel::kWarning, "A warning line, which is kept.");
+  desktop::base::log(desktop::base::LogLevel::kError, "An error line, which is kept.");
+  desktop::base::log(desktop::base::LogLevel::kFatal, "A fatal line, which is kept.");
+
+  // A tag that is not this program's, for a program speaking on behalf of something else.
+  desktop::base::logTagged(desktop::base::LogLevel::kInfo, "SomethingElse",
+                           "A line under a tag this program does not own.");
+
+  // The level in force, which the client asked the Logger for once and kept. Printed rather than
+  // logged, because what is being reported is what logging is doing and that belongs in the output.
+  printf("  info is %s, debug is %s.\n",
+         desktop::base::logEnabled(desktop::base::LogLevel::kInfo) ? "kept" : "dropped",
+         desktop::base::logEnabled(desktop::base::LogLevel::kDebug) ? "kept" : "dropped");
+
+  int failures = 0;
+  if (!desktop::base::logEnabled(desktop::base::LogLevel::kInfo)) {
+    printf("  Info was dropped, and the configuration keeps it.\n");
+    ++failures;
+  }
+
+  if (desktop::base::logEnabled(desktop::base::LogLevel::kDebug)) {
+    printf("  Debug was kept, and the configuration drops it.\n");
+    ++failures;
+  }
+
+  // The tag a program logs under is its own name, set from argv[0] before main.
+  const auto *tag = desktop::base::logTag();
+  printf("  Lines are tagged \"%s\".\n", tag ? tag : "<none>");
+  if (!tag || strcmp(tag, "Test")) {
+    printf("  The tag is not this program's name.\n");
+    ++failures;
+  }
+
+  return failures;
 }
 
 // Exercises a service that nothing had started: declared in a manifest, found by name, and built
@@ -5915,6 +5971,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useServices()) {
+    return result;
+  }
+
+  if (auto result = useLogging()) {
     return result;
   }
 

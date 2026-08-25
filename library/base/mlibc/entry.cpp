@@ -5,6 +5,7 @@
  *   C library entry point
  *   Desktop Base Library
  **********************************************************/
+#include <base/log.h>
 #include <base/process.h>
 #include <mlibc/elf/startup.h>
 #include <stdint.h>
@@ -91,6 +92,14 @@ extern "C" void __mlibc_entry(uintptr_t *entryStack,
 
   // mlibc::entry_stack is filled in from the same stack by a constructor that __dlapi_enter ran, so
   // the arguments are read from there rather than parsed a second time here.
+  //
+  // The program's name is what its log lines are tagged with, which is what almost every call site
+  // that says anything about itself already spells out by hand. Set here because this is where the
+  // name is, and before main because a program's first line should carry it like every other.
+  if (mlibc::entry_stack.argc > 0) {
+    desktop::base::setLogTag(mlibc::entry_stack.argv[0]);
+  }
+
   auto result = mainFunction(mlibc::entry_stack.argc, mlibc::entry_stack.argv, environ);
   exit(result);
 }
