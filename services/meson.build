@@ -20,12 +20,12 @@ program_sources += {
     'loader/manifest.cpp',
     'loader/json.cpp',
   ) + boot_archive_source + vfs_client_source,
-  'TestService': files('testservice/testservice.cpp'),
+  'TestService': files('testservice/testservice.cpp') + base_log_source,
   # The filter is a file of its own so that what is kept and what is thrown away can be exercised on
   # the build machine, the way manifest policy and mount point naming are. Boost.JSON's one
   # implementation unit comes with it, for the configuration file.
   'Logger': files('logger/logger.cpp', 'logger/filter.cpp', 'loader/json.cpp') + boot_archive_source,
-  'Volumes': files('volumes/volumes.cpp'),
+  'Volumes': files('volumes/volumes.cpp') + base_log_source,
   # One program per format, because what a program can read is declared in its manifest and matched
   # by asking it. The reading, the caching and the paging are library/filesystem and are shared;
   # fat.cpp says what the bytes mean and fatformat.cpp answers the three questions the library asks.
@@ -33,10 +33,10 @@ program_sources += {
     'filesystem/fatfs.cpp',
     'filesystem/fat.cpp',
     'filesystem/fatformat.cpp',
-  ) + filesystem_library_source,
+  ) + filesystem_library_source + base_log_source,
   # And the archive, which is a file system already in memory: its bytes are in a pageset before the
   # program starts, so a file of it is a window onto that pageset and none of the library applies.
-  'ArchiveFs': files('filesystem/archivefs.cpp', 'filesystem/archive.cpp') + boot_archive_source,
+  'ArchiveFs': files('filesystem/archivefs.cpp', 'filesystem/archive.cpp') + boot_archive_source + base_log_source,
   # The naming rule is a file of its own so that what a mount point is called can be exercised on
   # the build machine, the way manifest policy is.
   # The manifest parser is the Loader's, compiled again here for the reason the Device Manager
@@ -47,7 +47,7 @@ program_sources += {
     'vfs/naming.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
-  ) + boot_archive_source,
+  ) + boot_archive_source + base_log_source,
   # The manifest parser is the Loader's, compiled again here rather than copied:
   # a driver's declaration and a service's are one schema in one file, and the
   # two readers take the keys each cares about.
@@ -55,7 +55,7 @@ program_sources += {
     'devicemanager/devicemanager.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
-  ) + boot_archive_source + device_table_source,
+  ) + boot_archive_source + device_table_source + base_log_source,
 }
 
 # Paths from the source root, because the schema's directory is also the
@@ -71,15 +71,20 @@ capnp_schemas += {
   'vfs': 'services/vfs/vfs.capnp',
 }
 
+# Every program that logs over a channel names the logger schema, which is what
+# library/base-log speaks. The Loader and the Logger are the two that do not: the
+# Loader has no bootstrap channel to open a service on, being the thing services
+# are opened through, and the Logger would be sending its lines to itself. Both
+# keep libbase's fallback straight to the debug port.
 program_schemas += {
   'Loader': ['loader', 'service_registry', 'vfs', 'filesystem'],
-  'TestService': ['testservice', 'service_registry'],
+  'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
-  'DeviceManager': ['device', 'service_registry'],
-  'Volumes': ['volume', 'block', 'device', 'service_registry'],
-  'FatFs': ['filesystem', 'volume', 'block', 'service_registry'],
-  'ArchiveFs': ['filesystem', 'service_registry'],
-  'Vfs': ['vfs', 'filesystem', 'volume', 'service_registry'],
+  'DeviceManager': ['device', 'service_registry', 'logger'],
+  'Volumes': ['volume', 'block', 'device', 'service_registry', 'logger'],
+  'FatFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
+  'ArchiveFs': ['filesystem', 'service_registry', 'logger'],
+  'Vfs': ['vfs', 'filesystem', 'volume', 'service_registry', 'logger'],
 }
 
 # Boost is here because the Loader reads the service manifests with boost::json

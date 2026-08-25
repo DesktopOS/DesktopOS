@@ -52,6 +52,16 @@ enum class LogLevel : uint32_t {
 Export void log(LogLevel level, const char *format, ...) __attribute__((format(printf, 2, 3)));
 Export void logv(LogLevel level, const char *format, va_list arguments);
 
+// One per level, which is what a call site actually wants to write. `log` taking a level is for the
+// handful of places that choose one at run time; everywhere else knows which it means, and saying
+// so in the name is shorter than saying it in an argument.
+Export void logTrace(const char *format, ...) __attribute__((format(printf, 1, 2)));
+Export void logDebug(const char *format, ...) __attribute__((format(printf, 1, 2)));
+Export void logInfo(const char *format, ...) __attribute__((format(printf, 1, 2)));
+Export void logWarning(const char *format, ...) __attribute__((format(printf, 1, 2)));
+Export void logError(const char *format, ...) __attribute__((format(printf, 1, 2)));
+Export void logFatal(const char *format, ...) __attribute__((format(printf, 1, 2)));
+
 // The same, under a tag that is not this program's. For a program speaking on behalf of something
 // else -- a driver naming the device rather than itself.
 Export void logTagged(LogLevel level, const char *tag, const char *format, ...)
@@ -96,6 +106,15 @@ Export void setLogOperations(const LogOperations *operations);
 
 // What is installed, or null in a program that links no log library.
 Export const LogOperations *logOperations();
+
+// What the fallback keeps, for a program with no log library or one whose Logger is not reachable.
+//
+// The Logger's own filter cannot answer for these lines: they are the ones that never reach it. So
+// there is a second threshold here, it defaults to info the way the Logger's default does, and a
+// program that wants more of its own early output says so. Ignored once a table is installed --
+// what is kept is then the Logger's business, which is the point of having one.
+Export void setLogThreshold(LogLevel level);
+Export LogLevel logThreshold();
 
 // Whether a line at this level would be kept. Worth asking before building an expensive message and
 // not worth asking before an ordinary one.

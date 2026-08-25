@@ -13,6 +13,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -25,7 +26,6 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <stdio.h>
 #include <string>
 #include <vector>
 
@@ -264,7 +264,7 @@ public:
           // thirty-two of them whatever is plugged in, and which device is in one can only be
           // learned by mapping it and reading the register that says.
           if (reason) {
-            printf("VirtioEntropy declines %s: %s.\n", name.c_str(), reason);
+            desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
           }
 
           context.fail(desktop::SystemCallError::kNotFound);
@@ -274,14 +274,14 @@ public:
         device->transport = &device->mmio;
       } else if (!device->pci.probe(registers, reason)) {
         if (reason) {
-          printf("VirtioEntropy declines %s: %s.\n", name.c_str(), reason);
+          desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
         }
 
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
       }
     } catch (const std::exception &thrown) {
-      printf("VirtioEntropy could not map %s: %s.\n", name.c_str(), thrown.what());
+      desktop::base::logError("Could not map %s: %s.", name.c_str(), thrown.what());
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
@@ -306,7 +306,7 @@ public:
 
         auto response = co_await request.send();
         if (!response.ok()) {
-          printf("VirtioEntropy declines %s: register %u is not there.\n", name.c_str(), bar);
+          desktop::base::logWarning("Declining %s: register %u is not there.", name.c_str(), bar);
           context.fail(desktop::SystemCallError::kNotFound);
           co_return;
         }
@@ -326,15 +326,15 @@ public:
 
           device->bars[bar] = reinterpret_cast<volatile uint8_t *>(mapped) + offset;
         } catch (const std::exception &thrown) {
-          printf("VirtioEntropy could not map %s's register %u: %s.\n", name.c_str(), bar,
-                 thrown.what());
+          desktop::base::logError("Could not map %s's register %u: %s.", name.c_str(), bar,
+                                  thrown.what());
           context.fail(desktop::SystemCallError::kNotFound);
           co_return;
         }
       }
 
       if (!device->pci.attach(device->bars, reason)) {
-        printf("VirtioEntropy declines %s: %s.\n", name.c_str(), reason);
+        desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
       }
@@ -348,8 +348,8 @@ public:
       auto request = manager.messageInterruptRequest();
       auto response = co_await request.send();
       if (!response.ok()) {
-        printf("VirtioEntropy declines %s: it has no interrupt (%ld).\n", name.c_str(),
-               static_cast<long>(response.status()));
+        desktop::base::logDebug("Declining %s: it has no interrupt (%ld).", name.c_str(),
+                                static_cast<long>(response.status()));
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
       }
@@ -368,8 +368,8 @@ public:
     }
 
     if (device->transport->deviceId() != desktop::virtio::Transport::kDeviceEntropy) {
-      printf("VirtioEntropy declines %s: it is virtio device %u.\n", name.c_str(),
-             device->transport->deviceId());
+      desktop::base::logDebug("Declining %s: it is virtio device %u.", name.c_str(),
+                              device->transport->deviceId());
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
@@ -381,7 +381,7 @@ public:
         co_return;
       }
     } catch (const std::exception &thrown) {
-      printf("VirtioEntropy could not start %s: %s.\n", name.c_str(), thrown.what());
+      desktop::base::logError("Could not start %s: %s.", name.c_str(), thrown.what());
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
@@ -394,9 +394,9 @@ public:
         executor_, device->provider.handle(), *servers_.back());
     device->providerServer->start();
 
-    printf("VirtioEntropy took %s: virtio device %u from vendor %x, interrupt %u.\n", name.c_str(),
-           device->transport->deviceId(), device->transport->vendorId(),
-           description.getInterruptNumber());
+    desktop::base::logInfo("Took %s: virtio device %u from vendor %x, interrupt %u.", name.c_str(),
+                           device->transport->deviceId(), device->transport->vendorId(),
+                           description.getInterruptNumber());
 
     context.handles.provider = pair.second.release();
     devices_.push_back(std::move(device));
@@ -424,7 +424,8 @@ private:
       const char *reason = nullptr;
       if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
                                           reason)) {
-        printf("%s could not be given an interrupt: %s.\n", device.name.c_str(), reason);
+        desktop::base::logError("%s could not be given an interrupt: %s.", device.name.c_str(),
+                                reason);
         return false;
       }
     }
@@ -433,19 +434,20 @@ private:
     // being agreed here is only that both sides are speaking virtio 1.
     uint64_t settled = 0;
     if (!device.transport->negotiate(0, settled)) {
-      printf("VirtioEntropy and %s could not agree on features.\n", device.name.c_str());
+      desktop::base::logError("Could not agree on features with %s.", device.name.c_str());
       return false;
     }
 
     auto maximum = device.transport->queueSizeMax(0);
     if (!maximum) {
-      printf("%s has no request queue.\n", device.name.c_str());
+      desktop::base::logError("%s has no request queue.", device.name.c_str());
       return false;
     }
 
     auto size = maximum < kQueueSize ? maximum : kQueueSize;
     if (!device.queue.create(size, base, description.getDmaAddress(), kBufferOffset)) {
-      printf("%s's queue does not fit in the memory it was given.\n", device.name.c_str());
+      desktop::base::logError("%s's queue does not fit in the memory it was given.",
+                              device.name.c_str());
       return false;
     }
 
@@ -488,17 +490,17 @@ private:
 };
 
 int main(int, char *argv[], char *[]) {
-  printf("%s is running.\n", argv[0]);
+  desktop::base::logInfo("Running.");
 
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("%s has no port to run on.\n", argv[0]);
+    desktop::base::logWarning("No port to run on.");
     return 1;
   }
 
@@ -509,6 +511,6 @@ int main(int, char *argv[], char *[]) {
 
   executor.run();
 
-  printf("%s's loop ended, which it should not have.\n", argv[0]);
+  desktop::base::logError("The loop ended, which it should not have.");
   return 1;
 }

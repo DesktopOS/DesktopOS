@@ -13,6 +13,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -27,7 +28,6 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <stdio.h>
 #include <string.h>
 #include <string>
 #include <utility>
@@ -331,7 +331,8 @@ void finishSlot(BoundDevice &device, uint16_t head) {
     return;
   }
 
-  printf("%s completed a chain at %u that nothing was waiting for.\n", device.name.c_str(), head);
+  desktop::base::logWarning("%s completed a chain at %u that nothing was waiting for.",
+                            device.name.c_str(), head);
 }
 
 // Takes every completion the device reports and hands each one back to the transfer waiting for it.
@@ -344,8 +345,8 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
   for (;;) {
     auto status = co_await desktop::base::Awaitable(executor, device.interrupt.handle());
     if (status != desktop::SystemCallError::kSuccess) {
-      printf("%s's interrupt stopped answering with %ld.\n", device.name.c_str(),
-             static_cast<long>(status));
+      desktop::base::logWarning("%s's interrupt stopped answering with %ld.", device.name.c_str(),
+                                static_cast<long>(status));
 
       // Nothing else will ever wake these, so every transfer is told now rather than left holding a
       // slot for a completion that is not coming.
@@ -501,8 +502,9 @@ private:
 
       auto status = *slot.status;
       if (status != kStatusOk) {
-        printf("%s failed a transfer at block %llu with status %u.\n", device_.name.c_str(),
-               static_cast<unsigned long long>(block), status);
+        desktop::base::logError("%s failed a transfer at block %llu with status %u.",
+                                device_.name.c_str(), static_cast<unsigned long long>(block),
+                                status);
         releaseSlot(device_, index);
         context.fail(desktop::SystemCallError::kUnexpected);
         co_return;
@@ -512,7 +514,8 @@ private:
         memcpy(window.base() + offset, slot.payload, length);
       }
     } catch (const std::exception &thrown) {
-      printf("%s could not reach the caller's buffer: %s.\n", device_.name.c_str(), thrown.what());
+      desktop::base::logError("%s could not reach the caller's buffer: %s.", device_.name.c_str(),
+                              thrown.what());
       releaseSlot(device_, index);
       context.fail(desktop::SystemCallError::kAccess);
       co_return;
@@ -597,7 +600,7 @@ public:
           // thirty-two of them whatever is plugged in, and which device is in one can only be
           // learned by mapping it and reading the register that says.
           if (reason) {
-            printf("VirtioBlock declines %s: %s.\n", name.c_str(), reason);
+            desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
           }
 
           context.fail(desktop::SystemCallError::kNotFound);
@@ -607,14 +610,14 @@ public:
         device->transport = &device->mmio;
       } else if (!device->pci.probe(registers, reason)) {
         if (reason) {
-          printf("VirtioBlock declines %s: %s.\n", name.c_str(), reason);
+          desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
         }
 
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
       }
     } catch (const std::exception &thrown) {
-      printf("VirtioBlock could not map %s: %s.\n", name.c_str(), thrown.what());
+      desktop::base::logError("Could not map %s: %s.", name.c_str(), thrown.what());
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
@@ -639,7 +642,7 @@ public:
 
         auto response = co_await request.send();
         if (!response.ok()) {
-          printf("VirtioBlock declines %s: register %u is not there.\n", name.c_str(), bar);
+          desktop::base::logWarning("Declining %s: register %u is not there.", name.c_str(), bar);
           context.fail(desktop::SystemCallError::kNotFound);
           co_return;
         }
@@ -659,15 +662,15 @@ public:
 
           device->bars[bar] = reinterpret_cast<volatile uint8_t *>(mapped) + offset;
         } catch (const std::exception &thrown) {
-          printf("VirtioBlock could not map %s's register %u: %s.\n", name.c_str(), bar,
-                 thrown.what());
+          desktop::base::logError("Could not map %s's register %u: %s.", name.c_str(), bar,
+                                  thrown.what());
           context.fail(desktop::SystemCallError::kNotFound);
           co_return;
         }
       }
 
       if (!device->pci.attach(device->bars, reason)) {
-        printf("VirtioBlock declines %s: %s.\n", name.c_str(), reason);
+        desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
       }
@@ -681,8 +684,8 @@ public:
       auto request = manager.messageInterruptRequest();
       auto response = co_await request.send();
       if (!response.ok()) {
-        printf("VirtioBlock declines %s: it has no interrupt (%ld).\n", name.c_str(),
-               static_cast<long>(response.status()));
+        desktop::base::logDebug("Declining %s: it has no interrupt (%ld).", name.c_str(),
+                                static_cast<long>(response.status()));
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
       }
@@ -712,7 +715,7 @@ public:
         co_return;
       }
     } catch (const std::exception &thrown) {
-      printf("VirtioBlock could not start %s: %s.\n", name.c_str(), thrown.what());
+      desktop::base::logError("Could not start %s: %s.", name.c_str(), thrown.what());
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
@@ -730,9 +733,9 @@ public:
         executor_, device->provider.handle(), *servers_.back());
     device->providerServer->start();
 
-    printf("VirtioBlock took %s: %llu blocks of %u bytes%s, interrupt %u.\n", name.c_str(),
-           static_cast<unsigned long long>(device->capacity), kBlockSize,
-           device->readOnly ? ", read only" : "", description.getInterruptNumber());
+    desktop::base::logInfo("Took %s: %llu blocks of %u bytes%s, interrupt %u.", name.c_str(),
+                           static_cast<unsigned long long>(device->capacity), kBlockSize,
+                           device->readOnly ? ", read only" : "", description.getInterruptNumber());
 
     context.handles.provider = pair.second.release();
     devices_.push_back(std::move(device));
@@ -744,7 +747,8 @@ private:
   bool start(BoundDevice &device, ::Device::Reader description) {
     auto extent = static_cast<size_t>(description.getDmaSize());
     if (extent <= kPayloadOffset) {
-      printf("%s was given too little memory to transfer through.\n", device.name.c_str());
+      desktop::base::logError("%s was given too little memory to transfer through.",
+                              device.name.c_str());
       return false;
     }
 
@@ -765,14 +769,15 @@ private:
       const char *reason = nullptr;
       if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
                                           reason)) {
-        printf("%s could not be given an interrupt: %s.\n", device.name.c_str(), reason);
+        desktop::base::logError("%s could not be given an interrupt: %s.", device.name.c_str(),
+                                reason);
         return false;
       }
     }
 
     uint64_t settled = 0;
     if (!device.transport->negotiate(kFeatureReadOnly, settled)) {
-      printf("VirtioBlock and %s could not agree on features.\n", device.name.c_str());
+      desktop::base::logError("Could not agree on features with %s.", device.name.c_str());
       return false;
     }
 
@@ -785,19 +790,20 @@ private:
     device.capacity = capacity;
 
     if (!capacity) {
-      printf("%s has no capacity.\n", device.name.c_str());
+      desktop::base::logError("%s has no capacity.", device.name.c_str());
       return false;
     }
 
     auto maximum = device.transport->queueSizeMax(0);
     if (!maximum) {
-      printf("%s has no request queue.\n", device.name.c_str());
+      desktop::base::logError("%s has no request queue.", device.name.c_str());
       return false;
     }
 
     auto size = maximum < kQueueSize ? maximum : kQueueSize;
     if (!device.queue.create(size, device.pool, device.poolAddress, kRequestOffset)) {
-      printf("%s's queue does not fit in the memory it was given.\n", device.name.c_str());
+      desktop::base::logError("%s's queue does not fit in the memory it was given.",
+                              device.name.c_str());
       return false;
     }
 
@@ -809,7 +815,8 @@ private:
     }
 
     if (!slots) {
-      printf("%s was given too little memory to transfer through.\n", device.name.c_str());
+      desktop::base::logError("%s was given too little memory to transfer through.",
+                              device.name.c_str());
       return false;
     }
 
@@ -863,17 +870,17 @@ private:
 };
 
 int main(int, char *argv[], char *[]) {
-  printf("%s is running.\n", argv[0]);
+  desktop::base::logInfo("Running.");
 
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("%s has no port to run on.\n", argv[0]);
+    desktop::base::logWarning("No port to run on.");
     return 1;
   }
 
@@ -884,6 +891,6 @@ int main(int, char *argv[], char *[]) {
 
   executor.run();
 
-  printf("%s's loop ended, which it should not have.\n", argv[0]);
+  desktop::base::logError("The loop ended, which it should not have.");
   return 1;
 }

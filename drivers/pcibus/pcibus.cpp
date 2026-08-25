@@ -9,6 +9,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -19,7 +20,6 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <stdio.h>
 #include <string>
 #include <vector>
 
@@ -160,9 +160,10 @@ public:
     desktop::base::Channel told{desktop::base::ChannelRef(context.paramHandles.manager)};
 
     if (!registers_.valid() || !told.valid()) {
-      printf("PciBus declines %s: it was given no configuration space to read, or no way to say "
-             "what is on it.\n",
-             name.c_str());
+      desktop::base::logDebug(
+          "Declining %s: it was given no configuration space to read, or no way to say "
+          "what is on it.",
+          name.c_str());
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
@@ -180,14 +181,15 @@ public:
       configuration_.attach(
           reinterpret_cast<volatile uint8_t *>(base) + description.getRegisterOffset(), extent);
     } catch (const std::exception &thrown) {
-      printf("PciBus could not map %s's configuration space: %s.\n", name.c_str(), thrown.what());
+      desktop::base::logError("Could not map %s's configuration space: %s.", name.c_str(),
+                              thrown.what());
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
 
-    printf("PciBus took %s: %llu bytes of configuration space at %llx.\n", name.c_str(),
-           static_cast<unsigned long long>(extent),
-           static_cast<unsigned long long>(description.getRegisterAddress()));
+    desktop::base::logInfo("Took %s: %llu bytes of configuration space at %llx.", name.c_str(),
+                           static_cast<unsigned long long>(extent),
+                           static_cast<unsigned long long>(description.getRegisterAddress()));
 
     transport_ = std::make_unique<desktop::base::rpc::Client>(
         executor_, told.handle(), desktop::rpc::DeviceManager::kInterfaceId);
@@ -277,8 +279,8 @@ private:
 
           auto response = co_await request.send();
           if (!response.ok()) {
-            printf("Publishing %s failed with %ld.\n", name.c_str(),
-                   static_cast<long>(response.status()));
+            desktop::base::logError("Publishing %s failed with %ld.", name.c_str(),
+                                    static_cast<long>(response.status()));
             continue;
           }
 
@@ -287,7 +289,8 @@ private:
       }
     }
 
-    printf("PciBus published %llu function(s).\n", static_cast<unsigned long long>(published_));
+    desktop::base::logInfo("Published %llu function(s).",
+                           static_cast<unsigned long long>(published_));
     co_return;
   }
 
@@ -432,17 +435,17 @@ private:
 };
 
 int main(int, char *argv[], char *[]) {
-  printf("%s is running.\n", argv[0]);
+  desktop::base::logInfo("Running.");
 
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("%s has no port to run on.\n", argv[0]);
+    desktop::base::logWarning("No port to run on.");
     return 1;
   }
 
@@ -453,6 +456,6 @@ int main(int, char *argv[], char *[]) {
 
   executor.run();
 
-  printf("%s's loop ended, which it should not have.\n", argv[0]);
+  desktop::base::logError("The loop ended, which it should not have.");
   return 1;
 }

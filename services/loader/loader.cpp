@@ -17,6 +17,7 @@
 #include <base/error.h>
 #include <base/executor.h>
 #include <base/handle.h>
+#include <base/log.h>
 #include <base/name.h>
 #include <base/pageset.h>
 #include <base/process.h>
@@ -92,7 +93,7 @@ template <typename Work> auto phase(const char *name, Work work) {
   try {
     return work();
   } catch (const std::exception &thrown) {
-    printf("%s failed: %s.\n", name, thrown.what());
+    desktop::base::logError("%s failed: %s.", name, thrown.what());
     throw;
   }
 }
@@ -127,13 +128,13 @@ Archive mapArchive() {
   archive.size = extent;
   archive.reader = desktop::BootArchive(archive.base, archive.size);
   if (!archive.reader) {
-    printf("Cannot read the boot archive: %s.\n",
-           desktop::bootArchiveStatusMessage(archive.reader.status()));
+    desktop::base::logError("Cannot read the boot archive: %s.",
+                            desktop::bootArchiveStatusMessage(archive.reader.status()));
     throw desktop::InvalidFormatException();
   }
 
-  printf("The boot archive is %llu bytes, mapped at %p.\n", static_cast<unsigned long long>(extent),
-         archive.base);
+  desktop::base::logInfo("The boot archive is %llu bytes, mapped at %p.",
+                         static_cast<unsigned long long>(extent), archive.base);
 
   return archive;
 }
@@ -234,7 +235,8 @@ desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
   transport.stop();
 
   if (!placed.ok()) {
-    printf("Mapping %s failed with %ld.\n", into.name.c_str(), static_cast<long>(placed.status()));
+    desktop::base::logError("Mapping %s failed with %ld.", into.name.c_str(),
+                            static_cast<long>(placed.status()));
     desktop::base::handleClose(channel);
     co_return false;
   }
@@ -260,7 +262,7 @@ desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
     into.payload.offset = static_cast<size_t>(window);
     into.payload.size = static_cast<size_t>(size);
   } catch (const std::exception &thrown) {
-    printf("Mapping %s failed: %s.\n", into.name.c_str(), thrown.what());
+    desktop::base::logError("Mapping %s failed: %s.", into.name.c_str(), thrown.what());
     desktop::base::handleClose(channel);
     co_return false;
   }
@@ -280,7 +282,8 @@ desktop::base::Async<bool> NamespaceSource::fill(desktop::base::Executor &execut
 
     auto listed = co_await request.send();
     if (!listed.ok()) {
-      printf("Listing %s failed with %ld.\n", where_.c_str(), static_cast<long>(listed.status()));
+      desktop::base::logError("Listing %s failed with %ld.", where_.c_str(),
+                              static_cast<long>(listed.status()));
       co_return false;
     }
 
@@ -296,8 +299,8 @@ desktop::base::Async<bool> NamespaceSource::fill(desktop::base::Executor &execut
 
       auto opened = co_await opening.send();
       if (!opened.ok()) {
-        printf("Opening %s in %s failed with %ld.\n", name.c_str(), where_.c_str(),
-               static_cast<long>(opened.status()));
+        desktop::base::logError("Opening %s in %s failed with %ld.", name.c_str(), where_.c_str(),
+                                static_cast<long>(opened.status()));
         continue;
       }
 
@@ -382,9 +385,9 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
                   desktop::base::System &system, Launched &launched) {
   const auto &payload = image.payload;
 
-  printf("Loading %s: %llu bytes at offset %llu, with libraries from %s.\n", name,
-         static_cast<unsigned long long>(payload.size),
-         static_cast<unsigned long long>(payload.offset), libraries.describe());
+  desktop::base::logInfo("Loading %s: %llu bytes at offset %llu, with libraries from %s.", name,
+                         static_cast<unsigned long long>(payload.size),
+                         static_cast<unsigned long long>(payload.offset), libraries.describe());
 
   // The far ends go in as the process is made. It is the one moment a handle can be put into a
   // table that is not this process's, and everything the program is ever given afterwards arrives
@@ -453,15 +456,15 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
     return loader::buildStack(launched.space, layout, name, bootstrap, stackTop);
   });
 
-  printf("%s is at %llx-%llx, entered at %llx with a stack at %llx, holding %llu, %llu and "
-         "%llu.\n",
-         name, static_cast<unsigned long long>(layout.base),
-         static_cast<unsigned long long>(layout.limit),
-         static_cast<unsigned long long>(layout.entryPoint),
-         static_cast<unsigned long long>(stackTop),
-         static_cast<unsigned long long>(bootstrap.serviceRegistry),
-         static_cast<unsigned long long>(bootstrap.provider),
-         static_cast<unsigned long long>(bootstrap.system));
+  desktop::base::logInfo(
+      "%s is at %llx-%llx, entered at %llx with a stack at %llx, holding %llu, %llu and "
+      "%llu.",
+      name, static_cast<unsigned long long>(layout.base),
+      static_cast<unsigned long long>(layout.limit),
+      static_cast<unsigned long long>(layout.entryPoint), static_cast<unsigned long long>(stackTop),
+      static_cast<unsigned long long>(bootstrap.serviceRegistry),
+      static_cast<unsigned long long>(bootstrap.provider),
+      static_cast<unsigned long long>(bootstrap.system));
 
   // The thread runs whether or not anything still names it, so the handle has done its work by the
   // end of this scope. The reservations have not: they are the process's memory rather than a step
@@ -506,26 +509,31 @@ public:
       std::string error;
       if (!loader::parseManifest({static_cast<const char *>(payload.data), payload.size},
                                  declaration, error)) {
-        printf("%.*s is not a manifest: %s.\n", static_cast<int>(payload.path.size()),
-               payload.path.data(), error.c_str());
+        desktop::base::logError("%.*s is not a manifest: %s.",
+                                static_cast<int>(payload.path.size()), payload.path.data(),
+                                error.c_str());
         continue;
       }
 
       auto program = declaration.program;
       auto services = declaration.services;
       if (!loader::addDeclaration(std::move(declaration), declarations_, error)) {
-        printf("%.*s conflicts with another manifest: %s.\n", static_cast<int>(payload.path.size()),
-               payload.path.data(), error.c_str());
+        desktop::base::logError("%.*s conflicts with another manifest: %s.",
+                                static_cast<int>(payload.path.size()), payload.path.data(),
+                                error.c_str());
         continue;
       }
 
-      printf("%.*s declares %s providing", static_cast<int>(payload.path.size()),
-             payload.path.data(), program.c_str());
+      // Built and said in one call rather than printed in pieces: a log line is a line, and its
+      // parts have to reach the Logger together to arrive together.
+      std::string provided;
       for (const auto &service : services) {
-        printf(" %s", service.c_str());
+        provided += ' ';
+        provided += service;
       }
 
-      printf(".\n");
+      desktop::base::logInfo("%.*s declares %s providing%s.", static_cast<int>(payload.path.size()),
+                             payload.path.data(), program.c_str(), provided.c_str());
     }
   }
 
@@ -542,9 +550,10 @@ public:
 
     loader::Located image;
     if (!programs.find(name, image)) {
-      printf("The boot archive has no %s in %.*s.\n", name,
-             static_cast<int>((service ? kServicesDirectory : kAppsDirectory).size()),
-             (service ? kServicesDirectory : kAppsDirectory).data());
+      desktop::base::logWarning(
+          "The boot archive has no %s in %.*s.", name,
+          static_cast<int>((service ? kServicesDirectory : kAppsDirectory).size()),
+          (service ? kServicesDirectory : kAppsDirectory).data());
       return nullptr;
     }
 
@@ -616,7 +625,7 @@ public:
       executor_.spawn(reap(started));
       return started;
     } catch (const std::exception &thrown) {
-      printf("Starting %s failed: %s.\n", name, thrown.what());
+      desktop::base::logError("Starting %s failed: %s.", name, thrown.what());
       return nullptr;
     }
   }
@@ -666,7 +675,7 @@ public:
 
     auto declaration = declarationFor(name);
     if (!declaration) {
-      printf("Nothing declares a service called %s.\n", name.c_str());
+      desktop::base::logWarning("Nothing declares a service called %s.", name.c_str());
       co_return desktop::ChannelHandle();
     }
 
@@ -679,7 +688,8 @@ public:
     // registering: nothing had to have run before this to make the name mean something.
     auto instance = running(program);
     if (!instance) {
-      printf("%s is not running, so opening %s starts it.\n", program.c_str(), name.c_str());
+      desktop::base::logInfo("%s is not running, so opening %s starts it.", program.c_str(),
+                             name.c_str());
 
       instance = co_await startNamed(program, true, systemRights);
       if (!instance) {
@@ -701,8 +711,8 @@ public:
 
     auto response = co_await request.send();
     if (!response.ok()) {
-      printf("%s would not take a caller: %ld.\n", program.c_str(),
-             static_cast<long>(response.status()));
+      desktop::base::logWarning("%s would not take a caller: %ld.", program.c_str(),
+                                static_cast<long>(response.status()));
 
       // Both ends go on the way out. The far one is gone if the call was written and still here if
       // it was not, and closing what has already gone is answered rather than fatal -- which is
@@ -738,7 +748,7 @@ public:
     // uses as well.
     auto lastSlash = path.rfind('/');
     if (!lastSlash || (lastSlash == std::string::npos)) {
-      printf("%s does not name a program inside a directory.\n", path.c_str());
+      desktop::base::logWarning("%s does not name a program inside a directory.", path.c_str());
       co_return nullptr;
     }
 
@@ -746,7 +756,7 @@ public:
     auto directory = path.substr(0, lastSlash);
     auto install = directory.rfind('/');
     if (install == std::string::npos) {
-      printf("%s does not name a program inside an install.\n", path.c_str());
+      desktop::base::logWarning("%s does not name a program inside an install.", path.c_str());
       co_return nullptr;
     }
 
@@ -755,7 +765,8 @@ public:
     auto status = SystemCallError::kSuccess;
     auto service = co_await connectTo(kNamespaceService, status);
     if (!service.isValid()) {
-      printf("The loader could not reach the namespace: %ld.\n", static_cast<long>(status));
+      desktop::base::logError("The loader could not reach the namespace: %ld.",
+                              static_cast<long>(status));
       co_return nullptr;
     }
 
@@ -766,8 +777,8 @@ public:
 
     auto rooted = co_await namespaces.rootRequest().send();
     if (!rooted.ok()) {
-      printf("The namespace would not answer with a root: %ld.\n",
-             static_cast<long>(rooted.status()));
+      desktop::base::logError("The namespace would not answer with a root: %ld.",
+                              static_cast<long>(rooted.status()));
       co_return nullptr;
     }
 
@@ -778,7 +789,8 @@ public:
 
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
     if (!opened.ok() || !opened.file.isValid()) {
-      printf("Walking to %s said %ld.\n", path.c_str(), static_cast<long>(opened.status));
+      desktop::base::logDebug("Walking to %s said %ld.", path.c_str(),
+                              static_cast<long>(opened.status));
       co_return nullptr;
     }
 
@@ -793,7 +805,8 @@ public:
     // rather than by the name each DT_NEEDED asks for.
     auto found = co_await desktop::vfs::openPath(executor_, root, librariesPath);
     if (!found.ok() || !found.directory.isValid()) {
-      printf("Walking to %s said %ld.\n", librariesPath.c_str(), static_cast<long>(found.status));
+      desktop::base::logDebug("Walking to %s said %ld.", librariesPath.c_str(),
+                              static_cast<long>(found.status));
       co_return nullptr;
     }
 
@@ -823,7 +836,7 @@ public:
 
   desktop::base::rpc::Handled launch(LaunchContext context) override {
     std::string requested = context.params().getName().cStr();
-    printf("A program asked for %s to be started.\n", requested.c_str());
+    desktop::base::logInfo("A program asked for %s to be started.", requested.c_str());
 
     // Once the installed catalog is active, a bare name is resolved inside it too. An absolute path
     // remains useful for launching an image outside the catalog's Apps directory.
@@ -870,8 +883,8 @@ private:
                                      MappedImage &image) {
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
     if (!opened.ok() || !opened.file.isValid()) {
-      printf("Walking to %.*s said %ld.\n", static_cast<int>(path.size()), path.data(),
-             static_cast<long>(opened.status));
+      desktop::base::logDebug("Walking to %.*s said %ld.", static_cast<int>(path.size()),
+                              path.data(), static_cast<long>(opened.status));
       co_return false;
     }
 
@@ -885,8 +898,8 @@ private:
                                        std::vector<std::string> &files) {
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
     if (!opened.ok() || !opened.directory.isValid()) {
-      printf("Walking to %.*s said %ld.\n", static_cast<int>(path.size()), path.data(),
-             static_cast<long>(opened.status));
+      desktop::base::logDebug("Walking to %.*s said %ld.", static_cast<int>(path.size()),
+                              path.data(), static_cast<long>(opened.status));
       co_return false;
     }
 
@@ -901,8 +914,8 @@ private:
       request.setCursor(cursor);
       auto listed = co_await request.send();
       if (!listed.ok()) {
-        printf("Listing %.*s failed with %ld.\n", static_cast<int>(path.size()), path.data(),
-               static_cast<long>(listed.status()));
+        desktop::base::logError("Listing %.*s failed with %ld.", static_cast<int>(path.size()),
+                                path.data(), static_cast<long>(listed.status()));
         transport.stop();
         co_return false;
       }
@@ -932,8 +945,9 @@ private:
     // also catches a stale install whose stable identifier happened to be reused.
     desktop::BootArchive::File bootConfiguration;
     if (!archive_.reader.find(kBootConfiguration, bootConfiguration)) {
-      printf("The boot archive has no %.*s.\n", static_cast<int>(kBootConfiguration.size()),
-             kBootConfiguration.data());
+      desktop::base::logWarning("The boot archive has no %.*s.",
+                                static_cast<int>(kBootConfiguration.size()),
+                                kBootConfiguration.data());
       co_return false;
     }
 
@@ -943,7 +957,8 @@ private:
     }
     if ((diskConfiguration.payload.size != bootConfiguration.size) ||
         memcmp(diskConfiguration.payload.data, bootConfiguration.data, bootConfiguration.size)) {
-      printf("The installed boot configuration does not match the one that selected it.\n");
+      desktop::base::logWarning(
+          "The installed boot configuration does not match the one that selected it.");
       co_return false;
     }
 
@@ -977,22 +992,26 @@ private:
       auto text =
           std::string_view(static_cast<const char *>(manifest.payload.data), manifest.payload.size);
       if (!loader::parseManifest(text, declaration, error)) {
-        printf("%s is not a manifest: %s.\n", path.c_str(), error.c_str());
+        desktop::base::logError("%s is not a manifest: %s.", path.c_str(), error.c_str());
         co_return false;
       }
 
       auto program = declaration.program;
       auto services = declaration.services;
       if (!loader::addDeclaration(std::move(declaration), installed, error)) {
-        printf("%s conflicts with another installed manifest: %s.\n", path.c_str(), error.c_str());
+        desktop::base::logError("%s conflicts with another installed manifest: %s.", path.c_str(),
+                                error.c_str());
         co_return false;
       }
 
-      printf("%s declares %s providing", path.c_str(), program.c_str());
+      std::string provided;
       for (const auto &service : services) {
-        printf(" %s", service.c_str());
+        provided += ' ';
+        provided += service;
       }
-      printf(".\n");
+
+      desktop::base::logInfo("%s declares %s providing%s.", path.c_str(), program.c_str(),
+                             provided.c_str());
     }
 
     std::vector<std::string> serviceFiles;
@@ -1003,8 +1022,9 @@ private:
     for (const auto &declaration : installed) {
       if (std::find(serviceFiles.begin(), serviceFiles.end(), declaration.program) ==
           serviceFiles.end()) {
-        printf("The installed catalog declares %s, but /Desktop/Services does not hold it.\n",
-               declaration.program.c_str());
+        desktop::base::logWarning(
+            "The installed catalog declares %s, but /Desktop/Services does not hold it.",
+            declaration.program.c_str());
         co_return false;
       }
     }
@@ -1017,8 +1037,9 @@ private:
         return candidate.program == bootstrap.program;
       });
       if ((found == installed.end()) || (*found != bootstrap)) {
-        printf("The installed declaration for %s is missing or differs from bootstrap.\n",
-               bootstrap.program.c_str());
+        desktop::base::logWarning(
+            "The installed declaration for %s is missing or differs from bootstrap.",
+            bootstrap.program.c_str());
         co_return false;
       }
     }
@@ -1036,8 +1057,8 @@ private:
 
     auto connected = co_await request.send();
     if (!connected.ok()) {
-      printf("Vfs would not take the Loader's catalog connection: %ld.\n",
-             static_cast<long>(connected.status()));
+      desktop::base::logError("Vfs would not take the Loader's catalog connection: %ld.",
+                              static_cast<long>(connected.status()));
       co_return false;
     }
     pair.second.release();
@@ -1049,8 +1070,8 @@ private:
 
     auto rooted = co_await namespaces.rootRequest().send();
     if (!rooted.ok()) {
-      printf("The namespace would not answer the Loader with a root: %ld.\n",
-             static_cast<long>(rooted.status()));
+      desktop::base::logError("The namespace would not answer the Loader with a root: %ld.",
+                              static_cast<long>(rooted.status()));
       namespaceTransport.stop();
       co_return false;
     }
@@ -1070,8 +1091,8 @@ private:
     }
 
     declarations_.swap(installed);
-    printf("The Loader adopted %llu package declarations from /Desktop.\n",
-           static_cast<unsigned long long>(declarations_.size()));
+    desktop::base::logInfo("The Loader adopted %llu package declarations from /Desktop.",
+                           static_cast<unsigned long long>(declarations_.size()));
     co_return true;
   }
 
@@ -1148,18 +1169,20 @@ private:
 
     long code = -1;
     if (status != SystemCallError::kSuccess) {
-      printf("Waiting for %s failed with %ld.\n", session->name.c_str(), static_cast<long>(status));
+      desktop::base::logError("Waiting for %s failed with %ld.", session->name.c_str(),
+                              static_cast<long>(status));
     } else {
       // Caught rather than allowed out. This is a detached task, whose promise sends an escaped
       // exception to std::terminate, so nothing in here may raise past this point.
       try {
         code = session->launched.process.exitCode();
       } catch (const std::exception &thrown) {
-        printf("Reading the exit code of %s failed: %s.\n", session->name.c_str(), thrown.what());
+        desktop::base::logError("Reading the exit code of %s failed: %s.", session->name.c_str(),
+                                thrown.what());
       }
     }
 
-    printf("%s exited with code %ld.\n", session->name.c_str(), code);
+    desktop::base::logInfo("%s exited with code %ld.", session->name.c_str(), code);
 
     // The memory, which is the part worth reclaiming: the reservations are the process's address
     // space, and the last handle naming one is what releases every page in it. Safe now and not one
@@ -1197,7 +1220,7 @@ private:
 
       // The ends of the channels go with the session, which is what erasing it is. Nothing has read
       // either since their far ends closed.
-      printf("Collected the session of %s.\n", session->name.c_str());
+      desktop::base::logInfo("Collected the session of %s.", session->name.c_str());
       return true;
     });
   }
@@ -1224,7 +1247,7 @@ private:
 } // namespace
 
 int main(int, char *argv[], char *[]) {
-  printf("%s is running.\n", argv[0]);
+  desktop::base::logInfo("Running.");
 
   Archive archive;
 
@@ -1233,13 +1256,14 @@ int main(int, char *argv[], char *[]) {
   try {
     archive = mapArchive();
   } catch (const std::exception &thrown) {
-    printf("There is no boot archive to load anything out of: %s.\n", thrown.what());
+    desktop::base::logWarning("There is no boot archive to load anything out of: %s.",
+                              thrown.what());
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("The loader has no port to run on.\n");
+    desktop::base::logWarning("The loader has no port to run on.");
     return 1;
   }
 
@@ -1261,6 +1285,6 @@ int main(int, char *argv[], char *[]) {
   // Nothing calls stop(), so this returns only if the loop breaks for a reason of its own.
   executor.run();
 
-  printf("The loader's loop ended, which it should not have.\n");
+  desktop::base::logError("The loader's loop ended, which it should not have.");
   return 1;
 }

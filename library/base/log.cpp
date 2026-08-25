@@ -24,6 +24,10 @@ const LogOperations *Installed = nullptr;
 // is either a literal or the process name, and both outlive the program's logging.
 const char *Tag = nullptr;
 
+// What the fallback keeps. Info, which is the Logger's default too: a line that cannot reach the
+// Logger should be kept on the same terms as one that can, so far as anything here can arrange it.
+LogLevel Threshold = LogLevel::kInfo;
+
 // Four characters each, so that lines at different levels start in the same column and a reader
 // scanning for the ones that matter is scanning one place.
 const char *nameOf(LogLevel level) {
@@ -83,19 +87,24 @@ void setLogTag(const char *tag) { Tag = tag; }
 
 const char *logTag() { return Tag; }
 
+void setLogThreshold(LogLevel level) { Threshold = level; }
+
+LogLevel logThreshold() { return Threshold; }
+
 bool logEnabled(LogLevel level) {
   const auto *operations = Installed;
 
-  // Nothing installed means the port, and the port keeps everything: filtering is the Logger's job
-  // and there is no Logger. A build that wanted less than everything from a program that cannot
-  // reach one would have to say so at compile time, and nothing needs that yet.
-  return operations ? operations->enabled(level, Tag) : true;
+  // With nothing installed the line is going to the port, and what is kept is this program's own
+  // threshold: the Logger's filter cannot answer for lines that never reach it.
+  return operations ? operations->enabled(level, Tag) : (level >= Threshold);
 }
 
 void logTaggedv(LogLevel level, const char *tag, const char *format, va_list arguments) {
   const auto *operations = Installed;
 
-  if (operations && !operations->enabled(level, tag)) {
+  // Before formatting, which is the whole reason a level is worth asking about: a line nobody keeps
+  // should not cost the vsnprintf that would have built it.
+  if (operations ? !operations->enabled(level, tag) : (level < Threshold)) {
     return;
   }
 
@@ -143,4 +152,23 @@ void log(LogLevel level, const char *format, ...) {
   logTaggedv(level, Tag, format, arguments);
   va_end(arguments);
 }
+
+// One per level. A macro because the six differ in exactly two tokens and varargs cannot be
+// forwarded any other way -- a function taking ... can only pass it on as a va_list, which is what
+// logTaggedv below is for and what each of these does.
+#define DesktopDefineLogLevel(function, level)                                                     \
+  void function(const char *format, ...) {                                                         \
+    va_list arguments;                                                                             \
+    va_start(arguments, format);                                                                   \
+    logTaggedv(level, Tag, format, arguments);                                                     \
+    va_end(arguments);                                                                             \
+  }
+
+DesktopDefineLogLevel(logTrace, LogLevel::kTrace) DesktopDefineLogLevel(logDebug, LogLevel::kDebug)
+    DesktopDefineLogLevel(logInfo, LogLevel::kInfo)
+        DesktopDefineLogLevel(logWarning, LogLevel::kWarning)
+            DesktopDefineLogLevel(logError, LogLevel::kError)
+                DesktopDefineLogLevel(logFatal, LogLevel::kFatal)
+
+#undef DesktopDefineLogLevel
 } // namespace desktop::base

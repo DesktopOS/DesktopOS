@@ -9,6 +9,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
@@ -18,7 +19,6 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <stdio.h>
 #include <string>
 #include <vector>
 
@@ -59,7 +59,7 @@ public:
     // Held rather than served: there is no class interface to speak yet, so what a caller gets is a
     // channel to a device that will answer when there is something for it to answer.
     device_.callers.emplace_back(desktop::base::ChannelRef(context.paramHandles.client));
-    printf("NullDriver was given a caller for %s.\n", device_.name.c_str());
+    desktop::base::logInfo("Given a caller for %s.", device_.name.c_str());
 
     context.reply();
     co_return;
@@ -88,7 +88,7 @@ public:
         context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
 
     if (!drivable(description)) {
-      printf("NullDriver declines %s: it has no registers to map.\n", name.c_str());
+      desktop::base::logDebug("Declining %s: it has no registers to map.", name.c_str());
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
@@ -105,14 +105,14 @@ public:
         executor_, device->provider.handle(), *serverFor(*device));
     device->server->start();
 
-    printf("NullDriver took %s: registers at %llx+%llx (%llu bytes), interrupt %u, %llu bytes of "
-           "memory at %llx.\n",
-           name.c_str(), static_cast<unsigned long long>(description.getRegisterAddress()),
-           static_cast<unsigned long long>(description.getRegisterOffset()),
-           static_cast<unsigned long long>(description.getRegisterSize()),
-           description.getInterruptNumber(),
-           static_cast<unsigned long long>(description.getDmaSize()),
-           static_cast<unsigned long long>(description.getDmaAddress()));
+    desktop::base::logInfo(
+        "Took %s: registers at %llx+%llx (%llu bytes), interrupt %u, %llu bytes of "
+        "memory at %llx.",
+        name.c_str(), static_cast<unsigned long long>(description.getRegisterAddress()),
+        static_cast<unsigned long long>(description.getRegisterOffset()),
+        static_cast<unsigned long long>(description.getRegisterSize()),
+        description.getInterruptNumber(), static_cast<unsigned long long>(description.getDmaSize()),
+        static_cast<unsigned long long>(description.getDmaAddress()));
 
     context.handles.provider = pair.second.release();
     devices_.push_back(std::move(device));
@@ -155,17 +155,17 @@ private:
 } // namespace
 
 int main(int, char *argv[], char *[]) {
-  printf("%s is running.\n", argv[0]);
+  desktop::base::logInfo("Running.");
 
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("%s has no port to run on.\n", argv[0]);
+    desktop::base::logWarning("No port to run on.");
     return 1;
   }
 
@@ -176,6 +176,6 @@ int main(int, char *argv[], char *[]) {
 
   executor.run();
 
-  printf("%s's loop ended, which it should not have.\n", argv[0]);
+  desktop::base::logError("The loop ended, which it should not have.");
   return 1;
 }

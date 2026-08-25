@@ -8,6 +8,7 @@
 #include "dynamic.h"
 
 #include <base/handle.h>
+#include <base/log.h>
 #include <base/module.h>
 #include <base/pageset.h>
 #include <base/vmar.h>
@@ -121,7 +122,8 @@ const Elf64_Sym *resolve(const std::vector<Object> &objects, const char *name,
 bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
   auto entries = static_cast<const Elf64_Dyn *>(object.at(dynamic->p_vaddr));
   if (!entries) {
-    printf("%s has a dynamic section outside its own segments.\n", object.name.c_str());
+    desktop::base::logError("%s has a dynamic section outside its own segments.",
+                            object.name.c_str());
     return false;
   }
 
@@ -135,7 +137,7 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
   }
 
   if (!strings) {
-    printf("%s has no string table.\n", object.name.c_str());
+    desktop::base::logError("%s has no string table.", object.name.c_str());
     return false;
   }
 
@@ -204,7 +206,7 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
   }
 
   if (!object.symbols || !object.hash) {
-    printf("%s has no symbol table to resolve against.\n", object.name.c_str());
+    desktop::base::logError("%s has no symbol table to resolve against.", object.name.c_str());
     return false;
   }
 
@@ -220,34 +222,35 @@ bool readObject(const Located &image, const char *name, Object &object) {
   object.pages = image.pages;
 
   if (payload.size < sizeof(Elf64_Ehdr)) {
-    printf("%s is too small to be an object.\n", name);
+    desktop::base::logError("%s is too small to be an object.", name);
     return false;
   }
 
   auto header = static_cast<const Elf64_Ehdr *>(payload.data);
   if (memcmp(header->e_ident, ELFMAG, SELFMAG) != 0 || (header->e_ident[EI_CLASS] != ELFCLASS64) ||
       (header->e_ident[EI_DATA] != ELFDATA2LSB) || (header->e_machine != kElfMachine)) {
-    printf("%s is not a little-endian 64-bit %s object.\n", name, kElfMachineName);
+    desktop::base::logError("%s is not a little-endian 64-bit %s object.", name, kElfMachineName);
     return false;
   }
 
   // ET_EXEC says where it goes and is loaded there; ET_DYN is placed. Nothing else is a thing this
   // can build a process out of.
   if ((header->e_type != ET_EXEC) && (header->e_type != ET_DYN)) {
-    printf("%s is neither an executable nor a shared object (type %hu).\n", name, header->e_type);
+    desktop::base::logError("%s is neither an executable nor a shared object (type %hu).", name,
+                            header->e_type);
     return false;
   }
 
   object.executable = header->e_type == ET_EXEC;
 
   if (header->e_phentsize != sizeof(Elf64_Phdr)) {
-    printf("%s has program headers of the wrong size.\n", name);
+    desktop::base::logError("%s has program headers of the wrong size.", name);
     return false;
   }
 
   auto table = static_cast<size_t>(header->e_phnum) * sizeof(Elf64_Phdr);
   if ((header->e_phoff >= payload.size) || (table > payload.size - header->e_phoff)) {
-    printf("%s has program headers outside itself.\n", name);
+    desktop::base::logError("%s has program headers outside itself.", name);
     return false;
   }
 
@@ -285,12 +288,12 @@ bool readObject(const Located &image, const char *name, Object &object) {
   }
 
   if (!object.span) {
-    printf("%s has nothing to load.\n", name);
+    desktop::base::logError("%s has nothing to load.", name);
     return false;
   }
 
   if (!dynamic) {
-    printf("%s has no dynamic section, so nothing here can link it.\n", name);
+    desktop::base::logError("%s has no dynamic section, so nothing here can link it.", name);
     return false;
   }
 
@@ -375,8 +378,8 @@ bool resolveGraph(const Source &libraries, const Located &program, const char *p
       // loaded off a volume. A soname is the whole of what a DT_NEEDED says either way.
       Located found;
       if (!libraries.find(name, found)) {
-        printf("%s has no %s, which %s needs.\n", libraries.describe(), name.c_str(),
-               objects[i].name.c_str());
+        desktop::base::logError("%s has no %s, which %s needs.", libraries.describe(), name.c_str(),
+                                objects[i].name.c_str());
         return false;
       }
 
@@ -386,8 +389,8 @@ bool resolveGraph(const Source &libraries, const Located &program, const char *p
       }
 
       if (object.executable) {
-        printf("%s is an executable, which %s cannot need.\n", name.c_str(),
-               objects[i].name.c_str());
+        desktop::base::logError("%s is an executable, which %s cannot need.", name.c_str(),
+                                objects[i].name.c_str());
         return false;
       }
 
@@ -477,8 +480,8 @@ void placeObject(desktop::base::VmarRef vmar, const Object &object, Placement &p
     // A segment has to begin at the same distance into a page as it does into the file, or no
     // mapping can show it where it belongs.
     if ((phdr.p_vaddr % kPageSize) != (phdr.p_offset % kPageSize)) {
-      printf("%s segment %llu is not congruent with its place in the file.\n", object.name.c_str(),
-             static_cast<unsigned long long>(i));
+      desktop::base::logError("%s segment %llu is not congruent with its place in the file.",
+                              object.name.c_str(), static_cast<unsigned long long>(i));
       throw desktop::InvalidFormatException();
     }
 
@@ -537,8 +540,9 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
     auto at = [&](size_t size) {
       auto target = placement.write(address, size);
       if (!target) {
-        printf("%s has a relocation at %llx, which is not in a writable segment.\n",
-               object.name.c_str(), static_cast<unsigned long long>(entry.r_offset));
+        desktop::base::logError("%s has a relocation at %llx, which is not in a writable segment.",
+                                object.name.c_str(),
+                                static_cast<unsigned long long>(entry.r_offset));
         throw desktop::InvalidFormatException();
       }
 
@@ -586,7 +590,7 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
     // written.
     if (type == kRelocationCopy) {
       if (!symbol) {
-        printf("%s copies a symbol nothing defines.\n", object.name.c_str());
+        desktop::base::logWarning("%s copies a symbol nothing defines.", object.name.c_str());
         throw desktop::NotFoundException();
       }
 
@@ -598,7 +602,8 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
       }
 
       if (!source) {
-        printf("%s copies a symbol whose definition is nowhere readable.\n", object.name.c_str());
+        desktop::base::logInfo("%s copies a symbol whose definition is nowhere readable.",
+                               object.name.c_str());
         throw desktop::InvalidFormatException();
       }
 
@@ -626,8 +631,8 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
       const Object *resolverDefiner = nullptr;
       auto resolver = resolve(objects, kTlsDescriptorResolver, resolverDefiner);
       if (!resolver) {
-        printf("%s wants thread-local descriptors and nothing defines %s.\n", object.name.c_str(),
-               kTlsDescriptorResolver);
+        desktop::base::logWarning("%s wants thread-local descriptors and nothing defines %s.",
+                                  object.name.c_str(), kTlsDescriptorResolver);
         throw desktop::NotFoundException();
       }
 
@@ -671,8 +676,8 @@ void relocateObject(const std::vector<Object> &objects, const Object &object,
       break;
 
     default:
-      printf("%s has a relocation of type %llu, which this does not apply.\n", object.name.c_str(),
-             static_cast<unsigned long long>(type));
+      desktop::base::logInfo("%s has a relocation of type %llu, which this does not apply.",
+                             object.name.c_str(), static_cast<unsigned long long>(type));
       throw desktop::InvalidFormatException();
     }
 
@@ -785,14 +790,17 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     size_t missing = 0;
     relocateObject(objects, object, placement, each, missing);
 
-    printf("  %s at %llx: %llu relocations applied", object.name.c_str(),
-           static_cast<unsigned long long>(object.base), static_cast<unsigned long long>(each));
-
+    // One call rather than three, because a log line is a line and its parts have to arrive
+    // together. The clause about unanswered names is built here and is empty when there are none.
+    char unanswered[64] = {};
     if (missing) {
-      printf(", %llu names unanswered", static_cast<unsigned long long>(missing));
+      snprintf(unanswered, sizeof(unanswered), ", %llu names unanswered",
+               static_cast<unsigned long long>(missing));
     }
 
-    printf(".\n");
+    desktop::base::logDebug("  %s at %llx: %llu relocations applied%s.", object.name.c_str(),
+                            static_cast<unsigned long long>(object.base),
+                            static_cast<unsigned long long>(each), unanswered);
     applied += each;
     unresolved += missing;
   }
@@ -834,9 +842,10 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     }
   }
 
-  printf("Placed %llu objects and applied %llu relocations, %llu names unanswered.\n",
-         static_cast<unsigned long long>(objects.size()), static_cast<unsigned long long>(applied),
-         static_cast<unsigned long long>(unresolved));
+  desktop::base::logInfo("Placed %llu objects and applied %llu relocations, %llu names unanswered.",
+                         static_cast<unsigned long long>(objects.size()),
+                         static_cast<unsigned long long>(applied),
+                         static_cast<unsigned long long>(unresolved));
 }
 
 desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
@@ -902,8 +911,9 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
     }
 
     if (!module.phdrs) {
-      printf("%s does not load its own program headers, which nothing could then walk.\n",
-             object.name.c_str());
+      desktop::base::logError(
+          "%s does not load its own program headers, which nothing could then walk.",
+          object.name.c_str());
       throw desktop::InvalidFormatException();
     }
 
@@ -950,9 +960,10 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
   // Read-only over there and gone from here on the way out. Nothing in the process writes it, and
   // this process has no further use for it once it has been said.
   address = start;
-  printf("  %llu modules at %llx: %llu bytes of thread-local storage in %llu slots.\n",
-         static_cast<unsigned long long>(count), static_cast<unsigned long long>(start),
-         static_cast<unsigned long long>(initial), static_cast<unsigned long long>(slots));
+  desktop::base::logDebug(
+      "  %llu modules at %llx: %llu bytes of thread-local storage in %llu slots.",
+      static_cast<unsigned long long>(count), static_cast<unsigned long long>(start),
+      static_cast<unsigned long long>(initial), static_cast<unsigned long long>(slots));
 
   return vmar;
 }

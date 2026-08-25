@@ -7,6 +7,7 @@
  **********************************************************/
 #include "fatformat.h"
 
+#include <base/log.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -32,14 +33,15 @@ base::Async<bool> FatFormat::probe(Reader &reader) {
   // The block size the volume reports and the one the boot block claims are two writers' opinions
   // of the same number, and a volume where they disagree is not one to read either way round.
   if (geometry_.bytesPerBlock != reader.blockSize()) {
-    printf("A volume says %u bytes to a block and its boot block says %u.\n", reader.blockSize(),
-           geometry_.bytesPerBlock);
+    desktop::base::logWarning("A volume says %u bytes to a block and its boot block says %u.",
+                              reader.blockSize(), geometry_.bytesPerBlock);
     co_return false;
   }
 
   if (geometry_.bytesPerCluster() > reader.bufferSize()) {
-    printf("A volume has clusters of %u bytes, which is more than one read moves.\n",
-           geometry_.bytesPerCluster());
+    desktop::base::logWarning(
+        "A volume has clusters of %u bytes, which is more than one read moves.",
+        geometry_.bytesPerCluster());
     co_return false;
   }
 
@@ -51,8 +53,9 @@ base::Async<bool> FatFormat::probe(Reader &reader) {
   snprintf(identifier, sizeof(identifier), "fat:%08x", geometry_.volumeSerial);
   identifier_ = identifier;
 
-  printf("A volume is FAT32: %u clusters of %u bytes, root at %u.\n", geometry_.clusterCount,
-         geometry_.bytesPerCluster(), geometry_.rootCluster);
+  desktop::base::logDebug("A volume is FAT32: %u clusters of %u bytes, root at %u.",
+                          geometry_.clusterCount, geometry_.bytesPerCluster(),
+                          geometry_.rootCluster);
   co_return true;
 }
 
@@ -76,7 +79,7 @@ base::Async<const std::vector<uint32_t> *> FatFormat::chainOf(Reader &reader, In
     for (auto cluster = first; geometry_.holds(cluster);) {
       chain.push_back(cluster);
       if (chain.size() > kMaximumChain) {
-        printf("A cluster chain does not end.\n");
+        desktop::base::logError("A cluster chain does not end.");
         co_return nullptr;
       }
 
@@ -113,7 +116,7 @@ base::Async<const std::vector<uint32_t> *> FatFormat::chainOf(Reader &reader, In
 base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<Entry> &into) {
   const auto *chain = co_await chainOf(reader, directory);
   if (!chain || chain->empty()) {
-    printf("A directory occupies no clusters.\n");
+    desktop::base::logWarning("A directory occupies no clusters.");
     co_return false;
   }
 

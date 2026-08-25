@@ -117,10 +117,17 @@ library genuinely cannot open a file. But a program with no log library can stil
 kernel's port is one system call away. So the empty table is not an error here: it formats the line
 and calls `debugWrite` itself.
 
-That fallback is load-bearing beyond the layering. The Loader is the service registry, so it can
-reach the Logger -- but only after it has started that program, which it is the one to do. Everything
-it says before then, and everything anything says before the Logger is up, takes the fallback and
-lands on the same port it would have reached anyway.
+That fallback is load-bearing beyond the layering. The Loader is the service registry: it has no
+bootstrap channel to open a service on, being the thing services are opened through, so everything it
+says takes the fallback -- as does everything anything says before the Logger has been started, and
+everything the Logger says about itself.
+
+**The fallback filters too, and with a threshold of its own.** The Logger's filter cannot answer for
+lines that never reach it, so `<base/log.h>` carries a second threshold that defaults to info the way
+the Logger's default does. What it costs is that turning the level up in `Log.json` does not reach a
+program taking the fallback -- the Loader most of all, which is the noisiest program there is. Fixing
+that means the Loader logging to the Logger through its own `connectTo`, which is a thing it can do
+and a thing nothing needs yet.
 
 ## A console
 
@@ -206,10 +213,10 @@ kernel's console had colour and cursor calls that no system call ever exposed, a
 
 | | | |
 |---|---|---|
-| 0 | This document | |
-| 1 | The system call splits: `debugWrite` replaces the console call, and the kernel's console goes | |
-| 2 | One-way methods; the Logger, its client library and its configuration | |
-| 3 | Every service and every driver logs instead of printing | |
+| 0 | This document | done |
+| 1 | The system call splits: `debugWrite` replaces the console call, and the kernel's console goes | done |
+| 2 | One-way methods; the Logger, its client library and its configuration | done |
+| 3 | Every service and every driver logs instead of printing | done |
 | 4 | `VirtioGpu` and the `Display` interface, on both machines | |
 | 5 | The Console, `Stream`, and descriptors 0 through 2 | |
 | 6 | Handles at process creation, and redirection through the Loader | |

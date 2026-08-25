@@ -9,13 +9,13 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
 #include <exception>
 #include <memory>
 #include <service_registry.rpc.h>
-#include <stdio.h>
 #include <testservice.capnp.h>
 #include <testservice.rpc.h>
 #include <vector>
@@ -81,7 +81,7 @@ public:
 
   desktop::base::rpc::Handled describe(DescribeContext context) override {
     auto detail = context.params().getDetail();
-    printf("TestService was asked to describe \"%s\".\n", detail.cStr());
+    desktop::base::logInfo("Asked to describe \"%s\".", detail.cStr());
 
     auto sample = context.results().initSample();
     sample.setCount(static_cast<uint32_t>(detail.size()));
@@ -152,8 +152,8 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto channel = context.paramHandles.client;
-    printf("TestService was given a caller on channel %llu.\n",
-           static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
+    desktop::base::logInfo("Given a caller on channel %llu.",
+                           static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
 
     // Kept, because the server reads the channel from a coroutine that outlives this call. Nothing
     // collects them: this process ends when the machine has no further use for it, and what it
@@ -174,13 +174,13 @@ private:
 } // namespace
 
 int main(int, char *argv[], char *[]) {
-  printf("%s is running.\n", argv[0]);
+  desktop::base::logInfo("Running.");
 
   // The channel this was started to answer on. A program that finds nothing here was launched
   // rather than declared, and has nobody to serve.
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
     return 1;
   }
 
@@ -188,7 +188,7 @@ int main(int, char *argv[], char *[]) {
   try {
     authority = inspectAuthority();
   } catch (const std::exception &thrown) {
-    printf("%s could not inspect its System handle: %s.\n", argv[0], thrown.what());
+    desktop::base::logError("Could not inspect the System handle: %s.", thrown.what());
     return 1;
   }
 
@@ -197,18 +197,18 @@ int main(int, char *argv[], char *[]) {
                                    desktop::SystemRights::kCreateInterrupt;
   if (!authority.handle.isValid() || (authority.type != desktop::ObjectType::kSystem) ||
       (static_cast<uint64_t>(authority.rights) != static_cast<uint64_t>(kExpectedRights))) {
-    printf("%s received the wrong System authority.\n", argv[0]);
+    desktop::base::logError("Received the wrong System authority.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("%s has no port to run on.\n", argv[0]);
+    desktop::base::logWarning("No port to run on.");
     return 1;
   }
 
-  printf("%s is answering on channel %llu.\n", argv[0],
-         static_cast<unsigned long long>(static_cast<uint64_t>(provider)));
+  desktop::base::logInfo("Answering on channel %llu.",
+                         static_cast<unsigned long long>(static_cast<uint64_t>(provider)));
 
   TestServiceImplementation service(authority.handle);
   ProviderImplementation provided(executor, service);
@@ -219,6 +219,6 @@ int main(int, char *argv[], char *[]) {
   // caller has called. The Loader ends this process by ending it, not by asking it to stop.
   executor.run();
 
-  printf("%s stopped answering, which it should not have.\n", argv[0]);
+  desktop::base::logError("Stopped answering, which should not have happened.");
   return 1;
 }

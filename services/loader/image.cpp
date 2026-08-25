@@ -8,13 +8,13 @@
 #include "image.h"
 
 #include <base/handle.h>
+#include <base/log.h>
 #include <base/module.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/vmar.h>
 #include <desktop/types.h>
 #include <elf.h>
-#include <stdio.h>
 #include <string.h>
 
 namespace loader {
@@ -62,30 +62,31 @@ void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
 // program headers, so what this settles is that there are program headers where the header says.
 bool isLoadable(const Payload &payload, const Elf64_Ehdr *header) {
   if (payload.size < sizeof(Elf64_Ehdr)) {
-    printf("The image is too small to carry an ELF header.\n");
+    desktop::base::logError("The image is too small to carry an ELF header.");
     return false;
   }
 
   if (memcmp(header->e_ident, ELFMAG, SELFMAG) != 0) {
-    printf("The image does not begin with the ELF magic.\n");
+    desktop::base::logError("The image does not begin with the ELF magic.");
     return false;
   }
 
   if ((header->e_ident[EI_CLASS] != ELFCLASS64) || (header->e_ident[EI_DATA] != ELFDATA2LSB) ||
       (header->e_ident[EI_VERSION] != EV_CURRENT) || (header->e_machine != kElfMachine)) {
-    printf("The image is not a little-endian 64-bit %s one.\n", kElfMachineName);
+    desktop::base::logError("The image is not a little-endian 64-bit %s one.", kElfMachineName);
     return false;
   }
 
   // Static images only, which is what a program is until there is a dynamic loader. A PT_INTERP
   // image would name one, and there is nothing yet to be named.
   if (header->e_type != ET_EXEC) {
-    printf("The image is not a static executable (type %hu).\n", header->e_type);
+    desktop::base::logError("The image is not a static executable (type %hu).", header->e_type);
     return false;
   }
 
   if (header->e_phentsize != sizeof(Elf64_Phdr)) {
-    printf("The image's program headers are the wrong size (%hu).\n", header->e_phentsize);
+    desktop::base::logError("The image's program headers are the wrong size (%hu).",
+                            header->e_phentsize);
     return false;
   }
 
@@ -93,7 +94,7 @@ bool isLoadable(const Payload &payload, const Elf64_Ehdr *header) {
   // otherwise do.
   auto table = static_cast<size_t>(header->e_phnum) * sizeof(Elf64_Phdr);
   if ((header->e_phoff >= payload.size) || (table > payload.size - header->e_phoff)) {
-    printf("The image's program headers do not lie within it.\n");
+    desktop::base::logError("The image's program headers do not lie within it.");
     return false;
   }
 
@@ -122,14 +123,14 @@ bool imageBounds(const Payload &payload, uintptr_t &base, uintptr_t &limit) {
     }
 
     if (phdr.p_filesz > phdr.p_memsz) {
-      printf("Segment %hu claims more of the file than it has memory for.\n", i);
+      desktop::base::logError("Segment %hu claims more of the file than it has memory for.", i);
       return false;
     }
 
     // The file bytes have to be in the payload, and the addresses have to be somewhere a mapping
     // could go. Arranged so that neither addition can wrap.
     if ((phdr.p_offset > payload.size) || (phdr.p_filesz > payload.size - phdr.p_offset)) {
-      printf("Segment %hu does not lie within the image.\n", i);
+      desktop::base::logError("Segment %hu does not lie within the image.", i);
       return false;
     }
 
@@ -137,7 +138,7 @@ bool imageBounds(const Payload &payload, uintptr_t &base, uintptr_t &limit) {
     // begin at the same distance into one. Every linker arranges this; one that did not would leave
     // an image that could only be loaded by copying it.
     if ((phdr.p_vaddr % kPageSize) != (phdr.p_offset % kPageSize)) {
-      printf("Segment %hu is not congruent with its place in the file.\n", i);
+      desktop::base::logError("Segment %hu is not congruent with its place in the file.", i);
       return false;
     }
 
@@ -149,7 +150,7 @@ bool imageBounds(const Payload &payload, uintptr_t &base, uintptr_t &limit) {
   }
 
   if (!limit) {
-    printf("The image has nothing to load.\n");
+    desktop::base::logError("The image has nothing to load.");
     return false;
   }
 
@@ -199,9 +200,9 @@ void placeSharedSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef a
   // and zeroes are not in the archive to be mapped. Nothing emits one; refusing says so rather than
   // mapping whatever the archive packed next.
   if (phdr.p_memsz != phdr.p_filesz) {
-    printf("A read-only segment has %llu bytes of memory for %llu of file.\n",
-           static_cast<unsigned long long>(phdr.p_memsz),
-           static_cast<unsigned long long>(phdr.p_filesz));
+    desktop::base::logWarning("A read-only segment has %llu bytes of memory for %llu of file.",
+                              static_cast<unsigned long long>(phdr.p_memsz),
+                              static_cast<unsigned long long>(phdr.p_filesz));
     throw desktop::InvalidFormatException();
   }
 
@@ -247,7 +248,7 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
   }
 
   if (!header->e_entry || (header->e_entry < layout.base) || (header->e_entry >= layout.limit)) {
-    printf("The image's entry point is not inside it.\n");
+    desktop::base::logError("The image's entry point is not inside it.");
     throw desktop::InvalidFormatException();
   }
 
@@ -270,7 +271,8 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
 
     desktop::MemoryPermissions permissions;
     if (!permissionsOf(phdr.p_flags, permissions)) {
-      printf("Segment %hu has permissions nothing can be mapped with (%x).\n", i, phdr.p_flags);
+      desktop::base::logError("Segment %hu has permissions nothing can be mapped with (%x).", i,
+                              phdr.p_flags);
       throw desktop::InvalidFormatException();
     }
 
@@ -280,11 +282,11 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
       placeSharedSegment(vmar, image.pages, payload, phdr, permissions);
     }
 
-    printf("  Segment %hu: %llx +%llx (%llx in file), flags %x, %s.\n", i,
-           static_cast<unsigned long long>(phdr.p_vaddr),
-           static_cast<unsigned long long>(phdr.p_memsz),
-           static_cast<unsigned long long>(phdr.p_filesz), phdr.p_flags,
-           (phdr.p_flags & PF_W) ? "copy-on-write" : "shared with the image");
+    desktop::base::logDebug("  Segment %hu: %llx +%llx (%llx in file), flags %x, %s.", i,
+                            static_cast<unsigned long long>(phdr.p_vaddr),
+                            static_cast<unsigned long long>(phdr.p_memsz),
+                            static_cast<unsigned long long>(phdr.p_filesz), phdr.p_flags,
+                            (phdr.p_flags & PF_W) ? "copy-on-write" : "shared with the image");
   }
 
   return vmar;

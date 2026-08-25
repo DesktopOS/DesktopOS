@@ -12,6 +12,7 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
+#include <base/log.h>
 #include <base/name.h>
 #include <base/pageset.h>
 #include <base/process.h>
@@ -27,7 +28,6 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <stdio.h>
 #include <string>
 #include <utility>
 #include <vector>
@@ -160,8 +160,8 @@ public:
 
     auto mounted = co_await request.send();
     if (!mounted.ok()) {
-      printf("Mounting %s again failed with %ld.\n", source.c_str(),
-             static_cast<long>(mounted.status()));
+      desktop::base::logError("Mounting %s again failed with %ld.", source.c_str(),
+                              static_cast<long>(mounted.status()));
       co_return ChannelHandle();
     }
 
@@ -171,7 +171,8 @@ public:
   // Builds the tree, before anyone can ask for it.
   base::Task assemble() {
     if (!co_await reachFormats() || formats_.empty()) {
-      printf("The namespace has no boot configuration or file system to assemble with.\n");
+      desktop::base::logWarning(
+          "The namespace has no boot configuration or file system to assemble with.");
       executor_.stop();
       co_return;
     }
@@ -186,7 +187,7 @@ public:
     for (const auto &name : listed) {
       auto found = co_await recognise(name);
       if (found.format == kNoFormat) {
-        printf("%s holds no file system anything here can read.\n", name.c_str());
+        desktop::base::logWarning("%s holds no file system anything here can read.", name.c_str());
         continue;
       }
 
@@ -203,21 +204,22 @@ public:
       }
 
       auto point = mountPointName(found.label, taken);
-      printf("/%s/%s is %s, read by %s.\n", kVolumesMount, point.c_str(), name.c_str(),
-             formats_[found.format]->service.c_str());
+      desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, point.c_str(),
+                             name.c_str(), formats_[found.format]->service.c_str());
       volumes.push_back({std::move(point), name, found.format});
     }
 
     if (systemMatches != 1) {
-      printf("The configured system volume %s matched %llu volumes; exactly one is required.\n",
-             systemVolume_.c_str(), static_cast<unsigned long long>(systemMatches));
+      desktop::base::logError(
+          "The configured system volume %s matched %llu volumes; exactly one is required.",
+          systemVolume_.c_str(), static_cast<unsigned long long>(systemMatches));
       executor_.stop();
       co_return;
     }
 
     std::vector<Mounts::Point> roots;
-    printf("/%s is %s, identified as %s.\n", kSystemMount, system.source.c_str(),
-           systemVolume_.c_str());
+    desktop::base::logInfo("/%s is %s, identified as %s.", kSystemMount, system.source.c_str(),
+                           systemVolume_.c_str());
     roots.push_back(std::move(system));
     roots.push_back({kVolumesMount, std::string()});
     volumes_ = std::make_unique<Mounts>(*this, std::move(volumes));
@@ -263,8 +265,8 @@ private:
 
     auto opened = co_await request.send();
     if (!opened.ok()) {
-      printf("The namespace could not reach \"%s\": %ld.\n", name,
-             static_cast<long>(opened.status()));
+      desktop::base::logError("The namespace could not reach \"%s\": %ld.", name,
+                              static_cast<long>(opened.status()));
       co_return ChannelHandle();
     }
 
@@ -288,7 +290,8 @@ private:
 
     auto listed = co_await volumes.listRequest().send();
     if (!listed.ok()) {
-      printf("Listing volumes failed with %ld.\n", static_cast<long>(listed.status()));
+      desktop::base::logError("Listing volumes failed with %ld.",
+                              static_cast<long>(listed.status()));
       co_return names;
     }
 
@@ -332,7 +335,7 @@ private:
       BootArchive archive(at, extent);
       BootArchive::File configuration;
       if (!archive.find(kBootConfiguration, configuration)) {
-        printf("The boot archive has no %s.\n", kBootConfiguration);
+        desktop::base::logWarning("The boot archive has no %s.", kBootConfiguration);
         co_return false;
       }
 
@@ -341,7 +344,7 @@ private:
       auto object = document.if_object();
       auto configured = object ? object->if_contains("systemVolume") : nullptr;
       if (!configured || !configured->is_string() || configured->get_string().empty()) {
-        printf("%s does not name a systemVolume.\n", kBootConfiguration);
+        desktop::base::logError("%s does not name a systemVolume.", kBootConfiguration);
         co_return false;
       }
       systemVolume_ = configured->get_string().c_str();
@@ -366,7 +369,7 @@ private:
         names_.push_back(declaration.services.front());
       }
     } catch (const std::exception &thrown) {
-      printf("The namespace could not read the manifests: %s.\n", thrown.what());
+      desktop::base::logError("The namespace could not read the manifests: %s.", thrown.what());
       co_return false;
     }
 
@@ -478,19 +481,19 @@ private:
 } // namespace desktop::vfs
 
 int main(int, char *argv[], char *[]) {
-  printf("%s is running.\n", argv[0]);
+  desktop::base::logInfo("Running.");
 
   auto provider = desktop::base::providerChannel();
   auto bootstrap = desktop::base::bootstrapChannel();
 
   if (!provider.isValid() || !bootstrap.isValid()) {
-    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("%s has no port to run on.\n", argv[0]);
+    desktop::base::logWarning("No port to run on.");
     return 1;
   }
 
@@ -507,17 +510,17 @@ int main(int, char *argv[], char *[]) {
     executor.run();
 
     if (!tree.ready()) {
-      printf("%s did not assemble a system namespace.\n", argv[0]);
+      desktop::base::logError("No system namespace was assembled.");
       return 1;
     }
 
     server.start();
     executor.run();
   } catch (const std::exception &thrown) {
-    printf("%s could not assemble a namespace: %s.\n", argv[0], thrown.what());
+    desktop::base::logError("Could not assemble a namespace: %s.", thrown.what());
     return 1;
   }
 
-  printf("The namespace's loop ended, which it should not have.\n");
+  desktop::base::logError("The namespace's loop ended, which it should not have.");
   return 1;
 }

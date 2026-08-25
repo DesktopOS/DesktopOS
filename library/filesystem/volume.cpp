@@ -7,13 +7,13 @@
  **********************************************************/
 #include <base/channel.h>
 #include <base/handle.h>
+#include <base/log.h>
 #include <base/name.h>
 #include <base/rpc/server.h>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/entry.h>
 #include <filesystem/volume.h>
-#include <stdio.h>
 #include <string.h>
 #include <utility>
 
@@ -338,8 +338,9 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
     // Permanent, and every faulter waiting on the run is told. A page that could not be read is not
     // a page that will read next time: what failed is the volume, and saying so is better than
     // leaving a program blocked on a request nothing is going to answer.
-    printf("Reading %llu bytes at %llu of a file failed.\n",
-           static_cast<unsigned long long>(length), static_cast<unsigned long long>(offset));
+    desktop::base::logError("Reading %llu bytes at %llu of a file failed.",
+                            static_cast<unsigned long long>(length),
+                            static_cast<unsigned long long>(offset));
     base::pagerFailPages(pager.handle(), file.pages.handle(), offset, length,
                          static_cast<long>(SystemCallError::kUnexpected));
   }

@@ -12,8 +12,8 @@
 #############################################################
 
 program_sources += {
-  'NullDriver': files('nulldriver/nulldriver.cpp'),
-  'PciBus': files('pcibus/pcibus.cpp'),
+  'NullDriver': files('nulldriver/nulldriver.cpp') + base_log_source,
+  'PciBus': files('pcibus/pcibus.cpp') + base_log_source,
   # The transport and the queue are files of the driver's rather than a library
   # of their own, the way the Loader keeps its ELF work in files of its own.
   # There is one virtio driver; when there are three, a shared object in the
@@ -24,13 +24,13 @@ program_sources += {
     'virtio/transport.cpp',
     'virtio/pci.cpp',
     'virtio/queue.cpp',
-  ),
+  ) + base_log_source,
   'VirtioBlock': files(
     'virtioblock/virtioblock.cpp',
     'virtio/transport.cpp',
     'virtio/pci.cpp',
     'virtio/queue.cpp',
-  ),
+  ) + base_log_source,
 }
 
 capnp_schemas += {
@@ -39,10 +39,10 @@ capnp_schemas += {
 }
 
 program_schemas += {
-  'NullDriver': ['device', 'service_registry'],
-  'PciBus': ['device', 'service_registry'],
-  'VirtioEntropy': ['device', 'entropy', 'service_registry'],
-  'VirtioBlock': ['device', 'block', 'service_registry'],
+  'NullDriver': ['device', 'service_registry', 'logger'],
+  'PciBus': ['device', 'service_registry', 'logger'],
+  'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
+  'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
 }
 
 dynamic_programs += ['NullDriver', 'PciBus', 'VirtioEntropy', 'VirtioBlock']

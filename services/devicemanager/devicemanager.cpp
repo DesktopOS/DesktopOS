@@ -11,6 +11,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -25,7 +26,6 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <stdio.h>
 #include <string>
 #include <vector>
 
@@ -178,8 +178,9 @@ public:
       std::string error;
       if (!loader::parseManifest({static_cast<const char *>(payload.data), payload.size},
                                  declaration, error)) {
-        printf("%.*s is not a manifest: %s.\n", static_cast<int>(payload.path.size()),
-               payload.path.data(), error.c_str());
+        desktop::base::logError("%.*s is not a manifest: %s.",
+                                static_cast<int>(payload.path.size()), payload.path.data(),
+                                error.c_str());
         continue;
       }
 
@@ -195,12 +196,17 @@ public:
       driver.bus = declaration.bus;
       driver.identifiers = std::move(declaration.devices);
 
-      printf("%s drives", driver.service.c_str());
+      // Built and said in one call rather than printed in pieces. A log line is a line: what
+      // several calls used to append to is now a string, because the parts of one line have to
+      // reach the Logger together to arrive together.
+      std::string drives;
       for (const auto &identifier : driver.identifiers) {
-        printf(" %s", identifier.c_str());
+        drives += ' ';
+        drives += identifier;
       }
 
-      printf(" as %s%s.\n", driver.deviceClass.c_str(), driver.bus ? ", and drives a bus" : "");
+      desktop::base::logInfo("%s drives%s as %s%s.", driver.service.c_str(), drives.c_str(),
+                             driver.deviceClass.c_str(), driver.bus ? ", and drives a bus" : "");
       drivers_.push_back(std::move(driver));
     }
   }
@@ -265,8 +271,8 @@ public:
 
             auto response = co_await request.send();
             if (!response.ok()) {
-              printf("Opening %s failed with %ld.\n", driver.service.c_str(),
-                     static_cast<long>(response.status()));
+              desktop::base::logError("Opening %s failed with %ld.", driver.service.c_str(),
+                                      static_cast<long>(response.status()));
               continue;
             }
 
@@ -310,7 +316,8 @@ public:
 
             dma = desktop::base::PagesetRef::createContiguous(system_, kDmaPoolSize, 0, dmaAddress);
           } catch (const std::exception &thrown) {
-            printf("%s could not be prepared: %s.\n", device.name.c_str(), thrown.what());
+            desktop::base::logError("%s could not be prepared: %s.", device.name.c_str(),
+                                    thrown.what());
             continue;
           }
 
@@ -351,8 +358,8 @@ public:
             // A decline is the ordinary answer, not a failure: every virtio-mmio transport on the
             // virt board carries the same compatible string and most of the slots are empty.
             if (response.status() != desktop::SystemCallError::kNotFound) {
-              printf("%s would not take %s: %ld.\n", driver.service.c_str(), device.name.c_str(),
-                     static_cast<long>(response.status()));
+              desktop::base::logDebug("%s would not take %s: %ld.", driver.service.c_str(),
+                                      device.name.c_str(), static_cast<long>(response.status()));
             }
 
             // Left to the wrappers, which covers both cases: what was written is the driver's and
@@ -377,8 +384,8 @@ public:
           bound.connect = std::make_unique<desktop::rpc::DeviceProvider::Client>(*bound.transport);
           bound.transport->start();
 
-          printf("%s took %s as %s.\n", driver.service.c_str(), device.name.c_str(),
-                 bound.name.c_str());
+          desktop::base::logInfo("%s took %s as %s.", driver.service.c_str(), device.name.c_str(),
+                                 bound.name.c_str());
 
           bound_.push_back(std::move(bound));
           taken = true;
@@ -390,9 +397,9 @@ public:
       }
     }
 
-    printf("%llu device(s) bound out of %llu found.\n",
-           static_cast<unsigned long long>(bound_.size()),
-           static_cast<unsigned long long>(queue_.size()));
+    desktop::base::logInfo("%llu device(s) bound out of %llu found.",
+                           static_cast<unsigned long long>(bound_.size()),
+                           static_cast<unsigned long long>(queue_.size()));
 
     // Ends the first of the two turns main takes on this executor. Everything below binding is
     // answering, and nothing may be answered until binding is done.
@@ -426,8 +433,8 @@ public:
       context.results().setSize(device.registers[index].size);
       context.handles.pages = pageset.release();
     } catch (const std::exception &thrown) {
-      printf("%s's window %u could not be minted: %s.\n", device.name.c_str(), index,
-             thrown.what());
+      desktop::base::logError("%s's window %u could not be minted: %s.", device.name.c_str(), index,
+                              thrown.what());
       context.fail(desktop::SystemCallError::kAccess);
       co_return;
     }
@@ -450,7 +457,7 @@ public:
       context.results().setData(data);
       context.handles.interrupt = line.release();
     } catch (const std::exception &thrown) {
-      printf("A message interrupt could not be allocated: %s.\n", thrown.what());
+      desktop::base::logError("A message interrupt could not be allocated: %s.", thrown.what());
       context.fail(desktop::SystemCallError::kNoCall);
       co_return;
     }
@@ -465,12 +472,13 @@ public:
   // the same rule -- and because the loop above walks that list by index, a device published while
   // it is running is picked up on a later turn without anything having to notice.
   void add(Pending device) {
-    printf("A bus published %s:", device.name.c_str());
+    std::string identifiers;
     for (const auto &identifier : device.identifiers) {
-      printf(" %s", identifier.c_str());
+      identifiers += ' ';
+      identifiers += identifier;
     }
 
-    printf(".\n");
+    desktop::base::logInfo("A bus published %s:%s.", device.name.c_str(), identifiers.c_str());
     queue_.push_back(std::move(device));
   }
 
@@ -510,7 +518,7 @@ public:
     }
 
     if (!device) {
-      printf("Nothing answers to the device name %s.\n", wanted.c_str());
+      desktop::base::logWarning("Nothing answers to the device name %s.", wanted.c_str());
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
@@ -525,8 +533,8 @@ public:
 
     auto response = co_await request.send();
     if (!response.ok()) {
-      printf("%s would not take a caller: %ld.\n", device->name.c_str(),
-             static_cast<long>(response.status()));
+      desktop::base::logWarning("%s would not take a caller: %ld.", device->name.c_str(),
+                                static_cast<long>(response.status()));
       context.fail(response.status());
       co_return;
     }
@@ -563,7 +571,7 @@ private:
 
 desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
   if (!bus_) {
-    printf("%s is not a bus and may not publish.\n", device_.name.c_str());
+    desktop::base::logError("%s is not a bus and may not publish.", device_.name.c_str());
     context.fail(desktop::SystemCallError::kAccess);
     co_return;
   }
@@ -644,25 +652,25 @@ private:
 };
 
 int main(int, char *argv[], char *[]) {
-  printf("%s is running.\n", argv[0]);
+  desktop::base::logInfo("Running.");
 
   auto provider = desktop::base::providerChannel();
   auto bootstrap = desktop::base::bootstrapChannel();
   auto system = desktop::base::systemHandle();
 
   if (!provider.isValid() || !bootstrap.isValid()) {
-    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
     return 1;
   }
 
   if (!system.isValid()) {
-    printf("%s was granted no system authority and can reach no hardware.\n", argv[0]);
+    desktop::base::logWarning("Granted no system authority, so no hardware can be reached.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("%s has no port to run on.\n", argv[0]);
+    desktop::base::logWarning("No port to run on.");
     return 1;
   }
 
@@ -672,8 +680,8 @@ int main(int, char *argv[], char *[]) {
     auto archive = mapRead(desktop::base::PagesetRef::bootArchive());
     desktop::BootArchive reader(archive.base, archive.size);
     if (!reader) {
-      printf("The boot archive is not one: %s.\n",
-             desktop::bootArchiveStatusMessage(reader.status()));
+      desktop::base::logError("The boot archive is not one: %s.",
+                              desktop::bootArchiveStatusMessage(reader.status()));
       return 1;
     }
 
@@ -682,12 +690,12 @@ int main(int, char *argv[], char *[]) {
     auto table = mapRead(desktop::base::PagesetRef::deviceTable());
     desktop::DeviceTable devices(table.base, table.size);
     if (!devices) {
-      printf("The device table is not one: %s.\n",
-             desktop::deviceTableStatusMessage(devices.status()));
+      desktop::base::logError("The device table is not one: %s.",
+                              desktop::deviceTableStatusMessage(devices.status()));
       return 1;
     }
 
-    printf("The kernel found %u device(s).\n", devices.count());
+    desktop::base::logInfo("The kernel found %u device(s).", devices.count());
 
     // Binding first and answering afterwards, on the one executor.
     //
@@ -705,10 +713,10 @@ int main(int, char *argv[], char *[]) {
     server.start();
     executor.run();
   } catch (const std::exception &thrown) {
-    printf("%s could not enumerate: %s.\n", argv[0], thrown.what());
+    desktop::base::logError("Could not enumerate: %s.", thrown.what());
     return 1;
   }
 
-  printf("The device manager's loop ended, which it should not have.\n");
+  desktop::base::logError("The device manager's loop ended, which it should not have.");
   return 1;
 }

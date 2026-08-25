@@ -8,6 +8,7 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -21,7 +22,6 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <stdio.h>
 #include <string>
 #include <utility>
 #include <vector>
@@ -200,8 +200,8 @@ public:
 
     auto opened = co_await request.send();
     if (!opened.ok()) {
-      printf("The partition layer could not reach the device manager: %ld.\n",
-             static_cast<long>(opened.status()));
+      desktop::base::logError("The partition layer could not reach the device manager: %ld.",
+                              static_cast<long>(opened.status()));
       executor_.stop();
       co_return;
     }
@@ -216,7 +216,8 @@ public:
 
     auto listed = co_await listRequest.send();
     if (!listed.ok()) {
-      printf("Listing block devices failed with %ld.\n", static_cast<long>(listed.status()));
+      desktop::base::logError("Listing block devices failed with %ld.",
+                              static_cast<long>(listed.status()));
       executor_.stop();
       co_return;
     }
@@ -240,7 +241,8 @@ public:
 
       auto device = co_await openRequest.send();
       if (!device.ok()) {
-        printf("Opening %s failed with %ld.\n", name.c_str(), static_cast<long>(device.status()));
+        desktop::base::logError("Opening %s failed with %ld.", name.c_str(),
+                                static_cast<long>(device.status()));
         continue;
       }
 
@@ -254,8 +256,8 @@ public:
 
       auto described = co_await disk->block->infoRequest().send();
       if (!described.ok()) {
-        printf("Asking %s about itself failed with %ld.\n", name.c_str(),
-               static_cast<long>(described.status()));
+        desktop::base::logError("Asking %s about itself failed with %ld.", name.c_str(),
+                                static_cast<long>(described.status()));
         continue;
       }
 
@@ -264,8 +266,9 @@ public:
       disk->readOnly = described.results().getReadOnly();
 
       if (disk->blockSize != kRecordBlockSize) {
-        printf("%s is %u bytes to a block, and a master boot record is addressed in %u.\n",
-               name.c_str(), disk->blockSize, kRecordBlockSize);
+        desktop::base::logInfo(
+            "%s is %u bytes to a block, and a master boot record is addressed in %u.", name.c_str(),
+            disk->blockSize, kRecordBlockSize);
         continue;
       }
 
@@ -280,8 +283,8 @@ public:
 
       auto answer = co_await readRequest.send();
       if (!answer.ok() || (answer.results().getTransferred() != 1)) {
-        printf("Reading the first block of %s failed with %ld.\n", name.c_str(),
-               static_cast<long>(answer.status()));
+        desktop::base::logError("Reading the first block of %s failed with %ld.", name.c_str(),
+                                static_cast<long>(answer.status()));
         continue;
       }
 
@@ -290,8 +293,9 @@ public:
       disks_.push_back(std::move(disk));
     }
 
-    printf("The partition layer found %u volume(s) on %u disk(s).\n",
-           static_cast<unsigned>(volumes_.size()), static_cast<unsigned>(disks_.size()));
+    desktop::base::logInfo("The partition layer found %u volume(s) on %u disk(s).",
+                           static_cast<unsigned>(volumes_.size()),
+                           static_cast<unsigned>(disks_.size()));
     executor_.stop();
   }
 
@@ -350,7 +354,7 @@ private:
   // driver is checked against is exactly that.
   void cut(Disk &disk, const uint8_t *record) {
     if ((record[kSignatureOffset] != 0x55) || (record[kSignatureOffset + 1] != 0xaa)) {
-      printf("%s carries no partition table.\n", disk.name.c_str());
+      desktop::base::logWarning("%s carries no partition table.", disk.name.c_str());
       return;
     }
 
@@ -367,14 +371,16 @@ private:
       // past the end of the device would otherwise become a volume whose bounds check passes on
       // blocks the device does not have.
       if (!count || (first >= disk.blockCount) || (count > disk.blockCount - first)) {
-        printf("%s partition %u lies outside the disk and is ignored.\n", disk.name.c_str(), index);
+        desktop::base::logWarning("%s partition %u lies outside the disk and is ignored.",
+                                  disk.name.c_str(), index);
         continue;
       }
 
       std::string name = "volume/" + std::to_string(volumes_.size());
-      printf("%s is %s partition %u: type %02x, %llu blocks at %llu.\n", name.c_str(),
-             disk.name.c_str(), index, entry[kTypeOffset], static_cast<unsigned long long>(count),
-             static_cast<unsigned long long>(first));
+      desktop::base::logInfo("%s is %s partition %u: type %02x, %llu blocks at %llu.", name.c_str(),
+                             disk.name.c_str(), index, entry[kTypeOffset],
+                             static_cast<unsigned long long>(count),
+                             static_cast<unsigned long long>(first));
 
       volumes_.push_back({std::move(name), std::make_unique<Volume>(disk, first, count)});
     }
@@ -415,19 +421,19 @@ private:
 } // namespace desktop::volumes
 
 int main(int, char *argv[], char *[]) {
-  printf("%s is running.\n", argv[0]);
+  desktop::base::logInfo("Running.");
 
   auto provider = desktop::base::providerChannel();
   auto bootstrap = desktop::base::bootstrapChannel();
 
   if (!provider.isValid() || !bootstrap.isValid()) {
-    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("%s has no port to run on.\n", argv[0]);
+    desktop::base::logWarning("No port to run on.");
     return 1;
   }
 
@@ -447,10 +453,10 @@ int main(int, char *argv[], char *[]) {
     server.start();
     executor.run();
   } catch (const std::exception &thrown) {
-    printf("%s could not read the disks: %s.\n", argv[0], thrown.what());
+    desktop::base::logError("Could not read the disks: %s.", thrown.what());
     return 1;
   }
 
-  printf("The partition layer's loop ended, which it should not have.\n");
+  desktop::base::logError("The partition layer's loop ended, which it should not have.");
   return 1;
 }

@@ -10,6 +10,7 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
@@ -22,7 +23,6 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <stdio.h>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -248,14 +248,14 @@ public:
       auto mapping = mapRead(base::PagesetRef::bootArchive());
       auto volume = std::make_unique<ArchiveVolume>(executor_, std::move(mapping), kArchiveRoot);
       if (!volume->built()) {
-        printf("The boot archive holds nothing under %.*s.\n",
-               static_cast<int>(kArchiveRoot.size()), kArchiveRoot.data());
+        desktop::base::logWarning("The boot archive holds nothing under %.*s.",
+                                  static_cast<int>(kArchiveRoot.size()), kArchiveRoot.data());
         return false;
       }
 
       archive_ = std::move(volume);
     } catch (const std::exception &thrown) {
-      printf("The boot archive could not be mounted: %s.\n", thrown.what());
+      desktop::base::logError("The boot archive could not be mounted: %s.", thrown.what());
       return false;
     }
 
@@ -316,17 +316,17 @@ private:
 } // namespace desktop::filesystem
 
 int main(int, char *argv[], char *[]) {
-  printf("%s is running.\n", argv[0]);
+  desktop::base::logInfo("Running.");
 
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
-    printf("%s was not started as a service and has nothing to answer.\n", argv[0]);
+    desktop::base::logWarning("Not started as a service, so there is nothing to answer.");
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("%s has no port to run on.\n", argv[0]);
+    desktop::base::logWarning("No port to run on.");
     return 1;
   }
 
@@ -338,10 +338,10 @@ int main(int, char *argv[], char *[]) {
     server.start();
     executor.run();
   } catch (const std::exception &thrown) {
-    printf("%s could not start: %s.\n", argv[0], thrown.what());
+    desktop::base::logError("Could not start: %s.", thrown.what());
     return 1;
   }
 
-  printf("The archive file system's loop ended, which it should not have.\n");
+  desktop::base::logError("The archive file system's loop ended, which it should not have.");
   return 1;
 }
