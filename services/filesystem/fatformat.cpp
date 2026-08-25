@@ -47,6 +47,10 @@ base::Async<bool> FatFormat::probe(Reader &reader) {
   // wins -- and it is found where the root is listed, which mounting does next.
   label_ = geometry_.bootLabel;
 
+  char identifier[sizeof("fat:00000000")];
+  snprintf(identifier, sizeof(identifier), "fat:%08x", geometry_.volumeSerial);
+  identifier_ = identifier;
+
   printf("A volume is FAT32: %u clusters of %u bytes, root at %u.\n", geometry_.clusterCount,
          geometry_.bytesPerCluster(), geometry_.rootCluster);
   co_return true;

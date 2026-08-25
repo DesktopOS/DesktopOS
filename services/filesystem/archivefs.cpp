@@ -268,6 +268,7 @@ public:
 
     context.results().setRecognised(recognised);
     context.results().setLabel(recognised ? kArchiveLabel : "");
+    context.results().setIdentifier(recognised ? "archive" : "");
     context.reply();
     co_return;
   }
@@ -281,6 +282,7 @@ public:
 
     context.handles.root = archive_->serveDirectory(archive::Tree::kRoot);
     context.results().setLabel(kArchiveLabel);
+    context.results().setIdentifier("archive");
     context.reply();
     co_return;
   }

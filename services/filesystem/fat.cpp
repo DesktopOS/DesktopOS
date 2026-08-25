@@ -24,6 +24,7 @@ constexpr size_t kSectorsPerFat16 = 22;
 constexpr size_t kTotalSectors32 = 32;
 constexpr size_t kSectorsPerFat32 = 36;
 constexpr size_t kRootClusterOffset = 44;
+constexpr size_t kVolumeSerial = 67;
 constexpr size_t kBootLabel = 71;
 constexpr size_t kLabelSize = 11;
 constexpr size_t kSignature = 510;
@@ -242,6 +243,7 @@ bool readGeometry(const uint8_t *bootBlock, size_t size, Geometry &geometry, con
   geometry.clusterCount = static_cast<uint32_t>((totalBlocks - firstDataBlock) / blocksPerCluster);
   geometry.firstFatBlock = reserved;
   geometry.firstDataBlock = firstDataBlock;
+  geometry.volumeSerial = read32(bootBlock + kVolumeSerial);
   geometry.bootLabel = volumeLabel(bootBlock + kBootLabel);
 
   if (geometry.clusterCount < kMinimumClusters) {

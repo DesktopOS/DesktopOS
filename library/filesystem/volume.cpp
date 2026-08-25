@@ -362,6 +362,8 @@ Volume::~Volume() = default;
 
 const std::string &Volume::label() const { return state_->format->label(); }
 
+const std::string &Volume::identifier() const { return state_->format->identifier(); }
+
 base::Async<bool> Volume::mount() {
   if (!co_await state_->reader->describe()) {
     co_return false;

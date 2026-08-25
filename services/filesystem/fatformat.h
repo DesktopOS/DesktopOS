@@ -31,6 +31,7 @@ public:
 
   base::Async<bool> probe(Reader &reader) override;
   const std::string &label() const override { return label_; }
+  const std::string &identifier() const override { return identifier_; }
   Inode root() const override { return geometry_.rootCluster; }
 
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
@@ -48,6 +49,7 @@ private:
 
   fat::Geometry geometry_;
   std::string label_;
+  std::string identifier_;
   std::vector<std::pair<Inode, std::vector<uint32_t>>> chains_;
 };
 } // namespace desktop::filesystem

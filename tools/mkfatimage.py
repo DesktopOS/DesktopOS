@@ -118,6 +118,12 @@ def path_error(path: str) -> str | None:
     return None
 
 
+def serial_error(serial: str) -> str | None:
+    if len(serial) != 8 or any(character not in "0123456789abcdefABCDEF" for character in serial):
+        return "the volume serial must be exactly eight hexadecimal digits"
+    return None
+
+
 def fixture(sectors: int) -> bytes:
     return b"".join(sector(number) for number in range(sectors))
 
@@ -125,11 +131,12 @@ def fixture(sectors: int) -> bytes:
 class Volume:
     """The mtools side: format the partition, then make directories and copy files into it."""
 
-    def __init__(self, image: str, offset: int, label: str) -> None:
+    def __init__(self, image: str, offset: int, label: str, serial: str) -> None:
         self.drive = f"{image}@@{offset:d}"
         self.image = image
         self.offset = offset
         self.label = label
+        self.serial = serial
         self.made = {"/"}
         self.environment = dict(os.environ)
         # mtools otherwise complains that the sector count is not a whole number of tracks, which is
@@ -154,7 +161,7 @@ class Volume:
             "-h": str(HEADS),
             "-s": str(SECTORS_PER_TRACK),
             "-H": str(self.offset // SECTOR_SIZE),
-            "-N": VOLUME_SERIAL,
+            "-N": self.serial,
             "-v": self.label,
         }
         flags = [value for setting in settings.items() for value in setting]
@@ -194,6 +201,11 @@ def main() -> int:
     # at /Desktop, and two things a boot log calls the same name is a way to read it wrongly.
     parser.add_argument("--label", default="DESKTOPOS", help="volume label (default: %(default)s)")
     parser.add_argument(
+        "--serial",
+        default=VOLUME_SERIAL,
+        help="eight hexadecimal digits for the FAT volume serial (default: %(default)s)",
+    )
+    parser.add_argument(
         "--entry",
         nargs=2,
         action="append",
@@ -210,6 +222,11 @@ def main() -> int:
         help="a generated file of that many self-describing 512-byte sectors; see tools/mkdisk.py",
     )
     options = parser.parse_args()
+
+    if error := serial_error(options.serial):
+        sys.stderr.write(f"mkfatimage: {error}\n")
+        return 1
+    options.serial = options.serial.lower()
 
     if options.partition_offset % SECTOR_SIZE or options.partition_offset < SECTOR_SIZE:
         sys.stderr.write("mkfatimage: the partition must begin at a whole sector past the MBR\n")
@@ -253,7 +270,7 @@ def main() -> int:
         handle.write(master_boot_record(first_lba, sectors))
         handle.truncate(options.size)
 
-    volume = Volume(options.output, options.partition_offset, options.label)
+    volume = Volume(options.output, options.partition_offset, options.label, options.serial)
     volume.format(sectors)
     for image_path, data in contents:
         volume.write(image_path, data)

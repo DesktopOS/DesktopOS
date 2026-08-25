@@ -20,11 +20,14 @@ interface FileSystem {
   # `label` is what the volume calls itself, which is what the namespace names its mount point
   # after. Empty for a volume that carries no label; what to call that one is a policy this has no
   # business having, so it says what it found and nothing more.
+  # `identifier` is the format-qualified stable identity used to select a particular volume; it is
+  # not a display name and does not change when the label does.
   #
   # Mounting the same source twice hands back a second channel to the same root rather than reading
   # it again -- which is what lets the namespace answer a second opening of a mount point without
   # having to give away the handle it holds.
-  mount @0 (source :Text) -> (root :UInt32 $Rpc.handle(channel), label :Text);
+  mount @0 (source :Text) ->
+      (root :UInt32 $Rpc.handle(channel), label :Text, identifier :Text);
 
   # Whether this can read `source`, and what the volume calls itself if it can.
   #
@@ -36,7 +39,7 @@ interface FileSystem {
   #
   # Probing is mounting, so a source recognised here is one the mount above then answers out of what
   # it read. A source nothing recognises costs one read of its first block per format.
-  probe @1 (source :Text) -> (recognised :Bool, label :Text);
+  probe @1 (source :Text) -> (recognised :Bool, label :Text, identifier :Text);
 }
 
 # A directory, and the whole of what a caller holding one may reach.

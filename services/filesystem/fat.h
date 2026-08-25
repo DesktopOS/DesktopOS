@@ -40,6 +40,11 @@ struct Geometry {
   uint64_t firstFatBlock = 0;
   uint64_t firstDataBlock = 0;
 
+  // The formatter-assigned volume serial from the extended BIOS parameter block. Unlike the
+  // label, this is an identity rather than a display name and does not change when the volume is
+  // renamed.
+  uint32_t volumeSerial = 0;
+
   // What the boot block calls the volume, trailing spaces trimmed. The weaker of the two places a
   // label is kept: the record in the root directory is what a rename updates and this is what was
   // written when the volume was made. Empty when the field holds the "NO NAME" every formatter

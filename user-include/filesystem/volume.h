@@ -42,6 +42,7 @@ public:
   base::Async<bool> mount();
 
   const std::string &label() const;
+  const std::string &identifier() const;
 
   // A channel speaking Directory, rooted at the volume's root. A fresh one per caller, for the
   // reason every provider in this system gives: a channel end is one endpoint.

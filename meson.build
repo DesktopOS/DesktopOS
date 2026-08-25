@@ -146,6 +146,18 @@ mkfatimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkfatima
 mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
 
+# One identity written into both the FAT metadata and the configuration in the boot archive. The
+# archive is how the namespace learns which of several volumes is the system volume; keeping the
+# value here makes it impossible for the two build products to drift apart.
+system_volume_serial = '44544f50'
+boot_configuration_data = configuration_data()
+boot_configuration_data.set('SYSTEM_VOLUME_SERIAL', system_volume_serial)
+boot_configuration = configure_file(
+  input: 'binaries/boot/Boot.json.in',
+  output: 'Boot.json',
+  configuration: boot_configuration_data,
+)
+
 # mtools formats and fills the volume image's FAT partition. Checked here rather than left to fail
 # inside the writer, so that a missing tool is a configuration error naming the install line and not
 # a build that gets as far as making an image and then cannot put anything in it. See the docstring
@@ -864,6 +876,12 @@ if user_space_supported
     ]
   endforeach
 
+  boot_archive_command += [
+    '--entry',
+    '/Desktop/Configuration/Boot.json',
+    boot_configuration,
+  ]
+
   boot_archive = custom_target(
     'Boot.img',
     output: 'Boot.img',
@@ -871,6 +889,7 @@ if user_space_supported
       base_shared_library[0],
       cxx_shared_library[0],
       base_cpp_shared_library[0],
+      boot_configuration,
     ],
     command: boot_archive_command,
     build_by_default: true,
@@ -945,7 +964,13 @@ if user_space_supported
   # sector number rather than as plausible bytes.
   #############################################################
 
-  volume_command = [mkfatimage_tool, '--output', '@OUTPUT@']
+  volume_command = [
+    mkfatimage_tool,
+    '--output',
+    '@OUTPUT@',
+    '--serial',
+    system_volume_serial,
+  ]
   volume_inputs = []
 
   foreach name : app_programs
@@ -957,6 +982,13 @@ if user_space_supported
     volume_command += ['--entry', '/Desktop/Libraries/' + name, file]
     volume_inputs += file
   endforeach
+
+  volume_command += [
+    '--entry',
+    '/Desktop/Configuration/Boot.json',
+    boot_configuration,
+  ]
+  volume_inputs += boot_configuration
 
   volume_command += ['--fixture', '/Desktop/Test/Sectors.txt', '600']
 

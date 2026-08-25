@@ -153,6 +153,10 @@ public:
   // What the volume calls itself, learned while probing. Empty for one that carries no label.
   virtual const std::string &label() const = 0;
 
+  // A stable, format-qualified identity learned while probing. Unlike a label, this is for
+  // selecting a volume rather than naming a mount point.
+  virtual const std::string &identifier() const = 0;
+
   // The directory a mount produces.
   virtual Inode root() const = 0;
 

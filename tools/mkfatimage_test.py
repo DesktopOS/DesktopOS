@@ -87,7 +87,17 @@ class FixtureTest(unittest.TestCase):
             with self.subTest(sector=number):
                 self.assertEqual(sector[0:8], b"DTOPDISK")
                 self.assertEqual(struct.unpack("<Q", sector[8:16])[0], number)
-                self.assertEqual(set(sector[16:]), {number & 0xFF})
+            self.assertEqual(set(sector[16:]), {number & 0xFF})
+
+
+class SerialTest(unittest.TestCase):
+    def test_serial_is_exactly_eight_hexadecimal_digits(self) -> None:
+        self.assertIsNone(writer.serial_error(writer.VOLUME_SERIAL))
+        self.assertIsNone(writer.serial_error("0123abcd"))
+
+        for serial in ("", "1234567", "123456789", "1234567g", "0x123456"):
+            with self.subTest(serial=serial):
+                self.assertIsNotNone(writer.serial_error(serial))
 
 
 if __name__ == "__main__":

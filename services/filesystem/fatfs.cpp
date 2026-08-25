@@ -82,6 +82,7 @@ public:
 
     context.results().setRecognised(known != nullptr);
     context.results().setLabel(known ? known->volume->label().c_str() : "");
+    context.results().setIdentifier(known ? known->volume->identifier().c_str() : "");
     context.reply();
     co_return;
   }
@@ -95,6 +96,7 @@ public:
     }
 
     context.results().setLabel(known->volume->label().c_str());
+    context.results().setIdentifier(known->volume->identifier().c_str());
     context.handles.root = known->volume->serveRoot();
     context.reply();
     co_return;
