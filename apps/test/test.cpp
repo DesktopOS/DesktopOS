@@ -1540,6 +1540,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/pcibus.json",
       "/Desktop/Manifests/Packages/virtioentropy.json",
       "/Desktop/Manifests/Packages/virtioblock.json",
+      "/Desktop/Configuration/Boot.json",
   };
 
   constexpr size_t kExpectedCount = sizeof(kExpectedPaths) / sizeof(kExpectedPaths[0]);
@@ -1552,10 +1553,9 @@ static int readBootArchive() {
   // Every directory those paths name, holding as many files as they name -- which catches a file
   // the archive has that nothing expects as well as one that is missing.
   constexpr std::string_view kDirectories[] = {
-      "/Desktop/Apps",
-      "/Desktop/Libraries",
-      "/Desktop/Services",
-      "/Desktop/Manifests/Packages",
+      "/Desktop/Apps",          "/Desktop/Libraries",
+      "/Desktop/Services",      "/Desktop/Manifests/Packages",
+      "/Desktop/Configuration",
   };
 
   for (auto directory : kDirectories) {
@@ -3857,6 +3857,11 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     printf("  the volume the build makes is given a label.\n");
     ++failures;
   }
+  if (strcmp(mounted.results().getIdentifier().cStr(), "fat:44544f50")) {
+    printf("  volume/0 has the unexpected identifier \"%s\".\n",
+           mounted.results().getIdentifier().cStr());
+    ++failures;
+  }
 
   desktop::base::rpc::Client rootTransport(executor, mounted.handles.root,
                                            desktop::rpc::Directory::kInterfaceId);
@@ -3875,40 +3880,24 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   }
 
   printf("  the root of volume/0 holds:\n");
-  bool desktopFound = false;
+  bool testFound = false;
   for (auto entry : listed.results().getEntries()) {
     printf("    %s%s\n", entry.getName().cStr(), entry.getDirectory() ? "/" : "");
-    if (!strcmp(entry.getName().cStr(), "Desktop") && entry.getDirectory()) {
-      desktopFound = true;
+    if (!strcmp(entry.getName().cStr(), "Test") && entry.getDirectory()) {
+      testFound = true;
     }
   }
 
-  if (!desktopFound) {
-    printf("  the volume the build makes has a Desktop directory, and nothing found it.\n");
+  if (!testFound) {
+    printf("  the system volume has a Test directory at its root, and nothing found it.\n");
     ++failures;
     executor.stop();
     co_return;
   }
 
-  // Two openings, because a long name spanning several records and a name mtools stored as
-  // eight-and-three both have to come back as they were written.
-  auto desktopRequest = root.openDirectoryRequest();
-  desktopRequest.setName("Desktop");
-
-  auto desktop = co_await desktopRequest.send();
-  if (!desktop.ok()) {
-    printf("  opening Desktop failed with %ld.\n", static_cast<long>(desktop.status()));
-    ++failures;
-    executor.stop();
-    co_return;
-  }
-
-  desktop::base::rpc::Client desktopTransport(executor, desktop.handles.directory,
-                                              desktop::rpc::Directory::kInterfaceId);
-  desktop::rpc::Directory::Client desktopDirectory(desktopTransport);
-  desktopTransport.start();
-
-  auto testRequest = desktopDirectory.openDirectoryRequest();
+  // A long name spanning several records and a name mtools stored as eight-and-three both have to
+  // come back as they were written.
+  auto testRequest = root.openDirectoryRequest();
   testRequest.setName("Test");
 
   auto test = co_await testRequest.send();
@@ -4034,12 +4023,12 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   }
 
   // And the directories too, which are the same lookup: this is the name the volume holds as
-  // "Desktop", asked for as nothing that appears on it.
+  // "Test", asked for as nothing that appears on it.
   auto lowered = root.openDirectoryRequest();
-  lowered.setName("dESKTOP");
+  lowered.setName("tEST");
 
   auto folded = co_await lowered.send();
-  printf("  opening the root's dESKTOP said %ld.\n", static_cast<long>(folded.status()));
+  printf("  opening the root's tEST said %ld.\n", static_cast<long>(folded.status()));
   if (!folded.ok()) {
     ++failures;
   } else {
@@ -4059,7 +4048,6 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
   fileTransport.stop();
   testTransport.stop();
-  desktopTransport.stop();
   rootTransport.stop();
   executor.stop();
   co_return;
@@ -4098,9 +4086,8 @@ static int useFileSystem() {
 // Walks the one namespace.
 //
 // What is being checked is that the tree exists and that a path reaches through it into two
-// different file systems -- the blob the machine booted from at /Desktop and a FAT volume under
-// /Volumes -- without the caller knowing that either is there. Every walk starts from a handle, so
-// nothing here could have reached outside what it was given even if it had asked to.
+// mounted file systems without the caller knowing which format serves them. Every walk starts from
+// a handle, so nothing here could have reached outside what it was given even if it had asked to.
 static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
                                            desktop::rpc::Vfs::Client &vfs, int &failures) {
   auto got = co_await vfs.rootRequest().send();
@@ -4143,9 +4130,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  // /Desktop is the archive. This is the same payload readBootArchive already reads straight out of
-  // the pageset, so reaching it here is the namespace and the raw reader agreeing about one file --
-  // and mapping it hands back a window onto that very pageset rather than a cache of its own.
+  // /Desktop is the system FAT volume. A FAT file has a pageset of its own and therefore begins at
+  // offset zero, unlike an archive file, which is a window into the one archive pageset.
   struct {
     const char *path;
     bool folded;
@@ -4177,41 +4163,17 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       printf("  %s is an image, reached %s.\n", want.path,
              want.folded ? "in a case nobody wrote" : "by name");
 
-      // The archive is one pageset holding every file the system booted with, and mapping a file of
-      // it hands back a window onto that very pageset rather than a copy. Mapping the pageset
-      // directly and finding the same bytes at the offset map() reported is what says so.
-      //
-      // A volume's files share the same way -- one pageset per file, handed to every opener -- and
-      // that sharing cannot be seen from out here at all, which is the point of it: two programs
-      // reading one file touch the same physical pages and neither can tell.
-      desktop::PagesetHandle archive;
-      size_t extent = 0;
-      if (desktop::base::pagesetBootArchive(&archive, &extent) !=
-          desktop::SystemCallError::kSuccess) {
-        ++failures;
-      } else {
-        desktop::base::Pageset whole(desktop::base::PagesetRef(archive, extent));
-        auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
-        const auto *bytes = reinterpret_cast<const unsigned char *>(
-            reservation.map(whole, extent, desktop::MemoryPermissions::kRead,
-                            desktop::MemoryCache::kWriteBack, 0, reservation.start()));
-
-        auto shared = (image.offset + image.size <= extent) &&
-                      !memcmp(bytes + image.offset, image.at, static_cast<size_t>(image.size));
-
-        printf("  and is a window at %llu onto the archive the kernel read: %s.\n",
-               static_cast<unsigned long long>(image.offset), shared ? "yes" : "no");
-        failures += shared ? 0 : 1;
-      }
+      printf("  and begins at offset %llu in its own cache pageset.\n",
+             static_cast<unsigned long long>(image.offset));
+      failures += image.offset != 0;
     }
 
     transport.stop();
     desktop::base::handleClose(opened.file);
   }
 
-  // The one shape the archive cannot express by itself. /Desktop/Manifests holds no files at all --
-  // only another directory -- so BootArchive::filesIn finds nothing there, and reaching through it
-  // is what says the tree was built from the paths rather than asked for.
+  // /Desktop/Manifests holds no files at all -- only another directory -- so this catches a FAT
+  // directory walk that mistakes "no direct files" for "no directory".
   auto nested =
       co_await desktop::vfs::openPath(executor, root, "/Desktop/Manifests/Packages/vfs.json");
   printf("  walking to a manifest two directories down said %ld.\n",
@@ -4222,8 +4184,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(nested.file);
   }
 
-  // And through the other file system, whose name came off the volume rather than out of this
-  // program: /Volumes is listed to find what the label produced.
+  // The system volume is not also exposed under /Volumes. This machine has no other formatted
+  // disk, so the directory exists and is empty.
   auto volumesOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes");
   if (!volumesOpened.ok() || !volumesOpened.directory.isValid()) {
     printf("  walking to /Volumes failed with %ld.\n", static_cast<long>(volumesOpened.status));
@@ -4241,27 +4203,18 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   mountsRequest.setCursor(0);
 
   auto mounts = co_await mountsRequest.send();
-  if (!mounts.ok() || !mounts.results().getEntries().size()) {
-    printf("  /Volumes holds nothing, and the build gives both machines a volume.\n");
-    ++failures;
-    executor.stop();
-    co_return;
-  }
-
-  std::string mount = mounts.results().getEntries()[0].getName().cStr();
-  printf("  /Volumes holds %s.\n", mount.c_str());
-
-  // The label tools/mkfatimage.py writes, which is deliberately not "Desktop" -- two things in this
-  // tree called the same name is a way to read a boot log wrongly.
-  if (mount != "DESKTOPOS") {
-    printf("  the volume the build makes is labelled DESKTOPOS.\n");
+  if (!mounts.ok() || mounts.results().getEntries().size()) {
+    printf("  /Volumes is not the expected empty directory.\n");
     ++failures;
   }
 
-  auto path = "/Volumes/" + mount + "/Desktop/Test/Sectors.txt";
+  volumesTransport.stop();
+  desktop::base::handleClose(volumesOpened.directory);
+
+  constexpr const char *path = "/Desktop/Test/Sectors.txt";
   auto sectors = co_await desktop::vfs::openPath(executor, root, path);
   if (!sectors.ok() || !sectors.file.isValid()) {
-    printf("  walking to %s failed with %ld.\n", path.c_str(), static_cast<long>(sectors.status));
+    printf("  walking to %s failed with %ld.\n", path, static_cast<long>(sectors.status));
     ++failures;
   } else {
     desktop::base::rpc::Client transport(executor, sectors.file, desktop::rpc::File::kInterfaceId);
@@ -4285,7 +4238,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
         }
       }
 
-      printf("  %s reads %u bytes, %u of them wrong.\n", path.c_str(), kLength, wrong);
+      printf("  %s reads %u bytes, %u of them wrong.\n", path, kLength, wrong);
       if (wrong) {
         ++failures;
       }
@@ -4326,14 +4279,13 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::rpc::Loader::Client loader(loaderTransport);
     loaderTransport.start();
 
-    auto fromVolume = "/Volumes/" + mount + "/Desktop/Apps/Hello";
+    constexpr const char *fromVolume = "/Desktop/Apps/Hello";
     auto request = loader.launchRequest();
-    request.setName(fromVolume.c_str());
+    request.setName(fromVolume);
 
     auto started = co_await request.send();
     if (!started.ok()) {
-      printf("  launching %s failed with %ld.\n", fromVolume.c_str(),
-             static_cast<long>(started.status()));
+      printf("  launching %s failed with %ld.\n", fromVolume, static_cast<long>(started.status()));
       ++failures;
     } else {
       constexpr long kHelloExitCode = 7;
@@ -4346,7 +4298,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       } else {
         long code = -1;
         desktop::base::processGetExitCode(process, &code);
-        printf("  %s ran and exited with code %ld, expecting %ld.\n", fromVolume.c_str(), code,
+        printf("  %s ran and exited with code %ld, expecting %ld.\n", fromVolume, code,
                kHelloExitCode);
         failures += code != kHelloExitCode;
       }
@@ -4358,8 +4310,6 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(loaderChannel);
   }
 
-  volumesTransport.stop();
-  desktop::base::handleClose(volumesOpened.directory);
   rootTransport.stop();
   desktop::base::handleClose(got.handles.root);
   executor.stop();
@@ -4400,7 +4350,7 @@ static int useNamespace() {
 static int usePosixFiles() {
   printf("Reading a file through the C library:\n");
 
-  constexpr const char *kPath = "/Volumes/DESKTOPOS/Desktop/Test/Sectors.txt";
+  constexpr const char *kPath = "/Desktop/Test/Sectors.txt";
   constexpr uint64_t kExpectedSize = uint64_t{600} * 512;
   int failures = 0;
 
@@ -4503,7 +4453,7 @@ static int usePosixFiles() {
   }
 
   // And a directory, which is not something a program may read bytes out of.
-  if ((open("/Volumes/DESKTOPOS/Desktop/Test", O_RDONLY) >= 0) || (errno != EISDIR)) {
+  if ((open("/Desktop/Test", O_RDONLY) >= 0) || (errno != EISDIR)) {
     printf("  opening a directory should have said EISDIR.\n");
     ++failures;
   }

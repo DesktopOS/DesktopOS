@@ -2,8 +2,8 @@
 """Build the volume image -- a partitioned disk with a FAT32 filesystem the system mounts.
 
 This is the disk the OS reads files off, as opposed to tools/mkdisk.py's pattern image, which
-exists to check that a block driver reads the sector it was asked for. The boot archive still
-carries everything needed before there is a filesystem at all; this carries what comes after.
+exists to check that a block driver reads the sector it was asked for. Its filesystem root is the
+system install mounted at /Desktop; the boot archive carries the subset needed to reach it.
 
 The layout is a master boot record and one partition:
 
@@ -197,8 +197,6 @@ def main() -> int:
         default=DEFAULT_PARTITION_OFFSET,
         help="where the partition begins, in bytes (default: %(default)d)",
     )
-    # Not "DESKTOP": the namespace mounts this volume at /Volumes/<label> and the system's own files
-    # at /Desktop, and two things a boot log calls the same name is a way to read it wrongly.
     parser.add_argument("--label", default="DESKTOPOS", help="volume label (default: %(default)s)")
     parser.add_argument(
         "--serial",

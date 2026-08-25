@@ -60,8 +60,8 @@ class MasterBootRecordTest(unittest.TestCase):
 
 class PathRuleTest(unittest.TestCase):
     def test_canonical_paths(self) -> None:
-        self.assertIsNone(writer.path_error("/Desktop/Apps/Test"))
-        self.assertIsNone(writer.path_error("/Desktop/Libraries/libc++.so"))
+        self.assertIsNone(writer.path_error("/Apps/Test"))
+        self.assertIsNone(writer.path_error("/Libraries/libc++.so"))
 
         invalid = (
             "Desktop/Apps/Test",

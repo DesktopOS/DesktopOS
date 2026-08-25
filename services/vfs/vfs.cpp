@@ -18,6 +18,8 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
+#include <boost/json/parse.hpp>
+#include <boost/json/value.hpp>
 #include <desktop/boot_archive.h>
 #include <exception>
 #include <filesystem.capnp.h>
@@ -37,14 +39,13 @@
 // The namespace.
 //
 // One idea again: that there is a single tree, and that everything reachable has a place in it. The
-// system's own files are at /Desktop and every readable volume is at /Volumes under whatever it
-// calls itself. Nothing else is assembled here -- what is below a mount point belongs to whoever
-// mounted it.
+// the configured system volume is at /Desktop and every other readable volume is at /Volumes under
+// whatever it calls itself. Nothing else is assembled here -- what is below a mount point belongs
+// to whoever mounted it.
 //
 // This knows no storage format. It asks the file system service to mount things and holds the roots
 // it gets back; the only directories it serves itself are the two that hold mount points, and they
-// hold nothing else. When /Desktop becomes a real immutable system volume rather than the blob the
-// machine booted from, what changes is the source named below and nothing here.
+// hold nothing else.
 //
 // **A caller reaches this by asking for a root and walking it.** There is no method here that takes
 // an absolute path, and that absence is the design: a Directory handle is the capability, so a
@@ -57,11 +58,12 @@ namespace {
 constexpr const char *kSystemMount = "Desktop";
 constexpr const char *kVolumesMount = "Volumes";
 
-// What the file system service calls the blob the machine booted from.
-constexpr const char *kArchiveSource = "archive";
-
 // Where the package manifests are, which is where what a program may do is declared.
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
+
+// The private archive says which stable file system identity is the system install. Labels are
+// display names and enumeration order belongs to hardware, so neither is an identity.
+constexpr const char *kBootConfiguration = "/Desktop/Configuration/Boot.json";
 
 class Namespace;
 
@@ -168,29 +170,29 @@ public:
 
   // Builds the tree, before anyone can ask for it.
   base::Task assemble() {
-    (void)co_await reachFormats();
-    if (formats_.empty()) {
-      printf("Nothing declares a file system, so there is nothing to mount.\n");
+    if (!co_await reachFormats() || formats_.empty()) {
+      printf("The namespace has no boot configuration or file system to assemble with.\n");
       executor_.stop();
       co_return;
     }
 
-    // The system's files first, because a machine with no disks at all should still have /Desktop.
-    std::vector<Mounts::Point> roots;
-    auto system = co_await recognise(kArchiveSource);
-    if (system.format != kNoFormat) {
-      roots.push_back({kSystemMount, kArchiveSource, system.format});
-    } else {
-      printf("Nothing could be mounted at /%s.\n", kSystemMount);
-    }
-
-    // Then every volume something recognises, each under what it calls itself.
+    // Probe every partition before choosing one. A system identity that appears twice is no more
+    // useful than one that appears nowhere: neither says which bytes this boot was configured to
+    // use.
     std::vector<Mounts::Point> volumes;
+    Mounts::Point system;
+    size_t systemMatches = 0;
     auto listed = co_await volumeNames();
     for (const auto &name : listed) {
       auto found = co_await recognise(name);
       if (found.format == kNoFormat) {
         printf("%s holds no file system anything here can read.\n", name.c_str());
+        continue;
+      }
+
+      if (found.identifier == systemVolume_) {
+        system = {kSystemMount, name, found.format};
+        ++systemMatches;
         continue;
       }
 
@@ -206,15 +208,28 @@ public:
       volumes.push_back({std::move(point), name, found.format});
     }
 
+    if (systemMatches != 1) {
+      printf("The configured system volume %s matched %llu volumes; exactly one is required.\n",
+             systemVolume_.c_str(), static_cast<unsigned long long>(systemMatches));
+      executor_.stop();
+      co_return;
+    }
+
+    std::vector<Mounts::Point> roots;
+    printf("/%s is %s, identified as %s.\n", kSystemMount, system.source.c_str(),
+           systemVolume_.c_str());
+    roots.push_back(std::move(system));
     roots.push_back({kVolumesMount, std::string()});
     volumes_ = std::make_unique<Mounts>(*this, std::move(volumes));
     root_ = std::make_unique<Mounts>(*this, std::move(roots));
+    ready_ = true;
 
     executor_.stop();
   }
 
   // The one directory that is not a mount point: /Volumes, which this serves rather than mounts.
   Mounts *volumes() { return volumes_.get(); }
+  bool ready() const { return ready_; }
 
   ChannelHandle serve(Mounts &directory) {
     auto pair = base::Channel::create();
@@ -256,8 +271,8 @@ private:
     co_return opened.handles.service;
   }
 
-  // Every volume the partition layer found. An empty list is a machine with no readable disk, which
-  // is not an error -- the namespace is then /Desktop and an empty /Volumes.
+  // Every volume the partition layer found. An empty list cannot produce the configured system
+  // root, and assemble() reports that as a missing match.
   base::Async<std::vector<std::string>> volumeNames() {
     std::vector<std::string> names;
 
@@ -296,6 +311,7 @@ private:
   struct Recognised {
     size_t format = kNoFormat;
     std::string label;
+    std::string identifier;
   };
 
   // Every program whose manifest declares a file system, opened by the first service name it
@@ -314,6 +330,22 @@ private:
                           reservation.start()));
 
       BootArchive archive(at, extent);
+      BootArchive::File configuration;
+      if (!archive.find(kBootConfiguration, configuration)) {
+        printf("The boot archive has no %s.\n", kBootConfiguration);
+        co_return false;
+      }
+
+      boost::json::value document =
+          boost::json::parse(static_cast<const char *>(configuration.data));
+      auto object = document.if_object();
+      auto configured = object ? object->if_contains("systemVolume") : nullptr;
+      if (!configured || !configured->is_string() || configured->get_string().empty()) {
+        printf("%s does not name a systemVolume.\n", kBootConfiguration);
+        co_return false;
+      }
+      systemVolume_ = configured->get_string().c_str();
+
       for (const auto &payload : archive.filesIn(kPackageManifestDirectory)) {
         if ((payload.name.size() <= 5) ||
             (payload.name.substr(payload.name.size() - 5) != ".json")) {
@@ -374,6 +406,7 @@ private:
 
       found.format = index;
       found.label = probed.results().getLabel().cStr();
+      found.identifier = probed.results().getIdentifier().cStr();
       break;
     }
 
@@ -384,12 +417,14 @@ private:
   base::rpc::Client registryTransport_;
   rpc::ServiceRegistry::Client registry_;
   std::vector<std::string> names_;
+  std::string systemVolume_;
   std::vector<std::unique_ptr<Format>> formats_;
   std::unique_ptr<base::rpc::Client> volumesTransport_;
   std::unique_ptr<Mounts> root_;
   std::unique_ptr<Mounts> volumes_;
   std::vector<std::unique_ptr<rpc::Directory::Server>> servers_;
   std::vector<base::Channel> held_;
+  bool ready_ = false;
 };
 
 base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
@@ -469,6 +504,11 @@ int main(int, char *argv[], char *[]) {
 
     executor.spawn(tree.assemble());
     executor.run();
+
+    if (!tree.ready()) {
+      printf("%s did not assemble a system namespace.\n", argv[0]);
+      return 1;
+    }
 
     server.start();
     executor.run();

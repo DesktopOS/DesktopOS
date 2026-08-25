@@ -957,11 +957,12 @@ if user_space_supported
   # than to hold anything. One MBR partition holding a FAT32 filesystem: tools/mkfatimage.py writes
   # the partition table itself and leaves the filesystem interior to mtools.
   #
-  # What goes on it is what the boot archive already carries, so that the step which moves programs
-  # off the archive and onto a filesystem has somewhere to move them to. Sectors.txt is beside them
-  # because a file that fits in one cluster cannot show that a cluster chain is walked correctly; it
-  # is the same self-describing sectors Disk.img is made of, so a wrong cluster reads as a wrong
-  # sector number rather than as plausible bytes.
+  # This is the complete system install rooted at the eventual /Desktop: applications, services,
+  # libraries, package manifests, and boot configuration. The boot archive temporarily duplicates
+  # it until the Loader can hand its catalog over to this install. Sectors.txt is beside them because
+  # a file that fits in one cluster cannot show that a cluster chain is walked correctly; it is the
+  # same self-describing sectors Disk.img is made of, so a wrong cluster reads as a wrong sector
+  # number rather than as plausible bytes.
   #############################################################
 
   volume_command = [
@@ -974,23 +975,37 @@ if user_space_supported
   volume_inputs = []
 
   foreach name : app_programs
-    volume_command += ['--entry', '/Desktop/Apps/' + name, program_bin_map[name]]
+    volume_command += ['--entry', '/Apps/' + name, program_bin_map[name]]
     volume_inputs += program_bin_map[name]
   endforeach
 
   foreach name, file : boot_libraries
-    volume_command += ['--entry', '/Desktop/Libraries/' + name, file]
+    volume_command += ['--entry', '/Libraries/' + name, file]
     volume_inputs += file
   endforeach
 
   volume_command += [
     '--entry',
-    '/Desktop/Configuration/Boot.json',
+    '/Configuration/Boot.json',
     boot_configuration,
   ]
   volume_inputs += boot_configuration
 
-  volume_command += ['--fixture', '/Desktop/Test/Sectors.txt', '600']
+  foreach name : service_programs
+    volume_command += ['--entry', '/Services/' + name, program_bin_map[name]]
+    volume_inputs += program_bin_map[name]
+  endforeach
+
+  foreach manifest : service_manifests
+    volume_command += [
+      '--entry',
+      '/Manifests/Packages/' + fs.name(manifest),
+      manifest,
+    ]
+    volume_inputs += manifest
+  endforeach
+
+  volume_command += ['--fixture', '/Test/Sectors.txt', '600']
 
   volume_image = custom_target(
     'Volume.img',
