@@ -28,6 +28,7 @@ program_schemas += {
     'filesystem',
     'vfs',
     'logger',
+    'display',
   ],
 }
 

@@ -31,11 +31,21 @@ program_sources += {
     'virtio/pci.cpp',
     'virtio/queue.cpp',
   ) + base_log_source,
+  # The command layout is a file of its own, so that what the device reads is one
+  # thing to get right and the order the commands go in is another -- the split
+  # services/filesystem keeps between fat.cpp and the code that awaits.
+  'VirtioGpu': files(
+    'virtiogpu/virtiogpu.cpp',
+    'virtio/transport.cpp',
+    'virtio/pci.cpp',
+    'virtio/queue.cpp',
+  ) + base_log_source,
 }
 
 capnp_schemas += {
   'entropy': 'drivers/entropy.capnp',
   'block': 'drivers/block.capnp',
+  'display': 'drivers/display.capnp',
 }
 
 program_schemas += {
@@ -43,14 +53,28 @@ program_schemas += {
   'PciBus': ['device', 'service_registry', 'logger'],
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
+  'VirtioGpu': ['device', 'display', 'service_registry', 'logger'],
 }
 
-dynamic_programs += ['NullDriver', 'PciBus', 'VirtioEntropy', 'VirtioBlock']
-service_programs += ['NullDriver', 'PciBus', 'VirtioEntropy', 'VirtioBlock']
+dynamic_programs += [
+  'NullDriver',
+  'PciBus',
+  'VirtioEntropy',
+  'VirtioBlock',
+  'VirtioGpu',
+]
+service_programs += [
+  'NullDriver',
+  'PciBus',
+  'VirtioEntropy',
+  'VirtioBlock',
+  'VirtioGpu',
+]
 
 service_manifests += files(
   'nulldriver/nulldriver.json',
   'pcibus/pcibus.json',
   'virtioentropy/virtioentropy.json',
   'virtioblock/virtioblock.json',
+  'virtiogpu/virtiogpu.json',
 )

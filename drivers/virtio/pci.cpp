@@ -171,10 +171,27 @@ bool PciTransport::probe(volatile void *configuration, const char *&reason) {
   write16(configuration_, kCommandRegister,
           static_cast<uint16_t>(command | kCommandMemorySpace | kCommandBusMaster));
 
-  // What the function is, out of configuration space rather than out of any virtio structure. The
-  // subsystem identifier is what a virtio device's kind is on this bus.
+  // What the function is, out of configuration space rather than out of any virtio structure.
+  //
+  // Two rules, because there are two kinds of virtio function on this bus. A *transitional* one
+  // carries a device identifier in 0x1000..0x103f and says what it is in its subsystem identifier,
+  // which is the arrangement legacy drivers had to use and which virtio-blk and virtio-rng still
+  // present. A *modern only* one -- virtio-gpu is the first of them here -- carries 0x1040 plus the
+  // device kind, and its subsystem identifier is whatever the implementation felt like: QEMU's GPU
+  // says 0x1100 there, which is not a device kind at all and which read as one made this driver
+  // decline the only device it exists for.
+  //
+  // The device identifier is preferred where it is meaningful, because it is the one the
+  // specification says is authoritative for a 1.0 device.
   vendorId_ = read16(configuration_, 0x00);
-  deviceId_ = read16(configuration_, 0x2e);
+
+  auto function = read16(configuration_, 0x02);
+  if ((function >= kModernDeviceBase) && (function < kModernDeviceBase + kMaxDeviceKind)) {
+    deviceId_ = static_cast<uint32_t>(function - kModernDeviceBase);
+  } else {
+    deviceId_ = read16(configuration_, 0x2e);
+  }
+
   return true;
 }
 

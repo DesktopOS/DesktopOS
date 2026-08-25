@@ -217,7 +217,7 @@ kernel's console had colour and cursor calls that no system call ever exposed, a
 | 1 | The system call splits: `debugWrite` replaces the console call, and the kernel's console goes | done |
 | 2 | One-way methods; the Logger, its client library and its configuration | done |
 | 3 | Every service and every driver logs instead of printing | done |
-| 4 | `VirtioGpu` and the `Display` interface, on both machines | |
+| 4 | `VirtioGpu` and the `Display` interface, on both machines | done |
 | 5 | The Console, `Stream`, and descriptors 0 through 2 | |
 | 6 | Handles at process creation, and redirection through the Loader | |
 

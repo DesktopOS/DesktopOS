@@ -47,11 +47,10 @@ constexpr std::string_view kConfiguration = "/Desktop/Configuration/Log.json";
 // writing a file needs writing to work -- phase 9 of services/files.md. When it arrives this is
 // where it goes, and the interface above does not change.
 void writeToPort(desktop::base::LogLevel level, std::string_view tag, std::string_view message) {
-  // Formatted here rather than in the caller because this is the target's business: another target
-  // would want the fields and not a sentence. libbase's fallback formats its own for the same
-  // reason and produces the same shape, so a line that took either path reads the same.
-  desktop::base::logTagged(level, tag.empty() ? "?" : std::string(tag).c_str(), "%.*s",
-                           static_cast<int>(message.size()), message.data());
+  // logToPort and not logTagged, which would be a second filter on terms that are not this
+  // program's: by the time a line reaches here the filter above has already decided to keep it.
+  // Going back through the fallback is exactly how this dropped every debug line it had kept.
+  desktop::base::logToPort(level, std::string(tag).c_str(), message.data(), message.size());
 }
 
 desktop::base::LogLevel toLogLevel(::Level level) {
@@ -115,6 +114,23 @@ public:
 private:
   desktop::logger::Filter filter_;
 };
+
+// This program's own lines, which go through its own filter and its own target rather than through
+// the fallback. A Logger is a service, so what it says about itself is a log line like any other
+// and should be kept on the same terms as everything else it is told -- which the fallback, with a
+// threshold of its own, would not do.
+LoggerImplementation *Self = nullptr;
+
+void writeOwnLine(desktop::base::LogLevel level, const char *tag, const char *message,
+                  size_t length) {
+  desktop::base::logToPort(level, tag, message, length);
+}
+
+bool keepsOwnLine(desktop::base::LogLevel level, const char *tag) {
+  return !Self || Self->filter().keeps(level, tag ? tag : "");
+}
+
+constexpr desktop::base::LogOperations kOwnOperations = {writeOwnLine, keepsOwnLine};
 
 // Each connect carries one caller's channel and nothing else. The channel is the identity, which is
 // also what makes a per-caller level meaningful later: this knows which channel a line came in on.
@@ -200,6 +216,8 @@ int main(int, char *argv[], char *[]) {
   }
 
   LoggerImplementation service;
+  Self = &service;
+  desktop::base::setLogOperations(&kOwnOperations);
 
   try {
     readConfiguration(service.filter());

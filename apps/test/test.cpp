@@ -45,6 +45,8 @@
 #include <desktop/types.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <display.capnp.h>
+#include <display.rpc.h>
 #include <entropy.capnp.h>
 #include <entropy.rpc.h>
 #include <errno.h>
@@ -1529,6 +1531,7 @@ static int readBootArchive() {
       "/Desktop/Services/PciBus",
       "/Desktop/Services/VirtioEntropy",
       "/Desktop/Services/VirtioBlock",
+      "/Desktop/Services/VirtioGpu",
       "/Desktop/Manifests/Packages/logger.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
       "/Desktop/Manifests/Packages/volumes.json",
@@ -1538,6 +1541,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/pcibus.json",
       "/Desktop/Manifests/Packages/virtioentropy.json",
       "/Desktop/Manifests/Packages/virtioblock.json",
+      "/Desktop/Manifests/Packages/virtiogpu.json",
       "/Desktop/Configuration/Boot.json",
       "/Desktop/Configuration/Log.json",
   };
@@ -3588,6 +3592,172 @@ static int useDevices() {
   executor.run();
 
   desktop::base::handleClose(channel);
+  return failures;
+}
+
+// Opens one device by name out of the registry, so that a caller of a device class has a step it
+// can take before it starts speaking that class's interface.
+static desktop::base::Task openDevice(desktop::base::Executor &executor,
+                                      desktop::rpc::DeviceRegistry::Client &devices,
+                                      const char *name, desktop::ChannelHandle &channel,
+                                      int &failures) {
+  auto request = devices.openRequest();
+  request.setName(name);
+
+  auto opened = co_await request.send();
+  if (!opened.ok()) {
+    printf("  opening %s failed with %ld.\n", name, static_cast<long>(opened.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  channel = opened.handles.device;
+  executor.stop();
+}
+
+// Exercises the display: the mode it is in, the pixels behind it, and saying that some of them
+// changed.
+//
+// What is being shown is that a picture is memory. Nothing here sends a pixel anywhere -- the
+// framebuffer is a pageset this process maps and writes to directly, exactly as a file is -- and
+// the only message is the one that says which rectangle to put on the screen. That is the bargain
+// drivers/display.capnp makes and the reason a console can be a program.
+static desktop::base::Task displayCaller(desktop::base::Executor &executor,
+                                         desktop::rpc::Display::Client &display, int &failures) {
+  auto mode = co_await display.modeRequest().send();
+  if (!mode.ok()) {
+    printf("  asking for the mode failed with %ld.\n", static_cast<long>(mode.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto width = mode.results().getWidth();
+  auto height = mode.results().getHeight();
+  auto stride = mode.results().getStride();
+  printf("  display/0 is %ux%u, %u bytes to a row.\n", width, height, stride);
+
+  if (!width || !height || (stride < width * 4)) {
+    printf("  a mode with no pixels, or rows too short to hold them.\n");
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto frame = co_await display.frameRequest().send();
+  if (!frame.ok()) {
+    printf("  asking for the framebuffer failed with %ld.\n", static_cast<long>(frame.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto extent = static_cast<size_t>(frame.results().getSize());
+  if (extent < static_cast<size_t>(stride) * height) {
+    printf("  the framebuffer is %llu bytes, which is less than the mode needs.\n",
+           static_cast<unsigned long long>(extent));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Pageset pixels(desktop::base::PagesetRef(frame.handles.pages, extent));
+  auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+  auto *base = reinterpret_cast<uint8_t *>(
+      reservation.map(pixels, extent, desktop::MemoryPermissions::kReadWrite,
+                      desktop::MemoryCache::kWriteBack, 0, reservation.start()));
+
+  // Four quadrants of flat colour, which is a picture that is obviously right or obviously wrong
+  // from across a room -- and which no amount of getting the stride wrong produces by accident.
+  constexpr uint32_t kColours[] = {0x00c04040, 0x0040c040, 0x004040c0, 0x00c0c040};
+  for (uint32_t y = 0; y < height; ++y) {
+    auto *row = reinterpret_cast<uint32_t *>(base + static_cast<size_t>(y) * stride);
+    for (uint32_t x = 0; x < width; ++x) {
+      row[x] = kColours[((y >= height / 2) ? 2 : 0) + ((x >= width / 2) ? 1 : 0)];
+    }
+  }
+
+  auto shown = co_await [&] {
+    auto request = display.flushRequest();
+    request.setX(0);
+    request.setY(0);
+    request.setWidth(width);
+    request.setHeight(height);
+    return request.send();
+  }();
+
+  if (!shown.ok()) {
+    printf("  flushing the whole screen failed with %ld.\n", static_cast<long>(shown.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  printf("  painted %ux%u and put it on the screen.\n", width, height);
+
+  // A rectangle outside the mode, which is clipped rather than refused: a caller that rounded one
+  // outward should not have to have got the arithmetic exactly right.
+  auto clipped = co_await [&] {
+    auto request = display.flushRequest();
+    request.setX(width - 8);
+    request.setY(height - 8);
+    request.setWidth(4096);
+    request.setHeight(4096);
+    return request.send();
+  }();
+
+  if (!clipped.ok()) {
+    printf("  a rectangle past the edge was refused with %ld, and should have been clipped.\n",
+           static_cast<long>(clipped.status()));
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+// Opens the display the Device Manager bound and draws on it.
+static int useDisplay() {
+  printf("Drawing on the display:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
+    printf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::ChannelHandle device;
+
+  {
+    desktop::base::rpc::Client transport(executor, channel,
+                                         desktop::rpc::DeviceRegistry::kInterfaceId);
+    desktop::rpc::DeviceRegistry::Client devices(transport);
+    transport.start();
+    executor.spawn(openDevice(executor, devices, "display/0", device, failures));
+    executor.run();
+    transport.stop();
+  }
+
+  desktop::base::handleClose(channel);
+
+  if (!device.isValid()) {
+    printf("  nothing answers to display/0, and the build gives both machines one.\n");
+    return 1;
+  }
+
+  desktop::base::rpc::Client transport(executor, device, desktop::rpc::Display::kInterfaceId);
+  desktop::rpc::Display::Client display(transport);
+  transport.start();
+  executor.spawn(displayCaller(executor, display, failures));
+  executor.run();
+
+  desktop::base::handleClose(device);
   return failures;
 }
 
@@ -5979,6 +6149,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useDevices()) {
+    return result;
+  }
+
+  if (auto result = useDisplay()) {
     return result;
   }
 

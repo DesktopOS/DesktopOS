@@ -53,6 +53,7 @@ public:
   // The device kinds this tree has a driver for, out of the many the specification numbers.
   static constexpr uint32_t kDeviceBlock = 2;
   static constexpr uint32_t kDeviceEntropy = 4;
+  static constexpr uint32_t kDeviceGpu = 16;
 
   uint32_t deviceId() const { return deviceId_; }
   uint32_t vendorId() const { return vendorId_; }

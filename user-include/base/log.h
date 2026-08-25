@@ -80,6 +80,16 @@ Export const char *logTag();
 // allocates is one that cannot report the failure to allocate.
 inline constexpr size_t kMaxLogLength = 1024;
 
+// Writes one already-formatted line to the kernel's debug port, with its level and tag in front of
+// it, and consults no filter at all.
+//
+// This is what a *target* does, as distinct from what a caller does. Everything above has a filter
+// to get past first; by the time a line reaches here somebody has already decided to keep it, and
+// asking a second time is how the Logger came to drop the lines its own filter had kept -- its
+// target went back through the fallback, which filtered them again on terms that were not the
+// Logger's.
+Export void logToPort(LogLevel level, const char *tag, const char *message, size_t length);
+
 // What a log line can be sent through, as a table of function pointers rather than as a call.
 //
 // Because of where the two halves live, which is the arrangement <base/files.h> already uses for

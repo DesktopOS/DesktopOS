@@ -862,6 +862,7 @@ if user_space_supported
     'PciBus',
     'VirtioEntropy',
     'VirtioBlock',
+    'VirtioGpu',
   ]
   boot_service_manifests = files(
     'services/logger/logger.json',
@@ -873,6 +874,7 @@ if user_space_supported
     'drivers/pcibus/pcibus.json',
     'drivers/virtioentropy/virtioentropy.json',
     'drivers/virtioblock/virtioblock.json',
+    'drivers/virtiogpu/virtiogpu.json',
   )
 
   boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
@@ -1100,10 +1102,19 @@ if machine == 'pc'
     'core2duo',
     '-smp',
     '4',
-    # The same two devices the virt board is given, on the bus this machine has
-    # them on.
+    # The same devices the virt board is given, on the bus this machine has them
+    # on.
     '-device',
     'virtio-rng-pci',
+    # The display. -vga none because QEMU would otherwise give this machine a
+    # second display adapter nothing drives, and two of them are two consoles in
+    # the window with only one of them painted. The kernel's VGA text mode went
+    # with kernel::console -- see services/output.md -- so there is nothing left
+    # that wants the standard adapter.
+    '-vga',
+    'none',
+    '-device',
+    'virtio-gpu-pci',
     '-drive',
     'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
     '-device',
@@ -1159,11 +1170,10 @@ else
     'cortex-a72',
     '-smp',
     '4',
-    # virt has no display device, but QEMU still opens an empty window without
-    # this. The PC target deliberately keeps its window: that is where the VGA
-    # console goes.
-    '-display',
-    'none',
+    # A window, because there is a display in it now: virtio-gpu-device below is
+    # the same device the PC gets on PCI, and the console draws into what its
+    # driver hands out. Before there was one this said -display none, the virt
+    # board having nothing to show.
     '-kernel',
     arm64_image.full_path(),
     # The boot archive, which this board takes as a ramdisk. QEMU records where
@@ -1186,6 +1196,9 @@ else
     # reading, and a request that is one buffer the device fills.
     '-device',
     'virtio-rng-device',
+    # And the display, which is the PC's virtio-gpu-pci on this board's transport.
+    '-device',
+    'virtio-gpu-device',
     # And a disk, whose every sector says which sector it is -- see
     # tools/mkdisk.py. There is no filesystem, so what a block driver is checked
     # against is that the bytes at a sector are the bytes written to that sector,

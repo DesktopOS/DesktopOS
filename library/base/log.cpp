@@ -49,13 +49,16 @@ const char *nameOf(LogLevel level) {
   return "????";
 }
 
+} // namespace
+
 // Straight to the kernel's debug port. This is where a line goes when there is no Logger to send it
-// to, which is the case for a program linking no log library, for anything running before the
-// Logger has been started, and for the Loader that starts it.
+// to -- a program linking no log library, anything running before the Logger has been started, the
+// Loader that starts it -- and it is also what the Logger's own target is.
 //
 // It formats the level and the tag itself rather than sending them separately, because the port
-// takes bytes and nothing on the other end of it knows what a field is.
-void writeToPort(LogLevel level, const char *tag, const char *message, size_t length) {
+// takes bytes and nothing on the other end of it knows what a field is. Formatting it in one place
+// is what makes a line that took the fallback read the same as one that went through the Logger.
+void logToPort(LogLevel level, const char *tag, const char *message, size_t length) {
   char line[kMaxLogLength + 64];
 
   auto used = snprintf(line, sizeof(line), "%s %s: ", nameOf(level), tag ? tag : "?");
@@ -77,7 +80,6 @@ void writeToPort(LogLevel level, const char *tag, const char *message, size_t le
   size_t written = 0;
   debugWrite(line, at, &written);
 }
-} // namespace
 
 void setLogOperations(const LogOperations *operations) { Installed = operations; }
 
@@ -132,7 +134,7 @@ void logTaggedv(LogLevel level, const char *tag, const char *format, va_list arg
     return;
   }
 
-  writeToPort(level, tag, message, length);
+  logToPort(level, tag, message, length);
 }
 
 void logTagged(LogLevel level, const char *tag, const char *format, ...) {

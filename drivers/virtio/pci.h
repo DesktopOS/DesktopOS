@@ -24,6 +24,15 @@ namespace desktop::virtio {
 // cannot be one call.
 class PciTransport : public Transport {
 public:
+  // Where a modern-only function's device identifier starts. A PCI device identifier of
+  // kModernDeviceBase plus a kind is a virtio 1.0 function saying what it is; anything below it is
+  // a transitional function, which says the same thing in its subsystem identifier instead.
+  static constexpr uint16_t kModernDeviceBase = 0x1040;
+
+  // How far above that the specification assigns kinds. Bounded so that a device identifier which
+  // merely happens to be large is not read as a virtio kind.
+  static constexpr uint16_t kMaxDeviceKind = 0x40;
+
   // The four structures the specification defines, and the one this does not use.
   static constexpr uint8_t kCapabilityCommon = 1;
   static constexpr uint8_t kCapabilityNotify = 2;

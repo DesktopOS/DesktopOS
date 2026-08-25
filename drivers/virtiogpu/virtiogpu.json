@@ -1,0 +1,7 @@
+{
+  "program": "VirtioGpu",
+  "services": ["driver.virtio-gpu"],
+  "devices": ["dt:virtio,mmio", "pci:1af4:1050"],
+  "class": "display",
+  "system": ["contiguous-memory"]
+}
