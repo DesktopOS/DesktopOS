@@ -8,12 +8,13 @@
 
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace {
 
-int expectManifest(const char *text, desktop::SystemRights rights) {
+int expectManifest(std::string_view text, desktop::SystemRights rights) {
   loader::Declaration declaration;
   std::string error;
   if (!loader::parseManifest(text, declaration, error)) {
@@ -30,7 +31,7 @@ int expectManifest(const char *text, desktop::SystemRights rights) {
   return 0;
 }
 
-int expectRefused(const char *text, const char *expected) {
+int expectRefused(std::string_view text, const char *expected) {
   loader::Declaration declaration;
   std::string error;
   if (loader::parseManifest(text, declaration, error)) {
@@ -47,7 +48,7 @@ int expectRefused(const char *text, const char *expected) {
   return 0;
 }
 
-int expectDriver(const char *text) {
+int expectDriver(std::string_view text) {
   loader::Declaration declaration;
   std::string error;
   if (!loader::parseManifest(text, declaration, error)) {
@@ -64,7 +65,7 @@ int expectDriver(const char *text) {
   return 0;
 }
 
-int expectFileSystem(const char *text) {
+int expectFileSystem(std::string_view text) {
   loader::Declaration declaration;
   std::string error;
   if (!loader::parseManifest(text, declaration, error)) {
@@ -91,6 +92,9 @@ loader::Declaration declaration(const char *program, const char *service) {
 int main() {
   int failures = 0;
   failures += expectManifest(R"({"program":"Program","services":["service"]})",
+                             desktop::SystemRights::kNone);
+  constexpr char kBounded[] = "{\"program\":\"Program\",\"services\":[\"service\"]}trailing";
+  failures += expectManifest(std::string_view(kBounded, sizeof(kBounded) - sizeof("trailing")),
                              desktop::SystemRights::kNone);
   failures += expectManifest(R"({"program":"Program","services":["service"],"system":[]})",
                              desktop::SystemRights::kNone);

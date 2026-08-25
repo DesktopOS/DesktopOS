@@ -826,10 +826,10 @@ if user_space_supported
   # a machine whose firmware has no module concept gets the same bytes as a
   # ramdisk. See the docstring in that script for the format.
   #
-  # Loader is what the kernel starts, from /Desktop/Services. It builds a process
-  # from an image in /Desktop/Apps or /Desktop/Services and hands the archive on to
-  # it as a pageset. Everything after that the Loader starts itself, out of this
-  # same archive.
+  # Loader is what the kernel starts, from /Desktop/Services. The archive contains
+  # Test plus the service chain needed to discover, read and mount the system
+  # volume. Once VFS answers, Loader validates the complete catalog on /Desktop and
+  # every later image comes from there.
   #
   # The shared objects are here because every program but the Loader is bound
   # against them, and the archive is how anything reaches the machine before there
@@ -838,14 +838,39 @@ if user_space_supported
   # them up by, within /Desktop/Libraries.
   #############################################################
 
-  boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
+  boot_app_programs = ['Test']
+  boot_service_programs = [
+    'Loader',
+    'DeviceManager',
+    'Volumes',
+    'FatFs',
+    'Vfs',
+    'NullDriver',
+    'PciBus',
+    'VirtioEntropy',
+    'VirtioBlock',
+  ]
+  boot_service_manifests = files(
+    'services/devicemanager/devicemanager.json',
+    'services/volumes/volumes.json',
+    'services/filesystem/fatfs.json',
+    'services/vfs/vfs.json',
+    'drivers/nulldriver/nulldriver.json',
+    'drivers/pcibus/pcibus.json',
+    'drivers/virtioentropy/virtioentropy.json',
+    'drivers/virtioblock/virtioblock.json',
+  )
 
-  foreach name : app_programs
+  boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
+  boot_program_bins = []
+
+  foreach name : boot_app_programs
     boot_archive_command += [
       '--entry',
       '/Desktop/Apps/' + name,
       program_bin_map[name],
     ]
+    boot_program_bins += program_bin_map[name]
   endforeach
 
   boot_libraries = {
@@ -857,18 +882,18 @@ if user_space_supported
     boot_archive_command += ['--entry', '/Desktop/Libraries/' + name, file]
   endforeach
 
-  foreach name : service_programs
+  foreach name : boot_service_programs
     boot_archive_command += [
       '--entry',
       '/Desktop/Services/' + name,
       program_bin_map[name],
     ]
+    boot_program_bins += program_bin_map[name]
   endforeach
 
-  # Every package manifest declared by a service lands in the one directory the
-  # Loader scans. Adding another manifest to service_manifests is enough to pack
-  # and discover it; there is no parallel hard-coded command entry to update.
-  foreach manifest : service_manifests
+  # Only declarations needed before the handoff belong here. The system volume still receives
+  # service_manifests in full below.
+  foreach manifest : boot_service_manifests
     boot_archive_command += [
       '--entry',
       '/Desktop/Manifests/Packages/' + fs.name(manifest),
@@ -885,7 +910,7 @@ if user_space_supported
   boot_archive = custom_target(
     'Boot.img',
     output: 'Boot.img',
-    input: program_bins + service_manifests + [
+    input: boot_program_bins + boot_service_manifests + [
       base_shared_library[0],
       cxx_shared_library[0],
       base_cpp_shared_library[0],
@@ -958,11 +983,11 @@ if user_space_supported
   # the partition table itself and leaves the filesystem interior to mtools.
   #
   # This is the complete system install rooted at the eventual /Desktop: applications, services,
-  # libraries, package manifests, and boot configuration. The boot archive temporarily duplicates
-  # it until the Loader can hand its catalog over to this install. Sectors.txt is beside them because
-  # a file that fits in one cluster cannot show that a cluster chain is walked correctly; it is the
-  # same self-describing sectors Disk.img is made of, so a wrong cluster reads as a wrong sector
-  # number rather than as plausible bytes.
+  # libraries, package manifests, and boot configuration. Its bootstrap subset is duplicated in the
+  # boot archive so the Loader can reach and hand its catalog over to this install. Sectors.txt is
+  # beside them because a file that fits in one cluster cannot show that a cluster chain is walked
+  # correctly; it is the same self-describing sectors Disk.img is made of, so a wrong cluster reads
+  # as a wrong sector number rather than as plausible bytes.
   #############################################################
 
   volume_command = [

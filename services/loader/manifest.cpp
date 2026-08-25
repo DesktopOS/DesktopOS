@@ -47,13 +47,13 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
 }
 } // namespace
 
-bool parseManifest(const char *text, Declaration &declaration, std::string &error) {
+bool parseManifest(std::string_view text, Declaration &declaration, std::string &error) {
   boost::json::value document;
 
   // The parse throws on anything malformed, which is every way a file can fail to be JSON at all.
   // Everything below it is this system's own shape rules, which are checked rather than thrown.
   try {
-    document = boost::json::parse(text);
+    document = boost::json::parse(boost::json::string_view(text.data(), text.size()));
   } catch (const std::exception &thrown) {
     error = thrown.what();
     return false;

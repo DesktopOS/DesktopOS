@@ -336,8 +336,8 @@ private:
         co_return false;
       }
 
-      boost::json::value document =
-          boost::json::parse(static_cast<const char *>(configuration.data));
+      boost::json::value document = boost::json::parse(boost::json::string_view(
+          static_cast<const char *>(configuration.data), configuration.size));
       auto object = document.if_object();
       auto configured = object ? object->if_contains("systemVolume") : nullptr;
       if (!configured || !configured->is_string() || configured->get_string().empty()) {
@@ -354,7 +354,8 @@ private:
 
         loader::Declaration declaration;
         std::string error;
-        if (!loader::parseManifest(static_cast<const char *>(payload.data), declaration, error)) {
+        if (!loader::parseManifest({static_cast<const char *>(payload.data), payload.size},
+                                   declaration, error)) {
           continue;
         }
 

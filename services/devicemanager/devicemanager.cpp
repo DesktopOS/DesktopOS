@@ -176,7 +176,8 @@ public:
 
       loader::Declaration declaration;
       std::string error;
-      if (!loader::parseManifest(static_cast<const char *>(payload.data), declaration, error)) {
+      if (!loader::parseManifest({static_cast<const char *>(payload.data), payload.size},
+                                 declaration, error)) {
         printf("%.*s is not a manifest: %s.\n", static_cast<int>(payload.path.size()),
                payload.path.data(), error.c_str());
         continue;

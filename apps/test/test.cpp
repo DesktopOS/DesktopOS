@@ -1515,26 +1515,21 @@ static int readBootArchive() {
   // with it -- which is what went wrong every time a phase added a driver.
   constexpr std::string_view kExpectedPaths[] = {
       "/Desktop/Apps/Test",
-      "/Desktop/Apps/Hello",
       "/Desktop/Libraries/libbase.so",
       "/Desktop/Libraries/libc++.so",
       "/Desktop/Libraries/libbase-cpp.so",
       "/Desktop/Services/Loader",
-      "/Desktop/Services/TestService",
       "/Desktop/Services/DeviceManager",
       "/Desktop/Services/Volumes",
       "/Desktop/Services/FatFs",
-      "/Desktop/Services/ArchiveFs",
       "/Desktop/Services/Vfs",
       "/Desktop/Services/NullDriver",
       "/Desktop/Services/PciBus",
       "/Desktop/Services/VirtioEntropy",
       "/Desktop/Services/VirtioBlock",
-      "/Desktop/Manifests/Packages/testservice.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
       "/Desktop/Manifests/Packages/volumes.json",
       "/Desktop/Manifests/Packages/fatfs.json",
-      "/Desktop/Manifests/Packages/archivefs.json",
       "/Desktop/Manifests/Packages/vfs.json",
       "/Desktop/Manifests/Packages/nulldriver.json",
       "/Desktop/Manifests/Packages/pcibus.json",
@@ -5908,6 +5903,13 @@ int main(int argc, char *argv[], char *[]) {
 
   // Last of the system exercises, because they are the only ones that need something outside this
   // process to answer: everything above holds both ends of whatever it is testing.
+  //
+  // The namespace comes first because opening it is the Loader's handoff barrier: once /Desktop is
+  // validated, later bare application and service names must come from the installed catalog.
+  if (auto result = useNamespace()) {
+    return result;
+  }
+
   if (auto result = useLoader()) {
     return result;
   }
@@ -5925,10 +5927,6 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useFileSystem()) {
-    return result;
-  }
-
-  if (auto result = useNamespace()) {
     return result;
   }
 

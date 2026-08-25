@@ -11,6 +11,7 @@
 
 #include "../vfs/client.h"
 
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/error.h>
@@ -41,9 +42,9 @@
 #include <vfs.rpc.h>
 
 // The first user mode program. The kernel starts this one, having copied it into a fresh address
-// space itself, and it starts everything else: given a name in the boot archive it makes a process,
-// places the image's segments in that process's memory, builds the stack the C library expects and
-// lets the first thread go.
+// space itself, and it starts everything else: given a name in the bootstrap archive or installed
+// system it makes a process, places the image's segments in that process's memory, builds the stack
+// the C library expects and lets the first thread go.
 //
 // The kernel is not involved in any of that. kernel/process/loader.cpp knows how to start exactly
 // one static image and is meant to stay that way; everything here is ordinary system calls made
@@ -56,11 +57,12 @@ namespace {
 
 using desktop::SystemCallError;
 
-// What the loader starts. One name for now, and the archive says where the bytes are.
+// The initial program. It is necessarily in the bootstrap archive because it runs before VFS.
 constexpr char kProgram[] = "Test";
 constexpr std::string_view kAppsDirectory = "/Desktop/Apps";
 constexpr std::string_view kServicesDirectory = "/Desktop/Services";
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
+constexpr std::string_view kBootConfiguration = "/Desktop/Configuration/Boot.json";
 
 // What a program's libraries are kept in, relative to the directory tree it was found in. The
 // archive lays them out this way and so does a volume, which is what lets one rule serve both.
@@ -502,7 +504,8 @@ public:
 
       loader::Declaration declaration;
       std::string error;
-      if (!loader::parseManifest(static_cast<const char *>(payload.data), declaration, error)) {
+      if (!loader::parseManifest({static_cast<const char *>(payload.data), payload.size},
+                                 declaration, error)) {
         printf("%.*s is not a manifest: %s.\n", static_cast<int>(payload.path.size()),
                payload.path.data(), error.c_str());
         continue;
@@ -532,8 +535,8 @@ public:
   // than a program that happens to be running. Null rather than a raised failure, because asking
   // for a name the archive does not carry is an ordinary thing for a program to do.
   // The archive's copy of a program, which is where everything the system starts with comes from.
-  Session *start(const char *name, bool service,
-                 desktop::SystemRights systemRights = desktop::SystemRights::kNone) {
+  Session *startBoot(const char *name, bool service,
+                     desktop::SystemRights systemRights = desktop::SystemRights::kNone) {
     ArchiveSource programs(archive_, service ? kServicesDirectory : kAppsDirectory);
     ArchiveSource libraries(archive_, kLibrariesDirectory);
 
@@ -667,14 +670,18 @@ public:
       co_return desktop::ChannelHandle();
     }
 
+    // A successful namespace activation replaces declarations_ while this call may be suspended on
+    // the provider. Keep values, not a pointer into the catalog that another handler can swap.
+    auto program = declaration->program;
+    auto systemRights = declaration->system;
+
     // Started because somebody asked for it, which is the whole point of declaring rather than
     // registering: nothing had to have run before this to make the name mean something.
-    auto instance = running(declaration->program);
+    auto instance = running(program);
     if (!instance) {
-      printf("%s is not running, so opening %s starts it.\n", declaration->program.c_str(),
-             name.c_str());
+      printf("%s is not running, so opening %s starts it.\n", program.c_str(), name.c_str());
 
-      instance = start(declaration->program.c_str(), true, declaration->system);
+      instance = co_await startNamed(program, true, systemRights);
       if (!instance) {
         co_return desktop::ChannelHandle();
       }
@@ -694,7 +701,7 @@ public:
 
     auto response = co_await request.send();
     if (!response.ok()) {
-      printf("%s would not take a caller: %ld.\n", declaration->program.c_str(),
+      printf("%s would not take a caller: %ld.\n", program.c_str(),
              static_cast<long>(response.status()));
 
       // Both ends go on the way out. The far one is gone if the call was written and still here if
@@ -708,21 +715,27 @@ public:
     // would only be answered with kBadFile.
     pair.second.release();
 
+    // The first accepted namespace connection is the boundary between bootstrap and the installed
+    // system. The caller does not receive a usable namespace until the Loader has validated and
+    // adopted the catalog mounted there; concurrent callers wait for that one decision.
+    if ((name == kNamespaceService) && !co_await activateIfNeeded(*instance)) {
+      status = SystemCallError::kBadFormat;
+      co_return desktop::ChannelHandle();
+    }
+
     status = SystemCallError::kSuccess;
     co_return pair.first.release();
   }
 
-  // A program off a volume, reached through the namespace.
-  //
-  // The archive stays where everything that has to exist before a volume can be mounted comes from;
-  // this is for everything after that. What it costs over the archive path is the walk and the
-  // mappings, and nothing else: an image is a pageset and an offset into it either way, so the
-  // placement below this is the same code.
-  desktop::base::Async<Session *> startFromNamespace(const std::string &path) {
+  // A program reached through the namespace. The archive stays where everything that has to exist
+  // before the system volume can be mounted comes from; this is the normal path after that.
+  desktop::base::Async<Session *>
+  startFromNamespace(const std::string &path, bool asService = false,
+                     desktop::SystemRights systemRights = desktop::SystemRights::kNone) {
     // Where the program is, and where its libraries are. Strip the program's own name and the
     // directory holding it, and what is left is the install the two share -- so
-    // /Volumes/DESKTOPOS/Desktop/Apps/Hello has its libraries in
-    // /Volumes/DESKTOPOS/Desktop/Libraries, which is the layout the archive uses as well.
+    // /Desktop/Apps/Hello has its libraries in /Desktop/Libraries, which is the layout the archive
+    // uses as well.
     auto lastSlash = path.rfind('/');
     if (!lastSlash || (lastSlash == std::string::npos)) {
       printf("%s does not name a program inside a directory.\n", path.c_str());
@@ -799,7 +812,7 @@ public:
     }
 
     loader::Located image{program.payload, program.pages};
-    auto *session = startWith(name.c_str(), false, desktop::SystemRights::kNone, image, libraries);
+    auto *session = startWith(name.c_str(), asService, systemRights, image, libraries);
 
     rootTransport.stop();
     namespaceTransport.stop();
@@ -812,11 +825,10 @@ public:
     std::string requested = context.params().getName().cStr();
     printf("A program asked for %s to be started.\n", requested.c_str());
 
-    // A name is something in the archive and a path is something in the namespace. Which is the
-    // whole of the difference from here: both end in startWith, and neither knows where the other
-    // one's bytes came from.
+    // Once the installed catalog is active, a bare name is resolved inside it too. An absolute path
+    // remains useful for launching an image outside the catalog's Apps directory.
     auto *session = requested.starts_with('/') ? co_await startFromNamespace(requested)
-                                               : start(requested.c_str(), false);
+                                               : co_await startNamed(requested, false);
     if (!session) {
       // Nothing distinguishes an archive with no such entry from an image that would not load, at
       // this level: both are the name not naming something startable.
@@ -848,6 +860,256 @@ private:
   // rather than by a list somewhere, so that adding a service is adding a file.
   static bool isManifest(std::string_view name) {
     return name.size() > 5 && name.substr(name.size() - 5) == ".json";
+  }
+
+  enum class CatalogState { kBootstrap, kActivating, kInstalled, kRejected };
+
+  // Maps one file reached from the namespace root. mapImage consumes the file handle on both
+  // success and failure.
+  desktop::base::Async<bool> mapPath(desktop::rpc::Directory::Client &root, std::string_view path,
+                                     MappedImage &image) {
+    auto opened = co_await desktop::vfs::openPath(executor_, root, path);
+    if (!opened.ok() || !opened.file.isValid()) {
+      printf("Walking to %.*s said %ld.\n", static_cast<int>(path.size()), path.data(),
+             static_cast<long>(opened.status));
+      co_return false;
+    }
+
+    image.name = path;
+    co_return co_await mapImage(executor_, opened.file, image);
+  }
+
+  // Lists the files directly in one installed directory. Subdirectories do not name programs or
+  // package manifests and are ignored, just as the archive's filesIn() ignores deeper descendants.
+  desktop::base::Async<bool> listFiles(desktop::rpc::Directory::Client &root, std::string_view path,
+                                       std::vector<std::string> &files) {
+    auto opened = co_await desktop::vfs::openPath(executor_, root, path);
+    if (!opened.ok() || !opened.directory.isValid()) {
+      printf("Walking to %.*s said %ld.\n", static_cast<int>(path.size()), path.data(),
+             static_cast<long>(opened.status));
+      co_return false;
+    }
+
+    desktop::base::Channel directoryChannel(opened.directory);
+    desktop::base::rpc::Client transport(executor_, directoryChannel.handle(),
+                                         desktop::rpc::Directory::kInterfaceId);
+    desktop::rpc::Directory::Client directory(transport);
+    transport.start();
+
+    for (uint32_t cursor = 0;;) {
+      auto request = directory.listRequest();
+      request.setCursor(cursor);
+      auto listed = co_await request.send();
+      if (!listed.ok()) {
+        printf("Listing %.*s failed with %ld.\n", static_cast<int>(path.size()), path.data(),
+               static_cast<long>(listed.status()));
+        transport.stop();
+        co_return false;
+      }
+
+      for (auto entry : listed.results().getEntries()) {
+        if (!entry.getDirectory()) {
+          files.emplace_back(entry.getName().cStr());
+        }
+      }
+
+      if (!listed.results().getMore()) {
+        break;
+      }
+      cursor = listed.results().getNext();
+    }
+
+    transport.stop();
+    co_return true;
+  }
+
+  // Builds a candidate catalog without changing the active one. Every check is strict because the
+  // swap at the end is a one-way trust boundary: a partially installed catalog must leave the
+  // complete bootstrap catalog in place, never become a hybrid of the two.
+  desktop::base::Async<bool> readInstalledCatalog(desktop::rpc::Directory::Client &root,
+                                                  std::vector<loader::Declaration> &installed) {
+    // The configuration on disk must be the configuration that selected this disk. Exact equality
+    // also catches a stale install whose stable identifier happened to be reused.
+    desktop::BootArchive::File bootConfiguration;
+    if (!archive_.reader.find(kBootConfiguration, bootConfiguration)) {
+      printf("The boot archive has no %.*s.\n", static_cast<int>(kBootConfiguration.size()),
+             kBootConfiguration.data());
+      co_return false;
+    }
+
+    MappedImage diskConfiguration;
+    if (!co_await mapPath(root, kBootConfiguration, diskConfiguration)) {
+      co_return false;
+    }
+    if ((diskConfiguration.payload.size != bootConfiguration.size) ||
+        memcmp(diskConfiguration.payload.data, bootConfiguration.data, bootConfiguration.size)) {
+      printf("The installed boot configuration does not match the one that selected it.\n");
+      co_return false;
+    }
+
+    // Both are required parts of an install even though adopting the service catalog does not read
+    // their contents yet. A later launch must not be the first time their absence is discovered.
+    std::vector<std::string> applicationFiles;
+    std::vector<std::string> libraryFiles;
+    if (!co_await listFiles(root, kAppsDirectory, applicationFiles) ||
+        !co_await listFiles(root, kLibrariesDirectory, libraryFiles)) {
+      co_return false;
+    }
+
+    std::vector<std::string> manifestFiles;
+    if (!co_await listFiles(root, kPackageManifestDirectory, manifestFiles)) {
+      co_return false;
+    }
+
+    for (const auto &name : manifestFiles) {
+      if (!isManifest(name)) {
+        continue;
+      }
+
+      auto path = std::string(kPackageManifestDirectory) + '/' + name;
+      MappedImage manifest;
+      if (!co_await mapPath(root, path, manifest)) {
+        co_return false;
+      }
+
+      loader::Declaration declaration;
+      std::string error;
+      auto text =
+          std::string_view(static_cast<const char *>(manifest.payload.data), manifest.payload.size);
+      if (!loader::parseManifest(text, declaration, error)) {
+        printf("%s is not a manifest: %s.\n", path.c_str(), error.c_str());
+        co_return false;
+      }
+
+      auto program = declaration.program;
+      auto services = declaration.services;
+      if (!loader::addDeclaration(std::move(declaration), installed, error)) {
+        printf("%s conflicts with another installed manifest: %s.\n", path.c_str(), error.c_str());
+        co_return false;
+      }
+
+      printf("%s declares %s providing", path.c_str(), program.c_str());
+      for (const auto &service : services) {
+        printf(" %s", service.c_str());
+      }
+      printf(".\n");
+    }
+
+    std::vector<std::string> serviceFiles;
+    if (!co_await listFiles(root, kServicesDirectory, serviceFiles)) {
+      co_return false;
+    }
+
+    for (const auto &declaration : installed) {
+      if (std::find(serviceFiles.begin(), serviceFiles.end(), declaration.program) ==
+          serviceFiles.end()) {
+        printf("The installed catalog declares %s, but /Desktop/Services does not hold it.\n",
+               declaration.program.c_str());
+        co_return false;
+      }
+    }
+
+    // Anything trusted during bootstrap must mean exactly the same thing in the installed catalog.
+    // Running instances are retained, so accepting changed authority here would make their manifest
+    // depend on whether they happened to start before or after the handoff.
+    for (const auto &bootstrap : declarations_) {
+      auto found = std::find_if(installed.begin(), installed.end(), [&](const auto &candidate) {
+        return candidate.program == bootstrap.program;
+      });
+      if ((found == installed.end()) || (*found != bootstrap)) {
+        printf("The installed declaration for %s is missing or differs from bootstrap.\n",
+               bootstrap.program.c_str());
+        co_return false;
+      }
+    }
+
+    co_return true;
+  }
+
+  // Opens a private connection to the already-running VFS and adopts a complete installed catalog.
+  // The connection being opened for the original caller is kept separate, so none of the messages
+  // used to validate the install can be observed or influenced by that caller.
+  desktop::base::Async<bool> activateSystem(Session &instance) {
+    auto pair = desktop::base::Channel::create();
+    auto request = instance.provided->connectRequest();
+    request.handles.client = pair.second.handle();
+
+    auto connected = co_await request.send();
+    if (!connected.ok()) {
+      printf("Vfs would not take the Loader's catalog connection: %ld.\n",
+             static_cast<long>(connected.status()));
+      co_return false;
+    }
+    pair.second.release();
+
+    desktop::base::rpc::Client namespaceTransport(executor_, pair.first.handle(),
+                                                  desktop::rpc::Vfs::kInterfaceId);
+    desktop::rpc::Vfs::Client namespaces(namespaceTransport);
+    namespaceTransport.start();
+
+    auto rooted = co_await namespaces.rootRequest().send();
+    if (!rooted.ok()) {
+      printf("The namespace would not answer the Loader with a root: %ld.\n",
+             static_cast<long>(rooted.status()));
+      namespaceTransport.stop();
+      co_return false;
+    }
+
+    desktop::base::Channel rootChannel(rooted.handles.root);
+    desktop::base::rpc::Client rootTransport(executor_, rootChannel.handle(),
+                                             desktop::rpc::Directory::kInterfaceId);
+    desktop::rpc::Directory::Client root(rootTransport);
+    rootTransport.start();
+
+    std::vector<loader::Declaration> installed;
+    auto valid = co_await readInstalledCatalog(root, installed);
+    rootTransport.stop();
+    namespaceTransport.stop();
+    if (!valid) {
+      co_return false;
+    }
+
+    declarations_.swap(installed);
+    printf("The Loader adopted %llu package declarations from /Desktop.\n",
+           static_cast<unsigned long long>(declarations_.size()));
+    co_return true;
+  }
+
+  // Coalesces every VFS open onto one activation. Closing the held ends wakes waiters whether the
+  // result was success or failure; the state they observe says which.
+  desktop::base::Async<bool> activateIfNeeded(Session &instance) {
+    if (catalogState_ == CatalogState::kInstalled) {
+      co_return true;
+    }
+    if (catalogState_ == CatalogState::kRejected) {
+      co_return false;
+    }
+    if (catalogState_ == CatalogState::kActivating) {
+      auto signal = desktop::base::Channel::create();
+      activationWaiters_.push_back(std::move(signal.first));
+      (void)co_await desktop::base::Awaitable(executor_, signal.second.handle());
+      co_return catalogState_ == CatalogState::kInstalled;
+    }
+
+    catalogState_ = CatalogState::kActivating;
+    auto activated = co_await activateSystem(instance);
+    catalogState_ = activated ? CatalogState::kInstalled : CatalogState::kRejected;
+    activationWaiters_.clear();
+    co_return activated;
+  }
+
+  // A bare program or service name comes from the private archive until activation and the system
+  // install afterwards. The state changes only after the installed view has been validated in full.
+  desktop::base::Async<Session *>
+  startNamed(const std::string &name, bool service,
+             desktop::SystemRights systemRights = desktop::SystemRights::kNone) {
+    if (catalogState_ == CatalogState::kInstalled) {
+      auto directory = service ? kServicesDirectory : kAppsDirectory;
+      auto path = std::string(directory) + '/' + name;
+      co_return co_await startFromNamespace(path, service, systemRights);
+    }
+
+    co_return startBoot(name.c_str(), service, systemRights);
   }
 
   const loader::Declaration *declarationFor(const std::string &service) const {
@@ -952,6 +1214,8 @@ private:
   const Archive &archive_;
   std::vector<loader::Declaration> declarations_;
   std::vector<std::unique_ptr<Session>> sessions_;
+  CatalogState catalogState_ = CatalogState::kBootstrap;
+  std::vector<desktop::base::Channel> activationWaiters_;
 
   // Connections to the loader's own Loader interface, which belong to nobody else and so are kept
   // here. Collected when their loops end, which is when the process that opened them went.
@@ -982,7 +1246,7 @@ int main(int, char *argv[], char *[]) {
   LoaderService service(executor, archive);
   service.readManifests();
 
-  if (!service.start(kProgram, false)) {
+  if (!service.startBoot(kProgram, false)) {
     return 1;
   }
 

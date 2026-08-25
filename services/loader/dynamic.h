@@ -17,11 +17,11 @@ namespace loader {
 // One object in a program's graph: the executable itself, or a shared object some DT_NEEDED
 // reached.
 //
-// Everything here is read out of the file image as it sits in the boot archive, which is not the
-// same as the image once it is loaded. A dynamic section's entries are virtual addresses in the
-// loaded image, so reading one out of the file means translating it back through the program
-// headers -- which is what `at` below is for, and why nothing in this structure is a pointer into a
-// process that does not exist yet.
+// Everything here is read out of the file image as it sits in its source, which is not the same as
+// the image once it is loaded. A dynamic section's entries are virtual addresses in the loaded
+// image, so reading one out of the file means translating it back through the program headers --
+// which is what `at` below is for, and why nothing in this structure is a pointer into a process
+// that does not exist yet.
 struct Object {
   // What the object is called. The soname for a library, since that is what a DT_NEEDED says; the
   // archive entry for the executable, which nothing names by DT_NEEDED.
@@ -94,9 +94,9 @@ struct Object {
 // dependency before whatever needs it, and the executable last.
 //
 // Resolved by name against `libraries`, because a soname is all a DT_NEEDED gives. Which source
-// that is decides where a program's libraries come from: the archive for everything the system
-// starts with, and a directory of the namespace for a program loaded off a volume. False, having
-// said which name, if something is missing or is not an object this can load.
+// that is decides where a program's libraries come from: the archive during bootstrap and a
+// directory of the namespace after handoff. False, having said which name, if something is missing
+// or is not an object this can load.
 // Whether an image is made of more than itself: a program with a PT_DYNAMIC names other objects and
 // has to be linked against them, and one without is complete as it stands.
 bool isDynamic(const Payload &payload);

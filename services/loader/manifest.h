@@ -8,11 +8,12 @@
 #pragma once
 #include <base/system/handle.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace loader {
 
-// One program and the services it provides, as a manifest in the boot archive declares them.
+// One program and the services it provides, as a package manifest declares them.
 //
 //     {
 //       "program": "VirtioBlock",
@@ -60,18 +61,19 @@ struct Declaration {
   // publishes decides which physical addresses are minted into a pageset for somebody else. That
   // makes it authority, and authority is declared.
   bool bus = false;
+
+  bool operator==(const Declaration &) const = default;
 };
 
 // Reads one manifest. False, with `error` saying why, if it is not one.
 //
-// The text is the archive payload in place: mkbootarchive guarantees a zero byte after every
-// payload precisely so that a text entry can be handed to a parser without being copied somewhere
-// null terminated first.
+// The text is a bounded payload. Boot archive entries and files mapped from the system volume use
+// the same parser without either representation having to append a terminator.
 //
 // A key the manifest does not define is an error rather than something skipped. A misspelled
 // attribute that is quietly ignored is a service running with a default nobody chose, and the whole
 // reason for declaring this rather than writing it is that what a service may do should be visible.
-bool parseManifest(const char *text, Declaration &declaration, std::string &error);
+bool parseManifest(std::string_view text, Declaration &declaration, std::string &error);
 
 // Adds a parsed declaration to the set the Loader will use. A program has one declaration and a
 // service name has one provider; refusing conflicts makes a program's authority independent of
