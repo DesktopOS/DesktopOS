@@ -109,7 +109,7 @@ static void loadBootArchive() {
 
   // Build the process here rather than remembering the image: loading copies every segment into
   // the new address space, so the archive can be released below as usual. The thread comes back
-  // suspended and is started once the console it will write to exists.
+  // suspended and is started once the rest of the machine is up.
   LoaderThread =
       loadInitialProcess(std::string(loader.name.data(), loader.name.size()), loader.data);
 
@@ -263,10 +263,9 @@ int initializationThread(void *context) {
   interruptSelfTest();
 #endif
 
-  console::setForegroundColor(Color::kBrightWhite);
   DbgPrintf("Desktop has booted");
 
-  // Hand control to user mode. The console exists now, which is what the process writes through.
+  // Hand control to user mode.
   if (LoaderThread) {
     DbgPrintf("Starting the loader process");
     LoaderThread->start();
@@ -296,11 +295,6 @@ void startup(multiboot_uint32_t magic, const multiboot_tag *multiboot) {
   markKernelPages();
   markModulePages();
   initializeMemory();
-
-  // Straight after the memory manager, because mapping the framebuffer is the last thing it does.
-  // Everything printed from here on reaches the screen as well as the serial port, which includes
-  // anything a panic has to say about the rest of this function.
-  console::initialize();
 
   initializeKernel();
 

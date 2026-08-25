@@ -8,7 +8,6 @@
 #include "runtime_int.h"
 #include <cstring>
 #include <dlfcn.h>
-#include <kernel/console.h>
 #include <kernel/runtime.h>
 #include <link.h>
 #include <sys/types.h>
@@ -67,8 +66,9 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t
  * to exist.
  *
  * The fd is ignored here exactly as writev ignored it, so stdout and stderr both
- * land on the console. That reaches the serial port too, because the console
- * mirrors everything it is given -- see console::write.
+ * land on the debug port. Everything the kernel emits goes there and nowhere
+ * else; a program's output goes to a console, which is a program. See
+ * services/output.md.
  */
 extern "C" {
 
@@ -85,17 +85,10 @@ __llvm_libc_stdio_cookie __llvm_libc_stderr_cookie;
 ssize_t __llvm_libc_stdio_read(void *, char *, size_t) { return 0; }
 
 ssize_t __llvm_libc_stdio_write(void *, const char *buffer, size_t size) {
-  // The framebuffer is not mapped until the memory manager builds the kernel
-  // page tables, so there is a window at the start of boot with no console.
-  // Serial is the only output there is at that point, and it is where the
-  // console would have sent this anyway, so early printf output joins the same
-  // log rather than being dropped.
-  if (!desktop::kernel::console::isInitialized()) {
-    desktop::debugWrite(buffer, size);
-    return static_cast<ssize_t>(size);
-  }
-
-  desktop::kernel::console::write(buffer, size);
+  // Usable from the first line of boot on both machines, which is what removing
+  // the console bought: there is no longer a window during which the kernel has
+  // printf but nowhere to put it.
+  desktop::debugWrite(buffer, size);
   return static_cast<ssize_t>(size);
 }
 

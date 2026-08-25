@@ -38,8 +38,8 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
 // above. It is ordinary process creation with the loader's work done here: an empty process, an
 // image placed in its address space, a stack, and one thread at the image's entry point.
 //
-// The thread comes back suspended, so that a process can be built before the console it will write
-// to exists and started once it does.
+// The thread comes back suspended, so that a process can be built early in boot and started once
+// the rest of the machine is up.
 //
 // This is not reachable from a system call. A program loads another program by creating an empty
 // process and filling it in through the address space, which is these same steps from the other

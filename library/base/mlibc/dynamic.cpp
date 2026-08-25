@@ -13,7 +13,7 @@
 #include <base/memory.h>
 #include <base/module.h>
 #include <base/process.h>
-#include <base/system/console.h>
+#include <base/system/debug.h>
 #include <base/system/thread.h>
 #include <elf.h>
 #include <link.h>
@@ -87,7 +87,8 @@ uintptr_t alignUp(uintptr_t value, uintptr_t alignment) {
 }
 
 // Says something and stops, for the failures that happen before there is a C library to say it
-// with. The console call is the one thing that works with nothing set up at all.
+// with. The debug port is the one thing that works with nothing set up at all -- a console is a
+// program reached over a channel, and nothing here can reach one yet.
 [[noreturn]] void fail(const char *message) {
   size_t length = 0;
   while (message[length]) {
@@ -95,7 +96,7 @@ uintptr_t alignUp(uintptr_t value, uintptr_t alignment) {
   }
 
   size_t written = 0;
-  desktop::base::write(2, message, length, &written);
+  desktop::base::debugWrite(message, length, &written);
   desktop::base::processExit(-1);
 }
 } // namespace

@@ -6,7 +6,6 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <arch/context.h>
-#include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
@@ -46,11 +45,11 @@ void panic(const char *message, TrapFrame *frame) {
     DbgPrintf("Recursive panic!");
   }
 
-  console::panicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n "
-                      "all programs have been stopped.\n\n   ");
-  console::panicWrite(message);
-  console::panicWrite("\n\n Desktop Operating System\n");
-  console::panicWrite(" Copyright (C) Andrew Harper");
+  panicWrite("\n Desktop has encountered a problem. To prevent any damage to your data,\n "
+             "all programs have been stopped.\n\n   ");
+  panicWrite(message);
+  panicWrite("\n\n Desktop Operating System\n");
+  panicWrite(" Copyright (C) Andrew Harper");
 
   haltForever();
 }

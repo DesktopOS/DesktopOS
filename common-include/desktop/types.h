@@ -97,30 +97,6 @@ bool isSetAny(T lhs, T rhs) {
 
 typedef unsigned handle;
 
-enum class Color {
-  kBlack = 0,
-  kBlue = 0x0100,
-  kGreen = 0x0200,
-  kCyan = 0x0300,
-  kRed = 0x0400,
-  kMagenta = 0x0500,
-  kBrown = 0x0600,
-  kWhite = 0x0700,
-  kGrey = 0x0800,
-  kLightBlue = 0x0900,
-  kLightGreen = 0x0A00,
-  kLightCyan = 0x0B00,
-  kLightRed = 0x0C00,
-  kLightMagenta = 0x0D00,
-  kYellow = 0x0E00,
-  kBrightWhite = 0x0F00
-};
-
-struct CursorPosition {
-  uint32_t x;
-  uint32_t y;
-};
-
 enum class MemoryCache {
   kStrongUncacheable,
   kUncacheable,

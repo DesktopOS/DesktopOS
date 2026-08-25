@@ -5,9 +5,10 @@
 #   distinct from the instruction set in kernel/arch/x86_64. main.cpp is the
 #   Multiboot2 entry point and owns everything GRUB tells the kernel about
 #   memory and loaded modules; debugcon.cpp is the one character QEMU's debug
-#   console at port 0xe9 takes, which is where DbgPrintf output goes;
-#   console.cpp is VGA text mode at 0xb8000, which is where printf goes, and
-#   which mirrors into the debug port.
+#   console at port 0xe9 takes, which is where everything the kernel emits
+#   goes. There is no console here any more: the display belongs to user space,
+#   and what a program prints reaches it rather than the kernel. See
+#   services/output.md.
 #
 #   ACPI belongs here for the same reason: it is what the PC's firmware
 #   describes itself with. acpi.cpp is the two-phase bring-up the kernel calls,
@@ -18,7 +19,6 @@
 kernel_cpp_sources += files(
   'acpi.cpp',
   'acpi_os.cpp',
-  'console.cpp',
   'debugcon.cpp',
   'devices.cpp',
   'init.cpp',

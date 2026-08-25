@@ -10,7 +10,7 @@
 #############################################################
 
 kernel_cpp_sources += files(
-  'console.cpp',
+  'devices.cpp',
   'devicetree.cpp',
   'main.cpp',
   'serial.cpp',

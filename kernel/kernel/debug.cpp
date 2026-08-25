@@ -18,8 +18,6 @@
 // of this, and only machineDebugPut ever differed.
 namespace desktop {
 
-#ifdef DBG
-
 namespace {
 // Not a kernel::Spinlock: a global one has a dynamic initializer, and the first DbgPrintf runs
 // before _init -- the same window kernel/runtime/interop.cpp guards dl_iterate_phdr against. This
@@ -67,9 +65,10 @@ private:
 // characters separately, so callers that only ever send '\n' would otherwise reach a terminal on
 // the other end of the port as a line feed with the column left where it was.
 //
-// The whole buffer goes out under one lock. This is the single point every byte in the system
-// passes through -- kernel printf, DbgPrintf, ACPICA, and user space by way of console::write -- so
-// holding it here is what stops four processors interleaving mid-character.
+// The whole buffer goes out under one lock. This is the single point every byte the system says
+// about itself passes through -- kernel printf, DbgPrintf, ACPICA, and a log line from user space
+// by way of the debugWrite system call -- so holding it here is what stops four processors
+// interleaving mid-character.
 void debugWrite(const char *buffer, size_t length) {
   PortLock lock;
 
@@ -81,6 +80,26 @@ void debugWrite(const char *buffer, size_t length) {
     kernel::machineDebugPut(buffer[i]);
   }
 }
+
+// White on red into VGA text mode was the other half of this on the PC, and it went with the
+// kernel's console: a display user space is drawing into is not one a panic may paint over. What
+// survives is the part that mattered, which is that this holds no lock and reads no state.
+void panicWrite(const char *message) {
+  kernel::machineDebugPut('\r');
+  kernel::machineDebugPut('\n');
+
+  for (; *message; ++message) {
+    // Straight to the port rather than through debugWrite, which takes a lock. The machine may be
+    // in any condition at all by the time this runs, that lock included.
+    if (*message == '\n') {
+      kernel::machineDebugPut('\r');
+    }
+
+    kernel::machineDebugPut(*message);
+  }
+}
+
+#ifdef DBG
 
 void debugPrintf(const char *filename, int line, const char *text, ...) {
   char message[256];
@@ -112,10 +131,9 @@ void debugPrintf(const char *filename, int line, const char *text, ...) {
 
 #else // DBG
 
-// Both stay callable with DBG off: the console calls debugWrite unconditionally, and DbgPrintf
-// compiles away at its call sites rather than here.
-void debugWrite(const char *buffer, size_t length) {}
-
+// Still callable with DBG off, though DbgPrintf compiles away at its call sites rather than here.
+// The port above it does not: a log line from user space and a panic both reach it whatever this
+// build is.
 void debugPrintf(const char *filename, int line, const char *text, ...) {}
 
 #endif

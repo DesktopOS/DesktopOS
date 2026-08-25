@@ -117,7 +117,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + files(
   # caller, pointers that have to be checked before they are touched, a negated
   # errno for a result -- matters more than what they call.
   'syscall/channel.cpp',
-  'syscall/console.cpp',
+  'syscall/debug.cpp',
   'syscall/error.cpp',
   'syscall/futex.cpp',
   'syscall/handle.cpp',

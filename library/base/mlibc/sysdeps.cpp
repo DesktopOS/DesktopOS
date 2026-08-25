@@ -10,7 +10,7 @@
 #include <base/files.h>
 #include <base/memory.h>
 #include <base/pageset.h>
-#include <base/system/console.h>
+#include <base/system/debug.h>
 #include <base/system/futex.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
@@ -73,13 +73,13 @@ void Sysdeps<LibcPanic>::operator()() {
 }
 
 void Sysdeps<LibcLog>::operator()(const char *message) {
-  ssize_t written;
-
-  // Standard error, which the kernel sends to the console alongside standard output. A panic that
-  // happens before the console exists is lost, and there is nowhere else for it to go from ring
-  // three: the serial port is the kernel's.
-  sysdep<Write>(2, message, strlen(message), &written);
-  sysdep<Write>(2, "\n", 1, &written);
+  // Straight to the debug port rather than through Write and whatever a descriptor turns out to be.
+  // This is mlibc talking about itself, which is a log line by every part of the definition in
+  // services/output.md -- and it is reached from panics and from the allocator, where a table of
+  // function pointers into the RPC stack is the last thing that should be trusted to work.
+  size_t written = 0;
+  desktop::base::debugWrite(message, strlen(message), &written);
+  desktop::base::debugWrite("\n", 1, &written);
 }
 
 // The process and not only the calling thread. This is where the C library's exit ends up, and
@@ -88,10 +88,26 @@ void Sysdeps<LibcLog>::operator()(const char *message) {
 void Sysdeps<Exit>::operator()(int status) { desktop::base::processExit(status); }
 
 int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t *written) {
+  const auto *files = desktop::base::fileOperations();
+
+  if (files) {
+    long moved = 0;
+    auto error = files->write(fd, buffer, size, &moved);
+    if (!error) {
+      *written = static_cast<ssize_t>(moved);
+    }
+
+    return error;
+  }
+
+  // No file library linked, so there is no descriptor table and nothing that could be a console.
+  // The debug port is what is left, and it is the honest destination: a program that cannot reach a
+  // console is a program whose output is only ever going to be read as part of the log.
+  //
   // A local rather than the caller's pointer: mlibc counts in ssize_t and the call counts in
   // size_t, and the kernel is not writing through a pointer of a width it was not given.
   size_t count = 0;
-  auto result = desktop::base::write(fd, buffer, size, &count);
+  auto result = desktop::base::debugWrite(buffer, size, &count);
 
   if (failed(result)) {
     return errorOf(result);
@@ -102,9 +118,24 @@ int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t 
 }
 
 int Sysdeps<Isatty>::operator()(int fd) {
-  // Both descriptors a program can write to are the console, and the console is a terminal. The
-  // answer stops being uniform when there is a descriptor table, not before.
-  return ((fd == 1) || (fd == 2)) ? 0 : ENOTTY;
+  const auto *files = desktop::base::fileOperations();
+
+  if (!files) {
+    // The debug port everything falls back to is not seekable and is written a line at a time, so
+    // saying it is a terminal is what gets stdio to line buffer rather than hold a program's output
+    // until it exits.
+    return ((fd == 1) || (fd == 2)) ? 0 : ENOTTY;
+  }
+
+  desktop::base::FileKind kind = desktop::base::FileKind::kRegular;
+  uint64_t size = 0;
+  auto error = files->measure(fd, nullptr, &size, &kind);
+
+  if (error) {
+    return error;
+  }
+
+  return (kind == desktop::base::FileKind::kCharacter) ? 0 : ENOTTY;
 }
 
 int Sysdeps<TcbSet>::operator()(void *pointer) {

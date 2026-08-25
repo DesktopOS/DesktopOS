@@ -26,7 +26,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/envelope.h>
 #include <base/rpc/server.h>
-#include <base/system/console.h>
+#include <base/system/debug.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
 #include <base/vmar.h>
@@ -103,7 +103,7 @@
 static int protectRelocations() {
   const char output[] = "A write through a RELRO address must fail.\n";
   auto destination = reinterpret_cast<size_t *>(&RelroProbe);
-  auto result = desktop::base::write(1, output, sizeof(output) - 1, destination);
+  auto result = desktop::base::debugWrite(output, sizeof(output) - 1, destination);
 
   printf("Writing through RELRO: %ld (expected %ld).\n", static_cast<long>(result),
          static_cast<long>(desktop::SystemCallError::kAccess));
@@ -190,8 +190,8 @@ static int useMemory() {
   error = desktop::base::vmarAlloc(vmar, reserved + 32 * kPageSize, kPageSize,
                                    static_cast<long>(desktop::MemoryPermissions::kRead), &readOnly);
   const char protectedMessage[] = "This must not be written into read-only memory.\n";
-  auto readOnlyWrite = desktop::base::write(1, protectedMessage, sizeof(protectedMessage) - 1,
-                                            reinterpret_cast<size_t *>(readOnly));
+  auto readOnlyWrite = desktop::base::debugWrite(protectedMessage, sizeof(protectedMessage) - 1,
+                                                 reinterpret_cast<size_t *>(readOnly));
   auto readOnlyRaise = desktop::base::vmarProtect(
       vmar, readOnly, kPageSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite));
 
@@ -201,7 +201,7 @@ static int useMemory() {
                                            &inaccessible);
   size_t inaccessibleRead = 0;
   auto refusedRead =
-      desktop::base::write(1, reinterpret_cast<void *>(inaccessible), 1, &inaccessibleRead);
+      desktop::base::debugWrite(reinterpret_cast<void *>(inaccessible), 1, &inaccessibleRead);
   auto noAccessRaise = desktop::base::vmarProtect(
       vmar, inaccessible, kPageSize, static_cast<long>(desktop::MemoryPermissions::kRead));
 
@@ -247,7 +247,7 @@ static int useMemory() {
   // is an unmapped page and the call is EFAULT.
   auto written = reinterpret_cast<size_t *>(start + 2 * kPageSize);
   const char message[] = "A result written into a page nothing has touched.\n";
-  error = desktop::base::write(1, message, sizeof(message) - 1, written);
+  error = desktop::base::debugWrite(message, sizeof(message) - 1, written);
   printf("Writing through an untouched page: %ld, %llu bytes.\n", static_cast<long>(error),
          static_cast<unsigned long long>(*written));
 
@@ -299,9 +299,9 @@ static int mapAnonymousMemory() {
   failures += mprotect(writable, kPageSize, PROT_NONE) != 0;
   const char protectedOutput[] = "A write into protected mmap memory must fail.\n";
   size_t accessed = 0;
-  auto refusedRead = desktop::base::write(1, writable, 1, &accessed);
-  auto refusedProtectedWrite = desktop::base::write(1, protectedOutput, sizeof(protectedOutput) - 1,
-                                                    reinterpret_cast<size_t *>(writable));
+  auto refusedRead = desktop::base::debugWrite(writable, 1, &accessed);
+  auto refusedProtectedWrite = desktop::base::debugWrite(
+      protectedOutput, sizeof(protectedOutput) - 1, reinterpret_cast<size_t *>(writable));
   failures += refusedRead != desktop::SystemCallError::kAccess;
   failures += refusedProtectedWrite != desktop::SystemCallError::kAccess;
   failures += mprotect(writable, kPageSize, PROT_READ | PROT_WRITE) != 0;
@@ -320,7 +320,7 @@ static int mapAnonymousMemory() {
   }
   const char output[] = "A write into read-only mmap memory must fail.\n";
   auto refusedWrite =
-      desktop::base::write(1, output, sizeof(output) - 1, static_cast<size_t *>(readOnly));
+      desktop::base::debugWrite(output, sizeof(output) - 1, static_cast<size_t *>(readOnly));
   failures += refusedWrite != desktop::SystemCallError::kAccess;
   failures += munmap(readOnly, kPageSize) != 0;
 
@@ -343,8 +343,8 @@ static int mapAnonymousMemory() {
   strcpy(middle, "Accessible between two guards.");
 
   size_t read = 0;
-  auto firstGuard = desktop::base::write(1, guarded, 1, &read);
-  auto lastGuard = desktop::base::write(1, guarded + 2 * kPageSize, 1, &read);
+  auto firstGuard = desktop::base::debugWrite(guarded, 1, &read);
+  auto lastGuard = desktop::base::debugWrite(guarded + 2 * kPageSize, 1, &read);
   failures += firstGuard != desktop::SystemCallError::kAccess;
   failures += lastGuard != desktop::SystemCallError::kAccess;
   failures += strcmp(middle, "Accessible between two guards.") != 0;
@@ -436,7 +436,7 @@ static int protectMemory() {
   }
 
   const char output[] = "A kernel write after restoring protection.\n";
-  error = desktop::base::write(1, output, sizeof(output) - 1, second);
+  error = desktop::base::debugWrite(output, sizeof(output) - 1, second);
   if (!expect("Writing through a read-only out parameter", error,
               desktop::SystemCallError::kAccess) ||
       *second != 0x12345678) {
@@ -449,7 +449,7 @@ static int protectMemory() {
     return 1;
   }
 
-  error = desktop::base::write(1, output, sizeof(output) - 1, second);
+  error = desktop::base::debugWrite(output, sizeof(output) - 1, second);
   if (!expect("Writing through the restored out parameter", error,
               desktop::SystemCallError::kSuccess) ||
       *second != sizeof(output) - 1) {
@@ -463,13 +463,13 @@ static int protectMemory() {
   }
 
   size_t written = 0;
-  error = desktop::base::write(1, first, strlen("Protection keeps this string.\n"), &written);
+  error = desktop::base::debugWrite(first, strlen("Protection keeps this string.\n"), &written);
   if (!expect("Reading no-access memory", error, desktop::SystemCallError::kAccess)) {
     return 1;
   }
 
   error =
-      desktop::base::write(1, output, sizeof(output) - 1, reinterpret_cast<size_t *>(allocated));
+      desktop::base::debugWrite(output, sizeof(output) - 1, reinterpret_cast<size_t *>(allocated));
   if (!expect("Writing no-access memory", error, desktop::SystemCallError::kAccess)) {
     return 1;
   }
@@ -480,7 +480,7 @@ static int protectMemory() {
     return 1;
   }
 
-  error = desktop::base::write(1, first, strlen("Protection keeps this string.\n"), &written);
+  error = desktop::base::debugWrite(first, strlen("Protection keeps this string.\n"), &written);
   if (!expect("Reading restored memory", error, desktop::SystemCallError::kSuccess) ||
       strcmp(first, "Protection keeps this string.\n") != 0) {
     return 1;
@@ -523,7 +523,7 @@ static int protectMemory() {
     return 1;
   }
 
-  error = desktop::base::write(1, output, sizeof(output) - 1, fourth);
+  error = desktop::base::debugWrite(output, sizeof(output) - 1, fourth);
   if (!expect("Writing the unchanged prefix after failure", error,
               desktop::SystemCallError::kSuccess) ||
       *fourth != sizeof(output) - 1) {
@@ -738,7 +738,7 @@ static int mapPageset() {
   error = desktop::base::vmarMap(&rejected, &inaccessible);
   size_t inaccessibleRead = 0;
   auto refusedRead =
-      desktop::base::write(1, reinterpret_cast<void *>(inaccessible), 1, &inaccessibleRead);
+      desktop::base::debugWrite(reinterpret_cast<void *>(inaccessible), 1, &inaccessibleRead);
   auto refusedRaise = desktop::base::vmarProtect(
       vmar, inaccessible, kExtent, static_cast<long>(desktop::MemoryPermissions::kRead));
   printf("Mapping protection nothing may touch: %ld, then reading and raising it: %ld, %ld.\n",
@@ -980,7 +980,7 @@ static int copyPageset() {
   error = desktop::base::vmarProtect(vmar, view, kExtent,
                                      static_cast<long>(desktop::MemoryPermissions::kNoAccess));
   size_t protectedWrite = 0;
-  auto refused = desktop::base::write(1, copy, 1, &protectedWrite);
+  auto refused = desktop::base::debugWrite(copy, 1, &protectedWrite);
   auto restored = desktop::base::vmarProtect(
       vmar, view, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite));
   if (error != desktop::SystemCallError::kSuccess || refused != desktop::SystemCallError::kAccess ||

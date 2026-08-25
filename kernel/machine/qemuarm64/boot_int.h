@@ -12,7 +12,6 @@
 #include <desktop/types.h>
 #include <kernel/boot.h>
 #include <kernel/boot_archive.h>
-#include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/device_table.h>
 #include <kernel/kernel.h>

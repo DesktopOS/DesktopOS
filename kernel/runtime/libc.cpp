@@ -18,7 +18,6 @@
  */
 // private/kernel.h rather than desktop/kernelbase.h: GetRealtimeClock is
 // internal to the kernel and is not part of the exported desktop interface.
-#include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
@@ -60,8 +59,8 @@ int sysconf(int name) noexcept {
 // from chrono, and takes the same path it would on a host where TZ is unset.
 char *getenv(const char *) noexcept { return nullptr; }
 
-// console::write goes straight to the framebuffer with nothing held back, so
-// there is never anything buffered to flush. libc++'s ostream destructors and
+// debugWrite goes straight to the port with nothing held back, so there is
+// never anything buffered to flush. libc++'s ostream destructors and
 // ios_base::Init are the only callers.
 int fflush(FILE *) noexcept { return 0; }
 

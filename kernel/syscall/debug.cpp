@@ -2,32 +2,21 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Console system calls
+ *   Debug port system calls
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "syscall_int.h"
-#include <kernel/console.h>
+#include <kernel/debug.h>
 
-// The kernel side of common-include/base/system/console.h.
+// The kernel side of common-include/base/system/debug.h.
 namespace desktop::kernel::syscall {
 
 // Anything larger is written in several passes. The buffer is a kernel stack local, and the kernel
 // stack is four pages, most of which the exception unwinder needs.
 constexpr size_t kMaxWriteLength = 256;
 
-SystemCallError write(long descriptor, const void *buffer, size_t length, size_t *written) {
-  // There is no descriptor table yet. Standard output and standard error both reach the console,
-  // which is the only thing a program can write to; anything else is refused rather than silently
-  // going there too.
-  if ((descriptor != 1) && (descriptor != 2)) {
-    return SystemCallError::kBadFile;
-  }
-
+SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
   if (!isUserRange(buffer, length)) {
-    return SystemCallError::kAccess;
-  }
-
-  if (!console::isInitialized()) {
     return SystemCallError::kAccess;
   }
 
@@ -58,7 +47,7 @@ SystemCallError write(long descriptor, const void *buffer, size_t length, size_t
       break;
     }
 
-    console::write(local, chunk);
+    desktop::debugWrite(local, chunk);
     count += chunk;
   }
 

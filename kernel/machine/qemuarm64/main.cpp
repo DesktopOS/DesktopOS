@@ -138,7 +138,7 @@ static void loadBootArchive() {
 
   // Build the process here rather than remembering the image: loading copies every segment into
   // the new address space, so the archive can be released below as usual. The thread comes back
-  // suspended and is started once the console it will write to exists.
+  // suspended and is started once the rest of the machine is up.
   LoaderThread =
       loadInitialProcess(std::string(loader.name.data(), loader.name.size()), loader.data);
 
@@ -243,10 +243,9 @@ int initializationThread(void *context) {
   interruptSelfTest();
 #endif
 
-  console::setForegroundColor(Color::kBrightWhite);
   DbgPrintf("Desktop has booted");
 
-  // Hand control to user mode. The console exists now, which is what the process writes through.
+  // Hand control to user mode.
   if (LoaderThread) {
     DbgPrintf("Starting the loader process");
     LoaderThread->start();
@@ -298,7 +297,6 @@ void startup(uintptr_t devicetree) {
 
   // Everything from here on is running on the kernel's own address space rather than on the block
   // descriptors start.S came up with.
-  console::initialize();
   printf("Desktop Operating System\n");
   printf("Copyright (C) Andrew Harper\n\n");
 

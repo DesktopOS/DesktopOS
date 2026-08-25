@@ -16,6 +16,7 @@
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
+#include <base/system/debug.h>
 #include <base/vmar.h>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
@@ -44,14 +45,14 @@ namespace {
 
 constexpr size_t kPageSize = 0x1000;
 
-// The three the C library has before anything is opened. Nothing here answers for them -- writing
-// to one goes to the console, which is not reached through a descriptor at all -- so the first file
-// a program opens is the fourth.
+// The three the C library has before anything is opened. Nothing here owns them yet, so the first
+// file a program opens is still the fourth.
 constexpr int kFirstDescriptor = 3;
 
-// The three above, which this answers for without owning: the C library asks the same questions of
-// every descriptor, and a console told it was a bad one is a stream stdio stops using. Writing to
-// one does not come through here at all -- Write goes straight to the console syscall.
+// The three above, which this answers for without owning yet: the C library asks the same questions
+// of every descriptor, and a console told it was a bad one is a stream stdio stops using. Writing
+// to one comes through here now rather than going straight to a system call, which is the seam a
+// console gets attached to in phase 5 of services/output.md.
 bool isConsole(int descriptor) { return (descriptor >= 0) && (descriptor < kFirstDescriptor); }
 
 // One open file: the pages it lives in, where this process put them, and how far a reader has got.
@@ -82,6 +83,7 @@ class Files {
 public:
   int open(const char *path, int flags, int *descriptor);
   int read(int descriptor, void *buffer, size_t count, long *transferred);
+  int write(int descriptor, const void *buffer, size_t count, long *transferred);
   int seek(int descriptor, int64_t offset, int whence, int64_t *position);
   int close(int descriptor);
   int measure(int descriptor, const char *path, uint64_t *size, base::FileKind *kind);
@@ -337,6 +339,27 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
   return 0;
 }
 
+int Files::write(int descriptor, const void *buffer, size_t count, long *transferred) {
+  // Writing a file is phase 9 of services/files.md and does not exist, so a descriptor that names
+  // one cannot be written to any more than a closed one can. Standard input cannot either.
+  if (!isConsole(descriptor) || (descriptor == 0)) {
+    return EBADF;
+  }
+
+  // The debug port, until there is a console to send this to instead. Standard output reaching the
+  // log is the arrangement this whole piece of work exists to end, and what ends it is phase 5 --
+  // this becomes a Stream the process was given, and the fallback stays for the window before one
+  // can be reached.
+  size_t written = 0;
+  auto error = base::debugWrite(buffer, count, &written);
+  if (error != SystemCallError::kSuccess) {
+    return static_cast<int>(error);
+  }
+
+  *transferred = static_cast<long>(written);
+  return 0;
+}
+
 int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
   // ESPIPE, which is what stdio asks this to find out: a stream it cannot seek is one it buffers by
   // line rather than by position. EBADF instead would be a stream it stops writing to.
@@ -459,6 +482,10 @@ int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
   return files().read(descriptor, buffer, count, transferred);
 }
 
+int writeFile(int descriptor, const void *buffer, size_t count, long *transferred) {
+  return files().write(descriptor, buffer, count, transferred);
+}
+
 int seekFile(int descriptor, int64_t offset, int whence, int64_t *position) {
   return files().seek(descriptor, offset, whence, position);
 }
@@ -473,7 +500,7 @@ int filePages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *
   return files().pages(descriptor, pages, offset, size);
 }
 
-constexpr base::FileOperations kOperations = {openFile,  readFile,    seekFile,
+constexpr base::FileOperations kOperations = {openFile,  readFile,    writeFile, seekFile,
                                               closeFile, measureFile, filePages};
 
 // Installed before the program's own code runs, which is what linking this library means. A static

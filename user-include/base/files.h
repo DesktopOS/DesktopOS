@@ -26,7 +26,7 @@ namespace desktop::base {
 //
 // Nothing here is a system call. A file is a pageset, so open() maps it and read() is a memcpy out
 // of that mapping -- see services/files.md.
-// What a name turns out to be. The console is here because the C library asks: stdio calls fstat on
+// What a name turns out to be. A console is here because the C library asks: stdio calls fstat on
 // every stream it opens to decide how to buffer it, and the three descriptors a program starts with
 // are not files.
 enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter };
@@ -34,6 +34,12 @@ enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter };
 struct FileOperations {
   int (*open)(const char *path, int flags, int *descriptor);
   int (*read)(int descriptor, void *buffer, size_t count, long *transferred);
+
+  // Writing comes through here now, where it used to go straight to a system call with the console
+  // compiled into it. That is what makes the three descriptors a program starts with things it was
+  // given rather than numbers the kernel recognises, and so what makes them redirectable. A program
+  // that installs no table falls back to the debug port -- see the C library's Write sysdep.
+  int (*write)(int descriptor, const void *buffer, size_t count, long *transferred);
   int (*seek)(int descriptor, int64_t offset, int whence, int64_t *position);
   int (*close)(int descriptor);
 

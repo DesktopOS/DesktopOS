@@ -25,7 +25,7 @@
 
 system_call_headers = files(
   'channel.h',
-  'console.h',
+  'debug.h',
   'futex.h',
   'handle.h',
   'interrupt.h',
