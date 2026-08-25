@@ -102,6 +102,10 @@ private:
   // opens the console.
   bool reachConsole();
 
+  // What one of the three descriptors writes to: the stream this process was given for it, or the
+  // console when it was given none.
+  rpc::Stream::Client *streamFor(int descriptor);
+
   Descriptor *find(int descriptor) {
     auto index = static_cast<size_t>(descriptor - kFirstDescriptor);
     if ((descriptor < kFirstDescriptor) || (index >= descriptors_.size()) ||
@@ -130,6 +134,21 @@ private:
   bool consoleReached_ = false;
   std::unique_ptr<base::rpc::Client> consoleTransport_;
   std::unique_ptr<rpc::Stream::Client> console_;
+
+  // One per descriptor a program starts with, resolved on first use.
+  //
+  // `client` is what writing goes through and is not always owned: a descriptor given a stream of
+  // its own owns the two below it, and one that fell back to the console points at the console's,
+  // which several descriptors share. Resolving once and keeping the answer is what stops every
+  // write asking the service registry again.
+  struct Stream {
+    bool reached = false;
+    rpc::Stream::Client *client = nullptr;
+    std::unique_ptr<base::rpc::Client> transport;
+    std::unique_ptr<rpc::Stream::Client> owned;
+  };
+
+  Stream streams_[kFirstDescriptor];
 };
 
 Files &files() {
@@ -400,10 +419,10 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
     return 0;
   }
 
-  if (reachConsole()) {
+  if (auto *stream = streamFor(descriptor)) {
     long written = 0;
     int error = EIO;
-    executor_.spawn(writeToConsole(executor_, *console_, buffer, count, written, error));
+    executor_.spawn(writeToConsole(executor_, *stream, buffer, count, written, error));
     executor_.run();
 
     if (!error) {
@@ -425,6 +444,60 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   return 0;
 }
 
+// The Stream one of the three descriptors writes to, or null when there is none to be had.
+//
+// A stream this process was *given* wins over the console, and that is the whole of what
+// redirecting is: whoever built the process chose a channel, and the descriptor is that channel.
+// Given none, the console is opened by name and both output descriptors share it -- which is what
+// makes the ordinary case cost the Loader nothing.
+rpc::Stream::Client *Files::streamFor(int descriptor) {
+  if ((descriptor < 0) || (descriptor >= kFirstDescriptor)) {
+    return nullptr;
+  }
+
+  auto &stream = streams_[descriptor];
+  if (stream.reached) {
+    return stream.client;
+  }
+
+  stream.reached = true;
+
+  if (!executor_.valid()) {
+    return nullptr;
+  }
+
+  ChannelHandle given;
+  switch (descriptor) {
+  case 0:
+    given = base::standardInChannel();
+    break;
+  case 1:
+    given = base::standardOutChannel();
+    break;
+  default:
+    given = base::standardErrorChannel();
+    break;
+  }
+
+  if (!given.isValid()) {
+    // Nobody chose one, so this is the console. Opened once however many descriptors want it: two
+    // descriptors on one channel are two descriptors on one screen, which is what they were.
+    if (!reachConsole()) {
+      return nullptr;
+    }
+
+    stream.client = console_.get();
+    return stream.client;
+  }
+
+  stream.transport =
+      std::make_unique<base::rpc::Client>(executor_, given, rpc::Stream::kInterfaceId);
+  stream.owned = std::make_unique<rpc::Stream::Client>(*stream.transport);
+  stream.transport->start();
+  stream.client = stream.owned.get();
+  return stream.client;
+}
+
 bool Files::reachConsole() {
   if (consoleReached_) {
     return console_ != nullptr;
@@ -433,7 +506,7 @@ bool Files::reachConsole() {
   consoleReached_ = true;
 
   auto bootstrap = base::bootstrapChannel();
-  if (!bootstrap.isValid() || !executor_.valid()) {
+  if (!bootstrap.isValid()) {
     return false;
   }
 

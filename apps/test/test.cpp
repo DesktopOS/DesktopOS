@@ -40,6 +40,8 @@
 #include <block.rpc.h>
 #include <capnp/message.h>
 #include <capnp/serialize.h>
+#include <console.capnp.h>
+#include <console.rpc.h>
 #include <desktop/boot_archive.h>
 #include <desktop/device_table.h>
 #include <desktop/types.h>
@@ -3148,6 +3150,122 @@ static int useLoader() {
   return failures;
 }
 
+// A Stream this program serves itself, so that what a launched program prints comes back here
+// instead of going to the screen.
+//
+// This is the whole of what redirecting is. There is no mode, no path and nothing the child knows
+// about: the Loader put a channel in its table when it built it, the C library found that channel
+// in the auxiliary vector, and descriptor one is that channel. What is on the other end happens to
+// be this class.
+class CapturedStream : public desktop::rpc::Stream::Service {
+public:
+  desktop::base::rpc::Handled write(WriteContext context) override {
+    auto data = context.params().getData();
+    captured_.append(reinterpret_cast<const char *>(data.begin()), data.size());
+
+    context.results().setWritten(data.size());
+    context.reply();
+    co_return;
+  }
+
+  const std::string &captured() const { return captured_; }
+
+private:
+  std::string captured_;
+};
+
+// Launches Hello with a stream of this program's own, waits for it, and reads back what it printed.
+static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
+                                              desktop::rpc::Loader::Client &loader,
+                                              desktop::ChannelHandle stream, int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("Hello");
+
+  // Moved, not shared. The far end of the pair goes into the child's table as the process is made,
+  // and this end is the one being served above.
+  request.handles.standardOut = desktop::base::ChannelRef(stream);
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    printf("  launching Hello with a stream of our own failed with %ld.\n",
+           static_cast<long>(launched.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+
+  // Waiting for it is what makes the capture complete: everything it printed was written before it
+  // exited, and a reply this program sent is a write that had already arrived.
+  auto ended = co_await desktop::base::Awaitable(executor, child.handle());
+  if (ended != desktop::SystemCallError::kSuccess) {
+    printf("  waiting for the redirected Hello failed with %ld.\n", static_cast<long>(ended));
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+// Exercises redirection: a program's output going where its parent said rather than to the console.
+static int useRedirection() {
+  printf("Launching Hello with its output pointed back at this program:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    printf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  auto pair = desktop::base::Channel::create();
+
+  CapturedStream captured;
+  desktop::rpc::Stream::Server server(executor, pair.first.handle(), captured);
+  server.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+
+  executor.spawn(redirectedLauncher(executor, loader, pair.second.release(), failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+
+  // What it printed, which went nowhere near the screen. Hello says three things and names itself
+  // in the first of them, which is what makes this the child's output rather than anybody else's.
+  const auto &text = captured.captured();
+  printf("  captured %llu bytes of its output.\n", static_cast<unsigned long long>(text.size()));
+
+  if (text.find("Hello from Hello") == std::string::npos) {
+    printf("  the capture does not hold what Hello prints, so its output went elsewhere.\n");
+    ++failures;
+  }
+
+  if (text.find("Exiting with 7.") == std::string::npos) {
+    printf("  the capture stops before Hello's last line.\n");
+    ++failures;
+  }
+
+  // Printed back out, which goes to the console: this program was given no stream, so the two ends
+  // of the exercise are visibly different places.
+  size_t start = 0;
+  while (start < text.size()) {
+    auto end = text.find('\n', start);
+    end = (end == std::string::npos) ? text.size() : end;
+    printf("    | %.*s\n", static_cast<int>(end - start), text.data() + start);
+    start = end + 1;
+  }
+
+  return failures;
+}
+
 // Says one thing to the test service over a channel a service registry handed back.
 static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
                                              desktop::rpc::TestService::Client &testService,
@@ -6143,6 +6261,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = useServices()) {
+    return result;
+  }
+
+  if (auto result = useRedirection()) {
     return result;
   }
 

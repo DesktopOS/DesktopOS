@@ -358,6 +358,9 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
       {desktop::base::kAuxProvider, static_cast<uintptr_t>(handles.provider)},
       {desktop::base::kAuxModules, static_cast<uintptr_t>(handles.modules)},
       {desktop::base::kAuxSystem, static_cast<uintptr_t>(handles.system)},
+      {desktop::base::kAuxStandardIn, static_cast<uintptr_t>(handles.standardIn)},
+      {desktop::base::kAuxStandardOut, static_cast<uintptr_t>(handles.standardOut)},
+      {desktop::base::kAuxStandardError, static_cast<uintptr_t>(handles.standardError)},
       {kAuxNull, 0},
   };
 

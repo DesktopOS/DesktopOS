@@ -38,6 +38,9 @@ namespace {
 uint64_t BootstrapValue;
 uint64_t ProviderValue;
 uint64_t SystemValue;
+uint64_t StandardInValue;
+uint64_t StandardOutValue;
+uint64_t StandardErrorValue;
 
 // The auxiliary vector's value for a tag, or zero if it does not carry one.
 //
@@ -80,6 +83,12 @@ ChannelHandle bootstrapChannel() { return ChannelHandle(BootstrapValue); }
 ChannelHandle providerChannel() { return ChannelHandle(ProviderValue); }
 
 SystemHandle systemHandle() { return SystemHandle(SystemValue); }
+
+ChannelHandle standardInChannel() { return ChannelHandle(StandardInValue); }
+
+ChannelHandle standardOutChannel() { return ChannelHandle(StandardOutValue); }
+
+ChannelHandle standardErrorChannel() { return ChannelHandle(StandardErrorValue); }
 } // namespace desktop::base
 
 extern "C" void __mlibc_entry(uintptr_t *entryStack,
@@ -87,6 +96,9 @@ extern "C" void __mlibc_entry(uintptr_t *entryStack,
   BootstrapValue = auxiliaryValue(entryStack, desktop::base::kAuxBootstrap);
   ProviderValue = auxiliaryValue(entryStack, desktop::base::kAuxProvider);
   SystemValue = auxiliaryValue(entryStack, desktop::base::kAuxSystem);
+  StandardInValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardIn);
+  StandardOutValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardOut);
+  StandardErrorValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardError);
 
   __dlapi_enter(entryStack);
 

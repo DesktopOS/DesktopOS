@@ -193,7 +193,9 @@ the Device Manager's shared DMA pool -- a quarter of a megabyte, which one scree
 Named so that their absence is a decision rather than an oversight.
 
 **Input.** There is no UART receive path, no keyboard driver, no `read` on a console and no line
-discipline anywhere in the tree. Descriptor 0 answers end-of-file, as it already does. An interactive
+discipline anywhere in the tree. Descriptor 0 answers end-of-file, as it already does -- it has an
+auxiliary tag and a `Stream` slot of its own, so that adding input is adding a reader rather than
+adding a descriptor. An interactive
 console is a subsystem of its own and not an extension of this one: it needs an interrupt, a ring
 buffer, echo, and a decision about canonical mode, none of which the write path shapes.
 
@@ -219,7 +221,7 @@ kernel's console had colour and cursor calls that no system call ever exposed, a
 | 3 | Every service and every driver logs instead of printing | done |
 | 4 | `VirtioGpu` and the `Display` interface, on both machines | done |
 | 5 | The Console, `Stream`, and descriptors 0 through 2 | done |
-| 6 | Handles at process creation, and redirection through the Loader | |
+| 6 | Handles at process creation, and redirection through the Loader | done |
 
 Phase 1 changes nothing anyone can see: the same bytes reach the same port, and only the path they
 take is different. That is the point of doing it first -- the seam has to exist before either half

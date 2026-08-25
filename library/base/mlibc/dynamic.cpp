@@ -56,6 +56,9 @@ uintptr_t *EntryStack;
 uint64_t BootstrapValue;
 uint64_t ProviderValue;
 uint64_t SystemValue;
+uint64_t StandardInValue;
+uint64_t StandardOutValue;
+uint64_t StandardErrorValue;
 const desktop::base::Modules *Modules;
 
 // What mlibc asks about the environment it was started in. Nothing here reads LD_ variables or
@@ -272,6 +275,9 @@ void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char
   BootstrapValue = auxiliaryValue(entryStack, desktop::base::kAuxBootstrap);
   ProviderValue = auxiliaryValue(entryStack, desktop::base::kAuxProvider);
   SystemValue = auxiliaryValue(entryStack, desktop::base::kAuxSystem);
+  StandardInValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardIn);
+  StandardOutValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardOut);
+  StandardErrorValue = auxiliaryValue(entryStack, desktop::base::kAuxStandardError);
   Modules = reinterpret_cast<const desktop::base::Modules *>(
       auxiliaryValue(entryStack, desktop::base::kAuxModules));
 
@@ -341,4 +347,10 @@ ChannelHandle bootstrapChannel() { return ChannelHandle(BootstrapValue); }
 ChannelHandle providerChannel() { return ChannelHandle(ProviderValue); }
 
 SystemHandle systemHandle() { return SystemHandle(SystemValue); }
+
+ChannelHandle standardInChannel() { return ChannelHandle(StandardInValue); }
+
+ChannelHandle standardOutChannel() { return ChannelHandle(StandardOutValue); }
+
+ChannelHandle standardErrorChannel() { return ChannelHandle(StandardErrorValue); }
 } // namespace desktop::base

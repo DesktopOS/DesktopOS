@@ -48,6 +48,17 @@ namespace desktop::base {
 inline constexpr uintptr_t kAuxBootstrap = 0x1000;
 inline constexpr uintptr_t kAuxProvider = 0x1001;
 
+// The three streams a program starts with. 0x1002 is the module table and 0x1003 is the System
+// handle, which is why these begin where they do.
+//
+// Each is a channel speaking Stream -- see services/console/console.capnp -- or an invalid handle
+// for a process nobody chose one for, which then opens the console itself. That is what makes the
+// common case cost whoever built the process nothing, and it is what makes redirection a matter of
+// handing over a different channel rather than of a mode somewhere.
+inline constexpr uintptr_t kAuxStandardIn = 0x1004;
+inline constexpr uintptr_t kAuxStandardOut = 0x1005;
+inline constexpr uintptr_t kAuxStandardError = 0x1006;
+
 // The channel a process was started with, or an invalid handle if it was started with none.
 //
 // It is the whole of what a program is given to begin with, and everything else it is ever given
@@ -71,6 +82,15 @@ ChannelHandle bootstrapChannel();
 // channel cannot be both without both ends being both, which is a protocol nobody would want to
 // write down.
 ChannelHandle providerChannel();
+
+// The streams this process was created holding, or invalid handles for one that was given none.
+//
+// A program does not usually ask: the C library's descriptors 0, 1 and 2 are built on these, and
+// writing to one is what printf does. What asks is whatever wants to know where its output is
+// actually going -- and whatever is about to hand one on to a process it is building.
+ChannelHandle standardOutChannel();
+ChannelHandle standardErrorChannel();
+ChannelHandle standardInChannel();
 
 // Authority over system-wide operations granted when this process was built, or an invalid handle
 // when its service manifest granted none. The kernel gives the initial Loader the all-rights root;
