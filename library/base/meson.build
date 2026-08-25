@@ -220,10 +220,13 @@ base_library = static_library(
     'files.cpp',
     'log.cpp',
     'memory.cpp',
-      # The generated stubs need no ordering edge of the kind base_port_library gets
-      # below: the headers they include come out of the same target they do, so
-      # Ninja cannot compile them before it has run it.
   ) + [system_call_stubs],
+  # stubs.cpp needs no edge of its own -- Ninja cannot compile a file it has still
+  # to generate -- but the three sources above do. They include the system call
+  # headers without being generated from them, so nothing ordered them after the
+  # generator and Ninja was free to compile them first, against whatever calls.h
+  # the last configuration left behind.
+  sources: system_call_generated_headers,
   c_args: base_library_flags + werror_flags,
   cpp_args: base_library_flags + user_cxx_flags + werror_flags,
   link_whole: [

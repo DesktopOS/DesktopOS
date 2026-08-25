@@ -156,6 +156,11 @@ manifest_test = executable(
   'manifest-test',
   files('loader/manifest_test.cpp', 'loader/manifest.cpp', 'loader/json.cpp'),
   native: true,
+  # A manifest is declared in terms of the rights in <base/system/handle.h>, which
+  # ends by including the generated calls.h -- so this needs the generator to have
+  # run even though nothing here makes a system call. The two tests below reach no
+  # generated header and take no edge.
+  sources: system_call_generated_headers,
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',

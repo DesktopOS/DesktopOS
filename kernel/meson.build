@@ -222,7 +222,7 @@ kernel_upstream = static_library(
 kernel_malloc = static_library(
   'kernel_malloc',
   files('runtime/slab_allocator.cpp'),
-  sources: libc_generated_headers,
+  sources: [libc_generated_headers, system_call_generated_headers],
   cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + werror_flags,
 )
 
