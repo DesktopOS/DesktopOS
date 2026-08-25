@@ -73,6 +73,11 @@ void checkContiguous(size_t size, physaddr_t limit) {
 // test that could ask for it. What apps/test does check is the other side: that a mapping asking
 // for a cache attribute over pages the direct map reaches is refused.
 void pagesetSelfTest() {
+  // One before the count is taken, because making the first pageset can grow the kernel's own pool
+  // by a page that is never given back -- which is the pool doing its job and not a leak, but is
+  // indistinguishable from one in a count of free pages.
+  checkContiguous(kPageSize, kNoAddressLimit);
+
   auto before = freePages();
 
   // One page, a size that rounds up to a block larger than it asked for, and the largest block the

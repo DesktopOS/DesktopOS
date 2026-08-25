@@ -1319,6 +1319,19 @@ static int usePager() {
   failures += *reinterpret_cast<const unsigned char *>(first + 2 * kPagerPageSize) != 0x53;
   failures += *reinterpret_cast<const unsigned char *>(first + 3 * kPagerPageSize) != 0x64;
 
+  // And the source has lost them. Supplying moves the frames rather than copying them, so what is
+  // behind those offsets now is a page of zeroes the source produces when something next asks --
+  // which is what a program filling a buffer and handing it over has to know about it.
+  uint32_t kept = 0;
+  for (size_t index = 0; index < 4 * kPagerPageSize; ++index) {
+    if (sourceBytes[index]) {
+      ++kept;
+    }
+  }
+
+  printf("A supplied source keeps none of what it gave away: %s.\n", kept ? "no" : "yes");
+  failures += kept != 0;
+
   desktop::PortPacket none{};
   size_t noneCount = 1;
   failures +=
@@ -1338,6 +1351,9 @@ static int usePager() {
   auto blocked = pager.createPageset(kKey + 1, kPagerPageSize);
   auto blockedVmar = desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, kPagerPageSize);
   auto blockedAt = blockedVmar.map(blocked, kPagerPageSize, desktop::MemoryPermissions::kRead);
+
+  // Filled again, the supply above having taken what was there.
+  sourceBytes[0] = 0x31;
 
   PagerAnswer blockedAnswer{port,           pager, blocked,        source, 0,
                             kPagerPageSize, 0,     kPagerPageSize, nullptr};
@@ -1365,6 +1381,8 @@ static int usePager() {
   auto privateAt = copiedVmar.map(copied, kPagerPageSize, desktop::MemoryPermissions::kRead,
                                   desktop::MemoryCache::kWriteBack, kPagerPageSize);
   copiedVmar.alloc(kPagerPageSize, desktop::MemoryPermissions::kReadWrite, privateAt);
+
+  sourceBytes[kPagerPageSize] = 0x42;
 
   // The private mapping shows the pageset's second page, so that is the offset its first write asks
   // for -- and the run stops there, because the page before it is not one this fault reached.

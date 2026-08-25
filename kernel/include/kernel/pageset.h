@@ -44,6 +44,32 @@ struct PagerOutstandingTag;
 using PagerOutstandingHook =
     boost::intrusive::list_base_hook<boost::intrusive::tag<PagerOutstandingTag>>;
 
+// The list of reservations that have a window onto one pageset.
+struct PagesetMappingTag;
+using PagesetMappingHook =
+    boost::intrusive::list_base_hook<boost::intrusive::tag<PagesetMappingTag>>;
+
+class Vmar;
+typedef boost::intrusive_ptr<Vmar> VmarRef;
+
+// One entry of a pageset's reverse map: a reservation that maps it, and the pageset it maps.
+//
+// **Per reservation rather than per page or per span.** A span is a payload of a range allocator
+// that splits and merges it as neighbouring addresses change, so a hook inside one would be a hook
+// inside something that gets copied; and a hook per page would be the fine reverse map that page
+// aging wants and this is not. What this is for is finding the address spaces that could be showing
+// a page, which is a question one entry per reservation answers exactly.
+//
+// Never removed until the reservation goes. A reservation that has stopped mapping the pageset
+// costs a walk of its spans that finds nothing, which is cheaper than following every split.
+//
+// Owned by the reservation and holding a reference to the pageset, so that the order they are
+// destroyed in is settled: the entry cannot outlive the list it is on.
+struct PagesetMapping : public PagesetMappingHook {
+  Vmar *vmar = nullptr;
+  PagesetRef pageset;
+};
+
 // What asking a pageset for one page found. A missing page of the kernel's own memory and a pager
 // page that has to wait are deliberately different: the first means the mapping has nothing to
 // show, while the second is an answer userspace can still produce.
@@ -220,6 +246,22 @@ public:
   // for a pageset whose pages were gathered rather than placed.
   physaddr_t address() const { return base_; }
 
+  // Says that a reservation has a window onto this, and that one no longer exists. Both are called
+  // with the address space's region lock held, which is what makes the ordering between that lock
+  // and mappingsLock_ below one way round only.
+  void attachMapping(PagesetMapping &mapping);
+  void detachMapping(PagesetMapping &mapping);
+
+  // Takes one page out of every mapping of this pageset, wherever they are, without freeing it.
+  //
+  // By frame rather than by offset alone: between a page leaving a slot and this running, a faulter
+  // can have put a different one at the same offset, and taking that one down would be taking down
+  // a page that is legitimately there.
+  //
+  // Holds no lock of this pageset's while it takes an address space's, which is the whole of why
+  // the reverse map is safe: the two are never held together in that order.
+  void revoke(size_t offset, physaddr_t frame);
+
   // Copies one claimed page into kernel memory, producing its zero-filled physical page if this is
   // its first use. False for a page nothing claimed, or one a pager has not supplied.
   //
@@ -227,13 +269,28 @@ public:
   // recursively fault on its own buffer.
   bool copyPage(size_t offset, void *destination);
 
+  // Takes the page at an offset out of this pageset and hands it over, leaving the offset claimed
+  // and empty. Zero for an offset that has no page, which supply reports as the source having
+  // nothing there.
+  //
+  // What it does not do is take the page out of the mappings of it. The caller does that, by frame,
+  // once it owns the page -- which is the order that matters: a page revoked before it was taken
+  // could be faulted straight back in.
+  physaddr_t takePage(size_t offset);
+
   // Which pager fills this, or null for a pageset the kernel fills itself. Everything below this
   // line is meaningless without one and says so by throwing.
   const std::shared_ptr<PagerState> &pager() const { return pager_; }
 
-  // Copies a page-aligned range out of `from` into the pages of this that no answer has arrived
-  // for, and wakes everything waiting on them. Supplying more than was asked for is allowed, which
-  // is what makes readahead expressible.
+  // Moves a page-aligned range out of `from` into the pages of this that no answer has arrived for,
+  // and wakes everything waiting on them. Supplying more than was asked for is allowed, which is
+  // what makes readahead expressible.
+  //
+  // **The frames move rather than being copied.** The source keeps its extent and its claim on
+  // those offsets and loses the pages behind them, so a mapping of one faults a fresh page of
+  // zeroes afterwards -- which is what any of its mappings has to be taken down to make true, and
+  // is why this needs the reverse map. Copying instead would be an allocation and a page of memcpy
+  // on every page of every file anything reads.
   void supply(size_t offset, Pageset &from, size_t fromOffset, size_t size);
 
   // Permanently fails a range that no answer has arrived for, and wakes everything waiting on it.
@@ -362,6 +419,17 @@ private:
   // own, added and dropped by hand the way Port does for the packets it queues.
   boost::intrusive::list<PagerRequest, boost::intrusive::base_hook<PagerOutstandingHook>>
       outstanding_;
+
+  // Which reservations have a window onto this, and how many -- the count so that the walk in
+  // revoke() can size its copy of the list before it takes the lock, there being no allocating
+  // under one.
+  //
+  // Its own lock, taken inside AddressSpace::regionLock_ and never the other way round. Reclaim
+  // and supply both need to reach an address space from a pageset, and what makes that safe is
+  // that they copy this list and let go of it before they take a region lock.
+  boost::intrusive::list<PagesetMapping, boost::intrusive::base_hook<PagesetMappingHook>> mappings_;
+  size_t mappingCount_ = 0;
+  Spinlock mappingsLock_;
 
   bool detached_ = false;
   bool published_ = false;

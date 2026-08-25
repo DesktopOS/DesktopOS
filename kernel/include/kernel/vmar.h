@@ -12,6 +12,8 @@
 #include <kernel/object.h>
 #include <kernel/pageset.h>
 #include <kernel/range_allocator.h>
+#include <memory>
+#include <vector>
 
 namespace desktop::kernel {
 
@@ -141,6 +143,14 @@ private:
   uintptr_t map(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
                 MemoryCache cache, PagesetRef pageset, size_t pagesetOffset);
 
+  // Takes one page of a pageset out of this reservation's tables, wherever it shows it. Runs with
+  // AddressSpace::regionLock_ held, like everything else here.
+  //
+  // Every span of the reservation is walked rather than one looked up, because a pageset offset
+  // says nothing about where a reservation put it -- and a reservation may show the same offset at
+  // more than one address, which is what an alias is.
+  void revoke(const Pageset &pageset, size_t offset, physaddr_t frame);
+
   // Changes the current permissions over a fully mapped range without exceeding any mapping's
   // original ceiling. False when a hole is present. Every check and allocation happens before the
   // mapping records or page table entries change.
@@ -148,6 +158,15 @@ private:
 
   void release(uintptr_t start, size_t size);
   void releaseAll();
+
+  // Says that this reservation has a window onto a pageset, once per pageset however many spans of
+  // it there are. Called from map(), which is to say with regionLock_ held.
+  void rememberMapping(const PagesetRef &pageset);
+
+  // What this reservation maps, which is the pageset's reverse map seen from the other end. Held
+  // here so that the entries go when the reservation does, which is what keeps a pageset from
+  // walking one that is not there any more.
+  std::vector<std::unique_ptr<PagesetMapping>> mapped_;
 
   // Takes down the pages of one span, or the part of it inside a range. Which is all a span-at-a-
   // time matter and not a range-at-a-time one: whether the pages go with the mapping depends on

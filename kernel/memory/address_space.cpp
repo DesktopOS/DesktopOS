@@ -132,6 +132,11 @@ bool AddressSpace::protectIn(Vmar &vmar, uintptr_t start, size_t size,
   return vmar.protect(start, size, permissions);
 }
 
+void AddressSpace::revokeIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame) {
+  Spinlock::Region lock(regionLock_);
+  vmar.revoke(pageset, offset, frame);
+}
+
 physaddr_t AddressSpace::physicalAddress(void *address) {
   return userPhysicalAddress(root_, address);
 }

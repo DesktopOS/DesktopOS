@@ -73,6 +73,13 @@ public:
   uintptr_t mapIn(Vmar &vmar, uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
                   MemoryCache cache, PagesetRef pageset, size_t pagesetOffset);
   bool protectIn(Vmar &vmar, uintptr_t start, size_t size, MemoryPermissions permissions);
+
+  // Takes one page of a pageset out of one reservation's tables, wherever that reservation shows
+  // it, if the entry still names that frame.
+  //
+  // Called from Pageset::revoke, which holds no pageset lock while it does: this takes regionLock_,
+  // and regionLock_ is the outer of the two.
+  void revokeIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame);
   void releaseIn(Vmar &vmar, uintptr_t start, size_t size);
 
   struct FaultResult {

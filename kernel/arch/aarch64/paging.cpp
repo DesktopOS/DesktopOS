@@ -495,6 +495,30 @@ void freeUserPages(physaddr_t root, void *address, size_t size) {
   releaseUserPages(root, address, size, Ownership::kAll);
 }
 
+// Takes one page out of an address space, but only if the entry there still names that frame.
+//
+// By frame rather than by address, because between a pageset giving a page up and this running a
+// faulter can have put a different one at the same address -- and unmapping that one would be
+// unmapping a page that is legitimately there. False means there was nothing of this frame's to
+// take, which is the ordinary answer for a mapping that never touched the page.
+//
+// The frame is not freed. Whoever asked for this owns it and is the one that knows when nothing
+// reaches it any more.
+bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
+  auto pte = findUserPte(root, address);
+  if (!pte || (!pte->present() && !pte->protectedPage())) {
+    return false;
+  }
+
+  if (pte->physicalAddress() != physical) {
+    return false;
+  }
+
+  pte->update(Pte(Pte::Type::kInvalid));
+  invalidateTlb(address);
+  return true;
+}
+
 void unmapUserPages(physaddr_t root, void *address, size_t size) {
   releaseUserPages(root, address, size, Ownership::kNone);
 }

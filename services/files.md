@@ -321,20 +321,31 @@ for a good reason -- a pageset that pointed at address spaces would be a cycle n
 and the lock that protects a pageset's pages is deliberately the innermost lock a fault takes.
 
 So the reverse mapping is a separate list with a separate lock, and the rule that keeps it safe is
-that **nothing ever holds one of these locks across the other.**
+that **nothing ever holds one of these locks across the other.** The reverse-map lock is the inner
+of the two -- `Vmar::map` takes it with the region lock held -- and what makes a walk in the other
+direction safe is that it lets go before it needs a region lock:
 
-- `Vmar::map` registers its span with the pageset; `Vmar::release` and `unmap` remove it.
-- Reclaim takes the reverse-map lock, copies the list of mappers into a local vector holding a
-  reference to each address space and reservation, and drops the lock.
-- It then takes each address space's region lock in turn, unmaps the page, and shoots down.
-  A mapper that stopped mapping the pageset in between finds nothing to unmap, which is checked
-  under that address space's own lock and is not an error.
-- Finally it takes the pages lock, frees the frame, and returns the slot to having no page.
+- `Vmar::map` registers the reservation with the pageset. **Per reservation, not per span**: a span
+  is a range allocator's payload and gets copied as neighbouring addresses change, so a hook inside
+  one would be a hook inside something that moves. An entry is removed when the reservation goes and
+  not before, so a reservation that has stopped mapping the pageset costs a walk that finds nothing
+  -- cheaper than following every split and merge.
+- A walk takes the reverse-map lock, copies the mappers into a local vector holding a reference to
+  each, and drops it. The vector is sized outside the lock and filled inside it, there being no
+  allocating under a spinlock, and retried if the list grew in between.
+- It then takes each address space's region lock in turn and asks that reservation to take the page
+  down wherever it shows it -- which is a walk of its spans, because a pageset offset says nothing
+  about where a reservation put it, and one reservation may show the same offset at two addresses.
 
-Supply moves on the same walk, minus the last step: the source's mappings of the page are taken
-down, the slot is emptied, and the frame is installed in the target rather than freed. A mapping of
-a page that was given away then faults a fresh zero page, which is what `vmarAlloc` already
-documents of a copy-on-write page whose source moved on.
+**The page is taken down by frame and not by address.** Between a page leaving a slot and the walk
+running, a faulter can have put a different one at the same offset, and taking that one down would
+be taking down a page that is legitimately there.
+
+Supply moves on that walk. The frame is taken out of the source first and out of the mappings of it
+second, which is the order that matters: a frame revoked before it was taken could be faulted
+straight back in, and one taken before it was revoked is one nothing can reach through an entry
+that still names it, because it does not belong to the target until it is installed. A mapping of a
+page that was given away then faults a fresh page of zeroes.
 
 A fault that races a reclaim meets a slot in a state of its own with a `PagerRequest` on it, and
 waits on the same broadcast object every other faulter waits on, then starts over and refetches.

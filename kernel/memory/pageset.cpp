@@ -11,6 +11,7 @@
 #include <kernel/pager.h>
 #include <kernel/pageset.h>
 #include <kernel/port.h>
+#include <kernel/vmar.h>
 #include <limits>
 #include <utility>
 
@@ -214,6 +215,51 @@ void Pageset::allocate(size_t offset, size_t size) {
   }
 }
 
+void Pageset::attachMapping(PagesetMapping &mapping) {
+  Spinlock::Region lock(mappingsLock_);
+  mappings_.push_back(mapping);
+  ++mappingCount_;
+}
+
+void Pageset::detachMapping(PagesetMapping &mapping) {
+  Spinlock::Region lock(mappingsLock_);
+  if (mapping.PagesetMappingHook::is_linked()) {
+    mappings_.erase(mappings_.iterator_to(mapping));
+    --mappingCount_;
+  }
+}
+
+void Pageset::revoke(size_t offset, physaddr_t frame) {
+  // Copied out and let go of, because what follows takes an address space's region lock and this
+  // lock is taken inside one. Sized outside the lock and filled inside it, there being no
+  // allocating under a spinlock -- and retried if the list grew in between, which is the one thing
+  // that can make the room too small.
+  std::vector<VmarRef> mappers;
+
+  for (;;) {
+    size_t wanted = 0;
+    {
+      Spinlock::Region lock(mappingsLock_);
+      wanted = mappingCount_;
+      if (mappers.capacity() >= wanted) {
+        for (auto &mapping : mappings_) {
+          mappers.emplace_back(mapping.vmar);
+        }
+
+        break;
+      }
+    }
+
+    mappers.reserve(wanted + 4);
+  }
+
+  // A reference to each was taken above, so none of them can be destroyed while this runs -- which
+  // is what makes it safe to have let the list go.
+  for (const auto &vmar : mappers) {
+    vmar->space().revokeIn(*vmar, *this, offset, frame);
+  }
+}
+
 PagerRequest *Pageset::requestFor(size_t at) const {
   for (const auto &request : outstanding_) {
     if (request.covers(at)) {
@@ -369,6 +415,25 @@ bool Pageset::copyPage(size_t offset, void *destination) {
   return true;
 }
 
+physaddr_t Pageset::takePage(size_t offset) {
+  if ((offset % kPageSize) || (offset >= size_) || (source_ == Source::kFixed)) {
+    return 0;
+  }
+
+  Spinlock::Region lock(pagesLock_);
+  auto &slot = slots_[offset / kPageSize];
+  if (!present(slot)) {
+    return 0;
+  }
+
+  auto frame = slot;
+
+  // Claimed and empty, which for a zero source is a page of zeroes next time and for a pager source
+  // is a page to ask for again.
+  slot = kAllocated;
+  return frame;
+}
+
 void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t size) {
   if (!pager_) {
     throw InvalidOperationException();
@@ -397,19 +462,30 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
     }
   }
 
-  // Copied rather than moved, for now. Moving the frame is what this wants to do and what
-  // services/files.md says it will do, and it needs the reverse mappings that phase come to add:
-  // a page taken out from under a mapping of the source leaves that mapping translating to memory
-  // this pageset now owns and will one day free.
+  // Moved rather than copied. Each frame is taken out of the source first and out of the mappings
+  // of it second, and that order is what makes it safe: a frame revoked before it was taken could
+  // be faulted straight back in, and one taken before it was revoked is one nothing can reach
+  // through an entry that still names it, because it is not this pageset's until the install below.
   std::vector<physaddr_t> arrived(count, 0);
   std::vector<PagerRequestRef> wake;
 
   try {
     for (size_t i = 0; i < count; ++i) {
-      arrived[i] = allocatePage(false);
-      if (!from.copyPage(fromOffset + i * kPageSize, physicalAddressToVirtual(arrived[i]))) {
+      auto at = fromOffset + i * kPageSize;
+
+      // A page the source has not produced yet is produced now, which is what makes supplying out
+      // of a buffer nothing wrote to a page of zeroes rather than a failure.
+      auto page = from.fault(at, false);
+      if (page.kind != PagesetFault::Kind::kReady) {
         throw NotFoundException();
       }
+
+      arrived[i] = from.takePage(at);
+      if (!arrived[i]) {
+        throw NotFoundException();
+      }
+
+      from.revoke(at, arrived[i]);
     }
 
     Spinlock::Region lock(pagesLock_);

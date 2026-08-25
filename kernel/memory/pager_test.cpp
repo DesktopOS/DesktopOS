@@ -55,6 +55,15 @@ void pagerSelfTest() {
   *static_cast<uint8_t *>(physicalAddressToVirtual(sourcePage.physical)) = 0xa7;
 
   target->supply(0, *source, 0, 2 * kPagerPageSize);
+
+  // The frame moved rather than being copied, so the source has lost it: the offset is still
+  // claimed and what is behind it now is a page of zeroes it will produce when something asks.
+  auto emptied = source->fault(0);
+  expect((emptied.kind == PagesetFault::Kind::kReady) &&
+             (emptied.physical != sourcePage.physical) &&
+             !*static_cast<uint8_t *>(physicalAddressToVirtual(emptied.physical)),
+         "Supplying a page left it in the source it came from");
+
   auto supplied = target->fault(0);
   auto prefetched = target->fault(kPagerPageSize);
   expect((supplied.kind == PagesetFault::Kind::kReady) &&

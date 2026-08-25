@@ -477,11 +477,12 @@ constexpr base::FileOperations kOperations = {openFile,  readFile,    seekFile,
                                               closeFile, measureFile, filePages};
 
 // Installed before the program's own code runs, which is what linking this library means. A static
-// constructor is the only place with that timing, and all it does is write one pointer.
+// constructor is the only place with that timing, and all it does is write one pointer -- which is
+// what lets it be noexcept, there being nothing here that could fail on the way to main.
 struct Install {
-  Install() { base::setFileOperations(&kOperations); }
+  Install() noexcept { base::setFileOperations(&kOperations); }
 };
 
-const Install Installed;
+const Install kInstalled;
 } // namespace
 } // namespace desktop::files

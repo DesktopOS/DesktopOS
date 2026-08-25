@@ -125,6 +125,14 @@ void allocateUserPages(physaddr_t root, void *address, size_t size, MemoryPermis
 // Pages in the range that are not mapped are skipped rather than being an error.
 void freeUserPages(physaddr_t root, void *address, size_t size);
 
+// Takes one page out of an address space, but only if the entry there still names that frame.
+//
+// By frame rather than by address, because between a pageset giving a page up and this running a
+// faulter can have put a different one at the same address -- and unmapping that one would be
+// unmapping a page that is legitimately there. The frame is not freed: whoever asked owns it and is
+// the one that knows when nothing reaches it any more.
+bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical);
+
 // The same, for pages this address space did not produce and does not own: the entries go and the
 // memory stays. A page reached through a pageset belongs to the pageset, which may have it mapped
 // elsewhere as well, and gives it back itself when nothing maps it any more.

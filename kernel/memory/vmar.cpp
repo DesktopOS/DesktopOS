@@ -47,6 +47,14 @@ static unsigned permissionBits(MemoryPermissions permissions) {
 Vmar::Vmar(AddressSpaceRef space) : space_(std::move(space)), start_(0), limit_(0) {}
 
 Vmar::~Vmar() {
+  // Off every pageset's reverse map first, and before the spans go. What a pageset must never do is
+  // walk an entry whose reservation has gone, and this is the only place one can go.
+  for (const auto &entry : mapped_) {
+    entry->pageset->detachMapping(*entry);
+  }
+
+  mapped_.clear();
+
   // A reservation that was built but never placed owns nothing and, never having been published,
   // cannot be found by anything that would want the lock unreserve takes. Reaching for that lock
   // here would deadlock the caller that is still holding it.
@@ -254,6 +262,43 @@ void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
 
 uintptr_t Vmar::limit() const { return limit_; }
 
+void Vmar::rememberMapping(const PagesetRef &pageset) {
+  for (const auto &known : mapped_) {
+    if (known->pageset == pageset) {
+      return;
+    }
+  }
+
+  auto entry = std::make_unique<PagesetMapping>();
+  entry->vmar = this;
+  entry->pageset = pageset;
+  pageset->attachMapping(*entry);
+  mapped_.push_back(std::move(entry));
+}
+
+void Vmar::revoke(const Pageset &pageset, size_t offset, physaddr_t frame) {
+  for (const auto &span : mappings_) {
+    const auto &record = span.payload;
+
+    // A copy-on-write span shows the pageset's page until its first write, so it is one of these
+    // too. What keeps this from taking down a page it has already copied is the frame: the entry
+    // then names the copy and not what is being revoked.
+    if ((record.kind == Kind::kAnonymous) || (record.pageset.get() != &pageset)) {
+      continue;
+    }
+
+    // Where this span shows that offset, if it shows it at all. `base` is the offset address zero
+    // would name, so the address is the offset less it -- and the subtraction wraps the same way
+    // the addition in fault() does.
+    auto address = offset - record.base;
+    if ((address < span.start) || (address >= span.limit)) {
+      continue;
+    }
+
+    unmapUserPageIf(space_->root(), reinterpret_cast<void *>(address), frame);
+  }
+}
+
 uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
                     MemoryCache cache, PagesetRef pageset, size_t pagesetOffset) {
   auto rounded = alignUp(size, kPageSize);
@@ -276,6 +321,10 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
       return 0;
     }
 
+    // Remembered before the span is installed, so that a pageset never has a window onto it that
+    // its reverse map does not know about -- which is what a reclaim walking that map is relying
+    // on.
+    rememberMapping(pageset);
     mappings_.allocateAt(address, rounded,
                          Mapping{Kind::kPageset, permissions, permissions, cache,
                                  std::move(pageset), pagesetOffset - address});
@@ -293,6 +342,8 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
       (rounded > limit_ - requestedStart)) {
     throw OutOfBoundsException();
   }
+
+  rememberMapping(pageset);
 
   // Mapping the same part of the same pageset the same way over addresses that already show it is
   // not a conflict: the payloads are equal, so allocateAt leaves what is there alone.
