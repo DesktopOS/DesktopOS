@@ -849,10 +849,23 @@ if user_space_supported
   # a machine whose firmware has no module concept gets the same bytes as a
   # ramdisk. See the docstring in that script for the format.
   #
-  # Loader is what the kernel starts, from /Desktop/Services. The archive contains
-  # Test plus the service chain needed to discover, read and mount the system
-  # volume. Once VFS answers, Loader validates the complete catalog on /Desktop and
-  # every later image comes from there.
+  # Loader is what the kernel starts, from /Desktop/Services. What goes in beside it
+  # is the one rule this list follows: a program belongs here if the system volume
+  # cannot be mounted without it. Mounting is the Loader's first act, and every
+  # image the machine runs afterwards comes off the volume -- so an entry that is
+  # not on the path to a mounted volume is a file duplicated into the archive for
+  # no reason, and the Test in apps/test/test.cpp asserts that there are none.
+  #
+  # The Logger is the exception, and is here as the system's own voice during the
+  # one phase that has no other way to be watched.
+  #
+  # The manifests are a separate question and every driver's is here, including the
+  # drivers that are not. The Device Manager matches devices against the manifests
+  # it read out of the archive, so it needs virtiogpu.json to know what VirtioGpu
+  # claims even though VirtioGpu itself is read off the volume afterwards. What is
+  # deferred is the image, not the declaration. archivefs.json is deliberately not
+  # among them: Vfs would try to open filesystem.archive at boot, and no archive
+  # this small can answer that.
   #
   # The shared objects are here because every program but the Loader is bound
   # against them, and the archive is how anything reaches the machine before there
@@ -861,21 +874,15 @@ if user_space_supported
   # them up by, within /Desktop/Libraries.
   #############################################################
 
-  boot_app_programs = ['Test']
   boot_service_programs = [
     'Loader',
     'Logger',
-    'Console',
     'DeviceManager',
     'Volumes',
     'FatFs',
     'Vfs',
-    'NullDriver',
     'PciBus',
-    'VirtioEntropy',
     'VirtioBlock',
-    'VirtioGpu',
-    'VirtioKeyboard',
   ]
   boot_service_manifests = files(
     'services/logger/logger.json',
@@ -894,15 +901,6 @@ if user_space_supported
 
   boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
   boot_program_bins = []
-
-  foreach name : boot_app_programs
-    boot_archive_command += [
-      '--entry',
-      '/Desktop/Apps/' + name,
-      program_bin_map[name],
-    ]
-    boot_program_bins += program_bin_map[name]
-  endforeach
 
   boot_libraries = {
     'libbase.so': base_shared_library[0],

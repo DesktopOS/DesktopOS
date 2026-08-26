@@ -81,7 +81,7 @@ capnp_schemas += {
 # are opened through, and the Logger would be sending its lines to itself. Both
 # keep libbase's fallback straight to the debug port.
 program_schemas += {
-  'Loader': ['loader', 'service_registry', 'vfs', 'filesystem'],
+  'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device'],
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
   'Console': ['console', 'display', 'keyboard', 'device', 'service_registry', 'logger'],

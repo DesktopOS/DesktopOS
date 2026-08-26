@@ -1550,24 +1550,24 @@ static int readBootArchive() {
   // What the build packs. Every count below is derived from this, so adding a program to the
   // archive is adding a line here rather than a line here and a set of numbers that have to agree
   // with it -- which is what went wrong every time a phase added a driver.
+  //
+  // The programs are the ones the system volume cannot be mounted without, and the Logger. There is
+  // no /Desktop/Apps entry at all: this program is running off the volume, which is the whole point
+  // -- the archive stops at a mounted volume and everything after it is an install. Every driver
+  // manifest is here even so, because the Device Manager matches against these and only the images
+  // were deferred.
   constexpr std::string_view kExpectedPaths[] = {
-      "/Desktop/Apps/Test",
       "/Desktop/Libraries/libbase.so",
       "/Desktop/Libraries/libc++.so",
       "/Desktop/Libraries/libbase-cpp.so",
       "/Desktop/Services/Loader",
       "/Desktop/Services/Logger",
-      "/Desktop/Services/Console",
       "/Desktop/Services/DeviceManager",
       "/Desktop/Services/Volumes",
       "/Desktop/Services/FatFs",
       "/Desktop/Services/Vfs",
-      "/Desktop/Services/NullDriver",
       "/Desktop/Services/PciBus",
-      "/Desktop/Services/VirtioEntropy",
       "/Desktop/Services/VirtioBlock",
-      "/Desktop/Services/VirtioGpu",
-      "/Desktop/Services/VirtioKeyboard",
       "/Desktop/Manifests/Packages/logger.json",
       "/Desktop/Manifests/Packages/console.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
@@ -1639,17 +1639,17 @@ static int readBootArchive() {
   }
 
   desktop::BootArchive::File image;
-  if (!reader.find("/Desktop/Apps/Test", image)) {
-    debugf("The boot archive does not contain /Desktop/Apps/Test.\n");
+  if (!reader.find("/Desktop/Services/Loader", image)) {
+    debugf("The boot archive does not contain /Desktop/Services/Loader.\n");
     return 1;
   }
 
-  // The names alone would be there whether or not the payloads did, so read one. It is this very
-  // program, which arrived as an ELF image at an offset the header named. Finding the magic where
-  // it should be is what says a binary payload came through whole rather than a name and some
-  // zeroes.
+  // The names alone would be there whether or not the payloads did, so read one. The Loader is the
+  // one image the kernel itself reads out of this archive, and it arrived as an ELF image at an
+  // offset the header named. Finding the magic where it should be is what says a binary payload
+  // came through whole rather than a name and some zeroes.
   auto beginsWithElf = !memcmp(image.data, "\177ELF", 4);
-  debugf("The image this program was loaded from %s with the ELF magic.\n",
+  debugf("The image the Loader was started from %s with the ELF magic.\n",
          beginsWithElf ? "begins" : "does not begin");
   return beginsWithElf ? 0 : 1;
 }
@@ -6482,8 +6482,9 @@ int main(int argc, char *argv[], char *[]) {
   // Last of the system exercises, because they are the only ones that need something outside this
   // process to answer: everything above holds both ends of whatever it is testing.
   //
-  // The namespace comes first because opening it is the Loader's handoff barrier: once /Desktop is
-  // validated, later bare application and service names must come from the installed catalog.
+  // The namespace comes first because it is what everything below is reached through, and because
+  // this program is already proof that the handover happened: the Loader mounts /Desktop and adopts
+  // its catalog before it starts anything, so an image running at all came off the volume.
   if (auto result = runTest("useNamespace", useNamespace)) {
     return result;
   }

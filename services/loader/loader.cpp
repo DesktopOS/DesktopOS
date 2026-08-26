@@ -26,7 +26,11 @@
 #include <base/system.h>
 #include <base/thread.h>
 #include <base/vmar.h>
+#include <boost/json/parse.hpp>
+#include <boost/json/value.hpp>
 #include <desktop/types.h>
+#include <device.capnp.h>
+#include <device.rpc.h>
 #include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
@@ -58,8 +62,6 @@ namespace {
 
 using desktop::SystemCallError;
 
-// The initial program. It is necessarily in the bootstrap archive because it runs before VFS.
-constexpr char kProgram[] = "Test";
 constexpr std::string_view kAppsDirectory = "/Desktop/Apps";
 constexpr std::string_view kServicesDirectory = "/Desktop/Services";
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
@@ -73,6 +75,11 @@ constexpr std::string_view kLibrariesDirectory = "/Desktop/Libraries";
 // service registry: it is the registry, so there is no bootstrap problem here, only the ordering
 // one -- everything that has to exist before a volume can be mounted comes out of the archive.
 constexpr const char *kNamespaceService = "vfs";
+
+// The directory of devices. The loader opens it for one call and one only: having mounted the
+// system volume, it is the only program that knows the moment has come when a driver can be read
+// off it, and rescan is how it says so.
+constexpr const char *kDeviceService = "devices";
 
 // And what the libraries directory of an install is called, which is the last component of
 // kLibrariesDirectory and is what a namespace path is built from.
@@ -137,6 +144,37 @@ Archive mapArchive() {
                           static_cast<unsigned long long>(extent), archive.base);
 
   return archive;
+}
+
+// What the loader starts once the system volume is mounted.
+//
+// A configuration key rather than a constant here, because what boots is a property of an install
+// and not of the loader: the same loader runs whatever the install in front of it names. Read out
+// of the archive's copy, which readInstalledCatalog has already required to match the volume's byte
+// for byte -- so this answers the same on either side of the handover, which is what lets the name
+// be resolved against the install rather than against the archive.
+bool readInitialProgram(const Archive &archive, std::string &into) {
+  desktop::BootArchive::File configuration;
+  if (!archive.reader.find(kBootConfiguration, configuration)) {
+    desktop::base::logError("The boot archive has no %.*s.",
+                            static_cast<int>(kBootConfiguration.size()), kBootConfiguration.data());
+    return false;
+  }
+
+  // The payload is a C string in place: the archive guarantees a zero byte after every one of them.
+  boost::json::value document = boost::json::parse(
+      boost::json::string_view(static_cast<const char *>(configuration.data), configuration.size));
+
+  auto object = document.if_object();
+  auto named = object ? object->if_contains("initialProgram") : nullptr;
+  if (!named || !named->is_string() || named->get_string().empty()) {
+    desktop::base::logError("%.*s does not name an initialProgram.",
+                            static_cast<int>(kBootConfiguration.size()), kBootConfiguration.data());
+    return false;
+  }
+
+  into = named->get_string().c_str();
+  return true;
 }
 
 // A process the loader started, and everything the loader has to go on holding for it.
@@ -575,12 +613,88 @@ public:
     }
   }
 
+  // The whole of what the loader does on its own initiative, in the order it has to happen.
+  //
+  // Mounting the system volume comes before anything else runs, because it is what decides where
+  // everything else is read from. Until it is mounted the only images that exist are the ones the
+  // boot archive carries, and the archive carries only what mounting a volume takes -- so a program
+  // started before this has run is a program that had to be duplicated into the archive to be
+  // startable at all. Afterwards there is an install, and nothing needs duplicating.
+  //
+  // Wrapped whole, because a Task that lets an exception out calls std::terminate, and this one
+  // runs a filesystem, a driver stack and an ELF loader.
+  desktop::base::Task bootstrap(std::string initialProgram) {
+    try {
+      // Starts Vfs, which starts the file systems, the partition layer, the device manager and the
+      // drivers behind them, and ends in the handover -- connectTo adopts the installed catalog
+      // before it answers for this name.
+      SystemCallError status = SystemCallError::kSuccess;
+      auto namespaceChannel = co_await connectTo(kNamespaceService, status);
+      if (!namespaceChannel.isValid()) {
+        if (status == SystemCallError::kBadFormat) {
+          desktop::base::logError(
+              "The system volume mounted but its /Desktop was rejected, so nothing will start. The "
+              "lines above name what differs.");
+        } else {
+          desktop::base::logError(
+              "The system volume could not be mounted (%ld), so nothing will start. The boot "
+              "archive holds only what mounting it takes.",
+              static_cast<long>(status));
+        }
+
+        co_return;
+      }
+
+      // Wanted for the activation it carried and not for itself, so it goes at the end of this
+      // scope. The loader reaches the namespace again, through a connection of its own, whenever it
+      // starts a program off the volume.
+      desktop::base::Channel mounted(namespaceChannel);
+
+      // Everything the archive could not drive. The device manager's own pass is over the drivers
+      // the archive carries, because those are the only ones it could have asked for; the rest are
+      // images on the volume that has just been mounted, and this is what says so.
+      //
+      // A warning rather than a failure: a machine that binds nothing is still a machine, and the
+      // initial program should get the chance to say what it found.
+      auto deviceChannel = co_await connectTo(kDeviceService, status);
+      if (deviceChannel.isValid()) {
+        desktop::base::Channel devices(deviceChannel);
+        desktop::base::rpc::Client transport(executor_, devices.handle(),
+                                             desktop::rpc::DeviceRegistry::kInterfaceId);
+        desktop::rpc::DeviceRegistry::Client registry(transport);
+        transport.start();
+
+        auto rescanned = co_await registry.rescanRequest().send();
+        if (!rescanned.ok()) {
+          desktop::base::logWarning("The device manager would not rescan: %ld.",
+                                    static_cast<long>(rescanned.status()));
+        }
+
+        transport.stop();
+      } else {
+        desktop::base::logWarning("There is no device manager to rescan: %ld.",
+                                  static_cast<long>(status));
+      }
+
+      if (!co_await startNamed(initialProgram, false)) {
+        desktop::base::logError("%s could not be started off the system volume.",
+                                initialProgram.c_str());
+      }
+    } catch (const std::exception &thrown) {
+      desktop::base::logError("The loader could not bring the system up: %s.", thrown.what());
+    }
+
+    co_return;
+  }
+
   // Starts a program and keeps what belongs to it.
   //
   // A service gets the channel its callers will arrive on, which is what makes it a service rather
   // than a program that happens to be running. Null rather than a raised failure, because asking
-  // for a name the archive does not carry is an ordinary thing for a program to do.
-  // The archive's copy of a program, which is where everything the system starts with comes from.
+  // for a name the archive does not carry is an ordinary thing for a program to do -- and after the
+  // handover it is the ordinary case, the archive carrying only what mounting a volume takes.
+  //
+  // The archive's copy of a program, which is where the mount itself is assembled from.
   Session *startBoot(const char *name, bool service,
                      desktop::SystemRights systemRights = desktop::SystemRights::kNone,
                      Streams streams = {}) {
@@ -1326,9 +1440,12 @@ int main(int, char *argv[], char *[]) {
   LoaderService service(executor, archive);
   service.readManifests();
 
-  if (!service.startBoot(kProgram, false)) {
+  std::string initialProgram;
+  if (!readInitialProgram(archive, initialProgram)) {
     return 1;
   }
+
+  executor.spawn(service.bootstrap(std::move(initialProgram)));
 
   // And never comes back. The loader outlives everything it starts, because the whole of what it is
   // for is to be there when something asks -- there is no moment at which the last program has run

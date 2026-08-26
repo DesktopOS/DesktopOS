@@ -291,6 +291,16 @@ private:
 
     desktop::base::logInfo("Published %llu function(s).",
                            static_cast<unsigned long long>(published_));
+
+    // The manager is walking its list waiting for this. Everything above arrived after it had gone
+    // past the bus that produced it, so until this is said it has no way to know whether more is
+    // coming -- and on this machine every disk is one of the functions above.
+    auto finished = co_await manager_->enumeratedRequest().send();
+    if (!finished.ok()) {
+      desktop::base::logError("Saying the bus is enumerated failed with %ld.",
+                              static_cast<long>(finished.status()));
+    }
+
     co_return;
   }
 

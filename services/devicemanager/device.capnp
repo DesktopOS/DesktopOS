@@ -87,6 +87,15 @@ interface DeviceManager {
               interruptNumber :UInt32,
               interruptFlags  :UInt32)
           -> ();
+
+  # Said once, by a bus that has published everything it is going to.
+  #
+  # A bus answers the bind that gave it its bus before it enumerates, because the manager is inside
+  # that bind and cannot take a publish until it returns. So what a bus publishes arrives after the
+  # manager has already walked past it, and a binding pass that stopped at the end of the list it
+  # started with would stop before a disk on a PCI bus had ever been offered to anybody. This is
+  # what the pass waits for instead.
+  enumerated @3 () -> ();
 }
 
 # What a driver answers so that devices can be given to it.
@@ -138,4 +147,13 @@ interface DeviceRegistry {
   # A channel to the device under this name, speaking whatever interface its class defines.
   # kNotFound is a name no bound device answers to.
   open @1 (name :Text) -> (device :UInt32 $Rpc.handle(channel));
+
+  # Offer every device still unbound to every driver, rather than only to the drivers the boot
+  # archive carries. It answers with how many devices are bound in total.
+  #
+  # The pass this manager runs at startup is over the archive's drivers alone, because a driver the
+  # archive does not carry cannot be started until the system volume is mounted. This is what the
+  # Loader calls once it has one, and it is idempotent: a device already offered to a driver is not
+  # offered to it again, so calling this twice costs a walk of the list and nothing else.
+  rescan @2 () -> (bound :UInt32);
 }

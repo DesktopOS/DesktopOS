@@ -1,3 +1,4 @@
 {
-  "systemVolume": "fat:@SYSTEM_VOLUME_SERIAL@"
+  "systemVolume": "fat:@SYSTEM_VOLUME_SERIAL@",
+  "initialProgram": "Test"
 }
