@@ -208,7 +208,6 @@ void isrDispatch(TrapFrame *frame, int vector) {
   Spinlock::Region lock(IsrListLock[irq], Spinlock::Access::kShared);
   for (auto itr = IsrList[irq].cbegin(); itr != IsrList[irq].cend(); ++itr) {
     if (itr->isr(itr->context)) {
-      DbgPrintf("IRQ %d handled", irq);
       return;
     }
   }
