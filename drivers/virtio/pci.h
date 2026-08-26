@@ -78,6 +78,8 @@ public:
   uint32_t interruptStatus() override;
   void acknowledgeInterrupt(uint32_t status) override;
   uint32_t readConfiguration(size_t offset) override;
+  uint8_t readConfiguration8(size_t offset) override;
+  void writeConfiguration8(size_t offset, uint8_t value) override;
 
 private:
   void writeStatus(uint32_t bits);

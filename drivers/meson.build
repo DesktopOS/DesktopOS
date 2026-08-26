@@ -40,12 +40,19 @@ program_sources += {
     'virtio/pci.cpp',
     'virtio/queue.cpp',
   ) + base_log_source,
+  'VirtioKeyboard': files(
+    'virtiokeyboard/virtiokeyboard.cpp',
+    'virtio/transport.cpp',
+    'virtio/pci.cpp',
+    'virtio/queue.cpp',
+  ) + base_log_source,
 }
 
 capnp_schemas += {
   'entropy': 'drivers/entropy.capnp',
   'block': 'drivers/block.capnp',
   'display': 'drivers/display.capnp',
+  'keyboard': 'drivers/keyboard.capnp',
 }
 
 program_schemas += {
@@ -54,6 +61,7 @@ program_schemas += {
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
   'VirtioGpu': ['device', 'display', 'service_registry', 'logger'],
+  'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
 }
 
 dynamic_programs += [
@@ -62,6 +70,7 @@ dynamic_programs += [
   'VirtioEntropy',
   'VirtioBlock',
   'VirtioGpu',
+  'VirtioKeyboard',
 ]
 service_programs += [
   'NullDriver',
@@ -69,6 +78,7 @@ service_programs += [
   'VirtioEntropy',
   'VirtioBlock',
   'VirtioGpu',
+  'VirtioKeyboard',
 ]
 
 service_manifests += files(
@@ -77,4 +87,5 @@ service_manifests += files(
   'virtioentropy/virtioentropy.json',
   'virtioblock/virtioblock.json',
   'virtiogpu/virtiogpu.json',
+  'virtiokeyboard/virtiokeyboard.json',
 )

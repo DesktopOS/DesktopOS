@@ -39,6 +39,7 @@ program_schemas += {
     'logger',
     'display',
     'console',
+    'keyboard',
   ],
 }
 

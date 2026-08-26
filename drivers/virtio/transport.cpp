@@ -171,4 +171,12 @@ uint32_t MmioTransport::interruptStatus() { return read(kInterruptStatus); }
 void MmioTransport::acknowledgeInterrupt(uint32_t status) { write(kInterruptAcknowledge, status); }
 
 uint32_t MmioTransport::readConfiguration(size_t offset) { return read(kConfiguration + offset); }
+
+uint8_t MmioTransport::readConfiguration8(size_t offset) {
+  return registers_[kConfiguration + offset];
+}
+
+void MmioTransport::writeConfiguration8(size_t offset, uint8_t value) {
+  registers_[kConfiguration + offset] = value;
+}
 } // namespace desktop::virtio

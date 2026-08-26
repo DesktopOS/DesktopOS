@@ -54,6 +54,7 @@ public:
   static constexpr uint32_t kDeviceBlock = 2;
   static constexpr uint32_t kDeviceEntropy = 4;
   static constexpr uint32_t kDeviceGpu = 16;
+  static constexpr uint32_t kDeviceInput = 18;
 
   uint32_t deviceId() const { return deviceId_; }
   uint32_t vendorId() const { return vendorId_; }
@@ -93,6 +94,8 @@ public:
 
   // The device's own configuration space, which begins after the transport's registers.
   virtual uint32_t readConfiguration(size_t offset) = 0;
+  virtual uint8_t readConfiguration8(size_t offset) = 0;
+  virtual void writeConfiguration8(size_t offset, uint8_t value) = 0;
 
 protected:
   uint32_t deviceId_ = 0;
@@ -122,6 +125,8 @@ public:
   uint32_t interruptStatus() override;
   void acknowledgeInterrupt(uint32_t status) override;
   uint32_t readConfiguration(size_t offset) override;
+  uint8_t readConfiguration8(size_t offset) override;
+  void writeConfiguration8(size_t offset, uint8_t value) override;
 
 private:
   uint32_t read(size_t offset) const;

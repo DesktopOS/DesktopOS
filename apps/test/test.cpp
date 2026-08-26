@@ -56,6 +56,8 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <iostream>
+#include <keyboard.capnp.h>
+#include <keyboard.rpc.h>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
 #include <malloc.h>
@@ -1564,6 +1566,7 @@ static int readBootArchive() {
       "/Desktop/Services/VirtioEntropy",
       "/Desktop/Services/VirtioBlock",
       "/Desktop/Services/VirtioGpu",
+      "/Desktop/Services/VirtioKeyboard",
       "/Desktop/Manifests/Packages/logger.json",
       "/Desktop/Manifests/Packages/console.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
@@ -1575,6 +1578,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/virtioentropy.json",
       "/Desktop/Manifests/Packages/virtioblock.json",
       "/Desktop/Manifests/Packages/virtiogpu.json",
+      "/Desktop/Manifests/Packages/virtiokeyboard.json",
       "/Desktop/Configuration/Boot.json",
       "/Desktop/Configuration/Log.json",
   };
@@ -3663,6 +3667,29 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
 
       entropyTransport.stop();
       desktop::base::handleClose(entropyDevice.handles.device);
+    }
+  }
+
+  // Both QEMU machines are given the same virtio keyboard over their native transport. Opening it
+  // is enough here: a read quite correctly waits for a person, which an automatic test must not.
+  auto keyboardRequest = devices.listRequest();
+  keyboardRequest.setClass("keyboard");
+  auto keyboardList = co_await keyboardRequest.send();
+  if (!keyboardList.ok() || (keyboardList.results().getDevices().size() != 1)) {
+    debugf("  expected one keyboard, listing answered %ld with %u.\n",
+           static_cast<long>(keyboardList.status()),
+           keyboardList.ok() ? keyboardList.results().getDevices().size() : 0);
+    ++failures;
+  } else {
+    auto name = keyboardList.results().getDevices()[0];
+    auto openKeyboard = devices.openRequest();
+    openKeyboard.setName(name);
+    auto keyboard = co_await openKeyboard.send();
+    if (!keyboard.ok()) {
+      debugf("  opening %s failed with %ld.\n", name.cStr(), static_cast<long>(keyboard.status()));
+      ++failures;
+    } else {
+      desktop::base::handleClose(keyboard.handles.device);
     }
   }
 

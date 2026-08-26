@@ -1,0 +1,6 @@
+{
+  "program": "VirtioKeyboard",
+  "services": ["driver.virtio-keyboard"],
+  "devices": ["dt:virtio,mmio", "pci:1af4:1052"],
+  "class": "keyboard"
+}

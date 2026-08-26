@@ -874,6 +874,7 @@ if user_space_supported
     'VirtioEntropy',
     'VirtioBlock',
     'VirtioGpu',
+    'VirtioKeyboard',
   ]
   boot_service_manifests = files(
     'services/logger/logger.json',
@@ -887,6 +888,7 @@ if user_space_supported
     'drivers/virtioentropy/virtioentropy.json',
     'drivers/virtioblock/virtioblock.json',
     'drivers/virtiogpu/virtiogpu.json',
+    'drivers/virtiokeyboard/virtiokeyboard.json',
   )
 
   boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
@@ -1127,6 +1129,8 @@ if machine == 'pc'
     'none',
     '-device',
     'virtio-gpu-pci',
+    '-device',
+    'virtio-keyboard-pci',
     '-drive',
     'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
     '-device',
@@ -1211,6 +1215,8 @@ else
     # And the display, which is the PC's virtio-gpu-pci on this board's transport.
     '-device',
     'virtio-gpu-device',
+    '-device',
+    'virtio-keyboard-device',
     # And a disk, whose every sector says which sector it is -- see
     # tools/mkdisk.py. There is no filesystem, so what a block driver is checked
     # against is that the bytes at a sector are the bytes written to that sector,

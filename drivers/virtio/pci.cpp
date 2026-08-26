@@ -344,4 +344,14 @@ void PciTransport::acknowledgeInterrupt(uint32_t) {}
 uint32_t PciTransport::readConfiguration(size_t offset) {
   return device_ ? read32(device_, offset) : 0;
 }
+
+uint8_t PciTransport::readConfiguration8(size_t offset) {
+  return device_ ? read8(device_, offset) : 0;
+}
+
+void PciTransport::writeConfiguration8(size_t offset, uint8_t value) {
+  if (device_) {
+    write8(device_, offset, value);
+  }
+}
 } // namespace desktop::virtio
