@@ -59,15 +59,16 @@ constexpr size_t kRequestOffset = kPageSize;
 constexpr size_t kResponseOffset = 2 * kPageSize;
 constexpr size_t kCommandExtent = kPageSize;
 
-// The picture. Eighty columns and thirty rows of an eight by sixteen glyph, which is the text
-// console this replaces and a resolution every display in this system's history has had.
+// The picture. A hundred and twenty-eight columns and sixty-four rows of the console's eight by
+// twelve cell, and three megabytes of pixels -- which is an order ten block, the largest the page
+// allocator serves, so this is as large as a framebuffer minted in one piece can be.
 //
 // Fixed rather than taken from the device. A display's preferred mode on the virt board is whatever
 // QEMU's default happens to be, and a console that changed size with it would be a console whose
 // layout depended on a command line. Asking the device is still worth doing -- see readDisplayInfo
 // -- because a mode larger than the device supports is one that shows nothing.
-constexpr uint32_t kWidth = 640;
-constexpr uint32_t kHeight = 480;
+constexpr uint32_t kWidth = 1024;
+constexpr uint32_t kHeight = 768;
 constexpr uint32_t kBytesPerPixel = 4;
 constexpr uint32_t kStride = kWidth * kBytesPerPixel;
 constexpr size_t kFrameSize = static_cast<size_t>(kStride) * kHeight;
