@@ -198,8 +198,6 @@ private:
 } // namespace desktop::filesystem
 
 int main(int, char *argv[], char *[]) {
-  desktop::base::logInfo("Running.");
-
   auto provider = desktop::base::providerChannel();
   auto bootstrap = desktop::base::bootstrapChannel();
 

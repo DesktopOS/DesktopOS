@@ -59,7 +59,7 @@ public:
     // Held rather than served: there is no class interface to speak yet, so what a caller gets is a
     // channel to a device that will answer when there is something for it to answer.
     device_.callers.emplace_back(desktop::base::ChannelRef(context.paramHandles.client));
-    desktop::base::logInfo("Given a caller for %s.", device_.name.c_str());
+    desktop::base::logDebug("Given a caller for %s.", device_.name.c_str());
 
     context.reply();
     co_return;
@@ -155,8 +155,6 @@ private:
 } // namespace
 
 int main(int, char *argv[], char *[]) {
-  desktop::base::logInfo("Running.");
-
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
     desktop::base::logWarning("Not started as a service, so there is nothing to answer.");

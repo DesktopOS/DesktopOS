@@ -10,12 +10,9 @@
 // The kernel side of common-include/base/system/thread.h.
 namespace desktop::kernel::syscall {
 
-void exitThread(long code) {
-  DbgPrintf("Thread %u of process %u (%s) exited with code %ld", currentThread()->getId(),
-            currentProcess()->getId(), currentProcess()->getImageName().c_str(), code);
-
+void exitThread(long) {
   // This thread only. A process whose last thread leaves this way is torn down by the reaper all
-  // the same, but with an exit code of zero: the code above belongs to the thread, and there is
+  // the same, but with an exit code of zero: the code belongs to the thread, and there is
   // nowhere to read a thread's back from. A program that wants its own code reported exits through
   // processExit, which is where the C library's exit goes.
   terminateCurrentThread();

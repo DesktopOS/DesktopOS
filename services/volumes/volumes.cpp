@@ -354,7 +354,7 @@ private:
   // driver is checked against is exactly that.
   void cut(Disk &disk, const uint8_t *record) {
     if ((record[kSignatureOffset] != 0x55) || (record[kSignatureOffset + 1] != 0xaa)) {
-      desktop::base::logWarning("%s carries no partition table.", disk.name.c_str());
+      desktop::base::logDebug("%s carries no partition table.", disk.name.c_str());
       return;
     }
 
@@ -421,8 +421,6 @@ private:
 } // namespace desktop::volumes
 
 int main(int, char *argv[], char *[]) {
-  desktop::base::logInfo("Running.");
-
   auto provider = desktop::base::providerChannel();
   auto bootstrap = desktop::base::bootstrapChannel();
 

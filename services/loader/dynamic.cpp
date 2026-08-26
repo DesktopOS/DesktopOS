@@ -842,10 +842,10 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     }
   }
 
-  desktop::base::logInfo("Placed %llu objects and applied %llu relocations, %llu names unanswered.",
-                         static_cast<unsigned long long>(objects.size()),
-                         static_cast<unsigned long long>(applied),
-                         static_cast<unsigned long long>(unresolved));
+  desktop::base::logDebug(
+      "Placed %llu objects and applied %llu relocations, %llu names unanswered.",
+      static_cast<unsigned long long>(objects.size()), static_cast<unsigned long long>(applied),
+      static_cast<unsigned long long>(unresolved));
 }
 
 desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,

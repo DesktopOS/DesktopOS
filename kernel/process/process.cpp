@@ -30,10 +30,7 @@ Process::Process(unsigned id, const std::string &name, AddressSpaceRef addressSp
 // releasing whatever teardown did not: the handle table of a process that never had a thread, and
 // the address space of one that was never torn down at all. What is left is the record of it -- the
 // object outlives the process, for as long as a handle names it.
-Process::~Process() {
-  assert(threads_.empty());
-  DbgPrintf("Process %u (%s) destroyed", id_, imageName_.c_str());
-}
+Process::~Process() { assert(threads_.empty()); }
 
 ProcessRef Process::create(const std::string &name) {
   if (name.empty()) {
@@ -128,8 +125,6 @@ void Process::exit(long code) {
     state_ = State::kExiting;
   }
 
-  DbgPrintf("Process %u (%s) exiting with code %ld", id_, imageName_.c_str(), code);
-
   // Over a snapshot rather than the list itself: requestTerminate takes the lock again for a thread
   // that never ran, and a thread that is running takes it on its own way out.
   for (const auto &thread : threads()) {
@@ -170,8 +165,6 @@ void Process::teardown() {
   // lock held: a destructor is arbitrary kernel code. If this is the last reference, it gets every
   // processor off the tables and then frees every page in the lower half.
   released = nullptr;
-
-  DbgPrintf("Process %u (%s) exited with code %ld", id_, imageName_.c_str(), exitCode_);
 
   // What a holder of a handle to this process has been waiting for. The object is kWaitableNotify,
   // so every waiter wakes and a later wait is satisfied without blocking.

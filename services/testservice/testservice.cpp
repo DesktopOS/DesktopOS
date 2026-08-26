@@ -81,7 +81,7 @@ public:
 
   desktop::base::rpc::Handled describe(DescribeContext context) override {
     auto detail = context.params().getDetail();
-    desktop::base::logInfo("Asked to describe \"%s\".", detail.cStr());
+    desktop::base::logDebug("Asked to describe \"%s\".", detail.cStr());
 
     auto sample = context.results().initSample();
     sample.setCount(static_cast<uint32_t>(detail.size()));
@@ -152,8 +152,8 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto channel = context.paramHandles.client;
-    desktop::base::logInfo("Given a caller on channel %llu.",
-                           static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
+    desktop::base::logDebug("Given a caller on channel %llu.",
+                            static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
 
     // Kept, because the server reads the channel from a coroutine that outlives this call. Nothing
     // collects them: this process ends when the machine has no further use for it, and what it
@@ -174,8 +174,6 @@ private:
 } // namespace
 
 int main(int, char *argv[], char *[]) {
-  desktop::base::logInfo("Running.");
-
   // The channel this was started to answer on. A program that finds nothing here was launched
   // rather than declared, and has nobody to serve.
   auto provider = desktop::base::providerChannel();
@@ -207,8 +205,8 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  desktop::base::logInfo("Answering on channel %llu.",
-                         static_cast<unsigned long long>(static_cast<uint64_t>(provider)));
+  desktop::base::logDebug("Answering on channel %llu.",
+                          static_cast<unsigned long long>(static_cast<uint64_t>(provider)));
 
   TestServiceImplementation service(authority.handle);
   ProviderImplementation provided(executor, service);

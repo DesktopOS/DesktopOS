@@ -384,8 +384,8 @@ public:
           bound.connect = std::make_unique<desktop::rpc::DeviceProvider::Client>(*bound.transport);
           bound.transport->start();
 
-          desktop::base::logInfo("%s took %s as %s.", driver.service.c_str(), device.name.c_str(),
-                                 bound.name.c_str());
+          desktop::base::logDebug("%s took %s as %s.", driver.service.c_str(), device.name.c_str(),
+                                  bound.name.c_str());
 
           bound_.push_back(std::move(bound));
           taken = true;
@@ -518,7 +518,7 @@ public:
     }
 
     if (!device) {
-      desktop::base::logWarning("Nothing answers to the device name %s.", wanted.c_str());
+      desktop::base::logDebug("Nothing answers to the device name %s.", wanted.c_str());
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
@@ -652,8 +652,6 @@ private:
 };
 
 int main(int, char *argv[], char *[]) {
-  desktop::base::logInfo("Running.");
-
   auto provider = desktop::base::providerChannel();
   auto bootstrap = desktop::base::bootstrapChannel();
   auto system = desktop::base::systemHandle();

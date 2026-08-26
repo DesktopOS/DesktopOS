@@ -99,6 +99,35 @@
 // anonymous memory system call the heap is built on, clock_gettime is the one call that reads
 // something back out of the kernel, and handleClose is the one that reaches the handle table.
 
+// The checks below say considerably more than a person watching a test run needs to see. Keep that
+// detail available when Test's debug logging is enabled without turning the program's output into
+// a transcript of every system call. Unlike the logging entry points, the old printf calls include
+// their own newline, so remove the trailing one before handing the message to the logger.
+static void debugf(const char *format, ...) __attribute__((format(printf, 1, 2)));
+
+static void debugf(const char *format, ...) {
+  if (!desktop::base::logEnabled(desktop::base::LogLevel::kDebug)) {
+    return;
+  }
+
+  char message[desktop::base::kMaxLogLength];
+  va_list arguments;
+  va_start(arguments, format);
+  auto used = vsnprintf(message, sizeof(message), format, arguments);
+  va_end(arguments);
+
+  if (used < 0) {
+    return;
+  }
+
+  auto length = std::min(static_cast<size_t>(used), sizeof(message) - 1);
+  while (length && message[length - 1] == '\n') {
+    --length;
+  }
+
+  desktop::base::logDebug("%.*s", static_cast<int>(length), message);
+}
+
 // Storage the linker puts in PT_GNU_RELRO. That range is writable while the loader applies its
 // relocations and has to be read-only by the time main runs. Naming the section explicitly keeps
 // this a direct test of that contract rather than an incidental test of whichever variables the
@@ -110,7 +139,7 @@ static int protectRelocations() {
   auto destination = reinterpret_cast<size_t *>(&RelroProbe);
   auto result = desktop::base::debugWrite(output, sizeof(output) - 1, destination);
 
-  printf("Writing through RELRO: %ld (expected %ld).\n", static_cast<long>(result),
+  debugf("Writing through RELRO: %ld (expected %ld).\n", static_cast<long>(result),
          static_cast<long>(desktop::SystemCallError::kAccess));
   return result == desktop::SystemCallError::kAccess ? 0 : 1;
 }
@@ -128,11 +157,11 @@ static int useMemory() {
   desktop::VmarHandle libraryVmar;
   auto error = desktop::base::processVmar(&libraryVmar);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("processVmar failed with %ld.\n", static_cast<long>(error));
+    debugf("processVmar failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("The C library allocates out of reservation %llu.\n",
+  debugf("The C library allocates out of reservation %llu.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(libraryVmar)));
 
   // A reservation of this program's own, in its own address space. The handle has to be closed: the
@@ -142,29 +171,29 @@ static int useMemory() {
   error =
       desktop::base::vmarReserve(desktop::kCurrentAddressSpace, 64 * kPageSize, &reserved, &vmar);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("vmarReserve failed with %ld.\n", static_cast<long>(error));
+    debugf("vmarReserve failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("Reserved %llu pages at %p, handle %llu.\n", 64ull, reinterpret_cast<void *>(reserved),
+  debugf("Reserved %llu pages at %p, handle %llu.\n", 64ull, reinterpret_cast<void *>(reserved),
          static_cast<unsigned long long>(static_cast<uint64_t>(vmar)));
 
   uintptr_t start = 0;
   error = desktop::base::vmarAlloc(
       vmar, 0, kRegionSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &start);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("vmarAlloc failed with %ld.\n", static_cast<long>(error));
+    debugf("vmarAlloc failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
   // Read before write. Nothing is mapped here yet, so this is a page fault the kernel resolves, and
   // the value proves the page it produced was a fresh one rather than somebody's old contents.
   auto memory = reinterpret_cast<unsigned char *>(start);
-  printf("Allocated %p, which reads as %u before anything writes to it.\n",
+  debugf("Allocated %p, which reads as %u before anything writes to it.\n",
          reinterpret_cast<void *>(start), memory[0]);
 
   strcpy(reinterpret_cast<char *>(memory + kPageSize), "Written to demand paged memory.");
-  printf("%s\n", reinterpret_cast<char *>(memory + kPageSize));
+  debugf("%s\n", reinterpret_cast<char *>(memory + kPageSize));
 
   // Allocating over memory that is already allocated is not an error and does not disturb it: the
   // pages already spoken for are skipped rather than replaced, which is what the second page below
@@ -173,14 +202,14 @@ static int useMemory() {
   error =
       desktop::base::vmarAlloc(vmar, start + kPageSize, kRegionSize,
                                static_cast<long>(desktop::MemoryPermissions::kReadWrite), &again);
-  printf("Allocating across what is already there: %ld, at %p, which still says \"%s\".\n",
+  debugf("Allocating across what is already there: %ld, at %p, which still says \"%s\".\n",
          static_cast<long>(error), reinterpret_cast<void *>(again),
          reinterpret_cast<char *>(memory + kPageSize));
 
   // A start outside the reservation is kOutOfBounds, which is ERANGE, which is 34; one that is not
   // page aligned is kInvalid, which is EINVAL, which is 22.
   uintptr_t rejected = 0;
-  printf("Allocating outside the reservation: %ld. Unaligned: %ld.\n",
+  debugf("Allocating outside the reservation: %ld. Unaligned: %ld.\n",
          static_cast<long>(desktop::base::vmarAlloc(
              vmar, reserved + (1 << 20), kPageSize,
              static_cast<long>(desktop::MemoryPermissions::kReadWrite), &rejected)),
@@ -218,7 +247,7 @@ static int useMemory() {
       (noAccessRaise != desktop::SystemCallError::kAccess) ||
       (desktop::base::vmarAlloc(vmar, reserved + 34 * kPageSize, kPageSize, -1, &rejected) !=
        desktop::SystemCallError::kInvalid)) {
-    printf("Creating protected allocations failed: %ld, %ld, %ld, %ld, %ld, %ld.\n",
+    debugf("Creating protected allocations failed: %ld, %ld, %ld, %ld, %ld, %ld.\n",
            static_cast<long>(error), static_cast<long>(readOnlyWrite),
            static_cast<long>(readOnlyRaise), static_cast<long>(noAccess),
            static_cast<long>(refusedRead), static_cast<long>(noAccessRaise));
@@ -240,7 +269,7 @@ static int useMemory() {
                                static_cast<long>(desktop::MemoryPermissions::kRead), &rejected);
   if ((guardResult != desktop::SystemCallError::kSuccess) ||
       (readableResult != desktop::SystemCallError::kAccess)) {
-    printf("Allocating through an alloc-only VMAR failed: %ld, %ld.\n",
+    debugf("Allocating through an alloc-only VMAR failed: %ld, %ld.\n",
            static_cast<long>(guardResult), static_cast<long>(readableResult));
     return 1;
   }
@@ -253,29 +282,29 @@ static int useMemory() {
   auto written = reinterpret_cast<size_t *>(start + 2 * kPageSize);
   const char message[] = "A result written into a page nothing has touched.\n";
   error = desktop::base::debugWrite(message, sizeof(message) - 1, written);
-  printf("Writing through an untouched page: %ld, %llu bytes.\n", static_cast<long>(error),
+  debugf("Writing through an untouched page: %ld, %llu bytes.\n", static_cast<long>(error),
          static_cast<unsigned long long>(*written));
 
   // Releasing gives the addresses back rather than only the pages, so the next allocation of the
   // same size lands in the same place.
-  printf("Releasing it: %ld.\n",
+  debugf("Releasing it: %ld.\n",
          static_cast<long>(desktop::base::vmarFree(vmar, start, 5 * kPageSize)));
 
   uintptr_t reused = 0;
   error = desktop::base::vmarAlloc(
       vmar, 0, kRegionSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &reused);
-  printf("Allocating again: %ld, at %p, which is %s the first address.\n", static_cast<long>(error),
+  debugf("Allocating again: %ld, at %p, which is %s the first address.\n", static_cast<long>(error),
          reinterpret_cast<void *>(reused), (reused == start) ? "the same as" : "different from");
 
   // And the page is zero again, because releasing it released the page behind it too.
-  printf("It reads as %u.\n", *reinterpret_cast<unsigned char *>(reused));
+  debugf("It reads as %u.\n", *reinterpret_cast<unsigned char *>(reused));
 
-  printf("Closing the reservation: %ld.\n", static_cast<long>(desktop::base::handleClose(vmar)));
+  debugf("Closing the reservation: %ld.\n", static_cast<long>(desktop::base::handleClose(vmar)));
 
   // The handle named the only reference to the reservation, so it names nothing now and neither
   // does the memory that came out of it. Touching that memory would kill this thread, which is
   // correct and not something a program that wants to keep running should demonstrate.
-  printf("Allocating from the closed reservation: %ld.\n",
+  debugf("Allocating from the closed reservation: %ld.\n",
          static_cast<long>(desktop::base::vmarAlloc(
              vmar, 0, kPageSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite),
              &rejected)));
@@ -294,7 +323,7 @@ static int mapAnonymousMemory() {
   auto writable =
       static_cast<char *>(mmap(nullptr, kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0));
   if (writable == MAP_FAILED) {
-    printf("Mapping read/write anonymous memory failed with %d.\n", errno);
+    debugf("Mapping read/write anonymous memory failed with %d.\n", errno);
     return 1;
   }
   strcpy(writable, "Written through anonymous mmap.");
@@ -320,7 +349,7 @@ static int mapAnonymousMemory() {
 
   auto readOnly = mmap(nullptr, kPageSize, PROT_READ, kAnonymous, -1, 0);
   if (readOnly == MAP_FAILED) {
-    printf("Mapping read-only anonymous memory failed with %d.\n", errno);
+    debugf("Mapping read-only anonymous memory failed with %d.\n", errno);
     return 1;
   }
   const char output[] = "A write into read-only mmap memory must fail.\n";
@@ -333,14 +362,14 @@ static int mapAnonymousMemory() {
   // claimed and inaccessible while MAP_FIXED creates a fresh read/write mapping between them.
   auto guarded = static_cast<char *>(mmap(nullptr, 3 * kPageSize, PROT_NONE, kAnonymous, -1, 0));
   if (guarded == MAP_FAILED) {
-    printf("Mapping inaccessible anonymous memory failed with %d.\n", errno);
+    debugf("Mapping inaccessible anonymous memory failed with %d.\n", errno);
     return 1;
   }
 
   auto middle = static_cast<char *>(
       mmap(guarded + kPageSize, kPageSize, PROT_READ | PROT_WRITE, kAnonymous | MAP_FIXED, -1, 0));
   if (middle == MAP_FAILED) {
-    printf("Replacing the middle of an inaccessible mapping failed with %d.\n", errno);
+    debugf("Replacing the middle of an inaccessible mapping failed with %d.\n", errno);
     munmap(guarded, 3 * kPageSize);
     return 1;
   }
@@ -390,7 +419,7 @@ static int mapAnonymousMemory() {
     failures += munmap(hinted, kPageSize) != 0;
   }
 
-  printf("Anonymous mmap protection and replacement checks: %s.\n", failures ? "failed" : "passed");
+  debugf("Anonymous mmap protection and replacement checks: %s.\n", failures ? "failed" : "passed");
   return failures;
 }
 
@@ -404,7 +433,7 @@ static int protectMemory() {
 
   auto expect = [](const char *operation, desktop::SystemCallError actual,
                    desktop::SystemCallError expected) {
-    printf("%s: %ld (expected %ld).\n", operation, static_cast<long>(actual),
+    debugf("%s: %ld (expected %ld).\n", operation, static_cast<long>(actual),
            static_cast<long>(expected));
     return actual == expected;
   };
@@ -636,7 +665,7 @@ static int protectMemory() {
     return 1;
   }
 
-  printf("Closing protected memory: %ld, %ld, %ld.\n",
+  debugf("Closing protected memory: %ld, %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(reader)),
          static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::handleClose(vmar)));
@@ -663,7 +692,7 @@ static int mapPageset() {
   }
 
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Preparing a pageset to map failed with %ld.\n", static_cast<long>(error));
+    debugf("Preparing a pageset to map failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -674,7 +703,7 @@ static int mapPageset() {
   error =
       desktop::base::vmarReserve(desktop::kCurrentAddressSpace, 64 * kPageSize, &reserved, &vmar);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Reserving somewhere to map it failed with %ld.\n", static_cast<long>(error));
+    debugf("Reserving somewhere to map it failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -688,7 +717,7 @@ static int mapPageset() {
   uintptr_t first = 0;
   error = desktop::base::vmarMap(&request, &first);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("vmarMap failed with %ld.\n", static_cast<long>(error));
+    debugf("vmarMap failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -696,7 +725,7 @@ static int mapPageset() {
   // rather than through the reservation, and it has to see zeroes for the same reason anonymous
   // memory does.
   auto memory = reinterpret_cast<char *>(first);
-  printf("Mapped the pageset at %p, which reads as %u before anything writes to it.\n",
+  debugf("Mapped the pageset at %p, which reads as %u before anything writes to it.\n",
          reinterpret_cast<void *>(first), static_cast<unsigned char>(memory[0]));
 
   strcpy(memory, "Written through the first mapping.");
@@ -705,7 +734,7 @@ static int mapPageset() {
   // what turns up there is not a copy: the pages are the pageset's and both mappings show them.
   uintptr_t second = 0;
   error = desktop::base::vmarMap(&request, &second);
-  printf("Mapped it again at %p: %ld, and it says \"%s\".\n", reinterpret_cast<void *>(second),
+  debugf("Mapped it again at %p: %ld, and it says \"%s\".\n", reinterpret_cast<void *>(second),
          static_cast<long>(error), reinterpret_cast<char *>(second));
 
   // A window onto part of it: the last two pages and nothing else. Writing two pages into the first
@@ -718,7 +747,7 @@ static int mapPageset() {
 
   uintptr_t third = 0;
   error = desktop::base::vmarMap(&window, &third);
-  printf("A window onto its last two pages at %p: %ld, which begins \"%s\".\n",
+  debugf("A window onto its last two pages at %p: %ld, which begins \"%s\".\n",
          reinterpret_cast<void *>(third), static_cast<long>(error),
          reinterpret_cast<char *>(third));
 
@@ -729,12 +758,12 @@ static int mapPageset() {
   auto rejected = request;
   uintptr_t nowhere = 0;
   rejected.pagesetOffset = 1;
-  printf("Unaligned pageset offset: %ld.\n",
+  debugf("Unaligned pageset offset: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
 
   rejected = request;
   rejected.pagesetOffset = 2 * kPageSize;
-  printf("A window running off the end of the pageset: %ld.\n",
+  debugf("A window running off the end of the pageset: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
 
   rejected = request;
@@ -746,7 +775,7 @@ static int mapPageset() {
       desktop::base::debugWrite(reinterpret_cast<void *>(inaccessible), 1, &inaccessibleRead);
   auto refusedRaise = desktop::base::vmarProtect(
       vmar, inaccessible, kExtent, static_cast<long>(desktop::MemoryPermissions::kRead));
-  printf("Mapping protection nothing may touch: %ld, then reading and raising it: %ld, %ld.\n",
+  debugf("Mapping protection nothing may touch: %ld, then reading and raising it: %ld, %ld.\n",
          static_cast<long>(error), static_cast<long>(refusedRead), static_cast<long>(refusedRaise));
   if ((error != desktop::SystemCallError::kSuccess) ||
       (refusedRead != desktop::SystemCallError::kAccess) ||
@@ -760,7 +789,7 @@ static int mapPageset() {
   rejected = request;
   rejected.cacheAttributes = static_cast<long>(desktop::MemoryCache::kUncacheable);
   auto refusedCache = desktop::base::vmarMap(&rejected, &nowhere);
-  printf("An uncacheable mapping of ordinary memory: %ld.\n", static_cast<long>(refusedCache));
+  debugf("An uncacheable mapping of ordinary memory: %ld.\n", static_cast<long>(refusedCache));
   if (refusedCache != desktop::SystemCallError::kInvalid) {
     return 1;
   }
@@ -769,7 +798,7 @@ static int mapPageset() {
   // Test receives no System handle, so it has nothing even to present.
   desktop::InterruptHandle line;
   auto refusedInterrupt = desktop::base::interruptCreate(desktop::SystemHandle(), 0, 0, &line);
-  printf("Taking an interrupt line: %ld.\n", static_cast<long>(refusedInterrupt));
+  debugf("Taking an interrupt line: %ld.\n", static_cast<long>(refusedInterrupt));
   if (refusedInterrupt != desktop::SystemCallError::kBadFile) {
     return 1;
   }
@@ -781,34 +810,34 @@ static int mapPageset() {
   auto system = desktop::base::systemHandle();
   auto refusedContiguous =
       desktop::base::pagesetCreateContiguous(system, 4 * kPageSize, 0, &contiguous, &physical);
-  printf("Asking for contiguous memory: %ld.\n", static_cast<long>(refusedContiguous));
+  debugf("Asking for contiguous memory: %ld.\n", static_cast<long>(refusedContiguous));
   if (system.isValid() || (refusedContiguous != desktop::SystemCallError::kBadFile)) {
     return 1;
   }
 
   rejected = request;
   rejected.pageset = desktop::PagesetHandle(static_cast<uint64_t>(vmar));
-  printf("A pageset handle that names the reservation: %ld.\n",
+  debugf("A pageset handle that names the reservation: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
 
   // Closing the handle the pageset was created with, while three mappings still show it. The
   // mappings hold it up, so everything below still works -- including producing a page that has
   // never been touched, which nothing but the pageset could do.
-  printf("Closing the pageset handle while it is mapped: %ld.\n",
+  debugf("Closing the pageset handle while it is mapped: %ld.\n",
          static_cast<long>(desktop::base::handleClose(pageset)));
 
-  printf("The first mapping still says \"%s\", and its untouched last page reads as %u.\n", memory,
+  debugf("The first mapping still says \"%s\", and its untouched last page reads as %u.\n", memory,
          static_cast<unsigned char>(memory[3 * kPageSize]));
 
   // Releasing one mapping takes the addresses and the entries, and leaves the pages: they are the
   // pageset's, and something else still shows them. Anonymous memory would be gone here.
-  printf("Releasing the first mapping: %ld, and the second still says \"%s\".\n",
+  debugf("Releasing the first mapping: %ld, and the second still says \"%s\".\n",
          static_cast<long>(desktop::base::vmarFree(vmar, first, kExtent)),
          reinterpret_cast<char *>(second));
 
   // And now nothing names the pageset: the reservation goes, both remaining mappings with it, and
   // the pages behind them are freed by the pageset itself rather than by either mapping.
-  printf("Closing the reservation: %ld.\n", static_cast<long>(desktop::base::handleClose(vmar)));
+  debugf("Closing the reservation: %ld.\n", static_cast<long>(desktop::base::handleClose(vmar)));
 
   // Which is the one thing above that no result can show, so it is worth a little of the boot. Each
   // turn below maps two megabytes and touches every page of it, so that every page is really
@@ -834,7 +863,7 @@ static int mapPageset() {
     }
 
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("Preparing turn %d failed with %ld.\n", turn, static_cast<long>(error));
+      debugf("Preparing turn %d failed with %ld.\n", turn, static_cast<long>(error));
       return 1;
     }
 
@@ -846,7 +875,7 @@ static int mapPageset() {
     uintptr_t mapped = 0;
     error = desktop::base::vmarMap(&turnRequest, &mapped);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("Mapping turn %d failed with %ld.\n", turn, static_cast<long>(error));
+      debugf("Mapping turn %d failed with %ld.\n", turn, static_cast<long>(error));
       return 1;
     }
 
@@ -860,7 +889,7 @@ static int mapPageset() {
     desktop::base::handleClose(region);
   }
 
-  printf("%d megabytes of pageset pages produced and given back, two megabytes at a time.\n",
+  debugf("%d megabytes of pageset pages produced and given back, two megabytes at a time.\n",
          kTurns * 2);
 
   return 0;
@@ -896,7 +925,7 @@ static int copyPageset() {
   }
 
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Preparing a pageset to copy failed with %ld.\n", static_cast<long>(error));
+    debugf("Preparing a pageset to copy failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -912,7 +941,7 @@ static int copyPageset() {
   uintptr_t shared = 0;
   error = desktop::base::vmarMap(&request, &shared);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Mapping the pageset to fill it failed with %ld.\n", static_cast<long>(error));
+    debugf("Mapping the pageset to fill it failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -927,19 +956,19 @@ static int copyPageset() {
   uintptr_t view = 0;
   error = desktop::base::vmarMap(&readOnly, &view);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Mapping it read-only failed with %ld.\n", static_cast<long>(error));
+    debugf("Mapping it read-only failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
   // Read before it is taken over, which leaves the first page's entry in place and the other three
   // without one: what happens next has to run over both.
   auto copy = reinterpret_cast<char *>(view);
-  printf("A read-only mapping at %p begins \"%s\".\n", reinterpret_cast<void *>(view), copy);
+  debugf("A read-only mapping at %p begins \"%s\".\n", reinterpret_cast<void *>(view), copy);
 
   uintptr_t taken = 0;
   error = desktop::base::vmarAlloc(
       vmar, view, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &taken);
-  printf("Allocating over the whole of it: %ld, at %p.\n", static_cast<long>(error),
+  debugf("Allocating over the whole of it: %ld, at %p.\n", static_cast<long>(error),
          reinterpret_cast<void *>(taken));
   if (error != desktop::SystemCallError::kSuccess) {
     return 1;
@@ -947,19 +976,19 @@ static int copyPageset() {
 
   // What the pageset had, page by page, and then the page it never claimed -- which is the new page
   // of zeroes an address nothing backed at all would have given.
-  printf("It says \"%s\", then \"%s\", then \"%s\", and its fourth page reads as %u.\n", copy,
+  debugf("It says \"%s\", then \"%s\", then \"%s\", and its fourth page reads as %u.\n", copy,
          copy + kPageSize, copy + 2 * kPageSize, static_cast<unsigned char>(copy[3 * kPageSize]));
 
   // Nothing has been copied yet, which is what makes this copy-on-write rather than a copy taken
   // when it was asked for: the second page is still the pageset's, so a write through the pageset
   // shows through it.
   strcpy(source + kPageSize, "Written to the pageset after the copy was asked for.");
-  printf("Before it is written to, the second page says \"%s\".\n", copy + kPageSize);
+  debugf("Before it is written to, the second page says \"%s\".\n", copy + kPageSize);
 
   // And the write that takes the copy, after which the two go their own ways.
   strcpy(copy + kPageSize, "Written through the copy's second page.");
   strcpy(source + kPageSize, "Written to the pageset once more.");
-  printf("After it is written to, it says \"%s\" while the pageset says \"%s\".\n",
+  debugf("After it is written to, it says \"%s\" while the pageset says \"%s\".\n",
          copy + kPageSize, source + kPageSize);
 
   // A write the kernel makes rather than one this does, into the third page, which nothing has
@@ -969,7 +998,7 @@ static int copyPageset() {
   auto into = reinterpret_cast<uintptr_t *>(copy + 2 * kPageSize);
   error = desktop::base::vmarAlloc(vmar, 0, kPageSize,
                                    static_cast<long>(desktop::MemoryPermissions::kReadWrite), into);
-  printf("An out parameter written into an uncopied page: %ld, and the pageset's third page still "
+  debugf("An out parameter written into an uncopied page: %ld, and the pageset's third page still "
          "says \"%s\".\n",
          static_cast<long>(error), source + 2 * kPageSize);
 
@@ -977,7 +1006,7 @@ static int copyPageset() {
   // not what was written to.
   strcpy(copy, "Written through the copy.");
   strcpy(copy + 3 * kPageSize, "Written to the page the pageset never had.");
-  printf("Written through it: \"%s\", while the pageset still says \"%s\".\n", copy, source);
+  debugf("Written through it: \"%s\", while the pageset still says \"%s\".\n", copy, source);
 
   // Every kind of COW entry is present now: shared, copied by user mode, copied for a kernel write,
   // and private anonymous. Removing access must retain all four and restoring it must preserve
@@ -994,21 +1023,21 @@ static int copyPageset() {
       strcmp(copy + kPageSize, "Written through the copy's second page.") != 0 ||
       strcmp(source, "The pageset's first page.") != 0 ||
       strcmp(source + kPageSize, "Written to the pageset once more.") != 0) {
-    printf("Protecting and restoring copied memory failed: %ld, %ld, %ld.\n",
+    debugf("Protecting and restoring copied memory failed: %ld, %ld, %ld.\n",
            static_cast<long>(error), static_cast<long>(refused), static_cast<long>(restored));
     return 1;
   }
 
   strcpy(copy, "Written after restoring the copy.");
   if (strcmp(source, "The pageset's first page.") != 0) {
-    printf("A restored copied page changed the pageset behind it.\n");
+    debugf("A restored copied page changed the pageset behind it.\n");
     return 1;
   }
 
   // The same addresses again, which are ordinary local memory now: nothing left to copy, and the
   // pages that are there are left where they are.
   uintptr_t again = 0;
-  printf(
+  debugf(
       "Allocating over it a second time: %ld, and it still says \"%s\".\n",
       static_cast<long>(desktop::base::vmarAlloc(
           vmar, view, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &again)),
@@ -1017,7 +1046,7 @@ static int copyPageset() {
   // A writable mapping is refused, because a copy of it would stop showing the writes that
   // everything else mapping those pages can still make. kInvalid, which is 22.
   uintptr_t refusedAddress = 0;
-  printf("Allocating over the writable mapping: %ld.\n",
+  debugf("Allocating over the writable mapping: %ld.\n",
          static_cast<long>(desktop::base::vmarAlloc(
              vmar, shared, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite),
              &refusedAddress)));
@@ -1037,11 +1066,11 @@ static int copyPageset() {
                                      &straddling);
 
     auto across = reinterpret_cast<char *>(mapped - 2 * kPageSize);
-    printf("Allocating across the edge of a read-only mapping: %ld. It reads as %u, then \"%s\".\n",
+    debugf("Allocating across the edge of a read-only mapping: %ld. It reads as %u, then \"%s\".\n",
            static_cast<long>(error), static_cast<unsigned char>(across[0]), across + 2 * kPageSize);
   }
 
-  printf("Closing the copy's reservation and pageset: %ld, %ld.\n",
+  debugf("Closing the copy's reservation and pageset: %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(vmar)),
          static_cast<long>(desktop::base::handleClose(pageset)));
 
@@ -1069,16 +1098,16 @@ static int usePagesets() {
   desktop::PagesetHandle pageset;
   auto error = desktop::base::pagesetCreate(4 * kPageSize, &pageset);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("Created a pageset of %llu pages: handle %llu.\n", 4ull,
+  debugf("Created a pageset of %llu pages: handle %llu.\n", 4ull,
          static_cast<unsigned long long>(static_cast<uint64_t>(pageset)));
 
   // A size the kernel rounds up rather than refuses, which is what makes one byte a whole page.
   desktop::PagesetHandle rounded;
-  printf("Creating one of a single byte: %ld.\n",
+  debugf("Creating one of a single byte: %ld.\n",
          static_cast<long>(desktop::base::pagesetCreate(1, &rounded)));
 
   // A size of zero, one that overflows the rounding to a page count of nothing, and one past what
@@ -1086,21 +1115,21 @@ static int usePagesets() {
   // interesting case: a rounding that wrapped would produce a tiny pageset for an enormous request
   // rather than an error.
   desktop::PagesetHandle rejected;
-  printf("Zero: %ld. Overflowing the rounding: %ld. Past the limit: %ld.\n",
+  debugf("Zero: %ld. Overflowing the rounding: %ld. Past the limit: %ld.\n",
          static_cast<long>(desktop::base::pagesetCreate(0, &rejected)),
          static_cast<long>(desktop::base::pagesetCreate(SIZE_MAX, &rejected)),
          static_cast<long>(desktop::base::pagesetCreate(kMaxSize + kPageSize, &rejected)));
 
   // Nowhere to report the handle, which is refused before anything is created rather than after.
   // kAccess is EFAULT, which is 14.
-  printf("With nowhere to put the handle: %ld.\n",
+  debugf("With nowhere to put the handle: %ld.\n",
          static_cast<long>(desktop::base::pagesetCreate(kPageSize, nullptr)));
 
   // Claiming pages within it. The whole pageset, then one page in the middle of what was just
   // claimed: a page that is already allocated is left as it is, so the second call is not an error
   // and costs nothing. Neither produces any memory -- that waits for a mapping to be touched -- so
   // what these results say is that the range was acceptable.
-  printf("Allocating all four pages: %ld. One in the middle again: %ld.\n",
+  debugf("Allocating all four pages: %ld. One in the middle again: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, 4 * kPageSize)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, kPageSize, 1)));
 
@@ -1108,14 +1137,14 @@ static int usePagesets() {
   // the end, and a range that starts inside the pageset and runs off it, are kOutOfBounds, which is
   // ERANGE, which is 34. The last is the one worth having: a range is refused as a whole rather
   // than clipped to what fits.
-  printf("Unaligned offset: %ld. Zero size: %ld. Past the end: %ld. Running off the end: %ld.\n",
+  debugf("Unaligned offset: %ld. Zero size: %ld. Past the end: %ld. Running off the end: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 1, kPageSize)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, 0)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 4 * kPageSize, kPageSize)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 3 * kPageSize, 2 * kPageSize)));
 
   // A size the kernel rounds up, in the pageset that is a single page: one byte claims the page.
-  printf("Allocating one byte of the single page one: %ld.\n",
+  debugf("Allocating one byte of the single page one: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(rounded, 0, 1)));
 
   if (auto result = mapPageset()) {
@@ -1126,12 +1155,12 @@ static int usePagesets() {
     return result;
   }
 
-  printf("Closing them: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(pageset)),
+  debugf("Closing them: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::handleClose(rounded)));
 
   // The handle named the only reference, so it names nothing now -- and neither does anything that
   // was allocated in what it named.
-  printf("Closing one again: %ld. Allocating in it: %ld.\n",
+  debugf("Closing one again: %ld. Allocating in it: %ld.\n",
          static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, kPageSize)));
 
@@ -1148,20 +1177,20 @@ static int usePagesets() {
     desktop::PagesetHandle each;
     error = desktop::base::pagesetCreate(kMaxSize, &each);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("pagesetCreate failed on iteration %d with %ld.\n", i, static_cast<long>(error));
+      debugf("pagesetCreate failed on iteration %d with %ld.\n", i, static_cast<long>(error));
       return 1;
     }
 
     error = desktop::base::pagesetAlloc(each, 0, kMaxSize);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("pagesetAlloc failed on iteration %d with %ld.\n", i, static_cast<long>(error));
+      debugf("pagesetAlloc failed on iteration %d with %ld.\n", i, static_cast<long>(error));
       return 1;
     }
 
     desktop::base::handleClose(each);
   }
 
-  printf("Created, filled and closed %d pagesets of a gigabyte each.\n", kTurns);
+  debugf("Created, filled and closed %d pagesets of a gigabyte each.\n", kTurns);
   return 0;
 }
 
@@ -1334,7 +1363,7 @@ static int usePager() {
     }
   }
 
-  printf("A supplied source keeps none of what it gave away: %s.\n", kept ? "no" : "yes");
+  debugf("A supplied source keeps none of what it gave away: %s.\n", kept ? "no" : "yes");
   failures += kept != 0;
 
   desktop::PortPacket none{};
@@ -1431,7 +1460,7 @@ static int usePager() {
               (complete.type != desktop::PortPacket::Type::kPager) || (complete.key != kKey) ||
               (complete.pager.command != desktop::PagerCommand::kComplete);
 
-  printf("Userspace pager checks: %s.\n", failures ? "failed" : "passed");
+  debugf("Userspace pager checks: %s.\n", failures ? "failed" : "passed");
   return failures;
 }
 
@@ -1448,11 +1477,11 @@ static int readBootArchive() {
   size_t extent = 0;
   auto error = desktop::base::pagesetBootArchive(&archive, &extent);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("pagesetBootArchive failed with %ld.\n", static_cast<long>(error));
+    debugf("pagesetBootArchive failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("The boot archive is %llu bytes, handle %llu.\n", static_cast<unsigned long long>(extent),
+  debugf("The boot archive is %llu bytes, handle %llu.\n", static_cast<unsigned long long>(extent),
          static_cast<unsigned long long>(static_cast<uint64_t>(archive)));
 
   uintptr_t reserved = 0;
@@ -1460,7 +1489,7 @@ static int readBootArchive() {
   error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, extent + 64 * kPageSize,
                                      &reserved, &vmar);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Reserving somewhere to read it failed with %ld.\n", static_cast<long>(error));
+    debugf("Reserving somewhere to read it failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -1474,7 +1503,7 @@ static int readBootArchive() {
   uintptr_t start = 0;
   error = desktop::base::vmarMap(&request, &start);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Mapping the boot archive failed with %ld.\n", static_cast<long>(error));
+    debugf("Mapping the boot archive failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -1484,7 +1513,7 @@ static int readBootArchive() {
   desktop::VmarMapRequest writable = request;
   writable.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
   uintptr_t nowhere = 0;
-  printf("Mapping the boot archive writable: %ld.\n",
+  debugf("Mapping the boot archive writable: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&writable, &nowhere)));
 
   // The archive's pages are at a physical address the kernel was told about rather than ones it
@@ -1495,22 +1524,22 @@ static int readBootArchive() {
   desktop::VmarMapRequest uncached = request;
   uncached.cacheAttributes = static_cast<long>(desktop::MemoryCache::kStrongUncacheable);
   auto refusedUncached = desktop::base::vmarMap(&uncached, &nowhere);
-  printf("Mapping the boot archive uncached: %ld.\n", static_cast<long>(refusedUncached));
+  debugf("Mapping the boot archive uncached: %ld.\n", static_cast<long>(refusedUncached));
   if (refusedUncached != desktop::SystemCallError::kInvalid) {
     return 1;
   }
 
   desktop::BootArchive reader(reinterpret_cast<const void *>(start), extent);
   if (!reader) {
-    printf("The mapped boot archive is invalid: %s.\n",
+    debugf("The mapped boot archive is invalid: %s.\n",
            desktop::bootArchiveStatusMessage(reader.status()));
     return 1;
   }
 
-  printf("Mapped it at %p: %llu files.\n", reinterpret_cast<void *>(start),
-         static_cast<unsigned long long>(reader.count()));
+  printf("Boot archive: %llu files.\n", static_cast<unsigned long long>(reader.count()));
+  debugf("Mapped it at %p.\n", reinterpret_cast<void *>(start));
   for (auto file : reader) {
-    printf("  %.*s, %llu bytes at offset %llu.\n", static_cast<int>(file.path.size()),
+    debugf("  %.*s, %llu bytes at offset %llu.\n", static_cast<int>(file.path.size()),
            file.path.data(), static_cast<unsigned long long>(file.size),
            static_cast<unsigned long long>(file.offset));
   }
@@ -1552,7 +1581,7 @@ static int readBootArchive() {
 
   constexpr size_t kExpectedCount = sizeof(kExpectedPaths) / sizeof(kExpectedPaths[0]);
   if (reader.count() != kExpectedCount) {
-    printf("The boot archive should contain %llu files.\n",
+    debugf("The boot archive should contain %llu files.\n",
            static_cast<unsigned long long>(kExpectedCount));
     return 1;
   }
@@ -1580,7 +1609,7 @@ static int readBootArchive() {
       ++files;
     }
 
-    printf("  %.*s has %llu direct file(s), expecting %llu.\n", static_cast<int>(directory.size()),
+    debugf("  %.*s has %llu direct file(s), expecting %llu.\n", static_cast<int>(directory.size()),
            directory.data(), static_cast<unsigned long long>(files),
            static_cast<unsigned long long>(expected));
     if (files != expected) {
@@ -1591,7 +1620,7 @@ static int readBootArchive() {
   for (auto path : kExpectedPaths) {
     desktop::BootArchive::File expected;
     if (!reader.find(path, expected)) {
-      printf("The boot archive does not contain %.*s.\n", static_cast<int>(path.size()),
+      debugf("The boot archive does not contain %.*s.\n", static_cast<int>(path.size()),
              path.data());
       return 1;
     }
@@ -1600,13 +1629,13 @@ static int readBootArchive() {
   // Packages are below Manifests rather than direct files in it. This is the distinction the
   // non-recursive directory walk has to preserve for a later filesystem to use it as a directory.
   if (reader.filesIn("/Desktop/Manifests").begin() != reader.filesIn("/Desktop/Manifests").end()) {
-    printf("/Desktop/Manifests unexpectedly has a direct file.\n");
+    debugf("/Desktop/Manifests unexpectedly has a direct file.\n");
     return 1;
   }
 
   desktop::BootArchive::File image;
   if (!reader.find("/Desktop/Apps/Test", image)) {
-    printf("The boot archive does not contain /Desktop/Apps/Test.\n");
+    debugf("The boot archive does not contain /Desktop/Apps/Test.\n");
     return 1;
   }
 
@@ -1615,7 +1644,7 @@ static int readBootArchive() {
   // it should be is what says a binary payload came through whole rather than a name and some
   // zeroes.
   auto beginsWithElf = !memcmp(image.data, "\177ELF", 4);
-  printf("The image this program was loaded from %s with the ELF magic.\n",
+  debugf("The image this program was loaded from %s with the ELF magic.\n",
          beginsWithElf ? "begins" : "does not begin");
   return beginsWithElf ? 0 : 1;
 }
@@ -1625,8 +1654,8 @@ static int readBootArchive() {
 // The table is built out of ACPI on the PC and out of the flattened devicetree on the virt board,
 // and nothing below can tell which: a device is a name, a list of identifiers, some register
 // windows and some interrupts either way. That is the whole point of the table existing, so this
-// checks the shape rather than the contents, and prints the contents so that a person can see
-// whether the machine was described the way they expected.
+// checks the shape rather than the contents, and prints the names and identifiers so that a person
+// can see whether the machine was described the way they expected.
 static int readDeviceTable() {
   constexpr size_t kPageSize = 0x1000;
 
@@ -1634,11 +1663,11 @@ static int readDeviceTable() {
   size_t extent = 0;
   auto error = desktop::base::pagesetDeviceTable(&table, &extent);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("pagesetDeviceTable failed with %ld.\n", static_cast<long>(error));
+    debugf("pagesetDeviceTable failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("The device table is %llu bytes, handle %llu.\n", static_cast<unsigned long long>(extent),
+  debugf("The device table is %llu bytes, handle %llu.\n", static_cast<unsigned long long>(extent),
          static_cast<unsigned long long>(static_cast<uint64_t>(table)));
 
   uintptr_t reserved = 0;
@@ -1646,7 +1675,7 @@ static int readDeviceTable() {
   error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, extent + kPageSize, &reserved,
                                      &vmar);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Reserving somewhere to read it failed with %ld.\n", static_cast<long>(error));
+    debugf("Reserving somewhere to read it failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -1660,7 +1689,7 @@ static int readDeviceTable() {
   uintptr_t start = 0;
   error = desktop::base::vmarMap(&request, &start);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Mapping the device table failed with %ld.\n", static_cast<long>(error));
+    debugf("Mapping the device table failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -1669,21 +1698,21 @@ static int readDeviceTable() {
   desktop::VmarMapRequest writable = request;
   writable.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
   uintptr_t nowhere = 0;
-  printf("Mapping the device table writable: %ld.\n",
+  debugf("Mapping the device table writable: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&writable, &nowhere)));
 
   auto base = reinterpret_cast<const void *>(start);
   desktop::DeviceTable devices(base, extent);
   if (!devices) {
-    printf("The mapped device table is invalid: %s.\n",
+    debugf("The mapped device table is invalid: %s.\n",
            desktop::deviceTableStatusMessage(devices.status()));
     return 1;
   }
 
-  printf("Mapped it at %p: %llu devices.\n", base,
-         static_cast<unsigned long long>(devices.count()));
+  printf("Firmware described %llu device(s):\n", static_cast<unsigned long long>(devices.count()));
+  debugf("Mapped the device table at %p.\n", base);
   if (!devices.count()) {
-    printf("The device table describes nothing, and every machine has something.\n");
+    debugf("The device table describes nothing, and every machine has something.\n");
     return 1;
   }
 
@@ -1695,14 +1724,14 @@ static int readDeviceTable() {
     }
 
     for (uint32_t i = 0; i < device.registerCount; ++i) {
-      printf("    at %llx, %llu bytes\n",
+      debugf("    at %llx, %llu bytes\n",
              static_cast<unsigned long long>(device.registers[i].address),
              static_cast<unsigned long long>(device.registers[i].size));
     }
 
     for (uint32_t i = 0; i < device.interruptCount; ++i) {
       auto flags = device.interrupts[i].flags;
-      printf("    raises %u, %s triggered, active %s\n", device.interrupts[i].number,
+      debugf("    raises %u, %s triggered, active %s\n", device.interrupts[i].number,
              (flags & desktop::kInterruptLevel) ? "level" : "edge",
              (flags & desktop::kInterruptActiveLow) ? "low" : "high");
     }
@@ -1712,7 +1741,7 @@ static int readDeviceTable() {
   // leave those out rather than put them in front of every driver that looks.
   for (auto device : devices) {
     if (device.identifiers.begin() == device.identifiers.end()) {
-      printf("  %.*s has no identifiers.\n", static_cast<int>(device.name.size()),
+      debugf("  %.*s has no identifiers.\n", static_cast<int>(device.name.size()),
              device.name.data());
       return 1;
     }
@@ -1724,7 +1753,7 @@ static int readDeviceTable() {
   auto identifier = *first.identifiers.begin();
   desktop::DeviceTable::Node found;
   if (!devices.find(identifier, found) || (found.index != first.index)) {
-    printf("Looking up %.*s did not find the device that claims it.\n",
+    debugf("Looking up %.*s did not find the device that claims it.\n",
            static_cast<int>(identifier.size()), identifier.data());
     return 1;
   }
@@ -1732,7 +1761,7 @@ static int readDeviceTable() {
   // And the reader refuses a blob that does not hold the table it says it does, rather than reading
   // past the end of what it was handed.
   desktop::DeviceTable truncated(base, sizeof(uint64_t));
-  printf("Reading the table out of eight bytes: %s.\n",
+  debugf("Reading the table out of eight bytes: %s.\n",
          desktop::deviceTableStatusMessage(truncated.status()));
   if (truncated.valid()) {
     return 1;
@@ -1759,7 +1788,7 @@ static int useHandleRights() {
   desktop::PagesetHandle pageset;
   auto error = desktop::base::pagesetCreate(kExtent, &pageset);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -1776,18 +1805,18 @@ static int useHandleRights() {
 
   error = desktop::base::handleDuplicate(pageset, kReadOnlyRights, &weak);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
+    debugf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("Duplicated pageset %llu into %llu, without write or alloc.\n",
+  debugf("Duplicated pageset %llu into %llu, without write or alloc.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(pageset)),
          static_cast<unsigned long long>(static_cast<uint64_t>(weak)));
 
   // Asking for what the original does not have. The original carries every right a pageset can, so
   // what makes this refusable is that the weak handle is the one being duplicated.
   desktop::PagesetHandle stronger;
-  printf("Duplicating the weak handle back up to writable: %ld.\n",
+  debugf("Duplicating the weak handle back up to writable: %ld.\n",
          static_cast<long>(desktop::base::handleDuplicate(
              weak, kReadOnlyRights | desktop::PagesetRights::kWrite, &stronger)));
 
@@ -1796,7 +1825,7 @@ static int useHandleRights() {
   error = desktop::base::handleDuplicate(pageset, desktop::PagesetRights::kRead, &terminal);
   if (error == desktop::SystemCallError::kSuccess) {
     desktop::PagesetHandle again;
-    printf("Duplicating a handle that has no duplicate right: %ld.\n",
+    debugf("Duplicating a handle that has no duplicate right: %ld.\n",
            static_cast<long>(
                desktop::base::handleDuplicate(terminal, desktop::PagesetRights::kRead, &again)));
 
@@ -1805,7 +1834,7 @@ static int useHandleRights() {
 
   // Both handles name the one pageset, so this is refused for the rights it lacks rather than for
   // anything about what it names -- pagesetAlloc through the original works either side of it.
-  printf("Allocating through the weak handle: %ld, and through the original: %ld.\n",
+  debugf("Allocating through the weak handle: %ld, and through the original: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(weak, 0, kExtent)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, kExtent)));
 
@@ -1816,7 +1845,7 @@ static int useHandleRights() {
   error = desktop::base::vmarReserve(desktop::kCurrentAddressSpace, 4 * kExtent, &reserved, &vmar);
 
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Reserving somewhere to map it failed with %ld.\n", static_cast<long>(error));
+    debugf("Reserving somewhere to map it failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -1830,7 +1859,7 @@ static int useHandleRights() {
   // Read through the weak handle is allowed, and read and write is not. The VMAR is the same one in
   // both, so the only thing that differs is what the pageset handle permits.
   uintptr_t mapped = 0;
-  printf("Mapping the weak handle readable: %ld.\n",
+  debugf("Mapping the weak handle readable: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&request, &mapped)));
 
   desktop::VmarMapRequest rejected = request;
@@ -1840,7 +1869,7 @@ static int useHandleRights() {
 
   rejected.pageset = pageset;
   auto allowed = desktop::base::vmarMap(&rejected, &nowhere);
-  printf("Mapping it writable: %ld, and the original writable: %ld.\n", static_cast<long>(refused),
+  debugf("Mapping it writable: %ld, and the original writable: %ld.\n", static_cast<long>(refused),
          static_cast<long>(allowed));
 
   // An address space handle that may not be used for executable memory. What it reserves inherits
@@ -1854,7 +1883,7 @@ static int useHandleRights() {
       &restricted);
 
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Duplicating the address space failed with %ld.\n", static_cast<long>(error));
+    debugf("Duplicating the address space failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -1862,7 +1891,7 @@ static int useHandleRights() {
   desktop::VmarHandle inherited;
   error = desktop::base::vmarReserve(restricted, 2 * kExtent, &inheritedStart, &inherited);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Reserving through the restricted address space failed with %ld.\n",
+    debugf("Reserving through the restricted address space failed with %ld.\n",
            static_cast<long>(error));
     return 1;
   }
@@ -1874,14 +1903,14 @@ static int useHandleRights() {
   executable.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
   executable.pageset = pageset;
 
-  printf("Mapping executable memory in a reservation that inherited no execute right: %ld.\n",
+  debugf("Mapping executable memory in a reservation that inherited no execute right: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&executable, &nowhere)));
 
   executable.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
-  printf("And mapping it writable in the same reservation: %ld.\n",
+  debugf("And mapping it writable in the same reservation: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&executable, &nowhere)));
 
-  printf("Closing them: %ld, %ld, %ld, %ld, %ld.\n",
+  debugf("Closing them: %ld, %ld, %ld, %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(weak)),
          static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::handleClose(inherited)),
@@ -1899,7 +1928,7 @@ static int useHandleRights() {
 // it can use -- which is the only thing the three system calls these replaced ever did.
 static int useReservedHandles() {
   // kInvalid, which is EINVAL, which is 22. There is no reference to release.
-  printf("Closing the reserved handles: %ld, %ld, %ld.\n",
+  debugf("Closing the reserved handles: %ld, %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(desktop::kCurrentProcess)),
          static_cast<long>(desktop::base::handleClose(desktop::kCurrentThread)),
          static_cast<long>(desktop::base::handleClose(desktop::kCurrentAddressSpace)));
@@ -1913,7 +1942,7 @@ static int useReservedHandles() {
   }
 
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Preparing the reserved handle checks failed with %ld.\n", static_cast<long>(error));
+    debugf("Preparing the reserved handle checks failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -1921,7 +1950,7 @@ static int useReservedHandles() {
   // a message moves a handle out of the sender's table, and neither is something a reserved value
   // can take part in.
   desktop::Handle sent = desktop::kCurrentProcess;
-  printf("Waiting on one, and sending one: %ld, %ld.\n",
+  debugf("Waiting on one, and sending one: %ld, %ld.\n",
          static_cast<long>(desktop::base::objectWaitAsync(desktop::kCurrentThread, port, 0, 0)),
          static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, &sent, 1)));
 
@@ -1931,11 +1960,11 @@ static int useReservedHandles() {
   error =
       desktop::base::handleDuplicate(desktop::kCurrentProcess, desktop::ProcessRights::kAll, &self);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Duplicating the reserved process handle failed with %ld.\n", static_cast<long>(error));
+    debugf("Duplicating the reserved process handle failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("Duplicated the reserved process handle into %llu, which closes with %ld.\n",
+  debugf("Duplicated the reserved process handle into %llu, which closes with %ld.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(self)),
          static_cast<long>(desktop::base::handleClose(self)));
 
@@ -1943,7 +1972,7 @@ static int useReservedHandles() {
   // reaches this with the same constant and is told a different number.
   uint64_t identifier = 0;
   error = desktop::base::threadGetId(desktop::kCurrentThread, &identifier);
-  printf("This thread is %llu, read through the reserved handle: %ld.\n",
+  debugf("This thread is %llu, read through the reserved handle: %ld.\n",
          static_cast<unsigned long long>(identifier), static_cast<long>(error));
 
   desktop::base::handleClose(port);
@@ -1970,11 +1999,11 @@ static int usePort() {
   desktop::PortHandle port;
   auto error = desktop::base::portCreate(&port);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("portCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("portCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("Created port %llu.\n", static_cast<unsigned long long>(static_cast<uint64_t>(port)));
+  debugf("Created port %llu.\n", static_cast<unsigned long long>(static_cast<uint64_t>(port)));
 
   // Three packets in, three out. The keys are the kernel's to carry and nobody's to interpret, so
   // what the order below shows is the queue rather than anything about the values.
@@ -1985,7 +2014,7 @@ static int usePort() {
 
     error = desktop::base::portSend(port, &packet);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("portSend failed with %ld.\n", static_cast<long>(error));
+      debugf("portSend failed with %ld.\n", static_cast<long>(error));
       return 1;
     }
   }
@@ -1994,11 +2023,11 @@ static int usePort() {
     desktop::PortPacket received{};
     error = waitOne(port, received, -1);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("portWait failed with %ld.\n", static_cast<long>(error));
+      debugf("portWait failed with %ld.\n", static_cast<long>(error));
       return 1;
     }
 
-    printf("Received key %llu, type %lu.\n", static_cast<unsigned long long>(received.key),
+    debugf("Received key %llu, type %lu.\n", static_cast<unsigned long long>(received.key),
            static_cast<unsigned long>(received.type));
   }
 
@@ -2012,7 +2041,7 @@ static int usePort() {
 
     error = desktop::base::portSend(port, &packet);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("portSend failed with %ld.\n", static_cast<long>(error));
+      debugf("portSend failed with %ld.\n", static_cast<long>(error));
       return 1;
     }
   }
@@ -2020,25 +2049,19 @@ static int usePort() {
   desktop::PortPacket batch[8]{};
   size_t batched = 8;
   error = desktop::base::portWait(port, batch, &batched, -1);
-  printf("Asking for 8 packets with 5 queued: %ld, got %llu --", static_cast<long>(error),
+  debugf("Asking for 8 packets with 5 queued: %ld, got %llu.\n", static_cast<long>(error),
          static_cast<unsigned long long>(batched));
-
-  for (size_t i = 0; i < batched; ++i) {
-    printf(" %llu", static_cast<unsigned long long>(batch[i].key));
-  }
-
-  printf(".\n");
 
   // Room for nothing is refused rather than waited on: a call with nowhere to put a packet could
   // never report one. kInvalid is EINVAL, which is 22.
   size_t none = 0;
-  printf("Asking for no packets at all: %ld.\n",
+  debugf("Asking for no packets at all: %ld.\n",
          static_cast<long>(desktop::base::portWait(port, batch, &none, 0)));
 
   // Nothing is queued now. A timeout of zero takes what is there and does not wait, so this returns
   // straight away with kNotReady, which is EAGAIN, which is 11.
   desktop::PortPacket nothing{};
-  printf("Polling an empty port: %ld.\n", static_cast<long>(waitOne(port, nothing, 0)));
+  debugf("Polling an empty port: %ld.\n", static_cast<long>(waitOne(port, nothing, 0)));
 
   // The same on an empty port with a timeout, which really does block: the thread is descheduled
   // and woken by its timer. The elapsed time is the evidence that it waited rather than returning.
@@ -2050,7 +2073,7 @@ static int usePort() {
 
   auto elapsed =
       ((after.tv_sec - before.tv_sec) * 1000000ll) + ((after.tv_nsec - before.tv_nsec) / 1000ll);
-  printf("Waiting 50000 microseconds for a packet nobody sent: %ld, after %lld.\n",
+  debugf("Waiting 50000 microseconds for a packet nobody sent: %ld, after %lld.\n",
          static_cast<long>(timedOut), static_cast<long long>(elapsed));
 
   // And that the wait above gave back what it took to make it. A port is a counting object, and a
@@ -2061,7 +2084,7 @@ static int usePort() {
   auto sent = desktop::base::portSend(port, &afterTimeout);
   desktop::PortPacket recovered{};
   auto took = waitOne(port, recovered, 0);
-  printf("Sending one after the timeout -- send: %ld, take: %ld, key %lld.\n",
+  debugf("Sending one after the timeout -- send: %ld, take: %ld, key %lld.\n",
          static_cast<long>(sent), static_cast<long>(took), static_cast<long long>(recovered.key));
 
   // Every type but kUser belongs to the kernel, and a program that sends one is refused rather than
@@ -2069,7 +2092,7 @@ static int usePort() {
   desktop::PortPacket forged{};
   forged.key = 4;
   forged.type = desktop::PortPacket::Type::kChannel;
-  printf("Sending a packet the kernel reserves: %ld.\n",
+  debugf("Sending a packet the kernel reserves: %ld.\n",
          static_cast<long>(desktop::base::portSend(port, &forged)));
 
   // The two halves of what a port handle permits, each handed out without the other. This is what a
@@ -2082,7 +2105,7 @@ static int usePort() {
   }
 
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
+    debugf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -2093,11 +2116,11 @@ static int usePort() {
   // Sending through the send handle works and waiting on it does not, and the other way round for
   // the wait handle. All three handles name the one port, so the only thing that differs is what
   // each of them permits. kAccess is EFAULT, which is 14.
-  printf("Through the send handle -- send: %ld, wait: %ld.\n",
+  debugf("Through the send handle -- send: %ld, wait: %ld.\n",
          static_cast<long>(desktop::base::portSend(sender, &packet)),
          static_cast<long>(waitOne(sender, nothing, 0)));
 
-  printf("Through the wait handle -- send: %ld, wait: %ld.\n",
+  debugf("Through the wait handle -- send: %ld, wait: %ld.\n",
          static_cast<long>(desktop::base::portSend(waiter, &packet)),
          static_cast<long>(waitOne(waiter, nothing, 0)));
 
@@ -2115,18 +2138,18 @@ static int usePort() {
     ++queued;
   }
 
-  printf("Filling the port: %d packets queued, then %ld.\n", queued, static_cast<long>(error));
+  debugf("Filling the port: %d packets queued, then %ld.\n", queued, static_cast<long>(error));
 
   // Room again once something has been taken off, which is what makes a full port a state the
   // sender can act on rather than a failure.
   desktop::PortPacket drained{};
-  printf("Taking one off: %ld, key %llu. Sending again: %ld.\n",
+  debugf("Taking one off: %ld, key %llu. Sending again: %ld.\n",
          static_cast<long>(waitOne(port, drained, -1)),
          static_cast<unsigned long long>(drained.key),
          static_cast<long>(desktop::base::portSend(port, &packet)));
 
   // The packets still queued go with the port, which goes when the last handle naming it does.
-  printf("Closing them: %ld, %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(sender)),
+  debugf("Closing them: %ld, %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(sender)),
          static_cast<long>(desktop::base::handleClose(waiter)),
          static_cast<long>(desktop::base::handleClose(port)));
 
@@ -2146,11 +2169,11 @@ static int useChannel() {
   desktop::ChannelHandle second;
   auto error = desktop::base::channelCreate(&first, &second);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("channelCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("Created channel ends %llu and %llu.\n",
+  debugf("Created channel ends %llu and %llu.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(first)),
          static_cast<unsigned long long>(static_cast<uint64_t>(second)));
 
@@ -2165,13 +2188,13 @@ static int useChannel() {
 
   error = desktop::base::channelWrite(first, question, sizeof(question), nullptr, 0);
   auto received = desktop::base::channelRead(second, buffer, &size, nullptr, &handles);
-  printf("Wrote %ld, read %ld: %llu bytes, \"%s\".\n", static_cast<long>(error),
+  debugf("Wrote %ld, read %ld: %llu bytes, \"%s\".\n", static_cast<long>(error),
          static_cast<long>(received), static_cast<unsigned long long>(size), buffer);
 
   size = sizeof(buffer);
   error = desktop::base::channelWrite(second, answer, sizeof(answer), nullptr, 0);
   received = desktop::base::channelRead(first, buffer, &size, nullptr, &handles);
-  printf("And back the other way -- wrote %ld, read %ld: %llu bytes, \"%s\".\n",
+  debugf("And back the other way -- wrote %ld, read %ld: %llu bytes, \"%s\".\n",
          static_cast<long>(error), static_cast<long>(received),
          static_cast<unsigned long long>(size), buffer);
 
@@ -2181,7 +2204,7 @@ static int useChannel() {
   handles = 0;
   error = desktop::base::channelWrite(first, nullptr, 0, nullptr, 0);
   received = desktop::base::channelRead(second, nullptr, &size, nullptr, &handles);
-  printf("An empty message -- wrote %ld, read %ld: %llu bytes, %llu handles.\n",
+  debugf("An empty message -- wrote %ld, read %ld: %llu bytes, %llu handles.\n",
          static_cast<long>(error), static_cast<long>(received),
          static_cast<unsigned long long>(size), static_cast<unsigned long long>(handles));
 
@@ -2191,7 +2214,7 @@ static int useChannel() {
     char message[] = {'m', 'e', 's', 's', 'a', 'g', 'e', ' ', tag, '\0'};
     if (desktop::base::channelWrite(first, message, sizeof(message), nullptr, 0) !=
         desktop::SystemCallError::kSuccess) {
-      printf("channelWrite failed while queueing.\n");
+      debugf("channelWrite failed while queueing.\n");
       return 1;
     }
   }
@@ -2200,14 +2223,14 @@ static int useChannel() {
     size = sizeof(buffer);
     handles = 0;
     received = desktop::base::channelRead(second, buffer, &size, nullptr, &handles);
-    printf("Read %ld: \"%s\".\n", static_cast<long>(received), buffer);
+    debugf("Read %ld: \"%s\".\n", static_cast<long>(received), buffer);
   }
 
   // Nothing queued now, and the other end is still open, so this is nothing yet rather than nobody
   // left. kNotReady is EAGAIN, which is 11.
   size = sizeof(buffer);
   handles = 0;
-  printf("Reading an empty channel: %ld.\n",
+  debugf("Reading an empty channel: %ld.\n",
          static_cast<long>(desktop::base::channelRead(second, buffer, &size, nullptr, &handles)));
 
   // Partial reads are not allowed, so a buffer that is too small leaves the message where it is and
@@ -2215,26 +2238,26 @@ static int useChannel() {
   const char large[] = "This one does not fit in four bytes.";
   error = desktop::base::channelWrite(first, large, sizeof(large), nullptr, 0);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Writing the large channel message failed with %ld.\n", static_cast<long>(error));
+    debugf("Writing the large channel message failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
   size = 4;
   handles = 0;
   received = desktop::base::channelRead(second, buffer, &size, nullptr, &handles);
-  printf("Wrote %llu bytes and offered 4: %ld, needs %llu bytes and %llu handles.\n",
+  debugf("Wrote %llu bytes and offered 4: %ld, needs %llu bytes and %llu handles.\n",
          static_cast<unsigned long long>(sizeof(large)), static_cast<long>(received),
          static_cast<unsigned long long>(size), static_cast<unsigned long long>(handles));
 
   // The message survived the refusal, so asking again with what it asked for reads it.
   received = desktop::base::channelRead(second, buffer, &size, nullptr, &handles);
-  printf("Asking again with %llu: %ld, \"%s\".\n", static_cast<unsigned long long>(sizeof(large)),
+  debugf("Asking again with %llu: %ld, \"%s\".\n", static_cast<unsigned long long>(sizeof(large)),
          static_cast<long>(received), buffer);
 
   // The two limits the interface states. Neither pointer is looked at, because a request outside
   // the limits is refused before anything is read. kInvalid is EINVAL, which is 22.
   desktop::Handle none[1] = {};
-  printf("Writing 65537 bytes: %ld. Writing 65 handles: %ld.\n",
+  debugf("Writing 65537 bytes: %ld. Writing 65 handles: %ld.\n",
          static_cast<long>(desktop::base::channelWrite(first, buffer, 65537, nullptr, 0)),
          static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, none, 65)));
 
@@ -2243,7 +2266,7 @@ static int useChannel() {
   desktop::PagesetHandle pageset;
   error = desktop::base::pagesetCreate(0x1000, &pageset);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -2254,7 +2277,7 @@ static int useChannel() {
   size = 0;
   handles = 4;
   received = desktop::base::channelRead(second, nullptr, &size, delivered, &handles);
-  printf("Sent pageset %llu: %ld. Read %ld: %llu handle(s), arriving as %llu.\n",
+  debugf("Sent pageset %llu: %ld. Read %ld: %llu handle(s), arriving as %llu.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(pageset)), static_cast<long>(error),
          static_cast<long>(received), static_cast<unsigned long long>(handles),
          static_cast<unsigned long long>(static_cast<uint64_t>(delivered[0].handle)));
@@ -2262,14 +2285,14 @@ static int useChannel() {
   // What the read said the handle names and permits, which is the only place those answers appear:
   // nothing a receiver can call afterwards reports either. kPageset is 3, and every pageset right
   // is 0x7f.
-  printf("It names type %lu and permits %#llx.\n", static_cast<unsigned long>(delivered[0].type),
+  debugf("It names type %lu and permits %#llx.\n", static_cast<unsigned long>(delivered[0].type),
          static_cast<unsigned long long>(static_cast<uint64_t>(delivered[0].rights)));
 
   // What the sender gave up and what the receiver got. The old value names nothing, which is
   // kBadFile -- 9 -- and the new one still names the pageset, which is what allocating into it
   // shows.
   auto arrived = desktop::PagesetHandle(static_cast<uint64_t>(delivered[0].handle));
-  printf("Closing the handle that was sent: %ld. Allocating through the one that arrived: %ld.\n",
+  debugf("Closing the handle that was sent: %ld. Allocating through the one that arrived: %ld.\n",
          static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::pagesetAlloc(arrived, 0, 0x1000)));
 
@@ -2279,7 +2302,7 @@ static int useChannel() {
   error = desktop::base::handleDuplicate(
       arrived, desktop::PagesetRights::kRead | desktop::PagesetRights::kTransfer, &narrowed);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
+    debugf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -2288,12 +2311,12 @@ static int useChannel() {
   size = 0;
   handles = 4;
   received = desktop::base::channelRead(second, nullptr, &size, delivered, &handles);
-  printf("A weaker duplicate sent %ld and read %ld, naming type %lu and permitting %#llx.\n",
+  debugf("A weaker duplicate sent %ld and read %ld, naming type %lu and permitting %#llx.\n",
          static_cast<long>(error), static_cast<long>(received),
          static_cast<unsigned long>(delivered[0].type),
          static_cast<unsigned long long>(static_cast<uint64_t>(delivered[0].rights)));
 
-  printf("Closing what it arrived as: %ld.\n",
+  debugf("Closing what it arrived as: %ld.\n",
          static_cast<long>(desktop::base::handleClose(delivered[0].handle)));
 
   // A handle without the transfer right cannot leave, and the refusal costs the sender nothing:
@@ -2302,12 +2325,12 @@ static int useChannel() {
   error = desktop::base::handleDuplicate(
       arrived, desktop::PagesetRights::kAll & ~desktop::PagesetRights::kTransfer, &untransferable);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
+    debugf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
   carried[0] = untransferable;
-  printf("Sending a handle without the transfer right: %ld. Closing it afterwards: %ld.\n",
+  debugf("Sending a handle without the transfer right: %ld. Closing it afterwards: %ld.\n",
          static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, carried, 1)),
          static_cast<long>(desktop::base::handleClose(untransferable)));
 
@@ -2318,15 +2341,15 @@ static int useChannel() {
 
   ends[0] = second;
   auto farEnd = desktop::base::channelWrite(first, nullptr, 0, ends, 1);
-  printf("Sending a channel its own end: %ld. Sending it the far end: %ld.\n",
+  debugf("Sending a channel its own end: %ld. Sending it the far end: %ld.\n",
          static_cast<long>(ownEnd), static_cast<long>(farEnd));
 
   // The same handle twice, which would free one table slot twice.
   desktop::Handle twice[2] = {arrived, arrived};
-  printf("Sending one handle twice: %ld.\n",
+  debugf("Sending one handle twice: %ld.\n",
          static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, twice, 2)));
 
-  printf("Closing the pageset that never left: %ld.\n",
+  debugf("Closing the pageset that never left: %ld.\n",
          static_cast<long>(desktop::base::handleClose(arrived)));
 
   // The two halves of what a channel handle permits, each handed out without the other. This is
@@ -2340,19 +2363,19 @@ static int useChannel() {
   }
 
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
+    debugf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
   size = sizeof(buffer);
   handles = 0;
-  printf("Through the read handle -- write: %ld, read: %ld.\n",
+  debugf("Through the read handle -- write: %ld, read: %ld.\n",
          static_cast<long>(desktop::base::channelWrite(readOnly, nullptr, 0, nullptr, 0)),
          static_cast<long>(desktop::base::channelRead(readOnly, buffer, &size, nullptr, &handles)));
 
   size = sizeof(buffer);
   handles = 0;
-  printf(
+  debugf(
       "Through the write handle -- write: %ld, read: %ld.\n",
       static_cast<long>(desktop::base::channelWrite(writeOnly, nullptr, 0, nullptr, 0)),
       static_cast<long>(desktop::base::channelRead(writeOnly, buffer, &size, nullptr, &handles)));
@@ -2370,17 +2393,17 @@ static int useChannel() {
     ++queued;
   }
 
-  printf("Filling one end: %d messages queued, then %ld.\n", queued, static_cast<long>(error));
+  debugf("Filling one end: %d messages queued, then %ld.\n", queued, static_cast<long>(error));
 
   // Room again once something has been taken off, which is what makes a full channel a state the
   // writer can act on rather than a failure.
   size = sizeof(buffer);
   handles = 0;
-  printf("Taking one off: %ld. Writing again: %ld.\n",
+  debugf("Taking one off: %ld. Writing again: %ld.\n",
          static_cast<long>(desktop::base::channelRead(second, buffer, &size, nullptr, &handles)),
          static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, nullptr, 0)));
 
-  printf("Closing them: %ld, %ld, %ld, %ld.\n",
+  debugf("Closing them: %ld, %ld, %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(readOnly)),
          static_cast<long>(desktop::base::handleClose(writeOnly)),
          static_cast<long>(desktop::base::handleClose(first)),
@@ -2392,13 +2415,13 @@ static int useChannel() {
   desktop::ChannelHandle doomed;
   error = desktop::base::channelCreate(&survivor, &doomed);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("channelCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
   const char farewell[] = "Last words.";
   error = desktop::base::channelWrite(doomed, farewell, sizeof(farewell), nullptr, 0);
-  printf("Wrote %ld, then closed the far end: %ld.\n", static_cast<long>(error),
+  debugf("Wrote %ld, then closed the far end: %ld.\n", static_cast<long>(error),
          static_cast<long>(desktop::base::handleClose(doomed)));
 
   // What was already written is still there to be read. Only once it has all been taken does the
@@ -2406,15 +2429,15 @@ static int useChannel() {
   size = sizeof(buffer);
   handles = 0;
   received = desktop::base::channelRead(survivor, buffer, &size, nullptr, &handles);
-  printf("Reading what it left: %ld, \"%s\".\n", static_cast<long>(received), buffer);
+  debugf("Reading what it left: %ld, \"%s\".\n", static_cast<long>(received), buffer);
 
   size = sizeof(buffer);
   handles = 0;
-  printf("Reading again: %ld. Writing to nobody: %ld.\n",
+  debugf("Reading again: %ld. Writing to nobody: %ld.\n",
          static_cast<long>(desktop::base::channelRead(survivor, buffer, &size, nullptr, &handles)),
          static_cast<long>(desktop::base::channelWrite(survivor, nullptr, 0, nullptr, 0)));
 
-  printf("Closing the survivor: %ld.\n", static_cast<long>(desktop::base::handleClose(survivor)));
+  debugf("Closing the survivor: %ld.\n", static_cast<long>(desktop::base::handleClose(survivor)));
 
   return 0;
 }
@@ -2437,7 +2460,7 @@ static int useChannel() {
 static desktop::base::Task awaitTimer(desktop::base::Executor &executor, desktop::TimerHandle timer,
                                       int *finished) {
   auto status = co_await desktop::base::Awaitable(executor, timer);
-  printf("  the timer coroutine woke: %ld.\n", static_cast<long>(status));
+  debugf("  the timer coroutine woke: %ld.\n", static_cast<long>(status));
 
   if (++*finished == 2) {
     executor.stop();
@@ -2463,7 +2486,7 @@ static desktop::base::Task awaitChannel(desktop::base::Executor &executor,
     ++read;
   }
 
-  printf("  the channel coroutine woke: %ld, and read %d.\n", static_cast<long>(status), read);
+  debugf("  the channel coroutine woke: %ld, and read %d.\n", static_cast<long>(status), read);
 
   if (++*finished == 2) {
     executor.stop();
@@ -2473,7 +2496,7 @@ static desktop::base::Task awaitChannel(desktop::base::Executor &executor,
 static int useExecutor() {
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("The executor has no port.\n");
+    debugf("The executor has no port.\n");
     return 1;
   }
 
@@ -2487,7 +2510,7 @@ static int useExecutor() {
   }
 
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Setting up for the executor failed with %ld.\n", static_cast<long>(error));
+    debugf("Setting up for the executor failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -2502,11 +2525,11 @@ static int useExecutor() {
   char message = 'x';
   desktop::base::channelWrite(second, &message, sizeof(message), nullptr, 0);
 
-  printf("Running two coroutines on one thread:\n");
+  debugf("Running two coroutines on one thread:\n");
   executor.run();
-  printf("Both finished: %d.\n", finished);
+  debugf("Both finished: %d.\n", finished);
 
-  printf("Closing them: %ld, %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(timer)),
+  debugf("Closing them: %ld, %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(timer)),
          static_cast<long>(desktop::base::handleClose(first)),
          static_cast<long>(desktop::base::handleClose(second)));
 
@@ -2548,12 +2571,12 @@ static int useCapnProto() {
   capnp::FlatArrayMessageReader reader(flat.asPtr());
   auto read = reader.getRoot<Sample>();
 
-  printf("Cap'n Proto encoded %llu bytes and read back count %lu, name \"%s\", kind %d.\n",
+  debugf("Cap'n Proto encoded %llu bytes and read back count %lu, name \"%s\", kind %d.\n",
          static_cast<unsigned long long>(flat.size()) * sizeof(capnp::word),
          static_cast<unsigned long>(read.getCount()), read.getName().cStr(),
          static_cast<int>(read.getKind()));
 
-  printf("  its list holds %llu, %llu and %llu, and its union carries \"%s\".\n",
+  debugf("  its list holds %llu, %llu and %llu, and its union carries \"%s\".\n",
          static_cast<unsigned long long>(read.getValues()[0]),
          static_cast<unsigned long long>(read.getValues()[1]),
          static_cast<unsigned long long>(read.getValues()[2]), read.getPayload().getText().cStr());
@@ -2564,9 +2587,9 @@ static int useCapnProto() {
   // segments it claims is refused there -- an exception rather than a walk off the end.
   try {
     capnp::FlatArrayMessageReader truncated(flat.asPtr().slice(0, 1));
-    printf("  a truncated message was accepted, which it should not have been.\n");
+    debugf("  a truncated message was accepted, which it should not have been.\n");
   } catch (const kj::Exception &) {
-    printf("  a truncated message is refused when the reader is built.\n");
+    debugf("  a truncated message is refused when the reader is built.\n");
   }
 
   // Pointers inside a segment are checked as they are followed instead, one at a time, so a message
@@ -2589,10 +2612,10 @@ static int useCapnProto() {
       kj::arrayPtr(reinterpret_cast<const capnp::word *>(words.data()), words.size()));
 
   try {
-    printf("  a root pointing off the end read a name of \"%s\", which it should not have.\n",
+    debugf("  a root pointing off the end read a name of \"%s\", which it should not have.\n",
            wild.getRoot<Sample>().getName().cStr());
   } catch (const kj::Exception &) {
-    printf("  a root pointing off the end throws at the field that follows it.\n");
+    debugf("  a root pointing off the end throws at the field that follows it.\n");
   }
 
   return 0;
@@ -2614,14 +2637,14 @@ static int useRpcEnvelope() {
   desktop::ChannelHandle server;
   if (auto error = desktop::base::channelCreate(&client, &server);
       error != desktop::SystemCallError::kSuccess) {
-    printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("channelCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
   desktop::PagesetHandle pageset;
   if (auto error = desktop::base::pagesetCreate(0x1000, &pageset);
       error != desktop::SystemCallError::kSuccess) {
-    printf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -2644,7 +2667,7 @@ static int useRpcEnvelope() {
   // requires of anything it reads, and the buffer's alignment is the only place it can come from.
   alignas(8) uint8_t message[1024];
   if (sizeof(MessageHeader) + payloadSize > sizeof(message)) {
-    printf("the exercise message does not fit in %zu bytes.\n", sizeof(message));
+    debugf("the exercise message does not fit in %zu bytes.\n", sizeof(message));
     return 1;
   }
 
@@ -2669,7 +2692,7 @@ static int useRpcEnvelope() {
   auto read =
       desktop::base::channelRead(server, received, &receivedSize, delivered, &receivedHandles);
 
-  printf("An envelope wrote %ld and read %ld: %llu bytes and %llu handle(s).\n",
+  debugf("An envelope wrote %ld and read %ld: %llu bytes and %llu handle(s).\n",
          static_cast<long>(written), static_cast<long>(read),
          static_cast<unsigned long long>(receivedSize),
          static_cast<unsigned long long>(receivedHandles));
@@ -2677,7 +2700,7 @@ static int useRpcEnvelope() {
   MessageHeader header = {};
   auto valid = readHeader(received, receivedSize, kTestServiceInterface, header);
 
-  printf("  its header is %s: transaction %lu, method \"%s\", kind %d.\n",
+  debugf("  its header is %s: transaction %lu, method \"%s\", kind %d.\n",
          valid == HeaderError::kValid ? "good" : "bad", static_cast<unsigned long>(header.txid),
          TestService::methodName(header.ordinal), static_cast<int>(header.kind));
 
@@ -2692,12 +2715,12 @@ static int useRpcEnvelope() {
   TestService::AttachResultsHandles incoming;
   auto handles = incoming.take(body, delivered, receivedHandles);
 
-  printf("  its payload reads size %llu, and its handle came back %s as %llu.\n",
+  debugf("  its payload reads size %llu, and its handle came back %s as %llu.\n",
          static_cast<unsigned long long>(body.getSize()),
          handles == HandleError::kValid ? "checked" : "refused",
          static_cast<unsigned long long>(static_cast<uint64_t>(incoming.pages)));
 
-  printf("  allocating through the pageset that arrived: %ld.\n",
+  debugf("  allocating through the pageset that arrived: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(incoming.pages, 0, 0x1000)));
 
   // A handle of the wrong kind, which is what a peer speaking a different build of the interface
@@ -2708,7 +2731,7 @@ static int useRpcEnvelope() {
   mistyped[0].rights = delivered[0].rights;
 
   TestService::AttachResultsHandles refused;
-  printf("  a handle naming the wrong kind is %d, and one nobody claimed is %d.\n",
+  debugf("  a handle naming the wrong kind is %d, and one nobody claimed is %d.\n",
          static_cast<int>(refused.take(body, mistyped, 1)),
          static_cast<int>(refused.take(body, delivered, 2)));
 
@@ -2717,7 +2740,7 @@ static int useRpcEnvelope() {
   MessageHeader ignored = {};
   auto damaged = sent;
   damaged.magic = kMagic + 1;
-  printf("  a wrong magic is %d, a short message is %d, another interface is %d,\n",
+  debugf("  a wrong magic is %d, a short message is %d, another interface is %d,\n",
          static_cast<int>(readHeader(&damaged, sizeof(damaged), kTestServiceInterface, ignored)),
          static_cast<int>(readHeader(&sent, sizeof(sent) - 1, kTestServiceInterface, ignored)),
          static_cast<int>(readHeader(&sent, sizeof(sent), kTestServiceInterface + 1, ignored)));
@@ -2726,12 +2749,12 @@ static int useRpcEnvelope() {
   damaged.kind = static_cast<MessageKind>(9);
   auto untracked = sent;
   untracked.txid = 0;
-  printf(
+  debugf(
       "  an unknown kind is %d, and a call without a transaction is %d.\n",
       static_cast<int>(readHeader(&damaged, sizeof(damaged), kTestServiceInterface, ignored)),
       static_cast<int>(readHeader(&untracked, sizeof(untracked), kTestServiceInterface, ignored)));
 
-  printf("  closing the pageset that arrived: %ld, and both ends: %ld, %ld.\n",
+  debugf("  closing the pageset that arrived: %ld, and both ends: %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(incoming.pages)),
          static_cast<long>(desktop::base::handleClose(client)),
          static_cast<long>(desktop::base::handleClose(server)));
@@ -2797,11 +2820,11 @@ static desktop::base::Task testServiceClient(desktop::base::Executor &executor,
 
     auto response = co_await request.send();
     if (!response.ok()) {
-      printf("  describe failed with %ld.\n", static_cast<long>(response.status()));
+      debugf("  describe failed with %ld.\n", static_cast<long>(response.status()));
       ++failures;
     } else {
       auto sample = response.results().getSample();
-      printf("  describe answered count %lu and name \"%s\".\n",
+      debugf("  describe answered count %lu and name \"%s\".\n",
              static_cast<unsigned long>(sample.getCount()), sample.getName().cStr());
     }
   }
@@ -2812,12 +2835,12 @@ static desktop::base::Task testServiceClient(desktop::base::Executor &executor,
 
     auto response = co_await request.send();
     if (!response.ok()) {
-      printf("  attach failed with %ld.\n", static_cast<long>(response.status()));
+      debugf("  attach failed with %ld.\n", static_cast<long>(response.status()));
       ++failures;
     } else {
       // ok() already means the handle arrived and named a pageset. There is nothing here to check
       // and no way to have forgotten to.
-      printf("  attach answered size %llu, and allocating through its handle: %ld.\n",
+      debugf("  attach answered size %llu, and allocating through its handle: %ld.\n",
              static_cast<unsigned long long>(response.results().getSize()),
              static_cast<long>(desktop::base::pagesetAlloc(response.handles.pages, 0, 0x1000)));
 
@@ -2827,7 +2850,7 @@ static desktop::base::Task testServiceClient(desktop::base::Executor &executor,
 
   // A handle taken out of a reply has to outlive the reply. Whoever asked for it is holding it now,
   // and the reply going out of scope is not a reason for it to stop working.
-  printf("  the pageset still allocates once the reply has gone: %ld.\n",
+  debugf("  the pageset still allocates once the reply has gone: %ld.\n",
          static_cast<long>(desktop::base::pagesetAlloc(kept, 0x1000, 0x1000)));
 
   desktop::base::handleClose(kept);
@@ -2839,7 +2862,7 @@ static desktop::base::Task testServiceClient(desktop::base::Executor &executor,
     auto request = testService.forgetRequest();
 
     auto response = co_await request.send();
-    printf("  a method the service does not implement answered %ld.\n",
+    debugf("  a method the service does not implement answered %ld.\n",
            static_cast<long>(response.status()));
   }
 
@@ -2881,7 +2904,7 @@ static desktop::base::Task rpcNonsense(desktop::base::Executor &executor,
     }
 
     if (status != desktop::SystemCallError::kNotReady) {
-      printf("  the service did not answer nonsense: %ld.\n", static_cast<long>(status));
+      debugf("  the service did not answer nonsense: %ld.\n", static_cast<long>(status));
       ++failures;
       executor.stop();
       co_return;
@@ -2894,7 +2917,7 @@ static desktop::base::Task rpcNonsense(desktop::base::Executor &executor,
                   reply.header().kind == MessageKind::kReply &&
                   has(reply.header().flags, MessageFlags::kError);
 
-  printf("  a payload that will not decode answered %s, status %ld, transaction %#lx.\n",
+  debugf("  a payload that will not decode answered %s, status %ld, transaction %#lx.\n",
          answered ? "with an error" : "wrongly", static_cast<long>(reply.header().status),
          static_cast<unsigned long>(reply.header().txid));
 
@@ -2910,7 +2933,7 @@ static desktop::base::Task rpcNonsense(desktop::base::Executor &executor,
 static int useRpc() {
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("the RPC exercise could not create an executor.\n");
+    debugf("the RPC exercise could not create an executor.\n");
     return 1;
   }
 
@@ -2918,11 +2941,11 @@ static int useRpc() {
   desktop::ChannelHandle serverEnd;
   if (auto error = desktop::base::channelCreate(&clientEnd, &serverEnd);
       error != desktop::SystemCallError::kSuccess) {
-    printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("channelCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("An RPC over a channel:\n");
+  debugf("An RPC over a channel:\n");
 
   int failures = 0;
   TestServiceImplementation service;
@@ -2938,7 +2961,7 @@ static int useRpc() {
 
   executor.run();
 
-  printf("  closing both ends: %ld, %ld.\n",
+  debugf("  closing both ends: %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(clientEnd)),
          static_cast<long>(desktop::base::handleClose(serverEnd)));
 
@@ -2953,7 +2976,7 @@ static int useRpc() {
 static int useRpcNonsense() {
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("the RPC failure exercise could not create an executor.\n");
+    debugf("the RPC failure exercise could not create an executor.\n");
     return 1;
   }
 
@@ -2961,7 +2984,7 @@ static int useRpcNonsense() {
   desktop::ChannelHandle serverEnd;
   if (auto error = desktop::base::channelCreate(&clientEnd, &serverEnd);
       error != desktop::SystemCallError::kSuccess) {
-    printf("channelCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("channelCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -3009,7 +3032,7 @@ static desktop::base::Task openClient(desktop::base::Executor &executor,
 static desktop::SystemCallError openService(const char *name, desktop::ChannelHandle &channel) {
   auto bootstrap = desktop::base::bootstrapChannel();
   if (!bootstrap.isValid()) {
-    printf("This process was created holding no channel, so there is nothing to ask.\n");
+    debugf("This process was created holding no channel, so there is nothing to ask.\n");
     return desktop::SystemCallError::kNotFound;
   }
 
@@ -3051,7 +3074,7 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
 
     auto response = co_await request.send();
     if (!response.ok()) {
-      printf("  launching Hello failed with %ld.\n", static_cast<long>(response.status()));
+      debugf("  launching Hello failed with %ld.\n", static_cast<long>(response.status()));
       ++failures;
       break;
     }
@@ -3059,7 +3082,7 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
     // ok() already means a handle arrived and that it named a process, so there is nothing left to
     // check about it. It outlives the reply, which is why it is taken out of the response.
     auto started = response.handles.process;
-    printf("  turn %d: the Loader started Hello, answering with process handle %llu.\n", turn,
+    debugf("  turn %d: the Loader started Hello, answering with process handle %llu.\n", turn,
            static_cast<unsigned long long>(static_cast<uint64_t>(started)));
 
     // Waited for here rather than after the executor stops, because a handle to a process is a
@@ -3067,14 +3090,14 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
     // executor to wait in.
     if (auto status = co_await desktop::base::Awaitable(executor, started);
         status != desktop::SystemCallError::kSuccess) {
-      printf("  waiting for Hello failed with %ld.\n", static_cast<long>(status));
+      debugf("  waiting for Hello failed with %ld.\n", static_cast<long>(status));
       ++failures;
       break;
     }
 
     long code = -1;
     desktop::base::processGetExitCode(started, &code);
-    printf("  turn %d: Hello exited with code %ld, expecting %ld.\n", turn, code, kHelloExitCode);
+    debugf("  turn %d: Hello exited with code %ld, expecting %ld.\n", turn, code, kHelloExitCode);
 
     if (code != kHelloExitCode) {
       ++failures;
@@ -3089,11 +3112,11 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
   missing.setName("NotInTheArchive");
 
   auto refused = co_await missing.send();
-  printf("  asking for a program that is not there answered %ld.\n",
+  debugf("  asking for a program that is not there answered %ld.\n",
          static_cast<long>(refused.status()));
 
   if (refused.ok()) {
-    printf("  it should not have succeeded.\n");
+    debugf("  it should not have succeeded.\n");
     ++failures;
   }
 
@@ -3104,10 +3127,10 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
   absolute.setName("/Nowhere/Apps/Hello");
 
   auto pathRefused = co_await absolute.send();
-  printf("  asking with a path that names nothing answered %ld.\n",
+  debugf("  asking with a path that names nothing answered %ld.\n",
          static_cast<long>(pathRefused.status()));
   if (pathRefused.ok()) {
-    printf("  a path the namespace does not hold should not start anything.\n");
+    debugf("  a path the namespace does not hold should not start anything.\n");
     ++failures;
   }
 
@@ -3123,16 +3146,16 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
 static int useLoader() {
   desktop::ChannelHandle channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
-    printf("Opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    debugf("Opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
 
-  printf("Asking the Loader for another program, on channel %llu:\n",
+  debugf("Asking the Loader for another program, on channel %llu:\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    printf("The loader exercise could not create an executor.\n");
+    debugf("The loader exercise could not create an executor.\n");
     return 1;
   }
 
@@ -3144,7 +3167,7 @@ static int useLoader() {
   executor.spawn(loaderClient(executor, loader, failures));
   executor.run();
 
-  printf("  closing the loader channel: %ld.\n",
+  debugf("  closing the loader channel: %ld.\n",
          static_cast<long>(desktop::base::handleClose(channel)));
 
   return failures;
@@ -3187,7 +3210,7 @@ static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
-    printf("  launching Hello with a stream of our own failed with %ld.\n",
+    debugf("  launching Hello with a stream of our own failed with %ld.\n",
            static_cast<long>(launched.status()));
     ++failures;
     executor.stop();
@@ -3200,7 +3223,7 @@ static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
   // exited, and a reply this program sent is a write that had already arrived.
   auto ended = co_await desktop::base::Awaitable(executor, child.handle());
   if (ended != desktop::SystemCallError::kSuccess) {
-    printf("  waiting for the redirected Hello failed with %ld.\n", static_cast<long>(ended));
+    debugf("  waiting for the redirected Hello failed with %ld.\n", static_cast<long>(ended));
     ++failures;
   }
 
@@ -3209,11 +3232,11 @@ static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
 
 // Exercises redirection: a program's output going where its parent said rather than to the console.
 static int useRedirection() {
-  printf("Launching Hello with its output pointed back at this program:\n");
+  debugf("Launching Hello with its output pointed back at this program:\n");
 
   desktop::ChannelHandle channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
-    printf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
 
@@ -3241,15 +3264,15 @@ static int useRedirection() {
   // What it printed, which went nowhere near the screen. Hello says three things and names itself
   // in the first of them, which is what makes this the child's output rather than anybody else's.
   const auto &text = captured.captured();
-  printf("  captured %llu bytes of its output.\n", static_cast<unsigned long long>(text.size()));
+  debugf("  captured %llu bytes of its output.\n", static_cast<unsigned long long>(text.size()));
 
   if (text.find("Hello from Hello") == std::string::npos) {
-    printf("  the capture does not hold what Hello prints, so its output went elsewhere.\n");
+    debugf("  the capture does not hold what Hello prints, so its output went elsewhere.\n");
     ++failures;
   }
 
   if (text.find("Exiting with 7.") == std::string::npos) {
-    printf("  the capture stops before Hello's last line.\n");
+    debugf("  the capture stops before Hello's last line.\n");
     ++failures;
   }
 
@@ -3259,7 +3282,7 @@ static int useRedirection() {
   while (start < text.size()) {
     auto end = text.find('\n', start);
     end = (end == std::string::npos) ? text.size() : end;
-    printf("    | %.*s\n", static_cast<int>(end - start), text.data() + start);
+    debugf("    | %.*s\n", static_cast<int>(end - start), text.data() + start);
     start = end + 1;
   }
 
@@ -3273,7 +3296,7 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   auto authorityRequest = testService.authorityRequest();
   auto authority = co_await authorityRequest.send();
   if (!authority.ok()) {
-    printf("  turn %d: checking System authority failed with %ld.\n", turn,
+    debugf("  turn %d: checking System authority failed with %ld.\n", turn,
            static_cast<long>(authority.status()));
     ++failures;
     executor.stop();
@@ -3284,7 +3307,7 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   constexpr auto kExpectedRights = desktop::SystemRights::kTransfer |
                                    desktop::SystemRights::kCreateContiguousPageset |
                                    desktop::SystemRights::kCreateInterrupt;
-  printf("  turn %d: System rights 0x%llx; contiguous, physical, duplicate, interrupt and "
+  debugf("  turn %d: System rights 0x%llx; contiguous, physical, duplicate, interrupt and "
          "acknowledge answered %lld, %lld, %lld, %lld and %lld.\n",
          turn, static_cast<unsigned long long>(authorityResults.getRights()),
          static_cast<long long>(authorityResults.getContiguous()),
@@ -3311,18 +3334,18 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
 
   auto response = co_await request.send();
   if (!response.ok()) {
-    printf("  turn %d: describe failed with %ld.\n", turn, static_cast<long>(response.status()));
+    debugf("  turn %d: describe failed with %ld.\n", turn, static_cast<long>(response.status()));
     ++failures;
     executor.stop();
     co_return;
   }
 
   auto sample = response.results().getSample();
-  printf("  turn %d: the service answered count %llu and name \"%s\".\n", turn,
+  debugf("  turn %d: the service answered count %llu and name \"%s\".\n", turn,
          static_cast<unsigned long long>(sample.getCount()), sample.getName().cStr());
 
   if (sample.getCount() != strlen("a service somebody had to start")) {
-    printf("  turn %d: which is not what was asked about.\n", turn);
+    debugf("  turn %d: which is not what was asked about.\n", turn);
     ++failures;
   }
 
@@ -3331,50 +3354,42 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
 
 // Exercises logging, which is the other half of what a program can say.
 //
-// What is being shown is that these lines went somewhere different from the printf lines around
-// them, and that the level decided which of them went at all. The Logger's configuration keeps info
-// and above, so the first two of these six are dropped before they are formatted and the last four
-// reach the port with a level and this program's name on them.
+// What is being shown is that a line goes somewhere different from program output, and that the
+// configured level decides which lines go at all. One kept line is enough to exercise delivery;
+// emitting pretend warnings, errors and fatal failures on every successful test run only obscures
+// real ones.
 //
 // It is also the one end-to-end exercise of a $oneWay method. Nothing is awaited here: send()
 // returns whether the message was written and there is no reply to wait for, which is why this test
 // is straight-line code where every other service test is a coroutine.
 static int useLogging() {
-  printf("Saying six things at six levels, of which the configured level keeps four:\n");
+  desktop::base::logInfo("Logging delivery check.");
 
-  desktop::base::log(desktop::base::LogLevel::kTrace, "A trace line, which is dropped.");
-  desktop::base::log(desktop::base::LogLevel::kDebug, "A debug line, which is dropped.");
-  desktop::base::log(desktop::base::LogLevel::kInfo, "An info line, which is kept.");
-  desktop::base::log(desktop::base::LogLevel::kWarning, "A warning line, which is kept.");
-  desktop::base::log(desktop::base::LogLevel::kError, "An error line, which is kept.");
-  desktop::base::log(desktop::base::LogLevel::kFatal, "A fatal line, which is kept.");
+  // Exercise an alternate tag without making another default-level line.
+  desktop::base::logTagged(desktop::base::LogLevel::kDebug, "SomethingElse",
+                           "Alternate logging tag check.");
 
-  // A tag that is not this program's, for a program speaking on behalf of something else.
-  desktop::base::logTagged(desktop::base::LogLevel::kInfo, "SomethingElse",
-                           "A line under a tag this program does not own.");
-
-  // The level in force, which the client asked the Logger for once and kept. Printed rather than
-  // logged, because what is being reported is what logging is doing and that belongs in the output.
-  printf("  info is %s, debug is %s.\n",
+  // The level in force, which the client asked the Logger for once and kept.
+  debugf("  info is %s, debug is %s.\n",
          desktop::base::logEnabled(desktop::base::LogLevel::kInfo) ? "kept" : "dropped",
          desktop::base::logEnabled(desktop::base::LogLevel::kDebug) ? "kept" : "dropped");
 
   int failures = 0;
   if (!desktop::base::logEnabled(desktop::base::LogLevel::kInfo)) {
-    printf("  Info was dropped, and the configuration keeps it.\n");
+    debugf("  Info was dropped, and the configuration keeps it.\n");
     ++failures;
   }
 
   if (desktop::base::logEnabled(desktop::base::LogLevel::kDebug)) {
-    printf("  Debug was kept, and the configuration drops it.\n");
+    debugf("  Debug was kept, and the configuration drops it.\n");
     ++failures;
   }
 
   // The tag a program logs under is its own name, set from argv[0] before main.
   const auto *tag = desktop::base::logTag();
-  printf("  Lines are tagged \"%s\".\n", tag ? tag : "<none>");
+  debugf("  Lines are tagged \"%s\".\n", tag ? tag : "<none>");
   if (!tag || strcmp(tag, "Test")) {
-    printf("  The tag is not this program's name.\n");
+    debugf("  The tag is not this program's name.\n");
     ++failures;
   }
 
@@ -3388,19 +3403,19 @@ static int useLogging() {
 // the second open must join the one already running rather than start another -- which the Loader's
 // log says outright, and which is the difference between a service registry and a launcher.
 static int useServices() {
-  printf("Opening a service nothing had started:\n");
+  debugf("Opening a service nothing had started:\n");
 
   int failures = 0;
   for (int turn = 1; turn <= 2; ++turn) {
     desktop::ChannelHandle channel;
     if (auto status = openService("testservice", channel);
         status != desktop::SystemCallError::kSuccess) {
-      printf("  turn %d: opening \"testservice\" failed with %ld.\n", turn,
+      debugf("  turn %d: opening \"testservice\" failed with %ld.\n", turn,
              static_cast<long>(status));
       return failures + 1;
     }
 
-    printf("  turn %d: opened \"testservice\" and got channel %llu.\n", turn,
+    debugf("  turn %d: opened \"testservice\" and got channel %llu.\n", turn,
            static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
 
     desktop::base::Executor executor;
@@ -3423,10 +3438,10 @@ static int useServices() {
   // say that it does not know the name rather than starting something and failing later.
   desktop::ChannelHandle nothing;
   auto status = openService("nothing", nothing);
-  printf("  opening a name nothing declares answered %ld.\n", static_cast<long>(status));
+  debugf("  opening a name nothing declares answered %ld.\n", static_cast<long>(status));
 
   if (status == desktop::SystemCallError::kSuccess) {
-    printf("  it should not have succeeded.\n");
+    debugf("  it should not have succeeded.\n");
     ++failures;
   }
 
@@ -3448,22 +3463,22 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
 
   auto listed = co_await listRequest.send();
   if (!listed.ok()) {
-    printf("  listing devices failed with %ld.\n", static_cast<long>(listed.status()));
+    debugf("  listing devices failed with %ld.\n", static_cast<long>(listed.status()));
     ++failures;
     executor.stop();
     co_return;
   }
 
   auto names = listed.results().getDevices();
-  printf("  the device manager bound %u device(s).\n", names.size());
+  printf("Device manager bound %u device(s):\n", names.size());
   for (auto name : names) {
-    printf("    %s\n", name.cStr());
+    printf("  %s\n", name.cStr());
   }
 
   // Every machine this runs on has something a driver takes. Nothing here says how many, because
   // that is a property of the board and not of the model.
   if (!names.size()) {
-    printf("  nothing bound, and both machines have something that should.\n");
+    debugf("  nothing bound, and both machines have something that should.\n");
     ++failures;
     executor.stop();
     co_return;
@@ -3477,13 +3492,13 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
 
   auto opened = co_await openRequest.send();
   if (!opened.ok()) {
-    printf("  opening %s failed with %ld.\n", names[0].cStr(), static_cast<long>(opened.status()));
+    debugf("  opening %s failed with %ld.\n", names[0].cStr(), static_cast<long>(opened.status()));
     ++failures;
     executor.stop();
     co_return;
   }
 
-  printf("  opened %s and got channel %llu.\n", names[0].cStr(),
+  debugf("  opened %s and got channel %llu.\n", names[0].cStr(),
          static_cast<unsigned long long>(static_cast<uint64_t>(opened.handles.device)));
   desktop::base::handleClose(opened.handles.device);
 
@@ -3506,7 +3521,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
 
     auto entropyDevice = co_await openEntropy.send();
     if (!entropyDevice.ok()) {
-      printf("  opening %s failed with %ld.\n", name.cStr(),
+      debugf("  opening %s failed with %ld.\n", name.cStr(),
              static_cast<long>(entropyDevice.status()));
       ++failures;
     } else {
@@ -3526,7 +3541,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
 
         auto answer = co_await request.send();
         if (!answer.ok() || (answer.results().getData().size() != sizeof(into))) {
-          printf("  reading entropy failed with %ld.\n", static_cast<long>(answer.status()));
+          debugf("  reading entropy failed with %ld.\n", static_cast<long>(answer.status()));
           ++failures;
           break;
         }
@@ -3534,19 +3549,9 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
         memcpy(into, answer.results().getData().begin(), sizeof(into));
       }
 
-      printf("  %s gave", name.cStr());
-      for (auto value : taken[0]) {
-        printf(" %02x", value);
-      }
-
-      printf(" then");
-      for (auto value : taken[1]) {
-        printf(" %02x", value);
-      }
-
-      printf(".\n");
+      debugf("  %s supplied two entropy samples.\n", name.cStr());
       if (!memcmp(taken[0], taken[1], sizeof(taken[0]))) {
-        printf("  two reads of an entropy device came back the same.\n");
+        debugf("  two reads of an entropy device came back the same.\n");
         ++failures;
       }
 
@@ -3585,7 +3590,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
 
       auto blockDevice = co_await openBlock.send();
       if (!blockDevice.ok()) {
-        printf("  opening %s failed with %ld.\n", name.cStr(),
+        debugf("  opening %s failed with %ld.\n", name.cStr(),
                static_cast<long>(blockDevice.status()));
         ++failures;
         continue;
@@ -3598,7 +3603,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
 
       auto described = co_await disk.infoRequest().send();
       if (!described.ok()) {
-        printf("  asking %s about itself failed with %ld.\n", name.cStr(),
+        debugf("  asking %s about itself failed with %ld.\n", name.cStr(),
                static_cast<long>(described.status()));
         ++failures;
         blockTransport.stop();
@@ -3606,7 +3611,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
         continue;
       }
 
-      printf("  %s is %llu blocks of %u bytes%s.\n", name.cStr(),
+      printf("  %s: %llu blocks of %u bytes%s.\n", name.cStr(),
              static_cast<unsigned long long>(described.results().getBlockCount()),
              described.results().getBlockSize(),
              described.results().getReadOnly() ? ", read only" : "");
@@ -3629,7 +3634,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
 
         auto answer = co_await request.send();
         if (!answer.ok() || (answer.results().getTransferred() != 1)) {
-          printf("  reading block %llu failed with %ld.\n", static_cast<unsigned long long>(sector),
+          debugf("  reading block %llu failed with %ld.\n", static_cast<unsigned long long>(sector),
                  static_cast<long>(answer.status()));
           ++failures;
           break;
@@ -3644,20 +3649,20 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
           }
 
           if (described.results().getBlockCount() != 2048) {
-            printf("  the pattern disk the build makes is 2048 blocks.\n");
+            debugf("  the pattern disk the build makes is 2048 blocks.\n");
             ++failures;
           }
         }
 
         uint64_t number = 0;
         memcpy(&number, mapped + 8, sizeof(number));
-        printf("  block %llu reads \"%.8s\", sector %llu, filled with %02x.\n",
+        debugf("  block %llu reads \"%.8s\", sector %llu, filled with %02x.\n",
                static_cast<unsigned long long>(sector), mapped,
                static_cast<unsigned long long>(number), mapped[16]);
 
         if ((memcmp(mapped, "DTOPDISK", 8) != 0) || (number != sector) ||
             (mapped[16] != (sector & 0xff))) {
-          printf("  that is not what tools/mkdisk.py wrote there.\n");
+          debugf("  that is not what tools/mkdisk.py wrote there.\n");
           ++failures;
         }
       }
@@ -3668,7 +3673,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
     }
 
     if (!checked) {
-      printf("  no disk on this machine holds what tools/mkdisk.py writes.\n");
+      debugf("  no disk on this machine holds what tools/mkdisk.py writes.\n");
       ++failures;
     }
   }
@@ -3678,7 +3683,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
   missingRequest.setName("nothing/0");
 
   auto missing = co_await missingRequest.send();
-  printf("  opening a device name nothing answers to said %ld.\n",
+  debugf("  opening a device name nothing answers to said %ld.\n",
          static_cast<long>(missing.status()));
   if (missing.ok()) {
     ++failures;
@@ -3689,11 +3694,11 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
 }
 
 static int useDevices() {
-  printf("Asking what the device manager bound:\n");
+  debugf("Asking what the device manager bound:\n");
 
   desktop::ChannelHandle channel;
   if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
-    printf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
+    debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
 
@@ -3726,7 +3731,7 @@ static desktop::base::Task openDevice(desktop::base::Executor &executor,
 
   auto opened = co_await request.send();
   if (!opened.ok()) {
-    printf("  opening %s failed with %ld.\n", name, static_cast<long>(opened.status()));
+    debugf("  opening %s failed with %ld.\n", name, static_cast<long>(opened.status()));
     ++failures;
     executor.stop();
     co_return;
@@ -3747,7 +3752,7 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
                                          desktop::rpc::Display::Client &display, int &failures) {
   auto mode = co_await display.modeRequest().send();
   if (!mode.ok()) {
-    printf("  asking for the mode failed with %ld.\n", static_cast<long>(mode.status()));
+    debugf("  asking for the mode failed with %ld.\n", static_cast<long>(mode.status()));
     ++failures;
     executor.stop();
     co_return;
@@ -3756,10 +3761,10 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
   auto width = mode.results().getWidth();
   auto height = mode.results().getHeight();
   auto stride = mode.results().getStride();
-  printf("  display/0 is %ux%u, %u bytes to a row.\n", width, height, stride);
+  printf("Display: %ux%u, %u bytes to a row.\n", width, height, stride);
 
   if (!width || !height || (stride < width * 4)) {
-    printf("  a mode with no pixels, or rows too short to hold them.\n");
+    debugf("  a mode with no pixels, or rows too short to hold them.\n");
     ++failures;
     executor.stop();
     co_return;
@@ -3767,7 +3772,7 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
 
   auto frame = co_await display.frameRequest().send();
   if (!frame.ok()) {
-    printf("  asking for the framebuffer failed with %ld.\n", static_cast<long>(frame.status()));
+    debugf("  asking for the framebuffer failed with %ld.\n", static_cast<long>(frame.status()));
     ++failures;
     executor.stop();
     co_return;
@@ -3775,7 +3780,7 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
 
   auto extent = static_cast<size_t>(frame.results().getSize());
   if (extent < static_cast<size_t>(stride) * height) {
-    printf("  the framebuffer is %llu bytes, which is less than the mode needs.\n",
+    debugf("  the framebuffer is %llu bytes, which is less than the mode needs.\n",
            static_cast<unsigned long long>(extent));
     ++failures;
     executor.stop();
@@ -3808,13 +3813,13 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
   }();
 
   if (!shown.ok()) {
-    printf("  flushing the whole screen failed with %ld.\n", static_cast<long>(shown.status()));
+    debugf("  flushing the whole screen failed with %ld.\n", static_cast<long>(shown.status()));
     ++failures;
     executor.stop();
     co_return;
   }
 
-  printf("  painted %ux%u and put it on the screen.\n", width, height);
+  debugf("  painted %ux%u and put it on the screen.\n", width, height);
 
   // A rectangle outside the mode, which is clipped rather than refused: a caller that rounded one
   // outward should not have to have got the arithmetic exactly right.
@@ -3828,7 +3833,7 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
   }();
 
   if (!clipped.ok()) {
-    printf("  a rectangle past the edge was refused with %ld, and should have been clipped.\n",
+    debugf("  a rectangle past the edge was refused with %ld, and should have been clipped.\n",
            static_cast<long>(clipped.status()));
     ++failures;
   }
@@ -3838,11 +3843,11 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
 
 // Opens the display the Device Manager bound and draws on it.
 static int useDisplay() {
-  printf("Drawing on the display:\n");
+  debugf("Drawing on the display:\n");
 
   desktop::ChannelHandle channel;
   if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
-    printf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
+    debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
 
@@ -3867,7 +3872,7 @@ static int useDisplay() {
   desktop::base::handleClose(channel);
 
   if (!device.isValid()) {
-    printf("  nothing answers to display/0, and the build gives both machines one.\n");
+    debugf("  nothing answers to display/0, and the build gives both machines one.\n");
     return 1;
   }
 
@@ -3898,22 +3903,22 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
                                                 int &failures) {
   auto listed = co_await volumes.listRequest().send();
   if (!listed.ok()) {
-    printf("  listing volumes failed with %ld.\n", static_cast<long>(listed.status()));
+    debugf("  listing volumes failed with %ld.\n", static_cast<long>(listed.status()));
     ++failures;
     executor.stop();
     co_return;
   }
 
   auto names = listed.results().getVolumes();
-  printf("  the partition layer found %u volume(s).\n", names.size());
+  printf("Partition layer found %u volume(s):\n", names.size());
   for (auto name : names) {
-    printf("    %s\n", name.cStr());
+    printf("  %s\n", name.cStr());
   }
 
   // The build gives both machines a disk with one partition on it, so a machine that mounted
   // nothing either did not read the table or read it wrongly.
   if (!names.size()) {
-    printf("  the volume image the build makes has a partition, and nothing found it.\n");
+    debugf("  the volume image the build makes has a partition, and nothing found it.\n");
     ++failures;
     executor.stop();
     co_return;
@@ -3924,7 +3929,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
   auto opened = co_await openRequest.send();
   if (!opened.ok()) {
-    printf("  opening %s failed with %ld.\n", names[0].cStr(), static_cast<long>(opened.status()));
+    debugf("  opening %s failed with %ld.\n", names[0].cStr(), static_cast<long>(opened.status()));
     ++failures;
     executor.stop();
     co_return;
@@ -3937,7 +3942,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
   auto described = co_await volume.infoRequest().send();
   if (!described.ok()) {
-    printf("  asking %s about itself failed with %ld.\n", names[0].cStr(),
+    debugf("  asking %s about itself failed with %ld.\n", names[0].cStr(),
            static_cast<long>(described.status()));
     ++failures;
     transport.stop();
@@ -3947,7 +3952,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   }
 
   auto blocks = described.results().getBlockCount();
-  printf("  %s is %llu blocks of %u bytes.\n", names[0].cStr(),
+  printf("  %s: %llu blocks of %u bytes.\n", names[0].cStr(),
          static_cast<unsigned long long>(blocks), described.results().getBlockSize());
 
   constexpr size_t kBufferSize = 0x1000;
@@ -3973,7 +3978,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
   auto answer = co_await request.send();
   if (!answer.ok() || (answer.results().getTransferred() != 1)) {
-    printf("  reading the volume's first block failed with %ld.\n",
+    debugf("  reading the volume's first block failed with %ld.\n",
            static_cast<long>(answer.status()));
     ++failures;
   } else {
@@ -3981,11 +3986,11 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
     uint16_t signature = static_cast<uint16_t>(mapped[510] | (mapped[511] << 8));
     uint16_t bytesPerSector = static_cast<uint16_t>(mapped[11] | (mapped[12] << 8));
-    printf("  its first block reads \"%.8s\", %u bytes to a sector, signature %04x.\n", mapped + 3,
+    debugf("  its first block reads \"%.8s\", %u bytes to a sector, signature %04x.\n", mapped + 3,
            bytesPerSector, signature);
 
     if ((signature != 0xaa55) || (bytesPerSector != 512)) {
-      printf("  that is not the boot sector of the volume the build makes.\n");
+      debugf("  that is not the boot sector of the volume the build makes.\n");
       ++failures;
     }
   }
@@ -4003,10 +4008,10 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   beyond.release();
 
   auto declined = co_await refused.send();
-  printf("  reading one block past the end of %s said %ld.\n", names[0].cStr(),
+  debugf("  reading one block past the end of %s said %ld.\n", names[0].cStr(),
          static_cast<long>(declined.status()));
   if (declined.ok()) {
-    printf("  a volume must not answer for a block outside itself.\n");
+    debugf("  a volume must not answer for a block outside itself.\n");
     ++failures;
   }
 
@@ -4050,7 +4055,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   for (uint32_t index = 0; index < kAtOnce; ++index) {
     auto answer = co_await sent[index];
     if (!answer.ok() || (answer.results().getTransferred() != 1)) {
-      printf("  one of %u overlapping reads said %ld.\n", kAtOnce,
+      debugf("  one of %u overlapping reads said %ld.\n", kAtOnce,
              static_cast<long>(answer.status()));
       ++failures;
       continue;
@@ -4059,7 +4064,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     // Every one of them read the volume's first block, so every one of them has to have landed it.
     const auto *at = landed + uint64_t{index} * kOverlapPage;
     if ((at[510] | (at[511] << 8)) != 0xaa55) {
-      printf("  overlapping read %u landed something that is not the boot sector.\n", index);
+      debugf("  overlapping read %u landed something that is not the boot sector.\n", index);
       ++failures;
       continue;
     }
@@ -4067,7 +4072,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     ++answered;
   }
 
-  printf("  %u of %u overlapping reads of one volume were answered.\n", answered, kAtOnce);
+  debugf("  %u of %u overlapping reads of one volume were answered.\n", answered, kAtOnce);
 
   transport.stop();
   desktop::base::handleClose(opened.handles.volume);
@@ -4076,11 +4081,11 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 }
 
 static int useVolumes() {
-  printf("Asking what the partition layer found:\n");
+  debugf("Asking what the partition layer found:\n");
 
   desktop::ChannelHandle channel;
   if (auto status = openService("volumes", channel); status != desktop::SystemCallError::kSuccess) {
-    printf("  opening \"volumes\" failed with %ld.\n", static_cast<long>(status));
+    debugf("  opening \"volumes\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
 
@@ -4185,7 +4190,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
   auto mounted = co_await mountRequest.send();
   if (!mounted.ok()) {
-    printf("  mounting volume/0 failed with %ld.\n", static_cast<long>(mounted.status()));
+    debugf("  mounting volume/0 failed with %ld.\n", static_cast<long>(mounted.status()));
     ++failures;
     executor.stop();
     co_return;
@@ -4193,13 +4198,14 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
   // The label is what the namespace names a mount point after, so a volume that comes back without
   // one would land under a name nothing wrote.
-  printf("  volume/0 calls itself \"%s\".\n", mounted.results().getLabel().cStr());
+  printf("Mounted volume/0 as \"%s\" (%s).\n", mounted.results().getLabel().cStr(),
+         mounted.results().getIdentifier().cStr());
   if (!mounted.results().getLabel().size()) {
-    printf("  the volume the build makes is given a label.\n");
+    debugf("  the volume the build makes is given a label.\n");
     ++failures;
   }
   if (strcmp(mounted.results().getIdentifier().cStr(), "fat:44544f50")) {
-    printf("  volume/0 has the unexpected identifier \"%s\".\n",
+    debugf("  volume/0 has the unexpected identifier \"%s\".\n",
            mounted.results().getIdentifier().cStr());
     ++failures;
   }
@@ -4214,13 +4220,13 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
   auto listed = co_await listRequest.send();
   if (!listed.ok()) {
-    printf("  listing the root failed with %ld.\n", static_cast<long>(listed.status()));
+    debugf("  listing the root failed with %ld.\n", static_cast<long>(listed.status()));
     ++failures;
     executor.stop();
     co_return;
   }
 
-  printf("  the root of volume/0 holds:\n");
+  printf("  Root entries:\n");
   bool testFound = false;
   for (auto entry : listed.results().getEntries()) {
     printf("    %s%s\n", entry.getName().cStr(), entry.getDirectory() ? "/" : "");
@@ -4230,7 +4236,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   }
 
   if (!testFound) {
-    printf("  the system volume has a Test directory at its root, and nothing found it.\n");
+    debugf("  the system volume has a Test directory at its root, and nothing found it.\n");
     ++failures;
     executor.stop();
     co_return;
@@ -4243,7 +4249,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
   auto test = co_await testRequest.send();
   if (!test.ok()) {
-    printf("  opening Desktop/Test failed with %ld.\n", static_cast<long>(test.status()));
+    debugf("  opening Desktop/Test failed with %ld.\n", static_cast<long>(test.status()));
     ++failures;
     executor.stop();
     co_return;
@@ -4261,7 +4267,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
   auto opened = co_await openRequest.send();
   if (!opened.ok()) {
-    printf("  opening Desktop/Test/Sectors.txt failed with %ld.\n",
+    debugf("  opening Desktop/Test/Sectors.txt failed with %ld.\n",
            static_cast<long>(opened.status()));
     ++failures;
     executor.stop();
@@ -4275,7 +4281,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
   auto described = co_await file.infoRequest().send();
   if (!described.ok()) {
-    printf("  asking about Sectors.txt failed with %ld.\n", static_cast<long>(described.status()));
+    debugf("  asking about Sectors.txt failed with %ld.\n", static_cast<long>(described.status()));
     ++failures;
     executor.stop();
     co_return;
@@ -4283,16 +4289,16 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
   constexpr uint64_t kExpectedSize = 600 * 512;
   auto size = described.results().getSize();
-  printf("  Desktop/Test/Sectors.txt is %llu bytes.\n", static_cast<unsigned long long>(size));
+  printf("  Desktop/Test/Sectors.txt: %llu bytes.\n", static_cast<unsigned long long>(size));
   if (size != kExpectedSize) {
-    printf("  the file the build writes is %llu.\n",
+    debugf("  the file the build writes is %llu.\n",
            static_cast<unsigned long long>(kExpectedSize));
     ++failures;
   }
 
   auto mapped = co_await mapFile(file);
   if (!mapped.ok()) {
-    printf("  mapping Sectors.txt failed.\n");
+    debugf("  mapping Sectors.txt failed.\n");
     ++failures;
     executor.stop();
     co_return;
@@ -4309,7 +4315,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     }
   }
 
-  printf("  Sectors.txt maps %llu bytes, %u of them wrong.\n",
+  debugf("  Sectors.txt maps %llu bytes, %u of them wrong.\n",
          static_cast<unsigned long long>(mapped.size), wrong);
   failures += wrong != 0;
 
@@ -4329,7 +4335,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
       }
     }
 
-    printf("  %u bytes at %llu: %s.\n", want.length, static_cast<unsigned long long>(want.offset),
+    debugf("  %u bytes at %llu: %s.\n", want.length, static_cast<unsigned long long>(want.offset),
            bad ? "wrong" : "right");
     failures += bad != 0;
   }
@@ -4342,7 +4348,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
   auto again = co_await shouted.send();
   if (!again.ok()) {
-    printf("  opening SECTORS.TXT failed with %ld.\n", static_cast<long>(again.status()));
+    debugf("  opening SECTORS.TXT failed with %ld.\n", static_cast<long>(again.status()));
     ++failures;
   } else {
     desktop::base::rpc::Client againTransport(executor, again.handles.file,
@@ -4352,10 +4358,10 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
     auto measured = co_await same.infoRequest().send();
     if (!measured.ok() || (measured.results().getSize() != size)) {
-      printf("  SECTORS.TXT is not the file Sectors.txt is.\n");
+      debugf("  SECTORS.TXT is not the file Sectors.txt is.\n");
       ++failures;
     } else {
-      printf("  SECTORS.TXT reaches the same %llu bytes.\n",
+      debugf("  SECTORS.TXT reaches the same %llu bytes.\n",
              static_cast<unsigned long long>(measured.results().getSize()));
     }
 
@@ -4369,7 +4375,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   lowered.setName("tEST");
 
   auto folded = co_await lowered.send();
-  printf("  opening the root's tEST said %ld.\n", static_cast<long>(folded.status()));
+  debugf("  opening the root's tEST said %ld.\n", static_cast<long>(folded.status()));
   if (!folded.ok()) {
     ++failures;
   } else {
@@ -4381,7 +4387,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   missing.setName("Nothing.txt");
 
   auto refused = co_await missing.send();
-  printf("  opening a name the directory does not hold said %ld.\n",
+  debugf("  opening a name the directory does not hold said %ld.\n",
          static_cast<long>(refused.status()));
   if (refused.ok()) {
     ++failures;
@@ -4395,7 +4401,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 }
 
 static int useFileSystem() {
-  printf("Reading a file off the volume:\n");
+  debugf("Reading a file off the volume:\n");
 
   // By the name the FAT format's manifest declares. There is a service per format now, matched to a
   // volume by asking each of them -- which the namespace does; this asks the one directly, because
@@ -4403,7 +4409,7 @@ static int useFileSystem() {
   desktop::ChannelHandle channel;
   if (auto status = openService("filesystem.fat", channel);
       status != desktop::SystemCallError::kSuccess) {
-    printf("  opening \"filesystem.fat\" failed with %ld.\n", static_cast<long>(status));
+    debugf("  opening \"filesystem.fat\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
 
@@ -4433,7 +4439,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
                                            desktop::rpc::Vfs::Client &vfs, int &failures) {
   auto got = co_await vfs.rootRequest().send();
   if (!got.ok()) {
-    printf("  asking for the root failed with %ld.\n", static_cast<long>(got.status()));
+    debugf("  asking for the root failed with %ld.\n", static_cast<long>(got.status()));
     ++failures;
     executor.stop();
     co_return;
@@ -4449,23 +4455,23 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
   auto listed = co_await listRequest.send();
   if (!listed.ok()) {
-    printf("  listing the root failed with %ld.\n", static_cast<long>(listed.status()));
+    debugf("  listing the root failed with %ld.\n", static_cast<long>(listed.status()));
     ++failures;
     executor.stop();
     co_return;
   }
 
-  printf("  the root holds:\n");
+  printf("Namespace root:\n");
   bool system = false;
   bool volumes = false;
   for (auto entry : listed.results().getEntries()) {
-    printf("    %s%s\n", entry.getName().cStr(), entry.getDirectory() ? "/" : "");
+    printf("  %s%s\n", entry.getName().cStr(), entry.getDirectory() ? "/" : "");
     system = system || !strcmp(entry.getName().cStr(), "Desktop");
     volumes = volumes || !strcmp(entry.getName().cStr(), "Volumes");
   }
 
   if (!system || !volumes) {
-    printf("  the root of the namespace is Desktop and Volumes.\n");
+    debugf("  the root of the namespace is Desktop and Volumes.\n");
     ++failures;
     executor.stop();
     co_return;
@@ -4481,7 +4487,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   for (const auto &want : images) {
     auto opened = co_await desktop::vfs::openPath(executor, root, want.path);
     if (!opened.ok() || !opened.file.isValid()) {
-      printf("  walking to %s failed with %ld.\n", want.path, static_cast<long>(opened.status));
+      debugf("  walking to %s failed with %ld.\n", want.path, static_cast<long>(opened.status));
       ++failures;
       continue;
     }
@@ -4492,19 +4498,19 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
     auto image = co_await mapFile(imageFile);
     if (!image.ok()) {
-      printf("  mapping %s failed.\n", want.path);
+      debugf("  mapping %s failed.\n", want.path);
       ++failures;
     } else if (memcmp(image.at,
                       "\x7f"
                       "ELF",
                       4)) {
-      printf("  %s does not begin with an ELF header.\n", want.path);
+      debugf("  %s does not begin with an ELF header.\n", want.path);
       ++failures;
     } else {
-      printf("  %s is an image, reached %s.\n", want.path,
+      debugf("  %s is an image, reached %s.\n", want.path,
              want.folded ? "in a case nobody wrote" : "by name");
 
-      printf("  and begins at offset %llu in its own cache pageset.\n",
+      debugf("  and begins at offset %llu in its own cache pageset.\n",
              static_cast<unsigned long long>(image.offset));
       failures += image.offset != 0;
     }
@@ -4517,7 +4523,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   // directory walk that mistakes "no direct files" for "no directory".
   auto nested =
       co_await desktop::vfs::openPath(executor, root, "/Desktop/Manifests/Packages/vfs.json");
-  printf("  walking to a manifest two directories down said %ld.\n",
+  debugf("  walking to a manifest two directories down said %ld.\n",
          static_cast<long>(nested.status));
   if (!nested.ok() || !nested.file.isValid()) {
     ++failures;
@@ -4529,7 +4535,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   // disk, so the directory exists and is empty.
   auto volumesOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes");
   if (!volumesOpened.ok() || !volumesOpened.directory.isValid()) {
-    printf("  walking to /Volumes failed with %ld.\n", static_cast<long>(volumesOpened.status));
+    debugf("  walking to /Volumes failed with %ld.\n", static_cast<long>(volumesOpened.status));
     ++failures;
     executor.stop();
     co_return;
@@ -4545,7 +4551,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
   auto mounts = co_await mountsRequest.send();
   if (!mounts.ok() || mounts.results().getEntries().size()) {
-    printf("  /Volumes is not the expected empty directory.\n");
+    debugf("  /Volumes is not the expected empty directory.\n");
     ++failures;
   }
 
@@ -4555,7 +4561,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   constexpr const char *path = "/Desktop/Test/Sectors.txt";
   auto sectors = co_await desktop::vfs::openPath(executor, root, path);
   if (!sectors.ok() || !sectors.file.isValid()) {
-    printf("  walking to %s failed with %ld.\n", path, static_cast<long>(sectors.status));
+    debugf("  walking to %s failed with %ld.\n", path, static_cast<long>(sectors.status));
     ++failures;
   } else {
     desktop::base::rpc::Client transport(executor, sectors.file, desktop::rpc::File::kInterfaceId);
@@ -4569,7 +4575,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
     auto through = co_await mapFile(file);
     if (!through.ok() || (through.size < kOffset + kLength)) {
-      printf("  mapping through the namespace failed.\n");
+      debugf("  mapping through the namespace failed.\n");
       ++failures;
     } else {
       uint32_t wrong = 0;
@@ -4579,7 +4585,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
         }
       }
 
-      printf("  %s reads %u bytes, %u of them wrong.\n", path, kLength, wrong);
+      debugf("  %s reads %u bytes, %u of them wrong.\n", path, kLength, wrong);
       if (wrong) {
         ++failures;
       }
@@ -4592,14 +4598,14 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   // A path shape this system does not have. The walker refuses it rather than resolving it, because
   // a directory handle is the capability and there is nothing above the root for it to mean.
   auto escaped = co_await desktop::vfs::openPath(executor, root, "/Volumes/../Desktop");
-  printf("  walking through \"..\" said %ld.\n", static_cast<long>(escaped.status));
+  debugf("  walking through \"..\" said %ld.\n", static_cast<long>(escaped.status));
   if (escaped.ok()) {
-    printf("  a walk must not resolve \"..\".\n");
+    debugf("  a walk must not resolve \"..\".\n");
     ++failures;
   }
 
   auto missing = co_await desktop::vfs::openPath(executor, root, "/Nothing/Here");
-  printf("  walking to a mount point that does not exist said %ld.\n",
+  debugf("  walking to a mount point that does not exist said %ld.\n",
          static_cast<long>(missing.status));
   if (missing.ok()) {
     ++failures;
@@ -4612,7 +4618,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   desktop::ChannelHandle loaderChannel;
   if (auto status = openService("loader", loaderChannel);
       status != desktop::SystemCallError::kSuccess) {
-    printf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     ++failures;
   } else {
     desktop::base::rpc::Client loaderTransport(executor, loaderChannel,
@@ -4626,7 +4632,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
     auto started = co_await request.send();
     if (!started.ok()) {
-      printf("  launching %s failed with %ld.\n", fromVolume, static_cast<long>(started.status()));
+      debugf("  launching %s failed with %ld.\n", fromVolume, static_cast<long>(started.status()));
       ++failures;
     } else {
       constexpr long kHelloExitCode = 7;
@@ -4634,12 +4640,12 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
       if (auto status = co_await desktop::base::Awaitable(executor, process);
           status != desktop::SystemCallError::kSuccess) {
-        printf("  waiting for it failed with %ld.\n", static_cast<long>(status));
+        debugf("  waiting for it failed with %ld.\n", static_cast<long>(status));
         ++failures;
       } else {
         long code = -1;
         desktop::base::processGetExitCode(process, &code);
-        printf("  %s ran and exited with code %ld, expecting %ld.\n", fromVolume, code,
+        debugf("  %s ran and exited with code %ld, expecting %ld.\n", fromVolume, code,
                kHelloExitCode);
         failures += code != kHelloExitCode;
       }
@@ -4658,11 +4664,11 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 }
 
 static int useNamespace() {
-  printf("Walking the namespace:\n");
+  debugf("Walking the namespace:\n");
 
   desktop::ChannelHandle channel;
   if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
-    printf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
+    debugf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
 
@@ -4689,7 +4695,7 @@ static int useNamespace() {
 // sends no message at all; lseek() is arithmetic. mmap() of the same descriptor places the very
 // pages the descriptor is reading through, because a file is a pageset and there is only one of it.
 static int usePosixFiles() {
-  printf("Reading a file through the C library:\n");
+  debugf("Reading a file through the C library:\n");
 
   constexpr const char *kPath = "/Desktop/Test/Sectors.txt";
   constexpr uint64_t kExpectedSize = uint64_t{600} * 512;
@@ -4697,18 +4703,18 @@ static int usePosixFiles() {
 
   struct stat described = {};
   if (stat(kPath, &described)) {
-    printf("  stat said errno %d.\n", errno);
+    debugf("  stat said errno %d.\n", errno);
     return 1;
   }
 
-  printf("  stat says %llu bytes, %s.\n", static_cast<unsigned long long>(described.st_size),
+  debugf("  stat says %llu bytes, %s.\n", static_cast<unsigned long long>(described.st_size),
          S_ISREG(described.st_mode) ? "a regular file" : "not a regular file");
   failures +=
       (static_cast<uint64_t>(described.st_size) != kExpectedSize) || !S_ISREG(described.st_mode);
 
   auto descriptor = open(kPath, O_RDONLY);
   if (descriptor < 0) {
-    printf("  open said errno %d.\n", errno);
+    debugf("  open said errno %d.\n", errno);
     return failures + 1;
   }
 
@@ -4717,14 +4723,14 @@ static int usePosixFiles() {
   constexpr size_t kLength = 5000;
 
   if (lseek(descriptor, kOffset, SEEK_SET) != kOffset) {
-    printf("  lseek said errno %d.\n", errno);
+    debugf("  lseek said errno %d.\n", errno);
     ++failures;
   }
 
   std::vector<unsigned char> buffer(kLength);
   auto moved = read(descriptor, buffer.data(), buffer.size());
   if (moved != static_cast<ssize_t>(kLength)) {
-    printf("  read moved %lld, expecting %llu.\n", static_cast<long long>(moved),
+    debugf("  read moved %lld, expecting %llu.\n", static_cast<long long>(moved),
            static_cast<unsigned long long>(kLength));
     ++failures;
   } else {
@@ -4735,7 +4741,7 @@ static int usePosixFiles() {
       }
     }
 
-    printf("  read %llu bytes at %lld, %u of them wrong.\n",
+    debugf("  read %llu bytes at %lld, %u of them wrong.\n",
            static_cast<unsigned long long>(kLength), static_cast<long long>(kOffset), wrong);
     failures += wrong != 0;
   }
@@ -4745,7 +4751,7 @@ static int usePosixFiles() {
   auto where = lseek(descriptor, 0, SEEK_CUR);
   auto expected = static_cast<long long>(kOffset) + static_cast<long long>(kLength);
   if (static_cast<long long>(where) != expected) {
-    printf("  the position is %lld, expecting %lld.\n", static_cast<long long>(where), expected);
+    debugf("  the position is %lld, expecting %lld.\n", static_cast<long long>(where), expected);
     ++failures;
   }
 
@@ -4756,14 +4762,14 @@ static int usePosixFiles() {
 
   unsigned char nothing = 0;
   if (read(descriptor, &nothing, 1)) {
-    printf("  reading past the end moved something.\n");
+    debugf("  reading past the end moved something.\n");
     ++failures;
   }
 
   struct stat byDescriptor = {};
   if (fstat(descriptor, &byDescriptor) ||
       (static_cast<uint64_t>(byDescriptor.st_size) != kExpectedSize)) {
-    printf("  fstat did not agree with stat.\n");
+    debugf("  fstat did not agree with stat.\n");
     ++failures;
   }
 
@@ -4772,7 +4778,7 @@ static int usePosixFiles() {
   auto *mapped = static_cast<const unsigned char *>(
       mmap(nullptr, kExpectedSize, PROT_READ, MAP_SHARED, descriptor, 0));
   if (mapped == MAP_FAILED) {
-    printf("  mmap said errno %d.\n", errno);
+    debugf("  mmap said errno %d.\n", errno);
     ++failures;
   } else {
     uint32_t wrong = 0;
@@ -4782,25 +4788,25 @@ static int usePosixFiles() {
       }
     }
 
-    printf("  mmap of the whole file reads %llu bytes, %u of them wrong.\n",
+    debugf("  mmap of the whole file reads %llu bytes, %u of them wrong.\n",
            static_cast<unsigned long long>(kExpectedSize), wrong);
     failures += wrong != 0;
     munmap(const_cast<unsigned char *>(mapped), kExpectedSize);
   }
 
   if (close(descriptor)) {
-    printf("  close said errno %d.\n", errno);
+    debugf("  close said errno %d.\n", errno);
     ++failures;
   }
 
   // And a directory, which is not something a program may read bytes out of.
   if ((open("/Desktop/Test", O_RDONLY) >= 0) || (errno != EISDIR)) {
-    printf("  opening a directory should have said EISDIR.\n");
+    debugf("  opening a directory should have said EISDIR.\n");
     ++failures;
   }
 
   if ((open("/Nothing/Here", O_RDONLY) >= 0) || (errno != ENOENT)) {
-    printf("  opening a name nothing holds should have said ENOENT.\n");
+    debugf("  opening a name nothing holds should have said ENOENT.\n");
     ++failures;
   }
 
@@ -4822,7 +4828,7 @@ static int useStandardLibrary() {
   // A caught reference names what was thrown rather than what it was caught by, which is the
   // question typeinfo has to answer and the one that needs every typeinfo to be unique.
   const std::exception &thrown = SortAbandoned("");
-  printf("typeid sees through the base reference: %s.\n",
+  debugf("typeid sees through the base reference: %s.\n",
          typeid(thrown) == typeid(SortAbandoned) ? "yes" : "no");
 
   // Complex multiplication is one of the operations the compiler lowers into a call rather than
@@ -4833,18 +4839,18 @@ static int useStandardLibrary() {
   double _Complex left = __builtin_complex(real, imaginary);
   double _Complex right = __builtin_complex(1.0, 2.0);
   double _Complex product = left * right;
-  printf("Complex multiply through compiler-rt: real %g, imaginary %g.\n", __real__ product,
+  debugf("Complex multiply through compiler-rt: real %g, imaginary %g.\n", __real__ product,
          __imag__ product);
 
   int numbers[] = {4, 2, 5, 1};
   try {
     qsort(numbers, 4, sizeof(numbers[0]), abandonCompare);
-    printf("The comparator returned, which it was not supposed to.\n");
+    debugf("The comparator returned, which it was not supposed to.\n");
     return 1;
   } catch (const SortAbandoned &e) {
-    printf("Caught through qsort: %s.\n", e.what());
+    debugf("Caught through qsort: %s.\n", e.what());
   } catch (...) {
-    printf("Caught the wrong type through qsort.\n");
+    debugf("Caught the wrong type through qsort.\n");
     return 1;
   }
 
@@ -4884,7 +4890,7 @@ static int useAllocator() {
   int failures = 0;
   auto report = [&failures](int before, const char *stage) {
     if (failures != before) {
-      printf("Allocator %s checks failed %d time(s).\n", stage, failures - before);
+      debugf("Allocator %s checks failed %d time(s).\n", stage, failures - before);
     }
   };
 
@@ -4900,7 +4906,7 @@ static int useAllocator() {
   before = failures;
   auto original = static_cast<unsigned char *>(malloc(257));
   if (!original) {
-    printf("Allocator could not create the preservation test object.\n");
+    debugf("Allocator could not create the preservation test object.\n");
     return 1;
   }
   for (size_t i = 0; i < 257; ++i) {
@@ -4909,7 +4915,7 @@ static int useAllocator() {
   auto grown = static_cast<unsigned char *>(realloc(original, 32769));
   if (!grown) {
     free(original);
-    printf("Allocator could not grow an object.\n");
+    debugf("Allocator could not grow an object.\n");
     return 1;
   }
   for (size_t i = 0; i < 257; ++i) {
@@ -4918,7 +4924,7 @@ static int useAllocator() {
   auto shrunk = static_cast<unsigned char *>(realloc(grown, 113));
   if (!shrunk) {
     free(grown);
-    printf("Allocator could not shrink an object.\n");
+    debugf("Allocator could not shrink an object.\n");
     return 1;
   }
   for (size_t i = 0; i < 113; ++i) {
@@ -4932,7 +4938,7 @@ static int useAllocator() {
   for (size_t size = 1; size <= 32768; size = (size < 32 ? size + 1 : size * 2)) {
     void *pointer = malloc(size);
     if (!pointer || (reinterpret_cast<uintptr_t>(pointer) & 15)) {
-      printf("Allocator returned %p for %llu bytes.\n", pointer,
+      debugf("Allocator returned %p for %llu bytes.\n", pointer,
              static_cast<unsigned long long>(size));
       ++failures;
     }
@@ -4975,7 +4981,7 @@ static int useAllocator() {
   AllocatorWork work{pointers, kTransferred};
   pthread_t consumer;
   if (pthread_create(&consumer, nullptr, freeTransferredAllocations, &work)) {
-    printf("Allocator cross-thread consumer could not start.\n");
+    debugf("Allocator cross-thread consumer could not start.\n");
     return failures + 1;
   }
   void *returned = nullptr;
@@ -4989,7 +4995,7 @@ static int useAllocator() {
   pthread_t churners[kChurnThreads];
   for (auto &thread : churners) {
     if (pthread_create(&thread, nullptr, churnAllocator, nullptr)) {
-      printf("Allocator churn thread could not start.\n");
+      debugf("Allocator churn thread could not start.\n");
       return failures + 1;
     }
   }
@@ -5012,7 +5018,7 @@ static int useAllocator() {
   }
   report(before, "thread lifecycle");
 
-  printf("Allocator conformance and contention checks: %s.\n", failures ? "failed" : "passed");
+  debugf("Allocator conformance and contention checks: %s.\n", failures ? "failed" : "passed");
   return failures;
 }
 
@@ -5032,11 +5038,11 @@ static int useFutexes() {
   // A word that has already changed is a wait that is over before it starts. This is the whole
   // reason the value is passed in: between losing the exchange and arriving here, the holder may
   // have let go and woken a queue this thread was not on yet. kNotReady is EAGAIN, which is 11.
-  printf("Parking on a word that changed: %ld.\n",
+  debugf("Parking on a word that changed: %ld.\n",
          static_cast<long>(desktop::base::futexWait(&word, 2, -1)));
 
   // Matching, but asked to wait for no time at all, which is a check rather than a wait.
-  printf("Parking with no time to wait: %ld.\n",
+  debugf("Parking with no time to wait: %ld.\n",
          static_cast<long>(desktop::base::futexWait(&word, 1, 0)));
 
   // Matching, with a deadline. Nobody is going to wake this, so what comes back is the deadline --
@@ -5050,18 +5056,18 @@ static int useFutexes() {
 
   auto elapsed =
       ((after.tv_sec - before.tv_sec) * 1000000ll) + ((after.tv_nsec - before.tv_nsec) / 1000ll);
-  printf("Parking for 50000 microseconds: %ld, after %lld.\n", static_cast<long>(parked),
+  debugf("Parking for 50000 microseconds: %ld, after %lld.\n", static_cast<long>(parked),
          static_cast<long long>(elapsed));
 
   // Waking a word nobody is on. A waker holds the lock rather than the waiters, so how many there
   // were is not a question it can act on and none is an ordinary answer.
-  printf("Waking a word nobody is on: %ld.\n",
+  debugf("Waking a word nobody is on: %ld.\n",
          static_cast<long>(desktop::base::futexWake(&word, 1)));
 
   // A word straddling two pages has two physical addresses and neither names the whole of it, so
   // the address has to be aligned. kAccess is EFAULT, which is 14.
   auto *misaligned = reinterpret_cast<int *>(reinterpret_cast<char *>(&word) + 1);
-  printf("Parking on an unaligned word: %ld.\n",
+  debugf("Parking on an unaligned word: %ld.\n",
          static_cast<long>(desktop::base::futexWait(misaligned, 0, 0)));
 
   return 0;
@@ -5100,7 +5106,7 @@ struct Handshake {
 // per-thread teardown ran: mlibc registers this through __cxa_thread_atexit_impl and calls it from
 // thread_exit, after the thread function has returned and before the thread is gone.
 struct Marker {
-  ~Marker() { printf("  A thread-local destructor ran on thread %d.\n", gettid()); }
+  ~Marker() { debugf("  A thread-local destructor ran on thread %d.\n", gettid()); }
 };
 
 void *countUp(void *context) {
@@ -5153,7 +5159,7 @@ static int useThreads() {
   // the thread holding them, so two threads answering the same number would each look like the
   // holder of everything the other had locked. The main thread's comes from the same kernel
   // counter as every other, rather than the constant mlibc falls back to without a sysdep for it.
-  printf("The main thread is %d.\n", gettid());
+  debugf("The main thread is %d.\n", gettid());
 
   // mlibc's default is one page. A smaller request is rounded up by PrepareStack, while zero is a
   // deliberate opt-out; both threads running proves the protected and unprotected allocation
@@ -5161,14 +5167,14 @@ static int useThreads() {
   constexpr size_t kPageSize = 0x1000;
   pthread_attr_t stackAttributes;
   if (auto error = pthread_attr_init(&stackAttributes)) {
-    printf("pthread_attr_init failed with %d.\n", error);
+    debugf("pthread_attr_init failed with %d.\n", error);
     return 1;
   }
 
   size_t defaultGuardSize = 0;
   if (auto error = pthread_attr_getguardsize(&stackAttributes, &defaultGuardSize);
       error || defaultGuardSize != kPageSize) {
-    printf("The default pthread guard is %zu bytes, expecting %zu (error %d).\n", defaultGuardSize,
+    debugf("The default pthread guard is %zu bytes, expecting %zu (error %d).\n", defaultGuardSize,
            kPageSize, error);
     pthread_attr_destroy(&stackAttributes);
     return 1;
@@ -5185,7 +5191,7 @@ static int useThreads() {
       error = pthread_join(thread, nullptr);
     }
 
-    printf("A thread with a requested guard of %zu bytes %s (error %d).\n", guardSize,
+    debugf("A thread with a requested guard of %zu bytes %s (error %d).\n", guardSize,
            ran ? "ran" : "did not run", error);
     return !error && ran;
   };
@@ -5199,7 +5205,7 @@ static int useThreads() {
   Handshake handshake;
   pthread_t announcer;
   if (auto error = pthread_create(&announcer, nullptr, announce, &handshake)) {
-    printf("pthread_create failed with %d.\n", error);
+    debugf("pthread_create failed with %d.\n", error);
     return 1;
   }
 
@@ -5212,7 +5218,7 @@ static int useThreads() {
   auto announced = handshake.id;
   pthread_mutex_unlock(&handshake.mutex);
 
-  printf("A second thread reported itself as %d, and it is %s the main thread.\n", announced,
+  debugf("A second thread reported itself as %d, and it is %s the main thread.\n", announced,
          (announced == gettid()) ? "somehow" : "not");
 
   pthread_join(announcer, nullptr);
@@ -5224,7 +5230,7 @@ static int useThreads() {
   pthread_t workers[kWorkers];
   for (auto &worker : workers) {
     if (auto error = pthread_create(&worker, nullptr, countUp, &shared)) {
-      printf("pthread_create failed with %d.\n", error);
+      debugf("pthread_create failed with %d.\n", error);
       return 1;
     }
   }
@@ -5236,7 +5242,7 @@ static int useThreads() {
     returned = returned && (reinterpret_cast<long>(result) == kWorkerResult);
   }
 
-  printf("Four threads counted to %ld of an expected %d, and %s returned their value.\n",
+  debugf("Four threads counted to %ld of an expected %d, and %s returned their value.\n",
          shared.counter, kWorkers * kIncrements, returned ? "all" : "not all");
 
   // A detached thread is joined by nobody and cleans itself up, so there is nothing to wait on: the
@@ -5244,11 +5250,11 @@ static int useThreads() {
   Handshake detachedArrival;
   pthread_t detached;
   if (auto error = pthread_create(&detached, nullptr, announce, &detachedArrival)) {
-    printf("pthread_create failed with %d.\n", error);
+    debugf("pthread_create failed with %d.\n", error);
     return 1;
   }
 
-  printf("Detaching a thread: %d.\n", pthread_detach(detached));
+  debugf("Detaching a thread: %d.\n", pthread_detach(detached));
 
   pthread_mutex_lock(&detachedArrival.mutex);
   while (!detachedArrival.arrived) {
@@ -5292,13 +5298,13 @@ static int useTimers() {
   }
 
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Setting up for timers failed with %ld.\n", static_cast<long>(error));
+    debugf("Setting up for timers failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
   // Arming one that is already armed, which is what a program does every time it puts a fresh
   // deadline on something. Both of these are answered rather than the second being refused.
-  printf("Arming a timer twice: %ld, %ld.\n",
+  debugf("Arming a timer twice: %ld, %ld.\n",
          static_cast<long>(
              desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 1000000, 0)),
          static_cast<long>(
@@ -5307,12 +5313,12 @@ static int useTimers() {
   // Cancelling, and then finding there was nothing left to cancel. A deadline can be taken back
   // until it passes, which is what makes a timer usable as the timeout on something that finished
   // in time. kNotReady is EAGAIN, which is 11.
-  printf("Cancelling it: %ld. Again: %ld.\n", static_cast<long>(desktop::base::timerCancel(timer)),
+  debugf("Cancelling it: %ld. Again: %ld.\n", static_cast<long>(desktop::base::timerCancel(timer)),
          static_cast<long>(desktop::base::timerCancel(timer)));
 
   // Bound first and armed second, which is the order that matters: arming leaves the timer
   // unsignalled, so a binding made before it hears about this deadline rather than the last one.
-  printf("Binding it to a port: %ld.\n",
+  debugf("Binding it to a port: %ld.\n",
          static_cast<long>(desktop::base::objectWaitAsync(timer, port, 0x77, 0)));
 
   timespec before;
@@ -5321,7 +5327,7 @@ static int useTimers() {
 
   error = desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 50000, 5000);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Arming the bound timer failed with %ld.\n", static_cast<long>(error));
+    debugf("Arming the bound timer failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -5331,15 +5337,15 @@ static int useTimers() {
 
   auto elapsed =
       ((after.tv_sec - before.tv_sec) * 1000000ll) + ((after.tv_nsec - before.tv_nsec) / 1000ll);
-  printf("Waiting on a 50000 microsecond deadline: %ld, key %llu, after %lld.\n",
+  debugf("Waiting on a 50000 microsecond deadline: %ld, key %llu, after %lld.\n",
          static_cast<long>(took), static_cast<unsigned long long>(fired.key),
          static_cast<long long>(elapsed));
 
   // A timer becomes signalled once and stays that way, so the binding said its piece and is
   // finished. There is no second packet, and that is the difference between a deadline and a queue.
-  printf("Anything more from it: %ld.\n", static_cast<long>(waitOne(port, fired, 0)));
+  debugf("Anything more from it: %ld.\n", static_cast<long>(waitOne(port, fired, 0)));
 
-  printf("Closing them: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(timer)),
+  debugf("Closing them: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(timer)),
          static_cast<long>(desktop::base::handleClose(port)));
 
   return 0;
@@ -5359,20 +5365,20 @@ static int useBindings() {
   }
 
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("Setting up for bindings failed with %ld.\n", static_cast<long>(error));
+    debugf("Setting up for bindings failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
   // A channel counts its unread messages, so a binding on one is a level: it reports that there is
   // something there and goes on reporting for as long as there is, without ever being re-armed.
-  printf("Binding a channel to a port: %ld.\n",
+  debugf("Binding a channel to a port: %ld.\n",
          static_cast<long>(desktop::base::objectWaitAsync(first, port, 0x11, 0)));
 
   for (int i = 0; i < 3; ++i) {
     char message = static_cast<char>('a' + i);
     error = desktop::base::channelWrite(second, &message, sizeof(message), nullptr, 0);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("channelWrite failed with %ld.\n", static_cast<long>(error));
+      debugf("channelWrite failed with %ld.\n", static_cast<long>(error));
       return 1;
     }
   }
@@ -5389,7 +5395,7 @@ static int useBindings() {
     }
 
     ++rounds;
-    printf("  packet: type %lu, status %ld, count %llu.\n", static_cast<unsigned long>(packet.type),
+    debugf("  packet: type %lu, status %ld, count %llu.\n", static_cast<unsigned long>(packet.type),
            static_cast<long>(packet.status), static_cast<unsigned long long>(packet.signal.count));
 
     for (;;) {
@@ -5405,16 +5411,16 @@ static int useBindings() {
     }
   }
 
-  printf("Draining a bound channel: %d messages over %d packets.\n", read, rounds);
+  debugf("Draining a bound channel: %d messages over %d packets.\n", read, rounds);
 
   // Closing the handle a binding was made through ends the binding, and the last thing it does is
   // say so. Without that a waiter holding something for this key would wait for a packet nobody is
   // going to send. kCanceled is ECANCELED, which is 125.
-  printf("Closing the bound handle: %ld.\n", static_cast<long>(desktop::base::handleClose(first)));
+  debugf("Closing the bound handle: %ld.\n", static_cast<long>(desktop::base::handleClose(first)));
 
   desktop::PortPacket farewell{};
   auto took = waitOne(port, farewell, 0);
-  printf("What it left behind: %ld, status %ld, key %llu. Anything more: %ld.\n",
+  debugf("What it left behind: %ld, status %ld, key %llu. Anything more: %ld.\n",
          static_cast<long>(took), static_cast<long>(farewell.status),
          static_cast<unsigned long long>(farewell.key),
          static_cast<long>(waitOne(port, farewell, 0)));
@@ -5423,7 +5429,7 @@ static int useBindings() {
   // the binding made here is one nothing has fired.
   desktop::PortHandle quiet;
   if (desktop::base::portCreate(&quiet) == desktop::SystemCallError::kSuccess) {
-    printf("Binding then cancelling: %ld, %ld. Cancelling again: %ld.\n",
+    debugf("Binding then cancelling: %ld, %ld. Cancelling again: %ld.\n",
            static_cast<long>(desktop::base::objectWaitAsync(second, quiet, 0x22, 0)),
            static_cast<long>(desktop::base::objectWaitCancel(second, quiet, 0x22)),
            static_cast<long>(desktop::base::objectWaitCancel(second, quiet, 0x22)));
@@ -5447,7 +5453,7 @@ static int useBindings() {
     desktop::PortPacket packet{};
     packet.key = 0x99;
     packet.type = desktop::PortPacket::Type::kUser;
-    printf("Ports bound to each other -- sending: %ld.\n",
+    debugf("Ports bound to each other -- sending: %ld.\n",
            static_cast<long>(desktop::base::portSend(left, &packet)));
 
     // Bounded, because each of these ports is genuinely ready for as long as the other holds a
@@ -5462,12 +5468,12 @@ static int useBindings() {
       }
     }
 
-    printf("It came back, with %d packets taken off the left.\n", drained);
+    debugf("It came back, with %d packets taken off the left.\n", drained);
     desktop::base::handleClose(left);
     desktop::base::handleClose(right);
   }
 
-  printf("Closing the rest: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(second)),
+  debugf("Closing the rest: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(second)),
          static_cast<long>(desktop::base::handleClose(port)));
 
   return 0;
@@ -5510,11 +5516,11 @@ static int createChildProcess() {
   auto error =
       desktop::base::processCreate(name, sizeof(name) - 1, nullptr, 0, &process, &addressSpace);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("processCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("processCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("Created a process: handle %llu, address space handle %llu.\n",
+  debugf("Created a process: handle %llu, address space handle %llu.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(process)),
          static_cast<unsigned long long>(static_cast<uint64_t>(addressSpace)));
 
@@ -5522,11 +5528,11 @@ static int createChildProcess() {
   error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
                                       reinterpret_cast<void *>(0x20000), nullptr, &thread);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("threadCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("threadCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("Created a thread in it: handle %llu.\n",
+  debugf("Created a thread in it: handle %llu.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(thread)));
 
   // The kernel refuses an entry point or a stack outside user space, which is the check that keeps
@@ -5534,7 +5540,7 @@ static int createChildProcess() {
   desktop::ThreadHandle rejected;
   error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0xffffffff80000000),
                                       reinterpret_cast<void *>(0x20000), nullptr, &rejected);
-  printf("Creating a thread outside user space: %ld.\n", static_cast<long>(error));
+  debugf("Creating a thread outside user space: %ld.\n", static_cast<long>(error));
 
   // A process handle without kCreateThread names the process and gives no way into it, and a thread
   // handle without kStart names a thread that whoever holds it cannot run. The second is what lets
@@ -5546,7 +5552,7 @@ static int createChildProcess() {
   if (desktop::base::handleDuplicate(process, desktop::ProcessRights::kTransfer, &inert) ==
       desktop::SystemCallError::kSuccess) {
     desktop::ThreadHandle refused;
-    printf("Creating a thread through a handle that may not: %ld.\n",
+    debugf("Creating a thread through a handle that may not: %ld.\n",
            static_cast<long>(desktop::base::threadCreate(inert, reinterpret_cast<void *>(0x10000),
                                                          reinterpret_cast<void *>(0x20000), nullptr,
                                                          &refused)));
@@ -5557,19 +5563,19 @@ static int createChildProcess() {
   desktop::ThreadHandle unstartable;
   if (desktop::base::handleDuplicate(thread, desktop::ThreadRights::kTransfer, &unstartable) ==
       desktop::SystemCallError::kSuccess) {
-    printf("Starting the thread through a handle that may not: %ld.\n",
+    debugf("Starting the thread through a handle that may not: %ld.\n",
            static_cast<long>(desktop::base::threadStart(unstartable)));
 
     desktop::base::handleClose(unstartable);
   }
 
   error = desktop::base::threadStart(thread);
-  printf("Starting the thread: %ld.\n", static_cast<long>(error));
+  debugf("Starting the thread: %ld.\n", static_cast<long>(error));
 
   // Starting it twice is the state check, not a second thread.
-  printf("Starting it again: %ld.\n", static_cast<long>(desktop::base::threadStart(thread)));
+  debugf("Starting it again: %ld.\n", static_cast<long>(desktop::base::threadStart(thread)));
 
-  printf("Closing the child's handles: %ld, %ld, %ld.\n",
+  debugf("Closing the child's handles: %ld, %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(thread)),
          static_cast<long>(desktop::base::handleClose(process)),
          static_cast<long>(desktop::base::handleClose(addressSpace)));
@@ -5585,7 +5591,7 @@ static int createChildProcess() {
     desktop::AddressSpaceHandle space;
     if (desktop::base::processCreate(name, sizeof(name) - 1, nullptr, 0, &each, &space) !=
         desktop::SystemCallError::kSuccess) {
-      printf("processCreate failed on iteration %d.\n", i);
+      debugf("processCreate failed on iteration %d.\n", i);
       return 1;
     }
 
@@ -5598,12 +5604,12 @@ static int createChildProcess() {
     desktop::base::handleClose(space);
   }
 
-  printf("Reusing handle slots: first %llu, last %llu.\n",
+  debugf("Reusing handle slots: first %llu, last %llu.\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(first)),
          static_cast<unsigned long long>(static_cast<uint64_t>(last)));
 
   // The last handle named a process that has been closed, so it names nothing now.
-  printf("Closing it again: %ld.\n", static_cast<long>(desktop::base::handleClose(last)));
+  debugf("Closing it again: %ld.\n", static_cast<long>(desktop::base::handleClose(last)));
 
   return 0;
 }
@@ -5624,7 +5630,7 @@ static int exitChildProcess() {
   desktop::AddressSpaceHandle space;
   auto error = desktop::base::processCreate(name, sizeof(name) - 1, nullptr, 0, &process, &space);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("processCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("processCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -5636,7 +5642,7 @@ static int exitChildProcess() {
     error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
                                         reinterpret_cast<void *>(0x20000), nullptr, &threads[i]);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("threadCreate failed on thread %d with %ld.\n", i, static_cast<long>(error));
+      debugf("threadCreate failed on thread %d with %ld.\n", i, static_cast<long>(error));
       return 1;
     }
   }
@@ -5646,29 +5652,29 @@ static int exitChildProcess() {
   // a thread ending itself does not reach.
   error = desktop::base::threadStart(threads[0]);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("threadStart failed with %ld.\n", static_cast<long>(error));
+    debugf("threadStart failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
-  printf("Created %d threads in a child and started one of them.\n", kThreads);
+  debugf("Created %d threads in a child and started one of them.\n", kThreads);
 
   // The wait really blocks: none of those threads has run yet. What wakes it is the child ending,
   // which is the first fault in ring three killing the whole process rather than one thread of it.
   long code = 0;
   error = waitForProcess(process, &code, -1);
-  printf("Waiting for it to end: %ld, exit code %ld.\n", static_cast<long>(error), code);
+  debugf("Waiting for it to end: %ld, exit code %ld.\n", static_cast<long>(error), code);
 
   // Already over, so this is satisfied without blocking and reports the same code. The handle is
   // what keeps the answer available; the process itself is gone.
   long again = 0;
-  printf("Waiting again with no timeout at all: %ld, exit code %ld.\n",
+  debugf("Waiting again with no timeout at all: %ld, exit code %ld.\n",
          static_cast<long>(waitForProcess(process, &again, 0)), again);
 
   // Nothing more can be put into a process that has ended. The suspended threads were terminated
   // along with the one that ran, so there is nothing to start, and a new thread has no process to
   // go in. Both are kInvalid, which is 22.
   desktop::ThreadHandle late;
-  printf("Starting one of its suspended threads afterwards: %ld. Creating another: %ld.\n",
+  debugf("Starting one of its suspended threads afterwards: %ld. Creating another: %ld.\n",
          static_cast<long>(desktop::base::threadStart(threads[kThreads - 1])),
          static_cast<long>(desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
                                                        reinterpret_cast<void *>(0x20000), nullptr,
@@ -5678,7 +5684,7 @@ static int exitChildProcess() {
     desktop::base::handleClose(threads[i]);
   }
 
-  printf("Closing the child's handles: %ld, %ld.\n",
+  debugf("Closing the child's handles: %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(process)),
          static_cast<long>(desktop::base::handleClose(space)));
 
@@ -5694,7 +5700,7 @@ static int terminateChildProcess() {
   desktop::AddressSpaceHandle space;
   auto error = desktop::base::processCreate(name, sizeof(name) - 1, nullptr, 0, &process, &space);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("processCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("processCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -5704,7 +5710,7 @@ static int terminateChildProcess() {
   error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
                                       reinterpret_cast<void *>(0x20000), nullptr, &thread);
   if (error != desktop::SystemCallError::kSuccess) {
-    printf("threadCreate failed with %ld.\n", static_cast<long>(error));
+    debugf("threadCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
 
@@ -5713,28 +5719,28 @@ static int terminateChildProcess() {
   desktop::ProcessHandle inert;
   if (desktop::base::handleDuplicate(process, desktop::ProcessRights::kCreateThread, &inert) ==
       desktop::SystemCallError::kSuccess) {
-    printf("Terminating through a handle that may not: %ld.\n",
+    debugf("Terminating through a handle that may not: %ld.\n",
            static_cast<long>(desktop::base::processTerminate(inert, 1)));
 
     desktop::base::handleClose(inert);
   }
 
-  printf("Terminating it with code 42: %ld.\n",
+  debugf("Terminating it with code 42: %ld.\n",
          static_cast<long>(desktop::base::processTerminate(process, 42)));
 
   long code = 0;
   error = waitForProcess(process, &code, -1);
-  printf("Waiting for it: %ld, exit code %ld.\n", static_cast<long>(error), code);
+  debugf("Waiting for it: %ld, exit code %ld.\n", static_cast<long>(error), code);
 
   // Terminating a process that has already ended is a success and does not rewrite the code it
   // ended with -- the first caller is the one that decides.
   long unchanged = 0;
   desktop::base::processTerminate(process, 7);
   waitForProcess(process, &unchanged, 0);
-  printf("Terminating it again: its code is still %ld.\n", unchanged);
+  debugf("Terminating it again: its code is still %ld.\n", unchanged);
 
   desktop::base::handleClose(thread);
-  printf("Closing its handles: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(process)),
+  debugf("Closing its handles: %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(process)),
          static_cast<long>(desktop::base::handleClose(space)));
 
   return 0;
@@ -5759,7 +5765,7 @@ static int churnProcesses() {
 
     auto error = desktop::base::processCreate(name, sizeof(name) - 1, nullptr, 0, &process, &space);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("processCreate failed on turn %d with %ld.\n", turn, static_cast<long>(error));
+      debugf("processCreate failed on turn %d with %ld.\n", turn, static_cast<long>(error));
       return 1;
     }
 
@@ -5769,16 +5775,18 @@ static int churnProcesses() {
       error = desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
                                           reinterpret_cast<void *>(0x20000), nullptr, &threads[i]);
       if (error != desktop::SystemCallError::kSuccess) {
-        printf("threadCreate failed on turn %d with %ld.\n", turn, static_cast<long>(error));
+        debugf("threadCreate failed on turn %d with %ld.\n", turn, static_cast<long>(error));
         return 1;
       }
     }
 
-    // Half of them are asked to run and half are never started, so that both kinds are collected
-    // every turn. The results are not checked: the first one to fault ends the process, and every
-    // start after that is refused, which is the behaviour rather than a failure.
-    for (int i = 0; i < kThreads; i += 2) {
-      desktop::base::threadStart(threads[i]);
+    // Half of the first process's threads are asked to run and half are never started, so that both
+    // kinds are covered. The remaining turns leave every thread suspended: repeating a deliberate
+    // fatal page fault hundreds of times only floods the kernel's diagnostics and adds no coverage.
+    if (!turn) {
+      for (int i = 0; i < kThreads; i += 2) {
+        desktop::base::threadStart(threads[i]);
+      }
     }
 
     // A turn where the scheduler had not reached any of them yet needs telling. One that has
@@ -5788,7 +5796,7 @@ static int churnProcesses() {
     long code = 0;
     error = waitForProcess(process, &code, -1);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("Waiting for a child failed on turn %d with %ld.\n", turn, static_cast<long>(error));
+      debugf("Waiting for a child failed on turn %d with %ld.\n", turn, static_cast<long>(error));
       return 1;
     }
 
@@ -5800,7 +5808,7 @@ static int churnProcesses() {
     desktop::base::handleClose(space);
   }
 
-  printf("Built, ended and collected %d processes of %d threads each.\n", kTurns, kThreads);
+  debugf("Built, ended and collected %d processes of %d threads each.\n", kTurns, kThreads);
 
   constexpr size_t kTurnPages = 512;
   constexpr int kSweepTurns = 64;
@@ -5820,7 +5828,7 @@ static int churnProcesses() {
     }
 
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("Preparing turn %d of the memory check failed with %ld.\n", turn,
+      debugf("Preparing turn %d of the memory check failed with %ld.\n", turn,
              static_cast<long>(error));
       return 1;
     }
@@ -5835,7 +5843,7 @@ static int churnProcesses() {
     uintptr_t mapped = 0;
     error = desktop::base::vmarMap(&request, &mapped);
     if (error != desktop::SystemCallError::kSuccess) {
-      printf("Mapping turn %d of the memory check failed with %ld.\n", turn,
+      debugf("Mapping turn %d of the memory check failed with %ld.\n", turn,
              static_cast<long>(error));
       return 1;
     }
@@ -5848,7 +5856,7 @@ static int churnProcesses() {
     desktop::base::handleClose(region);
   }
 
-  printf("And %d megabytes of memory produced afterwards, so nothing was left behind.\n",
+  debugf("And %d megabytes of memory produced afterwards, so nothing was left behind.\n",
          kSweepTurns * 2);
 
   return 0;
@@ -5878,7 +5886,7 @@ static int useObjects() {
     auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPages * kPageSize);
     abandoned = vmar.handle();
 
-    printf("Reserved %llu pages at %p, handle %llu, through the wrappers.\n",
+    debugf("Reserved %llu pages at %p, handle %llu, through the wrappers.\n",
            static_cast<unsigned long long>(vmar.size() / kPageSize),
            reinterpret_cast<void *>(vmar.start()),
            static_cast<unsigned long long>(static_cast<uint64_t>(vmar.handle())));
@@ -5888,7 +5896,7 @@ static int useObjects() {
     auto memory = reinterpret_cast<unsigned char *>(
         vmar.alloc(4 * kPageSize, desktop::MemoryPermissions::kReadWrite));
     strcpy(reinterpret_cast<char *>(memory), "Written through the wrapper.");
-    printf("Allocated %p, which says \"%s\".\n", static_cast<void *>(memory),
+    debugf("Allocated %p, which says \"%s\".\n", static_cast<void *>(memory),
            reinterpret_cast<char *>(memory));
 
     // A pageset placed in the same reservation, with the protection and cache attributes spelled as
@@ -5899,7 +5907,7 @@ static int useObjects() {
     auto mapped = reinterpret_cast<unsigned char *>(
         vmar.map(pageset, pageset.size(), desktop::MemoryPermissions::kReadWrite));
     strcpy(reinterpret_cast<char *>(mapped), "Written through a mapping.");
-    printf("Mapped %llu bytes of pageset at %p, which says \"%s\".\n",
+    debugf("Mapped %llu bytes of pageset at %p, which says \"%s\".\n",
            static_cast<unsigned long long>(pageset.size()), static_cast<void *>(mapped),
            reinterpret_cast<char *>(mapped));
 
@@ -5907,12 +5915,12 @@ static int useObjects() {
     // one object, so what the wrapper carries beside the handle comes across with it.
     auto copy = vmar.duplicate(desktop::VmarRights::kAll);
     if ((copy.start() != vmar.start()) || (copy.size() != vmar.size())) {
-      printf("A duplicated reservation described %p/%llu rather than %p/%llu.\n",
+      debugf("A duplicated reservation described %p/%llu rather than %p/%llu.\n",
              reinterpret_cast<void *>(copy.start()), static_cast<unsigned long long>(copy.size()),
              reinterpret_cast<void *>(vmar.start()), static_cast<unsigned long long>(vmar.size()));
       ++failures;
     } else {
-      printf("A duplicate of it describes the same %llu pages at the same address.\n",
+      debugf("A duplicate of it describes the same %llu pages at the same address.\n",
              static_cast<unsigned long long>(copy.size() / kPageSize));
     }
 
@@ -5923,7 +5931,7 @@ static int useObjects() {
     // Owned's move contract explicitly leaves the source empty and valid() only reads that handle.
     if (copy.valid() || // NOLINT(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         !(moved.handle() == duplicated)) {
-      printf("Moving a wrapper left the source valid, or moved the wrong handle.\n");
+      debugf("Moving a wrapper left the source valid, or moved the wrong handle.\n");
       ++failures;
     }
 
@@ -5931,20 +5939,20 @@ static int useObjects() {
     // close it. What comes back has to still name the reservation.
     auto released = moved.release();
     if (moved.valid()) {
-      printf("Releasing a wrapper left it holding something.\n");
+      debugf("Releasing a wrapper left it holding something.\n");
       ++failures;
     }
 
-    printf("Closing the released duplicate by hand: %ld.\n",
+    debugf("Closing the released duplicate by hand: %ld.\n",
            static_cast<long>(desktop::base::handleClose(released)));
   } catch (const std::exception &thrown) {
-    printf("The reservation wrappers raised %s.\n", thrown.what());
+    debugf("The reservation wrappers raised %s.\n", thrown.what());
     return 1;
   }
 
   // The scope is over, so the destructor has run. kBadFile is EBADF, which is 9: the handle names
   // nothing, which is what closing it exactly once looks like from here.
-  printf("Closing the reservation the destructor already closed: %ld.\n",
+  debugf("Closing the reservation the destructor already closed: %ld.\n",
          static_cast<long>(desktop::base::handleClose(abandoned)));
 
   // Each of the failures below is caught by the type it should be rather than by std::exception.
@@ -5954,37 +5962,37 @@ static int useObjects() {
 
   try {
     desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPageSize, vmar.start());
-    printf("Reserving an address that is already taken did not raise.\n");
+    debugf("Reserving an address that is already taken did not raise.\n");
     ++failures;
   } catch (const desktop::AlreadyExistsException &) {
-    printf("Reserving an address that is already taken: AlreadyExistsException.\n");
+    debugf("Reserving an address that is already taken: AlreadyExistsException.\n");
   } catch (const std::exception &thrown) {
-    printf("Reserving an address that is already taken raised %s instead.\n", thrown.what());
+    debugf("Reserving an address that is already taken raised %s instead.\n", thrown.what());
     ++failures;
   }
 
   try {
     vmar.alloc(kPageSize, desktop::MemoryPermissions::kReadWrite, vmar.start() + (1 << 20));
-    printf("Allocating outside the reservation did not raise.\n");
+    debugf("Allocating outside the reservation did not raise.\n");
     ++failures;
   } catch (const desktop::OutOfBoundsException &thrown) {
     // And the way back: the code the call originally returned, which is what a catch site reports
     // when it has to answer in the error-code convention. ERANGE, which is 34.
-    printf("Allocating outside the reservation: OutOfBoundsException, which is %ld again.\n",
+    debugf("Allocating outside the reservation: OutOfBoundsException, which is %ld again.\n",
            static_cast<long>(desktop::base::errorOf(thrown)));
   } catch (const std::exception &thrown) {
-    printf("Allocating outside the reservation raised %s instead.\n", thrown.what());
+    debugf("Allocating outside the reservation raised %s instead.\n", thrown.what());
     ++failures;
   }
 
   try {
     vmar.alloc(kPageSize, desktop::MemoryPermissions::kReadWrite, vmar.start() + 1);
-    printf("Allocating at an unaligned address did not raise.\n");
+    debugf("Allocating at an unaligned address did not raise.\n");
     ++failures;
   } catch (const desktop::InvalidParameterException &) {
-    printf("Allocating at an unaligned address: InvalidParameterException.\n");
+    debugf("Allocating at an unaligned address: InvalidParameterException.\n");
   } catch (const std::exception &thrown) {
-    printf("Allocating at an unaligned address raised %s instead.\n", thrown.what());
+    debugf("Allocating at an unaligned address raised %s instead.\n", thrown.what());
     ++failures;
   }
 
@@ -5992,12 +6000,12 @@ static int useObjects() {
 
   try {
     vmar.alloc(kPageSize, desktop::MemoryPermissions::kReadWrite);
-    printf("Allocating from a closed reservation did not raise.\n");
+    debugf("Allocating from a closed reservation did not raise.\n");
     ++failures;
   } catch (const desktop::BadHandleException &) {
-    printf("Allocating from the reservation after closing it: BadHandleException.\n");
+    debugf("Allocating from the reservation after closing it: BadHandleException.\n");
   } catch (const std::exception &thrown) {
-    printf("Allocating from a closed reservation raised %s instead.\n", thrown.what());
+    debugf("Allocating from a closed reservation raised %s instead.\n", thrown.what());
     ++failures;
   }
 
@@ -6005,12 +6013,12 @@ static int useObjects() {
   // reference, so there is nothing for closing it to release.
   try {
     desktop::base::check(desktop::base::handleClose(desktop::kCurrentProcess));
-    printf("Closing a reserved handle did not raise.\n");
+    debugf("Closing a reserved handle did not raise.\n");
     ++failures;
   } catch (const desktop::InvalidParameterException &) {
-    printf("Closing a reserved handle through check(): InvalidParameterException.\n");
+    debugf("Closing a reserved handle through check(): InvalidParameterException.\n");
   } catch (const std::exception &thrown) {
-    printf("Closing a reserved handle raised %s instead.\n", thrown.what());
+    debugf("Closing a reserved handle raised %s instead.\n", thrown.what());
     ++failures;
   }
 
@@ -6019,10 +6027,10 @@ static int useObjects() {
   desktop::base::ProcessRef self(desktop::kCurrentProcess);
   long code = 0;
   if (self.tryExitCode(&code)) {
-    printf("This process reported an exit code of %ld while it was still running.\n", code);
+    debugf("This process reported an exit code of %ld while it was still running.\n", code);
     ++failures;
   } else {
-    printf("Asking this process for its exit code while it runs: not yet, and no exception.\n");
+    debugf("Asking this process for its exit code while it runs: not yet, and no exception.\n");
   }
 
   // The same shape on a channel and on a port: nothing there is false rather than a throw, which is
@@ -6034,10 +6042,10 @@ static int useObjects() {
   size_t count = sizeof(carried) / sizeof(carried[0]);
 
   if (channels.first.tryRead(buffer, &size, carried, &count)) {
-    printf("Reading an empty channel produced a message.\n");
+    debugf("Reading an empty channel produced a message.\n");
     ++failures;
   } else {
-    printf("Reading an empty channel: nothing yet, and no exception.\n");
+    debugf("Reading an empty channel: nothing yet, and no exception.\n");
   }
 
   const char greeting[] = "Sent through the channel wrapper.";
@@ -6046,11 +6054,11 @@ static int useObjects() {
   size = sizeof(buffer);
   count = sizeof(carried) / sizeof(carried[0]);
   if (channels.first.tryRead(buffer, &size, carried, &count)) {
-    printf("And after a write: \"%s\", %llu bytes, %llu handles.\n",
+    debugf("And after a write: \"%s\", %llu bytes, %llu handles.\n",
            reinterpret_cast<char *>(buffer), static_cast<unsigned long long>(size),
            static_cast<unsigned long long>(count));
   } else {
-    printf("Reading a channel that was just written to found nothing.\n");
+    debugf("Reading a channel that was just written to found nothing.\n");
     ++failures;
   }
 
@@ -6059,10 +6067,10 @@ static int useObjects() {
   size_t taken = sizeof(packets) / sizeof(packets[0]);
 
   if (port.tryWait(packets, &taken)) {
-    printf("Waiting on an empty port produced a packet.\n");
+    debugf("Waiting on an empty port produced a packet.\n");
     ++failures;
   } else {
-    printf("Waiting on an empty port with no timeout: nothing there, and no exception.\n");
+    debugf("Waiting on an empty port with no timeout: nothing there, and no exception.\n");
   }
 
   desktop::PortPacket sent = {};
@@ -6070,7 +6078,7 @@ static int useObjects() {
   port.send(sent);
 
   auto received = port.wait();
-  printf("Sending one and waiting for it: key %llu.\n",
+  debugf("Sending one and waiting for it: key %llu.\n",
          static_cast<unsigned long long>(received.key));
 
   // Arming and disarming, where disarming a timer that was never armed is an answer rather than a
@@ -6080,55 +6088,70 @@ static int useObjects() {
 
   bool disarmed = timer.cancel();
   bool again = timer.cancel();
-  printf("Cancelling an armed timer: %s. Cancelling it again: %s.\n", disarmed ? "yes" : "no",
+  debugf("Cancelling an armed timer: %s. Cancelling it again: %s.\n", disarmed ? "yes" : "no",
          again ? "yes" : "no");
 
   if (!disarmed || again) {
     ++failures;
   }
 
-  printf("This thread is %llu, read through the wrapper.\n",
+  debugf("This thread is %llu, read through the wrapper.\n",
          static_cast<unsigned long long>(desktop::base::ThreadRef(desktop::kCurrentThread).id()));
 
   if (failures) {
-    printf("The object wrappers failed %d check(s).\n", failures);
+    debugf("The object wrappers failed %d check(s).\n", failures);
   } else {
-    printf("The object wrappers behaved.\n");
+    debugf("The object wrappers behaved.\n");
   }
 
   return failures;
 }
 
+static int runTest(const char *name, int (*test)()) {
+  auto result = test();
+  if (result) {
+    desktop::base::logError("%s failed with %d failed check(s).", name, result);
+    printf("Tests failed in %s (%d failed check%s).\n", name, result, result == 1 ? "" : "s");
+  } else {
+    desktop::base::logDebug("%s passed.", name);
+  }
+
+  return result;
+}
+
 int main(int argc, char *argv[], char *[]) {
-  printf("Hello from user mode, running %s with %d argument(s).\n", argv[0], argc);
+  printf("Running system tests from %s.\n", argv[0]);
+  debugf("Started with %d argument(s).\n", argc);
 
   auto greeting = static_cast<char *>(malloc(64));
   if (!greeting) {
-    desktop::base::write("malloc failed.\n");
+    desktop::base::logError("malloc failed before the allocator checks could run.");
+    printf("Tests failed before the allocator checks could run.\n");
     return 1;
   }
 
   strcpy(greeting, "Allocated from the heap.");
-  printf("%s\n", greeting);
+  debugf("%s\n", greeting);
   free(greeting);
 
-  if (auto result = protectRelocations()) {
+  if (auto result = runTest("RELRO protection", protectRelocations)) {
     return result;
   }
 
-  if (auto result = useAllocator()) {
+  if (auto result = runTest("allocator", useAllocator)) {
     return result;
   }
 
   timespec now;
   if (clock_gettime(CLOCK_REALTIME, &now)) {
-    desktop::base::write("clock_gettime failed.\n");
+    desktop::base::logError("clock_gettime failed with errno %d.", errno);
+    printf("Tests failed while reading the clock.\n");
     return 1;
   }
 
   timespec since;
   clock_gettime(CLOCK_MONOTONIC, &since);
-  printf("%lld seconds since the epoch, %lld since boot.\n", static_cast<long long>(now.tv_sec),
+  debugf("%lld seconds since the epoch, %lld since boot.\n", static_cast<long long>(now.tv_sec),
          static_cast<long long>(since.tv_sec));
 
   // Three handles that name nothing. What is being checked is that the call refuses them rather
@@ -6140,110 +6163,110 @@ int main(int argc, char *argv[], char *[]) {
   // The last slot rather than the first, which the C library's reservation occupies: a handle that
   // names nothing has to be one nothing will fill, and slot zero goes to whatever a process opens
   // first.
-  printf("Closing handles named nothing: %ld, %ld, %ld.\n",
+  debugf("Closing handles named nothing: %ld, %ld, %ld.\n",
          static_cast<long>(desktop::base::handleClose(desktop::Handle(0))),
          static_cast<long>(desktop::base::handleClose(desktop::Handle(0x1ffff))),
          static_cast<long>(desktop::base::handleClose(desktop::Handle(0x100000000))));
 
-  if (auto result = useMemory()) {
+  if (auto result = runTest("useMemory", useMemory)) {
     return result;
   }
 
-  if (auto result = mapAnonymousMemory()) {
+  if (auto result = runTest("mapAnonymousMemory", mapAnonymousMemory)) {
     return result;
   }
 
-  if (auto result = protectMemory()) {
+  if (auto result = runTest("protectMemory", protectMemory)) {
     return result;
   }
 
-  if (auto result = usePagesets()) {
+  if (auto result = runTest("usePagesets", usePagesets)) {
     return result;
   }
 
-  if (auto result = usePager()) {
+  if (auto result = runTest("usePager", usePager)) {
     return result;
   }
 
   // After the calls it wraps and before everything else, so that a failure here is read as the
   // wrappers rather than as whatever they were pointed at.
-  if (auto result = useObjects()) {
+  if (auto result = runTest("useObjects", useObjects)) {
     return result;
   }
 
-  if (auto result = useHandleRights()) {
+  if (auto result = runTest("useHandleRights", useHandleRights)) {
     return result;
   }
 
-  if (auto result = useReservedHandles()) {
+  if (auto result = runTest("useReservedHandles", useReservedHandles)) {
     return result;
   }
 
-  if (auto result = readBootArchive()) {
+  if (auto result = runTest("readBootArchive", readBootArchive)) {
     return result;
   }
 
-  if (auto result = readDeviceTable()) {
+  if (auto result = runTest("readDeviceTable", readDeviceTable)) {
     return result;
   }
 
-  if (auto result = createChildProcess()) {
+  if (auto result = runTest("createChildProcess", createChildProcess)) {
     return result;
   }
 
-  if (auto result = exitChildProcess()) {
+  if (auto result = runTest("exitChildProcess", exitChildProcess)) {
     return result;
   }
 
-  if (auto result = terminateChildProcess()) {
+  if (auto result = runTest("terminateChildProcess", terminateChildProcess)) {
     return result;
   }
 
-  if (auto result = churnProcesses()) {
+  if (auto result = runTest("churnProcesses", churnProcesses)) {
     return result;
   }
 
-  if (auto result = usePort()) {
+  if (auto result = runTest("usePort", usePort)) {
     return result;
   }
 
-  if (auto result = useChannel()) {
+  if (auto result = runTest("useChannel", useChannel)) {
     return result;
   }
 
-  if (auto result = useBindings()) {
+  if (auto result = runTest("useBindings", useBindings)) {
     return result;
   }
 
-  if (auto result = useTimers()) {
+  if (auto result = runTest("useTimers", useTimers)) {
     return result;
   }
 
-  if (auto result = useFutexes()) {
+  if (auto result = runTest("useFutexes", useFutexes)) {
     return result;
   }
 
-  if (auto result = useThreads()) {
+  if (auto result = runTest("useThreads", useThreads)) {
     return result;
   }
 
-  if (auto result = useExecutor()) {
+  if (auto result = runTest("useExecutor", useExecutor)) {
     return result;
   }
 
-  if (auto result = useCapnProto()) {
+  if (auto result = runTest("useCapnProto", useCapnProto)) {
     return result;
   }
 
-  if (auto result = useRpcEnvelope()) {
+  if (auto result = runTest("useRpcEnvelope", useRpcEnvelope)) {
     return result;
   }
 
-  if (auto result = useRpc()) {
+  if (auto result = runTest("useRpc", useRpc)) {
     return result;
   }
 
-  if (auto result = useRpcNonsense()) {
+  if (auto result = runTest("useRpcNonsense", useRpcNonsense)) {
     return result;
   }
 
@@ -6252,47 +6275,52 @@ int main(int argc, char *argv[], char *[]) {
   //
   // The namespace comes first because opening it is the Loader's handoff barrier: once /Desktop is
   // validated, later bare application and service names must come from the installed catalog.
-  if (auto result = useNamespace()) {
+  if (auto result = runTest("useNamespace", useNamespace)) {
     return result;
   }
 
-  if (auto result = useLoader()) {
+  if (auto result = runTest("useLoader", useLoader)) {
     return result;
   }
 
-  if (auto result = useServices()) {
+  if (auto result = runTest("useServices", useServices)) {
     return result;
   }
 
-  if (auto result = useRedirection()) {
+  if (auto result = runTest("useRedirection", useRedirection)) {
     return result;
   }
 
-  if (auto result = useLogging()) {
+  if (auto result = runTest("useLogging", useLogging)) {
     return result;
   }
 
-  if (auto result = useDevices()) {
+  if (auto result = runTest("useDevices", useDevices)) {
     return result;
   }
 
-  if (auto result = useDisplay()) {
+  if (auto result = runTest("useDisplay", useDisplay)) {
     return result;
   }
 
-  if (auto result = useVolumes()) {
+  if (auto result = runTest("useVolumes", useVolumes)) {
     return result;
   }
 
-  if (auto result = useFileSystem()) {
+  if (auto result = runTest("useFileSystem", useFileSystem)) {
     return result;
   }
 
   // After the namespace, because this is the namespace reached through the C library rather than
   // through its own interface.
-  if (auto result = usePosixFiles()) {
+  if (auto result = runTest("usePosixFiles", usePosixFiles)) {
     return result;
   }
 
-  return useStandardLibrary();
+  if (auto result = runTest("useStandardLibrary", useStandardLibrary)) {
+    return result;
+  }
+
+  printf("All system tests passed.\n");
+  return 0;
 }

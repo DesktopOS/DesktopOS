@@ -154,9 +154,6 @@ InterruptRef Interrupt::create(unsigned number, uint32_t flags) {
     throw;
   }
 
-  DbgPrintf("Interrupt %u taken, %s triggered, active %s", number,
-            (flags & kInterruptLevel) ? "level" : "edge",
-            (flags & kInterruptActiveLow) ? "low" : "high");
   return object;
 }
 

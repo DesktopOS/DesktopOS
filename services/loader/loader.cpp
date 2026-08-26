@@ -133,8 +133,8 @@ Archive mapArchive() {
     throw desktop::InvalidFormatException();
   }
 
-  desktop::base::logInfo("The boot archive is %llu bytes, mapped at %p.",
-                         static_cast<unsigned long long>(extent), archive.base);
+  desktop::base::logDebug("The boot archive is %llu bytes, mapped at %p.",
+                          static_cast<unsigned long long>(extent), archive.base);
 
   return archive;
 }
@@ -394,9 +394,9 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
                   desktop::base::System &system, Streams &streams, Launched &launched) {
   const auto &payload = image.payload;
 
-  desktop::base::logInfo("Loading %s: %llu bytes at offset %llu, with libraries from %s.", name,
-                         static_cast<unsigned long long>(payload.size),
-                         static_cast<unsigned long long>(payload.offset), libraries.describe());
+  desktop::base::logDebug("Loading %s: %llu bytes at offset %llu, with libraries from %s.", name,
+                          static_cast<unsigned long long>(payload.size),
+                          static_cast<unsigned long long>(payload.offset), libraries.describe());
 
   // The far ends go in as the process is made. It is the one moment a handle can be put into a
   // table that is not this process's, and everything the program is ever given afterwards arrives
@@ -483,7 +483,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
     return loader::buildStack(launched.space, layout, name, bootstrap, stackTop);
   });
 
-  desktop::base::logInfo(
+  desktop::base::logDebug(
       "%s is at %llx-%llx, entered at %llx with a stack at %llx, holding %llu, %llu and "
       "%llu.",
       name, static_cast<unsigned long long>(layout.base),
@@ -559,8 +559,9 @@ public:
         provided += service;
       }
 
-      desktop::base::logInfo("%.*s declares %s providing%s.", static_cast<int>(payload.path.size()),
-                             payload.path.data(), program.c_str(), provided.c_str());
+      desktop::base::logDebug("%.*s declares %s providing%s.",
+                              static_cast<int>(payload.path.size()), payload.path.data(),
+                              program.c_str(), provided.c_str());
     }
   }
 
@@ -704,7 +705,7 @@ public:
 
     auto declaration = declarationFor(name);
     if (!declaration) {
-      desktop::base::logWarning("Nothing declares a service called %s.", name.c_str());
+      desktop::base::logDebug("Nothing declares a service called %s.", name.c_str());
       co_return desktop::ChannelHandle();
     }
 
@@ -867,7 +868,7 @@ public:
 
   desktop::base::rpc::Handled launch(LaunchContext context) override {
     std::string requested = context.params().getName().cStr();
-    desktop::base::logInfo("A program asked for %s to be started.", requested.c_str());
+    desktop::base::logDebug("A program asked for %s to be started.", requested.c_str());
 
     // What the caller chose for it to print to, which is usually nothing at all: a process given no
     // stream opens the console itself. Claimed here so that every way out of this closes them --
@@ -1054,8 +1055,8 @@ private:
         provided += service;
       }
 
-      desktop::base::logInfo("%s declares %s providing%s.", path.c_str(), program.c_str(),
-                             provided.c_str());
+      desktop::base::logDebug("%s declares %s providing%s.", path.c_str(), program.c_str(),
+                              provided.c_str());
     }
 
     std::vector<std::string> serviceFiles;
@@ -1227,7 +1228,7 @@ private:
       }
     }
 
-    desktop::base::logInfo("%s exited with code %ld.", session->name.c_str(), code);
+    desktop::base::logDebug("%s exited with code %ld.", session->name.c_str(), code);
 
     // The memory, which is the part worth reclaiming: the reservations are the process's address
     // space, and the last handle naming one is what releases every page in it. Safe now and not one
@@ -1265,7 +1266,7 @@ private:
 
       // The ends of the channels go with the session, which is what erasing it is. Nothing has read
       // either since their far ends closed.
-      desktop::base::logInfo("Collected the session of %s.", session->name.c_str());
+      desktop::base::logDebug("Collected the session of %s.", session->name.c_str());
       return true;
     });
   }
@@ -1292,8 +1293,6 @@ private:
 } // namespace
 
 int main(int, char *argv[], char *[]) {
-  desktop::base::logInfo("Running.");
-
   Archive archive;
 
   // The one place the loader has nothing to fall back on: without the archive there is nothing to

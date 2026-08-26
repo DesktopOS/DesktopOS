@@ -155,10 +155,6 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
     space.copyIn(handles, named, count * sizeof(Handle));
   }
 
-  DbgPrintf("Process %u (%s) created process %u (%s) with %lu handle(s)", creator.getId(),
-            creator.getImageName().c_str(), created->getId(), created->getImageName().c_str(),
-            count);
-
   return SystemCallError::kSuccess;
 }
 

@@ -316,8 +316,6 @@ private:
 } // namespace desktop::filesystem
 
 int main(int, char *argv[], char *[]) {
-  desktop::base::logInfo("Running.");
-
   auto provider = desktop::base::providerChannel();
   if (!provider.isValid()) {
     desktop::base::logWarning("Not started as a service, so there is nothing to answer.");

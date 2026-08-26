@@ -209,8 +209,6 @@ void pageFaultHandler(TrapFrame *frame) {
       if (result.resolved) {
         return;
       }
-      DbgPrintf("Page fault in process %u at %p was declined with %ld", currentProcess()->getId(),
-                pointer, static_cast<long>(result.error));
     } catch (const std::exception &e) {
       DbgPrintf("Page fault in process %u at %p could not be resolved: %s",
                 currentProcess()->getId(), pointer, e.what());
