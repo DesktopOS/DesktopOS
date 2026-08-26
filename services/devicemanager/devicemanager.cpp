@@ -183,6 +183,21 @@ private:
   bool bus_;
 };
 
+// The manager's end of one driver's conversation about one device.
+//
+// Built per bind, because the channel is the device: region needs no index into anything and
+// publish needs no way to say which bus is speaking. Most of them are declined -- the virt board
+// has thirty-two identical mmio slots and every virtio driver is offered every one of them -- so
+// what happens to a conversation nobody wanted is not a detail. See Manager::collect.
+//
+// Declared in the order they may be destroyed in reverse: the server reads the channel and calls
+// the object, so it has to be gone before either of them is.
+struct Conversation {
+  std::unique_ptr<DeviceChannel> device;
+  desktop::base::Channel channel;
+  std::unique_ptr<desktop::rpc::DeviceManager::Server> server;
+};
+
 // Matches the devices the kernel found against the drivers the archive declares, hands each device
 // to the driver that claims it, and answers for what bound.
 class Manager : public desktop::rpc::DeviceRegistry::Service {
@@ -681,6 +696,31 @@ public:
   }
 
 private:
+  // The conversations nothing can reach any more.
+  //
+  // A declined bind leaves one behind. The driver was handed the caller's end and closed it when it
+  // said kNotFound, so the loop reading this end has woken, seen the far end gone and finished --
+  // and on the virt board that is thirty-one slots in thirty-two, per driver that claims the
+  // compatible string. Left alone they accumulate for the life of the machine.
+  //
+  // Asked rather than destroyed on the spot, because a server is a detached coroutine holding a
+  // reference to itself: stop() is read where the loop next wakes rather than where it is called,
+  // so destroying one whose loop the executor could still resume is the case base/rpc/server.h
+  // warns about. finished() is what it says to ask instead, and it is what the Loader's sweep()
+  // asks of its own connections.
+  //
+  // One condition where the Loader needs three, because no handler a DeviceChannel answers with
+  // ever suspends: publish, region and messageInterrupt all reply on the loop's own stack, so a
+  // loop that has ended is a conversation with nothing still running inside it.
+  //
+  // A bound driver that exited is collected by the same rule and for the same reason: nothing can
+  // reach it either.
+  void collect() {
+    std::erase_if(conversations_, [](const std::unique_ptr<Conversation> &conversation) {
+      return conversation->server->finished();
+    });
+  }
+
   size_t indexIn(const std::string &deviceClass) const {
     size_t count = 0;
     for (const auto &device : bound_) {
@@ -701,9 +741,11 @@ private:
   // Held indirectly so that a Bound * survives an await across which the vector may grow: open()
   // holds one over the connect it sends, and a later binding pass appends while it is suspended.
   std::vector<std::unique_ptr<Bound>> bound_;
-  std::vector<std::unique_ptr<DeviceChannel>> channels_;
-  std::vector<std::unique_ptr<desktop::rpc::DeviceManager::Server>> servers_;
-  std::vector<desktop::base::Channel> held_;
+  // The manager's end of every conversation it has open with a driver about a device. One vector
+  // rather than three, because the three parts are one lifetime: the server reads the channel and
+  // calls the object, so they have to go together and in that order, which is what the declaration
+  // order of Conversation says.
+  std::vector<std::unique_ptr<Conversation>> conversations_;
 
   // The buses this pass has bound that have not yet said they published everything on them, and the
   // ends whose closing wakes a pass waiting for the last of them.
@@ -770,17 +812,26 @@ desktop::base::rpc::Handled DeviceChannel::messageInterrupt(MessageInterruptCont
 Manager::~Manager() = default;
 
 desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bus) {
+  // Before one is added, so that what an offer reclaims is what the offer before it left behind.
+  // Nothing else grows this list, so collecting here is what bounds it -- and it happens whether or
+  // not this offer is taken, a declined one being just as much a moment the manager was asked for a
+  // channel.
+  collect();
+
   auto pair = desktop::base::Channel::create();
 
-  channels_.push_back(std::make_unique<DeviceChannel>(*this, device, bus));
-  servers_.push_back(std::make_unique<desktop::rpc::DeviceManager::Server>(
-      executor_, pair.first.handle(), *channels_.back()));
-  servers_.back()->start();
+  auto conversation = std::make_unique<Conversation>();
+  conversation->device = std::make_unique<DeviceChannel>(*this, device, bus);
+  conversation->server = std::make_unique<desktop::rpc::DeviceManager::Server>(
+      executor_, pair.first.handle(), *conversation->device);
+  conversation->server->start();
 
   // Kept, because the server reads that channel from a coroutine that outlives the bind it was made
   // for. Letting the caller's local close it would close this end before the driver had said
   // anything on it.
-  held_.push_back(std::move(pair.first));
+  conversation->channel = std::move(pair.first);
+
+  conversations_.push_back(std::move(conversation));
   return std::move(pair.second);
 }
 
