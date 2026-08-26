@@ -15,6 +15,9 @@ program_sources += {
   # descriptor table has no console to reach. Without them Hello's three lines are
   # the last thing left printing into the log.
   'Hello': files('hello/hello.cpp') + base_files_source + base_log_source,
+  # A deterministic stdin fixture: Test starts it with input and output streams of its own, so this
+  # exercises libc's read path without waiting for somebody at the keyboard.
+  'Echo': files('echo/echo.cpp') + base_files_source + base_log_source,
 }
 
 # Both sides of an interface name it: the test service answers testservice, the
@@ -22,6 +25,7 @@ program_sources += {
 # and Test calls all of them.
 program_schemas += {
   'Hello': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
+  'Echo': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
   'Test': [
     'testservice',
     'loader',
@@ -38,5 +42,5 @@ program_schemas += {
   ],
 }
 
-dynamic_programs += ['Test', 'Hello']
-app_programs += ['Test', 'Hello']
+dynamic_programs += ['Test', 'Hello', 'Echo']
+app_programs += ['Test', 'Hello', 'Echo']

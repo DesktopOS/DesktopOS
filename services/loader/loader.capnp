@@ -17,16 +17,17 @@ interface Loader {
   #
   # kNotFound is a source with no such app, and kBadFormat a file that is not an image this can load.
   #
-  # `standardOut` and `standardError` are what the new process prints to, each a channel speaking
-  # services/console/console.capnp's Stream. Absent means the child finds the console itself, which
-  # is the ordinary case and costs the caller nothing; supplying one is redirection, and it is the
-  # whole of what redirection is here -- there is no mode and no path, only which channel the
-  # process was built holding.
+  # `standardIn`, `standardOut` and `standardError` are the streams the new process reads and writes.
+  # Each is a channel speaking services/console/console.capnp's Stream. Absent means the child finds
+  # the console itself, which is the ordinary case and costs the caller nothing; supplying one is
+  # redirection, and it is the whole of what redirection is here -- there is no mode and no path,
+  # only which channel the process was built holding.
   #
   # They are moved rather than shared, as every handle over a channel is. A caller that wants to
   # keep writing to the same stream duplicates it before sending.
   launch @0 (name          :Text,
              standardOut   :UInt32 $Rpc.handle(channel),
-             standardError :UInt32 $Rpc.handle(channel))
+             standardError :UInt32 $Rpc.handle(channel),
+             standardIn    :UInt32 $Rpc.handle(channel))
          -> (process :UInt32 $Rpc.handle(process));
 }

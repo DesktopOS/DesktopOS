@@ -85,8 +85,8 @@ struct Bootstrap {
   uint64_t provider = 0;
   uint64_t system = 0;
 
-  // The streams the process prints to, or zero for one that was given none and will open the
-  // console itself. Standard input has no stream yet and is written as zero.
+  // The streams the process reads and prints through, or zero for one that was given none and will
+  // open the console itself.
   uint64_t standardIn = 0;
   uint64_t standardOut = 0;
   uint64_t standardError = 0;

@@ -21,4 +21,8 @@ interface Stream {
   # silently go missing -- which is the trade a log makes deliberately and a program's output must
   # not.
   write @0 (data :Data) -> (written :UInt32);
+
+  # Reads up to count bytes. An empty result is end of stream; a stream with nothing available yet
+  # keeps the call pending rather than answering with an empty result.
+  read @1 (count :UInt32) -> (data :Data);
 }

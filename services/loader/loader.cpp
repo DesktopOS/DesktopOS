@@ -383,10 +383,11 @@ struct Session {
 // The streams a process is built holding, which for almost every process is none at all: a program
 // nobody chose an output for opens the console itself. See services/output.md.
 struct Streams {
+  desktop::base::Channel standardIn;
   desktop::base::Channel standardOut;
   desktop::base::Channel standardError;
 
-  bool any() const { return standardOut.valid() || standardError.valid(); }
+  bool any() const { return standardIn.valid() || standardOut.valid() || standardError.valid(); }
 };
 
 void buildProcess(const loader::Located &image, const loader::Source &libraries, const char *name,
@@ -401,7 +402,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   // The far ends go in as the process is made. It is the one moment a handle can be put into a
   // table that is not this process's, and everything the program is ever given afterwards arrives
   // over what goes in here.
-  desktop::Handle handles[5] = {serviceRegistry.handle()};
+  desktop::Handle handles[6] = {serviceRegistry.handle()};
   size_t count = 1;
 
   size_t providerIndex = 0;
@@ -414,6 +415,12 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   if (system.valid()) {
     systemIndex = count;
     handles[count++] = system.handle();
+  }
+
+  size_t standardInIndex = 0;
+  if (streams.standardIn.valid()) {
+    standardInIndex = count;
+    handles[count++] = streams.standardIn.handle();
   }
 
   size_t standardOutIndex = 0;
@@ -450,6 +457,9 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   }
   if (systemIndex) {
     bootstrap.system = static_cast<uint64_t>(handles[systemIndex]);
+  }
+  if (standardInIndex) {
+    bootstrap.standardIn = static_cast<uint64_t>(handles[standardInIndex]);
   }
   if (standardOutIndex) {
     bootstrap.standardOut = static_cast<uint64_t>(handles[standardOutIndex]);
@@ -875,6 +885,8 @@ public:
     // they arrived in this process's table when the message did, and a launch that fails must not
     // leave a channel nobody holds.
     Streams streams;
+    streams.standardIn =
+        desktop::base::Channel(desktop::base::ChannelRef(context.paramHandles.standardIn));
     streams.standardOut =
         desktop::base::Channel(desktop::base::ChannelRef(context.paramHandles.standardOut));
     streams.standardError =

@@ -262,6 +262,30 @@ base::Task writeToConsole(base::Executor &executor, rpc::Stream::Client &console
   executor.stop();
 }
 
+// One stream read. Unlike a file read this sends a message, because a stream has no pages to map;
+// the service keeps the request pending for as long as it takes input to become available.
+base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream, void *buffer,
+                          size_t count, long &read, int &error) {
+  auto request = stream.readRequest();
+  request.setCount(static_cast<uint32_t>(count > UINT32_MAX ? UINT32_MAX : count));
+
+  auto received = co_await request.send();
+  if (!received.ok()) {
+    error = EIO;
+  } else {
+    auto data = received.results().getData();
+    if (data.size() > count) {
+      error = EIO;
+    } else {
+      memcpy(buffer, data.begin(), data.size());
+      read = static_cast<long>(data.size());
+      error = 0;
+    }
+  }
+
+  executor.stop();
+}
+
 // Walks to a path, and maps what it named if it named a file.
 base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::string path,
                 Descriptor &into, bool &directory, int &error) {
@@ -378,15 +402,28 @@ int Files::open(const char *path, int flags, int *descriptor) {
 
 int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
   if (isConsole(descriptor)) {
-    // Nothing can be read from the console yet, and standard input that answers with nothing is
-    // standard input at its end -- which is a state a program knows what to do with, unlike an
-    // error. The two output descriptors are not for reading at all.
     if (descriptor != 0) {
       return EBADF;
     }
 
-    *transferred = 0;
-    return 0;
+    if (!count) {
+      *transferred = 0;
+      return 0;
+    }
+
+    auto *stream = streamFor(descriptor);
+    if (!stream) {
+      return EIO;
+    }
+
+    long read = 0;
+    int error = EIO;
+    executor_.spawn(readFromStream(executor_, *stream, buffer, count, read, error));
+    executor_.run();
+    if (!error) {
+      *transferred = read;
+    }
+    return error;
   }
 
   auto *file = find(descriptor);

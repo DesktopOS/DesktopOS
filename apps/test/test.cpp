@@ -3197,6 +3197,31 @@ private:
   std::string captured_;
 };
 
+// The other direction: bytes a child reads rather than writes. Once the fixture has been consumed
+// this answers with an empty result, which is the stream reaching end of file.
+class CannedStream : public desktop::rpc::Stream::Service {
+public:
+  explicit CannedStream(std::string contents) : contents_(std::move(contents)) {}
+
+  desktop::base::rpc::Handled read(ReadContext context) override {
+    auto wanted = static_cast<size_t>(context.params().getCount());
+    auto left = contents_.size() - position_;
+    auto moved = wanted < left ? wanted : left;
+    auto data = context.results().initData(static_cast<unsigned>(moved));
+    if (moved) {
+      memcpy(data.begin(), contents_.data() + position_, moved);
+      position_ += moved;
+    }
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  std::string contents_;
+  size_t position_ = 0;
+};
+
 // Launches Hello with a stream of this program's own, waits for it, and reads back what it printed.
 static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
                                               desktop::rpc::Loader::Client &loader,
@@ -3284,6 +3309,87 @@ static int useRedirection() {
     end = (end == std::string::npos) ? text.size() : end;
     debugf("    | %.*s\n", static_cast<int>(end - start), text.data() + start);
     start = end + 1;
+  }
+
+  return failures;
+}
+
+// Launches Echo with independent input and output streams, then waits until every byte it printed
+// has arrived back at this process.
+static desktop::base::Task stdinLauncher(desktop::base::Executor &executor,
+                                         desktop::rpc::Loader::Client &loader,
+                                         desktop::ChannelHandle input,
+                                         desktop::ChannelHandle output, int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("Echo");
+  request.handles.standardIn = desktop::base::ChannelRef(input);
+  request.handles.standardOut = desktop::base::ChannelRef(output);
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    debugf("  launching Echo with redirected input failed with %ld.\n",
+           static_cast<long>(launched.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  auto ended = co_await desktop::base::Awaitable(executor, child.handle());
+  if (ended != desktop::SystemCallError::kSuccess) {
+    debugf("  waiting for Echo failed with %ld.\n", static_cast<long>(ended));
+    ++failures;
+  } else if (child.exitCode() != 0) {
+    debugf("  Echo exited with %ld.\n", child.exitCode());
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+// Exercises fd 0 all the way through libc. The input is fixed so the system test never waits for a
+// person, while the console's real keyboard path can be exercised independently in QEMU.
+static int useInputRedirection() {
+  debugf("Launching Echo with input and output pointed back at this program:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  constexpr const char *kLine = "a line supplied through stdin\n";
+  auto input = desktop::base::Channel::create();
+  auto output = desktop::base::Channel::create();
+  CannedStream canned(kLine);
+  CapturedStream captured;
+  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), canned);
+  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), captured);
+  inputServer.start();
+  outputServer.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+
+  int failures = 0;
+  executor.spawn(
+      stdinLauncher(executor, loader, input.second.release(), output.second.release(), failures));
+  executor.run();
+  desktop::base::handleClose(channel);
+
+  std::string expected = "Echo: ";
+  expected += kLine;
+  if (captured.captured() != expected) {
+    debugf("  Echo returned %llu bytes instead of the expected %llu.\n",
+           static_cast<unsigned long long>(captured.captured().size()),
+           static_cast<unsigned long long>(expected.size()));
+    ++failures;
   }
 
   return failures;
@@ -6288,6 +6394,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useRedirection", useRedirection)) {
+    return result;
+  }
+
+  if (auto result = runTest("useInputRedirection", useInputRedirection)) {
     return result;
   }
 
