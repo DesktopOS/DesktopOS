@@ -190,6 +190,7 @@ vfs_client_source = files('services/vfs/client.cpp')
 # table in <base/files.h> being empty. Compiled in rather than a library for the reason the two
 # below are, and because it is what installs itself into libbase from above.
 base_files_source = files('library/base-files/files.cpp') + files('services/vfs/client.cpp')
+console_input_source = files('services/console/input.cpp')
 
 # The console's glyphs, generated from the art in tools/mkfont.py. A generated
 # source rather than a checked-in table, for the reason the system calls and the

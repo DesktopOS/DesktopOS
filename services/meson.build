@@ -28,7 +28,7 @@ program_sources += {
   'Volumes': files('volumes/volumes.cpp') + base_log_source,
   # The glyphs come from console_font, which tools/mkfont.py writes out of the art
   # it holds; font.h beside the console is what both of them agree on.
-  'Console': files('console/console.cpp') + [console_font] + base_log_source,
+  'Console': files('console/console.cpp') + console_input_source + [console_font] + base_log_source,
   # One program per format, because what a program can read is declared in its manifest and matched
   # by asking it. The reading, the caching and the paging are library/filesystem and are shared;
   # fat.cpp says what the bytes mean and fatformat.cpp answers the three questions the library asks.
@@ -84,7 +84,7 @@ program_schemas += {
   'Loader': ['loader', 'service_registry', 'vfs', 'filesystem'],
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
-  'Console': ['console', 'display', 'device', 'service_registry', 'logger'],
+  'Console': ['console', 'display', 'keyboard', 'device', 'service_registry', 'logger'],
   'DeviceManager': ['device', 'service_registry', 'logger'],
   'Volumes': ['volume', 'block', 'device', 'service_registry', 'logger'],
   'FatFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],

@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "font.h"
+#include "input.h"
 
 #include <base/async.h>
 #include <base/channel.h>
@@ -19,15 +20,20 @@
 #include <base/vmar.h>
 #include <console.capnp.h>
 #include <console.rpc.h>
+#include <cstring>
+#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
 #include <exception>
+#include <keyboard.capnp.h>
+#include <keyboard.rpc.h>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Where a program's output goes.
@@ -348,8 +354,9 @@ namespace {
 // process is handed one that is not this.
 class StreamService : public desktop::rpc::Stream::Service {
 public:
-  StreamService(Screen &screen, desktop::rpc::Display::Client &display)
-      : screen_(screen), display_(display) {}
+  StreamService(Screen &screen, desktop::rpc::Display::Client &display,
+                desktop::console::Input &input)
+      : screen_(screen), display_(display), input_(input) {}
 
   desktop::base::rpc::Handled write(WriteContext context) override {
     auto data = context.params().getData();
@@ -368,9 +375,53 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled read(ReadContext context) override {
+    if (!context.params().getCount() || input_.readable()) {
+      replyRead(context);
+      co_return;
+    }
+
+    // The context owns the call's message and reply target, so keeping it is keeping the read
+    // pending. It is answered in FIFO order when Enter commits a line.
+    readers_.push_back(std::move(context));
+    co_return;
+  }
+
+  desktop::base::Async<bool> keys(capnp::List<::KeyEvent>::Reader events) {
+    for (auto event : events) {
+      auto echo = input_.accept(event.getKey(), event.getAction());
+      for (auto character : echo) {
+        screen_.put(character);
+      }
+    }
+
+    auto shown = co_await screen_.flush(display_);
+    answerReaders();
+    co_return shown;
+  }
+
 private:
+  void replyRead(ReadContext &context) {
+    auto data = input_.read(context.params().getCount());
+    auto result = context.results().initData(static_cast<unsigned>(data.size()));
+    if (!data.empty()) {
+      memcpy(result.begin(), data.data(), data.size());
+    }
+    context.reply();
+  }
+
+  void answerReaders() {
+    while (input_.readable() && !readers_.empty()) {
+      auto context = std::move(readers_.front());
+      readers_.pop_front();
+      replyRead(context);
+    }
+  }
+
   Screen &screen_;
   desktop::rpc::Display::Client &display_;
+  desktop::console::Input &input_;
+  std::deque<ReadContext> readers_;
 };
 
 class ProviderImplementation : public desktop::rpc::Provider::Service {
@@ -412,6 +463,34 @@ desktop::base::Task openDevices(desktop::base::Executor &executor, desktop::Chan
   transport.stop();
   executor.stop();
 }
+
+desktop::base::Task attachKeyboard(desktop::base::Executor &executor,
+                                   desktop::rpc::DeviceRegistry::Client &devices,
+                                   desktop::ChannelHandle &found) {
+  auto request = devices.openRequest();
+  request.setName("keyboard/0");
+  auto opened = co_await request.send();
+  if (opened.ok()) {
+    found = opened.handles.device;
+  }
+  executor.stop();
+}
+
+desktop::base::Task readKeyboard(desktop::base::Executor &executor,
+                                 desktop::rpc::Keyboard::Client &keyboard, StreamService &streams) {
+  for (;;) {
+    auto request = keyboard.readRequest();
+    request.setCount(64);
+    auto received = co_await request.send();
+    if (!received.ok()) {
+      desktop::base::logError("Reading keyboard/0 failed with %ld.",
+                              static_cast<long>(received.status()));
+      co_return;
+    }
+
+    (void)co_await streams.keys(received.results().getEvents());
+  }
+}
 } // namespace
 
 int main(int, char *argv[], char *[]) {
@@ -443,6 +522,7 @@ int main(int, char *argv[], char *[]) {
   }
 
   desktop::ChannelHandle device;
+  desktop::ChannelHandle keyboardDevice;
 
   {
     desktop::base::rpc::Client transport(executor, devices,
@@ -450,6 +530,8 @@ int main(int, char *argv[], char *[]) {
     desktop::rpc::DeviceRegistry::Client registry(transport);
     transport.start();
     executor.spawn(attachDisplay(executor, registry, device));
+    executor.run();
+    executor.spawn(attachKeyboard(executor, registry, keyboardDevice));
     executor.run();
     transport.stop();
   }
@@ -473,10 +555,25 @@ int main(int, char *argv[], char *[]) {
   desktop::base::logInfo("%u columns of %u rows on a %ux%u display.", screen.columns(),
                          screen.rows(), screen.columns() * kCellWidth, screen.rows() * kCellHeight);
 
-  StreamService streams(screen, display);
+  desktop::console::Input input;
+  StreamService streams(screen, display, input);
   ProviderImplementation answering(executor, streams);
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
+
+  // Optional by design: output remains useful on a machine with no keyboard, while a read stays
+  // pending until input exists. There is no hotplug path yet, so no retry loop belongs here.
+  std::unique_ptr<desktop::base::rpc::Client> keyboardTransport;
+  std::unique_ptr<desktop::rpc::Keyboard::Client> keyboard;
+  if (keyboardDevice.isValid()) {
+    keyboardTransport = std::make_unique<desktop::base::rpc::Client>(
+        executor, keyboardDevice, desktop::rpc::Keyboard::kInterfaceId);
+    keyboard = std::make_unique<desktop::rpc::Keyboard::Client>(*keyboardTransport);
+    keyboardTransport->start();
+    executor.spawn(readKeyboard(executor, *keyboard, streams));
+  } else {
+    desktop::base::logWarning("No keyboard/0 is available; console input will remain pending.");
+  }
 
   executor.run();
 

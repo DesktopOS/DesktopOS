@@ -32,6 +32,7 @@
 #include <base/system/thread.h>
 #include <base/vmar.h>
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
+#include "../../services/console/input.h"
 #include "../../services/vfs/client.h"
 
 #include <algorithm>
@@ -3399,6 +3400,81 @@ static int useInputRedirection() {
   return failures;
 }
 
+// Exercises the part of Console that turns key events into echoed, canonical lines. It is ordinary
+// code rather than a device test, so every editing rule is deterministic and needs no QEMU input.
+static int useConsoleInput() {
+  desktop::console::Input input;
+  int failures = 0;
+
+  auto accept = [&](::Key key, ::KeyAction action, const char *expected) {
+    auto echo = input.accept(key, action);
+    if (echo != expected) {
+      debugf("  key %u action %u echoed %llu byte(s), expected %llu.\n", static_cast<unsigned>(key),
+             static_cast<unsigned>(action), static_cast<unsigned long long>(echo.size()),
+             static_cast<unsigned long long>(strlen(expected)));
+      ++failures;
+    }
+  };
+
+  accept(::Key::BACKSPACE, ::KeyAction::PRESS, "");
+  accept(::Key::A, ::KeyAction::PRESS, "a");
+  accept(::Key::A, ::KeyAction::RELEASE, "");
+  accept(::Key::LEFT_SHIFT, ::KeyAction::PRESS, "");
+  accept(::Key::B, ::KeyAction::PRESS, "B");
+  accept(::Key::LEFT_SHIFT, ::KeyAction::RELEASE, "");
+  accept(::Key::CAPS_LOCK, ::KeyAction::PRESS, "");
+  accept(::Key::CAPS_LOCK, ::KeyAction::REPEAT, "");
+  accept(::Key::C, ::KeyAction::PRESS, "C");
+  accept(::Key::RIGHT_SHIFT, ::KeyAction::PRESS, "");
+  accept(::Key::D, ::KeyAction::PRESS, "d");
+  accept(::Key::DIGIT1, ::KeyAction::PRESS, "!");
+  accept(::Key::RIGHT_SHIFT, ::KeyAction::RELEASE, "");
+  accept(::Key::TAB, ::KeyAction::PRESS, "\t");
+  accept(::Key::BACKSPACE, ::KeyAction::PRESS, "\b");
+  accept(::Key::A, ::KeyAction::REPEAT, "A");
+  accept(::Key::UNKNOWN, ::KeyAction::PRESS, "");
+
+  if (input.readable() || !input.read(128).empty()) {
+    debugf("  an uncommitted line was readable.\n");
+    ++failures;
+  }
+
+  accept(::Key::ENTER, ::KeyAction::PRESS, "\n");
+  if (!input.readable() || !input.read(0).empty() || (input.read(3) != "aBC") ||
+      (input.read(128) != "d!A\n") || input.readable()) {
+    debugf("  the committed line did not survive partial reads.\n");
+    ++failures;
+  }
+
+  // A large read stops at one canonical line rather than joining the next one to it.
+  accept(::Key::X, ::KeyAction::PRESS, "X");
+  accept(::Key::ENTER, ::KeyAction::PRESS, "\n");
+  accept(::Key::Y, ::KeyAction::PRESS, "Y");
+  accept(::Key::ENTER, ::KeyAction::PRESS, "\n");
+  if ((input.read(128) != "X\n") || (input.read(128) != "Y\n")) {
+    debugf("  one read crossed a canonical line boundary.\n");
+    ++failures;
+  }
+
+  desktop::console::Input bounded;
+  for (size_t i = 0; i < desktop::console::Input::kMaximumLine - 1; ++i) {
+    if (bounded.accept(::Key::A, ::KeyAction::PRESS) != "a") {
+      ++failures;
+      break;
+    }
+  }
+  if (!bounded.accept(::Key::A, ::KeyAction::PRESS).empty() ||
+      (bounded.accept(::Key::ENTER, ::KeyAction::PRESS) != "\n") ||
+      (bounded.read(desktop::console::Input::kMaximumLine).size() !=
+       desktop::console::Input::kMaximumLine)) {
+    debugf("  the canonical line bound was not enforced at %llu bytes.\n",
+           static_cast<unsigned long long>(desktop::console::Input::kMaximumLine));
+    ++failures;
+  }
+
+  return failures;
+}
+
 // Says one thing to the test service over a channel a service registry handed back.
 static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
                                              desktop::rpc::TestService::Client &testService,
@@ -6425,6 +6501,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useInputRedirection", useInputRedirection)) {
+    return result;
+  }
+
+  if (auto result = runTest("useConsoleInput", useConsoleInput)) {
     return result;
   }
 

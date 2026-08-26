@@ -9,7 +9,7 @@
 #############################################################
 
 program_sources += {
-  'Test': files('test/test.cpp') + boot_archive_source + device_table_source + base_files_source + base_log_source,
+  'Test': files('test/test.cpp') + console_input_source + boot_archive_source + device_table_source + base_files_source + base_log_source,
   # The descriptor table and the log client, for the reason Test has them: an app's
   # output is a program's answer and belongs on the console, and a program with no
   # descriptor table has no console to reach. Without them Hello's three lines are
