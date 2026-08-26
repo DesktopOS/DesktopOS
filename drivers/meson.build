@@ -64,14 +64,6 @@ program_schemas += {
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
 }
 
-dynamic_programs += [
-  'NullDriver',
-  'PciBus',
-  'VirtioEntropy',
-  'VirtioBlock',
-  'VirtioGpu',
-  'VirtioKeyboard',
-]
 service_programs += [
   'NullDriver',
   'PciBus',

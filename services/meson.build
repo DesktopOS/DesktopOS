@@ -112,18 +112,10 @@ program_extra_flags += {
   ],
 }
 
-# Everything but the Loader. The Loader is what the kernel starts and what binds
-# every other image, so it is the one program that cannot be bound itself.
-dynamic_programs += [
-  'TestService',
-  'Logger',
-  'Console',
-  'DeviceManager',
-  'Volumes',
-  'FatFs',
-  'ArchiveFs',
-  'Vfs',
-]
+# The Loader is what the kernel starts and what binds every other image, so it is
+# the one program that cannot be bound itself.
+static_programs += ['Loader']
+
 service_programs += [
   'Loader',
   'TestService',

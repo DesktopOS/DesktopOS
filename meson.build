@@ -599,7 +599,7 @@ if user_space_supported
   program_sources = {}
   program_schemas = {}
   program_extra_flags = {}
-  dynamic_programs = []
+  static_programs = []
   app_programs = []
   service_programs = []
   capnp_schemas = {}
@@ -741,32 +741,7 @@ if user_space_supported
     # An archive only answers the undefined symbols outstanding when the linker
     # reaches it, so a library placed before the one that needs it contributes
     # nothing.
-    if dynamic_programs.contains(name)
-      # The archives first and the shared objects after, which is the same
-      # dependency order the static link uses: an archive only answers the
-      # undefined symbols outstanding when the linker reaches it.
-      #
-      # base-rpc, capnp and kj are not named. They are inside libbase-cpp.so, and
-      # a program that reaches the encoding reaches it there.
-      link_inputs = [
-        lib,
-        base_dynamic_library,
-        base_cpp_shared_library[0],
-        cxx_shared_library[0],
-        base_shared_library[0],
-        compiler_rt_library,
-      ]
-      link_arguments = [
-        '--whole-archive',
-        '@INPUT0@',
-        '--no-whole-archive',
-        '@INPUT1@',
-        '@INPUT2@',
-        '@INPUT3@',
-        '@INPUT4@',
-        '@INPUT5@',
-      ]
-    else
+    if static_programs.contains(name)
       # The Loader's, and only the Loader's. It is the reason base-rpc, capnp and
       # kj are still built as archives at all.
       link_inputs = [
@@ -795,6 +770,31 @@ if user_space_supported
         '@INPUT8@',
         '@INPUT9@',
       ]
+    else
+      # The archives first and the shared objects after, which is the same
+      # dependency order the static link uses: an archive only answers the
+      # undefined symbols outstanding when the linker reaches it.
+      #
+      # base-rpc, capnp and kj are not named. They are inside libbase-cpp.so, and
+      # a program that reaches the encoding reaches it there.
+      link_inputs = [
+        lib,
+        base_dynamic_library,
+        base_cpp_shared_library[0],
+        cxx_shared_library[0],
+        base_shared_library[0],
+        compiler_rt_library,
+      ]
+      link_arguments = [
+        '--whole-archive',
+        '@INPUT0@',
+        '--no-whole-archive',
+        '@INPUT1@',
+        '@INPUT2@',
+        '@INPUT3@',
+        '@INPUT4@',
+        '@INPUT5@',
+      ]
     endif
 
     # A static program is one image and its class hierarchy ends at this link, so
@@ -802,7 +802,7 @@ if user_space_supported
     # its classes with the objects it is linked against and no such claim is true.
     # The Loader is the only program the first sentence is about.
     visibility_arguments = []
-    if not dynamic_programs.contains(name)
+    if static_programs.contains(name)
       visibility_arguments = ['--lto-whole-program-visibility']
     endif
 

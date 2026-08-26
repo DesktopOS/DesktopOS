@@ -43,5 +43,4 @@ program_schemas += {
   ],
 }
 
-dynamic_programs += ['Test', 'Hello', 'Echo']
 app_programs += ['Test', 'Hello', 'Echo']
