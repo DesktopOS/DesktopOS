@@ -174,7 +174,7 @@ void initializeTimer(unsigned interrupt) {
   installInterruptHandler(interrupt, timerIsr, nullptr);
   initializeProcessorTimer();
 
-  DbgPrintf("Generic timer at %llu Hz on interrupt %u", frequency, interrupt);
+  DbgPrintf("Generic timer at %lu Hz on interrupt %u", frequency, interrupt);
 }
 
 // The comparator and the interrupt, both of which belong to one processor: CNTP_CTL_EL0 and

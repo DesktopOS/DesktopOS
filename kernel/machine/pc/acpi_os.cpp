@@ -307,7 +307,7 @@ AcpiOsSignal(UINT32 Function, void *Info) {
   }
 
   case ACPI_SIGNAL_BREAKPOINT:
-    DbgPrintf("AML breakpoint '%s'", Info);
+    DbgPrintf("AML breakpoint '%s'", static_cast<const char *>(Info));
     breakpoint();
     break;
 

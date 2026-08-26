@@ -142,7 +142,7 @@ void interruptSelfTest() {
     panic("A message interrupt says nowhere to write");
   }
 
-  DbgPrintf("A message interrupt is line %u, written as %x to %llx", message->number(), data,
+  DbgPrintf("A message interrupt is line %u, written as %x to %lx", message->number(), data,
             address);
 
   // Raised the way the wired line above was, rather than by writing where the address says.

@@ -73,7 +73,7 @@ static size_t normalizeRanges(const MemoryRange *ranges, size_t count, MemoryRan
     }
 
     if (end > kDirectMapLimit) {
-      DbgPrintf("Ignoring %llu MB of physical memory above the direct map",
+      DbgPrintf("Ignoring %lu MB of physical memory above the direct map",
                 (end - kDirectMapLimit) / 0x100000);
       end = kDirectMapLimit;
     }
@@ -241,7 +241,7 @@ void initializePageDatabase(const MemoryRange *ranges, size_t count) {
   for (size_t i = 0; i < RegionCount; ++i) {
     markPageRangeInUse(Regions[i].metadataBase, uint64_t{Regions[i].metadataPages} * kPageSize);
 
-    DbgPrintf("Region %zu: %012llx-%012llx (%llu MB), %u pages of database at %012llx", i,
+    DbgPrintf("Region %zu: %012lx-%012lx (%lu MB), %u pages of database at %012lx", i,
               Regions[i].base, Regions[i].base + uint64_t{Regions[i].pages} * kPageSize,
               uint64_t{Regions[i].pages} * kPageSize / 0x100000, Regions[i].metadataPages,
               Regions[i].metadataBase);
@@ -343,7 +343,7 @@ void markPageRangeInUse(physaddr_t address, size_t size) {
   auto pages = pagesInSpan(address, size);
   address = pageAlign(address);
 
-  DbgPrintf("Reserving %llx-%llx", address, address + pages * kPageSize);
+  DbgPrintf("Reserving %lx-%lx", address, address + pages * kPageSize);
 
   for (size_t i = 0; i < pages; ++i) {
     auto page = address + i * kPageSize;

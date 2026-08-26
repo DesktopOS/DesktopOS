@@ -70,8 +70,9 @@ ImageLayout loadImage(AddressSpace &space, const std::string &name, const void *
 
     layout.imageEnd = std::max(layout.imageEnd, phdr->p_vaddr + phdr->p_memsz);
 
-    DbgPrintf("Process segment %hu: %p +%lx (%lx in file), flags %x", i, phdr->p_vaddr,
-              phdr->p_memsz, phdr->p_filesz, phdr->p_flags);
+    DbgPrintf("Process segment %hu: %p +%lx (%lx in file), flags %x", i,
+              reinterpret_cast<void *>(phdr->p_vaddr), phdr->p_memsz, phdr->p_filesz,
+              phdr->p_flags);
   }
 
   if (!elf.ehdr()->e_entry || (elf.ehdr()->e_entry >= kUserAddressLimit)) {
@@ -200,7 +201,7 @@ ThreadRef loadInitialProcess(const std::string &name, const void *image,
 
   auto stackTop = buildEntryStack(space, name, args, layout.entryPoint, system);
   DbgPrintf("Process entry point %p, stack top %p, mappings %p-%p", layout.entryPoint, stackTop,
-            arenaStart, arenaLimit);
+            reinterpret_cast<void *>(arenaStart), reinterpret_cast<void *>(arenaLimit));
 
   return Thread::create(process, layout.entryPoint, stackTop);
 }

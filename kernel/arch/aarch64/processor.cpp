@@ -79,22 +79,22 @@ void stopOtherProcessors() {
 void writeThreadPointer(void *address) { asm volatile("msr tpidr_el0, %0" ::"r"(address)); }
 
 void dumpTrapFrame(const TrapFrame *frame) {
-  DbgPrintf("Instruction pointer: %p", frame->elr);
-  DbgPrintf("Exception syndrome: %llx", frame->errorCode);
-  DbgPrintf("Fault address: %p", frame->faultAddress);
-  DbgPrintf("Processor state: %llx", frame->spsr);
+  DbgPrintf("Instruction pointer: %p", reinterpret_cast<void *>(frame->elr));
+  DbgPrintf("Exception syndrome: %lx", frame->errorCode);
+  DbgPrintf("Fault address: %p", reinterpret_cast<void *>(frame->faultAddress));
+  DbgPrintf("Processor state: %lx", frame->spsr);
 
   // Which stack pointer was in use is what the saved mode says. A frame from the kernel was taken
   // on SP_EL1 and its value is not saved anywhere, because it is this frame's own address plus the
   // frame -- SP_EL0 is whatever user mode last left there, and reporting that for a kernel fault
   // says nothing and looks like a null stack pointer.
   if (fromUserMode(frame)) {
-    DbgPrintf("Stack pointer: %p (EL0)", frame->sp);
+    DbgPrintf("Stack pointer: %p (EL0)", reinterpret_cast<void *>(frame->sp));
   } else {
-    DbgPrintf("Stack pointer: %p", reinterpret_cast<uintptr_t>(frame) + sizeof(*frame));
+    DbgPrintf("Stack pointer: %p", static_cast<const void *>(frame + 1));
   }
 
-  DbgPrintf("Link register: %p", frame->x[30]);
+  DbgPrintf("Link register: %p", reinterpret_cast<void *>(frame->x[30]));
 }
 
 uint_fast32_t NumProcessors;

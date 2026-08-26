@@ -556,22 +556,23 @@ void pageFaultHandler(TrapFrame *frame) {
   // waiting on it.
   asm volatile("sti");
 
+  auto *pointer = reinterpret_cast<void *>(address);
+
   if ((frame->cs & 3) && resolvable(frame->errorCode) && (address < kUserAddressLimit)) {
     // The exceptions stop here. Nothing catches on the way out of an exception handler, so one
     // leaving would unwind into a ring three rip with no unwind information and reach
     // std::terminate -- taking the system down over a process that ran out of memory.
     try {
-      auto result = currentProcess()->addressSpace().fault(reinterpret_cast<void *>(address),
-                                                           frame->errorCode & kFaultWrite,
+      auto result = currentProcess()->addressSpace().fault(pointer, frame->errorCode & kFaultWrite,
                                                            frame->errorCode & kFaultFetch);
       if (result.resolved) {
         return;
       }
       DbgPrintf("Page fault in process %u at %p was declined with %ld", currentProcess()->getId(),
-                address, static_cast<long>(result.error));
+                pointer, static_cast<long>(result.error));
     } catch (const std::exception &e) {
       DbgPrintf("Page fault in process %u at %p could not be resolved: %s",
-                currentProcess()->getId(), address, e.what());
+                currentProcess()->getId(), pointer, e.what());
     }
   }
 
@@ -580,7 +581,8 @@ void pageFaultHandler(TrapFrame *frame) {
   // reason terminateOrPanic gives: what a fault leaves unreasonable is shared.
   if (frame->cs & 3) {
     DbgPrintf("Page fault in process %u (%s) at %p (rip %p,%s%s%s%s%s)", currentProcess()->getId(),
-              currentProcess()->getImageName().c_str(), address, frame->rip,
+              currentProcess()->getImageName().c_str(), pointer,
+              reinterpret_cast<void *>(frame->rip),
               (frame->errorCode & kFaultPresent) ? " protection" : " not present",
               (frame->errorCode & kFaultWrite) ? " write" : " read",
               (frame->errorCode & kFaultUser) ? " user" : " supervisor",
@@ -591,7 +593,7 @@ void pageFaultHandler(TrapFrame *frame) {
     terminateCurrentThread();
   }
 
-  DbgPrintf("Page fault at %p (error %lx)", address, frame->errorCode);
+  DbgPrintf("Page fault at %p (error %lx)", pointer, frame->errorCode);
   panic("Page fault", frame);
 }
 

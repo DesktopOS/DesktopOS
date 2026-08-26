@@ -124,7 +124,7 @@ const FdtHeader *validate(physaddr_t physical) {
 // probably put it here" is not a thing to build a memory map on.
 const FdtHeader *findDevicetree(uintptr_t fromRegister) {
   if (auto header = validate(fromRegister)) {
-    DbgPrintf("Devicetree at %p, %u bytes (from x0)", fromRegister,
+    DbgPrintf("Devicetree at %lx, %u bytes (from x0)", fromRegister,
               readBigEndian(header->totalSize));
     return header;
   }
@@ -132,7 +132,7 @@ const FdtHeader *findDevicetree(uintptr_t fromRegister) {
   for (physaddr_t candidate = kRamBase; candidate < kRamBase + physaddr_t{kPageSize} * 16;
        candidate += kPageSize) {
     if (auto header = validate(candidate)) {
-      DbgPrintf("Devicetree at %p, %u bytes (found below the kernel; x0 held %p)", candidate,
+      DbgPrintf("Devicetree at %lx, %u bytes (found below the kernel; x0 held %lx)", candidate,
                 readBigEndian(header->totalSize), fromRegister);
       return header;
     }

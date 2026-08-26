@@ -93,11 +93,11 @@ void writeThreadPointer(void *address) {
 }
 
 void dumpTrapFrame(const TrapFrame *frame) {
-  DbgPrintf("Instruction pointer: %p", frame->rip);
-  DbgPrintf("Error code: %llx", frame->errorCode);
-  DbgPrintf("Code segment: %llx", frame->cs);
-  DbgPrintf("Flags: %llx", frame->rflags);
-  DbgPrintf("Stack pointer: %p", frame->rsp);
+  DbgPrintf("Instruction pointer: %p", reinterpret_cast<void *>(frame->rip));
+  DbgPrintf("Error code: %lx", frame->errorCode);
+  DbgPrintf("Code segment: %lx", frame->cs);
+  DbgPrintf("Flags: %lx", frame->rflags);
+  DbgPrintf("Stack pointer: %p", reinterpret_cast<void *>(frame->rsp));
 }
 
 ProcessorControlBlock *pcb(int number) {

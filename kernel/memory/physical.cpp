@@ -398,7 +398,7 @@ void dumpPhysicalMemory() {
     total += Regions[i].pages;
   }
 
-  DbgPrintf("Physical memory: %llu MB free, %llu MB reserved, %llu MB total in %zu regions",
+  DbgPrintf("Physical memory: %lu MB free, %lu MB reserved, %lu MB total in %zu regions",
             free * kPageSize / 0x100000, reserved * kPageSize / 0x100000,
             total * kPageSize / 0x100000, RegionCount);
 
@@ -416,7 +416,7 @@ void dumpPhysicalMemory() {
       offset = std::min(offset + written, sizeof(blocks) - 1);
     }
 
-    DbgPrintf("  Region %zu %012llx-%012llx, %llu MB free, blocks%s", i, region.base,
+    DbgPrintf("  Region %zu %012lx-%012lx, %lu MB free, blocks%s", i, region.base,
               region.base + uint64_t{region.pages} * kPageSize,
               uint64_t{region.freePages} * kPageSize / 0x100000, blocks);
   }

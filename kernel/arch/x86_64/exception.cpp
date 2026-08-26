@@ -33,7 +33,8 @@ static void terminateOrPanic(const char *what, TrapFrame *frame) {
     asm volatile("sti");
 
     DbgPrintf("%s in process %u (%s) at rip %p (error %lx)", what, currentProcess()->getId(),
-              currentProcess()->getImageName().c_str(), frame->rip, frame->errorCode);
+              currentProcess()->getImageName().c_str(), reinterpret_cast<void *>(frame->rip),
+              frame->errorCode);
 
     currentProcess()->exit(-1);
     terminateCurrentThread();

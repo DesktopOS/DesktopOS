@@ -124,7 +124,7 @@ const char *describeFaultStatus(uint64_t esr, unsigned &level) {
 
 void reportException(uint64_t vector, const TrapFrame *frame) {
   auto esr = frame->errorCode;
-  DbgPrintf("%s (vector %llu, class %#llx)", describeExceptionClass(esr), vector,
+  DbgPrintf("%s (vector %lu, class %#lx)", describeExceptionClass(esr), vector,
             exceptionClass(esr));
 
   if (isAbort(esr)) {
@@ -139,7 +139,8 @@ void reportException(uint64_t vector, const TrapFrame *frame) {
                          : (esr & kAbortWriteNotRead) ? "write to"
                                                       : "read from";
 
-    DbgPrintf("  %s at level %u, %s %p", status, level, access, frame->faultAddress);
+    DbgPrintf("  %s at level %u, %s %p", status, level, access,
+              reinterpret_cast<void *>(frame->faultAddress));
   }
 }
 
@@ -151,8 +152,9 @@ void reportException(uint64_t vector, const TrapFrame *frame) {
 // gives: what a fault leaves unreasonable is shared.
 void terminateOrPanic(const char *what, TrapFrame *frame) {
   if (fromUserMode(frame)) {
-    DbgPrintf("%s in process %u (%s) at %p (syndrome %llx)", what, currentProcess()->getId(),
-              currentProcess()->getImageName().c_str(), frame->elr, frame->errorCode);
+    DbgPrintf("%s in process %u (%s) at %p (syndrome %lx)", what, currentProcess()->getId(),
+              currentProcess()->getImageName().c_str(), reinterpret_cast<void *>(frame->elr),
+              frame->errorCode);
 
     currentProcess()->exit(-1);
     terminateCurrentThread();
@@ -193,6 +195,8 @@ void pageFaultHandler(TrapFrame *frame) {
   auto esr = frame->errorCode;
   auto address = frame->faultAddress;
 
+  auto *pointer = reinterpret_cast<void *>(address);
+
   auto fetch = instructionAbort(esr);
   auto write = !fetch && (esr & kAbortWriteNotRead);
 
@@ -201,16 +205,15 @@ void pageFaultHandler(TrapFrame *frame) {
     // leaving would unwind into an EL0 program counter with no unwind information and reach
     // std::terminate -- taking the system down over a process that ran out of memory.
     try {
-      auto result =
-          currentProcess()->addressSpace().fault(reinterpret_cast<void *>(address), write, fetch);
+      auto result = currentProcess()->addressSpace().fault(pointer, write, fetch);
       if (result.resolved) {
         return;
       }
       DbgPrintf("Page fault in process %u at %p was declined with %ld", currentProcess()->getId(),
-                address, static_cast<long>(result.error));
+                pointer, static_cast<long>(result.error));
     } catch (const std::exception &e) {
       DbgPrintf("Page fault in process %u at %p could not be resolved: %s",
-                currentProcess()->getId(), address, e.what());
+                currentProcess()->getId(), pointer, e.what());
     }
   }
 
@@ -219,14 +222,15 @@ void pageFaultHandler(TrapFrame *frame) {
 
   if (fromUserMode(frame)) {
     DbgPrintf("Page fault in process %u (%s) at %p (pc %p, %s at level %u, %s)",
-              currentProcess()->getId(), currentProcess()->getImageName().c_str(), address,
-              frame->elr, status, level, fetch ? "fetch" : (write ? "write" : "read"));
+              currentProcess()->getId(), currentProcess()->getImageName().c_str(), pointer,
+              reinterpret_cast<void *>(frame->elr), status, level,
+              fetch ? "fetch" : (write ? "write" : "read"));
 
     currentProcess()->exit(-1);
     terminateCurrentThread();
   }
 
-  DbgPrintf("Page fault at %p (%s at level %u, syndrome %llx)", address, status, level, esr);
+  DbgPrintf("Page fault at %p (%s at level %u, syndrome %lx)", pointer, status, level, esr);
   panic("Page fault", frame);
 }
 

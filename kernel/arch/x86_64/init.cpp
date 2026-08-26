@@ -113,7 +113,7 @@ static void initializeProcessor() {
     asm volatile("lidtq %0" ::"m"(IdtRegister));
   }
 
-  DbgPrintf("Processor %u (apic id %hhu) initialized", StartApData->pcb->number,
+  DbgPrintf("Processor %u (apic id %lu) initialized", StartApData->pcb->number,
             StartApData->pcb->apicId);
 
   // Set up the GS segment to point to the PCB.

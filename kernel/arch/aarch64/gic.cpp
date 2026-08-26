@@ -169,7 +169,7 @@ void initializeInterruptController(physaddr_t distributor, physaddr_t redistribu
 
   initializeProcessorInterrupts();
 
-  DbgPrintf("GICv3 at %p and %p, %u interrupt lines", distributor, redistributor, lines * 32);
+  DbgPrintf("GICv3 at %lx and %lx, %u interrupt lines", distributor, redistributor, lines * 32);
 }
 
 // What every processor does for itself. The distributor above is programmed once and is shared;

@@ -57,7 +57,7 @@ void parseMemoryMap() {
   }
 
   for (size_t i = 0; i < count; ++i) {
-    DbgPrintf("Memory bank %p-%p (%llu MB)", banks[i].start, banks[i].start + banks[i].size,
+    DbgPrintf("Memory bank %lx-%lx (%lu MB)", banks[i].start, banks[i].start + banks[i].size,
               banks[i].size / 0x100000);
   }
 
@@ -74,7 +74,7 @@ void parseMemoryMap() {
   }
 
   for (size_t i = 0; i < reservations; ++i) {
-    DbgPrintf("Firmware reservation %p-%p", reserved[i].start,
+    DbgPrintf("Firmware reservation %lx-%lx", reserved[i].start,
               reserved[i].start + reserved[i].size);
     markPageRangeInUse(reserved[i].start, reserved[i].size);
   }
@@ -111,7 +111,7 @@ static void markBootArchivePages() {
     return;
   }
 
-  DbgPrintf("Boot archive at %p, %llu KB", BootArchiveRange.start, BootArchiveRange.size / 0x400);
+  DbgPrintf("Boot archive at %lx, %lu KB", BootArchiveRange.start, BootArchiveRange.size / 0x400);
   markPageRangeInUse(BootArchiveRange.start, BootArchiveRange.size);
 }
 
@@ -206,7 +206,7 @@ static void startProcessors() {
   }
 
   if (count > countof(affinities)) {
-    DbgPrintf("The devicetree describes %llu processors; using the first %llu", count,
+    DbgPrintf("The devicetree describes %zu processors; using the first %zu", count,
               countof(affinities));
     count = countof(affinities);
   }

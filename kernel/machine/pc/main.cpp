@@ -64,7 +64,7 @@ static void markModulePages() {
     }
 
     auto module = reinterpret_cast<const multiboot_tag_module *>(tag);
-    DbgPrintf("Marking module '%s' at %p, size %x", module->cmdline, module->modStart,
+    DbgPrintf("Marking module '%s' at %x, size %x", module->cmdline, module->modStart,
               module->modEnd - module->modStart);
     markPageRangeInUse(module->modStart, module->modEnd - module->modStart);
   }
@@ -204,7 +204,7 @@ static void parseMultibootMmap(const multiboot_tag_mmap *mmap) {
       break;
     }
 
-    DbgPrintf("%p-%p (%llu KB) %s", entry->addr, entry->addr + entry->len, entry->len / 0x400,
+    DbgPrintf("%llx-%llx (%llu KB) %s", entry->addr, entry->addr + entry->len, entry->len / 0x400,
               type);
 #endif
   }

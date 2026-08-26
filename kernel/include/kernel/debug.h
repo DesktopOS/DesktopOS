@@ -32,7 +32,8 @@
 
 namespace desktop {
 void breakpoint();
-void debugPrintf(const char *filename, int line, const char *message, ...);
+void debugPrintf(const char *filename, int line, const char *message, ...)
+    __attribute__((format(printf, 3, 4)));
 
 // Writes text to the debug port as it stands, with no filename, line number or trailing newline.
 //

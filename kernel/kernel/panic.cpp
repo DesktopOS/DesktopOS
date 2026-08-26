@@ -38,7 +38,7 @@ void panic(const char *message, TrapFrame *frame) {
     DbgPrintf("Stack trace:");
     while (unw_step(&cursor) > 0) {
       unw_get_reg(&cursor, UNW_REG_IP, &ip);
-      DbgPrintf("%p", ip);
+      DbgPrintf("%p", reinterpret_cast<void *>(ip));
     }
     DbgPrintf("<end of stack>");
   } else {

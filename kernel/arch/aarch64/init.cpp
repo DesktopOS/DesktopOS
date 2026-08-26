@@ -135,7 +135,7 @@ void applicationProcessorStartup() {
   enableProcessorInterrupts();
   initializeProcessorTimer();
 
-  DbgPrintf("Processor %u (affinity %llx) initialized", currentPcb()->number, currentPcb()->apicId);
+  DbgPrintf("Processor %u (affinity %lx) initialized", currentPcb()->number, currentPcb()->apicId);
 
   // Its idle thread, which is what releases the boot stack: the thread sets initFinished once it is
   // running, which is the point at which this stack is no longer anybody's.
@@ -186,7 +186,7 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
 
     auto result = psciCall(PsciCpuOn, affinities[i], entry, 0);
     if (result < 0) {
-      DbgPrintf("Processor with affinity %llx refused to start (%lld)", affinities[i], result);
+      DbgPrintf("Processor with affinity %lx refused to start (%ld)", affinities[i], result);
       delete block;
       continue;
     }
