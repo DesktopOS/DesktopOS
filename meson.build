@@ -192,14 +192,15 @@ vfs_client_source = files('services/vfs/client.cpp')
 base_files_source = files('library/base-files/files.cpp') + files('services/vfs/client.cpp')
 console_input_source = files('services/console/input.cpp')
 
-# The console's glyphs, generated from the art in tools/mkfont.py. A generated
-# source rather than a checked-in table, for the reason the system calls and the
-# RPC stubs are generated: what a glyph looks like is written once, as pixels,
-# and the array nobody reads is derived from it.
+# The printable ASCII subset of Terminus Bold 16x32. Keep the BDF as the source and derive the
+# compact table the console indexes; the generator also verifies that every selected glyph has the
+# fixed geometry the renderer relies on.
+terminus_console_font = files('external/terminus-font/ter-u32b.bdf')
 console_font = custom_target(
   'font.cpp',
+  input: terminus_console_font,
   output: 'font.cpp',
-  command: [mkfont_tool, '@OUTPUT@'],
+  command: [mkfont_tool, '@INPUT@', '@OUTPUT@'],
 )
 
 # The half of logging that needs a channel, which is the client of the Logger service. A program

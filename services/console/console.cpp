@@ -48,14 +48,10 @@
 // service.
 namespace {
 
-// The cell a character occupies, which is wider and taller than the glyph in it. The glyph is eight
-// by eight and the cell is eight by twelve: the extra rows are the leading, and they are what stops
-// a screenful of text reading as one block.
+// Terminus includes its ascent, descent and leading in the bitmap, so its exact dimensions are the
+// cell dimensions too.
 constexpr uint32_t kCellWidth = desktop::console::kFontWidth;
-constexpr uint32_t kCellHeight = 12;
-
-// Where in the cell the glyph sits. One row above it, three below, which is where a descender goes.
-constexpr uint32_t kGlyphTop = 1;
+constexpr uint32_t kCellHeight = desktop::console::kFontHeight;
 
 // White on black, which is what a console has always been. Little-endian 0xXXRRGGBB, as
 // drivers/display.capnp says.
@@ -152,12 +148,10 @@ void Screen::draw(char character) {
 
   for (uint32_t line = 0; line < kCellHeight; ++line) {
     auto *row = rowAt(top + line) + left;
-    auto bits = ((line >= kGlyphTop) && (line < kGlyphTop + desktop::console::kFontHeight))
-                    ? glyph[line - kGlyphTop]
-                    : 0;
+    auto bits = glyph[line];
 
     for (uint32_t column = 0; column < kCellWidth; ++column) {
-      row[column] = (bits & (0x80u >> column)) ? kForeground : kBackground;
+      row[column] = (bits & (0x8000u >> column)) ? kForeground : kBackground;
     }
   }
 
@@ -166,8 +160,8 @@ void Screen::draw(char character) {
 
 void Screen::scroll() {
   // Up by one line, by moving the pixels. A ring of rows would save the copy and cost a translation
-  // on every write and a scanout the device would have to be told about twice; a screen is a
-  // megabyte and this happens once a line.
+  // on every write and a scanout the device would have to be told about twice. This happens once a
+  // line, so retaining the simple framebuffer layout is worth the copy.
   auto moved = static_cast<size_t>(stride_) * (height_ - kCellHeight);
   __builtin_memmove(pixels_, pixels_ + static_cast<size_t>(stride_) * kCellHeight, moved);
 

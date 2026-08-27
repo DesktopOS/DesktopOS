@@ -25,3 +25,6 @@
 [submodule "external/mimalloc"]
 	path = external/mimalloc
 	url = https://github.com/microsoft/mimalloc.git
+[submodule "external/terminus-font"]
+	path = external/terminus-font
+	url = https://github.com/mikebeaton/terminus-font-4.49.1.git
