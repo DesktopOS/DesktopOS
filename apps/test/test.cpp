@@ -6533,6 +6533,68 @@ static int useObjects() {
   return failures;
 }
 
+// The shell somebody is left sitting in front of once the tests are done.
+//
+// No stream is chosen for it and nothing is captured: a process given none opens the console
+// itself, which is the keyboard and the screen. That is the difference between this and useZsh,
+// which hands zsh a channel of its own so a script's output can be read back.
+static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
+                                         desktop::rpc::Loader::Client &loader) {
+  auto request = loader.launchRequest();
+  request.setName("zsh");
+
+  auto arguments = request.initArguments(2);
+  arguments.set(0, "zsh");
+  arguments.set(1, "-f");
+
+  auto environment = request.initEnvironment(3);
+  environment.set(0, "PATH=/Desktop/Apps");
+  environment.set(1, "HOME=/");
+  environment.set(2, "TERM=dumb");
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    printf("The shell could not be started (%ld).\n", static_cast<long>(launched.status()));
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  if (co_await desktop::base::Awaitable(executor, child.handle()) !=
+      desktop::SystemCallError::kSuccess) {
+    printf("Waiting for the shell failed.\n");
+  } else {
+    long code = -1;
+    desktop::base::processGetExitCode(child.handle(), &code);
+    printf("The shell exited with %ld.\n", code);
+  }
+
+  executor.stop();
+}
+
+static void startShell() {
+  printf("Starting a shell.\n");
+
+  desktop::ChannelHandle channel;
+  if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
+    printf("The Loader could not be reached, so there is no shell to start.\n");
+    return;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::handleClose(channel);
+    return;
+  }
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+  executor.spawn(shellLauncher(executor, loader));
+  executor.run();
+  desktop::base::handleClose(channel);
+}
+
 static int runTest(const char *name, int (*test)()) {
   auto result = test();
   if (result) {
@@ -6762,5 +6824,9 @@ int main(int argc, char *argv[], char *[]) {
 
   desktop::base::logInfo("All system tests passed.");
   printf("All system tests passed.\n");
+
+  // What the tests were for: everything above is proof that the shell has a system to run on, and
+  // this is somebody sitting down in front of it.
+  startShell();
   return 0;
 }
