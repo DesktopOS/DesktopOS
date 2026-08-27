@@ -93,7 +93,7 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
 
   // Length delimited rather than null terminated, so a name with an embedded zero is a name with an
   // embedded zero rather than a shorter one.
-  auto created = Process::create(std::string(local, nameLength));
+  auto created = Process::create(std::string(local, nameLength), creator.getId());
 
   // The whole of the lower half above the guard. The kernel's own loader narrows this for the one
   // process it starts, because it places that image with allocate() where the arena cannot see it;
@@ -219,6 +219,27 @@ SystemCallError processGetExitCode(ProcessHandle process, long *exitCode) {
 
   auto code = target->getExitCode();
   space.copyIn(exitCode, &code, sizeof(code));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError processGetIds(ProcessHandle process, uint64_t *id, uint64_t *parentId) {
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  if (!isWritable(space, id) || !isWritable(space, parentId)) {
+    return SystemCallError::kAccess;
+  }
+
+  ProcessRights rights;
+  auto target = resolve(caller, process, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  uint64_t processId = target->getId();
+  uint64_t processParentId = target->getParentId();
+  space.copyIn(id, &processId, sizeof(processId));
+  space.copyIn(parentId, &processParentId, sizeof(processParentId));
   return SystemCallError::kSuccess;
 }
 

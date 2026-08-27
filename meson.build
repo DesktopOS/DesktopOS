@@ -600,6 +600,8 @@ if user_space_supported
   program_sources = {}
   program_schemas = {}
   program_extra_flags = {}
+  program_extra_c_flags = {}
+  program_generated_headers = {}
   static_programs = []
   app_programs = []
   service_programs = []
@@ -717,8 +719,8 @@ if user_space_supported
       # The interface headers end with the generated calls.h, so it has to be
       # written before a program that makes a call compiles. The schema's header
       # is here for the same reason.
-      sources: system_call_generated_headers + schema_headers,
-      c_args: program_flags + werror_flags,
+      sources: system_call_generated_headers + schema_headers + program_generated_headers.get(name, []),
+      c_args: program_flags + program_extra_c_flags.get(name, []) + werror_flags,
       cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []) + werror_flags,
       pic: false,
     )

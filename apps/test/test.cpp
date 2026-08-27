@@ -48,6 +48,7 @@
 #include <desktop/types.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <dirent.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
 #include <entropy.capnp.h>
@@ -72,8 +73,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <testservice.capnp.h>
 #include <testservice.rpc.h>
 #include <thread>
@@ -3121,6 +3124,36 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
     desktop::base::handleClose(started);
   }
 
+  auto withVectors = loader.launchRequest();
+  withVectors.setName("Hello");
+  auto arguments = withVectors.initArguments(3);
+  arguments.set(0, "custom-hello");
+  arguments.set(1, "one");
+  arguments.set(2, "two");
+  auto environment = withVectors.initEnvironment(1);
+  environment.set(0, "DESKTOP_LOADER_TEST=passed");
+
+  auto vectorResponse = co_await withVectors.send();
+  if (!vectorResponse.ok()) {
+    debugf("  launching Hello with argv and environment failed with %ld.\n",
+           static_cast<long>(vectorResponse.status()));
+    ++failures;
+  } else {
+    auto started = vectorResponse.handles.process;
+    if (co_await desktop::base::Awaitable(executor, started) !=
+        desktop::SystemCallError::kSuccess) {
+      ++failures;
+    } else {
+      long code = -1;
+      desktop::base::processGetExitCode(started, &code);
+      if (code != kHelloExitCode) {
+        debugf("  Hello rejected the argv/environment stack with code %ld.\n", code);
+        ++failures;
+      }
+    }
+    desktop::base::handleClose(started);
+  }
+
   // A name the archive does not carry. The loader has to answer rather than stop, because a service
   // a caller can end by asking for the wrong thing is not a service.
   auto missing = loader.launchRequest();
@@ -3326,6 +3359,111 @@ static int useRedirection() {
     start = end + 1;
   }
 
+  return failures;
+}
+
+// Runs the minimal zsh port as a real child, including one command that becomes a second child.
+// This is intentionally a language-level check rather than a version check: it proves that the
+// shell can parse and execute useful input with the process and file surfaces DesktopOS provides.
+static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
+                                       desktop::rpc::Loader::Client &loader,
+                                       desktop::ChannelHandle output, int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("zsh");
+
+  auto arguments = request.initArguments(4);
+  arguments.set(0, "zsh");
+  arguments.set(1, "-f");
+  arguments.set(2, "-c");
+  arguments.set(3, "print -- builtin:$DESKTOP_ZSH_TEST; "
+                   "shell_function() { print -- function:$1; }; shell_function works; "
+                   "cd /Desktop/Apps || exit 10; print -- cwd:$PWD; "
+                   "print -- /Desktop/Apps/H*; "
+                   "Hello; print -- external:$?");
+
+  auto environment = request.initEnvironment(4);
+  environment.set(0, "PATH=/Desktop/Apps");
+  environment.set(1, "HOME=/");
+  environment.set(2, "TERM=dumb");
+  environment.set(3, "DESKTOP_ZSH_TEST=passed");
+  request.handles.standardOut = desktop::base::ChannelRef(output);
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    debugf("  launching zsh failed with %ld.\n", static_cast<long>(launched.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  if (co_await desktop::base::Awaitable(executor, child.handle()) !=
+      desktop::SystemCallError::kSuccess) {
+    debugf("  waiting for zsh failed.\n");
+    ++failures;
+  } else {
+    long code = -1;
+    desktop::base::processGetExitCode(child.handle(), &code);
+    if (code) {
+      debugf("  zsh exited with %ld.\n", code);
+      ++failures;
+    }
+  }
+
+  executor.stop();
+}
+
+static int useZsh() {
+  debugf("Running a foreground zsh command script through the Loader:\n");
+
+  desktop::ChannelHandle channel;
+  if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  auto pair = desktop::base::Channel::create();
+  CapturedStream captured;
+  desktop::rpc::Stream::Server server(executor, pair.first.handle(), captured);
+  server.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+  executor.spawn(zshLauncher(executor, loader, pair.second.release(), failures));
+  executor.run();
+  desktop::base::handleClose(channel);
+
+  const auto &text = captured.captured();
+  const char *expected[] = {
+      "builtin:passed",      "function:works",   "cwd:/Desktop/Apps",
+      "/Desktop/Apps/Hello", "Hello from Hello", "external:7",
+  };
+  for (auto fragment : expected) {
+    if (text.find(fragment) == std::string::npos) {
+      debugf("  zsh output did not contain %s.\n", fragment);
+      ++failures;
+    }
+  }
+
+  if (failures) {
+    size_t start = 0;
+    while (start < text.size()) {
+      auto end = text.find('\n', start);
+      end = (end == std::string::npos) ? text.size() : end;
+      desktop::base::logError("zsh output: %.*s", static_cast<int>(end - start),
+                              text.data() + start);
+      start = end + 1;
+    }
+  }
+
+  debugf("  captured %llu bytes from zsh and its child.\n",
+         static_cast<unsigned long long>(text.size()));
   return failures;
 }
 
@@ -4992,6 +5130,20 @@ static int usePosixFiles() {
     ++failures;
   }
 
+  if (lseek(descriptor, 100, SEEK_SET) != 100) {
+    ++failures;
+  }
+  auto duplicate = fcntl(descriptor, F_DUPFD, 10);
+  unsigned char duplicatedByte = 0;
+  if ((duplicate < 10) || (read(duplicate, &duplicatedByte, 1) != 1) ||
+      (duplicatedByte != expectedByte(100)) || (lseek(descriptor, 0, SEEK_CUR) != 101)) {
+    debugf("  F_DUPFD did not share the open file position.\n");
+    ++failures;
+  }
+  if (duplicate >= 0) {
+    close(duplicate);
+  }
+
   // The same file mapped, which is the same pages the reads above came out of. A shared mapping is
   // a window onto the cache itself, so what it shows is what the file holds.
   auto *mapped = static_cast<const unsigned char *>(
@@ -5026,6 +5178,61 @@ static int usePosixFiles() {
 
   if ((open("/Nothing/Here", O_RDONLY) >= 0) || (errno != ENOENT)) {
     debugf("  opening a name nothing holds should have said ENOENT.\n");
+    ++failures;
+  }
+
+  DIR *apps = opendir("/Desktop/Apps");
+  bool helloFound = false;
+  if (!apps) {
+    debugf("  opendir said errno %d.\n", errno);
+    ++failures;
+  } else {
+    while (auto *entry = readdir(apps)) {
+      helloFound |= !strcmp(entry->d_name, "Hello") && (entry->d_type == DT_REG);
+    }
+    closedir(apps);
+    if (!helloFound) {
+      debugf("  readdir did not find Hello in /Desktop/Apps.\n");
+      ++failures;
+    }
+  }
+
+  if (chdir("/Desktop/Test")) {
+    debugf("  chdir said errno %d.\n", errno);
+    ++failures;
+  } else {
+    char cwd[64];
+    struct stat relative = {};
+    if (!getcwd(cwd, sizeof(cwd)) || strcmp(cwd, "/Desktop/Test") ||
+        stat("./Sectors.txt", &relative) ||
+        (static_cast<uint64_t>(relative.st_size) != kExpectedSize)) {
+      debugf("  relative lookup from the current directory failed.\n");
+      ++failures;
+    }
+    if (chdir("../Apps") || access("Hello", X_OK)) {
+      debugf("  normalized .. or executable access failed with errno %d.\n", errno);
+      ++failures;
+    }
+    if (chdir("/")) {
+      ++failures;
+    }
+  }
+
+  struct termios attributes = {};
+  struct winsize window = {};
+  if (tcgetattr(STDIN_FILENO, &attributes) || !(attributes.c_lflag & ICANON) ||
+      ioctl(STDIN_FILENO, TIOCGWINSZ, &window) || !window.ws_col || !window.ws_row) {
+    debugf("  the canonical terminal description is unavailable.\n");
+    ++failures;
+  }
+
+  uint64_t processId = 0;
+  uint64_t parentId = 0;
+  if ((desktop::base::processGetIds(desktop::kCurrentProcess, &processId, &parentId) !=
+       desktop::SystemCallError::kSuccess) ||
+      (static_cast<uint64_t>(getpid()) != processId) ||
+      (static_cast<uint64_t>(getppid()) != parentId) || !processId || !parentId) {
+    debugf("  process identity does not agree between libc and the kernel.\n");
     ++failures;
   }
 
@@ -6511,6 +6718,10 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("useZsh", useZsh)) {
+    return result;
+  }
+
   if (auto result = runTest("useInputRedirection", useInputRedirection)) {
     return result;
   }
@@ -6549,6 +6760,7 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  desktop::base::logInfo("All system tests passed.");
   printf("All system tests passed.\n");
   return 0;
 }

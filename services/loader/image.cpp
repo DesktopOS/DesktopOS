@@ -293,7 +293,9 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
 }
 
 desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layout &layout,
-                               const char *name, const Bootstrap &handles, uintptr_t &stackTop) {
+                               const char *name, const std::vector<std::string> &arguments,
+                               const std::vector<std::string> &environment,
+                               const Bootstrap &handles, uintptr_t &stackTop) {
   // Auxiliary vector tags. These are the System V ones, whose values are fixed by the ABI; the C
   // library reads them from its own <elf.h> and the numbers agree.
   constexpr uintptr_t kAuxNull = 0;
@@ -329,6 +331,9 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
   };
 
   auto pushBytes = [&](const void *data, size_t size) {
+    if ((top < start) || (size > top - start)) {
+      throw desktop::OutOfMemoryException();
+    }
     top -= size;
     memcpy(write(top), data, size);
     return top;
@@ -339,6 +344,23 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
   const uint8_t seed[kRandomSize] = {};
   auto randomAddress = pushBytes(seed, sizeof(seed));
   auto nameAddress = pushBytes(name, strlen(name) + 1);
+
+  std::vector<uintptr_t> environmentAddresses(environment.size());
+  for (size_t i = environment.size(); i; --i) {
+    const auto &entry = environment[i - 1];
+    environmentAddresses[i - 1] = pushBytes(entry.c_str(), entry.size() + 1);
+  }
+
+  std::vector<uintptr_t> argumentAddresses;
+  if (arguments.empty()) {
+    argumentAddresses.push_back(nameAddress);
+  } else {
+    argumentAddresses.resize(arguments.size());
+    for (size_t i = arguments.size(); i; --i) {
+      const auto &argument = arguments[i - 1];
+      argumentAddresses[i - 1] = pushBytes(argument.c_str(), argument.size() + 1);
+    }
+  }
 
   // A statically linked image finds its own program headers through __ehdr_start and does not need
   // AT_PHDR, so what is here is what a program reads for its own sake rather than what the C
@@ -367,23 +389,30 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
   // Everything from here down is machine words. Size the whole block first so that the alignment is
   // applied once, to the bottom: the ABI wants the entry point to see a sixteen byte aligned stack
   // pointer, and padding after the fact would move it.
-  size_t words = 1   // The argument count.
-                 + 1 // The one argument.
-                 + 1 // The argument vector's terminator.
-                 + 1 // The empty environment's terminator.
+  size_t words = 1                                 // The argument count.
+                 + argumentAddresses.size()        // The argument pointers.
+                 + 1                               // The argument vector's terminator.
+                 + environmentAddresses.size() + 1 // The environment vector's terminator.
                  + sizeof(auxiliary) / sizeof(uintptr_t);
+
+  if ((top - start) < words * sizeof(uintptr_t)) {
+    throw desktop::OutOfMemoryException();
+  }
 
   // An odd number of words would leave the stack pointer eight past a multiple of sixteen.
   top = (top - words * sizeof(uintptr_t)) & ~uintptr_t{15};
   stackTop = top;
 
   auto block = static_cast<uintptr_t *>(write(top));
-  *block++ = 1;
-  *block++ = nameAddress;
+  *block++ = argumentAddresses.size();
+  for (auto address : argumentAddresses) {
+    *block++ = address;
+  }
   *block++ = 0;
 
-  // No environment yet. The terminating null still has to be there: the C library reads until it
-  // finds one and then expects the auxiliary vector immediately after.
+  for (auto address : environmentAddresses) {
+    *block++ = address;
+  }
   *block++ = 0;
 
   for (const auto &entry : auxiliary) {

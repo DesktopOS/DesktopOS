@@ -78,6 +78,11 @@ SystemCall SystemCallError processTerminate(ProcessHandle process, long code);
 // Reading it needs no right beyond holding a handle. Being told how something ended reveals nothing
 // a caller who already names it could not learn by watching.
 SystemCall SystemCallError processGetExitCode(ProcessHandle process, long *exitCode);
+
+// The stable numeric identity of a process and the identity of the process that created it. The
+// reserved current-process handle makes this the primitive behind getpid() and getppid(); a real
+// process handle permits the same inspection of a child.
+SystemCall SystemCallError processGetIds(ProcessHandle process, uint64_t *id, uint64_t *parentId);
 } // namespace desktop::base
 
 // At the end rather than beside the other includes: what it defines are the declarations above, so

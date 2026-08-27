@@ -17,10 +17,19 @@
 #include <base/system/time.h>
 #include <base/system/vmar.h>
 #include <bits/ensure.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/allocator.hpp>
+#include <signal.h>
+#include <stdarg.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <sys/times.h>
+#include <sys/utsname.h>
 #include <tcb.h>
+#include <termios.h>
 
 // The bottom of mlibc. Every one of these is reached through mlibc::sysdep<Tag>, and each returns
 // zero or a positive errno -- never setting errno itself, which mlibc does from the value returned.
@@ -86,6 +95,91 @@ void Sysdeps<LibcLog>::operator()(const char *message) {
 // exit ends a program: a process left running with its C library shut down under it could do
 // nothing useful, and returning from main is the ordinary way a program reaches here.
 void Sysdeps<Exit>::operator()(int status) { desktop::base::processExit(status); }
+
+pid_t Sysdeps<GetPid>::operator()() {
+  uint64_t id = 0;
+  uint64_t parent = 0;
+  if (failed(desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parent))) {
+    sysdep<LibcPanic>();
+  }
+  return static_cast<pid_t>(id);
+}
+
+pid_t Sysdeps<GetPpid>::operator()() {
+  uint64_t id = 0;
+  uint64_t parent = 0;
+  if (failed(desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parent))) {
+    sysdep<LibcPanic>();
+  }
+  return static_cast<pid_t>(parent);
+}
+
+uid_t Sysdeps<GetUid>::operator()() { return 0; }
+uid_t Sysdeps<GetEuid>::operator()() { return 0; }
+gid_t Sysdeps<GetGid>::operator()() { return 0; }
+gid_t Sysdeps<GetEgid>::operator()() { return 0; }
+
+int Sysdeps<GetHostname>::operator()(char *buffer, size_t size) {
+  constexpr const char *kName = "desktop";
+  if (size <= strlen(kName)) {
+    return ENAMETOOLONG;
+  }
+  strcpy(buffer, kName);
+  return 0;
+}
+
+int Sysdeps<GetLoginR>::operator()(char *buffer, size_t size) {
+  constexpr const char *kName = "root";
+  if (size <= strlen(kName)) {
+    return ERANGE;
+  }
+  strcpy(buffer, kName);
+  return 0;
+}
+
+int Sysdeps<GetPgid>::operator()(pid_t pid, pid_t *group) {
+  *group = pid ? pid : sysdep<GetPid>();
+  return 0;
+}
+
+int Sysdeps<SetPgid>::operator()(pid_t, pid_t) { return 0; }
+
+int Sysdeps<GetRusage>::operator()(int, struct rusage *usage) {
+  *usage = {};
+  return 0;
+}
+
+int Sysdeps<Pipe>::operator()(int *, int) { return ENOSYS; }
+
+int Sysdeps<Sigprocmask>::operator()(int, const sigset_t *, sigset_t *oldMask) {
+  // Signal delivery is not present yet, so the effective mask is always empty.
+  if (oldMask) {
+    *oldMask = {};
+  }
+  return 0;
+}
+
+int Sysdeps<Times>::operator()(struct tms *times, clock_t *elapsed) {
+  *times = {};
+  *elapsed = 0;
+  return 0;
+}
+
+int Sysdeps<Uname>::operator()(struct utsname *name) {
+  *name = {};
+  strcpy(name->sysname, "DesktopOS");
+  strcpy(name->nodename, "desktop");
+  strcpy(name->release, "0");
+  strcpy(name->version, "0");
+#if defined(__x86_64__)
+  strcpy(name->machine, "x86_64");
+#elif defined(__aarch64__)
+  strcpy(name->machine, "aarch64");
+#else
+  strcpy(name->machine, "unknown");
+#endif
+  return 0;
+}
 
 int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t *written) {
   const auto *files = desktop::base::fileOperations();
@@ -346,6 +440,16 @@ int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int 
   return files ? files->open(pathname, flags, fd) : ENOSYS;
 }
 
+int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->openDirectory(path, handle) : ENOSYS;
+}
+
+int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t maxSize, size_t *bytesRead) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->readEntries(handle, buffer, maxSize, bytesRead) : ENOSYS;
+}
+
 int Sysdeps<Read>::operator()(int fd, void *buffer, size_t count, ssize_t *transferred) {
   const auto *files = desktop::base::fileOperations();
   if (!files) {
@@ -433,6 +537,141 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   return 0;
 }
 
+int Sysdeps<Access>::operator()(const char *path, int mode) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->access(path, mode) : ENOSYS;
+}
+
+int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->getCwd(buffer, size) : ENOSYS;
+}
+
+int Sysdeps<Chdir>::operator()(const char *path) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->chdir(path) : ENOSYS;
+}
+
+int Sysdeps<Dup>::operator()(int fd, int flags, int *newFd) {
+  if (flags & ~O_CLOEXEC) {
+    return EINVAL;
+  }
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->duplicate(fd, 0, newFd) : ENOSYS;
+}
+
+int Sysdeps<Dup2>::operator()(int fd, int flags, int newFd) {
+  if (flags & ~O_CLOEXEC) {
+    return EINVAL;
+  }
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->duplicateTo(fd, newFd) : ENOSYS;
+}
+
+int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  switch (request) {
+  case F_DUPFD:
+  case F_DUPFD_CLOEXEC:
+    return files->duplicate(fd, va_arg(args, int), result);
+  case F_GETFD:
+    *result = 0;
+    return 0;
+  case F_SETFD:
+    (void)va_arg(args, int);
+    *result = 0;
+    return 0;
+  case F_GETFL:
+    return files->statusFlags(fd, result);
+  case F_SETFL:
+    (void)va_arg(args, int);
+    *result = 0;
+    return 0;
+  default:
+    return EINVAL;
+  }
+}
+
+int Sysdeps<Tcgetattr>::operator()(int fd, struct termios *attr) {
+  if (sysdep<Isatty>(fd)) {
+    return ENOTTY;
+  }
+
+  *attr = {};
+  attr->c_iflag = ICRNL;
+  attr->c_oflag = OPOST | ONLCR;
+  attr->c_cflag = B38400 | CS8 | CREAD;
+  attr->c_lflag = ECHO | ICANON | ISIG;
+  attr->c_cc[VINTR] = 3;
+  attr->c_cc[VQUIT] = 28;
+  attr->c_cc[VERASE] = 127;
+  attr->c_cc[VKILL] = 21;
+  attr->c_cc[VEOF] = 4;
+  attr->c_cc[VMIN] = 1;
+  return 0;
+}
+
+int Sysdeps<Tcsetattr>::operator()(int fd, int, const struct termios *) {
+  return sysdep<Isatty>(fd) ? ENOTTY : 0;
+}
+
+int Sysdeps<Ttyname>::operator()(int fd, char *buffer, size_t size) {
+  if (sysdep<Isatty>(fd)) {
+    return ENOTTY;
+  }
+  constexpr char name[] = "/dev/console";
+  if (size < sizeof(name)) {
+    return ERANGE;
+  }
+  memcpy(buffer, name, sizeof(name));
+  return 0;
+}
+
+int Sysdeps<Tcgetwinsize>::operator()(int fd, struct winsize *window) {
+  if (sysdep<Isatty>(fd)) {
+    return ENOTTY;
+  }
+  *window = {};
+  window->ws_col = 80;
+  window->ws_row = 25;
+  return 0;
+}
+
+int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *argument, int *result) {
+  if (request == TIOCGPGRP) {
+    *static_cast<pid_t *>(argument) = sysdep<GetPid>();
+    *result = 0;
+    return 0;
+  }
+  if (request == TIOCSPGRP) {
+    *result = 0;
+    return 0;
+  }
+  if (request == TIOCGWINSZ) {
+    auto error = sysdep<Tcgetwinsize>(fd, static_cast<struct winsize *>(argument));
+    if (!error) {
+      *result = 0;
+    }
+    return error;
+  }
+  return ENOTTY;
+}
+
+int Sysdeps<Sigaction>::operator()(int, const struct sigaction *, struct sigaction *oldAction) {
+  // Signal delivery is not implemented by the kernel yet. Let programs establish their internal
+  // bookkeeping without claiming that a signal can actually arrive; the minimal zsh port rejects
+  // background/job-control constructs that would depend on it.
+  if (oldAction) {
+    *oldAction = {};
+    oldAction->sa_handler = SIG_DFL;
+  }
+  return 0;
+}
+
 // The contended path of every lock mlibc has. The uncontended one is a compare and exchange that
 // never reaches these; a thread arriving here has already lost that exchange and is parking on the
 // word it lost it on.
@@ -462,3 +701,20 @@ int Sysdeps<FutexWake>::operator()(int *pointer, bool all) {
   return (error == desktop::SystemCallError::kSuccess) ? 0 : static_cast<int>(error);
 }
 } // namespace mlibc
+
+// ioctl normally belongs to mlibc's optional glibc surface, which DesktopOS does not otherwise
+// build. Terminal window sizing is POSIX-facing functionality zsh uses directly, so provide the
+// small public entry point beside its sysdep instead of enabling that whole option.
+extern "C" int ioctl(int fd, unsigned long request, ...) {
+  va_list arguments;
+  va_start(arguments, request);
+  auto *argument = va_arg(arguments, void *);
+  va_end(arguments);
+
+  int result = 0;
+  if (auto error = mlibc::sysdep<Ioctl>(fd, request, argument, &result)) {
+    errno = error;
+    return -1;
+  }
+  return result;
+}

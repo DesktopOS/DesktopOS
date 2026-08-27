@@ -59,7 +59,7 @@ public:
   // no threads. An image, a stack and a thread go in afterwards, through the address space and
   // through Thread::create, so that what the kernel does to start the first program and what a
   // loader will do to start every other one are the same steps.
-  static ProcessRef create(const std::string &name);
+  static ProcessRef create(const std::string &name, unsigned parentId = 0);
 
   // The system process, which is the kernel. It is created once at boot and never collected, so
   // this is a bare pointer: it is what a processor falls back to when the process it was running is
@@ -84,6 +84,7 @@ public:
   State getState() const;
 
   unsigned getId();
+  unsigned getParentId();
 
   // The name of the image this process was built from, for diagnostics. It does not identify the
   // process -- the id does that -- and nothing requires it to be unique.
@@ -111,7 +112,7 @@ private:
   // The address space and the handle table are built by the caller and moved in, so that a process
   // that cannot be given either is one that was never created rather than one that has to be taken
   // apart again.
-  Process(unsigned id, const std::string &name, AddressSpaceRef addressSpace,
+  Process(unsigned id, unsigned parentId, const std::string &name, AddressSpaceRef addressSpace,
           std::unique_ptr<HandleTable> handles);
 
   // The threads of this process, registered by the thread constructor and removed as each one is
@@ -135,6 +136,7 @@ private:
   long exitCode_;
   std::unique_ptr<HandleTable> handles_;
   unsigned id_;
+  unsigned parentId_;
   std::string imageName_;
   Priority priority_;
   State state_;

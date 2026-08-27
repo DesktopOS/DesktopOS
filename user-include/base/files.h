@@ -50,6 +50,20 @@ struct FileOperations {
   // The pages behind an open descriptor, for mmap. `pages` receives a pageset handle the caller
   // owns and `offset` where in it the file begins.
   int (*pages)(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size);
+
+  // Directory traversal and process-local path state. Directory entries are written as the
+  // platform's struct dirent records, which is the buffer shape mlibc consumes.
+  int (*openDirectory)(const char *path, int *descriptor);
+  int (*readEntries)(int descriptor, void *buffer, size_t capacity, size_t *used);
+  int (*access)(const char *path, int mode);
+  int (*getCwd)(char *buffer, size_t size);
+  int (*chdir)(const char *path);
+
+  // Descriptor operations used by stdio and by zsh's movefd(). A duplicate shares the underlying
+  // open-file position, as POSIX descriptors do.
+  int (*duplicate)(int descriptor, int minimum, int *copy);
+  int (*duplicateTo)(int descriptor, int copy);
+  int (*statusFlags)(int descriptor, int *flags);
 };
 
 // Installs them, which whatever provides files does once before anything can ask. Null uninstalls,

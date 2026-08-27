@@ -28,6 +28,8 @@ interface Loader {
   launch @0 (name          :Text,
              standardOut   :UInt32 $Rpc.handle(channel),
              standardError :UInt32 $Rpc.handle(channel),
-             standardIn    :UInt32 $Rpc.handle(channel))
+             standardIn    :UInt32 $Rpc.handle(channel),
+             arguments     :List(Text),
+             environment   :List(Text))
          -> (process :UInt32 $Rpc.handle(process));
 }

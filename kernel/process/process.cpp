@@ -12,11 +12,11 @@ namespace desktop::kernel {
 std::atomic<unsigned> NextId(0);
 static Process *SystemProcess;
 
-Process::Process(unsigned id, const std::string &name, AddressSpaceRef addressSpace,
-                 std::unique_ptr<HandleTable> handles)
+Process::Process(unsigned id, unsigned parentId, const std::string &name,
+                 AddressSpaceRef addressSpace, std::unique_ptr<HandleTable> handles)
     : Object(Kind::kBroadcast), addressSpace_(std::move(addressSpace)), exitCode_(0),
-      handles_(std::move(handles)), id_(id), imageName_(name), priority_(Priority::kNormal),
-      state_(State::kRunning) {
+      handles_(std::move(handles)), id_(id), parentId_(parentId), imageName_(name),
+      priority_(Priority::kNormal), state_(State::kRunning) {
   if (!id) {
     // The system process is the kernel, and the processor is already running in it. Nothing creates
     // it a second time, and the extra reference is what keeps it from ever being collected.
@@ -32,7 +32,7 @@ Process::Process(unsigned id, const std::string &name, AddressSpaceRef addressSp
 // object outlives the process, for as long as a handle names it.
 Process::~Process() { assert(threads_.empty()); }
 
-ProcessRef Process::create(const std::string &name) {
+ProcessRef Process::create(const std::string &name, unsigned parentId) {
   if (name.empty()) {
     throw InvalidParameterException();
   }
@@ -41,7 +41,8 @@ ProcessRef Process::create(const std::string &name) {
   auto space = AddressSpace::create();
   auto handles = std::make_unique<HandleTable>();
 
-  return (new Process(NextId++, name, std::move(space), std::move(handles)))->makeShared<Process>();
+  return (new Process(NextId++, parentId, name, std::move(space), std::move(handles)))
+      ->makeShared<Process>();
 }
 
 ProcessRef Process::createSystemProcess() {
@@ -58,7 +59,8 @@ ProcessRef Process::createSystemProcess() {
   auto id = NextId++;
   assert(!id);
 
-  return (new Process(id, "Kernel", std::move(space), std::move(handles)))->makeShared<Process>();
+  return (new Process(id, 0, "Kernel", std::move(space), std::move(handles)))
+      ->makeShared<Process>();
 }
 
 Process *Process::system() { return SystemProcess; }
@@ -172,6 +174,8 @@ void Process::teardown() {
 }
 
 unsigned Process::getId() { return id_; }
+
+unsigned Process::getParentId() { return parentId_; }
 
 const std::string &Process::getImageName() const { return imageName_; }
 

@@ -7,6 +7,8 @@
  **********************************************************/
 #include <base/process.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 // A program that exists to be started by another one.
 //
@@ -27,6 +29,14 @@ int main(int argc, char *argv[], char *[]) {
   auto bootstrap = desktop::base::bootstrapChannel();
   printf("It was created holding channel %llu, and has %d argument(s).\n",
          static_cast<unsigned long long>(static_cast<uint64_t>(bootstrap)), argc);
+
+  // Test's explicit-argument launch. The ordinary launch above still arrives with only argv[0];
+  // when more were supplied, validate both vectors before reporting the usual success code.
+  if ((argc > 1) && ((argc != 3) || strcmp(argv[0], "custom-hello") || strcmp(argv[1], "one") ||
+                     strcmp(argv[2], "two") || !getenv("DESKTOP_LOADER_TEST") ||
+                     strcmp(getenv("DESKTOP_LOADER_TEST"), "passed"))) {
+    return 8;
+  }
 
   constexpr int kExitCode = 7;
   printf("Exiting with %d.\n", kExitCode);

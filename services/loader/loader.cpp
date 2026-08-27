@@ -430,7 +430,9 @@ struct Streams {
 
 void buildProcess(const loader::Located &image, const loader::Source &libraries, const char *name,
                   desktop::base::Channel &serviceRegistry, desktop::base::Channel &provider,
-                  desktop::base::System &system, Streams &streams, Launched &launched) {
+                  desktop::base::System &system, Streams &streams,
+                  const std::vector<std::string> &arguments,
+                  const std::vector<std::string> &environment, Launched &launched) {
   const auto &payload = image.payload;
 
   desktop::base::logDebug("Loading %s: %llu bytes at offset %llu, with libraries from %s.", name,
@@ -528,7 +530,8 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
   uintptr_t stackTop = 0;
   launched.stack = phase("Building the initial stack", [&] {
-    return loader::buildStack(launched.space, layout, name, bootstrap, stackTop);
+    return loader::buildStack(launched.space, layout, name, arguments, environment, bootstrap,
+                              stackTop);
   });
 
   desktop::base::logDebug(
@@ -697,7 +700,8 @@ public:
   // The archive's copy of a program, which is where the mount itself is assembled from.
   Session *startBoot(const char *name, bool service,
                      desktop::SystemRights systemRights = desktop::SystemRights::kNone,
-                     Streams streams = {}) {
+                     Streams streams = {}, std::vector<std::string> arguments = {},
+                     std::vector<std::string> environment = {}) {
     ArchiveSource programs(archive_, service ? kServicesDirectory : kAppsDirectory);
     ArchiveSource libraries(archive_, kLibrariesDirectory);
 
@@ -710,7 +714,8 @@ public:
       return nullptr;
     }
 
-    return startWith(name, service, systemRights, image, libraries, std::move(streams));
+    return startWith(name, service, systemRights, image, libraries, std::move(streams),
+                     std::move(arguments), std::move(environment));
   }
 
   // The rest of starting one, once somebody has said where its bytes are and where its libraries
@@ -718,7 +723,8 @@ public:
   // volume, which is the point of the split.
   Session *startWith(const char *name, bool service, desktop::SystemRights systemRights,
                      const loader::Located &image, const loader::Source &libraries,
-                     Streams streams = {}) {
+                     Streams streams = {}, std::vector<std::string> arguments = {},
+                     std::vector<std::string> environment = {}) {
     try {
       // Both ends before the process, because one of them has to be in hand when it is created and
       // the other is what the loader keeps in order to answer it.
@@ -748,7 +754,7 @@ public:
       session->name = name;
 
       buildProcess(image, libraries, name, registry.second, provided.second, system, streams,
-                   session->launched);
+                   arguments, environment, session->launched);
 
       // Only now, because until the process is built there is a path on which the session is
       // dropped, and a channel this had already moved into it is one nothing would close.
@@ -896,7 +902,8 @@ public:
   desktop::base::Async<Session *>
   startFromNamespace(const std::string &path, bool asService = false,
                      desktop::SystemRights systemRights = desktop::SystemRights::kNone,
-                     Streams streams = {}) {
+                     Streams streams = {}, std::vector<std::string> arguments = {},
+                     std::vector<std::string> environment = {}) {
     // Where the program is, and where its libraries are. Strip the program's own name and the
     // directory holding it, and what is left is the install the two share -- so
     // /Desktop/Apps/Hello has its libraries in /Desktop/Libraries, which is the layout the archive
@@ -980,8 +987,8 @@ public:
     }
 
     loader::Located image{program.payload, program.pages};
-    auto *session =
-        startWith(name.c_str(), asService, systemRights, image, libraries, std::move(streams));
+    auto *session = startWith(name.c_str(), asService, systemRights, image, libraries,
+                              std::move(streams), std::move(arguments), std::move(environment));
 
     rootTransport.stop();
     namespaceTransport.stop();
@@ -993,6 +1000,16 @@ public:
   desktop::base::rpc::Handled launch(LaunchContext context) override {
     std::string requested = context.params().getName().cStr();
     desktop::base::logDebug("A program asked for %s to be started.", requested.c_str());
+
+    std::vector<std::string> arguments;
+    for (auto argument : context.params().getArguments()) {
+      arguments.emplace_back(argument.cStr());
+    }
+
+    std::vector<std::string> environment;
+    for (auto entry : context.params().getEnvironment()) {
+      environment.emplace_back(entry.cStr());
+    }
 
     // What the caller chose for it to print to, which is usually nothing at all: a process given no
     // stream opens the console itself. Claimed here so that every way out of this closes them --
@@ -1008,11 +1025,13 @@ public:
 
     // Once the installed catalog is active, a bare name is resolved inside it too. An absolute path
     // remains useful for launching an image outside the catalog's Apps directory.
-    auto *session = requested.starts_with('/')
-                        ? co_await startFromNamespace(
-                              requested, false, desktop::SystemRights::kNone, std::move(streams))
-                        : co_await startNamed(requested, false, desktop::SystemRights::kNone,
-                                              std::move(streams));
+    auto *session =
+        requested.starts_with('/')
+            ? co_await startFromNamespace(requested, false, desktop::SystemRights::kNone,
+                                          std::move(streams), std::move(arguments),
+                                          std::move(environment))
+            : co_await startNamed(requested, false, desktop::SystemRights::kNone,
+                                  std::move(streams), std::move(arguments), std::move(environment));
     if (!session) {
       // Nothing distinguishes an archive with no such entry from an image that would not load, at
       // this level: both are the name not naming something startable.
@@ -1295,14 +1314,17 @@ private:
   desktop::base::Async<Session *>
   startNamed(const std::string &name, bool service,
              desktop::SystemRights systemRights = desktop::SystemRights::kNone,
-             Streams streams = {}) {
+             Streams streams = {}, std::vector<std::string> arguments = {},
+             std::vector<std::string> environment = {}) {
     if (catalogState_ == CatalogState::kInstalled) {
       auto directory = service ? kServicesDirectory : kAppsDirectory;
       auto path = std::string(directory) + '/' + name;
-      co_return co_await startFromNamespace(path, service, systemRights, std::move(streams));
+      co_return co_await startFromNamespace(path, service, systemRights, std::move(streams),
+                                            std::move(arguments), std::move(environment));
     }
 
-    co_return startBoot(name.c_str(), service, systemRights, std::move(streams));
+    co_return startBoot(name.c_str(), service, systemRights, std::move(streams),
+                        std::move(arguments), std::move(environment));
   }
 
   const loader::Declaration *declarationFor(const std::string &service) const {

@@ -28,3 +28,6 @@
 [submodule "external/terminus-font"]
 	path = external/terminus-font
 	url = https://github.com/mikebeaton/terminus-font-4.49.1.git
+[submodule "external/zsh"]
+	path = external/zsh
+	url = https://github.com/zsh-users/zsh.git

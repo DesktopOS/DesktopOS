@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
+#include <vector>
 
 namespace loader {
 
@@ -24,9 +25,10 @@ namespace loader {
 // -- and a loader that used a larger one would map two segments onto one page.
 inline constexpr size_t kPageSize = 0x1000;
 
-// How much stack a process starts with. The same as the kernel gives the one process it starts, and
-// for the same reason: it is what the C library needs before it can place anything of its own.
-inline constexpr size_t kStackSize = 8 * kPageSize;
+// How much stack a process starts with. This is deliberately larger than the kernel's bootstrap
+// stack: a real application has ordinary call chains and zsh has individual command-lookup frames
+// close to 32 KiB, so the bootstrap-sized eight pages are not a usable process stack.
+inline constexpr size_t kStackSize = 256 * kPageSize;
 
 // One file in the boot archive, using the shared reader's validated view directly. It is also what
 // a file reached through the namespace is described by, the three fields a loader needs of one --
@@ -123,5 +125,7 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
 // of the same pages in this one -- there being no way to write into another address space directly,
 // and no reason to want one.
 desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layout &layout,
-                               const char *name, const Bootstrap &handles, uintptr_t &stackTop);
+                               const char *name, const std::vector<std::string> &arguments,
+                               const std::vector<std::string> &environment,
+                               const Bootstrap &handles, uintptr_t &stackTop);
 } // namespace loader
