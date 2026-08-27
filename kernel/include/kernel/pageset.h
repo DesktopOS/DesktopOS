@@ -208,6 +208,11 @@ public:
   // all of memory, or kNoAddressLimit for one that can.
   static PagesetRef createContiguous(size_t size, physaddr_t limit);
 
+  // Individually allocated, fully present pages, ordered by physical address so a device can
+  // combine neighbours into scatter/gather runs. `addresses` receives that same page order.
+  static PagesetRef createScatter(size_t size, physaddr_t limit,
+                                  std::vector<physaddr_t> &addresses);
+
   // Memory a program outside the kernel produces when asked, which is what pagerCreatePageset
   // makes and what a file is. Every offset is claimed from the start and none of them costs a page
   // until something faults on it and the pager answers.

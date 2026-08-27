@@ -10,6 +10,7 @@
 #include <kernel/device_table.h>
 #include <kernel/pageset.h>
 #include <kernel/system.h>
+#include <limits>
 
 // The kernel side of common-include/base/system/pageset.h.
 namespace desktop::kernel::syscall {
@@ -111,6 +112,47 @@ SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintpt
 
   space.copyIn(pageset, &value, sizeof(value));
   space.copyIn(address, &base, sizeof(base));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError pagesetCreateScatter(SystemHandle system, size_t size, uintptr_t addressLimit,
+                                     PagesetHandle *pageset, uintptr_t *addresses) {
+  auto &caller = *currentProcess();
+
+  SystemRights rights;
+  auto authority = caller.handles().lookup<System>(slotOf(system), rights);
+  if (!authority) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kCreateScatterPageset)) {
+    return SystemCallError::kAccess;
+  }
+
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  // Written without adding kPageSize - 1, so a request near SIZE_MAX cannot wrap while its output
+  // extent is being proved. Pageset::roundSize performs the corresponding input validation.
+  auto pages = size / kPageSize + ((size % kPageSize) ? 1 : 0);
+  if (pages > std::numeric_limits<size_t>::max() / sizeof(*addresses)) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, pageset) || !isWritable(space, addresses, pages * sizeof(*addresses))) {
+    return SystemCallError::kAccess;
+  }
+
+  auto limit = addressLimit ? static_cast<physaddr_t>(addressLimit) : kNoAddressLimit;
+  std::vector<physaddr_t> frames;
+  auto created = Pageset::createScatter(size, limit, frames);
+  auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
+
+  static_assert(sizeof(uintptr_t) == sizeof(physaddr_t));
+  space.copyIn(addresses, frames.data(), frames.size() * sizeof(frames.front()));
+  space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
 

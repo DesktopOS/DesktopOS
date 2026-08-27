@@ -63,6 +63,39 @@ void checkContiguous(size_t size, physaddr_t limit) {
     *memory = 0xd7;
   }
 }
+
+// A scattered pageset is one ordinary allocation per logical page. The list a driver receives has
+// to describe the same order faulting the pageset sees, and sorting that order must not lose or
+// duplicate a frame.
+void checkScatter(size_t size, physaddr_t limit) {
+  std::vector<physaddr_t> addresses;
+  auto pageset = Pageset::createScatter(size, limit, addresses);
+  auto extent = pageset->getSize();
+
+  if ((extent < size) || (extent % kPageSize) || (addresses.size() != extent / kPageSize) ||
+      !pageset->directMapped()) {
+    panic("A scattered pageset has the wrong shape");
+  }
+
+  for (size_t i = 0; i < addresses.size(); ++i) {
+    auto address = addresses[i];
+    if ((address % kPageSize) || ((limit != kNoAddressLimit) && (address + kPageSize > limit)) ||
+        (i && (address <= addresses[i - 1]))) {
+      panic("A scattered pageset returned an invalid physical page list");
+    }
+
+    auto fault = pageset->fault(i * kPageSize);
+    if ((fault.kind != PagesetFault::Kind::kReady) || (fault.physical != address)) {
+      panic("A scattered pageset's physical list does not match its logical pages");
+    }
+
+    auto memory = static_cast<uint8_t *>(physicalAddressToVirtual(address));
+    if (*memory) {
+      panic("A scattered pageset handed out a page that was not cleared");
+    }
+    *memory = 0xd7;
+  }
+}
 } // namespace
 
 // What user mode cannot reach, checked here instead.
@@ -77,6 +110,7 @@ void pagesetSelfTest() {
   // by a page that is never given back -- which is the pool doing its job and not a leak, but is
   // indistinguishable from one in a count of free pages.
   checkContiguous(kPageSize, kNoAddressLimit);
+  checkScatter(kPageSize, kNoAddressLimit);
 
   auto before = freePages();
 
@@ -85,15 +119,17 @@ void pagesetSelfTest() {
   checkContiguous(kPageSize, kNoAddressLimit);
   checkContiguous(size_t{5} * kPageSize, kNoAddressLimit);
   checkContiguous(bytesInOrder(kMaxAllocationOrder), kNoAddressLimit);
+  checkScatter(size_t{5} * kPageSize + 1, kNoAddressLimit);
 
   // Below four gigabytes, which is where the regions are cut so that this bound is exact rather
   // than a search.
   checkContiguous(size_t{2} * kPageSize, physaddr_t{1} << 32);
+  checkScatter(size_t{3} * kPageSize, physaddr_t{1} << 32);
 
   // Every one of those went out of scope with its last reference, so the allocator has all of it
   // back. This is the check that says the destructor gives up the whole block and not one page.
   if (freePages() != before) {
-    panic("A contiguous pageset did not give its pages back");
+    panic("A device pageset did not give its pages back");
   }
 
   // Past the allocator's largest block is refused rather than a panic from inside it.

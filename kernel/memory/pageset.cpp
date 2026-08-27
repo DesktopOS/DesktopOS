@@ -207,6 +207,32 @@ PagesetRef Pageset::createContiguous(size_t size, physaddr_t limit) {
   }
 }
 
+PagesetRef Pageset::createScatter(size_t size, physaddr_t limit,
+                                  std::vector<physaddr_t> &addresses) {
+  auto rounded = roundSize(size);
+  if (rounded > kMaxSize) {
+    throw InvalidParameterException();
+  }
+
+  // Make the object first. A failure below then releases it normally, and its destructor gives
+  // back every page already installed in a slot without a separate partial-allocation path here.
+  std::vector<physaddr_t> slots(rounded / kPageSize, kUnallocated);
+  auto created = (new Pageset(Source::kZero, Ownership::kPages, rounded, true, 0, std::move(slots),
+                              nullptr, 0, nullptr))
+                     ->makeShared<Pageset>();
+
+  for (auto &slot : created->slots_) {
+    slot = allocatePages(0, true, limit);
+  }
+
+  // Logical order is ours to choose. Sorting makes pages that happened to be neighbours appear
+  // next to one another in the pageset, which lets a driver describe them as one DMA run without
+  // imposing a contiguous-allocation requirement on any of them.
+  std::sort(created->slots_.begin(), created->slots_.end());
+  addresses = created->slots_;
+  return created;
+}
+
 PagesetRef Pageset::createPaged(const std::shared_ptr<PagerState> &pager, uintptr_t key,
                                 size_t size) {
   auto rounded = roundSize(size);

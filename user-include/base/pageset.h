@@ -54,6 +54,11 @@ public:
   static Pageset createContiguous(SystemHandle system, size_t size, uintptr_t addressLimit,
                                   uintptr_t &address);
 
+  // A fully resident pageset of individually allocated pages. `addresses` has one entry for every
+  // rounded page, in pageset-offset order. `system` must carry kCreateScatterPageset.
+  static Pageset createScatter(SystemHandle system, size_t size, uintptr_t addressLimit,
+                               uintptr_t *addresses);
+
   // The archive the system booted from. Every caller gets a handle to the one pageset, so it
   // carries neither kWrite nor kAlloc.
   static Pageset bootArchive();
@@ -84,6 +89,14 @@ inline Pageset PagesetRef::createContiguous(SystemHandle system, size_t size,
                                             uintptr_t addressLimit, uintptr_t &address) {
   PagesetHandle pageset;
   check(pagesetCreateContiguous(system, size, addressLimit, &pageset, &address));
+
+  return Pageset(PagesetRef(pageset, size));
+}
+
+inline Pageset PagesetRef::createScatter(SystemHandle system, size_t size, uintptr_t addressLimit,
+                                         uintptr_t *addresses) {
+  PagesetHandle pageset;
+  check(pagesetCreateScatter(system, size, addressLimit, &pageset, addresses));
 
   return Pageset(PagesetRef(pageset, size));
 }

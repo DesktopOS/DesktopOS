@@ -70,6 +70,19 @@ SystemCall SystemCallError pagesetCreateContiguous(SystemHandle system, size_t s
                                                    uintptr_t addressLimit, PagesetHandle *pageset,
                                                    uintptr_t *address);
 
+// Creates a pageset over individually allocated physical pages, and reports where each page is.
+//
+// The size is rounded up to whole pages. `addresses` must have room for one uintptr_t per rounded
+// page, in pageset-offset order. Every page exists and is zeroed before the call returns, and the
+// pageset owns them until its last reference goes away. The kernel orders the pages by physical
+// address, so adjacent frames can be combined into scatter/gather runs by a device driver.
+//
+// `addressLimit` has the same meaning it does for pagesetCreateContiguous. This call reveals the
+// physical location of memory and therefore requires kCreateScatterPageset on `system`.
+SystemCall SystemCallError pagesetCreateScatter(SystemHandle system, size_t size,
+                                                uintptr_t addressLimit, PagesetHandle *pageset,
+                                                uintptr_t *addresses);
+
 // The archive the system booted from, which is where the first program's own image came from.
 //
 // On return, pageset will contain a handle to a pageset over it and size will contain its extent,

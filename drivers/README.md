@@ -130,11 +130,13 @@ device and must not reach the table.
 ## System authority: privileged operations as handle rights
 
 `pagesetCreatePhysical` is the whole of what stands between a program and every byte of physical
-memory. It and `pagesetCreateContiguous` take a `SystemHandle`, and each requires its own right:
+memory. It, `pagesetCreateContiguous` and `pagesetCreateScatter` take a `SystemHandle`, and each
+requires its own right:
 
 ```cpp
 pagesetCreatePhysical(SystemHandle system, ...);   // kCreatePhysicalPageset
 pagesetCreateContiguous(SystemHandle system, ...); // kCreateContiguousPageset
+pagesetCreateScatter(SystemHandle system, ...);    // kCreateScatterPageset
 ```
 
 The kernel creates one all-rights System handle for the initial Loader. A service manifest can name
@@ -488,11 +490,13 @@ matter, and nothing does yet.
 
 ### DMA
 
-`pagesetCreateContiguous`, over `allocatePages(order, zeroed, limit)`, wrapped in a
-`ContiguousPageset` that knows its physical base and frees itself when the last handle closes. It
-requires a separate System right from `pagesetCreatePhysical`, and for a related reason: it is the
-one call that tells a program where memory is, which is the other half of what pointing a device at
-a buffer takes. The Device Manager reaches it directly with its manifest-granted System handle.
+`pagesetCreateContiguous`, over `allocatePages(order, zeroed, limit)`, wraps one allocator block in
+a pageset that knows its physical base and frees itself when the last handle closes.
+`pagesetCreateScatter` instead allocates and zeroes one page at a time, sorts the frames into
+physical order, and returns both one pageset and one address per page. Both require rights separate
+from `pagesetCreatePhysical`, because saying where memory is is the other half of pointing a device
+at it. The Device Manager reaches the contiguous form directly with its manifest-granted System
+handle; a driver whose protocol accepts a scatter list may be granted the scattered form instead.
 
 The kernel side is better prepared than it looks. `order` gives 2^order pages contiguous and aligned
 to their own size, up to 4 MB. `limit` already exists for *"a device that cannot address all of

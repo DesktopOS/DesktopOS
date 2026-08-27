@@ -38,6 +38,11 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
+  if (name == "scatter-memory") {
+    right = desktop::SystemRights::kCreateScatterPageset;
+    return true;
+  }
+
   if (name == "interrupts") {
     right = desktop::SystemRights::kCreateInterrupt;
     return true;

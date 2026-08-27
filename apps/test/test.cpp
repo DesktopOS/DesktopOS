@@ -818,6 +818,16 @@ static int mapPageset() {
     return 1;
   }
 
+  uintptr_t scatteredAddresses[4] = {};
+  desktop::PagesetHandle scattered;
+  auto refusedScatter = desktop::base::pagesetCreateScatter(
+      system, sizeof(scatteredAddresses) / sizeof(scatteredAddresses[0]) * kPageSize, 0, &scattered,
+      scatteredAddresses);
+  debugf("Asking for scattered device memory: %ld.\n", static_cast<long>(refusedScatter));
+  if (refusedScatter != desktop::SystemCallError::kBadFile) {
+    return 1;
+  }
+
   rejected = request;
   rejected.pageset = desktop::PagesetHandle(static_cast<uint64_t>(vmar));
   debugf("A pageset handle that names the reservation: %ld.\n",

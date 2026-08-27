@@ -99,9 +99,10 @@ int main() {
   failures += expectManifest(R"({"program":"Program","services":["service"],"system":[]})",
                              desktop::SystemRights::kNone);
   failures += expectManifest(
-      R"({"program":"Program","services":["service"],"system":["physical-memory","contiguous-memory"]})",
+      R"({"program":"Program","services":["service"],"system":["physical-memory","contiguous-memory","scatter-memory"]})",
       desktop::SystemRights::kCreatePhysicalPageset |
-          desktop::SystemRights::kCreateContiguousPageset);
+          desktop::SystemRights::kCreateContiguousPageset |
+          desktop::SystemRights::kCreateScatterPageset);
 
   failures +=
       expectRefused(R"({"program":"Program","services":["service"],"system":true})", "array");
