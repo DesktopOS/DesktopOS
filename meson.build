@@ -1127,7 +1127,7 @@ if machine == 'pc'
     '-vga',
     'none',
     '-device',
-    'virtio-gpu-pci',
+    'virtio-gpu-pci,xres=2880,yres=2160',
     '-device',
     'virtio-keyboard-pci',
     '-drive',
@@ -1213,7 +1213,7 @@ else
     'virtio-rng-device',
     # And the display, which is the PC's virtio-gpu-pci on this board's transport.
     '-device',
-    'virtio-gpu-device',
+    'virtio-gpu-device,xres=2880,yres=2160',
     '-device',
     'virtio-keyboard-device',
     # And a disk, whose every sector says which sector it is -- see

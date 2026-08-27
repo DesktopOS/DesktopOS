@@ -183,10 +183,11 @@ board has nothing. Taking VGA text mode on the PC would have been most of a day'
 two machines sharing no code, with the aarch64 console still to write from nothing. The virtio device
 is more work once and then it is done twice.
 
-**The framebuffer is contiguous memory the driver mints.** `RESOURCE_ATTACH_BACKING` names physical
-addresses, and an ordinary pageset's pages are neither contiguous nor knowable from user space. So
-the driver's manifest carries `contiguous-memory` and it allocates its own, rather than taking from
-the Device Manager's shared DMA pool -- a quarter of a megabyte, which one screen does not fit in.
+**The framebuffer is scattered memory the driver mints.** `RESOURCE_ATTACH_BACKING` accepts one
+physical run after another, so the driver asks the kernel for a fully resident pageset and its page
+addresses, combines neighbouring pages into runs, and attaches those. Its manifest carries
+`scatter-memory`; the Device Manager's contiguous DMA pool remains the quarter-megabyte command
+area rather than being made large enough to hold a screen.
 
 ## What is not here
 

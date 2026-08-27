@@ -51,27 +51,32 @@ constexpr uint16_t kControlQueue = 0;
 // of them is a round trip the caller waits for -- so the ring exists to be a ring.
 constexpr uint16_t kQueueSize = 8;
 
-// Where in the DMA pool the rings stop and the command buffers begin, and how the two buffers are
-// laid out after that. A page for the rings, which eight descriptors do not come close to filling,
-// and a page each for the request and the response so that neither shares a cache line with the
-// other while the device is writing one of them.
-constexpr size_t kRequestOffset = kPageSize;
-constexpr size_t kResponseOffset = 2 * kPageSize;
-constexpr size_t kCommandExtent = kPageSize;
-
-// The picture. A hundred and twenty-eight columns and sixty-four rows of the console's eight by
-// twelve cell, and three megabytes of pixels -- which is an order ten block, the largest the page
-// allocator serves, so this is as large as a framebuffer minted in one piece can be.
+// The picture. Fixed rather than taken from the device: a display's preferred mode on the virt
+// board is whatever QEMU's default happens to be, and a console that changed size with it would be
+// a console whose layout depended on a command line. Asking the device is still worth doing -- see
+// readDisplayInfo -- because a mode larger than the device supports is one that shows nothing.
 //
-// Fixed rather than taken from the device. A display's preferred mode on the virt board is whatever
-// QEMU's default happens to be, and a console that changed size with it would be a console whose
-// layout depended on a command line. Asking the device is still worth doing -- see readDisplayInfo
-// -- because a mode larger than the device supports is one that shows nothing.
-constexpr uint32_t kWidth = 1024;
-constexpr uint32_t kHeight = 768;
+// Its pages are scattered rather than one allocator block. At four bytes per pixel this mode is
+// nearly twenty-five megabytes, which would otherwise require a thirty-two-megabyte order thirteen
+// allocation from an allocator deliberately capped at order ten.
+constexpr uint32_t kWidth = 2880;
+constexpr uint32_t kHeight = 2160;
 constexpr uint32_t kBytesPerPixel = 4;
 constexpr uint32_t kStride = kWidth * kBytesPerPixel;
 constexpr size_t kFrameSize = static_cast<size_t>(kStride) * kHeight;
+constexpr size_t kFramePages = (kFrameSize + kPageSize - 1) / kPageSize;
+
+// Where in the DMA pool the rings stop and the command buffers begin. Most commands fit in their
+// header, but attach-backing carries one entry per physical run. Reserving for the worst case --
+// every framebuffer page separate -- keeps fragmentation from changing whether the command fits.
+constexpr size_t kAttachCommandSize = sizeof(desktop::virtiogpu::ResourceAttachBacking) +
+                                      kFramePages * sizeof(desktop::virtiogpu::MemoryEntry);
+constexpr size_t kRequestOffset = kPageSize;
+constexpr size_t kRequestExtent = (kAttachCommandSize + kPageSize - 1) & ~(kPageSize - 1);
+constexpr size_t kResponseOffset = kRequestOffset + kRequestExtent;
+constexpr size_t kResponseExtent = kPageSize;
+
+static_assert(kFrameSize % kPageSize == 0);
 
 // The one resource this creates. Resource zero is reserved by the protocol to mean "none", which is
 // what a scanout is set to in order to turn it off.
@@ -109,14 +114,12 @@ struct BoundDevice {
 
   // The framebuffer, which is this driver's own rather than a share of the pool.
   //
-  // It has to be contiguous and it has to be big: attaching backing names physical addresses, and
-  // an ordinary pageset's pages are neither contiguous nor knowable from user space. The pool bind
-  // carries is a quarter of a megabyte and one screen is more than a megabyte, so this is minted
-  // here against the contiguous-memory right the manifest declares.
+  // Unlike the command pool, it need not be contiguous: attach-backing accepts a list of physical
+  // runs. It is minted here against the scatter-memory right the manifest declares.
   desktop::base::Pageset frame;
   desktop::base::Vmar frameMapping;
   uint8_t *pixels = nullptr;
-  uintptr_t frameAddress = 0;
+  size_t frameRuns = 0;
 
   desktop::base::Channel provider;
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer;
@@ -151,6 +154,12 @@ public:
   // Sends `length` bytes of the request buffer and waits for `expected` bytes of answer. False when
   // the device refused, said something else, or the queue would not take the chain.
   desktop::base::Async<bool> send(size_t length, size_t expected) {
+    if ((length > kRequestExtent) || (expected > kResponseExtent)) {
+      desktop::base::logError("%s's command buffers are too small for a request.",
+                              device_.name.c_str());
+      co_return false;
+    }
+
     desktop::virtio::Queue::Buffer buffers[2] = {
         {device_.requestAddress, static_cast<uint32_t>(length), false},
         {device_.responseAddress, static_cast<uint32_t>(expected), true},
@@ -524,10 +533,10 @@ public:
         executor_, device->provider.handle(), *servers_.back());
     device->providerServer->start();
 
-    desktop::base::logInfo("Took %s: %ux%u, %llu bytes at %llx, interrupt %u.", name.c_str(),
-                           kWidth, kHeight, static_cast<unsigned long long>(kFrameSize),
-                           static_cast<unsigned long long>(device->frameAddress),
-                           description.getInterruptNumber());
+    desktop::base::logInfo(
+        "Took %s: %ux%u, %llu bytes in %llu physical runs, interrupt %u.", name.c_str(), kWidth,
+        kHeight, static_cast<unsigned long long>(kFrameSize),
+        static_cast<unsigned long long>(device->frameRuns), description.getInterruptNumber());
 
     context.handles.provider = pair.second.release();
     devices_.push_back(std::move(device));
@@ -540,7 +549,7 @@ private:
   // device can reach, and the two command buffers.
   bool start(BoundDevice &device, ::Device::Reader description) {
     auto extent = static_cast<size_t>(description.getDmaSize());
-    if (extent < kResponseOffset + kCommandExtent) {
+    if (extent < kResponseOffset + kResponseExtent) {
       desktop::base::logError("%s was given too little memory to command it through.",
                               device.name.c_str());
       return false;
@@ -606,16 +615,19 @@ private:
       co_return false;
     }
 
-    // The framebuffer, contiguous because attaching backing names physical addresses.
+    // A virtually contiguous framebuffer over individually allocated physical pages. The address
+    // array has one entry per page in logical order, which is exactly the order attach-backing
+    // describes to the device.
     auto system = desktop::base::systemHandle();
     if (!system.isValid()) {
       desktop::base::logError("Granted no system authority, so there is nowhere to put a picture.");
       co_return false;
     }
 
+    std::vector<uintptr_t> addresses(kFramePages);
     try {
       device.frame =
-          desktop::base::PagesetRef::createContiguous(system, kFrameSize, 0, device.frameAddress);
+          desktop::base::PagesetRef::createScatter(system, kFrameSize, 0, addresses.data());
       device.frameMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kFrameSize);
       device.pixels = reinterpret_cast<uint8_t *>(device.frameMapping.map(
           device.frame, kFrameSize, desktop::MemoryPermissions::kReadWrite,
@@ -641,20 +653,29 @@ private:
       co_return false;
     }
 
-    // One entry, which is what contiguous memory buys: a scattered framebuffer would be an entry
-    // per run and a request too big for the buffer it is written into.
+    // Build the protocol's scatter list in the request buffer itself. The kernel sorted the
+    // physical pages, so a free run becomes one entry rather than one entry per page.
     auto &attached = commands.as<desktop::virtiogpu::ResourceAttachBacking>(
         desktop::virtiogpu::kCmdResourceAttachBacking);
     attached.resourceId = kResourceId;
-    attached.entryCount = 1;
+    auto *entries = reinterpret_cast<desktop::virtiogpu::MemoryEntry *>(&attached + 1);
 
-    auto &entry = *reinterpret_cast<desktop::virtiogpu::MemoryEntry *>(&attached + 1);
-    entry.address = device.frameAddress;
-    entry.length = static_cast<uint32_t>(kFrameSize);
-    entry.padding = 0;
+    for (auto address : addresses) {
+      if (device.frameRuns &&
+          (entries[device.frameRuns - 1].address + entries[device.frameRuns - 1].length ==
+           address)) {
+        entries[device.frameRuns - 1].length += kPageSize;
+        continue;
+      }
 
-    if (!co_await commands.send(sizeof(attached) + sizeof(entry),
-                                sizeof(desktop::virtiogpu::Header))) {
+      entries[device.frameRuns++] = {static_cast<uint64_t>(address),
+                                     static_cast<uint32_t>(kPageSize), 0};
+    }
+    attached.entryCount = static_cast<uint32_t>(device.frameRuns);
+
+    auto attachLength = sizeof(desktop::virtiogpu::ResourceAttachBacking) +
+                        device.frameRuns * sizeof(desktop::virtiogpu::MemoryEntry);
+    if (!co_await commands.send(attachLength, sizeof(desktop::virtiogpu::Header))) {
       co_return false;
     }
 
