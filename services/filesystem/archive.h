@@ -34,6 +34,12 @@ struct Entry {
   uint64_t size = 0;
   bool directory = false;
 
+  // The archive format records no times and no attributes -- see tools/mkbootarchive.py, whose
+  // entries are a path, an offset and a length. These are here because listEntries() fills them
+  // for every backend, and they stay zero because zero is what "unknown" is.
+  uint64_t modified = 0;
+  bool readOnly = false;
+
   // Which node this names, indexing Tree::nodes for a directory and Tree::files for a file.
   size_t index = 0;
 };

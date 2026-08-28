@@ -77,6 +77,11 @@ struct FileDescription {
   uint64_t window = 0;
   uint64_t size = 0;
   uint64_t position = 0;
+
+  // What map() said about the file besides its bytes. Kept so that fstat() on an open descriptor
+  // answers without a second message -- which is why File.map returns them at all.
+  uint64_t modified = 0;
+  bool readOnly = false;
 };
 
 struct DirectoryEntry {
@@ -94,6 +99,16 @@ struct Descriptor {
   int stream = -1;
   std::shared_ptr<FileDescription> file;
   std::shared_ptr<DirectoryDescription> directory;
+
+  // The canonical path this was opened as, which is what makes openat() and fstatat() possible.
+  //
+  // A path rather than a handle, because the namespace resolves one component per message from a
+  // Directory capability and a descriptor does not keep the channel it was opened on -- see
+  // FileDescription. Re-walking from the root costs a message per component, which is what a walk
+  // pays today anyway; holding the directory channel open instead is the thing to do when a walk
+  // is slow because of this, and it is a change to what a descriptor keeps rather than to what
+  // openat() means.
+  std::string path;
 };
 
 // Everything the process holds on behalf of its descriptors.
@@ -105,11 +120,13 @@ struct Descriptor {
 class Files {
 public:
   int open(const char *path, int flags, int *descriptor);
+  int openAt(int directory, const char *path, int flags, int *descriptor);
   int read(int descriptor, void *buffer, size_t count, long *transferred);
   int write(int descriptor, const void *buffer, size_t count, long *transferred);
   int seek(int descriptor, int64_t offset, int whence, int64_t *position);
   int close(int descriptor);
-  int measure(int descriptor, const char *path, uint64_t *size, base::FileKind *kind);
+  int measure(int descriptor, const char *path, base::FileInformation *into);
+  int measureAt(int directory, const char *path, base::FileInformation *into);
   int pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size);
   int openDirectory(const char *path, int *descriptor);
   int readEntries(int descriptor, void *buffer, size_t capacity, size_t *used);
@@ -150,6 +167,11 @@ private:
   int locate(const char *path, FileDescription &into, bool &directory);
   int list(const char *path, std::vector<DirectoryEntry> &entries);
   int normalize(const char *path, std::string &normalized) const;
+
+  // normalize(), but against a descriptor's directory instead of the working directory. An
+  // absolute path and AT_FDCWD both mean the working directory, which is what the *at() family
+  // says they mean.
+  int resolveAt(int directory, const char *path, std::string &normalized);
   int streamOf(int descriptor);
 
   base::Executor executor_;
@@ -354,6 +376,8 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
 
   into.window = placed.results().getOffset();
   into.size = placed.results().getSize();
+  into.modified = placed.results().getModified();
+  into.readOnly = placed.results().getReadOnly();
 
   auto extent = (into.window + into.size + kPageSize - 1) & ~uint64_t{kPageSize - 1};
   if (!extent) {
@@ -529,9 +553,26 @@ int Files::place(Descriptor opened, int minimum) {
   return static_cast<int>(descriptors_.size()) - 1 + kFirstDescriptor;
 }
 
+// open() is openat() against the working directory, and is not written out a second time here.
+//
+// It used to refuse a directory with EISDIR, which is not what POSIX says and not what callers
+// expect: toybox's ls descends into a single directory named on the command line with a plain
+// open(), and its dirtree walk descends with openat(), so the two spellings have to mean the same
+// thing or the same walk works one way and fails the other. Reading such a descriptor is what
+// gets EISDIR, in read() below.
 int Files::open(const char *path, int flags, int *descriptor) {
-  // Read only, because nothing here can write yet and a program told its write succeeded would be
-  // told a lie. O_RDONLY is zero, so this is what the access mode has to be.
+  return openAt(AT_FDCWD, path, flags, descriptor);
+}
+
+// A file or a directory, whichever the name turns out to be. A walk descends by opening the
+// directory it is about to read, and the descriptor it gets back is the one fdopendir() then reads
+// entries from.
+int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
+  std::string resolved;
+  if (auto error = resolveAt(directory, path, resolved)) {
+    return error;
+  }
+
   if ((flags & O_ACCMODE) != O_RDONLY) {
     return EROFS;
   }
@@ -541,20 +582,54 @@ int Files::open(const char *path, int flags, int *descriptor) {
   }
 
   auto file = std::make_shared<FileDescription>();
-  auto directory = false;
-  if (auto error = locate(path, *file, directory)) {
+  auto isDirectory = false;
+  if (auto error = locate(resolved.c_str(), *file, isDirectory)) {
     return error;
   }
 
-  if (directory) {
-    return EISDIR;
+  if (isDirectory) {
+    if (auto error = openDirectory(resolved.c_str(), descriptor)) {
+      return error;
+    }
+    return 0;
+  }
+
+  if (flags & O_DIRECTORY) {
+    return ENOTDIR;
   }
 
   Descriptor opened;
   opened.open = true;
   opened.file = std::move(file);
+  opened.path = std::move(resolved);
   *descriptor = place(std::move(opened));
   return 0;
+}
+
+int Files::resolveAt(int directory, const char *path, std::string &normalized) {
+  if (!path || !*path) {
+    return ENOENT;
+  }
+
+  if ((directory == AT_FDCWD) || (path[0] == '/')) {
+    return normalize(path, normalized);
+  }
+
+  auto *entry = find(directory);
+  if (!entry) {
+    return EBADF;
+  }
+
+  if (!entry->directory) {
+    return ENOTDIR;
+  }
+
+  auto combined = entry->path;
+  if (!combined.ends_with('/')) {
+    combined += '/';
+  }
+  combined += path;
+  return normalize(combined.c_str(), normalized);
 }
 
 int Files::streamOf(int descriptor) {
@@ -593,7 +668,17 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
   }
 
   auto *entry = find(descriptor);
-  if (!entry || !entry->file) {
+  if (!entry) {
+    return EBADF;
+  }
+
+  // A directory is not read with read(); its entries come through readEntries(). This is where the
+  // EISDIR that open() used to answer with belongs, which is what POSIX says too.
+  if (entry->directory) {
+    return EISDIR;
+  }
+
+  if (!entry->file) {
     return EBADF;
   }
   auto &file = *entry->file;
@@ -808,14 +893,15 @@ int Files::close(int descriptor) {
   return 0;
 }
 
-int Files::measure(int descriptor, const char *path, uint64_t *size, base::FileKind *kind) {
+int Files::measure(int descriptor, const char *path, base::FileInformation *into) {
+  *into = {};
+
   if (descriptor >= 0) {
     // The three a program starts with. Nothing here answers for them, but the C library asks: stdio
     // calls fstat on every stream it opens to decide how to buffer it, and a console told it was a
     // regular file of no length is a console stdio would try to seek.
     if (descriptor < kFirstDescriptor) {
-      *size = 0;
-      *kind = base::FileKind::kCharacter;
+      into->kind = base::FileKind::kCharacter;
       return 0;
     }
 
@@ -825,30 +911,40 @@ int Files::measure(int descriptor, const char *path, uint64_t *size, base::FileK
     }
 
     if (entry->directory) {
-      *size = 0;
-      *kind = base::FileKind::kDirectory;
+      into->kind = base::FileKind::kDirectory;
     } else if (entry->file) {
-      *size = entry->file->size;
-      *kind = base::FileKind::kRegular;
+      into->size = entry->file->size;
+      into->kind = base::FileKind::kRegular;
+      into->modified = entry->file->modified;
+      into->readOnly = entry->file->readOnly;
     } else if (entry->stream >= 0) {
-      *size = 0;
-      *kind = base::FileKind::kCharacter;
+      into->kind = base::FileKind::kCharacter;
     } else {
       return EBADF;
     }
     return 0;
   }
 
-  // By path, which means walking to it and mapping it to find out how long it is. The mapping is
-  // dropped again: what was asked for is the size, and a program that wants the bytes opens it.
+  // By path, which means walking to it and mapping it to find out about it. The mapping is dropped
+  // again: what was asked for is the description, and a program that wants the bytes opens it.
   FileDescription measured;
   auto directory = false;
   if (auto error = locate(path, measured, directory)) {
     return error;
   }
 
-  *size = measured.size;
-  *kind = directory ? base::FileKind::kDirectory : base::FileKind::kRegular;
+  if (directory) {
+    // A directory's times are in the entry its *parent* holds, and a walk reaches it through
+    // openDirectory rather than through a listing -- so there is nowhere here to read them from.
+    // Directory has no info() method; giving it one is what would fix this.
+    into->kind = base::FileKind::kDirectory;
+    return 0;
+  }
+
+  into->size = measured.size;
+  into->kind = base::FileKind::kRegular;
+  into->modified = measured.modified;
+  into->readOnly = measured.readOnly;
   return 0;
 }
 
@@ -887,8 +983,18 @@ int Files::openDirectory(const char *path, int *descriptor) {
   Descriptor opened;
   opened.open = true;
   opened.directory = std::move(directory);
+  normalize(path, opened.path);
   *descriptor = place(std::move(opened));
   return 0;
+}
+
+int Files::measureAt(int directory, const char *path, base::FileInformation *into) {
+  std::string resolved;
+  if (auto error = resolveAt(directory, path, resolved)) {
+    return error;
+  }
+
+  return measure(-1, resolved.c_str(), into);
 }
 
 int Files::readEntries(int descriptor, void *buffer, size_t capacity, size_t *used) {
@@ -1033,6 +1139,10 @@ int openFile(const char *path, int flags, int *descriptor) {
   return files().open(path, flags, descriptor);
 }
 
+int openFileAt(int directory, const char *path, int flags, int *descriptor) {
+  return files().openAt(directory, path, flags, descriptor);
+}
+
 int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
   return files().read(descriptor, buffer, count, transferred);
 }
@@ -1047,8 +1157,12 @@ int seekFile(int descriptor, int64_t offset, int whence, int64_t *position) {
 
 int closeFile(int descriptor) { return files().close(descriptor); }
 
-int measureFile(int descriptor, const char *path, uint64_t *size, base::FileKind *kind) {
-  return files().measure(descriptor, path, size, kind);
+int measureFile(int descriptor, const char *path, base::FileInformation *into) {
+  return files().measure(descriptor, path, into);
+}
+
+int measureFileAt(int directory, const char *path, base::FileInformation *into) {
+  return files().measureAt(directory, path, into);
 }
 
 int filePages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size) {
@@ -1072,10 +1186,26 @@ int duplicateFile(int descriptor, int minimum, int *copy) {
 int duplicateFileTo(int descriptor, int copy) { return files().duplicateTo(descriptor, copy); }
 int fileStatusFlags(int descriptor, int *flags) { return files().statusFlags(descriptor, flags); }
 
-constexpr base::FileOperations kOperations = {
-    openFile,    readFile,        writeFile,     seekFile,        closeFile,
-    measureFile, filePages,       openDirectory, readEntries,     accessPath,
-    getCwd,      changeDirectory, duplicateFile, duplicateFileTo, fileStatusFlags};
+// Designated rather than positional. The table is a list of function pointers of similar shape, so
+// a member inserted in the middle of a positional initialiser moves every entry after it onto the
+// wrong slot -- and several of them would still compile.
+constexpr base::FileOperations kOperations = {.open = openFile,
+                                              .openAt = openFileAt,
+                                              .read = readFile,
+                                              .write = writeFile,
+                                              .seek = seekFile,
+                                              .close = closeFile,
+                                              .measure = measureFile,
+                                              .measureAt = measureFileAt,
+                                              .pages = filePages,
+                                              .openDirectory = openDirectory,
+                                              .readEntries = readEntries,
+                                              .access = accessPath,
+                                              .getCwd = getCwd,
+                                              .chdir = changeDirectory,
+                                              .duplicate = duplicateFile,
+                                              .duplicateTo = duplicateFileTo,
+                                              .statusFlags = fileStatusFlags};
 
 // Installed before the program's own code runs, which is what linking this library means. A static
 // constructor is the only place with that timing, and all it does is write one pointer -- which is

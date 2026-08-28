@@ -42,6 +42,8 @@ constexpr size_t kNameOffset = 0;
 constexpr size_t kAttributesOffset = 11;
 constexpr size_t kCaseOffset = 12;
 constexpr size_t kClusterHighOffset = 20;
+constexpr size_t kWriteTimeOffset = 22;
+constexpr size_t kWriteDateOffset = 24;
 constexpr size_t kClusterLowOffset = 26;
 constexpr size_t kSizeOffset = 28;
 
@@ -80,6 +82,46 @@ constexpr struct {
 constexpr unsigned kMaximumOrder = 20;
 
 uint16_t read16(const uint8_t *from) { return static_cast<uint16_t>(from[0] | (from[1] << 8)); }
+
+// A record's write time, as seconds since the epoch.
+//
+// The two words are the DOS encoding: the date is a year from 1980, a month and a day; the time is
+// an hour, a minute, and a count of two-second units, which is where the format's two-second
+// resolution comes from. A zero date is a record that carries no time at all, and stays zero rather
+// than becoming 1980.
+//
+// The conversion is days-from-civil rather than a table: the calendar is shifted so that it starts
+// in March, which puts the leap day at the end of the year and makes the month lengths a straight
+// line. It is the standard algorithm and it is exact for every date the format can hold.
+uint64_t decodeTimestamp(uint16_t time, uint16_t date) {
+  if (!date) {
+    return 0;
+  }
+
+  auto year = static_cast<int64_t>(1980 + ((date >> 9) & 0x7f));
+  auto month = static_cast<int64_t>((date >> 5) & 0x0f);
+  auto day = static_cast<int64_t>(date & 0x1f);
+
+  // A record whose fields are outside the calendar is one nothing can date, rather than one to
+  // extrapolate from.
+  if ((month < 1) || (month > 12) || (day < 1) || (day > 31)) {
+    return 0;
+  }
+
+  year -= (month <= 2) ? 1 : 0;
+  auto era = ((year >= 0) ? year : year - 399) / 400;
+  auto yearOfEra = year - era * 400;
+  auto dayOfYear = (153 * (month + ((month > 2) ? -3 : 9)) + 2) / 5 + day - 1;
+  auto dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear;
+  auto days = era * 146097 + dayOfEra - 719468;
+
+  auto hours = static_cast<int64_t>((time >> 11) & 0x1f);
+  auto minutes = static_cast<int64_t>((time >> 5) & 0x3f);
+  auto seconds = static_cast<int64_t>((time & 0x1f) * 2);
+
+  auto epoch = days * 86400 + hours * 3600 + minutes * 60 + seconds;
+  return (epoch < 0) ? 0 : static_cast<uint64_t>(epoch);
+}
 
 uint32_t read32(const uint8_t *from) {
   return static_cast<uint32_t>(from[0]) | (static_cast<uint32_t>(from[1]) << 8) |
@@ -361,6 +403,9 @@ bool Scanner::scan(const uint8_t *records, size_t size, std::vector<Entry> &into
                     read16(record + kClusterLowOffset);
     entry.size = read32(record + kSizeOffset);
     entry.directory = (attributes & kAttributeDirectory) != 0;
+    entry.modified =
+        decodeTimestamp(read16(record + kWriteTimeOffset), read16(record + kWriteDateOffset));
+    entry.readOnly = (attributes & kAttributeReadOnly) != 0;
 
     // A directory's length is not recorded and its records say instead where it ends, so the size
     // field of one is zero and means nothing.

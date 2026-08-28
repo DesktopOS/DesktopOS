@@ -1052,9 +1052,16 @@ if user_space_supported
     '--entry',
     '/Configuration/Log.json',
     log_configuration[0],
+    # What an interactive shell reads before its first prompt. It is generated rather than
+    # written because it names one function per toybox command, and the list of those is the
+    # build's answer rather than a person's -- see tools/toybox-port.py.
+    '--entry',
+    '/Configuration/zshrc',
+    toybox_zshrc,
   ]
   volume_inputs += boot_configuration
   volume_inputs += log_configuration
+  volume_inputs += toybox_zshrc
 
   foreach name : service_programs
     volume_command += ['--entry', '/Services/' + name, program_bin_map[name]]

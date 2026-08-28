@@ -3467,6 +3467,163 @@ static int useZsh() {
   return failures;
 }
 
+// Runs one toybox command as a child and captures what it printed.
+//
+// toybox is one multicall binary holding every command, so the command is argv[1] and there is no
+// separate image to launch -- which is what makes /Desktop/Apps hold one file rather than fifty.
+static desktop::base::Task toyboxLauncher(desktop::base::Executor &executor,
+                                          desktop::rpc::Loader::Client &loader,
+                                          desktop::ChannelHandle output,
+                                          const std::vector<std::string> &command, long &code,
+                                          int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("toybox");
+
+  auto arguments = request.initArguments(static_cast<unsigned>(command.size()));
+  for (unsigned i = 0; i < arguments.size(); ++i) {
+    arguments.set(i, command[i].c_str());
+  }
+
+  auto environment = request.initEnvironment(2);
+  environment.set(0, "PATH=/Desktop/Apps");
+  environment.set(1, "TERM=dumb");
+  request.handles.standardOut = desktop::base::ChannelRef(output);
+
+  // The same stream for both, because a command that fails prints why on stderr and a capture of
+  // stdout alone would show an empty failure. Duplicated rather than shared: a handle moves when
+  // it is sent, so the request needs one of its own for each.
+  desktop::ChannelHandle errors;
+  if (desktop::base::handleDuplicate(output, desktop::ChannelRights::kAll, &errors) ==
+      desktop::SystemCallError::kSuccess) {
+    request.handles.standardError = desktop::base::ChannelRef(errors);
+  }
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    debugf("  launching toybox failed with %ld.\n", static_cast<long>(launched.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  if (co_await desktop::base::Awaitable(executor, child.handle()) !=
+      desktop::SystemCallError::kSuccess) {
+    debugf("  waiting for toybox failed.\n");
+    ++failures;
+  } else {
+    desktop::base::processGetExitCode(child.handle(), &code);
+  }
+
+  executor.stop();
+}
+
+// One command, start to finish. A launch of its own per command rather than one shell running
+// several, so that what is being tested is toybox and the Loader rather than zsh as well.
+static std::string runToybox(const std::vector<std::string> &command, long &code, int &failures) {
+  desktop::ChannelHandle channel;
+  if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
+    ++failures;
+    return {};
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    ++failures;
+    desktop::base::handleClose(channel);
+    return {};
+  }
+
+  auto pair = desktop::base::Channel::create();
+  CapturedStream captured;
+  desktop::rpc::Stream::Server server(executor, pair.first.handle(), captured);
+  server.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+  executor.spawn(toyboxLauncher(executor, loader, pair.second.release(), command, code, failures));
+  executor.run();
+  desktop::base::handleClose(channel);
+
+  return captured.captured();
+}
+
+// The toybox port. Each of these is chosen for a part of the system it is the only proof of, not
+// for the command itself -- see ports/toybox/README.md.
+static int useToybox() {
+  debugf("Running toybox commands through the Loader:\n");
+
+  int failures = 0;
+
+  struct Expectation {
+    const char *what;
+    std::vector<std::string> command;
+    const char *contains;
+    long code;
+  };
+
+  const Expectation expectations[] = {
+      // Dispatch on argv[1], and that arguments reach the command.
+      {"echo", {"toybox", "echo", "toybox-is-running"}, "toybox-is-running", 0},
+
+      // A command that reads a file, which is a mapping and a memcpy rather than a system call.
+      {"cat", {"toybox", "cat", "/Desktop/Configuration/Log.json"}, "\"level\"", 0},
+
+      // Listing a directory, which is the namespace walked a component at a time.
+      {"ls", {"toybox", "ls", "/Desktop/Apps"}, "toybox", 0},
+
+      // **The one that proves openat().** find walks with lib/dirtree.c, which opens each
+      // directory relative to its parent's descriptor and fstatat()s each entry against it. Before
+      // the Openat sysdep and fsfd_target::fd_path this reported nothing but an error.
+      {"find", {"toybox", "find", "/Desktop/Configuration"}, "/Desktop/Configuration/zshrc", 0},
+
+      // **The one that proves the Sleep sysdep.** mlibc does not fall back to ENOSYS for this one:
+      // without the sysdep, nanosleep() reaches __ensure() and kills the process.
+      {"sleep", {"toybox", "sleep", "0.05"}, "", 0},
+
+      // An exit status, which is what a shell reads back from $?.
+      {"false", {"toybox", "false"}, "", 1},
+  };
+
+  // A modification time that came off the volume. mkfatimage writes the records, so what the date
+  // is depends on when the image was built -- but it cannot be 1980, which is what a zero record
+  // decodes to and what every file reported before the format carried times at all.
+  long dated = -1;
+  auto listing = runToybox({"toybox", "ls", "-l", "/Desktop/Configuration/zshrc"}, dated, failures);
+  if (dated) {
+    desktop::base::logError("toybox ls -l exited with %ld.", dated);
+    ++failures;
+  } else if (listing.find("1980") != std::string::npos) {
+    desktop::base::logError("toybox ls -l reported an epoch date, so the file has no time: %.*s",
+                            static_cast<int>(listing.size()), listing.data());
+    ++failures;
+  }
+
+  for (const auto &expectation : expectations) {
+    long code = -1;
+    auto text = runToybox(expectation.command, code, failures);
+
+    // logError rather than debugf for the failures: a debug line is filtered out of the log at
+    // the level the system boots with, and a check that says nothing about why it failed is a
+    // check somebody has to reproduce by hand.
+    if (code != expectation.code) {
+      desktop::base::logError("toybox %s exited with %ld rather than %ld.", expectation.what, code,
+                              expectation.code);
+      ++failures;
+    }
+
+    if (*expectation.contains && (text.find(expectation.contains) == std::string::npos)) {
+      desktop::base::logError("toybox %s output did not contain \"%s\", it was: %.*s",
+                              expectation.what, expectation.contains, static_cast<int>(text.size()),
+                              text.data());
+      ++failures;
+    }
+  }
+
+  return failures;
+}
+
 // Launches Echo with independent input and output streams, then waits until every byte it printed
 // has arrived back at this process.
 static desktop::base::Task stdinLauncher(desktop::base::Executor &executor,
@@ -5170,10 +5327,27 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  // And a directory, which is not something a program may read bytes out of.
-  if ((open("/Desktop/Test", O_RDONLY) >= 0) || (errno != EISDIR)) {
-    debugf("  opening a directory should have said EISDIR.\n");
+  // And a directory, which opens but is not something a program may read bytes out of.
+  //
+  // It used to be refused outright with EISDIR. That is not what POSIX says, and it disagreed with
+  // openat(), which a directory walk uses to descend -- toybox's ls reaches a single directory
+  // named on the command line through open() and everything below it through openat(), so the two
+  // have to mean the same thing. EISDIR is now what reading one says.
+  int directory = open("/Desktop/Test", O_RDONLY);
+  if (directory < 0) {
+    debugf("  opening a directory said errno %d.\n", errno);
     ++failures;
+  } else {
+    char ignored = 0;
+    if ((read(directory, &ignored, 1) >= 0) || (errno != EISDIR)) {
+      debugf("  reading a directory should have said EISDIR.\n");
+      ++failures;
+    }
+
+    if (close(directory)) {
+      debugf("  closing a directory said errno %d.\n", errno);
+      ++failures;
+    }
   }
 
   if ((open("/Nothing/Here", O_RDONLY) >= 0) || (errno != ENOENT)) {
@@ -6781,6 +6955,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useZsh", useZsh)) {
+    return result;
+  }
+
+  if (auto result = runTest("useToybox", useToybox)) {
     return result;
   }
 

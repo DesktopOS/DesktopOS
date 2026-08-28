@@ -41,6 +41,8 @@ bool listEntries(Results results, const Entries &entries, uint32_t cursor) {
     listed[index].setName(entry.name.c_str());
     listed[index].setSize(entry.size);
     listed[index].setDirectory(entry.directory);
+    listed[index].setModified(entry.modified);
+    listed[index].setReadOnly(entry.readOnly);
   }
 
   results.setNext(cursor + count);

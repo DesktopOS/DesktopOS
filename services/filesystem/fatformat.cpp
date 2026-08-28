@@ -162,7 +162,8 @@ base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<E
 
   into.reserve(records.size());
   for (auto &record : records) {
-    into.push_back(Entry{std::move(record.name), record.cluster, record.size, record.directory});
+    into.push_back(Entry{std::move(record.name), record.cluster, record.size, record.directory,
+                         record.modified, record.readOnly});
   }
 
   co_return true;

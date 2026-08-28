@@ -9,6 +9,17 @@ struct DirectoryEntry {
   name @0 :Text;
   size @1 :UInt64;
   directory @2 :Bool;
+
+  # Seconds since the epoch, and zero for a format that records no times -- the boot archive is
+  # one. Zero means unknown rather than 1970, and a caller that prints a date should say so.
+  #
+  # FAT keeps local time with no zone recorded anywhere on the volume, so what comes back is that
+  # time read as UTC. Inventing a zone to shift it by would be wrong in a way that looks right.
+  modified @3 :UInt64;
+
+  # Whether the format says this may not be written. Nothing enforces it yet -- nothing can write
+  # at all -- but it is what a listing reports and what stat() turns into a mode.
+  readOnly @4 :Bool;
 }
 
 # Sources are mounted, and what a mount produces is a directory.
@@ -74,7 +85,7 @@ interface Directory {
 # A terminal, a pipe and a socket are not files and are not mappable. When they exist they get an
 # interface of their own and a Directory hands out either.
 interface File {
-  info @0 () -> (size :UInt64);
+  info @0 () -> (size :UInt64, modified :UInt64, readOnly :Bool);
 
   # The file's pages, and the window of them that is the file.
   #
@@ -86,5 +97,10 @@ interface File {
   # `offset` is where in the pageset the file begins, which is not always zero: the boot archive
   # already holds its files page-aligned in one pageset and hands out windows onto it. Bytes between
   # `size` and the end of the last page read as zero.
-  map @1 () -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64);
+  # `modified` and `readOnly` are what info() says, and are here as well so that opening a file
+  # does not cost a second message to ask. This is the same reasoning that already has `size` in
+  # both: map() is "give me it, and tell me what it is", and a caller that has mapped a file has
+  # everything stat() reports without asking again.
+  map @1 () -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64,
+                modified :UInt64, readOnly :Bool);
 }

@@ -1,0 +1,80 @@
+# What DesktopOS builds toybox with.
+#
+# A miniconfig in upstream's own sense: everything named here is on and everything else is off,
+# expanded into a full .config by scripts/kconfig.c the way `make macos_defconfig` does. It is
+# written by hand rather than produced by `make defconfig` for the reason ports/zsh/config.h is:
+# a probe of what the C library exports would overstate what the system underneath it implements.
+#
+# The set is the commands that only read. The file system is read-only, there are no pipes and no
+# signals, so cp, mv, rm, mkdir, touch, tee, dd, xargs and timeout are left out rather than built
+# and left to fail. ports/toybox/README.md says what has to land before they come back.
+
+CONFIG_TOYBOX=y
+CONFIG_TOYBOX_FLOAT=y
+CONFIG_TOYBOX_HELP=y
+CONFIG_TOYBOX_HELP_DASHDASH=y
+CONFIG_TOYBOX_LSM_NONE=y
+
+CONFIG_BASENAME=y
+CONFIG_CAL=y
+CONFIG_CAT=y
+CONFIG_CKSUM=y
+CONFIG_CMP=y
+CONFIG_COMM=y
+CONFIG_COUNT=y
+CONFIG_CRC32=y
+CONFIG_CUT=y
+CONFIG_DATE=y
+CONFIG_DIRNAME=y
+CONFIG_DU=y
+CONFIG_ECHO=y
+CONFIG_ENV=y
+CONFIG_EXPAND=y
+CONFIG_FACTOR=y
+CONFIG_FALSE=y
+CONFIG_FILE=y
+CONFIG_FIND=y
+CONFIG_FMT=y
+CONFIG_FOLD=y
+CONFIG_GREP=y
+CONFIG_EGREP=y
+CONFIG_FGREP=y
+CONFIG_HEAD=y
+CONFIG_HELP=y
+CONFIG_ID=y
+CONFIG_LOGNAME=y
+CONFIG_LS=y
+CONFIG_MD5SUM=y
+CONFIG_NL=y
+CONFIG_OD=y
+CONFIG_PASTE=y
+CONFIG_PRINTENV=y
+CONFIG_PRINTF=y
+CONFIG_PWD=y
+CONFIG_READLINK=y
+CONFIG_REALPATH=y
+CONFIG_REV=y
+CONFIG_SED=y
+CONFIG_SEQ=y
+CONFIG_SHA1SUM=y
+CONFIG_SHA224SUM=y
+CONFIG_SHA256SUM=y
+CONFIG_SHA384SUM=y
+CONFIG_SHA512SUM=y
+CONFIG_SLEEP=y
+CONFIG_SORT=y
+CONFIG_STAT=y
+CONFIG_STRINGS=y
+CONFIG_TAC=y
+CONFIG_TAIL=y
+CONFIG_TEST=y
+CONFIG_TR=y
+CONFIG_TRUE=y
+CONFIG_TTY=y
+CONFIG_UNAME=y
+CONFIG_UNIQ=y
+CONFIG_WC=y
+CONFIG_WHICH=y
+CONFIG_WHOAMI=y
+CONFIG_XXD=y
+CONFIG_YES=y

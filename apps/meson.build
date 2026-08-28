@@ -184,3 +184,129 @@ program_extra_flags += {'zsh': zsh_include_flags}
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}
 
 app_programs += ['Test', 'Hello', 'Echo', 'zsh']
+
+#############################################################
+#   toybox
+#
+#   A coreutils-equivalent suite, 0BSD licensed, built as the one multicall
+#   binary upstream intends: /Desktop/Apps/toybox holding every command and
+#   dispatching on its first argument.
+#
+#   The command set is the ones that only read. See ports/toybox/README.md for
+#   what has to land before the rest come back, and tools/toybox-port.py for why
+#   the generated headers are made the way they are.
+#############################################################
+
+toybox_source_root = src_root / 'external' / 'toybox'
+toybox_port_root = src_root / 'ports' / 'toybox'
+toybox_port_tool = find_program(src_root / 'tools' / 'toybox-port.py')
+
+if not fs.exists(toybox_source_root / 'toys.h')
+  error(
+    'The toybox submodule is empty.\n' + 'Populate it with:  git submodule update --init external/toybox',
+  )
+endif
+
+# Which sources to compile is a question only the resolved configuration answers -- a command that
+# is switched off must not be compiled, and several of the ones this port leaves out do not build
+# against this C library at all. So the list is asked for at configure time, the way
+# external/meson.build asks tools/mlibc-sources.py rather than transcribing a list that would
+# drift. The same script produces the headers below, from the same miniconfig, so the two cannot
+# disagree about what is in the binary.
+toybox_sources_result = run_command(
+  toybox_port_tool,
+  toybox_source_root,
+  toybox_port_root,
+  '--sources',
+  check: true,
+)
+toybox_upstream_sources = files(toybox_sources_result.stdout().strip().split('\n'))
+
+# Flat, because meson forbids a path separator in an output name and toys.h reaches these as
+# "generated/<name>.h". The script writes a generated/ directory of one-line forwarders beside
+# them, which is what the include path below finds.
+toybox_generated_outputs = [
+  'toybox-config.h',
+  'toybox-newtoys.h',
+  'toybox-flags.h',
+  'toybox-globals.h',
+  'toybox-tags.h',
+  'toybox-help.h',
+  'zshrc',
+]
+
+toybox_generated = custom_target(
+  'toybox-port-generated',
+  input: files(
+    toybox_port_root / 'miniconfig',
+    src_root / 'tools' / 'toybox-port.py',
+    toybox_source_root / 'Config.in',
+    toybox_source_root / 'scripts' / 'kconfig.c',
+    toybox_source_root / 'scripts' / 'mkflags.c',
+  ) + toybox_upstream_sources,
+  output: toybox_generated_outputs,
+  command: [
+    toybox_port_tool,
+    toybox_source_root,
+    toybox_port_root,
+    # One compiler serves both halves. The cross-ness of this toolchain is in its flags rather
+    # than in the binary -- it is a Homebrew clang aimed at a bare ELF target by -target -- so the
+    # same driver builds upstream's two host helpers and runs the preprocessor pass that expands
+    # newtoys.h. That pass reaches no header but lib/toyflags.h, which is a list of bit defines.
+    '--host-cc',
+    meson.get_compiler('c').cmd_array()[0],
+    '@OUTPUT@',
+  ],
+)
+
+# The alias file the interactive shell reads. One multicall binary cannot be reached by fifty
+# names on a file system with no symlinks, so each command gets a zsh function instead; the file
+# is generated from the same configuration as the binary so it cannot name a command that is not
+# in there. See tools/toybox-port.py.
+toybox_zshrc = toybox_generated[6]
+
+toybox_sources = toybox_upstream_sources + [
+  files(toybox_port_root / 'portability.c'),
+  files(toybox_port_root / 'compat.c'),
+] + base_files_source + base_log_source
+
+program_sources += {'toybox': toybox_sources}
+program_schemas += {'toybox': ['service_registry', 'vfs', 'filesystem', 'console', 'logger']}
+
+toybox_include_flags = [
+  '-I' + meson.current_build_dir(),
+  '-I' + toybox_port_root / 'include',
+  '-I' + toybox_source_root,
+]
+
+program_extra_c_flags += {
+  'toybox': toybox_include_flags + [
+    # -funsigned-char is upstream's, and it is correctness rather than taste: toybox compares
+    # bytes against 128, 206 and 255 throughout its UTF-8 and file-magic code, and every one of
+    # those is always-true or always-false with a signed char. ./configure sets it and calls it
+    # "be 8-bit clean for utf8". -fno-strict-aliasing comes from the same place.
+    '-funsigned-char',
+    '-fno-strict-aliasing',
+    # The C library is reached through feature test macros rather than by declaring things here.
+    # _XOPEN_SOURCE brings wcwidth() and strptime(), _DEFAULT_SOURCE brings NSIG and the terminal
+    # flags, and neither turns on an mlibc option group this tree does not build -- what they
+    # unlock is already compiled. _GNU_SOURCE would not be: it declares a glibc surface that is
+    # switched off in external/meson.build, so it would turn missing functions from a compile
+    # error into a link error.
+    '-D_XOPEN_SOURCE=700',
+    '-D_DEFAULT_SOURCE',
+    '-D_BSD_SOURCE',
+    '-include',
+    toybox_port_root / 'desktop.h',
+    # Upstream's own suppressions, from ./configure and scripts/portability.sh. They come after
+    # the tree's -Wall, which is why they are here and not in the flag groups.
+    '-Wno-char-subscripts',
+    '-Wno-pointer-sign',
+    '-Wno-string-plus-int',
+    '-Wno-invalid-source-encoding',
+  ],
+}
+program_extra_flags += {'toybox': toybox_include_flags}
+program_generated_headers += {'toybox': [toybox_generated[0]]}
+
+app_programs += ['toybox']

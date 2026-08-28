@@ -32,6 +32,12 @@ struct Entry {
   Inode inode = 0;
   uint64_t size = 0;
   bool directory = false;
+
+  // When the format says it was last written, in seconds since the epoch, and whether the format
+  // says it may not be. Zero and false are what a format that records neither answers, which is
+  // "unknown" rather than 1970 -- see the note in services/filesystem/filesystem.capnp.
+  uint64_t modified = 0;
+  bool readOnly = false;
 };
 
 // Where a run of a file's bytes lives on the volume.

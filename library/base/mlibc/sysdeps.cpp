@@ -221,15 +221,12 @@ int Sysdeps<Isatty>::operator()(int fd) {
     return ((fd == 1) || (fd == 2)) ? 0 : ENOTTY;
   }
 
-  desktop::base::FileKind kind = desktop::base::FileKind::kRegular;
-  uint64_t size = 0;
-  auto error = files->measure(fd, nullptr, &size, &kind);
-
-  if (error) {
+  desktop::base::FileInformation information;
+  if (auto error = files->measure(fd, nullptr, &information)) {
     return error;
   }
 
-  return (kind == desktop::base::FileKind::kCharacter) ? 0 : ENOTTY;
+  return (information.kind == desktop::base::FileKind::kCharacter) ? 0 : ENOTTY;
 }
 
 int Sysdeps<TcbSet>::operator()(void *pointer) {
@@ -424,6 +421,79 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   return 0;
 }
 
+// The file creation mask, which is process state and nothing more.
+//
+// Nothing consumes it: creating a file is phase 9 of services/files.md and does not exist, so
+// there is no mode for this to be subtracted from yet. It is held rather than refused because
+// toybox's main.c calls umask(0) and then puts back what it got for *every* command it runs, and
+// a C library that answers ENOSYS to that logs two warnings per command about a question whose
+// answer it could perfectly well have remembered. When creation arrives the value is already here.
+mode_t currentUmask = 022;
+
+int Sysdeps<Umask>::operator()(mode_t mode, mode_t *old) {
+  *old = currentUmask;
+  currentUmask = mode & 0777;
+  return 0;
+}
+
+// Sleeping, which is a futex wait on a word nothing ever wakes.
+//
+// It has to exist rather than be left out. mlibc's nanosleep() and sleep() do not fall back to
+// ENOSYS the way most of the optional surface does -- they reach
+// __ensure(!"Cannot continue without sys_sleep()") and abort the process, so a missing sysdep here
+// is a program that dies rather than one that reports it cannot wait.
+//
+// The word is on this thread's stack and its address goes nowhere, so no futexWake can name it and
+// only the timeout ends the wait. The kernel counts microseconds, so a request shorter than one is
+// rounded up to it: a sleep that returns immediately is not a shorter sleep, it is no sleep.
+//
+// The loop is for the spurious wakeups common-include/base/system/futex.h says are possible. There
+// are no signals, so a wait is never cut short by one and the remaining time mlibc would report on
+// EINTR is never needed.
+int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
+  if (*secs < 0 || *nanos < 0 || *nanos >= 1000000000l) {
+    return EINVAL;
+  }
+
+  int64_t remaining = (static_cast<int64_t>(*secs) * 1000000ll) + ((*nanos + 999) / 1000);
+  if (remaining <= 0) {
+    return 0;
+  }
+
+  // The monotonic clock rather than the real time one: a sleep is a duration, and nothing about it
+  // should change if somebody sets the date.
+  struct timespec start = {};
+  if (clock_gettime(CLOCK_MONOTONIC, &start)) {
+    return EINVAL;
+  }
+
+  int word = 0;
+  while (true) {
+    auto error = desktop::base::futexWait(&word, 0, remaining);
+    if (error == desktop::SystemCallError::kTimedOut) {
+      return 0;
+    }
+
+    if (error != desktop::SystemCallError::kSuccess) {
+      return static_cast<int>(error);
+    }
+
+    struct timespec now = {};
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) {
+      return EINVAL;
+    }
+
+    auto elapsed =
+        ((now.tv_sec - start.tv_sec) * 1000000ll) + ((now.tv_nsec - start.tv_nsec) / 1000ll);
+    remaining -= elapsed;
+    if (remaining <= 0) {
+      return 0;
+    }
+
+    start = now;
+  }
+}
+
 // Everything below goes through the table in <base/files.h>, which whichever library provides files
 // installs before a program's own code runs.
 //
@@ -438,6 +508,16 @@ int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int 
 
   const auto *files = desktop::base::fileOperations();
   return files ? files->open(pathname, flags, fd) : ENOSYS;
+}
+
+// openat(), which is how anything that walks a tree opens what it is about to descend into --
+// toybox's lib/dirtree.c is the caller that matters. The mode is ignored for the reason Open
+// ignores it: nothing is created.
+int Sysdeps<Openat>::operator()(int dirfd, const char *path, int flags, mode_t mode, int *fd) {
+  (void)mode;
+
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->openAt(dirfd, path, flags, fd) : ENOSYS;
 }
 
 int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
@@ -498,25 +578,43 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
     return ENOSYS;
   }
 
-  // A descriptor or a path, which is the whole of what these four targets are. The two that name
-  // something relative to a descriptor need a directory descriptor, and there are none.
-  auto byPath = (fsfdt == mlibc::fsfd_target::path);
-  if (!byPath && (fsfdt != mlibc::fsfd_target::fd)) {
+  // Three of the four targets. `path` is a path on its own, `fd` is a descriptor on its own, and
+  // `fd_path` is a path resolved against a descriptor -- which is fstatat(), and what a directory
+  // walk calls once per entry. `none` names nothing and has no answer.
+  desktop::base::FileInformation information;
+  int error = ENOSYS;
+
+  switch (fsfdt) {
+  case mlibc::fsfd_target::path:
+    error = files->measure(-1, path, &information);
+    break;
+
+  case mlibc::fsfd_target::fd:
+    error = files->measure(fd, nullptr, &information);
+    break;
+
+  case mlibc::fsfd_target::fd_path:
+    error = files->measureAt(fd, path, &information);
+    break;
+
+  default:
     return ENOSYS;
   }
 
-  uint64_t size = 0;
-  auto kind = desktop::base::FileKind::kRegular;
-  if (auto error = files->measure(byPath ? -1 : fd, byPath ? path : nullptr, &size, &kind)) {
+  if (error) {
     return error;
   }
 
-  // What there is to say. There are no owners, no times and no links yet, so the fields that would
-  // carry them are left as zero rather than invented -- a program that reads one gets a value that
-  // is obviously nothing rather than one that looks like an answer.
+  // What there is to say. There are still no owners, no inode numbers and no links, so the fields
+  // that would carry them are left as zero rather than invented -- a program that reads one gets a
+  // value that is obviously nothing rather than one that looks like an answer.
   *statbuf = {};
 
-  switch (kind) {
+  // The write bit follows what the format said, and the rest does not: there is no ownership here,
+  // so the mode is what anybody may do rather than what somebody may.
+  auto writable = information.readOnly ? 0u : 0222u;
+
+  switch (information.kind) {
   case desktop::base::FileKind::kDirectory:
     statbuf->st_mode = static_cast<mode_t>(S_IFDIR | 0555);
     break;
@@ -526,14 +624,25 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
     break;
 
   case desktop::base::FileKind::kRegular:
-    statbuf->st_mode = static_cast<mode_t>(S_IFREG | 0444);
+    statbuf->st_mode = static_cast<mode_t>(S_IFREG | 0444 | writable);
     break;
   }
 
-  statbuf->st_size = static_cast<off_t>(size);
+  // One time in three fields. FAT records when a file was written, and separately the date it was
+  // last read and the time it was created; the read date has no time of day and neither is what a
+  // caller asking for st_mtim wants, so the written time answers for all three rather than two of
+  // them being made up. A format that records none leaves these zero, which is "unknown" and not
+  // 1970 -- ls prints an epoch date for it either way, and that is the format's fault rather than
+  // something to invent a value over.
+  auto seconds = static_cast<time_t>(information.modified);
+  statbuf->st_mtim = {seconds, 0};
+  statbuf->st_atim = {seconds, 0};
+  statbuf->st_ctim = {seconds, 0};
+
+  statbuf->st_size = static_cast<off_t>(information.size);
   statbuf->st_nlink = 1;
   statbuf->st_blksize = 0x1000;
-  statbuf->st_blocks = static_cast<blkcnt_t>((size + 511) / 512);
+  statbuf->st_blocks = static_cast<blkcnt_t>((information.size + 511) / 512);
   return 0;
 }
 

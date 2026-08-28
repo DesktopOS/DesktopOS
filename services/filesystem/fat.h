@@ -82,6 +82,16 @@ struct Entry {
   uint32_t cluster = 0;
   uint64_t size = 0;
   bool directory = false;
+
+  // When the record says it was last written, in seconds since the epoch, and whether it says it
+  // may not be. Zero is a record that carries no date, which is legal and which nothing should
+  // read as 1970.
+  //
+  // FAT keeps local time with no zone anywhere on the volume, so there is nothing to convert from
+  // and this is taken as UTC. A volume written in another zone reads that many hours out; the
+  // alternative is inventing a zone, which would be wrong in a way that looks right.
+  uint64_t modified = 0;
+  bool readOnly = false;
 };
 
 // Decodes the 32-byte records of a directory, which arrive a cluster at a time.

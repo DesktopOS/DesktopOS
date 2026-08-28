@@ -31,8 +31,35 @@ namespace desktop::base {
 // are not files.
 enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter };
 
+// What stat() reports, which is more than a length now that the file systems carry times.
+//
+// A struct rather than a list of out parameters: the C library asks one question -- what is this --
+// and every field of the answer comes from the same place, so adding one should not change the
+// shape of the call.
+struct FileInformation {
+  uint64_t size = 0;
+  FileKind kind = FileKind::kRegular;
+
+  // Seconds since the epoch, and **zero when the format records none** -- the boot archive keeps
+  // no times. Zero is not 1970; a caller that means to print a date should treat it as unknown.
+  uint64_t modified = 0;
+
+  // Whether the format says this may not be written. Nothing can write at all yet, so this only
+  // reaches the mode bits stat() reports.
+  bool readOnly = false;
+};
+
 struct FileOperations {
   int (*open)(const char *path, int flags, int *descriptor);
+
+  // The same, resolved against a descriptor rather than against the working directory, which is
+  // what a directory walk needs: openat() and fstatat() are how toybox's dirtree walks a tree, and
+  // how anything that recurses avoids re-resolving a path per level. `directory` is AT_FDCWD for
+  // the working directory.
+  //
+  // Unlike open(), this answers for a directory as well as a file. A walk opens the directories it
+  // descends into, and the descriptor it gets back is the one fdopendir() then reads entries from.
+  int (*openAt)(int directory, const char *path, int flags, int *descriptor);
   int (*read)(int descriptor, void *buffer, size_t count, long *transferred);
 
   // Writing comes through here now, where it used to go straight to a system call with the console
@@ -43,9 +70,13 @@ struct FileOperations {
   int (*seek)(int descriptor, int64_t offset, int whence, int64_t *position);
   int (*close)(int descriptor);
 
-  // How long what a descriptor or a path names is, and what kind of thing it is. Exactly one of the
-  // two is given; `descriptor` is negative when the path is what to look at.
-  int (*measure)(int descriptor, const char *path, uint64_t *size, FileKind *kind);
+  // What a descriptor or a path names. Exactly one of the two is given; `descriptor` is negative
+  // when the path is what to look at.
+  int (*measure)(int descriptor, const char *path, FileInformation *into);
+
+  // measure(), resolved against a descriptor. This is fstatat(), which a walk calls once per entry
+  // and is the reason a directory descriptor has to remember the path it was opened as.
+  int (*measureAt)(int directory, const char *path, FileInformation *into);
 
   // The pages behind an open descriptor, for mmap. `pages` receives a pageset handle the caller
   // owns and `offset` where in it the file begins.

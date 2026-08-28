@@ -103,6 +103,8 @@ public:
   ArchiveFile(ArchiveVolume &volume, archive::File file) : volume_(volume), file_(file) {}
 
   base::rpc::Handled info(InfoContext context) override {
+    // No modified time and no attributes: the archive format records a path, an offset and a
+    // length and nothing else. The defaults are zero and false, which is what "unknown" is.
     context.results().setSize(file_.size);
     context.reply();
     co_return;

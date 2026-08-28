@@ -48,6 +48,11 @@ struct Volume::State {
     Inode inode = 0;
     uint64_t size = 0;
     base::Pageset pages;
+
+    // What the directory entry this was opened from said. Held rather than re-read, because the
+    // entry is what knows and a file has no record of its own to go back to.
+    uint64_t modified = 0;
+    bool readOnly = false;
   };
 
   std::vector<std::unique_ptr<File>> files;
@@ -76,7 +81,7 @@ struct Volume::State {
 
   // The file at an inode, opening it if this is the first time anything asked. The index is the
   // pager's key for it.
-  size_t openFile(Inode inode, uint64_t size);
+  size_t openFile(const Entry &entry);
 
   // The entries of a directory, read if this is the first time anything asked.
   base::Async<Directory *> openDirectory(Inode inode);
@@ -101,7 +106,7 @@ public:
       co_return;
     }
 
-    context.handles.file = volume_.serveFile(volume_.openFile(entry->inode, entry->size));
+    context.handles.file = volume_.serveFile(volume_.openFile(*entry));
     context.reply();
     co_return;
   }
@@ -145,7 +150,11 @@ public:
   FileService(Volume::State &volume, size_t index) : volume_(volume), index_(index) {}
 
   base::rpc::Handled info(InfoContext context) override {
-    context.results().setSize(volume_.files[index_]->size);
+    auto &file = *volume_.files[index_];
+
+    context.results().setSize(file.size);
+    context.results().setModified(file.modified);
+    context.results().setReadOnly(file.readOnly);
     context.reply();
     co_return;
   }
@@ -164,6 +173,8 @@ public:
 
     context.results().setOffset(0);
     context.results().setSize(file.size);
+    context.results().setModified(file.modified);
+    context.results().setReadOnly(file.readOnly);
     context.reply();
     co_return;
   }
@@ -173,16 +184,21 @@ private:
   size_t index_;
 };
 
-size_t Volume::State::openFile(Inode inode, uint64_t size) {
+// The entry rather than its parts, now that what a file knows about itself is more than a length
+// and all of it comes from the same place.
+size_t Volume::State::openFile(const Entry &entry) {
   for (size_t index = 0; index < files.size(); ++index) {
-    if (files[index]->inode == inode) {
+    if (files[index]->inode == entry.inode) {
       return index;
     }
   }
 
+  auto size = entry.size;
   auto file = std::make_unique<File>();
-  file->inode = inode;
+  file->inode = entry.inode;
   file->size = size;
+  file->modified = entry.modified;
+  file->readOnly = entry.readOnly;
 
   // At least one page, so that a file of no length is still something a caller can map and be given
   // nothing rather than having to find out there is no pageset. The bytes past `size` in the last

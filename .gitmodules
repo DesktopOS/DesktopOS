@@ -31,3 +31,6 @@
 [submodule "external/zsh"]
 	path = external/zsh
 	url = https://github.com/zsh-users/zsh.git
+[submodule "external/toybox"]
+	path = external/toybox
+	url = https://github.com/landley/toybox

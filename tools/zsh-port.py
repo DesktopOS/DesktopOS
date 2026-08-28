@@ -213,7 +213,12 @@ def main() -> None:
     outputs["sigcount.h"].write_text("#define SIGCOUNT 31\n")
     outputs["version.h"].write_text('#define ZSH_VERSION "5.9"\n')
     outputs["patchlevel.h"].write_text('#define ZSH_PATCHLEVEL "zsh-5.9-desktopos"\n')
-    outputs["zshpaths.h"].write_text('#define MODULE_DIR "/Desktop/Libraries/zsh"\n')
+    # GLOBAL_ZSHRC is what Src/init.c sources before an interactive shell's first prompt, and
+    # only for an interactive one -- so `zsh -f -c` in the tests is unaffected by it. It is where
+    # the toybox commands get their names; see tools/toybox-port.py.
+    outputs["zshpaths.h"].write_text(
+        '#define MODULE_DIR "/Desktop/Libraries/zsh"\n#define GLOBAL_ZSHRC "/Desktop/Configuration/zshrc"\n'
+    )
     outputs["zshxmods.h"].write_text("")
     outputs["zshcurses.h"].write_text("")
     outputs["zshterm.h"].write_text("")
