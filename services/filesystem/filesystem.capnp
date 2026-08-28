@@ -17,8 +17,10 @@ struct DirectoryEntry {
   # time read as UTC. Inventing a zone to shift it by would be wrong in a way that looks right.
   modified @3 :UInt64;
 
-  # Whether the format says this may not be written. Nothing enforces it yet -- nothing can write
-  # at all -- but it is what a listing reports and what stat() turns into a mode.
+  # Whether the format says this may not be written, which a write to it is now refused for. It is
+  # also what a listing reports and what stat() turns into a mode. A file on a read-only mount is
+  # not marked by this: what the mount allows and what the file says are separate questions, and a
+  # volume mounted read-only somewhere else is still a volume of writable files.
   readOnly @4 :Bool;
 
   # What the format calls this, and what stat() reports as st_ino: the number that says two names
@@ -49,11 +51,17 @@ interface FileSystem {
   # `identifier` is the format-qualified stable identity used to select a particular volume; it is
   # not a display name and does not change when the label does.
   #
+  # `readOnly` is the caller's decision and not the volume's: the namespace mounts the system
+  # install read-only because it is the system's own files, not because the disk objects. A mount
+  # asked for read-write of a device that says otherwise is read-only anyway, the device having the
+  # last word -- which is what the answer reports.
+  #
   # Mounting the same source twice hands back a second channel to the same root rather than reading
   # it again -- which is what lets the namespace answer a second opening of a mount point without
-  # having to give away the handle it holds.
-  mount @0 (source :Text) ->
-      (root :UInt32 $Rpc.handle(channel), label :Text, identifier :Text);
+  # having to give away the handle it holds. A second mount asking for different access keeps what
+  # the first one established, for the same reason: it is the same volume.
+  mount @0 (source :Text, readOnly :Bool) ->
+      (root :UInt32 $Rpc.handle(channel), label :Text, identifier :Text, readOnly :Bool);
 
   # Whether this can read `source`, and what the volume calls itself if it can.
   #
@@ -102,6 +110,25 @@ interface Directory {
   # records no times answers with. There is no size: a directory's length is not a thing the
   # formats agree on, and DirectoryEntry already says zero for one.
   info @3 () -> (modified :UInt64, readOnly :Bool, inode :UInt64);
+
+  # Makes a name, and hands back what open() would have. kExists is a name that is already here,
+  # kAccess a directory that may not be written to, and kBadFormat a name this format cannot hold.
+  #
+  # A file rather than a channel for a directory: creating a directory answers with no handle at
+  # all, because what a caller does next is openDirectory it, and a call that returned either
+  # interface would be a call whose result a caller cannot type.
+  create @4 (name :Text, directory :Bool) -> (file :UInt32 $Rpc.handle(channel));
+
+  # Takes one out. kNotFound is a name this directory does not hold and kNotReady a directory that
+  # still holds something -- which is refused rather than emptied, because what is in it is
+  # somebody else's to take out.
+  #
+  # **What it does not do is invalidate what is already open.** A file whose name has gone keeps its
+  # pages for as long as anything holds them, and the blocks behind it have been given back -- so
+  # writing through such a mapping writes over whatever took those blocks next. POSIX says a removed
+  # file stays readable until the last descriptor closes, and making that true here needs the cache
+  # to hold a file open past its name, which is what the phase that collects them will add.
+  remove @5 (name :Text) -> ();
 }
 
 # A file, which is its pages.
@@ -132,6 +159,25 @@ interface File {
   # does not cost a second message to ask. This is the same reasoning that already has `size` in
   # both: map() is "give me it, and tell me what it is", and a caller that has mapped a file has
   # everything stat() reports without asking again.
+  # The handle carries write as well when the mount allows it and the file is not itself read-only,
+  # which is what makes writing through the mapping possible at all: a page arrives read-only even
+  # in a writable window, and the first write to one asks this service where the bytes will go before
+  # it is allowed. A caller that only means to read asks for a read-only mapping and the extra right
+  # costs it nothing.
   map @1 () -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64,
                 modified :UInt64, readOnly :Bool, inode :UInt64);
+
+  # Writes back everything written through the mapping that has not reached the volume yet.
+  #
+  # Which the caller has to ask for, because nothing else knows when it matters: the pages are the
+  # cache and the kernel will not push them out on its own -- see services/files.md. A file is also
+  # flushed on a timer, so this is "now" rather than "at all".
+  flush @2 () -> ();
+
+  # Sets the file's length, finding room for it or giving room back, and answers with what it is
+  # afterwards. kAccess is a file that may not be written to and kNoMemory a volume with no room.
+  #
+  # Growing a file grows its pages, so a caller that had mapped it has to map it again to reach the
+  # new ones: a mapping keeps the window it was given.
+  setSize @3 (size :UInt64) -> (size :UInt64);
 }

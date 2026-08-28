@@ -4831,10 +4831,15 @@ struct MappedFile {
   // are the slack at the end of the last page, and map() promises they read as zero.
   uint64_t extent = 0;
 
+  // Whether the kernel refused to place the window, which for a writable one asked of a read-only
+  // mount is the expected answer rather than a failure.
+  bool refused = false;
+
   bool ok() const { return at != nullptr; }
 };
 
-static desktop::base::Async<MappedFile> mapFile(desktop::rpc::File::Client &file) {
+static desktop::base::Async<MappedFile> mapFile(desktop::rpc::File::Client &file,
+                                                bool writable = false) {
   constexpr uint64_t kFilePage = 0x1000;
   MappedFile mapped;
 
@@ -4857,9 +4862,20 @@ static desktop::base::Async<MappedFile> mapFile(desktop::rpc::File::Client &file
       desktop::base::PagesetRef(placed.handles.pages, static_cast<size_t>(window + mapped.extent)));
   mapped.vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace,
                                              static_cast<size_t>(mapped.extent));
-  mapped.at = reinterpret_cast<const unsigned char *>(mapped.vmar.map(
-      mapped.pages, static_cast<size_t>(mapped.extent), desktop::MemoryPermissions::kRead,
-      desktop::MemoryCache::kWriteBack, window, mapped.vmar.start()));
+  // A writable window is refused outright when the handle carries no write right, which is what a
+  // read-only mount hands out -- so this is where the kernel, rather than the file system, is what
+  // stops a write to the system volume.
+  auto protection =
+      writable ? desktop::MemoryPermissions::kReadWrite : desktop::MemoryPermissions::kRead;
+
+  try {
+    mapped.at = reinterpret_cast<const unsigned char *>(
+        mapped.vmar.map(mapped.pages, static_cast<size_t>(mapped.extent), protection,
+                        desktop::MemoryCache::kWriteBack, window, mapped.vmar.start()));
+  } catch (...) {
+    mapped.at = nullptr;
+    mapped.refused = true;
+  }
 
   co_return mapped;
 }
@@ -4872,12 +4888,45 @@ static desktop::base::Async<MappedFile> mapFile(desktop::rpc::File::Client &file
 static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
                                             desktop::rpc::FileSystem::Client &fileSystem,
                                             int &failures) {
+  // Which of the disks is the system's own, asked rather than assumed. Volumes are named by the
+  // position the partition layer found them in, and that order is the order this machine's
+  // transports report their devices in -- which is not the same on both machines. The identity is
+  // the volume serial, which is what the boot configuration names and what does not move.
+  constexpr const char *kSystemIdentifier = "fat:44544f50";
+  constexpr unsigned kVolumesLookedAt = 8;
+
+  std::string source;
+  for (unsigned index = 0; index < kVolumesLookedAt; ++index) {
+    char name[sizeof("volume/00")];
+    snprintf(name, sizeof(name), "volume/%u", index);
+
+    auto probeRequest = fileSystem.probeRequest();
+    probeRequest.setSource(name);
+
+    auto probed = co_await probeRequest.send();
+    if (probed.ok() && probed.results().getRecognised() &&
+        !strcmp(probed.results().getIdentifier().cStr(), kSystemIdentifier)) {
+      source = name;
+      break;
+    }
+  }
+
+  if (source.empty()) {
+    debugf("  no volume answers to the system identity %s.\n", kSystemIdentifier);
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  // Read-only, which is what the namespace mounted it as and what this only means to read. Asking
+  // for anything else would be asking a second time for access the first mount already settled.
   auto mountRequest = fileSystem.mountRequest();
-  mountRequest.setSource("volume/0");
+  mountRequest.setSource(source.c_str());
+  mountRequest.setReadOnly(true);
 
   auto mounted = co_await mountRequest.send();
   if (!mounted.ok()) {
-    debugf("  mounting volume/0 failed with %ld.\n", static_cast<long>(mounted.status()));
+    debugf("  mounting %s failed with %ld.\n", source.c_str(), static_cast<long>(mounted.status()));
     ++failures;
     executor.stop();
     co_return;
@@ -4885,15 +4934,14 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
   // The label is what the namespace names a mount point after, so a volume that comes back without
   // one would land under a name nothing wrote.
-  printf("Mounted volume/0 as \"%s\" (%s).\n", mounted.results().getLabel().cStr(),
+  printf("Mounted %s as \"%s\" (%s).\n", source.c_str(), mounted.results().getLabel().cStr(),
          mounted.results().getIdentifier().cStr());
   if (!mounted.results().getLabel().size()) {
     debugf("  the volume the build makes is given a label.\n");
     ++failures;
   }
-  if (strcmp(mounted.results().getIdentifier().cStr(), "fat:44544f50")) {
-    debugf("  volume/0 has the unexpected identifier \"%s\".\n",
-           mounted.results().getIdentifier().cStr());
+  if (!mounted.results().getReadOnly()) {
+    debugf("  the system volume was not mounted read only.\n");
     ++failures;
   }
 
@@ -5087,6 +5135,497 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   co_return;
 }
 
+// The writable volume. Its label is what the namespace names its mount point after, so this is one
+// name in two forms rather than two names.
+constexpr const char *kScratchVolume = "SCRATCH";
+constexpr const char *kScratchRoot = "/Volumes/SCRATCH";
+
+// What a written byte should be, at one offset of the file the test writes.
+//
+// A pattern rather than a constant, so that a page written to the wrong place, a run written twice,
+// or a page of zeroes left where bytes should be is a mismatch rather than something that happens
+// to look right.
+static unsigned char writtenByte(uint64_t offset) {
+  return static_cast<unsigned char>((offset * 31 + (offset >> 8) * 7 + 1) & 0xff);
+}
+
+// What a volume's boot block says: what it calls itself, and where its data begins.
+//
+// This is the one place a test decodes the format itself, and it is deliberate. Reading a file back
+// through the file system would read it out of the same cache it was written into, which says
+// nothing about whether it reached the disk; reading the block the format says it is in says
+// exactly that. And the label is what says which volume is which -- the two disks are enumerated in
+// whichever order the machine's transports report them, which is not the same order on both
+// machines, so a test that named a position would be testing a different disk on each.
+struct BootBlock {
+  std::string label;
+  uint64_t firstDataBlock = 0;
+  uint64_t blocksPerCluster = 0;
+
+  bool ok() const { return blocksPerCluster != 0; }
+
+  uint64_t blockOf(uint64_t cluster) const {
+    return firstDataBlock + (cluster - 2) * blocksPerCluster;
+  }
+};
+
+// Reads one block of a volume into a buffer the caller owns.
+static desktop::base::Async<bool> readBlock(desktop::rpc::Block::Client &block, uint64_t at,
+                                            const desktop::base::PagesetRef &into) {
+  auto lent = into.duplicate(desktop::PagesetRights::kAll);
+  auto request = block.readRequest();
+  request.setBlock(at);
+  request.setCount(1);
+  request.setOffset(0);
+  request.handles.buffer = lent.handle();
+  lent.release();
+
+  co_return (co_await request.send()).ok();
+}
+
+static desktop::base::Async<BootBlock> readBootBlock(desktop::rpc::Block::Client &block) {
+  constexpr uint64_t kBlock = 512;
+  BootBlock described;
+
+  auto buffer = desktop::base::Pageset::create(kBlock);
+  buffer.alloc(0, kBlock);
+
+  auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBlock);
+  auto boot = reinterpret_cast<const unsigned char *>(
+      vmar.map(buffer, kBlock, desktop::MemoryPermissions::kRead));
+
+  if (!co_await readBlock(block, 0, buffer)) {
+    co_return described;
+  }
+
+  auto read16 = [boot](size_t at) { return static_cast<uint32_t>(boot[at] | (boot[at + 1] << 8)); };
+  auto read32 = [boot](size_t at) {
+    return static_cast<uint32_t>(boot[at]) | (static_cast<uint32_t>(boot[at + 1]) << 8) |
+           (static_cast<uint32_t>(boot[at + 2]) << 16) |
+           (static_cast<uint32_t>(boot[at + 3]) << 24);
+  };
+
+  auto perCluster = static_cast<uint64_t>(boot[13]);
+  auto reserved = read16(14);
+  auto fats = static_cast<uint64_t>(boot[16]);
+  auto perFat = read32(36);
+  if (!perCluster || !reserved || !fats || !perFat) {
+    co_return described;
+  }
+
+  // Eleven bytes at offset 71, space padded, which is the label a formatter wrote.
+  size_t length = 11;
+  while (length && (boot[71 + length - 1] == ' ')) {
+    --length;
+  }
+
+  described.label.assign(reinterpret_cast<const char *>(boot + 71), length);
+  described.firstDataBlock = reserved + fats * perFat;
+  described.blocksPerCluster = perCluster;
+  co_return described;
+}
+
+// Creating, writing, growing and removing, which is the whole of what a writable volume is for.
+//
+// Against /Volumes/SCRATCH, because /Desktop is the system's own install and is mounted read-only
+// -- and the last part of this checks that it really is, at the layer that cannot be talked round.
+static desktop::base::Task writableCaller(desktop::base::Executor &executor,
+                                          desktop::rpc::Vfs::Client &vfs, int &failures) {
+  // Two clusters and a bit at this volume's cluster size, so that the chain is walked rather than
+  // being one extent, and enough pages that a write covers more than one fault run.
+  constexpr uint64_t kWritten = 100000;
+  constexpr const char *kName = "written.txt";
+  constexpr const char *kDirectory = "made";
+
+  auto got = co_await vfs.rootRequest().send();
+  if (!got.ok()) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client rootTransport(executor, got.handles.root,
+                                           desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client root(rootTransport);
+  rootTransport.start();
+
+  auto scratch =
+      co_await desktop::vfs::openPath(executor, root, kScratchRoot, got.results().getDevice());
+  if (!scratch.ok() || !scratch.directory.isValid()) {
+    debugf("  walking to %s failed with %ld.\n", kScratchRoot, static_cast<long>(scratch.status));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client scratchTransport(executor, scratch.directory,
+                                              desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client writable(scratchTransport);
+  scratchTransport.start();
+
+  // A leftover from a previous boot, since the image is not remade between them. Its absence is the
+  // ordinary case and its presence is not a failure.
+  auto stale = writable.removeRequest();
+  stale.setName(kName);
+  (void)co_await stale.send();
+
+  auto createRequest = writable.createRequest();
+  createRequest.setName(kName);
+  createRequest.setDirectory(false);
+
+  auto created = co_await createRequest.send();
+  if (!created.ok()) {
+    debugf("  creating %s failed with %ld.\n", kName, static_cast<long>(created.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client fileTransport(executor, created.handles.file,
+                                           desktop::rpc::File::kInterfaceId);
+  desktop::rpc::File::Client file(fileTransport);
+  fileTransport.start();
+
+  // Given a length before it is written to, which is what finds room on the volume for it. Growing
+  // it grows its pages, so the mapping has to come after.
+  auto sizeRequest = file.setSizeRequest();
+  sizeRequest.setSize(kWritten);
+
+  auto sized = co_await sizeRequest.send();
+  if (!sized.ok() || (sized.results().getSize() != kWritten)) {
+    debugf("  setting the size of %s failed with %ld.\n", kName, static_cast<long>(sized.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto mapped = co_await mapFile(file, true);
+  if (!mapped.ok() || (mapped.size != kWritten)) {
+    debugf("  mapping %s for writing failed.\n", kName);
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  // The write itself, which is memory and no message: the first touch of each page faults, and this
+  // service is asked where the bytes will go before the store is allowed to land.
+  auto bytes = const_cast<unsigned char *>(mapped.at);
+  for (uint64_t offset = 0; offset < kWritten; ++offset) {
+    bytes[offset] = writtenByte(offset);
+  }
+
+  auto flushed = co_await file.flushRequest().send();
+  if (!flushed.ok()) {
+    debugf("  flushing %s failed with %ld.\n", kName, static_cast<long>(flushed.status()));
+    ++failures;
+  }
+
+  // What the volume says about it now, read from the disk rather than from anything held here: a
+  // listing re-reads the directory, so this is the record that was written.
+  auto listRequest = writable.listRequest();
+  listRequest.setCursor(0);
+
+  auto listed = co_await listRequest.send();
+  uint64_t inode = 0;
+  auto found = false;
+  if (listed.ok()) {
+    for (auto entry : listed.results().getEntries()) {
+      if (!strcmp(entry.getName().cStr(), kName)) {
+        found = true;
+        inode = entry.getInode();
+        failures += entry.getSize() != kWritten;
+        failures += entry.getDirectory();
+      }
+    }
+  }
+
+  debugf("  %s is on the volume at cluster %llu, %s.\n", kName,
+         static_cast<unsigned long long>(inode), found ? "named" : "missing");
+  failures += !found || !inode;
+
+  // And the bytes, read off the disk at the block the format says they are in. Reading them back
+  // through the file system would read them out of the cache they were written into.
+  //
+  // The volume is found by the name it calls itself rather than by its position, because the two
+  // disks are enumerated in whichever order the machine's transports report them -- and that is not
+  // the same order on both machines.
+  if (inode) {
+    desktop::ChannelHandle volumes;
+    if (openService("volumes", volumes) != desktop::SystemCallError::kSuccess) {
+      ++failures;
+    } else {
+      desktop::base::rpc::Client volumesTransport(executor, volumes,
+                                                  desktop::rpc::VolumeRegistry::kInterfaceId);
+      desktop::rpc::VolumeRegistry::Client registry(volumesTransport);
+      volumesTransport.start();
+
+      auto names = co_await registry.listRequest().send();
+      auto checked = false;
+
+      if (names.ok()) {
+        for (auto name : names.results().getVolumes()) {
+          auto openRequest = registry.openRequest();
+          openRequest.setName(name);
+
+          auto opened = co_await openRequest.send();
+          if (!opened.ok()) {
+            continue;
+          }
+
+          desktop::base::rpc::Client blockTransport(executor, opened.handles.volume,
+                                                    desktop::rpc::Block::kInterfaceId);
+          desktop::rpc::Block::Client block(blockTransport);
+          blockTransport.start();
+
+          auto described = co_await readBootBlock(block);
+          if (!described.ok() || (described.label != kScratchVolume)) {
+            blockTransport.stop();
+            continue;
+          }
+
+          constexpr uint64_t kBlock = 512;
+          auto at = described.blockOf(inode);
+          auto buffer = desktop::base::Pageset::create(kBlock);
+          buffer.alloc(0, kBlock);
+
+          auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBlock);
+          auto raw = reinterpret_cast<const unsigned char *>(
+              vmar.map(buffer, kBlock, desktop::MemoryPermissions::kRead));
+
+          auto read = co_await readBlock(block, at, buffer);
+          auto matched = read;
+          uint64_t differs = 0;
+          while (matched && (differs < kBlock)) {
+            if (raw[differs] != writtenByte(differs)) {
+              matched = false;
+              break;
+            }
+
+            ++differs;
+          }
+
+          debugf("  and %s block %llu on the disk holds what was written: %s.\n", name.cStr(),
+                 static_cast<unsigned long long>(at), matched ? "yes" : "no");
+          failures += !matched;
+          checked = true;
+
+          blockTransport.stop();
+          break;
+        }
+      }
+
+      if (!checked) {
+        debugf("  the scratch volume could not be found by name.\n");
+        ++failures;
+      }
+
+      volumesTransport.stop();
+    }
+  }
+
+  // Opening it again is the same pages, which is the whole of the caching model -- so this checks
+  // that what was written is what a second reader sees rather than that it reached the disk.
+  auto reopenRequest = writable.openRequest();
+  reopenRequest.setName(kName);
+
+  auto reopened = co_await reopenRequest.send();
+  if (!reopened.ok()) {
+    ++failures;
+  } else {
+    desktop::base::rpc::Client againTransport(executor, reopened.handles.file,
+                                              desktop::rpc::File::kInterfaceId);
+    desktop::rpc::File::Client again(againTransport);
+    againTransport.start();
+
+    auto reread = co_await mapFile(again);
+    auto matched = reread.ok() && (reread.size == kWritten);
+    uint64_t at = 0;
+    while (matched && (at < kWritten)) {
+      if (reread.at[at] != writtenByte(at)) {
+        matched = false;
+        break;
+      }
+
+      ++at;
+    }
+
+    debugf("  reading %s back through its pages matched: %s (%llu bytes, first difference at "
+           "%llu).\n",
+           kName, matched ? "yes" : "no", static_cast<unsigned long long>(reread.size),
+           static_cast<unsigned long long>(at));
+    failures += !matched;
+    againTransport.stop();
+  }
+
+  // Directories, which is the same machinery over records rather than bytes.
+  auto stalest = writable.removeRequest();
+  stalest.setName(kDirectory);
+  (void)co_await stalest.send();
+
+  auto directoryRequest = writable.createRequest();
+  directoryRequest.setName(kDirectory);
+  directoryRequest.setDirectory(true);
+
+  auto madeDirectory = co_await directoryRequest.send();
+  if (!madeDirectory.ok()) {
+    debugf("  creating the directory %s failed with %ld.\n", kDirectory,
+           static_cast<long>(madeDirectory.status()));
+    ++failures;
+  } else {
+    auto openRequest = writable.openDirectoryRequest();
+    openRequest.setName(kDirectory);
+
+    auto inside = co_await openRequest.send();
+    if (!inside.ok()) {
+      debugf("  opening the directory just made failed with %ld.\n",
+             static_cast<long>(inside.status()));
+      ++failures;
+    } else {
+      desktop::base::rpc::Client insideTransport(executor, inside.handles.directory,
+                                                 desktop::rpc::Directory::kInterfaceId);
+      desktop::rpc::Directory::Client held(insideTransport);
+      insideTransport.start();
+
+      // A name long enough that it cannot be eight-and-three, so that the long records are written
+      // and read back rather than only the short one.
+      constexpr const char *kLongName = "a name too long for eight and three.text";
+      auto nestedRequest = held.createRequest();
+      nestedRequest.setName(kLongName);
+      nestedRequest.setDirectory(false);
+      failures += !(co_await nestedRequest.send()).ok();
+
+      auto insideList = held.listRequest();
+      insideList.setCursor(0);
+
+      auto insideListed = co_await insideList.send();
+      auto named = false;
+      if (insideListed.ok()) {
+        for (auto entry : insideListed.results().getEntries()) {
+          named = named || !strcmp(entry.getName().cStr(), kLongName);
+        }
+      }
+
+      debugf("  a long name written into a new directory read back: %s.\n", named ? "yes" : "no");
+      failures += !named;
+
+      // A directory that still holds something is refused rather than emptied.
+      auto refused = writable.removeRequest();
+      refused.setName(kDirectory);
+      auto refusedAnswer = co_await refused.send();
+      debugf("  removing a directory that still holds something said %ld.\n",
+             static_cast<long>(refusedAnswer.status()));
+      failures += refusedAnswer.ok();
+
+      auto nestedRemove = held.removeRequest();
+      nestedRemove.setName(kLongName);
+      auto nestedAnswer = co_await nestedRemove.send();
+      debugf("  removing the long name said %ld.\n", static_cast<long>(nestedAnswer.status()));
+      failures += !nestedAnswer.ok();
+
+      insideTransport.stop();
+    }
+
+    auto removeDirectory = writable.removeRequest();
+    removeDirectory.setName(kDirectory);
+    auto directoryAnswer = co_await removeDirectory.send();
+    debugf("  removing the empty directory said %ld.\n",
+           static_cast<long>(directoryAnswer.status()));
+    failures += !directoryAnswer.ok();
+  }
+
+  auto removeRequest = writable.removeRequest();
+  removeRequest.setName(kName);
+  auto removed = co_await removeRequest.send();
+  debugf("  removing %s said %ld.\n", kName, static_cast<long>(removed.status()));
+  failures += !removed.ok();
+
+  // And the system volume, which none of this may touch. Three refusals at three layers: the
+  // service says no to a name, the service says no to a length, and the kernel says no to a
+  // writable window -- the last being the one a bug in the first two cannot get round.
+  auto system =
+      co_await desktop::vfs::openPath(executor, root, "/Desktop/Test", got.results().getDevice());
+  if (!system.ok() || !system.directory.isValid()) {
+    ++failures;
+  } else {
+    desktop::base::rpc::Client systemTransport(executor, system.directory,
+                                               desktop::rpc::Directory::kInterfaceId);
+    desktop::rpc::Directory::Client protectedDirectory(systemTransport);
+    systemTransport.start();
+
+    auto refusedCreate = protectedDirectory.createRequest();
+    refusedCreate.setName("nothing");
+    refusedCreate.setDirectory(false);
+
+    auto answer = co_await refusedCreate.send();
+    debugf("  creating a file on the system volume said %ld.\n",
+           static_cast<long>(answer.status()));
+    failures += answer.ok() || (answer.status() != desktop::SystemCallError::kAccess);
+
+    auto refusedRemove = protectedDirectory.removeRequest();
+    refusedRemove.setName("Sectors.txt");
+    failures += (co_await refusedRemove.send()).ok();
+
+    auto openRequest = protectedDirectory.openRequest();
+    openRequest.setName("Sectors.txt");
+
+    auto opened = co_await openRequest.send();
+    if (!opened.ok()) {
+      ++failures;
+    } else {
+      desktop::base::rpc::Client protectedTransport(executor, opened.handles.file,
+                                                    desktop::rpc::File::kInterfaceId);
+      desktop::rpc::File::Client sectors(protectedTransport);
+      protectedTransport.start();
+
+      auto refusedSize = sectors.setSizeRequest();
+      refusedSize.setSize(0);
+      failures += (co_await refusedSize.send()).ok();
+
+      auto refusedWindow = co_await mapFile(sectors, true);
+      debugf("  a writable window onto a system file was %s.\n",
+             refusedWindow.refused ? "refused" : "placed");
+      failures += !refusedWindow.refused;
+
+      protectedTransport.stop();
+    }
+
+    systemTransport.stop();
+  }
+
+  scratchTransport.stop();
+  fileTransport.stop();
+  rootTransport.stop();
+  executor.stop();
+  co_return;
+}
+
+// Writing to the one volume on this machine that allows it.
+static int useWritableFiles() {
+  debugf("Writing to a volume:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::rpc::Vfs::Client vfs(transport);
+
+  transport.start();
+  executor.spawn(writableCaller(executor, vfs, failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 static int useFileSystem() {
   debugf("Reading a file off the volume:\n");
 
@@ -5122,10 +5661,6 @@ static int useFileSystem() {
 // What is being checked is that the tree exists and that a path reaches through it into two
 // mounted file systems without the caller knowing which format serves them. Every walk starts from
 // a handle, so nothing here could have reached outside what it was given even if it had asked to.
-// The writable volume. Its label is what the namespace names its mount point after, so this is one
-// name in two forms rather than two names.
-constexpr const char *kScratchVolume = "SCRATCH";
-
 static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
                                            desktop::rpc::Vfs::Client &vfs, int &failures) {
   auto got = co_await vfs.rootRequest().send();
@@ -7174,6 +7709,12 @@ int main(int argc, char *argv[], char *[]) {
   // this program is already proof that the handover happened: the Loader mounts /Desktop and adopts
   // its catalog before it starts anything, so an image running at all came off the volume.
   if (auto result = runTest("useNamespace", useNamespace)) {
+    return result;
+  }
+
+  // And writing through it, which is the same namespace and the one volume on this machine that
+  // allows it.
+  if (auto result = runTest("useWritableFiles", useWritableFiles)) {
     return result;
   }
 

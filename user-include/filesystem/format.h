@@ -113,6 +113,11 @@ public:
   uint32_t blockSize() const { return blockSize_; }
   uint64_t blockCount() const { return blockCount_; }
 
+  // Whether the device underneath says it may not be written to. A mount can be read-only for
+  // reasons of its own above this -- the system volume is -- but nothing can be writable against
+  // it.
+  bool readOnly() const { return readOnly_; }
+
   // How large a buffer is, which is what every loop over a large read is written around.
   size_t bufferSize() const;
 
@@ -131,6 +136,16 @@ public:
   base::Async<bool> readInto(uint64_t block, uint32_t count, const base::PagesetRef &into,
                              uint64_t offset);
 
+  // And the other direction, which is what writeback does: the pages the kernel collected go
+  // straight to the device rather than through a buffer here. False for a device that says it may
+  // not be written to, as well as for a transfer that failed.
+  base::Async<bool> writeFrom(uint64_t block, uint32_t count, const base::PagesetRef &from,
+                              uint64_t offset);
+
+  // Writes out a buffer of this reader's, which is what a format changing its own metadata does:
+  // read a block, alter it, write it back. `count` blocks must fit in bufferSize().
+  base::Async<bool> write(uint64_t block, uint32_t count, const Held &held);
+
   // Everything this holds, out of line so that the header costs its includers nothing but the base
   // library. Named here rather than hidden because the buffer pools are what Held reaches through.
   struct State;
@@ -140,8 +155,13 @@ private:
 
   std::unique_ptr<State> state_;
 
+  // One transfer in whichever direction, which the two above are named views of.
+  base::Async<bool> transfer(uint64_t block, uint32_t count, const base::PagesetRef &buffer,
+                             uint64_t offset, bool writing);
+
   uint32_t blockSize_ = 0;
   uint64_t blockCount_ = 0;
+  bool readOnly_ = false;
 };
 
 // What a format has to know how to do.
@@ -172,5 +192,51 @@ public:
   // Where the byte at `offset` of a file lives. A length of zero is the end of what this file has
   // there, which is what stops the fetch loop.
   virtual base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) = 0;
+
+  // Everything below this line changes the volume. A format that cannot write says so by leaving
+  // them refusing, which is what the base implementations do.
+  //
+  // They are named by parent and name rather than by inode, because what has to change is the entry
+  // the *parent* holds: a file's length, its first block and the time it was written are all
+  // recorded there, and an inode is not enough to find it. It is also what lets a file that had no
+  // blocks at all acquire some -- which for a format whose inode is its first block, as FAT's is,
+  // changes what the file is called.
+
+  // Makes sure the volume has somewhere for the bytes at [offset, offset + length) of a file to go,
+  // finding room for them if it does not.
+  //
+  // Asked before a write is allowed rather than at writeback, which is the whole reason it exists:
+  // discovering there was nowhere to put the bytes once they had already been written is the
+  // failure this avoids. `into` receives what the file's entry says afterwards.
+  virtual base::Async<bool> allocate(Reader &reader, Inode directory, const std::string &name,
+                                     uint64_t offset, uint64_t length, uint64_t modified,
+                                     Entry &into) {
+    (void)reader, (void)directory, (void)name, (void)offset, (void)length, (void)modified,
+        (void)into;
+    co_return false;
+  }
+
+  // Sets a file's length, finding room for it or giving room back. `into` receives what its entry
+  // says afterwards.
+  virtual base::Async<bool> truncate(Reader &reader, Inode directory, const std::string &name,
+                                     uint64_t size, uint64_t modified, Entry &into) {
+    (void)reader, (void)directory, (void)name, (void)size, (void)modified, (void)into;
+    co_return false;
+  }
+
+  // Puts a new name in a directory. False for a name that already exists, one this format cannot
+  // hold, or a volume with no room for it.
+  virtual base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
+                                   bool isDirectory, uint64_t modified, Entry &into) {
+    (void)reader, (void)directory, (void)name, (void)isDirectory, (void)modified, (void)into;
+    co_return false;
+  }
+
+  // Takes one out, and gives back whatever it occupied. A directory that still holds something is
+  // refused rather than emptied.
+  virtual base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) {
+    (void)reader, (void)directory, (void)name;
+    co_return false;
+  }
 };
 } // namespace desktop::filesystem

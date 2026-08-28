@@ -95,6 +95,14 @@ public:
 
     // Zero for a directory the namespace serves itself; otherwise the device of this mount.
     uint64_t device = 0;
+
+    // Whether this is mounted so that nothing can change it.
+    //
+    // True for the system volume and nothing else. /Desktop is the install this machine is running
+    // out of -- its own programs, libraries and manifests -- and a system that can overwrite the
+    // binary it is executing while it executes it is one bad program away from not booting. Volumes
+    // under /Volumes are ordinary storage and are mounted as writable as their devices allow.
+    bool readOnly = false;
   };
 
   Mounts(Namespace &owner, std::vector<Point> points, uint64_t inode)
@@ -179,13 +187,14 @@ public:
   // Mounts a source again and answers with the fresh root. Sending a handle gives it away, so the
   // one this holds cannot be handed out; asking for another is what the file system service's own
   // caching is there for.
-  base::Async<ChannelHandle> remount(const std::string &source, size_t format) {
+  base::Async<ChannelHandle> remount(const std::string &source, size_t format, bool readOnly) {
     if (format >= formats_.size()) {
       co_return ChannelHandle();
     }
 
     auto request = formats_[format]->client->mountRequest();
     request.setSource(source.c_str());
+    request.setReadOnly(readOnly);
 
     auto mounted = co_await request.send();
     if (!mounted.ok()) {
@@ -222,7 +231,8 @@ public:
       }
 
       if (found.identifier == systemVolume_) {
-        system = {kSystemMount, name, found.format, nextDevice++};
+        // Read-only, always. See the note on Point::readOnly.
+        system = {kSystemMount, name, found.format, nextDevice++, true};
         ++systemMatches;
         continue;
       }
@@ -236,7 +246,7 @@ public:
       auto point = mountPointName(found.label, taken);
       desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, point.c_str(),
                              name.c_str(), formats_[found.format]->service.c_str());
-      volumes.push_back({std::move(point), name, found.format, nextDevice++});
+      volumes.push_back({std::move(point), name, found.format, nextDevice++, false});
     }
 
     if (systemMatches != 1) {
@@ -248,10 +258,10 @@ public:
     }
 
     std::vector<Mounts::Point> roots;
-    desktop::base::logInfo("/%s is %s, identified as %s.", kSystemMount, system.source.c_str(),
-                           systemVolume_.c_str());
+    desktop::base::logInfo("/%s is %s, identified as %s, mounted read only.", kSystemMount,
+                           system.source.c_str(), systemVolume_.c_str());
     roots.push_back(std::move(system));
-    roots.push_back({kVolumesMount, std::string(), 0, 0});
+    roots.push_back({kVolumesMount, std::string(), 0, 0, false});
     volumes_ = std::make_unique<Mounts>(*this, std::move(volumes), kNamespaceInode + 1);
     root_ = std::make_unique<Mounts>(*this, std::move(roots), kNamespaceInode);
     ready_ = true;
@@ -478,7 +488,7 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
   }
 
   auto source = point->source;
-  auto root = co_await owner_.remount(source, point->format);
+  auto root = co_await owner_.remount(source, point->format, point->readOnly);
   if (!root.isValid()) {
     context.fail(SystemCallError::kUnexpected);
     co_return;

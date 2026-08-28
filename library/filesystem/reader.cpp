@@ -197,31 +197,66 @@ base::Async<bool> Reader::describe() {
 
   blockSize_ = described.results().getBlockSize();
   blockCount_ = described.results().getBlockCount();
+
+  // What the device says about itself, which is the innermost of the reasons a volume may not be
+  // written to. A mount can refuse for reasons of its own above this; nothing can allow it against
+  // this.
+  readOnly_ = described.results().getReadOnly();
   co_return blockSize_ != 0;
 }
 
-base::Async<bool> Reader::readInto(uint64_t block, uint32_t count, const base::PagesetRef &into,
-                                   uint64_t offset) {
+// What one transfer asks for, whichever direction it goes in. A read and a write are two generated
+// types rather than one with a field in it, so the loop below cannot be written once by holding a
+// request -- but everything a request has to say can be, and this is it.
+//
+// The buffer is duplicated per transfer, because sending a handle gives it away and this pageset is
+// wanted again. The shape that avoids it is a buffer registered once and named by later calls,
+// which drivers/block.capnp names as the thing to add when something does enough of this.
+template <typename Request>
+static void describeTransfer(Request &request, uint64_t block, uint32_t count, uint64_t offset,
+                             const base::PagesetRef &buffer) {
+  auto lent = buffer.duplicate(PagesetRights::kAll);
+  request.setBlock(block);
+  request.setCount(count);
+  request.setOffset(offset);
+  request.handles.buffer = lent.handle();
+  lent.release();
+}
+
+base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const base::PagesetRef &buffer,
+                                   uint64_t offset, bool writing) {
+  // One loop for both directions. Written twice it would be two places for the bounds arithmetic to
+  // be wrong in, and a test that reads would exercise only one of them -- which is the reasoning
+  // the block driver's own transfer() gives for the same shape.
   for (uint32_t done = 0; done < count;) {
-    // Duplicated per transfer, because sending a handle gives it away and this pageset is wanted
-    // again. The shape that avoids it is a buffer registered once and named by later calls, which
-    // drivers/block.capnp names as the thing to add when something does enough of this.
-    auto lent = into.duplicate(PagesetRights::kAll);
+    auto at = block + done;
+    auto left = count - done;
+    auto into = offset + uint64_t{done} * blockSize_;
 
-    auto request = state_->block.readRequest();
-    request.setBlock(block + done);
-    request.setCount(count - done);
-    request.setOffset(offset + uint64_t{done} * blockSize_);
-    request.handles.buffer = lent.handle();
-    lent.release();
+    uint32_t moved = 0;
+    if (writing) {
+      auto request = state_->block.writeRequest();
+      describeTransfer(request, at, left, into, buffer);
 
-    auto answer = co_await request.send();
-    if (!answer.ok()) {
-      co_return false;
+      auto answer = co_await request.send();
+      if (!answer.ok()) {
+        co_return false;
+      }
+
+      moved = answer.results().getTransferred();
+    } else {
+      auto request = state_->block.readRequest();
+      describeTransfer(request, at, left, into, buffer);
+
+      auto answer = co_await request.send();
+      if (!answer.ok()) {
+        co_return false;
+      }
+
+      moved = answer.results().getTransferred();
     }
 
-    auto moved = answer.results().getTransferred();
-    if (!moved || (moved > count - done)) {
+    if (!moved || (moved > left)) {
       co_return false;
     }
 
@@ -229,6 +264,28 @@ base::Async<bool> Reader::readInto(uint64_t block, uint32_t count, const base::P
   }
 
   co_return true;
+}
+
+base::Async<bool> Reader::readInto(uint64_t block, uint32_t count, const base::PagesetRef &into,
+                                   uint64_t offset) {
+  return transfer(block, count, into, offset, false);
+}
+
+base::Async<bool> Reader::writeFrom(uint64_t block, uint32_t count, const base::PagesetRef &from,
+                                    uint64_t offset) {
+  if (readOnly_) {
+    co_return false;
+  }
+
+  co_return co_await transfer(block, count, from, offset, true);
+}
+
+base::Async<bool> Reader::write(uint64_t block, uint32_t count, const Held &held) {
+  if (!count || (size_t{count} * blockSize_ > kBufferSize)) {
+    co_return false;
+  }
+
+  co_return co_await writeFrom(block, count, held.pages(), 0);
 }
 
 base::Async<Held> Reader::read(uint64_t block, uint32_t count) {

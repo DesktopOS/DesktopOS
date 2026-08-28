@@ -297,6 +297,11 @@ public:
     context.handles.root = archive_->serveDirectory(archive::Tree::kRoot);
     context.results().setLabel(kArchiveLabel);
     context.results().setIdentifier("archive");
+
+    // Always, whatever was asked for. The archive is one pageset over memory the kernel placed
+    // before anything ran, and the handle to it carries no write right at all -- so this is what is
+    // true rather than a policy this service has.
+    context.results().setReadOnly(true);
     context.reply();
     co_return;
   }

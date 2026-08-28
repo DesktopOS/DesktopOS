@@ -95,8 +95,16 @@ public:
       co_return;
     }
 
+    // Narrowed to what this mount asked for, and never widened: probing mounted the volume as
+    // writable as its device allows, and a caller that wants less says so here. See the note on
+    // Volume::restrict.
+    if (context.params().getReadOnly()) {
+      known->volume->restrict();
+    }
+
     context.results().setLabel(known->volume->label().c_str());
     context.results().setIdentifier(known->volume->identifier().c_str());
+    context.results().setReadOnly(known->volume->readOnly());
     context.handles.root = known->volume->serveRoot();
     context.reply();
     co_return;

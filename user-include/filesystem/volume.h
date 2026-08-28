@@ -39,7 +39,21 @@ public:
 
   // Probes the format, reads the root directory, and starts answering pager requests. False for a
   // volume this format cannot read, which is how mounting chooses one.
+  //
+  // A volume arrives as writable as its device allows, because this is where probing happens and a
+  // probe has no business deciding what a mount will be for. restrict() below is how a mount that
+  // wants less says so.
   base::Async<bool> mount();
+
+  // Makes it read-only, which cannot be undone. Probing a volume mounts it, so the access a mount
+  // wants is settled after the fact -- and it can only ever be narrowed, because a caller already
+  // holding a writable handle cannot be told to give it back.
+  void restrict();
+
+  // Whether nothing may change this volume. What that gates is every write path here -- and, so
+  // that a mistake in one of them cannot reach the disk anyway, the pageset handles this hands out
+  // carry no write right, so the kernel refuses a writable mapping of them.
+  bool readOnly() const;
 
   const std::string &label() const;
   const std::string &identifier() const;
