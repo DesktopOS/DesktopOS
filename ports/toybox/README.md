@@ -45,7 +45,12 @@ FAT has no symlinks, so `/Desktop/Apps/ls` cannot be a link to `toybox`. Instead
 `tools/toybox-port.py` writes a `zshrc` defining one shell function per command --
 `ls() { toybox ls "$@"; }` -- generated from the same resolved configuration as the binary, so it
 cannot name a command that is not in there. It is shipped to `/Desktop/Configuration/zshrc` and
-read by an interactive zsh through `GLOBAL_ZSHRC`; `zsh -f -c` in the tests does not see it.
+read by an interactive zsh through `GLOBAL_ZSHRC`.
+
+**An interactive shell must not be started with `-f`.** That is `NO_RCS`, and it skips every startup
+file including the global one -- which leaves every command reachable only as `toybox <command>`.
+`zsh -f -c` in the scripted tests is deliberate and does not see the file; `useZsh` sources it by
+hand instead, so that what is checked is the file rather than how it is reached.
 
 Names zsh already has as builtins (`echo`, `printf`, `test`, `pwd`, `true`, `false`, `which`, …)
 are deliberately left alone: a function of that name would replace the shell's own.
@@ -54,9 +59,21 @@ Anything that is not a shell -- the Loader, the test suite -- reaches a command 
 `toybox <command>`. Making `Loader.launch` resolve a command name to an image plus an `argv[0]` is
 the change that would remove the difference, and nothing here depends on it not happening.
 
+## The working directory a command starts in
+
+There is no kernel record of a working directory -- it is a string the file library keeps -- so a
+child cannot be handed one the way it is handed a stream. What it inherits is its environment, and
+`PWD` is where a shell has always put the answer: `ports/zsh/launcher.cpp` writes `getcwd()` into
+the child's `PWD`, and the constructor of `Files` in `library/base-files/files.cpp` reads it back.
+A program launched by something that sets nothing starts at the root.
+
+This is why inode numbers mattered before any of it worked. zsh does not trust `$PWD`: it checks it
+with `stat()` against `stat(".")` first, and with every inode zero that check passed for `$HOME` as
+well, so the shell decided it was in `/` and every command it launched agreed with it.
+
 ## What the port had to add to the system
 
-Four things, all of them gaps a coreutils suite is simply the first program to fall into:
+Gaps a coreutils suite is simply the first program to fall into:
 
 - **`Sleep`.** mlibc does not fall back to `ENOSYS` for this one -- `nanosleep()` reaches
   `__ensure(!"Cannot continue without sys_sleep()")` and kills the process. It is a `futexWait` on a
@@ -70,18 +87,25 @@ Four things, all of them gaps a coreutils suite is simply the first program to f
   what says `EISDIR`.
 - **Modification times.** `stat` reported every file as 1970 because nothing carried a time.
   `fat::Scanner` now decodes the write time and date out of the 32-byte record, and it reaches
-  `st_mtim` through `DirectoryEntry`, `File.map` and `FileInformation`.
+  `st_mtim` through `DirectoryEntry`, `File.map` and `FileInformation`. Directories answer through
+  `Directory.info`, which exists because a directory's time is in the entry its *parent* holds and
+  a walk opens each component by name rather than listing it.
+- **Inode numbers.** `st_ino` was zero for everything, which does not read as "unknown" -- it reads
+  as *every file is the same file*. zsh works out its own working directory by comparing `stat(".")`
+  against `stat($HOME)`, so it decided it was in `$HOME` wherever it actually was, and every command
+  it launched inherited that. The file systems already numbered what they held (`filesystem::Inode`,
+  a FAT cluster); it just never reached `stat`.
 - **`umask`.** Process state and nothing more -- nothing can create a file for it to apply to. It is
   held rather than refused because toybox's `main.c` calls `umask(0)` and puts it back for *every*
   command, and answering `ENOSYS` logged two warnings per command about a question the C library
   could perfectly well have remembered.
 
-**Directories still have no modification time.** A directory's is in the entry its *parent* holds,
-and a walk reaches one through `Directory.openDirectory` rather than through a listing, so there is
-nowhere to read it from. `Directory` would need an `info()` method.
+**There are no owners.** `getuid()` is 0, there is no `/etc/passwd` for `getpwuid()` to read, and
+`st_uid`/`st_gid` stay zero. `ls -l` prints numeric ids.
 
-**There are no owners and no inode numbers.** `getuid()` is 0, there is no `/etc/passwd` for
-`getpwuid()` to read, and `st_uid`/`st_gid`/`st_ino` stay zero. `ls -l` prints numeric ids.
+**`st_dev` is zero.** Inode numbers are unique within a volume but not across them, so two files on
+two different volumes still compare equal. Fixing it means a device number per mount, which nothing
+carries: by the time `stat()` answers, nothing knows which mount a file came from.
 
 **FAT keeps local time with no zone**, anywhere on the volume, so what a date is read as is UTC. A
 volume written in another zone reads that many hours out; inventing a zone to shift it by would be

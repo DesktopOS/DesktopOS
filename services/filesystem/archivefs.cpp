@@ -93,6 +93,15 @@ public:
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override;
   base::rpc::Handled list(ListContext context) override;
 
+  // Answered rather than left to fail: the archive format records no times and no attributes, and
+  // "it does not know" is a different thing from "there is no such directory", which is what the
+  // unimplemented default would say.
+  base::rpc::Handled info(InfoContext context) override {
+    context.results().setInode(archive::inodeOf(node_, true));
+    context.reply();
+    co_return;
+  }
+
 private:
   ArchiveVolume &volume_;
   size_t node_;
@@ -104,8 +113,10 @@ public:
 
   base::rpc::Handled info(InfoContext context) override {
     // No modified time and no attributes: the archive format records a path, an offset and a
-    // length and nothing else. The defaults are zero and false, which is what "unknown" is.
+    // length and nothing else. The defaults are zero and false, which is what "unknown" is. An
+    // inode it does have, because the tree it builds numbers what it found.
     context.results().setSize(file_.size);
+    context.results().setInode(file_.inode);
     context.reply();
     co_return;
   }
@@ -194,6 +205,7 @@ base::rpc::Handled ArchiveFile::map(MapContext context) {
 
   context.results().setOffset(static_cast<uint64_t>(at));
   context.results().setSize(file_.size);
+  context.results().setInode(file_.inode);
   context.reply();
   co_return;
 }

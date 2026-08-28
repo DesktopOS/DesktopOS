@@ -3375,17 +3375,42 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
   arguments.set(0, "zsh");
   arguments.set(1, "-f");
   arguments.set(2, "-c");
-  arguments.set(3, "print -- builtin:$DESKTOP_ZSH_TEST; "
-                   "shell_function() { print -- function:$1; }; shell_function works; "
-                   "cd /Desktop/Apps || exit 10; print -- cwd:$PWD; "
-                   "print -- /Desktop/Apps/H*; "
-                   "Hello; print -- external:$?");
+  arguments.set(3, // Where the shell thinks it started, before anything moves it. zsh works this
+                   // out by comparing stat(".") against stat($HOME) and then against stat($PWD), so
+                   // it is really a check that two different directories have two different inode
+                   // numbers -- with st_ino zero everywhere it accepted $HOME and believed it was
+                   // in "/" whatever the environment said.
+                "print -- start:$PWD; "
+                "print -- builtin:$DESKTOP_ZSH_TEST; "
+                "shell_function() { print -- function:$1; }; shell_function works; "
+                "cd /Desktop/Apps || exit 10; print -- cwd:$PWD; "
+                "print -- /Desktop/Apps/H*; "
+                "Hello; print -- external:$?; "
+                // A child starts where its parent is. There is no kernel record of a working
+                // directory, so this is the launcher putting getcwd() into the child's PWD and
+                // the file library reading it back: the name below is relative, and only a
+                // child that inherited the directory can resolve it.
+                //
+                // Nothing here is written with $(...). Command substitution reads a child's
+                // output through a pipe, and there are no pipes -- the port refuses the whole
+                // construct rather than half-doing it. A command's output goes to the shell's
+                // own stdout, which is what the capture is.
+                "cd /Desktop/Configuration || exit 11; toybox wc -c zshrc; "
+                // And the generated alias file, which is what gives every toybox command a
+                // name. An interactive shell reads it through GLOBAL_ZSHRC and must not be
+                // given -f; sourcing it by hand here checks the file rather than how it is
+                // reached.
+                "source /Desktop/Configuration/zshrc || exit 12; "
+                "basename /one/two/three");
 
-  auto environment = request.initEnvironment(4);
+  auto environment = request.initEnvironment(5);
   environment.set(0, "PATH=/Desktop/Apps");
+  // A HOME that is deliberately not where the shell starts, which is what makes the check above
+  // mean something: zsh prefers $HOME when it cannot tell the two apart.
   environment.set(1, "HOME=/");
   environment.set(2, "TERM=dumb");
   environment.set(3, "DESKTOP_ZSH_TEST=passed");
+  environment.set(4, "PWD=/Desktop");
   request.handles.standardOut = desktop::base::ChannelRef(output);
 
   auto launched = co_await request.send();
@@ -3441,8 +3466,17 @@ static int useZsh() {
 
   const auto &text = captured.captured();
   const char *expected[] = {
-      "builtin:passed",      "function:works",   "cwd:/Desktop/Apps",
-      "/Desktop/Apps/Hello", "Hello from Hello", "external:7",
+      "start:/Desktop",
+      "builtin:passed",
+      "function:works",
+      "cwd:/Desktop/Apps",
+      "/Desktop/Apps/Hello",
+      "Hello from Hello",
+      "external:7",
+      // The relative name a child could only have resolved from an inherited directory, and a
+      // command reached through a function the alias file defines.
+      "zshrc",
+      "three",
   };
   for (auto fragment : expected) {
     if (text.find(fragment) == std::string::npos) {
@@ -5350,6 +5384,24 @@ static int usePosixFiles() {
     }
   }
 
+  // Two different things must not answer with one inode number. That is what a program comparing
+  // stat() results is asking, and it stayed zero here long enough for zsh to conclude it was in
+  // $HOME wherever it really was. The two below are in different file systems -- the namespace
+  // makes "/" up and the volume holds "/Desktop" -- which is the pair that has to differ.
+  struct stat namespaceRoot = {};
+  struct stat volumeRoot = {};
+  if (stat("/", &namespaceRoot) || stat("/Desktop", &volumeRoot)) {
+    debugf("  stat of a root said errno %d.\n", errno);
+    ++failures;
+  } else if (!namespaceRoot.st_ino || !volumeRoot.st_ino) {
+    debugf("  a root reported inode zero, which every other file also reports.\n");
+    ++failures;
+  } else if (namespaceRoot.st_ino == volumeRoot.st_ino) {
+    debugf("  the namespace root and the system volume share inode %llu.\n",
+           static_cast<unsigned long long>(volumeRoot.st_ino));
+    ++failures;
+  }
+
   if ((open("/Nothing/Here", O_RDONLY) >= 0) || (errno != ENOENT)) {
     debugf("  opening a name nothing holds should have said ENOENT.\n");
     ++failures;
@@ -6717,14 +6769,16 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   auto request = loader.launchRequest();
   request.setName("zsh");
 
-  auto arguments = request.initArguments(2);
+  // No -f. That is NO_RCS, which would skip every startup file including the global one, and the
+  // global one is where the toybox commands get their names -- see tools/toybox-port.py.
+  auto arguments = request.initArguments(1);
   arguments.set(0, "zsh");
-  arguments.set(1, "-f");
 
-  auto environment = request.initEnvironment(3);
+  auto environment = request.initEnvironment(4);
   environment.set(0, "PATH=/Desktop/Apps");
   environment.set(1, "HOME=/");
   environment.set(2, "TERM=dumb");
+  environment.set(3, "PWD=/Desktop");
 
   auto launched = co_await request.send();
   if (!launched.ok()) {

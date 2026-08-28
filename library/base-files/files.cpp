@@ -28,6 +28,7 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <string_view>
@@ -81,6 +82,7 @@ struct FileDescription {
   // What map() said about the file besides its bytes. Kept so that fstat() on an open descriptor
   // answers without a second message -- which is why File.map returns them at all.
   uint64_t modified = 0;
+  uint64_t inode = 0;
   bool readOnly = false;
 };
 
@@ -119,6 +121,8 @@ struct Descriptor {
 // running an executor of its own has nothing taken off it.
 class Files {
 public:
+  Files();
+
   int open(const char *path, int flags, int *descriptor);
   int openAt(int directory, const char *path, int flags, int *descriptor);
   int read(int descriptor, void *buffer, size_t count, long *transferred);
@@ -204,6 +208,30 @@ private:
 
   Stream streams_[kFirstDescriptor];
 };
+
+// Where a process starts.
+//
+// There is no kernel record of a working directory -- it is the string below and nothing else --
+// so a child cannot inherit one the way it inherits a handle. What it inherits is its environment,
+// and PWD is what a shell has always put the answer in; ports/zsh/launcher.cpp sets it from
+// getcwd() on the way out. A program launched by something that sets nothing starts at the root,
+// which is what every program did before this.
+//
+// It is not checked against the namespace. Doing so would mean opening it, and reach() is
+// deliberately lazy so that a program which never touches a file never starts the storage stack.
+// A PWD naming nothing costs a relative path ENOENT, which is what a Unix process whose directory
+// was removed underneath it also gets.
+Files::Files() {
+  const auto *inherited = getenv("PWD");
+  if (!inherited || (*inherited != '/')) {
+    return;
+  }
+
+  std::string normalized;
+  if (!normalize(inherited, normalized)) {
+    cwd_ = std::move(normalized);
+  }
+}
 
 Files &files() {
   // Built on first use rather than at startup, so that a program linking this library but never
@@ -341,6 +369,21 @@ base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream,
 }
 
 // Walks to a path, and maps what it named if it named a file.
+// The root, which is the one directory nothing walks to: locate() short-circuits it because there
+// are no components to resolve. It still has to say what it is, or stat("/") reports an inode of
+// zero and every comparison against it succeeds.
+base::Task describeRoot(base::Executor &executor, rpc::Directory::Client &root,
+                        FileDescription &into) {
+  auto described = co_await root.infoRequest().send();
+  if (described.ok()) {
+    into.modified = described.results().getModified();
+    into.readOnly = described.results().getReadOnly();
+    into.inode = described.results().getInode();
+  }
+
+  executor.stop();
+}
+
 base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::string path,
                 FileDescription &into, bool &directory, int &error) {
   error = ENOENT;
@@ -355,6 +398,24 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
   if (opened.directory.isValid()) {
     directory = true;
     error = 0;
+
+    // One more message, to ask the directory when it was written. It cannot come from the walk
+    // that reached it: what a directory knows about itself is in the entry its parent holds, and
+    // each component here was opened by name rather than listed. A backend that records nothing
+    // answers zero, and one that does not answer at all leaves it zero -- neither is a reason to
+    // fail an open. See Directory.info in services/filesystem/filesystem.capnp.
+    base::rpc::Client transport(executor, opened.directory, rpc::Directory::kInterfaceId);
+    rpc::Directory::Client asked(transport);
+    transport.start();
+
+    auto described = co_await asked.infoRequest().send();
+    if (described.ok()) {
+      into.modified = described.results().getModified();
+      into.readOnly = described.results().getReadOnly();
+      into.inode = described.results().getInode();
+    }
+
+    transport.stop();
     base::handleClose(opened.directory);
     executor.stop();
     co_return;
@@ -378,6 +439,7 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
   into.size = placed.results().getSize();
   into.modified = placed.results().getModified();
   into.readOnly = placed.results().getReadOnly();
+  into.inode = placed.results().getInode();
 
   auto extent = (into.window + into.size + kPageSize - 1) & ~uint64_t{kPageSize - 1};
   if (!extent) {
@@ -511,6 +573,8 @@ int Files::locate(const char *path, FileDescription &into, bool &directory) {
   auto error = ENOENT;
   if (normalized == "/") {
     directory = true;
+    executor_.spawn(describeRoot(executor_, *root_, into));
+    executor_.run();
     return 0;
   }
 
@@ -911,12 +975,17 @@ int Files::measure(int descriptor, const char *path, base::FileInformation *into
     }
 
     if (entry->directory) {
+      // No time. A directory descriptor is made by listing one, and a listing says when the
+      // things *in* a directory were written rather than when the directory was -- that answer
+      // comes from Directory.info, which the path route below asks for. Nothing reads this one:
+      // fstat() of a directory descriptor is fdopendir() checking that it is a directory.
       into->kind = base::FileKind::kDirectory;
     } else if (entry->file) {
       into->size = entry->file->size;
       into->kind = base::FileKind::kRegular;
       into->modified = entry->file->modified;
       into->readOnly = entry->file->readOnly;
+      into->inode = entry->file->inode;
     } else if (entry->stream >= 0) {
       into->kind = base::FileKind::kCharacter;
     } else {
@@ -933,18 +1002,14 @@ int Files::measure(int descriptor, const char *path, base::FileInformation *into
     return error;
   }
 
-  if (directory) {
-    // A directory's times are in the entry its *parent* holds, and a walk reaches it through
-    // openDirectory rather than through a listing -- so there is nowhere here to read them from.
-    // Directory has no info() method; giving it one is what would fix this.
-    into->kind = base::FileKind::kDirectory;
-    return 0;
-  }
-
-  into->size = measured.size;
-  into->kind = base::FileKind::kRegular;
+  // A directory reports no size -- its length is not something the formats agree on, and
+  // DirectoryEntry says zero for one too -- but it does report when it was written, which walk()
+  // asked it for.
+  into->kind = directory ? base::FileKind::kDirectory : base::FileKind::kRegular;
+  into->size = directory ? 0 : measured.size;
   into->modified = measured.modified;
   into->readOnly = measured.readOnly;
+  into->inode = measured.inode;
   return 0;
 }
 

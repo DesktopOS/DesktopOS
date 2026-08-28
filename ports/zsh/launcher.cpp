@@ -12,6 +12,7 @@
 #include <service_registry.rpc.h>
 #include <string>
 #include <unistd.h>
+#include <vector>
 
 namespace desktop {
 namespace {
@@ -26,6 +27,36 @@ size_t vectorLength(char *const values[]) {
   return count;
 }
 
+// The child's environment, with PWD replaced by where this shell actually is.
+//
+// A working directory is not something a process can be given: there is no kernel record of one,
+// only the string the file library keeps, so what a child starts in is what its environment says --
+// see the constructor of Files in library/base-files/files.cpp. This is the one place that knows
+// the answer, so this is where it is written.
+//
+// Replaced rather than appended, because getenv() answers with the first match and zsh has its own
+// PWD in here already. What zsh calls the directory and what getcwd() reports are the same string
+// while there are no symbolic links, and if they ever differ it is getcwd() that is right.
+std::vector<std::string> childEnvironment(char *const environment[], const std::string &directory) {
+  std::vector<std::string> values;
+  auto replaced = false;
+
+  for (size_t index = 0; index < vectorLength(environment); ++index) {
+    std::string entry(environment[index]);
+    if (entry.starts_with("PWD=")) {
+      entry = "PWD=" + directory;
+      replaced = true;
+    }
+    values.push_back(std::move(entry));
+  }
+
+  if (!replaced) {
+    values.push_back("PWD=" + directory);
+  }
+
+  return values;
+}
+
 bool passStream(ChannelHandle source, ChannelHandle &destination) {
   if (!source.isValid()) {
     return true;
@@ -35,7 +66,7 @@ bool passStream(ChannelHandle source, ChannelHandle &destination) {
 }
 
 base::Task launch(base::Executor &executor, const std::string &path, char *const arguments[],
-                  char *const environment[], int &exitCode) {
+                  const std::vector<std::string> &environment, int &exitCode) {
   auto bootstrap = base::bootstrapChannel();
   if (!bootstrap.isValid()) {
     exitCode = 127;
@@ -70,9 +101,9 @@ base::Task launch(base::Executor &executor, const std::string &path, char *const
     argumentList.set(i, arguments[i]);
   }
 
-  auto environmentList = request.initEnvironment(static_cast<unsigned>(vectorLength(environment)));
+  auto environmentList = request.initEnvironment(static_cast<unsigned>(environment.size()));
   for (unsigned i = 0; i < environmentList.size(); ++i) {
-    environmentList.set(i, environment[i]);
+    environmentList.set(i, environment[i].c_str());
   }
 
   if (!passStream(base::standardInChannel(), request.handles.standardIn) ||
@@ -113,13 +144,16 @@ extern "C" int desktop_zsh_launch(const char *path, char *const arguments[],
     return 127;
   }
 
+  char current[1024];
+  if (!getcwd(current, sizeof(current))) {
+    return 127;
+  }
+
   if (absolute.front() != '/') {
-    char current[1024];
-    if (!getcwd(current, sizeof(current))) {
-      return 127;
-    }
     absolute = std::string(current) + '/' + absolute;
   }
+
+  auto values = childEnvironment(environment, current);
 
   base::Executor executor;
   if (!executor.valid()) {
@@ -127,7 +161,7 @@ extern "C" int desktop_zsh_launch(const char *path, char *const arguments[],
   }
 
   int exitCode = 127;
-  executor.spawn(launch(executor, absolute, arguments, environment, exitCode));
+  executor.spawn(launch(executor, absolute, arguments, values, exitCode));
   executor.run();
   return exitCode;
 }

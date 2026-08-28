@@ -63,6 +63,11 @@ struct Volume::State {
   struct Directory {
     Inode inode = 0;
     std::vector<Entry> entries;
+
+    // What the entry this was opened from said, as File carries it. Zero for the root, which has
+    // no parent to hold an entry for it.
+    uint64_t modified = 0;
+    bool readOnly = false;
   };
 
   std::vector<std::unique_ptr<Directory>> directories;
@@ -84,7 +89,7 @@ struct Volume::State {
   size_t openFile(const Entry &entry);
 
   // The entries of a directory, read if this is the first time anything asked.
-  base::Async<Directory *> openDirectory(Inode inode);
+  base::Async<Directory *> openDirectory(Inode inode, uint64_t modified = 0, bool readOnly = false);
 
   ChannelHandle serveDirectory(Directory &directory);
   ChannelHandle serveFile(size_t index);
@@ -111,6 +116,14 @@ public:
     co_return;
   }
 
+  base::rpc::Handled info(InfoContext context) override {
+    context.results().setModified(directory_.modified);
+    context.results().setReadOnly(directory_.readOnly);
+    context.results().setInode(directory_.inode);
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override {
     const auto *entry = findEntry(directory_.entries, context.params().getName().cStr(), true);
     if (!entry) {
@@ -118,7 +131,7 @@ public:
       co_return;
     }
 
-    auto *opened = co_await volume_.openDirectory(entry->inode);
+    auto *opened = co_await volume_.openDirectory(entry->inode, entry->modified, entry->readOnly);
     if (!opened) {
       context.fail(SystemCallError::kBadFormat);
       co_return;
@@ -155,6 +168,7 @@ public:
     context.results().setSize(file.size);
     context.results().setModified(file.modified);
     context.results().setReadOnly(file.readOnly);
+    context.results().setInode(file.inode);
     context.reply();
     co_return;
   }
@@ -175,6 +189,8 @@ public:
     context.results().setSize(file.size);
     context.results().setModified(file.modified);
     context.results().setReadOnly(file.readOnly);
+    context.results().setInode(file.inode);
+    context.results().setInode(file.inode);
     context.reply();
     co_return;
   }
@@ -212,7 +228,10 @@ size_t Volume::State::openFile(const Entry &entry) {
   return files.size() - 1;
 }
 
-base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode) {
+// The metadata defaults because the root is opened without an entry to take it from -- see the
+// note on Directory.info in services/filesystem/filesystem.capnp.
+base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode, uint64_t modified,
+                                                                     bool readOnly) {
   for (auto &directory : directories) {
     if (directory->inode == inode) {
       co_return directory.get();
@@ -221,6 +240,8 @@ base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode
 
   auto directory = std::make_unique<Directory>();
   directory->inode = inode;
+  directory->modified = modified;
+  directory->readOnly = readOnly;
   if (!co_await format->list(*reader, inode, directory->entries)) {
     co_return nullptr;
   }

@@ -20,6 +20,21 @@ struct DirectoryEntry {
   # Whether the format says this may not be written. Nothing enforces it yet -- nothing can write
   # at all -- but it is what a listing reports and what stat() turns into a mode.
   readOnly @4 :Bool;
+
+  # What the format calls this, and what stat() reports as st_ino: the number that says two names
+  # are the same thing. FAT uses the first cluster, and a format with inode numbers would use
+  # those.
+  #
+  # **It has to be nonzero and it has to differ between different things.** A program that asks
+  # whether two paths name one file compares st_ino, and zero everywhere means every file is every
+  # other file -- which is not a cosmetic gap: zsh decides its own working directory by comparing
+  # stat(".") against stat($HOME), and with zero inodes it concluded it was in $HOME wherever it
+  # actually was.
+  #
+  # Unique within a volume rather than globally, because st_dev is still zero: nothing here knows
+  # which mount a file came from by the time stat() reports it. Two files on two volumes can
+  # therefore still compare equal, which is the remaining half of this and needs a device number.
+  inode @5 :UInt64;
 }
 
 # Sources are mounted, and what a mount produces is a directory.
@@ -71,6 +86,18 @@ interface Directory {
   # A batch at a time, because a directory is larger than a message. `cursor` is zero to begin and
   # afterwards whatever the last answer's `next` was; `more` says whether asking again is worth it.
   list @2 (cursor :UInt32) -> (entries :List(DirectoryEntry), next :UInt32, more :Bool);
+
+  # What a directory says about itself, which is what File.info says about a file.
+  #
+  # It has to be asked rather than read out of a listing: what a directory knows about itself is in
+  # the entry its *parent* holds, and a caller walking to one has openDirectory'd each component
+  # rather than listed it. Without this every directory reports the epoch, which is what `ls -l`
+  # shows in every column of a directory of directories.
+  #
+  # A root has no parent and so no entry, and answers zero -- the same "unknown" a format that
+  # records no times answers with. There is no size: a directory's length is not a thing the
+  # formats agree on, and DirectoryEntry already says zero for one.
+  info @3 () -> (modified :UInt64, readOnly :Bool, inode :UInt64);
 }
 
 # A file, which is its pages.
@@ -85,7 +112,7 @@ interface Directory {
 # A terminal, a pipe and a socket are not files and are not mappable. When they exist they get an
 # interface of their own and a Directory hands out either.
 interface File {
-  info @0 () -> (size :UInt64, modified :UInt64, readOnly :Bool);
+  info @0 () -> (size :UInt64, modified :UInt64, readOnly :Bool, inode :UInt64);
 
   # The file's pages, and the window of them that is the file.
   #
@@ -102,5 +129,5 @@ interface File {
   # both: map() is "give me it, and tell me what it is", and a caller that has mapped a file has
   # everything stat() reports without asking again.
   map @1 () -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64,
-                modified :UInt64, readOnly :Bool);
+                modified :UInt64, readOnly :Bool, inode :UInt64);
 }

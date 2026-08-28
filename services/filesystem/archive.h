@@ -42,7 +42,17 @@ struct Entry {
 
   // Which node this names, indexing Tree::nodes for a directory and Tree::files for a file.
   size_t index = 0;
+
+  // What stat() reports as st_ino. The two index spaces are separate -- directory 1 and file 1 are
+  // different things -- so they are interleaved into one numbering rather than handed out twice,
+  // and shifted off zero because zero is the value that means "unknown".
+  uint64_t inode = 0;
 };
+
+// The one numbering the two index spaces above share.
+inline uint64_t inodeOf(size_t index, bool directory) {
+  return (static_cast<uint64_t>(index) * 2) + (directory ? 1 : 2);
+}
 
 struct Node {
   std::vector<Entry> entries;
@@ -51,6 +61,9 @@ struct Node {
 struct File {
   const void *data = nullptr;
   uint64_t size = 0;
+
+  // What stat() reports as st_ino, from the same numbering the entries use.
+  uint64_t inode = 0;
 };
 
 // The tree implied by the archive's paths, rooted at `root`.

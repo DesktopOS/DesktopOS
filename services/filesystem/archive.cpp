@@ -42,7 +42,15 @@ size_t Tree::directory(size_t parent, std::string_view name) {
   auto index = nodes_.size() - 1;
 
   // After the push_back, because that is what can move `nodes_` out from under a reference to it.
-  nodes_[parent].entries.push_back({std::string(name), 0, true, index});
+  //
+  // Designated, because Entry has grown fields between `directory` and `index` and a positional
+  // initialiser silently put the index into the one that happened to be third.
+  nodes_[parent].entries.push_back({
+      .name = std::string(name),
+      .directory = true,
+      .index = index,
+      .inode = inodeOf(index, true),
+  });
   return index;
 }
 
@@ -71,8 +79,17 @@ bool Tree::build(const BootArchive &archive, std::string_view root) {
     // says so anywhere -- which it never does, since it holds no directory records.
     for (auto name = step(remaining); !name.empty(); name = step(remaining)) {
       if (remaining.empty()) {
-        files_.push_back({entry.data, entry.size});
-        nodes_[at].entries.push_back({std::string(name), entry.size, false, files_.size() - 1});
+        files_.push_back({
+            .data = entry.data,
+            .size = entry.size,
+            .inode = inodeOf(files_.size(), false),
+        });
+        nodes_[at].entries.push_back({
+            .name = std::string(name),
+            .size = entry.size,
+            .index = files_.size() - 1,
+            .inode = inodeOf(files_.size() - 1, false),
+        });
         any = true;
         break;
       }

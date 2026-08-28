@@ -43,6 +43,7 @@ bool listEntries(Results results, const Entries &entries, uint32_t cursor) {
     listed[index].setDirectory(entry.directory);
     listed[index].setModified(entry.modified);
     listed[index].setReadOnly(entry.readOnly);
+    listed[index].setInode(entry.inode);
   }
 
   results.setNext(cursor + count);

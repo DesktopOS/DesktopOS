@@ -605,9 +605,9 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
     return error;
   }
 
-  // What there is to say. There are still no owners, no inode numbers and no links, so the fields
-  // that would carry them are left as zero rather than invented -- a program that reads one gets a
-  // value that is obviously nothing rather than one that looks like an answer.
+  // What there is to say. There are still no owners and no links, so the fields that would carry
+  // them are left as zero rather than invented -- a program that reads one gets a value that is
+  // obviously nothing rather than one that looks like an answer.
   *statbuf = {};
 
   // The write bit follows what the format said, and the rest does not: there is no ownership here,
@@ -638,6 +638,12 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   statbuf->st_mtim = {seconds, 0};
   statbuf->st_atim = {seconds, 0};
   statbuf->st_ctim = {seconds, 0};
+
+  // The number that says two names are the same thing. Zero for a format that does not number
+  // what it holds -- and a caller comparing two zeroes concludes they are the same file, which is
+  // the failure this stayed zero long enough to cause: zsh works out its own working directory by
+  // comparing stat(".") against stat($HOME).
+  statbuf->st_ino = static_cast<ino_t>(information.inode);
 
   statbuf->st_size = static_cast<off_t>(information.size);
   statbuf->st_nlink = 1;

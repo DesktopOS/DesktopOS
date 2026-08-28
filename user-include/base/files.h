@@ -47,6 +47,11 @@ struct FileInformation {
   // Whether the format says this may not be written. Nothing can write at all yet, so this only
   // reaches the mode bits stat() reports.
   bool readOnly = false;
+
+  // What stat() reports as st_ino, and the answer to "are these two names the same thing".
+  // Unique within a volume; st_dev is still zero, so two volumes can collide. Zero means the
+  // format does not number what it holds.
+  uint64_t inode = 0;
 };
 
 struct FileOperations {

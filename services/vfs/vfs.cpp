@@ -73,6 +73,18 @@ class Namespace;
 // system begins and this layer has nothing of its own to put beside them. Opening one mounts its
 // source again, which the file system service answers out of what it read the first time, so a
 // second opening costs a message rather than a disk.
+// The inode numbers the namespace hands out for the directories it makes up itself.
+//
+// Above anything a volume can produce, deliberately. A FAT inode is a cluster number and clusters
+// are twenty-eight bits, so nothing on a volume reaches this far -- which is what keeps "/" from
+// comparing equal to the root of the volume mounted inside it. Getting that wrong is not
+// cosmetic: zsh works out its own working directory by comparing stat(".") against stat($HOME),
+// and two roots that share an inode make it decide it is somewhere it is not.
+//
+// The proper answer is a device number per mount, which nothing carries yet -- see the note on
+// DirectoryEntry.inode in services/filesystem/filesystem.capnp.
+constexpr uint64_t kNamespaceInode = uint64_t{1} << 32;
+
 class Mounts : public rpc::Directory::Service {
 public:
   struct Point {
@@ -84,7 +96,8 @@ public:
     size_t format = 0;
   };
 
-  Mounts(Namespace &owner, std::vector<Point> points) : owner_(owner), points_(std::move(points)) {}
+  Mounts(Namespace &owner, std::vector<Point> points, uint64_t inode)
+      : owner_(owner), points_(std::move(points)), inode_(inode) {}
 
   base::rpc::Handled open(OpenContext context) override {
     // Every name here is a directory. Saying so, rather than kNotFound, is the difference between
@@ -100,6 +113,16 @@ public:
 
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override;
 
+  // The namespace's own directories are made up rather than read off a volume -- there is nothing
+  // that records when "/Volumes" was last written, because nothing ever wrote it. Zero is what
+  // that is, and answering it is what stops a caller reading a failure as a missing directory. The
+  // inode is not zero, for the reason kNamespaceInode gives.
+  base::rpc::Handled info(InfoContext context) override {
+    context.results().setInode(inode_);
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled list(ListContext context) override {
     auto cursor = context.params().getCursor();
     if (cursor > points_.size()) {
@@ -113,6 +136,10 @@ public:
       listed[index].setName(points_[cursor + index].name.c_str());
       listed[index].setSize(0);
       listed[index].setDirectory(true);
+
+      // One apiece, and stable for as long as the namespace is: a mount point is at a fixed
+      // position in this list, and the list is built once.
+      listed[index].setInode(kNamespaceInode + 1 + cursor + index);
     }
 
     context.results().setNext(cursor + count);
@@ -134,6 +161,7 @@ private:
 
   Namespace &owner_;
   std::vector<Point> points_;
+  uint64_t inode_ = 0;
 };
 
 class Namespace : public rpc::Vfs::Service {
@@ -222,8 +250,8 @@ public:
                            systemVolume_.c_str());
     roots.push_back(std::move(system));
     roots.push_back({kVolumesMount, std::string()});
-    volumes_ = std::make_unique<Mounts>(*this, std::move(volumes));
-    root_ = std::make_unique<Mounts>(*this, std::move(roots));
+    volumes_ = std::make_unique<Mounts>(*this, std::move(volumes), kNamespaceInode + 1);
+    root_ = std::make_unique<Mounts>(*this, std::move(roots), kNamespaceInode);
     ready_ = true;
 
     executor_.stop();
