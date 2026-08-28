@@ -59,8 +59,8 @@ constexpr uint16_t kQueueSize = 8;
 // Its pages are scattered rather than one allocator block. At four bytes per pixel this mode is
 // nearly twenty-five megabytes, which would otherwise require a thirty-two-megabyte order thirteen
 // allocation from an allocator deliberately capped at order ten.
-constexpr uint32_t kWidth = 2880;
-constexpr uint32_t kHeight = 2160;
+constexpr uint32_t kWidth = 2560;
+constexpr uint32_t kHeight = 1920;
 constexpr uint32_t kBytesPerPixel = 4;
 constexpr uint32_t kStride = kWidth * kBytesPerPixel;
 constexpr size_t kFrameSize = static_cast<size_t>(kStride) * kHeight;
