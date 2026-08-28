@@ -58,6 +58,11 @@ namespace {
 constexpr const char *kSystemMount = "Desktop";
 constexpr const char *kVolumesMount = "Volumes";
 
+// Device zero means "inherit the current mount" in Directory replies, so real devices begin at
+// one. The namespace itself is one device and every mounted volume receives the next one while the
+// fixed tree is assembled.
+constexpr uint64_t kNamespaceDevice = 1;
+
 // Where the package manifests are, which is where what a program may do is declared.
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
 
@@ -73,17 +78,10 @@ class Namespace;
 // system begins and this layer has nothing of its own to put beside them. Opening one mounts its
 // source again, which the file system service answers out of what it read the first time, so a
 // second opening costs a message rather than a disk.
-// The inode numbers the namespace hands out for the directories it makes up itself.
-//
-// Above anything a volume can produce, deliberately. A FAT inode is a cluster number and clusters
-// are twenty-eight bits, so nothing on a volume reaches this far -- which is what keeps "/" from
-// comparing equal to the root of the volume mounted inside it. Getting that wrong is not
-// cosmetic: zsh works out its own working directory by comparing stat(".") against stat($HOME),
-// and two roots that share an inode make it decide it is somewhere it is not.
-//
-// The proper answer is a device number per mount, which nothing carries yet -- see the note on
-// DirectoryEntry.inode in services/filesystem/filesystem.capnp.
-constexpr uint64_t kNamespaceInode = uint64_t{1} << 32;
+// The inode numbers the namespace hands out for the directories it makes up itself. They only have
+// to be unique on kNamespaceDevice: a mounted volume is allowed to use the same number, because
+// the (device, inode) pair is the identity stat() reports.
+constexpr uint64_t kNamespaceInode = 1;
 
 class Mounts : public rpc::Directory::Service {
 public:
@@ -94,6 +92,9 @@ public:
     // Which file system recognised it, so that opening the mount point again asks the same one. A
     // second file system asked for a source it does not read would answer nothing.
     size_t format = 0;
+
+    // Zero for a directory the namespace serves itself; otherwise the device of this mount.
+    uint64_t device = 0;
   };
 
   Mounts(Namespace &owner, std::vector<Point> points, uint64_t inode)
@@ -211,6 +212,7 @@ public:
     std::vector<Mounts::Point> volumes;
     Mounts::Point system;
     size_t systemMatches = 0;
+    uint64_t nextDevice = kNamespaceDevice + 1;
     auto listed = co_await volumeNames();
     for (const auto &name : listed) {
       auto found = co_await recognise(name);
@@ -220,7 +222,7 @@ public:
       }
 
       if (found.identifier == systemVolume_) {
-        system = {kSystemMount, name, found.format};
+        system = {kSystemMount, name, found.format, nextDevice++};
         ++systemMatches;
         continue;
       }
@@ -234,7 +236,7 @@ public:
       auto point = mountPointName(found.label, taken);
       desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, point.c_str(),
                              name.c_str(), formats_[found.format]->service.c_str());
-      volumes.push_back({std::move(point), name, found.format});
+      volumes.push_back({std::move(point), name, found.format, nextDevice++});
     }
 
     if (systemMatches != 1) {
@@ -249,7 +251,7 @@ public:
     desktop::base::logInfo("/%s is %s, identified as %s.", kSystemMount, system.source.c_str(),
                            systemVolume_.c_str());
     roots.push_back(std::move(system));
-    roots.push_back({kVolumesMount, std::string()});
+    roots.push_back({kVolumesMount, std::string(), 0, 0});
     volumes_ = std::make_unique<Mounts>(*this, std::move(volumes), kNamespaceInode + 1);
     root_ = std::make_unique<Mounts>(*this, std::move(roots), kNamespaceInode);
     ready_ = true;
@@ -281,6 +283,7 @@ public:
     }
 
     context.handles.root = serve(*root_);
+    context.results().setDevice(kNamespaceDevice);
     context.reply();
     co_return;
   }
@@ -482,6 +485,7 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
   }
 
   context.handles.directory = root;
+  context.results().setDevice(point->device);
   context.reply();
   co_return;
 }

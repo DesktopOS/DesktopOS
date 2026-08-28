@@ -31,9 +31,9 @@ struct DirectoryEntry {
   # stat(".") against stat($HOME), and with zero inodes it concluded it was in $HOME wherever it
   # actually was.
   #
-  # Unique within a volume rather than globally, because st_dev is still zero: nothing here knows
-  # which mount a file came from by the time stat() reports it. Two files on two volumes can
-  # therefore still compare equal, which is the remaining half of this and needs a device number.
+  # Unique within a volume rather than globally. The namespace gives each mount a device number,
+  # and a path walk carries that alongside this number so stat() can distinguish equal inode
+  # numbers on different volumes.
   inode @5 :UInt64;
 }
 
@@ -77,11 +77,15 @@ interface FileSystem {
 # within /Desktop/Apps rather than an archive path.
 interface Directory {
   # kNotFound is a name this directory does not hold, and kInvalid a name that holds a directory.
-  open @0 (name :Text) -> (file :UInt32 $Rpc.handle(channel));
+  # `device` is zero when opening the file stays on the current mount. A namespace directory sets
+  # it when `name` crosses into another mount, and the client-side path walker carries the last
+  # nonzero value through the rest of the walk.
+  open @0 (name :Text) -> (file :UInt32 $Rpc.handle(channel), device :UInt64);
 
   # And the same for the directories, which are a different call because they answer with a
   # different interface and a channel speaks one.
-  openDirectory @1 (name :Text) -> (directory :UInt32 $Rpc.handle(channel));
+  # `device` has the same inherited-mount meaning as it does on open().
+  openDirectory @1 (name :Text) -> (directory :UInt32 $Rpc.handle(channel), device :UInt64);
 
   # A batch at a time, because a directory is larger than a message. `cursor` is zero to begin and
   # afterwards whatever the last answer's `next` was; `more` says whether asking again is worth it.

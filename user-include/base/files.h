@@ -40,6 +40,10 @@ struct FileInformation {
   uint64_t size = 0;
   FileKind kind = FileKind::kRegular;
 
+  // The mount this belongs to. Device zero is reserved for things outside the mounted namespace,
+  // such as a process's console streams.
+  uint64_t device = 0;
+
   // Seconds since the epoch, and **zero when the format records none** -- the boot archive keeps
   // no times. Zero is not 1970; a caller that means to print a date should treat it as unknown.
   uint64_t modified = 0;
@@ -48,9 +52,9 @@ struct FileInformation {
   // reaches the mode bits stat() reports.
   bool readOnly = false;
 
-  // What stat() reports as st_ino, and the answer to "are these two names the same thing".
-  // Unique within a volume; st_dev is still zero, so two volumes can collide. Zero means the
-  // format does not number what it holds.
+  // What stat() reports as st_ino, and the answer to "are these two names the same thing" when
+  // paired with device. Unique within a volume; zero means the format does not number what it
+  // holds.
   uint64_t inode = 0;
 };
 

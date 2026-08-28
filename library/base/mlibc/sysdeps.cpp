@@ -609,6 +609,7 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   // them are left as zero rather than invented -- a program that reads one gets a value that is
   // obviously nothing rather than one that looks like an answer.
   *statbuf = {};
+  statbuf->st_dev = static_cast<dev_t>(information.device);
 
   // The write bit follows what the format said, and the rest does not: there is no ownership here,
   // so the mode is what anybody may do rather than what somebody may.

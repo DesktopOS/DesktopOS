@@ -78,6 +78,7 @@ struct FileDescription {
   uint64_t window = 0;
   uint64_t size = 0;
   uint64_t position = 0;
+  uint64_t device = 0;
 
   // What map() said about the file besides its bytes. Kept so that fstat() on an open descriptor
   // answers without a second message -- which is why File.map returns them at all.
@@ -94,6 +95,10 @@ struct DirectoryEntry {
 struct DirectoryDescription {
   std::vector<DirectoryEntry> entries;
   size_t position = 0;
+  uint64_t device = 0;
+  uint64_t modified = 0;
+  uint64_t inode = 0;
+  bool readOnly = false;
 };
 
 struct Descriptor {
@@ -169,7 +174,7 @@ private:
 
   // Walks to a path and maps what it names. The status is an errno.
   int locate(const char *path, FileDescription &into, bool &directory);
-  int list(const char *path, std::vector<DirectoryEntry> &entries);
+  int list(const char *path, DirectoryDescription &directory);
   int normalize(const char *path, std::string &normalized) const;
 
   // normalize(), but against a descriptor's directory instead of the working directory. An
@@ -184,6 +189,7 @@ private:
   std::unique_ptr<base::rpc::Client> namespaceTransport_;
   std::unique_ptr<base::rpc::Client> rootTransport_;
   std::unique_ptr<rpc::Directory::Client> root_;
+  uint64_t rootDevice_ = 0;
 
   // Held by pointer and never moved, because a mapping handed out names the pageset one holds.
   std::vector<Descriptor> descriptors_;
@@ -258,10 +264,12 @@ base::Task reachNamespace(base::Executor &executor, ChannelHandle bootstrap, Cha
   executor.stop();
 }
 
-base::Task rootOf(base::Executor &executor, rpc::Vfs::Client &namespaces, ChannelHandle &found) {
+base::Task rootOf(base::Executor &executor, rpc::Vfs::Client &namespaces, ChannelHandle &found,
+                  uint64_t &device) {
   auto rooted = co_await namespaces.rootRequest().send();
   if (rooted.ok()) {
     found = rooted.handles.root;
+    device = rooted.results().getDevice();
   }
 
   executor.stop();
@@ -293,7 +301,7 @@ bool Files::reach() {
   namespaceTransport_->start();
 
   ChannelHandle rooted;
-  executor_.spawn(rootOf(executor_, namespaces, rooted));
+  executor_.spawn(rootOf(executor_, namespaces, rooted, rootDevice_));
   executor_.run();
 
   if (!rooted.isValid()) {
@@ -372,8 +380,9 @@ base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream,
 // The root, which is the one directory nothing walks to: locate() short-circuits it because there
 // are no components to resolve. It still has to say what it is, or stat("/") reports an inode of
 // zero and every comparison against it succeeds.
-base::Task describeRoot(base::Executor &executor, rpc::Directory::Client &root,
+base::Task describeRoot(base::Executor &executor, rpc::Directory::Client &root, uint64_t device,
                         FileDescription &into) {
+  into.device = device;
   auto described = co_await root.infoRequest().send();
   if (described.ok()) {
     into.modified = described.results().getModified();
@@ -385,15 +394,16 @@ base::Task describeRoot(base::Executor &executor, rpc::Directory::Client &root,
 }
 
 base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::string path,
-                FileDescription &into, bool &directory, int &error) {
+                uint64_t device, FileDescription &into, bool &directory, int &error) {
   error = ENOENT;
 
-  auto opened = co_await vfs::openPath(executor, root, path);
+  auto opened = co_await vfs::openPath(executor, root, path, device);
   if (!opened.ok()) {
     error = (opened.status == SystemCallError::kInvalid) ? EINVAL : ENOENT;
     executor.stop();
     co_return;
   }
+  into.device = opened.device;
 
   if (opened.directory.isValid()) {
     directory = true;
@@ -465,29 +475,42 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
   executor.stop();
 }
 
-base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root, std::string path,
-                         std::vector<DirectoryEntry> &entries, int &error) {
+base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
+                         uint64_t rootDevice, std::string path, DirectoryDescription &into,
+                         int &error) {
   error = ENOENT;
 
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Directory::Client> openedClient;
   ChannelHandle openedHandle;
   auto *directory = &root;
+  into.device = rootDevice;
 
   if (path != "/") {
-    auto opened = co_await vfs::openPath(executor, root, path);
+    auto opened = co_await vfs::openPath(executor, root, path, rootDevice);
     if (!opened.ok() || !opened.directory.isValid()) {
       error = opened.ok() ? ENOTDIR : ENOENT;
       executor.stop();
       co_return;
     }
 
+    into.device = opened.device;
     openedHandle = opened.directory;
     transport =
         std::make_unique<base::rpc::Client>(executor, openedHandle, rpc::Directory::kInterfaceId);
     openedClient = std::make_unique<rpc::Directory::Client>(*transport);
     transport->start();
     directory = openedClient.get();
+  }
+
+  // A directory descriptor must retain the same identity and attributes stat(path) reports. The
+  // listing itself describes the children, so ask the opened directory about itself once before
+  // dropping its channel.
+  auto described = co_await directory->infoRequest().send();
+  if (described.ok()) {
+    into.modified = described.results().getModified();
+    into.readOnly = described.results().getReadOnly();
+    into.inode = described.results().getInode();
   }
 
   uint32_t cursor = 0;
@@ -503,7 +526,7 @@ base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
     }
 
     for (auto entry : result.results().getEntries()) {
-      entries.push_back({entry.getName().cStr(), entry.getDirectory()});
+      into.entries.push_back({entry.getName().cStr(), entry.getDirectory()});
     }
     cursor = result.results().getNext();
     more = result.results().getMore();
@@ -573,17 +596,17 @@ int Files::locate(const char *path, FileDescription &into, bool &directory) {
   auto error = ENOENT;
   if (normalized == "/") {
     directory = true;
-    executor_.spawn(describeRoot(executor_, *root_, into));
+    executor_.spawn(describeRoot(executor_, *root_, rootDevice_, into));
     executor_.run();
     return 0;
   }
 
-  executor_.spawn(walk(executor_, *root_, normalized, into, directory, error));
+  executor_.spawn(walk(executor_, *root_, normalized, rootDevice_, into, directory, error));
   executor_.run();
   return error;
 }
 
-int Files::list(const char *path, std::vector<DirectoryEntry> &entries) {
+int Files::list(const char *path, DirectoryDescription &directory) {
   std::string normalized;
   if (auto error = normalize(path, normalized)) {
     return error;
@@ -593,7 +616,8 @@ int Files::list(const char *path, std::vector<DirectoryEntry> &entries) {
   }
 
   auto error = ENOENT;
-  executor_.spawn(listDirectory(executor_, *root_, std::move(normalized), entries, error));
+  executor_.spawn(
+      listDirectory(executor_, *root_, rootDevice_, std::move(normalized), directory, error));
   executor_.run();
   return error;
 }
@@ -975,14 +999,15 @@ int Files::measure(int descriptor, const char *path, base::FileInformation *into
     }
 
     if (entry->directory) {
-      // No time. A directory descriptor is made by listing one, and a listing says when the
-      // things *in* a directory were written rather than when the directory was -- that answer
-      // comes from Directory.info, which the path route below asks for. Nothing reads this one:
-      // fstat() of a directory descriptor is fdopendir() checking that it is a directory.
       into->kind = base::FileKind::kDirectory;
+      into->device = entry->directory->device;
+      into->modified = entry->directory->modified;
+      into->readOnly = entry->directory->readOnly;
+      into->inode = entry->directory->inode;
     } else if (entry->file) {
       into->size = entry->file->size;
       into->kind = base::FileKind::kRegular;
+      into->device = entry->file->device;
       into->modified = entry->file->modified;
       into->readOnly = entry->file->readOnly;
       into->inode = entry->file->inode;
@@ -1007,6 +1032,7 @@ int Files::measure(int descriptor, const char *path, base::FileInformation *into
   // asked it for.
   into->kind = directory ? base::FileKind::kDirectory : base::FileKind::kRegular;
   into->size = directory ? 0 : measured.size;
+  into->device = measured.device;
   into->modified = measured.modified;
   into->readOnly = measured.readOnly;
   into->inode = measured.inode;
@@ -1041,7 +1067,7 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
 
 int Files::openDirectory(const char *path, int *descriptor) {
   auto directory = std::make_shared<DirectoryDescription>();
-  if (auto error = list(path, directory->entries)) {
+  if (auto error = list(path, *directory)) {
     return error;
   }
 

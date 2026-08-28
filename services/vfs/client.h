@@ -32,6 +32,10 @@ struct Opened {
   ChannelHandle file;
   ChannelHandle directory;
 
+  // The device the opened object belongs to. Directory operations return zero while a walk stays
+  // on its current mount and a nonzero replacement when it crosses one.
+  uint64_t device = 0;
+
   bool ok() const { return status == SystemCallError::kSuccess; }
 };
 
@@ -49,5 +53,5 @@ struct Opened {
 // The channel `from` speaks is not consumed: every directory this opens along the way is closed
 // behind it, and only the last is handed back.
 base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &from,
-                             std::string_view path);
+                             std::string_view path, uint64_t device = 0);
 } // namespace desktop::vfs

@@ -16,5 +16,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # something this service knows about, which means something the Loader has to tell it. Left as it is,
 # a container is a process handed a different root and nothing here changes at all.
 interface Vfs {
-  root @0 () -> (root :UInt32 $Rpc.handle(channel));
+  # The device is the identity of the namespace's own synthetic directories. A walk begins with it
+  # and replaces it whenever Directory.openDirectory says it crossed a mount.
+  root @0 () -> (root :UInt32 $Rpc.handle(channel), device :UInt64);
 }

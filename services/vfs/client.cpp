@@ -45,8 +45,9 @@ bool components(std::string_view path, std::vector<std::string_view> &into) {
 } // namespace
 
 base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &from,
-                             std::string_view path) {
+                             std::string_view path, uint64_t device) {
   Opened opened;
+  opened.device = device;
 
   std::vector<std::string_view> names;
   if (!components(path, names)) {
@@ -85,6 +86,9 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       if (file.ok()) {
         opened.status = SystemCallError::kSuccess;
         opened.file = file.handles.file;
+        if (auto changed = file.results().getDevice()) {
+          opened.device = changed;
+        }
         break;
       }
 
@@ -95,6 +99,9 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       opened.status = directory.status();
       if (directory.ok()) {
         opened.directory = directory.handles.directory;
+        if (auto changed = directory.results().getDevice()) {
+          opened.device = changed;
+        }
       }
 
       break;
@@ -107,6 +114,10 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
     if (!step.ok()) {
       opened.status = step.status();
       break;
+    }
+
+    if (auto changed = step.results().getDevice()) {
+      opened.device = changed;
     }
 
     auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory,

@@ -95,6 +95,9 @@ Gaps a coreutils suite is simply the first program to fall into:
   against `stat($HOME)`, so it decided it was in `$HOME` wherever it actually was, and every command
   it launched inherited that. The file systems already numbered what they held (`filesystem::Inode`,
   a FAT cluster); it just never reached `stat`.
+- **Device numbers.** Inodes are only unique within a volume, so the namespace assigns one nonzero
+  `st_dev` to its own directories and another to every mount. A client-side walk carries the device
+  across the raw filesystem channels below a mount, alongside the inode that filesystem reports.
 - **`umask`.** Process state and nothing more -- nothing can create a file for it to apply to. It is
   held rather than refused because toybox's `main.c` calls `umask(0)` and puts it back for *every*
   command, and answering `ENOSYS` logged two warnings per command about a question the C library
@@ -102,10 +105,6 @@ Gaps a coreutils suite is simply the first program to fall into:
 
 **There are no owners.** `getuid()` is 0, there is no `/etc/passwd` for `getpwuid()` to read, and
 `st_uid`/`st_gid` stay zero. `ls -l` prints numeric ids.
-
-**`st_dev` is zero.** Inode numbers are unique within a volume but not across them, so two files on
-two different volumes still compare equal. Fixing it means a device number per mount, which nothing
-carries: by the time `stat()` answers, nothing knows which mount a file came from.
 
 **FAT keeps local time with no zone**, anywhere on the volume, so what a date is read as is UTC. A
 volume written in another zone reads that many hours out; inventing a zone to shift it by would be

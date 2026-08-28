@@ -4997,6 +4997,11 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
+  auto rootDevice = got.results().getDevice();
+  if (!rootDevice) {
+    debugf("  the namespace root has device zero.\n");
+    ++failures;
+  }
 
   auto listRequest = root.listRequest();
   listRequest.setCursor(0);
@@ -5033,11 +5038,16 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   } const images[] = {{"/Desktop/Apps/Test", false}, {"/desktop/apps/test", true}};
 
   for (const auto &want : images) {
-    auto opened = co_await desktop::vfs::openPath(executor, root, want.path);
+    auto opened = co_await desktop::vfs::openPath(executor, root, want.path, rootDevice);
     if (!opened.ok() || !opened.file.isValid()) {
       debugf("  walking to %s failed with %ld.\n", want.path, static_cast<long>(opened.status));
       ++failures;
       continue;
+    }
+
+    if (!opened.device || (opened.device == rootDevice)) {
+      debugf("  walking to %s did not cross onto the system volume.\n", want.path);
+      ++failures;
     }
 
     desktop::base::rpc::Client transport(executor, opened.file, desktop::rpc::File::kInterfaceId);
@@ -5069,8 +5079,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
   // /Desktop/Manifests holds no files at all -- only another directory -- so this catches a FAT
   // directory walk that mistakes "no direct files" for "no directory".
-  auto nested =
-      co_await desktop::vfs::openPath(executor, root, "/Desktop/Manifests/Packages/vfs.json");
+  auto nested = co_await desktop::vfs::openPath(executor, root,
+                                                "/Desktop/Manifests/Packages/vfs.json", rootDevice);
   debugf("  walking to a manifest two directories down said %ld.\n",
          static_cast<long>(nested.status));
   if (!nested.ok() || !nested.file.isValid()) {
@@ -5081,12 +5091,16 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
   // The system volume is not also exposed under /Volumes. This machine has no other formatted
   // disk, so the directory exists and is empty.
-  auto volumesOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes");
+  auto volumesOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes", rootDevice);
   if (!volumesOpened.ok() || !volumesOpened.directory.isValid()) {
     debugf("  walking to /Volumes failed with %ld.\n", static_cast<long>(volumesOpened.status));
     ++failures;
     executor.stop();
     co_return;
+  }
+  if (volumesOpened.device != rootDevice) {
+    debugf("  /Volumes does not belong to the namespace device.\n");
+    ++failures;
   }
 
   desktop::base::rpc::Client volumesTransport(executor, volumesOpened.directory,
@@ -5107,7 +5121,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   desktop::base::handleClose(volumesOpened.directory);
 
   constexpr const char *path = "/Desktop/Test/Sectors.txt";
-  auto sectors = co_await desktop::vfs::openPath(executor, root, path);
+  auto sectors = co_await desktop::vfs::openPath(executor, root, path, rootDevice);
   if (!sectors.ok() || !sectors.file.isValid()) {
     debugf("  walking to %s failed with %ld.\n", path, static_cast<long>(sectors.status));
     ++failures;
@@ -5145,14 +5159,14 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
   // A path shape this system does not have. The walker refuses it rather than resolving it, because
   // a directory handle is the capability and there is nothing above the root for it to mean.
-  auto escaped = co_await desktop::vfs::openPath(executor, root, "/Volumes/../Desktop");
+  auto escaped = co_await desktop::vfs::openPath(executor, root, "/Volumes/../Desktop", rootDevice);
   debugf("  walking through \"..\" said %ld.\n", static_cast<long>(escaped.status));
   if (escaped.ok()) {
     debugf("  a walk must not resolve \"..\".\n");
     ++failures;
   }
 
-  auto missing = co_await desktop::vfs::openPath(executor, root, "/Nothing/Here");
+  auto missing = co_await desktop::vfs::openPath(executor, root, "/Nothing/Here", rootDevice);
   debugf("  walking to a mount point that does not exist said %ld.\n",
          static_cast<long>(missing.status));
   if (missing.ok()) {
@@ -5316,7 +5330,8 @@ static int usePosixFiles() {
 
   struct stat byDescriptor = {};
   if (fstat(descriptor, &byDescriptor) ||
-      (static_cast<uint64_t>(byDescriptor.st_size) != kExpectedSize)) {
+      (static_cast<uint64_t>(byDescriptor.st_size) != kExpectedSize) ||
+      (byDescriptor.st_dev != described.st_dev) || (byDescriptor.st_ino != described.st_ino)) {
     debugf("  fstat did not agree with stat.\n");
     ++failures;
   }
@@ -5384,21 +5399,36 @@ static int usePosixFiles() {
     }
   }
 
-  // Two different things must not answer with one inode number. That is what a program comparing
-  // stat() results is asking, and it stayed zero here long enough for zsh to conclude it was in
-  // $HOME wherever it really was. The two below are in different file systems -- the namespace
-  // makes "/" up and the volume holds "/Desktop" -- which is the pair that has to differ.
+  // An inode only identifies something within one file system. The namespace makes "/Volumes" up
+  // and the FAT volume holds "/Desktop"; both deliberately use inode 2, so their different nonzero
+  // devices are what stop these two roots comparing equal.
   struct stat namespaceRoot = {};
+  struct stat namespaceVolumes = {};
   struct stat volumeRoot = {};
-  if (stat("/", &namespaceRoot) || stat("/Desktop", &volumeRoot)) {
+  if (stat("/", &namespaceRoot) || stat("/Volumes", &namespaceVolumes) ||
+      stat("/Desktop", &volumeRoot)) {
     debugf("  stat of a root said errno %d.\n", errno);
     ++failures;
-  } else if (!namespaceRoot.st_ino || !volumeRoot.st_ino) {
+  } else if (!namespaceRoot.st_ino || !namespaceVolumes.st_ino || !volumeRoot.st_ino) {
     debugf("  a root reported inode zero, which every other file also reports.\n");
     ++failures;
-  } else if (namespaceRoot.st_ino == volumeRoot.st_ino) {
-    debugf("  the namespace root and the system volume share inode %llu.\n",
-           static_cast<unsigned long long>(volumeRoot.st_ino));
+  } else if (!namespaceRoot.st_dev || !namespaceVolumes.st_dev || !volumeRoot.st_dev) {
+    debugf("  a root reported device zero.\n");
+    ++failures;
+  } else if ((namespaceRoot.st_dev != namespaceVolumes.st_dev) ||
+             (namespaceVolumes.st_dev == volumeRoot.st_dev)) {
+    debugf("  the namespace and the system volume share device %llu.\n",
+           static_cast<unsigned long long>(volumeRoot.st_dev));
+    ++failures;
+  } else if (namespaceVolumes.st_ino != volumeRoot.st_ino) {
+    debugf("  the regression fixture no longer has equal cross-device inodes.\n");
+    ++failures;
+  }
+
+  struct stat volumeDirectory = {};
+  if (stat("/Desktop/Test", &volumeDirectory) || (volumeDirectory.st_dev != volumeRoot.st_dev) ||
+      (described.st_dev != volumeRoot.st_dev)) {
+    debugf("  objects below one mount did not retain its device.\n");
     ++failures;
   }
 
