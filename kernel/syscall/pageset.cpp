@@ -211,6 +211,34 @@ SystemCallError pagesetDeviceTable(PagesetHandle *pageset, size_t *size) {
   return SystemCallError::kSuccess;
 }
 
+SystemCallError pagesetResize(PagesetHandle pageset, size_t size) {
+  auto slot = slotOf(pageset);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  PagesetRights rights;
+  auto target = currentProcess()->handles().lookup<Pageset>(slot, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  // kAlloc for the same reason pagesetAlloc asks for it: this is more pages appearing, which is a
+  // different question from what may be done to the ones that are there.
+  if (!hasRights(rights, PagesetRights::kAlloc)) {
+    return SystemCallError::kAccess;
+  }
+
+  // A size below what the pageset has, one past what a page table may describe, and a pageset whose
+  // pages are arithmetic all throw, and reach user mode as an errno through the dispatcher.
+  target->resize(size);
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, size_t size) {
   auto slot = slotOf(pageset);
   if (!slot) {

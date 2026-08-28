@@ -25,6 +25,19 @@ static bool executable(MemoryPermissions permissions) {
          (permissions == MemoryPermissions::kReadWriteExecute);
 }
 
+// The same combination with the write taken out of it, which is what a page of the file cache is
+// shown as until its first write has been asked about.
+static MemoryPermissions readOnly(MemoryPermissions permissions) {
+  switch (permissions) {
+  case MemoryPermissions::kReadWrite:
+    return MemoryPermissions::kRead;
+  case MemoryPermissions::kReadWriteExecute:
+    return MemoryPermissions::kReadExecute;
+  default:
+    return permissions;
+  }
+}
+
 // MemoryPermissions lists combinations rather than exposing its bits. This spelling is used only
 // to compare a requested protection with the immutable ceiling a mapping began with.
 static unsigned permissionBits(MemoryPermissions permissions) {
@@ -134,9 +147,9 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
 
   // An entry that already allows the access: another processor faulted on the same page and reached
   // this first, and what it left is as good as what this would make. A read-only entry under a
-  // write is not that. It is a copy-on-write page reaching the write it has been waiting for, and
-  // the only kind that can be here, because a mapping that forbids writing refused this above and
-  // anonymous memory is never mapped read-only.
+  // write is not that. It is either a copy-on-write page reaching the write it has been waiting
+  // for, or a page of the file cache whose first write has yet to be asked about; a mapping that
+  // forbids writing refused this above and anonymous memory is never mapped read-only.
   if (present && (!write || pte->writable())) {
     return {FaultAnswer::Kind::kResolved};
   }
@@ -145,8 +158,14 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   // copy-on-write mapping copies. Anonymous memory has no pageset to ask.
   physaddr_t shared = 0;
 
+  // Whether the pageset says this page may be written through. A copy-on-write span asks the
+  // pageset nothing about writing -- what it does with a write is take a copy -- so only a window
+  // onto a pageset passes the write down.
+  auto writeThrough = write && (record.kind == Kind::kPageset);
+  auto mayWrite = true;
+
   if (record.kind != Kind::kAnonymous) {
-    auto backing = record.pageset->fault(record.base + page, allowPager);
+    auto backing = record.pageset->fault(record.base + page, writeThrough, allowPager);
 
     if (backing.kind == PagesetFault::Kind::kWait) {
       return {FaultAnswer::Kind::kWait, std::move(backing.request), SystemCallError::kNotReady};
@@ -156,6 +175,7 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
     }
     if (backing.kind == PagesetFault::Kind::kReady) {
       shared = backing.physical;
+      mayWrite = backing.writable;
     }
 
     // The pageset decides whether there is a page at all. One it has not allocated is a page a
@@ -181,8 +201,16 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
     // them anyway.
     physical = allocatePage(true);
   } else if (record.kind == Kind::kPageset) {
+    // Read-only however the window was set up, until the pageset says this page has been written
+    // to. That entry is the whole mechanism: it is what brings the first write back here to be
+    // asked about, and the pager's answer to that question is where a format finds somewhere to put
+    // the bytes -- before the write happens rather than after. See services/files.md.
     physical = shared;
     owned = false;
+
+    if (!mayWrite) {
+      permissions = readOnly(permissions);
+    }
   } else if (write) {
     // The copy the mapping has been putting off, taken now that something is writing. It is taken
     // from the pageset as it stands rather than as it stood when vmarAlloc ran, which is what makes
@@ -203,7 +231,12 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   }
 
   try {
-    if (present) {
+    if (present && !owned) {
+      // The same page it was already showing, with the write it has just been granted. Not
+      // remapCopiedUserPage, which would mark the page as this address space's own -- it is the
+      // pageset's, and every other mapping of it is looking at the same memory.
+      protectUserPages(space_->root(), address, kPageSize, permissions, record.cache, false);
+    } else if (present) {
       remapCopiedUserPage(space_->root(), address, physical, permissions, record.cache);
     } else {
       // No shootdown. Neither a missing leaf nor a missing table above it is cached, so no
@@ -245,13 +278,17 @@ void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
       continue;
     }
 
-    auto backing = record.pageset->fault(record.base + at, false);
+    auto backing = record.pageset->fault(record.base + at, false, false);
     if (backing.kind != PagesetFault::Kind::kReady) {
       return;
     }
 
+    // Read-only for the same reason the fault above installs one, and worked out the same way: a
+    // page brought forward must not arrive with a right the page that was asked for would not have.
+    auto permissions = backing.writable ? record.permissions : readOnly(record.permissions);
+
     try {
-      mapUserPage(space_->root(), address, backing.physical, record.permissions, record.cache);
+      mapUserPage(space_->root(), address, backing.physical, permissions, record.cache);
     } catch (...) {
       // Nothing was owed. This is work brought forward, and a table that could not be built is a
       // fault the program takes when it reaches that page, which is where it would have taken it.
@@ -296,6 +333,26 @@ void Vmar::revoke(const Pageset &pageset, size_t offset, physaddr_t frame) {
     }
 
     unmapUserPageIf(space_->root(), reinterpret_cast<void *>(address), frame);
+  }
+}
+
+void Vmar::writeProtect(const Pageset &pageset, size_t offset, physaddr_t frame) {
+  for (const auto &span : mappings_) {
+    const auto &record = span.payload;
+
+    // A copy-on-write span shows the pageset's page until its first write, and shows it read-only
+    // already; a page it has copied names a different frame. Either way this finds nothing to do,
+    // and the frame check below is what says so.
+    if ((record.kind == Kind::kAnonymous) || (record.pageset.get() != &pageset)) {
+      continue;
+    }
+
+    auto address = offset - record.base;
+    if ((address < span.start) || (address >= span.limit)) {
+      continue;
+    }
+
+    protectUserPageIf(space_->root(), reinterpret_cast<void *>(address), frame);
   }
 }
 

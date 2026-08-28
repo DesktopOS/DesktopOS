@@ -243,6 +243,20 @@ public:
   // Whether a write through this entry is allowed. The permissions setter above is not readable
   // back -- kRead and kNoAccess share an encoding -- so this asks the one question a caller
   // reaching a page some other way has to ask for itself.
+  // Takes away the right to write through this entry, leaving everything else about it -- the
+  // frame, the cache type, the execute permission and whether the page was copied -- exactly as it
+  // was.
+  //
+  // Separate from permissions() because that one is told what a mapping allows, and this is told
+  // what one page of it is allowed right now: a page of the file cache is mapped read-only in a
+  // writable window until its first write has been asked about, and goes back to being so every
+  // time it is written back. See services/files.md.
+  constexpr Pte &readOnly() {
+    assert(present());
+    hardware.mReadOnly = 1;
+    return *this;
+  }
+
   constexpr bool writable() const { return present() && !hardware.mReadOnly; }
 
   constexpr bool reserved() const {

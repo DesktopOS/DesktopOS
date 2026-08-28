@@ -147,6 +147,14 @@ void freeUserPages(physaddr_t root, void *address, size_t size);
 // the one that knows when nothing reaches it any more.
 bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical);
 
+// Makes one page of an address space read-only, but only if the entry there still names that frame.
+//
+// By frame for the reason unmapUserPageIf gives. The page stays where it is and the entry stays
+// present: what goes is the right to write through it, so that the next write faults and can be
+// asked about. A copied page is left alone -- its contents are the address space's own and nothing
+// outside is writing them back.
+bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical);
+
 // The same, for pages this address space did not produce and does not own: the entries go and the
 // memory stays. A page reached through a pageset belongs to the pageset, which may have it mapped
 // elsewhere as well, and gives it back itself when nothing maps it any more.

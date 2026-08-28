@@ -1284,6 +1284,48 @@ void *answerPageRequest(void *context) {
   return nullptr;
 }
 
+// What a first write asks, and the answer that lets it through.
+struct PagerWrite {
+  desktop::PortHandle port;
+  desktop::PagerHandle pager;
+  desktop::PagesetHandle target;
+  size_t expectedOffset;
+  size_t expectedLength;
+  int failures = 0;
+};
+
+void *answerWriteRequest(void *context) {
+  auto &answer = *static_cast<PagerWrite *>(context);
+  desktop::PortPacket packet{};
+  size_t count = 1;
+
+  // A timeout rather than a wait without end, because the thing this is checking is that a packet
+  // arrives at all: a page left writable when it should not be produces no fault, no request, and a
+  // responder that would otherwise sit here for ever instead of reporting it.
+  auto error = desktop::base::portWait(answer.port, &packet, &count, 10000000);
+  if ((error != desktop::SystemCallError::kSuccess) || (count != 1) ||
+      (packet.type != desktop::PortPacket::Type::kPager) ||
+      (packet.pager.command != desktop::PagerCommand::kWrite)) {
+    ++answer.failures;
+    return nullptr;
+  }
+
+  // A run of the wrong length is counted and then granted anyway. Answering only what was expected
+  // would leave the writer waiting for ever on a question nobody replied to, which is a hang rather
+  // than a report.
+  if ((packet.pager.offset != answer.expectedOffset) ||
+      (packet.pager.length != answer.expectedLength)) {
+    ++answer.failures;
+  }
+
+  if (desktop::base::pagerAllowWrites(answer.pager, answer.target, packet.pager.offset,
+                                      packet.pager.length) != desktop::SystemCallError::kSuccess) {
+    ++answer.failures;
+  }
+
+  return nullptr;
+}
+
 void *writePagedByte(void *context) {
   auto address = static_cast<volatile unsigned char *>(context);
   *address = 0x5a;
@@ -1458,6 +1500,103 @@ static int usePager() {
   noneCount = 1;
   failures +=
       desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kNotReady;
+
+  // Writing through a mapping of the cache. A supplied page is shown read only however the window
+  // was set up, so the first write to one faults and asks the pager where the bytes will go before
+  // it is allowed to happen -- which is where a file system extends a chain or says the volume is
+  // full. See services/files.md.
+  auto written = pager.createPageset(kKey + 4, 2 * kPagerPageSize);
+  auto writtenVmar =
+      desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 2 * kPagerPageSize);
+  auto writtenAt =
+      writtenVmar.map(written, 2 * kPagerPageSize, desktop::MemoryPermissions::kReadWrite);
+
+  sourceBytes[0] = 0x71;
+  sourceBytes[kPagerPageSize] = 0x72;
+
+  PagerAnswer writtenAnswer{
+      port, pager, written, source, 0, 2 * kPagerPageSize, 0, 2 * kPagerPageSize, nullptr};
+  if (pthread_create(&responder, nullptr, answerPageRequest, &writtenAnswer)) {
+    return failures + 1;
+  }
+
+  auto arrived = *reinterpret_cast<volatile const unsigned char *>(writtenAt);
+  pthread_join(responder, nullptr);
+  failures += writtenAnswer.failures;
+  failures += arrived != 0x71;
+
+  // The page is there and readable, and still not one anything may write to. What that costs is one
+  // request covering the run of pages the write found in the same state.
+  PagerWrite grant{port, pager, written, 0, 2 * kPagerPageSize, 0};
+  if (pthread_create(&responder, nullptr, answerWriteRequest, &grant)) {
+    return failures + 1;
+  }
+  if (pthread_create(&writer, nullptr, writePagedByte, reinterpret_cast<void *>(writtenAt))) {
+    return failures + 1;
+  }
+
+  pthread_join(writer, nullptr);
+  pthread_join(responder, nullptr);
+  failures += grant.failures;
+  failures += *reinterpret_cast<const unsigned char *>(writtenAt) != 0x5a;
+
+  // Writeback. What comes back is a copy of the pages that were written and a bit apiece saying
+  // which, which is what a pager hands to a block driver.
+  auto collected = desktop::base::Pageset::create(2 * kPagerPageSize);
+  collected.alloc(0, 2 * kPagerPageSize);
+
+  uint64_t dirty = 0;
+  failures += desktop::base::pagerCollectPages(pager, written, 0, collected, 2 * kPagerPageSize,
+                                               &dirty) != desktop::SystemCallError::kSuccess;
+  debugf("Collecting a written page reported %llu.\n", static_cast<unsigned long long>(dirty));
+  failures += dirty != 1;
+
+  auto collectedVmar =
+      desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 2 * kPagerPageSize);
+  auto collectedBytes = reinterpret_cast<const unsigned char *>(
+      collectedVmar.map(collected, 2 * kPagerPageSize, desktop::MemoryPermissions::kRead));
+  failures += collectedBytes[0] != 0x5a;
+  failures += collectedBytes[kPagerPageSize] != 0;
+
+  // And the page went back to being one that has to ask. That is what says the collect reached
+  // through the reverse map and took the write out of this mapping, rather than only clearing a bit
+  // the mapping was never told about -- a page left writable would take no fault, send no request,
+  // and leave the responder below with nothing to answer.
+  //
+  // One page this time rather than two. Only what was written is collected, so the page beside it
+  // still holds the grant it was given and never used, and a run stops where the state changes.
+  PagerWrite again{port, pager, written, 0, kPagerPageSize, 0};
+  if (pthread_create(&responder, nullptr, answerWriteRequest, &again)) {
+    return failures + 1;
+  }
+  if (pthread_create(&writer, nullptr, writePagedByte, reinterpret_cast<void *>(writtenAt))) {
+    return failures + 1;
+  }
+
+  pthread_join(writer, nullptr);
+  pthread_join(responder, nullptr);
+  failures += again.failures;
+
+  // Growing, which is what a file that grew is. The pages that were there stay where they were and
+  // the mapping that showed them still does; reaching the new ones is a second mapping.
+  written.resize(4 * kPagerPageSize);
+  failures += *reinterpret_cast<const unsigned char *>(writtenAt + kPagerPageSize) != 0x72;
+
+  auto grownVmar =
+      desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 4 * kPagerPageSize);
+  auto grownAt = grownVmar.map(written, 4 * kPagerPageSize, desktop::MemoryPermissions::kRead);
+  failures += *reinterpret_cast<const unsigned char *>(grownAt) != 0x5a;
+
+  // A pageset may not be made smaller. A mapping keeps the window it was given, so pages that went
+  // would be addresses inside it that no longer resolve.
+  failures +=
+      desktop::base::pagesetResize(written, kPagerPageSize) != desktop::SystemCallError::kInvalid;
+
+  failures +=
+      desktop::base::pagerDetachPageset(pager, written) != desktop::SystemCallError::kSuccess;
+  noneCount = 1;
+  failures +=
+      desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kSuccess;
 
   // A page nothing will ever produce, and the completion the pager is owed for the pageset it can
   // stop hearing about.

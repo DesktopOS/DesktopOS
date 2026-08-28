@@ -431,6 +431,23 @@ bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   return true;
 }
 
+bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
+  auto pte = findUserPte(root, address);
+  if (!pte || !pte->present() || (pte->physicalAddress() != physical)) {
+    return false;
+  }
+
+  // A copied page is this address space's own. Nothing outside is writing it back, so nothing
+  // outside has any business making it read-only again.
+  if (pte->copied() || !pte->writable()) {
+    return false;
+  }
+
+  pte->update(Pte(*pte).readOnly());
+  invalidateTlb(address);
+  return true;
+}
+
 void unmapUserPages(physaddr_t root, void *address, size_t size) {
   releaseUserPages(root, address, size, Ownership::kNone);
 }

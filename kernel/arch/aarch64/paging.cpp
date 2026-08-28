@@ -519,6 +519,29 @@ bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   return true;
 }
 
+bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
+  auto pte = findUserPte(root, address);
+  if (!pte || !pte->present() || (pte->physicalAddress() != physical)) {
+    return false;
+  }
+
+  // A copied page is this address space's own. Nothing outside is writing it back, so nothing
+  // outside has any business making it read-only again.
+  if (pte->copied() || !pte->writable()) {
+    return false;
+  }
+
+  // Break before make, as every replacement of a live entry here does. Taking permissions away
+  // without it is architecturally permitted, but a window where the entry is invalid costs one
+  // resolvable fault at worst and keeps this the same shape as everything around it.
+  auto replacement = Pte(*pte).readOnly();
+  pte->update(Pte(Pte::Type::kInvalid));
+  invalidateTlb(address);
+
+  pte->update(replacement);
+  return true;
+}
+
 void unmapUserPages(physaddr_t root, void *address, size_t size) {
   releaseUserPages(root, address, size, Ownership::kNone);
 }

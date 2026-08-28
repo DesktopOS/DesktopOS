@@ -64,9 +64,11 @@ SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size
   }
 
   auto created = Pageset::createPaged(owner->state(), key, size);
-  constexpr auto kPagesetRights = PagesetRights::kDuplicate | PagesetRights::kTransfer |
-                                  PagesetRights::kRead | PagesetRights::kExecute;
-  auto value = PagesetHandle(caller.handles().add(created, kPagesetRights));
+
+  // Everything, because the pager owns what it just made. What a reader of these pages gets is a
+  // duplicate the pager narrows, and a file system serving a volume that may not be written is what
+  // leaves kWrite out of it -- see services/files.md.
+  auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
   created->publish();
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
@@ -176,6 +178,100 @@ SystemCallError pagerFailPages(PagerHandle pager, PagesetHandle target, size_t o
     return SystemCallError::kBadFile;
   }
   destination->fail(offset, size, static_cast<SystemCallError>(error));
+  return SystemCallError::kSuccess;
+}
+
+// The pager and the pageset it names, checked the way every call below does it. The two lookups and
+// the two rights checks are the same in all of them and are worth writing once.
+static SystemCallError managing(PagerHandle pager, PagesetHandle target, PagesetRef &into) {
+  auto pagerSlot = slotOf(pager);
+  if (!pagerSlot || !slotOf(target)) {
+    return SystemCallError::kBadFile;
+  }
+
+  auto &caller = *currentProcess();
+  PagerRights rights;
+  auto owner = caller.handles().lookup<Pager>(pagerSlot, rights);
+  if (!owner) {
+    return SystemCallError::kBadFile;
+  }
+  if (!hasRights(rights, PagerRights::kManagePageset)) {
+    return SystemCallError::kAccess;
+  }
+
+  into = managedPageset(caller, *owner, target);
+  if (!into) {
+    return SystemCallError::kBadFile;
+  }
+
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError pagerAllowWrites(PagerHandle pager, PagesetHandle target, size_t offset,
+                                 size_t size) {
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  PagesetRef destination;
+  if (auto error = managing(pager, target, destination); error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  destination->allowWrites(offset, size);
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError pagerRefuseWrites(PagerHandle pager, PagesetHandle target, size_t offset,
+                                  size_t size, long error) {
+  if (!size || !isFailure(error)) {
+    return SystemCallError::kInvalid;
+  }
+
+  PagesetRef destination;
+  if (auto failure = managing(pager, target, destination); failure != SystemCallError::kSuccess) {
+    return failure;
+  }
+
+  destination->refuseWrites(offset, size, static_cast<SystemCallError>(error));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle source, size_t sourceOffset,
+                                  PagesetHandle into, size_t size, uint64_t *dirty) {
+  auto intoSlot = slotOf(into);
+  if (!intoSlot) {
+    return SystemCallError::kBadFile;
+  }
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, dirty)) {
+    return SystemCallError::kAccess;
+  }
+
+  PagesetRef collected;
+  if (auto error = managing(pager, source, collected); error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  PagesetRights intoRights;
+  auto buffer = caller.handles().lookup<Pageset>(intoSlot, intoRights);
+  if (!buffer || (buffer == collected)) {
+    return SystemCallError::kInvalid;
+  }
+
+  // Written into and grown into, because a buffer nothing has touched yet has no pages and the copy
+  // is what first puts one there.
+  if (!hasRights(intoRights, PagesetRights::kWrite | PagesetRights::kAlloc)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto answer = collected->collect(sourceOffset, *buffer, 0, size);
+  space.copyIn(dirty, &answer, sizeof(answer));
   return SystemCallError::kSuccess;
 }
 

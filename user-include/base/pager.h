@@ -38,6 +38,20 @@ public:
                            size));
   }
 
+  void allowWrites(PagesetRef target, size_t offset, size_t size) const {
+    check(pagerAllowWrites(handle_, target.handle(), offset, size));
+  }
+
+  void refuseWrites(PagesetRef target, size_t offset, size_t size, SystemCallError error) const {
+    check(pagerRefuseWrites(handle_, target.handle(), offset, size, static_cast<long>(error)));
+  }
+
+  uint64_t collect(PagesetRef source, size_t sourceOffset, PagesetRef into, size_t size) const {
+    uint64_t dirty = 0;
+    check(pagerCollectPages(handle_, source.handle(), sourceOffset, into.handle(), size, &dirty));
+    return dirty;
+  }
+
   void fail(PagesetRef target, size_t offset, size_t size, SystemCallError error) const {
     check(pagerFailPages(handle_, target.handle(), offset, size, static_cast<long>(error)));
   }

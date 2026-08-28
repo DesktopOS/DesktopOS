@@ -110,6 +110,14 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
     if (!answer.request->wait()) {
       return {false, SystemCallError::kCanceled};
     }
+
+    // The one thing carried across the wait rather than started over for. A pager that refused to
+    // find anywhere for a page's bytes to go has answered *this* request, and there is no state
+    // left behind saying so -- deliberately, because a volume that is full now may not be later.
+    // Looking again would find the page exactly as it was and ask the same question for ever.
+    if (auto refused = answer.request->error(); refused != SystemCallError::kSuccess) {
+      return {false, refused};
+    }
     // Supply, failure, detach, unmap and protection changes all wake through the same request.
     // Start over rather than trusting any mapping state observed before the wait.
   }
@@ -135,6 +143,12 @@ bool AddressSpace::protectIn(Vmar &vmar, uintptr_t start, size_t size,
 void AddressSpace::revokeIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame) {
   Spinlock::Region lock(regionLock_);
   vmar.revoke(pageset, offset, frame);
+}
+
+void AddressSpace::writeProtectIn(Vmar &vmar, const Pageset &pageset, size_t offset,
+                                  physaddr_t frame) {
+  Spinlock::Region lock(regionLock_);
+  vmar.writeProtect(pageset, offset, frame);
 }
 
 physaddr_t AddressSpace::physicalAddress(void *address) {

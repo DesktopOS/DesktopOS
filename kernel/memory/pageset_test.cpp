@@ -50,7 +50,7 @@ void checkContiguous(size_t size, physaddr_t limit) {
   // both ends right. Written through as well as read, because pages that overlap another
   // allocation is the failure this is here to catch.
   for (uint64_t offset = 0; offset < extent; offset += kPageSize) {
-    auto fault = pageset->fault(offset);
+    auto fault = pageset->fault(offset, false);
     if ((fault.kind != PagesetFault::Kind::kReady) || (fault.physical != base + offset)) {
       panic("A contiguous pageset is not contiguous");
     }
@@ -84,7 +84,7 @@ void checkScatter(size_t size, physaddr_t limit) {
       panic("A scattered pageset returned an invalid physical page list");
     }
 
-    auto fault = pageset->fault(i * kPageSize);
+    auto fault = pageset->fault(i * kPageSize, false);
     if ((fault.kind != PagesetFault::Kind::kReady) || (fault.physical != address)) {
       panic("A scattered pageset's physical list does not match its logical pages");
     }

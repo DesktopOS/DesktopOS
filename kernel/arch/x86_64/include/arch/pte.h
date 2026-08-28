@@ -161,6 +161,20 @@ public:
     return *this;
   }
 
+  // Takes away the right to write through this entry, leaving everything else about it -- the
+  // frame, the cache type, the execute permission and whether the page was copied -- exactly as it
+  // was.
+  //
+  // Separate from permissions() because that one is told what a mapping allows, and this is told
+  // what one page of it is allowed right now: a page of the file cache is mapped read-only in a
+  // writable window until its first write has been asked about, and goes back to being so every
+  // time it is written back. See services/files.md.
+  constexpr Pte &readOnly() {
+    assert(present());
+    hardware.mWrite = false;
+    return *this;
+  }
+
   constexpr physaddr_t physicalAddress() const {
     assert(present() || protectedPage());
     return hardware.mPfn * kPageSize;

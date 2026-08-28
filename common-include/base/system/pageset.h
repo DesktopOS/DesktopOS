@@ -46,6 +46,16 @@ SystemCall SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, si
 // This says nothing about what is at that address, so it is not a call an ordinary program may
 // make. `system` must name the System object and carry kCreatePhysicalPageset. An invalid or
 // wrong-kind handle is kBadFile; a handle without the right is kAccess.
+// Grows a pageset, which is what a file that grew needs. `size` is rounded up to whole pages and
+// must not be smaller than what the pageset already has: a mapping keeps the window it was given,
+// so pages that went would become addresses inside it that no longer resolve. The handle must carry
+// kAlloc, and a pageset over memory that was already at an address cannot be resized at all.
+//
+// New pages arrive in the state a new pageset's do -- unclaimed for one the kernel fills, claimed
+// and empty for one a pager fills. Existing mappings keep their extent; reaching the new pages
+// means mapping again.
+SystemCall SystemCallError pagesetResize(PagesetHandle pageset, size_t size);
+
 SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address,
                                                  size_t size, PagesetHandle *pageset);
 

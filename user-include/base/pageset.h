@@ -41,6 +41,14 @@ public:
   // memory that ends up in it costs nothing until it is used.
   void alloc(size_t offset, size_t size) const { check(pagesetAlloc(handle_, offset, size)); }
 
+  // Makes it larger, which is what a file that grew needs. Never smaller: a mapping keeps the
+  // window it was given. Existing mappings do not grow with it, so reaching the new pages means
+  // mapping again.
+  void resize(size_t size) {
+    check(pagesetResize(handle_, size));
+    size_ = size;
+  }
+
   // An empty pageset of `size` bytes, carrying every right a pageset handle can.
   static Pageset create(size_t size);
 

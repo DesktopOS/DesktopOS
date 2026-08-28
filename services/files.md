@@ -382,9 +382,6 @@ exist yet -- which is why nothing in `library/filesystem` is ever destroyed toda
 
 ## Writing
 
-Not built. Written down because the read path has to be shaped so that it can be, and because two
-of the decisions above only make sense against it.
-
 A supplied page is mapped read-only even in a writable mapping. The first write faults, and that
 fault posts a `kPager/kWrite` for the range -- which is where a format allocates backing store,
 extends a FAT chain, or refuses because the volume is full, **before** the write is allowed to
@@ -392,12 +389,53 @@ happen. Then the page becomes writable and the slot becomes dirty. Discovering a
 that there was nowhere to put the bytes is the failure mode this avoids, and it is the reason the
 fault is asked rather than assumed.
 
-Writeback is a `kPager/kFlush` for a range. The pager may map the range and read it, and that does
-not break the rule about a pager faulting on its own pages, because the kernel holds those pages
-present for as long as the request is outstanding -- the rule is about pages that are *missing*.
+The run walk is the read path's, and the state it looks for is the only difference: a read miss
+gathers pages that are not there, and a write miss gathers pages that are there and have not been
+asked about. So a write to a file costs one message per sixteen pages, the same as reading it does.
+A reader is never held up by it, because the page is present the whole time the question is
+outstanding -- which is the difference between this wait and the one a missing page causes.
 
-`File` gains `flush` and `setSize`, `Directory` gains `create` and `remove`, and a file that grows
-needs a pageset that can grow with it. `pagesetResize` is named here and not designed.
+The three flags this needs fit in the slot beside the frame. Every state that is not a page has bit
+zero set, so a present page has eleven bits free below its address, and dirty, backed and
+being-asked-about are three of them. A slot is still eight bytes.
+
+**A refusal belongs to the request and not to the page.** `pagerRefuseWrites` wakes the faulter with
+an error and leaves the slot exactly as it was, because a volume that is full now may not be later;
+the faulter carries that error out rather than starting over, which is the one thing in the fault
+path that is not re-read after a wait. A page that remembered it had been refused would ask the same
+question for ever.
+
+### Writeback is pulled, never pushed
+
+`pagerCollectPages` is the mirror of `pagerSupplyPages`: the kernel copies the dirty pages of a range
+into a staging pageset the pager already owns, and answers with a bit per page saying which it took.
+That is the whole of what the kernel knows about writing bytes down.
+
+Copying out rather than letting the pager map the file and read it, which is what an earlier draft of
+this said. The pager already has a buffer a block driver can be pointed at, so the copy lands where
+the write was going anyway -- and there is then no rule needed about holding pages present for the
+length of a request, and no pager mapping a pageset it is itself the pager for.
+
+Each page is cleaned, then write-protected through the reverse map, then copied. That order is what
+makes it need no waiting: a write that lands before the protection is taken is one the copy still
+catches, and one after it faults, asks again, and dirties the page again.
+
+**The backing is dropped along with the dirt.** A collected page goes back to asking before it may be
+written, which costs one request per run per flush for a page still being written -- and in exchange,
+what the pager has granted and not yet collected is exactly the set of pages that may be dirty. There
+is nothing else for a pager to track and nothing for it to scan.
+
+**And the kernel never starts a writeback.** The sweep passes over a dirty page rather than asking
+for it to be written, because asking means allocating a request at the one moment the system is short
+of memory. So there is no `kFlush`: the pager flushes at its own flush points and on a timer of its
+own, and a dirty page is simply not reclaimable until it does.
+
+`pagesetResize` grows a pageset, which is what a file that grew needs. Only upwards: a mapping keeps
+the window it was given, so pages that went would be addresses inside a window that no longer
+resolve, and a file that got shorter is the service reporting a smaller length rather than the cache
+losing its pages. Existing mappings do not grow either -- reaching the new pages is a second mapping.
+
+`File` gains `flush` and `setSize`, and `Directory` gains `create` and `remove`.
 
 ## POSIX, briefly
 

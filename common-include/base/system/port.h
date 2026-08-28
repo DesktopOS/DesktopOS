@@ -22,6 +22,14 @@ enum class PagerCommand : uint16_t {
 
   // The final packet for a pageset explicitly detached from a live pager.
   kComplete = 2,
+
+  // A present page something is about to write to for the first time, which the pager must find
+  // somewhere to put before the write is allowed to happen.
+  //
+  // Asked rather than assumed, and asked before rather than after: discovering at writeback time
+  // that there was nowhere to put the bytes is the failure this exists to avoid. The pager answers
+  // with pagerAllowWrites or pagerRefuseWrites. See services/files.md.
+  kWrite = 3,
 };
 
 // What is queued on a port and what comes back off it.

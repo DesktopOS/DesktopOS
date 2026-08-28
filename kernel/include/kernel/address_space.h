@@ -80,6 +80,10 @@ public:
   // Called from Pageset::revoke, which holds no pageset lock while it does: this takes regionLock_,
   // and regionLock_ is the outer of the two.
   void revokeIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame);
+
+  // The same, leaving the page where it is and taking away the right to write to it, which is what
+  // makes a page that has been written back fault again the next time anything writes to it.
+  void writeProtectIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame);
   void releaseIn(Vmar &vmar, uintptr_t start, size_t size);
 
   struct FaultResult {
