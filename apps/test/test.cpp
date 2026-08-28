@@ -5122,6 +5122,10 @@ static int useFileSystem() {
 // What is being checked is that the tree exists and that a path reaches through it into two
 // mounted file systems without the caller knowing which format serves them. Every walk starts from
 // a handle, so nothing here could have reached outside what it was given even if it had asked to.
+// The writable volume. Its label is what the namespace names its mount point after, so this is one
+// name in two forms rather than two names.
+constexpr const char *kScratchVolume = "SCRATCH";
+
 static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
                                            desktop::rpc::Vfs::Client &vfs, int &failures) {
   auto got = co_await vfs.rootRequest().send();
@@ -5228,8 +5232,9 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(nested.file);
   }
 
-  // The system volume is not also exposed under /Volumes. This machine has no other formatted
-  // disk, so the directory exists and is empty.
+  // The system volume is not also exposed under /Volumes. What is there is the scratch volume,
+  // under the name it calls itself -- which is the one file system on this machine anything is
+  // allowed to write to, /Desktop being the system's own install and mounted read only.
   auto volumesOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes", rootDevice);
   if (!volumesOpened.ok() || !volumesOpened.directory.isValid()) {
     debugf("  walking to /Volumes failed with %ld.\n", static_cast<long>(volumesOpened.status));
@@ -5251,8 +5256,15 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   mountsRequest.setCursor(0);
 
   auto mounts = co_await mountsRequest.send();
-  if (!mounts.ok() || mounts.results().getEntries().size()) {
-    debugf("  /Volumes is not the expected empty directory.\n");
+  bool scratch = false;
+  if (mounts.ok()) {
+    for (auto entry : mounts.results().getEntries()) {
+      scratch = scratch || !strcmp(entry.getName().cStr(), kScratchVolume);
+    }
+  }
+
+  if (!mounts.ok() || (mounts.results().getEntries().size() != 1) || !scratch) {
+    debugf("  /Volumes does not hold the scratch volume and nothing else.\n");
     ++failures;
   }
 

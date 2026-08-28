@@ -151,6 +151,10 @@ syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.p
 # archive is how the namespace learns which of several volumes is the system volume; keeping the
 # value here makes it impossible for the two build products to drift apart.
 system_volume_serial = '44544f50'
+
+# And the scratch volume's, which has to differ from it: the namespace refuses to start when two
+# volumes answer to the system identity, and a serial is what that identity is made of.
+scratch_volume_serial = '53435241'
 boot_configuration_data = configuration_data()
 boot_configuration_data.set('SYSTEM_VOLUME_SERIAL', system_volume_serial)
 boot_configuration = configure_file(
@@ -1087,6 +1091,35 @@ if user_space_supported
     build_by_default: true,
   )
 
+  #############################################################
+  # Scratch
+  #
+  # A second FAT32 volume, mounted under /Volumes and holding nothing that matters. It exists
+  # because the volume above may not be written to: /Desktop is the system's own install and is
+  # mounted read-only, so without this there would be no writable file system on the machine to
+  # test writing against, or to use.
+  #
+  # One file in it, so that a test has something to overwrite as well as something to create.
+  #############################################################
+
+  scratch_image = custom_target(
+    'Scratch.img',
+    output: 'Scratch.img',
+    command: [
+      mkfatimage_tool,
+      '--output',
+      '@OUTPUT@',
+      '--label',
+      'SCRATCH',
+      '--serial',
+      scratch_volume_serial,
+      '--fixture',
+      '/Fixture.txt',
+      '8',
+    ],
+    build_by_default: true,
+  )
+
 endif  # user_space_supported
 
 # The boot medium is what differs most between the two machines, and it is not a
@@ -1150,8 +1183,13 @@ if machine == 'pc'
     'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
     '-device',
     'virtio-blk-pci,drive=volume0',
+    # And the scratch volume, which is the one anything is allowed to write to.
+    '-drive',
+    'if=none,format=raw,id=scratch0,file=' + scratch_image.full_path(),
+    '-device',
+    'virtio-blk-pci,drive=scratch0',
   ]
-  qemu_depends = [iso, disk_image, volume_image]
+  qemu_depends = [iso, disk_image, volume_image, scratch_image]
 else
   qemu_binary = 'qemu-system-aarch64'
 
@@ -1239,12 +1277,17 @@ else
     'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
     '-device',
     'virtio-blk-device,drive=volume0',
+    # And the scratch volume, which is the one anything is allowed to write to.
+    '-drive',
+    'if=none,format=raw,id=scratch0,file=' + scratch_image.full_path(),
+    '-device',
+    'virtio-blk-device,drive=scratch0',
     # The PL011 is this board's console and its debug port both, so unlike the
     # PC there is one stream and it is a serial one.
     '-serial',
     'stdio',
   ]
-  qemu_depends = [arm64_image, boot_archive, disk_image, volume_image]
+  qemu_depends = [arm64_image, boot_archive, disk_image, volume_image, scratch_image]
 endif
 
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
