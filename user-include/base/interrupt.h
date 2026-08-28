@@ -19,8 +19,8 @@ using Interrupt = Owned<InterruptRef>;
 
 // A waitable object that counts a device's interrupts. A driver binds one to its port with
 // waitAsync and is told when the device raised its line, the same way it is told about anything
-// else; there is no re-arm, because the count is what a waiter reads and draining the device is
-// what settles how much there was.
+// else. Acknowledging after draining the device consumes every arrival accumulated behind that
+// notification and makes the object quiet again.
 class InterruptRef : public ObjectRef<InterruptTag, InterruptRef> {
 public:
   using ObjectRef::ObjectRef;

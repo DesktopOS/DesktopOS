@@ -190,5 +190,12 @@ Interrupt::~Interrupt() {
   Owners[number_] = nullptr;
 }
 
-void Interrupt::acknowledge() { unmaskInterrupt(static_cast<int>(number_)); }
+void Interrupt::acknowledge() {
+  // A driver handles everything its device has ready before it acknowledges, so every arrival
+  // accumulated behind the notification it received is settled now. Leaving the count in place
+  // would make an asynchronous observer re-report the same interrupt as soon as it was rearmed,
+  // keeping the driver's executor awake forever without another arrival from the device.
+  claimSignals(INT_MAX);
+  unmaskInterrupt(static_cast<int>(number_));
+}
 } // namespace desktop::kernel

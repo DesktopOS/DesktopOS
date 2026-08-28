@@ -7,6 +7,7 @@
  **********************************************************/
 #include <kernel/debug.h>
 #include <kernel/interrupt.h>
+#include <kernel/observer.h>
 #include <kernel/port.h>
 #include <kernel/processor.h>
 
@@ -52,6 +53,35 @@ void raise(unsigned line) {
 #else
   sendIpi(static_cast<uint8_t>(kIrq0Vector + line));
 #endif
+}
+
+// The path a user-mode executor takes: an observer delivers the interrupt through a port and is
+// offered its source again once the packet has been taken. Acknowledging must clear the interrupt's
+// count before that offer, or the unchanged count immediately produces another packet and the
+// executor never becomes idle again.
+void testAsyncAcknowledge(const InterruptRef &interrupt) {
+  auto port = Port::create();
+  ObserverRef observer(new Observer(interrupt, port, 1));
+  interrupt->observe(*observer);
+
+  raise(kSpareLine);
+  if (port->claimPackets(1, kArrivalTimeout) != 1) {
+    panic("An asynchronously observed interrupt never arrived");
+  }
+
+  Port::Delivery delivery{};
+  port->take(&delivery, 1);
+
+  interrupt->acknowledge();
+  port->rearm(&delivery, 1);
+
+  if (port->claimPackets(1, 0)) {
+    panic("Acknowledging an interrupt left its asynchronous observer signalled");
+  }
+
+  if (!observer->detach()) {
+    panic("A quiet interrupt observer still had a packet in flight");
+  }
 }
 } // namespace
 
@@ -122,6 +152,8 @@ void interruptSelfTest() {
   if (!interrupt->wait(kArrivalTimeout)) {
     panic("An interrupt raised while masked was lost");
   }
+
+  interrupt->acknowledge();
 #endif
 
   DbgPrintf("The interrupt object masks, defers, signals and acknowledges");
@@ -163,6 +195,8 @@ void interruptSelfTest() {
 
   message->acknowledge();
 #endif
+
+  testAsyncAcknowledge(interrupt);
 }
 } // namespace desktop::kernel
 #endif

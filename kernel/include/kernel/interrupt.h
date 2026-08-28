@@ -21,7 +21,7 @@ using InterruptRef = boost::intrusive_ptr<Interrupt>;
 // It counts rather than latching, the way a channel's queued messages do: every arrival adds one,
 // and a waiter that drains its device sees one packet for however many arrived while it was
 // working. So a driver waits on this with the same objectWaitAsync it waits on everything else
-// with, and there is no re-arm, because there is nothing to re-arm.
+// with, and acknowledging consumes every arrival accumulated while the driver was working.
 //
 // The line is exclusive. Two holders would each be masking and unmasking a line the other was in
 // the middle of servicing, and there is no way to divide one line's arrivals between them, so a
@@ -66,8 +66,10 @@ public:
   // NotImplementedException on a machine with no message interrupts.
   static InterruptRef createMessage(uint64_t &address, uint32_t &data);
 
-  // The driver saying it has dealt with the device, which unmasks the line. Harmless on a line that
-  // is not masked: a driver that was woken by something else and looked anyway is not an error.
+  // The driver saying it has dealt with everything the device has ready. Consumes the accumulated
+  // arrivals before unmasking the line, so an asynchronous observer does not report the same work
+  // again. Harmless on a line that is not masked: a driver that was woken by something else and
+  // looked anyway is not an error.
   void acknowledge();
 
   unsigned number() const { return number_; }
