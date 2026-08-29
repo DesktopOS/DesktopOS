@@ -6292,6 +6292,187 @@ static int usePosixFiles() {
 // open() with O_CREAT makes a name, write() is a memcpy into the mapping, ftruncate() sets the
 // length, and mmap() of the same descriptor writes to the very pages the file is. And against
 // /Desktop, every one of them is refused.
+// Keeping a volume as it is, and giving it back.
+//
+// The scratch volume, because keeping one is a write and /Desktop refuses those. What is checked
+// here is the bookkeeping the running system can see -- a name appears, the volume still reads, the
+// name goes -- and not that the blocks a snapshot held were retained and then reclaimed, which is
+// not visible from inside and is what tools/mkdesktopfs.py --check confirms afterwards.
+static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
+                                          desktop::rpc::FileSystem::Client &fileSystem,
+                                          int &failures) {
+  constexpr const char *kIdentifier = "desktopfs:53435241-0000-4000-8000-000000000001";
+  constexpr unsigned kVolumesLookedAt = 8;
+  constexpr const char *kKept = "before-the-writing";
+
+  std::string source;
+  for (unsigned index = 0; index < kVolumesLookedAt; ++index) {
+    char name[sizeof("volume/00")];
+    snprintf(name, sizeof(name), "volume/%u", index);
+
+    auto probeRequest = fileSystem.probeRequest();
+    probeRequest.setSource(name);
+
+    auto probed = co_await probeRequest.send();
+    if (probed.ok() && probed.results().getRecognised() &&
+        !strcmp(probed.results().getIdentifier().cStr(), kIdentifier)) {
+      source = name;
+      break;
+    }
+  }
+
+  if (source.empty()) {
+    debugf("  no volume answers to the scratch identity %s.\n", kIdentifier);
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto listing = [&]() -> desktop::base::Async<std::vector<std::string>> {
+    std::vector<std::string> names;
+    auto request = fileSystem.snapshotsRequest();
+    request.setSource(source.c_str());
+
+    auto answer = co_await request.send();
+    if (answer.ok()) {
+      for (auto name : answer.results().getNames()) {
+        names.push_back(name.cStr());
+      }
+    }
+
+    co_return names;
+  };
+
+  // Nothing kept to begin with, whatever earlier runs of this left behind having been forgotten.
+  for (const auto &stale : co_await listing()) {
+    auto request = fileSystem.forgetRequest();
+    request.setSource(source.c_str());
+    request.setName(stale.c_str());
+    (void)co_await request.send();
+  }
+
+  auto taken = fileSystem.snapshotRequest();
+  taken.setSource(source.c_str());
+  taken.setName(kKept);
+
+  auto kept = co_await taken.send();
+  debugf("  keeping the volume said %ld.\n", static_cast<long>(kept.status()));
+  if (!kept.ok()) {
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto after = co_await listing();
+  debugf("  the volume is kept as %llu name(s).\n", static_cast<unsigned long long>(after.size()));
+  if ((after.size() != 1) || (after[0] != kKept)) {
+    debugf("  the name that was kept is not the name that comes back.\n");
+    ++failures;
+  }
+
+  // The same name twice is refused rather than kept twice: a name is how one is reached.
+  auto again = fileSystem.snapshotRequest();
+  again.setSource(source.c_str());
+  again.setName(kKept);
+
+  auto refused = co_await again.send();
+  debugf("  keeping it under the same name said %ld.\n", static_cast<long>(refused.status()));
+  if (refused.ok()) {
+    ++failures;
+  }
+
+  // And writing goes on working with a root being held, which is what says the allocator noticed
+  // that nothing may be given back rather than handing out a block the snapshot still points at.
+  std::string path = std::string(kScratchRoot) + "/AfterTheSnapshot.txt";
+  auto written = std::string(4096, 'k');
+  auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+
+  if (descriptor < 0) {
+    debugf("  creating %s with a root held said errno %d.\n", path.c_str(), errno);
+    ++failures;
+  } else {
+    auto moved = write(descriptor, written.data(), written.size());
+    debugf("  writing %llu bytes with a root held moved %lld.\n",
+           static_cast<unsigned long long>(written.size()), static_cast<long long>(moved));
+    failures += moved != static_cast<ssize_t>(written.size());
+    failures += fsync(descriptor) != 0;
+    failures += close(descriptor) != 0;
+    failures += unlink(path.c_str()) != 0;
+  }
+
+  // Forgetting it is what sweeps, and the volume has to still be readable afterwards.
+  auto dropped = fileSystem.forgetRequest();
+  dropped.setSource(source.c_str());
+  dropped.setName(kKept);
+
+  auto gone = co_await dropped.send();
+  debugf("  forgetting it said %ld.\n", static_cast<long>(gone.status()));
+  if (!gone.ok()) {
+    ++failures;
+  }
+
+  auto left = co_await listing();
+  if (!left.empty()) {
+    debugf("  the volume still says it keeps %llu name(s).\n",
+           static_cast<unsigned long long>(left.size()));
+    ++failures;
+  }
+
+  auto missing = fileSystem.forgetRequest();
+  missing.setSource(source.c_str());
+  missing.setName("nothing-was-kept-as-this");
+
+  auto declined = co_await missing.send();
+  debugf("  forgetting a name nothing was kept as said %ld.\n",
+         static_cast<long>(declined.status()));
+  if (declined.ok()) {
+    ++failures;
+  }
+
+  // And one left behind on purpose. It is what the loop at the top of this finds and forgets, so
+  // the next run of this program is the one that checks a root being read off the volume rather
+  // than out of what the last transaction happened to be holding -- and in between, the image the
+  // build leaves behind is one a snapshot is keeping blocks in, which is what
+  // tools/mkdesktopfs.py --check has to agree is not a leak.
+  auto lasting = fileSystem.snapshotRequest();
+  lasting.setSource(source.c_str());
+  lasting.setName("kept-across-boots");
+
+  auto stayed = co_await lasting.send();
+  debugf("  keeping one to be found next time said %ld.\n", static_cast<long>(stayed.status()));
+  failures += !stayed.ok();
+
+  executor.stop();
+  co_return;
+}
+
+static int useSnapshots() {
+  debugf("Keeping a volume as it is:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("filesystem.desktopfs", channel);
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"filesystem.desktopfs\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::FileSystem::kInterfaceId);
+  desktop::rpc::FileSystem::Client fileSystem(transport);
+
+  transport.start();
+  executor.spawn(snapshotCaller(executor, fileSystem, failures));
+  executor.run();
+
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 static int usePosixWrites() {
   debugf("Writing a file through the C library:\n");
 
@@ -8058,6 +8239,10 @@ int main(int argc, char *argv[], char *[]) {
 
   // After the namespace, because this is the namespace reached through the C library rather than
   // through its own interface.
+  if (auto result = runTest("useSnapshots", useSnapshots)) {
+    return result;
+  }
+
   if (auto result = runTest("usePosixFiles", usePosixFiles)) {
     return result;
   }

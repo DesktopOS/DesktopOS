@@ -71,6 +71,16 @@ assert DIRECTORY_RECORD.size == DIRECTORY_RECORD_SIZE
 
 LABEL_SIZE = 64
 
+# One snapshot: a root that was kept, and a name for it. generation, time, then the object table's
+# own 64-byte header, then the name's length and the name.
+SNAPSHOT_RECORD_SIZE = 256
+MAXIMUM_SNAPSHOT_NAME = 168
+SNAPSHOT_HEAD = struct.Struct("<QQ")
+SNAPSHOT_TABLE_OFFSET = 16
+SNAPSHOT_NAME_LENGTH_OFFSET = 80
+SNAPSHOT_NAME_OFFSET = 88
+assert SNAPSHOT_NAME_OFFSET + MAXIMUM_SNAPSHOT_NAME <= SNAPSHOT_RECORD_SIZE
+
 MASK = (1 << 64) - 1
 
 _P1 = 0x9E3779B185EBCA87

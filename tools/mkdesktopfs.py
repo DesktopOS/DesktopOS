@@ -50,10 +50,16 @@ from desktopfs import (
     OBJECT_HEADER_SIZE,
     OBJECT_ROOT,
     POINTER,
+    SNAPSHOT_HEAD,
+    SNAPSHOT_NAME_LENGTH_OFFSET,
+    SNAPSHOT_NAME_OFFSET,
+    SNAPSHOT_RECORD_SIZE,
+    SNAPSHOT_TABLE_OFFSET,
     SUPERBLOCK,
     SUPERBLOCK_CHECKSUM_OFFSET,
     TYPE_DIRECTORY,
     TYPE_FILE,
+    TYPE_NONE,
     TYPE_SYMLINK,
     VERSION,
     checksum,
@@ -388,7 +394,7 @@ class Volume:
         self.checkpoint_first = first
         self.checkpoint_count = count
 
-        self.generation, self.table, self.next_object, self.blocks_used = self.newest()
+        self.generation, self.table, self.next_object, self.blocks_used, self.snapshot_table = self.newest()
         self.table_data = self.read(self.table)
 
     def complain(self, what: str) -> None:
@@ -401,7 +407,7 @@ class Volume:
             raise SystemExit(f"mkdesktopfs: block {number} is outside the volume")
         return self.image[number * BLOCK_SIZE : (number + 1) * BLOCK_SIZE]
 
-    def newest(self) -> tuple[int, bytes, int, int]:
+    def newest(self) -> tuple[int, bytes, int, int, int]:
         """The highest generation whose checksum validates, which is what a mount takes."""
         best = None
         for slot in range(self.checkpoint_count):
@@ -420,8 +426,9 @@ class Volume:
                 continue
 
             table = data[CHECKPOINT_TABLE_OFFSET : CHECKPOINT_TABLE_OFFSET + OBJECT_HEADER_SIZE]
+            (snapshots, _) = CHECKPOINT_TAIL.unpack_from(data, CHECKPOINT_TABLE_OFFSET + OBJECT_HEADER_SIZE)
             if best is None or generation > best[0]:
-                best = (generation, table, next_object, used)
+                best = (generation, table, next_object, used, snapshots)
 
         if best is None:
             raise SystemExit("mkdesktopfs: no checkpoint on this volume is readable")
@@ -494,10 +501,53 @@ class Volume:
 
         return found
 
+    def snapshots(self) -> list[tuple[str, int, bytes]]:
+        """What the volume has been kept as: a name, a generation, and the root it names."""
+        if not self.snapshot_table:
+            return []
+
+        data = self.read(self.header(self.snapshot_table))
+        found = []
+
+        for at in range(0, len(data) - SNAPSHOT_RECORD_SIZE + 1, SNAPSHOT_RECORD_SIZE):
+            record = data[at : at + SNAPSHOT_RECORD_SIZE]
+            generation, _ = SNAPSHOT_HEAD.unpack_from(record, 0)
+            if not generation:
+                continue
+
+            length = int.from_bytes(record[SNAPSHOT_NAME_LENGTH_OFFSET : SNAPSHOT_NAME_LENGTH_OFFSET + 2], "little")
+            name = record[SNAPSHOT_NAME_OFFSET : SNAPSHOT_NAME_OFFSET + length]
+            table = record[SNAPSHOT_TABLE_OFFSET : SNAPSHOT_TABLE_OFFSET + OBJECT_HEADER_SIZE]
+            found.append((name.decode(errors="replace"), generation, table))
+
+        return found
+
+    def reachable(self, table: bytes, seen: set[int]) -> None:
+        """Everything one root can reach: its object table, every object in it, and their trees."""
+        table_data = self.read(table, seen)
+
+        for number in range(len(table_data) // OBJECT_HEADER_SIZE):
+            at = number * OBJECT_HEADER_SIZE
+            header = table_data[at : at + OBJECT_HEADER_SIZE]
+            (kind, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(header)
+            if kind == TYPE_NONE:
+                continue
+
+            self.walk(header, seen)
+
     def check(self) -> list[str]:
         """Everything reachable, and the free map against it."""
         seen: set[int] = set(range(FIRST_FREE_BLOCK))
         self.walk(self.table, seen)
+
+        # A block a snapshot still reaches is not a leak. Once a volume keeps a root, the free map
+        # is what the sweep settled on rather than what the newest checkpoint alone can reach.
+        for name, generation, table in self.snapshots():
+            del name, generation
+            self.reachable(table, seen)
+
+        if self.snapshot_table:
+            self.walk(self.header(self.snapshot_table), seen)
 
         def descend(number: int, path: str, depth: int) -> None:
             if depth > 64:
@@ -527,19 +577,41 @@ class Volume:
             self.complain(f"the free map is {len(recorded)} bytes and the volume needs {expected}")
         else:
             claimed = {block for block in range(self.blocks) if recorded[block // 8] & (1 << (block % 8))}
-            for block in sorted(claimed - seen)[:8]:
-                self.complain(f"block {block} is marked in use and nothing refers to it")
+            # A block nothing reaches that the map calls free is corruption: something will be
+            # handed it and will write over what is still being read.
             for block in sorted(seen - claimed)[:8]:
                 self.complain(f"block {block} is referred to and the free map calls it free")
 
+            # The other direction is only waste, and while a root is being kept it is expected: a
+            # block the newest checkpoint stopped using may be the snapshot's, and telling those
+            # apart one block at a time is what a volume holding a snapshot stops trying to do.
+            # The sweep is what settles it -- see services/storage.md.
+            spare = sorted(claimed - seen)
+            if spare and not self.snapshots():
+                for block in spare[:8]:
+                    self.complain(f"block {block} is marked in use and nothing refers to it")
+            elif spare:
+                self.notes.append(
+                    f"{len(spare)} block(s) are held and unreachable, which is what a snapshot "
+                    f"costs until it is forgotten"
+                )
+
         if self.blocks_used != len(seen):
-            self.complain(f"the checkpoint says {self.blocks_used} blocks are used and {len(seen)} are reachable")
+            message = f"the checkpoint says {self.blocks_used} blocks are used and {len(seen)} are reachable"
+            if self.snapshots():
+                self.notes.append(message)
+            else:
+                self.complain(message)
 
         return self.faults
 
     def show(self) -> None:
         print(f"{self.label or '(no label)'}  {self.uuid}  {self.blocks} blocks of {BLOCK_SIZE}")
         print(f"generation {self.generation}, {self.blocks_used} blocks used, {self.next_object - 1} objects")
+
+        for name, generation, table in self.snapshots():
+            (_, _, _, size, _, _, _, _, _) = OBJECT_HEADER.unpack(table)
+            print(f'  kept as "{name}" at generation {generation}, {size // OBJECT_HEADER_SIZE} objects')
 
         def descend(number: int, indent: str) -> None:
             for name, obj, kind, flags in self.entries(number):
@@ -646,7 +718,9 @@ def main() -> int:
         if complaints:
             return 1
 
-        print(f"{name}: {volume.blocks_used} of {volume.blocks} blocks, generation {volume.generation}, sound")
+        kept = len(volume.snapshots())
+        held = f", {kept} snapshot(s)" if kept else ""
+        print(f"{name}: {volume.blocks_used} of {volume.blocks} blocks, generation {volume.generation}{held}, sound")
         return 0
 
     if not options.output:

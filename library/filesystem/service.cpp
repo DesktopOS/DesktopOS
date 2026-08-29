@@ -87,6 +87,71 @@ public:
     co_return;
   }
 
+  base::rpc::Handled snapshot(SnapshotContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    std::string name = context.params().getName().cStr();
+    if (!co_await known->volume->snapshot(name)) {
+      // One answer for a format that keeps nothing and one for a name it will not keep, told apart
+      // by asking what it does keep: a format that cannot answers with nothing, always.
+      std::vector<std::string> kept;
+      auto keeps = co_await known->volume->listSnapshots(kept);
+      context.fail(keeps ? SystemCallError::kInvalid : SystemCallError::kNoCall);
+      co_return;
+    }
+
+    desktop::base::logInfo("%s kept as \"%s\".", wanted.c_str(), name.c_str());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled snapshots(SnapshotsContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    std::vector<std::string> kept;
+    if (!co_await known->volume->listSnapshots(kept)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    auto listed = context.results().initNames(static_cast<unsigned>(kept.size()));
+    for (unsigned index = 0; index < kept.size(); ++index) {
+      listed.set(index, kept[index].c_str());
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forget(ForgetContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    std::string name = context.params().getName().cStr();
+    if (!co_await known->volume->forgetSnapshot(name)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    desktop::base::logInfo("%s no longer keeps \"%s\".", wanted.c_str(), name.c_str());
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled mount(MountContext context) override {
     std::string wanted = context.params().getSource().cStr();
     const auto *known = co_await reach(wanted);

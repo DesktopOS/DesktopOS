@@ -56,6 +56,12 @@ constexpr uint16_t kFlagExecutable = 1 << 0;
 constexpr uint16_t kFlagReadOnly = 1 << 1;
 
 constexpr size_t kObjectHeaderSize = 64;
+
+// One snapshot: a root that was kept, and a name for it. Fixed width rather than packed like a
+// directory record, because there are few of them and a table that can be indexed is a table a
+// sweep can walk without decoding.
+constexpr size_t kSnapshotRecordSize = 256;
+constexpr size_t kMaximumSnapshotName = 168;
 constexpr size_t kDirectoryRecordSize = 16;
 constexpr size_t kLabelSize = 64;
 constexpr size_t kMaximumNameLength = 255;
@@ -114,6 +120,14 @@ struct Checkpoint {
   ObjectHeader table;
 };
 
+// One snapshot of a volume. A generation of zero is a slot nothing is using.
+struct Snapshot {
+  uint64_t generation = 0;
+  uint64_t time = 0;
+  ObjectHeader table;
+  std::string name;
+};
+
 // One record of a directory.
 struct Record {
   uint64_t object = 0;
@@ -137,6 +151,11 @@ bool readObjectHeader(const uint8_t *at, ObjectHeader &into);
 
 // Reads the pointer at a slot of a node block.
 Pointer readPointer(const uint8_t *block, uint32_t slot);
+
+// Reads one snapshot record. False for a slot nothing is using, and for one this cannot believe.
+bool readSnapshot(const uint8_t *at, Snapshot &into);
+
+void writeSnapshot(uint8_t *at, const Snapshot &from);
 
 // Reads the record at `offset` of a directory block, and moves `offset` past it. False at the end
 // of the block, which is a record of no length or no room for another header.

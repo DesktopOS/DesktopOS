@@ -1127,4 +1127,37 @@ ChannelHandle Volume::serveRoot() {
 
   return ChannelHandle();
 }
+
+base::Async<bool> Volume::snapshot(const std::string &name) {
+  if (state_->readOnly) {
+    co_return false;
+  }
+
+  // Everything that has been written through a mapping goes down first, so that what is kept is
+  // what a reader would see rather than what the volume happens to have caught up with.
+  if (!co_await state_->flushEverything()) {
+    co_return false;
+  }
+
+  co_return co_await state_->format->snapshot(*state_->reader, name, state_->now());
+}
+
+base::Async<bool> Volume::listSnapshots(std::vector<std::string> &into) {
+  co_return co_await state_->format->listSnapshots(*state_->reader, into);
+}
+
+base::Async<bool> Volume::forgetSnapshot(const std::string &name) {
+  if (state_->readOnly) {
+    co_return false;
+  }
+
+  if (!co_await state_->flushEverything()) {
+    co_return false;
+  }
+
+  // The cached directories describe the tree the sweep is about to rebuild the accounting for.
+  // Nothing they hold moves, but a listing read across the sweep would be read out of blocks the
+  // sweep is deciding about, so it is done with nothing outstanding.
+  co_return co_await state_->format->forgetSnapshot(*state_->reader, name);
+}
 } // namespace desktop::filesystem

@@ -133,6 +133,14 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
   freeMap_.assign(bytes.begin(), bytes.begin() + static_cast<long>(wanted));
   cursor_ = 0;
 
+  // How many roots are being kept, which is what decides whether anything may be given back.
+  std::vector<desktopfs::Snapshot> kept;
+  if (!co_await readSnapshots(reader, kept)) {
+    co_return false;
+  }
+
+  snapshots_ = kept.size();
+
   label_ = superblock_.label;
   identifier_ = superblock_.identifier;
   co_return true;
@@ -343,6 +351,14 @@ uint64_t DesktopFormat::take() {
 
     freeMap_[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
     cursor_ = (block + 1) % blocks;
+
+    // A sweep marks what the roots can reach, and this block is not among them: it was handed out
+    // in one of the gaps the sweep's own reading leaves. Remembered so that what the sweep settles
+    // on does not call it free.
+    if (sweeping_) {
+      sweptAllocations_.push_back(block);
+    }
+
     return block;
   }
 
@@ -350,12 +366,22 @@ uint64_t DesktopFormat::take() {
 }
 
 void DesktopFormat::give(uint64_t block) {
+  if (!block || (block >= superblock_.blockCount)) {
+    return;
+  }
+
+  // Nothing is given back while a snapshot exists. What this transaction stopped using may be what
+  // the snapshot still holds, and one block at a time there is no way to tell -- so the accounting
+  // stops being incremental and the sweep becomes the only thing that frees anything. That is the
+  // whole cost of a snapshot, and it is paid here.
+  if (snapshots_) {
+    return;
+  }
+
   // The bit stays set until the commit that stops the previous checkpoint pointing here. What is
   // written down in that commit has it clear, because the checkpoint being written does not
   // reference it; what this allocator may hand out does not, because the one before it still does.
-  if (block && (block < superblock_.blockCount)) {
-    pendingFree_.push_back(block);
-  }
+  pendingFree_.push_back(block);
 }
 
 bool DesktopFormat::reserve(uint64_t count, std::vector<uint64_t> &into) {
@@ -755,6 +781,19 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, Inode directory, const
     }
 
     auto where = take();
+
+    // Nothing free, which may be the truth or may be what a snapshot is costing: while one is held
+    // nothing is given back, so a volume can look full of blocks no root can reach. Working out
+    // which it is means a sweep, and doing that here rather than answering "full" is the difference
+    // between a volume that fills up and one that only says it did.
+    if (!where && snapshots_) {
+      if (!co_await sweep(reader)) {
+        co_return false;
+      }
+
+      where = take();
+    }
+
     if (!where) {
       co_return false;
     }
@@ -1031,6 +1070,315 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
   co_return co_await describe(reader, held[at].object, to, into);
 }
 
+base::Async<bool> DesktopFormat::readSnapshots(Reader &reader,
+                                               std::vector<desktopfs::Snapshot> &into) {
+  if (!checkpoint_.snapshotTable) {
+    co_return true;
+  }
+
+  auto *object = co_await objectAt(reader, checkpoint_.snapshotTable);
+  if (!object) {
+    co_return false;
+  }
+
+  std::vector<uint8_t> bytes;
+  if (!co_await readBytes(reader, checkpoint_.snapshotTable, *object, bytes)) {
+    co_return false;
+  }
+
+  for (size_t at = 0; at + desktopfs::kSnapshotRecordSize <= bytes.size();
+       at += desktopfs::kSnapshotRecordSize) {
+    desktopfs::Snapshot kept;
+    if (desktopfs::readSnapshot(bytes.data() + at, kept)) {
+      into.push_back(std::move(kept));
+    }
+  }
+
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::writeSnapshots(Reader &reader,
+                                                const std::vector<desktopfs::Snapshot> &from) {
+  // The table is an object like any other, made the first time anything is kept.
+  auto number = checkpoint_.snapshotTable;
+  if (!number) {
+    number = nextObject_++;
+    auto made = std::make_unique<Object>();
+    made->header.type = desktopfs::kTypeFile;
+    made->loaded = true;
+    objects_.emplace_back(number, std::move(made));
+    checkpoint_.snapshotTable = number;
+  }
+
+  auto *object = co_await objectAt(reader, number);
+  if (!object) {
+    co_return false;
+  }
+
+  if (!co_await load(reader, number, *object)) {
+    co_return false;
+  }
+
+  auto size = from.size() * desktopfs::kSnapshotRecordSize;
+  auto blocks = (size + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
+  std::vector<uint8_t> image(blocks * desktopfs::kBlockSize, 0);
+  for (size_t index = 0; index < from.size(); ++index) {
+    desktopfs::writeSnapshot(image.data() + index * desktopfs::kSnapshotRecordSize, from[index]);
+  }
+
+  auto old = std::move(object->blocks);
+  object->blocks.clear();
+
+  for (size_t index = 0; index < blocks; ++index) {
+    auto where = take();
+    if (!where) {
+      co_return false;
+    }
+
+    desktopfs::Pointer written;
+    if (!co_await writeBlock(reader, where, image.data() + index * desktopfs::kBlockSize,
+                             written)) {
+      co_return false;
+    }
+
+    object->blocks.push_back(written);
+  }
+
+  // Given back by hand rather than through give(), because give() refuses while a snapshot exists
+  // and these are the table's own old blocks -- which no snapshot references, the table not being
+  // part of any root's tree.
+  for (const auto &pointer : old) {
+    if (pointer.block) {
+      pendingFree_.push_back(pointer.block);
+    }
+  }
+
+  object->header.size = size;
+  object->loaded = true;
+  object->dirty = true;
+  dirty_ = true;
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::snapshot(Reader &reader, const std::string &name, uint64_t when) {
+  if (name.empty() || (name.size() > desktopfs::kMaximumSnapshotName)) {
+    co_return false;
+  }
+
+  // Everything so far goes down first, so that what is kept is a root that is on the volume rather
+  // than one this still holds in memory.
+  if (!co_await commit(reader)) {
+    co_return false;
+  }
+
+  std::vector<desktopfs::Snapshot> kept;
+  if (!co_await readSnapshots(reader, kept)) {
+    co_return false;
+  }
+
+  for (const auto &one : kept) {
+    if (one.name == name) {
+      co_return false;
+    }
+  }
+
+  kept.push_back(desktopfs::Snapshot{
+      .generation = checkpoint_.generation,
+      .time = when,
+      .table = checkpoint_.table,
+      .name = name,
+  });
+
+  if (!co_await writeSnapshots(reader, kept)) {
+    co_return false;
+  }
+
+  // Counted before the commit that follows, so that the commit's own allocation already knows
+  // nothing may be given back.
+  snapshots_ = kept.size();
+  co_return co_await commit(reader);
+}
+
+base::Async<bool> DesktopFormat::listSnapshots(Reader &reader, std::vector<std::string> &into) {
+  std::vector<desktopfs::Snapshot> kept;
+  if (!co_await readSnapshots(reader, kept)) {
+    co_return false;
+  }
+
+  for (auto &one : kept) {
+    into.push_back(std::move(one.name));
+  }
+
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::markFrom(Reader &reader, const desktopfs::ObjectHeader &table,
+                                          std::vector<uint8_t> &marks) {
+  auto mark = [&marks](uint64_t block) {
+    if (block && (block / 8 < marks.size())) {
+      marks[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+    }
+  };
+
+  // The table itself, and then everything it names.
+  std::vector<uint64_t> nodes;
+  if (!co_await collectNodes(reader, table, nodes)) {
+    co_return false;
+  }
+
+  for (auto block : nodes) {
+    mark(block);
+  }
+
+  auto count = table.size / desktopfs::kObjectHeaderSize;
+  for (uint64_t index = 0; index < table.blocks(); ++index) {
+    desktopfs::Pointer pointer;
+    if (!co_await pointerAt(reader, table, index, pointer) || !pointer.block) {
+      continue;
+    }
+
+    mark(pointer.block);
+  }
+
+  for (uint64_t number = 0; number < count; ++number) {
+    auto at = number * desktopfs::kObjectHeaderSize;
+    desktopfs::Pointer pointer;
+    if (!co_await pointerAt(reader, table, at / desktopfs::kBlockSize, pointer) || !pointer.block) {
+      continue;
+    }
+
+    uint8_t block[desktopfs::kBlockSize];
+    if (!co_await readBlock(reader, pointer, block)) {
+      co_return false;
+    }
+
+    desktopfs::ObjectHeader header;
+    if (!desktopfs::readObjectHeader(block + (at % desktopfs::kBlockSize), header)) {
+      continue;
+    }
+
+    std::vector<uint64_t> within;
+    if (!co_await collectNodes(reader, header, within)) {
+      co_return false;
+    }
+
+    for (auto used : within) {
+      mark(used);
+    }
+
+    for (uint64_t index = 0; index < header.blocks(); ++index) {
+      desktopfs::Pointer data;
+      if (co_await pointerAt(reader, header, index, data)) {
+        mark(data.block);
+      }
+    }
+  }
+
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::sweep(Reader &reader) {
+  std::vector<uint8_t> marks(freeMap_.size(), 0);
+
+  // The superblock and the checkpoint slots, which belong to no root and are never free.
+  for (uint64_t block = 0; block < desktopfs::kCheckpointFirst + superblock_.checkpointCount;
+       ++block) {
+    marks[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+  }
+
+  sweeping_ = true;
+  sweptAllocations_.clear();
+
+  auto ok = co_await markFrom(reader, checkpoint_.table, marks);
+
+  std::vector<desktopfs::Snapshot> kept;
+  if (ok) {
+    ok = co_await readSnapshots(reader, kept);
+  }
+
+  for (const auto &one : kept) {
+    if (!ok) {
+      break;
+    }
+
+    ok = co_await markFrom(reader, one.table, marks);
+  }
+
+  // And the snapshot table itself, which no root's tree reaches but the checkpoint names.
+  if (ok && checkpoint_.snapshotTable) {
+    auto *object = co_await objectAt(reader, checkpoint_.snapshotTable);
+    if (object) {
+      std::vector<uint64_t> nodes;
+      ok = co_await collectNodes(reader, object->header, nodes);
+      for (auto block : nodes) {
+        marks[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+      }
+
+      if (ok && object->loaded) {
+        for (const auto &pointer : object->blocks) {
+          if (pointer.block) {
+            marks[pointer.block / 8] |= static_cast<uint8_t>(1u << (pointer.block % 8));
+          }
+        }
+      }
+    }
+  }
+
+  sweeping_ = false;
+
+  if (!ok) {
+    sweptAllocations_.clear();
+    co_return false;
+  }
+
+  // What the roots reach, plus what was taken while this was reading, plus what this transaction
+  // has stopped using and may not hand out again until it commits.
+  for (auto block : sweptAllocations_) {
+    marks[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+  }
+
+  for (auto block : pendingFree_) {
+    marks[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+  }
+
+  sweptAllocations_.clear();
+  freeMap_ = std::move(marks);
+  cursor_ = 0;
+  dirty_ = true;
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::string &name) {
+  std::vector<desktopfs::Snapshot> kept;
+  if (!co_await readSnapshots(reader, kept)) {
+    co_return false;
+  }
+
+  auto before = kept.size();
+  for (size_t index = 0; index < kept.size(); ++index) {
+    if (kept[index].name == name) {
+      kept.erase(kept.begin() + static_cast<long>(index));
+      break;
+    }
+  }
+
+  if (kept.size() == before) {
+    co_return false;
+  }
+
+  if (!co_await writeSnapshots(reader, kept)) {
+    co_return false;
+  }
+
+  // Counted before the sweep, because the sweep reads the table back and what it finds has to agree
+  // with what may be given back afterwards.
+  snapshots_ = kept.size();
+
+  // The table has to be on the volume before the sweep walks it, and the sweep's answer has to be
+  // on the volume before anything allocates against it.
+  co_return (co_await commit(reader)) && (co_await sweep(reader)) && (co_await commit(reader));
+}
+
 base::Async<bool> DesktopFormat::commit(Reader &reader) {
   if (!dirty_) {
     co_return true;
@@ -1232,7 +1580,7 @@ base::Async<bool> DesktopFormat::commit(Reader &reader) {
   next.generation = checkpoint_.generation + 1;
   next.nextObject = nextObject_;
   next.blocksUsed = 0;
-  next.snapshotTable = 0;
+  next.snapshotTable = checkpoint_.snapshotTable;
   next.time = checkpoint_.time;
   next.table = tableHeader;
 

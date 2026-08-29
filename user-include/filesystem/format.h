@@ -295,6 +295,37 @@ public:
     co_return true;
   }
 
+  // Keeps the volume as it is now, under a name.
+  //
+  // Instant, and not because it is deferred: a format that never overwrites already has every block
+  // of the current state on the disk, so keeping it is keeping a root -- a name and the header that
+  // names the tree. There is nothing to copy. A format that overwrites cannot do this at all, which
+  // is what the refusing default says.
+  //
+  // What it costs is on the other side. A block a later write stops using may still be the
+  // snapshot's, so the space cannot be given back one transaction at a time any more; see
+  // `forgetSnapshot` and services/storage.md.
+  virtual base::Async<bool> snapshot(Reader &reader, const std::string &name, uint64_t when) {
+    (void)reader, (void)name, (void)when;
+    co_return false;
+  }
+
+  // Every snapshot this volume holds, oldest first.
+  virtual base::Async<bool> listSnapshots(Reader &reader, std::vector<std::string> &into) {
+    (void)reader, (void)into;
+    co_return true;
+  }
+
+  // Drops one, and takes back whatever nothing else is still using.
+  //
+  // Which is the expensive half and is meant to be: what a block is still needed by is any live
+  // root, and working that out is a walk of all of them. It is why taking a snapshot and living
+  // with one cost nothing.
+  virtual base::Async<bool> forgetSnapshot(Reader &reader, const std::string &name) {
+    (void)reader, (void)name;
+    co_return false;
+  }
+
   // Puts everything this transaction changed on the volume, and does not answer until it is there.
   //
   // Called at the flush points the library already has -- File.flush, the timer, and a resize -- so

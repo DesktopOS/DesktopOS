@@ -56,6 +56,10 @@ public:
                           uint64_t length) override;
   base::Async<bool> commit(Reader &reader) override;
 
+  base::Async<bool> snapshot(Reader &reader, const std::string &name, uint64_t when) override;
+  base::Async<bool> listSnapshots(Reader &reader, std::vector<std::string> &into) override;
+  base::Async<bool> forgetSnapshot(Reader &reader, const std::string &name) override;
+
 private:
   // One object as this holds it: what its header says, and where its data blocks are.
   //
@@ -150,6 +154,24 @@ private:
   base::Async<bool> collectNodes(Reader &reader, const desktopfs::ObjectHeader &header,
                                  std::vector<uint64_t> &into);
 
+  // Every snapshot the volume holds, read out of the table the checkpoint names.
+  base::Async<bool> readSnapshots(Reader &reader, std::vector<desktopfs::Snapshot> &into);
+
+  // And writing them back, which is what taking one and forgetting one both end in.
+  base::Async<bool> writeSnapshots(Reader &reader, const std::vector<desktopfs::Snapshot> &from);
+
+  // Marks every block any live root can reach, and makes the free map say so.
+  //
+  // What replaces the incremental accounting once a snapshot exists: a block this transaction
+  // stopped using may still be a snapshot's, and there is no way to know which without looking.
+  // Reference counts are the other answer and are the part of btrfs that has been hardest to make
+  // correct; this is O(the volume) and runs when a snapshot is dropped.
+  base::Async<bool> sweep(Reader &reader);
+
+  // Everything one root can reach: the object table, every object in it, and their trees.
+  base::Async<bool> markFrom(Reader &reader, const desktopfs::ObjectHeader &table,
+                             std::vector<uint8_t> &marks);
+
   // What the directory entry for a name says, filled the way the library expects it.
   base::Async<bool> describe(Reader &reader, Inode object, const std::string &name, Entry &into);
 
@@ -185,6 +207,17 @@ private:
   // Whether there is anything to commit, and what the next object number is.
   bool dirty_ = false;
   uint64_t nextObject_ = 0;
+
+  // How many snapshots the volume holds. While there is one, nothing is given back: a block this
+  // transaction stopped using may be the snapshot's, and telling the two apart is the sweep's job
+  // rather than a guess this can make one block at a time.
+  size_t snapshots_ = 0;
+
+  // Set while a sweep is running, and what was taken while it ran. A sweep reads a great deal and
+  // so yields a great deal, and a block handed out in one of those gaps is not in what the sweep
+  // marked -- so it is remembered here and put back afterwards.
+  bool sweeping_ = false;
+  std::vector<uint64_t> sweptAllocations_;
 
   // The last leaf walked to, and what it was a leaf of. One entry, because sequential reading of a
   // file asks about one leaf for a megabyte at a time and anything else is served by the walk.

@@ -236,17 +236,35 @@ holding `{name, generation, time, ObjectHeader}` records, named by the checkpoin
 sixty-four bytes and a name, and it is instant because there is nothing to copy. Opening one mounts
 the object table it names, read-only, and the whole tree below is whatever it was.
 
-The cost is entirely on reclaim. A block is free when no live root references it, and the live roots
-are now the newest checkpoint and every snapshot -- so the incremental accounting the free map does
-per transaction is no longer exact, because a block this transaction stopped referencing may still be
-somebody's snapshot.
+The cost is entirely on reclaim, and it is larger than it first looks. A block is free when no live
+root references it, and the live roots are now the newest checkpoint and every snapshot -- so the
+incremental accounting the free map does per transaction is no longer exact, because a block this
+transaction stopped referencing may still be somebody's snapshot.
+
+**So while a snapshot is held, nothing is given back at all.** Not only the snapshot's own blocks:
+everything a write replaces stays marked too, because telling the two apart one block at a time is
+the thing that cannot be done without either reference counts or a walk. A volume being written to
+with a root held therefore grows, and what it grows by is what the next sweep reclaims.
+
+That would be a volume that fills up, so **a sweep is what happens before "full" is an answer.** An
+allocation that finds nothing free while a snapshot is held sweeps and asks again, and only then
+says there is no room -- which is the difference between a volume that is full and one that has not
+looked.
 
 Two ways to know. Reference counts per extent, which is btrfs's answer and is the part of btrfs that
 has been hardest to make correct. Or **mark and sweep over the live roots**, which is what this does:
-walk every retained root marking blocks, and free what nothing marked. It is O(the volume) and it
-runs in the background when a snapshot is deleted, which on a single-user machine with a handful of
-snapshots is a trade worth making by a wide margin. Deleting a snapshot is the only thing that
-triggers it; taking one and living with one cost nothing.
+walk every retained root marking blocks, and free what nothing marked. It is O(the volume), and on a
+single-user machine with a handful of snapshots that is a trade worth making by a wide margin.
+
+A sweep reads a great deal and so yields a great deal, and a block handed out in one of those gaps
+is not among what it marked. So what it settles on is what the roots reach, **plus** what was taken
+while it ran, plus what this transaction has stopped using and may not hand out again until it
+commits. Getting that wrong is a block given away twice.
+
+**What a checker can and cannot say changes with a snapshot.** A block nothing reaches that the map
+calls free is still corruption -- something will be handed it and will write over what is being
+read. A block marked in use that nothing reaches is only waste, and while a root is being kept it is
+expected. `tools/mkdesktopfs.py --check` says which it found and fails on only the first.
 
 ## What the format records about a file
 
@@ -334,6 +352,16 @@ the write path can make everything else. What is missing is a way to ask: `Direc
 file or directory and has no third answer, so this is a line of schema rather than anything the
 format lacks.
 
+**Mounting a snapshot.** One can be taken, listed and forgotten, and the root it names is on the
+volume and kept intact. Reading it means standing a second mount up over the same device with that
+root instead of the checkpoint's, which is a change to how a file system service is asked for a mount
+rather than anything the format lacks.
+
+**A writable clone.** Which is what a container that starts from a snapshot and diverges actually
+wants: a snapshot promoted to a root of its own, allocating against the same volume. The format holds
+everything that needs -- a root is a root -- and what is missing is a second current checkpoint,
+which is a larger change than either of the two above.
+
 **A hash index on directories.** Lookup is a scan of a cached listing.
 
 **Directory compaction.** A removed record is reusable and nothing reclaims the space it left.
@@ -356,8 +384,8 @@ refers to an object and no second name may.
 | 3 | `tools/mkdesktopfs.py`, with `--check`; `/Desktop` mounts desktopfs read-only | done |
 | 4 | Symlinks and the executable bit, through `Entry`, the schema and the walker | done |
 | 5 | The write path: `allocate`, `truncate`, `create`, `remove`, `rename`, and the commit | done |
-| 6 | Snapshots: the snapshot table, retained roots, `FileSystem.snapshot` | |
-| 7 | Snapshot reclaim: mark and sweep over the live roots | |
+| 6 | Snapshots: the snapshot table, retained roots, `FileSystem.snapshot` | done |
+| 7 | Snapshot reclaim: mark and sweep over the live roots | done |
 | 8 | A cryptographic root over the install, and a signature | |
 | 9 | Compression, on the byte-producing entry point `files.md` anticipates | |
 

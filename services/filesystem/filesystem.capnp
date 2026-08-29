@@ -82,6 +82,27 @@ interface FileSystem {
   mount @0 (source :Text, readOnly :Bool) ->
       (root :UInt32 $Rpc.handle(channel), label :Text, identifier :Text, readOnly :Bool);
 
+  # Keeps `source` as it is now, under a name.
+  #
+  # kNoCall is a format that cannot -- one that overwrites has nothing to keep, because the state
+  # being named is the state its next write destroys. kExists is a name the volume already holds and
+  # kInvalid one it cannot hold. kNotFound is a source nothing answers to.
+  #
+  # It costs nothing and takes no time: a format that never overwrites already has every block of
+  # the current state on the disk, so this is a name and a root written beside the ones already
+  # there. What it costs is that the space a later write would have given back cannot be, until the
+  # snapshot is forgotten -- see forget below, and services/storage.md.
+  snapshot @2 (source :Text, name :Text) -> ();
+
+  # What `source` has been kept as, oldest first. Empty for a format that keeps nothing.
+  snapshots @3 (source :Text) -> (names :List(Text));
+
+  # Drops one, and takes back whatever no live root is still using.
+  #
+  # The expensive half, and deliberately: what is still needed is what any root can reach, so this
+  # walks all of them. kNotFound is a name the volume does not hold.
+  forget @4 (source :Text, name :Text) -> ();
+
   # Whether this can read `source`, and what the volume calls itself if it can.
   #
   # How a volume is matched to a format. Every program whose manifest declares a `filesystems` key

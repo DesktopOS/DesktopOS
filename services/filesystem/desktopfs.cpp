@@ -75,6 +75,13 @@ constexpr size_t kHeaderCreated = 24;
 constexpr size_t kHeaderRootBlock = 32;
 constexpr size_t kHeaderRootHash = 40;
 
+constexpr size_t kSnapshotGeneration = 0;
+constexpr size_t kSnapshotTime = 8;
+constexpr size_t kSnapshotTable = 16;
+constexpr size_t kSnapshotNameLength = 80;
+constexpr size_t kSnapshotName = 88;
+static_assert(kSnapshotName + kMaximumSnapshotName <= kSnapshotRecordSize);
+
 constexpr size_t kRecordObject = 0;
 constexpr size_t kRecordLength = 8;
 constexpr size_t kRecordNameLength = 12;
@@ -305,6 +312,32 @@ void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
 
   // Over the block with the field itself zero, which is where it already is.
   write64(block + kCheckChecksum, checksum(block, kBlockSize));
+}
+
+bool readSnapshot(const uint8_t *at, Snapshot &into) {
+  into.generation = read64(at + kSnapshotGeneration);
+  if (!into.generation) {
+    return false;
+  }
+
+  auto length = read16(at + kSnapshotNameLength);
+  if (!length || (length > kMaximumSnapshotName)) {
+    return false;
+  }
+
+  into.time = read64(at + kSnapshotTime);
+  into.name.assign(reinterpret_cast<const char *>(at + kSnapshotName), length);
+  return readObjectHeader(at + kSnapshotTable, into.table);
+}
+
+void writeSnapshot(uint8_t *at, const Snapshot &from) {
+  memset(at, 0, kSnapshotRecordSize);
+  write64(at + kSnapshotGeneration, from.generation);
+  write64(at + kSnapshotTime, from.time);
+  writeObjectHeader(at + kSnapshotTable, from.table);
+  write16(at + kSnapshotNameLength, static_cast<uint16_t>(from.name.size()));
+  memcpy(at + kSnapshotName, from.name.data(),
+         from.name.size() < kMaximumSnapshotName ? from.name.size() : kMaximumSnapshotName);
 }
 
 Pointer readPointer(const uint8_t *block, uint32_t slot) {

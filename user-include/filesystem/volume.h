@@ -62,6 +62,12 @@ public:
   // reason every provider in this system gives: a channel end is one endpoint.
   ChannelHandle serveRoot();
 
+  // Keeping the volume as it is, and what has been kept. A format that keeps nothing answers false
+  // to the first and an empty list to the second -- see the note on Format::snapshot.
+  base::Async<bool> snapshot(const std::string &name);
+  base::Async<bool> listSnapshots(std::vector<std::string> &into);
+  base::Async<bool> forgetSnapshot(const std::string &name);
+
   // Everything this holds, out of line so that the header costs its includers nothing but the base
   // library and the format contract. Named here rather than hidden because the services it serves
   // are written against it.
