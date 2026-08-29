@@ -1,0 +1,334 @@
+# What a volume is here
+
+A volume is a tree of blocks that is never written twice. Changing a file writes new blocks for the
+bytes, new blocks for every node that pointed at them, and a new root. The blocks it replaced are
+still there, holding what they held, until nothing refers to them. Committing all of it is one block
+reaching the disk, and crashing before that block reaches the disk is the previous root still being
+the root.
+
+That is the whole of the model. Everything below is what the blocks are, what the one rule is that
+keeps the space accounting honest, and why a snapshot is a root that was kept rather than a feature.
+
+## The shape
+
+```
+  block 0        superblock         magic, geometry, label, uuid       written once, at mkfs
+  blocks 1-4     checkpoint slots   generation, checksum, the object table's own header
+                                    slot g mod 4 holds generation g
+                       │
+                       ▼
+             ┌── the object table ──┐   an object whose bytes are 64-byte object headers
+             │                      │
+        object 1                object 2, 3, ...
+      free space map          root directory, files, symlinks
+             │                      │
+             └──── pointer tree ────┘   256 pointers to a node; a pointer is {block, checksum}
+                       │
+                       ▼
+                  data blocks
+```
+
+Above this sits nothing new. `library/filesystem` still owns the pager loop and the page cache, and
+`services/vfs` still owns the namespace; this document is about what `Format::extent` reads from and
+what `Format::allocate` writes to. See `services/files.md` for everything above the extent.
+
+## Why copy-on-write
+
+Because a container is a subtree that starts from a snapshot and diverges from it, and there is no
+way to build that on a format that overwrites. Not on FAT, whose cluster chains are edited in place,
+and not on ext2 or ext4 either: a snapshot of an overwriting format has to copy what is about to be
+overwritten *before* the write, which is a journal, a second copy, and a decision at every write
+about whether one is needed. A format that never overwrites has already done it.
+
+Three more things fall out of the same property and none of them cost anything extra.
+
+**Crash consistency, without a journal.** Nothing a checkpoint points at is ever modified while that
+checkpoint is the newest one, so there is no window in which the volume on the disk is a state the
+format cannot read. A journal exists to reconstruct such a window. There is none here, and so there
+is no `fsck` either: a volume is either the newest checkpoint or the one before it.
+
+**Integrity, without a second structure.** A pointer carries the checksum of what it points at, so
+the tree is a Merkle tree and the root checksum covers every byte transitively. That is what the
+read-only system install wants and it is the same field that catches an ordinary bad sector.
+
+**Snapshots, without reference counts on the fast path.** A snapshot is a root that was kept. Taking
+one costs writing a name and 64 bytes. What it costs instead is on the reclaim side, and that is
+discussed where it belongs, below.
+
+## Blocks, pointers, objects
+
+**A block is 4096 bytes**, equal to a page, because the cache is page-granular and a block that did
+not match would make every fill straddle. The device underneath is 512, so the format multiplies
+when it answers `extent()` and the library never learns there were two units.
+
+**A pointer is sixteen bytes** -- the block it names and the xxHash64 of the 4096 bytes there -- and
+a block that holds nothing but pointers holds exactly 256 of them. There is no header on such a
+block, which is deliberate: a header would make the fanout 255 and turn every index in a tree walk
+from a shift into a division, and it would be claiming to identify a block that its parent's checksum
+already identifies. A pointer whose block is zero is a hole.
+
+**Everything is an object**, and an object is a 64-byte header plus a tree of those pointers:
+
+```
+    uint16 type       none, file, directory, symlink
+    uint16 flags      executable, readOnly
+    uint32 levels     pointer-node levels between the root pointer and the data
+    uint64 size       bytes
+    uint64 modified   seconds since the epoch
+    uint64 created
+    Pointer root      the tree, or the one data block when levels is zero
+    uint64 reserved
+```
+
+`levels` is what makes the tree a radix tree rather than a B-tree, and that is the most consequential
+choice in this document. A B-tree over extents is what btrfs and ext4 use and it is where their bugs
+live: splitting, merging and rebalancing are three code paths that have to be right under
+copy-on-write and under concurrent readers. A radix tree has none of them. It costs a pointer per
+block rather than a pointer per run, which is 16 bytes per 4096 -- the same 0.4% ZFS pays -- and in
+exchange the walk is arithmetic and the writer is a bottom-up rebuild of a path.
+
+| `levels` | reachable |
+|---|---|
+| 0 | 4 KiB, the root pointer naming a data block |
+| 1 | 1 MiB |
+| 2 | 256 MiB |
+| 3 | 64 GiB |
+| 4 | 16 TiB |
+
+**Reading is what `extent` answers.** A walk descends `levels` nodes to the leaf holding the
+requested offset, then runs forward over the leaf's pointers while they name consecutive blocks. A
+file the writer laid out contiguously answers a whole leaf's worth -- a megabyte -- from one node
+read, which is the case the read-only system install is entirely made of.
+
+## Holes, which the library does not handle yet
+
+A copy-on-write format has holes whether or not it means to. `Format::allocate` is asked about the
+range being written and nothing else, so a file grown by `setSize` and then written near its end has
+blocks at the end and nothing in the middle.
+
+`library/filesystem/volume.cpp:678` breaks its fill loop on an extent of zero length, and the comment
+above it is right that this is how the end of a file stops the loop -- but a hole reported the same
+way would end the read there, and the bytes after the hole would arrive as zeroes however real they
+are. FAT has no holes so nothing has noticed.
+
+So the contract gains one case and loses none: **an extent whose block is zero is a hole of that
+length**, the fill skips it -- the scratch buffer is already zeroed for exactly this reason -- and
+carries on. Zero length still means the end of the file. FAT never returns block zero, so nothing
+that exists today changes.
+
+## The object table, and where the recursion stops
+
+Object headers are the bytes of an object of their own, so object *n*'s header is at offset *n* × 64
+of it, and the table grows the way any file does. Which raises the obvious question of where the
+table's own header lives, and the answer is that it does not live in the table: **the checkpoint
+holds it inline.** That is the one place the recursion has to stop and it stops in the one block that
+is written last anyway.
+
+Object 0 is never allocated, because `DirectoryEntry.inode` has to be nonzero -- the schema says so
+at length, and zero inodes are what made zsh believe it was in `$HOME` wherever it was. Object 1 is
+the free-space map and object 2 is the root directory, so `Format::root()` is the constant 2.
+
+## Directories
+
+A directory's bytes are packed records, none straddling a block:
+
+```
+    uint64 object      zero for a record that was removed
+    uint32 recordLength   eight-byte aligned
+    uint16 nameLength
+    uint8  type
+    uint8  flags       executable
+    char   name[nameLength]
+```
+
+A record of zero length ends the block. `list` reads every block and decodes; lookup is a scan, which
+is what the format wants to be for now because `library/filesystem` already caches a decoded listing
+per directory and the thing that would justify a hash index is a directory nobody has yet.
+
+Removing a name zeroes its object and leaves the record, so `create` can reuse a hole that fits.
+Nothing compacts. A directory that has churned a great deal keeps its high-water mark, which is a
+real cost and a small one.
+
+## Free space, and the one rule
+
+Object 1's bytes are a bitmap, one bit per block, 128 MiB of volume to a block of map. The allocator
+keeps a cursor and hands out the next free run from it, which is what makes files contiguous and
+therefore what makes `extent` cheap.
+
+The map is an object, so writing it allocates blocks, so the map changes -- which is a loop, and the
+way out of it is to do all the allocating before any of the writing. A commit works out every dirty
+node it will write, allocates blocks for all of them *and* for the map that will describe them,
+repeats if the map grew, and only then serialises. It converges in two rounds because the map is
+three orders of magnitude smaller than what it describes.
+
+And then the one rule, which is the thing in this design most easily got wrong:
+
+> **A block freed by the current transaction may not be allocated by the current transaction.**
+
+The previous checkpoint still points at it. If this transaction hands it to something else, writes
+it, and then tears, the mount falls back to that checkpoint and reads its own old data out of a block
+that now holds somebody else's. So freeing marks the map -- a later mount of *this* checkpoint will
+see it free, correctly, because this checkpoint does not reference it -- but the in-memory allocator
+holds the block back until the commit has completed. One transaction of deferral, and no more than
+one, because once a checkpoint is durable the one before it is never chosen again.
+
+## The transaction
+
+It maps onto flush points that already exist, and nothing new decides when to write.
+
+`Format::allocate` runs at the first write fault, which is where `services/files.md` put it and for
+the reason it gives: finding out there was nowhere to put the bytes after they have been written is
+the failure this avoids. It allocates new blocks, updates tree state **in memory only**, and returns.
+`extent` answers with the new blocks from that moment, which is safe because the kernel does not
+reclaim a dirty page -- the bytes cannot be asked for from a block they have not reached yet.
+
+Then, at `File.flush`, the five-second timer, or unmount:
+
+1. The library writes the pages the kernel collected, to the blocks `allocate` chose.
+2. The format allocates for and writes every dirty tree node, leaves first.
+3. The free map, per the loop above.
+4. **A flush of the device.**
+5. The checkpoint slot for the new generation.
+6. **A flush of the device.**
+
+Steps 4 and 6 are not optional and step 4 is the one that matters: a checkpoint that reached the
+platter before the tree it points at is a checkpoint pointing at garbage, and that is precisely the
+reordering a write-back cache is entitled to do.
+
+**`drivers/block.capnp` has no flush.** It has `info`, `read` and `write`. Without one, everything
+this document claims about crashing is a claim and not a property, so `Block.flush()` and
+`VIRTIO_BLK_T_FLUSH` beneath it are the first work rather than a refinement.
+
+## Mounting
+
+Read blocks 1 through 4, take the highest generation whose checksum validates, and that is the
+volume. A torn slot fails its checksum and the generation before it is used. A slot is one block and
+generations round-robin through four of them, so a checkpoint can never damage the one it replaces --
+which is the entire reason the slots are not fields of the superblock. Block 0 is written at mkfs and
+never again.
+
+`probe` is this, and per `services/files.md` probing is mounting: what it read is what the mount
+answers out of.
+
+`identifier()` is the superblock's UUID, which is a better answer than FAT's volume serial and is
+what `Boot.json`'s `systemVolume` becomes. `label()` is the superblock's label.
+
+## Snapshots
+
+A snapshot is an object-table header that was kept, plus a name. The snapshot table is an object
+holding `{name, generation, time, ObjectHeader}` records, named by the checkpoint; taking one is
+sixty-four bytes and a name, and it is instant because there is nothing to copy. Opening one mounts
+the object table it names, read-only, and the whole tree below is whatever it was.
+
+The cost is entirely on reclaim. A block is free when no live root references it, and the live roots
+are now the newest checkpoint and every snapshot -- so the incremental accounting the free map does
+per transaction is no longer exact, because a block this transaction stopped referencing may still be
+somebody's snapshot.
+
+Two ways to know. Reference counts per extent, which is btrfs's answer and is the part of btrfs that
+has been hardest to make correct. Or **mark and sweep over the live roots**, which is what this does:
+walk every retained root marking blocks, and free what nothing marked. It is O(the volume) and it
+runs in the background when a snapshot is deleted, which on a single-user machine with a handful of
+snapshots is a trade worth making by a wide margin. Deleting a snapshot is the only thing that
+triggers it; taking one and living with one cost nothing.
+
+## What the format records about a file
+
+An executable bit and a symlink, and neither ownership nor permission bits.
+
+Not an oversight and not laziness: this is a single-user capability system. Isolation is a process
+being handed a different root -- `Vfs` serves one method and a `Directory` handle *is* the authority,
+which is the reasoning `services/vfs/vfs.cpp` gives for having no `resolve(path)` at all. A mode bit
+saying whether a different user may read a file describes a question this system does not ask, and
+`getuid()` already answers zero.
+
+The two that earn their place both have something that acts on them today. The Loader has a use for
+knowing what is executable. And symlinks have an immediate payoff: `ports/toybox` generates a shell
+function per command in a generated `zshrc` purely because there are no symlinks, where upstream
+expects one multicall binary reached through a name per command.
+
+A symlink's target is the contents of its one data block and its length is `size`. Nothing is stored
+inline in an object header, which costs a symlink a whole block and buys one code path.
+
+## The disk
+
+One `Desktop.img`, an MBR disk with three partitions, and the same file for QEMU, a USB stick and an
+SD card.
+
+| # | Type | Contents |
+|---|---|---|
+| 1 | FAT32 | What firmware reads before anything of ours runs. GRUB and its `grub.cfg` on the PC; `config.txt`, `kernel8.img` and the boot archive on the Pi. |
+| 2 | desktopfs | `/Desktop` -- the install. Mounted read-only. |
+| 3 | desktopfs | `/Volumes/DATA` -- writable. |
+
+MBR rather than GPT because `services/volumes/volumes.cpp` gives GPT's only justification as UEFI,
+which this does not add; because three partitions fit in four slots; and because the Pi's firmware
+has always been happiest with one. The 2 TiB ceiling that comes with it is noted rather than
+regretted.
+
+Partition 1 is FAT and stays FAT, and `FatFs` stays with it. There is no arranging this away: the
+Pi's boot ROM reads FAT and nothing else, and a UEFI machine's system partition is FAT by
+specification. The boot archive stays too, and for the reason it always existed -- the Loader,
+`Volumes`, a block driver and a file system have to be running before a volume can be mounted, and
+they have to come from somewhere that is not a volume.
+
+What does go away is the duplication. `Volume.img` and `Scratch.img` become partitions 2 and 3, and
+the system's own programs stop being shipped once in the boot archive and again in a FAT volume.
+`Disk.img` stays a separate drive, being the block driver's raw-sector fixture and not part of any
+install.
+
+## What is not here
+
+Named so that their absence is a decision rather than an oversight.
+
+**Compression.** It would pay for itself on a read-only install and it cannot be done behind
+`Format::extent`, which answers with a location. `services/files.md` already names the shape of the
+fix -- a second entry point that produces bytes rather than locations -- and that is a real extension
+rather than something to design in now.
+
+**A cryptographic root.** xxHash64 in a pointer catches corruption and misdirected writes; it does
+not survive somebody who is trying. Signing the install means a SHA-256 Merkle root computed over the
+tree at build time and kept in the superblock, verified by the host tool and at mount. It is cheap
+precisely because the install is read-only and is built once, and it is deliberately not the
+per-write checksum: paying a cryptographic hash on every block of every write to buy a property only
+the system partition wants would be the wrong trade.
+
+**Small files inlined in their headers.** A symlink and a one-line configuration file each cost a
+whole block. Forty spare bytes in the header would hold neither, and a header wide enough for a path
+is a table with half as many entries per block.
+
+**A hash index on directories.** Lookup is a scan of a cached listing.
+
+**Directory compaction.** A removed record is reusable and nothing reclaims the space it left.
+
+**Cross-directory rename.** `Directory.rename` is within one directory and answers `kInvalid`, which
+reaches a caller as `EXDEV`. That is the namespace's constraint rather than the format's and it does
+not change here.
+
+**Quotas, `atime`, extended attributes, hard links.** Nothing records when a file was read. A name
+refers to an object and no second name may.
+
+## Phases
+
+| | | |
+|---|---|---|
+| 0 | This document | done |
+| 1 | `Block.flush`, `VIRTIO_BLK_T_FLUSH`, the partition type, one `Desktop.img` | |
+| 2 | The read path: checkpoints, the object table, the pointer trees, directories -- `probe`, `list`, `extent`; holes in the fill loop | |
+| 3 | `tools/mkdesktopfs.py`, with `--check`; `/Desktop` mounts desktopfs read-only | |
+| 4 | Symlinks and the executable bit, through `Entry`, the schema, the walker, and the toybox port | |
+| 5 | The write path: `allocate`, `truncate`, `create`, `remove`, `rename`, and the commit | |
+| 6 | Snapshots: the snapshot table, retained roots, `FileSystem.snapshot` | |
+| 7 | Snapshot reclaim: mark and sweep over the live roots | |
+| 8 | A cryptographic root over the install, and a signature | |
+| 9 | Compression, on the byte-producing entry point `files.md` anticipates | |
+
+Phase 1 is first because everything phase 5 claims about crashing rests on a barrier that does not
+exist yet, and because rearranging the images touches the build rather than the format -- which is
+much easier to do while there is still only one format in it.
+
+Phases 2 and 3 are one piece of work split where it can be committed rather than where it divides:
+the reader has nothing to read until the writer exists, so the host tool and the read path are
+written against each other, and `--check` is the only oracle either of them gets. A bespoke format
+has no `e2fsck` to be judged by, and that is the strongest argument against having written one --
+answered by making the checker part of the first delivery rather than a thing to add later.
