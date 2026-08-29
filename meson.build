@@ -148,20 +148,22 @@ mkfont_tool = find_program(meson.project_source_root() / 'tools' / 'mkfont.py')
 mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
 
-# One identity written into both the FAT metadata and the configuration in the boot archive. The
-# archive is how the namespace learns which of several volumes is the system volume; keeping the
-# value here makes it impossible for the two build products to drift apart.
-system_volume_serial = '44544f50'
+# One identity written into both the volume's own metadata and the configuration in the boot
+# archive. The archive is how the namespace learns which of several volumes is the system volume;
+# keeping the value here makes it impossible for the two build products to drift apart.
+#
+# A UUID rather than a serial, because the system volume is desktopfs and that is the identity the
+# format records. What the namespace compares is the whole qualified string, format and all, so the
+# two formats cannot collide however their own identities are spelled.
+system_volume_uuid = '9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31'
+system_volume_identifier = 'desktopfs:' + system_volume_uuid
 
 # And the scratch volume's, which has to differ from it: the namespace refuses to start when two
-# volumes answer to the system identity, and a serial is what that identity is made of.
+# volumes answer to the system identity. It is still FAT, because that is the only format that can
+# be written to yet -- see the phases at the end of services/storage.md.
 scratch_volume_serial = '53435241'
-
-# The desktopfs volume's identity, which is a UUID rather than a serial because that is what the
-# format records. See services/storage.md.
-data_volume_uuid = '9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31'
 boot_configuration_data = configuration_data()
-boot_configuration_data.set('SYSTEM_VOLUME_SERIAL', system_volume_serial)
+boot_configuration_data.set('SYSTEM_VOLUME_IDENTIFIER', system_volume_identifier)
 boot_configuration = configure_file(
   input: 'binaries/boot/Boot.json.in',
   output: 'Boot.json',
@@ -1033,23 +1035,31 @@ if user_space_supported
   # Volume
   #
   # The disk the system reads files off, as against the one above, which exists to be read rather
-  # than to hold anything. One MBR partition holding a FAT32 filesystem: tools/mkfatimage.py writes
-  # the partition table itself and leaves the filesystem interior to mtools.
+  # than to hold anything. One MBR partition holding a desktopfs volume: tools/mkdesktopfs.py writes
+  # both, and tools/mkdesktopfs.py --check reads the result back and verifies every hash in it.
+  #
+  # desktopfs rather than FAT because this is the install, and what an install wants is what the
+  # format was written for: every file laid down contiguously so that reading one is arithmetic, and
+  # a tree of checksums whose root covers every byte of it. See services/storage.md.
   #
   # This is the complete system install rooted at the eventual /Desktop: applications, services,
   # libraries, package manifests, and boot configuration. Its bootstrap subset is duplicated in the
   # boot archive so the Loader can reach and hand its catalog over to this install. Sectors.txt is
-  # beside them because a file that fits in one cluster cannot show that a cluster chain is walked
-  # correctly; it is the same self-describing sectors Disk.img is made of, so a wrong cluster reads
-  # as a wrong sector number rather than as plausible bytes.
+  # beside them because a file of one block cannot show that a tree is walked correctly; it is the
+  # same self-describing sectors Disk.img is made of, so a wrong block reads as a wrong sector
+  # number rather than as plausible bytes.
   #############################################################
 
   volume_command = [
-    mkfatimage_tool,
+    mkdesktopfs_tool,
     '--output',
     '@OUTPUT@',
-    '--serial',
-    system_volume_serial,
+    '--label',
+    'DESKTOPOS',
+    '--uuid',
+    system_volume_uuid,
+    '--partition-offset',
+    '1048576',
   ]
   volume_inputs = []
 
@@ -1134,41 +1144,6 @@ if user_space_supported
     build_by_default: true,
   )
 
-  #############################################################
-  # Data
-  #
-  # A desktopfs volume, mounted under /Volumes. It is here because the format has a read path and
-  # not yet a write one -- see the phases at the end of services/storage.md -- so what it can be
-  # asked to do is exactly what the scratch volume above cannot check: that a second format reads.
-  #
-  # It goes away when /Desktop itself is desktopfs and the images become partitions of one disk,
-  # which is what this is on the way to.
-  #############################################################
-
-  data_image = custom_target(
-    'Data.img',
-    output: 'Data.img',
-    input: [toybox_zshrc],
-    command: [
-      mkdesktopfs_tool,
-      '--output',
-      '@OUTPUT@',
-      '--label',
-      'DATA',
-      '--uuid',
-      data_volume_uuid,
-      '--partition-offset',
-      '1048576',
-      '--entry',
-      '/Fixture.txt',
-      '@INPUT0@',
-      '--fixture',
-      '/Test/Sectors.txt',
-      '600',
-    ],
-    build_by_default: true,
-  )
-
 endif  # user_space_supported
 
 # The boot medium is what differs most between the two machines, and it is not a
@@ -1237,12 +1212,8 @@ if machine == 'pc'
     'if=none,format=raw,id=scratch0,file=' + scratch_image.full_path(),
     '-device',
     'virtio-blk-pci,drive=scratch0',
-    '-drive',
-    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
-    '-device',
-    'virtio-blk-pci,drive=data0',
   ]
-  qemu_depends = [iso, disk_image, volume_image, scratch_image, data_image]
+  qemu_depends = [iso, disk_image, volume_image, scratch_image]
 else
   qemu_binary = 'qemu-system-aarch64'
 
@@ -1335,16 +1306,12 @@ else
     'if=none,format=raw,id=scratch0,file=' + scratch_image.full_path(),
     '-device',
     'virtio-blk-device,drive=scratch0',
-    '-drive',
-    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
-    '-device',
-    'virtio-blk-device,drive=data0',
     # The PL011 is this board's console and its debug port both, so unlike the
     # PC there is one stream and it is a serial one.
     '-serial',
     'stdio',
   ]
-  qemu_depends = [arm64_image, boot_archive, disk_image, volume_image, scratch_image, data_image]
+  qemu_depends = [arm64_image, boot_archive, disk_image, volume_image, scratch_image]
 endif
 
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
