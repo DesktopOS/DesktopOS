@@ -65,6 +65,10 @@ struct Volume::State {
     bool readOnly = false;
     bool executable = false;
 
+    // Whether this file's bytes have to be produced rather than read from where the format says
+    // they are. See Format::fetch.
+    bool compressed = false;
+
     // Where its record is, which is what changing the file needs: a file's length and its first
     // block live in the entry its parent holds, and an inode is not enough to find that.
     Inode parent = 0;
@@ -541,6 +545,7 @@ size_t Volume::State::openFile(Inode parent, const Entry &entry) {
   file->modified = entry.modified;
   file->readOnly = entry.readOnly;
   file->executable = entry.executable;
+  file->compressed = entry.compressed;
   file->parent = parent;
   file->name = entry.name;
 
@@ -719,7 +724,15 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
     // last cluster. What map() promises is that the bytes past the file's length read as zero, and
     // a volume does not clear that slack, so this is where the promise is kept.
     memset(scratch.data(), 0, length);
+  }
 
+  // A file whose bytes are not on the volume in the shape the file has them. There is no location
+  // to ask for, so the format produces them into the buffer instead -- which is the one thing a
+  // format does that is not saying where something is, and is why it is a second entry point rather
+  // than a stranger answer from the first. See services/files.md.
+  if (ok && file.compressed) {
+    ok = co_await format->fetch(*reader, file.inode, offset, length, scratch.data());
+  } else if (ok) {
     for (uint64_t done = 0; done < length;) {
       auto at = offset + done;
       if (at >= file.size) {

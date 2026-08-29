@@ -55,6 +55,15 @@ constexpr uint16_t kTypeSymlink = 3;
 constexpr uint16_t kFlagExecutable = 1 << 0;
 constexpr uint16_t kFlagReadOnly = 1 << 1;
 
+// Whether this object's bytes are stored compressed. Its tree then covers the compressed stream
+// rather than the file, which is why the header carries both lengths.
+constexpr uint16_t kFlagCompressed = 1 << 2;
+
+// How much of a file one compressed chunk covers. Equal to a read buffer, so that a chunk is one
+// transfer and one expansion, and equal to what a page fault asks the pager for -- so the run the
+// cache wants and the run the format produces are the same run.
+constexpr uint64_t kChunkSize = 16 * kBlockSize;
+
 constexpr size_t kObjectHeaderSize = 64;
 
 // One snapshot: a root that was kept, and a name for it. Fixed width rather than packed like a
@@ -119,11 +128,20 @@ struct ObjectHeader {
   uint64_t created = 0;
   Pointer root;
 
+  // How many bytes the tree actually holds, which is not the file's length when it is compressed.
+  // Zero for everything else, where the two are the same thing.
+  uint64_t stored = 0;
+
   bool executable() const { return (flags & kFlagExecutable) != 0; }
   bool readOnly() const { return (flags & kFlagReadOnly) != 0; }
+  bool compressed() const { return (flags & kFlagCompressed) != 0; }
 
-  // How many data blocks the object covers, which is what bounds every walk of it.
-  uint64_t blocks() const { return (size + kBlockSize - 1) / kBlockSize; }
+  // How many data blocks the object covers, which is what bounds every walk of it. The tree covers
+  // what is stored and not what the file says it is, and for a compressed object those differ.
+  uint64_t blocks() const {
+    auto length = compressed() ? stored : size;
+    return (length + kBlockSize - 1) / kBlockSize;
+  }
 };
 
 // What block 0 says, and it is written once: everything that changes is in a checkpoint.
@@ -171,6 +189,17 @@ struct Record {
   uint16_t flags = 0;
   std::string name;
 };
+
+// Expands one LZ4 block into `length` bytes, which is what a compressed chunk holds.
+//
+// The format is LZ4's block format and nothing around it -- no frame, no magic, no checksum -- for
+// the reason tools/lz4.py gives: the volume already says how long a chunk is and already has a
+// checksum of the blocks it sits in.
+//
+// False for anything that does not expand to exactly `length` bytes, which covers a truncated
+// chunk, one that reaches back past its own start, and one that would run past the buffer. Every
+// byte of this comes off a disk, so none of it is trusted.
+bool expand(const uint8_t *from, size_t fromLength, uint8_t *into, size_t length);
 
 // Reads block zero. False for anything that is not a volume of this format, which is the ordinary
 // answer rather than a failure -- it is how a volume is matched to a format.

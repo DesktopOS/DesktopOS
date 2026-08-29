@@ -75,6 +75,7 @@ constexpr size_t kHeaderModified = 16;
 constexpr size_t kHeaderCreated = 24;
 constexpr size_t kHeaderRootBlock = 32;
 constexpr size_t kHeaderRootHash = 40;
+constexpr size_t kHeaderStored = 48;
 
 constexpr size_t kSnapshotGeneration = 0;
 constexpr size_t kSnapshotTime = 8;
@@ -310,6 +311,84 @@ uint64_t checksum(const uint8_t *data, size_t length) {
   return result;
 }
 
+bool expand(const uint8_t *from, size_t fromLength, uint8_t *into, size_t length) {
+  size_t at = 0;
+  size_t out = 0;
+
+  // The extension bytes a nibble of fifteen introduces, each adding itself and 255 meaning "and
+  // more". Written once because the two nibbles use it identically.
+  auto more = [&](size_t &value) {
+    while (at < fromLength) {
+      auto byte = from[at++];
+      value += byte;
+      if (byte != 255) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  while (at < fromLength) {
+    auto token = from[at++];
+
+    size_t literals = token >> 4;
+    if ((literals == 15) && !more(literals)) {
+      return false;
+    }
+
+    if ((literals > fromLength - at) || (literals > length - out)) {
+      return false;
+    }
+
+    memcpy(into + out, from + at, literals);
+    at += literals;
+    out += literals;
+
+    // A sequence with no match is how a block ends.
+    if (at == fromLength) {
+      break;
+    }
+
+    if (fromLength - at < 2) {
+      return false;
+    }
+
+    size_t offset = static_cast<size_t>(from[at]) | (static_cast<size_t>(from[at + 1]) << 8);
+    at += 2;
+
+    if (!offset || (offset > out)) {
+      return false;
+    }
+
+    size_t match = static_cast<size_t>(token & 15) + 4;
+    if (((token & 15) == 15) && !more(match)) {
+      return false;
+    }
+
+    if (match > length - out) {
+      return false;
+    }
+
+    auto start = out - offset;
+    if (offset >= match) {
+      // The ordinary case, where what is being copied and what it is being copied into do not
+      // touch.
+      memcpy(into + out, into + start, match);
+    } else {
+      // A byte at a time, because the match overlaps its own destination -- which is how a run of
+      // one repeated byte is expressed, and is the reason this cannot always be a memcpy.
+      for (size_t index = 0; index < match; ++index) {
+        into[out + index] = into[start + index];
+      }
+    }
+
+    out += match;
+  }
+
+  return out == length;
+}
+
 bool levelsHold(uint32_t levels, uint64_t blocks) {
   if (levels > kMaximumLevels) {
     return false;
@@ -381,6 +460,7 @@ bool readObjectHeader(const uint8_t *at, ObjectHeader &into) {
   into.created = read64(at + kHeaderCreated);
   into.root.block = read64(at + kHeaderRootBlock);
   into.root.hash = read64(at + kHeaderRootHash);
+  into.stored = read64(at + kHeaderStored);
 
   if ((into.type != kTypeFile) && (into.type != kTypeDirectory) && (into.type != kTypeSymlink)) {
     return false;
@@ -440,6 +520,7 @@ void writeObjectHeader(uint8_t *at, const ObjectHeader &from) {
   write64(at + kHeaderCreated, from.created);
   write64(at + kHeaderRootBlock, from.root.block);
   write64(at + kHeaderRootHash, from.root.hash);
+  write64(at + kHeaderStored, from.stored);
 }
 
 void writeCheckpoint(uint8_t *block, const Checkpoint &from) {

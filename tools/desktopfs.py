@@ -47,8 +47,20 @@ TYPE_SYMLINK = 3
 FLAG_EXECUTABLE = 1 << 0
 FLAG_READ_ONLY = 1 << 1
 
-# type, flags, levels, size, modified, created, root block, root checksum, reserved
-OBJECT_HEADER = struct.Struct("<HHIQQQQQ16s")
+# Whether the object's bytes are stored compressed. Its tree then covers the compressed stream
+# rather than the file, which is why the header carries both lengths.
+FLAG_COMPRESSED = 1 << 2
+
+# How much of a file one compressed chunk covers.
+CHUNK_SIZE = 16 * BLOCK_SIZE
+
+# The table at the front of a compressed object's stream: how many chunks, then each one's stored
+# length. Padded to eight so the first chunk starts aligned.
+CHUNK_COUNT = struct.Struct("<I")
+CHUNK_LENGTH = struct.Struct("<I")
+
+# type, flags, levels, size, modified, created, root block, root checksum, stored, reserved
+OBJECT_HEADER = struct.Struct("<HHIQQQQQQ8s")
 OBJECT_HEADER_SIZE = 64
 assert OBJECT_HEADER.size == OBJECT_HEADER_SIZE
 OBJECTS_PER_BLOCK = BLOCK_SIZE // OBJECT_HEADER_SIZE

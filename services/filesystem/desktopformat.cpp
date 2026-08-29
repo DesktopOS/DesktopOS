@@ -662,9 +662,189 @@ base::Async<bool> DesktopFormat::describe(Reader &reader, Inode object, const st
       .size = found->header.size,
       .kind = kindOf(found->header.type),
       .executable = found->header.executable(),
+      .compressed = found->header.compressed(),
       .modified = found->header.modified,
       .readOnly = found->header.readOnly(),
   };
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::readStream(Reader &reader, Inode number, Object &object,
+                                            uint64_t at, uint64_t length, uint8_t *into) {
+  if (!co_await load(reader, number, object)) {
+    co_return false;
+  }
+
+  auto held = object.header.blocks() * desktopfs::kBlockSize;
+  if ((at > held) || (length > held - at)) {
+    co_return false;
+  }
+
+  auto perRead = reader.bufferSize() / desktopfs::kBlockSize;
+
+  while (length) {
+    auto index = at / desktopfs::kBlockSize;
+    if (index >= object.blocks.size()) {
+      co_return false;
+    }
+
+    // A hole in a compressed stream is a stream that has lost a piece of itself, which is
+    // corruption rather than a sparse file: nothing writes one.
+    auto first = object.blocks[static_cast<size_t>(index)].block;
+    if (!first) {
+      co_return false;
+    }
+
+    // As many consecutive blocks as the buffer holds and the stream carries on for, read in one
+    // transfer. The writer lays a stream down contiguously, so this is almost always the whole of
+    // what is left -- and reading it a block at a time was costing a round trip per four kilobytes.
+    uint64_t run = 1;
+    auto covered = desktopfs::kBlockSize - (at % desktopfs::kBlockSize);
+    while ((run < perRead) && (covered < length) && (index + run < object.blocks.size()) &&
+           (object.blocks[static_cast<size_t>(index + run)].block == first + run)) {
+      ++run;
+      covered += desktopfs::kBlockSize;
+    }
+
+    auto held = co_await reader.read(deviceBlock(first), static_cast<uint32_t>(run * perBlock_));
+    if (!held) {
+      co_return false;
+    }
+
+    // Every block of the run against the pointer that named it, which is the same check readBlock
+    // makes and the reason a walk cannot descend into what a bad sector holds.
+    for (uint64_t which = 0; which < run; ++which) {
+      auto *bytes = held.data() + which * desktopfs::kBlockSize;
+      if (desktopfs::checksum(bytes, desktopfs::kBlockSize) !=
+          object.blocks[static_cast<size_t>(index + which)].hash) {
+        desktop::base::logError(
+            "Block %llu of the volume does not match the pointer that named it.",
+            static_cast<unsigned long long>(first + which));
+        co_return false;
+      }
+    }
+
+    auto within = static_cast<size_t>(at % desktopfs::kBlockSize);
+    auto taking = run * desktopfs::kBlockSize - within;
+    if (taking > length) {
+      taking = length;
+    }
+
+    memcpy(into, held.data() + within, static_cast<size_t>(taking));
+    into += taking;
+    at += taking;
+    length -= taking;
+  }
+
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::readChunks(Reader &reader, Inode number, Object &object) {
+  if (object.chunksLoaded) {
+    co_return true;
+  }
+
+  uint8_t head[8];
+  if (!co_await readStream(reader, number, object, 0, sizeof(head), head)) {
+    co_return false;
+  }
+
+  uint64_t count = static_cast<uint64_t>(head[0]) | (static_cast<uint64_t>(head[1]) << 8) |
+                   (static_cast<uint64_t>(head[2]) << 16) | (static_cast<uint64_t>(head[3]) << 24);
+
+  // What the file's length says it must be. A table claiming otherwise is one this will not walk.
+  auto wanted = (object.header.size + desktopfs::kChunkSize - 1) / desktopfs::kChunkSize;
+  if (count != wanted) {
+    co_return false;
+  }
+
+  std::vector<uint8_t> table(static_cast<size_t>(count) * 4);
+  if (count && !co_await readStream(reader, number, object, 4, table.size(), table.data())) {
+    co_return false;
+  }
+
+  object.chunks.clear();
+  object.chunks.reserve(static_cast<size_t>(count));
+  for (uint64_t index = 0; index < count; ++index) {
+    auto at = static_cast<size_t>(index) * 4;
+    object.chunks.push_back(static_cast<uint32_t>(table[at]) |
+                            (static_cast<uint32_t>(table[at + 1]) << 8) |
+                            (static_cast<uint32_t>(table[at + 2]) << 16) |
+                            (static_cast<uint32_t>(table[at + 3]) << 24));
+  }
+
+  // The chunks follow the table, which is padded to eight so that the first one starts aligned.
+  object.chunksAt = (4 + table.size() + 7) & ~uint64_t{7};
+  object.chunksLoaded = true;
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
+                                       uint8_t *into) {
+  auto *object = co_await objectAt(reader, file);
+  if (!object || !object->header.compressed()) {
+    co_return false;
+  }
+
+  if (!co_await readChunks(reader, file, *object)) {
+    co_return false;
+  }
+
+  auto end = offset + length;
+  if (end > object->header.size) {
+    end = object->header.size;
+  }
+
+  // Past the end of the file, which is not a failure: what is left of the buffer is already the
+  // zeroes that map() promises there.
+  if (offset >= end) {
+    co_return true;
+  }
+
+  std::vector<uint8_t> packed;
+  std::vector<uint8_t> plain(desktopfs::kChunkSize);
+
+  // Where each chunk sits in the stream, which is the sum of the ones before it.
+  auto first = offset / desktopfs::kChunkSize;
+  uint64_t at = object->chunksAt;
+  for (uint64_t index = 0; index < first; ++index) {
+    at += object->chunks[static_cast<size_t>(index)];
+  }
+
+  for (auto index = first; index * desktopfs::kChunkSize < end; ++index) {
+    if (index >= object->chunks.size()) {
+      co_return false;
+    }
+
+    auto stored = object->chunks[static_cast<size_t>(index)];
+    auto covers = object->header.size - index * desktopfs::kChunkSize;
+    if (covers > desktopfs::kChunkSize) {
+      covers = desktopfs::kChunkSize;
+    }
+
+    packed.assign(stored, 0);
+    if (!co_await readStream(reader, file, *object, at, stored, packed.data())) {
+      co_return false;
+    }
+
+    if (!desktopfs::expand(packed.data(), stored, plain.data(), static_cast<size_t>(covers))) {
+      desktop::base::logError("A compressed chunk of object %llu would not expand.",
+                              static_cast<unsigned long long>(file));
+      co_return false;
+    }
+
+    // The part of this chunk the caller asked for, which is all of it except at the two ends.
+    auto chunkStart = index * desktopfs::kChunkSize;
+    auto from = offset > chunkStart ? offset - chunkStart : 0;
+    auto to = (end - chunkStart) < covers ? (end - chunkStart) : covers;
+    if (to > from) {
+      memcpy(into + (chunkStart + from - offset), plain.data() + from,
+             static_cast<size_t>(to - from));
+    }
+
+    at += stored;
+  }
+
   co_return true;
 }
 
@@ -705,6 +885,7 @@ base::Async<bool> DesktopFormat::list(Reader &reader, Inode directory, std::vect
       entry.size = about->header.size;
       entry.kind = kindOf(about->header.type);
       entry.executable = about->header.executable();
+      entry.compressed = about->header.compressed();
       entry.modified = about->header.modified;
       entry.readOnly = about->header.readOnly();
       into.push_back(std::move(entry));

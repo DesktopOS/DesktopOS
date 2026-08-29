@@ -44,6 +44,8 @@ public:
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) override;
   base::Async<bool> readLink(Reader &reader, Inode link, std::string &into) override;
+  base::Async<bool> fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
+                          uint8_t *into) override;
 
   base::Async<bool> allocate(Reader &reader, Inode directory, const std::string &name,
                              uint64_t offset, uint64_t length, uint64_t modified,
@@ -74,6 +76,12 @@ private:
     std::vector<desktopfs::Pointer> blocks;
     bool loaded = false;
     bool dirty = false;
+
+    // For a compressed object: how long each chunk is stored as, and where the first one begins.
+    // Read once, because every fetch of the file needs it and it is the same table every time.
+    std::vector<uint32_t> chunks;
+    uint64_t chunksAt = 0;
+    bool chunksLoaded = false;
   };
 
   // Reads one filesystem block and checks it against the hash the pointer carried.
@@ -173,6 +181,14 @@ private:
   // Reference counts are the other answer and are the part of btrfs that has been hardest to make
   // correct; this is O(the volume) and runs when a snapshot is dropped.
   base::Async<bool> sweep(Reader &reader);
+
+  // A run of bytes out of what an object's tree holds, which is not the same as a run of the file
+  // when the file is compressed.
+  base::Async<bool> readStream(Reader &reader, Inode number, Object &object, uint64_t at,
+                               uint64_t length, uint8_t *into);
+
+  // The table at the front of a compressed object, read once and kept.
+  base::Async<bool> readChunks(Reader &reader, Inode number, Object &object);
 
   // Everything one root can reach: the object table, every object in it, and their trees.
   base::Async<bool> markFrom(Reader &reader, const desktopfs::ObjectHeader &table,

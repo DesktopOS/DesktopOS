@@ -42,6 +42,11 @@ struct Entry {
   // describe a question nothing asks. See services/storage.md.
   bool executable = false;
 
+  // Whether this file's bytes have to be produced rather than located -- see Format::fetch. A
+  // caller that only reads files never has to know; the library asks so that it knows which of the
+  // two ways to fill a page.
+  bool compressed = false;
+
   // When the format says it was last written, in seconds since the epoch, and whether the format
   // says it may not be. Zero and false are what a format that records neither answers, which is
   // "unknown" rather than 1970 -- see the note in services/filesystem/filesystem.capnp.
@@ -239,6 +244,21 @@ public:
   // Where the byte at `offset` of a file lives. A length of zero is the end of what this file has
   // there, which is what stops the fetch loop.
   virtual base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) = 0;
+
+  // The bytes at a range of a file, for a file whose bytes are not simply somewhere on the volume.
+  //
+  // The second entry point services/files.md anticipated. `extent` answers with a location, which
+  // is the whole of what a format has to say when the bytes on the disk are the bytes of the file;
+  // a compressed one has neither the same bytes nor the same number of them, so there is nothing a
+  // location could mean. This produces them instead.
+  //
+  // `into` is `length` bytes and is already zeroed, so a range that runs past the end of the file
+  // needs nothing done to it. Only called for a file a listing marked `compressed`.
+  virtual base::Async<bool> fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
+                                  uint8_t *into) {
+    (void)reader, (void)file, (void)offset, (void)length, (void)into;
+    co_return false;
+  }
 
   // Everything below this line changes the volume. A format that cannot write says so by leaving
   // them refusing, which is what the base implementations do.

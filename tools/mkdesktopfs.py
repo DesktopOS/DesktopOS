@@ -29,6 +29,7 @@ import uuid as uuidlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import lz4
 from desktopfs import (
     BLOCK_SIZE,
     CHECKPOINT,
@@ -37,12 +38,16 @@ from desktopfs import (
     CHECKPOINT_FIRST,
     CHECKPOINT_TABLE_OFFSET,
     CHECKPOINT_TAIL,
+    CHUNK_COUNT,
+    CHUNK_LENGTH,
+    CHUNK_SIZE,
     DIGEST_SIZE,
     DIRECTORY_RECORD,
     DIRECTORY_RECORD_SIZE,
     FANOUT,
     FIRST_FREE_BLOCK,
     FIRST_OBJECT,
+    FLAG_COMPRESSED,
     FLAG_EXECUTABLE,
     LABEL_SIZE,
     MAGIC,
@@ -218,6 +223,29 @@ class Builder:
         return data
 
 
+def compressed_stream(data: bytes) -> bytes | None:
+    """A compressed object's bytes: a table of chunk lengths, then the chunks.
+
+    None when compressing would not be worth it, which is the honest answer for anything already
+    compressed or too small to have any redundancy in it -- a chunk that grew is stored as it was,
+    and a whole object that grew is not compressed at all.
+    """
+    chunks = [lz4.compress(data[at : at + CHUNK_SIZE]) for at in range(0, len(data), CHUNK_SIZE)]
+
+    table = CHUNK_COUNT.pack(len(chunks))
+    table += b"".join(CHUNK_LENGTH.pack(len(chunk)) for chunk in chunks)
+    table += bytes(-len(table) % 8)
+
+    stream = table + b"".join(chunks)
+
+    # Only if it actually saves a block. Compressing a file into the same number of blocks costs a
+    # decompression per read and buys nothing.
+    if len(stream) // BLOCK_SIZE >= (len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE:
+        return None
+
+    return stream
+
+
 def directory_bytes(entry: Entry, order: list[str]) -> bytes:
     """A directory's records, packed into blocks with none straddling one."""
     blocks: list[bytearray] = []
@@ -279,31 +307,44 @@ def build(
     when: int,
     occupancy: bytearray | None,
     sealed: bool = False,
+    compress: bool = False,
 ) -> tuple[bytearray, bytearray]:
     builder = Builder(blocks, occupancy)
     objects = number_objects(root)
 
     headers: dict[int, bytes] = {}
 
-    def header(entry: Entry, levels: int, root_pointer: tuple[int, int], size: int) -> bytes:
+    def header(entry: Entry, levels: int, root_pointer: tuple[int, int], size: int, stored: int = 0) -> bytes:
+        flags = FLAG_EXECUTABLE if entry.executable else 0
+        flags |= FLAG_COMPRESSED if stored else 0
+
         return OBJECT_HEADER.pack(
             entry.kind,
-            FLAG_EXECUTABLE if entry.executable else 0,
+            flags,
             levels,
             size,
             when,
             when,
             root_pointer[0],
             root_pointer[1],
-            bytes(16),
+            stored,
+            bytes(8),
         )
 
     # Files and symlinks first, so that their bytes land contiguously and in the order they were
     # named; then the directories, whose records need every object number to be settled.
     for entry in objects:
         if entry.kind != TYPE_DIRECTORY:
-            levels, pointer = builder.store(entry.data)
-            headers[entry.object] = header(entry, levels, pointer, len(entry.data))
+            stream = None
+            if compress and (entry.kind == TYPE_FILE) and entry.data:
+                stream = compressed_stream(entry.data)
+
+            if stream is None:
+                levels, pointer = builder.store(entry.data)
+                headers[entry.object] = header(entry, levels, pointer, len(entry.data))
+            else:
+                levels, pointer = builder.store(stream)
+                headers[entry.object] = header(entry, levels, pointer, len(entry.data), len(stream))
 
     for entry in objects:
         if entry.kind == TYPE_DIRECTORY:
@@ -325,7 +366,16 @@ def build(
 
     table_levels, table_pointer = builder.store(bytes(table))
     table_header = OBJECT_HEADER.pack(
-        TYPE_FILE, 0, table_levels, len(table), when, when, table_pointer[0], table_pointer[1], bytes(16)
+        TYPE_FILE,
+        0,
+        table_levels,
+        len(table),
+        when,
+        when,
+        table_pointer[0],
+        table_pointer[1],
+        0,
+        bytes(8),
     )
 
     superblock = bytearray(BLOCK_SIZE)
@@ -461,8 +511,11 @@ class Volume:
 
     def walk(self, header: bytes, seen: set[int] | None = None) -> list[int]:
         """Every data block of an object, in order, checking every pointer on the way down."""
-        (_, _, levels, size, _, _, block, digest, _) = OBJECT_HEADER.unpack(header)
-        count = (size + BLOCK_SIZE - 1) // BLOCK_SIZE
+        (_, flags, levels, size, _, _, block, digest, stored, _) = OBJECT_HEADER.unpack(header)
+
+        # What the tree holds, which for a compressed object is the stream and not the file.
+        held = stored if flags & FLAG_COMPRESSED else size
+        count = (held + BLOCK_SIZE - 1) // BLOCK_SIZE
         if count == 0:
             return []
 
@@ -493,9 +546,12 @@ class Volume:
         return [pointer[0] for pointer in pointers]
 
     def read(self, header: bytes, seen: set[int] | None = None) -> bytes:
-        (_, _, _, size, _, _, _, _, _) = OBJECT_HEADER.unpack(header)
+        (_, flags, _, size, _, _, _, _, stored, _) = OBJECT_HEADER.unpack(header)
         data = b"".join(self.block(number) if number else bytes(BLOCK_SIZE) for number in self.walk(header, seen))
-        return data[:size]
+
+        # Nothing here expands a compressed object: the checker's business is that the blocks are
+        # where they say they are, and what they hold is the running system's to make sense of.
+        return data[: stored if flags & FLAG_COMPRESSED else size]
 
     def header(self, number: int) -> bytes:
         at = number * OBJECT_HEADER_SIZE
@@ -553,7 +609,7 @@ class Volume:
         for number in range(len(table_data) // OBJECT_HEADER_SIZE):
             at = number * OBJECT_HEADER_SIZE
             header = table_data[at : at + OBJECT_HEADER_SIZE]
-            (kind, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(header)
+            (kind, _, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(header)
             if kind == TYPE_NONE:
                 continue
 
@@ -583,7 +639,7 @@ class Volume:
                     self.complain(f"{path}/{name} names object {obj}, past the last one")
                     continue
 
-                (recorded, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(obj))
+                (recorded, _, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(obj))
                 if recorded != kind:
                     self.complain(f"{path}/{name} is type {kind} in its directory and {recorded} in its header")
 
@@ -643,12 +699,12 @@ class Volume:
         print(f"generation {self.generation}, {self.blocks_used} blocks used, {self.next_object - 1} objects")
 
         for name, generation, table in self.snapshots():
-            (_, _, _, size, _, _, _, _, _) = OBJECT_HEADER.unpack(table)
+            (_, _, _, size, _, _, _, _, _, _) = OBJECT_HEADER.unpack(table)
             print(f'  kept as "{name}" at generation {generation}, {size // OBJECT_HEADER_SIZE} objects')
 
         def descend(number: int, indent: str) -> None:
             for name, obj, kind, flags in self.entries(number):
-                (_, _, _, size, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(obj))
+                (_, _, _, size, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(obj))
                 mark = "/" if kind == TYPE_DIRECTORY else ("@" if kind == TYPE_SYMLINK else "")
                 star = "*" if flags & FLAG_EXECUTABLE else ""
                 print(f"{indent}{name}{mark}{star}  {size}  #{obj}")
@@ -681,6 +737,12 @@ def main() -> int:
         action="store_true",
         help="record a SHA-256 of the volume in its superblock. A sealed volume may not be written"
         " to -- a digest of a volume that then changed would be a digest of nothing",
+    )
+    parser.add_argument(
+        "--compress",
+        action="store_true",
+        help="store files compressed. Only worth it for a volume that is read far more often than"
+        " it is built, which is what an install is",
     )
     parser.add_argument("--label", default="DESKTOP", help="volume label (default: %(default)s)")
     parser.add_argument(
@@ -817,8 +879,8 @@ def main() -> int:
     blocks = options.size // BLOCK_SIZE
 
     # Twice, for the reason Builder gives: the free map describes the volume it is part of.
-    _, occupancy = build(blocks, root, options.label, identity, when, None, options.seal)
-    image, settled = build(blocks, root, options.label, identity, when, occupancy, options.seal)
+    _, occupancy = build(blocks, root, options.label, identity, when, None, options.seal, options.compress)
+    image, settled = build(blocks, root, options.label, identity, when, occupancy, options.seal, options.compress)
     if settled != occupancy:
         sys.stderr.write("mkdesktopfs: the layout did not settle, which is a bug in this tool\n")
         return 1

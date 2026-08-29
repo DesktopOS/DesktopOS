@@ -530,6 +530,12 @@ test(
   args: files('tools/mkimage_test.py'),
 )
 
+test(
+  'block compression',
+  libc_python,
+  args: files('tools/lz4_test.py'),
+)
+
 # Generates the system call numbers, dispatch and stubs from the declarations in
 # common-include/base/system. Before the include lists below, which pick up the
 # build directory it writes into, and before both consumers.
@@ -1142,6 +1148,9 @@ if user_space_supported
     # namespace's policy: a digest of a volume that then changed would be a digest of nothing, so
     # a sealed volume refuses every write however it is mounted. See services/storage.md.
     '--seal',
+    # And compressed, which an install can afford because it is built once and read for ever
+    # afterwards. It also makes the seal cheaper: what is verified at mount is what is stored.
+    '--compress',
   ]
   volume_inputs = []
 

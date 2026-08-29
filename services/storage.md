@@ -266,6 +266,38 @@ calls free is still corruption -- something will be handed it and will write ove
 read. A block marked in use that nothing reaches is only waste, and while a root is being kept it is
 expected. `tools/mkdesktopfs.py --check` says which it found and fails on only the first.
 
+## Compression
+
+A compressed file has neither the same bytes as what is on the disk nor the same number of them, so
+there is nothing a location could mean and `Format::extent` has nothing to say. That is why this
+needs the second entry point `services/files.md` anticipated: **`Format::fetch` produces bytes
+rather than locating them**, and the fill path asks it instead when a listing says the file is
+compressed. It is the one thing a format does that is not saying where something is.
+
+The unit is a **chunk** of sixteen blocks, which is a read buffer and also what a page fault asks the
+pager for -- so the run the cache wants and the run the format produces are the same run. A
+compressed object's tree covers the *stream* rather than the file, which is why its header carries
+two lengths; the stream is a table of chunk lengths followed by the chunks, back to back.
+
+LZ4's block format, because the decompressor is fifty lines and the format is small enough to be
+sure of. The compressor is `tools/lz4.py` and the decompressor is in
+`services/filesystem/desktopfs.cpp`, and **nothing about a volume can catch them disagreeing**: a
+chunk that expands wrongly is a file that reads wrongly, with every checksum and the seal intact.
+What catches it is the running system reading a compressed install byte for byte, which is why that
+test matters more here than anywhere else.
+
+A chunk that grew is stored as it was, and a file that grew is not compressed at all -- storing one
+anyway would cost a decompression per read to save nothing.
+
+**It pays for itself.** The install falls from 2216 blocks to 1260, and the boot gets *faster*:
+6.6 seconds against 7.0 sealed and uncompressed, because there is less to read and less to hash than
+there is work in expanding it. That is only true because the stream is read in runs; reading it a
+block at a time cost a round trip per four kilobytes and made the same boot 8.2 seconds.
+
+**Only on a volume nothing writes.** Nothing here compresses on the way in -- `allocate` and the
+rest know nothing about it -- so a compressed file can only be one the host writer made. In practice
+that means a sealed volume, which refuses writes anyway.
+
 ## The seal
 
 xxHash64 in a pointer catches a bad sector and a misdirected write, which is what it is for. It is
@@ -357,10 +389,9 @@ machine's decision and not a disk's.
 
 Named so that their absence is a decision rather than an oversight.
 
-**Compression.** It would pay for itself on a read-only install and it cannot be done behind
-`Format::extent`, which answers with a location. `services/files.md` already names the shape of the
-fix -- a second entry point that produces bytes rather than locations -- and that is a real extension
-rather than something to design in now.
+**Compressing on the way in.** A file written to a mounted volume is stored as it was given. Doing
+otherwise means compressing at writeback, which is the one place a format may not fail, and deciding
+what to do when a rewritten chunk no longer fits where it was.
 
 **Small files inlined in their headers.** A symlink and a one-line configuration file each cost a
 whole block. Forty spare bytes in the header would hold neither, and a header wide enough for a path
@@ -411,7 +442,7 @@ refers to an object and no second name may.
 | 6 | Snapshots: the snapshot table, retained roots, `FileSystem.snapshot` | done |
 | 7 | Snapshot reclaim: mark and sweep over the live roots | done |
 | 8 | A seal over the install: SHA-256 in the superblock, verified at mount | done |
-| 9 | Compression, on the byte-producing entry point `files.md` anticipates | |
+| 9 | Compression, on the byte-producing entry point `files.md` anticipates | done |
 
 Phase 1 is first because everything phase 5 claims about crashing rests on a barrier that does not
 exist yet, and because rearranging the images touches the build rather than the format -- which is
