@@ -44,7 +44,11 @@ bool listEntries(Results results, const Entries &entries, uint32_t cursor, bool 
     const auto &entry = entries[cursor + index];
     listed[index].setName(entry.name.c_str());
     listed[index].setSize(entry.size);
-    listed[index].setDirectory(entry.directory);
+    // Through the builder's own type rather than by naming the generated one, which is not visible
+    // where this template is written. The schema's Kind and Entry's are the same three values in
+    // the same order.
+    listed[index].setKind(static_cast<decltype(listed[index].getKind())>(entry.kind));
+    listed[index].setExecutable(entry.executable);
     listed[index].setModified(entry.modified);
     listed[index].setReadOnly(readOnly || entry.readOnly);
     listed[index].setInode(entry.inode);
@@ -61,7 +65,7 @@ bool listEntries(Results results, const Entries &entries, uint32_t cursor, bool 
 template <typename Entries>
 const auto *findEntry(const Entries &entries, const char *name, bool directory) {
   for (const auto &entry : entries) {
-    if ((entry.directory == directory) && base::sameName(entry.name, name)) {
+    if ((entry.directory() == directory) && base::sameName(entry.name, name)) {
       return &entry;
     }
   }

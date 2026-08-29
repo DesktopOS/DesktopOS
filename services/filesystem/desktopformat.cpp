@@ -14,8 +14,18 @@
 namespace desktop::filesystem {
 namespace {
 
-// A directory record's type, said the way Entry says it.
-bool isDirectory(uint16_t type) { return type == desktopfs::kTypeDirectory; }
+// An object header's type, said the way Entry says it. Anything this does not recognise has already
+// been refused by readObjectHeader, so there is no fourth case to answer for.
+Kind kindOf(uint16_t type) {
+  switch (type) {
+  case desktopfs::kTypeDirectory:
+    return Kind::kDirectory;
+  case desktopfs::kTypeSymlink:
+    return Kind::kSymlink;
+  default:
+    return Kind::kFile;
+  }
+}
 } // namespace
 
 base::Async<bool> DesktopFormat::readBlock(Reader &reader, const desktopfs::Pointer &pointer,
@@ -294,7 +304,8 @@ base::Async<bool> DesktopFormat::list(Reader &reader, Inode directory, std::vect
       entry.name = record.name;
       entry.inode = record.object;
       entry.size = about.header.size;
-      entry.directory = isDirectory(about.header.type);
+      entry.kind = kindOf(about.header.type);
+      entry.executable = about.header.executable();
       entry.modified = about.header.modified;
       entry.readOnly = about.header.readOnly();
       into.push_back(std::move(entry));
@@ -302,6 +313,28 @@ base::Async<bool> DesktopFormat::list(Reader &reader, Inode directory, std::vect
   }
 
   co_return true;
+}
+
+base::Async<bool> DesktopFormat::readLink(Reader &reader, Inode link, std::string &into) {
+  auto found = co_await headerOf(reader, link);
+  if (!found.found || (found.header.type != desktopfs::kTypeSymlink)) {
+    co_return false;
+  }
+
+  // A link's target is the whole of its contents, so it is read the way anything small is. A target
+  // longer than a path can be is refused here rather than handed on: what would follow is a walk of
+  // something nothing could have written.
+  if (found.header.size > desktopfs::kBlockSize) {
+    co_return false;
+  }
+
+  std::vector<uint8_t> bytes;
+  if (!co_await readObject(reader, found.header, bytes)) {
+    co_return false;
+  }
+
+  into.assign(reinterpret_cast<const char *>(bytes.data()), static_cast<size_t>(found.header.size));
+  co_return !into.empty();
 }
 
 base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t offset) {

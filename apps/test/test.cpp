@@ -5005,8 +5005,8 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   printf("  Root entries:\n");
   bool testFound = false;
   for (auto entry : listed.results().getEntries()) {
-    printf("    %s%s\n", entry.getName().cStr(), entry.getDirectory() ? "/" : "");
-    if (!strcmp(entry.getName().cStr(), "Test") && entry.getDirectory()) {
+    printf("    %s%s\n", entry.getName().cStr(), (entry.getKind() == ::Kind::DIRECTORY) ? "/" : "");
+    if (!strcmp(entry.getName().cStr(), "Test") && (entry.getKind() == ::Kind::DIRECTORY)) {
       testFound = true;
     }
   }
@@ -5376,7 +5376,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
         found = true;
         inode = entry.getInode();
         failures += entry.getSize() != kWritten;
-        failures += entry.getDirectory();
+        failures += (entry.getKind() == ::Kind::DIRECTORY);
       }
     }
   }
@@ -5739,7 +5739,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   bool system = false;
   bool volumes = false;
   for (auto entry : listed.results().getEntries()) {
-    printf("  %s%s\n", entry.getName().cStr(), entry.getDirectory() ? "/" : "");
+    printf("  %s%s\n", entry.getName().cStr(), (entry.getKind() == ::Kind::DIRECTORY) ? "/" : "");
     system = system || !strcmp(entry.getName().cStr(), "Desktop");
     volumes = volumes || !strcmp(entry.getName().cStr(), "Volumes");
   }
@@ -5886,6 +5886,36 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
     transport.stop();
     desktop::base::handleClose(sectors.file);
+  }
+
+  // The two symbolic links beside that fixture, which are the same file reached by a name that is
+  // not its own. A relative target continues from the directory the link is in and an absolute one
+  // starts again from the root the walk was given, so these are two different pieces of the walker
+  // and not one checked twice.
+  for (const char *link : {"/Desktop/Test/Relative.txt", "/Desktop/Test/Absolute.txt"}) {
+    auto followed = co_await desktop::vfs::openPath(executor, root, link, rootDevice);
+    if (!followed.ok() || !followed.file.isValid()) {
+      debugf("  walking to %s failed with %ld.\n", link, static_cast<long>(followed.status));
+      ++failures;
+      continue;
+    }
+
+    desktop::base::rpc::Client linkTransport(executor, followed.file,
+                                             desktop::rpc::File::kInterfaceId);
+    desktop::rpc::File::Client target(linkTransport);
+    linkTransport.start();
+
+    auto measured = co_await target.infoRequest().send();
+    if (!measured.ok() || (measured.results().getSize() != 600 * 512)) {
+      debugf("  %s does not reach the file it names.\n", link);
+      ++failures;
+    } else {
+      debugf("  %s reaches %llu bytes.\n", link,
+             static_cast<unsigned long long>(measured.results().getSize()));
+    }
+
+    linkTransport.stop();
+    desktop::base::handleClose(followed.file);
   }
 
   // A path shape this system does not have. The walker refuses it rather than resolving it, because

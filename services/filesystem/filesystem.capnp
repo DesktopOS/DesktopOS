@@ -2,13 +2,32 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
+# What a name in a directory holds.
+#
+# Three kinds rather than a pair of flags, because they exclude one another and a pair would have a
+# fourth state nothing means. A format that cannot hold a symlink simply never says this.
+enum Kind {
+  file @0;
+  directory @1;
+  symlink @2;
+}
+
 # What a directory says about one of the things in it. Not a handle: naming what is there and
 # reaching it are separate steps, because listing a directory of a thousand files should not mint a
 # thousand channels.
 struct DirectoryEntry {
   name @0 :Text;
   size @1 :UInt64;
-  directory @2 :Bool;
+  kind @2 :Kind;
+
+  # Whether this is a program. The Loader has a use for it and nothing else does yet; a format that
+  # does not record it says false, which is what FAT and the boot archive both do.
+  #
+  # There is no read or write bit beside it, and that is deliberate rather than unfinished. This is
+  # a single-user system whose isolation is a process being handed a different root -- see the note
+  # in services/vfs/vfs.cpp -- so a bit saying whether a different user may read a file would
+  # describe a question nothing here asks.
+  executable @6 :Bool;
 
   # Seconds since the epoch, and zero for a format that records no times -- the boot archive is
   # one. Zero means unknown rather than 1970, and a caller that prints a date should say so.
@@ -95,6 +114,14 @@ interface Directory {
   # `device` has the same inherited-mount meaning as it does on open().
   openDirectory @1 (name :Text) -> (directory :UInt32 $Rpc.handle(channel), device :UInt64);
 
+  # What a symbolic link names, which is the whole of what one is: a name and the text it stands
+  # for. kInvalid is a name that is not a link, and kNotFound one the directory does not hold.
+  #
+  # A method rather than a field of the listing, because a target is as long as a path and a listing
+  # is a batch of sixty-four entries -- and rather than reading the link as a file, because a caller
+  # walking a path wants the text and not a pageset it would have to map to see one line of it.
+  readLink @7 (name :Text) -> (target :Text);
+
   # A batch at a time, because a directory is larger than a message. `cursor` is zero to begin and
   # afterwards whatever the last answer's `next` was; `more` says whether asking again is worth it.
   list @2 (cursor :UInt32) -> (entries :List(DirectoryEntry), next :UInt32, more :Bool);
@@ -153,7 +180,8 @@ interface Directory {
 # A terminal, a pipe and a socket are not files and are not mappable. When they exist they get an
 # interface of their own and a Directory hands out either.
 interface File {
-  info @0 () -> (size :UInt64, modified :UInt64, readOnly :Bool, inode :UInt64);
+  info @0 () -> (size :UInt64, modified :UInt64, readOnly :Bool, inode :UInt64,
+                 executable :Bool);
 
   # The file's pages, and the window of them that is the file.
   #
@@ -175,7 +203,7 @@ interface File {
   # it is allowed. A caller that only means to read asks for a read-only mapping and the extra right
   # costs it nothing.
   map @1 () -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64,
-                modified :UInt64, readOnly :Bool, inode :UInt64);
+                modified :UInt64, readOnly :Bool, inode :UInt64, executable :Bool);
 
   # Writes back everything written through the mapping that has not reached the volume yet.
   #

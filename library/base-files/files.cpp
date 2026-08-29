@@ -101,7 +101,10 @@ struct FileDescription {
 
 struct DirectoryEntry {
   std::string name;
-  bool directory = false;
+
+  // What readdir reports as d_type, kept as the schema's own value rather than as a pair of flags:
+  // the three are exclusive and the translation belongs in one place.
+  ::Kind kind = ::Kind::FILE;
 };
 
 struct DirectoryDescription {
@@ -698,7 +701,7 @@ base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
     }
 
     for (auto entry : result.results().getEntries()) {
-      into.entries.push_back({entry.getName().cStr(), entry.getDirectory()});
+      into.entries.push_back({entry.getName().cStr(), entry.getKind()});
     }
     cursor = result.results().getNext();
     more = result.results().getMore();
@@ -1573,7 +1576,9 @@ int Files::readEntries(int descriptor, void *buffer, size_t capacity, size_t *us
     record->d_ino = static_cast<ino_t>(directory.position + 1);
     record->d_off = static_cast<off_t>(directory.position + 1);
     record->d_reclen = static_cast<reclen_t>(recordSize);
-    record->d_type = source.directory ? DT_DIR : DT_REG;
+    record->d_type = (source.kind == ::Kind::DIRECTORY) ? DT_DIR
+                     : (source.kind == ::Kind::SYMLINK) ? DT_LNK
+                                                        : DT_REG;
     memcpy(record->d_name, source.name.c_str(), source.name.size() + 1);
 
     ++directory.position;

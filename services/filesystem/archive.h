@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <desktop/boot_archive.h>
+#include <filesystem/format.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
@@ -32,13 +33,17 @@ namespace desktop::filesystem::archive {
 struct Entry {
   std::string name;
   uint64_t size = 0;
-  bool directory = false;
+  Kind kind = Kind::kFile;
 
   // The archive format records no times and no attributes -- see tools/mkbootarchive.py, whose
   // entries are a path, an offset and a length. These are here because listEntries() fills them
-  // for every backend, and they stay zero because zero is what "unknown" is.
+  // for every backend, and they stay zero because zero is what "unknown" is. It holds no symbolic
+  // link either, so kind is never Kind::kSymlink.
+  bool executable = false;
   uint64_t modified = 0;
   bool readOnly = false;
+
+  bool directory() const { return kind == Kind::kDirectory; }
 
   // Which node this names, indexing Tree::nodes for a directory and Tree::files for a file.
   size_t index = 0;

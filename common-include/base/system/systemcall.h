@@ -106,6 +106,10 @@ enum class SystemCallError : long {
   // yet.
   kNoCall = 38,
 
+  // ELOOP. A path walk followed symbolic links until it stopped believing there was an end to
+  // them, which is the only way a walk can fail to terminate and so the only thing it counts.
+  kTooManyLinks = 40,
+
   // ETIMEDOUT. A wait reached the time it was given without what it was waiting for arriving. It
   // is not kNotReady: that says there was nothing there when asked, and this says the asking is
   // over, which is a difference a condition variable with a deadline has to be able to see.

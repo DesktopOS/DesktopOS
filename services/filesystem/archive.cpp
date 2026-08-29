@@ -33,7 +33,7 @@ std::string_view step(std::string_view &path) {
 
 size_t Tree::directory(size_t parent, std::string_view name) {
   for (const auto &entry : nodes_[parent].entries) {
-    if (entry.directory && base::sameName(entry.name, name)) {
+    if (entry.directory() && base::sameName(entry.name, name)) {
       return entry.index;
     }
   }
@@ -47,7 +47,7 @@ size_t Tree::directory(size_t parent, std::string_view name) {
   // initialiser silently put the index into the one that happened to be third.
   nodes_[parent].entries.push_back({
       .name = std::string(name),
-      .directory = true,
+      .kind = Kind::kDirectory,
       .index = index,
       .inode = inodeOf(index, true),
   });

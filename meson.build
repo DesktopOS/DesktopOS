@@ -1107,6 +1107,18 @@ if user_space_supported
 
   volume_command += ['--fixture', '/Test/Sectors.txt', '600']
 
+  # Two links to that fixture, one named from where it sits and one from the root, because those
+  # are the two things a walk has to do differently: a relative target continues from the directory
+  # the link was found in, and an absolute one starts again from the root the walk was given.
+  volume_command += [
+    '--symlink',
+    '/Test/Relative.txt',
+    'Sectors.txt',
+    '--symlink',
+    '/Test/Absolute.txt',
+    '/Desktop/Test/Sectors.txt',
+  ]
+
   volume_image = custom_target(
     'Volume.img',
     output: 'Volume.img',

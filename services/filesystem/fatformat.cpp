@@ -177,8 +177,17 @@ base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<E
 
   into.reserve(records.size());
   for (auto &record : records) {
-    into.push_back(Entry{std::move(record.name), record.cluster, record.size, record.directory,
-                         record.modified, record.readOnly});
+    // Designated, because a positional initialiser silently puts a value into whichever field
+    // happens to be next when Entry grows one -- which is the mistake archive.cpp records having
+    // made.
+    into.push_back(Entry{
+        .name = std::move(record.name),
+        .inode = record.cluster,
+        .size = record.size,
+        .kind = record.directory ? Kind::kDirectory : Kind::kFile,
+        .modified = record.modified,
+        .readOnly = record.readOnly,
+    });
   }
 
   co_return true;
@@ -697,7 +706,12 @@ base::Async<bool> FatFormat::allocate(Reader &reader, Inode directory, const std
 
   (void)co_await saveHints(reader);
 
-  into = Entry{name, first, size, false, modified, found.entry.readOnly};
+  into = Entry{.name = name,
+               .inode = first,
+               .size = size,
+               .kind = Kind::kFile,
+               .modified = modified,
+               .readOnly = found.entry.readOnly};
   co_return true;
 }
 
@@ -794,7 +808,12 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
 
   (void)co_await saveHints(reader);
 
-  into = Entry{name, first, size, false, modified, found.entry.readOnly};
+  into = Entry{.name = name,
+               .inode = first,
+               .size = size,
+               .kind = Kind::kFile,
+               .modified = modified,
+               .readOnly = found.entry.readOnly};
   co_return true;
 }
 
@@ -881,12 +900,12 @@ base::Async<bool> FatFormat::rename(Reader &reader, Inode directory, const std::
     co_return false;
   }
 
-  into = Entry{to,
-               found.entry.cluster,
-               found.entry.size,
-               found.entry.directory,
-               found.entry.modified,
-               found.entry.readOnly};
+  into = Entry{.name = to,
+               .inode = found.entry.cluster,
+               .size = found.entry.size,
+               .kind = found.entry.directory ? Kind::kDirectory : Kind::kFile,
+               .modified = found.entry.modified,
+               .readOnly = found.entry.readOnly};
   co_return true;
 }
 
@@ -945,7 +964,12 @@ base::Async<bool> FatFormat::create(Reader &reader, Inode directory, const std::
 
   (void)co_await saveHints(reader);
 
-  into = Entry{name, cluster, 0, isDirectory, modified, false};
+  into = Entry{.name = name,
+               .inode = cluster,
+               .size = 0,
+               .kind = isDirectory ? Kind::kDirectory : Kind::kFile,
+               .modified = modified,
+               .readOnly = false};
   co_return true;
 }
 

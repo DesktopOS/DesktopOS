@@ -143,6 +143,7 @@ static bool isFailure(long value) {
   case SystemCallError::kInvalid:
   case SystemCallError::kOutOfBounds:
   case SystemCallError::kDeadlock:
+  case SystemCallError::kTooManyLinks:
   case SystemCallError::kNoCall:
   case SystemCallError::kTimedOut:
   case SystemCallError::kCanceled:

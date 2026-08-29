@@ -26,18 +26,30 @@ namespace desktop::filesystem {
 // cached file is keyed by, so two openings of one name have to produce the same value.
 using Inode = uint64_t;
 
+// What a name in a directory holds. Three kinds rather than a pair of flags, because they exclude
+// one another; the schema says the same in services/filesystem/filesystem.capnp.
+enum class Kind : uint8_t { kFile, kDirectory, kSymlink };
+
 // What a directory says about one of the things in it.
 struct Entry {
   std::string name;
   Inode inode = 0;
   uint64_t size = 0;
-  bool directory = false;
+  Kind kind = Kind::kFile;
+
+  // Whether this is a program. No read or write bit beside it: isolation here is a process being
+  // handed a different root rather than a comparison of who is asking, so a permission bit would
+  // describe a question nothing asks. See services/storage.md.
+  bool executable = false;
 
   // When the format says it was last written, in seconds since the epoch, and whether the format
   // says it may not be. Zero and false are what a format that records neither answers, which is
   // "unknown" rather than 1970 -- see the note in services/filesystem/filesystem.capnp.
   uint64_t modified = 0;
   bool readOnly = false;
+
+  bool directory() const { return kind == Kind::kDirectory; }
+  bool symlink() const { return kind == Kind::kSymlink; }
 };
 
 // Where a run of a file's bytes lives on the volume.
@@ -208,6 +220,14 @@ public:
 
   // Everything in a directory, in the order the format holds it.
   virtual base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) = 0;
+
+  // What a symbolic link names. False for anything that is not one, and for a format that cannot
+  // hold one -- which is what the default here says, so a format gains links by overriding this and
+  // saying Kind::kSymlink in a listing, and by nothing else.
+  virtual base::Async<bool> readLink(Reader &reader, Inode link, std::string &into) {
+    (void)reader, (void)link, (void)into;
+    co_return false;
+  }
 
   // Where the byte at `offset` of a file lives. A length of zero is the end of what this file has
   // there, which is what stops the fetch loop.

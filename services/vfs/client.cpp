@@ -17,8 +17,16 @@
 namespace desktop::vfs {
 namespace {
 
+// How many symbolic links one walk will follow before it decides there is no end to them. Sixteen
+// is not a meaningful number; the point is that there is one, because a link naming itself would
+// otherwise be a walk that never returns.
+constexpr unsigned kMaximumFollows = 16;
+
 // Splits a path into the components a walk visits, or answers false for one this will not walk.
-bool components(std::string_view path, std::vector<std::string_view> &into) {
+//
+// Owned strings rather than views into the path, because following a link rewrites the components
+// that are left and the text it rewrites them with does not outlive the call that read it.
+bool components(std::string_view path, std::vector<std::string> &into) {
   size_t at = 0;
   while (at < path.size()) {
     auto end = path.find('/', at);
@@ -37,10 +45,53 @@ bool components(std::string_view path, std::vector<std::string_view> &into) {
       return false;
     }
 
-    into.push_back(name);
+    into.push_back(std::string(name));
   }
 
   return true;
+}
+
+// What a name is a link to, or empty for a name that is not one.
+//
+// Not a failure: every walk that meets a component it cannot open as a directory asks this, and
+// almost every one of them is asking about an ordinary file. See the note on Directory.readLink.
+base::Async<std::string> linkTarget(rpc::Directory::Client &at, const std::string &name) {
+  auto request = at.readLinkRequest();
+  request.setName(name.c_str());
+
+  auto answer = co_await request.send();
+  co_return answer.ok() ? std::string(answer.results().getTarget().cStr()) : std::string();
+}
+
+// Replaces the component at `index` with what the link there named.
+//
+// A target with a leading slash is walked from the root the caller started at rather than from
+// where the link was found, which is what makes an absolute link mean the same thing wherever it
+// sits. False is a walk that has followed enough of them.
+bool follow(std::vector<std::string> &names, size_t &index, const std::string &target,
+            unsigned &follows, bool &restart) {
+  if (++follows > kMaximumFollows) {
+    return false;
+  }
+
+  std::vector<std::string> inside;
+  if (!components(target, inside)) {
+    return false;
+  }
+
+  restart = !target.empty() && (target.front() == '/');
+
+  std::vector<std::string> rebuilt;
+  if (!restart) {
+    rebuilt.assign(names.begin(), names.begin() + static_cast<long>(index));
+  }
+
+  rebuilt.insert(rebuilt.end(), inside.begin(), inside.end());
+  rebuilt.insert(rebuilt.end(), names.begin() + static_cast<long>(index) + 1, names.end());
+
+  names = std::move(rebuilt);
+  index = restart ? 0 : index;
+  return !names.empty();
 }
 } // namespace
 
@@ -49,7 +100,7 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
   Opened opened;
   opened.device = device;
 
-  std::vector<std::string_view> names;
+  std::vector<std::string> names;
   if (!components(path, names)) {
     opened.status = SystemCallError::kInvalid;
     co_return opened;
@@ -71,9 +122,11 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
   std::vector<ChannelHandle> passed;
 
   auto *at = &from;
+  unsigned follows = 0;
 
-  for (size_t index = 0; index < names.size(); ++index) {
-    std::string name(names[index]);
+  for (size_t index = 0; index < names.size();) {
+    std::string name = names[index];
+    bool restart = false;
 
     // The last component is where the walk ends, and a caller may have wanted either kind. Ask for
     // a file first and take a directory when there is no such file, so that a path naming a
@@ -96,11 +149,33 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       directoryRequest.setName(name.c_str());
 
       auto directory = co_await directoryRequest.send();
-      opened.status = directory.status();
       if (directory.ok()) {
+        opened.status = SystemCallError::kSuccess;
         opened.directory = directory.handles.directory;
         if (auto changed = directory.results().getDevice()) {
           opened.device = changed;
+        }
+        break;
+      }
+
+      // Neither a file nor a directory, and the name is there: a link is what is left. This costs
+      // nothing on the ordinary paths, because a directory answered above and a name that is not
+      // there said so rather than kInvalid.
+      opened.status = directory.status();
+      if (opened.status == SystemCallError::kInvalid) {
+        auto target = co_await linkTarget(*at, name);
+        if (!target.empty()) {
+          if (!follow(names, index, target, follows, restart)) {
+            opened.status = SystemCallError::kTooManyLinks;
+            break;
+          }
+
+          if (restart) {
+            at = &from;
+            opened.device = device;
+          }
+
+          continue;
         }
       }
 
@@ -113,6 +188,26 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
     auto step = co_await request.send();
     if (!step.ok()) {
       opened.status = step.status();
+
+      // A component in the middle that is there and is not a directory. A link is followed and
+      // anything else is the error it already was.
+      if (opened.status == SystemCallError::kInvalid) {
+        auto target = co_await linkTarget(*at, name);
+        if (!target.empty()) {
+          if (!follow(names, index, target, follows, restart)) {
+            opened.status = SystemCallError::kTooManyLinks;
+            break;
+          }
+
+          if (restart) {
+            at = &from;
+            opened.device = device;
+          }
+
+          continue;
+        }
+      }
+
       break;
     }
 
@@ -129,6 +224,7 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
     passed.push_back(step.handles.directory);
     clients.push_back(std::make_unique<rpc::Directory::Client>(*walked.back()));
     at = clients.back().get();
+    ++index;
   }
 
   // Every intermediate directory is closed behind the walk. Only what the last component named is
@@ -148,13 +244,13 @@ base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client 
   Parent parent;
   parent.device = device;
 
-  std::vector<std::string_view> names;
+  std::vector<std::string> names;
   if (!components(path, names) || names.empty()) {
     parent.status = SystemCallError::kInvalid;
     co_return parent;
   }
 
-  parent.name = std::string(names.back());
+  parent.name = names.back();
   names.pop_back();
 
   // One component, so the directory it goes in is the one the walk was given. Nothing is handed
@@ -169,9 +265,11 @@ base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client 
   std::vector<ChannelHandle> passed;
 
   auto *at = &from;
+  unsigned follows = 0;
 
-  for (size_t index = 0; index < names.size(); ++index) {
-    std::string name(names[index]);
+  for (size_t index = 0; index < names.size();) {
+    std::string name = names[index];
+    bool restart = false;
 
     auto request = at->openDirectoryRequest();
     request.setName(name.c_str());
@@ -179,6 +277,27 @@ base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client 
     auto step = co_await request.send();
     if (!step.ok()) {
       parent.status = step.status();
+
+      // Links are followed on the way to the parent for the reason openPath follows them: a walk
+      // that stopped at one here and not there would make creating a file somewhere mean something
+      // different from reading one there.
+      if (parent.status == SystemCallError::kInvalid) {
+        auto target = co_await linkTarget(*at, name);
+        if (!target.empty()) {
+          if (!follow(names, index, target, follows, restart)) {
+            parent.status = SystemCallError::kTooManyLinks;
+            break;
+          }
+
+          if (restart) {
+            at = &from;
+            parent.device = device;
+          }
+
+          continue;
+        }
+      }
+
       break;
     }
 
@@ -204,6 +323,7 @@ base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client 
     passed.push_back(step.handles.directory);
     clients.push_back(std::make_unique<rpc::Directory::Client>(*walked.back()));
     at = clients.back().get();
+    ++index;
   }
 
   // Every directory the walk passed through is closed behind it, the way openPath closes them.

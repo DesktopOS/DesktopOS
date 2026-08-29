@@ -144,7 +144,7 @@ public:
     for (uint32_t index = 0; index < count; ++index) {
       listed[index].setName(points_[cursor + index].name.c_str());
       listed[index].setSize(0);
-      listed[index].setDirectory(true);
+      listed[index].setKind(::Kind::DIRECTORY);
 
       // One apiece, and stable for as long as the namespace is: a mount point is at a fixed
       // position in this list, and the list is built once.

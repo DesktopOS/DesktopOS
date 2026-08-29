@@ -302,6 +302,14 @@ the system partition wants would be the wrong trade.
 whole block. Forty spare bytes in the header would hold neither, and a header wide enough for a path
 is a table with half as many entries per block.
 
+**Names for the toybox commands.** Upstream reaches each of its commands through a symlink to the
+one multicall binary, and the port generates a shell function apiece instead. The format can hold the
+links now; what is left is the shell finding them and the binary being entered under the name that
+was used, which is a change to the port rather than to any of this.
+
+**Making a symbolic link.** They can be read and followed, and the host writer puts them in an image.
+Creating one on a mounted volume is a write, and arrives with the rest of the write path.
+
 **A hash index on directories.** Lookup is a scan of a cached listing.
 
 **Directory compaction.** A removed record is reusable and nothing reclaims the space it left.
@@ -321,7 +329,7 @@ refers to an object and no second name may.
 | 1 | `Block.flush`, `VIRTIO_BLK_T_FLUSH`, the partition type, one `Desktop.img` | |
 | 2 | The read path: checkpoints, the object table, the pointer trees, directories -- `probe`, `list`, `extent`; holes in the fill loop | done |
 | 3 | `tools/mkdesktopfs.py`, with `--check`; `/Desktop` mounts desktopfs read-only | done |
-| 4 | Symlinks and the executable bit, through `Entry`, the schema, the walker, and the toybox port | |
+| 4 | Symlinks and the executable bit, through `Entry`, the schema and the walker | done |
 | 5 | The write path: `allocate`, `truncate`, `create`, `remove`, `rename`, and the commit | |
 | 6 | Snapshots: the snapshot table, retained roots, `FileSystem.snapshot` | |
 | 7 | Snapshot reclaim: mark and sweep over the live roots | |

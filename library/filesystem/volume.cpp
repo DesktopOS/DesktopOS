@@ -63,6 +63,7 @@ struct Volume::State {
     // entry is what knows and a file has no record of its own to go back to.
     uint64_t modified = 0;
     bool readOnly = false;
+    bool executable = false;
 
     // Where its record is, which is what changing the file needs: a file's length and its first
     // block live in the entry its parent holds, and an inode is not enough to find that.
@@ -196,6 +197,15 @@ public:
     const auto *entry = findEntry(directory_.entries, context.params().getName().cStr(), false);
     if (!entry) {
       context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // A symbolic link is refused here rather than opened as the file whose bytes are its target,
+    // which would hand a caller the path where it asked for what the path names. kInvalid is what a
+    // directory opened as a file already answers, and it means the same thing: there is something
+    // here and it is not what you asked for. A caller that can follow one asks readLink next.
+    if (entry->symlink()) {
+      context.fail(SystemCallError::kInvalid);
       co_return;
     }
 
@@ -352,9 +362,14 @@ public:
   }
 
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override {
-    const auto *entry = findEntry(directory_.entries, context.params().getName().cStr(), true);
+    std::string wanted = context.params().getName().cStr();
+    const auto *entry = findEntry(directory_.entries, wanted.c_str(), true);
     if (!entry) {
-      context.fail(SystemCallError::kNotFound);
+      // The same distinction open() makes, the other way round: a name that is a link is not a
+      // directory, and saying so is what lets a walk follow it rather than stop.
+      const auto *other = findEntry(directory_.entries, wanted.c_str(), false);
+      context.fail((other && other->symlink()) ? SystemCallError::kInvalid
+                                               : SystemCallError::kNotFound);
       co_return;
     }
 
@@ -365,6 +380,26 @@ public:
     }
 
     context.handles.directory = volume_.serveDirectory(*opened);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled readLink(ReadLinkContext context) override {
+    std::string wanted = context.params().getName().cStr();
+    const auto *entry = findEntry(directory_.entries, wanted.c_str(), false);
+    if (!entry) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    std::string target;
+    if (!entry->symlink() ||
+        !co_await volume_.format->readLink(*volume_.reader, entry->inode, target)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    context.results().setTarget(target.c_str());
     context.reply();
     co_return;
   }
@@ -397,6 +432,7 @@ public:
     context.results().setModified(file.modified);
     context.results().setReadOnly(volume_.readOnly || file.readOnly);
     context.results().setInode(file.inode);
+    context.results().setExecutable(file.executable);
     context.reply();
     co_return;
   }
@@ -428,6 +464,7 @@ public:
     context.results().setModified(file.modified);
     context.results().setReadOnly(volume_.readOnly || file.readOnly);
     context.results().setInode(file.inode);
+    context.results().setExecutable(file.executable);
     context.reply();
     co_return;
   }
@@ -498,6 +535,7 @@ size_t Volume::State::openFile(Inode parent, const Entry &entry) {
   file->size = size;
   file->modified = entry.modified;
   file->readOnly = entry.readOnly;
+  file->executable = entry.executable;
   file->parent = parent;
   file->name = entry.name;
 

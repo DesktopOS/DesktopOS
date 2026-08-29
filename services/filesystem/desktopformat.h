@@ -38,6 +38,7 @@ public:
 
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) override;
+  base::Async<bool> readLink(Reader &reader, Inode link, std::string &into) override;
 
 private:
   // What one object header lookup answers with. `found` is false for an object number this volume

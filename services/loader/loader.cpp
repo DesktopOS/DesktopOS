@@ -326,7 +326,7 @@ desktop::base::Async<bool> NamespaceSource::fill(desktop::base::Executor &execut
     }
 
     for (auto entry : listed.results().getEntries()) {
-      if (entry.getDirectory()) {
+      if (entry.getKind() == ::Kind::DIRECTORY) {
         continue;
       }
 
@@ -1111,7 +1111,7 @@ private:
       }
 
       for (auto entry : listed.results().getEntries()) {
-        if (!entry.getDirectory()) {
+        if (!(entry.getKind() == ::Kind::DIRECTORY)) {
           files.emplace_back(entry.getName().cStr());
         }
       }
