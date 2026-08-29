@@ -24,4 +24,22 @@ interface Block {
 
   write @2 (block :UInt64, count :UInt32, buffer :UInt32 $Rpc.handle(pageset), offset :UInt64)
         -> (transferred :UInt32);
+
+  # Does not return until everything already written is on the medium.
+  #
+  # A device is entitled to report a write complete once it has the bytes and to put them down in
+  # whatever order suits it afterwards, so "written" and "durable" are two different things and
+  # every ordering guarantee a file system makes needs the second one. A copy-on-write format's
+  # checkpoint is the sharpest case: written before the tree it points at, it is a checkpoint
+  # naming blocks that hold nothing -- see services/storage.md.
+  #
+  # It is the whole device, not a range, because that is what the hardware offers. A partition
+  # flushing flushes the disk it was cut from and everything else on it.
+  #
+  # kNoCall is a device with no volatile write cache, and it is a success rather than a refusal:
+  # every storage class this speaks to ties the command's existence to the cache's, so a device
+  # that has no way to be told to empty one has nothing in one. A caller wanting durability has it
+  # already. Any other failure is a flush that was attempted and did not happen, and a format that
+  # was ordering writes around it has to stop rather than commit.
+  flush @3 () -> ();
 }

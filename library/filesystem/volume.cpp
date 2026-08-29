@@ -438,6 +438,14 @@ public:
       co_return;
     }
 
+    // And then the device, because this is what fsync() reaches and fsync() promises the bytes are
+    // on the medium -- not that a driver has accepted them. Without it the call returns as soon as
+    // the writes were acknowledged, which is a promise the device has not made.
+    if (!co_await volume_.reader->flush()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
     context.reply();
     co_return;
   }
@@ -911,7 +919,9 @@ base::Async<bool> Volume::State::flushEverything() {
     ok = (co_await writeBack(index)) && ok;
   }
 
-  co_return ok;
+  // Once, after all of them, rather than once per file: a barrier is a property of the device and
+  // not of a file, so asking per file would be the same wait repeated for every file on the volume.
+  co_return (co_await reader->flush()) && ok;
 }
 
 base::Task Volume::State::flusher() {

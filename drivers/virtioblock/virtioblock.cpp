@@ -53,11 +53,17 @@ static_assert(sizeof(Request) == 16);
 
 constexpr uint32_t kRequestRead = 0;
 constexpr uint32_t kRequestWrite = 1;
+constexpr uint32_t kRequestFlush = 4;
 constexpr uint8_t kStatusOk = 0;
 
 // The read-only feature. A device offering it will refuse writes, and a driver that did not notice
 // would discover that one failed request at a time.
 constexpr uint64_t kFeatureReadOnly = uint64_t{1} << 5;
+
+// The cache-flush feature. A device that does not offer it either has no write-back cache to empty
+// or will not say when it has, and the difference does not matter to a caller: neither one can be
+// asked to make an ordering promise, so flush() refuses rather than returning as though it had.
+constexpr uint64_t kFeatureFlush = uint64_t{1} << 9;
 
 // Where the capacity is in the device's configuration space, in 512-byte sectors.
 constexpr size_t kConfigurationCapacity = 0;
@@ -171,6 +177,7 @@ struct BoundDevice {
 
   uint64_t capacity = 0;
   bool readOnly = false;
+  bool flushes = false;
 
   desktop::base::Channel provider;
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer;
@@ -406,6 +413,67 @@ public:
 
   desktop::base::rpc::Handled write(WriteContext context) override {
     return transfer(std::move(context), true);
+  }
+
+  // Empties the device's write-back cache, and does not answer until it has.
+  //
+  // Two descriptors rather than three, which is the whole difference from a transfer: the
+  // specification gives a flush no data, so the chain is the header the device reads and the status
+  // byte it writes. It takes a slot anyway -- for the header and the status byte it needs somewhere
+  // to put, and because a flush that could not be counted among the outstanding transfers would be
+  // a completion the pump had no slot to deliver to.
+  desktop::base::rpc::Handled flush(FlushContext context) override {
+    if (!device_.flushes) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+
+    auto index = co_await SlotAwaiter(device_);
+    if (index == kNoSlot) {
+      context.fail(desktop::SystemCallError::kNotReady);
+      co_return;
+    }
+
+    auto &slot = device_.slots[index];
+
+    slot.request->type = kRequestFlush;
+    slot.request->reserved = 0;
+    slot.request->sector = 0;
+    *slot.status = 0xff;
+
+    desktop::virtio::Queue::Buffer buffers[] = {
+        {slot.requestAddress, sizeof(Request), false},
+        {slot.statusAddress, 1, true},
+    };
+
+    if (!device_.queue.offer(buffers, 2, slot.head)) {
+      releaseSlot(device_, index);
+      context.fail(desktop::SystemCallError::kNotReady);
+      co_return;
+    }
+
+    slot.offered = true;
+    device_.transport->notify(0);
+
+    co_await CompletionAwaiter(device_, index);
+
+    if (device_.stopped) {
+      releaseSlot(device_, index);
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+
+    auto status = *slot.status;
+    releaseSlot(device_, index);
+
+    if (status != kStatusOk) {
+      desktop::base::logError("%s failed a flush with status %u.", device_.name.c_str(), status);
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    context.reply();
+    co_return;
   }
 
 private:
@@ -733,9 +801,11 @@ public:
         executor_, device->provider.handle(), *servers_.back());
     device->providerServer->start();
 
-    desktop::base::logInfo("Took %s: %llu blocks of %u bytes%s, interrupt %u.", name.c_str(),
+    desktop::base::logInfo("Took %s: %llu blocks of %u bytes%s%s, interrupt %u.", name.c_str(),
                            static_cast<unsigned long long>(device->capacity), kBlockSize,
-                           device->readOnly ? ", read only" : "", description.getInterruptNumber());
+                           device->readOnly ? ", read only" : "",
+                           device->flushes ? "" : ", no cache flush",
+                           description.getInterruptNumber());
 
     context.handles.provider = pair.second.release();
     devices_.push_back(std::move(device));
@@ -776,12 +846,13 @@ private:
     }
 
     uint64_t settled = 0;
-    if (!device.transport->negotiate(kFeatureReadOnly, settled)) {
+    if (!device.transport->negotiate(kFeatureReadOnly | kFeatureFlush, settled)) {
       desktop::base::logError("Could not agree on features with %s.", device.name.c_str());
       return false;
     }
 
     device.readOnly = (settled & kFeatureReadOnly) != 0;
+    device.flushes = (settled & kFeatureFlush) != 0;
 
     // The capacity is in the device's own configuration space rather than in any register the
     // transport defines, and it is in 512-byte sectors whatever the device calls a block.

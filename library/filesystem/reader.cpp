@@ -301,6 +301,17 @@ base::Async<Held> Reader::read(uint64_t block, uint32_t count) {
   co_return held;
 }
 
+base::Async<bool> Reader::flush() {
+  // A read-only volume has nothing outstanding to make durable, and answering true saves every
+  // caller a special case for the mount it is least likely to be testing.
+  if (readOnly_) {
+    co_return true;
+  }
+
+  auto answer = co_await state_->block.flushRequest().send();
+  co_return answer.ok() || (answer.status() == SystemCallError::kNoCall);
+}
+
 base::Async<bool> Reader::zero(uint64_t block, uint32_t count) {
   if (!count) {
     co_return true;

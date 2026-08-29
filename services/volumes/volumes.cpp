@@ -167,6 +167,23 @@ public:
     co_return;
   }
 
+  // Forwarded whole, there being no such thing as flushing part of a device.
+  //
+  // Which means a volume asking for one empties the cache of every other volume on the same disk as
+  // well. That is not a leak -- it tells a caller nothing and lets it change nothing -- and the
+  // alternative, refusing to flush a partitioned disk, would leave no volume able to promise
+  // anything about ordering.
+  base::rpc::Handled flush(FlushContext context) override {
+    auto answer = co_await disk_.block->flushRequest().send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    context.reply();
+    co_return;
+  }
+
 private:
   // Subtraction rather than `block + count <= count_`, because that sum is where an unsigned
   // overflow turns a request past the end into one that looks like it lands inside.

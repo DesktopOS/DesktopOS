@@ -146,6 +146,18 @@ public:
   // read a block, alter it, write it back. `count` blocks must fit in bufferSize().
   base::Async<bool> write(uint64_t block, uint32_t count, const Held &held);
 
+  // Waits for everything already written to be on the medium.
+  //
+  // What makes an ordering promise possible: a device may report a write complete and put the bytes
+  // down later, so a format that has to write B strictly after A calls this in between. See
+  // services/storage.md.
+  //
+  // True for a device that has no volatile cache to empty, which is what a driver answering kNoCall
+  // means -- there is nothing outstanding, so the promise is already kept. False is a barrier that
+  // was asked for and did not happen, and a format that was ordering writes around it has to stop
+  // rather than commit.
+  base::Async<bool> flush();
+
   // Fills a run of blocks with zeroes.
   //
   // Which is what a format has to do to space it has just given to a file: the blocks hold whatever
