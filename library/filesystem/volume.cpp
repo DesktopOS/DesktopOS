@@ -1099,13 +1099,16 @@ base::Async<bool> Volume::mount() {
     co_return false;
   }
 
-  // What the device allows, which is as much as this can ever be. What a particular mount wants is
-  // narrower or the same, and it says so with restrict().
-  state_->readOnly = state_->reader->readOnly();
-
   if (!co_await state_->format->probe(*state_->reader)) {
     co_return false;
   }
+
+  // What the device allows and what the volume itself allows, which is as much as this can ever be.
+  // What a particular mount wants is narrower or the same, and it says so with restrict().
+  //
+  // After the probe rather than before it, because whether a volume refuses to be written to can be
+  // something the format reads off the volume -- a sealed one does.
+  state_->readOnly = state_->reader->readOnly() || state_->format->readOnly();
 
   if (!co_await state_->openDirectory(state_->format->root())) {
     co_return false;

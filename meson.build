@@ -1138,6 +1138,10 @@ if user_space_supported
     'DESKTOPOS',
     '--uuid',
     system_volume_uuid,
+    # Sealed, which is what makes /Desktop read only in the format rather than only in the
+    # namespace's policy: a digest of a volume that then changed would be a digest of nothing, so
+    # a sealed volume refuses every write however it is mounted. See services/storage.md.
+    '--seal',
   ]
   volume_inputs = []
 

@@ -37,6 +37,7 @@ from desktopfs import (
     CHECKPOINT_FIRST,
     CHECKPOINT_TABLE_OFFSET,
     CHECKPOINT_TAIL,
+    DIGEST_SIZE,
     DIRECTORY_RECORD,
     DIRECTORY_RECORD_SIZE,
     FANOUT,
@@ -57,6 +58,7 @@ from desktopfs import (
     SNAPSHOT_TABLE_OFFSET,
     SUPERBLOCK,
     SUPERBLOCK_CHECKSUM_OFFSET,
+    SUPERBLOCK_DIGEST_OFFSET,
     TYPE_DIRECTORY,
     TYPE_FILE,
     TYPE_NONE,
@@ -65,6 +67,7 @@ from desktopfs import (
     checksum,
     levels_for,
     record_length,
+    seal,
 )
 from mkdisk import SECTOR, sector
 from mkfatimage import PARTITION_TYPE_DESKTOPFS, master_boot_record
@@ -269,7 +272,13 @@ def number_objects(root: Entry) -> list[Entry]:
 
 
 def build(
-    blocks: int, root: Entry, label: str, identity: uuidlib.UUID, when: int, occupancy: bytearray | None
+    blocks: int,
+    root: Entry,
+    label: str,
+    identity: uuidlib.UUID,
+    when: int,
+    occupancy: bytearray | None,
+    sealed: bool = False,
 ) -> tuple[bytearray, bytearray]:
     builder = Builder(blocks, occupancy)
     objects = number_objects(root)
@@ -332,6 +341,7 @@ def build(
         CHECKPOINT_FIRST,
         CHECKPOINT_COUNT,
         0,
+        bytes(DIGEST_SIZE),
     )
     digest = checksum(bytes(superblock))
     superblock[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
@@ -348,6 +358,19 @@ def build(
     # other three stay zero, which is a slot that was never written.
     slot = CHECKPOINT_FIRST + (1 % CHECKPOINT_COUNT)
     builder.image[slot * BLOCK_SIZE : (slot + 1) * BLOCK_SIZE] = checkpoint
+
+    # And the seal, last, because it covers everything above it. Written into the superblock, whose
+    # own checksum is then recomputed -- the digest is taken with both of those fields read as
+    # zeroes, so neither has to be settled before it is computed.
+    if sealed:
+        bits = builder.occupancy_now()
+        digest = seal(bytes(builder.image), blocks, lambda block: bits[block // 8] & (1 << (block % 8)))
+
+        superblock[SUPERBLOCK_DIGEST_OFFSET : SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE] = digest
+        superblock[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = bytes(8)
+        again = checksum(bytes(superblock))
+        superblock[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = again.to_bytes(8, "little")
+        builder.image[0:BLOCK_SIZE] = superblock
 
     return builder.image, builder.occupancy_now()
 
@@ -373,8 +396,8 @@ class Volume:
         if len(image) < BLOCK_SIZE * FIRST_FREE_BLOCK:
             raise SystemExit("mkdesktopfs: the image is too small to hold a superblock")
 
-        (magic, version, block_size, self.blocks, identity, label, first, count, digest) = SUPERBLOCK.unpack_from(
-            image, 0
+        (magic, version, block_size, self.blocks, identity, label, first, count, digest, sealed) = (
+            SUPERBLOCK.unpack_from(image, 0)
         )
 
         if magic != MAGIC:
@@ -389,6 +412,7 @@ class Volume:
         if checksum(bytes(bare)) != digest:
             self.complain("the superblock's checksum does not match its contents")
 
+        self.sealed = sealed if any(sealed) else b""
         self.uuid = uuidlib.UUID(bytes=identity)
         self.label = label.rstrip(b"\0").decode(errors="replace")
         self.checkpoint_first = first
@@ -572,6 +596,15 @@ class Volume:
         self.walk(self.header(OBJECT_FREE_MAP), seen)
 
         recorded = self.read(self.header(OBJECT_FREE_MAP))
+
+        # And the seal, if the volume carries one: the whole of what it holds, against what it
+        # said it was when it was built. This is the only check here that a determined hand
+        # cannot walk past -- xxHash64 is not collision resistant and was never meant to be.
+        if self.sealed and len(recorded) >= (self.blocks + 7) // 8:
+            computed = seal(self.image, self.blocks, lambda block: recorded[block // 8] & (1 << (block % 8)))
+
+            if computed != self.sealed:
+                self.complain("the volume does not match the digest it was sealed with")
         expected = (self.blocks + 7) // 8
         if len(recorded) != expected:
             self.complain(f"the free map is {len(recorded)} bytes and the volume needs {expected}")
@@ -643,6 +676,12 @@ def main() -> int:
         " disk rather than at a volume of its own",
     )
     parser.add_argument("--size", type=int, default=DEFAULT_SIZE, help="image size in bytes (default: %(default)d)")
+    parser.add_argument(
+        "--seal",
+        action="store_true",
+        help="record a SHA-256 of the volume in its superblock. A sealed volume may not be written"
+        " to -- a digest of a volume that then changed would be a digest of nothing",
+    )
     parser.add_argument("--label", default="DESKTOP", help="volume label (default: %(default)s)")
     parser.add_argument(
         "--partition-offset",
@@ -720,6 +759,7 @@ def main() -> int:
 
         kept = len(volume.snapshots())
         held = f", {kept} snapshot(s)" if kept else ""
+        held += ", sealed" if volume.sealed else ""
         print(f"{name}: {volume.blocks_used} of {volume.blocks} blocks, generation {volume.generation}{held}, sound")
         return 0
 
@@ -777,8 +817,8 @@ def main() -> int:
     blocks = options.size // BLOCK_SIZE
 
     # Twice, for the reason Builder gives: the free map describes the volume it is part of.
-    _, occupancy = build(blocks, root, options.label, identity, when, None)
-    image, settled = build(blocks, root, options.label, identity, when, occupancy)
+    _, occupancy = build(blocks, root, options.label, identity, when, None, options.seal)
+    image, settled = build(blocks, root, options.label, identity, when, occupancy, options.seal)
     if settled != occupancy:
         sys.stderr.write("mkdesktopfs: the layout did not settle, which is a bug in this tool\n")
         return 1

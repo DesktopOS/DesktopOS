@@ -38,6 +38,9 @@ public:
   const std::string &identifier() const override { return identifier_; }
   Inode root() const override { return desktopfs::kObjectRoot; }
 
+  // A sealed volume, which is one nothing may write to. See the note on Format::readOnly.
+  bool readOnly() const override { return superblock_.sealed(); }
+
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) override;
   base::Async<bool> readLink(Reader &reader, Inode link, std::string &into) override;
@@ -159,6 +162,9 @@ private:
 
   // And writing them back, which is what taking one and forgetting one both end in.
   base::Async<bool> writeSnapshots(Reader &reader, const std::vector<desktopfs::Snapshot> &from);
+
+  // Reads every block the volume is using and says whether they are what it was sealed with.
+  base::Async<bool> verifySeal(Reader &reader);
 
   // Marks every block any live root can reach, and makes the free map say so.
   //

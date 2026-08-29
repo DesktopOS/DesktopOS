@@ -215,6 +215,13 @@ public:
   // selecting a volume rather than naming a mount point.
   virtual const std::string &identifier() const = 0;
 
+  // Whether the volume itself refuses to be written to, whatever the device and the mount allow.
+  //
+  // Asked after probe(), because it is something a format learns by reading the volume. A sealed
+  // volume answers true: a digest of a volume that then changed would be a digest of nothing, so
+  // the only way for the answer to stay true is for there to be no second answer.
+  virtual bool readOnly() const { return false; }
+
   // The directory a mount produces.
   virtual Inode root() const = 0;
 

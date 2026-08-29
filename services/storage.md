@@ -266,6 +266,37 @@ calls free is still corruption -- something will be handed it and will write ove
 read. A block marked in use that nothing reaches is only waste, and while a root is being kept it is
 expected. `tools/mkdesktopfs.py --check` says which it found and fails on only the first.
 
+## The seal
+
+xxHash64 in a pointer catches a bad sector and a misdirected write, which is what it is for. It is
+not collision resistant and was never meant to be, so it does not survive somebody who is trying --
+and it says nothing at all about a block no pointer names, of which a volume has plenty: the
+checkpoint slots that have not come round yet, and anything the free map is holding.
+
+So a volume can carry a **seal**: a SHA-256 over every block it is using, in order, recorded in the
+superblock when it is built. The superblock is covered too, taken with its own checksum and the seal
+itself read as zeroes -- so neither has to be settled before the digest is computed, which is what
+makes sealing possible in one pass at all.
+
+**A sealed volume may not be written to**, and that is a property of the format rather than a policy
+above it. A digest of a volume that then changed would be a digest of nothing, so the only way for
+the answer to stay true is for there to be no second answer; `Format::readOnly` is how the format
+says so, and it is asked after the probe because it is something read off the volume. `/Desktop` is
+therefore read-only twice over: because the namespace mounts it that way, and because the volume
+itself refuses.
+
+It is verified at mount and not on demand, because a seal nothing checks is decoration. That costs
+reading the whole install and hashing it -- measured at about 0.8 seconds for a nine megabyte
+install on the emulated PC, against a six second boot. Worth knowing before the install gets much
+larger; what would fix it is reading ahead of the hashing rather than in step with it, since the two
+are serialised now and need not be.
+
+**What this is not is a signature.** A signature needs a key the machine already trusts before it
+runs anything, and there is nowhere here to keep one: the boot partition is as writable as whoever
+holds the disk, and nothing verifies the kernel or the archive that reads it. Sealing answers "is
+this the install that was built?" and answers it well. Answering "and was it built by someone I
+trust?" starts at the firmware and is a different piece of work entirely.
+
 ## What the format records about a file
 
 An executable bit and a symlink, and neither ownership nor permission bits.
@@ -331,13 +362,6 @@ Named so that their absence is a decision rather than an oversight.
 fix -- a second entry point that produces bytes rather than locations -- and that is a real extension
 rather than something to design in now.
 
-**A cryptographic root.** xxHash64 in a pointer catches corruption and misdirected writes; it does
-not survive somebody who is trying. Signing the install means a SHA-256 Merkle root computed over the
-tree at build time and kept in the superblock, verified by the host tool and at mount. It is cheap
-precisely because the install is read-only and is built once, and it is deliberately not the
-per-write checksum: paying a cryptographic hash on every block of every write to buy a property only
-the system partition wants would be the wrong trade.
-
 **Small files inlined in their headers.** A symlink and a one-line configuration file each cost a
 whole block. Forty spare bytes in the header would hold neither, and a header wide enough for a path
 is a table with half as many entries per block.
@@ -386,7 +410,7 @@ refers to an object and no second name may.
 | 5 | The write path: `allocate`, `truncate`, `create`, `remove`, `rename`, and the commit | done |
 | 6 | Snapshots: the snapshot table, retained roots, `FileSystem.snapshot` | done |
 | 7 | Snapshot reclaim: mark and sweep over the live roots | done |
-| 8 | A cryptographic root over the install, and a signature | |
+| 8 | A seal over the install: SHA-256 in the superblock, verified at mount | done |
 | 9 | Compression, on the byte-producing entry point `files.md` anticipates | |
 
 Phase 1 is first because everything phase 5 claims about crashing rests on a barrier that does not

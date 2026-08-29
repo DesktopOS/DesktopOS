@@ -10,6 +10,7 @@ Everything is little-endian, and every offset here is in filesystem blocks of BL
 
 from __future__ import annotations
 
+import hashlib
 import struct
 
 MAGIC = b"DTOPFS\0\0"
@@ -52,9 +53,13 @@ OBJECT_HEADER_SIZE = 64
 assert OBJECT_HEADER.size == OBJECT_HEADER_SIZE
 OBJECTS_PER_BLOCK = BLOCK_SIZE // OBJECT_HEADER_SIZE
 
-# magic, version, blockSize, blockCount, uuid, label, checkpointFirst, checkpointCount, checksum
-SUPERBLOCK = struct.Struct("<8sIIQ16s64sIIQ")
-SUPERBLOCK_CHECKSUM_OFFSET = SUPERBLOCK.size - 8
+# magic, version, blockSize, blockCount, uuid, label, checkpointFirst, checkpointCount, checksum,
+# and the digest of the volume as it was built -- all zeroes for one that was not sealed.
+SUPERBLOCK = struct.Struct("<8sIIQ16s64sIIQ32s")
+SUPERBLOCK_CHECKSUM_OFFSET = 112
+DIGEST_SIZE = 32
+SUPERBLOCK_DIGEST_OFFSET = 120
+assert SUPERBLOCK.size == SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE
 
 # generation, checksum, nextObject, blocksUsed, then the object table's own 64-byte header, then the
 # snapshot table's object number and the time it was written.
@@ -161,6 +166,35 @@ def checksum(data: bytes, seed: int = 0) -> int:
     result = (result * _P3) & MASK
     result ^= result >> 32
     return result
+
+
+def seal(image: bytes, blocks: int, used) -> bytes:
+    """SHA-256 over the blocks a volume is using, in order.
+
+    The one thing xxHash64 cannot do. A pointer's checksum catches a bad sector and a misdirected
+    write; it is not collision resistant and was never meant to be. This answers a different
+    question -- is this the volume that was built? -- and it can afford to be expensive because it
+    is asked once, of a volume that is written once.
+
+    Block zero is taken with its own checksum and digest read as zeroes, so that what is covered
+    does not depend on either of the two fields that are written after it is computed.
+    """
+    digest = hashlib.sha256()
+    for block in range(blocks):
+        if not used(block):
+            continue
+
+        at = block * BLOCK_SIZE
+        data = image[at : at + BLOCK_SIZE]
+        if block == 0:
+            bare = bytearray(data)
+            bare[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = bytes(8)
+            bare[SUPERBLOCK_DIGEST_OFFSET : SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE] = bytes(DIGEST_SIZE)
+            data = bytes(bare)
+
+        digest.update(data)
+
+    return digest.digest()
 
 
 def levels_for(blocks: int) -> int:

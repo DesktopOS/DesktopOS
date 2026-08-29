@@ -141,6 +141,19 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
 
   snapshots_ = kept.size();
 
+  // And the seal, which is the last thing before this says it can read the volume: a volume that
+  // does not match what it was built as is not one to mount and then wonder about.
+  if (superblock_.sealed()) {
+    if (!co_await verifySeal(reader)) {
+      desktop::base::logError("%s does not match the digest it was sealed with.",
+                              superblock_.label.c_str());
+      co_return false;
+    }
+
+    desktop::base::logInfo("%s matches the digest it was sealed with, and may not be written to.",
+                           superblock_.label.c_str());
+  }
+
   label_ = superblock_.label;
   identifier_ = superblock_.identifier;
   co_return true;
@@ -1068,6 +1081,56 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
   }
 
   co_return co_await describe(reader, held[at].object, to, into);
+}
+
+base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
+  desktopfs::Digest digest;
+
+  auto perRead = reader.bufferSize() / desktopfs::kBlockSize;
+  auto used = [this](uint64_t block) { return (freeMap_[block / 8] & (1u << (block % 8))) != 0; };
+
+  for (uint64_t block = 0; block < superblock_.blockCount;) {
+    if (!used(block)) {
+      ++block;
+      continue;
+    }
+
+    // A run of blocks that are all in use, read in one transfer rather than one apiece: a sealed
+    // volume is read whole, and reading it a block at a time would be a round trip per four
+    // kilobytes of an install.
+    uint64_t run = 1;
+    while ((run < perRead) && (block + run < superblock_.blockCount) && used(block + run)) {
+      ++run;
+    }
+
+    auto held = co_await reader.read(deviceBlock(block), static_cast<uint32_t>(run * perBlock_));
+    if (!held) {
+      co_return false;
+    }
+
+    // The superblock is taken with its own checksum and digest read as zeroes, so that what is
+    // covered does not depend on either of the two fields written after it was computed.
+    if (!block) {
+      uint8_t bare[desktopfs::kBlockSize];
+      memcpy(bare, held.data(), sizeof(bare));
+      memset(bare + desktopfs::kSuperChecksumOffset, 0, 8);
+      memset(bare + desktopfs::kSuperDigestOffset, 0, desktopfs::kDigestSize);
+      digest.add(bare, sizeof(bare));
+
+      if (run > 1) {
+        digest.add(held.data() + desktopfs::kBlockSize,
+                   static_cast<size_t>(run - 1) * desktopfs::kBlockSize);
+      }
+    } else {
+      digest.add(held.data(), static_cast<size_t>(run) * desktopfs::kBlockSize);
+    }
+
+    block += run;
+  }
+
+  uint8_t found[desktopfs::kDigestSize];
+  digest.finish(found);
+  co_return memcmp(found, superblock_.digest, sizeof(found)) == 0;
 }
 
 base::Async<bool> DesktopFormat::readSnapshots(Reader &reader,

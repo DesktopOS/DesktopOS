@@ -70,6 +70,32 @@ constexpr size_t kMaximumNameLength = 255;
 // following whatever a corrupt block holds. Four levels reach sixteen terabytes.
 constexpr uint32_t kMaximumLevels = 5;
 
+// How many bytes a cryptographic digest of this volume is.
+constexpr size_t kDigestSize = 32;
+
+// SHA-256, for the one thing xxHash64 cannot do.
+//
+// A pointer's checksum catches a bad sector and a misdirected write, which is what it is for. It
+// does not survive somebody who is trying: xxHash64 is not collision resistant and was never meant
+// to be. Sealing an install is a different question -- is this the volume that was built? -- and it
+// is asked once, of a volume that is written once, which is why it can afford an answer this
+// expensive.
+class Digest {
+public:
+  Digest();
+
+  void add(const uint8_t *data, size_t length);
+  void finish(uint8_t into[kDigestSize]);
+
+private:
+  void block(const uint8_t *at);
+
+  uint32_t state_[8];
+  uint64_t length_ = 0;
+  uint8_t held_[64];
+  size_t holding_ = 0;
+};
+
 // xxHash64, over a whole block.
 //
 // Chosen for being fast and for being something two implementations can be held to rather than for
@@ -107,6 +133,15 @@ struct Superblock {
   uint32_t checkpointCount = 0;
   std::string label;
   std::string identifier;
+
+  // The digest of the volume as it was built, or all zeroes for one that was not sealed.
+  //
+  // A sealed volume may not be written to, and that is not a policy above the format but a
+  // property of it: a digest of a volume that then changed would be a digest of nothing, so the
+  // only way for the answer to stay true is for there to be no second answer.
+  uint8_t digest[kDigestSize] = {};
+
+  bool sealed() const;
 };
 
 // One checkpoint slot. The object table's own header is here rather than in the table, which is the
@@ -170,6 +205,10 @@ void writeObjectHeader(uint8_t *at, const ObjectHeader &from);
 // Fills a whole block with a checkpoint, computing the checksum over what it wrote. The generation
 // decides which slot it belongs in, which is the caller's arithmetic and not this one's.
 void writeCheckpoint(uint8_t *block, const Checkpoint &from);
+
+// Where the two fields a seal is taken without are, which whoever computes one has to agree on.
+constexpr size_t kSuperChecksumOffset = 112;
+constexpr size_t kSuperDigestOffset = 120;
 
 // Which slot of a node at `level` the block at `index` of an object lies under. Level one is the
 // node whose pointers name data blocks.

@@ -169,6 +169,50 @@ class ImageTest(unittest.TestCase):
             self.assertIsNone(writer.path_error(path), path)
 
 
+class SealTest(ImageTest):
+    """The digest, which answers the one question a pointer's checksum cannot."""
+
+    def sealed_image(self, sealed: bool = True) -> bytes:
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        writer.place(root, "/Apps/one", self.file(b"first"))
+        writer.place(root, "/big", self.file(b"z" * (desktopfs.BLOCK_SIZE * 3)))
+        blocks = self.SIZE // desktopfs.BLOCK_SIZE
+        image, occupancy = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, None, sealed)
+        image, _ = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, occupancy, sealed)
+        return bytes(image)
+
+    def test_an_unsealed_volume_says_so(self) -> None:
+        volume = writer.Volume(self.sealed_image(sealed=False))
+        self.assertFalse(volume.sealed)
+        self.assertEqual(volume.check(), [])
+
+    def test_a_sealed_volume_matches_itself(self) -> None:
+        volume = writer.Volume(self.sealed_image())
+        self.assertTrue(volume.sealed)
+        self.assertEqual(volume.check(), [])
+
+    def test_the_seal_catches_a_block_no_pointer_covers(self) -> None:
+        # A checkpoint slot that was never written: marked in use, covered by the digest, and named
+        # by no pointer at all. Nothing else here can see a change to it, which is the whole reason
+        # the digest is a different question from the checksums.
+        image = bytearray(self.sealed_image())
+        image[3 * desktopfs.BLOCK_SIZE + 64] ^= 0xFF
+
+        faults = writer.Volume(bytes(image)).check()
+        self.assertTrue(any("sealed with" in fault for fault in faults), faults)
+
+    def test_the_seal_does_not_cover_itself(self) -> None:
+        # The digest is taken with its own field and the superblock's checksum read as zeroes, so
+        # that neither has to be settled before it is computed. Writing the digest is therefore not
+        # a change the digest objects to -- which is what makes sealing possible at all.
+        image = self.sealed_image()
+        volume = writer.Volume(image)
+
+        recorded = volume.read(volume.header(desktopfs.OBJECT_FREE_MAP))
+        computed = desktopfs.seal(image, volume.blocks, lambda block: recorded[block // 8] & (1 << (block % 8)))
+        self.assertEqual(computed, volume.sealed)
+
+
 class CheckerTest(ImageTest):
     """The checker refusing what it should refuse. Without these, "sound" says nothing."""
 
