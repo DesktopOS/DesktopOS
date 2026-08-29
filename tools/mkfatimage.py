@@ -161,10 +161,15 @@ def fixture(sectors: int) -> bytes:
 class Volume:
     """The mtools side: format the partition, then make directories and copy files into it."""
 
-    def __init__(self, image: str, offset: int, label: str, serial: str) -> None:
-        self.drive = f"{image}@@{offset:d}"
+    def __init__(self, image: str, offset: int, label: str, serial: str, hidden: int | None = None) -> None:
+        self.drive = f"{image}@@{offset:d}" if offset else image
         self.image = image
         self.offset = offset
+
+        # What the BIOS parameter block records as the sectors in front of this volume. It is where
+        # the volume sits on the disk it will be part of, which is not where it sits in the file
+        # being written: a bare volume is written at nothing and mounted at a megabyte in.
+        self.hidden = offset if hidden is None else hidden
         self.label = label
         self.serial = serial
         self.made = {"/"}
@@ -190,7 +195,7 @@ class Volume:
             "-T": str(sectors),
             "-h": str(HEADS),
             "-s": str(SECTORS_PER_TRACK),
-            "-H": str(self.offset // SECTOR_SIZE),
+            "-H": str(self.hidden // SECTOR_SIZE),
             "-N": self.serial,
             "-v": self.label,
         }
@@ -226,6 +231,12 @@ def main() -> int:
         type=int,
         default=DEFAULT_PARTITION_OFFSET,
         help="where the partition begins, in bytes (default: %(default)d)",
+    )
+    parser.add_argument(
+        "--bare",
+        action="store_true",
+        help="write the volume alone, with no master boot record in front of it, for embedding in a"
+        " disk somebody else assembles; --partition-offset is then where it will sit on that disk",
     )
     parser.add_argument("--label", default="DESKTOPOS", help="volume label (default: %(default)s)")
     parser.add_argument(
@@ -265,7 +276,7 @@ def main() -> int:
         return 1
 
     first_lba = options.partition_offset // SECTOR_SIZE
-    sectors = (options.size - options.partition_offset) // SECTOR_SIZE
+    sectors = options.size // SECTOR_SIZE if options.bare else (options.size - options.partition_offset) // SECTOR_SIZE
 
     contents: list[tuple[str, bytes]] = []
     seen: set[str] = set()
@@ -295,10 +306,17 @@ def main() -> int:
 
     with open(options.output, "wb") as handle:
         handle.truncate(0)
-        handle.write(master_boot_record(first_lba, sectors))
+        if not options.bare:
+            handle.write(master_boot_record(first_lba, sectors))
         handle.truncate(options.size)
 
-    volume = Volume(options.output, options.partition_offset, options.label, options.serial)
+    volume = Volume(
+        options.output,
+        0 if options.bare else options.partition_offset,
+        options.label,
+        options.serial,
+        hidden=options.partition_offset,
+    )
     volume.format(sectors)
     for image_path, data in contents:
         volume.write(image_path, data)

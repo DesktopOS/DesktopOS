@@ -562,6 +562,14 @@ def main() -> int:
     parser.add_argument("--output", help="image to produce")
     parser.add_argument("--check", metavar="IMAGE", help="verify an image instead of writing one")
     parser.add_argument("--list", metavar="IMAGE", help="print an image's tree instead of writing one")
+    parser.add_argument(
+        "--offset",
+        type=int,
+        default=None,
+        metavar="BYTES",
+        help="where the volume begins in what --check or --list was given, for looking inside a"
+        " disk rather than at a volume of its own",
+    )
     parser.add_argument("--size", type=int, default=DEFAULT_SIZE, help="image size in bytes (default: %(default)d)")
     parser.add_argument("--label", default="DESKTOP", help="volume label (default: %(default)s)")
     parser.add_argument(
@@ -615,9 +623,11 @@ def main() -> int:
         with open(name, "rb") as handle:
             data = handle.read()
 
-        # A disk this wrote rather than a bare volume, so that --check reads back exactly what was
-        # produced rather than needing to be told which of the two it was handed.
-        if data[:8] != MAGIC and len(data) > DEFAULT_PARTITION_OFFSET:
+        # Where the caller said, or -- for a disk this wrote itself, which has one volume at a
+        # known place -- where that one is. Being told beats guessing when the disk holds several.
+        if options.offset is not None:
+            data = data[options.offset :]
+        elif data[:8] != MAGIC and len(data) > DEFAULT_PARTITION_OFFSET:
             data = data[DEFAULT_PARTITION_OFFSET:]
 
         volume = Volume(data)

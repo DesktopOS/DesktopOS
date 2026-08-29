@@ -142,10 +142,10 @@ link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split
 mkarm64image_tool = find_program(meson.project_source_root() / 'tools' / 'mkarm64image.py')
 mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkbootarchive.py')
 mkdesktopfs_tool = find_program(meson.project_source_root() / 'tools' / 'mkdesktopfs.py')
+mkimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkimage.py')
 mkdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkdisk.py')
 mkfatimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkfatimage.py')
 mkfont_tool = find_program(meson.project_source_root() / 'tools' / 'mkfont.py')
-mkiso_tool = find_program(meson.project_source_root() / 'tools' / 'mkiso.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
 
 # One identity written into both the volume's own metadata and the configuration in the boot
@@ -158,11 +158,18 @@ syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.p
 system_volume_uuid = '9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31'
 system_volume_identifier = 'desktopfs:' + system_volume_uuid
 
+# And the boot partition's, which is named for the same reason and mounted the same way: it holds
+# the kernel this machine is running and the archive it started from, and a system that can
+# overwrite those is one bad program away from not booting.
+boot_volume_serial = '424f4f54'
+boot_volume_identifier = 'fat:' + boot_volume_serial
+
 # And the scratch volume's, which has to differ from it: the namespace refuses to start when two
 # volumes answer to the system identity.
 scratch_volume_uuid = '53435241-0000-4000-8000-000000000001'
 boot_configuration_data = configuration_data()
 boot_configuration_data.set('SYSTEM_VOLUME_IDENTIFIER', system_volume_identifier)
+boot_configuration_data.set('BOOT_VOLUME_IDENTIFIER', boot_volume_identifier)
 boot_configuration = configure_file(
   input: 'binaries/boot/Boot.json.in',
   output: 'Boot.json',
@@ -515,6 +522,12 @@ test(
   'desktopfs image writer',
   libc_python,
   args: files('tools/mkdesktopfs_test.py'),
+)
+
+test(
+  'disk assembler',
+  libc_python,
+  args: files('tools/mkimage_test.py'),
 )
 
 # Generates the system call numbers, dispatch and stubs from the declarations in
@@ -976,44 +989,112 @@ if user_space_supported
   )
 
   #############################################################
-  # Bootable ISO + QEMU
+  # Boot medium
   #
-  # NOTE: `qemu -kernel` cannot boot this kernel. kernel/machine/pc/main.cpp emits only
-  # a Multiboot2 header (MULTIBOOT2_HEADER_MAGIC) with no Multiboot1 fallback, and
-  # QEMU's -kernel loader implements Multiboot1 only. Hence a real GRUB ISO.
+  # NOTE: `qemu -kernel` cannot boot this kernel on the PC. kernel/machine/pc/main.cpp
+  # emits only a Multiboot2 header (MULTIBOOT2_HEADER_MAGIC) with no Multiboot1
+  # fallback, and QEMU's -kernel loader implements Multiboot1 only. So there is a real
+  # GRUB, installed into the disk's boot sector and the gap behind it, reading its
+  # configuration off the FAT partition -- which is also what a PC booting this off a
+  # USB stick would do.
   #############################################################
 
   grub_cfg = src_root / 'binaries' / 'boot' / 'grub' / 'grub.cfg'
+  pi_configuration = src_root / 'binaries' / 'boot' / 'config.txt'
 
-  iso = custom_target(
-    'Desktop.iso',
-    output: 'Desktop.iso',
-    input: [kernel_image, boot_archive],
-    command: [
-      mkiso_tool,
-      '--output',
-      '@OUTPUT@',
-      '--staging',
-      meson.current_build_dir() / 'staging',
-      '--grub-cfg',
+  if machine != 'pc'
+    # The kernel, wrapped in the arm64 boot header the flat image protocol wants.
+    # The addresses are the two the linker script fixes: RAM starts at 0x40000000
+    # and the kernel is linked to load a megabyte and a half above it, which
+    # leaves the megabyte in between for the header and its padding. See the
+    # script for why the kernel is wrapped rather than built this way.
+    arm64_image = custom_target(
+      'kernel8.img',
+      output: 'kernel8.img',
+      input: kernel_image,
+      build_by_default: true,
+      command: [
+        mkarm64image_tool,
+        '--kernel',
+        '@INPUT@',
+        '--output',
+        '@OUTPUT@',
+        '--ram-base',
+        '0x40000000',
+        '--load-address',
+        '0x40100000',
+      ],
+    )
+  endif
+
+  #############################################################
+  # Boot partition
+  #
+  # What firmware reads before anything of ours runs, and the one partition that has to be FAT:
+  # the Pi's boot ROM reads FAT and nothing else, and a UEFI system partition is FAT by
+  # definition. GRUB's own files go here, and so do the kernel and the boot archive, at the paths
+  # binaries/boot/grub/grub.cfg names.
+  #
+  # A bare volume rather than a disk of its own -- tools/mkimage.py puts it in one, along with the
+  # two below.
+  #############################################################
+
+  boot_partition_command = [
+    mkfatimage_tool,
+    '--output',
+    '@OUTPUT@',
+    '--bare',
+    # Above the FAT32 floor with room to spare, and not because the files need it: below about
+    # 33 MB the same bytes are a FAT16 volume and a strict reader is right to refuse them. See
+    # the note in tools/mkfatimage.py.
+    '--size',
+    '50331648',
+    '--label',
+    'BOOT',
+    '--serial',
+    boot_volume_serial,
+  ]
+
+  if machine == 'pc'
+    boot_partition_inputs = [kernel_image, boot_archive]
+    boot_partition_command += [
+      '--entry',
+      '/boot/grub/grub.cfg',
       grub_cfg,
-      '--kernel',
-      kernel_image,
-      '--boot-archive',
-      boot_archive,
-    ],
-    depend_files: [grub_cfg],
-    # Not built by a bare `ninja`. Mastering the image is the slowest step here and
-    # nothing but booting needs it, so it is left to the two targets that do: `ninja
-    # iso` and `ninja run`, which depends on it. The trap that costs is running qemu
-    # by hand after a plain build -- Desktop.iso is then whatever the last `ninja
-    # run` left behind, and the boot is of a kernel that is no longer the one in the
-    # tree.
-    build_by_default: false,
-    console: true,
-  )
+      '--entry',
+      '/Desktop/System/Kernel',
+      '@INPUT0@',
+      '--entry',
+      '/Desktop/System/Boot.img',
+      '@INPUT1@',
+    ]
+  else
+    # What the Raspberry Pi's firmware reads: a configuration file, the kernel under the name it
+    # insists on, and the ramdisk. The virt board reads none of it -- it has no firmware that
+    # touches a disk, so QEMU is handed the same two files directly -- which means **nothing here
+    # exercises this path**. It is laid out for the machine it is for.
+    boot_partition_inputs = [arm64_image, boot_archive]
+    boot_partition_command += [
+      '--entry',
+      '/config.txt',
+      pi_configuration,
+      '--entry',
+      '/kernel8.img',
+      '@INPUT0@',
+      '--entry',
+      '/Boot.img',
+      '@INPUT1@',
+    ]
+  endif
 
-  alias_target('iso', iso)
+  boot_partition = custom_target(
+    'Boot.fat',
+    output: 'Boot.fat',
+    input: boot_partition_inputs,
+    command: boot_partition_command,
+    depend_files: machine == 'pc' ? [grub_cfg] : [pi_configuration],
+    build_by_default: false,
+  )
 
   #############################################################
   # Disk
@@ -1057,8 +1138,6 @@ if user_space_supported
     'DESKTOPOS',
     '--uuid',
     system_volume_uuid,
-    '--partition-offset',
-    '1048576',
   ]
   volume_inputs = []
 
@@ -1148,14 +1227,49 @@ if user_space_supported
       'SCRATCH',
       '--uuid',
       scratch_volume_uuid,
-      '--partition-offset',
-      '1048576',
       '--fixture',
       '/Fixture.txt',
       '8',
     ],
     build_by_default: true,
   )
+
+  #############################################################
+  # The disk
+  #
+  # One file, and the same one everywhere: QEMU is given it as a drive, a PC boots it off a USB
+  # stick, and a Pi reads it off an SD card. It is what the ISO, the system volume and the scratch
+  # volume used to be between them.
+  #
+  # build_by_default is false for the reason the ISO's was: assembling it copies every partition,
+  # which is the slowest thing here and is only wanted by `ninja disk`, `ninja run` and `ninja iso`.
+  #############################################################
+
+  disk = custom_target(
+    'Desktop.img',
+    output: 'Desktop.img',
+    input: [boot_partition, volume_image, scratch_image],
+    command: [
+      mkimage_tool,
+      '--output',
+      '@OUTPUT@',
+      '--boot',
+      '@INPUT0@',
+      '--system',
+      '@INPUT1@',
+      '--scratch',
+      '@INPUT2@',
+    ] + (machine == 'pc' ? [] : ['--no-boot-code']),
+    # Not built by a bare `ninja`. Assembling it copies every partition, which is the slowest step
+    # here and nothing but booting needs it, so it is left to the two targets that do: `ninja disk`
+    # and `ninja run`, which depends on it. The trap that costs is running qemu by hand after a
+    # plain build -- Desktop.img is then whatever the last `ninja run` left behind, and the boot is
+    # of a kernel that is no longer the one in the tree.
+    build_by_default: false,
+    console: true,
+  )
+
+  alias_target('disk', disk)
 
 endif  # user_space_supported
 
@@ -1189,8 +1303,6 @@ if machine == 'pc'
     # to decline.
     '-debugcon',
     'stdio',
-    '-cdrom',
-    iso.full_path(),
     '-cpu',
     'core2duo',
     '-smp',
@@ -1210,48 +1322,22 @@ if machine == 'pc'
     'virtio-gpu-pci,xres=2880,yres=2160',
     '-device',
     'virtio-keyboard-pci',
+    # The disk, which is everything: the boot partition SeaBIOS runs GRUB out of, the system
+    # install and the writable volume. bootindex says to boot it rather than anything else.
+    '-drive',
+    'if=none,format=raw,id=desktop0,file=' + disk.full_path(),
+    '-device',
+    'virtio-blk-pci,drive=desktop0,bootindex=0',
+    # And the pattern disk, which is the block driver's fixture: it holds no file system and is
+    # here to check that a read comes back with the sector that was asked for.
     '-drive',
     'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
     '-device',
     'virtio-blk-pci,drive=disk0',
-    # And the volume, which is a second block device rather than a partition of the first: the disk
-    # above is the block driver's fixture and stays a raw pattern, and what mounts is this.
-    '-drive',
-    'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
-    '-device',
-    'virtio-blk-pci,drive=volume0',
-    # And the scratch volume, which is the one anything is allowed to write to.
-    '-drive',
-    'if=none,format=raw,id=scratch0,file=' + scratch_image.full_path(),
-    '-device',
-    'virtio-blk-pci,drive=scratch0',
   ]
-  qemu_depends = [iso, disk_image, volume_image, scratch_image]
+  qemu_depends = [disk, disk_image]
 else
   qemu_binary = 'qemu-system-aarch64'
-
-  # The kernel, wrapped in the arm64 boot header the flat image protocol wants.
-  # The addresses are the two the linker script fixes: RAM starts at 0x40000000
-  # and the kernel is linked to load a megabyte and a half above it, which
-  # leaves the megabyte in between for the header and its padding. See the
-  # script for why the kernel is wrapped rather than built this way.
-  arm64_image = custom_target(
-    'Desktop.img',
-    output: 'Desktop.img',
-    input: kernel_image,
-    build_by_default: true,
-    command: [
-      mkarm64image_tool,
-      '--kernel',
-      '@INPUT@',
-      '--output',
-      '@OUTPUT@',
-      '--ram-base',
-      '0x40000000',
-      '--load-address',
-      '0x40100000',
-    ],
-  )
 
   # gic-version pinned rather than left to default: the virt board's default has
   # moved between QEMU releases, and the kernel programs a GICv3 CPU interface
@@ -1309,22 +1395,20 @@ else
     'if=none,format=raw,id=disk0,file=' + disk_image.full_path(),
     '-device',
     'virtio-blk-device,drive=disk0',
-    # And the volume, for the same reason it is a second device on the PC.
+    # And the disk, which is the same file a Pi would be given: the boot partition, the system
+    # install and the writable volume. This board reads none of the first one -- it has no
+    # firmware that touches a disk, which is why the kernel and the archive are handed over
+    # below -- but the two volumes behind it are the same partitions either way.
     '-drive',
-    'if=none,format=raw,id=volume0,file=' + volume_image.full_path(),
+    'if=none,format=raw,id=desktop0,file=' + disk.full_path(),
     '-device',
-    'virtio-blk-device,drive=volume0',
-    # And the scratch volume, which is the one anything is allowed to write to.
-    '-drive',
-    'if=none,format=raw,id=scratch0,file=' + scratch_image.full_path(),
-    '-device',
-    'virtio-blk-device,drive=scratch0',
+    'virtio-blk-device,drive=desktop0',
     # The PL011 is this board's console and its debug port both, so unlike the
     # PC there is one stream and it is a serial one.
     '-serial',
     'stdio',
   ]
-  qemu_depends = [arm64_image, boot_archive, disk_image, volume_image, scratch_image]
+  qemu_depends = [arm64_image, boot_archive, disk, disk_image]
 endif
 
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)

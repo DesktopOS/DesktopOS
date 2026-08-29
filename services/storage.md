@@ -277,6 +277,12 @@ SD card.
 | 2 | desktopfs | `/Desktop` -- the install. Mounted read-only. |
 | 3 | desktopfs | `/Volumes/SCRATCH` -- writable. |
 
+GRUB goes in the boot sector and the gap behind it, and reads its configuration off partition 1 --
+which is what a PC booting this off a USB stick does, so there is no separate ISO and no second boot
+medium to keep in step. The virt board has no firmware that reads a disk, so QEMU is handed the
+kernel and the archive directly there; the partition still carries them, under the names a Pi's
+firmware wants, for the machine that does read them.
+
 MBR rather than GPT because `services/volumes/volumes.cpp` gives GPT's only justification as UEFI,
 which this does not add; because three partitions fit in four slots; and because the Pi's firmware
 has always been happiest with one. The 2 TiB ceiling that comes with it is noted rather than
@@ -293,8 +299,10 @@ system's own programs stop being shipped once in the boot archive and again in a
 `Disk.img` stays a separate drive, being the block driver's raw-sector fixture and not part of any
 install.
 
-**This part is not done.** Both volumes are desktopfs and both are still images of their own; putting
-them behind one partition table is what phase 1 has left.
+**And the boot partition is read only too.** It holds the kernel that is running and the archive this
+machine started from, which is the argument `/Desktop` is mounted read only for, one step earlier.
+The boot configuration names it the way it names the system volume: what a mount may do is the
+machine's decision and not a disk's.
 
 ## What is not here
 
@@ -343,7 +351,7 @@ refers to an object and no second name may.
 |---|---|---|
 | 0 | This document | done |
 | 1 | `Block.flush` and `VIRTIO_BLK_T_FLUSH` | done |
-| 1b | The partition type, and one `Desktop.img` holding all three | |
+| 1b | The partition type, and one `Desktop.img` holding all three | done |
 | 2 | The read path: checkpoints, the object table, the pointer trees, directories -- `probe`, `list`, `extent`; holes in the fill loop | done |
 | 3 | `tools/mkdesktopfs.py`, with `--check`; `/Desktop` mounts desktopfs read-only | done |
 | 4 | Symlinks and the executable bit, through `Entry`, the schema and the walker | done |

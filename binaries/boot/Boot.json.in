@@ -1,4 +1,5 @@
 {
   "systemVolume": "@SYSTEM_VOLUME_IDENTIFIER@",
+  "bootVolume": "@BOOT_VOLUME_IDENTIFIER@",
   "initialProgram": "Test"
 }

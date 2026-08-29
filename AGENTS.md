@@ -9,4 +9,4 @@
 - Except for anonymous namespaces, do not define new top level namespaces -- everything should be directly within the desktop namespace or a namespace under it.
 
 ## Testing
-- Desktop.iso isn't rebuilt by a plain ninja.
+- Desktop.img isn't rebuilt by a plain ninja.

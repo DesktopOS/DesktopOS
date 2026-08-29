@@ -98,10 +98,12 @@ public:
 
     // Whether this is mounted so that nothing can change it.
     //
-    // True for the system volume and nothing else. /Desktop is the install this machine is running
-    // out of -- its own programs, libraries and manifests -- and a system that can overwrite the
-    // binary it is executing while it executes it is one bad program away from not booting. Volumes
-    // under /Volumes are ordinary storage and are mounted as writable as their devices allow.
+    // True for the system volume, and for the boot partition when the configuration names one.
+    // /Desktop is the install this machine is running out of -- its own programs, libraries and
+    // manifests -- and a system that can overwrite the binary it is executing while it executes it
+    // is one bad program away from not booting. The boot partition is the same argument one step
+    // earlier: it holds the kernel and the archive firmware started this machine from. Every other
+    // volume is ordinary storage and is mounted as writable as its device allows.
     bool readOnly = false;
   };
 
@@ -244,9 +246,11 @@ public:
       }
 
       auto point = mountPointName(found.label, taken);
-      desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, point.c_str(),
-                             name.c_str(), formats_[found.format]->service.c_str());
-      volumes.push_back({std::move(point), name, found.format, nextDevice++, false});
+      auto readOnly = !bootVolume_.empty() && (found.identifier == bootVolume_);
+      desktop::base::logInfo("/%s/%s is %s, read by %s%s.", kVolumesMount, point.c_str(),
+                             name.c_str(), formats_[found.format]->service.c_str(),
+                             readOnly ? ", mounted read only" : "");
+      volumes.push_back({std::move(point), name, found.format, nextDevice++, readOnly});
     }
 
     if (systemMatches != 1) {
@@ -390,6 +394,13 @@ private:
       }
       systemVolume_ = configured->get_string().c_str();
 
+      // Optional, and named the same way the system volume is: what a mount may do is a decision
+      // the machine's configuration makes rather than one a disk makes about itself.
+      auto boot = object->if_contains("bootVolume");
+      if (boot && boot->is_string()) {
+        bootVolume_ = boot->get_string().c_str();
+      }
+
       for (const auto &payload : archive.filesIn(kPackageManifestDirectory)) {
         if ((payload.name.size() <= 5) ||
             (payload.name.substr(payload.name.size() - 5) != ".json")) {
@@ -463,6 +474,11 @@ private:
   rpc::ServiceRegistry::Client registry_;
   std::vector<std::string> names_;
   std::string systemVolume_;
+
+  // The volume firmware read to start this machine, if the configuration names one. It holds the
+  // kernel that is running and the archive it started from, so it is mounted the way /Desktop is
+  // and for the same reason -- see the note on Point::readOnly.
+  std::string bootVolume_;
   std::vector<std::unique_ptr<Format>> formats_;
   std::unique_ptr<base::rpc::Client> volumesTransport_;
   std::unique_ptr<Mounts> root_;

@@ -5180,6 +5180,10 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 // The writable volume. Its label is what the namespace names its mount point after, so this is one
 // name in two forms rather than two names.
 constexpr const char *kScratchVolume = "SCRATCH";
+
+// The boot partition, which is FAT because firmware reads it and read only because it holds the
+// kernel this machine is running. Named by the boot configuration, the way the system volume is.
+constexpr const char *kBootVolume = "BOOT";
 constexpr const char *kScratchRoot = "/Volumes/SCRATCH";
 
 // What a written byte should be, at one offset of the file the test writes.
@@ -5804,11 +5808,13 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(nested.file);
   }
 
-  // The system volume is not also exposed under /Volumes. What is there is the scratch volume,
-  // under the name it calls itself -- which is the one file system on this machine anything is
-  // allowed to write to, /Desktop being the system's own install and mounted read only. It is also
-  // the one FAT volume left: the two formats are told apart by nothing above this line, each
-  // mounted by whichever program claimed it.
+  // The system volume is not also exposed under /Volumes. What is there is the other two partitions
+  // of the disk, each under the name it calls itself: the scratch volume, which is the one file
+  // system on this machine anything is allowed to write to, and the boot partition, which is FAT
+  // and is read only for the reason /Desktop is -- it holds the kernel this machine is running.
+  //
+  // The two formats are told apart by nothing above this line; each was mounted by whichever
+  // program claimed it.
   auto volumesOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes", rootDevice);
   if (!volumesOpened.ok() || !volumesOpened.directory.isValid()) {
     debugf("  walking to /Volumes failed with %ld.\n", static_cast<long>(volumesOpened.status));
@@ -5831,15 +5837,46 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
   auto mounts = co_await mountsRequest.send();
   bool scratch = false;
+  bool boot = false;
   if (mounts.ok()) {
     for (auto entry : mounts.results().getEntries()) {
       scratch = scratch || !strcmp(entry.getName().cStr(), kScratchVolume);
+      boot = boot || !strcmp(entry.getName().cStr(), kBootVolume);
     }
   }
 
-  if (!mounts.ok() || (mounts.results().getEntries().size() != 1) || !scratch) {
-    debugf("  /Volumes does not hold the scratch volume and nothing else.\n");
+  if (!mounts.ok() || (mounts.results().getEntries().size() != 2) || !scratch || !boot) {
+    debugf("  /Volumes does not hold the two mounted partitions and nothing else.\n");
     ++failures;
+  }
+
+  // And the boot partition refuses to be written to, which is the configuration's decision rather
+  // than the device's -- the disk it is a partition of is the same disk the scratch volume is on.
+  auto bootOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes/BOOT", rootDevice);
+  if (!bootOpened.ok() || !bootOpened.directory.isValid()) {
+    debugf("  walking to /Volumes/BOOT failed with %ld.\n", static_cast<long>(bootOpened.status));
+    ++failures;
+  } else {
+    desktop::base::rpc::Client bootTransport(executor, bootOpened.directory,
+                                             desktop::rpc::Directory::kInterfaceId);
+    desktop::rpc::Directory::Client bootRoot(bootTransport);
+    bootTransport.start();
+
+    auto made = bootRoot.createRequest();
+    made.setName("Written.txt");
+    made.setDirectory(false);
+
+    auto refused = co_await made.send();
+    debugf("  creating a file on the boot partition said %ld.\n",
+           static_cast<long>(refused.status()));
+    if (refused.ok()) {
+      debugf("  the boot partition holds the running kernel and may not be written to.\n");
+      ++failures;
+      desktop::base::handleClose(refused.handles.file);
+    }
+
+    bootTransport.stop();
+    desktop::base::handleClose(bootOpened.directory);
   }
 
   volumesTransport.stop();

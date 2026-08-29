@@ -40,11 +40,11 @@ def wait_for_port(host: str, port: int, process: subprocess.Popen, timeout: floa
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
-    parser.add_argument("--iso", required=True)
+    parser.add_argument("--image", required=True, help="the disk to boot")
     parser.add_argument("--memory", default="512")
     parser.add_argument(
         "--disk",
-        help="raw disk image to attach as virtio-blk-pci; without one there is no block/0",
+        help="the pattern disk to attach beside it; without one there is one block device fewer",
     )
     parser.add_argument("--port", type=int, default=1234)
     parser.add_argument(
@@ -56,9 +56,9 @@ def main() -> int:
     parser.add_argument("extra", nargs="*", help="extra QEMU arguments")
     options = parser.parse_args()
 
-    if not os.path.isfile(options.iso):
+    if not os.path.isfile(options.image):
         sys.stderr.write(
-            f"qemu-debug: {options.iso} not found -- build it first with:\n    meson compile -C build-x86_64 iso\n"
+            f"qemu-debug: {options.image} not found -- build it first with:\n    meson compile -C build-x86_64 disk\n"
         )
         return 1
 
@@ -76,14 +76,16 @@ def main() -> int:
         "-M", "q35",
         "-cpu", "core2duo",
         "-smp", "4",
-        "-cdrom", options.iso,
-        "-boot", "d",
         "-m", options.memory,
         # Where the kernel talks -- see kernel/machine/pc/debugcon.cpp. The
         # 16550 is left in place though nothing drives it, because ACPI still
         # describes it and the device table is one device poorer without it.
         "-debugcon", "stdio",
         "-device", "virtio-rng-pci",
+        # The disk, and the boot: GRUB lives in its first sectors and reads its configuration off
+        # the FAT partition, which is the same thing a PC booting this off a stick does.
+        "-drive", "if=none,format=raw,id=desktop0,file=" + options.image,
+        "-device", "virtio-blk-pci,drive=desktop0,bootindex=0",
         "-no-reboot",
         "-gdb", f"tcp::{options.port:d}",
     ]

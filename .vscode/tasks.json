@@ -17,9 +17,9 @@
       "detail": "Build the kernel"
     },
     {
-      "label": "iso",
+      "label": "disk",
       "type": "shell",
-      "command": "meson compile -C build-x86_64 iso",
+      "command": "meson compile -C build-x86_64 disk",
       "dependsOn": "build",
       "problemMatcher": ["$gcc"],
       "detail": "Build the bootable GRUB ISO"
@@ -28,7 +28,7 @@
       "label": "run",
       "type": "shell",
       "command": "meson compile -C build-x86_64 run",
-      "dependsOn": "iso",
+      "dependsOn": "disk",
       "problemMatcher": [],
       "detail": "Boot the ISO in QEMU with serial on stdio"
     },
@@ -42,8 +42,8 @@
     {
       "label": "qemu-debug",
       "type": "shell",
-      "command": "python3 tools/qemu-debug.py --iso build-x86_64/Desktop.iso --disk build-x86_64/Disk.img",
-      "dependsOn": "iso",
+      "command": "python3 tools/qemu-debug.py --image build-x86_64/Desktop.img --disk build-x86_64/Disk.img",
+      "dependsOn": "disk",
       "isBackground": true,
       "problemMatcher": {
         "pattern": {
@@ -64,7 +64,7 @@
     {
       "label": "stop-qemu",
       "type": "shell",
-      "command": "pkill -f 'qemu-system-x86_64.*Desktop.iso' || true",
+      "command": "pkill -f 'qemu-system-x86_64.*Desktop.img' || true",
       "problemMatcher": [],
       "presentation": { "reveal": "silent" },
       "detail": "Kill the QEMU instance left running after a debug session"
