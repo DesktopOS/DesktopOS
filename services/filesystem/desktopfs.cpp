@@ -262,6 +262,51 @@ bool readCheckpoint(const uint8_t *block, Checkpoint &into) {
   return readObjectHeader(block + kCheckTable, into.table);
 }
 
+namespace {
+
+void write16(uint8_t *at, uint16_t value) {
+  at[0] = static_cast<uint8_t>(value);
+  at[1] = static_cast<uint8_t>(value >> 8);
+}
+
+void write32(uint8_t *at, uint32_t value) {
+  for (unsigned byte = 0; byte < 4; ++byte) {
+    at[byte] = static_cast<uint8_t>(value >> (8 * byte));
+  }
+}
+
+void write64(uint8_t *at, uint64_t value) {
+  for (unsigned byte = 0; byte < 8; ++byte) {
+    at[byte] = static_cast<uint8_t>(value >> (8 * byte));
+  }
+}
+} // namespace
+
+void writeObjectHeader(uint8_t *at, const ObjectHeader &from) {
+  memset(at, 0, kObjectHeaderSize);
+  write16(at + kHeaderType, from.type);
+  write16(at + kHeaderFlags, from.flags);
+  write32(at + kHeaderLevels, from.levels);
+  write64(at + kHeaderSize, from.size);
+  write64(at + kHeaderModified, from.modified);
+  write64(at + kHeaderCreated, from.created);
+  write64(at + kHeaderRootBlock, from.root.block);
+  write64(at + kHeaderRootHash, from.root.hash);
+}
+
+void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
+  memset(block, 0, kBlockSize);
+  write64(block + kCheckGeneration, from.generation);
+  write64(block + kCheckNextObject, from.nextObject);
+  write64(block + kCheckBlocksUsed, from.blocksUsed);
+  writeObjectHeader(block + kCheckTable, from.table);
+  write64(block + kCheckSnapshots, from.snapshotTable);
+  write64(block + kCheckTime, from.time);
+
+  // Over the block with the field itself zero, which is where it already is.
+  write64(block + kCheckChecksum, checksum(block, kBlockSize));
+}
+
 Pointer readPointer(const uint8_t *block, uint32_t slot) {
   const auto *at = block + static_cast<size_t>(slot) * kPointerSize;
   return {read64(at), read64(at + 8)};

@@ -475,6 +475,11 @@ public:
       co_return;
     }
 
+    if (!co_await volume_.format->commit(*volume_.reader)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
     // And then the device, because this is what fsync() reaches and fsync() promises the bytes are
     // on the medium -- not that a driver has accepted them. Without it the call returns as soon as
     // the writes were acknowledged, which is a promise the device has not made.
@@ -855,10 +860,14 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
   auto blockSize = reader->blockSize();
   auto ok = true;
 
-  // Whole blocks covering the file's own bytes, and nothing past them. A page runs past the last
-  // byte of a file, and the volume has nowhere to put what is written into that slack: the format
-  // found room for the file's length rather than for the page its length ends in.
-  auto limit = ((file.size + blockSize - 1) / blockSize) * blockSize;
+  // As far as the last page the file reaches into, and no further.
+  //
+  // Not the file's length rounded to a device block, which is what this was: a format whose own
+  // blocks are larger than the device's cannot be handed part of one to write, because the checksum
+  // it keeps of a block covers the whole of it. So the offer is the whole page and what the format
+  // will take of it is the format's to say -- which it says by how much extent() answers with, and
+  // a format that stops at its own last byte is handled below.
+  auto limit = ((file.size + kPageSize - 1) / kPageSize) * kPageSize;
 
   for (const auto &run : runs) {
     for (uint64_t done = 0; done < run.length;) {
@@ -913,11 +922,20 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
         for (uint64_t moved = 0; moved < bytes;) {
           auto where = co_await format->extent(*reader, file.inode, from + moved);
 
-          // No block is a failure here and not a hole. Every page being written back was granted by
+          // Nothing more here. Past the file's own last byte that is the format declining the slack
+          // at the end of the page rather than losing anything -- a format whose blocks are the
+          // device's stops there, and nothing was written into that slack to lose. Short of it,
+          // there was somewhere for these bytes to go and now there is not.
+          if (!where.length) {
+            ok = ok && ((from + moved) >= file.size);
+            break;
+          }
+
+          // No block is a failure and not a hole. Every page being written back was granted by
           // allocate(), which is what finds it somewhere to go, so a hole at this point means the
           // format promised room it did not then provide -- and writing to block zero would be
           // writing over the superblock.
-          if (!where.length || !where.block) {
+          if (!where.block) {
             ok = false;
             break;
           }
@@ -929,6 +947,16 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
 
           auto blocks = static_cast<uint32_t>(chunk / blockSize);
           if (!blocks) {
+            ok = false;
+            break;
+          }
+
+          // The format is told what these bytes are before they go down, because a format whose
+          // pointers carry a checksum of what they point at cannot compute one for bytes it never
+          // saw. It still decides neither where they go nor when.
+          auto length = uint64_t{blocks} * blockSize;
+          if (!co_await format->wrote(*reader, file.inode, from + moved,
+                                      scratch.data() + page * kPageSize + moved, length)) {
             ok = false;
             break;
           }
@@ -973,6 +1001,11 @@ base::Async<bool> Volume::State::flushEverything() {
   for (size_t index = 0; index < files.size(); ++index) {
     ok = (co_await writeBack(index)) && ok;
   }
+
+  // The bytes are on their way; what the format changed about where they live is not. A format
+  // that publishes a new tree rather than overwriting an old one does all of its writing here, and
+  // the barriers it needs inside that are its own.
+  ok = (co_await format->commit(*reader)) && ok;
 
   // Once, after all of them, rather than once per file: a barrier is a property of the device and
   // not of a file, so asking per file would be the same wait repeated for every file on the volume.

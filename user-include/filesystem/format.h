@@ -279,6 +279,33 @@ public:
     co_return false;
   }
 
+  // What was just written to a file, before it goes to the volume.
+  //
+  // A format that records nothing about the bytes themselves ignores this, which is what the
+  // default does and what FAT wants. A format whose pointers carry the checksum of what they point
+  // at cannot: the library is what moves the bytes, so the format would otherwise be recording a
+  // hash of something it never saw. This is the one place a format is told about contents, and it
+  // is told rather than asked -- it still does not decide where they go or when they are written.
+  //
+  // `offset` is where in the file they belong, `bytes` is what is about to be written and stays
+  // valid only for the call, and `length` is a whole number of the format's own blocks.
+  virtual base::Async<bool> wrote(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
+                                  uint64_t length) {
+    (void)reader, (void)file, (void)offset, (void)bytes, (void)length;
+    co_return true;
+  }
+
+  // Puts everything this transaction changed on the volume, and does not answer until it is there.
+  //
+  // Called at the flush points the library already has -- File.flush, the timer, and a resize -- so
+  // a format that writes as it goes has nothing to do here. One that does not, because it never
+  // overwrites and so has to publish a whole new tree at once, does all of its writing here. See
+  // services/storage.md.
+  virtual base::Async<bool> commit(Reader &reader) {
+    (void)reader;
+    co_return true;
+  }
+
   // Gives one of them a different name, within the one directory. What it names is unchanged --
   // same blocks, same length, same time -- so this is the entry being rewritten and nothing else.
   virtual base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,

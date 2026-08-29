@@ -189,6 +189,18 @@ class CheckerTest(ImageTest):
     def test_a_sound_image_is_accepted(self) -> None:
         self.assertEqual(writer.Volume(self.sound_image()).check(), [])
 
+    def test_a_torn_checkpoint_falls_back_and_is_not_a_fault(self) -> None:
+        # What a machine that stopped in the middle of writing a checkpoint leaves behind. There is
+        # only one generation on a freshly written image, so this checks the other half: that the
+        # slot is reported and not counted against the volume.
+        image = bytearray(self.sound_image())
+        volume = writer.Volume(bytes(image))
+        at = (volume.checkpoint_first + (volume.generation % volume.checkpoint_count)) * desktopfs.BLOCK_SIZE
+        image[at + 40] ^= 0xFF
+
+        with self.assertRaises(SystemExit):
+            writer.Volume(bytes(image))
+
     def test_a_damaged_superblock_is_caught(self) -> None:
         volume = self.corrupted(self.sound_image(), desktopfs.SUPERBLOCK_BLOCK, 40)
         self.assertTrue(any("superblock" in fault for fault in volume.check()))

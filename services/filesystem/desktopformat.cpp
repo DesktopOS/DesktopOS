@@ -8,6 +8,7 @@
 #include "desktopformat.h"
 
 #include <base/log.h>
+#include <base/name.h>
 #include <string.h>
 #include <utility>
 
@@ -101,11 +102,36 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
   // The root has to be there, or nothing above this can mount it -- and reading it is also the
   // first end-to-end check that the object table's tree walks and that its hashes agree with the
   // ones the writer computed.
-  auto root = co_await headerOf(reader, desktopfs::kObjectRoot);
-  if (!root.found || (root.header.type != desktopfs::kTypeDirectory)) {
+  nextObject_ = checkpoint_.nextObject;
+
+  auto *root = co_await objectAt(reader, desktopfs::kObjectRoot);
+  if (!root || (root->header.type != desktopfs::kTypeDirectory)) {
     desktop::base::logError("The volume's root is missing or is not a directory.");
     co_return false;
   }
+
+  // The free-space map, whole. A bit per block is two kilobytes for a sixty-four megabyte volume,
+  // so holding all of it costs less than reading a page of it would -- and an allocator that had to
+  // read the map to answer would be a disk read inside every write fault.
+  auto *map = co_await objectAt(reader, desktopfs::kObjectFreeMap);
+  if (!map) {
+    desktop::base::logError("The volume has no free space map.");
+    co_return false;
+  }
+
+  std::vector<uint8_t> bytes;
+  if (!co_await readBytes(reader, desktopfs::kObjectFreeMap, *map, bytes)) {
+    co_return false;
+  }
+
+  auto wanted = (superblock_.blockCount + 7) / 8;
+  if (bytes.size() < wanted) {
+    desktop::base::logError("The free space map is shorter than the volume it describes.");
+    co_return false;
+  }
+
+  freeMap_.assign(bytes.begin(), bytes.begin() + static_cast<long>(wanted));
+  cursor_ = 0;
 
   label_ = superblock_.label;
   identifier_ = superblock_.identifier;
@@ -201,22 +227,88 @@ base::Async<bool> DesktopFormat::leafFor(Reader &reader, const desktopfs::Object
   co_return true;
 }
 
-base::Async<bool> DesktopFormat::readObject(Reader &reader, const desktopfs::ObjectHeader &header,
-                                            std::vector<uint8_t> &into) {
-  into.assign(static_cast<size_t>(header.blocks()) * desktopfs::kBlockSize, 0);
+base::Async<DesktopFormat::Object *> DesktopFormat::objectAt(Reader &reader, Inode object) {
+  if ((object == desktopfs::kObjectNone) || (object >= nextObject_)) {
+    co_return nullptr;
+  }
 
-  for (uint64_t index = 0; index < header.blocks(); ++index) {
-    desktopfs::Pointer pointer;
-    if (!co_await pointerAt(reader, header, index, pointer)) {
+  for (const auto &known : objects_) {
+    if (known.first == object) {
+      co_return known.second.get();
+    }
+  }
+
+  auto at = object * desktopfs::kObjectHeaderSize;
+  if (at + desktopfs::kObjectHeaderSize > checkpoint_.table.size) {
+    co_return nullptr;
+  }
+
+  desktopfs::Pointer pointer;
+  if (!co_await pointerAt(reader, checkpoint_.table, at / desktopfs::kBlockSize, pointer)) {
+    co_return nullptr;
+  }
+
+  // An object table with a hole in it is a table that has lost an object, which is corruption
+  // rather than a sparse file: it is written whole by whoever wrote the checkpoint.
+  if (!pointer.block) {
+    co_return nullptr;
+  }
+
+  uint8_t block[desktopfs::kBlockSize];
+  if (!co_await readBlock(reader, pointer, block)) {
+    co_return nullptr;
+  }
+
+  auto held = std::make_unique<Object>();
+  if (!desktopfs::readObjectHeader(block + (at % desktopfs::kBlockSize), held->header)) {
+    co_return nullptr;
+  }
+
+  objects_.emplace_back(object, std::move(held));
+  co_return objects_.back().second.get();
+}
+
+base::Async<bool> DesktopFormat::load(Reader &reader, Inode number, Object &object) {
+  if (object.loaded) {
+    co_return true;
+  }
+
+  auto count = object.header.blocks();
+  object.blocks.clear();
+  object.blocks.reserve(static_cast<size_t>(count));
+
+  // A leaf at a time rather than a walk per block, which is the same answer for a great deal less
+  // reading: one node covers a megabyte of a file.
+  for (uint64_t index = 0; index < count;) {
+    if (!co_await leafFor(reader, object.header, number, index)) {
       co_return false;
     }
 
+    auto slot = static_cast<size_t>(index - leafFirst_);
+    for (; (slot < leaf_.size()) && (index < count); ++slot, ++index) {
+      object.blocks.push_back(leaf_[slot]);
+    }
+  }
+
+  object.loaded = true;
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::readBytes(Reader &reader, Inode number, Object &object,
+                                           std::vector<uint8_t> &into) {
+  if (!co_await load(reader, number, object)) {
+    co_return false;
+  }
+
+  into.assign(object.blocks.size() * desktopfs::kBlockSize, 0);
+  for (size_t index = 0; index < object.blocks.size(); ++index) {
     // A hole reads as the zeroes the buffer already holds.
-    if (!pointer.block) {
+    if (!object.blocks[index].block) {
       continue;
     }
 
-    if (!co_await readBlock(reader, pointer, into.data() + index * desktopfs::kBlockSize)) {
+    if (!co_await readBlock(reader, object.blocks[index],
+                            into.data() + index * desktopfs::kBlockSize)) {
       co_return false;
     }
   }
@@ -224,59 +316,327 @@ base::Async<bool> DesktopFormat::readObject(Reader &reader, const desktopfs::Obj
   co_return true;
 }
 
-base::Async<DesktopFormat::Found> DesktopFormat::headerOf(Reader &reader, Inode object) {
-  Found answer;
-
-  if ((object == desktopfs::kObjectNone) || (object >= checkpoint_.nextObject)) {
-    co_return answer;
+uint64_t DesktopFormat::nodesFor(uint64_t blocks, uint32_t &levels) {
+  levels = 0;
+  if (blocks <= 1) {
+    return 0;
   }
 
-  for (const auto &known : headers_) {
-    if (known.first == object) {
-      answer.header = known.second;
-      answer.found = true;
-      co_return answer;
-    }
+  uint64_t nodes = 0;
+  auto above = blocks;
+  while (above > 1) {
+    above = (above + desktopfs::kFanout - 1) / desktopfs::kFanout;
+    nodes += above;
+    ++levels;
   }
 
-  auto at = object * desktopfs::kObjectHeaderSize;
-  if (at + desktopfs::kObjectHeaderSize > checkpoint_.table.size) {
-    co_return answer;
-  }
-
-  desktopfs::Pointer pointer;
-  if (!co_await pointerAt(reader, checkpoint_.table, at / desktopfs::kBlockSize, pointer)) {
-    co_return answer;
-  }
-
-  // An object table with a hole in it is a table that has lost an object, which is corruption
-  // rather than a sparse file: it is written whole by whoever wrote the checkpoint.
-  if (!pointer.block) {
-    co_return answer;
-  }
-
-  uint8_t block[desktopfs::kBlockSize];
-  if (!co_await readBlock(reader, pointer, block)) {
-    co_return answer;
-  }
-
-  if (!desktopfs::readObjectHeader(block + (at % desktopfs::kBlockSize), answer.header)) {
-    co_return answer;
-  }
-
-  headers_.emplace_back(object, answer.header);
-  answer.found = true;
-  co_return answer;
+  return nodes;
 }
 
-base::Async<bool> DesktopFormat::list(Reader &reader, Inode directory, std::vector<Entry> &into) {
-  auto found = co_await headerOf(reader, directory);
-  if (!found.found || (found.header.type != desktopfs::kTypeDirectory)) {
+uint64_t DesktopFormat::take() {
+  auto blocks = superblock_.blockCount;
+  for (uint64_t tried = 0; tried < blocks; ++tried) {
+    auto block = (cursor_ + tried) % blocks;
+    if (freeMap_[block / 8] & (1u << (block % 8))) {
+      continue;
+    }
+
+    freeMap_[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+    cursor_ = (block + 1) % blocks;
+    return block;
+  }
+
+  return 0;
+}
+
+void DesktopFormat::give(uint64_t block) {
+  // The bit stays set until the commit that stops the previous checkpoint pointing here. What is
+  // written down in that commit has it clear, because the checkpoint being written does not
+  // reference it; what this allocator may hand out does not, because the one before it still does.
+  if (block && (block < superblock_.blockCount)) {
+    pendingFree_.push_back(block);
+  }
+}
+
+bool DesktopFormat::reserve(uint64_t count, std::vector<uint64_t> &into) {
+  into.clear();
+  into.reserve(static_cast<size_t>(count));
+
+  for (uint64_t index = 0; index < count; ++index) {
+    auto block = take();
+    if (!block) {
+      return false;
+    }
+
+    into.push_back(block);
+  }
+
+  return true;
+}
+
+void DesktopFormat::release(const std::vector<desktopfs::Pointer> &blocks) {
+  for (const auto &pointer : blocks) {
+    give(pointer.block);
+  }
+}
+
+base::Async<bool> DesktopFormat::collectNodes(Reader &reader, const desktopfs::ObjectHeader &header,
+                                              std::vector<uint64_t> &into) {
+  if (!header.levels || !header.root.block) {
+    co_return true;
+  }
+
+  std::vector<desktopfs::Pointer> level{header.root};
+  for (uint32_t depth = header.levels; depth; --depth) {
+    std::vector<desktopfs::Pointer> below;
+    uint8_t node[desktopfs::kBlockSize];
+
+    for (const auto &pointer : level) {
+      if (!pointer.block) {
+        continue;
+      }
+
+      into.push_back(pointer.block);
+      if (depth == 1) {
+        continue;
+      }
+
+      if (!co_await readBlock(reader, pointer, node)) {
+        co_return false;
+      }
+
+      for (uint32_t slot = 0; slot < desktopfs::kFanout; ++slot) {
+        auto child = desktopfs::readPointer(node, slot);
+        if (child.block) {
+          below.push_back(child);
+        }
+      }
+    }
+
+    level = std::move(below);
+  }
+
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::writeBlock(Reader &reader, uint64_t block, const uint8_t *bytes,
+                                            desktopfs::Pointer &into) {
+  auto held = co_await reader.claim();
+  if (!held) {
+    co_return false;
+  }
+
+  memcpy(held.data(), bytes, desktopfs::kBlockSize);
+  if (!co_await reader.write(deviceBlock(block), perBlock_, held)) {
+    co_return false;
+  }
+
+  into.block = block;
+  into.hash = desktopfs::checksum(bytes, desktopfs::kBlockSize);
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::buildTreeInto(Reader &reader,
+                                               const std::vector<desktopfs::Pointer> &data,
+                                               const std::vector<uint64_t> &nodes, uint32_t &levels,
+                                               desktopfs::Pointer &root) {
+  levels = 0;
+  root = {};
+
+  if (data.empty()) {
+    co_return true;
+  }
+
+  if (data.size() == 1) {
+    root = data.front();
+    co_return true;
+  }
+
+  auto below = data;
+  size_t taken = 0;
+  uint8_t node[desktopfs::kBlockSize];
+
+  while (below.size() > 1) {
+    std::vector<desktopfs::Pointer> above;
+    for (size_t start = 0; start < below.size(); start += desktopfs::kFanout) {
+      memset(node, 0, sizeof(node));
+
+      auto end = start + desktopfs::kFanout;
+      if (end > below.size()) {
+        end = below.size();
+      }
+
+      for (size_t slot = start; slot < end; ++slot) {
+        auto at = node + (slot - start) * desktopfs::kPointerSize;
+        for (unsigned byte = 0; byte < 8; ++byte) {
+          at[byte] = static_cast<uint8_t>(below[slot].block >> (8 * byte));
+          at[8 + byte] = static_cast<uint8_t>(below[slot].hash >> (8 * byte));
+        }
+      }
+
+      if (taken >= nodes.size()) {
+        co_return false;
+      }
+
+      desktopfs::Pointer written;
+      if (!co_await writeBlock(reader, nodes[taken++], node, written)) {
+        co_return false;
+      }
+
+      above.push_back(written);
+    }
+
+    below = std::move(above);
+    ++levels;
+  }
+
+  root = below.front();
+  co_return taken == nodes.size();
+}
+
+base::Async<bool> DesktopFormat::buildTree(Reader &reader,
+                                           const std::vector<desktopfs::Pointer> &data,
+                                           uint32_t &levels, desktopfs::Pointer &root) {
+  uint32_t depth = 0;
+  auto count = nodesFor(data.size(), depth);
+
+  std::vector<uint64_t> nodes;
+  if (!reserve(count, nodes)) {
+    co_return false;
+  }
+
+  co_return co_await buildTreeInto(reader, data, nodes, levels, root);
+}
+
+base::Async<bool> DesktopFormat::records(Reader &reader, Inode directory,
+                                         std::vector<desktopfs::Record> &into) {
+  auto *object = co_await objectAt(reader, directory);
+  if (!object || (object->header.type != desktopfs::kTypeDirectory)) {
     co_return false;
   }
 
   std::vector<uint8_t> bytes;
-  if (!co_await readObject(reader, found.header, bytes)) {
+  if (!co_await readBytes(reader, directory, *object, bytes)) {
+    co_return false;
+  }
+
+  for (size_t start = 0; start + desktopfs::kBlockSize <= bytes.size();
+       start += desktopfs::kBlockSize) {
+    const auto *block = bytes.data() + start;
+    size_t offset = 0;
+    desktopfs::Record record;
+
+    while (desktopfs::readRecord(block, offset, record)) {
+      // A record that was removed is a hole in the block and not the end of it. It is dropped here
+      // rather than kept, because what this answers is what the directory holds and the packing is
+      // rebuilt from scratch whenever it changes.
+      if (record.object) {
+        into.push_back(record);
+      }
+    }
+  }
+
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
+                                            const std::vector<desktopfs::Record> &from) {
+  auto *object = co_await objectAt(reader, directory);
+  if (!object) {
+    co_return false;
+  }
+
+  if (!co_await load(reader, directory, *object)) {
+    co_return false;
+  }
+
+  // Packed afresh rather than edited in place. A directory is a few blocks and rewriting one is
+  // what copy-on-write would do to it anyway, so keeping a free-record list would be bookkeeping
+  // in exchange for nothing.
+  std::vector<std::vector<uint8_t>> blocks;
+  blocks.emplace_back(desktopfs::kBlockSize, 0);
+  size_t at = 0;
+
+  for (const auto &record : from) {
+    auto length = (desktopfs::kDirectoryRecordSize + record.name.size() + 7) & ~size_t{7};
+    if (length > desktopfs::kBlockSize) {
+      co_return false;
+    }
+
+    if (at + length > desktopfs::kBlockSize) {
+      blocks.emplace_back(desktopfs::kBlockSize, 0);
+      at = 0;
+    }
+
+    auto *to = blocks.back().data() + at;
+    for (unsigned byte = 0; byte < 8; ++byte) {
+      to[byte] = static_cast<uint8_t>(record.object >> (8 * byte));
+    }
+    for (unsigned byte = 0; byte < 4; ++byte) {
+      to[8 + byte] = static_cast<uint8_t>(length >> (8 * byte));
+    }
+    to[12] = static_cast<uint8_t>(record.name.size());
+    to[13] = static_cast<uint8_t>(record.name.size() >> 8);
+    to[14] = static_cast<uint8_t>(record.type);
+    to[15] = static_cast<uint8_t>(record.flags);
+    memcpy(to + desktopfs::kDirectoryRecordSize, record.name.data(), record.name.size());
+    at += length;
+  }
+
+  // New blocks for all of it, and the old ones given back: nothing is written twice.
+  auto old = std::move(object->blocks);
+  object->blocks.clear();
+
+  for (auto &block : blocks) {
+    auto where = take();
+    if (!where) {
+      co_return false;
+    }
+
+    desktopfs::Pointer written;
+    if (!co_await writeBlock(reader, where, block.data(), written)) {
+      co_return false;
+    }
+
+    object->blocks.push_back(written);
+  }
+
+  release(old);
+
+  object->header.size = blocks.size() * desktopfs::kBlockSize;
+  object->loaded = true;
+  object->dirty = true;
+  dirty_ = true;
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::describe(Reader &reader, Inode object, const std::string &name,
+                                          Entry &into) {
+  auto *found = co_await objectAt(reader, object);
+  if (!found) {
+    co_return false;
+  }
+
+  into = Entry{
+      .name = name,
+      .inode = object,
+      .size = found->header.size,
+      .kind = kindOf(found->header.type),
+      .executable = found->header.executable(),
+      .modified = found->header.modified,
+      .readOnly = found->header.readOnly(),
+  };
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::list(Reader &reader, Inode directory, std::vector<Entry> &into) {
+  auto *object = co_await objectAt(reader, directory);
+  if (!object || (object->header.type != desktopfs::kTypeDirectory)) {
+    co_return false;
+  }
+
+  std::vector<uint8_t> bytes;
+  if (!co_await readBytes(reader, directory, *object, bytes)) {
     co_return false;
   }
 
@@ -293,8 +653,8 @@ base::Async<bool> DesktopFormat::list(Reader &reader, Inode directory, std::vect
         continue;
       }
 
-      auto about = co_await headerOf(reader, record.object);
-      if (!about.found) {
+      auto *about = co_await objectAt(reader, record.object);
+      if (!about) {
         desktop::base::logWarning("A directory names object %llu, which this volume does not hold.",
                                   static_cast<unsigned long long>(record.object));
         continue;
@@ -303,11 +663,11 @@ base::Async<bool> DesktopFormat::list(Reader &reader, Inode directory, std::vect
       Entry entry;
       entry.name = record.name;
       entry.inode = record.object;
-      entry.size = about.header.size;
-      entry.kind = kindOf(about.header.type);
-      entry.executable = about.header.executable();
-      entry.modified = about.header.modified;
-      entry.readOnly = about.header.readOnly();
+      entry.size = about->header.size;
+      entry.kind = kindOf(about->header.type);
+      entry.executable = about->header.executable();
+      entry.modified = about->header.modified;
+      entry.readOnly = about->header.readOnly();
       into.push_back(std::move(entry));
     }
   }
@@ -316,77 +676,669 @@ base::Async<bool> DesktopFormat::list(Reader &reader, Inode directory, std::vect
 }
 
 base::Async<bool> DesktopFormat::readLink(Reader &reader, Inode link, std::string &into) {
-  auto found = co_await headerOf(reader, link);
-  if (!found.found || (found.header.type != desktopfs::kTypeSymlink)) {
+  auto *object = co_await objectAt(reader, link);
+  if (!object || (object->header.type != desktopfs::kTypeSymlink)) {
     co_return false;
   }
 
   // A link's target is the whole of its contents, so it is read the way anything small is. A target
   // longer than a path can be is refused here rather than handed on: what would follow is a walk of
   // something nothing could have written.
-  if (found.header.size > desktopfs::kBlockSize) {
+  if (object->header.size > desktopfs::kBlockSize) {
     co_return false;
   }
 
   std::vector<uint8_t> bytes;
-  if (!co_await readObject(reader, found.header, bytes)) {
+  if (!co_await readBytes(reader, link, *object, bytes)) {
     co_return false;
   }
 
-  into.assign(reinterpret_cast<const char *>(bytes.data()), static_cast<size_t>(found.header.size));
+  into.assign(reinterpret_cast<const char *>(bytes.data()),
+              static_cast<size_t>(object->header.size));
   co_return !into.empty();
+}
+
+namespace {
+
+// Where in a directory's records a name is, or the end of them.
+size_t indexOf(const std::vector<desktopfs::Record> &records, const std::string &name) {
+  for (size_t index = 0; index < records.size(); ++index) {
+    if (base::sameName(records[index].name, name)) {
+      return index;
+    }
+  }
+
+  return records.size();
+}
+} // namespace
+
+base::Async<bool> DesktopFormat::allocate(Reader &reader, Inode directory, const std::string &name,
+                                          uint64_t offset, uint64_t length, uint64_t modified,
+                                          Entry &into) {
+  std::vector<desktopfs::Record> held;
+  if (!co_await records(reader, directory, held)) {
+    co_return false;
+  }
+
+  auto at = indexOf(held, name);
+  if (at == held.size()) {
+    co_return false;
+  }
+
+  auto *object = co_await objectAt(reader, held[at].object);
+  if (!object || (object->header.type != desktopfs::kTypeFile)) {
+    co_return false;
+  }
+
+  if (!co_await load(reader, held[at].object, *object)) {
+    co_return false;
+  }
+
+  // Only what the file covers. A run reaches to the end of the page its last byte is in, and the
+  // volume has nowhere to put what is written into that slack -- the length is what setSize was
+  // told and not what a page boundary made of it.
+  auto end = offset + length;
+  if (end > object->header.size) {
+    end = object->header.size;
+  }
+
+  if (offset >= end) {
+    co_return co_await describe(reader, held[at].object, name, into);
+  }
+
+  auto first = offset / desktopfs::kBlockSize;
+  auto last = (end + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
+
+  for (auto index = first; index < last; ++index) {
+    if (index >= object->blocks.size()) {
+      object->blocks.resize(static_cast<size_t>(index) + 1);
+    }
+
+    auto where = take();
+    if (!where) {
+      co_return false;
+    }
+
+    auto had = object->blocks[static_cast<size_t>(index)];
+
+    // The whole of what copy-on-write means, and the reason it is a copy rather than a fresh block:
+    // a page granted here may never come back dirty -- reclaimed, or written and collected by an
+    // earlier flush -- and a new block left holding zeroes would be the file losing what was
+    // already in it. A block that was a hole is zeroed instead, which is what a hole reads as.
+    auto held2 = co_await reader.claim();
+    if (!held2) {
+      co_return false;
+    }
+
+    if (had.block) {
+      auto source = co_await reader.read(deviceBlock(had.block), perBlock_);
+      if (!source) {
+        co_return false;
+      }
+
+      memcpy(held2.data(), source.data(), desktopfs::kBlockSize);
+    } else {
+      memset(held2.data(), 0, desktopfs::kBlockSize);
+    }
+
+    if (!co_await reader.write(deviceBlock(where), perBlock_, held2)) {
+      co_return false;
+    }
+
+    object->blocks[static_cast<size_t>(index)] = {
+        where, desktopfs::checksum(held2.data(), desktopfs::kBlockSize)};
+    give(had.block);
+  }
+
+  object->header.modified = modified;
+  object->dirty = true;
+  dirty_ = true;
+  co_return co_await describe(reader, held[at].object, name, into);
+}
+
+base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offset,
+                                       const uint8_t *bytes, uint64_t length) {
+  auto *object = co_await objectAt(reader, file);
+  if (!object || !object->loaded) {
+    co_return false;
+  }
+
+  if ((offset % desktopfs::kBlockSize) || (length % desktopfs::kBlockSize)) {
+    co_return false;
+  }
+
+  // The hash of what is about to be written, recorded against the block it is going to. The library
+  // is what moves the bytes; this is the only place the format sees them, and without it a pointer
+  // would carry the hash of whatever the block held before.
+  for (uint64_t done = 0; done < length; done += desktopfs::kBlockSize) {
+    auto index = (offset + done) / desktopfs::kBlockSize;
+    if (index >= object->blocks.size()) {
+      co_return false;
+    }
+
+    object->blocks[static_cast<size_t>(index)].hash =
+        desktopfs::checksum(bytes + done, desktopfs::kBlockSize);
+  }
+
+  object->dirty = true;
+  dirty_ = true;
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::truncate(Reader &reader, Inode directory, const std::string &name,
+                                          uint64_t size, uint64_t modified, Entry &into) {
+  std::vector<desktopfs::Record> held;
+  if (!co_await records(reader, directory, held)) {
+    co_return false;
+  }
+
+  auto at = indexOf(held, name);
+  if (at == held.size()) {
+    co_return false;
+  }
+
+  auto *object = co_await objectAt(reader, held[at].object);
+  if (!object || (object->header.type == desktopfs::kTypeDirectory)) {
+    co_return false;
+  }
+
+  if (!co_await load(reader, held[at].object, *object)) {
+    co_return false;
+  }
+
+  auto wanted = (size + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
+
+  // Shrinking gives the blocks past the new end back. Growing leaves holes, which read as the
+  // zeroes growing a file promises and cost nothing until something writes there.
+  if (wanted < object->blocks.size()) {
+    for (auto index = wanted; index < object->blocks.size(); ++index) {
+      give(object->blocks[static_cast<size_t>(index)].block);
+    }
+  }
+
+  object->blocks.resize(static_cast<size_t>(wanted));
+
+  // The slack in the last block is emptied, which is the half of this that is not arithmetic.
+  //
+  // What is past the new length is what the file used to say, and a block that kept it would hand
+  // it straight back the next time the file grew: bytes past the length read as zeroes, and the
+  // fill path only zeroes past the length it is told about now. So the block is rewritten -- to a
+  // new one, like everything else here -- with its tail cleared.
+  auto tail = static_cast<size_t>(size % desktopfs::kBlockSize);
+  if (tail && !object->blocks.empty()) {
+    auto &last = object->blocks.back();
+    auto scratch = co_await reader.claim();
+    if (!scratch) {
+      co_return false;
+    }
+
+    if (last.block) {
+      auto source = co_await reader.read(deviceBlock(last.block), perBlock_);
+      if (!source) {
+        co_return false;
+      }
+
+      memcpy(scratch.data(), source.data(), desktopfs::kBlockSize);
+    } else {
+      memset(scratch.data(), 0, desktopfs::kBlockSize);
+    }
+
+    memset(scratch.data() + tail, 0, desktopfs::kBlockSize - tail);
+
+    auto where = take();
+    if (!where) {
+      co_return false;
+    }
+
+    if (!co_await reader.write(deviceBlock(where), perBlock_, scratch)) {
+      co_return false;
+    }
+
+    give(last.block);
+    last = {where, desktopfs::checksum(scratch.data(), desktopfs::kBlockSize)};
+  }
+
+  object->header.size = size;
+  object->header.modified = modified;
+  object->dirty = true;
+  dirty_ = true;
+  co_return co_await describe(reader, held[at].object, name, into);
+}
+
+base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const std::string &name,
+                                        bool isDirectory, uint64_t modified, Entry &into) {
+  if (name.empty() || (name.size() > desktopfs::kMaximumNameLength)) {
+    co_return false;
+  }
+
+  std::vector<desktopfs::Record> held;
+  if (!co_await records(reader, directory, held)) {
+    co_return false;
+  }
+
+  if (indexOf(held, name) != held.size()) {
+    co_return false;
+  }
+
+  auto number = nextObject_++;
+  auto made = std::make_unique<Object>();
+  made->header.type = isDirectory ? desktopfs::kTypeDirectory : desktopfs::kTypeFile;
+  made->header.modified = modified;
+  made->header.created = modified;
+  made->loaded = true;
+  made->dirty = true;
+  objects_.emplace_back(number, std::move(made));
+  dirty_ = true;
+
+  // An empty directory is one block of no records rather than nothing, so that reading it is the
+  // same code as reading any other.
+  if (isDirectory && !co_await setRecords(reader, number, {})) {
+    co_return false;
+  }
+
+  held.push_back(desktopfs::Record{
+      .object = number,
+      .length = 0,
+      .type = isDirectory ? desktopfs::kTypeDirectory : desktopfs::kTypeFile,
+      .flags = 0,
+      .name = name,
+  });
+
+  if (!co_await setRecords(reader, directory, held)) {
+    co_return false;
+  }
+
+  co_return co_await describe(reader, number, name, into);
+}
+
+base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const std::string &name) {
+  std::vector<desktopfs::Record> held;
+  if (!co_await records(reader, directory, held)) {
+    co_return false;
+  }
+
+  auto at = indexOf(held, name);
+  if (at == held.size()) {
+    co_return false;
+  }
+
+  auto number = held[at].object;
+  auto *object = co_await objectAt(reader, number);
+  if (!object) {
+    co_return false;
+  }
+
+  // A directory that still holds something is refused rather than emptied, because what is in it is
+  // somebody else's to take out.
+  if (object->header.type == desktopfs::kTypeDirectory) {
+    std::vector<desktopfs::Record> inside;
+    if (!co_await records(reader, number, inside)) {
+      co_return false;
+    }
+
+    if (!inside.empty()) {
+      co_return false;
+    }
+  }
+
+  if (!co_await load(reader, number, *object)) {
+    co_return false;
+  }
+
+  // Everything it occupied, data and tree alike, given back. The tree is collected before the
+  // header is cleared, since the header is what says where it is.
+  std::vector<uint64_t> nodes;
+  if (!co_await collectNodes(reader, object->header, nodes)) {
+    co_return false;
+  }
+
+  release(object->blocks);
+  for (auto block : nodes) {
+    give(block);
+  }
+
+  object->blocks.clear();
+  object->header = desktopfs::ObjectHeader{};
+  object->loaded = true;
+  object->dirty = true;
+  dirty_ = true;
+
+  held.erase(held.begin() + static_cast<long>(at));
+  co_return co_await setRecords(reader, directory, held);
+}
+
+base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const std::string &name,
+                                        const std::string &to, Entry &into) {
+  if (to.empty() || (to.size() > desktopfs::kMaximumNameLength)) {
+    co_return false;
+  }
+
+  std::vector<desktopfs::Record> held;
+  if (!co_await records(reader, directory, held)) {
+    co_return false;
+  }
+
+  auto at = indexOf(held, name);
+  if ((at == held.size()) || (indexOf(held, to) != held.size())) {
+    co_return false;
+  }
+
+  held[at].name = to;
+  if (!co_await setRecords(reader, directory, held)) {
+    co_return false;
+  }
+
+  co_return co_await describe(reader, held[at].object, to, into);
+}
+
+base::Async<bool> DesktopFormat::commit(Reader &reader) {
+  if (!dirty_) {
+    co_return true;
+  }
+
+  // Every object that changed gets a new tree, and the tree it replaces is given back. The old one
+  // is collected before the new one is built, because the header is what says where the old one is
+  // and building the new one overwrites it.
+  for (auto &known : objects_) {
+    auto &object = *known.second;
+    if (!object.dirty) {
+      continue;
+    }
+
+    std::vector<uint64_t> nodes;
+    if (!co_await collectNodes(reader, object.header, nodes)) {
+      co_return false;
+    }
+
+    // Trimmed to what the length covers, so that blocks past the end of a file are not carried in a
+    // tree that nothing would ever walk into.
+    object.blocks.resize(static_cast<size_t>(object.header.blocks()));
+
+    uint32_t levels = 0;
+    desktopfs::Pointer root;
+    if (!co_await buildTree(reader, object.blocks, levels, root)) {
+      co_return false;
+    }
+
+    object.header.levels = levels;
+    object.header.root = root;
+
+    for (auto block : nodes) {
+      give(block);
+    }
+  }
+
+  // The two objects whose contents describe the allocation they are part of. Their sizes do not
+  // depend on it -- the table is one header per object and the map is one bit per block -- so their
+  // blocks are taken here, before either is serialised, and nothing has to be repeated. See
+  // services/storage.md.
+  auto tableBytes = nextObject_ * desktopfs::kObjectHeaderSize;
+  auto tableBlocks = (tableBytes + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
+  auto mapBytes = (superblock_.blockCount + 7) / 8;
+  auto mapBlocks = (mapBytes + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
+
+  uint32_t tableDepth = 0;
+  uint32_t mapDepth = 0;
+  auto tableNodes = nodesFor(tableBlocks, tableDepth);
+  auto mapNodes = nodesFor(mapBlocks, mapDepth);
+
+  std::vector<uint64_t> tableData;
+  std::vector<uint64_t> tableTree;
+  std::vector<uint64_t> mapData;
+  std::vector<uint64_t> mapTree;
+
+  std::vector<uint64_t> oldTable;
+  if (!co_await collectNodes(reader, checkpoint_.table, oldTable)) {
+    co_return false;
+  }
+
+  for (uint64_t index = 0; index < checkpoint_.table.blocks(); ++index) {
+    desktopfs::Pointer pointer;
+    if (co_await pointerAt(reader, checkpoint_.table, index, pointer)) {
+      oldTable.push_back(pointer.block);
+    }
+  }
+
+  // Given back before the map is written rather than after, so that the map this commit writes has
+  // them clear. They stay readable until the commit finishes -- the bit is what says a block may be
+  // handed out, and give() does not clear it -- which is what lets the new table be built out of
+  // the old one below.
+  for (auto block : oldTable) {
+    give(block);
+  }
+
+  if (!reserve(tableBlocks, tableData) || !reserve(tableNodes, tableTree) ||
+      !reserve(mapBlocks, mapData) || !reserve(mapNodes, mapTree)) {
+    co_return false;
+  }
+
+  // The free map object's own old blocks, given back now that its replacement is placed.
+  auto *map = co_await objectAt(reader, desktopfs::kObjectFreeMap);
+  if (map) {
+    std::vector<uint64_t> was;
+    if (!co_await collectNodes(reader, map->header, was)) {
+      co_return false;
+    }
+
+    if (!co_await load(reader, desktopfs::kObjectFreeMap, *map)) {
+      co_return false;
+    }
+
+    release(map->blocks);
+    for (auto block : was) {
+      give(block);
+    }
+  }
+
+  // Allocation is finished, so the map can be written down: everything this transaction took is
+  // marked, and everything it gave back is clear -- which is safe to say here and not before,
+  // because the checkpoint about to be written is the first one that does not point at them.
+  std::vector<uint8_t> mapImage(static_cast<size_t>(mapBlocks) * desktopfs::kBlockSize, 0);
+  memcpy(mapImage.data(), freeMap_.data(), static_cast<size_t>(mapBytes));
+  for (auto block : pendingFree_) {
+    mapImage[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
+  }
+
+  std::vector<desktopfs::Pointer> mapPointers;
+  for (uint64_t index = 0; index < mapBlocks; ++index) {
+    desktopfs::Pointer written;
+    if (!co_await writeBlock(reader, mapData[static_cast<size_t>(index)],
+                             mapImage.data() + index * desktopfs::kBlockSize, written)) {
+      co_return false;
+    }
+
+    mapPointers.push_back(written);
+  }
+
+  desktopfs::ObjectHeader mapHeader;
+  mapHeader.type = desktopfs::kTypeFile;
+  mapHeader.size = mapBytes;
+  if (!co_await buildTreeInto(reader, mapPointers, mapTree, mapHeader.levels, mapHeader.root)) {
+    co_return false;
+  }
+
+  if (map) {
+    map->header = mapHeader;
+    map->blocks = mapPointers;
+    map->dirty = false;
+  }
+
+  // And the table, which is every object's header including the one just written.
+  std::vector<uint8_t> tableImage(static_cast<size_t>(tableBlocks) * desktopfs::kBlockSize, 0);
+  for (uint64_t number = 0; number < nextObject_; ++number) {
+    desktopfs::ObjectHeader header;
+    auto known = false;
+
+    for (const auto &entry : objects_) {
+      if (entry.first == number) {
+        header = entry.second->header;
+        known = true;
+        break;
+      }
+    }
+
+    if (number == desktopfs::kObjectFreeMap) {
+      header = mapHeader;
+      known = true;
+    }
+
+    if (!known) {
+      // Untouched, so it is carried across exactly as the previous checkpoint had it.
+      desktopfs::Pointer pointer;
+      auto at = number * desktopfs::kObjectHeaderSize;
+      if (co_await pointerAt(reader, checkpoint_.table, at / desktopfs::kBlockSize, pointer) &&
+          pointer.block) {
+        uint8_t block[desktopfs::kBlockSize];
+        if (!co_await readBlock(reader, pointer, block)) {
+          co_return false;
+        }
+
+        memcpy(tableImage.data() + at, block + (at % desktopfs::kBlockSize),
+               desktopfs::kObjectHeaderSize);
+        continue;
+      }
+    }
+
+    desktopfs::writeObjectHeader(tableImage.data() + number * desktopfs::kObjectHeaderSize, header);
+  }
+
+  std::vector<desktopfs::Pointer> tablePointers;
+  for (uint64_t index = 0; index < tableBlocks; ++index) {
+    desktopfs::Pointer written;
+    if (!co_await writeBlock(reader, tableData[static_cast<size_t>(index)],
+                             tableImage.data() + index * desktopfs::kBlockSize, written)) {
+      co_return false;
+    }
+
+    tablePointers.push_back(written);
+  }
+
+  desktopfs::ObjectHeader tableHeader;
+  tableHeader.type = desktopfs::kTypeFile;
+  tableHeader.size = tableBytes;
+  if (!co_await buildTreeInto(reader, tablePointers, tableTree, tableHeader.levels,
+                              tableHeader.root)) {
+    co_return false;
+  }
+
+  // Everything the checkpoint will point at is on its way. The barrier here is what makes the order
+  // real: a checkpoint that reached the platter before the tree it names is a checkpoint naming
+  // blocks that hold nothing.
+  if (!co_await reader.flush()) {
+    co_return false;
+  }
+
+  desktopfs::Checkpoint next;
+  next.generation = checkpoint_.generation + 1;
+  next.nextObject = nextObject_;
+  next.blocksUsed = 0;
+  next.snapshotTable = 0;
+  next.time = checkpoint_.time;
+  next.table = tableHeader;
+
+  for (uint64_t block = 0; block < superblock_.blockCount; ++block) {
+    if (mapImage[block / 8] & (1u << (block % 8))) {
+      ++next.blocksUsed;
+    }
+  }
+
+  uint8_t slot[desktopfs::kBlockSize];
+  desktopfs::writeCheckpoint(slot, next);
+
+  auto held = co_await reader.claim();
+  if (!held) {
+    co_return false;
+  }
+
+  memcpy(held.data(), slot, desktopfs::kBlockSize);
+  auto where = superblock_.checkpointFirst + (next.generation % superblock_.checkpointCount);
+  if (!co_await reader.write(deviceBlock(where), perBlock_, held)) {
+    co_return false;
+  }
+
+  if (!co_await reader.flush()) {
+    co_return false;
+  }
+
+  // Committed. Only now do the blocks this transaction stopped using become allocatable, because
+  // only now is the checkpoint that still pointed at them one nothing will ever choose again.
+  for (auto block : pendingFree_) {
+    freeMap_[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
+  }
+
+  pendingFree_.clear();
+  checkpoint_ = next;
+  for (auto &known : objects_) {
+    known.second->dirty = false;
+  }
+
+  // The leaf cache described the tree that has just been replaced.
+  leafObject_ = desktopfs::kObjectNone;
+  leaf_.clear();
+  dirty_ = false;
+  co_return true;
 }
 
 base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t offset) {
   Extent answer;
 
-  auto found = co_await headerOf(reader, file);
-  if (!found.found) {
+  auto *object = co_await objectAt(reader, file);
+  if (!object) {
     co_return answer;
   }
 
-  const auto &header = found.header;
+  const auto &header = object->header;
   if (offset >= header.size) {
     co_return answer;
   }
 
   auto index = offset / desktopfs::kBlockSize;
-  if (!co_await leafFor(reader, header, file, index)) {
+
+  // Out of what this holds when the object has been changed and not yet committed, and out of the
+  // volume otherwise. The two are the same answer for anything nobody has written to.
+  const std::vector<desktopfs::Pointer> *pointers = nullptr;
+  size_t slot = 0;
+
+  if (object->loaded) {
+    pointers = &object->blocks;
+    slot = static_cast<size_t>(index);
+  } else {
+    if (!co_await leafFor(reader, header, file, index)) {
+      co_return answer;
+    }
+
+    pointers = &leaf_;
+    slot = static_cast<size_t>(index - leafFirst_);
+  }
+
+  if (slot >= pointers->size()) {
     co_return answer;
   }
 
-  auto slot = static_cast<size_t>(index - leafFirst_);
-  if (slot >= leaf_.size()) {
-    co_return answer;
-  }
-
-  auto first = leaf_[slot].block;
+  auto first = (*pointers)[slot].block;
 
   // As far as the run goes: consecutive blocks while there are blocks, and consecutive holes while
   // there are holes. Both are runs the caller can act on in one step, and telling it about them one
   // block at a time would be the read path this format exists to avoid.
   auto blocks = uint64_t{1};
   auto limit = header.blocks() - index;
-  while ((blocks < limit) && (slot + blocks < leaf_.size())) {
-    auto next = leaf_[slot + blocks].block;
+  while ((blocks < limit) && (slot + blocks < pointers->size())) {
+    auto next = (*pointers)[slot + blocks].block;
     if (first ? (next != first + blocks) : (next != 0)) {
       break;
     }
     ++blocks;
   }
 
-  // Trimmed to what the file actually covers, so that the last block of a file does not offer the
-  // slack past its length as though it were part of it.
+  // Whole blocks of this format's own, which is what a run of them is and what a checksum covers.
+  // The last block of a file runs past its last byte; that slack is read along with the rest and
+  // the library zeroes it, and it is written along with the rest because a block whose tail was
+  // left alone would be a block whose hash no longer matches what is in it.
   auto length = blocks * desktopfs::kBlockSize;
   auto within = header.size - index * desktopfs::kBlockSize;
   if (length > within) {
-    length = within;
+    length = ((within + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize) * desktopfs::kBlockSize;
   }
-
-  // Whole device blocks, because that is what a transfer moves. A file whose last block is partly
-  // used is read whole and the library zeroes the tail.
-  auto blockSize = reader.blockSize();
-  length = (length + blockSize - 1) / blockSize * blockSize;
 
   answer.block = first ? deviceBlock(first) : 0;
   answer.length = length;

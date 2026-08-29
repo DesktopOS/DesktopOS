@@ -5199,71 +5199,79 @@ static unsigned char writtenByte(uint64_t offset) {
 // exactly that. And the label is what says which volume is which -- the two disks are enumerated in
 // whichever order the machine's transports report them, which is not the same order on both
 // machines, so a test that named a position would be testing a different disk on each.
-struct BootBlock {
+struct VolumeHead {
   std::string label;
-  uint64_t firstDataBlock = 0;
-  uint64_t blocksPerCluster = 0;
+  uint64_t generation = 0;
 
-  bool ok() const { return blocksPerCluster != 0; }
-
-  uint64_t blockOf(uint64_t cluster) const {
-    return firstDataBlock + (cluster - 2) * blocksPerCluster;
-  }
+  bool ok() const { return generation != 0; }
 };
 
-// Reads one block of a volume into a buffer the caller owns.
-static desktop::base::Async<bool> readBlock(desktop::rpc::Block::Client &block, uint64_t at,
-                                            const desktop::base::PagesetRef &into) {
+// Reads a run of a volume's blocks into a buffer the caller owns.
+static desktop::base::Async<bool> readBlocks(desktop::rpc::Block::Client &block, uint64_t at,
+                                             uint32_t count,
+                                             const desktop::base::PagesetRef &into) {
   auto lent = into.duplicate(desktop::PagesetRights::kAll);
   auto request = block.readRequest();
   request.setBlock(at);
-  request.setCount(1);
+  request.setCount(count);
   request.setOffset(0);
   request.handles.buffer = lent.handle();
   lent.release();
 
-  co_return (co_await request.send()).ok();
+  auto answer = co_await request.send();
+  co_return answer.ok() && (answer.results().getTransferred() == count);
 }
 
-static desktop::base::Async<BootBlock> readBootBlock(desktop::rpc::Block::Client &block) {
-  constexpr uint64_t kBlock = 512;
-  BootBlock described;
+// What a volume calls itself and how far it has been written, read off its first blocks.
+//
+// Block zero is the superblock and never changes; the four after it are the checkpoint slots, one
+// per generation in turn. The newest generation whose checksum validates is the volume, which is
+// what a mount decides and what this repeats -- without the checksum, because what is being checked
+// here is that a commit happened rather than that it was sound. See services/storage.md.
+static desktop::base::Async<VolumeHead> readVolumeHead(desktop::rpc::Block::Client &block) {
+  constexpr uint64_t kBlock = 4096;
+  constexpr unsigned kSlots = 4;
+  VolumeHead described;
 
   auto buffer = desktop::base::Pageset::create(kBlock);
   buffer.alloc(0, kBlock);
 
   auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBlock);
-  auto boot = reinterpret_cast<const unsigned char *>(
+  auto at = reinterpret_cast<const unsigned char *>(
       vmar.map(buffer, kBlock, desktop::MemoryPermissions::kRead));
 
-  if (!co_await readBlock(block, 0, buffer)) {
+  // Eight device blocks to one of the format's.
+  if (!co_await readBlocks(block, 0, kBlock / 512, buffer)) {
     co_return described;
   }
 
-  auto read16 = [boot](size_t at) { return static_cast<uint32_t>(boot[at] | (boot[at + 1] << 8)); };
-  auto read32 = [boot](size_t at) {
-    return static_cast<uint32_t>(boot[at]) | (static_cast<uint32_t>(boot[at + 1]) << 8) |
-           (static_cast<uint32_t>(boot[at + 2]) << 16) |
-           (static_cast<uint32_t>(boot[at + 3]) << 24);
-  };
-
-  auto perCluster = static_cast<uint64_t>(boot[13]);
-  auto reserved = read16(14);
-  auto fats = static_cast<uint64_t>(boot[16]);
-  auto perFat = read32(36);
-  if (!perCluster || !reserved || !fats || !perFat) {
+  if (memcmp(at, "DTOPFS\0\0", 8) != 0) {
     co_return described;
   }
 
-  // Eleven bytes at offset 71, space padded, which is the label a formatter wrote.
-  size_t length = 11;
-  while (length && (boot[71 + length - 1] == ' ')) {
-    --length;
+  size_t length = 0;
+  while ((length < 64) && at[40 + length]) {
+    ++length;
   }
 
-  described.label.assign(reinterpret_cast<const char *>(boot + 71), length);
-  described.firstDataBlock = reserved + fats * perFat;
-  described.blocksPerCluster = perCluster;
+  std::string label(reinterpret_cast<const char *>(at + 40), length);
+
+  for (unsigned slot = 0; slot < kSlots; ++slot) {
+    if (!co_await readBlocks(block, (1 + slot) * (kBlock / 512), kBlock / 512, buffer)) {
+      co_return described;
+    }
+
+    uint64_t generation = 0;
+    for (unsigned byte = 0; byte < 8; ++byte) {
+      generation |= static_cast<uint64_t>(at[byte]) << (8 * byte);
+    }
+
+    if (generation > described.generation) {
+      described.generation = generation;
+    }
+  }
+
+  described.label = std::move(label);
   co_return described;
 }
 
@@ -5381,12 +5389,13 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     }
   }
 
-  debugf("  %s is on the volume at cluster %llu, %s.\n", kName,
+  debugf("  %s is on the volume as object %llu, %s.\n", kName,
          static_cast<unsigned long long>(inode), found ? "named" : "missing");
   failures += !found || !inode;
 
-  // And the bytes, read off the disk at the block the format says they are in. Reading them back
-  // through the file system would read them out of the cache they were written into.
+  // And the volume itself, read as blocks rather than as files: reading it back through the file
+  // system would read it out of the cache it was written into, which says nothing about whether any
+  // of it reached the disk.
   //
   // The volume is found by the name it calls itself rather than by its position, because the two
   // disks are enumerated in whichever order the machine's transports report them -- and that is not
@@ -5419,36 +5428,21 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
           desktop::rpc::Block::Client block(blockTransport);
           blockTransport.start();
 
-          auto described = co_await readBootBlock(block);
+          auto described = co_await readVolumeHead(block);
           if (!described.ok() || (described.label != kScratchVolume)) {
             blockTransport.stop();
             continue;
           }
 
-          constexpr uint64_t kBlock = 512;
-          auto at = described.blockOf(inode);
-          auto buffer = desktop::base::Pageset::create(kBlock);
-          buffer.alloc(0, kBlock);
-
-          auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBlock);
-          auto raw = reinterpret_cast<const unsigned char *>(
-              vmar.map(buffer, kBlock, desktop::MemoryPermissions::kRead));
-
-          auto read = co_await readBlock(block, at, buffer);
-          auto matched = read;
-          uint64_t differs = 0;
-          while (matched && (differs < kBlock)) {
-            if (raw[differs] != writtenByte(differs)) {
-              matched = false;
-              break;
-            }
-
-            ++differs;
-          }
-
-          debugf("  and %s block %llu on the disk holds what was written: %s.\n", name.cStr(),
-                 static_cast<unsigned long long>(at), matched ? "yes" : "no");
-          failures += !matched;
+          // The generation the volume's newest checkpoint carries. The image the build wrote is
+          // generation one, so anything above it is a commit this machine made -- which is what
+          // says the writes above reached the volume and not only the cache they went through.
+          // Nothing is overwritten in this format, so there is no block to go and look at: what
+          // there is to check is that a new root was published.
+          debugf("  and %s is at checkpoint %llu, having been written as 1: %s.\n", name.cStr(),
+                 static_cast<unsigned long long>(described.generation),
+                 (described.generation > 1) ? "committed" : "not committed");
+          failures += described.generation <= 1;
           checked = true;
 
           blockTransport.stop();

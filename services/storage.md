@@ -187,6 +187,17 @@ the failure this avoids. It allocates new blocks, updates tree state **in memory
 `extent` answers with the new blocks from that moment, which is safe because the kernel does not
 reclaim a dirty page -- the bytes cannot be asked for from a block they have not reached yet.
 
+**And it copies the old block into the new one**, which looks redundant and is not. A page granted
+here may never come back dirty -- reclaimed, or written and collected by an earlier flush -- and the
+new block would then be zeroes standing where the file's contents used to be. That copy is what the
+words "copy on write" are about, and leaving it out is the one way to lose a file here without
+anything having failed.
+
+One more thing the write path has to do that reading never reveals: **shrinking a file empties the
+slack in its last block.** What is past the new length is what the file used to say, and the fill
+path only zeroes past the length it is told about now -- so a block that kept it would hand it
+straight back the next time the file grew.
+
 Then, at `File.flush`, the five-second timer, or unmount:
 
 1. The library writes the pages the kernel collected, to the blocks `allocate` chose.

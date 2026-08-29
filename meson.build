@@ -159,9 +159,8 @@ system_volume_uuid = '9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31'
 system_volume_identifier = 'desktopfs:' + system_volume_uuid
 
 # And the scratch volume's, which has to differ from it: the namespace refuses to start when two
-# volumes answer to the system identity. It is still FAT, because that is the only format that can
-# be written to yet -- see the phases at the end of services/storage.md.
-scratch_volume_serial = '53435241'
+# volumes answer to the system identity.
+scratch_volume_uuid = '53435241-0000-4000-8000-000000000001'
 boot_configuration_data = configuration_data()
 boot_configuration_data.set('SYSTEM_VOLUME_IDENTIFIER', system_volume_identifier)
 boot_configuration = configure_file(
@@ -1130,7 +1129,7 @@ if user_space_supported
   #############################################################
   # Scratch
   #
-  # A second FAT32 volume, mounted under /Volumes and holding nothing that matters. It exists
+  # A second desktopfs volume, mounted under /Volumes and holding nothing that matters. It exists
   # because the volume above may not be written to: /Desktop is the system's own install and is
   # mounted read-only, so without this there would be no writable file system on the machine to
   # test writing against, or to use.
@@ -1142,13 +1141,15 @@ if user_space_supported
     'Scratch.img',
     output: 'Scratch.img',
     command: [
-      mkfatimage_tool,
+      mkdesktopfs_tool,
       '--output',
       '@OUTPUT@',
       '--label',
       'SCRATCH',
-      '--serial',
-      scratch_volume_serial,
+      '--uuid',
+      scratch_volume_uuid,
+      '--partition-offset',
+      '1048576',
       '--fixture',
       '/Fixture.txt',
       '8',

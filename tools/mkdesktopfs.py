@@ -359,6 +359,11 @@ class Volume:
         self.faults: list[str] = []
         self.seen_faults: set[str] = set()
 
+        # A checkpoint slot that does not match its checksum is not damage. It is what a machine
+        # that stopped in the middle of writing one leaves behind, and falling back to the
+        # generation before it is what a mount is meant to do -- so it is said and not counted.
+        self.notes: list[str] = []
+
         if len(image) < BLOCK_SIZE * FIRST_FREE_BLOCK:
             raise SystemExit("mkdesktopfs: the image is too small to hold a superblock")
 
@@ -408,7 +413,10 @@ class Volume:
             bare = bytearray(data)
             bare[CHECKPOINT_CHECKSUM_OFFSET : CHECKPOINT_CHECKSUM_OFFSET + 8] = bytes(8)
             if checksum(bytes(bare)) != digest:
-                self.complain(f"checkpoint slot {slot} does not match its checksum")
+                self.notes.append(
+                    f"checkpoint slot {slot} claims generation {generation} and does not match "
+                    f"its checksum; the volume falls back past it"
+                )
                 continue
 
             table = data[CHECKPOINT_TABLE_OFFSET : CHECKPOINT_TABLE_OFFSET + OBJECT_HEADER_SIZE]
@@ -619,6 +627,9 @@ def main() -> int:
             return 0
 
         complaints = volume.check()
+        for note in volume.notes:
+            sys.stderr.write(f"mkdesktopfs: {name}: {note}\n")
+
         for complaint in complaints:
             sys.stderr.write(f"mkdesktopfs: {name}: {complaint}\n")
 

@@ -142,6 +142,16 @@ Pointer readPointer(const uint8_t *block, uint32_t slot);
 // of the block, which is a record of no length or no room for another header.
 bool readRecord(const uint8_t *block, size_t &offset, Record &into);
 
+// And the other direction, for the half of the format that changes a volume.
+//
+// Writing is only ever of a whole block: a checkpoint is one, and an object header is written into
+// one that is about to be. Nothing here reads a disk either.
+void writeObjectHeader(uint8_t *at, const ObjectHeader &from);
+
+// Fills a whole block with a checkpoint, computing the checksum over what it wrote. The generation
+// decides which slot it belongs in, which is the caller's arithmetic and not this one's.
+void writeCheckpoint(uint8_t *block, const Checkpoint &from);
+
 // Which slot of a node at `level` the block at `index` of an object lies under. Level one is the
 // node whose pointers name data blocks.
 inline uint32_t slotFor(uint64_t index, uint32_t level) {
