@@ -98,6 +98,7 @@ public:
   // unimplemented default would say.
   base::rpc::Handled info(InfoContext context) override {
     context.results().setInode(archive::inodeOf(node_, true));
+    context.results().setReadOnly(true);
     context.reply();
     co_return;
   }
@@ -112,10 +113,11 @@ public:
   ArchiveFile(ArchiveVolume &volume, archive::File file) : volume_(volume), file_(file) {}
 
   base::rpc::Handled info(InfoContext context) override {
-    // No modified time and no attributes: the archive format records a path, an offset and a
-    // length and nothing else. The defaults are zero and false, which is what "unknown" is. An
-    // inode it does have, because the tree it builds numbers what it found.
+    // No modified time: the archive format records a path, an offset and a length and nothing else,
+    // and zero is what "unknown" is. An inode it does have, because the tree it builds numbers what
+    // it found -- and read-only it certainly is.
     context.results().setSize(file_.size);
+    context.results().setReadOnly(true);
     context.results().setInode(file_.inode);
     context.reply();
     co_return;
@@ -205,14 +207,17 @@ base::rpc::Handled ArchiveFile::map(MapContext context) {
 
   context.results().setOffset(static_cast<uint64_t>(at));
   context.results().setSize(file_.size);
+  context.results().setReadOnly(true);
   context.results().setInode(file_.inode);
   context.reply();
   co_return;
 }
 
 base::rpc::Handled ArchiveDirectory::list(ListContext context) {
+  // Read-only, always: the archive is memory the kernel placed before anything ran, and the handle
+  // to it carries no write right at all.
   if (!listEntries(context.results(), volume_.tree().node(node_).entries,
-                   context.params().getCursor())) {
+                   context.params().getCursor(), true)) {
     context.fail(SystemCallError::kOutOfBounds);
     co_return;
   }

@@ -5,9 +5,11 @@
 # written by hand rather than produced by `make defconfig` for the reason ports/zsh/config.h is:
 # a probe of what the C library exports would overstate what the system underneath it implements.
 #
-# The set is the commands that only read. The file system is read-only, there are no pipes and no
-# signals, so cp, mv, rm, mkdir, touch, tee, dd, xargs and timeout are left out rather than built
-# and left to fail. ports/toybox/README.md says what has to land before they come back.
+# The set is what the system underneath can carry. Volumes under /Volumes can be written to now, so
+# the commands that change what is there are in -- and refuse on /Desktop, which is mounted
+# read-only. There are still no pipes and no signals, and cp and mv reach for extended attributes
+# this system does not have, so those are left out rather than built and left to fail.
+# ports/toybox/README.md says what each of them is waiting on.
 
 CONFIG_TOYBOX=y
 CONFIG_TOYBOX_FLOAT=y
@@ -45,6 +47,7 @@ CONFIG_ID=y
 CONFIG_LOGNAME=y
 CONFIG_LS=y
 CONFIG_MD5SUM=y
+CONFIG_MKDIR=y
 CONFIG_NL=y
 CONFIG_OD=y
 CONFIG_PASTE=y
@@ -54,6 +57,8 @@ CONFIG_PWD=y
 CONFIG_READLINK=y
 CONFIG_REALPATH=y
 CONFIG_REV=y
+CONFIG_RM=y
+CONFIG_RMDIR=y
 CONFIG_SED=y
 CONFIG_SEQ=y
 CONFIG_SHA1SUM=y
@@ -67,7 +72,9 @@ CONFIG_STAT=y
 CONFIG_STRINGS=y
 CONFIG_TAC=y
 CONFIG_TAIL=y
+CONFIG_TEE=y
 CONFIG_TEST=y
+CONFIG_TRUNCATE=y
 CONFIG_TR=y
 CONFIG_TRUE=y
 CONFIG_TTY=y

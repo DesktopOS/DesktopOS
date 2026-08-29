@@ -10,6 +10,7 @@
 #include <base/executor.h>
 #include <base/system/handle.h>
 #include <filesystem.rpc.h>
+#include <string>
 #include <string_view>
 
 // Walking a path, on the caller's side.
@@ -54,4 +55,30 @@ struct Opened {
 // behind it, and only the last is handed back.
 base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &from,
                              std::string_view path, uint64_t device = 0);
+
+// Where a path's last component would go, which is what making one and taking one out need.
+//
+// A name is created in a directory rather than at a path, for the reason a path is walked rather
+// than resolved: the directory is the capability and the name is what it is being asked to do
+// something with.
+struct Parent {
+  SystemCallError status = SystemCallError::kNotFound;
+
+  // The directory holding the name. **Invalid when the path had one component**, which means the
+  // directory the walk started from -- there is nothing above it to hand back, and the caller
+  // already has it.
+  ChannelHandle directory;
+
+  // The last component, which is what to create, remove or rename within `directory`.
+  std::string name;
+
+  uint64_t device = 0;
+
+  bool ok() const { return status == SystemCallError::kSuccess; }
+};
+
+// Walks everything but the last component of `path`, and hands back that directory and the name.
+// The same refusals openPath makes, for the same reasons.
+base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client &from,
+                               std::string_view path, uint64_t device = 0);
 } // namespace desktop::vfs

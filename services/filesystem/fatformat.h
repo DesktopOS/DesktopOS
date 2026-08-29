@@ -47,6 +47,8 @@ public:
   base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
                            bool isDirectory, uint64_t modified, Entry &into) override;
   base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) override;
+  base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,
+                           const std::string &to, Entry &into) override;
 
 private:
   // The clusters something occupies, in order.
@@ -100,6 +102,11 @@ private:
   // Writes the free-cluster hints back, when the volume carries any. A wrong hint costs a search
   // that starts in the wrong place and nothing else, so a failure here is not a failure to write.
   base::Async<bool> saveHints(Reader &reader);
+
+  // A short name nothing in `directory` already answers to, and the long records that go with it
+  // when the name is not one a short record can carry on its own.
+  base::Async<bool> nameFor(Reader &reader, Inode directory, const std::string &name,
+                            fat::Name &into);
 
   // Where a name's records will go: a run of `count` free records in `directory`, growing it by a
   // cluster when there is nowhere they fit. Answers with the record index, or the directory's own

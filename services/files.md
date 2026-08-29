@@ -435,21 +435,50 @@ the window it was given, so pages that went would be addresses inside a window t
 resolve, and a file that got shorter is the service reporting a smaller length rather than the cache
 losing its pages. Existing mappings do not grow either -- reaching the new pages is a second mapping.
 
-`File` gains `flush` and `setSize`, and `Directory` gains `create` and `remove`.
+`File` gains `flush` and `setSize`; `Directory` gains `create`, `remove` and `rename`.
+
+Two things a write path has to get right that a read path never has to think about, both of which
+the tests found rather than the design.
+
+**A file's length is what setSize was told.** A write request covers whole pages, because that is
+what the cache is made of, and the last page of a file runs past its last byte -- so a length taken
+from one is a file that grew to a page boundary because something wrote near the end of it.
+
+**A cluster handed to a file is emptied first.** What is in it is whatever was written there before,
+which is somebody's deleted file, so handing it over unwritten would be handing that over. The same
+write is what makes the part of a file past what anything has written read as zeroes, which is what
+growing one promises -- and a file cut short has the pages it no longer covers thrown away, because
+the pages know nothing about a length and would otherwise still be holding what the file used to
+say.
+
+### Mounting read-only
+
+`FileSystem.mount` takes it as an argument, because it is the caller's decision and not the volume's:
+`/Desktop` is the install this machine is running out of, and a system that can overwrite the binary
+it is executing is one bad program away from not booting. Probing a volume mounts it, so the access a
+mount wants is settled after the fact and can only ever be narrowed.
+
+The service refuses every write path on such a mount. What makes that more than a promise is the
+handle: `File.map` hands out a pageset without `kWrite`, and a page arrives read-only however the
+window was set up -- so the kernel refuses to place a writable window at all, and a mistake in the
+service cannot reach the disk.
 
 ## POSIX, briefly
 
 Nothing above mentions a file descriptor, because nothing above needs one. But `open`, `read`,
 `write` and `mmap` have to be buildable on it, and they are:
 
-    open()   walk from the root the namespace answers with, File.map(), one vmarMap. Once.
-    read()   memcpy from the mapping. No system call.
-    pread()  the same, without touching the offset.
-    lseek()  arithmetic on the descriptor.
-    mmap()   vmarMap of the descriptor's own pageset for MAP_SHARED,
-             vmarAlloc over it for MAP_PRIVATE, which is the copy-on-write
-             path vmarAlloc already documents and placeImage already uses.
-    stat()   File.map, for the length it reports.
+    open()    walk from the root the namespace answers with, File.map(), one vmarMap. Once.
+    read()    memcpy from the mapping. No system call.
+    write()   memcpy into it, having asked File.setSize first when it runs past the end.
+    lseek()   arithmetic on the descriptor.
+    mmap()    vmarMap of the descriptor's own pageset for MAP_SHARED,
+              vmarAlloc over it for MAP_PRIVATE, which is the copy-on-write
+              path vmarAlloc already documents and placeImage already uses.
+    stat()    File.map, for the length it reports.
+    truncate() File.setSize, and a second vmarMap when the file grew past its pages.
+    unlink()  Directory.remove on the directory the walk stopped one short of.
+    fsync()   File.flush.
 
 The root is the namespace's own rather than one the process was handed, which is the one thing here
 that is still ambient: a program reaches files because it can open "vfs" by name. Handing a root
@@ -522,7 +551,7 @@ not.
 | 6 | Probe-based mounting; `fat` and `archive` as separate services | done |
 | 7 | POSIX: a descriptor table, `open`/`read`/`seek`/`close`/`stat`, file-backed `mmap` | done |
 | 8 | Reverse mappings: supply moves, and pages can be reclaimed | done |
-| 9 | Writing | |
+| 9 | Writing | done |
 | 10 | Pinning and scatter-gather transfers | |
 
 Phase 1 is first and is not part of the model, because everything after it makes the problem it

@@ -146,6 +146,14 @@ public:
   // read a block, alter it, write it back. `count` blocks must fit in bufferSize().
   base::Async<bool> write(uint64_t block, uint32_t count, const Held &held);
 
+  // Fills a run of blocks with zeroes.
+  //
+  // Which is what a format has to do to space it has just given to a file: the blocks hold whatever
+  // was written to them before, and handing them over unread would be handing over somebody else's
+  // deleted file. It is also what makes the part of a file past what anything has written read as
+  // zeroes, which is what growing one promises.
+  base::Async<bool> zero(uint64_t block, uint32_t count);
+
   // Everything this holds, out of line so that the header costs its includers nothing but the base
   // library. Named here rather than hidden because the buffer pools are what Held reaches through.
   struct State;
@@ -236,6 +244,14 @@ public:
   // refused rather than emptied.
   virtual base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) {
     (void)reader, (void)directory, (void)name;
+    co_return false;
+  }
+
+  // Gives one of them a different name, within the one directory. What it names is unchanged --
+  // same blocks, same length, same time -- so this is the entry being rewritten and nothing else.
+  virtual base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,
+                                   const std::string &to, Entry &into) {
+    (void)reader, (void)directory, (void)name, (void)to, (void)into;
     co_return false;
   }
 };

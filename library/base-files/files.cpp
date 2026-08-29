@@ -73,6 +73,18 @@ struct FileDescription {
   base::Vmar reservation;
   const uint8_t *at = nullptr;
 
+  // The channel the file was opened on, kept only for a descriptor that can write.
+  //
+  // A reader does not need it: what a descriptor is for is the bytes, and the bytes are the
+  // pageset. A writer does -- setting the length and writing back are things only the file system
+  // can do, and both are asked of the file rather than of its pages.
+  base::Channel channel;
+  bool writable = false;
+
+  // Whether anything has been written through the mapping since it was last flushed, so that
+  // closing a descriptor nothing wrote to costs no message.
+  bool dirty = false;
+
   // Where in the pageset the file begins, which is not always zero: the boot archive is one pageset
   // holding every file it has, and each of them is a window onto it.
   uint64_t window = 0;
@@ -104,6 +116,11 @@ struct DirectoryDescription {
 struct Descriptor {
   bool open = false;
   int stream = -1;
+
+  // What it was opened with, which is what fcntl(F_GETFL) reports and what O_APPEND is remembered
+  // in. A duplicate shares it, as it shares the position.
+  int flags = 0;
+
   std::shared_ptr<FileDescription> file;
   std::shared_ptr<DirectoryDescription> directory;
 
@@ -145,6 +162,11 @@ public:
   int duplicate(int descriptor, int minimum, int *copy);
   int duplicateTo(int descriptor, int copy);
   int statusFlags(int descriptor, int *flags);
+  int resize(int descriptor, const char *path, uint64_t length);
+  int remove(int directory, const char *path, bool isDirectory);
+  int makeDirectory(int directory, const char *path);
+  int rename(int fromDirectory, const char *from, int toDirectory, const char *to);
+  int sync(int descriptor);
 
 private:
   // The namespace, opened on the first call that needs it rather than at startup: opening it starts
@@ -176,6 +198,17 @@ private:
   int locate(const char *path, FileDescription &into, bool &directory);
   int list(const char *path, DirectoryDescription &directory);
   int normalize(const char *path, std::string &normalized) const;
+
+  // Makes a name in the directory that will hold it, which is what O_CREAT and mkdir() both do.
+  // The path is already resolved, which is what separates this from makeDirectory below.
+  int create(const std::string &resolved, bool directory);
+
+  // Asks the file to be a different length, and re-maps when it grew past the pages it had. A
+  // mapping keeps the window it was given, so reaching what a file grew into means mapping again.
+  int setLength(FileDescription &file, uint64_t length);
+
+  // Writes back what has been written through a file's pages.
+  int flush(FileDescription &file);
 
   // normalize(), but against a descriptor's directory instead of the working directory. An
   // absolute path and AT_FDCWD both mean the working directory, which is what the *at() family
@@ -437,7 +470,14 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
 
   auto placed = co_await file.mapRequest().send();
   transport.stop();
-  base::handleClose(opened.file);
+
+  // Kept for a writer and closed for a reader. Setting the length and writing back are asked of the
+  // file, so a descriptor that can do either has to keep the channel it was opened on.
+  if (into.writable) {
+    into.channel = base::Channel(opened.file);
+  } else {
+    base::handleClose(opened.file);
+  }
 
   if (!placed.ok()) {
     error = EIO;
@@ -463,16 +503,148 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
     // a read has to be arithmetic on.
     into.pages = base::Pageset(base::PagesetRef(placed.handles.pages, static_cast<size_t>(extent)));
     into.reservation = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(extent));
-    into.at = reinterpret_cast<const uint8_t *>(into.reservation.map(
-                  into.pages, static_cast<size_t>(extent), MemoryPermissions::kRead,
-                  MemoryCache::kWriteBack, 0, into.reservation.start())) +
+
+    // A writable window, for a descriptor that can write. The kernel refuses one over a handle
+    // without the right, which is what a read-only mount hands out -- so this is where opening a
+    // file on the system volume for writing fails, whatever this library thought.
+    auto protection = into.writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead;
+
+    into.at = reinterpret_cast<const uint8_t *>(
+                  into.reservation.map(into.pages, static_cast<size_t>(extent), protection,
+                                       MemoryCache::kWriteBack, 0, into.reservation.start())) +
               into.window;
     error = 0;
   } catch (...) {
-    error = ENOMEM;
+    error = into.writable ? EACCES : ENOMEM;
   }
 
   executor.stop();
+}
+
+// Making a name, taking one out, and renaming one, which are three calls on the directory that
+// holds it rather than on a path. openParent is the walk that finds that directory.
+base::Task changeName(base::Executor &executor, rpc::Directory::Client &root, uint64_t rootDevice,
+                      std::string path, int operation, bool directory, std::string second,
+                      int &error) {
+  enum { kCreate, kRemove, kRename };
+  error = ENOENT;
+
+  auto parent = co_await vfs::openParent(executor, root, path, rootDevice);
+  if (!parent.ok()) {
+    error = (parent.status == SystemCallError::kInvalid) ? EINVAL : ENOENT;
+    executor.stop();
+    co_return;
+  }
+
+  // A one-component path is a name in the directory the walk started from, and openParent hands
+  // back nothing for that: there is nothing above the root to give.
+  std::unique_ptr<base::rpc::Client> transport;
+  std::unique_ptr<rpc::Directory::Client> owned;
+  auto *held = &root;
+
+  if (parent.directory.isValid()) {
+    transport = std::make_unique<base::rpc::Client>(executor, parent.directory,
+                                                    rpc::Directory::kInterfaceId);
+    transport->start();
+    owned = std::make_unique<rpc::Directory::Client>(*transport);
+    held = owned.get();
+  }
+
+  auto answer = SystemCallError::kSuccess;
+
+  if (operation == kCreate) {
+    auto request = held->createRequest();
+    request.setName(parent.name.c_str());
+    request.setDirectory(directory);
+
+    auto made = co_await request.send();
+    answer = made.status();
+
+    // A file created this way is reached again by opening it, so the handle it answers with is one
+    // nothing here wants.
+    if (made.ok() && made.handles.file.isValid()) {
+      base::handleClose(made.handles.file);
+    }
+  } else if (operation == kRemove) {
+    auto request = held->removeRequest();
+    request.setName(parent.name.c_str());
+    answer = (co_await request.send()).status();
+  } else {
+    auto request = held->renameRequest();
+    request.setName(parent.name.c_str());
+    request.setTo(second.c_str());
+    answer = (co_await request.send()).status();
+  }
+
+  switch (answer) {
+  case SystemCallError::kSuccess:
+    error = 0;
+    break;
+  case SystemCallError::kExists:
+    error = EEXIST;
+    break;
+  case SystemCallError::kAccess:
+    error = EROFS;
+    break;
+  case SystemCallError::kNotFound:
+    error = ENOENT;
+    break;
+  case SystemCallError::kNotReady:
+    error = ENOTEMPTY;
+    break;
+  case SystemCallError::kInvalid:
+    error = EXDEV;
+    break;
+  case SystemCallError::kNoCall:
+    error = ENOSYS;
+    break;
+  default:
+    error = EIO;
+    break;
+  }
+
+  if (transport) {
+    transport->stop();
+    base::handleClose(parent.directory);
+  }
+
+  executor.stop();
+  co_return;
+}
+
+// Setting a file's length, and writing back what was written to it. Both are asked of the file
+// rather than of its pages, which is why a writable descriptor keeps the channel it was opened on.
+base::Task changeFile(base::Executor &executor, ChannelHandle channel, bool flushing,
+                      uint64_t length, uint64_t &size, int &error) {
+  error = EBADF;
+  if (!channel.isValid()) {
+    executor.stop();
+    co_return;
+  }
+
+  base::rpc::Client transport(executor, channel, rpc::File::kInterfaceId);
+  rpc::File::Client file(transport);
+  transport.start();
+
+  if (flushing) {
+    auto flushed = co_await file.flushRequest().send();
+    error = flushed.ok() ? 0 : EIO;
+  } else {
+    auto request = file.setSizeRequest();
+    request.setSize(length);
+
+    auto sized = co_await request.send();
+    if (sized.ok()) {
+      size = sized.results().getSize();
+      error = 0;
+    } else {
+      error = (sized.status() == SystemCallError::kAccess) ? EROFS : ENOSPC;
+    }
+  }
+
+  transport.stop();
+  executor.stop();
+  co_return;
 }
 
 base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
@@ -661,24 +833,44 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     return error;
   }
 
-  if ((flags & O_ACCMODE) != O_RDONLY) {
-    return EROFS;
-  }
-
-  if (flags & (O_CREAT | O_TRUNC | O_APPEND)) {
-    return EROFS;
-  }
+  auto writable = (flags & O_ACCMODE) != O_RDONLY;
 
   auto file = std::make_shared<FileDescription>();
+  file->writable = writable;
+
   auto isDirectory = false;
-  if (auto error = locate(resolved.c_str(), *file, isDirectory)) {
+  auto error = locate(resolved.c_str(), *file, isDirectory);
+
+  // Making one, which is a different call on the directory that will hold it. O_EXCL is the
+  // difference between "make sure this exists" and "make this, and say so if it already did".
+  if (error && (flags & O_CREAT)) {
+    if (error != ENOENT) {
+      return error;
+    }
+
+    if (auto made = create(resolved, false)) {
+      return made;
+    }
+
+    isDirectory = false;
+    error = locate(resolved.c_str(), *file, isDirectory);
+  } else if (!error && (flags & O_CREAT) && (flags & O_EXCL)) {
+    return EEXIST;
+  }
+
+  if (error) {
     return error;
   }
 
   if (isDirectory) {
-    if (auto error = openDirectory(resolved.c_str(), descriptor)) {
-      return error;
+    if (writable) {
+      return EISDIR;
     }
+
+    if (auto opened = openDirectory(resolved.c_str(), descriptor)) {
+      return opened;
+    }
+
     return 0;
   }
 
@@ -688,8 +880,23 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
 
   Descriptor opened;
   opened.open = true;
+  opened.flags = flags;
   opened.file = std::move(file);
   opened.path = std::move(resolved);
+
+  // Emptied before anything is written, which is the whole of what O_TRUNC means. It happens after
+  // the mapping rather than before, because setting the length is what the file was opened to be
+  // able to do.
+  if (writable && (flags & O_TRUNC) && opened.file->size) {
+    if (auto error = setLength(*opened.file, 0)) {
+      return error;
+    }
+  }
+
+  if (flags & O_APPEND) {
+    opened.file->position = opened.file->size;
+  }
+
   *descriptor = place(std::move(opened));
   return 0;
 }
@@ -785,10 +992,59 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
 }
 
 int Files::write(int descriptor, const void *buffer, size_t count, long *transferred) {
-  // Writing a file is phase 9 of services/files.md and does not exist, so a descriptor that names
-  // one cannot be written to any more than a closed one can. Standard input cannot either.
   auto stream = streamOf(descriptor);
-  if ((stream < 0) || (stream == 0)) {
+
+  // A file, which is the pages and a memcpy into them -- the same as reading one, in the other
+  // direction. The first touch of each page faults, and the file system is asked where the bytes
+  // will go before the store is allowed to happen.
+  if (stream < 0) {
+    auto *entry = find(descriptor);
+    if (!entry) {
+      return EBADF;
+    }
+
+    if (entry->directory) {
+      return EBADF;
+    }
+
+    if (!entry->file || !entry->file->writable) {
+      return EBADF;
+    }
+
+    auto &file = *entry->file;
+    if (!count) {
+      *transferred = 0;
+      return 0;
+    }
+
+    // Appending is writing at the end as it is now rather than where this descriptor last was,
+    // which is the whole of what O_APPEND promises.
+    if (entry->flags & O_APPEND) {
+      file.position = file.size;
+    }
+
+    auto end = file.position + count;
+    if ((end < file.position) || (end > 0xffffffffull)) {
+      return EFBIG;
+    }
+
+    // Longer first, because a write past the end of a file is what makes it longer and the pages
+    // it will go in do not exist until it is.
+    if (end > file.size) {
+      if (auto error = setLength(file, end)) {
+        return error;
+      }
+    }
+
+    memcpy(const_cast<uint8_t *>(file.at) + file.position, buffer, count);
+    file.position = end;
+    file.dirty = true;
+    *transferred = static_cast<long>(count);
+    return 0;
+  }
+
+  // Standard input cannot be written to.
+  if (stream == 0) {
     return EBADF;
   }
 
@@ -977,6 +1233,12 @@ int Files::close(int descriptor) {
     return EBADF;
   }
 
+  // Written back before the descriptor goes, when this was the last one holding the file. A
+  // duplicate shares the description, so a close that leaves one behind leaves the writing to it.
+  if (file->file && (file->file.use_count() == 1)) {
+    (void)flush(*file->file);
+  }
+
   *file = Descriptor{};
   return 0;
 }
@@ -1053,8 +1315,16 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
   try {
     // A duplicate, because a mapping made from this outlives the descriptor and closing one must
     // not take the other's pages with it.
-    auto shared = file.pages.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
-                                       PagesetRights::kRead | PagesetRights::kExecute);
+    //
+    // Write where the descriptor has it, which is what makes MAP_SHARED with PROT_WRITE a write to
+    // the file: the pages are the cache, so there is nothing else for a shared mapping to be.
+    auto rights = PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead |
+                  PagesetRights::kExecute;
+    if (file.writable) {
+      rights = rights | PagesetRights::kWrite;
+    }
+
+    auto shared = file.pages.duplicate(rights);
     *pages = shared.release();
   } catch (...) {
     return ENOMEM;
@@ -1063,6 +1333,196 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
   *offset = file.window;
   *size = file.size;
   return 0;
+}
+
+int Files::create(const std::string &resolved, bool directory) {
+  if (!reach()) {
+    return ENOSYS;
+  }
+
+  auto error = EIO;
+  executor_.spawn(changeName(executor_, *root_, rootDevice_, resolved, 0, directory, "", error));
+  executor_.run();
+  return error;
+}
+
+int Files::remove(int directory, const char *path, bool isDirectory) {
+  std::string resolved;
+  if (auto error = resolveAt(directory, path, resolved)) {
+    return error;
+  }
+
+  if (!reach()) {
+    return ENOSYS;
+  }
+
+  // What a name turns out to be has to agree with what was asked, because rmdir() of a file and
+  // unlink() of a directory are both errors and the service is asked to take out a name rather than
+  // a kind.
+  FileDescription found;
+  auto found_directory = false;
+  if (auto error = locate(resolved.c_str(), found, found_directory)) {
+    return error;
+  }
+
+  if (found_directory != isDirectory) {
+    return isDirectory ? ENOTDIR : EISDIR;
+  }
+
+  auto error = EIO;
+  executor_.spawn(changeName(executor_, *root_, rootDevice_, resolved, 1, isDirectory, "", error));
+  executor_.run();
+  return error;
+}
+
+int Files::makeDirectory(int directory, const char *path) {
+  std::string resolved;
+  if (auto error = resolveAt(directory, path, resolved)) {
+    return error;
+  }
+
+  return create(resolved, true);
+}
+
+int Files::rename(int fromDirectory, const char *from, int toDirectory, const char *to) {
+  std::string source;
+  std::string destination;
+  if (auto error = resolveAt(fromDirectory, from, source)) {
+    return error;
+  }
+  if (auto error = resolveAt(toDirectory, to, destination)) {
+    return error;
+  }
+
+  if (!reach()) {
+    return ENOSYS;
+  }
+
+  // Within one directory only. A move across directories is EXDEV, which every caller already
+  // handles because it is what a move between file systems answers with -- and copying and removing
+  // is what they do about it.
+  auto sourceSlash = source.rfind('/');
+  auto destinationSlash = destination.rfind('/');
+  if ((sourceSlash == std::string::npos) || (destinationSlash == std::string::npos) ||
+      (source.compare(0, sourceSlash, destination, 0, destinationSlash) != 0) ||
+      (sourceSlash != destinationSlash)) {
+    return EXDEV;
+  }
+
+  auto name = destination.substr(destinationSlash + 1);
+  if (name.empty()) {
+    return EINVAL;
+  }
+
+  auto error = EIO;
+  executor_.spawn(changeName(executor_, *root_, rootDevice_, source, 2, false, name, error));
+  executor_.run();
+  return error;
+}
+
+int Files::setLength(FileDescription &file, uint64_t length) {
+  if (!file.writable) {
+    return EBADF;
+  }
+
+  uint64_t size = 0;
+  auto error = EIO;
+  executor_.spawn(changeFile(executor_, file.channel.handle(), false, length, size, error));
+  executor_.run();
+  if (error) {
+    return error;
+  }
+
+  file.size = size;
+
+  // A mapping keeps the window it was given, so a file that grew past what it had is one whose
+  // pages have to be placed again. The old mapping goes with the reservation it was in.
+  auto extent = (file.window + file.size + kPageSize - 1) & ~uint64_t{kPageSize - 1};
+  if (!extent) {
+    extent = kPageSize;
+  }
+
+  if (extent <= file.pages.size()) {
+    return 0;
+  }
+
+  try {
+    auto pages = base::Pageset(base::PagesetRef(file.pages.handle(), static_cast<size_t>(extent)));
+    auto reservation = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(extent));
+    auto at = reinterpret_cast<const uint8_t *>(
+                  reservation.map(pages, static_cast<size_t>(extent), MemoryPermissions::kReadWrite,
+                                  MemoryCache::kWriteBack, 0, reservation.start())) +
+              file.window;
+
+    // The handle is the same one, adopted twice, so the old wrapper must not close it.
+    file.pages.release();
+    file.pages = std::move(pages);
+    file.reservation = std::move(reservation);
+    file.at = at;
+  } catch (...) {
+    return ENOMEM;
+  }
+
+  return 0;
+}
+
+int Files::flush(FileDescription &file) {
+  if (!file.writable || !file.dirty) {
+    return 0;
+  }
+
+  uint64_t size = 0;
+  auto error = EIO;
+  executor_.spawn(changeFile(executor_, file.channel.handle(), true, 0, size, error));
+  executor_.run();
+  if (!error) {
+    file.dirty = false;
+  }
+
+  return error;
+}
+
+int Files::resize(int descriptor, const char *path, uint64_t length) {
+  if (descriptor >= 0) {
+    if (streamOf(descriptor) >= 0) {
+      return EINVAL;
+    }
+
+    auto *entry = find(descriptor);
+    if (!entry || !entry->file) {
+      return EBADF;
+    }
+
+    return setLength(*entry->file, length);
+  }
+
+  // By path, which is truncate() rather than ftruncate(). It is an open, a resize and a close: what
+  // makes a file shorter is the file system, and reaching it means holding it.
+  int opened = -1;
+  if (auto error = open(path, O_WRONLY, &opened)) {
+    return error;
+  }
+
+  auto error = resize(opened, nullptr, length);
+  close(opened);
+  return error;
+}
+
+int Files::sync(int descriptor) {
+  if (streamOf(descriptor) >= 0) {
+    return 0;
+  }
+
+  auto *entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+
+  if (!entry->file) {
+    return 0;
+  }
+
+  return flush(*entry->file);
 }
 
 int Files::openDirectory(const char *path, int *descriptor) {
@@ -1135,9 +1595,10 @@ int Files::access(const char *path, int mode) {
     return error;
   }
 
-  // The mounted namespace is read-only. Everything reachable is readable; files in it may be
-  // launched, so execute checks are existence checks until filesystem permissions exist.
-  return (mode & W_OK) ? EROFS : 0;
+  // Everything reachable is readable, and files in it may be launched -- so execute checks are
+  // existence checks until file system permissions exist. Writing is what the format says about the
+  // file, which is also what a read-only mount reports for everything on it.
+  return ((mode & W_OK) && found.readOnly) ? EROFS : 0;
 }
 
 int Files::getCwd(char *buffer, size_t size) {
@@ -1222,9 +1683,29 @@ int Files::statusFlags(int descriptor, int *flags) {
   if (!entry) {
     return EBADF;
   }
-  *flags = O_RDONLY | (entry->directory ? O_DIRECTORY : 0);
+  // What it was opened with, which for a directory is whatever openDirectory left behind plus the
+  // bit that says it is one.
+  *flags = entry->flags | (entry->directory ? O_DIRECTORY : 0);
   return 0;
 }
+
+int resizeFile(int descriptor, const char *path, uint64_t length) {
+  return files().resize(descriptor, path, length);
+}
+
+int removePath(int directory, const char *path, bool isDirectory) {
+  return files().remove(directory, path, isDirectory);
+}
+
+int makeDirectoryAt(int directory, const char *path) {
+  return files().makeDirectory(directory, path);
+}
+
+int renamePath(int fromDirectory, const char *from, int toDirectory, const char *to) {
+  return files().rename(fromDirectory, from, toDirectory, to);
+}
+
+int syncFile(int descriptor) { return files().sync(descriptor); }
 
 int openFile(const char *path, int flags, int *descriptor) {
   return files().open(path, flags, descriptor);
@@ -1296,7 +1777,12 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .chdir = changeDirectory,
                                               .duplicate = duplicateFile,
                                               .duplicateTo = duplicateFileTo,
-                                              .statusFlags = fileStatusFlags};
+                                              .statusFlags = fileStatusFlags,
+                                              .resize = resizeFile,
+                                              .remove = removePath,
+                                              .makeDirectory = makeDirectoryAt,
+                                              .rename = renamePath,
+                                              .sync = syncFile};
 
 // Installed before the program's own code runs, which is what linking this library means. A static
 // constructor is the only place with that timing, and all it does is write one pointer -- which is

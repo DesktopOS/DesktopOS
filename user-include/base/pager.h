@@ -52,6 +52,10 @@ public:
     return dirty;
   }
 
+  void discard(PagesetRef target, size_t offset, size_t size) const {
+    check(pagerDiscardPages(handle_, target.handle(), offset, size));
+  }
+
   void fail(PagesetRef target, size_t offset, size_t size, SystemCallError error) const {
     check(pagerFailPages(handle_, target.handle(), offset, size, static_cast<long>(error)));
   }

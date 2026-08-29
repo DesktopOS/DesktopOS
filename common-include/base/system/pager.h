@@ -74,6 +74,16 @@ SystemCall SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle so
                                              size_t sourceOffset, PagesetHandle into, size_t size,
                                              uint64_t *dirty);
 
+// Throws away what a page-aligned range of a pageset holds, so that the next thing to touch it asks
+// for the range again.
+//
+// What a file that got shorter needs: a length is the pager's to say and the pages are the
+// kernel's, so a file cut short and grown again would otherwise read back what it held before.
+// Dirty pages go with the rest -- the bytes belong to a part of the file that no longer exists, and
+// writing them back would be writing them where they no longer belong.
+SystemCall SystemCallError pagerDiscardPages(PagerHandle pager, PagesetHandle target, size_t offset,
+                                             size_t size);
+
 // Stops requests for one pageset. Supplied pages remain readable, missing pages fail, blocked
 // faulters wake, and one final kComplete packet is queued for its key.
 SystemCall SystemCallError pagerDetachPageset(PagerHandle pager, PagesetHandle target);

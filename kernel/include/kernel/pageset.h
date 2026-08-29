@@ -378,6 +378,16 @@ public:
   // the span it was given and would silently start faulting on pages that had gone.
   void resize(size_t size);
 
+  // Throws away what a range holds, so that the pager is asked for it again.
+  //
+  // What a file that got shorter needs. Its length is the pager's to say and the pages are the
+  // kernel's, so a file cut short and grown again would otherwise read back what it held before --
+  // the pages are still here, and nothing about a length tells them so.
+  //
+  // Dirty pages go with the rest. What is being thrown away is bytes the file no longer has, and
+  // writing them back would be writing them to blocks that are not its any more.
+  void discard(size_t offset, size_t size);
+
   // Stops requests. Supplied pages stay readable, unanswered ones fail, blocked faulters wake, and
   // `complete` says whether a last packet is owed to the pager for this pageset's key.
   //

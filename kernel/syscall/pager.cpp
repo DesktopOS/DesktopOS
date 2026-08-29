@@ -237,6 +237,21 @@ SystemCallError pagerRefuseWrites(PagerHandle pager, PagesetHandle target, size_
   return SystemCallError::kSuccess;
 }
 
+SystemCallError pagerDiscardPages(PagerHandle pager, PagesetHandle target, size_t offset,
+                                  size_t size) {
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  PagesetRef destination;
+  if (auto error = managing(pager, target, destination); error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  destination->discard(offset, size);
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle source, size_t sourceOffset,
                                   PagesetHandle into, size_t size, uint64_t *dirty) {
   auto intoSlot = slotOf(into);

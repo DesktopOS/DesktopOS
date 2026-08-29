@@ -17,10 +17,10 @@ struct DirectoryEntry {
   # time read as UTC. Inventing a zone to shift it by would be wrong in a way that looks right.
   modified @3 :UInt64;
 
-  # Whether the format says this may not be written, which a write to it is now refused for. It is
-  # also what a listing reports and what stat() turns into a mode. A file on a read-only mount is
-  # not marked by this: what the mount allows and what the file says are separate questions, and a
-  # volume mounted read-only somewhere else is still a volume of writable files.
+  # Whether this may not be written, which is the format's own read-only mark **or** a mount that
+  # allows nothing to be written. The two are folded together because that is the question a caller
+  # has: access(W_OK) and the write bits of stat() both want to know whether writing would work,
+  # and answering about the file alone would say yes about a file on a volume that refuses.
   readOnly @4 :Bool;
 
   # What the format calls this, and what stat() reports as st_ino: the number that says two names
@@ -129,6 +129,16 @@ interface Directory {
   # file stays readable until the last descriptor closes, and making that true here needs the cache
   # to hold a file open past its name, which is what the phase that collects them will add.
   remove @5 (name :Text) -> ();
+
+  # Gives one of the things here a different name.
+  #
+  # Within one directory, which is what a directory-as-capability makes natural: a move that crosses
+  # directories is two directories' business and neither of them is in a position to speak for the
+  # other. kInvalid says so, and reaches a caller as EXDEV -- the answer a move between file systems
+  # already gives, and one every caller handles by copying and removing.
+  #
+  # kExists is a name already here and kNotFound one that is not.
+  rename @6 (name :Text, to :Text) -> ();
 }
 
 # A file, which is its pages.

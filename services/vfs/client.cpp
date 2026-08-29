@@ -143,4 +143,78 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
 
   co_return opened;
 }
+base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client &from,
+                               std::string_view path, uint64_t device) {
+  Parent parent;
+  parent.device = device;
+
+  std::vector<std::string_view> names;
+  if (!components(path, names) || names.empty()) {
+    parent.status = SystemCallError::kInvalid;
+    co_return parent;
+  }
+
+  parent.name = std::string(names.back());
+  names.pop_back();
+
+  // One component, so the directory it goes in is the one the walk was given. Nothing is handed
+  // back, because there is nothing to hand back that the caller does not already hold.
+  if (names.empty()) {
+    parent.status = SystemCallError::kSuccess;
+    co_return parent;
+  }
+
+  std::vector<std::unique_ptr<base::rpc::Client>> walked;
+  std::vector<std::unique_ptr<rpc::Directory::Client>> clients;
+  std::vector<ChannelHandle> passed;
+
+  auto *at = &from;
+
+  for (size_t index = 0; index < names.size(); ++index) {
+    std::string name(names[index]);
+
+    auto request = at->openDirectoryRequest();
+    request.setName(name.c_str());
+
+    auto step = co_await request.send();
+    if (!step.ok()) {
+      parent.status = step.status();
+      break;
+    }
+
+    if (auto changed = step.results().getDevice()) {
+      parent.device = changed;
+    }
+
+    // **Nothing is started on the last one.** It is what this answers with, and the caller builds
+    // its own client over it -- so a client started here would be a second reader of a channel that
+    // speaks to one, and the two would take each other's replies. Every directory before it is
+    // opened only to reach the next, so those do get one.
+    if (index + 1 == names.size()) {
+      parent.status = SystemCallError::kSuccess;
+      parent.directory = step.handles.directory;
+      break;
+    }
+
+    auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory,
+                                                         rpc::Directory::kInterfaceId);
+    transport->start();
+
+    walked.push_back(std::move(transport));
+    passed.push_back(step.handles.directory);
+    clients.push_back(std::make_unique<rpc::Directory::Client>(*walked.back()));
+    at = clients.back().get();
+  }
+
+  // Every directory the walk passed through is closed behind it, the way openPath closes them.
+  for (auto &transport : walked) {
+    transport->stop();
+  }
+
+  for (auto channel : passed) {
+    base::handleClose(channel);
+  }
+
+  co_return parent;
+}
 } // namespace desktop::vfs

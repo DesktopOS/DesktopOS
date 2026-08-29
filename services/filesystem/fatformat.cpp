@@ -387,6 +387,14 @@ base::Async<uint32_t> FatFormat::takeCluster(Reader &reader) {
       co_return 0;
     }
 
+    // And emptied before anything can read it. What is in it is whatever was written there before,
+    // which is somebody's deleted file -- so handing it over unwritten would be handing that over.
+    // It is also what makes the part of a file past what has been written read as zeroes.
+    if (!co_await reader.zero(geometry_.blockOf(cluster), geometry_.blocksPerCluster)) {
+      (void)co_await setEntry(reader, cluster, fat::kFreeCluster);
+      co_return 0;
+    }
+
     hints_.nextFree = (cluster + 1 < limit) ? cluster + 1 : fat::kFirstCluster;
     if (hints_.freeCount && (hints_.freeCount != fat::kUnknownHint)) {
       --hints_.freeCount;
@@ -714,6 +722,42 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
   }
 
   if (chain->size() < wanted) {
+    // The slack at the end of what the file already had, which is about to become part of it.
+    //
+    // A cluster is emptied when it is handed out, so everything the file grows into is zeroes --
+    // but the cluster its old length ended in was handed out long ago and holds what was written to
+    // it then. Bytes a file grew into read as zeroes, so this is where the last of them are made
+    // so.
+    auto tail = found.entry.size % perCluster;
+    if (tail && !chain->empty()) {
+      auto blockSize = geometry_.bytesPerBlock;
+      auto last = (*chain)[chain->size() - 1];
+      auto within = static_cast<uint32_t>(tail % blockSize);
+      auto block = static_cast<uint32_t>(tail / blockSize);
+
+      // The block the length falls inside is read, cleared from that byte on, and written back; the
+      // whole blocks after it in the same cluster are simply cleared.
+      if (within) {
+        auto held = co_await reader.read(geometry_.blockOf(last) + block, 1);
+        if (!held) {
+          co_return false;
+        }
+
+        memset(held.data() + within, 0, blockSize - within);
+        if (!co_await reader.write(geometry_.blockOf(last) + block, 1, held)) {
+          co_return false;
+        }
+
+        ++block;
+      }
+
+      if ((block < geometry_.blocksPerCluster) &&
+          !co_await reader.zero(geometry_.blockOf(last) + block,
+                                geometry_.blocksPerCluster - block)) {
+        co_return false;
+      }
+    }
+
     if (!co_await extendChain(reader, first, wanted)) {
       co_return false;
     }
@@ -754,6 +798,98 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
   co_return true;
 }
 
+base::Async<bool> FatFormat::nameFor(Reader &reader, Inode directory, const std::string &name,
+                                     fat::Name &into) {
+  // The first form tried is the name itself, which works when it is already eight-and-three -- and
+  // is what keeps a volume written here readable by something that knows nothing about long names.
+  std::vector<Entry> listed;
+  if (!co_await list(reader, directory, listed)) {
+    co_return false;
+  }
+
+  for (unsigned tail = 0; tail <= kMaximumTail; ++tail) {
+    into = fat::Name();
+    if (!fat::encodeName(name, tail, into)) {
+      continue;
+    }
+
+    auto taken = false;
+    for (const auto &entry : listed) {
+      fat::Name theirs;
+      if (fat::encodeName(entry.name, 0, theirs) &&
+          !memcmp(theirs.shortName, into.shortName, sizeof(theirs.shortName))) {
+        taken = true;
+        break;
+      }
+    }
+
+    if (!taken) {
+      co_return true;
+    }
+  }
+
+  into = fat::Name();
+  co_return false;
+}
+
+base::Async<bool> FatFormat::rename(Reader &reader, Inode directory, const std::string &name,
+                                    const std::string &to, Entry &into) {
+  if (reader.readOnly()) {
+    co_return false;
+  }
+
+  auto found = co_await locate(reader, directory, name);
+  if (!found.found) {
+    co_return false;
+  }
+
+  auto existing = co_await locate(reader, directory, to);
+  if (existing.found) {
+    co_return false;
+  }
+
+  fat::Name encoded;
+  if (!co_await nameFor(reader, directory, to, encoded)) {
+    co_return false;
+  }
+
+  // The new records first and the old ones second. That order is what a crash between them leaves
+  // behind: two names for one thing, which is a directory somebody can still read, rather than
+  // none, which is a file nothing can reach.
+  uint32_t first = 0;
+  if (!co_await makeRoom(reader, directory, encoded.records, first)) {
+    co_return false;
+  }
+
+  std::vector<uint8_t> run(encoded.records * fat::kRecordSize);
+  if (!fat::writeRecords(run.data(), run.size(), encoded, found.entry.cluster, found.entry.size,
+                         found.entry.directory, found.entry.modified)) {
+    co_return false;
+  }
+
+  auto place = [&](uint8_t *record, uint32_t index) {
+    memcpy(record, run.data() + index * fat::kRecordSize, fat::kRecordSize);
+  };
+
+  auto records = co_await chainOf(reader, directory);
+  if (!records || !co_await editRecords(reader, records, first, encoded.records, place)) {
+    co_return false;
+  }
+
+  auto erase = [](uint8_t *record, uint32_t) { fat::deleteRecords(record, fat::kRecordSize, 1); };
+  if (!co_await editRecords(reader, records, found.entry.first, found.entry.records, erase)) {
+    co_return false;
+  }
+
+  into = Entry{to,
+               found.entry.cluster,
+               found.entry.size,
+               found.entry.directory,
+               found.entry.modified,
+               found.entry.readOnly};
+  co_return true;
+}
+
 base::Async<bool> FatFormat::create(Reader &reader, Inode directory, const std::string &name,
                                     bool isDirectory, uint64_t modified, Entry &into) {
   if (reader.readOnly()) {
@@ -765,41 +901,8 @@ base::Async<bool> FatFormat::create(Reader &reader, Inode directory, const std::
     co_return false;
   }
 
-  // A short name nothing else in the directory answers to. The first form tried is the name itself,
-  // which works when it is already eight-and-three and is what keeps a volume written here readable
-  // by something that knows nothing about long names.
-  std::vector<Entry> listed;
-  if (!co_await list(reader, directory, listed)) {
-    co_return false;
-  }
-
   fat::Name encoded;
-  auto named = false;
-  for (unsigned tail = 0; tail <= kMaximumTail; ++tail) {
-    if (!fat::encodeName(name, tail, encoded)) {
-      encoded = fat::Name();
-      continue;
-    }
-
-    auto taken = false;
-    for (const auto &entry : listed) {
-      fat::Name theirs;
-      if (fat::encodeName(entry.name, 0, theirs) &&
-          !memcmp(theirs.shortName, encoded.shortName, sizeof(theirs.shortName))) {
-        taken = true;
-        break;
-      }
-    }
-
-    if (!taken) {
-      named = true;
-      break;
-    }
-
-    encoded = fat::Name();
-  }
-
-  if (!named) {
+  if (!co_await nameFor(reader, directory, name, encoded)) {
     co_return false;
   }
 

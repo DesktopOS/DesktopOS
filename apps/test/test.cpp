@@ -3757,7 +3757,32 @@ static int useToybox() {
 
       // An exit status, which is what a shell reads back from $?.
       {"false", {"toybox", "false"}, "", 1},
+
+      // **The ones that prove writing.** A command that makes a file, one that reads it back, and
+      // one that takes it away -- and the same commands refused on /Desktop, which is the system's
+      // own install and is mounted read-only.
+      {"mkdir", {"toybox", "mkdir", "/Volumes/SCRATCH/toys"}, "", 0},
+      {"truncate", {"toybox", "truncate", "-s", "40", "/Volumes/SCRATCH/toys/made"}, "", 0},
+      {"ls after truncate", {"toybox", "ls", "/Volumes/SCRATCH/toys"}, "made", 0},
+      {"stat", {"toybox", "stat", "-c", "%s", "/Volumes/SCRATCH/toys/made"}, "40", 0},
+      {"rm", {"toybox", "rm", "/Volumes/SCRATCH/toys/made"}, "", 0},
+      {"rmdir", {"toybox", "rmdir", "/Volumes/SCRATCH/toys"}, "", 0},
+
+      // And refused where nothing may be written. A read-only mount answering "no" is what it is
+      // for, so this is the check that /Desktop really is one.
+      {"mkdir on the system volume", {"toybox", "mkdir", "/Desktop/nothing"}, "", 1},
+      {"truncate on the system volume",
+       {"toybox", "truncate", "-s", "1", "/Desktop/nothing"},
+       "",
+       1},
   };
+
+  // Whatever a previous boot left behind: the scratch volume is not remade between them, and a
+  // directory that is already there is a mkdir that fails. Neither of these is expected to succeed,
+  // so what they report goes nowhere.
+  long left = 0;
+  int ignored = 0;
+  runToybox({"toybox", "rm", "-rf", "/Volumes/SCRATCH/toys"}, left, ignored);
 
   // A modification time that came off the volume. mkfatimage writes the records, so what the date
   // is depends on when the image was built -- but it cannot be 1980, which is what a zero record
@@ -3781,8 +3806,9 @@ static int useToybox() {
     // the level the system boots with, and a check that says nothing about why it failed is a
     // check somebody has to reproduce by hand.
     if (code != expectation.code) {
-      desktop::base::logError("toybox %s exited with %ld rather than %ld.", expectation.what, code,
-                              expectation.code);
+      desktop::base::logError("toybox %s exited with %ld rather than %ld, saying: %.*s",
+                              expectation.what, code, expectation.code,
+                              static_cast<int>(text.size()), text.data());
       ++failures;
     }
 
@@ -6181,6 +6207,190 @@ static int usePosixFiles() {
   return failures;
 }
 
+// Writing a file the way a C program does, which is what everything in phase 9 was for.
+//
+// open() with O_CREAT makes a name, write() is a memcpy into the mapping, ftruncate() sets the
+// length, and mmap() of the same descriptor writes to the very pages the file is. And against
+// /Desktop, every one of them is refused.
+static int usePosixWrites() {
+  debugf("Writing a file through the C library:\n");
+
+  const std::string directory = std::string(kScratchRoot) + "/posix";
+  const std::string path = directory + "/written";
+  const std::string renamed = directory + "/renamed";
+  constexpr size_t kLength = 9000;
+
+  int failures = 0;
+
+  // Whatever a previous boot left: the volume is not remade between them.
+  unlink(path.c_str());
+  unlink(renamed.c_str());
+  rmdir(directory.c_str());
+
+  if (mkdir(directory.c_str(), 0755)) {
+    debugf("  mkdir said errno %d.\n", errno);
+    return failures + 1;
+  }
+
+  auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY, 0644);
+  if (descriptor < 0) {
+    debugf("  open with O_CREAT said errno %d.\n", errno);
+    rmdir(directory.c_str());
+    return failures + 1;
+  }
+
+  std::vector<unsigned char> written(kLength);
+  for (size_t index = 0; index < kLength; ++index) {
+    written[index] = static_cast<unsigned char>((index * 17 + 3) & 0xff);
+  }
+
+  auto moved = write(descriptor, written.data(), written.size());
+  if (moved != static_cast<ssize_t>(kLength)) {
+    debugf("  write moved %lld of %llu, errno %d.\n", static_cast<long long>(moved),
+           static_cast<unsigned long long>(kLength), errno);
+    ++failures;
+  }
+
+  // A descriptor's position follows what it wrote, and the file is as long as what was written.
+  if (lseek(descriptor, 0, SEEK_CUR) != static_cast<off_t>(kLength)) {
+    debugf("  the position did not follow the write.\n");
+    ++failures;
+  }
+
+  struct stat described = {};
+  if (fstat(descriptor, &described) || (static_cast<size_t>(described.st_size) != kLength)) {
+    debugf("  fstat says %llu bytes, expecting %llu.\n",
+           static_cast<unsigned long long>(described.st_size),
+           static_cast<unsigned long long>(kLength));
+    ++failures;
+  }
+
+  failures += fsync(descriptor) != 0;
+  failures += close(descriptor) != 0;
+
+  // Read back through a descriptor of its own, which is the same pages: a file is its pages and
+  // there is one of them however many things have it open.
+  auto reader = open(path.c_str(), O_RDONLY);
+  if (reader < 0) {
+    debugf("  reopening said errno %d.\n", errno);
+    ++failures;
+  } else {
+    std::vector<unsigned char> read(kLength);
+    auto back = ::read(reader, read.data(), read.size());
+    auto matched = back == static_cast<ssize_t>(kLength);
+    for (size_t index = 0; matched && (index < kLength); ++index) {
+      matched = read[index] == written[index];
+    }
+
+    debugf("  what was written reads back: %s.\n", matched ? "yes" : "no");
+    failures += !matched;
+    close(reader);
+  }
+
+  // Shorter, then longer again. What a file grew into reads as zeroes, which is what a length is
+  // for: the pages behind it are the cache and the bytes past the old end were never written.
+  constexpr size_t kShort = 100;
+  if (truncate(path.c_str(), kShort)) {
+    debugf("  truncate said errno %d.\n", errno);
+    ++failures;
+  }
+
+  auto grown = open(path.c_str(), O_RDWR);
+  if (grown < 0) {
+    ++failures;
+  } else {
+    struct stat shorter = {};
+    failures += fstat(grown, &shorter) || (static_cast<size_t>(shorter.st_size) != kShort);
+
+    if (ftruncate(grown, kLength)) {
+      debugf("  ftruncate said errno %d.\n", errno);
+      ++failures;
+    }
+
+    // Through a shared writable mapping, which is the same pages the descriptor reads: a file is a
+    // pageset, so there is nothing else for MAP_SHARED to mean.
+    auto window = mmap(nullptr, kLength, PROT_READ | PROT_WRITE, MAP_SHARED, grown, 0);
+    if (window == MAP_FAILED) {
+      debugf("  mmap for writing said errno %d.\n", errno);
+      ++failures;
+    } else {
+      auto bytes = static_cast<unsigned char *>(window);
+      auto zeroed = true;
+      for (size_t index = kShort; index < kLength; ++index) {
+        zeroed = zeroed && !bytes[index];
+      }
+
+      debugf("  what a file grew into reads as zeroes: %s.\n", zeroed ? "yes" : "no");
+      failures += !zeroed;
+
+      bytes[kShort] = 0xc3;
+      bytes[kLength - 1] = 0xd4;
+      munmap(window, kLength);
+
+      // Read through the descriptor rather than the mapping, which is the same pages either way --
+      // that being the whole point. pread() is not used because this C library has no sysdep for
+      // one, which is a gap of its own rather than anything about writing.
+      unsigned char seen[2] = {0, 0};
+      failures += lseek(grown, static_cast<off_t>(kShort), SEEK_SET) != static_cast<off_t>(kShort);
+      failures += ::read(grown, &seen[0], 1) != 1;
+      failures += lseek(grown, static_cast<off_t>(kLength - 1), SEEK_SET) !=
+                  static_cast<off_t>(kLength - 1);
+      failures += ::read(grown, &seen[1], 1) != 1;
+
+      debugf("  a write through the mapping is a write to the file: %s.\n",
+             ((seen[0] == 0xc3) && (seen[1] == 0xd4)) ? "yes" : "no");
+      failures += (seen[0] != 0xc3) || (seen[1] != 0xd4);
+    }
+
+    failures += close(grown) != 0;
+  }
+
+  // Renaming, within the directory, and what it does not do.
+  if (rename(path.c_str(), renamed.c_str())) {
+    debugf("  rename said errno %d.\n", errno);
+    ++failures;
+  }
+
+  struct stat gone = {};
+  failures += !stat(path.c_str(), &gone);
+  failures += stat(renamed.c_str(), &gone) != 0;
+
+  auto across = std::string(kScratchRoot) + "/elsewhere";
+  errno = 0;
+  failures += !rename(renamed.c_str(), across.c_str()) || (errno != EXDEV);
+
+  // A directory that still holds something is refused, and the same call answers once it does not.
+  errno = 0;
+  failures += !rmdir(directory.c_str());
+  failures += unlink(renamed.c_str()) != 0;
+  failures += rmdir(directory.c_str()) != 0;
+
+  // And the system volume, which none of it may touch.
+  errno = 0;
+  auto refused = open("/Desktop/Test/nothing", O_CREAT | O_WRONLY, 0644);
+  debugf("  creating a file on the system volume said errno %d.\n", errno);
+  failures += (refused >= 0) || (errno != EROFS);
+  if (refused >= 0) {
+    close(refused);
+  }
+
+  errno = 0;
+  failures += !unlink("/Desktop/Test/Sectors.txt") || (errno != EROFS);
+
+  errno = 0;
+  auto readOnly = open("/Desktop/Test/Sectors.txt", O_RDWR);
+  debugf("  opening a system file for writing said errno %d.\n", errno);
+  failures += readOnly >= 0;
+  if (readOnly >= 0) {
+    close(readOnly);
+  }
+
+  errno = 0;
+  failures += !access("/Desktop/Test/Sectors.txt", W_OK) ? 1 : 0;
+
+  return failures;
+}
+
 static int useStandardLibrary() {
   std::vector<std::string> words = {"the", "quick", "brown", "fox"};
   std::sort(words.begin(), words.end());
@@ -7769,6 +7979,11 @@ int main(int argc, char *argv[], char *[]) {
   // After the namespace, because this is the namespace reached through the C library rather than
   // through its own interface.
   if (auto result = runTest("usePosixFiles", usePosixFiles)) {
+    return result;
+  }
+
+  // And writing through it, which is the same descriptors in the other direction.
+  if (auto result = runTest("usePosixWrites", usePosixWrites)) {
     return result;
   }
 

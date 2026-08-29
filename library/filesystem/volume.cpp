@@ -31,6 +31,8 @@ constexpr size_t kPageSize = 0x1000;
 constexpr uint64_t kFlushInterval = 5000000;
 
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
+
+uint64_t roundDown(uint64_t value, uint64_t to) { return value / to * to; }
 } // namespace
 
 class DirectoryService;
@@ -81,6 +83,15 @@ struct Volume::State {
     };
 
     std::vector<Granted> granted;
+
+    // Whether the name this was opened as has gone. Marked rather than removed, because whoever
+    // holds its pages is still holding them -- stale means nothing new is handed this one, not that
+    // it has ceased to exist. See the note on Volume.
+    //
+    // Which matters because a format numbers files by where they are: the blocks a removed file
+    // occupied go back, and the next file made can be given the same ones and so the same number.
+    // Matching that against what is held here would hand out a file that was thrown away.
+    bool stale = false;
   };
 
   std::vector<std::unique_ptr<File>> files;
@@ -99,6 +110,10 @@ struct Volume::State {
     // no parent to hold an entry for it.
     uint64_t modified = 0;
     bool readOnly = false;
+
+    // And the same, for the same reason: a removed directory's blocks are ones the next directory
+    // made can be given, and what is held here would then be that one's contents.
+    bool stale = false;
   };
 
   std::vector<std::unique_ptr<Directory>> directories;
@@ -226,6 +241,50 @@ public:
     co_return;
   }
 
+  base::rpc::Handled rename(RenameContext context) override {
+    std::string name = context.params().getName().cStr();
+    std::string to = context.params().getTo().cStr();
+
+    if (volume_.readOnly || directory_.readOnly) {
+      context.fail(SystemCallError::kAccess);
+      co_return;
+    }
+
+    if (!findEntry(directory_.entries, name.c_str(), false) &&
+        !findEntry(directory_.entries, name.c_str(), true)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (findEntry(directory_.entries, to.c_str(), false) ||
+        findEntry(directory_.entries, to.c_str(), true)) {
+      context.fail(SystemCallError::kExists);
+      co_return;
+    }
+
+    Entry renamed;
+    if (!co_await volume_.format->rename(*volume_.reader, directory_.inode, name, to, renamed)) {
+      context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+
+    // What a file knows about itself includes what it is called, because that is how its record is
+    // found again. A file open across a rename keeps its pages and follows its name.
+    for (auto &file : volume_.files) {
+      if ((file->parent == directory_.inode) && (file->name == name)) {
+        file->name = to;
+      }
+    }
+
+    if (!co_await volume_.refresh(directory_)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled remove(RemoveContext context) override {
     std::string name = context.params().getName().cStr();
 
@@ -244,12 +303,35 @@ public:
       co_return;
     }
 
+    // Taken before the removal, because what is held about it is found by the number the format
+    // gave it and the entry that carries that number is about to go.
+    auto removed = entry->inode;
+
     // What is open stays open, and the blocks behind it have gone. See the note on Directory.remove
     // in services/filesystem/filesystem.capnp: holding a file past its name is what the phase that
     // collects them adds.
     if (!co_await volume_.format->remove(*volume_.reader, directory_.inode, name)) {
       context.fail(SystemCallError::kNotReady);
       co_return;
+    }
+
+    // And what is held about it is not handed out again. The blocks it occupied are the volume's
+    // once more, so what was waiting to be written would go over whatever takes them next -- and
+    // the number it was known by is one the next thing made can be given.
+    for (auto &file : volume_.files) {
+      if (((file->parent == directory_.inode) && (file->name == name)) ||
+          (file->parent == removed)) {
+        file->granted.clear();
+        file->stale = true;
+      }
+    }
+
+    // Everything that was in it, too, for a directory: what it held has gone with it, and those
+    // entries are known by numbers that are free again.
+    for (auto &held : volume_.directories) {
+      if (held->inode == removed) {
+        held->stale = true;
+      }
     }
 
     if (!co_await volume_.refresh(directory_)) {
@@ -263,7 +345,7 @@ public:
 
   base::rpc::Handled info(InfoContext context) override {
     context.results().setModified(directory_.modified);
-    context.results().setReadOnly(directory_.readOnly);
+    context.results().setReadOnly(volume_.readOnly || directory_.readOnly);
     context.results().setInode(directory_.inode);
     context.reply();
     co_return;
@@ -288,7 +370,8 @@ public:
   }
 
   base::rpc::Handled list(ListContext context) override {
-    if (!listEntries(context.results(), directory_.entries, context.params().getCursor())) {
+    if (!listEntries(context.results(), directory_.entries, context.params().getCursor(),
+                     volume_.readOnly)) {
       context.fail(SystemCallError::kOutOfBounds);
       co_return;
     }
@@ -312,7 +395,7 @@ public:
 
     context.results().setSize(file.size);
     context.results().setModified(file.modified);
-    context.results().setReadOnly(file.readOnly);
+    context.results().setReadOnly(volume_.readOnly || file.readOnly);
     context.results().setInode(file.inode);
     context.reply();
     co_return;
@@ -343,7 +426,7 @@ public:
     context.results().setOffset(0);
     context.results().setSize(file.size);
     context.results().setModified(file.modified);
-    context.results().setReadOnly(file.readOnly);
+    context.results().setReadOnly(volume_.readOnly || file.readOnly);
     context.results().setInode(file.inode);
     context.reply();
     co_return;
@@ -391,6 +474,10 @@ size_t Volume::State::openFile(Inode parent, const Entry &entry) {
     // there needs: FAT calls a file by its first block, and a file that has none -- one of no
     // length
     // -- has nothing to be called, so every empty file on a volume would otherwise be one file.
+    if (known.stale) {
+      continue;
+    }
+
     if ((entry.inode && (known.inode == entry.inode)) ||
         ((known.parent == parent) && (known.name == entry.name))) {
       return index;
@@ -486,7 +573,7 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
 base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode, uint64_t modified,
                                                                      bool readOnly) {
   for (auto &directory : directories) {
-    if (directory->inode == inode) {
+    if (!directory->stale && (directory->inode == inode)) {
       co_return directory.get();
     }
   }
@@ -855,7 +942,22 @@ base::Async<bool> Volume::State::resize(size_t index, uint64_t size) {
     co_return false;
   }
 
+  auto before = file.size;
   record(file, updated);
+
+  // What the file no longer has is thrown away rather than kept. The pages are still there and know
+  // nothing about a length, so a file cut short and grown again would read back what it held before
+  // -- and what it held is bytes that are not its any more.
+  //
+  // From the page the new length ends in, because that page is half the file and half slack: the
+  // slack has to read as zeroes and what is in it now is the old contents.
+  if ((size < before) && file.extent) {
+    auto from = roundDown(size, kPageSize);
+    if (from < file.extent) {
+      base::pagerDiscardPages(pager.handle(), file.pages.handle(), from,
+                              static_cast<size_t>(file.extent - from));
+    }
+  }
 
   // The pages grow with the file but never shrink with it: a mapping keeps the window it was given,
   // so a pageset that got smaller would be addresses inside somebody's window that no longer

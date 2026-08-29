@@ -308,10 +308,15 @@ static int mapFile(int fd, void *hint, size_t size, off_t offset,
   request.size = rounded;
 
   // Read-only however the caller asked, for a private mapping: the copy-on-write below is what
-  // makes it writable, and a writable window onto the pageset would be a writable window onto the
-  // page cache everybody else is reading.
-  auto shared = (flags & MAP_PRIVATE) != 0;
-  request.protection = static_cast<long>(shared ? desktop::MemoryPermissions::kRead : permissions);
+  // makes it writable, and a private mapping of a writable window is refused -- a copy of something
+  // else can still write to would quietly stop showing those writes.
+  //
+  // A shared mapping asks for what the caller asked for. Where that is writable, the pages are the
+  // cache and there is nothing else for it to be: a write through it is a write to the file, which
+  // the file system is asked about at the first store to each page.
+  auto isPrivate = (flags & MAP_PRIVATE) != 0;
+  request.protection =
+      static_cast<long>(isPrivate ? desktop::MemoryPermissions::kRead : permissions);
   request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
   request.pageset = pages;
   request.pagesetOffset = static_cast<size_t>(start);
@@ -321,7 +326,7 @@ static int mapFile(int fd, void *hint, size_t size, off_t offset,
     return errorOf(error);
   }
 
-  if (shared) {
+  if (isPrivate) {
     uintptr_t made = 0;
     if (auto error =
             desktop::base::vmarAlloc(vmar, placed, rounded, static_cast<long>(permissions), &made);
@@ -502,8 +507,8 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
 // file library leaves the table empty and gets the ENOSYS these used to return outright. Write is
 // not among them, the console not being reached through a descriptor.
 int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int *fd) {
-  // Nothing is created and nothing is truncated, so the mode a caller would have created it with
-  // has nothing to say. Read-only is enforced below, where the flags are looked at.
+  // The mode is ignored, and will be until there are file system permissions for it to set. A file
+  // created here is as writable as the volume it is on.
   (void)mode;
 
   const auto *files = desktop::base::fileOperations();
@@ -512,7 +517,7 @@ int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int 
 
 // openat(), which is how anything that walks a tree opens what it is about to descend into --
 // toybox's lib/dirtree.c is the caller that matters. The mode is ignored for the reason Open
-// ignores it: nothing is created.
+// ignores it.
 int Sysdeps<Openat>::operator()(int dirfd, const char *path, int flags, mode_t mode, int *fd) {
   (void)mode;
 
@@ -656,6 +661,101 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
 int Sysdeps<Access>::operator()(const char *path, int mode) {
   const auto *files = desktop::base::fileOperations();
   return files ? files->access(path, mode) : ENOSYS;
+}
+
+// Changing what is there, all of it through the same table. See services/files.md.
+int Sysdeps<Ftruncate>::operator()(int fd, size_t size) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->resize(fd, nullptr, size) : ENOSYS;
+}
+
+int Sysdeps<Truncate>::operator()(const char *path, off_t length) {
+  if (length < 0) {
+    return EINVAL;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->resize(-1, path, static_cast<uint64_t>(length)) : ENOSYS;
+}
+
+// unlink() and unlinkat(), which are one call: the flag says which of the two things a name may be
+// is expected, and rmdir() comes through here as well as through Rmdir below.
+int Sysdeps<Unlinkat>::operator()(int dirfd, const char *path, int flags) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  if (flags & ~AT_REMOVEDIR) {
+    return EINVAL;
+  }
+
+  return files->remove(dirfd, path, (flags & AT_REMOVEDIR) != 0);
+}
+
+int Sysdeps<Rmdir>::operator()(const char *path) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->remove(AT_FDCWD, path, true) : ENOSYS;
+}
+
+int Sysdeps<Mkdir>::operator()(const char *path, mode_t mode) {
+  (void)mode;
+
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->makeDirectory(AT_FDCWD, path) : ENOSYS;
+}
+
+int Sysdeps<Mkdirat>::operator()(int dirfd, const char *path, mode_t mode) {
+  (void)mode;
+
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->makeDirectory(dirfd, path) : ENOSYS;
+}
+
+int Sysdeps<Rename>::operator()(const char *path, const char *newPath) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->rename(AT_FDCWD, path, AT_FDCWD, newPath) : ENOSYS;
+}
+
+int Sysdeps<Renameat>::operator()(int olddirfd, const char *path, int newdirfd,
+                                  const char *newPath) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->rename(olddirfd, path, newdirfd, newPath) : ENOSYS;
+}
+
+int Sysdeps<Fsync>::operator()(int fd) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->sync(fd) : ENOSYS;
+}
+
+int Sysdeps<Faccessat>::operator()(int dirfd, const char *path, int mode, int flags) {
+  (void)flags;
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  // Against the working directory only, because access() takes a path and there is no slot in the
+  // table that resolves one against a descriptor for it. A walk that checks permissions relative to
+  // a directory it holds is the caller this would need, and nothing does that yet.
+  if ((dirfd != AT_FDCWD) && path && (path[0] != '/')) {
+    return ENOSYS;
+  }
+
+  return files->access(path, mode);
+}
+
+// Setting a file's times, which nothing here can do: a record's write time is set by writing to it
+// and there is no call that sets one on its own.
+//
+// Answered rather than left out, because a missing sysdep is not an errno in this C library -- it
+// reaches __ensure() and kills the process. A caller that is told no can decide what to do about
+// it; one that is killed cannot.
+int Sysdeps<Utimensat>::operator()(int dirfd, const char *path, const struct timespec times[2],
+                                   int flags) {
+  (void)dirfd, (void)path, (void)times, (void)flags;
+  return ENOSYS;
 }
 
 int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {

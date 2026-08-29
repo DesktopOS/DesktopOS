@@ -26,8 +26,12 @@ constexpr uint32_t kListBatch = 64;
 // Fills a Directory::list reply from `entries`, starting at `cursor`. False when the cursor names a
 // position that is not in the directory, which is the caller having invented one rather than having
 // been given it.
+//
+// `readOnly` is the mount's answer, which every entry carries as well as its own: what a caller
+// asks is whether writing would work, and a file's own mark says nothing about a volume that
+// refuses everything.
 template <typename Results, typename Entries>
-bool listEntries(Results results, const Entries &entries, uint32_t cursor) {
+bool listEntries(Results results, const Entries &entries, uint32_t cursor, bool readOnly = false) {
   if (cursor > entries.size()) {
     return false;
   }
@@ -42,7 +46,7 @@ bool listEntries(Results results, const Entries &entries, uint32_t cursor) {
     listed[index].setSize(entry.size);
     listed[index].setDirectory(entry.directory);
     listed[index].setModified(entry.modified);
-    listed[index].setReadOnly(entry.readOnly);
+    listed[index].setReadOnly(readOnly || entry.readOnly);
     listed[index].setInode(entry.inode);
   }
 

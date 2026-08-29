@@ -301,6 +301,33 @@ base::Async<Held> Reader::read(uint64_t block, uint32_t count) {
   co_return held;
 }
 
+base::Async<bool> Reader::zero(uint64_t block, uint32_t count) {
+  if (!count) {
+    co_return true;
+  }
+
+  // The read pool rather than the fill pool, because filling a page of the cache holds one of those
+  // for its whole life and this is called from underneath one.
+  Held held(*this, kReadPool, co_await BufferAwaiter(*state_, kReadPool));
+  memset(held.data(), 0, kBufferSize);
+
+  auto most = static_cast<uint32_t>(kBufferSize / blockSize_);
+  for (uint32_t done = 0; done < count;) {
+    auto want = count - done;
+    if (want > most) {
+      want = most;
+    }
+
+    if (!co_await writeFrom(block + done, want, held.pages(), 0)) {
+      co_return false;
+    }
+
+    done += want;
+  }
+
+  co_return true;
+}
+
 base::Async<Held> Reader::claim() {
   co_return Held(*this, kFillPool, co_await BufferAwaiter(*state_, kFillPool));
 }

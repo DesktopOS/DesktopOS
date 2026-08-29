@@ -9,29 +9,33 @@ toybox is 0BSD, which is why it is here rather than GNU coreutils or busybox.
 
 ## What it does
 
-The set is **the commands that only read**, listed in `miniconfig`:
+The set is **what the system underneath can carry**, listed in `miniconfig`:
 
 ```
 basename cal cat cksum cmp comm count crc32 cut date dirname du egrep env expand
-factor fgrep file find fmt fold grep head help id logname ls md5sum nl od paste
-printenv printf pwd readlink realpath rev sed seq sha1sum sha224sum sha256sum
-sha384sum sha512sum sleep sort stat strings tac tail test tr true tty uname uniq
-wc which whoami xxd yes
+factor fgrep file find fmt fold grep head help id logname ls md5sum mkdir nl od
+paste printenv printf pwd readlink realpath rev rm rmdir sed seq sha1sum
+sha224sum sha256sum sha384sum sha512sum sleep sort stat strings tac tail tee test
+tr true truncate tty uname uniq wc which whoami xxd yes
 ```
 
 `sed` works but not `sed -i`; `find` has no `-exec` or `-delete`; `tail` has no `-f`.
 
 ## What it does not, and why
 
-The file system is read-only -- `library/base-files/files.cpp` refuses any non-`O_RDONLY` open with
-`EROFS`, and writing is phase 9 of `services/files.md`, designed but unbuilt. There are no pipes
+Volumes under `/Volumes` can be written to, so the commands that change what is there are built.
+`/Desktop` is the system's own install and is mounted read-only, so they refuse there -- which is
+what a read-only mount is supposed to do rather than a gap. There are no pipes
 (`Sysdeps<Pipe>` is `ENOSYS`), no signals at all, and no `fork` or `exec`.
 
 So these are left out of the build rather than built and left to fail:
 
 | Missing | Waiting on |
 |---|---|
-| `cp` `mv` `rm` `mkdir` `rmdir` `touch` `ln` `dd` `tee` `truncate` `split` `mktemp` `install` | writing |
+| `cp` `mv` `install` | extended attributes: upstream's `toys/posix/cp.c` reaches for `xattr_flist` and friends unconditionally, and this system has none |
+| `touch` | `utimensat`: a record's write time is set by writing to it, and there is no call that sets one on its own |
+| `ln` | hard links, which FAT does not have |
+| `dd` `split` | nothing in particular; they were never in the read-only set and have not been tried |
 | `xargs` `timeout` `nohup` `time` `find -exec` | `fork`/`exec`/`wait`, over `Loader.launch` |
 | `kill` `killall` `trap` | signal delivery, which the kernel has none of |
 | `ps` `top` `free` `mount` `df` `uptime` `w` | `/proc`, `statfs`, and a process list |

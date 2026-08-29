@@ -900,6 +900,39 @@ uint64_t Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_
   return dirty;
 }
 
+void Pageset::discard(size_t offset, size_t size) {
+  if (!pager_) {
+    throw InvalidOperationException();
+  }
+
+  auto [first, count] = pageRange(offset, size);
+
+  // One page at a time, and in the order reclaim uses: the frame leaves the slot before it leaves
+  // the tables, so a faulter arriving in between asks the pager and is given a page of its own --
+  // which the walk cannot touch, because it names the frame this took.
+  for (size_t i = 0; i < count; ++i) {
+    physaddr_t frame = 0;
+
+    {
+      Spinlock::Region lock(pagesLock_);
+      auto slot = slots_[first + i];
+
+      // A page a write is waiting on is left where it is. The writer is about to be told it may
+      // proceed, and taking the page out from under it would answer a question about a page that
+      // had gone.
+      if (!present(slot) || (slot & kWriting)) {
+        continue;
+      }
+
+      frame = frameOf(slot);
+      slots_[first + i] = kAllocated;
+    }
+
+    revoke((first + i) * kPageSize, frame);
+    freePage(frame);
+  }
+}
+
 void Pageset::resize(size_t size) {
   auto rounded = roundSize(size);
 

@@ -48,8 +48,9 @@ struct FileInformation {
   // no times. Zero is not 1970; a caller that means to print a date should treat it as unknown.
   uint64_t modified = 0;
 
-  // Whether the format says this may not be written. Nothing can write at all yet, so this only
-  // reaches the mode bits stat() reports.
+  // Whether the format says this may not be written, which reaches the mode bits stat() reports and
+  // is what a write to it is refused for. A file on a read-only mount is not marked by this: what
+  // the mount allows and what the file says are separate questions.
   bool readOnly = false;
 
   // What stat() reports as st_ino, and the answer to "are these two names the same thing" when
@@ -89,6 +90,10 @@ struct FileOperations {
 
   // The pages behind an open descriptor, for mmap. `pages` receives a pageset handle the caller
   // owns and `offset` where in it the file begins.
+  //
+  // The handle carries write when the descriptor was opened for writing, which is what makes a
+  // shared writable mapping possible: the pages are the cache, so a write through one is a write to
+  // the file.
   int (*pages)(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size);
 
   // Directory traversal and process-local path state. Directory entries are written as the
@@ -104,6 +109,35 @@ struct FileOperations {
   int (*duplicate)(int descriptor, int minimum, int *copy);
   int (*duplicateTo)(int descriptor, int copy);
   int (*statusFlags)(int descriptor, int *flags);
+
+  // Changing what is there, which is phase 9 of services/files.md. Appended rather than placed
+  // among the others, so that the designated initialiser that fills this in keeps naming the same
+  // things -- a positional insert would silently move every slot after it.
+
+  // Sets a file's length. Exactly one of the two is given; `descriptor` is negative when the path
+  // is what to change, which is truncate() rather than ftruncate().
+  int (*resize)(int descriptor, const char *path, uint64_t length);
+
+  // Takes a name out. `isDirectory` says which of the two things a name may be is expected, which
+  // is the difference between rmdir() and unlink().
+  //
+  // Resolved against a descriptor, as openAt is and for the same callers: a walk that deletes what
+  // it finds -- `rm -r`, `find -delete` -- opens each directory and unlinks relative to it rather
+  // than rebuilding a path per entry. `directory` is AT_FDCWD for the working directory.
+  int (*remove)(int directory, const char *path, bool isDirectory);
+
+  // Makes one, resolved the same way.
+  int (*makeDirectory)(int directory, const char *path);
+
+  // Renames within one directory. EXDEV for a move across directories, which callers already have
+  // to handle: it is what a move between file systems answers with, and copying and removing is
+  // what they do about it.
+  int (*rename)(int fromDirectory, const char *from, int toDirectory, const char *to);
+
+  // Writes out everything written through a descriptor's pages that has not reached its volume.
+  // Nothing else pushes them out -- the kernel declines to reclaim a dirty page rather than writing
+  // it -- so this is "now" rather than "at all".
+  int (*sync)(int descriptor);
 };
 
 // Installs them, which whatever provides files does once before anything can ask. Null uninstalls,
