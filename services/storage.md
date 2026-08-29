@@ -319,7 +319,7 @@ refers to an object and no second name may.
 |---|---|---|
 | 0 | This document | done |
 | 1 | `Block.flush`, `VIRTIO_BLK_T_FLUSH`, the partition type, one `Desktop.img` | |
-| 2 | The read path: checkpoints, the object table, the pointer trees, directories -- `probe`, `list`, `extent`; holes in the fill loop | |
+| 2 | The read path: checkpoints, the object table, the pointer trees, directories -- `probe`, `list`, `extent`; holes in the fill loop | done |
 | 3 | `tools/mkdesktopfs.py`, with `--check`; `/Desktop` mounts desktopfs read-only | |
 | 4 | Symlinks and the executable bit, through `Entry`, the schema, the walker, and the toybox port | |
 | 5 | The write path: `allocate`, `truncate`, `create`, `remove`, `rename`, and the commit | |

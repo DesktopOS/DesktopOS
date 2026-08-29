@@ -1,0 +1,5 @@
+{
+  "program": "DesktopFs",
+  "services": ["filesystem.desktopfs"],
+  "filesystems": ["desktopfs"]
+}

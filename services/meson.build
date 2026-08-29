@@ -37,6 +37,14 @@ program_sources += {
     'filesystem/fat.cpp',
     'filesystem/fatformat.cpp',
   ) + filesystem_library_source + base_log_source,
+  # The copy-on-write format, which is the one this system's own volumes are: desktopfs.cpp says
+  # what the bytes mean and desktopformat.cpp answers the questions the library asks. See
+  # services/storage.md.
+  'DesktopFs': files(
+    'filesystem/desktopfs_service.cpp',
+    'filesystem/desktopfs.cpp',
+    'filesystem/desktopformat.cpp',
+  ) + filesystem_library_source + base_log_source,
   # And the archive, which is a file system already in memory: its bytes are in a pageset before the
   # program starts, so a file of it is a window onto that pageset and none of the library applies.
   'ArchiveFs': files('filesystem/archivefs.cpp', 'filesystem/archive.cpp') + boot_archive_source + base_log_source,
@@ -88,6 +96,7 @@ program_schemas += {
   'DeviceManager': ['device', 'service_registry', 'logger'],
   'Volumes': ['volume', 'block', 'device', 'service_registry', 'logger'],
   'FatFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
+  'DesktopFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'ArchiveFs': ['filesystem', 'service_registry', 'logger'],
   'Vfs': ['vfs', 'filesystem', 'volume', 'service_registry', 'logger'],
 }
@@ -124,6 +133,7 @@ service_programs += [
   'DeviceManager',
   'Volumes',
   'FatFs',
+  'DesktopFs',
   'ArchiveFs',
   'Vfs',
 ]
@@ -138,6 +148,7 @@ service_manifests += files(
   'devicemanager/devicemanager.json',
   'volumes/volumes.json',
   'filesystem/fatfs.json',
+  'filesystem/desktopfs.json',
   'filesystem/archivefs.json',
   'vfs/vfs.json',
 )

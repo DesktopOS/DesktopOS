@@ -141,6 +141,7 @@ inline_offsets_tool = find_program(meson.project_source_root() / 'tools' / 'inli
 link_tool = find_program(meson.project_source_root() / 'tools' / 'link-and-split.py')
 mkarm64image_tool = find_program(meson.project_source_root() / 'tools' / 'mkarm64image.py')
 mkbootarchive_tool = find_program(meson.project_source_root() / 'tools' / 'mkbootarchive.py')
+mkdesktopfs_tool = find_program(meson.project_source_root() / 'tools' / 'mkdesktopfs.py')
 mkdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkdisk.py')
 mkfatimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkfatimage.py')
 mkfont_tool = find_program(meson.project_source_root() / 'tools' / 'mkfont.py')
@@ -155,6 +156,10 @@ system_volume_serial = '44544f50'
 # And the scratch volume's, which has to differ from it: the namespace refuses to start when two
 # volumes answer to the system identity, and a serial is what that identity is made of.
 scratch_volume_serial = '53435241'
+
+# The desktopfs volume's identity, which is a UUID rather than a serial because that is what the
+# format records. See services/storage.md.
+data_volume_uuid = '9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31'
 boot_configuration_data = configuration_data()
 boot_configuration_data.set('SYSTEM_VOLUME_SERIAL', system_volume_serial)
 boot_configuration = configure_file(
@@ -894,6 +899,7 @@ if user_space_supported
     'DeviceManager',
     'Volumes',
     'FatFs',
+    'DesktopFs',
     'Vfs',
     'PciBus',
     'VirtioBlock',
@@ -904,6 +910,7 @@ if user_space_supported
     'services/devicemanager/devicemanager.json',
     'services/volumes/volumes.json',
     'services/filesystem/fatfs.json',
+    'services/filesystem/desktopfs.json',
     'services/vfs/vfs.json',
     'drivers/nulldriver/nulldriver.json',
     'drivers/pcibus/pcibus.json',
@@ -1127,6 +1134,41 @@ if user_space_supported
     build_by_default: true,
   )
 
+  #############################################################
+  # Data
+  #
+  # A desktopfs volume, mounted under /Volumes. It is here because the format has a read path and
+  # not yet a write one -- see the phases at the end of services/storage.md -- so what it can be
+  # asked to do is exactly what the scratch volume above cannot check: that a second format reads.
+  #
+  # It goes away when /Desktop itself is desktopfs and the images become partitions of one disk,
+  # which is what this is on the way to.
+  #############################################################
+
+  data_image = custom_target(
+    'Data.img',
+    output: 'Data.img',
+    input: [toybox_zshrc],
+    command: [
+      mkdesktopfs_tool,
+      '--output',
+      '@OUTPUT@',
+      '--label',
+      'DATA',
+      '--uuid',
+      data_volume_uuid,
+      '--partition-offset',
+      '1048576',
+      '--entry',
+      '/Fixture.txt',
+      '@INPUT0@',
+      '--fixture',
+      '/Test/Sectors.txt',
+      '600',
+    ],
+    build_by_default: true,
+  )
+
 endif  # user_space_supported
 
 # The boot medium is what differs most between the two machines, and it is not a
@@ -1195,8 +1237,12 @@ if machine == 'pc'
     'if=none,format=raw,id=scratch0,file=' + scratch_image.full_path(),
     '-device',
     'virtio-blk-pci,drive=scratch0',
+    '-drive',
+    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
+    '-device',
+    'virtio-blk-pci,drive=data0',
   ]
-  qemu_depends = [iso, disk_image, volume_image, scratch_image]
+  qemu_depends = [iso, disk_image, volume_image, scratch_image, data_image]
 else
   qemu_binary = 'qemu-system-aarch64'
 
@@ -1289,12 +1335,16 @@ else
     'if=none,format=raw,id=scratch0,file=' + scratch_image.full_path(),
     '-device',
     'virtio-blk-device,drive=scratch0',
+    '-drive',
+    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
+    '-device',
+    'virtio-blk-device,drive=data0',
     # The PL011 is this board's console and its debug port both, so unlike the
     # PC there is one stream and it is a serial one.
     '-serial',
     'stdio',
   ]
-  qemu_depends = [arm64_image, boot_archive, disk_image, volume_image, scratch_image]
+  qemu_depends = [arm64_image, boot_archive, disk_image, volume_image, scratch_image, data_image]
 endif
 
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)

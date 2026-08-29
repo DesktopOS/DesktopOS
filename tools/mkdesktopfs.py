@@ -60,9 +60,15 @@ from desktopfs import (
     levels_for,
     record_length,
 )
-from mkdisk import sector
+from mkdisk import SECTOR, sector
+from mkfatimage import PARTITION_TYPE_DESKTOPFS, master_boot_record
 
 DEFAULT_SIZE = 64 * 1024 * 1024
+
+# Where the volume begins when this writes a whole disk, which is where every partitioning tool has
+# put one since about 2009: aligned to any erase block a device is likely to have, and with room in
+# front of it for a boot loader. tools/mkfatimage.py says the same at more length.
+DEFAULT_PARTITION_OFFSET = 1024 * 1024
 
 # 2000-01-01 UTC, for the reason tools/mkfatimage.py gives at length: a fixed instant, so that
 # copying a rebuilt binary in does not change the bytes around it.
@@ -551,6 +557,13 @@ def main() -> int:
     parser.add_argument("--size", type=int, default=DEFAULT_SIZE, help="image size in bytes (default: %(default)d)")
     parser.add_argument("--label", default="DESKTOP", help="volume label (default: %(default)s)")
     parser.add_argument(
+        "--partition-offset",
+        type=int,
+        default=None,
+        metavar="BYTES",
+        help="write a whole disk: a master boot record, then the volume at this offset",
+    )
+    parser.add_argument(
         "--uuid",
         default="00000000-0000-0000-0000-000000000000",
         help="the volume's stable identity, which is what Boot.json names (default: %(default)s)",
@@ -592,7 +605,14 @@ def main() -> int:
     if options.check or options.list:
         name = options.check or options.list
         with open(name, "rb") as handle:
-            volume = Volume(handle.read())
+            data = handle.read()
+
+        # A disk this wrote rather than a bare volume, so that --check reads back exactly what was
+        # produced rather than needing to be told which of the two it was handed.
+        if data[:8] != MAGIC and len(data) > DEFAULT_PARTITION_OFFSET:
+            data = data[DEFAULT_PARTITION_OFFSET:]
+
+        volume = Volume(data)
 
         if options.list:
             volume.show()
@@ -673,6 +693,22 @@ def main() -> int:
         os.makedirs(directory, exist_ok=True)
 
     with open(options.output, "wb") as handle:
+        # A bare volume, or a disk with the volume as its one partition. The volume's own block
+        # numbers are relative to where it begins either way, which is what the partition layer
+        # makes true: whatever reads a file system off a volume reads one off a whole disk
+        # unchanged, except in where block zero is.
+        if options.partition_offset is not None:
+            handle.write(
+                master_boot_record(
+                    options.partition_offset // SECTOR,
+                    options.size // SECTOR,
+                    PARTITION_TYPE_DESKTOPFS,
+                    bootable=False,
+                )
+            )
+            handle.truncate(options.partition_offset)
+            handle.seek(options.partition_offset)
+
         handle.write(image)
 
     return 0

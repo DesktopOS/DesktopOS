@@ -701,6 +701,18 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
         break;
       }
 
+      // A hole, which a format says by naming no block. The bytes are zero and there is nothing on
+      // the volume to read them from, so this is a skip over a buffer that is already zeroed.
+      //
+      // It has to be a skip rather than the end of the loop: what follows a hole in a sparse file
+      // is not another hole, and stopping here would deliver the rest of the run as zeroes however
+      // real it is. A format with no holes never reaches this, which is why nothing did before one
+      // had them.
+      if (!where.block) {
+        done += uint64_t{blocks} * blockSize;
+        continue;
+      }
+
       if (!co_await reader->readInto(where.block, blocks, scratch.pages(), done)) {
         ok = false;
         break;
@@ -862,7 +874,12 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
 
         for (uint64_t moved = 0; moved < bytes;) {
           auto where = co_await format->extent(*reader, file.inode, from + moved);
-          if (!where.length) {
+
+          // No block is a failure here and not a hole. Every page being written back was granted by
+          // allocate(), which is what finds it somewhere to go, so a hole at this point means the
+          // format promised room it did not then provide -- and writing to block zero would be
+          // writing over the superblock.
+          if (!where.length || !where.block) {
             ok = false;
             break;
           }

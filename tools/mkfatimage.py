@@ -67,6 +67,13 @@ HEADS = 255
 SECTORS_PER_TRACK = 63
 
 PARTITION_TYPE_FAT32_LBA = 0x0C
+
+# What a desktopfs partition is marked with. 0x7f is the type set aside for a system that has not
+# been given one of its own, which is exactly what this is: nothing else reads it, and the partition
+# layer does not match on it -- a volume says what it holds in its first block, and a byte in a
+# table that had to agree with that would be a second place for the answer to be wrong.
+PARTITION_TYPE_DESKTOPFS = 0x7F
+
 BOOTABLE = 0x80
 
 
@@ -81,19 +88,42 @@ def chs(lba: int) -> bytes:
     return bytes([head, ((cylinder >> 2) & 0xC0) | (index + 1), cylinder & 0xFF])
 
 
-def master_boot_record(first_lba: int, sectors: int) -> bytes:
-    """The 512 bytes at LBA 0: no boot code, one partition, the signature."""
-    record = bytearray(SECTOR_SIZE)
-
+def partition_entry(first_lba: int, sectors: int, kind: int, bootable: bool) -> bytes:
+    """One sixteen-byte slot of the table."""
     entry = bytearray(16)
-    entry[0] = BOOTABLE
+    entry[0] = BOOTABLE if bootable else 0
     entry[1:4] = chs(first_lba)
-    entry[4] = PARTITION_TYPE_FAT32_LBA
+    entry[4] = kind
     entry[5:8] = chs(first_lba + sectors - 1)
     entry[8:12] = first_lba.to_bytes(4, "little")
     entry[12:16] = sectors.to_bytes(4, "little")
+    return bytes(entry)
 
-    record[446:462] = entry
+
+def master_boot_record(
+    first_lba: int,
+    sectors: int,
+    kind: int = PARTITION_TYPE_FAT32_LBA,
+    bootable: bool = True,
+) -> bytes:
+    """The 512 bytes at LBA 0: no boot code, one partition, the signature."""
+    return partitions([(first_lba, sectors, kind, bootable)])
+
+
+def partitions(entries: list[tuple[int, int, int, bool]]) -> bytes:
+    """The 512 bytes at LBA 0 for up to four partitions.
+
+    A slot of no type is unused, which is how a table with one partition in it says that the other
+    three are not partitions of zero blocks -- so the slots past the end are simply left zeroed.
+    """
+    if len(entries) > 4:
+        raise ValueError("a master boot record holds four partitions")
+
+    record = bytearray(SECTOR_SIZE)
+    for index, (first_lba, sectors, kind, bootable) in enumerate(entries):
+        at = 446 + index * 16
+        record[at : at + 16] = partition_entry(first_lba, sectors, kind, bootable)
+
     record[510:512] = b"\x55\xaa"
     return bytes(record)
 

@@ -1717,6 +1717,7 @@ static int readBootArchive() {
       "/Desktop/Services/DeviceManager",
       "/Desktop/Services/Volumes",
       "/Desktop/Services/FatFs",
+      "/Desktop/Services/DesktopFs",
       "/Desktop/Services/Vfs",
       "/Desktop/Services/PciBus",
       "/Desktop/Services/VirtioBlock",
@@ -1725,6 +1726,7 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/devicemanager.json",
       "/Desktop/Manifests/Packages/volumes.json",
       "/Desktop/Manifests/Packages/fatfs.json",
+      "/Desktop/Manifests/Packages/desktopfs.json",
       "/Desktop/Manifests/Packages/vfs.json",
       "/Desktop/Manifests/Packages/nulldriver.json",
       "/Desktop/Manifests/Packages/pcibus.json",
@@ -4678,9 +4680,16 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
                desktop::MemoryCache::kWriteBack, 0, vmar.start()));
 
   // Block zero of a volume is the volume's own first block and not the disk's, which is the whole
-  // of what this layer does. What is there is the FAT boot sector tools/mkfatimage.py had mtools
-  // write, and what says so is the signature at its end -- the master boot record has one too, so
-  // the sector count beside it is what tells the two apart.
+  // of what this layer does. What is there is whichever format the build put on this volume: the
+  // FAT boot sector tools/mkfatimage.py had mtools write, or the desktopfs superblock
+  // tools/mkdesktopfs.py wrote.
+  //
+  // Both rather than the first one, because which volume the partition layer calls volume/0 is the
+  // order this machine's transports report their devices in, and that is not the same on both
+  // machines -- the same reason fileSystemCaller finds the system volume by asking rather than by
+  // assuming. What is being checked is that this is a volume's first block and not the disk's, and
+  // either format's header says so: the master boot record that would be there instead carries
+  // neither a sensible sector size nor the desktopfs magic.
   auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
 
   auto request = volume.readRequest();
@@ -4699,11 +4708,14 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
     uint16_t signature = static_cast<uint16_t>(mapped[510] | (mapped[511] << 8));
     uint16_t bytesPerSector = static_cast<uint16_t>(mapped[11] | (mapped[12] << 8));
+    bool fat = (signature == 0xaa55) && (bytesPerSector == 512);
+    bool desktopfs = !memcmp(mapped, "DTOPFS\0\0", 8);
+
     debugf("  its first block reads \"%.8s\", %u bytes to a sector, signature %04x.\n", mapped + 3,
            bytesPerSector, signature);
 
-    if ((signature != 0xaa55) || (bytesPerSector != 512)) {
-      debugf("  that is not the boot sector of the volume the build makes.\n");
+    if (!fat && !desktopfs) {
+      debugf("  that is not the first block of either volume the build makes.\n");
       ++failures;
     }
   }
@@ -4774,10 +4786,13 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
       continue;
     }
 
-    // Every one of them read the volume's first block, so every one of them has to have landed it.
+    // Every one of them read the volume's first block, so every one of them has to have landed it
+    // -- which is said by comparing against the copy read on its own above rather than by looking
+    // for anything in particular, so that this checks the reads against each other and not the
+    // volume against a format.
     const auto *at = landed + uint64_t{index} * kOverlapPage;
-    if ((at[510] | (at[511] << 8)) != 0xaa55) {
-      debugf("  overlapping read %u landed something that is not the boot sector.\n", index);
+    if (memcmp(at, mapped, 512) != 0) {
+      debugf("  overlapping read %u landed something other than the first block.\n", index);
       ++failures;
       continue;
     }
@@ -5165,6 +5180,12 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 // name in two forms rather than two names.
 constexpr const char *kScratchVolume = "SCRATCH";
 constexpr const char *kScratchRoot = "/Volumes/SCRATCH";
+
+// The desktopfs volume, which carries the same self-describing sector fixture the system volume
+// does. Reading it is what says a second format's extent() answers with the right block for an
+// offset -- a walk that reached the right file proves nothing about that, which is why the check
+// below is on the bytes and not on the length.
+constexpr const char *kDataVolume = "DATA";
 
 // What a written byte should be, at one offset of the file the test writes.
 //
@@ -5793,9 +5814,11 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(nested.file);
   }
 
-  // The system volume is not also exposed under /Volumes. What is there is the scratch volume,
-  // under the name it calls itself -- which is the one file system on this machine anything is
-  // allowed to write to, /Desktop being the system's own install and mounted read only.
+  // The system volume is not also exposed under /Volumes. What is there is the two volumes that are
+  // not it, each under the name it calls itself: the scratch volume, which is the one file system
+  // on this machine anything is allowed to write to -- /Desktop being the system's own install and
+  // mounted read only -- and the desktopfs volume, which is a second format reached through the
+  // same namespace and told apart from the first by nothing above this line.
   auto volumesOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes", rootDevice);
   if (!volumesOpened.ok() || !volumesOpened.directory.isValid()) {
     debugf("  walking to /Volumes failed with %ld.\n", static_cast<long>(volumesOpened.status));
@@ -5818,55 +5841,59 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
   auto mounts = co_await mountsRequest.send();
   bool scratch = false;
+  bool data = false;
   if (mounts.ok()) {
     for (auto entry : mounts.results().getEntries()) {
       scratch = scratch || !strcmp(entry.getName().cStr(), kScratchVolume);
+      data = data || !strcmp(entry.getName().cStr(), kDataVolume);
     }
   }
 
-  if (!mounts.ok() || (mounts.results().getEntries().size() != 1) || !scratch) {
-    debugf("  /Volumes does not hold the scratch volume and nothing else.\n");
+  if (!mounts.ok() || (mounts.results().getEntries().size() != 2) || !scratch || !data) {
+    debugf("  /Volumes does not hold the two mounted volumes and nothing else.\n");
     ++failures;
   }
 
   volumesTransport.stop();
   desktop::base::handleClose(volumesOpened.directory);
 
-  constexpr const char *path = "/Desktop/Test/Sectors.txt";
-  auto sectors = co_await desktop::vfs::openPath(executor, root, path, rootDevice);
-  if (!sectors.ok() || !sectors.file.isValid()) {
-    debugf("  walking to %s failed with %ld.\n", path, static_cast<long>(sectors.status));
-    ++failures;
-  } else {
-    desktop::base::rpc::Client transport(executor, sectors.file, desktop::rpc::File::kInterfaceId);
-    desktop::rpc::File::Client file(transport);
-    transport.start();
-
-    // An offset that lines up with nothing, as the file system test uses, because a walk that
-    // reached the right file is only half of what this is checking.
-    constexpr uint64_t kOffset = 1234;
-    constexpr uint32_t kLength = 3000;
-
-    auto through = co_await mapFile(file);
-    if (!through.ok() || (through.size < kOffset + kLength)) {
-      debugf("  mapping through the namespace failed.\n");
+  for (const char *path : {"/Desktop/Test/Sectors.txt", "/Volumes/DATA/Test/Sectors.txt"}) {
+    auto sectors = co_await desktop::vfs::openPath(executor, root, path, rootDevice);
+    if (!sectors.ok() || !sectors.file.isValid()) {
+      debugf("  walking to %s failed with %ld.\n", path, static_cast<long>(sectors.status));
       ++failures;
     } else {
-      uint32_t wrong = 0;
-      for (uint32_t index = 0; index < kLength; ++index) {
-        if (through.at[kOffset + index] != expectedByte(kOffset + index)) {
-          ++wrong;
+      desktop::base::rpc::Client transport(executor, sectors.file,
+                                           desktop::rpc::File::kInterfaceId);
+      desktop::rpc::File::Client file(transport);
+      transport.start();
+
+      // An offset that lines up with nothing, as the file system test uses, because a walk that
+      // reached the right file is only half of what this is checking.
+      constexpr uint64_t kOffset = 1234;
+      constexpr uint32_t kLength = 3000;
+
+      auto through = co_await mapFile(file);
+      if (!through.ok() || (through.size < kOffset + kLength)) {
+        debugf("  mapping through the namespace failed.\n");
+        ++failures;
+      } else {
+        uint32_t wrong = 0;
+        for (uint32_t index = 0; index < kLength; ++index) {
+          if (through.at[kOffset + index] != expectedByte(kOffset + index)) {
+            ++wrong;
+          }
+        }
+
+        debugf("  %s reads %u bytes, %u of them wrong.\n", path, kLength, wrong);
+        if (wrong) {
+          ++failures;
         }
       }
 
-      debugf("  %s reads %u bytes, %u of them wrong.\n", path, kLength, wrong);
-      if (wrong) {
-        ++failures;
-      }
+      transport.stop();
+      desktop::base::handleClose(sectors.file);
     }
-
-    transport.stop();
-    desktop::base::handleClose(sectors.file);
   }
 
   // A path shape this system does not have. The walker refuses it rather than resolving it, because

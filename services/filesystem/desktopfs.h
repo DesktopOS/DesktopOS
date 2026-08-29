@@ -1,0 +1,154 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   desktopfs
+ *   Desktop Core Program
+ **********************************************************/
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <string>
+
+// The on-disk format, and nothing else.
+//
+// Not one function here reads a disk, for the reason services/filesystem/fat.h gives: the reading
+// is asynchronous and the format is not, and keeping them apart is what lets the awaits live in one
+// file and the byte layout in another.
+//
+// What the structures mean is in services/storage.md. tools/desktopfs.py is the same layout said in
+// Python, and the two have to agree to the byte -- which they are made to do the only way that
+// works: the writer there computes every checksum and the reader here recomputes them, so a
+// disagreement is a volume that will not mount rather than one that reads wrongly.
+namespace desktop::filesystem::desktopfs {
+
+constexpr char kMagic[8] = {'D', 'T', 'O', 'P', 'F', 'S', '\0', '\0'};
+constexpr uint32_t kVersion = 1;
+
+// Equal to a page, because the cache is page-granular and a block that did not match would make
+// every fill straddle.
+constexpr uint32_t kBlockSize = 4096;
+
+// A pointer is the block it names and the hash of what is there. A block of nothing but pointers
+// holds exactly this many and carries no header: a header would make the fanout 255 and turn every
+// index in a tree walk from a shift into a division.
+constexpr uint32_t kPointerSize = 16;
+constexpr uint32_t kFanout = kBlockSize / kPointerSize;
+constexpr unsigned kFanoutShift = 8;
+static_assert(kFanout == (1u << kFanoutShift));
+
+constexpr uint64_t kSuperblockBlock = 0;
+constexpr uint64_t kCheckpointFirst = 1;
+constexpr uint32_t kCheckpointCount = 4;
+
+// Object zero is never allocated: DirectoryEntry.inode has to be nonzero, and zero inodes are what
+// made zsh believe it was in $HOME wherever it was.
+constexpr uint64_t kObjectNone = 0;
+constexpr uint64_t kObjectFreeMap = 1;
+constexpr uint64_t kObjectRoot = 2;
+
+constexpr uint16_t kTypeNone = 0;
+constexpr uint16_t kTypeFile = 1;
+constexpr uint16_t kTypeDirectory = 2;
+constexpr uint16_t kTypeSymlink = 3;
+
+constexpr uint16_t kFlagExecutable = 1 << 0;
+constexpr uint16_t kFlagReadOnly = 1 << 1;
+
+constexpr size_t kObjectHeaderSize = 64;
+constexpr size_t kDirectoryRecordSize = 16;
+constexpr size_t kLabelSize = 64;
+constexpr size_t kMaximumNameLength = 255;
+
+// The deepest a tree may be, which is what stops a header claiming a depth that would have the walk
+// following whatever a corrupt block holds. Four levels reach sixteen terabytes.
+constexpr uint32_t kMaximumLevels = 5;
+
+// xxHash64, over a whole block.
+//
+// Chosen for being fast and for being something two implementations can be held to rather than for
+// being cryptographic: it catches a bad sector and a misdirected write, which is what a pointer's
+// checksum is for. Signing an install is a different hash over a different thing.
+uint64_t checksum(const uint8_t *data, size_t length);
+
+// One pointer: the block, and the hash of what is there. A block of zero is a hole.
+struct Pointer {
+  uint64_t block = 0;
+  uint64_t hash = 0;
+};
+
+// What the object table holds one of per object.
+struct ObjectHeader {
+  uint16_t type = kTypeNone;
+  uint16_t flags = 0;
+  uint32_t levels = 0;
+  uint64_t size = 0;
+  uint64_t modified = 0;
+  uint64_t created = 0;
+  Pointer root;
+
+  bool executable() const { return (flags & kFlagExecutable) != 0; }
+  bool readOnly() const { return (flags & kFlagReadOnly) != 0; }
+
+  // How many data blocks the object covers, which is what bounds every walk of it.
+  uint64_t blocks() const { return (size + kBlockSize - 1) / kBlockSize; }
+};
+
+// What block 0 says, and it is written once: everything that changes is in a checkpoint.
+struct Superblock {
+  uint64_t blockCount = 0;
+  uint64_t checkpointFirst = 0;
+  uint32_t checkpointCount = 0;
+  std::string label;
+  std::string identifier;
+};
+
+// One checkpoint slot. The object table's own header is here rather than in the table, which is the
+// one place the recursion has to stop.
+struct Checkpoint {
+  uint64_t generation = 0;
+  uint64_t nextObject = 0;
+  uint64_t blocksUsed = 0;
+  uint64_t snapshotTable = 0;
+  uint64_t time = 0;
+  ObjectHeader table;
+};
+
+// One record of a directory.
+struct Record {
+  uint64_t object = 0;
+  uint32_t length = 0;
+  uint16_t type = kTypeNone;
+  uint16_t flags = 0;
+  std::string name;
+};
+
+// Reads block zero. False for anything that is not a volume of this format, which is the ordinary
+// answer rather than a failure -- it is how a volume is matched to a format.
+bool readSuperblock(const uint8_t *block, Superblock &into);
+
+// Reads one checkpoint slot. False for a slot that was never written or whose checksum does not
+// match, which are the same thing to a mount: not a checkpoint it may use.
+bool readCheckpoint(const uint8_t *block, Checkpoint &into);
+
+// Reads an object header out of a block of the object table. False for one this cannot believe --
+// an unknown type, or a depth that could not hold what the size claims.
+bool readObjectHeader(const uint8_t *at, ObjectHeader &into);
+
+// Reads the pointer at a slot of a node block.
+Pointer readPointer(const uint8_t *block, uint32_t slot);
+
+// Reads the record at `offset` of a directory block, and moves `offset` past it. False at the end
+// of the block, which is a record of no length or no room for another header.
+bool readRecord(const uint8_t *block, size_t &offset, Record &into);
+
+// Which slot of a node at `level` the block at `index` of an object lies under. Level one is the
+// node whose pointers name data blocks.
+inline uint32_t slotFor(uint64_t index, uint32_t level) {
+  return static_cast<uint32_t>((index >> (kFanoutShift * (level - 1))) & (kFanout - 1));
+}
+
+// Whether an object of that many blocks can be reached at that depth. A header claiming otherwise
+// is one this refuses rather than walks.
+bool levelsHold(uint32_t levels, uint64_t blocks);
+} // namespace desktop::filesystem::desktopfs
