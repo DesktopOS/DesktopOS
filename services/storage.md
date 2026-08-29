@@ -100,21 +100,20 @@ requested offset, then runs forward over the leaf's pointers while they name con
 file the writer laid out contiguously answers a whole leaf's worth -- a megabyte -- from one node
 read, which is the case the read-only system install is entirely made of.
 
-## Holes, which the library does not handle yet
+## Holes
 
 A copy-on-write format has holes whether or not it means to. `Format::allocate` is asked about the
 range being written and nothing else, so a file grown by `setSize` and then written near its end has
 blocks at the end and nothing in the middle.
 
-`library/filesystem/volume.cpp:678` breaks its fill loop on an extent of zero length, and the comment
-above it is right that this is how the end of a file stops the loop -- but a hole reported the same
-way would end the read there, and the bytes after the hole would arrive as zeroes however real they
-are. FAT has no holes so nothing has noticed.
+The library's fill loop used to break on an extent of zero length, which is right for the end of a
+file and wrong for a hole: the bytes after it would have arrived as zeroes however real they were.
+FAT has no holes, so nothing had noticed.
 
-So the contract gains one case and loses none: **an extent whose block is zero is a hole of that
+So the contract gained one case and lost none: **an extent whose block is zero is a hole of that
 length**, the fill skips it -- the scratch buffer is already zeroed for exactly this reason -- and
 carries on. Zero length still means the end of the file. FAT never returns block zero, so nothing
-that exists today changes.
+that existed before changed.
 
 ## The object table, and where the recursion stops
 
@@ -211,9 +210,10 @@ Steps 4 and 6 are not optional and step 4 is the one that matters: a checkpoint 
 platter before the tree it points at is a checkpoint pointing at garbage, and that is precisely the
 reordering a write-back cache is entitled to do.
 
-**`drivers/block.capnp` has no flush.** It has `info`, `read` and `write`. Without one, everything
-this document claims about crashing is a claim and not a property, so `Block.flush()` and
-`VIRTIO_BLK_T_FLUSH` beneath it are the first work rather than a refinement.
+`drivers/block.capnp` had no flush -- `info`, `read` and `write` and nothing else -- and without one
+everything this document claims about crashing would be a claim rather than a property. `Block.flush`
+and `VIRTIO_BLK_T_FLUSH` beneath it were therefore the first work rather than a refinement, and
+`fsync` returning before anything had reached the medium was a bug they fixed on the way past.
 
 ## Mounting
 
@@ -275,7 +275,7 @@ SD card.
 |---|---|---|
 | 1 | FAT32 | What firmware reads before anything of ours runs. GRUB and its `grub.cfg` on the PC; `config.txt`, `kernel8.img` and the boot archive on the Pi. |
 | 2 | desktopfs | `/Desktop` -- the install. Mounted read-only. |
-| 3 | desktopfs | `/Volumes/DATA` -- writable. |
+| 3 | desktopfs | `/Volumes/SCRATCH` -- writable. |
 
 MBR rather than GPT because `services/volumes/volumes.cpp` gives GPT's only justification as UEFI,
 which this does not add; because three partitions fit in four slots; and because the Pi's firmware
@@ -288,10 +288,13 @@ specification. The boot archive stays too, and for the reason it always existed 
 `Volumes`, a block driver and a file system have to be running before a volume can be mounted, and
 they have to come from somewhere that is not a volume.
 
-What does go away is the duplication. `Volume.img` and `Scratch.img` become partitions 2 and 3, and
-the system's own programs stop being shipped once in the boot archive and again in a FAT volume.
+What goes away is the duplication. `Volume.img` and `Scratch.img` become partitions 2 and 3, and the
+system's own programs stop being shipped once in the boot archive and again in a FAT volume.
 `Disk.img` stays a separate drive, being the block driver's raw-sector fixture and not part of any
 install.
+
+**This part is not done.** Both volumes are desktopfs and both are still images of their own; putting
+them behind one partition table is what phase 1 has left.
 
 ## What is not here
 
@@ -318,8 +321,10 @@ one multicall binary, and the port generates a shell function apiece instead. Th
 links now; what is left is the shell finding them and the binary being entered under the name that
 was used, which is a change to the port rather than to any of this.
 
-**Making a symbolic link.** They can be read and followed, and the host writer puts them in an image.
-Creating one on a mounted volume is a write, and arrives with the rest of the write path.
+**Making a symbolic link.** They can be read, followed, and put in an image by the host writer, and
+the write path can make everything else. What is missing is a way to ask: `Directory.create` says
+file or directory and has no third answer, so this is a line of schema rather than anything the
+format lacks.
 
 **A hash index on directories.** Lookup is a scan of a cached listing.
 
@@ -337,11 +342,12 @@ refers to an object and no second name may.
 | | | |
 |---|---|---|
 | 0 | This document | done |
-| 1 | `Block.flush`, `VIRTIO_BLK_T_FLUSH`, the partition type, one `Desktop.img` | |
+| 1 | `Block.flush` and `VIRTIO_BLK_T_FLUSH` | done |
+| 1b | The partition type, and one `Desktop.img` holding all three | |
 | 2 | The read path: checkpoints, the object table, the pointer trees, directories -- `probe`, `list`, `extent`; holes in the fill loop | done |
 | 3 | `tools/mkdesktopfs.py`, with `--check`; `/Desktop` mounts desktopfs read-only | done |
 | 4 | Symlinks and the executable bit, through `Entry`, the schema and the walker | done |
-| 5 | The write path: `allocate`, `truncate`, `create`, `remove`, `rename`, and the commit | |
+| 5 | The write path: `allocate`, `truncate`, `create`, `remove`, `rename`, and the commit | done |
 | 6 | Snapshots: the snapshot table, retained roots, `FileSystem.snapshot` | |
 | 7 | Snapshot reclaim: mark and sweep over the live roots | |
 | 8 | A cryptographic root over the install, and a signature | |
