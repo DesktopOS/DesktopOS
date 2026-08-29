@@ -221,6 +221,7 @@ base_log_source = files('library/base-log/log.cpp')
 # library's own.
 filesystem_library_source = files(
   'library/filesystem/reader.cpp',
+  'library/filesystem/service.cpp',
   'library/filesystem/volume.cpp',
 )
 
