@@ -156,10 +156,15 @@ keeps a cursor and hands out the next free run from it, which is what makes file
 therefore what makes `extent` cheap.
 
 The map is an object, so writing it allocates blocks, so the map changes -- which is a loop, and the
-way out of it is to do all the allocating before any of the writing. A commit works out every dirty
-node it will write, allocates blocks for all of them *and* for the map that will describe them,
-repeats if the map grew, and only then serialises. It converges in two rounds because the map is
-three orders of magnitude smaller than what it describes.
+way out of it is that the map's *size* is fixed by the volume's rather than by what is on it. How
+many blocks a commit needs for the map is therefore known before anything is allocated: a commit
+works out every dirty node it will write, allocates for those and for the map's own blocks in one
+pass, and only then serialises. Nothing has to be repeated.
+
+The host writer runs its layout twice, and it is the mirror of this rather than a contradiction:
+there the map's size is likewise fixed, and it is the *contents* that are not known until the layout
+has settled. Two passes over an unchanging set of block numbers is a fixed point reached in one
+step, and `tools/mkdesktopfs.py` asserts that it was.
 
 And then the one rule, which is the thing in this design most easily got wrong:
 

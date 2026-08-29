@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Tests for the desktopfs image writer, its checker, and the hash they both depend on.
+
+The checker is the only oracle this format gets -- there is no e2fsck to be judged by -- so most of
+what is below is about the checker being worth trusting: it has to reject an image it should reject,
+not merely accept the ones the writer happens to produce.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+
+def load(name: str):
+    path = Path(__file__).with_name(name)
+    spec = importlib.util.spec_from_file_location(name.removesuffix(".py"), path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+desktopfs = load("desktopfs.py")
+writer = load("mkdesktopfs.py")
+
+
+class ChecksumTest(unittest.TestCase):
+    """xxHash64 against the published vectors.
+
+    The running system recomputes every one of these while it reads, so a C++ side that disagreed
+    would fail to mount rather than read the wrong bytes -- but it would fail without saying which
+    of the two was wrong. These pin this side.
+    """
+
+    def test_vectors(self) -> None:
+        self.assertEqual(desktopfs.checksum(b""), 0xEF46DB3751D8E999)
+        self.assertEqual(desktopfs.checksum(b"a"), 0xD24EC4F1A98C6E5B)
+        self.assertEqual(desktopfs.checksum(b"abc"), 0x44BC2CF5AD770999)
+
+    def test_long_input_takes_the_striped_path(self) -> None:
+        # Thirty-nine bytes, so this is the only vector here that runs the thirty-two byte loop and
+        # the merge that follows it -- which is the path every block checksum takes.
+        self.assertEqual(desktopfs.checksum(b"Nobody inspects the spammish repetition"), 0xFBCEA83C8A378BF1)
+
+
+class LayoutTest(unittest.TestCase):
+    def test_levels_match_the_walk(self) -> None:
+        self.assertEqual(desktopfs.levels_for(0), 0)
+        self.assertEqual(desktopfs.levels_for(1), 0)
+        self.assertEqual(desktopfs.levels_for(2), 1)
+        self.assertEqual(desktopfs.levels_for(desktopfs.FANOUT), 1)
+        self.assertEqual(desktopfs.levels_for(desktopfs.FANOUT + 1), 2)
+        self.assertEqual(desktopfs.levels_for(desktopfs.FANOUT**2), 2)
+        self.assertEqual(desktopfs.levels_for(desktopfs.FANOUT**2 + 1), 3)
+
+    def test_records_are_aligned_and_hold_the_name(self) -> None:
+        for name in (b"a", b"ab", b"abcdefgh", b"x" * 255):
+            length = desktopfs.record_length(name)
+            self.assertEqual(length % 8, 0)
+            self.assertGreaterEqual(length, desktopfs.DIRECTORY_RECORD_SIZE + len(name))
+            self.assertLess(length, desktopfs.DIRECTORY_RECORD_SIZE + len(name) + 8)
+
+    def test_a_pointer_block_holds_no_header(self) -> None:
+        # The walk indexes a node by shifting, which is only true while the fanout is a power of two
+        # and the whole block is pointers.
+        self.assertEqual(desktopfs.FANOUT * desktopfs.POINTER_SIZE, desktopfs.BLOCK_SIZE)
+        self.assertEqual(desktopfs.FANOUT & (desktopfs.FANOUT - 1), 0)
+
+
+class ImageTest(unittest.TestCase):
+    SIZE = 8 * 1024 * 1024
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.addCleanup(self.directory.cleanup)
+
+    def source(self, name: str, data: bytes) -> str:
+        path = self.root / name
+        path.write_bytes(data)
+        return str(path)
+
+    def build(self, **kinds) -> writer.Volume:
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        for path, entry in kinds.get("entries", []):
+            self.assertIsNone(writer.place(root, path, entry))
+
+        image, occupancy = writer.build(
+            self.SIZE // desktopfs.BLOCK_SIZE, root, "T", writer.uuidlib.UUID(int=1), 0, None
+        )
+        image, settled = writer.build(
+            self.SIZE // desktopfs.BLOCK_SIZE, root, "T", writer.uuidlib.UUID(int=1), 0, occupancy
+        )
+        self.assertEqual(settled, occupancy, "the layout has to settle in one pass")
+        return writer.Volume(bytes(image))
+
+    def file(self, data: bytes, executable: bool = False) -> writer.Entry:
+        entry = writer.Entry(desktopfs.TYPE_FILE, executable=executable)
+        entry.data = data
+        return entry
+
+    def test_an_empty_volume_is_sound(self) -> None:
+        volume = self.build()
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(volume.entries(desktopfs.OBJECT_ROOT), [])
+
+    def test_a_tree_round_trips(self) -> None:
+        volume = self.build(
+            entries=[
+                ("/Apps/one", self.file(b"first", executable=True)),
+                ("/Apps/two", self.file(b"second")),
+                ("/Configuration/Boot.json", self.file(b"{}")),
+            ]
+        )
+        self.assertEqual(volume.check(), [])
+
+        names = {name: (obj, kind, flags) for name, obj, kind, flags in volume.entries(desktopfs.OBJECT_ROOT)}
+        self.assertEqual(sorted(names), ["Apps", "Configuration"])
+
+        apps = names["Apps"][0]
+        inside = {name: (obj, kind, flags) for name, obj, kind, flags in volume.entries(apps)}
+        self.assertEqual(sorted(inside), ["one", "two"])
+        self.assertTrue(inside["one"][2] & desktopfs.FLAG_EXECUTABLE)
+        self.assertFalse(inside["two"][2] & desktopfs.FLAG_EXECUTABLE)
+        self.assertEqual(volume.read(volume.header(inside["one"][0])), b"first")
+        self.assertEqual(volume.read(volume.header(inside["two"][0])), b"second")
+
+    def test_a_file_larger_than_one_node_round_trips(self) -> None:
+        # Past FANOUT blocks, so the object has two levels and the walk descends twice. This is the
+        # case a one-level tree passes and a wrong shift does not.
+        data = os.urandom(desktopfs.BLOCK_SIZE * (desktopfs.FANOUT + 3))
+        volume = self.build(entries=[("/big", self.file(data))])
+        self.assertEqual(volume.check(), [])
+
+        (name, obj, _, _) = volume.entries(desktopfs.OBJECT_ROOT)[0]
+        self.assertEqual(name, "big")
+        header = volume.header(obj)
+        self.assertEqual(desktopfs.OBJECT_HEADER.unpack(header)[2], 2)
+        self.assertEqual(volume.read(header), data)
+
+    def test_a_directory_larger_than_one_block_round_trips(self) -> None:
+        # Long names, so the records spill past one block and the reader has to stop at the end of
+        # each rather than running into the padding of the next.
+        entries = [(f"/{'n' * 200}{index:03d}", self.file(b"x")) for index in range(64)]
+        volume = self.build(entries=entries)
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(len(volume.entries(desktopfs.OBJECT_ROOT)), 64)
+
+    def test_names_are_unique(self) -> None:
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        self.assertIsNone(writer.place(root, "/a", self.file(b"1")))
+        self.assertIsNotNone(writer.place(root, "/a", self.file(b"2")))
+
+    def test_a_file_cannot_also_be_a_directory(self) -> None:
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        self.assertIsNone(writer.place(root, "/a", self.file(b"1")))
+        self.assertIsNotNone(writer.place(root, "/a/b", self.file(b"2")))
+
+    def test_paths_are_refused_before_they_reach_the_image(self) -> None:
+        for path in ("relative", "/", "/trailing/", "//empty", "/./here", "/../up", "/eé"):
+            self.assertIsNotNone(writer.path_error(path), path)
+        for path in ("/a", "/a/b", "/A_b.c-d"):
+            self.assertIsNone(writer.path_error(path), path)
+
+
+class CheckerTest(ImageTest):
+    """The checker refusing what it should refuse. Without these, "sound" says nothing."""
+
+    def corrupted(self, image: bytes, block: int, offset: int = 0) -> writer.Volume:
+        data = bytearray(image)
+        data[block * desktopfs.BLOCK_SIZE + offset] ^= 0xFF
+        return writer.Volume(bytes(data))
+
+    def sound_image(self) -> bytes:
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        writer.place(root, "/Apps/one", self.file(b"first"))
+        writer.place(root, "/big", self.file(b"y" * (desktopfs.BLOCK_SIZE * 3)))
+        blocks = self.SIZE // desktopfs.BLOCK_SIZE
+        image, occupancy = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, None)
+        image, _ = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, occupancy)
+        return bytes(image)
+
+    def test_a_sound_image_is_accepted(self) -> None:
+        self.assertEqual(writer.Volume(self.sound_image()).check(), [])
+
+    def test_a_damaged_superblock_is_caught(self) -> None:
+        volume = self.corrupted(self.sound_image(), desktopfs.SUPERBLOCK_BLOCK, 40)
+        self.assertTrue(any("superblock" in fault for fault in volume.check()))
+
+    def test_a_damaged_data_block_is_caught(self) -> None:
+        image = self.sound_image()
+        volume = writer.Volume(image)
+        blocks = volume.walk(volume.header(volume.entries(desktopfs.OBJECT_ROOT)[1][1]))
+        damaged = self.corrupted(image, blocks[1])
+        self.assertTrue(any("does not match its pointer" in fault for fault in damaged.check()))
+
+    def test_a_free_map_that_disagrees_is_caught(self) -> None:
+        # Built with a map that says nothing is in use, and every checksum above it correct -- so
+        # the only thing wrong with this image is the accounting, which is the thing being tested.
+        # Corrupting the map's bytes in place would only prove the pointer checksums work, which is
+        # already proved above.
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        writer.place(root, "/Apps/one", self.file(b"first"))
+        blocks = self.SIZE // desktopfs.BLOCK_SIZE
+        image, _ = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, bytearray((blocks + 7) // 8))
+
+        faults = writer.Volume(bytes(image)).check()
+        self.assertTrue(any("the free map calls it free" in fault for fault in faults), faults)
+
+    def test_a_checkpoint_that_miscounts_is_caught(self) -> None:
+        image = bytearray(self.sound_image())
+        volume = writer.Volume(bytes(image))
+        at = (volume.checkpoint_first + (volume.generation % volume.checkpoint_count)) * desktopfs.BLOCK_SIZE
+
+        image[at + 24 : at + 32] = (volume.blocks_used + 1).to_bytes(8, "little")
+        block = bytearray(image[at : at + desktopfs.BLOCK_SIZE])
+        block[desktopfs.CHECKPOINT_CHECKSUM_OFFSET : desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = bytes(8)
+        digest = desktopfs.checksum(bytes(block))
+        image[at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET : at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = (
+            digest.to_bytes(8, "little")
+        )
+
+        faults = writer.Volume(bytes(image)).check()
+        self.assertTrue(any("blocks are used" in fault for fault in faults), faults)
+
+    def test_a_damaged_checkpoint_is_not_believed(self) -> None:
+        image = bytearray(self.sound_image())
+        volume = writer.Volume(bytes(image))
+        at = (volume.checkpoint_first + (volume.generation % volume.checkpoint_count)) * desktopfs.BLOCK_SIZE
+
+        # The generation stays, so the slot still claims to be the newest; only its contents rot.
+        image[at + 40] ^= 0xFF
+
+        # There is no older generation on a freshly written volume, so the only checkpoint is now
+        # unreadable and the mount has to refuse rather than use it.
+        with self.assertRaises(SystemExit):
+            writer.Volume(bytes(image))
+
+    def test_an_image_with_no_readable_checkpoint_is_refused(self) -> None:
+        image = bytearray(self.sound_image())
+        for slot in range(desktopfs.CHECKPOINT_COUNT):
+            at = (desktopfs.CHECKPOINT_FIRST + slot) * desktopfs.BLOCK_SIZE
+            image[at : at + 8] = (0).to_bytes(8, "little")
+
+        with self.assertRaises(SystemExit):
+            writer.Volume(bytes(image))
+
+    def test_something_that_is_not_a_volume_is_refused(self) -> None:
+        with self.assertRaises(SystemExit):
+            writer.Volume(bytes(self.SIZE))
+
+
+if __name__ == "__main__":
+    unittest.main()

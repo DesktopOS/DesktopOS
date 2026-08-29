@@ -1,0 +1,682 @@
+#!/usr/bin/env python3
+"""Build a desktopfs volume image, and check one.
+
+The format is described in services/storage.md and encoded in tools/desktopfs.py. This writes the
+one thing that format has to be able to produce before anything can read it: a volume holding a
+directory tree, laid out contiguously, committed by a single checkpoint.
+
+Everything a writer here produces is a read-only install as far as the running system is concerned,
+so nothing below allocates the way the kernel-side writer will: files are laid down in the order
+they were named, one after another, which is what makes every file a single extent and every
+extent() call arithmetic rather than a read.
+
+    --check reads an image back and verifies it: every pointer's checksum against what it points
+    at, every directory record, every object header, and the free map against the set of blocks
+    that are actually reachable. A bespoke format has no e2fsck to be judged by, so this is the
+    only oracle it gets and it is part of the tool rather than an afterthought -- see the note at
+    the end of services/storage.md.
+
+The image is reproducible: block allocation follows the order entries were named, and timestamps
+come from SOURCE_DATE_EPOCH rather than from the files being copied in.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import uuid as uuidlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from desktopfs import (
+    BLOCK_SIZE,
+    CHECKPOINT,
+    CHECKPOINT_CHECKSUM_OFFSET,
+    CHECKPOINT_COUNT,
+    CHECKPOINT_FIRST,
+    CHECKPOINT_TABLE_OFFSET,
+    CHECKPOINT_TAIL,
+    DIRECTORY_RECORD,
+    DIRECTORY_RECORD_SIZE,
+    FANOUT,
+    FIRST_FREE_BLOCK,
+    FIRST_OBJECT,
+    FLAG_EXECUTABLE,
+    LABEL_SIZE,
+    MAGIC,
+    OBJECT_FREE_MAP,
+    OBJECT_HEADER,
+    OBJECT_HEADER_SIZE,
+    OBJECT_ROOT,
+    POINTER,
+    SUPERBLOCK,
+    SUPERBLOCK_CHECKSUM_OFFSET,
+    TYPE_DIRECTORY,
+    TYPE_FILE,
+    TYPE_SYMLINK,
+    VERSION,
+    checksum,
+    levels_for,
+    record_length,
+)
+from mkdisk import sector
+
+DEFAULT_SIZE = 64 * 1024 * 1024
+
+# 2000-01-01 UTC, for the reason tools/mkfatimage.py gives at length: a fixed instant, so that
+# copying a rebuilt binary in does not change the bytes around it.
+FIXED_TIMESTAMP = 946684800
+
+
+class Entry:
+    """One thing in the tree being built. A directory holds children; anything else holds bytes."""
+
+    def __init__(self, kind: int, executable: bool = False) -> None:
+        self.kind = kind
+        self.executable = executable
+        self.data = b""
+        self.children: dict[str, Entry] = {}
+        self.object = 0
+
+
+def path_error(path: str) -> str | None:
+    if not path.isascii():
+        return "path must be ASCII"
+    if not path.startswith("/"):
+        return "path must be absolute"
+    if path == "/" or path.endswith("/"):
+        return "path must name a file"
+    components = path.split("/")[1:]
+    if any(not component for component in components):
+        return "path has an empty component"
+    if any(component in (".", "..") for component in components):
+        return 'path cannot contain "." or ".."'
+    if any(len(component.encode()) > 255 for component in components):
+        return "a name may not exceed 255 bytes"
+    return None
+
+
+def place(root: Entry, path: str, entry: Entry) -> str | None:
+    """Puts `entry` at `path`, making the directories above it."""
+    components = path.split("/")[1:]
+    at = root
+
+    for component in components[:-1]:
+        below = at.children.get(component)
+        if below is None:
+            below = Entry(TYPE_DIRECTORY)
+            at.children[component] = below
+        elif below.kind != TYPE_DIRECTORY:
+            return f"{component} is a file and a directory"
+        at = below
+
+    name = components[-1]
+    if name in at.children:
+        return f"duplicate path: {path}"
+
+    at.children[name] = entry
+    return None
+
+
+class Builder:
+    """Lays a tree out in blocks.
+
+    Run twice. The free map is an object of the volume, so its contents depend on where everything
+    ended up -- including on where the map itself ended up. Nothing about the *sizes* depends on the
+    map's contents, though, so a second pass over the same tree with the first pass's map allocates
+    every block at the same number and simply writes the right bytes into it. The fixed point is
+    reached in one step and the second pass asserts that it was.
+    """
+
+    def __init__(self, blocks: int, occupancy: bytearray | None) -> None:
+        self.blocks = blocks
+        self.image = bytearray(blocks * BLOCK_SIZE)
+        self.used = bytearray(blocks)
+        self.cursor = FIRST_FREE_BLOCK
+
+        for block in range(FIRST_FREE_BLOCK):
+            self.used[block] = 1
+
+        # The map as the previous pass left it, or nothing on the first pass.
+        self.occupancy = occupancy
+
+    def allocate(self, count: int) -> int:
+        first = self.cursor
+        if first + count > self.blocks:
+            raise SystemExit(
+                f"mkdesktopfs: the image is too small: {self.blocks} blocks of {BLOCK_SIZE} "
+                f"cannot hold what was asked for"
+            )
+        for block in range(first, first + count):
+            self.used[block] = 1
+        self.cursor += count
+        return first
+
+    def write(self, block: int, data: bytes) -> tuple[int, int]:
+        assert len(data) <= BLOCK_SIZE
+        padded = data + bytes(BLOCK_SIZE - len(data))
+        self.image[block * BLOCK_SIZE : (block + 1) * BLOCK_SIZE] = padded
+        return block, checksum(padded)
+
+    def put(self, data: bytes) -> tuple[int, int]:
+        return self.write(self.allocate(1), data)
+
+    def store(self, data: bytes) -> tuple[int, tuple[int, int]]:
+        """Writes an object's bytes and builds its pointer tree. Answers levels and the root."""
+        count = (len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE
+        if count == 0:
+            return 0, (0, 0)
+
+        first = self.allocate(count)
+        pointers = [
+            self.write(first + index, data[index * BLOCK_SIZE : (index + 1) * BLOCK_SIZE]) for index in range(count)
+        ]
+
+        levels = 0
+        while len(pointers) > 1:
+            above = []
+            for start in range(0, len(pointers), FANOUT):
+                group = pointers[start : start + FANOUT]
+                node = bytearray(BLOCK_SIZE)
+                for slot, (block, digest) in enumerate(group):
+                    POINTER.pack_into(node, slot * POINTER.size, block, digest)
+                above.append(self.put(bytes(node)))
+            pointers = above
+            levels += 1
+
+        assert levels == levels_for(count), "the tree the walk expects is not the tree that was built"
+        return levels, pointers[0]
+
+    def free_map(self) -> bytes:
+        """One bit per block, set when the block is in use."""
+        if self.occupancy is not None:
+            return bytes(self.occupancy)
+
+        return bytes((self.blocks + 7) // 8)
+
+    def occupancy_now(self) -> bytearray:
+        data = bytearray((self.blocks + 7) // 8)
+        for block in range(self.blocks):
+            if self.used[block]:
+                data[block // 8] |= 1 << (block % 8)
+        return data
+
+
+def directory_bytes(entry: Entry, order: list[str]) -> bytes:
+    """A directory's records, packed into blocks with none straddling one."""
+    blocks: list[bytearray] = []
+    current = bytearray()
+
+    for name in order:
+        below = entry.children[name]
+        encoded = name.encode()
+        length = record_length(encoded)
+
+        if len(current) + length > BLOCK_SIZE:
+            blocks.append(current)
+            current = bytearray()
+
+        record = bytearray(length)
+        DIRECTORY_RECORD.pack_into(
+            record,
+            0,
+            below.object,
+            length,
+            len(encoded),
+            below.kind,
+            FLAG_EXECUTABLE if below.executable else 0,
+        )
+        record[DIRECTORY_RECORD_SIZE : DIRECTORY_RECORD_SIZE + len(encoded)] = encoded
+        current += record
+
+    if current or not blocks:
+        blocks.append(current)
+
+    return b"".join(bytes(block) + bytes(BLOCK_SIZE - len(block)) for block in blocks)
+
+
+def number_objects(root: Entry) -> list[Entry]:
+    """Object numbers, breadth first from the root, so that a listing reads roughly in order."""
+    root.object = OBJECT_ROOT
+    objects = [root]
+    next_object = FIRST_OBJECT
+
+    queue = [root]
+    while queue:
+        at = queue.pop(0)
+        for name in sorted(at.children):
+            below = at.children[name]
+            below.object = next_object
+            next_object += 1
+            objects.append(below)
+            if below.kind == TYPE_DIRECTORY:
+                queue.append(below)
+
+    return objects
+
+
+def build(
+    blocks: int, root: Entry, label: str, identity: uuidlib.UUID, when: int, occupancy: bytearray | None
+) -> tuple[bytearray, bytearray]:
+    builder = Builder(blocks, occupancy)
+    objects = number_objects(root)
+
+    headers: dict[int, bytes] = {}
+
+    def header(entry: Entry, levels: int, root_pointer: tuple[int, int], size: int) -> bytes:
+        return OBJECT_HEADER.pack(
+            entry.kind,
+            FLAG_EXECUTABLE if entry.executable else 0,
+            levels,
+            size,
+            when,
+            when,
+            root_pointer[0],
+            root_pointer[1],
+            bytes(16),
+        )
+
+    # Files and symlinks first, so that their bytes land contiguously and in the order they were
+    # named; then the directories, whose records need every object number to be settled.
+    for entry in objects:
+        if entry.kind != TYPE_DIRECTORY:
+            levels, pointer = builder.store(entry.data)
+            headers[entry.object] = header(entry, levels, pointer, len(entry.data))
+
+    for entry in objects:
+        if entry.kind == TYPE_DIRECTORY:
+            data = directory_bytes(entry, sorted(entry.children))
+            levels, pointer = builder.store(data)
+            headers[entry.object] = header(entry, levels, pointer, len(data))
+
+    # The free map, whose contents are the previous pass's answer and whose size never depends on
+    # them.
+    map_data = builder.free_map()
+    map_levels, map_pointer = builder.store(map_data)
+    map_entry = Entry(TYPE_FILE)
+    headers[OBJECT_FREE_MAP] = header(map_entry, map_levels, map_pointer, len(map_data))
+
+    highest = max(headers)
+    table = bytearray((highest + 1) * OBJECT_HEADER_SIZE)
+    for number, encoded in headers.items():
+        table[number * OBJECT_HEADER_SIZE : (number + 1) * OBJECT_HEADER_SIZE] = encoded
+
+    table_levels, table_pointer = builder.store(bytes(table))
+    table_header = OBJECT_HEADER.pack(
+        TYPE_FILE, 0, table_levels, len(table), when, when, table_pointer[0], table_pointer[1], bytes(16)
+    )
+
+    superblock = bytearray(BLOCK_SIZE)
+    SUPERBLOCK.pack_into(
+        superblock,
+        0,
+        MAGIC,
+        VERSION,
+        BLOCK_SIZE,
+        blocks,
+        identity.bytes,
+        label.encode()[:LABEL_SIZE].ljust(LABEL_SIZE, b"\0"),
+        CHECKPOINT_FIRST,
+        CHECKPOINT_COUNT,
+        0,
+    )
+    digest = checksum(bytes(superblock))
+    superblock[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
+    builder.image[0:BLOCK_SIZE] = superblock
+
+    checkpoint = bytearray(BLOCK_SIZE)
+    CHECKPOINT.pack_into(checkpoint, 0, 1, 0, highest + 1, sum(builder.used))
+    checkpoint[CHECKPOINT_TABLE_OFFSET : CHECKPOINT_TABLE_OFFSET + OBJECT_HEADER_SIZE] = table_header
+    CHECKPOINT_TAIL.pack_into(checkpoint, CHECKPOINT_TABLE_OFFSET + OBJECT_HEADER_SIZE, 0, when)
+    digest = checksum(bytes(checkpoint))
+    checkpoint[CHECKPOINT_CHECKSUM_OFFSET : CHECKPOINT_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
+
+    # Generation one goes in slot one, which is what `generation mod CHECKPOINT_COUNT` says. The
+    # other three stay zero, which is a slot that was never written.
+    slot = CHECKPOINT_FIRST + (1 % CHECKPOINT_COUNT)
+    builder.image[slot * BLOCK_SIZE : (slot + 1) * BLOCK_SIZE] = checkpoint
+
+    return builder.image, builder.occupancy_now()
+
+
+class Volume:
+    """Reading an image back, the way the running system reads one.
+
+    Deliberately independent of the builder above: it starts from the superblock and follows only
+    what it finds, so a checker that agrees with the writer because it shares the writer's opinion
+    is not a thing this can accidentally become.
+    """
+
+    def __init__(self, image: bytes) -> None:
+        self.image = image
+        self.faults: list[str] = []
+        self.seen_faults: set[str] = set()
+
+        if len(image) < BLOCK_SIZE * FIRST_FREE_BLOCK:
+            raise SystemExit("mkdesktopfs: the image is too small to hold a superblock")
+
+        (magic, version, block_size, self.blocks, identity, label, first, count, digest) = SUPERBLOCK.unpack_from(
+            image, 0
+        )
+
+        if magic != MAGIC:
+            raise SystemExit("mkdesktopfs: not a desktopfs volume")
+        if version != VERSION:
+            raise SystemExit(f"mkdesktopfs: version {version} is not one this understands")
+        if block_size != BLOCK_SIZE:
+            raise SystemExit(f"mkdesktopfs: a block of {block_size} bytes is not one this understands")
+
+        bare = bytearray(image[0:BLOCK_SIZE])
+        bare[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = bytes(8)
+        if checksum(bytes(bare)) != digest:
+            self.complain("the superblock's checksum does not match its contents")
+
+        self.uuid = uuidlib.UUID(bytes=identity)
+        self.label = label.rstrip(b"\0").decode(errors="replace")
+        self.checkpoint_first = first
+        self.checkpoint_count = count
+
+        self.generation, self.table, self.next_object, self.blocks_used = self.newest()
+        self.table_data = self.read(self.table)
+
+    def complain(self, what: str) -> None:
+        if what not in self.seen_faults:
+            self.seen_faults.add(what)
+            self.faults.append(what)
+
+    def block(self, number: int) -> bytes:
+        if number >= self.blocks or (number + 1) * BLOCK_SIZE > len(self.image):
+            raise SystemExit(f"mkdesktopfs: block {number} is outside the volume")
+        return self.image[number * BLOCK_SIZE : (number + 1) * BLOCK_SIZE]
+
+    def newest(self) -> tuple[int, bytes, int, int]:
+        """The highest generation whose checksum validates, which is what a mount takes."""
+        best = None
+        for slot in range(self.checkpoint_count):
+            data = self.block(self.checkpoint_first + slot)
+            generation, digest, next_object, used = CHECKPOINT.unpack_from(data, 0)
+            if generation == 0:
+                continue
+
+            bare = bytearray(data)
+            bare[CHECKPOINT_CHECKSUM_OFFSET : CHECKPOINT_CHECKSUM_OFFSET + 8] = bytes(8)
+            if checksum(bytes(bare)) != digest:
+                self.complain(f"checkpoint slot {slot} does not match its checksum")
+                continue
+
+            table = data[CHECKPOINT_TABLE_OFFSET : CHECKPOINT_TABLE_OFFSET + OBJECT_HEADER_SIZE]
+            if best is None or generation > best[0]:
+                best = (generation, table, next_object, used)
+
+        if best is None:
+            raise SystemExit("mkdesktopfs: no checkpoint on this volume is readable")
+
+        return best
+
+    def walk(self, header: bytes, seen: set[int] | None = None) -> list[int]:
+        """Every data block of an object, in order, checking every pointer on the way down."""
+        (_, _, levels, size, _, _, block, digest, _) = OBJECT_HEADER.unpack(header)
+        count = (size + BLOCK_SIZE - 1) // BLOCK_SIZE
+        if count == 0:
+            return []
+
+        pointers = [(block, digest)]
+        for _ in range(levels):
+            below: list[tuple[int, int]] = []
+            for node_block, node_digest in pointers:
+                if node_block == 0:
+                    below.extend([(0, 0)] * FANOUT)
+                    continue
+                data = self.block(node_block)
+                if checksum(data) != node_digest:
+                    self.complain(f"node block {node_block} does not match its pointer")
+                if seen is not None:
+                    seen.add(node_block)
+                below.extend(POINTER.unpack_from(data, slot * POINTER.size) for slot in range(FANOUT))
+            pointers = below
+
+        pointers = pointers[:count]
+        for data_block, data_digest in pointers:
+            if data_block == 0:
+                continue
+            if checksum(self.block(data_block)) != data_digest:
+                self.complain(f"data block {data_block} does not match its pointer")
+            if seen is not None:
+                seen.add(data_block)
+
+        return [pointer[0] for pointer in pointers]
+
+    def read(self, header: bytes, seen: set[int] | None = None) -> bytes:
+        (_, _, _, size, _, _, _, _, _) = OBJECT_HEADER.unpack(header)
+        data = b"".join(self.block(number) if number else bytes(BLOCK_SIZE) for number in self.walk(header, seen))
+        return data[:size]
+
+    def header(self, number: int) -> bytes:
+        at = number * OBJECT_HEADER_SIZE
+        if at + OBJECT_HEADER_SIZE > len(self.table_data):
+            raise SystemExit(f"mkdesktopfs: object {number} is past the end of the object table")
+        return self.table_data[at : at + OBJECT_HEADER_SIZE]
+
+    def entries(self, number: int, seen: set[int] | None = None) -> list[tuple[str, int, int, int]]:
+        """A directory's records: name, object, type, flags."""
+        data = self.read(self.header(number), seen)
+        found = []
+
+        for start in range(0, len(data), BLOCK_SIZE):
+            block = data[start : start + BLOCK_SIZE]
+            at = 0
+            while at + DIRECTORY_RECORD_SIZE <= len(block):
+                obj, length, name_length, kind, flags = DIRECTORY_RECORD.unpack_from(block, at)
+                if length == 0:
+                    break
+                if length < DIRECTORY_RECORD_SIZE + name_length or at + length > len(block):
+                    self.complain(f"object {number} holds a record that runs past its block")
+                    break
+                if obj:
+                    name = block[at + DIRECTORY_RECORD_SIZE : at + DIRECTORY_RECORD_SIZE + name_length]
+                    found.append((name.decode(errors="replace"), obj, kind, flags))
+                at += length
+
+        return found
+
+    def check(self) -> list[str]:
+        """Everything reachable, and the free map against it."""
+        seen: set[int] = set(range(FIRST_FREE_BLOCK))
+        self.walk(self.table, seen)
+
+        def descend(number: int, path: str, depth: int) -> None:
+            if depth > 64:
+                self.complain(f"{path} is nested deeper than this will follow")
+                return
+
+            for name, obj, kind, _ in self.entries(number, seen):
+                if obj >= self.next_object:
+                    self.complain(f"{path}/{name} names object {obj}, past the last one")
+                    continue
+
+                (recorded, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(obj))
+                if recorded != kind:
+                    self.complain(f"{path}/{name} is type {kind} in its directory and {recorded} in its header")
+
+                if kind == TYPE_DIRECTORY:
+                    descend(obj, f"{path}/{name}", depth + 1)
+                else:
+                    self.walk(self.header(obj), seen)
+
+        descend(OBJECT_ROOT, "", 0)
+        self.walk(self.header(OBJECT_FREE_MAP), seen)
+
+        recorded = self.read(self.header(OBJECT_FREE_MAP))
+        expected = (self.blocks + 7) // 8
+        if len(recorded) != expected:
+            self.complain(f"the free map is {len(recorded)} bytes and the volume needs {expected}")
+        else:
+            claimed = {block for block in range(self.blocks) if recorded[block // 8] & (1 << (block % 8))}
+            for block in sorted(claimed - seen)[:8]:
+                self.complain(f"block {block} is marked in use and nothing refers to it")
+            for block in sorted(seen - claimed)[:8]:
+                self.complain(f"block {block} is referred to and the free map calls it free")
+
+        if self.blocks_used != len(seen):
+            self.complain(f"the checkpoint says {self.blocks_used} blocks are used and {len(seen)} are reachable")
+
+        return self.faults
+
+    def show(self) -> None:
+        print(f"{self.label or '(no label)'}  {self.uuid}  {self.blocks} blocks of {BLOCK_SIZE}")
+        print(f"generation {self.generation}, {self.blocks_used} blocks used, {self.next_object - 1} objects")
+
+        def descend(number: int, indent: str) -> None:
+            for name, obj, kind, flags in self.entries(number):
+                (_, _, _, size, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(obj))
+                mark = "/" if kind == TYPE_DIRECTORY else ("@" if kind == TYPE_SYMLINK else "")
+                star = "*" if flags & FLAG_EXECUTABLE else ""
+                print(f"{indent}{name}{mark}{star}  {size}  #{obj}")
+                if kind == TYPE_DIRECTORY:
+                    descend(obj, indent + "  ")
+
+        descend(OBJECT_ROOT, "  ")
+
+
+def fixture(sectors: int) -> bytes:
+    return b"".join(sector(number) for number in range(sectors))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--output", help="image to produce")
+    parser.add_argument("--check", metavar="IMAGE", help="verify an image instead of writing one")
+    parser.add_argument("--list", metavar="IMAGE", help="print an image's tree instead of writing one")
+    parser.add_argument("--size", type=int, default=DEFAULT_SIZE, help="image size in bytes (default: %(default)d)")
+    parser.add_argument("--label", default="DESKTOP", help="volume label (default: %(default)s)")
+    parser.add_argument(
+        "--uuid",
+        default="00000000-0000-0000-0000-000000000000",
+        help="the volume's stable identity, which is what Boot.json names (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--entry",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("IMAGE_PATH", "FILE"),
+        help="a file to place at an absolute path in the volume; repeat once per entry",
+    )
+    parser.add_argument(
+        "--executable",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("IMAGE_PATH", "FILE"),
+        help="the same, marked executable",
+    )
+    parser.add_argument(
+        "--symlink",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("IMAGE_PATH", "TARGET"),
+        help="a symbolic link at an absolute path, naming TARGET",
+    )
+    parser.add_argument(
+        "--fixture",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("IMAGE_PATH", "SECTORS"),
+        help="a generated file of that many self-describing 512-byte sectors; see tools/mkdisk.py",
+    )
+    options = parser.parse_args()
+
+    if options.check or options.list:
+        name = options.check or options.list
+        with open(name, "rb") as handle:
+            volume = Volume(handle.read())
+
+        if options.list:
+            volume.show()
+            return 0
+
+        complaints = volume.check()
+        for complaint in complaints:
+            sys.stderr.write(f"mkdesktopfs: {name}: {complaint}\n")
+
+        if complaints:
+            return 1
+
+        print(f"{name}: {volume.blocks_used} of {volume.blocks} blocks, generation {volume.generation}, sound")
+        return 0
+
+    if not options.output:
+        sys.stderr.write("mkdesktopfs: --output, --check or --list is required\n")
+        return 1
+
+    try:
+        identity = uuidlib.UUID(options.uuid)
+    except ValueError:
+        sys.stderr.write(f"mkdesktopfs: {options.uuid} is not a UUID\n")
+        return 1
+
+    if options.size % BLOCK_SIZE or options.size < BLOCK_SIZE * (FIRST_FREE_BLOCK + 4):
+        sys.stderr.write(
+            f"mkdesktopfs: the image must be a whole number of {BLOCK_SIZE}-byte blocks, and hold a volume\n"
+        )
+        return 1
+
+    when = int(os.environ.get("SOURCE_DATE_EPOCH", FIXED_TIMESTAMP))
+    root = Entry(TYPE_DIRECTORY)
+
+    named: list[tuple[str, Entry]] = []
+
+    plain = [(path, source, False) for path, source in options.entry]
+    marked = [(path, source, True) for path, source in options.executable]
+
+    for image_path, source, executable in plain + marked:
+        if not os.path.isfile(source):
+            sys.stderr.write(f"mkdesktopfs: missing input: {source}\n")
+            return 1
+        entry = Entry(TYPE_FILE, executable=executable)
+        with open(source, "rb") as handle:
+            entry.data = handle.read()
+        named.append((image_path, entry))
+
+    for image_path, target in options.symlink:
+        entry = Entry(TYPE_SYMLINK)
+        entry.data = target.encode()
+        named.append((image_path, entry))
+
+    for image_path, count in options.fixture:
+        entry = Entry(TYPE_FILE)
+        entry.data = fixture(int(count, 0))
+        named.append((image_path, entry))
+
+    for image_path, entry in named:
+        if error := path_error(image_path):
+            sys.stderr.write(f"mkdesktopfs: {error}: {image_path}\n")
+            return 1
+        if error := place(root, image_path, entry):
+            sys.stderr.write(f"mkdesktopfs: {error}\n")
+            return 1
+
+    blocks = options.size // BLOCK_SIZE
+
+    # Twice, for the reason Builder gives: the free map describes the volume it is part of.
+    _, occupancy = build(blocks, root, options.label, identity, when, None)
+    image, settled = build(blocks, root, options.label, identity, when, occupancy)
+    if settled != occupancy:
+        sys.stderr.write("mkdesktopfs: the layout did not settle, which is a bug in this tool\n")
+        return 1
+
+    directory = os.path.dirname(options.output)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+
+    with open(options.output, "wb") as handle:
+        handle.write(image)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

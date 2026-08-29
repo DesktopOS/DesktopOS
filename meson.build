@@ -504,6 +504,12 @@ test(
   args: files('tools/mkfatimage_test.py'),
 )
 
+test(
+  'desktopfs image writer',
+  libc_python,
+  args: files('tools/mkdesktopfs_test.py'),
+)
+
 # Generates the system call numbers, dispatch and stubs from the declarations in
 # common-include/base/system. Before the include lists below, which pick up the
 # build directory it writes into, and before both consumers.
