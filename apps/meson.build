@@ -17,7 +17,6 @@ zsh_core_names = [
   'context',
   'glob',
   'hist',
-  'init',
   'input',
   'jobs',
   'lex',
@@ -104,7 +103,7 @@ zsh_epro_names = [
   'openssh_bsd_setres_id',
   'main',
 ]
-zsh_generated_outputs = ['desktop-exec.c', 'desktop-hashtable.c', 'desktop-hashnameddir.c']
+zsh_generated_outputs = ['desktop-exec.c', 'desktop-init.c', 'desktop-hashtable.c', 'desktop-hashnameddir.c']
 foreach source : zsh_epro_names + zsh_zle_names
   zsh_generated_outputs += source + '.epro'
 endforeach
@@ -134,6 +133,7 @@ zsh_generated = custom_target(
   input: files(
     zsh_source_root / 'Src' / 'makepro.awk',
     zsh_source_root / 'Src' / 'exec.c',
+    zsh_source_root / 'Src' / 'init.c',
     zsh_source_root / 'Src' / 'hashtable.c',
     zsh_source_root / 'Src' / 'hashnameddir.c',
     zsh_source_root / 'Src' / 'Zle' / 'iwidgets.list',
@@ -154,6 +154,7 @@ zsh_sources = zsh_upstream_sources + [
   zsh_generated[0],
   zsh_generated[1],
   zsh_generated[2],
+  zsh_generated[3],
   files(zsh_port_root / 'signames.c'),
   files(zsh_port_root / 'termcap.c'),
   files(zsh_port_root / 'launcher.cpp'),

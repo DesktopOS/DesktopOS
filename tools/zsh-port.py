@@ -155,6 +155,17 @@ def patched_exec(source: str) -> str:
     return source
 
 
+def patched_init(source: str) -> str:
+    """zleentry() loads zsh/compctl beside the editor, for the completion the compctl builtin used
+    to do. That module is not built here -- see ports/zsh/README.md -- and a diagnostic about it
+    before every interactive shell's first prompt is a line about something nobody asked for. So
+    the attempt is made silently, which is what the third argument is for."""
+    return source.replace(
+        '\t\t(void)load_module("zsh/compctl", NULL, 0);',
+        '\t\t(void)load_module("zsh/compctl", NULL, 1);',
+    )
+
+
 def internal_widgets(source_root: pathlib.Path) -> list[tuple[str, str, str]]:
     """The name, function and flags of every widget built into the editor."""
     entries = []
@@ -362,6 +373,7 @@ def main() -> None:
             (source_root / f"Src/{name}.c").read_text().replace('#include "../config.h"', '#include "config.h"')
         )
     patched["exec"] = patched_exec((source_root / "Src/exec.c").read_text())
+    patched["init"] = patched_init((source_root / "Src/init.c").read_text())
 
     for name, contents in patched.items():
         outputs[f"desktop-{name}.c"].write_text(contents)

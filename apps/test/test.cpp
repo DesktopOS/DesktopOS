@@ -3642,6 +3642,189 @@ static int useZsh() {
   return failures;
 }
 
+// A terminal of this program's own: it answers what the console answers, hands a child the bytes
+// somebody would have typed at it, and keeps what the child drew. That is what makes the line
+// editor checkable here rather than only by somebody at a keyboard.
+class TerminalStream : public desktop::rpc::Stream::Service {
+public:
+  explicit TerminalStream(std::string typed) : typed_(std::move(typed)) {}
+
+  desktop::base::rpc::Handled write(WriteContext context) override {
+    auto data = context.params().getData();
+    captured_.append(reinterpret_cast<const char *>(data.begin()), data.size());
+    context.results().setWritten(data.size());
+    context.reply();
+    co_return;
+  }
+
+  // Once the script is used up this answers empty, which is the terminal reaching end of file and
+  // the shell exiting -- so a shell that never understood a key still ends rather than waiting.
+  desktop::base::rpc::Handled read(ReadContext context) override {
+    auto wanted = static_cast<size_t>(context.params().getCount());
+    auto left = typed_.size() - position_;
+    auto moved = wanted < left ? wanted : left;
+    auto data = context.results().initData(static_cast<unsigned>(moved));
+    if (moved) {
+      memcpy(data.begin(), typed_.data() + position_, moved);
+      position_ += moved;
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled mode(ModeContext context) override {
+    context.results().setTerminal(true);
+    auto reported = context.results().initMode();
+    reported.setCanonical(canonical_);
+    reported.setEcho(echo_);
+    reported.setSignals(true);
+    reported.setMinimum(1);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setMode(SetModeContext context) override {
+    auto wanted = context.params().getMode();
+    canonical_ = wanted.getCanonical();
+    echo_ = wanted.getEcho();
+    edited_ = edited_ || (!canonical_ && !echo_);
+    context.results().setAccepted(true);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled windowSize(WindowSizeContext context) override {
+    context.results().setColumns(80);
+    context.results().setRows(24);
+    context.reply();
+    co_return;
+  }
+
+  const std::string &captured() const { return captured_; }
+
+  // Whether anything ever asked to read a key at a time and draw its own line, which is the whole
+  // of what a line editor needs a terminal for.
+  bool edited() const { return edited_; }
+
+private:
+  std::string typed_;
+  std::string captured_;
+  size_t position_ = 0;
+  bool canonical_ = true;
+  bool echo_ = true;
+  bool edited_ = false;
+};
+
+// Starts an interactive shell on that terminal. No -c and no script: what makes this shell read a
+// line is that its input says it is a terminal, which is the same thing that makes it use ZLE.
+static desktop::base::Task zleLauncher(desktop::base::Executor &executor,
+                                       desktop::rpc::Loader::Client &loader,
+                                       desktop::ChannelHandle input, desktop::ChannelHandle output,
+                                       int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("zsh");
+
+  auto arguments = request.initArguments(1);
+  arguments.set(0, "zsh");
+
+  auto environment = request.initEnvironment(4);
+  environment.set(0, "PATH=/Desktop/Apps");
+  environment.set(1, "HOME=/");
+  environment.set(2, "TERM=desktop");
+  environment.set(3, "PWD=/Desktop");
+
+  request.handles.standardIn = desktop::base::ChannelRef(input);
+  request.handles.standardOut = desktop::base::ChannelRef(output);
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    debugf("  launching an interactive zsh failed with %ld.\n",
+           static_cast<long>(launched.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  if (co_await desktop::base::Awaitable(executor, child.handle()) !=
+      desktop::SystemCallError::kSuccess) {
+    debugf("  waiting for the interactive zsh failed.\n");
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+// The line editor, end to end: a command, an up arrow, and a return.
+static int useZle() {
+  debugf("Running zsh's line editor against a terminal of this program's own:\n");
+
+  desktop::ChannelHandle channel;
+  if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+
+  // The arithmetic is what makes the check mean something: what is typed says 6*7 and what comes
+  // back says 42, so a 42 in the capture is a command that ran rather than a line that echoed.
+  TerminalStream terminal("echo $((6*7))\r\33[A\r");
+
+  // Two channels and one terminal behind them, because a process is given a stream per descriptor
+  // and this is one screen and one keyboard -- which is exactly what the console is.
+  auto in = desktop::base::Channel::create();
+  auto out = desktop::base::Channel::create();
+  desktop::rpc::Stream::Server reading(executor, in.first.handle(), terminal);
+  desktop::rpc::Stream::Server writing(executor, out.first.handle(), terminal);
+  reading.start();
+  writing.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+  executor.spawn(
+      zleLauncher(executor, loader, in.second.release(), out.second.release(), failures));
+  executor.run();
+  desktop::base::handleClose(channel);
+
+  const auto &text = terminal.captured();
+  if (!terminal.edited()) {
+    debugf("  nothing asked the terminal for a key at a time, so no editor ran.\n");
+    ++failures;
+  }
+
+  size_t ran = 0;
+  for (size_t at = text.find("42"); at != std::string::npos; at = text.find("42", at + 1)) {
+    ++ran;
+  }
+
+  // Twice: once as typed, and once as the up arrow brought it back.
+  if (ran != 2) {
+    debugf("  the command ran %llu time(s) instead of twice.\n",
+           static_cast<unsigned long long>(ran));
+    ++failures;
+  }
+
+  if (failures) {
+    size_t start = 0;
+    while (start < text.size()) {
+      auto end = text.find('\n', start);
+      end = (end == std::string::npos) ? text.size() : end;
+      desktop::base::logError("editor output: %.*s", static_cast<int>(end - start),
+                              text.data() + start);
+      start = end + 1;
+    }
+  }
+
+  debugf("  captured %llu bytes from the editor.\n", static_cast<unsigned long long>(text.size()));
+  return failures;
+}
+
 // Runs one toybox command as a child and captures what it printed.
 //
 // The image is named by argv[0], which is what a shell does and what makes both ways of reaching a
@@ -8276,7 +8459,12 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   auto environment = request.initEnvironment(4);
   environment.set(0, "PATH=/Desktop/Apps");
   environment.set(1, "HOME=/");
-  environment.set(2, "TERM=dumb");
+
+  // The terminal ports/zsh/termcap.c describes, which is the one the console is. This is what puts
+  // the shell on its own line editor: the scripted runs above stay on TERM=dumb, where zsh cannot
+  // find a terminal and reads a line the plain way, so their output stays byte for byte what it
+  // was.
+  environment.set(2, "TERM=desktop");
   environment.set(3, "PWD=/Desktop");
 
   auto launched = co_await request.send();
@@ -8514,6 +8702,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useZsh", useZsh)) {
+    return result;
+  }
+
+  if (auto result = runTest("useZle", useZle)) {
     return result;
   }
 

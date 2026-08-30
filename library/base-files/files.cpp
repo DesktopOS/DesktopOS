@@ -1005,10 +1005,10 @@ int Files::streamOf(int descriptor) {
 int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
-    if (stream != 0) {
-      return EBADF;
-    }
-
+    // Any of the three, in either direction. A terminal is one object read and written through the
+    // same channel -- zsh takes its tty from a duplicate of descriptor 0 and then draws on it --
+    // and which way a stream is used is the caller's business rather than the number's. A stream
+    // that does not answer says so, which is what an error from it is.
     if (!count) {
       *transferred = 0;
       return 0;
@@ -1108,11 +1108,6 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
     file.dirty = true;
     *transferred = static_cast<long>(count);
     return 0;
-  }
-
-  // Standard input cannot be written to.
-  if (stream == 0) {
-    return EBADF;
   }
 
   if (!count) {

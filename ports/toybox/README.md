@@ -41,7 +41,7 @@ So these are left out of the build rather than built and left to fail:
 | `ps` `top` `free` `mount` `df` `uptime` `w` | `/proc`, `statfs`, and a process list |
 | `readlink` of a real link | `readlink()`, which has no sysdep: the format carries links and nothing yet asks it what one names |
 | `ln -s` | creating one, which no file system message does yet |
-| `more` `less` `vi` `hexedit` `watch` | a real termios; `Tcsetattr` discards what it is given |
+| `more` `less` `vi` `hexedit` `watch` | nothing in the terminal any more -- `services/terminal.md` gave `Tcsetattr` something to set, and a screen to move a cursor on. They are still outside the configuration, and whether each builds against this C library is a question nobody has asked yet |
 | `mktemp` `shuf` `pwgen` | `getentropy`, which needs a `GetEntropy` sysdep over `drivers/entropy.capnp` |
 
 ## How the commands get their names
