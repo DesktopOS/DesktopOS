@@ -19,6 +19,7 @@
 #include <bits/ensure.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/allocator.hpp>
 #include <signal.h>
@@ -27,6 +28,7 @@
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/times.h>
+#include <sys/uio.h>
 #include <sys/utsname.h>
 #include <tcb.h>
 #include <termios.h>
@@ -208,6 +210,43 @@ int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t 
   }
 
   *written = static_cast<ssize_t>(count);
+  return 0;
+}
+
+int Sysdeps<Writev>::operator()(int fd, const struct iovec *vectors, int count, ssize_t *written) {
+  if (count < 0) {
+    return EINVAL;
+  }
+
+  // Totalled before anything is written, because writev() is one operation to its caller and a
+  // length that overflows a return value must not leave the earlier vectors written.
+  size_t total = 0;
+  for (int index = 0; index < count; ++index) {
+    if (vectors[index].iov_len > static_cast<size_t>(SSIZE_MAX) - total) {
+      return EINVAL;
+    }
+    total += vectors[index].iov_len;
+  }
+
+  *written = 0;
+  for (int index = 0; index < count; ++index) {
+    if (!vectors[index].iov_len) {
+      continue;
+    }
+
+    ssize_t moved = 0;
+    auto error = sysdep<Write>(fd, vectors[index].iov_base, vectors[index].iov_len, &moved);
+    if (error) {
+      // POSIX reports bytes already transferred instead of an error discovered afterwards.
+      return *written ? 0 : error;
+    }
+
+    *written += moved;
+    if (static_cast<size_t>(moved) < vectors[index].iov_len) {
+      break;
+    }
+  }
+
   return 0;
 }
 

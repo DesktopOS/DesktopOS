@@ -18,10 +18,10 @@ it rather than because it fails to build:
     thread.c++         kj::Thread. Wants the pthread_* family; this tree starts threads through
                        threadCreate and has no reason to grow a second way.
 
-What survives needs mmap, clock_gettime and writev, which mlibc answers from the VmMap and ClockGet
-sysdeps and from a fallback loop over Write. kj/exception.c++ also names sigaction, sigaltstack and
-strsignal, but only inside printStackTraceOnCrash and resetCrashHandlers -- both opt-in, neither
-called here, and both collected by --gc-sections before the link asks for the symbols.
+What survives needs mmap, clock_gettime and writev, which mlibc answers from the VmMap, ClockGet
+and Writev sysdeps. kj/exception.c++ also names sigaction, sigaltstack and strsignal, but only
+inside printStackTraceOnCrash and resetCrashHandlers -- both opt-in, neither called here, and both
+collected by --gc-sections before the link asks for the symbols.
 
 This is a parser for the literal `set(NAME ...)` blocks capnproto actually uses, not for the CMake
 language. A name it cannot resolve is a hard error: guessing would produce a library that links and

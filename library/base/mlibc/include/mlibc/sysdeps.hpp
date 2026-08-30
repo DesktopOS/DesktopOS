@@ -14,7 +14,9 @@
 //
 // The sixteen mandatory tags are static_asserted in mlibc's all-sysdeps.hpp. Isatty is not
 // mandatory but is answered here because the C library asks it of every stream it opens, and the
-// default without it is a warning on the way to a value that is right anyway.
+// default without it is a warning on the way to a value that is right anyway. Writev is present so
+// vectored output takes the same descriptor path as Write; mlibc's fallback logs on every call,
+// which turns a line-oriented producer into a serial-log flood.
 //
 // The last five are thread creation, and none of them is mandatory either -- which is why a program
 // that never made a thread built and ran for as long as it did without them.
@@ -24,6 +26,7 @@ struct DesktopSysdepTags : LibcPanic,
                            LibcLog,
                            Isatty,
                            Write,
+                           Writev,
                            Read,
                            Open,
                            Openat,
