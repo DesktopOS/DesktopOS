@@ -211,6 +211,7 @@ belongs to is a question that needs windows.
 
 **Terminal control.** No termios, no `ioctl`, no cursor addressing or colour from user space. The
 kernel's console had colour and cursor calls that no system call ever exposed, and they go with it.
+What the console becomes when a line editor needs those things back is `services/terminal.md`.
 
 ## Phases
 

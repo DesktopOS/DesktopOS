@@ -1,0 +1,209 @@
+# What a terminal is here
+
+A console is a screen a program writes to and a keyboard somebody types at. A **terminal** is the
+agreement between them: who edits the line, who echoes it, what a byte going the other way means,
+and how big the thing is.
+
+Today there is no agreement. The console edits and echoes because that is the only behaviour it
+has, `tcsetattr` discards what it is given, `TIOCGWINSZ` answers 80x25 on a screen that is 180x67,
+and a byte going to the screen is a glyph unless it is one of four control characters. A program
+that wants to put the cursor somewhere cannot, and a program that wants to see a keystroke before
+Enter cannot either.
+
+The whole of what that costs is visible at the shell prompt: the arrow keys do nothing, because
+there is no key event for them, no way to ask for them unbuffered, and nothing zsh could draw with
+if it had them.
+
+This document is what the console becomes so that a line editor can run on it, and what zsh's own
+editor -- ZLE, the thing every other zsh has -- then needs to be built.
+
+## The shape
+
+```
+  keyboard/0 --> Console ------------------> Stream.read ---> read(0) ---> ZLE
+   KeyEvent      Input                        bytes            mlibc       zsh/zle
+                 canonical: a line at a time
+                 raw:       a key at a time, ESC [ A for the arrows
+                    ^
+                    | mode
+                    |
+                 Stream.setMode <----------- tcsetattr <------ settyinfo
+                 Stream.windowSize <-------- TIOCGWINSZ <----- adjustwinsize
+
+  Screen <------ Escape --------- Stream.write <--- write(1) <-- zle_refresh
+   glyphs        ESC [ K, ESC [ A                                through termcap
+   cursor        ESC [ n G, \b
+```
+
+Two directions and one object. The keyboard half turns key events into bytes; the screen half turns
+bytes into cursor operations. `Input` and `Escape` are each a class of their own with no display and
+no channel in them, which is what makes every rule in this document a test that runs in `Test`
+rather than something only a person at a keyboard can check.
+
+## The mode belongs to the console
+
+There is one keyboard, one screen and one `Input`, so there is one mode. A caller that turns
+canonical mode off turns it off for every caller.
+
+That is not a shortcut. It is what a terminal has always been: the line discipline belongs to the
+tty, not to the descriptor, and two programs sharing a tty share its mode. What is unusual here is
+only that the tty is a program, so the mode lives in the console's address space rather than in the
+kernel's.
+
+```capnp
+struct TerminalMode {
+  canonical @0 :Bool;
+  echo      @1 :Bool;
+  signals   @2 :Bool;
+  minimum   @3 :UInt8;
+}
+
+interface Stream {
+  write      @0 (data :Data) -> (written :UInt32);
+  read       @1 (count :UInt32) -> (data :Data);
+  mode       @2 () -> (terminal :Bool, mode :TerminalMode);
+  setMode    @3 (mode :TerminalMode) -> (accepted :Bool);
+  windowSize @4 () -> (columns :UInt16, rows :UInt16);
+}
+```
+
+**The methods are on `Stream` rather than on a second interface.** A descriptor is a `Stream`
+(`services/output.md`), and asking what a descriptor is has to be a question a caller can put to the
+thing it holds. A stream that is not a terminal -- a pipe, a captured stream in a test -- answers
+`terminal = false` and refuses `setMode`, which is `ENOTTY` and is what `isatty` has always meant.
+
+**Four fields, because four is what is implemented.** `canonical` and `echo` are the two the line
+editor changes. `signals` and `minimum` are carried so that a caller's `tcgetattr`, its edit, and
+its `tcsetattr` round-trip -- a program restores the mode it found, and a field the console dropped
+would be a field the program cannot put back.
+
+**Who restores it.** zsh restores the mode it found when it exits. A program that dies without
+doing so would leave the console raw and the next program with no line discipline, so the console
+restores the canonical default when the connection that last set the mode closes. The mode is
+shared, but it does not outlive the caller that asked for it.
+
+## What raw mode is not
+
+Named so that their absence is a decision.
+
+**Signal generation.** `ISIG` is carried and ignored. The kernel delivers no signals, so `^C` at a
+prompt is a byte the editor reads and nothing else; it does not interrupt anything, and neither does
+`^Z`. This is the same absence that makes the shell refuse background jobs.
+
+**`VTIME`, and therefore `KEYTIMEOUT`.** A read waits for `minimum` bytes and has no deadline. The
+one visible consequence is that pressing Escape on its own leaves the editor waiting for the next
+key before it can tell an Escape from the start of a sequence. Arrow keys are unaffected: one key
+event produces all three bytes at once, so they are already in the queue together.
+
+**Flow control, and the rest of `c_iflag`.** No `^S`/`^Q`, no `IXON`, no parity, no `ICRNL` beyond
+what the keyboard already produces.
+
+**Output post-processing.** The screen turns `\n` into a new line at column zero, which is `ONLCR`,
+and that is all. Nothing translates on the way out, and nothing is buffered on the way out beyond
+the one flush per write the console already does.
+
+## The escape sequences are ours to choose
+
+`ports/zsh/termcap.c` is our own termcap. Nothing on this system reads a terminfo database, so the
+capability set the shell is told about and the sequences the screen understands are two halves of
+one decision rather than an emulation of somebody else's terminal.
+
+So the set is small, and it is exactly what a line editor needs:
+
+| Sequence | Meaning | Capability |
+|---|---|---|
+| `\b` | cursor left one, without erasing | `le`, `bc` |
+| `ESC [ n A` `B` `C` `D` | cursor up, down, right, left by n | `up` `do` `nd` `le`, `UP` `DO` `RI` `LE` |
+| `ESC [ n G` | cursor to column n | `ch` |
+| `ESC [ n ; m H` | cursor to row n, column m | `cm` |
+| `ESC [ K` | erase to end of line | `ce` |
+| `ESC [ J` | erase to end of display | `cd` |
+| `ESC [ H` `ESC [ 2 J` | home, and clear the screen | `cl` |
+
+Everything else a termcap can name -- insert and delete character, insert and delete line, standout,
+underline, bold, colour, save and restore cursor -- answers null, and both `init_term` and
+`zle_refresh.c` cope with that by redrawing what a cleverer terminal would have shifted.
+
+**`\b` moves and does not erase.** The screen erases with it today, which is why Backspace echoes
+one byte and looks right. A terminal's `le` is `\b` and a line editor moves the cursor left with it
+constantly, so the two cannot both be true: `\b` becomes a move, and erasing becomes `\b \b` in the
+one place that meant to erase.
+
+**The cursor becomes visible.** Nothing draws one today, which is invisible while the cursor is
+always after the last thing printed and useless the moment it is not. It is the cell under the
+cursor drawn inverted, painted at flush and lifted before the next draw.
+
+## The keys
+
+`drivers/keyboard.capnp` names keys, not scan codes, and it stops at letters, digits, punctuation,
+Enter, Tab, Backspace, Shift and Caps Lock. A line editor needs the rest of what a keyboard has:
+Control and Alt, Escape, the four arrows, Home, End, Insert, Delete, Page Up and Page Down.
+
+They are appended to the enum rather than placed among the existing names, so that the ordinals
+already on the wire keep meaning what they meant.
+
+What `Input` does with them:
+
+- **Control** folds a letter or `@ [ \ ] ^ _` to `character & 0x1f`, which is what the character was
+  always called.
+- **Alt** prefixes `ESC`, which is how every terminal has sent Meta since terminals had it.
+- **The navigation keys** become the sequences in the table above, and Escape becomes `ESC`.
+
+In canonical mode they do what they do today, which is nothing: the console's own line editing is
+Backspace and Enter, and the keys that would need a cursor belong to whoever asked for raw mode.
+
+## What zsh needs on top
+
+`zsh/zle` is a module, and this port already builds one -- `zsh/main`, from `tools/zsh-port.py`. A
+second one is the same three kinds of generated file (`.pro`/`.epro` prototypes, a `.mdh` module
+header, an entry in `bltinmods.list`) plus the four lists `Src/Zle/zle.mdd` builds with `sed`:
+`thingies.list`, `widgets.list`, `zle_things.h`, `zle_widget.h`. Upstream's `mkmakemod.sh` and
+`mkbltnmlst.sh` are the specification; the port script does in Python what they do in shell, for the
+reason `ports/zsh/README.md` already gives.
+
+Two things gate it at run time and neither is obvious:
+
+- **`zshxmods.h` has to declare the module linked.** `zleentry` only reaches
+  `load_module("zsh/zle")` when `LINKED_XMOD_zshQszle` is defined. Without it the shell builds, the
+  module is registered, and the editor is never asked for.
+- **A console stream has to be read *and* write.** `init_io` takes the tty from `dup(0)` only if
+  `fcntl(0, F_GETFL)` says `O_RDWR`. The descriptor table answers `O_RDONLY` for descriptor 0
+  because that is the direction it is read in, and a terminal is one object in both directions, so
+  it has to say so. When it does not, `SHTTY` stays -1 and zsh clears `USEZLE` before anything else
+  in this document matters.
+
+## What is not here
+
+**Completion.** `zsh/complete`, `zsh/compctl`, `zsh/complist`, `zsh/computil` and
+`zsh/zleparameter` stay out. `zle_tricky.c` is part of the editor and so TAB is bound, but the
+completion system proper is a second port and a much larger one.
+
+**Persistent history.** The editor walks the history zsh keeps in memory. Writing it to a file and
+reading it back needs `HISTFILE` on a volume that survives a boot, which now exists, and is a
+separate decision about where a shell's state lives.
+
+**More than one terminal.** One keyboard, one screen, one mode. A second terminal is a second
+`Input` and a second `Screen`, which is a question about windows and not about terminals.
+
+**A pty.** Nothing here lets one program be the terminal for another. `Stream` is the interface a
+pty pair would have, and the mode methods are the half of it that would move, but nothing needs it
+until something can run a program inside a window.
+
+**Scrollback, colour, alternate screens, mouse reporting.** The capability table above is the whole
+of what the screen understands, and each of these is a thing to add to it when something asks.
+
+## Phases
+
+| | | |
+|---|---|---|
+| 0 | This document | done |
+| 1 | The keys, the mode, and a raw path through `Input` to `tcsetattr` | |
+| 2 | An escape parser, a non-destructive `\b`, and a cursor on the screen | |
+| 3 | `zsh/zle` built as a second linked-in module | |
+| 4 | A termcap entry for `TERM=desktop`, and the editor end to end | |
+
+Phases 1 and 2 are the console being a terminal and are useful on their own: they are what any
+program that wants a key before Enter or a cursor somewhere else has always needed, and both are
+testable without a shell. Phases 3 and 4 are the shell being an editor, and neither can be checked
+until the other is done -- the module has nothing to drive without the terminal, and the terminal
+has nothing driving it without the module.
