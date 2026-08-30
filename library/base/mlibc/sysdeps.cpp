@@ -228,23 +228,45 @@ int Sysdeps<Writev>::operator()(int fd, const struct iovec *vectors, int count, 
     total += vectors[index].iov_len;
   }
 
+  // Gathered into one buffer rather than written a vector at a time. A write here is a round trip
+  // to whoever serves the descriptor, and a caller with many short vectors -- toybox's yes(1) hands
+  // over 256 of six bytes -- would turn one pipe write into hundreds of them.
+  char gathered[4096];
+  size_t filled = 0;
   *written = 0;
+
   for (int index = 0; index < count; ++index) {
-    if (!vectors[index].iov_len) {
-      continue;
-    }
+    const auto *source = static_cast<const char *>(vectors[index].iov_base);
+    auto remaining = vectors[index].iov_len;
 
-    ssize_t moved = 0;
-    auto error = sysdep<Write>(fd, vectors[index].iov_base, vectors[index].iov_len, &moved);
-    if (error) {
-      // POSIX reports bytes already transferred instead of an error discovered afterwards.
-      return *written ? 0 : error;
-    }
+    // Once around even for an empty vector, so that a trailing one still writes what is held.
+    do {
+      auto room = sizeof(gathered) - filled;
+      auto taken = (remaining < room) ? remaining : room;
+      if (taken) {
+        memcpy(gathered + filled, source, taken);
+        filled += taken;
+        source += taken;
+        remaining -= taken;
+      }
 
-    *written += moved;
-    if (static_cast<size_t>(moved) < vectors[index].iov_len) {
-      break;
-    }
+      if (filled && ((filled == sizeof(gathered)) || ((index + 1 == count) && !remaining))) {
+        ssize_t moved = 0;
+        if (auto error = sysdep<Write>(fd, gathered, filled, &moved)) {
+          // POSIX reports bytes already transferred instead of an error discovered afterwards.
+          return *written ? 0 : error;
+        }
+
+        *written += moved;
+
+        // A short write is where the operation stops: what follows it was never offered.
+        if (static_cast<size_t>(moved) < filled) {
+          return 0;
+        }
+
+        filled = 0;
+      }
+    } while (remaining);
   }
 
   return 0;

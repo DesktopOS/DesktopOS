@@ -166,6 +166,27 @@ exceptionReturn:
     ldr x1, [sp, #TrPreviousIrql]
     msr s3_0_c4_c6_0, x1
 
+    // A thread that has been asked to terminate dies here, on its own way back to ring three. Every
+    // exception and interrupt leaves through this path, which makes it the one point where the
+    // thread is running its own code at passive level with nothing of the kernel's left on its
+    // stack to unwind.
+    //
+    // Only frames returning to EL0 are asked. A kernel thread never leaves through one, and SP_EL0
+    // is zero until there is a thread to hold, which is the same test. The registers this reads are
+    // reloaded from the frame below, so there is nothing to preserve across the call --
+    // terminateCurrentThread does not return, and it ends in a halt waiting for the scheduler,
+    // which is why interrupts are unmasked again first.
+    ldr x1, [sp, #TrSpsr]
+    tst x1, #0xf
+    b.ne 1f
+    mrs x0, sp_el0
+    cbz x0, 1f
+    ldrb w1, [x0, #ThTerminate]
+    cbz w1, 1f
+    msr daifclr, #2
+    bl _ZN7desktop6kernel22terminateCurrentThreadEv
+1:
+
     ldr x1, [sp, #TrElr]
     msr elr_el1, x1
     ldr x1, [sp, #TrSpsr]
