@@ -143,6 +143,41 @@ def patched_exec(source: str) -> str:
         '\t\tif (!forked)\n\t\t    setiparam("SHLVL", --shlvl);',
         '#ifndef DESKTOPOS_NATIVE_SPAWN\n\t\tif (!forked)\n\t\t    setiparam("SHLVL", --shlvl);\n#endif',
     )
+    # entersubsh() is what a process calls once it has forked and is about to become the command:
+    # it defaults the signal handlers, gives up the terminal's process group, closes the saved
+    # descriptors -- and clears opts[USEZLE] and zleactive, because a process that is seconds from
+    # exec() has no use for a line editor. Upstream reaches this only when it is never coming back.
+    #
+    # Nothing forks here and nothing execs, so this is the interactive shell doing it to itself, and
+    # it does not come back: the first external command leaves USEZLE clear for good, and from then
+    # on inputline() takes the branch that reads a line straight from the terminal. The shell keeps
+    # working and the editor is simply gone -- which is what `echo $-` losing its Z says.
+    source = source.replace(
+        "\t\tflags |= ESUB_REVERTPGRP;\n\t    entersubsh(flags, NULL);",
+        "\t\tflags |= ESUB_REVERTPGRP;\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\t    (void)flags;\n"
+        "#else\n"
+        "\t    entersubsh(flags, NULL);\n"
+        "#endif",
+    )
+
+    # closem() takes every internal descriptor away, SHTTY among them -- and it says so:
+    # `if (i == SHTTY) SHTTY = -1`. Upstream only reaches this line inside a forked child, where
+    # that is the point. Nothing forks here, so it is the shell's own table, and the shell would
+    # lose its terminal on the first external command: no more tcsetattr, no more line editor, and
+    # a prompt written straight to descriptor 2 by the fallback reader. The builtin branch a few
+    # hundred lines above already guards the same call with `if (forked)`, which is what this makes
+    # of it. A child inherits no descriptors here -- the Loader is given the streams to pass -- so
+    # closing them was never doing anything for it either.
+    source = source.replace(
+        "\t\tclosem(FDT_INTERNAL, 0);\n\t\tif (coprocin != -1) {",
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\t\tif (forked)\n"
+        "#endif\n"
+        "\t\t    closem(FDT_INTERNAL, 0);\n"
+        "\t\tif (coprocin != -1) {",
+    )
     source = source.replace(
         "\t\texecute(args, cflags, use_defpath);\n\t    } else",
         "\t\texecute(args, cflags, use_defpath);\n"

@@ -3687,7 +3687,9 @@ public:
     auto wanted = context.params().getMode();
     canonical_ = wanted.getCanonical();
     echo_ = wanted.getEcho();
-    edited_ = edited_ || (!canonical_ && !echo_);
+    if (!canonical_ && !echo_) {
+      ++edits_;
+    }
     context.results().setAccepted(true);
     context.reply();
     co_return;
@@ -3702,9 +3704,10 @@ public:
 
   const std::string &captured() const { return captured_; }
 
-  // Whether anything ever asked to read a key at a time and draw its own line, which is the whole
-  // of what a line editor needs a terminal for.
-  bool edited() const { return edited_; }
+  // How many times something asked to read a key at a time and draw its own line, which is the
+  // whole of what a line editor needs a terminal for. Once per line it edits, so more than one
+  // means it went on editing after whatever happened in between.
+  unsigned edits() const { return edits_; }
 
 private:
   std::string typed_;
@@ -3712,7 +3715,7 @@ private:
   size_t position_ = 0;
   bool canonical_ = true;
   bool echo_ = true;
-  bool edited_ = false;
+  unsigned edits_ = 0;
 };
 
 // Starts an interactive shell on that terminal. No -c and no script: what makes this shell read a
@@ -3773,7 +3776,13 @@ static int useZle() {
 
   // The arithmetic is what makes the check mean something: what is typed says 6*7 and what comes
   // back says 42, so a 42 in the capture is a command that ran rather than a line that echoed.
-  TerminalStream terminal("echo $((6*7))\r\33[A\r");
+  //
+  // The external command in front of it is the point of the first line rather than scenery. Running
+  // one takes the path that upstream only reaches after forking, and everything on that path is
+  // written for a process that is about to become the command -- including turning the line editor
+  // off. Nothing here forks, so a shell that runs `true` and then still edits is a shell that did
+  // not do that to itself.
+  TerminalStream terminal("/Desktop/Apps/true\recho $((6*7))\r\33[A\r");
 
   // Two channels and one terminal behind them, because a process is given a stream per descriptor
   // and this is one screen and one keyboard -- which is exactly what the console is.
@@ -3793,8 +3802,13 @@ static int useZle() {
   desktop::base::handleClose(channel);
 
   const auto &text = terminal.captured();
-  if (!terminal.edited()) {
+  if (!terminal.edits()) {
     debugf("  nothing asked the terminal for a key at a time, so no editor ran.\n");
+    ++failures;
+  } else if (terminal.edits() < 3) {
+    debugf("  the editor asked for the terminal %u time(s), so it stopped editing after a"
+           " command ran.\n",
+           terminal.edits());
     ++failures;
   }
 
