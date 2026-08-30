@@ -3509,7 +3509,8 @@ static int useRedirection() {
 // shell can parse and execute useful input with the process and file surfaces DesktopOS provides.
 static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
                                        desktop::rpc::Loader::Client &loader,
-                                       desktop::ChannelHandle output, int &failures) {
+                                       desktop::ChannelHandle input, desktop::ChannelHandle output,
+                                       int &failures) {
   auto request = loader.launchRequest();
   request.setName("zsh");
 
@@ -3542,7 +3543,42 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
                 // the name it was entered under. Nothing is sourced and no function is defined,
                 // which is why -f costs this script nothing.
                 "cd /Desktop/Configuration || exit 11; wc -c Log.json; "
-                "basename /one/two/three");
+                "basename /one/two/three; "
+                // Every pipeline stage is an independently launched program. Absolute names are
+                // intentional where zsh has a builtin of the same name: a builtin cannot run in
+                // the shell and the Stream relay concurrently without cloning the shell.
+                "/Desktop/Apps/printf 'alpha\\nbeta\\n' | "
+                "  /Desktop/Apps/sed 's/^/pipeline-basic:/'; "
+                "/Desktop/Apps/cat | /Desktop/Apps/sed 's/^/pipeline-input:/'; "
+                "/Desktop/Apps/printf 'three\\n' | /Desktop/Apps/tr a-z A-Z | "
+                "  /Desktop/Apps/sed 's/^/pipeline-three:/'; "
+                "value=expanded; /Desktop/Apps/printf 'pipeline-arg:%s\\n' \"$value\" | "
+                "  /Desktop/Apps/cat; "
+                "/Desktop/Apps/printf '%s\\n' /Desktop/Apps/H* | "
+                "  /Desktop/Apps/sed 's#^#pipeline-glob:#'; "
+                // More than the relay's 64 KiB capacity, proving that a writer and reader make
+                // progress together instead of the shell buffering an entire command's output.
+                "/Desktop/Apps/seq 1 20000 | /Desktop/Apps/wc -l | "
+                "  /Desktop/Apps/sed 's/^/pipeline-large:/'; "
+                // head closes its input while yes is still writing. The runner ends the producer
+                // with the conventional SIGPIPE-shaped status even though the OS has no signals.
+                "/Desktop/Apps/yes early | /Desktop/Apps/head -n 1 | "
+                "  /Desktop/Apps/sed 's/^/pipeline-early:/'; "
+                "print -- pipeline-early-status:${(j:,:)pipestatus}:$?; "
+                // The diagnostic begins on stderr, and |& is what puts it into sed's stdin.
+                "/Desktop/Apps/ls /definitely-not-present |& "
+                "  /Desktop/Apps/sed 's/^/pipeline-stderr:/'; "
+                "/Desktop/Apps/false | /Desktop/Apps/true; "
+                "print -- pipeline-status:${(j:,:)pipestatus}:$?; "
+                "setopt pipefail; /Desktop/Apps/false | /Desktop/Apps/true; "
+                "print -- pipeline-pipefail:${(j:,:)pipestatus}:$?; unsetopt pipefail; "
+                "! /Desktop/Apps/true | /Desktop/Apps/false; "
+                "print -- pipeline-not:${(j:,:)pipestatus}:$?; "
+                // Rejected before wc is launched: only external stages are in the reduced model.
+                "print nope | /Desktop/Apps/wc -l; print -- pipeline-rejected:$?; "
+                // Collection also resolves every executable before the first stage can start.
+                "/Desktop/Apps/not-there | /Desktop/Apps/true; "
+                "print -- pipeline-not-found:${(j:,:)pipestatus}:$?");
 
   auto environment = request.initEnvironment(5);
   environment.set(0, "PATH=/Desktop/Apps");
@@ -3552,6 +3588,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
   environment.set(2, "TERM=dumb");
   environment.set(3, "DESKTOP_ZSH_TEST=passed");
   environment.set(4, "PWD=/Desktop");
+  request.handles.standardIn = desktop::base::ChannelRef(input);
   request.handles.standardOut = desktop::base::ChannelRef(output);
 
   auto launched = co_await request.send();
@@ -3593,15 +3630,20 @@ static int useZsh() {
   }
 
   int failures = 0;
-  auto pair = desktop::base::Channel::create();
+  auto input = desktop::base::Channel::create();
+  auto output = desktop::base::Channel::create();
+  CannedStream canned("inherited\n");
   CapturedStream captured;
-  desktop::rpc::Stream::Server server(executor, pair.first.handle(), captured);
-  server.start();
+  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), canned);
+  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), captured);
+  inputServer.start();
+  outputServer.start();
 
   desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
-  executor.spawn(zshLauncher(executor, loader, pair.second.release(), failures));
+  executor.spawn(
+      zshLauncher(executor, loader, input.second.release(), output.second.release(), failures));
   executor.run();
   desktop::base::handleClose(channel);
 
@@ -3618,6 +3660,21 @@ static int useZsh() {
       // by a command the shell found on PATH under its own name.
       "Log.json",
       "three",
+      "pipeline-basic:alpha",
+      "pipeline-basic:beta",
+      "pipeline-input:inherited",
+      "pipeline-three:THREE",
+      "pipeline-arg:expanded",
+      "pipeline-glob:/Desktop/Apps/Hello",
+      "pipeline-large:20000",
+      "pipeline-early:early",
+      "pipeline-early-status:141,0,0:0",
+      "pipeline-stderr:",
+      "pipeline-status:1,0:0",
+      "pipeline-pipefail:1,0:1",
+      "pipeline-not:0,1:0",
+      "pipeline-rejected:1",
+      "pipeline-not-found:127,127:127",
   };
   for (auto fragment : expected) {
     if (text.find(fragment) == std::string::npos) {

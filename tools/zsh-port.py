@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Generate zsh's build headers and DesktopOS-patched source copies."""
+# Upstream zsh's embedded C follows its tab-indented style.
+# ruff: noqa: E101
 
 import pathlib
 import re
@@ -80,6 +82,187 @@ def generate_prototypes(source_root: pathlib.Path, source: pathlib.Path, logical
 
 
 def patched_exec(source: str) -> str:
+    desktop_pipeline = r"""
+#ifdef DESKTOPOS_NATIVE_SPAWN
+/*
+ * A DesktopOS pipeline is a set of independently launched external programs joined by Stream
+ * services. It deliberately does not enter zsh's job/process machinery: there is no shell clone,
+ * no descriptor pipe, and no process group to manufacture. Keeping the collector here means zsh
+ * still owns parsing, parameter expansion and pathname generation before C++ is handed argv.
+ */
+
+/**/
+static int
+desktop_pipeline_has_substitution(LinkList args)
+{
+    LinkNode node;
+
+    for (node = firstnode(args); node; incnode(node)) {
+	char *word = (char *)getdata(node);
+	char *scan;
+
+	for (scan = word; *scan; scan++) {
+	    if (*scan == Tick || *scan == Qtick)
+		return 1;
+	    if ((*scan == String || *scan == Qstring) && scan[1] == Inpar)
+		return 1;
+	    if ((*scan == Inang || *scan == OutangProc ||
+		 (scan == word && *scan == Equals)) && scan[1] == Inpar)
+		return 1;
+	}
+    }
+    return 0;
+}
+
+/**/
+static int
+desktop_pipeline_redirection(Execcmd_params eparams, int final, int *pipe_error)
+{
+    LinkNode node;
+    Redir redir;
+
+    *pipe_error = 0;
+    if (!eparams->redir || empty(eparams->redir))
+	return 1;
+
+    node = firstnode(eparams->redir);
+    redir = (Redir)getdata(node);
+    if (!final && !nextnode(node) && redir->type == REDIR_MERGEOUT &&
+	redir->fd1 == 2 && !redir->varid && !strcmp(redir->name, "1")) {
+	*pipe_error = 1;
+	return 1;
+    }
+    return 0;
+}
+
+/**/
+static int
+desktop_execpline(Estate state, wordcode code, int how, int slflags)
+{
+    struct desktop_zsh_pipeline_stage stages[MAX_PIPESTATS];
+    struct estate cursor = *state;
+    int statuses[MAX_PIPESTATS];
+    int count = 0, supported = 1, failure = 1;
+
+    memset(stages, 0, sizeof(stages));
+    memset(statuses, 0, sizeof(statuses));
+
+    if ((how & (Z_ASYNC | Z_DISOWN | Z_TIMED)) || (slflags & WC_SUBLIST_COPROC)) {
+	zwarn("background, timed and coprocess pipelines are not supported");
+	supported = 0;
+    }
+
+    for (;;) {
+	struct execcmd_params eparams;
+	int final = WC_PIPE_TYPE(code) == WC_PIPE_END;
+	Wordcode next = NULL;
+
+	if (!final) {
+	    next = cursor.pc + *cursor.pc;
+	    ++cursor.pc;
+	}
+	execcmd_analyse(&cursor, &eparams);
+
+	if (count == MAX_PIPESTATS) {
+	    if (supported)
+		zwarn("pipeline has more than %d stages", MAX_PIPESTATS);
+	    supported = 0;
+	} else if (supported) {
+	    char *command;
+	    char **argument;
+
+	    if (eparams.type != WC_SIMPLE || eparams.varspc ||
+		!desktop_pipeline_redirection(&eparams, final,
+					      &stages[count].pipe_error)) {
+		zwarn("pipeline stage %d must be an external command without assignments or redirections",
+		     count + 1);
+		supported = 0;
+	    } else if (desktop_pipeline_has_substitution(eparams.args)) {
+		zwarn("pipeline stage %d uses a command or process substitution, which is not supported",
+		     count + 1);
+		supported = 0;
+	    } else {
+		if (eparams.htok)
+		    prefork(eparams.args, 0, NULL);
+		if (!errflag && eparams.htok)
+		    globlist(eparams.args, 0);
+
+		if (errflag || !eparams.args || empty(eparams.args)) {
+		    supported = 0;
+		} else {
+		    command = (char *)peekfirst(eparams.args);
+		    if (shfunctab->getnode(shfunctab, command) ||
+			builtintab->getnode(builtintab, command)) {
+			zwarn("pipeline stage %d is a shell builtin or function; use an external path",
+			     count + 1);
+			supported = 0;
+		    } else if (!(command = findcmd(command, 1, 0))) {
+			zwarn("command not found: %s", (char *)peekfirst(eparams.args));
+			statuses[count] = 127;
+			failure = 127;
+			supported = 0;
+		    } else {
+			stages[count].arguments = makecline(eparams.args);
+			for (argument = (char **)stages[count].arguments; *argument; argument++)
+			    unmetafy(*argument, NULL);
+			unmetafy(command, NULL);
+			stages[count].path = command;
+		    }
+		}
+	    }
+	}
+
+	count++;
+	if (final)
+	    break;
+	cursor.pc = next;
+	code = *cursor.pc++;
+    }
+
+    state->pc = cursor.pc;
+    if (count > MAX_PIPESTATS)
+	count = MAX_PIPESTATS;
+
+    if (supported) {
+	(void)desktop_zsh_launch_pipeline(stages, count, environ, statuses);
+	failure = statuses[count - 1];
+	if (isset(PIPEFAIL)) {
+	    int index;
+	    for (index = 0; index < count; index++)
+		if (statuses[index])
+		    failure = statuses[index];
+	}
+    } else {
+	int index;
+	for (index = 0; index < count; index++)
+	    statuses[index] = failure;
+    }
+
+    memcpy(pipestats, statuses, sizeof(int) * count);
+    numpipestats = count;
+    lastval = failure;
+    if ((slflags & WC_SUBLIST_NOT) && !errflag)
+	lastval = !lastval;
+    return lastval;
+}
+#endif
+
+"""
+    marker = "/* Execute a pipeline.                                                *\n"
+    if marker not in source:
+        raise RuntimeError("zsh exec.c no longer has the pipeline insertion point")
+    source = source.replace(marker, desktop_pipeline + marker, 1)
+
+    source = source.replace(
+        "    else if (slflags & WC_SUBLIST_NOT)\n\tlast1 = 0;",
+        "    else if (slflags & WC_SUBLIST_NOT)\n\tlast1 = 0;\n\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    if (WC_PIPE_TYPE(code) == WC_PIPE_MID)\n"
+        "        return desktop_execpline(state, code, how, slflags);\n"
+        "#endif",
+        1,
+    )
+
     source = source.replace(
         "    /* This is nonzero if the command is a current shell procedure? */\n"
         "    is_cursh = (is_builtin || is_shfunc || nullexec || type >= WC_CURSH);",
@@ -115,6 +298,8 @@ def patched_exec(source: str) -> str:
         "            lastval = 127;\n"
         "            return;\n"
         "        }\n"
+        "        for (pp = argv; *pp; pp++)\n"
+        "            unmetafy(*pp, NULL);\n"
         "        lastval = desktop_zsh_launch(unmeta(command), argv,\n"
         "                                     newenvp ? newenvp : environ);\n"
         "        return;\n"

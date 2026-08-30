@@ -5,8 +5,28 @@ metadata come from `tools/zsh-port.py`, so the target build does not need Autoco
 target-side build tool.
 
 The port intentionally targets a small, useful shell. It supports shell syntax, variables,
-builtins, functions, `cd`, pathname expansion, sourced scripts, and foreground external commands
-with arguments, environment variables, standard handles, and exit status propagation.
+builtins, functions, `cd`, pathname expansion, sourced scripts, foreground external commands with
+arguments, environment variables, standard handles and exit status propagation, and a reduced
+form of foreground pipelines.
+
+## Pipelines without `fork()`
+
+A pipeline made entirely of simple external commands is launched directly through the Loader.
+Adjacent programs are joined by a user-space `Stream` service with 64 KiB of bounded buffering;
+full and empty streams keep the corresponding RPC call pending, which supplies backpressure
+without a kernel pipe or a cloned shell. The first stage inherits the shell's input, the last
+inherits its output, and stderr is inherited unless `|&` joins it to the next stage.
+
+The shell still performs parameter and pathname expansion before launch. `pipestatus`, `PIPEFAIL`
+and `!` reflect every child's result, and a producer whose consumer exits early is terminated with
+status 141, the conventional `SIGPIPE`-shaped status even though DesktopOS does not deliver
+signals.
+
+This is intentionally smaller than a Unix pipeline. Every stage must be a simple external command;
+use an absolute path for a command whose name is also a zsh builtin. Assignments, redirections
+other than `|&`, builtins, functions, compound commands, command/process substitutions, background
+jobs, coprocesses and timed pipelines are rejected before any stage is launched. Standalone
+commands keep the rest of the shell functionality described above.
 
 ## The line editor
 
@@ -26,6 +46,6 @@ silently rather than complain about it before every prompt. There is no persiste
 `HISTFILE` needs a decision about where a shell's state lives, and the editor walks the history
 zsh keeps in memory meanwhile. And `^C` does nothing, because nothing delivers a signal.
 
-Pipelines, redirections, background processes, subshells, job control, signal handling and loadable
+General redirections, background processes, subshells, job control, signal handling and loadable
 modules are outside this port. Attempts to use process constructs that require `fork()` fail with a
 shell diagnostic instead of invoking an incomplete compatibility path.
