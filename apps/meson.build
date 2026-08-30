@@ -41,9 +41,33 @@ zsh_core_names = [
   'main',
 ]
 
+zsh_zle_names = [
+  'zle_bindings',
+  'zle_hist',
+  'zle_keymap',
+  'zle_main',
+  'zle_misc',
+  'zle_move',
+  'zle_params',
+  'zle_refresh',
+  'zle_thingy',
+  'zle_tricky',
+  'zle_utils',
+  'zle_vi',
+  'zle_word',
+  'textobjects',
+]
+
 zsh_upstream_sources = []
 foreach source : zsh_core_names
   zsh_upstream_sources += files(zsh_source_root / 'Src' / (source + '.c'))
+endforeach
+
+# The line editor. A module of its own, linked in like zsh/main and loaded by name the first time
+# the shell wants a line -- see tools/zsh-port.py for the four lists and the module header that
+# upstream's makefiles would have built with sed.
+foreach source : zsh_zle_names
+  zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Zle' / (source + '.c'))
 endforeach
 
 zsh_epro_names = [
@@ -81,15 +105,20 @@ zsh_epro_names = [
   'main',
 ]
 zsh_generated_outputs = ['desktop-exec.c', 'desktop-hashtable.c', 'desktop-hashnameddir.c']
-foreach source : zsh_epro_names
+foreach source : zsh_epro_names + zsh_zle_names
   zsh_generated_outputs += source + '.epro'
 endforeach
-foreach source : zsh_epro_names
+foreach source : zsh_epro_names + zsh_zle_names
   zsh_generated_outputs += source + '.pro'
 endforeach
 zsh_generated_dependency_index = zsh_generated_outputs.length() + 1
 zsh_generated_outputs += [
   'zsh.mdh',
+  'zle.mdh',
+  'zle_things.h',
+  'zle_widget.h',
+  'thingies.list',
+  'widgets.list',
   'sigcount.h',
   'version.h',
   'patchlevel.h',
@@ -107,6 +136,7 @@ zsh_generated = custom_target(
     zsh_source_root / 'Src' / 'exec.c',
     zsh_source_root / 'Src' / 'hashtable.c',
     zsh_source_root / 'Src' / 'hashnameddir.c',
+    zsh_source_root / 'Src' / 'Zle' / 'iwidgets.list',
     zsh_port_root / 'signames.c',
     src_root / 'tools' / 'zsh-port.py',
   ) + zsh_upstream_sources,
@@ -170,6 +200,7 @@ zsh_include_flags = [
   '-I' + meson.current_build_dir(),
   '-I' + zsh_port_root,
   '-I' + zsh_source_root / 'Src',
+  '-I' + zsh_source_root / 'Src' / 'Zle',
 ]
 program_extra_c_flags += {
   'zsh': zsh_include_flags + [

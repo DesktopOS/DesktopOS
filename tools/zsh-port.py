@@ -2,6 +2,7 @@
 """Generate zsh's build headers and DesktopOS-patched source copies."""
 
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -40,10 +41,31 @@ CORE = [
     "main",
 ]
 
+# The line editor, which is a module of its own: zsh/zle, loaded by name the first time the shell
+# needs a line. Its sources are upstream's unaltered; what has to be made here is the four lists
+# Src/Zle/zle.mdd builds with sed, and the module header that mkmakemod.sh writes.
+ZLE = [
+    "zle_bindings",
+    "zle_hist",
+    "zle_keymap",
+    "zle_main",
+    "zle_misc",
+    "zle_move",
+    "zle_params",
+    "zle_refresh",
+    "zle_thingy",
+    "zle_tricky",
+    "zle_utils",
+    "zle_vi",
+    "zle_word",
+    "textobjects",
+]
+
 
 def generate_prototypes(source_root: pathlib.Path, source: pathlib.Path, logical_name: str) -> tuple[str, str]:
+    subdirectory = "Src/Zle" if logical_name in ZLE else "Src"
     result = subprocess.run(
-        ["awk", "-f", str(source_root / "Src/makepro.awk"), str(source), "Src"],
+        ["awk", "-f", str(source_root / "Src/makepro.awk"), str(source), subdirectory],
         check=True,
         capture_output=True,
         text=True,
@@ -133,6 +155,124 @@ def patched_exec(source: str) -> str:
     return source
 
 
+def internal_widgets(source_root: pathlib.Path) -> list[tuple[str, str, str]]:
+    """The name, function and flags of every widget built into the editor."""
+    entries = []
+    for line in (source_root / "Src/Zle/iwidgets.list").read_text().splitlines():
+        line = re.sub("#.*", "", line).strip()
+        if not line:
+            continue
+        matched = re.match(r'^"([^"]*)" *, *([^ ,]*) *, *(.*)$', line)
+        if not matched:
+            raise SystemExit(f"iwidgets.list has a line nothing understands: {line}")
+        entries.append((matched.group(1), matched.group(2), matched.group(3).strip()))
+    return entries
+
+
+def thingies_list(entries: list[tuple[str, str, str]]) -> str:
+    """A thingy per widget, and an immortal `.name' thingy per widget beside it."""
+    lines = [
+        "/** thingies.list                            **/",
+        "/** thingy structures for the known thingies **/",
+        "",
+        '/* format: T("name", TH_FLAGS, w_widget, t_nextthingy) */',
+        "",
+    ]
+    lines.extend(f'T("{name}", 0, w_{bare(name)}, t_D{bare(name)})' for name, _, _ in entries)
+    lines.extend(f'T(".{name}", TH_IMMORTAL, w_{bare(name)}, t_{bare(name)})' for name, _, _ in entries)
+    return "\n".join(lines) + "\n"
+
+
+def widgets_list(entries: list[tuple[str, str, str]]) -> str:
+    lines = [
+        "/** widgets.list                               **/",
+        "/** widget structures for the internal widgets **/",
+        "",
+        "/* format: W(ZLE_FLAGS, t_firstname, functionname) */",
+        "",
+    ]
+    lines.extend(f"W({flags}, t_{bare(name)}, {function})" for name, function, flags in entries)
+    return "\n".join(lines) + "\n"
+
+
+def bare(name: str) -> str:
+    """What a widget is called in C: the canonical name without its hyphens."""
+    return name.replace("-", "")
+
+
+def indices(title: str, index: str, pointer: str, table: str, count: str, names: list[str]) -> str:
+    """An enum of indices into a table, and a macro per entry pointing at it. Both headers below
+    are this, over the same list in the same order the list file holds it."""
+    lines = [f"/** {title} **/", "", "enum {"]
+    for name in names:
+        lines.append(f"    {index}{name},")
+        lines.append(f"#define {pointer}{name} (&{table}[{index}{name}])")
+    lines.append(f"    {count}")
+    lines.append("};")
+    return "\n".join(lines) + "\n"
+
+
+def zle_things_header(entries: list[tuple[str, str, str]]) -> str:
+    names = [bare(name) for name, _, _ in entries] + [f"D{bare(name)}" for name, _, _ in entries]
+    return indices(
+        "zle_things.h -- indices of and pointers to known thingies",
+        "z_",
+        "t_",
+        "thingies",
+        "ZLE_BUILTIN_THINGY_COUNT",
+        names,
+    )
+
+
+def zle_widget_header(entries: list[tuple[str, str, str]]) -> str:
+    return indices(
+        "zle_widget.h -- indices of and pointers to internal widgets",
+        "wi_",
+        "w_",
+        "widgets",
+        "ZLE_BUILTIN_WIDGET_COUNT",
+        [bare(name) for name, _, _ in entries],
+    )
+
+
+def zle_module_header() -> str:
+    """What Src/mkmakemod.sh writes for a module: its entry points, what it depends on, and the
+    prototypes of everything in it."""
+    epros = "\n".join(f'# include "{name}.epro"' for name in ZLE)
+    return f"""#ifndef have_zshQszle_module
+#define have_zshQszle_module
+
+# ifndef IMPORTING_MODULE_zshQszle
+#  define boot_ boot_zshQszle
+#  define cleanup_ cleanup_zshQszle
+#  define features_ features_zshQszle
+#  define enables_ enables_zshQszle
+#  define setup_ setup_zshQszle
+#  define finish_ finish_zshQszle
+# endif
+
+/* Module dependencies */
+# define IMPORTING_MODULE_zshQsmain 1
+# include "zsh.mdh"
+
+/* Extra headers for this module */
+# include "zle.h"
+# include "zle_things.h"
+
+# undef mod_import_variable
+# undef mod_import_function
+# define mod_import_function
+# define mod_import_variable
+{epros}
+# undef mod_import_variable
+# define mod_import_variable
+# ifndef mod_export
+#  define mod_export
+# endif
+#endif
+"""
+
+
 def module_header() -> str:
     epros = "\n".join(f'# include "{name}.epro"' for name in CORE[:-1])
     return f"""#ifndef have_zshQsmain_module
@@ -167,7 +307,22 @@ def module_header() -> str:
 """
 
 
+# What Src/mkbltnmlst.sh writes: which modules are in the binary, which of their features name one
+# that has not been booted yet, and what each depends on. `bindkey`, `vared` and `zle` are how a
+# line editor gets loaded without anybody saying zmodload.
 BUILTINS = """/* linked-in known module `zsh/main' */
+/* linked-in known module `zsh/zle' */
+  if (EMULATION(EMULATE_ZSH)) {
+    char *features[] = {
+      "b:bindkey",
+      "b:vared",
+      "b:zle",
+      NULL
+    };
+    autofeatures("zsh", "zsh/zle", features, 0, 1);
+  }
+  add_dep("zsh/zle", "zsh/main");
+
 /* linked-in module `zsh/main' */
 {
     extern int setup_zshQsmain _((Module));
@@ -179,6 +334,19 @@ BUILTINS = """/* linked-in known module `zsh/main' */
     register_module("zsh/main", setup_zshQsmain, features_zshQsmain,
                     enables_zshQsmain, boot_zshQsmain, cleanup_zshQsmain,
                     finish_zshQsmain);
+}
+/* linked-in module `zsh/zle' */
+    /* depends on `zsh/main' */
+{
+    extern int setup_zshQszle _((Module));
+    extern int boot_zshQszle _((Module));
+    extern int features_zshQszle _((Module,char***));
+    extern int enables_zshQszle _((Module,int**));
+    extern int cleanup_zshQszle _((Module));
+    extern int finish_zshQszle _((Module));
+    register_module("zsh/zle", setup_zshQszle, features_zshQszle,
+                    enables_zshQszle, boot_zshQszle, cleanup_zshQszle,
+                    finish_zshQszle);
 }
 """
 
@@ -209,6 +377,18 @@ def main() -> None:
         outputs[f"{name}.epro"].write_text(exported)
         outputs[f"{name}.pro"].write_text(local)
 
+    for name in ZLE:
+        exported, local = generate_prototypes(source_root, source_root / f"Src/Zle/{name}.c", name)
+        outputs[f"{name}.epro"].write_text(exported)
+        outputs[f"{name}.pro"].write_text(local)
+
+    widgets = internal_widgets(source_root)
+    outputs["thingies.list"].write_text(thingies_list(widgets))
+    outputs["widgets.list"].write_text(widgets_list(widgets))
+    outputs["zle_things.h"].write_text(zle_things_header(widgets))
+    outputs["zle_widget.h"].write_text(zle_widget_header(widgets))
+    outputs["zle.mdh"].write_text(zle_module_header())
+
     outputs["zsh.mdh"].write_text(module_header())
     outputs["sigcount.h"].write_text("#define SIGCOUNT 31\n")
     outputs["version.h"].write_text('#define ZSH_VERSION "5.9"\n')
@@ -219,7 +399,10 @@ def main() -> None:
     outputs["zshpaths.h"].write_text(
         '#define MODULE_DIR "/Desktop/Libraries/zsh"\n#define GLOBAL_ZSHRC "/Desktop/Configuration/zshrc"\n'
     )
-    outputs["zshxmods.h"].write_text("")
+    # What tells Src/init.c that the editor is in the binary. zleentry() only reaches
+    # load_module("zsh/zle") when this is defined, so without it the shell builds, registers the
+    # module, and never asks it for a line.
+    outputs["zshxmods.h"].write_text("#define LINKED_XMOD_zshQszle 1\n")
     outputs["zshcurses.h"].write_text("")
     outputs["zshterm.h"].write_text("")
     outputs["bltinmods.list"].write_text(BUILTINS)
