@@ -150,15 +150,24 @@ zsh_generated = custom_target(
   ],
 )
 
-zsh_sources = zsh_upstream_sources + [
-  zsh_generated[0],
-  zsh_generated[1],
-  zsh_generated[2],
-  zsh_generated[3],
+# The port: what this tree wrote, held to its warnings. Upstream's own sources go
+# below instead, and the four generated .c files go with them -- each is one of
+# upstream's with the module hooks makepro.awk would have added, so what is in
+# them is upstream's code rather than this tree's.
+zsh_sources = [
   files(zsh_port_root / 'signames.c'),
   files(zsh_port_root / 'termcap.c'),
   files(zsh_port_root / 'launcher.cpp'),
 ] + base_files_source + base_log_source
+
+program_upstream_sources += {
+  'zsh': zsh_upstream_sources + [
+    zsh_generated[0],
+    zsh_generated[1],
+    zsh_generated[2],
+    zsh_generated[3],
+  ],
+}
 
 program_sources += {
   'Test': files('test/test.cpp') + console_input_source + boot_archive_source + device_table_source + base_files_source + base_log_source,
@@ -209,7 +218,6 @@ program_extra_c_flags += {
     '-DDESKTOPOS_NATIVE_SPAWN',
     '-include',
     zsh_port_root / 'desktop.h',
-    '-Wno-error=deprecated-non-prototype',
   ],
 }
 program_extra_flags += {'zsh': zsh_include_flags}
@@ -301,12 +309,14 @@ toybox_commands = run_command(
   check: true,
 ).stdout().strip().split('\n')
 
-toybox_sources = toybox_upstream_sources + [
+# The port and upstream's sources, split for the reason zsh's are.
+toybox_sources = [
   files(toybox_port_root / 'portability.c'),
   files(toybox_port_root / 'compat.c'),
 ] + base_files_source + base_log_source
 
 program_sources += {'toybox': toybox_sources}
+program_upstream_sources += {'toybox': toybox_upstream_sources}
 program_schemas += {'toybox': ['service_registry', 'vfs', 'filesystem', 'console', 'logger']}
 
 toybox_include_flags = [

@@ -54,7 +54,7 @@ cxxabi_port_library = static_library(
   'c++abi_port',
   files('thread_atexit.cpp'),
   sources: system_call_generated_headers,
-  cpp_args: user_flags + user_visibility_flags + user_include + user_cxx_flags + werror_flags,
+  cpp_args: user_flags + user_visibility_flags + user_include + user_cxx_flags + first_party_warning_flags,
   pic: true,
 )
 

@@ -671,12 +671,12 @@ boost_libs = [
   'winapi',
 ]
 
-# -isystem rather than -I, which is what werror_flags in the top level
-# meson.build is separated out for: boost is header only, so unlike every other
-# submodule it is compiled as part of first party targets and is held to their
-# -Werror. A compiler bump then fails the build over a warning inside boost's
-# headers that nobody here can fix -- clang 23 alone found two. -isystem says
-# what is true of these directories rather than naming each diagnostic they
+# -isystem rather than -I, which is what first_party_warning_flags in the top
+# level meson.build is separated out for: boost is header only, so unlike every
+# other submodule it is compiled as part of first party targets and is held to
+# their -Werror. A compiler bump then fails the build over a warning inside
+# boost's headers that nobody here can fix -- clang 23 alone found two. -isystem
+# says what is true of these directories rather than naming each diagnostic they
 # might produce.
 boost_include = []
 boost_missing = []

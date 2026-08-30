@@ -145,9 +145,10 @@ kernel_asm_sources = []
 
 # The same three lists for upstream code that builds with the kernel's own
 # flags, which is ACPICA and libunwind. They are separate only so that
-# werror_flags can apply to the first-party archives and not to these: the
-# flags each object is compiled with are otherwise identical, and the machine
-# directory that wants ACPICA appends to these the way it appends to the others.
+# first_party_warning_flags can apply to the first-party archives and not to
+# these: the flags each object is compiled with are otherwise identical, and the
+# machine directory that wants ACPICA appends to these the way it appends to the
+# others.
 kernel_upstream_c_sources = []
 kernel_upstream_cpp_sources = []
 kernel_upstream_asm_sources = []
@@ -200,14 +201,14 @@ kernel_main = static_library(
   # The generated system call headers are a third: <base/system/numbers.h> and
   # <base/system/kernel.h> are what every handler includes.
   sources: [libc_generated_headers, acpica_acenv, system_call_generated_headers],
-  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + werror_flags,
-  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + werror_flags,
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + first_party_warning_flags,
+  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + acpica_include + first_party_warning_flags,
 )
 
 # ACPICA and libunwind, compiled exactly as kernel_main is but without
-# werror_flags. Both are warning clean under -Wall today and neither is code
-# this tree can fix, so a warning from one is something to read rather than
-# something that should stop the build.
+# first_party_warning_flags. Both are warning clean under -Wall today and
+# neither is code this tree can fix, so a warning from one is something to read
+# rather than something that should stop the build.
 kernel_upstream = static_library(
   'kernel_upstream',
   kernel_upstream_cpp_sources + kernel_upstream_c_sources,
@@ -223,7 +224,7 @@ kernel_malloc = static_library(
   'kernel_malloc',
   files('runtime/slab_allocator.cpp'),
   sources: [libc_generated_headers, system_call_generated_headers],
-  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + werror_flags,
+  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + first_party_warning_flags,
 )
 
 #############################################################
@@ -269,14 +270,14 @@ kernel_runtime_flags = [
 # rather than with kernel_main: it includes libc++abi's private headers and
 # needs exactly these flags. See the file for why it displaces the upstream one.
 #
-# An archive of its own so that it is compiled with -Wall and werror_flags
+# An archive of its own so that it is compiled with first_party_warning_flags
 # instead of the -w below, which is there to silence upstream's warnings rather
 # than ours. library/cxxabi does the same with thread_atexit.cpp.
 kernel_runtime_port = static_library(
   'kernel_runtime_port',
   files('runtime/cxa_exception_storage.cpp'),
   sources: libc_generated_headers,
-  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_include + kernel_runtime_flags + werror_flags,
+  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_include + kernel_runtime_flags + first_party_warning_flags,
 )
 
 kernel_runtime = static_library(
@@ -330,7 +331,7 @@ kernel_asm_include = [
 kernel_asm = static_library(
   'kernel_asm',
   kernel_asm_sources,
-  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_asm_include + werror_flags,
+  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_asm_include + first_party_warning_flags,
 )
 
 # libunwind's, for the reason kernel_upstream exists.

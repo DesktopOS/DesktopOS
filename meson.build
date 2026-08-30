@@ -491,11 +491,19 @@ cxx_flags = ['-std=gnu++23', '-Wall']
 # against this tree's. Making a submodule bump able to fail the build over a
 # warning nobody here can fix is the thing this separation avoids.
 #
+# It carries its own -Wall rather than relying on the C++ groups above for one,
+# because those groups are C++ only: a first party C or assembly source took
+# -Werror against the default warning set alone, which is most of the useful
+# diagnostics switched off. It goes last on the command line for the same
+# reason -- after any -Wno- an upstream flag group contributed, since a port
+# compiled with the C library's flags is held to this tree's standard and not
+# to mlibc's.
+#
 # It is named at each first party target instead, which is also what decides
 # where the line between the two runs: a target that mixes upstream sources
 # with ours does not get it, so kernel/meson.build compiles ACPICA and
 # libunwind in an archive of their own.
-werror_flags = ['-Werror']
+first_party_warning_flags = ['-Wall', '-Werror']
 
 src_root = meson.project_source_root()
 
@@ -631,6 +639,12 @@ if user_space_supported
   # Filled in by the three subdirectories below. Sources are files() so that each
   # declares paths relative to itself; the rest are keyed by program name.
   program_sources = {}
+  # The upstream half of a program that is a port. Compiled into an archive of
+  # its own, for the reason kernel/meson.build gives ACPICA and libunwind one:
+  # zsh's and toybox's sources are warning clean against their own build flags
+  # rather than against this tree's, so a submodule bump must not be able to fail
+  # the build over a warning nobody here can fix.
+  program_upstream_sources = {}
   program_schemas = {}
   program_extra_flags = {}
   program_extra_c_flags = {}
@@ -746,15 +760,37 @@ if user_space_supported
       schema_headers += [capnp_generated[schema][0], capnp_rpc_generated[schema]]
     endforeach
 
+    # The interface headers end with the generated calls.h, so it has to be
+    # written before a program that makes a call compiles. The schema's header is
+    # here for the same reason. Both archives of a port wait on the same set.
+    program_edges = system_call_generated_headers + schema_headers + program_generated_headers.get(name, [])
+
+    # Upstream's sources, compiled exactly as the program's own are but without
+    # first_party_warning_flags.
+    upstream_sources = program_upstream_sources.get(name, [])
+    upstream_libs = []
+    if upstream_sources.length() > 0
+      upstream_libs = [
+        static_library(
+          'program_' + name + '_upstream',
+          upstream_sources,
+          sources: program_edges,
+          c_args: program_flags + program_extra_c_flags.get(name, []),
+          cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []),
+          pic: false,
+        ),
+      ]
+    endif
+
     lib = static_library(
       'program_' + name,
       sources + schema_sources,
-      # The interface headers end with the generated calls.h, so it has to be
-      # written before a program that makes a call compiles. The schema's header
-      # is here for the same reason.
-      sources: system_call_generated_headers + schema_headers + program_generated_headers.get(name, []),
-      c_args: program_flags + program_extra_c_flags.get(name, []) + werror_flags,
-      cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []) + werror_flags,
+      sources: program_edges,
+      # Taken whole rather than linked, so that a port is one archive by the time
+      # the link below reaches it and that link stays one name per program.
+      link_whole: upstream_libs,
+      c_args: program_flags + program_extra_c_flags.get(name, []) + first_party_warning_flags,
+      cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []) + first_party_warning_flags,
       pic: false,
     )
 

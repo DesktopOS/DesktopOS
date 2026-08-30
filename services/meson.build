@@ -168,7 +168,7 @@ manifest_test = executable(
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_build_root() / 'common-include',
-  ] + boost_include,
+  ] + boost_include + first_party_warning_flags,
 )
 test('service manifests', manifest_test)
 
@@ -185,7 +185,7 @@ log_filter_test = executable(
     '-I' + meson.project_build_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'logger',
-  ] + boost_include,
+  ] + boost_include + first_party_warning_flags,
 )
 test('log filtering', log_filter_test)
 
@@ -198,6 +198,6 @@ naming_test = executable(
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'vfs',
-  ],
+  ] + first_party_warning_flags,
 )
 test('mount point naming', naming_test)
