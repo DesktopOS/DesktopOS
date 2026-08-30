@@ -3942,7 +3942,10 @@ static int useConsoleInput() {
   accept(::Key::DIGIT1, ::KeyAction::PRESS, "!");
   accept(::Key::RIGHT_SHIFT, ::KeyAction::RELEASE, "");
   accept(::Key::TAB, ::KeyAction::PRESS, "\t");
-  accept(::Key::BACKSPACE, ::KeyAction::PRESS, "\b");
+
+  // Move back, blank the cell, move back again. The screen's backspace moves and does not erase,
+  // because that is what a terminal's does and what a line editor needs.
+  accept(::Key::BACKSPACE, ::KeyAction::PRESS, "\b \b");
   accept(::Key::A, ::KeyAction::REPEAT, "A");
   accept(::Key::UNKNOWN, ::KeyAction::PRESS, "");
 
@@ -3968,6 +3971,17 @@ static int useConsoleInput() {
     ++failures;
   }
 
+  // A key that needs a cursor does nothing to a line the console is editing, and neither does one
+  // held with Control.
+  accept(::Key::UP, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
+  accept(::Key::L, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
+  if (input.readable()) {
+    debugf("  a key with no line meaning committed a line.\n");
+    ++failures;
+  }
+
   desktop::console::Input bounded;
   for (size_t i = 0; i < desktop::console::Input::kMaximumLine - 1; ++i) {
     if (bounded.accept(::Key::A, ::KeyAction::PRESS) != "a") {
@@ -3981,6 +3995,117 @@ static int useConsoleInput() {
        desktop::console::Input::kMaximumLine)) {
     debugf("  the canonical line bound was not enforced at %llu bytes.\n",
            static_cast<unsigned long long>(desktop::console::Input::kMaximumLine));
+    ++failures;
+  }
+
+  return failures;
+}
+
+// The other discipline: a key at a time, the sequences services/terminal.md names, and the mode
+// carrying what was typed while it changed.
+static int useConsoleModes() {
+  desktop::console::Input input;
+  int failures = 0;
+
+  auto accept = [&](::Key key, ::KeyAction action, const char *expected) {
+    auto echo = input.accept(key, action);
+    if (echo != expected) {
+      debugf("  key %u action %u echoed %llu byte(s), expected %llu.\n", static_cast<unsigned>(key),
+             static_cast<unsigned>(action), static_cast<unsigned long long>(echo.size()),
+             static_cast<unsigned long long>(strlen(expected)));
+      ++failures;
+    }
+  };
+
+  auto reads = [&](const char *expected) {
+    auto data = input.read(64);
+    if (data != std::string(expected)) {
+      debugf("  read %llu byte(s), expected %llu.\n", static_cast<unsigned long long>(data.size()),
+             static_cast<unsigned long long>(strlen(expected)));
+      ++failures;
+    }
+  };
+
+  if (!input.mode().canonical || !input.mode().echo) {
+    debugf("  a console did not start out editing lines.\n");
+    ++failures;
+  }
+
+  desktop::console::Mode raw;
+  raw.canonical = false;
+  input.setMode(raw);
+
+  // Echoed while echo is on, because that is what a terminal does when nobody has told it not to.
+  accept(::Key::A, ::KeyAction::PRESS, "a");
+  if (!input.readable()) {
+    debugf("  a key was not readable until Enter, in raw mode.\n");
+    ++failures;
+  }
+  reads("a");
+
+  raw.echo = false;
+  input.setMode(raw);
+  accept(::Key::B, ::KeyAction::PRESS, "");
+
+  // What the arrows are, which is the whole of what this is for.
+  accept(::Key::UP, ::KeyAction::PRESS, "");
+  accept(::Key::DOWN, ::KeyAction::PRESS, "");
+  accept(::Key::RIGHT, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT, ::KeyAction::PRESS, "");
+  reads("b\33[A\33[B\33[C\33[D");
+
+  accept(::Key::HOME, ::KeyAction::PRESS, "");
+  accept(::Key::END, ::KeyAction::PRESS, "");
+  accept(::Key::DELETE, ::KeyAction::PRESS, "");
+  accept(::Key::ESCAPE, ::KeyAction::PRESS, "");
+  reads("\33[H\33[F\33[3~\33");
+
+  // Enter is the carriage return a keyboard sends, Backspace is delete, and Control is the two bits
+  // that make a letter printable taken back off.
+  accept(::Key::ENTER, ::KeyAction::PRESS, "");
+  accept(::Key::BACKSPACE, ::KeyAction::PRESS, "");
+  accept(::Key::TAB, ::KeyAction::PRESS, "");
+  reads("\r\177\t");
+
+  accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
+  accept(::Key::A, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_SHIFT, ::KeyAction::PRESS, "");
+  accept(::Key::E, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_SHIFT, ::KeyAction::RELEASE, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
+  accept(::Key::LEFT_ALT, ::KeyAction::PRESS, "");
+  accept(::Key::F, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_ALT, ::KeyAction::RELEASE, "");
+  reads("\1\5\33f");
+
+  // Ctrl-Space is the character the others are named after, and a byte of zero is a byte like any
+  // other.
+  accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
+  accept(::Key::SPACE, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
+  if (input.read(64) != std::string(1, '\0')) {
+    debugf("  Control and Space did not make a null.\n");
+    ++failures;
+  }
+
+  // What was typed while the discipline changed was typed at this terminal, in both directions.
+  desktop::console::Input carried;
+  carried.accept(::Key::L, ::KeyAction::PRESS);
+  carried.accept(::Key::S, ::KeyAction::PRESS);
+  carried.accept(::Key::ENTER, ::KeyAction::PRESS);
+  carried.accept(::Key::X, ::KeyAction::PRESS);
+  carried.setMode(raw);
+  if (!carried.readable() || (carried.read(64) != "ls\nx")) {
+    debugf("  a line typed ahead did not survive the mode changing to raw.\n");
+    ++failures;
+  }
+
+  carried.accept(::Key::Y, ::KeyAction::PRESS);
+  carried.accept(::Key::ENTER, ::KeyAction::PRESS);
+  carried.accept(::Key::Z, ::KeyAction::PRESS);
+  carried.setMode({});
+  if (!carried.readable() || (carried.read(64) != "y\n") || carried.readable()) {
+    debugf("  a line typed ahead did not survive the mode changing back.\n");
     ++failures;
   }
 
@@ -8217,6 +8342,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useConsoleInput", useConsoleInput)) {
+    return result;
+  }
+
+  if (auto result = runTest("useConsoleModes", useConsoleModes)) {
     return result;
   }
 

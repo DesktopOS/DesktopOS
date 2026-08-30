@@ -5,7 +5,7 @@ agreement between them: who edits the line, who echoes it, what a byte going the
 and how big the thing is.
 
 Today there is no agreement. The console edits and echoes because that is the only behaviour it
-has, `tcsetattr` discards what it is given, `TIOCGWINSZ` answers 80x25 on a screen that is 180x67,
+has, `tcsetattr` discards what it is given, `TIOCGWINSZ` answers 80x25 on a screen that is 160x60,
 and a byte going to the screen is a glyph unless it is one of four control characters. A program
 that wants to put the cursor somewhere cannot, and a program that wants to see a keystroke before
 Enter cannot either.
@@ -76,6 +76,12 @@ thing it holds. A stream that is not a terminal -- a pipe, a captured stream in 
 editor changes. `signals` and `minimum` are carried so that a caller's `tcgetattr`, its edit, and
 its `tcsetattr` round-trip -- a program restores the mode it found, and a field the console dropped
 would be a field the program cannot put back.
+
+**A mode change carries what was typed.** Somebody who typed ahead while a program was starting
+typed it at this terminal, and which discipline the program then asked for is not their business. So
+the queue moves rather than being dropped: committed lines and the line being edited become bytes on
+the way into raw mode, and bytes become lines again on the way out, with either terminator ending
+one.
 
 **Who restores it.** zsh restores the mode it found when it exits. A program that dies without
 doing so would leave the console raw and the next program with no line discipline, so the console
@@ -197,7 +203,7 @@ of what the screen understands, and each of these is a thing to add to it when s
 | | | |
 |---|---|---|
 | 0 | This document | done |
-| 1 | The keys, the mode, and a raw path through `Input` to `tcsetattr` | |
+| 1 | The keys, the mode, and a raw path through `Input` to `tcsetattr` | done |
 | 2 | An escape parser, a non-destructive `\b`, and a cursor on the screen | |
 | 3 | `zsh/zle` built as a second linked-in module | |
 | 4 | A termcap entry for `TERM=desktop`, and the editor end to end | |

@@ -12,6 +12,7 @@
 # holding.
 #
 # So a descriptor is a Stream, and redirecting one is a matter of which Stream a process was given.
+
 interface Stream {
   # Writes bytes. A short write is an ordinary answer and the caller sends the rest, which is what
   # write(2) has always meant.
@@ -25,4 +26,39 @@ interface Stream {
   # Reads up to count bytes. An empty result is end of stream; a stream with nothing available yet
   # keeps the call pending rather than answering with an empty result.
   read @1 (count :UInt32) -> (data :Data);
+
+  # What kind of stream this is, and how it is reading if it is a terminal.
+  #
+  # Asking what a descriptor is has to be a question a caller can put to the thing it is holding, so
+  # these are methods on Stream rather than a second interface somebody would have to be handed. A
+  # stream that is not a terminal -- a pipe, a captured stream in a test -- answers false and refuses
+  # to be set, which is what ENOTTY has always meant.
+  mode @2 () -> (terminal :Bool, mode :TerminalMode);
+
+  # Sets it. The mode belongs to the terminal and not to this stream: there is one keyboard and one
+  # screen, so a caller that turns canonical mode off turns it off for every caller, which is what a
+  # tty has always done. It goes back to the canonical default when the caller that set it closes.
+  setMode @3 (mode :TerminalMode) -> (accepted :Bool);
+
+  # How big the terminal is, in characters. Zero by zero for a stream that is not one.
+  windowSize @4 () -> (columns :UInt16, rows :UInt16);
+}
+
+# What the line discipline is doing, for the streams that have one. See services/terminal.md.
+#
+# Four fields because four is what is implemented. The first two are the ones a line editor changes;
+# the other two are carried so that a caller's read, edit and write of the mode round-trips -- a
+# program restores the mode it found, and a field dropped here is a field it cannot put back.
+struct TerminalMode {
+  # Whether the console buffers and edits a line before a reader sees it. False is a key at a time.
+  canonical @0 :Bool;
+
+  # Whether the console echoes what is typed. A line editor draws its own line and turns this off.
+  echo @1 :Bool;
+
+  # Whether a key would raise a signal. Carried and ignored: nothing delivers a signal yet.
+  signals @2 :Bool;
+
+  # How many bytes a read waits for, which is termios' VMIN.
+  minimum @3 :UInt8;
 }

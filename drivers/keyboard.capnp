@@ -58,6 +58,24 @@ enum Key {
   leftShift    @52;
   rightShift   @53;
   capsLock     @54;
+
+  # What a line editor needs and a typewriter did not. Appended rather than placed among the names
+  # above, so that the ordinals already on the wire keep meaning what they meant.
+  leftControl  @55;
+  rightControl @56;
+  leftAlt      @57;
+  rightAlt     @58;
+  escape       @59;
+  up           @60;
+  down         @61;
+  left         @62;
+  right        @63;
+  home         @64;
+  end          @65;
+  insert       @66;
+  delete       @67;
+  pageUp       @68;
+  pageDown     @69;
 }
 
 enum KeyAction {

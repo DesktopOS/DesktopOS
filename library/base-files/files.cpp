@@ -165,6 +165,9 @@ public:
   int duplicate(int descriptor, int minimum, int *copy);
   int duplicateTo(int descriptor, int copy);
   int statusFlags(int descriptor, int *flags);
+  int terminalMode(int descriptor, base::TerminalSettings *mode);
+  int setTerminalMode(int descriptor, const base::TerminalSettings *mode);
+  int windowSize(int descriptor, uint16_t *columns, uint16_t *rows);
   int resize(int descriptor, const char *path, uint64_t length);
   int remove(int directory, const char *path, bool isDirectory);
   int makeDirectory(int directory, const char *path);
@@ -218,6 +221,13 @@ private:
   // says they mean.
   int resolveAt(int directory, const char *path, std::string &normalized);
   int streamOf(int descriptor);
+
+  // The stream behind a descriptor that is one of the three, or a duplicate of one. Null for a
+  // file, which is what makes ENOTTY the answer to asking a file about its terminal.
+  rpc::Stream::Client *terminalFor(int descriptor) {
+    auto stream = streamOf(descriptor);
+    return (stream >= 0) ? streamFor(stream) : nullptr;
+  }
 
   base::Executor executor_;
   bool reached_ = false;
@@ -407,6 +417,60 @@ base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream,
       read = static_cast<long>(data.size());
       error = 0;
     }
+  }
+
+  executor.stop();
+}
+
+// What the terminal behind a stream is doing, and how big it is. Three messages rather than one
+// because they are three questions: what a caller may not change, what it may, and what neither of
+// them is.
+base::Task modeOfStream(base::Executor &executor, rpc::Stream::Client &stream,
+                        base::TerminalSettings &mode, bool &terminal, int &error) {
+  auto answered = co_await stream.modeRequest().send();
+  if (!answered.ok()) {
+    error = EIO;
+  } else {
+    terminal = answered.results().getTerminal();
+    auto reported = answered.results().getMode();
+    mode.canonical = reported.getCanonical();
+    mode.echo = reported.getEcho();
+    mode.signals = reported.getSignals();
+    mode.minimum = reported.getMinimum();
+    error = 0;
+  }
+
+  executor.stop();
+}
+
+base::Task setModeOfStream(base::Executor &executor, rpc::Stream::Client &stream,
+                           const base::TerminalSettings &mode, int &error) {
+  auto request = stream.setModeRequest();
+  auto wanted = request.initMode();
+  wanted.setCanonical(mode.canonical);
+  wanted.setEcho(mode.echo);
+  wanted.setSignals(mode.signals);
+  wanted.setMinimum(mode.minimum);
+
+  auto answered = co_await request.send();
+  if (!answered.ok()) {
+    error = EIO;
+  } else {
+    error = answered.results().getAccepted() ? 0 : ENOTTY;
+  }
+
+  executor.stop();
+}
+
+base::Task windowOfStream(base::Executor &executor, rpc::Stream::Client &stream, uint16_t &columns,
+                          uint16_t &rows, int &error) {
+  auto answered = co_await stream.windowSizeRequest().send();
+  if (!answered.ok()) {
+    error = EIO;
+  } else {
+    columns = answered.results().getColumns();
+    rows = answered.results().getRows();
+    error = 0;
   }
 
   executor.stop();
@@ -1681,7 +1745,10 @@ int Files::duplicateTo(int descriptor, int copy) {
 int Files::statusFlags(int descriptor, int *flags) {
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
-    *flags = (stream == 0) ? O_RDONLY : O_WRONLY;
+    // Both directions, whichever of the three it is. A terminal is one object read and written
+    // through the same channel, and zsh takes its tty from descriptor 0 only when this says so --
+    // see services/terminal.md.
+    *flags = O_RDWR;
     return 0;
   }
   auto *entry = find(descriptor);
@@ -1692,6 +1759,46 @@ int Files::statusFlags(int descriptor, int *flags) {
   // bit that says it is one.
   *flags = entry->flags | (entry->directory ? O_DIRECTORY : 0);
   return 0;
+}
+
+int Files::terminalMode(int descriptor, base::TerminalSettings *mode) {
+  auto *client = terminalFor(descriptor);
+  if (!client) {
+    return ENOTTY;
+  }
+
+  bool terminal = false;
+  int error = EIO;
+  executor_.spawn(modeOfStream(executor_, *client, *mode, terminal, error));
+  executor_.run();
+  if (error) {
+    return error;
+  }
+  return terminal ? 0 : ENOTTY;
+}
+
+int Files::setTerminalMode(int descriptor, const base::TerminalSettings *mode) {
+  auto *client = terminalFor(descriptor);
+  if (!client) {
+    return ENOTTY;
+  }
+
+  int error = EIO;
+  executor_.spawn(setModeOfStream(executor_, *client, *mode, error));
+  executor_.run();
+  return error;
+}
+
+int Files::windowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
+  auto *client = terminalFor(descriptor);
+  if (!client) {
+    return ENOTTY;
+  }
+
+  int error = EIO;
+  executor_.spawn(windowOfStream(executor_, *client, *columns, *rows, error));
+  executor_.run();
+  return error;
 }
 
 int resizeFile(int descriptor, const char *path, uint64_t length) {
@@ -1762,6 +1869,15 @@ int duplicateFile(int descriptor, int minimum, int *copy) {
 }
 int duplicateFileTo(int descriptor, int copy) { return files().duplicateTo(descriptor, copy); }
 int fileStatusFlags(int descriptor, int *flags) { return files().statusFlags(descriptor, flags); }
+int terminalMode(int descriptor, base::TerminalSettings *mode) {
+  return files().terminalMode(descriptor, mode);
+}
+int setTerminalMode(int descriptor, const base::TerminalSettings *mode) {
+  return files().setTerminalMode(descriptor, mode);
+}
+int terminalWindowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
+  return files().windowSize(descriptor, columns, rows);
+}
 
 // Designated rather than positional. The table is a list of function pointers of similar shape, so
 // a member inserted in the middle of a positional initialiser moves every entry after it onto the
@@ -1787,7 +1903,10 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .remove = removePath,
                                               .makeDirectory = makeDirectoryAt,
                                               .rename = renamePath,
-                                              .sync = syncFile};
+                                              .sync = syncFile,
+                                              .terminalMode = terminalMode,
+                                              .setTerminalMode = setTerminalMode,
+                                              .windowSize = terminalWindowSize};
 
 // Installed before the program's own code runs, which is what linking this library means. A static
 // constructor is the only place with that timing, and all it does is write one pointer -- which is

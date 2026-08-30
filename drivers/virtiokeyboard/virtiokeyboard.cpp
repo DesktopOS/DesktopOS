@@ -67,6 +67,8 @@ struct BufferedEvent {
 
 ::Key translateKey(uint16_t code) {
   switch (code) {
+  case 1:
+    return ::Key::ESCAPE;
   case 2:
     return ::Key::DIGIT1;
   case 3:
@@ -121,6 +123,8 @@ struct BufferedEvent {
     return ::Key::RIGHT_BRACKET;
   case kKeyEnter:
     return ::Key::ENTER;
+  case 29:
+    return ::Key::LEFT_CONTROL;
   case kKeyA:
     return ::Key::A;
   case 31:
@@ -171,10 +175,36 @@ struct BufferedEvent {
     return ::Key::SLASH;
   case 54:
     return ::Key::RIGHT_SHIFT;
+  case 56:
+    return ::Key::LEFT_ALT;
   case 57:
     return ::Key::SPACE;
   case kKeyCapsLock:
     return ::Key::CAPS_LOCK;
+  case 97:
+    return ::Key::RIGHT_CONTROL;
+  case 100:
+    return ::Key::RIGHT_ALT;
+  case 102:
+    return ::Key::HOME;
+  case 103:
+    return ::Key::UP;
+  case 104:
+    return ::Key::PAGE_UP;
+  case 105:
+    return ::Key::LEFT;
+  case 106:
+    return ::Key::RIGHT;
+  case 107:
+    return ::Key::END;
+  case 108:
+    return ::Key::DOWN;
+  case 109:
+    return ::Key::PAGE_DOWN;
+  case 110:
+    return ::Key::INSERT;
+  case 111:
+    return ::Key::DELETE;
   default:
     return ::Key::UNKNOWN;
   }

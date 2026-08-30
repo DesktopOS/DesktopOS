@@ -817,22 +817,50 @@ int Sysdeps<Tcgetattr>::operator()(int fd, struct termios *attr) {
     return ENOTTY;
   }
 
+  // The three flags the console implements, asked of the console. Everything else is what a
+  // terminal here always is, and a program that reads the mode, changes one of the three and writes
+  // it back gets exactly the change it asked for -- see services/terminal.md.
+  desktop::base::TerminalSettings mode;
+  const auto *files = desktop::base::fileOperations();
+  if (files && files->terminalMode) {
+    if (auto error = files->terminalMode(fd, &mode)) {
+      return error;
+    }
+  }
+
   *attr = {};
   attr->c_iflag = ICRNL;
   attr->c_oflag = OPOST | ONLCR;
   attr->c_cflag = B38400 | CS8 | CREAD;
-  attr->c_lflag = ECHO | ICANON | ISIG;
+  attr->c_lflag =
+      (mode.canonical ? ICANON : 0) | (mode.echo ? ECHO : 0) | (mode.signals ? ISIG : 0);
   attr->c_cc[VINTR] = 3;
   attr->c_cc[VQUIT] = 28;
   attr->c_cc[VERASE] = 127;
   attr->c_cc[VKILL] = 21;
   attr->c_cc[VEOF] = 4;
-  attr->c_cc[VMIN] = 1;
+  attr->c_cc[VMIN] = mode.minimum;
   return 0;
 }
 
-int Sysdeps<Tcsetattr>::operator()(int fd, int, const struct termios *) {
-  return sysdep<Isatty>(fd) ? ENOTTY : 0;
+int Sysdeps<Tcsetattr>::operator()(int fd, int, const struct termios *attr) {
+  if (sysdep<Isatty>(fd)) {
+    return ENOTTY;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->setTerminalMode) {
+    // Answered rather than refused, as it was before there was anything to set: a program with no
+    // file table has no terminal to change and nothing depending on the change.
+    return 0;
+  }
+
+  desktop::base::TerminalSettings mode;
+  mode.canonical = (attr->c_lflag & ICANON) != 0;
+  mode.echo = (attr->c_lflag & ECHO) != 0;
+  mode.signals = (attr->c_lflag & ISIG) != 0;
+  mode.minimum = attr->c_cc[VMIN];
+  return files->setTerminalMode(fd, &mode);
 }
 
 int Sysdeps<Ttyname>::operator()(int fd, char *buffer, size_t size) {
@@ -851,7 +879,20 @@ int Sysdeps<Tcgetwinsize>::operator()(int fd, struct winsize *window) {
   if (sysdep<Isatty>(fd)) {
     return ENOTTY;
   }
+
   *window = {};
+  uint16_t columns = 0;
+  uint16_t rows = 0;
+  const auto *files = desktop::base::fileOperations();
+  if (files && files->windowSize && !files->windowSize(fd, &columns, &rows) && columns && rows) {
+    window->ws_col = columns;
+    window->ws_row = rows;
+    return 0;
+  }
+
+  // A stream that is a terminal to the C library but has no screen behind it -- a captured stream
+  // in a test. Something has to be said, and a line editor dividing by a width of zero is worse
+  // than one drawing to the wrong width.
   window->ws_col = 80;
   window->ws_row = 25;
   return 0;

@@ -59,6 +59,16 @@ struct FileInformation {
   uint64_t inode = 0;
 };
 
+// How the terminal behind a descriptor is reading, which is the part of termios this system
+// implements. It is services/console/console.capnp's TerminalMode said again here, because the C
+// library's system dependencies are below the RPC stack and cannot see that one.
+struct TerminalSettings {
+  bool canonical = true;
+  bool echo = true;
+  bool signals = true;
+  uint8_t minimum = 1;
+};
+
 struct FileOperations {
   int (*open)(const char *path, int flags, int *descriptor);
 
@@ -138,6 +148,16 @@ struct FileOperations {
   // Nothing else pushes them out -- the kernel declines to reclaim a dirty page rather than writing
   // it -- so this is "now" rather than "at all".
   int (*sync)(int descriptor);
+
+  // What the terminal behind a descriptor is doing, and how big it is. ENOTTY for a descriptor
+  // that is not one, which is what tcgetattr and TIOCGWINSZ answer for a file.
+  //
+  // The mode belongs to the terminal rather than to the descriptor: setting it sets it for
+  // everything reading that terminal, which is what a tty has always done. See
+  // services/terminal.md.
+  int (*terminalMode)(int descriptor, TerminalSettings *mode);
+  int (*setTerminalMode)(int descriptor, const TerminalSettings *mode);
+  int (*windowSize)(int descriptor, uint16_t *columns, uint16_t *rows);
 };
 
 // Installs them, which whatever provides files does once before anything can ask. Null uninstalls,

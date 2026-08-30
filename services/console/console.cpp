@@ -381,6 +381,54 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled mode(ModeContext context) override {
+    context.results().setTerminal(true);
+    describe(context.results().initMode(), input_.mode());
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setMode(SetModeContext context) override {
+    auto wanted = context.params().getMode();
+    desktop::console::Mode mode;
+    mode.canonical = wanted.getCanonical();
+    mode.echo = wanted.getEcho();
+    mode.signals = wanted.getSignals();
+    mode.minimum = wanted.getMinimum();
+    input_.setMode(mode);
+
+    // Whose it is, so that the console goes back to editing lines when they go away. A shell that
+    // exited without putting the terminal back is otherwise a terminal nobody can type at.
+    owner_ = context.replyTarget().server;
+
+    context.results().setAccepted(true);
+    context.reply();
+
+    // A discipline that carried a typed-ahead line over is one a pending reader can now be
+    // answered from.
+    answerReaders();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled windowSize(WindowSizeContext context) override {
+    context.results().setColumns(static_cast<uint16_t>(screen_.columns()));
+    context.results().setRows(static_cast<uint16_t>(screen_.rows()));
+    context.reply();
+    co_return;
+  }
+
+  // Said when a caller's channel has closed. The mode belongs to the terminal, but it does not
+  // outlive the caller that asked for it.
+  void forget(const desktop::base::rpc::Server *server) {
+    if (server != owner_) {
+      return;
+    }
+
+    owner_ = nullptr;
+    input_.setMode({});
+    answerReaders();
+  }
+
   desktop::base::Async<bool> keys(capnp::List<::KeyEvent>::Reader events) {
     for (auto event : events) {
       auto echo = input_.accept(event.getKey(), event.getAction());
@@ -395,6 +443,13 @@ public:
   }
 
 private:
+  static void describe(::TerminalMode::Builder into, const desktop::console::Mode &mode) {
+    into.setCanonical(mode.canonical);
+    into.setEcho(mode.echo);
+    into.setSignals(mode.signals);
+    into.setMinimum(mode.minimum);
+  }
+
   void replyRead(ReadContext &context) {
     auto data = input_.read(context.params().getCount());
     auto result = context.results().initData(static_cast<unsigned>(data.size()));
@@ -416,6 +471,7 @@ private:
   desktop::rpc::Display::Client &display_;
   desktop::console::Input &input_;
   std::deque<ReadContext> readers_;
+  const desktop::base::rpc::Server *owner_ = nullptr;
 };
 
 class ProviderImplementation : public desktop::rpc::Provider::Service {
@@ -424,6 +480,8 @@ public:
       : executor_(executor), service_(service) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
+    reap();
+
     auto server = std::make_unique<desktop::rpc::Stream::Server>(
         executor_, context.paramHandles.client, service_);
     server->start();
@@ -431,6 +489,21 @@ public:
 
     context.reply();
     co_return;
+  }
+
+  // Drops the callers whose channels have closed, which is what a process exiting does to the one
+  // it was created holding. Nothing here is a subscription, so it is swept rather than notified:
+  // when somebody connects, and before the next key is handled -- which is where a mode left behind
+  // would otherwise still be in force.
+  void reap() {
+    for (auto caller = callers_.begin(); caller != callers_.end();) {
+      if ((*caller)->finished()) {
+        service_.forget(&(*caller)->transport());
+        caller = callers_.erase(caller);
+      } else {
+        ++caller;
+      }
+    }
   }
 
 private:
@@ -471,7 +544,8 @@ desktop::base::Task attachKeyboard(desktop::base::Executor &executor,
 }
 
 desktop::base::Task readKeyboard(desktop::base::Executor &executor,
-                                 desktop::rpc::Keyboard::Client &keyboard, StreamService &streams) {
+                                 desktop::rpc::Keyboard::Client &keyboard, StreamService &streams,
+                                 ProviderImplementation &callers) {
   for (;;) {
     auto request = keyboard.readRequest();
     request.setCount(64);
@@ -482,6 +556,7 @@ desktop::base::Task readKeyboard(desktop::base::Executor &executor,
       co_return;
     }
 
+    callers.reap();
     (void)co_await streams.keys(received.results().getEvents());
   }
 }
@@ -564,7 +639,7 @@ int main(int, char *argv[], char *[]) {
         executor, keyboardDevice, desktop::rpc::Keyboard::kInterfaceId);
     keyboard = std::make_unique<desktop::rpc::Keyboard::Client>(*keyboardTransport);
     keyboardTransport->start();
-    executor.spawn(readKeyboard(executor, *keyboard, streams));
+    executor.spawn(readKeyboard(executor, *keyboard, streams, answering));
   } else {
     desktop::base::logWarning("No keyboard/0 is available; console input will remain pending.");
   }

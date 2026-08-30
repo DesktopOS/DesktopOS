@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Canonical console input
+ *   Console input
  *   Desktop Core Program
  **********************************************************/
 #include "input.h"
@@ -10,6 +10,22 @@
 namespace desktop::console {
 namespace {
 bool isLetter(::Key key) { return (key >= ::Key::A) && (key <= ::Key::Z); }
+
+// What holding Control makes of a character, which is what the character was always called: the
+// letter or the punctuation between @ and _, less the two bits that make it printable.
+char controlled(char character) {
+  if (character == '?') {
+    return 0x7f;
+  }
+
+  auto upper = ((character >= 'a') && (character <= 'z')) ? static_cast<char>(character - 'a' + 'A')
+                                                          : character;
+  if ((character == ' ') || ((upper >= '@') && (upper <= '_'))) {
+    return static_cast<char>(upper & 0x1f);
+  }
+
+  return character;
+}
 } // namespace
 
 char Input::characterFor(::Key key) const {
@@ -72,31 +88,58 @@ char Input::characterFor(::Key key) const {
   }
 }
 
-std::string Input::accept(::Key key, ::KeyAction action) {
-  if (key == ::Key::LEFT_SHIFT) {
-    leftShift_ = action != ::KeyAction::RELEASE;
-    return {};
+// The sequences in services/terminal.md, which are the ones the screen understands going the other
+// way. They exist only in raw mode: the console's own line editing is Backspace and Enter, and a
+// key that needs a cursor belongs to whoever asked for the cursor.
+const char *Input::sequenceFor(::Key key) {
+  switch (key) {
+  case ::Key::ESCAPE:
+    return "\33";
+  case ::Key::UP:
+    return "\33[A";
+  case ::Key::DOWN:
+    return "\33[B";
+  case ::Key::RIGHT:
+    return "\33[C";
+  case ::Key::LEFT:
+    return "\33[D";
+  case ::Key::HOME:
+    return "\33[H";
+  case ::Key::END:
+    return "\33[F";
+  case ::Key::INSERT:
+    return "\33[2~";
+  case ::Key::DELETE:
+    return "\33[3~";
+  case ::Key::PAGE_UP:
+    return "\33[5~";
+  case ::Key::PAGE_DOWN:
+    return "\33[6~";
+  default:
+    return nullptr;
   }
-  if (key == ::Key::RIGHT_SHIFT) {
-    rightShift_ = action != ::KeyAction::RELEASE;
-    return {};
-  }
-  if (key == ::Key::CAPS_LOCK) {
-    if (action == ::KeyAction::PRESS) {
-      capsLock_ = !capsLock_;
-    }
-    return {};
-  }
-  if (action == ::KeyAction::RELEASE) {
+}
+
+std::string Input::send(std::string bytes) {
+  if (bytes.empty() || (queued_ + bytes.size() > kMaximumQueued)) {
     return {};
   }
 
+  queued_ += bytes.size();
+  bytes_ += bytes;
+  return mode_.echo ? bytes : std::string{};
+}
+
+std::string Input::edit(::Key key, char character) {
   if (key == ::Key::BACKSPACE) {
     if (editing_.empty()) {
       return {};
     }
     editing_.pop_back();
-    return "\b";
+
+    // Move back, blank the cell, and move back again. The screen's backspace moves the cursor and
+    // leaves what is there, because that is what a terminal's does and what a line editor needs.
+    return mode_.echo ? "\b \b" : "";
   }
 
   if (key == ::Key::ENTER) {
@@ -109,21 +152,96 @@ std::string Input::accept(::Key key, ::KeyAction action) {
     queued_ += editing_.size();
     lines_.push_back(std::move(editing_));
     editing_.clear();
-    return "\n";
+    return mode_.echo ? "\n" : "";
   }
 
-  auto character = characterFor(key);
   if (!character || (editing_.size() + 1 >= kMaximumLine) ||
       (queued_ + editing_.size() + 2 > kMaximumQueued)) {
     return {};
   }
 
   editing_ += character;
-  return std::string(1, character);
+  return mode_.echo ? std::string(1, character) : std::string{};
+}
+
+std::string Input::accept(::Key key, ::KeyAction action) {
+  auto held = action != ::KeyAction::RELEASE;
+  switch (key) {
+  case ::Key::LEFT_SHIFT:
+    leftShift_ = held;
+    return {};
+  case ::Key::RIGHT_SHIFT:
+    rightShift_ = held;
+    return {};
+  case ::Key::LEFT_CONTROL:
+    leftControl_ = held;
+    return {};
+  case ::Key::RIGHT_CONTROL:
+    rightControl_ = held;
+    return {};
+  case ::Key::LEFT_ALT:
+    leftAlt_ = held;
+    return {};
+  case ::Key::RIGHT_ALT:
+    rightAlt_ = held;
+    return {};
+  case ::Key::CAPS_LOCK:
+    if (action == ::KeyAction::PRESS) {
+      capsLock_ = !capsLock_;
+    }
+    return {};
+  default:
+    break;
+  }
+
+  if (action == ::KeyAction::RELEASE) {
+    return {};
+  }
+
+  if (const auto *sequence = sequenceFor(key)) {
+    return mode_.canonical ? std::string{} : send(sequence);
+  }
+
+  if (mode_.canonical) {
+    // A key held with Control is one the line discipline has nothing to do with: it would be an
+    // invisible byte in the middle of a line nobody could edit back out.
+    return control() ? std::string{} : edit(key, characterFor(key));
+  }
+
+  std::string bytes;
+  if (key == ::Key::ENTER) {
+    bytes = "\r";
+  } else if (key == ::Key::BACKSPACE) {
+    bytes = "\177";
+  } else {
+    auto character = characterFor(key);
+    if (!character) {
+      return {};
+    }
+
+    if (alt()) {
+      bytes = "\33";
+    }
+    bytes.push_back(control() ? controlled(character) : character);
+  }
+
+  return send(std::move(bytes));
 }
 
 std::string Input::read(size_t count) {
-  if (!count || lines_.empty()) {
+  if (!count) {
+    return {};
+  }
+
+  if (!mode_.canonical) {
+    auto moved = count < bytes_.size() ? count : bytes_.size();
+    std::string data(bytes_, 0, moved);
+    bytes_.erase(0, moved);
+    queued_ -= moved;
+    return data;
+  }
+
+  if (lines_.empty()) {
     return {};
   }
 
@@ -140,5 +258,61 @@ std::string Input::read(size_t count) {
   }
 
   return data;
+}
+
+std::string Input::drain() {
+  std::string pending;
+  if (mode_.canonical) {
+    for (const auto &line : lines_) {
+      pending.append(line, (&line == &lines_.front()) ? lineOffset_ : 0, std::string::npos);
+    }
+    pending += editing_;
+  } else {
+    pending = bytes_;
+  }
+
+  lines_.clear();
+  lineOffset_ = 0;
+  editing_.clear();
+  bytes_.clear();
+  queued_ = 0;
+  return pending;
+}
+
+void Input::fill(const std::string &pending) {
+  if (!mode_.canonical) {
+    bytes_ = pending.size() > kMaximumQueued ? pending.substr(0, kMaximumQueued) : pending;
+    queued_ = bytes_.size();
+    return;
+  }
+
+  // Either terminator commits a line, because a line typed in raw mode ended with the carriage
+  // return the keyboard sends and one typed in canonical mode ended with the newline this made
+  // of it.
+  for (auto character : pending) {
+    if ((character == '\r') || (character == '\n')) {
+      editing_ += '\n';
+      if (queued_ + editing_.size() > kMaximumQueued) {
+        editing_.clear();
+        return;
+      }
+      queued_ += editing_.size();
+      lines_.push_back(std::move(editing_));
+      editing_.clear();
+    } else if (editing_.size() + 1 < kMaximumLine) {
+      editing_ += character;
+    }
+  }
+}
+
+void Input::setMode(const Mode &mode) {
+  if (mode.canonical == mode_.canonical) {
+    mode_ = mode;
+    return;
+  }
+
+  auto pending = drain();
+  mode_ = mode;
+  fill(pending);
 }
 } // namespace desktop::console
