@@ -40,6 +40,7 @@ libcxx_user_config.set('_LIBCPP_HAS_MONOTONIC_CLOCK', 1)
 libcxx_user_config.set('_LIBCPP_HAS_THREAD_API_PTHREAD', 1)
 libcxx_user_config.set('_LIBCPP_HAS_THREAD_API_EXTERNAL', 0)
 libcxx_user_config.set('_LIBCPP_HAS_THREAD_API_WIN32', 0)
+libcxx_user_config.set('_LIBCPP_HAS_THREAD_API_C11', 0)
 
 # The C library is mlibc, which is none of the three libc++ knows by name.
 # Nothing is lost by saying so: mbstate_t comes from mlibc's own <wchar.h>
@@ -53,18 +54,17 @@ libcxx_user_config.set('_LIBCPP_HAS_THREAD_API_WIN32', 0)
 libcxx_user_config.set('_LIBCPP_HAS_MUSL_LIBC', 0)
 libcxx_user_config.set('_LIBCPP_LIBC_PICOLIBC', 0)
 libcxx_user_config.set('_LIBCPP_LIBC_NEWLIB', 0)
+libcxx_user_config.set('_LIBCPP_LIBC_LLVM_LIBC', 0)
 
 # There is nothing behind a filesystem yet: the Open, Read, Seek and Close
 # sysdeps in library/base/mlibc/sysdeps.cpp are stubs, so <filesystem> would
 # compile into calls that fail at run time rather than at the link. Off until
 # there is a file server to answer them.
 #
-# std::random_device has no entropy source, and neither a time zone database nor
-# a terminal exists to describe.
+# std::random_device has no entropy source, and there is no time zone database.
 libcxx_user_config.set('_LIBCPP_HAS_FILESYSTEM', 0)
 libcxx_user_config.set('_LIBCPP_HAS_RANDOM_DEVICE', 0)
 libcxx_user_config.set('_LIBCPP_HAS_TIME_ZONE_DATABASE', 0)
-libcxx_user_config.set('_LIBCPP_HAS_TERMINAL', 0)
 
 # Localization is what the streams are built on, and a program having std::cout
 # is most of the point of user mode having libc++ at all.
@@ -130,3 +130,8 @@ configure_file(
 )
 
 libcxx_user_config_include = meson.current_build_dir()
+
+# One header that shadows a libc++ header of the same name, which is why it is a
+# directory of its own and why that directory precedes libc++'s own. See the
+# file for what it stands in for.
+libcxx_user_override_include = meson.current_source_dir() / 'override'

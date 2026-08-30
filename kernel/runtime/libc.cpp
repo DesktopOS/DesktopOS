@@ -36,14 +36,14 @@ int sched_yield(void) noexcept {
   return 0;
 }
 
-int sysconf(int name) noexcept {
+long sysconf(int name) noexcept {
   switch (name) {
   case _SC_PAGESIZE:
     return 0x1000;
 
   case _SC_NPROCESSORS_CONF:
   case _SC_NPROCESSORS_ONLN:
-    return static_cast<int>(desktop::kernel::processorCount());
+    return static_cast<long>(desktop::kernel::processorCount());
 
   default:
     // Unknown names are "no limit / not supported" rather than an error. The

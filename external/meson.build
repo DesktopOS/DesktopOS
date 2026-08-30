@@ -97,6 +97,7 @@ libcxx_config.set('_LIBCPP_HAS_MONOTONIC_CLOCK', 1)
 libcxx_config.set('_LIBCPP_HAS_THREAD_API_PTHREAD', 1)
 libcxx_config.set('_LIBCPP_HAS_THREAD_API_EXTERNAL', 0)
 libcxx_config.set('_LIBCPP_HAS_THREAD_API_WIN32', 0)
+libcxx_config.set('_LIBCPP_HAS_THREAD_API_C11', 0)
 
 # C library. Off since the move to llvm-libc: the only things this switch still
 # controls in libc++ 22 are __mbstate_t.h, which reaches for musl's private
@@ -108,6 +109,12 @@ libcxx_config.set('_LIBCPP_HAS_THREAD_API_WIN32', 0)
 libcxx_config.set('_LIBCPP_HAS_MUSL_LIBC', 0)
 libcxx_config.set('_LIBCPP_LIBC_PICOLIBC', 0)
 libcxx_config.set('_LIBCPP_LIBC_NEWLIB', 0)
+# On, which is the whole of how libc++ 23 identifies the C library underneath
+# it. It picks the locale backend -- __locale_dir/support/llvm_libc.h, which
+# is setlocale and the no_locale fallbacks rather than the *_l surface no
+# freestanding libc has -- as well as mbstate_t, config_elast.h and the two
+# llvm-libc pthread extensions that common-include/libc/pthread.h answers.
+libcxx_config.set('_LIBCPP_LIBC_LLVM_LIBC', 1)
 
 # Pieces a freestanding kernel has no backing for. There is no filesystem and
 # no entropy source behind std::random_device; asking for either should be a
@@ -115,7 +122,6 @@ libcxx_config.set('_LIBCPP_LIBC_NEWLIB', 0)
 libcxx_config.set('_LIBCPP_HAS_FILESYSTEM', 0)
 libcxx_config.set('_LIBCPP_HAS_RANDOM_DEVICE', 0)
 libcxx_config.set('_LIBCPP_HAS_TIME_ZONE_DATABASE', 0)
-libcxx_config.set('_LIBCPP_HAS_TERMINAL', 0)
 
 # Localization is kept, because the 2018 configuration had it: locale.cpp and
 # ios.cpp were both in the old source list, and kernel code uses the narrow
@@ -474,8 +480,6 @@ subdir('libc-headers')
 #
 # nanosleep, abort, clock_gettime and __assert_fail are in the same category but
 # already existed before this migration, in kernel/kernel/interop.cpp.
-#   stderr        the baremetal stdio model has no FILE objects of its own; it
-#                 expects the vendor to supply the three streams as cookies.
 #   fflush        has generic and gpu implementations only, both of which want
 #                 the full __support/File machinery. console::write goes straight
 #                 to the framebuffer, so the kernel's is a no-op.
@@ -483,7 +487,16 @@ subdir('libc-headers')
 # The stdio entries below take the baremetal variants where they exist: those
 # route through __llvm_libc_stdio_write, which kernel/io/interop.cpp points at
 # the console -- the same destination the writev behind musl's stdio wrote to.
-# The generic ones would pull in __support/File instead.
+# The generic ones would pull in __support/File instead. stdout and stderr are
+# among them: the streams are the vendor's cookies, and these two files are the
+# FILE * that names each.
+#
+# The *_modular.cpp beside them are not alternatives to the entry points above
+# but the other half of them. llvm-libc marks each printf-family declaration
+# with clang's modular_format attribute, so a call the compiler can see uses no
+# floating point conversion is emitted as a call to __xxx_modular -- the same
+# formatter without the float code linked in. Every entry point the generated
+# header marks that way needs both halves present or the link fails.
 #
 # Three baremetal files call vendor hooks that the kernel has to answer:
 # OSUtil/baremetal/io.cpp wants __llvm_libc_stdio_read/write and the three
@@ -518,12 +531,19 @@ libc_sources = files(
   'llvm-project/libc/src/locale/uselocale.cpp',
   'llvm-project/libc/src/stdio/baremetal/fprintf.cpp',
   'llvm-project/libc/src/stdio/baremetal/printf.cpp',
+  'llvm-project/libc/src/stdio/baremetal/printf_modular.cpp',
+  'llvm-project/libc/src/stdio/baremetal/stderr.cpp',
+  'llvm-project/libc/src/stdio/baremetal/stdout.cpp',
   'llvm-project/libc/src/stdio/baremetal/vfprintf.cpp',
   'llvm-project/libc/src/stdio/snprintf.cpp',
+  'llvm-project/libc/src/stdio/snprintf_modular.cpp',
   'llvm-project/libc/src/stdio/sscanf.cpp',
   'llvm-project/libc/src/stdio/vasprintf.cpp',
+  'llvm-project/libc/src/stdio/vasprintf_modular.cpp',
   'llvm-project/libc/src/stdio/vsnprintf.cpp',
+  'llvm-project/libc/src/stdio/vsnprintf_modular.cpp',
   'llvm-project/libc/src/stdio/vsprintf.cpp',
+  'llvm-project/libc/src/stdio/vsprintf_modular.cpp',
   'llvm-project/libc/src/stdlib/abs.cpp',
   'llvm-project/libc/src/stdlib/div.cpp',
   'llvm-project/libc/src/stdlib/labs.cpp',
@@ -651,11 +671,18 @@ boost_libs = [
   'winapi',
 ]
 
+# -isystem rather than -I, which is what werror_flags in the top level
+# meson.build is separated out for: boost is header only, so unlike every other
+# submodule it is compiled as part of first party targets and is held to their
+# -Werror. A compiler bump then fails the build over a warning inside boost's
+# headers that nobody here can fix -- clang 23 alone found two. -isystem says
+# what is true of these directories rather than naming each diagnostic they
+# might produce.
 boost_include = []
 boost_missing = []
 
 foreach lib : boost_libs
-  boost_include += '-I' + boost / 'libs' / lib / 'include'
+  boost_include += '-isystem' + boost / 'libs' / lib / 'include'
   # An uninitialised submodule is an empty directory, and the resulting error is
   # otherwise a wall of "file not found" from the first kernel header that
   # includes boost.

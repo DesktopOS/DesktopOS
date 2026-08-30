@@ -258,6 +258,13 @@ int pthread_join(pthread_t, void **) { return ENOSYS; }
 
 int pthread_detach(pthread_t) { return ENOSYS; }
 
+pthread_id_np_t pthread_getthreadid_np(void) { return currentThreadId(); }
+
+int pthread_getunique_np(const pthread_t *__restrict thread, pthread_id_np_t *__restrict id) {
+  *id = *thread;
+  return 0;
+}
+
 // Thread-specific storage
 //
 // This kernel has no TLS runtime at all: no PT_TLS segment, no FS_BASE setup.

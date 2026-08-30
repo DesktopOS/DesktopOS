@@ -141,6 +141,16 @@ int pthread_create(pthread_t *__restrict, const pthread_attr_t *__restrict, void
 int pthread_join(pthread_t, void **);
 int pthread_detach(pthread_t);
 
+/*
+ * llvm-libc's own two extensions, which libc++ reaches for because this build
+ * says its C library is llvm-libc. A pthread_t is already the thread id here,
+ * so the "unique" id and the handle are the same number.
+ */
+typedef unsigned long pthread_id_np_t;
+
+pthread_id_np_t pthread_getthreadid_np(void);
+int pthread_getunique_np(const pthread_t *__restrict, pthread_id_np_t *__restrict);
+
 int pthread_key_create(pthread_key_t *, void (*)(void *));
 int pthread_key_delete(pthread_key_t);
 void *pthread_getspecific(pthread_key_t);
