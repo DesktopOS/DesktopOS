@@ -206,7 +206,10 @@ vfs_client_source = files('services/vfs/client.cpp')
 # table in <base/files.h> being empty. Compiled in rather than a library for the reason the two
 # below are, and because it is what installs itself into libbase from above.
 base_files_source = files('library/base-files/files.cpp') + files('services/vfs/client.cpp')
-console_input_source = files('services/console/input.cpp')
+# The two halves of what the console is when it is a terminal, and the two things in it that are
+# rules rather than devices: what a key means, and what a sequence means. Compiled into Test as
+# well as into the Console, which is what makes both checkable without a keyboard or a screen.
+console_input_source = files('services/console/input.cpp', 'services/console/escape.cpp')
 
 # The printable ASCII subset of Terminus Bold 16x32. Keep the BDF as the source and derive the
 # compact table the console indexes; the generator also verifies that every selected glyph has the

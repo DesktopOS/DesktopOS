@@ -5,6 +5,7 @@
  *   Console
  *   Desktop Core Program
  **********************************************************/
+#include "escape.h"
 #include "font.h"
 #include "input.h"
 
@@ -61,12 +62,23 @@ constexpr uint32_t kBackground = 0x00000000;
 // One tab stop. Eight columns, which is what everything that has ever printed a tab assumed.
 constexpr uint32_t kTabWidth = 8;
 
-class Screen {
+// The framebuffer, as the escape parser asks things of it.
+//
+// Everything here is arithmetic on the pixels a Display handed out. What decides which of these is
+// called is services/console/escape.cpp, which has no framebuffer in it -- so what a sequence means
+// is checked there, and what a cell looks like is checked by looking at it.
+class Screen : public desktop::console::Surface {
 public:
   bool attach(desktop::base::Executor &executor, desktop::ChannelHandle device);
 
   // Draws one character and moves the cursor. Nothing reaches the display until flush().
-  void put(char character);
+  void put(char character) override;
+
+  void moveBy(int columns, int rows) override;
+  void moveTo(unsigned row, unsigned column) override;
+  void moveToColumn(unsigned column) override;
+  void eraseLine(desktop::console::Erase what) override;
+  void eraseDisplay(desktop::console::Erase what) override;
 
   // Puts everything drawn since the last one on the screen, and says whether the device took it.
   // One message per write rather than per character, which is what makes a line of text one round
@@ -84,10 +96,21 @@ private:
   }
 
   void fill(uint32_t top, uint32_t height, uint32_t colour);
+
+  // Blanks the cells [from, to) of one row, which is what every erase is made of.
+  void blank(uint32_t row, uint32_t from, uint32_t to);
+
   void draw(char character);
   void newline();
   void scroll();
   void dirty(uint32_t top, uint32_t height);
+
+  // The cell under the cursor, drawn by inverting it. It goes on at flush and comes off before
+  // anything else is drawn, so nothing has to know where it was: it was never on while the screen
+  // was changing.
+  void invert(uint32_t column, uint32_t row);
+  void lift();
+  void place();
 
   uint8_t *pixels_ = nullptr;
   desktop::base::Pageset frame_;
@@ -106,6 +129,10 @@ private:
   // would be bookkeeping for the case that does not happen.
   uint32_t dirtyTop_ = 0;
   uint32_t dirtyBottom_ = 0;
+
+  bool cursorShown_ = false;
+  uint32_t cursorX_ = 0;
+  uint32_t cursorY_ = 0;
 };
 
 void Screen::fill(uint32_t top, uint32_t height, uint32_t colour) {
@@ -118,6 +145,26 @@ void Screen::fill(uint32_t top, uint32_t height, uint32_t colour) {
       row[x] = colour;
     }
   }
+}
+
+void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
+  to = (to > columns_) ? columns_ : to;
+  if (from >= to) {
+    return;
+  }
+
+  auto top = row * kCellHeight;
+  auto left = from * kCellWidth;
+  auto width = (to - from) * kCellWidth;
+
+  for (uint32_t line = 0; line < kCellHeight; ++line) {
+    auto *pixels = rowAt(top + line) + left;
+    for (uint32_t offset = 0; offset < width; ++offset) {
+      pixels[offset] = kBackground;
+    }
+  }
+
+  dirty(top, kCellHeight);
 }
 
 void Screen::dirty(uint32_t top, uint32_t height) {
@@ -179,6 +226,8 @@ void Screen::newline() {
 }
 
 void Screen::put(char character) {
+  lift();
+
   switch (character) {
   case '\n':
     newline();
@@ -197,14 +246,16 @@ void Screen::put(char character) {
     return;
 
   case '\b':
+    // Moves and does not erase, which is what a terminal's does: it is the `le` capability a line
+    // editor moves the cursor left with, and erasing is the caller sending "\b \b". Wrapping back
+    // to the end of the line above is the `bw` capability, which is why a Backspace can take back a
+    // character that wrapped.
     if (x_) {
       --x_;
     } else if (y_) {
       --y_;
       x_ = columns_ - 1;
     }
-
-    draw(' ');
     return;
 
   default:
@@ -218,7 +269,111 @@ void Screen::put(char character) {
   }
 }
 
+void Screen::moveBy(int columns, int rows) {
+  lift();
+
+  auto column = static_cast<long>(x_) + columns;
+  auto row = static_cast<long>(y_) + rows;
+  x_ = (column < 0) ? 0 : static_cast<uint32_t>(column);
+  y_ = (row < 0) ? 0 : static_cast<uint32_t>(row);
+  x_ = (x_ >= columns_) ? columns_ - 1 : x_;
+  y_ = (y_ >= rows_) ? rows_ - 1 : y_;
+}
+
+void Screen::moveTo(unsigned row, unsigned column) {
+  lift();
+  x_ = (column >= columns_) ? columns_ - 1 : column;
+  y_ = (row >= rows_) ? rows_ - 1 : row;
+}
+
+void Screen::moveToColumn(unsigned column) {
+  lift();
+  x_ = (column >= columns_) ? columns_ - 1 : column;
+}
+
+void Screen::eraseLine(desktop::console::Erase what) {
+  lift();
+
+  switch (what) {
+  case desktop::console::Erase::kToEnd:
+    blank(y_, x_, columns_);
+    return;
+  case desktop::console::Erase::kToStart:
+    blank(y_, 0, x_ + 1);
+    return;
+  case desktop::console::Erase::kAll:
+    blank(y_, 0, columns_);
+    return;
+  }
+}
+
+void Screen::eraseDisplay(desktop::console::Erase what) {
+  lift();
+
+  switch (what) {
+  case desktop::console::Erase::kToEnd:
+    blank(y_, x_, columns_);
+    if (y_ + 1 < rows_) {
+      auto top = (y_ + 1) * kCellHeight;
+      fill(top, height_ - top, kBackground);
+      dirty(top, height_ - top);
+    }
+    return;
+
+  case desktop::console::Erase::kToStart:
+    if (y_) {
+      fill(0, y_ * kCellHeight, kBackground);
+      dirty(0, y_ * kCellHeight);
+    }
+    blank(y_, 0, x_ + 1);
+    return;
+
+  case desktop::console::Erase::kAll:
+    fill(0, height_, kBackground);
+    dirty(0, height_);
+    return;
+  }
+}
+
+void Screen::invert(uint32_t column, uint32_t row) {
+  auto left = column * kCellWidth;
+  auto top = row * kCellHeight;
+
+  for (uint32_t line = 0; line < kCellHeight; ++line) {
+    auto *pixels = rowAt(top + line) + left;
+    for (uint32_t offset = 0; offset < kCellWidth; ++offset) {
+      pixels[offset] ^= 0x00ffffff;
+    }
+  }
+
+  dirty(top, kCellHeight);
+}
+
+void Screen::lift() {
+  if (!cursorShown_) {
+    return;
+  }
+
+  cursorShown_ = false;
+  invert(cursorX_, cursorY_);
+}
+
+void Screen::place() {
+  if (cursorShown_) {
+    return;
+  }
+
+  cursorShown_ = true;
+  cursorX_ = x_;
+  cursorY_ = y_;
+  invert(cursorX_, cursorY_);
+}
+
 desktop::base::Async<bool> Screen::flush(desktop::rpc::Display::Client &display) {
+  // Wherever the cursor ended up. Nothing was drawn while it was on the screen, so this is the
+  // only place it goes on.
+  place();
+
   if (dirtyBottom_ == dirtyTop_) {
     co_return true;
   }
@@ -350,14 +505,14 @@ class StreamService : public desktop::rpc::Stream::Service {
 public:
   StreamService(Screen &screen, desktop::rpc::Display::Client &display,
                 desktop::console::Input &input)
-      : screen_(screen), display_(display), input_(input) {}
+      : screen_(screen), escape_(screen), display_(display), input_(input) {}
 
   desktop::base::rpc::Handled write(WriteContext context) override {
     auto data = context.params().getData();
 
-    for (auto byte : data) {
-      screen_.put(static_cast<char>(byte));
-    }
+    // Through the parser rather than straight at the screen: what a caller writes is a stream of
+    // bytes in which some of them mean where to put the next one. See services/terminal.md.
+    escape_.write(reinterpret_cast<const char *>(data.begin()), data.size());
 
     // One flush for the whole write rather than one per character, which is what makes a line of
     // text a single round trip to the device. A device that refused has already been reported;
@@ -432,9 +587,7 @@ public:
   desktop::base::Async<bool> keys(capnp::List<::KeyEvent>::Reader events) {
     for (auto event : events) {
       auto echo = input_.accept(event.getKey(), event.getAction());
-      for (auto character : echo) {
-        screen_.put(character);
-      }
+      escape_.write(echo.data(), echo.size());
     }
 
     auto shown = co_await screen_.flush(display_);
@@ -468,6 +621,7 @@ private:
   }
 
   Screen &screen_;
+  desktop::console::Escape escape_;
   desktop::rpc::Display::Client &display_;
   desktop::console::Input &input_;
   std::deque<ReadContext> readers_;

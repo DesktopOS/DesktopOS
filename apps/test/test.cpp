@@ -32,6 +32,7 @@
 #include <base/system/thread.h>
 #include <base/vmar.h>
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
+#include "../../services/console/escape.h"
 #include "../../services/console/input.h"
 #include "../../services/vfs/client.h"
 
@@ -4108,6 +4109,189 @@ static int useConsoleModes() {
     debugf("  a line typed ahead did not survive the mode changing back.\n");
     ++failures;
   }
+
+  return failures;
+}
+
+// A screen made of characters, which is what an escape sequence means once the pixels are taken
+// out of it. Small enough that a wrap and a clamp are two or three characters away.
+class TextSurface : public desktop::console::Surface {
+public:
+  TextSurface(unsigned columns, unsigned rows)
+      : columns_(columns), rows_(rows), cells_(static_cast<size_t>(columns) * rows, ' ') {}
+
+  void put(char character) override {
+    switch (character) {
+    case '\n':
+      x_ = 0;
+      down();
+      return;
+    case '\r':
+      x_ = 0;
+      return;
+    case '\b':
+      if (x_) {
+        --x_;
+      } else if (y_) {
+        --y_;
+        x_ = columns_ - 1;
+      }
+      return;
+    default:
+      break;
+    }
+
+    cells_[y_ * columns_ + x_] = character;
+    if (++x_ >= columns_) {
+      x_ = 0;
+      down();
+    }
+  }
+
+  void moveBy(int columns, int rows) override {
+    auto column = static_cast<long>(x_) + columns;
+    auto row = static_cast<long>(y_) + rows;
+    x_ = clamp(column, columns_);
+    y_ = clamp(row, rows_);
+  }
+
+  void moveTo(unsigned row, unsigned column) override {
+    x_ = clamp(static_cast<long>(column), columns_);
+    y_ = clamp(static_cast<long>(row), rows_);
+  }
+
+  void moveToColumn(unsigned column) override { x_ = clamp(static_cast<long>(column), columns_); }
+
+  void eraseLine(desktop::console::Erase what) override {
+    switch (what) {
+    case desktop::console::Erase::kToEnd:
+      blank(y_, x_, columns_);
+      return;
+    case desktop::console::Erase::kToStart:
+      blank(y_, 0, x_ + 1);
+      return;
+    case desktop::console::Erase::kAll:
+      blank(y_, 0, columns_);
+      return;
+    }
+  }
+
+  void eraseDisplay(desktop::console::Erase what) override {
+    switch (what) {
+    case desktop::console::Erase::kToEnd:
+      blank(y_, x_, columns_);
+      for (auto row = y_ + 1; row < rows_; ++row) {
+        blank(row, 0, columns_);
+      }
+      return;
+    case desktop::console::Erase::kToStart:
+      for (unsigned row = 0; row < y_; ++row) {
+        blank(row, 0, columns_);
+      }
+      blank(y_, 0, x_ + 1);
+      return;
+    case desktop::console::Erase::kAll:
+      for (unsigned row = 0; row < rows_; ++row) {
+        blank(row, 0, columns_);
+      }
+      return;
+    }
+  }
+
+  std::string row(unsigned row) const {
+    return std::string(cells_.data() + static_cast<size_t>(row) * columns_, columns_);
+  }
+
+  unsigned column() const { return x_; }
+  unsigned line() const { return y_; }
+
+private:
+  static unsigned clamp(long value, unsigned bound) {
+    if (value < 0) {
+      return 0;
+    }
+    return (static_cast<unsigned long>(value) >= bound) ? bound - 1 : static_cast<unsigned>(value);
+  }
+
+  void down() {
+    if (y_ + 1 < rows_) {
+      ++y_;
+    }
+  }
+
+  void blank(unsigned row, unsigned from, unsigned to) {
+    for (auto column = from; (column < to) && (column < columns_); ++column) {
+      cells_[static_cast<size_t>(row) * columns_ + column] = ' ';
+    }
+  }
+
+  unsigned columns_;
+  unsigned rows_;
+  unsigned x_ = 0;
+  unsigned y_ = 0;
+  std::vector<char> cells_;
+};
+
+// What a sequence means, which is the other half of a terminal and the half a line editor writes.
+static int useConsoleEscapes() {
+  TextSurface surface(8, 3);
+  desktop::console::Escape escape(surface);
+  int failures = 0;
+
+  auto write = [&](const char *text) { escape.write(text, strlen(text)); };
+
+  auto expect = [&](const char *what, const char *first, const char *second, unsigned column,
+                    unsigned line) {
+    if ((surface.row(0) != first) || (surface.row(1) != second) || (surface.column() != column) ||
+        (surface.line() != line)) {
+      debugf("  %s left \"%s\" / \"%s\" with the cursor at %u,%u.\n", what, surface.row(0).c_str(),
+             surface.row(1).c_str(), surface.column(), surface.line());
+      ++failures;
+    }
+  };
+
+  write("abc");
+  expect("plain text", "abc     ", "        ", 3, 0);
+
+  // A parameter, and the one every sequence has when it has none.
+  write("\33[2D");
+  write("Z");
+  expect("cursor left", "aZc     ", "        ", 2, 0);
+  write("\33[D\33[D");
+  expect("cursor left twice", "aZc     ", "        ", 0, 0);
+
+  // Off the edge is at the edge, not past it.
+  write("\33[99A");
+  write("\33[99D");
+  expect("motion off the screen", "aZc     ", "        ", 0, 0);
+
+  // Where to put the next character, counted from one on the wire and from zero here.
+  write("\33[2;3Hxy");
+  expect("absolute motion", "aZc     ", "  xy    ", 4, 1);
+  write("\33[2G-");
+  expect("column motion", "aZc     ", " -xy    ", 2, 1);
+
+  write("\33[K");
+  expect("erase to end of line", "aZc     ", " -      ", 2, 1);
+  write("\33[1K");
+  expect("erase to the start of the line", "aZc     ", "        ", 2, 1);
+
+  write("\33[H\33[J");
+  expect("erase to end of display", "        ", "        ", 0, 0);
+
+  // A sequence nothing implements is consumed whole rather than drawn, and so is one with a
+  // private marker in it.
+  write("q\33[1;2;3;4mr\33[?25ls\33Xt");
+  expect("sequences nothing implements", "qrst    ", "        ", 4, 0);
+
+  // The same sequence, delivered as the two writes a stream is entitled to be.
+  write("\33[2");
+  write(";2Hu");
+  expect("a sequence split across writes", "qrst    ", " u      ", 2, 1);
+
+  // And the whole screen, which is what a shell clears with.
+  write("\33[2J");
+  expect("erase the display", "        ", "        ", 2, 1);
 
   return failures;
 }
@@ -8346,6 +8530,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useConsoleModes", useConsoleModes)) {
+    return result;
+  }
+
+  if (auto result = runTest("useConsoleEscapes", useConsoleEscapes)) {
     return result;
   }
 
