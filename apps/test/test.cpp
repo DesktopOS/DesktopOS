@@ -3536,12 +3536,11 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
                 // output through a pipe, and there are no pipes -- the port refuses the whole
                 // construct rather than half-doing it. A command's output goes to the shell's
                 // own stdout, which is what the capture is.
-                "cd /Desktop/Configuration || exit 11; toybox wc -c zshrc; "
-                // And the generated alias file, which is what gives every toybox command a
-                // name. An interactive shell reads it through GLOBAL_ZSHRC and must not be
-                // given -f; sourcing it by hand here checks the file rather than how it is
-                // reached.
-                "source /Desktop/Configuration/zshrc || exit 12; "
+                // Both commands here are reached by their own names, off PATH: /Desktop/Apps
+                // holds a link per toybox command, and the binary works out which one it is from
+                // the name it was entered under. Nothing is sourced and no function is defined,
+                // which is why -f costs this script nothing.
+                "cd /Desktop/Configuration || exit 11; wc -c Log.json; "
                 "basename /one/two/three");
 
   auto environment = request.initEnvironment(5);
@@ -3614,9 +3613,9 @@ static int useZsh() {
       "/Desktop/Apps/Hello",
       "Hello from Hello",
       "external:7",
-      // The relative name a child could only have resolved from an inherited directory, and a
-      // command reached through a function the alias file defines.
-      "zshrc",
+      // The relative name a child could only have resolved from an inherited directory, printed
+      // by a command the shell found on PATH under its own name.
+      "Log.json",
       "three",
   };
   for (auto fragment : expected) {
@@ -3644,15 +3643,16 @@ static int useZsh() {
 
 // Runs one toybox command as a child and captures what it printed.
 //
-// toybox is one multicall binary holding every command, so the command is argv[1] and there is no
-// separate image to launch -- which is what makes /Desktop/Apps hold one file rather than fifty.
+// The image is named by argv[0], which is what a shell does and what makes both ways of reaching a
+// command the same launch: "toybox" is the multicall binary and the command is argv[1], and every
+// other name in /Desktop/Apps is a link to that binary which reads the name back out of argv[0].
 static desktop::base::Task toyboxLauncher(desktop::base::Executor &executor,
                                           desktop::rpc::Loader::Client &loader,
                                           desktop::ChannelHandle output,
                                           const std::vector<std::string> &command, long &code,
                                           int &failures) {
   auto request = loader.launchRequest();
-  request.setName("toybox");
+  request.setName(command.front().c_str());
 
   auto arguments = request.initArguments(static_cast<unsigned>(command.size()));
   for (unsigned i = 0; i < arguments.size(); ++i) {
@@ -3748,10 +3748,15 @@ static int useToybox() {
       // Listing a directory, which is the namespace walked a component at a time.
       {"ls", {"toybox", "ls", "/Desktop/Apps"}, "toybox", 0},
 
+      // **The one that proves the links.** No "toybox" in front of it: the Loader is asked for
+      // /Desktop/Apps/ls, walks the link there to the multicall binary, and the binary decides it
+      // is ls because that is the name it was entered under.
+      {"ls under its own name", {"ls", "/Desktop/Apps"}, "whoami", 0},
+
       // **The one that proves openat().** find walks with lib/dirtree.c, which opens each
       // directory relative to its parent's descriptor and fstatat()s each entry against it. Before
       // the Openat sysdep and fsfd_target::fd_path this reported nothing but an error.
-      {"find", {"toybox", "find", "/Desktop/Configuration"}, "/Desktop/Configuration/zshrc", 0},
+      {"find", {"toybox", "find", "/Desktop/Configuration"}, "/Desktop/Configuration/Log.json", 0},
 
       // **The one that proves the Sleep sysdep.** mlibc does not fall back to ENOSYS for this one:
       // without the sysdep, nanosleep() reaches __ensure() and kills the process.
@@ -3790,7 +3795,8 @@ static int useToybox() {
   // is depends on when the image was built -- but it cannot be 1980, which is what a zero record
   // decodes to and what every file reported before the format carried times at all.
   long dated = -1;
-  auto listing = runToybox({"toybox", "ls", "-l", "/Desktop/Configuration/zshrc"}, dated, failures);
+  auto listing =
+      runToybox({"toybox", "ls", "-l", "/Desktop/Configuration/Log.json"}, dated, failures);
   if (dated) {
     desktop::base::logError("toybox ls -l exited with %ld.", dated);
     ++failures;
@@ -7955,8 +7961,6 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   auto request = loader.launchRequest();
   request.setName("zsh");
 
-  // No -f. That is NO_RCS, which would skip every startup file including the global one, and the
-  // global one is where the toybox commands get their names -- see tools/toybox-port.py.
   auto arguments = request.initArguments(1);
   arguments.set(0, "zsh");
 

@@ -1183,6 +1183,14 @@ if user_space_supported
   volume_inputs += boot_configuration
   volume_inputs += log_configuration
 
+  # Every toybox command, linked to the one binary that holds them all. This is how upstream
+  # installs a multicall binary and it is the whole of what gives a command a name: the shell finds
+  # the link on PATH, the Loader walks through it to the image, and the image reads the name it was
+  # entered under out of argv[0]. Nothing in the shell has to know the list.
+  foreach name : toybox_commands
+    volume_command += ['--symlink', '/Apps/' + name, 'toybox']
+  endforeach
+
   foreach name : service_programs
     volume_command += ['--entry', '/Services/' + name, program_bin_map[name]]
     volume_inputs += program_bin_map[name]

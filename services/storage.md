@@ -340,9 +340,9 @@ saying whether a different user may read a file describes a question this system
 `getuid()` already answers zero.
 
 The two that earn their place both have something that acts on them today. The Loader has a use for
-knowing what is executable. And symlinks have an immediate payoff: `ports/toybox` generates a shell
-function per command in a generated `zshrc` purely because there are no symlinks, where upstream
-expects one multicall binary reached through a name per command.
+knowing what is executable. And symlinks are what `ports/toybox` is installed with: one multicall
+binary in `/Desktop/Apps`, and a link beside it per command, which is how upstream expects a
+multicall binary to be reached and what a shell finding a name on `PATH` needs to find.
 
 A symlink's target is the contents of its one data block and its length is `size`. Nothing is stored
 inline in an object header, which costs a symlink a whole block and buys one code path.

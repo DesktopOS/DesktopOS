@@ -1,9 +1,9 @@
 # toybox port
 
 DesktopOS builds toybox 0.8.14 as `/Desktop/Apps/toybox`, one multicall binary holding every
-command it is configured with. The generated headers, the source list and the shell aliases all
-come from `tools/toybox-port.py`, so the target build needs neither `make` nor a runnable
-target-side build tool.
+command it is configured with. The generated headers, the source list and the names it is
+installed under all come from `tools/toybox-port.py`, so the target build needs neither `make` nor a
+runnable target-side build tool.
 
 toybox is 0BSD, which is why it is here rather than GNU coreutils or busybox.
 
@@ -39,29 +39,32 @@ So these are left out of the build rather than built and left to fail:
 | `xargs` `timeout` `nohup` `time` `find -exec` | `fork`/`exec`/`wait`, over `Loader.launch` |
 | `kill` `killall` `trap` | signal delivery, which the kernel has none of |
 | `ps` `top` `free` `mount` `df` `uptime` `w` | `/proc`, `statfs`, and a process list |
-| `ln -s` `readlink` of a real link | symlinks, which FAT cannot carry |
+| `readlink` of a real link | `readlink()`, which has no sysdep: the format carries links and nothing yet asks it what one names |
+| `ln -s` | creating one, which no file system message does yet |
 | `more` `less` `vi` `hexedit` `watch` | a real termios; `Tcsetattr` discards what it is given |
 | `mktemp` `shuf` `pwgen` | `getentropy`, which needs a `GetEntropy` sysdep over `drivers/entropy.capnp` |
 
 ## How the commands get their names
 
-FAT has no symlinks, so `/Desktop/Apps/ls` cannot be a link to `toybox`. Instead
-`tools/toybox-port.py` writes a `zshrc` defining one shell function per command --
-`ls() { toybox ls "$@"; }` -- generated from the same resolved configuration as the binary, so it
-cannot name a command that is not in there. It is shipped to `/Desktop/Configuration/zshrc` and
-read by an interactive zsh through `GLOBAL_ZSHRC`.
+The way upstream intends: `/Desktop/Apps` holds the one binary and a symbolic link to it per
+command, so `/Desktop/Apps/ls` is a link naming `toybox`. Three things meet there and none of them
+knows the command list -- the shell finds the name on `PATH`, the Loader walks through the link to
+the image, and the image reads the name it was entered under out of `argv[0]` and dispatches on it.
 
-**An interactive shell must not be started with `-f`.** That is `NO_RCS`, and it skips every startup
-file including the global one -- which leaves every command reachable only as `toybox <command>`.
-`zsh -f -c` in the scripted tests is deliberate and does not see the file; `useZsh` sources it by
-hand instead, so that what is checked is the file rather than how it is reached.
+`tools/toybox-port.py --commands` prints the names, from the same resolved configuration the binary
+is built from, and `meson.build` turns each into a `--symlink` for `tools/mkdesktopfs.py`. So a link
+cannot name a command the binary does not carry.
 
 Names zsh already has as builtins (`echo`, `printf`, `test`, `pwd`, `true`, `false`, `which`, …)
-are deliberately left alone: a function of that name would replace the shell's own.
+are linked like the rest and shadowed by the shell like they are anywhere else. Reaching one means
+`/Desktop/Apps/echo`, and that is the shell's answer rather than something this port decides.
 
-Anything that is not a shell -- the Loader, the test suite -- reaches a command as
-`toybox <command>`. Making `Loader.launch` resolve a command name to an image plus an `argv[0]` is
-the change that would remove the difference, and nothing here depends on it not happening.
+`toybox <command>` still works, and is what anything holding no `PATH` uses. The two are the same
+launch: `Loader.launch` takes the name and walks it, so asking it for `ls` is asking it for a link
+to the same image that `toybox` names directly.
+
+None of this works on FAT, which has no symlinks. It is desktopfs that the install is on and
+desktopfs that carries them -- see `services/storage.md`.
 
 ## The working directory a command starts in
 

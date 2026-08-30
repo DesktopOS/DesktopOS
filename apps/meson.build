@@ -232,7 +232,6 @@ toybox_generated_outputs = [
   'toybox-globals.h',
   'toybox-tags.h',
   'toybox-help.h',
-  'zshrc',
 ]
 
 toybox_generated = custom_target(
@@ -259,11 +258,16 @@ toybox_generated = custom_target(
   ],
 )
 
-# The alias file the interactive shell reads. One multicall binary cannot be reached by fifty
-# names on a file system with no symlinks, so each command gets a zsh function instead; the file
-# is generated from the same configuration as the binary so it cannot name a command that is not
-# in there. See tools/toybox-port.py.
-toybox_zshrc = toybox_generated[6]
+# The names the install links to the binary, asked for the way the source list is and from the
+# same resolved configuration, so a link cannot name a command that is not in there. The multicall
+# binary reads its own argv[0], which is what makes /Desktop/Apps/ls run ls. See meson.build.
+toybox_commands = run_command(
+  toybox_port_tool,
+  toybox_source_root,
+  toybox_port_root,
+  '--commands',
+  check: true,
+).stdout().strip().split('\n')
 
 toybox_sources = toybox_upstream_sources + [
   files(toybox_port_root / 'portability.c'),
