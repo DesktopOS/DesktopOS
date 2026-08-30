@@ -10,4 +10,4 @@
 - Except for anonymous namespaces, do not define new top level namespaces -- everything should be directly within the desktop namespace or a namespace under it.
 
 ## Testing
-- Desktop.img isn't rebuilt by a plain ninja.
+- `ninja run` boots the boot disk and the two volumes; a plain ninja rebuilds all three.

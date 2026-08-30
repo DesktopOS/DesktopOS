@@ -347,40 +347,46 @@ expects one multicall binary reached through a name per command.
 A symlink's target is the contents of its one data block and its length is `size`. Nothing is stored
 inline in an object header, which costs a symlink a whole block and buys one code path.
 
-## The disk
+## The disks
 
-One `Desktop.img`, an MBR disk with three partitions, and the same file for QEMU, a USB stick and an
-SD card.
+Three of them, each a disk with a master boot record and one partition, and a drive of its own
+wherever they are attached.
 
-| # | Type | Contents |
+| Image | Partition | Contents |
 |---|---|---|
-| 1 | FAT32 | What firmware reads before anything of ours runs. GRUB and its `grub.cfg` on the PC; `config.txt`, `kernel8.img` and the boot archive on the Pi. |
-| 2 | desktopfs | `/Desktop` -- the install. Mounted read-only. |
-| 3 | desktopfs | `/Volumes/SCRATCH` -- writable. |
+| `Boot.disk` | FAT32 | What firmware reads before anything of ours runs. GRUB and its `grub.cfg` on the PC; `config.txt`, `kernel8.img` and the boot archive on the Pi. |
+| `Volume.img` | desktopfs | `/Desktop` -- the install. Mounted read-only. |
+| `Scratch.img` | desktopfs | `/Volumes/SCRATCH` -- writable. |
 
-GRUB goes in the boot sector and the gap behind it, and reads its configuration off partition 1 --
-which is what a PC booting this off a USB stick does, so there is no separate ISO and no second boot
-medium to keep in step. The virt board has no firmware that reads a disk, so QEMU is handed the
-kernel and the archive directly there; the partition still carries them, under the names a Pi's
-firmware wants, for the machine that does read them.
+**Three files rather than one**, because one file holding all three would be a second copy of every
+partition on the host and buys nothing here: QEMU is as happy with three drives as with one, and the
+partition layer cuts a volume out of a disk the same way either way. What it costs is that there is
+no single artefact to write to a USB stick or an SD card. Assembling one is a step that belongs
+where that medium is made -- it has to know the target's size and would be laying out a partition
+table over these three payloads -- and it is not written yet.
+
+Each image keeps a table with one entry in it rather than being a bare volume. That is not
+ceremony: block zero of a volume is not block zero of the disk it sits on, and that difference is
+the whole of what `services/volumes/volumes.cpp` does. A disk with no signature is not an error and
+is not a volume either -- `Disk.img`, the block driver's raw-sector fixture, is exactly that.
+
+GRUB goes in `Boot.disk`'s boot sector and the gap behind it, and reads its configuration off the
+partition -- which is what a PC booting this off a USB stick does, so there is no separate ISO and
+no second boot medium to keep in step. The virt board has no firmware that reads a disk, so QEMU is
+handed the kernel and the archive directly there; the partition still carries them, under the names
+a Pi's firmware wants, for the machine that does read them.
 
 MBR rather than GPT because `services/volumes/volumes.cpp` gives GPT's only justification as UEFI,
-which this does not add; because three partitions fit in four slots; and because the Pi's firmware
-has always been happiest with one. The 2 TiB ceiling that comes with it is noted rather than
-regretted.
+which this does not add, and because the Pi's firmware has always been happiest with one. The 2 TiB
+ceiling that comes with it is noted rather than regretted.
 
-Partition 1 is FAT and stays FAT, and `FatFs` stays with it. There is no arranging this away: the
-Pi's boot ROM reads FAT and nothing else, and a UEFI machine's system partition is FAT by
+The boot partition is FAT and stays FAT, and `FatFs` stays with it. There is no arranging this away:
+the Pi's boot ROM reads FAT and nothing else, and a UEFI machine's system partition is FAT by
 specification. The boot archive stays too, and for the reason it always existed -- the Loader,
 `Volumes`, a block driver and a file system have to be running before a volume can be mounted, and
 they have to come from somewhere that is not a volume.
 
-What goes away is the duplication. `Volume.img` and `Scratch.img` become partitions 2 and 3, and the
-system's own programs stop being shipped once in the boot archive and again in a FAT volume.
-`Disk.img` stays a separate drive, being the block driver's raw-sector fixture and not part of any
-install.
-
-**And the boot partition is read only too.** It holds the kernel that is running and the archive this
+**And the boot volume is read only too.** It holds the kernel that is running and the archive this
 machine started from, which is the argument `/Desktop` is mounted read only for, one step earlier.
 The boot configuration names it the way it names the system volume: what a mount may do is the
 machine's decision and not a disk's.
@@ -434,7 +440,7 @@ refers to an object and no second name may.
 |---|---|---|
 | 0 | This document | done |
 | 1 | `Block.flush` and `VIRTIO_BLK_T_FLUSH` | done |
-| 1b | The partition type, and one `Desktop.img` holding all three | done |
+| 1b | The partition type, and a partitioned disk per volume | done |
 | 2 | The read path: checkpoints, the object table, the pointer trees, directories -- `probe`, `list`, `extent`; holes in the fill loop | done |
 | 3 | `tools/mkdesktopfs.py`, with `--check`; `/Desktop` mounts desktopfs read-only | done |
 | 4 | Symlinks and the executable bit, through `Entry`, the schema and the walker | done |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot the ISO under QEMU with a gdb stub, and announce when it is listening.
+"""Boot the disks under QEMU with a gdb stub, and announce when it is listening.
 
 QEMU prints nothing when its gdb stub comes up, so a VS Code background task has
 no reliable "ready" signal to match on -- and starting the debugger too early
@@ -40,7 +40,9 @@ def wait_for_port(host: str, port: int, process: subprocess.Popen, timeout: floa
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
-    parser.add_argument("--image", required=True, help="the disk to boot")
+    parser.add_argument("--boot", required=True, help="the disk GRUB is on")
+    parser.add_argument("--volume", help="the system install")
+    parser.add_argument("--scratch", help="the writable volume")
     parser.add_argument("--memory", default="512")
     parser.add_argument(
         "--disk",
@@ -56,9 +58,9 @@ def main() -> int:
     parser.add_argument("extra", nargs="*", help="extra QEMU arguments")
     options = parser.parse_args()
 
-    if not os.path.isfile(options.image):
+    if not os.path.isfile(options.boot):
         sys.stderr.write(
-            f"qemu-debug: {options.image} not found -- build it first with:\n    meson compile -C build-x86_64 disk\n"
+            f"qemu-debug: {options.boot} not found -- build it first with:\n    meson compile -C build-x86_64 disk\n"
         )
         return 1
 
@@ -82,19 +84,23 @@ def main() -> int:
         # describes it and the device table is one device poorer without it.
         "-debugcon", "stdio",
         "-device", "virtio-rng-pci",
-        # The disk, and the boot: GRUB lives in its first sectors and reads its configuration off
-        # the FAT partition, which is the same thing a PC booting this off a stick does.
-        "-drive", "if=none,format=raw,id=desktop0,file=" + options.image,
-        "-device", "virtio-blk-pci,drive=desktop0,bootindex=0",
+        # The boot disk: GRUB lives in its first sectors and reads its configuration off the FAT
+        # partition, which is the same thing a PC booting this off a stick does.
+        "-drive", "if=none,format=raw,id=boot0,file=" + options.boot,
+        "-device", "virtio-blk-pci,drive=boot0,bootindex=0",
         "-no-reboot",
         "-gdb", f"tcp::{options.port:d}",
     ]
 
-    if options.disk:
-        command += [
-            "-drive", "if=none,format=raw,id=disk0,file=" + options.disk,
-            "-device", "virtio-blk-pci,drive=disk0",
-        ]
+    # Each of the others on a drive of its own, in the order meson.build's "run" target attaches
+    # them. Without the volumes there is no system install to mount and the boot stops at the
+    # namespace, which is a long way to go to debug the wrong thing.
+    for name, path in (("volume0", options.volume), ("scratch0", options.scratch), ("disk0", options.disk)):
+        if path:
+            command += [
+                "-drive", f"if=none,format=raw,id={name},file=" + path,
+                "-device", f"virtio-blk-pci,drive={name}",
+            ]
     # fmt: on
     if not options.no_wait:
         command.append("-S")

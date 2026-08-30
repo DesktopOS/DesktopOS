@@ -4630,8 +4630,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     printf("  %s\n", name.cStr());
   }
 
-  // The build gives both machines a disk with one partition on it, so a machine that mounted
-  // nothing either did not read the table or read it wrongly.
+  // The build gives both machines three disks of one partition each, so a machine that found
+  // nothing either did not read a table or read one wrongly.
   if (!names.size()) {
     debugf("  the volume image the build makes has a partition, and nothing found it.\n");
     ++failures;
@@ -5181,7 +5181,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 // name in two forms rather than two names.
 constexpr const char *kScratchVolume = "SCRATCH";
 
-// The boot partition, which is FAT because firmware reads it and read only because it holds the
+// The boot volume, which is FAT because firmware reads it and read only because it holds the
 // kernel this machine is running. Named by the boot configuration, the way the system volume is.
 constexpr const char *kBootVolume = "BOOT";
 constexpr const char *kScratchRoot = "/Volumes/SCRATCH";
@@ -5808,10 +5808,10 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::base::handleClose(nested.file);
   }
 
-  // The system volume is not also exposed under /Volumes. What is there is the other two partitions
-  // of the disk, each under the name it calls itself: the scratch volume, which is the one file
-  // system on this machine anything is allowed to write to, and the boot partition, which is FAT
-  // and is read only for the reason /Desktop is -- it holds the kernel this machine is running.
+  // The system volume is not also exposed under /Volumes. What is there is the other two volumes,
+  // each under the name it calls itself: the scratch volume, which is the one file system on this
+  // machine anything is allowed to write to, and the boot volume, which is FAT and is read only for
+  // the reason /Desktop is -- it holds the kernel this machine is running.
   //
   // The two formats are told apart by nothing above this line; each was mounted by whichever
   // program claimed it.
@@ -5846,12 +5846,12 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   }
 
   if (!mounts.ok() || (mounts.results().getEntries().size() != 2) || !scratch || !boot) {
-    debugf("  /Volumes does not hold the two mounted partitions and nothing else.\n");
+    debugf("  /Volumes does not hold the two mounted volumes and nothing else.\n");
     ++failures;
   }
 
-  // And the boot partition refuses to be written to, which is the configuration's decision rather
-  // than the device's -- the disk it is a partition of is the same disk the scratch volume is on.
+  // And the boot volume refuses to be written to, which is the configuration's decision rather than
+  // the device's -- the disk it is on is as writable as the scratch volume's.
   auto bootOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes/BOOT", rootDevice);
   if (!bootOpened.ok() || !bootOpened.directory.isValid()) {
     debugf("  walking to /Volumes/BOOT failed with %ld.\n", static_cast<long>(bootOpened.status));
@@ -5867,10 +5867,9 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     made.setDirectory(false);
 
     auto refused = co_await made.send();
-    debugf("  creating a file on the boot partition said %ld.\n",
-           static_cast<long>(refused.status()));
+    debugf("  creating a file on the boot volume said %ld.\n", static_cast<long>(refused.status()));
     if (refused.ok()) {
-      debugf("  the boot partition holds the running kernel and may not be written to.\n");
+      debugf("  the boot volume holds the running kernel and may not be written to.\n");
       ++failures;
       desktop::base::handleClose(refused.handles.file);
     }
