@@ -606,6 +606,16 @@ int runPipeline(const desktop_zsh_pipeline_stage *stages, size_t count, char *co
 
 } // namespace
 
+extern "C" int desktop_zsh_here_descriptor(const char *bytes, size_t length) {
+  const auto *files = base::fileOperations();
+  if (!files || !files->openMemory) {
+    return -1;
+  }
+
+  int descriptor = -1;
+  return files->openMemory(bytes, length, &descriptor) ? -1 : descriptor;
+}
+
 extern "C" int desktop_zsh_launch(const char *path, char *const arguments[],
                                   char *const environment[]) {
   std::string absolute(path ? path : "");

@@ -110,6 +110,18 @@ struct FileDescription {
   std::string target;
 };
 
+// A descriptor that is neither a file nor a stream: a fixed run of bytes somebody supplied, read
+// once and then finished with.
+//
+// What a here-document is. Upstream zsh writes one to a temporary file, opens it and unlinks it,
+// which needs a writable temporary directory and needs a removed file to stay readable --
+// Directory.remove says in so many words that it does not, because the blocks behind the name are
+// given back. There is nothing to remove here and nothing for a freed block to be read out of.
+struct MemoryDescription {
+  std::vector<uint8_t> bytes;
+  uint64_t position = 0;
+};
+
 struct DirectoryEntry {
   std::string name;
 
@@ -137,6 +149,7 @@ struct Descriptor {
 
   std::shared_ptr<FileDescription> file;
   std::shared_ptr<DirectoryDescription> directory;
+  std::shared_ptr<MemoryDescription> memory;
 
   // The canonical path this was opened as, which is what makes openat() and fstatat() possible.
   //
@@ -160,6 +173,7 @@ public:
   Files();
 
   int open(const char *path, int flags, int *descriptor);
+  int openMemory(const void *bytes, size_t length, int *descriptor);
   int openAt(int directory, const char *path, int flags, int *descriptor);
   int read(int descriptor, void *buffer, size_t count, long *transferred);
   int write(int descriptor, const void *buffer, size_t count, long *transferred);
@@ -1100,6 +1114,21 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
   return place(std::move(opened), 0, descriptor);
 }
 
+// A descriptor over bytes the caller supplies. Read-only, unnamed, and not a file: nothing on any
+// volume corresponds to it, so it costs no message and needs no cleaning up.
+int Files::openMemory(const void *bytes, size_t length, int *descriptor) {
+  Descriptor opened;
+  opened.open = true;
+  opened.flags = O_RDONLY;
+  opened.memory = std::make_shared<MemoryDescription>();
+  if (length) {
+    const auto *from = static_cast<const uint8_t *>(bytes);
+    opened.memory->bytes.assign(from, from + length);
+  }
+
+  return place(std::move(opened), 0, descriptor);
+}
+
 int Files::resolveAt(int directory, const char *path, std::string &normalized) {
   if (!path || !*path) {
     return ENOENT;
@@ -1170,6 +1199,19 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
   // EISDIR that open() used to answer with belongs, which is what POSIX says too.
   if (entry->directory) {
     return EISDIR;
+  }
+
+  if (entry->memory) {
+    auto &memory = *entry->memory;
+    auto left = (memory.position < memory.bytes.size()) ? memory.bytes.size() - memory.position : 0;
+    auto moved = (count < left) ? count : left;
+    if (moved) {
+      memcpy(buffer, memory.bytes.data() + memory.position, moved);
+      memory.position += moved;
+    }
+
+    *transferred = static_cast<long>(moved);
+    return 0;
   }
 
   if (!entry->file) {
@@ -1383,6 +1425,25 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
     return 0;
   }
 
+  if (entry->memory) {
+    auto &memory = *entry->memory;
+    int64_t from = 0;
+    if (whence == SEEK_CUR) {
+      from = static_cast<int64_t>(memory.position);
+    } else if (whence == SEEK_END) {
+      from = static_cast<int64_t>(memory.bytes.size());
+    } else if (whence != SEEK_SET) {
+      return EINVAL;
+    }
+    auto reached = from + offset;
+    if (reached < 0) {
+      return EINVAL;
+    }
+    memory.position = static_cast<uint64_t>(reached);
+    *position = reached;
+    return 0;
+  }
+
   if (!entry->file) {
     return EBADF;
   }
@@ -1446,6 +1507,12 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     // descriptor a shell redirected to a file answers as the file -- which is what isatty() reads.
     if (entry->stream >= 0) {
       into->kind = base::FileKind::kCharacter;
+      return 0;
+    }
+
+    if (entry->memory) {
+      into->kind = base::FileKind::kRegular;
+      into->size = entry->memory->bytes.size();
       return 0;
     }
 
@@ -2096,7 +2163,7 @@ int Files::readiness(int descriptor, bool *readable, bool *writable) {
   if (!entry) {
     return EBADF;
   }
-  if (!entry->file) {
+  if (!entry->file && !entry->memory) {
     return ENOSYS;
   }
 
@@ -2134,6 +2201,9 @@ int openFile(const char *path, int flags, int *descriptor) {
   return files().open(path, flags, descriptor);
 }
 
+int openMemoryFile(const void *bytes, size_t length, int *descriptor) {
+  return files().openMemory(bytes, length, descriptor);
+}
 int openFileAt(int directory, const char *path, int flags, int *descriptor) {
   return files().openAt(directory, path, flags, descriptor);
 }
@@ -2202,6 +2272,7 @@ int fileReadiness(int descriptor, bool *readable, bool *writable) {
 // a member inserted in the middle of a positional initialiser moves every entry after it onto the
 // wrong slot -- and several of them would still compile.
 constexpr base::FileOperations kOperations = {.open = openFile,
+                                              .openMemory = openMemoryFile,
                                               .openAt = openFileAt,
                                               .read = readFile,
                                               .write = writeFile,

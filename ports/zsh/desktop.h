@@ -8,6 +8,10 @@ extern "C" {
 
 int desktop_zsh_launch(const char *path, char *const arguments[], char *const environment[]);
 
+// A descriptor a here-document is read from. Bytes and nothing else: no temporary file, no name
+// and nothing to remove -- see openMemory in <base/files.h>. Negative on failure, as open() is.
+int desktop_zsh_here_descriptor(const char *bytes, size_t length);
+
 struct desktop_zsh_pipeline_stage {
   const char *path;
   char *const *arguments;

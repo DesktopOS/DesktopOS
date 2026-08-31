@@ -72,6 +72,13 @@ struct TerminalSettings {
 struct FileOperations {
   int (*open)(const char *path, int flags, int *descriptor);
 
+  // A read-only descriptor over bytes the caller supplies, with no name anywhere.
+  //
+  // What a here-document is: a run of bytes a program reads once. A shell would otherwise have to
+  // write them to a temporary file, open it and unlink it -- which needs somewhere writable to put
+  // it, and needs a removed file to stay readable, which Directory.remove says it does not.
+  int (*openMemory)(const void *bytes, size_t length, int *descriptor);
+
   // The same, resolved against a descriptor rather than against the working directory, which is
   // what a directory walk needs: openat() and fstatat() are how toybox's dirtree walks a tree, and
   // how anything that recurses avoids re-resolving a path per level. `directory` is AT_FDCWD for

@@ -421,6 +421,43 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "\t\t    init_io(NULL);\n"
         "#endif",
     )
+    # A here-document, and a here-string, is a run of bytes a program reads once. Upstream writes
+    # them to a temporary file, opens it and unlinks it -- which wants a writable temporary
+    # directory, which there is none of, and wants a removed file to stay readable, which
+    # Directory.remove says it does not: the blocks behind the name are given back. The bytes go
+    # into a descriptor of their own instead; see openMemory in <base/files.h>.
+    marker = (
+        "    if (!(fn->flags & REDIRF_FROM_HEREDOC))\n"
+        "\tt[len++] = '\\n';\n"
+        "    if ((fd = gettempfile(NULL, 1, &s)) < 0)\n"
+        "\treturn -1;\n"
+        "    write_loop(fd, t, len);\n"
+        "    close(fd);\n"
+        "    fd = open(s, O_RDONLY | O_NOCTTY);\n"
+        "    unlink(s);\n"
+        "    return fd;"
+    )
+    if marker not in source:
+        raise RuntimeError("zsh exec.c no longer makes a here-document the way this expects")
+    source = source.replace(
+        marker,
+        "    if (!(fn->flags & REDIRF_FROM_HEREDOC))\n"
+        "\tt[len++] = '\\n';\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    (void)s;\n"
+        "    return desktop_zsh_here_descriptor(t, (size_t)len);\n"
+        "#else\n"
+        "    if ((fd = gettempfile(NULL, 1, &s)) < 0)\n"
+        "\treturn -1;\n"
+        "    write_loop(fd, t, len);\n"
+        "    close(fd);\n"
+        "    fd = open(s, O_RDONLY | O_NOCTTY);\n"
+        "    unlink(s);\n"
+        "    return fd;\n"
+        "#endif",
+        1,
+    )
+
     source = source.replace(
         "\t\texecute(args, cflags, use_defpath);\n\t    } else",
         "\t\texecute(args, cflags, use_defpath);\n"

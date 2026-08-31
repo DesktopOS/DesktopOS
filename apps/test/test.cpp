@@ -3631,6 +3631,22 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
                 "eval '/Desktop/Apps/cat < <(/Desktop/Apps/true)'; "
                 "print -- redir-substitution:$?; "
                 "eval '( print -- sub ) > $dir/out'; print -- redir-subshell:$?; "
+                // A here-string and a here-document, which are one path in zsh and are bytes in a
+                // descriptor of their own here rather than a temporary file somewhere.
+                "read here <<< 'string'; print -- redir-herestring:$here; "
+                "/Desktop/Apps/sed 's/^/redir-heredoc:/' <<EOF\n"
+                "first\n"
+                "second\n"
+                "EOF\n"
+                "{ read one; read two } <<EOF\n"
+                "alpha\n"
+                "beta\n"
+                "EOF\n"
+                "print -- redir-heredoc-read:$one:$two; "
+                "/Desktop/Apps/cat <<EOF > $dir/here\n"
+                "written\n"
+                "EOF\n"
+                "read stored < $dir/here; print -- redir-heredoc-file:$stored; "
                 "print -- redir-last");
 
   auto environment = request.initEnvironment(5);
@@ -3760,6 +3776,11 @@ static int useZsh() {
       "redir-multios:last",
       "redir-substitution:1",
       "redir-subshell:1",
+      "redir-herestring:string",
+      "redir-heredoc:first",
+      "redir-heredoc:second",
+      "redir-heredoc-read:alpha:beta",
+      "redir-heredoc-file:written",
       "redir-last",
   };
   for (auto fragment : expected) {

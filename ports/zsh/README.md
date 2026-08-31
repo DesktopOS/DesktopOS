@@ -25,6 +25,13 @@ streams this shell was given is that channel, duplicated, and one that is a file
 child as a `Stream` over the descriptor the shell is holding. So the launcher knows nothing about
 redirection syntax, and `2>&1`, `>&2` and `exec > file` all reach a child without it.
 
+Here-documents and here-strings work too, and are the one place the port does something upstream
+does not. zsh writes a here-document to a temporary file, opens it and unlinks it. There is no
+writable temporary directory here, and `Directory.remove` gives a file's blocks back rather than
+waiting for whoever still has it open -- so an unlinked file is not a file. The bytes go into a
+descriptor of their own instead, over memory rather than over a volume: `openMemory` in
+`<base/files.h>`. Nothing is written to a disk and nothing has to be cleaned up.
+
 Three deliberate differences from a Unix shell:
 
 - **`MULTIOS` is off**, and cannot usefully be turned on. `cmd > a > b` writes to both upstream by
