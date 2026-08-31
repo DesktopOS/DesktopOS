@@ -7403,6 +7403,51 @@ static int usePosixFiles() {
     ++failures;
   }
 
+  // A path written so that it names a directory -- one ending in a slash, in "." or in ".." --
+  // resolves as if a "." were appended, so its last component is never the link. Not following is
+  // about the name the caller wrote, and neither of these ends in one.
+  //
+  // This is what `ls -la` in the home directory depends on: it lstat()s "." to decide whether the
+  // argument is a directory to descend into, and a "." that answered as a symbolic link left it
+  // listing a single entry named "." instead of the files.
+  struct stat anchored[2] = {};
+  if (lstat("/Home/", &anchored[0]) || lstat("/Home/.", &anchored[1])) {
+    debugf("  lstat of the home directory by name said errno %d.\n", errno);
+    ++failures;
+  } else {
+    for (const auto &named : anchored) {
+      if (!S_ISDIR(named.st_mode) || (named.st_ino != throughLink.st_ino) ||
+          (named.st_dev != throughLink.st_dev)) {
+        debugf("  a home directory named as a directory answered as the link.\n");
+        ++failures;
+      }
+    }
+  }
+
+  // The same question asked the way toybox's directory walk asks it, from inside the directory the
+  // link names. readlink() reads the name rather than the walk, so it stops seeing a link too.
+  char here[256] = {};
+  char notALink[64] = {};
+  struct stat dot = {};
+  if (!getcwd(here, sizeof(here)) || chdir("/Home")) {
+    debugf("  standing in /Home said errno %d.\n", errno);
+    ++failures;
+  } else {
+    if (fstatat(AT_FDCWD, ".", &dot, AT_SYMLINK_NOFOLLOW) || !S_ISDIR(dot.st_mode) ||
+        (dot.st_ino != throughLink.st_ino) || (dot.st_dev != throughLink.st_dev)) {
+      debugf("  \".\" in the home directory did not answer as the directory.\n");
+      ++failures;
+    }
+    if ((readlink("/Home/.", notALink, sizeof(notALink)) >= 0) || (errno != EINVAL)) {
+      debugf("  readlink of /Home/. did not refuse a name that is not a link.\n");
+      ++failures;
+    }
+    if (chdir(here)) {
+      debugf("  returning to %s said errno %d.\n", here, errno);
+      ++failures;
+    }
+  }
+
   // And that writing through one is readable through the other, which is the thing the shell is
   // about to depend on.
   const std::string wroteAt = "/Home/Written.txt";

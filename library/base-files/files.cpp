@@ -906,6 +906,27 @@ base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
   executor.stop();
 }
 
+// Whether a path names a directory by the way it is written rather than by what is at the end of
+// it: one ending in a slash, in "." or in "..". POSIX resolves such a path as if a "." were
+// appended to it, so its last component is never a symbolic link -- which is what makes lstat(".")
+// answer for the directory a walk ends in and not for a link that was followed to reach it.
+//
+// normalize() below strips these components, so the question has to be asked of the path as the
+// caller wrote it.
+bool namesDirectory(const char *path) {
+  std::string_view text(path ? path : "");
+  if (text.empty()) {
+    return false;
+  }
+  if (text.ends_with('/')) {
+    return true;
+  }
+
+  auto slash = text.rfind('/');
+  auto last = (slash == std::string_view::npos) ? text : text.substr(slash + 1);
+  return (last == ".") || (last == "..");
+}
+
 int Files::normalize(const char *path, std::string &normalized) const {
   if (!path || !*path) {
     return ENOENT;
@@ -1556,6 +1577,7 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
   if (auto error = normalize(path, resolved)) {
     return error;
   }
+  follow = follow || namesDirectory(path);
   if (isTerminalPath(resolved)) {
     into->kind = base::FileKind::kCharacter;
     return 0;
@@ -1866,6 +1888,7 @@ int Files::setTimes(int directory, const char *path, bool follow, bool updateMod
   } else if (auto error = resolveAt(directory, path, resolved)) {
     return error;
   }
+  follow = follow || namesDirectory(path);
 
   // Access time is not recorded. It is still a metadata update, so validate the target and the
   // mount's writability rather than allowing a nonexistent or read-only name to succeed.
@@ -1924,7 +1947,7 @@ int Files::measureAt(int directory, const char *path, bool follow, base::FileInf
     return error;
   }
 
-  return measure(-1, resolved.c_str(), follow, into);
+  return measure(-1, resolved.c_str(), follow || namesDirectory(path), into);
 }
 
 int Files::readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used) {
@@ -1935,7 +1958,7 @@ int Files::readLink(int directory, const char *path, void *buffer, size_t capaci
 
   FileDescription found;
   auto isDirectory = false;
-  if (auto error = locate(resolved.c_str(), found, isDirectory, false)) {
+  if (auto error = locate(resolved.c_str(), found, isDirectory, namesDirectory(path))) {
     return error;
   }
   if (!found.symbolic) {
