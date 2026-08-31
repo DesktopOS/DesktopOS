@@ -612,6 +612,37 @@ int Sysdeps<Read>::operator()(int fd, void *buffer, size_t count, ssize_t *trans
   return error;
 }
 
+int Sysdeps<Readv>::operator()(int fd, const struct iovec *vectors, int count,
+                               ssize_t *transferred) {
+  if (count < 0) {
+    return EINVAL;
+  }
+
+  size_t total = 0;
+  for (int index = 0; index < count; ++index) {
+    if (vectors[index].iov_len > static_cast<size_t>(SSIZE_MAX) - total) {
+      return EINVAL;
+    }
+    total += vectors[index].iov_len;
+  }
+
+  *transferred = 0;
+  for (int index = 0; index < count; ++index) {
+    ssize_t moved = 0;
+    if (auto error = sysdep<Read>(fd, vectors[index].iov_base, vectors[index].iov_len, &moved)) {
+      // Like writev(), report a successful partial operation if an error follows transferred data.
+      return *transferred ? 0 : error;
+    }
+
+    *transferred += moved;
+    if (static_cast<size_t>(moved) < vectors[index].iov_len) {
+      break;
+    }
+  }
+
+  return 0;
+}
+
 int Sysdeps<Close>::operator()(int fd) {
   const auto *files = desktop::base::fileOperations();
   return files ? files->close(fd) : ENOSYS;
@@ -821,6 +852,73 @@ int Sysdeps<Renameat>::operator()(int olddirfd, const char *path, int newdirfd,
 int Sysdeps<Fsync>::operator()(int fd) {
   const auto *files = desktop::base::fileOperations();
   return files ? files->sync(fd) : ENOSYS;
+}
+
+// The mounted formats do not store Unix ownership or permission bits. These calls therefore
+// validate their target and otherwise succeed without recording anything, which lets preservation
+// code copy ordinary files without pretending a value will be recovered later.
+int Sysdeps<Chmod>::operator()(const char *path, mode_t mode) {
+  (void)mode;
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  desktop::base::FileInformation information;
+  return files->measure(-1, path, true, &information);
+}
+
+int Sysdeps<Fchmod>::operator()(int fd, mode_t mode) {
+  (void)mode;
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  desktop::base::FileInformation information;
+  return files->measure(fd, nullptr, true, &information);
+}
+
+int Sysdeps<Fchmodat>::operator()(int fd, const char *path, mode_t mode, int flags) {
+  (void)mode;
+
+  if (flags & ~AT_SYMLINK_NOFOLLOW) {
+    return EINVAL;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  desktop::base::FileInformation information;
+  return files->measureAt(fd, path, !(flags & AT_SYMLINK_NOFOLLOW), &information);
+}
+
+int Sysdeps<Fchownat>::operator()(int fd, const char *path, uid_t owner, gid_t group, int flags) {
+  (void)owner;
+  (void)group;
+
+  if (flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) {
+    return EINVAL;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  desktop::base::FileInformation information;
+  if (path && *path) {
+    return files->measureAt(fd, path, !(flags & AT_SYMLINK_NOFOLLOW), &information);
+  }
+  if (!(flags & AT_EMPTY_PATH)) {
+    return ENOENT;
+  }
+
+  return files->measure(fd, nullptr, true, &information);
 }
 
 int Sysdeps<Faccessat>::operator()(int dirfd, const char *path, int mode, int flags) {

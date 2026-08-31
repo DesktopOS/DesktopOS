@@ -1468,6 +1468,19 @@ int Files::makeDirectory(int directory, const char *path) {
     return error;
   }
 
+  // Namespace directories such as /Volumes are not names a mounted file system owns, but mkdir()
+  // still has to recognise that they already exist. changeName() cannot answer that question for
+  // the synthetic root, so perform the POSIX existence check before asking a format to create it.
+  FileDescription found;
+  auto isDirectory = false;
+  auto error = locate(resolved.c_str(), found, isDirectory);
+  if (!error) {
+    return EEXIST;
+  }
+  if (error != ENOENT) {
+    return error;
+  }
+
   return create(resolved, true);
 }
 

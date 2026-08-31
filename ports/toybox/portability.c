@@ -28,6 +28,26 @@ pid_t xfork(void) { error_exit("no fork"); }
 // wired up, refusing is the only honest answer: a caller of this is seeding something.
 void xgetrandom(void *buf, unsigned buflen) { error_exit("no entropy source"); }
 
+// No format mounted by DesktopOS carries extended attributes. An empty list is the truthful
+// answer to preservation code asking what there is to copy; asking for or setting a named value
+// is unsupported. These are Toybox portability functions rather than libc entry points.
+ssize_t xattr_flist(int fd, char *list, size_t size) {
+  (void)fd, (void)list, (void)size;
+  return 0;
+}
+
+ssize_t xattr_fget(int fd, const char *name, void *value, size_t size) {
+  (void)fd, (void)name, (void)value, (void)size;
+  errno = ENOTSUP;
+  return -1;
+}
+
+ssize_t xattr_fset(int fd, const char *name, const void *value, size_t size, int flags) {
+  (void)fd, (void)name, (void)value, (void)size, (void)flags;
+  errno = ENOTSUP;
+  return -1;
+}
+
 // Watching a file for changes needs both a notification mechanism and a way to wait on more than
 // one descriptor, and there is neither: no inotify, no kqueue, and poll() is ENOSYS. `tail -f`
 // is the only caller.
@@ -79,9 +99,33 @@ int mountlist_istype(struct mtab_list *ml, char *typelist) { return 0; }
 int get_block_device_size(int fd, unsigned long long *size) { return 0; }
 
 // sendfile() moves bytes between two descriptors inside the kernel. Nothing here is inside the
-// kernel -- a file is a mapping and a write is a message -- so the answer is the one upstream
-// gives on a system without it, which makes the caller fall back to read/write.
-long long sendfile_len(int in, int out, long long bytes, long long *consumed) { return -1; }
+// kernel -- a file is a mapping and a write is a message -- so use upstream's portable read/write
+// path directly. A -1 return is a hard write failure to Toybox rather than a request to fall back.
+long long sendfile_len(int in, int out, long long bytes, long long *consumed) {
+  long long total = 0;
+
+  if (consumed)
+    *consumed = 0;
+  while ((in >= 0) && (bytes != total)) {
+    long long length = bytes - total;
+
+    if ((bytes < 0) || (length > sizeof(libbuf)))
+      length = sizeof(libbuf);
+    errno = 0;
+    length = read(in, libbuf, length);
+    if ((length < 1) && (errno == EAGAIN))
+      continue;
+    if (length < 1)
+      break;
+    if (consumed)
+      *consumed += length;
+    if (writeall(out, libbuf, length) != length)
+      return -1;
+    total += length;
+  }
+
+  return total;
+}
 
 // Renaming is a write, and the file system is read-only. RENAME_EXCHANGE is the atomic swap
 // Linux added; there is not even a plain rename() underneath it yet.

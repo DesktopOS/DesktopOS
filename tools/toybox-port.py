@@ -266,7 +266,10 @@ def tags_header(source_root: pathlib.Path) -> str:
                 inside = False
                 continue
             for entry in re.findall(r'\{"([^"]*)"', line):
-                name = head + re.sub(r"[^\w]", "_", entry)
+                # Upstream's sed leaves the separator it inserts before every quoted tag in the
+                # name: TAGGED_ARRAY(CP, {"mode"}) becomes CP_mode and _CP_mode. Keeping that
+                # underscore matters because command sources use those names as their bit masks.
+                name = head + "_" + re.sub(r"[^\w]", "_", entry)
                 width = "LL" if index >= 31 else ""
                 # The padding is upstream's `printf %*s` field width, kept so that a diff
                 # against a native build stays empty.

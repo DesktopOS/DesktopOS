@@ -582,6 +582,12 @@ test(
   args: files('tools/lz4_test.py'),
 )
 
+test(
+  'toybox port generator',
+  libc_python,
+  args: files('tools/toybox_port_test.py'),
+)
+
 # Generates the system call numbers, dispatch and stubs from the declarations in
 # common-include/base/system. Before the include lists below, which pick up the
 # build directory it writes into, and before both consumers.

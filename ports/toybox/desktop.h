@@ -47,6 +47,14 @@ int fstatfs(int __fd, struct statfs *__buf);
 #include <termios.h>
 int cfsetspeed(struct termios *__termios, speed_t __speed);
 
+// DesktopOS file systems carry no extended attributes. cp.c still names Toybox's portability
+// wrappers unconditionally, even though it only calls them for --preserve=xattr/context, so the
+// port supplies the empty/unsupported answers in portability.c.
+#include <sys/types.h>
+ssize_t xattr_fget(int __fd, const char *__name, void *__value, size_t __size);
+ssize_t xattr_flist(int __fd, char *__list, size_t __size);
+ssize_t xattr_fset(int __fd, const char *__name, const void *__value, size_t __size, int __flags);
+
 // Give up the controlling terminal. There is no controlling terminal to give up and no tty layer
 // to ask -- ioctl() answers ENOTTY for every request it does not know, which is what this becomes.
 // The name is defined here rather than in <sys/ioctl.h> because that header says what the system
