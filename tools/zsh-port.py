@@ -93,25 +93,68 @@ def patched_exec(source: str) -> str:
 
 /**/
 static int
+desktop_word_has_substitution(char *word)
+{
+    char *scan;
+
+    if (!word)
+	return 0;
+
+    for (scan = word; *scan; scan++) {
+	if (*scan == Tick || *scan == Qtick)
+	    return 1;
+	if ((*scan == String || *scan == Qstring) && scan[1] == Inpar)
+	    return 1;
+	if ((*scan == Inang || *scan == OutangProc ||
+	     (scan == word && *scan == Equals)) && scan[1] == Inpar)
+	    return 1;
+    }
+    return 0;
+}
+
+/**/
+static int
 desktop_pipeline_has_substitution(LinkList args)
 {
     LinkNode node;
 
-    for (node = firstnode(args); node; incnode(node)) {
-	char *word = (char *)getdata(node);
-	char *scan;
-
-	for (scan = word; *scan; scan++) {
-	    if (*scan == Tick || *scan == Qtick)
-		return 1;
-	    if ((*scan == String || *scan == Qstring) && scan[1] == Inpar)
-		return 1;
-	    if ((*scan == Inang || *scan == OutangProc ||
-		 (scan == word && *scan == Equals)) && scan[1] == Inpar)
-		return 1;
-	}
-    }
+    for (node = firstnode(args); node; incnode(node))
+	if (desktop_word_has_substitution((char *)getdata(node)))
+	    return 1;
     return 0;
+}
+
+/*
+ * Whether every redirection here is one this shell can perform on itself.
+ *
+ * It can perform most of them, and does it upstream's way: open the file, movefd the original out
+ * of the way, redup the new one over it, and fixfds it back when the command is done. Nothing
+ * forks, so that is the shell's own descriptor table -- and the launcher hands a child whatever
+ * descriptors 0, 1 and 2 have become. See ports/zsh/README.md.
+ *
+ * What it cannot do is process substitution, which is a second process joined by a pipe: `< <(cmd)`
+ * and `> >(cmd)` arrive as their own redirection types, and a substitution inside an ordinary
+ * redirection's name is the same thing one expansion later.
+ */
+
+/**/
+static int
+desktop_redirection_supported(LinkList redir)
+{
+    LinkNode node;
+
+    if (!redir)
+	return 1;
+
+    for (node = firstnode(redir); node; incnode(node)) {
+	Redir fn = (Redir)getdata(node);
+
+	if (fn->type == REDIR_INPIPE || fn->type == REDIR_OUTPIPE)
+	    return 0;
+	if (desktop_word_has_substitution(fn->name))
+	    return 0;
+    }
+    return 1;
 }
 
 /**/
@@ -269,9 +312,9 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "    /* This is nonzero if the command is a current shell procedure? */\n"
         "    is_cursh = (is_builtin || is_shfunc || nullexec || type >= WC_CURSH);\n"
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
-        "    if ((how & Z_ASYNC) || input || output || (redir && nonempty(redir)) ||\n"
-        "        type == WC_SUBSH) {\n"
-        '        zerr("pipelines, redirections, background jobs and subshells are not supported");\n'
+        "    if ((how & Z_ASYNC) || input || output || type == WC_SUBSH ||\n"
+        "        !desktop_redirection_supported(redir)) {\n"
+        '        zerr("background jobs, subshells and process substitution are not supported");\n'
         "        lastval = 1;\n"
         "        return;\n"
         "    }\n"
@@ -293,6 +336,8 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
         "    {\n"
         "        char *command = findcmd(arg0, 1, defpath);\n"
+        "        fflush(stdout);\n"
+        "        fflush(stderr);\n"
         "        if (!command) {\n"
         '            zerr("command not found: %s", arg0);\n'
         "            lastval = 127;\n"
@@ -363,6 +408,19 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "\t\t    closem(FDT_INTERNAL, 0);\n"
         "\t\tif (coprocin != -1) {",
     )
+    # `exec < file` on an interactive shell asks init_io() to work out its terminal again, which
+    # means reopening /dev/tty and reconsidering SHTTY. The shell here has one terminal, took it
+    # from the descriptor it was given, and has nothing to gain by looking twice.
+    source = source.replace(
+        "\t\tif (nullexec == 1 && fn->fd1 == 0 &&\n"
+        "\t\t    isset(SHINSTDIN) && interact && !zleactive)\n"
+        "\t\t    init_io(NULL);",
+        "#ifndef DESKTOPOS_NATIVE_SPAWN\n"
+        "\t\tif (nullexec == 1 && fn->fd1 == 0 &&\n"
+        "\t\t    isset(SHINSTDIN) && interact && !zleactive)\n"
+        "\t\t    init_io(NULL);\n"
+        "#endif",
+    )
     source = source.replace(
         "\t\texecute(args, cflags, use_defpath);\n\t    } else",
         "\t\texecute(args, cflags, use_defpath);\n"
@@ -380,9 +438,33 @@ def patched_init(source: str) -> str:
     to do. That module is not built here -- see ports/zsh/README.md -- and a diagnostic about it
     before every interactive shell's first prompt is a line about something nobody asked for. So
     the attempt is made silently, which is what the third argument is for."""
-    return source.replace(
+    source = source.replace(
         '\t\t(void)load_module("zsh/compctl", NULL, 0);',
         '\t\t(void)load_module("zsh/compctl", NULL, 1);',
+    )
+
+    # MULTIOS is what makes `cmd > a > b` write to both, and zsh does it by forking a tee between
+    # the command and the files. Nothing forks here, so the option is turned off once the arguments
+    # have set the emulation that would otherwise turn it on -- and the last redirection wins,
+    # which is what every other shell does. Here and not in a startup file, because the scripted
+    # shells run `zsh -f` and read none.
+    #
+    # The flush beside it pins what the C library thinks standard output is while it is still the
+    # stream this shell was given. mlibc decides once, on a stream's first use, whether it may be
+    # seeked, and it never asks again -- so a shell whose first printf happened while `> file` was
+    # in force would go on trying to seek the terminal afterwards, and lose everything written to
+    # it. See ports/zsh/README.md.
+    marker = "    SHTTY = -1;\n    init_io(cmd);"
+    if marker not in source:
+        raise RuntimeError("zsh init.c no longer starts the way this expects")
+    return source.replace(
+        marker,
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    opts[MULTIOS] = 0;\n"
+        "    fflush(stdout);\n"
+        "    fflush(stderr);\n"
+        "#endif\n" + marker,
+        1,
     )
 
 

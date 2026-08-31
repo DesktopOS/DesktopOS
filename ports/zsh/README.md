@@ -6,8 +6,35 @@ target-side build tool.
 
 The port intentionally targets a small, useful shell. It supports shell syntax, variables,
 builtins, functions, `cd`, pathname expansion, sourced scripts, foreground external commands with
-arguments, environment variables, standard handles and exit status propagation, and a reduced
-form of foreground pipelines.
+arguments, environment variables, standard handles and exit status propagation, redirection, and a
+reduced form of foreground pipelines.
+
+## Redirection
+
+`>`, `>>`, `<`, `<>`, `>|`, `&>`, `n>`, `n>&m` and `>&-` work, for builtins, functions, compound
+commands and external commands alike, and they are zsh's own: `movefd` saves the descriptor,
+`addfd` and `redup` put the new one over it, and `fixfds` restores it when the command is done.
+Nothing forks, so that is the shell's own descriptor table being changed and put back -- which is
+also why it works: `library/base-files` keeps descriptors 0, 1 and 2 as ordinary entries, so
+`dup2` may put a file where standard output was.
+
+An external command is not given descriptors, though. A process is built holding channels -- see
+`services/loader/loader.capnp` -- so `ports/zsh/launcher.cpp` asks its own table what descriptors
+0, 1 and 2 have become and hands the child the answer: a descriptor that is still one of the
+streams this shell was given is that channel, duplicated, and one that is a file is served to the
+child as a `Stream` over the descriptor the shell is holding. So the launcher knows nothing about
+redirection syntax, and `2>&1`, `>&2` and `exec > file` all reach a child without it.
+
+Three deliberate differences from a Unix shell:
+
+- **`MULTIOS` is off**, and cannot usefully be turned on. `cmd > a > b` writes to both upstream by
+  forking a `tee` between the command and the files. Here the last redirection wins, which is what
+  every shell without the option does.
+- **`>&-` gives a child a stream that discards** rather than no descriptor at all. POSIX would have
+  the child's write fail with `EBADF`; a `Stream` has no way to say that, and one whose writes
+  never complete would be worse. The shell's own descriptor really is closed.
+- **Process substitution is refused**: `<(...)`, `>(...)` and `=(...)` are a second process joined
+  by a pipe, which needs `fork` and a name in the file system for the pipe to have.
 
 ## Pipelines without `fork()`
 
@@ -63,6 +90,6 @@ and is not a preference: it writes each line as it is entered, through `open(O_A
 history survives a machine that was switched off rather than exited. It also keeps zsh off the
 `HIST_SAVE_BY_COPY` path, which writes `$HISTFILE.new` and renames over it.
 
-General redirections, background processes, subshells, job control, signal handling and loadable
-modules are outside this port. Attempts to use process constructs that require `fork()` fail with a
-shell diagnostic instead of invoking an incomplete compatibility path.
+Background processes, subshells, job control, signal handling and loadable modules are outside this
+port. Attempts to use process constructs that require `fork()` fail with a shell diagnostic instead
+of invoking an incomplete compatibility path.

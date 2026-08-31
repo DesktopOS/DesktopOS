@@ -3593,7 +3593,45 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
                 "print nope | /Desktop/Apps/wc -l; print -- pipeline-rejected:$?; "
                 // Collection also resolves every executable before the first stage can start.
                 "/Desktop/Apps/not-there | /Desktop/Apps/true; "
-                "print -- pipeline-not-found:${(j:,:)pipestatus}:$?");
+                "print -- pipeline-not-found:${(j:,:)pipestatus}:$?; "
+                // Redirection. The shell performs these on its own descriptors, upstream's way,
+                // and the launcher hands a child whatever descriptors 0, 1 and 2 have become --
+                // so a builtin, a compound command and an external command all redirect through
+                // the one mechanism. The directory is made by the test before the shell starts.
+                "dir=/Volumes/Data/redirection; "
+                "print -- one > $dir/out; print -- two >> $dir/out; "
+                // Two reads under one redirection, which is a compound command run in this shell:
+                // they share the descriptor, so the second continues where the first stopped.
+                "{ read first; read second } < $dir/out; "
+                "print -- redir-file:$first:$second; "
+                // The line that says fixfds() put descriptor 1 back. Everything after it in this
+                // capture is proof of the same thing, but this is the one that names it.
+                "print -- redir-restored; "
+                "/Desktop/Apps/sed 's/^/redir-in:/' < $dir/out; "
+                "/Desktop/Apps/printf 'copied\\n' > $dir/copied; "
+                "read copied < $dir/copied; print -- redir-copied:$copied; "
+                "/Desktop/Apps/ls /definitely-not-present 2> $dir/errors; "
+                "print -- redir-status:$?; "
+                "read failure < $dir/errors; print -- redir-stderr:${failure:+seen}; "
+                "/Desktop/Apps/ls /definitely-not-present > $dir/merged 2>&1; "
+                "read merged < $dir/merged; print -- redir-merged:${merged:+seen}; "
+                // Both ends of one child, neither of them this shell's.
+                "/Desktop/Apps/cat < $dir/out > $dir/session; "
+                "{ read through } < $dir/session; print -- redir-through:$through; "
+                // A closed descriptor. The child is given a stream that discards rather than one
+                // whose writes fail, which is not what POSIX says -- see ports/zsh/README.md.
+                "/Desktop/Apps/printf 'discarded\\n' >&-; print -- redir-closed:$?; "
+                // MULTIOS is off, so the last redirection wins rather than a tee being forked.
+                "print -- last > $dir/out > $dir/appended; "
+                "read multios < $dir/appended; print -- redir-multios:$multios; "
+                // Still rejected, and rejected before anything is opened: process substitution
+                // is a second process joined by a pipe, and a subshell is a clone of this one.
+                // Under eval, because the diagnostic is an error and an error ends a -c script --
+                // eval is what puts the shell back on its feet so the rest of this can run.
+                "eval '/Desktop/Apps/cat < <(/Desktop/Apps/true)'; "
+                "print -- redir-substitution:$?; "
+                "eval '( print -- sub ) > $dir/out'; print -- redir-subshell:$?; "
+                "print -- redir-last");
 
   auto environment = request.initEnvironment(5);
   environment.set(0, "PATH=/Desktop/Apps");
@@ -3631,8 +3669,26 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// Where the redirection cases in the script below write. Made here rather than by the shell so
+// that what is being tested is redirection and not whichever toybox command would have made it,
+// and cleaned first because the volume is not remade between boots.
+constexpr const char *kRedirectionDirectory = "/Volumes/Data/redirection";
+
+static void clearRedirectionDirectory() {
+  for (const char *name : {"out", "appended", "errors", "merged", "copied", "session", "here"}) {
+    unlink((std::string(kRedirectionDirectory) + "/" + name).c_str());
+  }
+  rmdir(kRedirectionDirectory);
+}
+
 static int useZsh() {
   debugf("Running a foreground zsh command script through the Loader:\n");
+
+  clearRedirectionDirectory();
+  if (mkdir(kRedirectionDirectory, 0755)) {
+    debugf("  making somewhere for the shell to redirect into said errno %d.\n", errno);
+    return 1;
+  }
 
   desktop::ChannelHandle channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
@@ -3690,6 +3746,21 @@ static int useZsh() {
       "pipeline-not:0,1:0",
       "pipeline-rejected:1",
       "pipeline-not-found:127,127:127",
+      // Redirection: what was written, and that the shell still had its own output afterwards.
+      "redir-file:one:two",
+      "redir-restored",
+      "redir-in:one",
+      "redir-in:two",
+      "redir-copied:copied",
+      "redir-status:1",
+      "redir-stderr:seen",
+      "redir-merged:seen",
+      "redir-through:one",
+      "redir-closed:0",
+      "redir-multios:last",
+      "redir-substitution:1",
+      "redir-subshell:1",
+      "redir-last",
   };
   for (auto fragment : expected) {
     if (text.find(fragment) == std::string::npos) {
