@@ -140,11 +140,11 @@ private:
   uint32_t foreground_ = kDefaultForeground;
   uint32_t background_ = kDefaultBackground;
 
-  // The rows that have changed since the last flush, as a span rather than a set. A console writes
-  // in lines and scrolls whole screens, so one span is what almost every write touches and a set
-  // would be bookkeeping for the case that does not happen.
-  uint32_t dirtyTop_ = 0;
-  uint32_t dirtyBottom_ = 0;
+  // The rows that have changed since the last flush, one flag each. A span between the first and
+  // the last would be most of the screen every time a full-screen editor moved its cursor: it
+  // redraws the line the cursor is on and the status line at the foot of the screen, and everything
+  // between them would go to the display only because those two are far apart.
+  std::vector<bool> dirtyRows_;
 
   // A glyph in the last column owes a line break, which is taken when the next glyph arrives
   // rather than when the glyph that filled the column was drawn. See put().
@@ -191,14 +191,16 @@ void Screen::dirty(uint32_t top, uint32_t height) {
   auto bottom = top + height;
   bottom = (bottom > height_) ? height_ : bottom;
 
-  if (dirtyBottom_ == dirtyTop_) {
-    dirtyTop_ = top;
-    dirtyBottom_ = bottom;
+  if (top >= bottom) {
     return;
   }
 
-  dirtyTop_ = (top < dirtyTop_) ? top : dirtyTop_;
-  dirtyBottom_ = (bottom > dirtyBottom_) ? bottom : dirtyBottom_;
+  auto last = (bottom + kCellHeight - 1) / kCellHeight;
+  last = (last > rows_) ? rows_ : last;
+
+  for (auto row = top / kCellHeight; row < last; ++row) {
+    dirtyRows_[row] = true;
+  }
 }
 
 void Screen::draw(char character) {
@@ -417,29 +419,44 @@ void Screen::place() {
 }
 
 desktop::base::Async<bool> Screen::flush(desktop::rpc::Display::Client &display) {
-  if (dirtyBottom_ == dirtyTop_) {
-    co_return true;
+  auto everything = true;
+
+  // One message per run of changed rows. Two rows a screen apart are two messages rather than one
+  // covering everything between them, which is the trade here: a round trip costs less than copying
+  // the rows that did not change, and a caller that changed a run of them changed all of it.
+  for (uint32_t row = 0; row < rows_;) {
+    if (!dirtyRows_[row]) {
+      ++row;
+      continue;
+    }
+
+    auto first = row;
+    while ((row < rows_) && dirtyRows_[row]) {
+      ++row;
+    }
+
+    auto request = display.flushRequest();
+    request.setX(0);
+    request.setY(first * kCellHeight);
+    request.setWidth(width_);
+    request.setHeight((row - first) * kCellHeight);
+
+    auto shown = co_await request.send();
+    if (!shown.ok()) {
+      // Left dirty rather than forgotten, so that the next flush covers what this one could not
+      // put up. What was drawn is in the framebuffer either way.
+      desktop::base::logWarning("Putting rows %u to %u on the screen failed with %ld.", first,
+                                row - 1, static_cast<long>(shown.status()));
+      everything = false;
+      continue;
+    }
+
+    for (auto shownRow = first; shownRow < row; ++shownRow) {
+      dirtyRows_[shownRow] = false;
+    }
   }
 
-  auto top = dirtyTop_;
-  auto height = dirtyBottom_ - dirtyTop_;
-  dirtyTop_ = 0;
-  dirtyBottom_ = 0;
-
-  auto request = display.flushRequest();
-  request.setX(0);
-  request.setY(top);
-  request.setWidth(width_);
-  request.setHeight(height);
-
-  auto shown = co_await request.send();
-  if (!shown.ok()) {
-    desktop::base::logWarning("Putting %u rows on the screen failed with %ld.", height,
-                              static_cast<long>(shown.status()));
-    co_return false;
-  }
-
-  co_return true;
+  co_return everything;
 }
 
 desktop::base::Async<bool> Screen::showCursor(desktop::rpc::Display::Client &display) {
@@ -531,6 +548,7 @@ bool Screen::attach(desktop::base::Executor &executor, desktop::ChannelHandle de
 
   columns_ = width_ / kCellWidth;
   rows_ = height_ / kCellHeight;
+  dirtyRows_.assign(rows_, false);
 
   if (!columns_ || !rows_) {
     desktop::base::logError("A %ux%u display holds no characters of %ux%u.", width_, height_,

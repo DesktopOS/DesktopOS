@@ -166,6 +166,12 @@ always after the last thing printed and useless the moment it is not. It is the 
 cursor drawn inverted, put on the screen when a read is waiting and lifted before anything else is
 drawn.
 
+**What goes to the display is the rows that changed.** Not the span between the first and the
+last: a screen editor redraws the line its cursor is on and the status line at the foot of the
+screen and nothing in between, so a span would put most of the screen on the display every time the
+cursor moved a row. Each run of changed rows is a message of its own, because a round trip costs
+less than copying the rows that did not change.
+
 **A read is what asks for it.** The cursor marks where the person typing is, and a read that
 nothing can answer is exactly when the terminal is waiting for them. Putting it on at the end of
 every write instead leaves one wherever a write happened to stop: a program draws a frame in
