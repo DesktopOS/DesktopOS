@@ -7805,6 +7805,136 @@ static int usePosixWrites() {
   return failures;
 }
 
+// The descriptor table, once descriptors 0, 1 and 2 stopped being carved out of it.
+//
+// This is the thing a shell's redirection is made of, and it is checked here rather than through
+// the shell so that a failure says which of the two halves broke. Everything below happens to this
+// program's own standard output, so the saves are taken first and put back last -- and nothing
+// between them may printf, because for most of it descriptor 1 is a file.
+static int usePosixDescriptors() {
+  debugf("Redirecting this program's own descriptors:\n");
+
+  const std::string directory = std::string(kDataRoot) + "/descriptors";
+  const std::string path = directory + "/redirected";
+  const std::string second = directory + "/reopened";
+  constexpr const char *kFirst = "through descriptor one\n";
+  constexpr const char *kSecond = "through descriptor two\n";
+
+  int failures = 0;
+
+  unlink(path.c_str());
+  unlink(second.c_str());
+  rmdir(directory.c_str());
+  if (mkdir(directory.c_str(), 0755)) {
+    debugf("  mkdir said errno %d.\n", errno);
+    return failures + 1;
+  }
+
+  // Whatever stdio is holding, before the descriptor under it moves.
+  fflush(nullptr);
+
+  // Where a shell puts the original while the command runs: above 9, so that a redirection naming
+  // a single digit cannot collide with one.
+  auto savedOut = fcntl(1, F_DUPFD, 10);
+  auto savedError = fcntl(2, F_DUPFD, 10);
+  if ((savedOut < 10) || (savedError < 10)) {
+    debugf("  saving descriptors 1 and 2 gave %d and %d, errno %d.\n", savedOut, savedError, errno);
+    rmdir(directory.c_str());
+    return failures + 1;
+  }
+
+  auto terminalBefore = isatty(1);
+
+  auto file = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+  if (file < 0) {
+    debugf("  open said errno %d.\n", errno);
+    failures += 1;
+  } else if (dup2(file, 1) != 1) {
+    debugf("  dup2 onto descriptor 1 said errno %d.\n", errno);
+    failures += 1;
+    close(file);
+  } else {
+    // The file is at 1 now, and the descriptor it was opened on is closed -- which is exactly what
+    // zsh's redup() does once it has put the copy where the command will look.
+    close(file);
+
+    // Merging, which is what 2>&1 means: one description under two numbers, so the two share a
+    // position and neither overwrites the other.
+    failures += dup2(1, 2) != 2;
+
+    failures += write(1, kFirst, strlen(kFirst)) != static_cast<ssize_t>(strlen(kFirst));
+    failures += write(2, kSecond, strlen(kSecond)) != static_cast<ssize_t>(strlen(kSecond));
+
+    auto terminalDuring = isatty(1);
+
+    // Closing one of the three and opening again, which is the other spelling of a redirection and
+    // the one that says the free-descriptor search really does start at zero.
+    failures += close(1) != 0;
+    auto reopened = open(second.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (reopened != 1) {
+      debugf("  open after close(1) answered %d rather than 1, errno %d.\n", reopened, errno);
+      failures += 1;
+    }
+    if (reopened >= 0) {
+      close(reopened);
+    }
+
+    // And back, which is fixfds(): the shell restores what it saved and the terminal is the
+    // terminal again.
+    failures += dup2(savedOut, 1) != 1;
+    failures += dup2(savedError, 2) != 2;
+    auto terminalAfter = isatty(1);
+
+    debugf("  descriptor 1 is a terminal before, during and after: %s, %s, %s.\n",
+           terminalBefore ? "yes" : "no", terminalDuring ? "yes" : "no",
+           terminalAfter ? "yes" : "no");
+    failures += !terminalBefore || terminalDuring || !terminalAfter;
+
+    // What the two descriptors wrote, in the order they wrote it and with nothing overwritten.
+    std::string expected = std::string(kFirst) + kSecond;
+    std::vector<char> read(expected.size() + 16, 0);
+    auto back = open(path.c_str(), O_RDONLY);
+    auto moved = (back < 0) ? -1 : ::read(back, read.data(), read.size());
+    if (back >= 0) {
+      close(back);
+    }
+
+    auto matched = (moved == static_cast<ssize_t>(expected.size())) &&
+                   !memcmp(read.data(), expected.data(), expected.size());
+    debugf("  both descriptors wrote to the one file, sharing its position: %s.\n",
+           matched ? "yes" : "no");
+    failures += !matched;
+  }
+
+  failures += close(savedOut) != 0;
+  failures += close(savedError) != 0;
+
+  // A descriptor that was closed is a bad one, whichever number it is.
+  auto spare = open(path.c_str(), O_RDONLY);
+  failures += spare < 0;
+  if (spare >= 0) {
+    failures += close(spare) != 0;
+    errno = 0;
+    failures += (close(spare) != -1) || (errno != EBADF);
+    errno = 0;
+    failures += (dup2(spare, 5) != -1) || (errno != EBADF);
+  }
+
+  // A table is not sized to whatever number a caller asks for.
+  auto bounded = open(path.c_str(), O_RDONLY);
+  if (bounded >= 0) {
+    errno = 0;
+    failures += (dup2(bounded, 1 << 24) != -1) || (errno != EBADF);
+    close(bounded);
+  }
+
+  failures += unlink(path.c_str()) != 0;
+  failures += unlink(second.c_str()) != 0;
+  failures += rmdir(directory.c_str()) != 0;
+
+  return failures;
+}
+
 static int useStandardLibrary() {
   std::vector<std::string> words = {"the", "quick", "brown", "fox"};
   std::sort(words.begin(), words.end());
@@ -9422,6 +9552,11 @@ int main(int argc, char *argv[], char *[]) {
 
   // And writing through it, which is the same descriptors in the other direction.
   if (auto result = runTest("usePosixWrites", usePosixWrites)) {
+    return result;
+  }
+
+  // And the table those descriptors live in, which is what a shell redirects through.
+  if (auto result = runTest("usePosixDescriptors", usePosixDescriptors)) {
     return result;
   }
 

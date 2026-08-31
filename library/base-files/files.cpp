@@ -54,15 +54,16 @@ namespace {
 
 constexpr size_t kPageSize = 0x1000;
 
-// The three the C library has before anything is opened. Nothing here owns them yet, so the first
-// file a program opens is still the fourth.
-constexpr int kFirstDescriptor = 3;
+// How many streams a process is given when it is built: standard input, output and error. It is a
+// count of the streams and no longer the lowest descriptor a file may have -- descriptors 0, 1 and
+// 2 are ordinary entries in the table below, which is what lets dup2() put a file at 1 and is the
+// whole of what makes redirection possible. See phase 5 of services/output.md.
+constexpr int kStandardStreams = 3;
 
-// The three above, which this answers for without owning yet: the C library asks the same questions
-// of every descriptor, and a console told it was a bad one is a stream stdio stops using. Writing
-// to one comes through here now rather than going straight to a system call, which is the seam a
-// console gets attached to in phase 5 of services/output.md.
-bool isConsole(int descriptor) { return (descriptor >= 0) && (descriptor < kFirstDescriptor); }
+// As many descriptors as one process may hold. There is nothing below this to run out of, so the
+// only thing a limit is for is refusing dup2(fd, 1 << 30) rather than trying to size a table for
+// it.
+constexpr int kDescriptorLimit = 4096;
 
 bool isTerminalPath(std::string_view path) {
   return (path == "/dev/tty") || (path == "/dev/console");
@@ -203,16 +204,15 @@ private:
   rpc::Stream::Client *streamFor(int descriptor);
 
   Descriptor *find(int descriptor) {
-    auto index = static_cast<size_t>(descriptor - kFirstDescriptor);
-    if ((descriptor < kFirstDescriptor) || (index >= descriptors_.size()) ||
-        !descriptors_[index].open) {
+    auto index = static_cast<size_t>(descriptor);
+    if ((descriptor < 0) || (index >= descriptors_.size()) || !descriptors_[index].open) {
       return nullptr;
     }
 
     return &descriptors_[index];
   }
 
-  int place(Descriptor opened, int minimum = kFirstDescriptor);
+  int place(Descriptor opened, int minimum, int *descriptor);
 
   // Walks to a path and maps what it names. The status is an errno.
   int locate(const char *path, FileDescription &into, bool &directory, bool followLast = true);
@@ -272,7 +272,7 @@ private:
     std::unique_ptr<rpc::Stream::Client> owned;
   };
 
-  Stream streams_[kFirstDescriptor];
+  Stream streams_[kStandardStreams];
 };
 
 // Where a process starts.
@@ -288,6 +288,21 @@ private:
 // A PWD naming nothing costs a relative path ENOENT, which is what a Unix process whose directory
 // was removed underneath it also gets.
 Files::Files() {
+  // The three a process was built holding. Ordinary entries, so that closing one closes it and
+  // dup2() may put a file where one of them was -- which is what a shell does to redirect. What
+  // each of them writes to is resolved on first use; see streamFor().
+  descriptors_.resize(kStandardStreams);
+  for (int stream = 0; stream < kStandardStreams; ++stream) {
+    auto &entry = descriptors_[static_cast<size_t>(stream)];
+    entry.open = true;
+    entry.stream = stream;
+
+    // Both directions, whichever of the three it is: a terminal is one object read and written
+    // through the same channel, and a duplicate of one has to report the same -- see
+    // services/terminal.md for what zsh does with the answer.
+    entry.flags = O_RDWR;
+  }
+
   const auto *inherited = getenv("PWD");
   if (!inherited || (*inherited != '/')) {
     return;
@@ -949,23 +964,35 @@ int Files::list(const char *path, DirectoryDescription &directory) {
   return error;
 }
 
-int Files::place(Descriptor opened, int minimum) {
-  if (minimum < kFirstDescriptor) {
-    minimum = kFirstDescriptor;
+// The lowest free descriptor at or above a minimum, which is what open() promises and what makes
+// the close-then-open half of a shell's redirection land where it means to.
+int Files::place(Descriptor opened, int minimum, int *descriptor) {
+  if (minimum < 0) {
+    minimum = 0;
   }
-  auto first = static_cast<size_t>(minimum - kFirstDescriptor);
+  if (minimum >= kDescriptorLimit) {
+    return EMFILE;
+  }
+
+  auto first = static_cast<size_t>(minimum);
   if (descriptors_.size() < first) {
     descriptors_.resize(first);
   }
   for (size_t index = first; index < descriptors_.size(); ++index) {
     if (!descriptors_[index].open) {
       descriptors_[index] = std::move(opened);
-      return static_cast<int>(index) + kFirstDescriptor;
+      *descriptor = static_cast<int>(index);
+      return 0;
     }
   }
 
+  if (descriptors_.size() >= static_cast<size_t>(kDescriptorLimit)) {
+    return EMFILE;
+  }
+
   descriptors_.push_back(std::move(opened));
-  return static_cast<int>(descriptors_.size()) - 1 + kFirstDescriptor;
+  *descriptor = static_cast<int>(descriptors_.size()) - 1;
+  return 0;
 }
 
 // open() is openat() against the working directory, and is not written out a second time here.
@@ -1002,8 +1029,7 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     opened.flags = flags;
     opened.stream = 0;
     opened.path = std::move(resolved);
-    *descriptor = place(std::move(opened));
-    return 0;
+    return place(std::move(opened), 0, descriptor);
   }
 
   auto writable = (flags & O_ACCMODE) != O_RDONLY;
@@ -1070,8 +1096,7 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     opened.file->position = opened.file->size;
   }
 
-  *descriptor = place(std::move(opened));
-  return 0;
+  return place(std::move(opened), 0, descriptor);
 }
 
 int Files::resolveAt(int directory, const char *path, std::string &normalized) {
@@ -1100,10 +1125,10 @@ int Files::resolveAt(int directory, const char *path, std::string &normalized) {
   return normalize(combined.c_str(), normalized);
 }
 
+// Which of the streams this process was built holding is behind a descriptor, or -1 for a file.
+// A duplicate carries the answer with it, so this is a question about the entry rather than about
+// the number: after `> file` descriptor 1 is a file, and after `exec 3>&1` descriptor 3 is not.
 int Files::streamOf(int descriptor) {
-  if (isConsole(descriptor)) {
-    return descriptor;
-  }
   auto *entry = find(descriptor);
   return entry ? entry->stream : -1;
 }
@@ -1253,7 +1278,7 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
 // Given none, the console is opened by name and both output descriptors share it -- which is what
 // makes the ordinary case cost the Loader nothing.
 rpc::Stream::Client *Files::streamFor(int descriptor) {
-  if ((descriptor < 0) || (descriptor >= kFirstDescriptor)) {
+  if ((descriptor < 0) || (descriptor >= kStandardStreams)) {
     return nullptr;
   }
 
@@ -1390,12 +1415,6 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
 }
 
 int Files::close(int descriptor) {
-  // Answered rather than refused, and it changes nothing: the console is not reached through a
-  // descriptor, so there is nothing here for closing one to have closed.
-  if (isConsole(descriptor)) {
-    return 0;
-  }
-
   auto *file = find(descriptor);
   if (!file) {
     return EBADF;
@@ -1415,17 +1434,18 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
   *into = {};
 
   if (descriptor >= 0) {
-    // The three a program starts with. Nothing here answers for them, but the C library asks: stdio
-    // calls fstat on every stream it opens to decide how to buffer it, and a console told it was a
-    // regular file of no length is a console stdio would try to seek.
-    if (descriptor < kFirstDescriptor) {
-      into->kind = base::FileKind::kCharacter;
-      return 0;
-    }
-
     auto *entry = find(descriptor);
     if (!entry) {
       return EBADF;
+    }
+
+    // A stream rather than a file. The C library asks: stdio calls fstat on every stream it opens
+    // to decide how to buffer it, and a console told it was a regular file of no length is a
+    // console stdio would try to seek. It is the entry that is asked and not the number, so a
+    // descriptor a shell redirected to a file answers as the file -- which is what isatty() reads.
+    if (entry->stream >= 0) {
+      into->kind = base::FileKind::kCharacter;
+      return 0;
     }
 
     if (entry->directory) {
@@ -1814,8 +1834,7 @@ int Files::openDirectory(const char *path, int *descriptor) {
   opened.open = true;
   opened.directory = std::move(directory);
   normalize(path, opened.path);
-  *descriptor = place(std::move(opened));
-  return 0;
+  return place(std::move(opened), 0, descriptor);
 }
 
 int Files::measureAt(int directory, const char *path, bool follow, base::FileInformation *into) {
@@ -1939,48 +1958,48 @@ int Files::chdir(const char *path) {
   return 0;
 }
 
+// A copy of the whole entry, which is what makes a duplicate share the position and the flags as
+// well as the file: they are one description under two numbers, as POSIX has always had it.
 int Files::duplicate(int descriptor, int minimum, int *copy) {
-  Descriptor duplicated;
-  if (isConsole(descriptor)) {
-    duplicated.open = true;
-    duplicated.stream = descriptor;
-  } else {
-    auto *source = find(descriptor);
-    if (!source) {
-      return EBADF;
-    }
-    duplicated = *source;
+  auto *source = find(descriptor);
+  if (!source) {
+    return EBADF;
   }
 
-  *copy = place(std::move(duplicated), minimum);
-  return 0;
+  return place(Descriptor(*source), minimum, copy);
 }
 
+// The same, onto a number the caller chooses rather than the lowest free one. This is dup2(), and
+// it is the whole of what a shell does to redirect: open the file, put it where the command will
+// look, and put back afterwards what was saved.
 int Files::duplicateTo(int descriptor, int copy) {
+  if ((copy < 0) || (copy >= kDescriptorLimit)) {
+    return EBADF;
+  }
+  auto *source = find(descriptor);
+  if (!source) {
+    return EBADF;
+  }
   if (descriptor == copy) {
-    return (isConsole(descriptor) || find(descriptor)) ? 0 : EBADF;
-  }
-  if (copy < kFirstDescriptor) {
-    return ENOSYS;
+    return 0;
   }
 
-  Descriptor duplicated;
-  if (isConsole(descriptor)) {
-    duplicated.open = true;
-    duplicated.stream = descriptor;
-  } else {
-    auto *source = find(descriptor);
-    if (!source) {
-      return EBADF;
-    }
-    duplicated = *source;
-  }
+  Descriptor duplicated(*source);
 
-  auto index = static_cast<size_t>(copy - kFirstDescriptor);
+  auto index = static_cast<size_t>(copy);
   if (descriptors_.size() <= index) {
     descriptors_.resize(index + 1);
   }
-  descriptors_[index] = std::move(duplicated);
+
+  // What was there is closed first, and closing means the same here as it does in close(): the
+  // last descriptor holding a file it wrote to is what writes it back, and dropping the entry
+  // without that would lose the bytes silently.
+  auto &replaced = descriptors_[index];
+  if (replaced.open && replaced.file && (replaced.file.use_count() == 1)) {
+    (void)flush(*replaced.file);
+  }
+
+  replaced = std::move(duplicated);
   return 0;
 }
 
