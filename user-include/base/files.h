@@ -175,6 +175,16 @@ struct FileOperations {
   // streams ask the service behind them. EBADF identifies a closed descriptor, and ENOSYS a
   // descriptor kind for which readiness has no useful meaning yet.
   int (*readiness)(int descriptor, bool *readable, bool *writable);
+
+  // Which of the streams the process was built holding a descriptor is -- 0, 1 or 2 -- or -1 for
+  // one that is a file. EBADF for one that is closed.
+  //
+  // This is what lets a shell hand a child the redirection it has just applied to itself. A child
+  // is given channels rather than descriptors (see services/loader/loader.capnp), so the shell has
+  // to know, of each of its own three, whether there is a channel to pass on or bytes to serve --
+  // and only the file table knows. fstat cannot answer it: two descriptors are both character
+  // devices and are still two different streams.
+  int (*streamIndex)(int descriptor, int *stream);
 };
 
 // Installs them, which whatever provides files does once before anything can ask. Null uninstalls,

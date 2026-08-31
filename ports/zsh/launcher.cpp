@@ -4,6 +4,7 @@
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
+#include <base/files.h>
 #include <base/handle.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -72,12 +73,59 @@ bool passStream(ChannelHandle source, ChannelHandle &destination) {
          SystemCallError::kSuccess;
 }
 
+// A Stream this process serves, and the channels it has handed out for it.
+//
+// A child is given channels rather than descriptors -- see services/loader/loader.capnp -- so
+// anything the shell wants a child to read or write that is not already a channel has to be served
+// from here. Each handout is a channel pair and a server of its own, because a channel is one per
+// caller; what they have in common is the object below them.
+class ServedStream : public rpc::Stream::Service {
+public:
+  explicit ServedStream(base::Executor &executor) : executor_(executor) {}
+
+  void shutdown() {
+    for (auto &endpoint : endpoints_) {
+      endpoint->server->stop();
+      endpoint->channel.close();
+    }
+  }
+
+  bool finished() const {
+    return std::all_of(endpoints_.begin(), endpoints_.end(),
+                       [](const auto &endpoint) { return endpoint->server->finished(); });
+  }
+
+protected:
+  ChannelHandle endpoint() {
+    auto pair = base::Channel::create();
+    auto endpoint = std::make_unique<Endpoint>();
+    endpoint->channel = std::move(pair.first);
+    endpoint->server =
+        std::make_unique<rpc::Stream::Server>(executor_, endpoint->channel.handle(), *this);
+    endpoint->server->start();
+    endpoints_.push_back(std::move(endpoint));
+    return pair.second.release();
+  }
+
+  base::Executor &executor_;
+
+private:
+  struct Endpoint {
+    base::Channel channel;
+    std::unique_ptr<rpc::Stream::Server> server;
+  };
+
+  std::vector<std::unique_ptr<Endpoint>> endpoints_;
+};
+
 // The middle of a pipeline is a Stream service, not a kernel object. A write is kept pending when
 // the 64 KiB buffer is full, and a read is kept pending when it is empty. Those pending RPC calls
 // are the backpressure: neither child can outrun the other, and the shell never has to clone
 // itself merely to wait on both sides of a byte queue.
-class PipeStream : public rpc::Stream::Service {
+class PipeStream : public ServedStream {
 public:
+  using ServedStream::ServedStream;
+
   base::rpc::Handled write(WriteContext context) override {
     auto data = context.params().getData();
     if (!data.size() || !readerOpen_) {
@@ -136,18 +184,6 @@ public:
   ChannelHandle writer() { return endpoint(); }
   ChannelHandle reader() { return endpoint(); }
 
-  void shutdown() {
-    for (auto &endpoint : endpoints_) {
-      endpoint->server->stop();
-      endpoint->channel.close();
-    }
-  }
-
-  bool finished() const {
-    return std::all_of(endpoints_.begin(), endpoints_.end(),
-                       [](const auto &endpoint) { return endpoint->server->finished(); });
-  }
-
   void closeWriter() {
     writerOpen_ = false;
     while (!writers_.empty()) {
@@ -177,22 +213,6 @@ public:
 
 private:
   static constexpr size_t kCapacity = 64 * 1024;
-
-  struct Endpoint {
-    base::Channel channel;
-    std::unique_ptr<rpc::Stream::Server> server;
-  };
-
-  ChannelHandle endpoint() {
-    auto pair = base::Channel::create();
-    auto endpoint = std::make_unique<Endpoint>();
-    endpoint->channel = std::move(pair.first);
-    endpoint->server =
-        std::make_unique<rpc::Stream::Server>(executor_, endpoint->channel.handle(), *this);
-    endpoint->server->start();
-    endpoints_.push_back(std::move(endpoint));
-    return pair.second.release();
-  }
 
   void accept(WriteContext &context) {
     auto data = context.params().getData();
@@ -229,17 +249,94 @@ private:
     }
   }
 
-public:
-  explicit PipeStream(base::Executor &executor) : executor_(executor) {}
-
 private:
-  base::Executor &executor_;
   std::deque<kj::byte> buffer_;
   std::deque<WriteContext> writers_;
   std::deque<ReadContext> readers_;
-  std::vector<std::unique_ptr<Endpoint>> endpoints_;
   bool writerOpen_ = true;
   bool readerOpen_ = true;
+};
+
+// A descriptor of this shell's, served to a child as the Stream it reads or writes.
+//
+// This is the other half of what redirection is here. zsh applies a redirection to its own
+// descriptors in the ordinary way -- movefd, addfd, redup -- and then the descriptor is a file,
+// which is not a channel and cannot be handed on. So the shell keeps it and answers for it.
+//
+// Only ever over a descriptor that is a file. A descriptor that is still one of the streams this
+// process was given is passed on as the channel it already is: serving one from here would mean
+// the file library sending a message on its own executor while this one is stopped inside the
+// call, and if the two named the same stream neither would move again.
+//
+// A descriptor of -1 discards. That is what a child gets for `>&-`, which is not what POSIX says
+// -- there the child's write fails -- but the alternative is a Stream whose writes never complete.
+class FileStream : public ServedStream {
+public:
+  FileStream(base::Executor &executor, int descriptor)
+      : ServedStream(executor), descriptor_(descriptor) {}
+
+  ChannelHandle handout() { return endpoint(); }
+
+  base::rpc::Handled write(WriteContext context) override {
+    auto data = context.params().getData();
+    auto written = static_cast<uint32_t>(data.size());
+    if (data.size() && (descriptor_ >= 0)) {
+      auto moved = ::write(descriptor_, data.begin(), data.size());
+      written = (moved > 0) ? static_cast<uint32_t>(moved) : 0;
+    }
+
+    context.results().setWritten(written);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled read(ReadContext context) override {
+    auto count = context.params().getCount();
+    std::vector<uint8_t> buffer(count);
+    long moved = 0;
+    if (count && (descriptor_ >= 0)) {
+      auto got = ::read(descriptor_, buffer.data(), buffer.size());
+      moved = (got > 0) ? got : 0;
+    }
+
+    auto data = context.results().initData(static_cast<unsigned>(moved));
+    for (long index = 0; index < moved; ++index) {
+      data[static_cast<unsigned>(index)] = buffer[static_cast<size_t>(index)];
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled mode(ModeContext context) override {
+    context.results().setTerminal(false);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setMode(SetModeContext context) override {
+    context.results().setAccepted(false);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled windowSize(WindowSizeContext context) override {
+    context.results().setColumns(0);
+    context.results().setRows(0);
+    context.reply();
+    co_return;
+  }
+
+  // A file is always ready, in both directions: reading it is a memcpy out of its pages and
+  // writing it is a memcpy in. There is nothing here for poll() to wait on.
+  base::rpc::Handled readiness(ReadinessContext context) override {
+    context.results().setReadable(true);
+    context.results().setWritable(true);
+    context.reply();
+    co_return;
+  }
+
+private:
+  int descriptor_;
 };
 
 class Pipeline {
@@ -297,21 +394,19 @@ public:
       if (index) {
         request.handles.standardIn = pipes_[index - 1]->reader();
       } else {
-        streamsReady = passStream(base::standardInChannel(), request.handles.standardIn);
+        streamsReady = shellStream(0, request.handles.standardIn);
       }
 
       if (index + 1 < count_) {
         request.handles.standardOut = pipes_[index]->writer();
       } else {
-        streamsReady =
-            streamsReady && passStream(base::standardOutChannel(), request.handles.standardOut);
+        streamsReady = streamsReady && shellStream(1, request.handles.standardOut);
       }
 
       if (stages_[index].pipe_error && index + 1 < count_) {
         request.handles.standardError = pipes_[index]->writer();
       } else {
-        streamsReady =
-            streamsReady && passStream(base::standardErrorChannel(), request.handles.standardError);
+        streamsReady = streamsReady && shellStream(2, request.handles.standardError);
       }
 
       if (!streamsReady) {
@@ -339,6 +434,39 @@ public:
   }
 
 private:
+  // What a child's descriptor should be, given what the shell's own descriptor is now.
+  //
+  // zsh has already applied any redirection the ordinary way, to its own table, so asking the
+  // descriptor is asking what the redirection said. One that is still a stream this process was
+  // given is that channel, duplicated -- the ordinary case, and the one where an invalid handle
+  // means the child opens the console for itself. One that is a file is served from here. One
+  // that was closed is served as a stream that discards.
+  bool shellStream(int descriptor, ChannelHandle &into) {
+    int stream = -1;
+    const auto *files = base::fileOperations();
+    auto closed = !files || !files->streamIndex || files->streamIndex(descriptor, &stream);
+
+    if (!closed && (stream >= 0)) {
+      ChannelHandle given;
+      switch (stream) {
+      case 0:
+        given = base::standardInChannel();
+        break;
+      case 1:
+        given = base::standardOutChannel();
+        break;
+      default:
+        given = base::standardErrorChannel();
+        break;
+      }
+      return passStream(given, into);
+    }
+
+    files_.push_back(std::make_unique<FileStream>(executor_, closed ? -1 : descriptor));
+    into = files_.back()->handout();
+    return true;
+  }
+
   base::Task wait(size_t index) {
     auto child = children_[index].handle();
     if (co_await base::Awaitable(executor_, child) == SystemCallError::kSuccess) {
@@ -393,14 +521,22 @@ private:
   }
 
   base::Task cleanup() {
+    std::vector<ServedStream *> served;
     for (auto &pipe : pipes_) {
-      pipe->shutdown();
+      served.push_back(pipe.get());
+    }
+    for (auto &file : files_) {
+      served.push_back(file.get());
     }
 
-    if (!pipes_.empty()) {
+    for (auto *stream : served) {
+      stream->shutdown();
+    }
+
+    if (!served.empty()) {
       auto timer = base::Timer::create();
-      while (!std::all_of(pipes_.begin(), pipes_.end(),
-                          [](const auto &pipe) { return pipe->finished(); })) {
+      while (!std::all_of(served.begin(), served.end(),
+                          [](const auto *stream) { return stream->finished(); })) {
         timer.set(kSystemCallTimerRelative, 1);
         (void)co_await base::Awaitable(executor_, timer.handle());
       }
@@ -415,6 +551,10 @@ private:
   const std::vector<std::string> &environment_;
   int *statuses_;
   std::vector<std::unique_ptr<PipeStream>> pipes_;
+
+  // One per redirected descriptor a child was given, kept until every child has ended: the child
+  // holds a channel to it and this is what is on the other end.
+  std::vector<std::unique_ptr<FileStream>> files_;
   std::vector<base::Process> children_;
   std::vector<bool> ended_;
   size_t running_ = 0;

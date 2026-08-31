@@ -188,6 +188,7 @@ public:
                uint64_t modified);
   int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
   int readiness(int descriptor, bool *readable, bool *writable);
+  int streamIndex(int descriptor, int *stream);
 
 private:
   // The namespace, opened on the first call that needs it rather than at startup: opening it starts
@@ -2003,6 +2004,18 @@ int Files::duplicateTo(int descriptor, int copy) {
   return 0;
 }
 
+// streamOf(), as the C library asks it: an error for a descriptor that is not open, so that a
+// caller can tell "closed" from "a file" -- which a shell must, since >&- and > file are different
+// things to hand a child.
+int Files::streamIndex(int descriptor, int *stream) {
+  if (!find(descriptor)) {
+    return EBADF;
+  }
+
+  *stream = streamOf(descriptor);
+  return 0;
+}
+
 int Files::statusFlags(int descriptor, int *flags) {
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
@@ -2171,6 +2184,7 @@ int duplicateFile(int descriptor, int minimum, int *copy) {
 }
 int duplicateFileTo(int descriptor, int copy) { return files().duplicateTo(descriptor, copy); }
 int fileStatusFlags(int descriptor, int *flags) { return files().statusFlags(descriptor, flags); }
+int fileStreamIndex(int descriptor, int *stream) { return files().streamIndex(descriptor, stream); }
 int terminalMode(int descriptor, base::TerminalSettings *mode) {
   return files().terminalMode(descriptor, mode);
 }
@@ -2214,7 +2228,8 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .setTerminalMode = setTerminalMode,
                                               .windowSize = terminalWindowSize,
                                               .readLink = readLink,
-                                              .readiness = fileReadiness};
+                                              .readiness = fileReadiness,
+                                              .streamIndex = fileStreamIndex};
 
 // Installed before the program's own code runs, which is what linking this library means. A static
 // constructor is the only place with that timing, and all it does is write one pointer -- which is
