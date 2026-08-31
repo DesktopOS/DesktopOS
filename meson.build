@@ -166,9 +166,16 @@ boot_volume_identifier = 'fat:' + boot_volume_serial
 # And the scratch volume's, which has to differ from it: the namespace refuses to start when two
 # volumes answer to the system identity.
 scratch_volume_uuid = '53435241-0000-4000-8000-000000000001'
+
+# And which volume user state belongs on, which is the scratch volume because it is the only one
+# that can be written to. Named by identity for the reason the other two are: a label is a display
+# name and enumeration order belongs to the machine, so neither says which bytes were meant.
+home_volume_identifier = 'desktopfs:' + scratch_volume_uuid
+
 boot_configuration_data = configuration_data()
 boot_configuration_data.set('SYSTEM_VOLUME_IDENTIFIER', system_volume_identifier)
 boot_configuration_data.set('BOOT_VOLUME_IDENTIFIER', boot_volume_identifier)
+boot_configuration_data.set('HOME_VOLUME_IDENTIFIER', home_volume_identifier)
 boot_configuration = configure_file(
   input: 'binaries/boot/Boot.json.in',
   output: 'Boot.json',
@@ -179,6 +186,12 @@ boot_configuration = configure_file(
 # build knows: it is the one place somebody says how much of what the system has to say they want to
 # hear, and editing it and rebooting is the whole of changing that. See services/output.md.
 log_configuration = files('binaries/boot/Log.json')
+
+# And what a shell starts with, which is a plain file for the same reason: nothing in it is the
+# build's to decide. It is seeded into the home volume rather than installed under /Desktop,
+# because a startup file is the user's to edit and /Desktop cannot be written to. See the Scratch
+# section below and ports/zsh/README.md.
+zsh_default_zshrc = files('ports/zsh/zshrc')[0]
 
 # mtools formats and fills the volume image's FAT partition. Checked here rather than left to fail
 # inside the writer, so that a missing tool is a configuration error naming the install line and not
@@ -1274,12 +1287,18 @@ if user_space_supported
   # mounted read-only, so without this there would be no writable file system on the machine to
   # test writing against, or to use.
   #
-  # One file in it, so that a test has something to overwrite as well as something to create.
+  # It is also the home volume, which Boot.json names by the same identity it names the other two
+  # by, and /Home is a link to the directory below. The shell's startup file is seeded here rather
+  # than installed beside the binary: everything under a home is the user's to change, so it goes
+  # on the volume that can be changed and is written once, when the image is made.
+  #
+  # One file beside it, so that a test has something to overwrite as well as something to create.
   #############################################################
 
   scratch_image = custom_target(
     'Scratch.img',
     output: 'Scratch.img',
+    input: zsh_default_zshrc,
     command: [
       mkdesktopfs_tool,
       '--output',
@@ -1290,6 +1309,9 @@ if user_space_supported
       scratch_volume_uuid,
       '--partition-offset',
       '1048576',
+      '--entry',
+      '/Home/.zshrc',
+      zsh_default_zshrc,
       '--fixture',
       '/Fixture.txt',
       '8',

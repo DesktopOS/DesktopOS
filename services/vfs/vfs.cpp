@@ -43,6 +43,18 @@
 // whatever it calls itself. Nothing else is assembled here -- what is below a mount point belongs
 // to whoever mounted it.
 //
+// **/Home is a link and not a mount.** The configured home volume is already at /Volumes under its
+// own name, and mounting it a second time somewhere else would be one volume wearing two names with
+// nothing saying they were the same place. A link says where it went, and costs nothing: the walker
+// in services/vfs/client.cpp already follows one, and an absolute target restarts at the root the
+// caller was given -- so a program handed a different root gets whatever /Home means there rather
+// than this machine's.
+//
+// What says where it went is Directory.readLink. It is not yet visible from POSIX: there is no
+// lstat and no readlink in library/base-files, so stat() follows a link and `ls -l` prints what it
+// found rather than an arrow. That is true of the toybox commands in /Desktop/Apps already and is
+// a gap in the C library rather than in the namespace.
+//
 // This knows no storage format. It asks the file system service to mount things and holds the roots
 // it gets back; the only directories it serves itself are the two that hold mount points, and they
 // hold nothing else.
@@ -57,6 +69,12 @@ namespace {
 // The two directories this serves itself, and what is mounted in each.
 constexpr const char *kSystemMount = "Desktop";
 constexpr const char *kVolumesMount = "Volumes";
+
+// And the link beside them, and what it points at on the home volume. Where user state lives: the
+// system install cannot be written to, so a shell that had nowhere else to put a history file put
+// it nowhere.
+constexpr const char *kHomeMount = "Home";
+constexpr const char *kHomeDirectory = "Home";
 
 // Device zero means "inherit the current mount" in Directory replies, so real devices begin at
 // one. The namespace itself is one device and every mounted volume receives the next one while the
@@ -105,20 +123,45 @@ public:
     // earlier: it holds the kernel and the archive firmware started this machine from. Every other
     // volume is ordinary storage and is mounted as writable as its device allows.
     bool readOnly = false;
+
+    // What this is a link to, and empty for everything that is not one. A point with a target is
+    // not mounted and has no device: it is a name and the text it stands for, which is the whole of
+    // what a symbolic link is.
+    std::string target;
   };
 
   Mounts(Namespace &owner, std::vector<Point> points, uint64_t inode)
       : owner_(owner), points_(std::move(points)), inode_(inode) {}
 
   base::rpc::Handled open(OpenContext context) override {
-    // Every name here is a directory. Saying so, rather than kNotFound, is the difference between
-    // "there is no such thing" and "there is, and it is not a file".
+    // Every name here is a directory or a link, and neither is a file. Saying so, rather than
+    // kNotFound, is the difference between "there is no such thing" and "there is, and it is not a
+    // file" -- and for a link it is what sends the walker on to readLink.
     if (find(context.params().getName().cStr())) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
 
     context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
+  // What a link here stands for. kInvalid is a name that is a mount point rather than a link, which
+  // is the same answer a volume gives for a name that is not one.
+  base::rpc::Handled readLink(ReadLinkContext context) override {
+    const auto *point = find(context.params().getName().cStr());
+    if (!point) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (point->target.empty()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    context.results().setTarget(point->target.c_str());
+    context.reply();
     co_return;
   }
 
@@ -144,9 +187,13 @@ public:
     auto count = static_cast<uint32_t>(points_.size()) - cursor;
     auto listed = context.results().initEntries(count);
     for (uint32_t index = 0; index < count; ++index) {
-      listed[index].setName(points_[cursor + index].name.c_str());
-      listed[index].setSize(0);
-      listed[index].setKind(::Kind::DIRECTORY);
+      const auto &point = points_[cursor + index];
+      listed[index].setName(point.name.c_str());
+
+      // A link's size is the length of what it names, which is what a volume reports for one. A
+      // mount point has no size at all.
+      listed[index].setSize(point.target.size());
+      listed[index].setKind(point.target.empty() ? ::Kind::DIRECTORY : ::Kind::SYMLINK);
 
       // One apiece, and stable for as long as the namespace is: a mount point is at a fixed
       // position in this list, and the list is built once.
@@ -224,6 +271,13 @@ public:
     Mounts::Point system;
     size_t systemMatches = 0;
     uint64_t nextDevice = kNamespaceDevice + 1;
+
+    // Where /Home ends up pointing, remembered as the volume it names goes by. The mount point name
+    // is what mountPointName settled on rather than the label, so a second volume calling itself
+    // the same thing leaves the link naming the right one of the two.
+    std::string homeName;
+    std::string homeSource;
+    size_t homeFormat = 0;
     auto listed = co_await volumeNames();
     for (const auto &name : listed) {
       auto found = co_await recognise(name);
@@ -250,6 +304,13 @@ public:
       desktop::base::logInfo("/%s/%s is %s, read by %s%s.", kVolumesMount, point.c_str(),
                              name.c_str(), formats_[found.format]->service.c_str(),
                              readOnly ? ", mounted read only" : "");
+
+      if (!homeVolume_.empty() && (found.identifier == homeVolume_)) {
+        homeName = point;
+        homeSource = name;
+        homeFormat = found.format;
+      }
+
       volumes.push_back({std::move(point), name, found.format, nextDevice++, readOnly});
     }
 
@@ -265,6 +326,19 @@ public:
     desktop::base::logInfo("/%s is %s, identified as %s, mounted read only.", kSystemMount,
                            system.source.c_str(), systemVolume_.c_str());
     roots.push_back(std::move(system));
+
+    // The link is published only once the place it names is there, so that /Home is either
+    // somewhere to write or nothing at all. A link to a directory that does not exist would fail
+    // one component further along and say so about the wrong name.
+    if (!homeSource.empty() && co_await ensureHome(homeSource, homeFormat)) {
+      auto target = std::string("/") + kVolumesMount + "/" + homeName + "/" + kHomeDirectory;
+      desktop::base::logInfo("/%s is %s.", kHomeMount, target.c_str());
+      roots.push_back({kHomeMount, std::string(), 0, 0, false, std::move(target)});
+    } else if (!homeVolume_.empty()) {
+      desktop::base::logWarning("No volume answered to the configured home %s, so there is no /%s.",
+                                homeVolume_.c_str(), kHomeMount);
+    }
+
     roots.push_back({kVolumesMount, std::string(), 0, 0, false});
     volumes_ = std::make_unique<Mounts>(*this, std::move(volumes), kNamespaceInode + 1);
     root_ = std::make_unique<Mounts>(*this, std::move(roots), kNamespaceInode);
@@ -303,6 +377,41 @@ public:
   }
 
 private:
+  // Makes sure the home volume holds the directory /Home names, and answers whether it does.
+  //
+  // Mounted writable, which settles the volume that way for everything after it: Mounter::restrict
+  // narrows and never widens, so the first mount is the one that decides. That is what the home
+  // volume wants in any case -- a home nothing can write to is not one.
+  //
+  // A name that is already there is the ordinary case and not a failure. Anything else is, and
+  // answering false is what leaves the link unpublished rather than dangling.
+  base::Async<bool> ensureHome(const std::string &source, size_t format) {
+    auto root = co_await remount(source, format, false);
+    if (!root.isValid()) {
+      co_return false;
+    }
+
+    base::rpc::Client transport(executor_, root, rpc::Directory::kInterfaceId);
+    rpc::Directory::Client directory(transport);
+    transport.start();
+
+    auto request = directory.createRequest();
+    request.setName(kHomeDirectory);
+    request.setDirectory(true);
+
+    auto made = co_await request.send();
+    transport.stop();
+    base::handleClose(root);
+
+    if (!made.ok() && (made.status() != SystemCallError::kExists)) {
+      desktop::base::logError("Making %s on %s failed with %ld.", kHomeDirectory, source.c_str(),
+                              static_cast<long>(made.status()));
+      co_return false;
+    }
+
+    co_return true;
+  }
+
   // A ServiceRegistry open, awaited.
   base::Async<ChannelHandle> open(const char *name) {
     auto request = registry_.openRequest();
@@ -401,6 +510,14 @@ private:
         bootVolume_ = boot->get_string().c_str();
       }
 
+      // And where user state goes, which is the same kind of decision: which of several writable
+      // volumes is *this machine's* home is not something a disk can say about itself. A
+      // configuration that names none simply has no /Home.
+      auto home = object->if_contains("homeVolume");
+      if (home && home->is_string()) {
+        homeVolume_ = home->get_string().c_str();
+      }
+
       for (const auto &payload : archive.filesIn(kPackageManifestDirectory)) {
         if ((payload.name.size() <= 5) ||
             (payload.name.substr(payload.name.size() - 5) != ".json")) {
@@ -479,6 +596,10 @@ private:
   // kernel that is running and the archive it started from, so it is mounted the way /Desktop is
   // and for the same reason -- see the note on Point::readOnly.
   std::string bootVolume_;
+
+  // The volume /Home is a link into, if the configuration names one. It is an ordinary entry under
+  // /Volumes as well -- the link is a second name for a place, not a second mount of it.
+  std::string homeVolume_;
   std::vector<std::unique_ptr<Format>> formats_;
   std::unique_ptr<base::rpc::Client> volumesTransport_;
   std::unique_ptr<Mounts> root_;
@@ -492,6 +613,14 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
   const auto *point = find(context.params().getName().cStr());
   if (!point) {
     context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
+  // A link is not a directory, however much what it names is one. kInvalid is what tells the walker
+  // to ask readLink and go on from there, and it is the answer library/filesystem gives for a link
+  // on a volume.
+  if (!point->target.empty()) {
+    context.fail(SystemCallError::kInvalid);
     co_return;
   }
 

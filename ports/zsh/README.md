@@ -40,11 +40,28 @@ one terminal, named `desktop` -- so `TERM=desktop` is what puts a shell on the e
 other value leaves it reading lines the plain way. That is deliberate: the scripted shells in the
 test suite run with `TERM=dumb` and stay byte for byte what they were.
 
-Three things are missing from it and are not bugs. There is no completion system: `zsh/complete`
+Two things are missing from it and are not bugs. There is no completion system: `zsh/complete`
 and the modules around it are a port of their own, and `zleentry` is patched to try `zsh/compctl`
-silently rather than complain about it before every prompt. There is no persistent history --
-`HISTFILE` needs a decision about where a shell's state lives, and the editor walks the history
-zsh keeps in memory meanwhile. And `^C` does nothing, because nothing delivers a signal.
+silently rather than complain about it before every prompt. And `^C` does nothing, because nothing
+delivers a signal.
+
+## Where a shell's state lives
+
+`$HOME` is `/Home`, which the namespace serves as a link to a directory on the volume `Boot.json`
+names as `homeVolume` -- see `services/vfs/vfs.cpp`. It is the one place on the machine a program
+can write that is not somebody else's: `/Desktop` is the install and is sealed as well as mounted
+read-only, so a shell that had nowhere else to put a history file put it nowhere.
+
+`.zshrc` is seeded onto that volume when the image is made -- `ports/zsh/zshrc`, placed at
+`/Home/.zshrc` -- rather than installed under `/Desktop` as `GLOBAL_ZSHRC`. A startup file is the
+user's to edit, so it goes where editing it is possible, and it reaches only shells whose `$HOME`
+is `/Home`: the scripted shells in the test suite keep `HOME=/`, find no `.zshrc`, and stay byte
+for byte what they were.
+
+What it sets is `HISTFILE`, `HISTSIZE`, `SAVEHIST` and `INC_APPEND_HISTORY`. The last one matters
+and is not a preference: it writes each line as it is entered, through `open(O_APPEND)`, so a
+history survives a machine that was switched off rather than exited. It also keeps zsh off the
+`HIST_SAVE_BY_COPY` path, which writes `$HISTFILE.new` and renames over it.
 
 General redirections, background processes, subshells, job control, signal handling and loadable
 modules are outside this port. Attempts to use process constructs that require `fork()` fail with a

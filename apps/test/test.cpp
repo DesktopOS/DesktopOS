@@ -6305,17 +6305,70 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   printf("Namespace root:\n");
   bool system = false;
   bool volumes = false;
+  bool home = false;
   for (auto entry : listed.results().getEntries()) {
-    printf("  %s%s\n", entry.getName().cStr(), (entry.getKind() == ::Kind::DIRECTORY) ? "/" : "");
+    auto kind = entry.getKind();
+    printf("  %s%s\n", entry.getName().cStr(),
+           (kind == ::Kind::DIRECTORY) ? "/" : ((kind == ::Kind::SYMLINK) ? "@" : ""));
     system = system || !strcmp(entry.getName().cStr(), "Desktop");
     volumes = volumes || !strcmp(entry.getName().cStr(), "Volumes");
+
+    // A link and not a directory, which is the whole of how /Home differs from the two beside it:
+    // the namespace says where user state went rather than mounting the same volume twice.
+    if (!strcmp(entry.getName().cStr(), "Home")) {
+      home = true;
+      if (kind != ::Kind::SYMLINK) {
+        debugf("  /Home is listed as kind %d rather than a link.\n", static_cast<int>(kind));
+        ++failures;
+      }
+    }
   }
 
-  if (!system || !volumes) {
-    debugf("  the root of the namespace is Desktop and Volumes.\n");
+  if (!system || !volumes || !home) {
+    debugf("  the root of the namespace is Desktop, Home and Volumes.\n");
     ++failures;
     executor.stop();
     co_return;
+  }
+
+  // What the link says, which is the mount point the home volume got and the directory on it. Read
+  // rather than assumed: the name comes from the volume's label through mountPointName, so this is
+  // also what checks the namespace built the text from what it actually mounted.
+  auto linkRequest = root.readLinkRequest();
+  linkRequest.setName("Home");
+
+  auto link = co_await linkRequest.send();
+  if (!link.ok()) {
+    debugf("  reading /Home as a link failed with %ld.\n", static_cast<long>(link.status()));
+    ++failures;
+  } else if (strcmp(link.results().getTarget().cStr(), "/Volumes/SCRATCH/Home")) {
+    debugf("  /Home names %s rather than the home volume.\n", link.results().getTarget().cStr());
+    ++failures;
+  }
+
+  // And that a mount point is not a link, which is the other half of the same answer.
+  auto notLink = root.readLinkRequest();
+  notLink.setName("Volumes");
+  if ((co_await notLink.send()).status() != desktop::SystemCallError::kInvalid) {
+    debugf("  /Volumes answered readLink as though it were a link.\n");
+    ++failures;
+  }
+
+  // Walking through it lands on the home volume rather than staying on the namespace, which is the
+  // walker following the link -- there is nothing mounted at /Home for it to cross into.
+  {
+    auto opened = co_await desktop::vfs::openPath(executor, root, "/Home", rootDevice);
+    if (!opened.ok() || !opened.directory.isValid()) {
+      debugf("  walking to /Home failed with %ld.\n", static_cast<long>(opened.status));
+      ++failures;
+    } else {
+      if (!opened.device || (opened.device == rootDevice)) {
+        debugf("  walking to /Home did not cross onto the home volume.\n");
+        ++failures;
+      }
+
+      desktop::base::handleClose(opened.directory);
+    }
   }
 
   // /Desktop is the system FAT volume. A FAT file has a pageset of its own and therefore begins at
@@ -6789,6 +6842,72 @@ static int usePosixFiles() {
   if (stat("/Desktop/Test", &volumeDirectory) || (volumeDirectory.st_dev != volumeRoot.st_dev) ||
       (described.st_dev != volumeRoot.st_dev)) {
     debugf("  objects below one mount did not retain its device.\n");
+    ++failures;
+  }
+
+  // /Home and what it names are one place, which is what a link means and what makes writing
+  // through either of them the same file. The (device, inode) pair is the identity stat() reports,
+  // and it is the pair zsh compares to decide whether it is standing in $HOME.
+  struct stat throughLink = {};
+  struct stat throughVolume = {};
+  const std::string homeOnVolume = std::string(kScratchRoot) + "/Home";
+  if (stat("/Home", &throughLink) || stat(homeOnVolume.c_str(), &throughVolume)) {
+    debugf("  stat of the home directory said errno %d.\n", errno);
+    ++failures;
+  } else if ((throughLink.st_dev != throughVolume.st_dev) ||
+             (throughLink.st_ino != throughVolume.st_ino)) {
+    debugf("  /Home and %s are not the same directory.\n", homeOnVolume.c_str());
+    ++failures;
+  } else if (throughLink.st_dev == namespaceRoot.st_dev) {
+    debugf("  /Home stayed on the namespace rather than crossing onto a volume.\n");
+    ++failures;
+  }
+
+  // And that writing through one is readable through the other, which is the thing the shell is
+  // about to depend on.
+  const std::string wroteAt = "/Home/Written.txt";
+  const std::string readAt = homeOnVolume + "/Written.txt";
+  int wrote = open(wroteAt.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (wrote < 0) {
+    debugf("  creating %s said errno %d.\n", wroteAt.c_str(), errno);
+    ++failures;
+  } else {
+    static const char kThrough[] = "through the link";
+    if (write(wrote, kThrough, sizeof(kThrough) - 1) !=
+        static_cast<ssize_t>(sizeof(kThrough) - 1)) {
+      debugf("  writing through /Home said errno %d.\n", errno);
+      ++failures;
+    }
+
+    close(wrote);
+
+    char back[sizeof(kThrough)] = {};
+    int read_back = open(readAt.c_str(), O_RDONLY);
+    if (read_back < 0) {
+      debugf("  opening %s said errno %d.\n", readAt.c_str(), errno);
+      ++failures;
+    } else {
+      if ((read(read_back, back, sizeof(kThrough) - 1) !=
+           static_cast<ssize_t>(sizeof(kThrough) - 1)) ||
+          strcmp(back, kThrough)) {
+        debugf("  what was written through /Home did not come back off the volume.\n");
+        ++failures;
+      }
+
+      close(read_back);
+    }
+
+    if (unlink(wroteAt.c_str())) {
+      debugf("  removing %s said errno %d.\n", wroteAt.c_str(), errno);
+      ++failures;
+    }
+  }
+
+  // The startup file the image seeds the home volume with, which is what gives a shell a history
+  // that outlives it. Read through the link, because that is how zsh reaches it.
+  struct stat startup = {};
+  if (stat("/Home/.zshrc", &startup) || !startup.st_size) {
+    debugf("  /Home/.zshrc is not there for a shell to read.\n");
     ++failures;
   }
 
@@ -8529,14 +8648,19 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
 
   auto environment = request.initEnvironment(4);
   environment.set(0, "PATH=/Desktop/Apps");
-  environment.set(1, "HOME=/");
+
+  // The one shell here whose home is a place it can write. /Home is the namespace's link to a
+  // directory on the configured home volume, so this is where .zshrc is read from and where the
+  // history is kept -- and it is why this shell's settings survive a reboot and the scripted ones
+  // above, which keep HOME=/, still do not have any.
+  environment.set(1, "HOME=/Home");
 
   // The terminal ports/zsh/termcap.c describes, which is the one the console is. This is what puts
   // the shell on its own line editor: the scripted runs above stay on TERM=dumb, where zsh cannot
   // find a terminal and reads a line the plain way, so their output stays byte for byte what it
   // was.
   environment.set(2, "TERM=desktop");
-  environment.set(3, "PWD=/Desktop");
+  environment.set(3, "PWD=/Home");
 
   auto launched = co_await request.send();
   if (!launched.ok()) {

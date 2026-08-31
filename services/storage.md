@@ -229,6 +229,24 @@ answers out of.
 `identifier()` is the superblock's UUID, which is a better answer than FAT's volume serial and is
 what `Boot.json`'s `systemVolume` becomes. `label()` is the superblock's label.
 
+## The home volume
+
+`Boot.json` names a third identity beside those two, `homeVolume`, and it is where everything a
+program writes on its own behalf goes: `/Home` is a link the namespace serves to a `Home` directory
+on that volume, and `$HOME` is `/Home`. Without it a shell has nowhere to keep a history and no
+startup file it can edit, because the only other thing mounted is the install and the install is
+sealed.
+
+Named by identity rather than found, for the reason the other two are: a label is a display name
+and enumeration order belongs to the machine, so on a system with two writable disks neither says
+which one is *this machine's* home. A configuration that names none simply has no `/Home`, and the
+namespace says so and carries on.
+
+A link and not a mount. The volume is already under `/Volumes` beneath its own label, and mounting
+it a second time somewhere else would be one volume wearing two names with nothing saying they were
+the same place -- so the second name says outright where it went. Following one costs nothing: the
+walker in `services/vfs/client.cpp` already does it for the toybox commands.
+
 ## Snapshots
 
 A snapshot is an object-table header that was kept, plus a name. The snapshot table is an object
@@ -356,7 +374,7 @@ wherever they are attached.
 |---|---|---|
 | `Boot.disk` | FAT32 | What firmware reads before anything of ours runs. GRUB and its `grub.cfg` on the PC; `config.txt`, `kernel8.img` and the boot archive on the Pi. |
 | `Volume.img` | desktopfs | `/Desktop` -- the install. Mounted read-only. |
-| `Scratch.img` | desktopfs | `/Volumes/SCRATCH` -- writable. |
+| `Scratch.img` | desktopfs | `/Volumes/SCRATCH` -- writable, and the home volume. |
 
 **Three files rather than one**, because one file holding all three would be a second copy of every
 partition on the host and buys nothing here: QEMU is as happy with three drives as with one, and the
