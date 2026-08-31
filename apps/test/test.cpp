@@ -3914,9 +3914,10 @@ static desktop::base::Task toyboxLauncher(desktop::base::Executor &executor,
     arguments.set(i, command[i].c_str());
   }
 
-  auto environment = request.initEnvironment(2);
+  auto environment = request.initEnvironment(3);
   environment.set(0, "PATH=/Desktop/Apps");
   environment.set(1, "TERM=dumb");
+  environment.set(2, "TMPDIR=/Volumes/Data/toys");
   request.handles.standardOut = desktop::base::ChannelRef(output);
 
   // The same stream for both, because a command that fails prints why on stderr and a capture of
@@ -4147,6 +4148,76 @@ static int useToybox() {
                               text.data());
       ++failures;
     }
+  }
+
+  // Dynamic-name commands need their output fed into the next check, so they sit outside the
+  // static expectation table. TMPDIR points at this isolated directory for every Toybox launch.
+  long dynamicCode = -1;
+  auto dynamicRoot = std::string("/Volumes/Data/toys");
+  runToybox({"toybox", "mkdir", dynamicRoot}, dynamicCode, failures);
+  if (dynamicCode) {
+    desktop::base::logError("toybox mktemp fixture mkdir exited with %ld.", dynamicCode);
+    ++failures;
+  }
+
+  auto oneLine = [](std::string text) {
+    while (!text.empty() && ((text.back() == '\n') || (text.back() == '\r'))) {
+      text.pop_back();
+    }
+    return text;
+  };
+
+  auto temporary = oneLine(runToybox({"toybox", "mktemp"}, dynamicCode, failures));
+  struct stat temporaryInfo = {};
+  if (dynamicCode || !temporary.starts_with(dynamicRoot + "/tmp.") ||
+      stat(temporary.c_str(), &temporaryInfo) || !S_ISREG(temporaryInfo.st_mode)) {
+    desktop::base::logError("toybox mktemp did not create a regular file in TMPDIR: %s",
+                            temporary.c_str());
+    ++failures;
+  }
+
+  auto temporaryDirectory = oneLine(runToybox(
+      {"toybox", "mktemp", "-d", "-p", dynamicRoot, "dir.XXXXXX"}, dynamicCode, failures));
+  if (dynamicCode || !temporaryDirectory.starts_with(dynamicRoot + "/dir.") ||
+      stat(temporaryDirectory.c_str(), &temporaryInfo) || !S_ISDIR(temporaryInfo.st_mode)) {
+    desktop::base::logError("toybox mktemp -d did not create a directory: %s",
+                            temporaryDirectory.c_str());
+    ++failures;
+  }
+
+  auto unused = oneLine(runToybox({"toybox", "mktemp", "-u", "-p", dynamicRoot, "unused.XXXXXX"},
+                                  dynamicCode, failures));
+  errno = 0;
+  if (dynamicCode || !unused.starts_with(dynamicRoot + "/unused.") ||
+      !stat(unused.c_str(), &temporaryInfo) || (errno != ENOENT)) {
+    desktop::base::logError("toybox mktemp -u created its proposed name or returned a bad one: %s",
+                            unused.c_str());
+    ++failures;
+  }
+
+  auto passwords = runToybox({"toybox", "pwgen", "-1", "12", "3"}, dynamicCode, failures);
+  size_t passwordAt = 0;
+  unsigned passwordCount = 0;
+  auto passwordsValid = dynamicCode == 0;
+  while (passwordAt < passwords.size()) {
+    auto end = passwords.find('\n', passwordAt);
+    if (end == std::string::npos) {
+      end = passwords.size();
+    }
+    passwordsValid = passwordsValid && (end - passwordAt == 12);
+    ++passwordCount;
+    passwordAt = end + (end < passwords.size());
+  }
+  if (!passwordsValid || (passwordCount != 3)) {
+    desktop::base::logError("toybox pwgen did not produce three 12-character passwords: %.*s",
+                            static_cast<int>(passwords.size()), passwords.data());
+    ++failures;
+  }
+
+  runToybox({"toybox", "rm", "-rf", dynamicRoot}, dynamicCode, failures);
+  if (dynamicCode) {
+    desktop::base::logError("toybox mktemp fixture cleanup exited with %ld.", dynamicCode);
+    ++failures;
   }
 
   return failures;
@@ -6759,6 +6830,19 @@ static int usePosixFiles() {
          S_ISREG(described.st_mode) ? "a regular file" : "not a regular file");
   failures +=
       (static_cast<uint64_t>(described.st_size) != kExpectedSize) || !S_ISREG(described.st_mode);
+
+  // The libc-facing entropy path, separately from the direct device RPC checked later. A complete
+  // 256-byte result exercises the maximum getentropy() request, and two equal samples would mean
+  // the operation table was returning a fixed or unfilled buffer.
+  unsigned char entropySamples[2][256] = {};
+  if (getentropy(entropySamples[0], sizeof(entropySamples[0])) ||
+      getentropy(entropySamples[1], sizeof(entropySamples[1]))) {
+    debugf("  getentropy failed with errno %d.\n", errno);
+    ++failures;
+  } else if (!memcmp(entropySamples[0], entropySamples[1], sizeof(entropySamples[0]))) {
+    debugf("  two complete getentropy samples were identical.\n");
+    ++failures;
+  }
 
   // A normal stat still follows a symbolic link, while lstat and readlink stop at it. The link's
   // inode and size belong to the link rather than to the file it names, and readlink copies no

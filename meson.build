@@ -190,6 +190,7 @@ initial_program = testing ? 'Test' : 'zsh'
 initial_environment = testing ? [] : [
   'PATH=/Desktop/Apps',
   'HOME=/Home',
+  'TMPDIR=/Home',
   'TERM=desktop',
   'PWD=/Home',
 ]
@@ -248,6 +249,10 @@ vfs_client_source = files('services/vfs/client.cpp')
 # table in <base/files.h> being empty. Compiled in rather than a library for the reason the two
 # below are, and because it is what installs itself into libbase from above.
 base_files_source = files('library/base-files/files.cpp') + files('services/vfs/client.cpp')
+
+# The RPC half of getentropy(). Like the file source above, it installs a small operation table in
+# libbase from a layer that can reach Cap'n Proto and the process bootstrap channel.
+base_entropy_source = files('library/base-entropy/entropy.cpp')
 # The two halves of what the console is when it is a terminal, and the two things in it that are
 # rules rather than devices: what a key means, and what a sequence means. Compiled into Test as
 # well as into the Console, which is what makes both checkable without a keyboard or a screen.

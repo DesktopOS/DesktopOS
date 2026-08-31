@@ -170,7 +170,7 @@ program_upstream_sources += {
 }
 
 program_sources += {
-  'Test': files('test/test.cpp') + console_input_source + boot_archive_source + device_table_source + base_files_source + base_log_source,
+  'Test': files('test/test.cpp') + console_input_source + boot_archive_source + device_table_source + base_files_source + base_entropy_source + base_log_source,
   # The descriptor table and the log client, for the reason Test has them: an app's
   # output is a program's answer and belongs on the console, and a program with no
   # descriptor table has no console to reach. Without them Hello's three lines are
@@ -313,11 +313,13 @@ toybox_commands = run_command(
 toybox_sources = [
   files(toybox_port_root / 'portability.c'),
   files(toybox_port_root / 'compat.c'),
-] + base_files_source + base_log_source
+] + base_files_source + base_entropy_source + base_log_source
 
 program_sources += {'toybox': toybox_sources}
 program_upstream_sources += {'toybox': toybox_upstream_sources}
-program_schemas += {'toybox': ['service_registry', 'vfs', 'filesystem', 'console', 'logger']}
+program_schemas += {
+  'toybox': ['service_registry', 'vfs', 'filesystem', 'console', 'logger', 'device', 'entropy'],
+}
 
 toybox_include_flags = [
   '-I' + meson.current_build_dir(),

@@ -22,11 +22,18 @@
 // needs a child gets a diagnostic instead of a child.
 pid_t xfork(void) { error_exit("no fork"); }
 
-// getrandom() needs the GetEntropy sysdep, which is not implemented. The system does have an
-// entropy source -- drivers/entropy.capnp, served by VirtioEntropy -- and reaching it means an
-// executor and a Cap'n Proto client, which is above where a C library lives. Until that is
-// wired up, refusing is the only honest answer: a caller of this is seeding something.
-void xgetrandom(void *buf, unsigned buflen) { error_exit("no entropy source"); }
+// getentropy() limits one call to 256 bytes. The sysdep beneath it fills each chunk from the first
+// entropy-class device, so success here means every requested byte arrived from that device.
+void xgetrandom(void *buf, unsigned buflen) {
+  while (buflen) {
+    unsigned count = buflen > 256 ? 256 : buflen;
+
+    if (getentropy(buf, count))
+      perror_exit("getentropy");
+    buf = (char *)buf + count;
+    buflen -= count;
+  }
+}
 
 // No format mounted by DesktopOS carries extended attributes. An empty list is the truthful
 // answer to preservation code asking what there is to copy; asking for or setting a named value

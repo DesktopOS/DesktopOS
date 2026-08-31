@@ -7,6 +7,7 @@
  **********************************************************/
 #include <abi-bits/errno.h>
 #include <abi-bits/vm-flags.h>
+#include <base/entropy.h>
 #include <base/files.h>
 #include <base/memory.h>
 #include <base/pageset.h>
@@ -641,6 +642,11 @@ int Sysdeps<Readv>::operator()(int fd, const struct iovec *vectors, int count,
   }
 
   return 0;
+}
+
+int Sysdeps<GetEntropy>::operator()(void *buffer, size_t length) {
+  const auto *entropy = desktop::base::entropyOperations();
+  return entropy ? entropy->get(buffer, length) : ENOSYS;
 }
 
 int Sysdeps<Close>::operator()(int fd) {

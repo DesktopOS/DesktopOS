@@ -217,6 +217,7 @@ base_dynamic_library = static_library(
 base_library = static_library(
   'base',
   files(
+    'entropy.cpp',
     'files.cpp',
     'log.cpp',
     'memory.cpp',
