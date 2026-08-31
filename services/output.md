@@ -151,11 +151,13 @@ starts with arrive the way every other handle does: in the auxiliary vector, put
 built the process. A program given none opens `"console"` itself and gets the default, which is what
 makes the common case cost the Loader nothing.
 
-**Writing stops bypassing the descriptor table.** Today `Sysdeps<Write>` goes straight to the console
-system call and `library/base-files` explicitly carves descriptors 0 through 2 out of the table it
-answers for. Both of those exist because the console was not reachable any other way. Once it is,
-`FileOperations` grows a `write` and the three descriptors become ordinary entries -- which is the
-whole of what makes `>` possible later.
+**Writing stops bypassing the descriptor table.** `Sysdeps<Write>` used to go straight to the
+console system call, and `library/base-files` used to carve descriptors 0 through 2 out of the
+table it answers for. Both existed because the console was not reachable any other way. Once it
+was, `FileOperations` grew a `write`; the three descriptors became ordinary entries in phase 7 --
+which is the whole of what made `>` possible, and `ports/zsh/README.md` is where the rest of that
+is written down. A descriptor is one thing throughout: `dup2` may put a file where standard output
+was, and a program launched afterwards is given whatever that descriptor has become.
 
 ## A display
 
@@ -224,6 +226,7 @@ What the console becomes when a line editor needs those things back is `services
 | 4 | `VirtioGpu` and the `Display` interface, on both machines | done |
 | 5 | The Console, `Stream`, and descriptors 0 through 2 | done |
 | 6 | Handles at process creation, and redirection through the Loader | done |
+| 7 | Descriptors 0 through 2 as ordinary entries, so a shell can redirect | done |
 
 Phase 1 changes nothing anyone can see: the same bytes reach the same port, and only the path they
 take is different. That is the point of doing it first -- the seam has to exist before either half
