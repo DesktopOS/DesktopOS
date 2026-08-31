@@ -13,6 +13,7 @@
 #include <abi-bits/errno.h>
 #include <abi-bits/fcntl.h>
 #include <abi-bits/seek-whence.h>
+#include <algorithm>
 #include <base/executor.h>
 #include <base/files.h>
 #include <base/handle.h>
@@ -97,6 +98,11 @@ struct FileDescription {
   uint64_t modified = 0;
   uint64_t inode = 0;
   bool readOnly = false;
+
+  // Used only for a walk asked to stop at a symbolic link. A link is not opened as a file and has
+  // no pages; its bytes are the target Directory.readLink returned.
+  bool symbolic = false;
+  std::string target;
 };
 
 struct DirectoryEntry {
@@ -154,8 +160,8 @@ public:
   int write(int descriptor, const void *buffer, size_t count, long *transferred);
   int seek(int descriptor, int64_t offset, int whence, int64_t *position);
   int close(int descriptor);
-  int measure(int descriptor, const char *path, base::FileInformation *into);
-  int measureAt(int directory, const char *path, base::FileInformation *into);
+  int measure(int descriptor, const char *path, bool follow, base::FileInformation *into);
+  int measureAt(int directory, const char *path, bool follow, base::FileInformation *into);
   int pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size);
   int openDirectory(const char *path, int *descriptor);
   int readEntries(int descriptor, void *buffer, size_t capacity, size_t *used);
@@ -173,6 +179,7 @@ public:
   int makeDirectory(int directory, const char *path);
   int rename(int fromDirectory, const char *from, int toDirectory, const char *to);
   int sync(int descriptor);
+  int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
 
 private:
   // The namespace, opened on the first call that needs it rather than at startup: opening it starts
@@ -201,7 +208,7 @@ private:
   int place(Descriptor opened, int minimum = kFirstDescriptor);
 
   // Walks to a path and maps what it names. The status is an errno.
-  int locate(const char *path, FileDescription &into, bool &directory);
+  int locate(const char *path, FileDescription &into, bool &directory, bool followLast = true);
   int list(const char *path, DirectoryDescription &directory);
   int normalize(const char *path, std::string &normalized) const;
 
@@ -494,16 +501,31 @@ base::Task describeRoot(base::Executor &executor, rpc::Directory::Client &root, 
 }
 
 base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::string path,
-                uint64_t device, FileDescription &into, bool &directory, int &error) {
+                uint64_t device, FileDescription &into, bool &directory, bool followLast,
+                int &error) {
   error = ENOENT;
 
-  auto opened = co_await vfs::openPath(executor, root, path, device);
+  auto opened = co_await vfs::openPath(executor, root, path, device, followLast);
   if (!opened.ok()) {
-    error = (opened.status == SystemCallError::kInvalid) ? EINVAL : ENOENT;
+    error = (opened.status == SystemCallError::kInvalid)        ? EINVAL
+            : (opened.status == SystemCallError::kTooManyLinks) ? ELOOP
+                                                                : ENOENT;
     executor.stop();
     co_return;
   }
   into.device = opened.device;
+
+  if (opened.symbolic) {
+    into.symbolic = true;
+    into.target = std::move(opened.target);
+    into.size = into.target.size();
+    into.modified = opened.modified;
+    into.readOnly = opened.readOnly;
+    into.inode = opened.inode;
+    error = 0;
+    executor.stop();
+    co_return;
+  }
 
   if (opened.directory.isValid()) {
     directory = true;
@@ -822,7 +844,7 @@ int Files::normalize(const char *path, std::string &normalized) const {
   return 0;
 }
 
-int Files::locate(const char *path, FileDescription &into, bool &directory) {
+int Files::locate(const char *path, FileDescription &into, bool &directory, bool followLast) {
   std::string normalized;
   if (auto error = normalize(path, normalized)) {
     return error;
@@ -840,7 +862,8 @@ int Files::locate(const char *path, FileDescription &into, bool &directory) {
     return 0;
   }
 
-  executor_.spawn(walk(executor_, *root_, normalized, rootDevice_, into, directory, error));
+  executor_.spawn(
+      walk(executor_, *root_, normalized, rootDevice_, into, directory, followLast, error));
   executor_.run();
   return error;
 }
@@ -1305,7 +1328,7 @@ int Files::close(int descriptor) {
   return 0;
 }
 
-int Files::measure(int descriptor, const char *path, base::FileInformation *into) {
+int Files::measure(int descriptor, const char *path, bool follow, base::FileInformation *into) {
   *into = {};
 
   if (descriptor >= 0) {
@@ -1347,14 +1370,16 @@ int Files::measure(int descriptor, const char *path, base::FileInformation *into
   // again: what was asked for is the description, and a program that wants the bytes opens it.
   FileDescription measured;
   auto directory = false;
-  if (auto error = locate(path, measured, directory)) {
+  if (auto error = locate(path, measured, directory, follow)) {
     return error;
   }
 
   // A directory reports no size -- its length is not something the formats agree on, and
   // DirectoryEntry says zero for one too -- but it does report when it was written, which walk()
   // asked it for.
-  into->kind = directory ? base::FileKind::kDirectory : base::FileKind::kRegular;
+  into->kind = measured.symbolic ? base::FileKind::kSymbolic
+               : directory       ? base::FileKind::kDirectory
+                                 : base::FileKind::kRegular;
   into->size = directory ? 0 : measured.size;
   into->device = measured.device;
   into->modified = measured.modified;
@@ -1601,13 +1626,35 @@ int Files::openDirectory(const char *path, int *descriptor) {
   return 0;
 }
 
-int Files::measureAt(int directory, const char *path, base::FileInformation *into) {
+int Files::measureAt(int directory, const char *path, bool follow, base::FileInformation *into) {
   std::string resolved;
   if (auto error = resolveAt(directory, path, resolved)) {
     return error;
   }
 
-  return measure(-1, resolved.c_str(), into);
+  return measure(-1, resolved.c_str(), follow, into);
+}
+
+int Files::readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used) {
+  std::string resolved;
+  if (auto error = resolveAt(directory, path, resolved)) {
+    return error;
+  }
+
+  FileDescription found;
+  auto isDirectory = false;
+  if (auto error = locate(resolved.c_str(), found, isDirectory, false)) {
+    return error;
+  }
+  if (!found.symbolic) {
+    return EINVAL;
+  }
+
+  *used = std::min(capacity, found.target.size());
+  if (*used) {
+    memcpy(buffer, found.target.data(), *used);
+  }
+  return 0;
 }
 
 int Files::readEntries(int descriptor, void *buffer, size_t capacity, size_t *used) {
@@ -1836,12 +1883,16 @@ int seekFile(int descriptor, int64_t offset, int whence, int64_t *position) {
 
 int closeFile(int descriptor) { return files().close(descriptor); }
 
-int measureFile(int descriptor, const char *path, base::FileInformation *into) {
-  return files().measure(descriptor, path, into);
+int measureFile(int descriptor, const char *path, bool follow, base::FileInformation *into) {
+  return files().measure(descriptor, path, follow, into);
 }
 
-int measureFileAt(int directory, const char *path, base::FileInformation *into) {
-  return files().measureAt(directory, path, into);
+int measureFileAt(int directory, const char *path, bool follow, base::FileInformation *into) {
+  return files().measureAt(directory, path, follow, into);
+}
+
+int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used) {
+  return files().readLink(directory, path, buffer, capacity, used);
 }
 
 int filePages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size) {
@@ -1901,7 +1952,8 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .sync = syncFile,
                                               .terminalMode = terminalMode,
                                               .setTerminalMode = setTerminalMode,
-                                              .windowSize = terminalWindowSize};
+                                              .windowSize = terminalWindowSize,
+                                              .readLink = readLink};
 
 // Installed before the program's own code runs, which is what linking this library means. A static
 // constructor is the only place with that timing, and all it does is write one pointer -- which is

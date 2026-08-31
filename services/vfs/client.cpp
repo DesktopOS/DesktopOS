@@ -96,7 +96,7 @@ bool follow(std::vector<std::string> &names, size_t &index, const std::string &t
 } // namespace
 
 base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &from,
-                             std::string_view path, uint64_t device) {
+                             std::string_view path, uint64_t device, bool followLast) {
   Opened opened;
   opened.device = device;
 
@@ -163,8 +163,21 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       // there said so rather than kInvalid.
       opened.status = directory.status();
       if (opened.status == SystemCallError::kInvalid) {
-        auto target = co_await linkTarget(*at, name);
-        if (!target.empty()) {
+        auto request = at->readLinkRequest();
+        request.setName(name.c_str());
+        auto link = co_await request.send();
+        if (link.ok()) {
+          auto target = std::string(link.results().getTarget().cStr());
+          if (!followLast) {
+            opened.status = SystemCallError::kSuccess;
+            opened.symbolic = true;
+            opened.target = std::move(target);
+            opened.modified = link.results().getModified();
+            opened.readOnly = link.results().getReadOnly();
+            opened.inode = link.results().getInode();
+            break;
+          }
+
           if (!follow(names, index, target, follows, restart)) {
             opened.status = SystemCallError::kTooManyLinks;
             break;

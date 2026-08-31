@@ -284,7 +284,7 @@ int Sysdeps<Isatty>::operator()(int fd) {
   }
 
   desktop::base::FileInformation information;
-  if (auto error = files->measure(fd, nullptr, &information)) {
+  if (auto error = files->measure(fd, nullptr, true, &information)) {
     return error;
   }
 
@@ -638,8 +638,6 @@ int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *position)
 
 int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path, int flags,
                               struct stat *statbuf) {
-  (void)flags;
-
   const auto *files = desktop::base::fileOperations();
   if (!files) {
     return ENOSYS;
@@ -650,18 +648,19 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   // walk calls once per entry. `none` names nothing and has no answer.
   desktop::base::FileInformation information;
   int error = ENOSYS;
+  auto follow = !(flags & AT_SYMLINK_NOFOLLOW);
 
   switch (fsfdt) {
   case mlibc::fsfd_target::path:
-    error = files->measure(-1, path, &information);
+    error = files->measure(-1, path, follow, &information);
     break;
 
   case mlibc::fsfd_target::fd:
-    error = files->measure(fd, nullptr, &information);
+    error = files->measure(fd, nullptr, true, &information);
     break;
 
   case mlibc::fsfd_target::fd_path:
-    error = files->measureAt(fd, path, &information);
+    error = files->measureAt(fd, path, follow, &information);
     break;
 
   default:
@@ -672,9 +671,9 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
     return error;
   }
 
-  // What there is to say. There are still no owners and no links, so the fields that would carry
-  // them are left as zero rather than invented -- a program that reads one gets a value that is
-  // obviously nothing rather than one that looks like an answer.
+  // What there is to say. There are still no owners, so the fields that would carry them are left
+  // as zero rather than invented -- a program that reads one gets a value that is obviously
+  // nothing rather than one that looks like an answer.
   *statbuf = {};
   statbuf->st_dev = static_cast<dev_t>(information.device);
 
@@ -693,6 +692,10 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
 
   case desktop::base::FileKind::kRegular:
     statbuf->st_mode = static_cast<mode_t>(S_IFREG | 0444 | writable);
+    break;
+
+  case desktop::base::FileKind::kSymbolic:
+    statbuf->st_mode = static_cast<mode_t>(S_IFLNK | 0777);
     break;
   }
 
@@ -718,6 +721,36 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   statbuf->st_blksize = 0x1000;
   statbuf->st_blocks = static_cast<blkcnt_t>((information.size + 511) / 512);
   return 0;
+}
+
+int Sysdeps<Readlink>::operator()(const char *path, void *buffer, size_t capacity,
+                                  ssize_t *length) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  size_t used = 0;
+  auto error = files->readLink(AT_FDCWD, path, buffer, capacity, &used);
+  if (!error) {
+    *length = static_cast<ssize_t>(used);
+  }
+  return error;
+}
+
+int Sysdeps<Readlinkat>::operator()(int directory, const char *path, void *buffer, size_t capacity,
+                                    ssize_t *length) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  size_t used = 0;
+  auto error = files->readLink(directory, path, buffer, capacity, &used);
+  if (!error) {
+    *length = static_cast<ssize_t>(used);
+  }
+  return error;
 }
 
 int Sysdeps<Access>::operator()(const char *path, int mode) {

@@ -50,10 +50,9 @@
 // caller was given -- so a program handed a different root gets whatever /Home means there rather
 // than this machine's.
 //
-// What says where it went is Directory.readLink. It is not yet visible from POSIX: there is no
-// lstat and no readlink in library/base-files, so stat() follows a link and `ls -l` prints what it
-// found rather than an arrow. That is true of the toybox commands in /Desktop/Apps already and is
-// a gap in the C library rather than in the namespace.
+// What says where it went is Directory.readLink. A following walk uses that text to continue, and
+// a non-following one carries the text and the link's attributes to lstat() and readlink(), which
+// is what lets `ls -l` print the link and its arrow rather than what the link names.
 //
 // This knows no storage format. It asks the file system service to mount things and holds the roots
 // it gets back; the only directories it serves itself are the two that hold mount points, and they
@@ -161,6 +160,7 @@ public:
     }
 
     context.results().setTarget(point->target.c_str());
+    context.results().setInode(kNamespaceInode + 1 + static_cast<uint64_t>(point - points_.data()));
     context.reply();
     co_return;
   }

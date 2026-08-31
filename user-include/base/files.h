@@ -29,7 +29,7 @@ namespace desktop::base {
 // What a name turns out to be. A console is here because the C library asks: stdio calls fstat on
 // every stream it opens to decide how to buffer it, and the three descriptors a program starts with
 // are not files.
-enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter };
+enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter, kSymbolic };
 
 // What stat() reports, which is more than a length now that the file systems carry times.
 //
@@ -91,12 +91,13 @@ struct FileOperations {
   int (*close)(int descriptor);
 
   // What a descriptor or a path names. Exactly one of the two is given; `descriptor` is negative
-  // when the path is what to look at.
-  int (*measure)(int descriptor, const char *path, FileInformation *into);
+  // when the path is what to look at. `follow` applies to the path's last component and is ignored
+  // for a descriptor, which has already been opened.
+  int (*measure)(int descriptor, const char *path, bool follow, FileInformation *into);
 
   // measure(), resolved against a descriptor. This is fstatat(), which a walk calls once per entry
   // and is the reason a directory descriptor has to remember the path it was opened as.
-  int (*measureAt)(int directory, const char *path, FileInformation *into);
+  int (*measureAt)(int directory, const char *path, bool follow, FileInformation *into);
 
   // The pages behind an open descriptor, for mmap. `pages` receives a pageset handle the caller
   // owns and `offset` where in it the file begins.
@@ -158,6 +159,11 @@ struct FileOperations {
   int (*terminalMode)(int descriptor, TerminalSettings *mode);
   int (*setTerminalMode)(int descriptor, const TerminalSettings *mode);
   int (*windowSize)(int descriptor, uint16_t *columns, uint16_t *rows);
+
+  // Reads the text a symbolic link holds, resolved against a directory as the other *at
+  // operations are. The bytes are not terminated, and a short buffer receives a truncated target
+  // rather than an error, as readlink() requires.
+  int (*readLink)(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
 };
 
 // Installs them, which whatever provides files does once before anything can ask. Null uninstalls,

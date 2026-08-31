@@ -141,7 +141,15 @@ interface Directory {
   # A method rather than a field of the listing, because a target is as long as a path and a listing
   # is a batch of sixty-four entries -- and rather than reading the link as a file, because a caller
   # walking a path wants the text and not a pageset it would have to map to see one line of it.
-  readLink @7 (name :Text) -> (target :Text);
+  readLink @7 (name :Text) -> (
+    target :Text,
+
+    # The entry's attributes, for a walk that stops on the link instead of following it. They are
+    # the same fields File.info and Directory.info report; the target's byte length is the size.
+    modified :UInt64,
+    readOnly :Bool,
+    inode :UInt64
+  );
 
   # A batch at a time, because a directory is larger than a message. `cursor` is zero to begin and
   # afterwards whatever the last answer's `next` was; `more` says whether asking again is worth it.

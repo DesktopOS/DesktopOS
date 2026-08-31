@@ -6544,6 +6544,14 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   // starts again from the root the walk was given, so these are two different pieces of the walker
   // and not one checked twice.
   for (const char *link : {"/Desktop/Test/Relative.txt", "/Desktop/Test/Absolute.txt"}) {
+    const char *expected =
+        !strcmp(link, "/Desktop/Test/Relative.txt") ? "Sectors.txt" : "/Desktop/Test/Sectors.txt";
+    auto itself = co_await desktop::vfs::openPath(executor, root, link, rootDevice, false);
+    if (!itself.ok() || !itself.symbolic || (itself.target != expected) || !itself.inode) {
+      debugf("  a non-following walk to %s did not describe the link.\n", link);
+      ++failures;
+    }
+
     auto followed = co_await desktop::vfs::openPath(executor, root, link, rootDevice);
     if (!followed.ok() || !followed.file.isValid()) {
       debugf("  walking to %s failed with %ld.\n", link, static_cast<long>(followed.status));
@@ -6685,6 +6693,49 @@ static int usePosixFiles() {
          S_ISREG(described.st_mode) ? "a regular file" : "not a regular file");
   failures +=
       (static_cast<uint64_t>(described.st_size) != kExpectedSize) || !S_ISREG(described.st_mode);
+
+  // A normal stat still follows a symbolic link, while lstat and readlink stop at it. The link's
+  // inode and size belong to the link rather than to the file it names, and readlink copies no
+  // terminator (including when its caller offers only room for a prefix).
+  constexpr const char *kRelativeLink = "/Desktop/Test/Relative.txt";
+  constexpr const char *kRelativeTarget = "Sectors.txt";
+  struct stat followedLink = {};
+  struct stat describedLink = {};
+  char target[32] = {};
+  char prefix[4] = {};
+  auto targetLength = readlink(kRelativeLink, target, sizeof(target));
+  auto prefixLength = readlink(kRelativeLink, prefix, sizeof(prefix));
+  if (stat(kRelativeLink, &followedLink) || lstat(kRelativeLink, &describedLink) ||
+      !S_ISREG(followedLink.st_mode) || !S_ISLNK(describedLink.st_mode) ||
+      (followedLink.st_ino != described.st_ino) || !describedLink.st_ino ||
+      (describedLink.st_ino == described.st_ino) ||
+      (describedLink.st_size != static_cast<off_t>(strlen(kRelativeTarget))) ||
+      (targetLength != static_cast<ssize_t>(strlen(kRelativeTarget))) ||
+      memcmp(target, kRelativeTarget, strlen(kRelativeTarget)) ||
+      (prefixLength != static_cast<ssize_t>(sizeof(prefix))) ||
+      memcmp(prefix, kRelativeTarget, sizeof(prefix))) {
+    debugf("  lstat or readlink did not describe %s.\n", kRelativeLink);
+    ++failures;
+  }
+
+  int linkDirectory = open("/Desktop/Test", O_RDONLY | O_DIRECTORY);
+  struct stat relativeToDirectory = {};
+  char absoluteTarget[32] = {};
+  constexpr const char *kAbsoluteTarget = "/Desktop/Test/Sectors.txt";
+  auto absoluteLength = linkDirectory < 0 ? -1
+                                          : readlinkat(linkDirectory, "Absolute.txt",
+                                                       absoluteTarget, sizeof(absoluteTarget));
+  if ((linkDirectory < 0) ||
+      fstatat(linkDirectory, "Absolute.txt", &relativeToDirectory, AT_SYMLINK_NOFOLLOW) ||
+      !S_ISLNK(relativeToDirectory.st_mode) ||
+      (absoluteLength != static_cast<ssize_t>(strlen(kAbsoluteTarget))) ||
+      memcmp(absoluteTarget, kAbsoluteTarget, strlen(kAbsoluteTarget))) {
+    debugf("  fstatat or readlinkat did not stop at Absolute.txt.\n");
+    ++failures;
+  }
+  if (linkDirectory >= 0) {
+    close(linkDirectory);
+  }
 
   auto descriptor = open(kPath, O_RDONLY);
   if (descriptor < 0) {
@@ -6859,6 +6910,20 @@ static int usePosixFiles() {
     ++failures;
   } else if (throughLink.st_dev == namespaceRoot.st_dev) {
     debugf("  /Home stayed on the namespace rather than crossing onto a volume.\n");
+    ++failures;
+  }
+
+  // Stopping at /Home sees the namespace's link rather than the directory on the data volume. It
+  // is the synthetic link shown by a listing of /, while the two stat() calls above still agree on
+  // the directory it names.
+  struct stat homeLink = {};
+  char homeTarget[64] = {};
+  auto homeTargetLength = readlink("/Home", homeTarget, sizeof(homeTarget));
+  if (lstat("/Home", &homeLink) || !S_ISLNK(homeLink.st_mode) || !homeLink.st_ino ||
+      (homeLink.st_dev != namespaceRoot.st_dev) ||
+      (homeTargetLength != static_cast<ssize_t>(homeOnVolume.size())) ||
+      memcmp(homeTarget, homeOnVolume.data(), homeOnVolume.size())) {
+    debugf("  /Home is not visible as the namespace's symbolic link.\n");
     ++failures;
   }
 

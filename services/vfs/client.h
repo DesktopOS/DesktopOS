@@ -37,6 +37,14 @@ struct Opened {
   // on its current mount and a nonzero replacement when it crosses one.
   uint64_t device = 0;
 
+  // Set when a walk was asked not to follow its last component and that component was a symbolic
+  // link. Its text and attributes are the link's, rather than those of what it names.
+  bool symbolic = false;
+  std::string target;
+  uint64_t modified = 0;
+  uint64_t inode = 0;
+  bool readOnly = false;
+
   bool ok() const { return status == SystemCallError::kSuccess; }
 };
 
@@ -53,8 +61,12 @@ struct Opened {
 //
 // The channel `from` speaks is not consumed: every directory this opens along the way is closed
 // behind it, and only the last is handed back.
+//
+// `followLast` changes only a symbolic link in the last component. False returns its text and
+// attributes in Opened instead of replacing it with its target; links in earlier components are
+// still followed so the walk can reach the last one.
 base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &from,
-                             std::string_view path, uint64_t device = 0);
+                             std::string_view path, uint64_t device = 0, bool followLast = true);
 
 // Where a path's last component would go, which is what making one and taking one out need.
 //

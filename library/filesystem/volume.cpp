@@ -396,14 +396,27 @@ public:
       co_return;
     }
 
+    if (!entry->symlink()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    // Copied before the format call yields. A concurrent directory change may refresh the entry
+    // vector while the target is being read, but it does not change what this request found.
+    auto inode = entry->inode;
+    auto modified = entry->modified;
+    auto readOnly = entry->readOnly;
+
     std::string target;
-    if (!entry->symlink() ||
-        !co_await volume_.format->readLink(*volume_.reader, entry->inode, target)) {
+    if (!co_await volume_.format->readLink(*volume_.reader, inode, target)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
 
     context.results().setTarget(target.c_str());
+    context.results().setModified(modified);
+    context.results().setReadOnly(volume_.readOnly || readOnly);
+    context.results().setInode(inode);
     context.reply();
     co_return;
   }
