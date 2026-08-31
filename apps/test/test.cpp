@@ -7501,6 +7501,57 @@ static int usePosixFiles() {
     ++failures;
   }
 
+  // Every directory holds "." and "..", and each names the directory it says it does: readdir
+  // reports the identity stat() does, so d_ino of "." is the directory's own inode and d_ino of
+  // ".." is the inode of the one above it. Both were missing entirely, so `ls -a` listed neither.
+  struct stat itself = {};
+  struct stat above = {};
+  DIR *walked = opendir("/Desktop/Test");
+  if (!walked || stat("/Desktop/Test", &itself) || stat("/Desktop", &above)) {
+    debugf("  opening /Desktop/Test to walk said errno %d.\n", errno);
+    ++failures;
+  } else {
+    auto sawDot = false;
+    auto sawDotDot = false;
+    while (auto *entry = readdir(walked)) {
+      if (!strcmp(entry->d_name, ".")) {
+        sawDot = (entry->d_type == DT_DIR) && (entry->d_ino == itself.st_ino);
+      } else if (!strcmp(entry->d_name, "..")) {
+        sawDotDot = (entry->d_type == DT_DIR) && (entry->d_ino == above.st_ino);
+      }
+    }
+    if (!sawDot || !sawDotDot) {
+      debugf("  readdir did not report \".\" and \"..\" as the directories they name.\n");
+      ++failures;
+    }
+  }
+  if (walked) {
+    closedir(walked);
+  }
+
+  // The root is its own parent, which is what makes "/.." mean "/" and stops a walk upwards from
+  // running off the top.
+  struct stat root = {};
+  DIR *top = opendir("/");
+  if (!top || stat("/", &root)) {
+    debugf("  opening / to walk said errno %d.\n", errno);
+    ++failures;
+  } else {
+    auto rootIsItsOwnParent = false;
+    while (auto *entry = readdir(top)) {
+      if (!strcmp(entry->d_name, "..")) {
+        rootIsItsOwnParent = (entry->d_ino == root.st_ino) && root.st_ino;
+      }
+    }
+    if (!rootIsItsOwnParent) {
+      debugf("  \"..\" in the root did not name the root.\n");
+      ++failures;
+    }
+  }
+  if (top) {
+    closedir(top);
+  }
+
   DIR *apps = opendir("/Desktop/Apps");
   bool helloFound = false;
   if (!apps) {

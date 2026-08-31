@@ -128,6 +128,10 @@ struct DirectoryEntry {
   // What readdir reports as d_type, kept as the schema's own value rather than as a pair of flags:
   // the three are exclusive and the translation belongs in one place.
   ::Kind kind = ::Kind::FILE;
+
+  // What readdir reports as d_ino. Zero for a backend that numbers nothing, which readEntries
+  // below stands in for rather than repeating across every entry.
+  uint64_t inode = 0;
 };
 
 struct DirectoryDescription {
@@ -842,6 +846,46 @@ base::Task changeFile(base::Executor &executor, ChannelHandle channel, bool flus
   co_return;
 }
 
+// The directory above a normalized path, which is what ".." names, and the path itself for the
+// root. Textual, because normalize() resolves ".." textually too -- what this describes has to be
+// what a program reaches when it reads the name and walks to it.
+std::string parentOf(const std::string &path) {
+  auto slash = path.rfind('/');
+  return slash ? path.substr(0, slash) : "/";
+}
+
+// What a directory says its inode is, for one the caller is not otherwise opening. Zero for a
+// directory that cannot be reached or a backend that numbers nothing; the caller stands in for it.
+base::Async<uint64_t> inodeOf(base::Executor &executor, rpc::Directory::Client &root,
+                              const std::string &path, uint64_t device) {
+  if (path == "/") {
+    auto described = co_await root.infoRequest().send();
+    co_return described.ok() ? described.results().getInode() : uint64_t{0};
+  }
+
+  auto opened = co_await vfs::openPath(executor, root, path, device);
+  if (!opened.ok()) {
+    co_return uint64_t{0};
+  }
+  if (!opened.directory.isValid()) {
+    if (opened.file.isValid()) {
+      base::handleClose(opened.file);
+    }
+    co_return uint64_t{0};
+  }
+
+  base::rpc::Client transport(executor, opened.directory, rpc::Directory::kInterfaceId);
+  rpc::Directory::Client asked(transport);
+  transport.start();
+
+  auto described = co_await asked.infoRequest().send();
+  auto inode = described.ok() ? described.results().getInode() : uint64_t{0};
+
+  transport.stop();
+  base::handleClose(opened.directory);
+  co_return inode;
+}
+
 base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
                          uint64_t rootDevice, std::string path, DirectoryDescription &into,
                          int &error) {
@@ -880,6 +924,18 @@ base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
     into.inode = described.results().getInode();
   }
 
+  // The two names every directory holds and no backend records. They are made here rather than in
+  // each filesystem so that the namespace's own directories and every mount point have them too,
+  // and so that a backend asking whether a directory is empty still sees an empty one as empty.
+  auto above = parentOf(path);
+  auto aboveInode = into.inode;
+  if (above != path) {
+    aboveInode = co_await inodeOf(executor, root, above, rootDevice);
+  }
+
+  into.entries.push_back({".", ::Kind::DIRECTORY, into.inode});
+  into.entries.push_back({"..", ::Kind::DIRECTORY, aboveInode});
+
   uint32_t cursor = 0;
   bool more = true;
   error = 0;
@@ -893,7 +949,7 @@ base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
     }
 
     for (auto entry : result.results().getEntries()) {
-      into.entries.push_back({entry.getName().cStr(), entry.getKind()});
+      into.entries.push_back({entry.getName().cStr(), entry.getKind(), entry.getInode()});
     }
     cursor = result.results().getNext();
     more = result.results().getMore();
@@ -1994,7 +2050,7 @@ int Files::readEntries(int descriptor, void *buffer, size_t capacity, size_t *us
 
     auto *record = reinterpret_cast<struct dirent *>(bytes + written);
     memset(record, 0, recordSize);
-    record->d_ino = static_cast<ino_t>(directory.position + 1);
+    record->d_ino = static_cast<ino_t>(source.inode ? source.inode : directory.position + 1);
     record->d_off = static_cast<off_t>(directory.position + 1);
     record->d_reclen = static_cast<reclen_t>(recordSize);
     record->d_type = (source.kind == ::Kind::DIRECTORY) ? DT_DIR
