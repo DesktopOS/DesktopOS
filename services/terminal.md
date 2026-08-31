@@ -115,6 +115,13 @@ what the keyboard already produces.
 and that is all. Nothing translates on the way out, and nothing is buffered on the way out beyond
 the one flush per write the console already does.
 
+**Taking the wrap where the glyph was drawn.** A glyph in the last column leaves the cursor on it
+and owes a line break, which is taken when the next glyph arrives rather than when the column was
+filled. A line ends because something follows it, not because it reached the edge: a program that
+writes across the whole of the bottom row -- which is what a status line at the foot of the screen
+is -- never asked for the row above it to move, and taking the wrap early would scroll the screen
+out from under everything the program had just drawn.
+
 ## The escape sequences are ours to choose
 
 `ports/zsh/termcap.c` is our own termcap. Nothing on this system reads a terminfo database, so the
@@ -156,7 +163,14 @@ one place that meant to erase.
 
 **The cursor becomes visible.** Nothing draws one today, which is invisible while the cursor is
 always after the last thing printed and useless the moment it is not. It is the cell under the
-cursor drawn inverted, painted at flush and lifted before the next draw.
+cursor drawn inverted, put on the screen when a read is waiting and lifted before anything else is
+drawn.
+
+**A read is what asks for it.** The cursor marks where the person typing is, and a read that
+nothing can answer is exactly when the terminal is waiting for them. Putting it on at the end of
+every write instead leaves one wherever a write happened to stop: a program draws a frame in
+several writes -- vi sends the sequence for the top left in a write of its own before the rest of
+one -- and each of those places would hold a cursor until the next write arrived.
 
 ## The keys
 

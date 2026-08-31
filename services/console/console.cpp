@@ -90,6 +90,11 @@ public:
   // drawn is still in the framebuffer, and the next flush covers it.
   desktop::base::Async<bool> flush(desktop::rpc::Display::Client &display);
 
+  // Puts the cursor where the writes so far have left it, and flushes that. Separate from flush()
+  // because one redraw is several writes, and the cursor belongs where the redraw ended rather than
+  // wherever each of its pieces stopped.
+  desktop::base::Async<bool> showCursor(desktop::rpc::Display::Client &display);
+
   bool valid() const { return pixels_ != nullptr; }
   uint32_t columns() const { return columns_; }
   uint32_t rows() const { return rows_; }
@@ -109,9 +114,9 @@ private:
   void scroll();
   void dirty(uint32_t top, uint32_t height);
 
-  // The cell under the cursor, drawn by inverting it. It goes on at flush and comes off before
-  // anything else is drawn, so nothing has to know where it was: it was never on while the screen
-  // was changing.
+  // The cell under the cursor, drawn by inverting it. It goes on when somebody is waiting to type
+  // and comes off before anything else is drawn, so nothing has to know where it was: it was never
+  // on while the screen was changing.
   void invert(uint32_t column, uint32_t row);
   void lift();
   void place();
@@ -140,6 +145,10 @@ private:
   // would be bookkeeping for the case that does not happen.
   uint32_t dirtyTop_ = 0;
   uint32_t dirtyBottom_ = 0;
+
+  // A glyph in the last column owes a line break, which is taken when the next glyph arrives
+  // rather than when the glyph that filled the column was drawn. See put().
+  bool pending_ = false;
 
   bool cursorShown_ = false;
   uint32_t cursorX_ = 0;
@@ -241,10 +250,12 @@ void Screen::put(char character) {
 
   switch (character) {
   case '\n':
+    pending_ = false;
     newline();
     return;
 
   case '\r':
+    pending_ = false;
     x_ = 0;
     return;
 
@@ -261,6 +272,7 @@ void Screen::put(char character) {
     // editor moves the cursor left with, and erasing is the caller sending "\b \b". Wrapping back
     // to the end of the line above is the `bw` capability, which is why a Backspace can take back a
     // character that wrapped.
+    pending_ = false;
     if (x_) {
       --x_;
     } else if (y_) {
@@ -273,15 +285,27 @@ void Screen::put(char character) {
     break;
   }
 
+  // The line break the last glyph earned, taken now that there is something to put after it. A
+  // screen filled to its last cell has not scrolled yet, because a line ends when something follows
+  // it rather than when it reaches the edge, and a program that fills the bottom row -- which is
+  // what a status line at the foot of the screen is -- never asked for the row above to move.
+  if (pending_) {
+    pending_ = false;
+    newline();
+  }
+
   draw(character);
 
-  if (++x_ >= columns_) {
-    newline();
+  if (x_ + 1 < columns_) {
+    ++x_;
+  } else {
+    pending_ = true;
   }
 }
 
 void Screen::moveBy(int columns, int rows) {
   lift();
+  pending_ = false;
 
   auto column = static_cast<long>(x_) + columns;
   auto row = static_cast<long>(y_) + rows;
@@ -293,17 +317,20 @@ void Screen::moveBy(int columns, int rows) {
 
 void Screen::moveTo(unsigned row, unsigned column) {
   lift();
+  pending_ = false;
   x_ = (column >= columns_) ? columns_ - 1 : column;
   y_ = (row >= rows_) ? rows_ - 1 : row;
 }
 
 void Screen::moveToColumn(unsigned column) {
   lift();
+  pending_ = false;
   x_ = (column >= columns_) ? columns_ - 1 : column;
 }
 
 void Screen::eraseLine(desktop::console::Erase what) {
   lift();
+  pending_ = false;
 
   switch (what) {
   case desktop::console::Erase::kToEnd:
@@ -320,6 +347,7 @@ void Screen::eraseLine(desktop::console::Erase what) {
 
 void Screen::eraseDisplay(desktop::console::Erase what) {
   lift();
+  pending_ = false;
 
   switch (what) {
   case desktop::console::Erase::kToEnd:
@@ -389,10 +417,6 @@ void Screen::place() {
 }
 
 desktop::base::Async<bool> Screen::flush(desktop::rpc::Display::Client &display) {
-  // Wherever the cursor ended up. Nothing was drawn while it was on the screen, so this is the
-  // only place it goes on.
-  place();
-
   if (dirtyBottom_ == dirtyTop_) {
     co_return true;
   }
@@ -416,6 +440,11 @@ desktop::base::Async<bool> Screen::flush(desktop::rpc::Display::Client &display)
   }
 
   co_return true;
+}
+
+desktop::base::Async<bool> Screen::showCursor(desktop::rpc::Display::Client &display) {
+  place();
+  co_return co_await flush(display);
 }
 } // namespace
 
@@ -537,6 +566,7 @@ public:
     // text a single round trip to the device. A device that refused has already been reported;
     // the bytes were still written, so the caller is told so.
     (void)co_await screen_.flush(display_);
+    (void)co_await settle();
 
     context.results().setWritten(data.size());
     context.reply();
@@ -552,6 +582,7 @@ public:
     // The context owns the call's message and reply target, so keeping it is keeping the read
     // pending. It is answered in FIFO order when Enter commits a line.
     readers_.push_back(std::move(context));
+    (void)co_await settle();
     co_return;
   }
 
@@ -618,10 +649,24 @@ public:
 
     auto shown = co_await screen_.flush(display_);
     answerReaders();
+    (void)co_await settle();
     co_return shown;
   }
 
 private:
+  // Where the cursor belongs is where somebody is about to type, which is exactly when a read is
+  // waiting and nothing can answer it. Putting it on at every flush instead leaves one wherever a
+  // write happened to stop: a program draws a frame in several writes -- vi sends the sequence for
+  // the top left in a write of its own before the rest of one -- and the cursor would sit at each
+  // of those places until the next write arrived.
+  desktop::base::Async<bool> settle() {
+    if (readers_.empty()) {
+      co_return true;
+    }
+
+    co_return co_await screen_.showCursor(display_);
+  }
+
   static void describe(::TerminalMode::Builder into, const desktop::console::Mode &mode) {
     into.setCanonical(mode.canonical);
     into.setEcho(mode.echo);
