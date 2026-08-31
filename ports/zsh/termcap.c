@@ -27,9 +27,12 @@ static const struct capability kStrings[] = {
     {"do", "\33[B"},       // Cursor down.
     {"nd", "\33[C"},       // Cursor right.
     {"le", "\b"},          // Cursor left, which the screen moves without erasing.
-    {"bc", "\b"},          {"ku", "\33[A"}, // And the four keys that send what the four motions
-                                            // are.
-    {"kd", "\33[B"},       {"kl", "\33[D"}, {"kr", "\33[C"},
+    {"bc", "\b"},
+    // And the four keys that send what the four motions are.
+    {"ku", "\33[A"},
+    {"kd", "\33[B"},
+    {"kl", "\33[D"},
+    {"kr", "\33[C"},
 };
 
 // The name the shell has to be told to ask for. TERM is set to this by whoever starts a shell on

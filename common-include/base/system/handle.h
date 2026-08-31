@@ -420,7 +420,7 @@ enum class SystemRights : uint64_t {
   kCreateScatterPageset = 1ull << 6,
 
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
-         kCreateInterrupt | kCreateScatterPageset
+      kCreateInterrupt | kCreateScatterPageset
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

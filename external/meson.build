@@ -1253,27 +1253,42 @@ mimalloc_sources = [
 # itself. -D__MLIBC_BUILDING_MLIBC opens the internal declarations its public
 # headers hide from programs.
 #
-# _GNU_SOURCE is not a choice about which interfaces this system offers -- it
-# is applied to mlibc's own sources and not to programs, so a program still
-# sees the plain POSIX surface. mlibc depends on it internally: bits/nl_item.h
-# defines the unprefixed CURRENCY_SYMBOL, MON_DECIMAL_POINT and their kind only
-# under _GNU_SOURCE, and options/internal/generic/locale-defaults.cpp uses
-# those spellings. Upstream never has to ask for it because g++ defines it
-# implicitly everywhere and its ports are built with a cross g++; clang defines
-# it only for GNU targets, and this one is x86_64-pc-elf.
+# _GNU_SOURCE is not here but on the two groups below that need it, and it is
+# not a choice about which interfaces this system offers -- it is applied to
+# mlibc's own sources and not to programs, so a program still sees the plain
+# POSIX surface. mlibc depends on it internally: bits/nl_item.h defines the
+# unprefixed CURRENCY_SYMBOL, MON_DECIMAL_POINT and their kind only under
+# _GNU_SOURCE, and options/internal/generic/locale-defaults.cpp uses those
+# spellings. Upstream never has to ask for it because g++ defines it implicitly
+# everywhere and its ports are built with a cross g++; clang defines it only for
+# GNU targets, and this one is x86_64-pc-elf.
+#
+# The musl group is the exception, and is why this is per group rather than
+# shared: every one of those files opens by defining _GNU_SOURCE itself, so
+# defining it on the command line as well is sixteen -Wmacro-redefined warnings
+# for a macro that would be set either way.
 mlibc_common_flags = user_flags + mlibc_include + [
   '-D__MLIBC_BUILDING_MLIBC',
-  '-D_GNU_SOURCE',
   '-fno-builtin',
-  '-Wno-unused-function',
   '-fmacro-prefix-map=' + mlibc + '/=',
 ]
+
+# The suppressions, in lists of their own rather than beside the defines above,
+# so that every group below can end with them.
+#
+# -Wall switches back on each -Wno- that precedes it, and the C++ groups here
+# end in user_cxx_flags, which carries one. A suppression written into the group
+# itself is therefore a suppression that does not happen -- unused-function,
+# vla-cxx-extension and extern-c-compat below were named here and reported by
+# the compiler anyway.
+mlibc_common_warning_flags = ['-Wno-unused-function']
 
 # clang treats a call through a mismatched function pointer type as UB worth
 # trapping, which mlibc's dispatch tables trip over; and it warns about the
 # variable length arrays in C++ that mlibc uses deliberately.
 if meson.get_compiler('c').get_id() == 'clang'
-  mlibc_common_flags += ['-fno-sanitize=function', '-Wno-vla-cxx-extension']
+  mlibc_common_flags += ['-fno-sanitize=function']
+  mlibc_common_warning_flags += ['-Wno-vla-cxx-extension']
 endif
 
 # Each group comes in two forms because each group contains both languages: the
@@ -1285,29 +1300,55 @@ endif
 # -fno-stack-protector because the canary lives in the thread control block,
 # which these sources are what allocates: the C library cannot read through a
 # thread pointer it has not set up yet.
-mlibc_libc_c_flags = mlibc_common_flags + [
-  '-DFRG_HAVE_LIBC',
+#
+# Each group is built in three pieces for the reason above: what both forms
+# share, then the C++ dialect for the form that needs it, then the suppressions
+# last so that nothing after them puts a warning back.
+#
+# -Wno-unused-template is options/posix/generic/strings.cpp's ffs_generic, the
+# fallback for a target whose __builtin_ffs cannot be used -- RISC-V, where the
+# builtin calls back into ffs. Neither architecture here is that, so the file
+# takes the builtin and nothing instantiates the template.
+#
+# -Wno-unused-but-set-global is syslog.cpp's log_options, which openlog() assigns
+# and nothing reads: the variable that is actually consulted is log_opt, declared
+# four lines below it. Upstream's file says it is largely taken from musl, and
+# the pair came across with it.
+mlibc_libc_warning_flags = mlibc_common_warning_flags + [
   '-Wno-unknown-pragmas',
+  '-Wno-unused-template',
+  '-Wno-unused-but-set-global',
+]
+
+mlibc_libc_base_flags = mlibc_common_flags + [
+  '-DFRG_HAVE_LIBC',
+  '-D_GNU_SOURCE',
   '-fno-stack-protector',
 ]
 
-mlibc_libc_flags = mlibc_libc_c_flags + user_cxx_flags
+mlibc_libc_c_flags = mlibc_libc_base_flags + mlibc_libc_warning_flags
+mlibc_libc_flags = mlibc_libc_base_flags + user_cxx_flags + mlibc_libc_warning_flags
 
-mlibc_rtld_c_flags = mlibc_common_flags + [
-  '-DMLIBC_BUILDING_RTLD',
-  '-fvisibility=hidden',
-  '-fvisibility-inlines-hidden',
-  '-fno-stack-protector',
+mlibc_rtld_warning_flags = mlibc_common_warning_flags + [
   '-Wno-extern-c-compat',
   '-Wno-unknown-pragmas',
 ]
 
-mlibc_rtld_flags = mlibc_rtld_c_flags + user_cxx_flags
+mlibc_rtld_base_flags = mlibc_common_flags + [
+  '-DMLIBC_BUILDING_RTLD',
+  '-D_GNU_SOURCE',
+  '-fvisibility=hidden',
+  '-fvisibility-inlines-hidden',
+  '-fno-stack-protector',
+]
+
+mlibc_rtld_c_flags = mlibc_rtld_base_flags + mlibc_rtld_warning_flags
+mlibc_rtld_flags = mlibc_rtld_base_flags + user_cxx_flags + mlibc_rtld_warning_flags
 
 # musl's math and regex routines are C rather than C++, so they get none of
 # user_cxx_flags. Upstream turns off the same warnings on them; they are
 # imported code and are not going to be tidied here.
-mlibc_musl_flags = mlibc_common_flags + [
+mlibc_musl_flags = mlibc_common_flags + ['-fno-stack-protector'] + mlibc_common_warning_flags + [
   '-Wno-unused',
   '-Wno-implicit',
   '-Wno-parentheses',
@@ -1316,7 +1357,6 @@ mlibc_musl_flags = mlibc_common_flags + [
   '-Wno-unknown-pragmas',
   '-Wno-implicit-fallthrough',
   '-Wno-unused-parameter',
-  '-fno-stack-protector',
 ]
 
 # x86_64 has a hand-written strcmp, and options/ansi/x86_64/meson.build tells
@@ -1445,8 +1485,16 @@ capnp_defines = ['-DCAPNP_LITE=1']
 # Imported code, and not going to be tidied here. The rest of what these are
 # built with is assembled in library/capnp/meson.build, because user_include is
 # not in scope until after this directory has been read.
+#
+# -Wno-nontrivial-memcall is kj/encoding.c++'s coerceTo, which moves a kj::Array
+# to an array of a same-sized element type by copying the object's own bytes and
+# then zeroing the source so its destructor does nothing. It is a hand-rolled
+# move over a type that has a destructor, which is exactly what the warning is
+# for; upstream knows, and suppresses the GCC spelling of it in the file with a
+# pragma guarded by !__clang__, so clang is left to report it here.
 capnp_warning_flags = [
   '-Wno-unused-parameter',
   '-Wno-deprecated-declarations',
+  '-Wno-nontrivial-memcall',
   '-fmacro-prefix-map=' + capnproto + '/=',
 ]
