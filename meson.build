@@ -153,6 +153,9 @@ mkdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkdisk.py')
 mkfatimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkfatimage.py')
 mkfont_tool = find_program(meson.project_source_root() / 'tools' / 'mkfont.py')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
+write_qemu_command_tool = find_program(
+  meson.project_source_root() / 'tools' / 'write-qemu-command.py',
+)
 
 # One identity written into both the volume's own metadata and the configuration in the boot
 # archive. The archive is how the namespace learns which of several volumes is the system volume;
@@ -1510,18 +1513,31 @@ endif
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
 
 if qemu.found()
-  qemu_common = [qemu] + qemu_machine_args + [
+  qemu_common_arguments = qemu_machine_args + [
     '-m',
     get_option('qemu_memory'),
     '-no-reboot',
     '-no-shutdown',
   ] + get_option('qemu_extra_args')
+  qemu_common = [qemu] + qemu_common_arguments
 
   run_target('run', command: qemu_common, depends: qemu_depends)
 
   # Halted at reset with a gdbstub on :1234. This is what the VS Code F5
   # configuration attaches to.
   run_target('debug', command: qemu_common + ['-s', '-S'], depends: qemu_depends)
+
+  # And the same command line as a file, because a run_target is only runnable:
+  # nothing can read what it was given, so a script that wants this machine with
+  # one argument changed -- no window, a gdb stub -- would have to assemble it a
+  # second time. tools/run.py reads this instead, and runs it from this directory
+  # the way ninja does.
+  custom_target(
+    'qemu-command.txt',
+    output: 'qemu-command.txt',
+    command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + qemu_common_arguments,
+    build_by_default: true,
+  )
 else
   warning(
     qemu_binary + ' not found: the "run" and "debug" targets are unavailable.',

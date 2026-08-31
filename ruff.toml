@@ -25,6 +25,8 @@ line-length = 120
 extend-exclude = [
     "build-x86_64",
     "build-aarch64",
+    "build-x86_64-production",
+    "build-aarch64-production",
     "binaries",
     # The llvm-project submodule ships a great deal of Python of its own.
     "external",
