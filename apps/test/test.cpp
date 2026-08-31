@@ -3657,6 +3657,12 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "exec 1>&3 3>&-; "
       "{ read builtinLine; read childLine } < $dir/session; "
       "print -- redir-exec:$builtinLine:$childLine; "
+      // This shell's output is a capture rather than a screen, and says so. A file says so too,
+      // which is the same question asked of a descriptor that was redirected.
+      "[[ -t 1 ]] && print -- tty-shell:yes || print -- tty-shell:no; "
+      "{ [[ -t 1 ]] && print -- yes || print -- no } > $dir/out; "
+      "read watched < $dir/out; print -- tty-file:$watched; "
+      "/Desktop/Apps/tty | /Desktop/Apps/sed 's/^/tty-piped:/'; "
       // A pipeline stage's own redirections, which the collector opens before any stage
       // is launched: the shell has not become any of these processes and so cannot use
       // its own descriptors for them.
@@ -3811,6 +3817,9 @@ static int useZsh() {
       "redir-heredoc-read:alpha:beta",
       "redir-heredoc-file:written",
       "redir-exec:session-builtin:session-child",
+      "tty-shell:no",
+      "tty-file:no",
+      "tty-piped:not a tty",
       "stage-in:gamma",
       "stage-in:delta",
       "stage-out:PIPED",

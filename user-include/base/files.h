@@ -29,7 +29,10 @@ namespace desktop::base {
 // What a name turns out to be. A console is here because the C library asks: stdio calls fstat on
 // every stream it opens to decide how to buffer it, and the three descriptors a program starts with
 // are not files.
-enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter, kSymbolic };
+// kCharacter is a terminal. kFifo is the other kind of stream -- a pipe, or a stream a test or a
+// shell is holding the far end of -- and the two are separated because isatty() is the question
+// programs ask to decide whether anybody is watching.
+enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter, kSymbolic, kFifo };
 
 // What stat() reports, which is more than a length now that the file systems carry times.
 //

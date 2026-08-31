@@ -72,6 +72,13 @@ interface Stream {
 thing it holds. A stream that is not a terminal -- a pipe, a captured stream in a test -- answers
 `terminal = false` and refuses `setMode`, which is `ENOTTY` and is what `isatty` has always meant.
 
+**And `isatty` is what asks it.** `library/base-files` answered every stream-backed descriptor as a
+character device for a while, because it had no way to tell one stream from another and stdio has
+to be told something. So `cmd | cat` told `cat` that a screen was watching, and a command that lays
+its output out differently for a person did it into a pipe. The answer to `mode` is what separates
+the two now, asked of each of the three once and kept: a terminal is a character device and
+anything else is a FIFO, which is what a pipe is.
+
 **Four fields, because four is what is implemented.** `canonical` and `echo` are the two the line
 editor changes. `signals` and `minimum` are carried so that a caller's `tcgetattr`, its edit, and
 its `tcsetattr` round-trip -- a program restores the mode it found, and a field the console dropped

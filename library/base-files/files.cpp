@@ -218,6 +218,11 @@ private:
   // console when it was given none.
   rpc::Stream::Client *streamFor(int descriptor);
 
+  // Whether one of the three is a terminal. A stream that will not say is not one, which is the
+  // same reading as ENOTTY: a pipe answers false, and a capture in a test implements no mode at
+  // all and so answers nothing.
+  bool isTerminal(int stream);
+
   Descriptor *find(int descriptor) {
     auto index = static_cast<size_t>(descriptor);
     if ((descriptor < 0) || (index >= descriptors_.size()) || !descriptors_[index].open) {
@@ -285,6 +290,12 @@ private:
     rpc::Stream::Client *client = nullptr;
     std::unique_ptr<base::rpc::Client> transport;
     std::unique_ptr<rpc::Stream::Client> owned;
+
+    // Whether it is a terminal, asked of it once. Separate from `reached` because writing to a
+    // stream should not cost the question: a program that only prints never needs the answer, and
+    // one that calls isatty() or fstat() asks for it there.
+    bool asked = false;
+    bool terminal = false;
   };
 
   Stream streams_[kStandardStreams];
@@ -1505,8 +1516,12 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     // to decide how to buffer it, and a console told it was a regular file of no length is a
     // console stdio would try to seek. It is the entry that is asked and not the number, so a
     // descriptor a shell redirected to a file answers as the file -- which is what isatty() reads.
+    //
+    // Which of the two kinds of stream it is comes from the stream itself. Every one of them used
+    // to answer as a terminal, so a program on the reading end of a pipe was told somebody was
+    // watching and laid its output out for a screen nobody had.
     if (entry->stream >= 0) {
-      into->kind = base::FileKind::kCharacter;
+      into->kind = isTerminal(entry->stream) ? base::FileKind::kCharacter : base::FileKind::kFifo;
       return 0;
     }
 
@@ -1529,8 +1544,6 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       into->modified = entry->file->modified;
       into->readOnly = entry->file->readOnly;
       into->inode = entry->file->inode;
-    } else if (entry->stream >= 0) {
-      into->kind = base::FileKind::kCharacter;
     } else {
       return EBADF;
     }
@@ -2100,6 +2113,29 @@ int Files::statusFlags(int descriptor, int *flags) {
   // bit that says it is one.
   *flags = entry->flags | (entry->directory ? O_DIRECTORY : 0);
   return 0;
+}
+
+bool Files::isTerminal(int stream) {
+  if ((stream < 0) || (stream >= kStandardStreams)) {
+    return false;
+  }
+
+  auto &cached = streams_[stream];
+  if (cached.asked) {
+    return cached.terminal;
+  }
+
+  cached.asked = true;
+  if (auto *client = streamFor(stream)) {
+    base::TerminalSettings settings;
+    auto terminal = false;
+    int error = EIO;
+    executor_.spawn(modeOfStream(executor_, *client, settings, terminal, error));
+    executor_.run();
+    cached.terminal = !error && terminal;
+  }
+
+  return cached.terminal;
 }
 
 int Files::terminalMode(int descriptor, base::TerminalSettings *mode) {

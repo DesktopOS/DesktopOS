@@ -815,6 +815,12 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   case desktop::base::FileKind::kSymbolic:
     statbuf->st_mode = static_cast<mode_t>(S_IFLNK | 0777);
     break;
+
+  // A stream that is not a terminal: a pipe, or one end of something somebody else is holding.
+  // S_IFIFO rather than S_IFCHR is what stops isatty() saying yes to a pipe.
+  case desktop::base::FileKind::kFifo:
+    statbuf->st_mode = static_cast<mode_t>(S_IFIFO | 0666);
+    break;
   }
 
   // One time in three fields. FAT records when a file was written, and separately the date it was
