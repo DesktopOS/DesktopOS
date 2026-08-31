@@ -172,6 +172,14 @@ screen and nothing in between, so a span would put most of the screen on the dis
 cursor moved a row. Each run of changed rows is a message of its own, because a round trip costs
 less than copying the rows that did not change.
 
+**And one rectangle is on its way at a time.** The device takes one per round trip and refuses a
+second while one is in flight, and more than one thing here draws: a caller's write and a key from
+the keyboard are separate coroutines, and a key arrives while a write is still waiting. A flush that
+finds one already running leaves its rows marked and returns, and the one running goes round again
+until nothing is marked. A row is marked clean before its rectangle is sent rather than after, so
+that drawing which lands while the rectangle is in flight is carried by the next one instead of
+being taken as already shown.
+
 **A read is what asks for it.** The cursor marks where the person typing is, and a read that
 nothing can answer is exactly when the terminal is waiting for them. Putting it on at the end of
 every write instead leaves one wherever a write happened to stop: a program draws a frame in

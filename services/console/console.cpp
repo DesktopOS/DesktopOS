@@ -150,6 +150,9 @@ private:
   // rather than when the glyph that filled the column was drawn. See put().
   bool pending_ = false;
 
+  // Whether a rectangle is on its way to the device. See flush().
+  bool flushing_ = false;
+
   bool cursorShown_ = false;
   uint32_t cursorX_ = 0;
   uint32_t cursorY_ = 0;
@@ -419,43 +422,71 @@ void Screen::place() {
 }
 
 desktop::base::Async<bool> Screen::flush(desktop::rpc::Display::Client &display) {
+  // One at a time. The device takes one rectangle per round trip and refuses a second while one is
+  // in flight, and more than one thing in this program draws: a caller's write and a key from the
+  // keyboard are separate coroutines, and a key arrives while a write is still waiting for the
+  // device. The flush already running puts up whatever the other one marked, so a caller that finds
+  // one has nothing left of its own to do.
+  if (flushing_) {
+    co_return true;
+  }
+
+  flushing_ = true;
   auto everything = true;
 
-  // One message per run of changed rows. Two rows a screen apart are two messages rather than one
-  // covering everything between them, which is the trade here: a round trip costs less than copying
-  // the rows that did not change, and a caller that changed a run of them changed all of it.
-  for (uint32_t row = 0; row < rows_;) {
-    if (!dirtyRows_[row]) {
-      ++row;
-      continue;
-    }
+  // Round again for whatever was drawn while a rectangle was in flight, until a pass over the
+  // screen finds nothing left. Nothing can be drawn between that pass and the flag going down,
+  // because neither is a point this coroutine suspends at.
+  for (auto pushed = true; pushed;) {
+    pushed = false;
 
-    auto first = row;
-    while ((row < rows_) && dirtyRows_[row]) {
-      ++row;
-    }
+    // One message per run of changed rows. Two rows a screen apart are two messages rather than one
+    // covering everything between them, which is the trade here: a round trip costs less than
+    // copying the rows that did not change, and a caller that changed a run of them changed all
+    // of it.
+    for (uint32_t row = 0; row < rows_;) {
+      if (!dirtyRows_[row]) {
+        ++row;
+        continue;
+      }
 
-    auto request = display.flushRequest();
-    request.setX(0);
-    request.setY(first * kCellHeight);
-    request.setWidth(width_);
-    request.setHeight((row - first) * kCellHeight);
+      auto first = row;
+      while ((row < rows_) && dirtyRows_[row]) {
+        ++row;
+      }
 
-    auto shown = co_await request.send();
-    if (!shown.ok()) {
-      // Left dirty rather than forgotten, so that the next flush covers what this one could not
-      // put up. What was drawn is in the framebuffer either way.
-      desktop::base::logWarning("Putting rows %u to %u on the screen failed with %ld.", first,
-                                row - 1, static_cast<long>(shown.status()));
-      everything = false;
-      continue;
-    }
+      // Marked clean before the round trip rather than after it. A row drawn into while this
+      // rectangle is on its way to the device is a row this rectangle does not carry, so clearing
+      // afterwards would take the drawing as already shown and leave it on the screen stale.
+      for (auto carried = first; carried < row; ++carried) {
+        dirtyRows_[carried] = false;
+      }
 
-    for (auto shownRow = first; shownRow < row; ++shownRow) {
-      dirtyRows_[shownRow] = false;
+      auto request = display.flushRequest();
+      request.setX(0);
+      request.setY(first * kCellHeight);
+      request.setWidth(width_);
+      request.setHeight((row - first) * kCellHeight);
+
+      auto shown = co_await request.send();
+      if (!shown.ok()) {
+        // Marked again rather than forgotten, so that a later flush covers what this one could not
+        // put up. What was drawn is in the framebuffer either way. Not counted as progress, so a
+        // device that refuses everything ends the pass instead of being asked round and round.
+        desktop::base::logWarning("Putting rows %u to %u on the screen failed with %ld.", first,
+                                  row - 1, static_cast<long>(shown.status()));
+        for (auto missed = first; missed < row; ++missed) {
+          dirtyRows_[missed] = true;
+        }
+        everything = false;
+        continue;
+      }
+
+      pushed = true;
     }
   }
 
+  flushing_ = false;
   co_return everything;
 }
 
