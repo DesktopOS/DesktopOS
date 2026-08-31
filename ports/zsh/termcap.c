@@ -1,5 +1,6 @@
 #include "desktop.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <termios.h>
@@ -10,10 +11,10 @@
 // the sequences in services/terminal.md and no others, so the capability set and the screen's
 // parser are two halves of one decision. That is why this is a table rather than a lookup.
 //
-// Everything is unparameterised on purpose. A termcap that answers "LE" or "ch" is one whose
-// caller reaches for tgoto and its %-substitutions; without them zsh moves the cursor by repeating
-// the single-step capability, which costs a few more bytes down a channel that is already local
-// and saves implementing a language nothing else here speaks.
+// Cursor movement stays unparameterised on purpose. A termcap that answers "LE" or "ch" is one
+// whose caller reaches for tgoto and its expression language; without them zsh moves the cursor by
+// repeating the single-step capability. Colour is the one exception, expanded in the deliberately
+// small tgoto below so zsh can name all 256 palette entries correctly.
 struct capability {
   const char *name;
   const char *value;
@@ -33,6 +34,8 @@ static const struct capability kStrings[] = {
     {"kd", "\33[B"},
     {"kl", "\33[D"},
     {"kr", "\33[C"},
+    {"AF", "\33[38;5;%dm"}, // Indexed foreground colour; expanded by tgoto below.
+    {"AB", "\33[48;5;%dm"}, // Indexed background colour.
 };
 
 // The name the shell has to be told to ask for. TERM is set to this by whoever starts a shell on
@@ -59,6 +62,11 @@ int tgetent(char *buffer, const char *name) {
 }
 
 int tgetnum(char *name) {
+  // Indexed SGR colours are the palette the console implements.
+  if (!strcmp(name, "Co")) {
+    return 256;
+  }
+
   int columns = 0;
   int rows = 0;
   if (!windowSize(&columns, &rows)) {
@@ -101,7 +109,19 @@ int tputs(const char *text, int affected, int (*output)(int)) {
 }
 
 char *tgoto(const char *capability, int column, int row) {
-  // Nothing above is parameterised, so nothing reaches this with anything to substitute.
+  // Colour is the only parameterised capability. zsh passes the same value as both arguments, and
+  // the traditional termcap spelling has one decimal substitution, so this need not become a
+  // general terminfo expression interpreter.
+  static char expanded[32];
+  if (!strcmp(capability, "\33[38;5;%dm")) {
+    snprintf(expanded, sizeof(expanded), "\33[38;5;%dm", column);
+    return expanded;
+  }
+  if (!strcmp(capability, "\33[48;5;%dm")) {
+    snprintf(expanded, sizeof(expanded), "\33[48;5;%dm", column);
+    return expanded;
+  }
+
   (void)column;
   (void)row;
   return (char *)capability;

@@ -22,6 +22,28 @@ Erase eraseFor(unsigned parameter) {
     return Erase::kToEnd;
   }
 }
+
+Colour indexedColour(unsigned index) {
+  constexpr Colour kAnsi[] = {
+      {0x00, 0x00, 0x00}, {0x80, 0x00, 0x00}, {0x00, 0x80, 0x00}, {0x80, 0x80, 0x00},
+      {0x00, 0x00, 0x80}, {0x80, 0x00, 0x80}, {0x00, 0x80, 0x80}, {0xc0, 0xc0, 0xc0},
+      {0x80, 0x80, 0x80}, {0xff, 0x00, 0x00}, {0x00, 0xff, 0x00}, {0xff, 0xff, 0x00},
+      {0x00, 0x00, 0xff}, {0xff, 0x00, 0xff}, {0x00, 0xff, 0xff}, {0xff, 0xff, 0xff},
+  };
+
+  if (index < 16) {
+    return kAnsi[index];
+  }
+
+  if (index < 232) {
+    constexpr uint8_t kLevels[] = {0, 95, 135, 175, 215, 255};
+    auto cube = index - 16;
+    return {kLevels[cube / 36], kLevels[(cube / 6) % 6], kLevels[cube % 6]};
+  }
+
+  auto level = static_cast<uint8_t>(8 + (index - 232) * 10);
+  return {level, level, level};
+}
 } // namespace
 
 unsigned Escape::parameter(size_t index, unsigned fallback) const {
@@ -63,6 +85,58 @@ void Escape::dispatch(char final) {
   case 'J':
     surface_.eraseDisplay(eraseFor(parameter(0, 0)));
     return;
+  case 'm': {
+    // An empty SGR is reset. Unsupported text attributes are ignored independently, so a familiar
+    // sequence such as `1;31` still gets its colour even though this screen has no bold face.
+    auto total = count_ ? count_ : 1;
+    for (size_t index = 0; index < total; ++index) {
+      auto value = (index < count_) ? parameters_[index] : 0;
+      if (value == 0) {
+        surface_.resetForeground();
+        surface_.resetBackground();
+      } else if ((value >= 30) && (value <= 37)) {
+        surface_.setForeground(indexedColour(value - 30));
+      } else if ((value >= 40) && (value <= 47)) {
+        surface_.setBackground(indexedColour(value - 40));
+      } else if ((value >= 90) && (value <= 97)) {
+        surface_.setForeground(indexedColour(value - 90 + 8));
+      } else if ((value >= 100) && (value <= 107)) {
+        surface_.setBackground(indexedColour(value - 100 + 8));
+      } else if (value == 39) {
+        surface_.resetForeground();
+      } else if (value == 49) {
+        surface_.resetBackground();
+      } else if ((value == 38) || (value == 48)) {
+        auto foreground = value == 38;
+        if ((index + 2 < count_) && (parameters_[index + 1] == 5)) {
+          auto selected = parameters_[index + 2];
+          if (selected <= 255) {
+            if (foreground) {
+              surface_.setForeground(indexedColour(selected));
+            } else {
+              surface_.setBackground(indexedColour(selected));
+            }
+          }
+          index += 2;
+        } else if ((index + 4 < count_) && (parameters_[index + 1] == 2)) {
+          auto red = parameters_[index + 2];
+          auto green = parameters_[index + 3];
+          auto blue = parameters_[index + 4];
+          if ((red <= 255) && (green <= 255) && (blue <= 255)) {
+            Colour colour{static_cast<uint8_t>(red), static_cast<uint8_t>(green),
+                          static_cast<uint8_t>(blue)};
+            if (foreground) {
+              surface_.setForeground(colour);
+            } else {
+              surface_.setBackground(colour);
+            }
+          }
+          index += 4;
+        }
+      }
+    }
+    return;
+  }
   default:
     // A sequence the screen does not implement is consumed and dropped. There is nothing sensible
     // to draw for one, and drawing its bytes is what a terminal that did not understand it would

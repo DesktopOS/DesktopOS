@@ -192,6 +192,7 @@ initial_environment = testing ? [] : [
   'HOME=/Home',
   'TMPDIR=/Home',
   'TERM=desktop',
+  'COLORTERM=truecolor',
   'PWD=/Home',
 ]
 

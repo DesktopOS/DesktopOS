@@ -14,10 +14,20 @@ namespace desktop::console {
 // How much of a line or a display an erase covers, counted from the cursor.
 enum class Erase { kToEnd, kToStart, kAll };
 
+// A terminal colour after an ANSI palette entry has become pixels. Keeping the palette conversion
+// in the escape parser makes an indexed colour mean the same thing on every kind of screen.
+struct Colour {
+  uint8_t red;
+  uint8_t green;
+  uint8_t blue;
+
+  constexpr bool operator==(const Colour &) const = default;
+};
+
 // What a sequence asks of a screen.
 //
-// Deliberately no larger than the capability table in services/terminal.md: the sequences a program
-// can send are the ones our own termcap advertises, so there is nothing here that nothing emits.
+// The cursor and erase operations are what our termcap advertises. Colours also accept the standard
+// ANSI forms programs emit directly, including the RGB form COLORTERM says this terminal supports.
 class Surface {
 public:
   virtual ~Surface() = default;
@@ -34,6 +44,11 @@ public:
 
   virtual void eraseLine(Erase what) = 0;
   virtual void eraseDisplay(Erase what) = 0;
+
+  virtual void setForeground(Colour colour) = 0;
+  virtual void setBackground(Colour colour) = 0;
+  virtual void resetForeground() = 0;
+  virtual void resetBackground() = 0;
 };
 
 // The parser between a stream of bytes and a screen.
@@ -54,7 +69,8 @@ private:
   // sequence on the screen is worse than none of it.
   enum class State { kText, kEscape, kParameters };
 
-  static constexpr size_t kMaximumParameters = 4;
+  // Both halves of an RGB foreground/background pair, plus ordinary attributes around them.
+  static constexpr size_t kMaximumParameters = 16;
 
   unsigned parameter(size_t index, unsigned fallback) const;
   void dispatch(char final);

@@ -121,7 +121,7 @@ the one flush per write the console already does.
 capability set the shell is told about and the sequences the screen understands are two halves of
 one decision rather than an emulation of somebody else's terminal.
 
-So the set is small, and it is exactly what a line editor needs:
+The cursor set is small, and it is exactly what a line editor needs:
 
 | Sequence | Meaning | Capability |
 |---|---|---|
@@ -133,9 +133,21 @@ So the set is small, and it is exactly what a line editor needs:
 | `ESC [ J` | erase to end of display | `cd` |
 | `ESC [ H` `ESC [ 2 J` | home, and clear the screen | `cl` |
 
-Everything else a termcap can name -- insert and delete character, insert and delete line, standout,
-underline, bold, colour, save and restore cursor -- answers null, and both `init_term` and
-`zle_refresh.c` cope with that by redrawing what a cleverer terminal would have shifted.
+The screen also understands ANSI Select Graphic Rendition colour. `ESC [ m` and `ESC [ 0 m` reset
+both colours; `39` and `49` reset the foreground and background separately. `30` through `37` and
+`40` through `47` select the basic palette, and `90` through `97` and `100` through `107` select its
+bright half. `38;5;n` and `48;5;n` address the xterm 256-colour palette, while `38;2;r;g;b` and
+`48;2;r;g;b` use RGB directly. Several semicolon-separated operations can share one sequence.
+Unsupported graphic attributes are ignored independently, so `ESC [ 1;31 m` is red without being
+bold. The colon spelling of extended colours is not part of this terminal.
+
+`Co` reports 256 to zsh, `AF` and `AB` describe the indexed foreground and background forms, and
+`COLORTERM=truecolor` tells programs about the form termcap cannot express. Those colour strings are
+the only parameterised capabilities, so `tgoto` expands their single decimal value rather than
+interpreting the rest of terminfo's expression language. Everything else a termcap can name --
+insert and delete character, insert and delete line, standout, underline, bold, save and restore
+cursor -- answers null, and both `init_term` and `zle_refresh.c` cope by redrawing what a cleverer
+terminal would have shifted.
 
 **`\b` moves and does not erase.** The screen erases with it today, which is why Backspace echoes
 one byte and looks right. A terminal's `le` is `\b` and a line editor moves the cursor left with it
@@ -202,8 +214,7 @@ separate decision about where a shell's state lives.
 pty pair would have, and the mode methods are the half of it that would move, but nothing needs it
 until something can run a program inside a window.
 
-**Scrollback, colour, alternate screens, mouse reporting.** The capability table above is the whole
-of what the screen understands, and each of these is a thing to add to it when something asks.
+**Scrollback, alternate screens, mouse reporting.** Each is a thing to add when something asks.
 
 ## Phases
 

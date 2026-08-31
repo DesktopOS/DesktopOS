@@ -3947,11 +3947,12 @@ static desktop::base::Task zleLauncher(desktop::base::Executor &executor,
   auto arguments = request.initArguments(1);
   arguments.set(0, "zsh");
 
-  auto environment = request.initEnvironment(4);
+  auto environment = request.initEnvironment(5);
   environment.set(0, "PATH=/Desktop/Apps");
   environment.set(1, "HOME=/");
   environment.set(2, "TERM=desktop");
   environment.set(3, "PWD=/Desktop");
+  environment.set(4, "COLORTERM=truecolor");
 
   request.handles.standardIn = desktop::base::ChannelRef(input);
   request.handles.standardOut = desktop::base::ChannelRef(output);
@@ -3999,7 +4000,8 @@ static int useZle() {
   // written for a process that is about to become the command -- including turning the line editor
   // off. Nothing here forks, so a shell that runs `true` and then still edits is a shell that did
   // not do that to itself.
-  TerminalStream terminal("/Desktop/Apps/true\recho $((6*7))\r\33[A\r");
+  TerminalStream terminal("print -P '%F{red}basic%f %F{196}indexed%f %F{#123456}rgb%f'\r"
+                          "/Desktop/Apps/true\recho $((6*7))\r\33[A\r");
 
   // Two channels and one terminal behind them, because a process is given a stream per descriptor
   // and this is one screen and one keyboard -- which is exactly what the console is.
@@ -4038,6 +4040,15 @@ static int useZle() {
   if (ran != 2) {
     debugf("  the command ran %llu time(s) instead of twice.\n",
            static_cast<unsigned long long>(ran));
+    ++failures;
+  }
+
+  // TERM=desktop reports 256 colours and zsh also knows its conventional true-colour form. These
+  // are the exact sequences the console parser consumes, checked here before a screen removes them.
+  if ((text.find("\33[38;5;1mbasic") == std::string::npos) ||
+      (text.find("\33[38;5;196mindexed") == std::string::npos) ||
+      (text.find("\33[38;2;18;52;86mrgb") == std::string::npos)) {
+    debugf("  zsh did not emit basic, indexed and RGB terminal colours.\n");
     ++failures;
   }
 
@@ -4818,7 +4829,9 @@ static int useConsoleModes() {
 class TextSurface : public desktop::console::Surface {
 public:
   TextSurface(unsigned columns, unsigned rows)
-      : columns_(columns), rows_(rows), cells_(static_cast<size_t>(columns) * rows, ' ') {}
+      : columns_(columns), rows_(rows), cells_(static_cast<size_t>(columns) * rows, ' '),
+        foregrounds_(static_cast<size_t>(columns) * rows, kDefaultForeground),
+        backgrounds_(static_cast<size_t>(columns) * rows, kDefaultBackground) {}
 
   void put(char character) override {
     switch (character) {
@@ -4841,7 +4854,10 @@ public:
       break;
     }
 
-    cells_[y_ * columns_ + x_] = character;
+    auto at = y_ * columns_ + x_;
+    cells_[at] = character;
+    foregrounds_[at] = foreground_;
+    backgrounds_[at] = background_;
     if (++x_ >= columns_) {
       x_ = 0;
       down();
@@ -4898,14 +4914,28 @@ public:
     }
   }
 
+  void setForeground(desktop::console::Colour colour) override { foreground_ = colour; }
+  void setBackground(desktop::console::Colour colour) override { background_ = colour; }
+  void resetForeground() override { foreground_ = kDefaultForeground; }
+  void resetBackground() override { background_ = kDefaultBackground; }
+
   std::string row(unsigned row) const {
     return std::string(cells_.data() + static_cast<size_t>(row) * columns_, columns_);
   }
 
   unsigned column() const { return x_; }
   unsigned line() const { return y_; }
+  desktop::console::Colour foreground(unsigned row, unsigned column) const {
+    return foregrounds_[static_cast<size_t>(row) * columns_ + column];
+  }
+  desktop::console::Colour background(unsigned row, unsigned column) const {
+    return backgrounds_[static_cast<size_t>(row) * columns_ + column];
+  }
 
 private:
+  static constexpr desktop::console::Colour kDefaultForeground{0xc8, 0xc8, 0xc8};
+  static constexpr desktop::console::Colour kDefaultBackground{0x00, 0x00, 0x00};
+
   static unsigned clamp(long value, unsigned bound) {
     if (value < 0) {
       return 0;
@@ -4921,7 +4951,10 @@ private:
 
   void blank(unsigned row, unsigned from, unsigned to) {
     for (auto column = from; (column < to) && (column < columns_); ++column) {
-      cells_[static_cast<size_t>(row) * columns_ + column] = ' ';
+      auto at = static_cast<size_t>(row) * columns_ + column;
+      cells_[at] = ' ';
+      foregrounds_[at] = foreground_;
+      backgrounds_[at] = background_;
     }
   }
 
@@ -4930,6 +4963,10 @@ private:
   unsigned x_ = 0;
   unsigned y_ = 0;
   std::vector<char> cells_;
+  std::vector<desktop::console::Colour> foregrounds_;
+  std::vector<desktop::console::Colour> backgrounds_;
+  desktop::console::Colour foreground_ = kDefaultForeground;
+  desktop::console::Colour background_ = kDefaultBackground;
 };
 
 // What a sequence means, which is the other half of a terminal and the half a line editor writes.
@@ -4992,6 +5029,47 @@ static int useConsoleEscapes() {
   // And the whole screen, which is what a shell clears with.
   write("\33[2J");
   expect("erase the display", "        ", "        ", 2, 1);
+
+  auto expectColour = [&](const char *what, unsigned row, unsigned column,
+                          desktop::console::Colour foreground,
+                          desktop::console::Colour background) {
+    if ((surface.foreground(row, column) != foreground) ||
+        (surface.background(row, column) != background)) {
+      auto seenForeground = surface.foreground(row, column);
+      auto seenBackground = surface.background(row, column);
+      debugf("  %s used foreground #%02x%02x%02x and background #%02x%02x%02x.\n", what,
+             seenForeground.red, seenForeground.green, seenForeground.blue, seenBackground.red,
+             seenBackground.green, seenBackground.blue);
+      ++failures;
+    }
+  };
+
+  constexpr desktop::console::Colour defaultForeground{0xc8, 0xc8, 0xc8};
+  constexpr desktop::console::Colour black{0x00, 0x00, 0x00};
+  constexpr desktop::console::Colour red{0x80, 0x00, 0x00};
+  constexpr desktop::console::Colour brightBlue{0x00, 0x00, 0xff};
+  constexpr desktop::console::Colour cube{0xd7, 0x5f, 0xaf};
+  constexpr desktop::console::Colour rgb{0x12, 0x34, 0x56};
+
+  // Basic and bright palette entries, including a style this console ignores without losing the
+  // colour beside it. The reset returns both halves to the terminal defaults.
+  write("\33[H\33[1;31;104mA\33[0mB");
+  expectColour("basic colour", 0, 0, red, brightBlue);
+  expectColour("colour reset", 0, 1, defaultForeground, black);
+
+  // Index 169 is one point in the xterm colour cube. Deliver the RGB background across writes,
+  // then reset each half independently.
+  write("\33[38;5;169m");
+  write("\33[48;2;18;");
+  write("52;86mC\33[39mD\33[49mE");
+  expectColour("indexed and RGB colour", 0, 2, cube, rgb);
+  expectColour("default foreground", 0, 3, defaultForeground, rgb);
+  expectColour("default background", 0, 4, defaultForeground, black);
+
+  // An invalid component changes nothing, and erasing paints spaces in the active background.
+  write("\33[41m\33[38;2;999;1;2m\33[K");
+  expectColour("invalid extended colour", 0, 5, defaultForeground, red);
+  expectColour("coloured erase", 0, 7, defaultForeground, red);
 
   return failures;
 }
@@ -9476,7 +9554,7 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   auto arguments = request.initArguments(1);
   arguments.set(0, "zsh");
 
-  auto environment = request.initEnvironment(4);
+  auto environment = request.initEnvironment(5);
   environment.set(0, "PATH=/Desktop/Apps");
 
   // The one shell here whose home is a place it can write. /Home is the namespace's link to a
@@ -9491,6 +9569,7 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   // was.
   environment.set(2, "TERM=desktop");
   environment.set(3, "PWD=/Home");
+  environment.set(4, "COLORTERM=truecolor");
 
   auto launched = co_await request.send();
   if (!launched.ok()) {

@@ -56,8 +56,8 @@ constexpr uint32_t kCellHeight = desktop::console::kFontHeight;
 
 // White on black, which is what a console has always been. Little-endian 0xXXRRGGBB, as
 // drivers/display.capnp says.
-constexpr uint32_t kForeground = 0x00c8c8c8;
-constexpr uint32_t kBackground = 0x00000000;
+constexpr uint32_t kDefaultForeground = 0x00c8c8c8;
+constexpr uint32_t kDefaultBackground = 0x00000000;
 
 // One tab stop. Eight columns, which is what everything that has ever printed a tab assumed.
 constexpr uint32_t kTabWidth = 8;
@@ -79,6 +79,10 @@ public:
   void moveToColumn(unsigned column) override;
   void eraseLine(desktop::console::Erase what) override;
   void eraseDisplay(desktop::console::Erase what) override;
+  void setForeground(desktop::console::Colour colour) override;
+  void setBackground(desktop::console::Colour colour) override;
+  void resetForeground() override;
+  void resetBackground() override;
 
   // Puts everything drawn since the last one on the screen, and says whether the device took it.
   // One message per write rather than per character, which is what makes a line of text one round
@@ -112,6 +116,11 @@ private:
   void lift();
   void place();
 
+  static uint32_t pixelFor(desktop::console::Colour colour) {
+    return static_cast<uint32_t>(colour.red) << 16 | static_cast<uint32_t>(colour.green) << 8 |
+           colour.blue;
+  }
+
   uint8_t *pixels_ = nullptr;
   desktop::base::Pageset frame_;
   desktop::base::Vmar mapping_;
@@ -123,6 +132,8 @@ private:
   uint32_t rows_ = 0;
   uint32_t x_ = 0;
   uint32_t y_ = 0;
+  uint32_t foreground_ = kDefaultForeground;
+  uint32_t background_ = kDefaultBackground;
 
   // The rows that have changed since the last flush, as a span rather than a set. A console writes
   // in lines and scrolls whole screens, so one span is what almost every write touches and a set
@@ -160,7 +171,7 @@ void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
   for (uint32_t line = 0; line < kCellHeight; ++line) {
     auto *pixels = rowAt(top + line) + left;
     for (uint32_t offset = 0; offset < width; ++offset) {
-      pixels[offset] = kBackground;
+      pixels[offset] = background_;
     }
   }
 
@@ -198,7 +209,7 @@ void Screen::draw(char character) {
     auto bits = glyph[line];
 
     for (uint32_t column = 0; column < kCellWidth; ++column) {
-      row[column] = (bits & (0x8000u >> column)) ? kForeground : kBackground;
+      row[column] = (bits & (0x8000u >> column)) ? foreground_ : background_;
     }
   }
 
@@ -212,7 +223,7 @@ void Screen::scroll() {
   auto moved = static_cast<size_t>(stride_) * (height_ - kCellHeight);
   __builtin_memmove(pixels_, pixels_ + static_cast<size_t>(stride_) * kCellHeight, moved);
 
-  fill(height_ - kCellHeight, kCellHeight, kBackground);
+  fill(height_ - kCellHeight, kCellHeight, background_);
   dirty(0, height_);
 }
 
@@ -315,25 +326,33 @@ void Screen::eraseDisplay(desktop::console::Erase what) {
     blank(y_, x_, columns_);
     if (y_ + 1 < rows_) {
       auto top = (y_ + 1) * kCellHeight;
-      fill(top, height_ - top, kBackground);
+      fill(top, height_ - top, background_);
       dirty(top, height_ - top);
     }
     return;
 
   case desktop::console::Erase::kToStart:
     if (y_) {
-      fill(0, y_ * kCellHeight, kBackground);
+      fill(0, y_ * kCellHeight, background_);
       dirty(0, y_ * kCellHeight);
     }
     blank(y_, 0, x_ + 1);
     return;
 
   case desktop::console::Erase::kAll:
-    fill(0, height_, kBackground);
+    fill(0, height_, background_);
     dirty(0, height_);
     return;
   }
 }
+
+void Screen::setForeground(desktop::console::Colour colour) { foreground_ = pixelFor(colour); }
+
+void Screen::setBackground(desktop::console::Colour colour) { background_ = pixelFor(colour); }
+
+void Screen::resetForeground() { foreground_ = kDefaultForeground; }
+
+void Screen::resetBackground() { background_ = kDefaultBackground; }
 
 void Screen::invert(uint32_t column, uint32_t row) {
   auto left = column * kCellWidth;
@@ -491,7 +510,7 @@ bool Screen::attach(desktop::base::Executor &executor, desktop::ChannelHandle de
     return false;
   }
 
-  fill(0, height_, kBackground);
+  fill(0, height_, kDefaultBackground);
   dirty(0, height_);
   return true;
 }
