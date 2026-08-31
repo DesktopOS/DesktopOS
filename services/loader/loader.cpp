@@ -153,7 +153,8 @@ Archive mapArchive() {
 // of the archive's copy, which readInstalledCatalog has already required to match the volume's byte
 // for byte -- so this answers the same on either side of the handover, which is what lets the name
 // be resolved against the install rather than against the archive.
-bool readInitialProgram(const Archive &archive, std::string &into) {
+bool readInitialProgram(const Archive &archive, std::string &into,
+                        std::vector<std::string> &environment) {
   desktop::BootArchive::File configuration;
   if (!archive.reader.find(kBootConfiguration, configuration)) {
     desktop::base::logError("The boot archive has no %.*s.",
@@ -174,6 +175,34 @@ bool readInitialProgram(const Archive &archive, std::string &into) {
   }
 
   into = named->get_string().c_str();
+
+  // And what it starts with, which is optional: a program that reaches everything it needs through
+  // its handles wants nothing here, and a shell wants where its commands, its home and its terminal
+  // are. Absent and empty mean the same thing, since a process is entitled to an empty environment.
+  auto listed = object->if_contains("initialEnvironment");
+  if (!listed) {
+    return true;
+  }
+
+  auto entries = listed->if_array();
+  if (!entries) {
+    desktop::base::logError("%.*s has an initialEnvironment that is not a list.",
+                            static_cast<int>(kBootConfiguration.size()), kBootConfiguration.data());
+    return false;
+  }
+
+  for (const auto &entry : *entries) {
+    auto value = entry.if_string();
+    if (!value) {
+      desktop::base::logError("%.*s has an initialEnvironment entry that is not a string.",
+                              static_cast<int>(kBootConfiguration.size()),
+                              kBootConfiguration.data());
+      return false;
+    }
+
+    environment.emplace_back(value->c_str());
+  }
+
   return true;
 }
 
@@ -626,7 +655,8 @@ public:
   //
   // Wrapped whole, because a Task that lets an exception out calls std::terminate, and this one
   // runs a filesystem, a driver stack and an ELF loader.
-  desktop::base::Task bootstrap(std::string initialProgram) {
+  desktop::base::Task bootstrap(std::string initialProgram,
+                                std::vector<std::string> initialEnvironment) {
     try {
       // Starts Vfs, which starts the file systems, the partition layer, the device manager and the
       // drivers behind them, and ends in the handover -- connectTo adopts the installed catalog
@@ -679,7 +709,12 @@ public:
                                   static_cast<long>(status));
       }
 
-      if (!co_await startNamed(initialProgram, false)) {
+      if (co_await startNamed(initialProgram, false, desktop::SystemRights::kNone, {}, {},
+                              std::move(initialEnvironment))) {
+        // The one line that says the system came up, which is why it is worth an info: everything
+        // before it is the loader getting to the point of being able to start anything.
+        desktop::base::logInfo("%s is running.", initialProgram.c_str());
+      } else {
         desktop::base::logError("%s could not be started off the system volume.",
                                 initialProgram.c_str());
       }
@@ -1463,11 +1498,12 @@ int main(int, char *argv[], char *[]) {
   service.readManifests();
 
   std::string initialProgram;
-  if (!readInitialProgram(archive, initialProgram)) {
+  std::vector<std::string> initialEnvironment;
+  if (!readInitialProgram(archive, initialProgram, initialEnvironment)) {
     return 1;
   }
 
-  executor.spawn(service.bootstrap(std::move(initialProgram)));
+  executor.spawn(service.bootstrap(std::move(initialProgram), std::move(initialEnvironment)));
 
   // And never comes back. The loader outlives everything it starts, because the whole of what it is
   // for is to be there when something asks -- there is no moment at which the last program has run

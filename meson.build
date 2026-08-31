@@ -68,6 +68,13 @@ elif machine_arch[machine] != arch
   )
 endif
 
+# What this build is for, which decides two things and only two: whether DBG is defined, and which
+# program the Loader starts once the system volume is mounted. Everything else is built the same
+# way in both, so a test build and the product differ in what runs and not in what was compiled
+# around it.
+build_mode = get_option('build_mode')
+testing = build_mode == 'test'
+
 # Ring three is built for both architectures. What differs between them is in
 # library/base/arch/<cpu_family>/: the system call stubs, the process entry point
 # and the thread trampoline, plus the thread pointer layout, since aarch64 is TLS
@@ -172,10 +179,29 @@ scratch_volume_uuid = '53435241-0000-4000-8000-000000000001'
 # name and enumeration order belongs to the machine, so neither says which bytes were meant.
 home_volume_identifier = 'desktopfs:' + scratch_volume_uuid
 
+# And what boots. The test build starts the test suite, which runs everything and then starts a
+# shell of its own with an environment it chooses; the product starts the shell directly, so the
+# environment a shell needs has to come from here instead. Both are properties of an install, which
+# is why they are configuration rather than constants in the Loader.
+initial_program = testing ? 'Test' : 'zsh'
+initial_environment = testing ? [] : [
+  'PATH=/Desktop/Apps',
+  'HOME=/Home',
+  'TERM=desktop',
+  'PWD=/Home',
+]
+
+quoted_environment = []
+foreach entry : initial_environment
+  quoted_environment += '"' + entry + '"'
+endforeach
+
 boot_configuration_data = configuration_data()
 boot_configuration_data.set('SYSTEM_VOLUME_IDENTIFIER', system_volume_identifier)
 boot_configuration_data.set('BOOT_VOLUME_IDENTIFIER', boot_volume_identifier)
 boot_configuration_data.set('HOME_VOLUME_IDENTIFIER', home_volume_identifier)
+boot_configuration_data.set('INITIAL_PROGRAM', initial_program)
+boot_configuration_data.set('INITIAL_ENVIRONMENT', '[' + ', '.join(quoted_environment) + ']')
 boot_configuration = configure_file(
   input: 'binaries/boot/Boot.json.in',
   output: 'Boot.json',
@@ -343,7 +369,7 @@ preproc_flags = standard_flags + arch_preproc_flags[arch] + [
   '-fexceptions',
   '-D__ELF__',
   '-D__LLVM_LIBC__=1',
-] + (get_option('debug_build') ? ['-DDBG'] : [])
+] + (testing ? ['-DDBG'] : [])
 
 c_flags = preproc_flags + [
   '-nostdlibinc',
