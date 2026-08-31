@@ -7,9 +7,9 @@
 #
 # The set is what the system underneath can carry. Volumes under /Volumes can be written to now, so
 # the commands that change what is there are in -- and refuse on /Desktop, which is mounted
-# read-only. There are still no pipes and no signals, and cp and mv reach for extended attributes
-# this system does not have, so those are left out rather than built and left to fail.
-# ports/toybox/README.md says what each of them is waiting on.
+# read-only. There are still no general process primitives or signals. The port reports an empty
+# extended-attribute set so ordinary copies work without pretending attributes are stored.
+# ports/toybox/README.md describes the supported subset and what remains deferred.
 
 CONFIG_TOYBOX=y
 CONFIG_TOYBOX_FLOAT=y
@@ -44,6 +44,7 @@ CONFIG_GREP=y
 CONFIG_EGREP=y
 CONFIG_FGREP=y
 CONFIG_HEAD=y
+CONFIG_HEXEDIT=y
 CONFIG_HELP=y
 CONFIG_ID=y
 CONFIG_INSTALL=y
@@ -52,6 +53,7 @@ CONFIG_LS=y
 CONFIG_MD5SUM=y
 CONFIG_MKDIR=y
 CONFIG_MKTEMP=y
+CONFIG_MORE=y
 CONFIG_MV=y
 CONFIG_NL=y
 CONFIG_OD=y
@@ -89,6 +91,7 @@ CONFIG_TRUE=y
 CONFIG_TTY=y
 CONFIG_UNAME=y
 CONFIG_UNIQ=y
+CONFIG_VI=y
 CONFIG_WC=y
 CONFIG_WHICH=y
 CONFIG_WHOAMI=y

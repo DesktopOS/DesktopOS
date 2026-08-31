@@ -572,6 +572,13 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled readiness(ReadinessContext context) override {
+    context.results().setReadable(input_.readable());
+    context.results().setWritable(true);
+    context.reply();
+    co_return;
+  }
+
   // Said when a caller's channel has closed. The mode belongs to the terminal, but it does not
   // outlive the caller that asked for it.
   void forget(const desktop::base::rpc::Server *server) {

@@ -41,5 +41,30 @@ class TagsTest(unittest.TestCase):
         self.assertNotIn("CPmode", tags)
 
 
+class CommandsTest(unittest.TestCase):
+    def test_portable_and_terminal_commands_are_installed(self) -> None:
+        root = Path(__file__).parents[1]
+        resolved = (root / "ports" / "toybox" / "miniconfig").read_text(encoding="latin-1")
+        commands = set(generator.command_names(resolved, root / "external" / "toybox"))
+
+        expected = {
+            "cp",
+            "mv",
+            "install",
+            "touch",
+            "dd",
+            "split",
+            "readlink",
+            "more",
+            "vi",
+            "hexedit",
+            "mktemp",
+            "shuf",
+            "pwgen",
+        }
+        self.assertLessEqual(expected, commands)
+        self.assertTrue({"watch", "less"}.isdisjoint(commands))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -126,6 +126,13 @@ public:
     co_return;
   }
 
+  base::rpc::Handled readiness(ReadinessContext context) override {
+    context.results().setReadable(!buffer_.empty() || !writerOpen_);
+    context.results().setWritable((buffer_.size() < kCapacity) && readerOpen_);
+    context.reply();
+    co_return;
+  }
+
   ChannelHandle writer() { return endpoint(); }
   ChannelHandle reader() { return endpoint(); }
 

@@ -12,14 +12,21 @@ toybox is 0BSD, which is why it is here rather than GNU coreutils or busybox.
 The set is **what the system underneath can carry**, listed in `miniconfig`:
 
 ```
-basename cal cat cksum cmp comm count crc32 cut date dirname du egrep env expand
-factor fgrep file find fmt fold grep head help id logname ls md5sum mkdir nl od
-paste printenv printf pwd readlink realpath rev rm rmdir sed seq sha1sum
-sha224sum sha256sum sha384sum sha512sum sleep sort stat strings tac tail tee test
-tr true truncate tty uname uniq wc which whoami xxd yes
+: [ basename cal cat cksum cmp comm count cp crc32 cut date dd dirname du echo
+egrep env expand factor false fgrep file find fmt fold grep head help hexedit id
+install logname ls md5sum mkdir mktemp more mv nl od paste printenv printf pwd
+pwgen readlink realpath rev rm rmdir sed seq sha1sum sha224sum sha256sum sha384sum
+sha512sum shuf sleep sort split stat strings tac tail tee test touch tr true
+truncate tty uname uniq vi wc which whoami xxd yes
 ```
 
 `sed` works but not `sed -i`; `find` has no `-exec` or `-delete`; `tail` has no `-f`.
+
+The file commands expose the filesystem subset DesktopOS actually stores. Ordinary and recursive
+copies, same-directory and copy/remove moves, file and directory installation, and timestamp
+preservation work. Modes and ownership are accepted but are not stored. Extended-attribute lists
+are empty, while attempts to get or set an attribute report `ENOTSUP`; hard-link, symlink-creation
+and special-file options remain unavailable.
 
 ## What it does not, and why
 
@@ -32,17 +39,17 @@ So these are left out of the build rather than built and left to fail:
 
 | Missing | Waiting on |
 |---|---|
-| `cp` `mv` `install` | extended attributes: upstream's `toys/posix/cp.c` reaches for `xattr_flist` and friends unconditionally, and this system has none |
-| `touch` | `utimensat`: a record's write time is set by writing to it, and there is no call that sets one on its own |
 | `ln` | hard links, which FAT does not have |
-| `dd` `split` | nothing in particular; they were never in the read-only set and have not been tried |
 | `xargs` `timeout` `nohup` `time` `find -exec` | `fork`/`exec`/`wait`, over `Loader.launch` |
 | `kill` `killall` `trap` | signal delivery, which the kernel has none of |
 | `ps` `top` `free` `mount` `df` `uptime` `w` | `/proc`, `statfs`, and a process list |
-| `readlink` of a real link | `readlink()`, which has no sysdep: the format carries links and nothing yet asks it what one names |
 | `ln -s` | creating one, which no file system message does yet |
-| `more` `less` `vi` `hexedit` `watch` | nothing in the terminal any more -- `services/terminal.md` gave `Tcsetattr` something to set, and a screen to move a cursor on. They are still outside the configuration, and whether each builds against this C library is a question nobody has asked yet |
-| `mktemp` `shuf` `pwgen` | `getentropy`, which needs a `GetEntropy` sysdep over `drivers/entropy.capnp` |
+| `watch` | launching and waiting for a command repeatedly still needs fork/exec/wait, pipes, signals and polling beyond regular files and process streams |
+| `less` | Toybox 0.8.14 has no `less` source to enable |
+
+`mktemp` and `pwgen` draw through `getentropy` from the first entropy device. The pinned Toybox
+`shuf` implementation seeds itself from time instead; that is upstream 0.8.14 behavior rather than
+a claim that it uses the entropy interface.
 
 ## How the commands get their names
 
@@ -109,6 +116,16 @@ Gaps a coreutils suite is simply the first program to fall into:
   held rather than refused because toybox's `main.c` calls `umask(0)` and puts it back for *every*
   command, and answering `ENOSYS` logged two warnings per command about a question the C library
   could perfectly well have remembered.
+- **`utimensat`.** Paths, descriptor-relative paths and descriptors can set modification time,
+  including `UTIME_NOW`, `UTIME_OMIT` and no-follow operation. Formats keep their native whole-
+  second precision; access time is not stored.
+- **Entropy.** A small installed operations table lets libc ask the RPC layer for bytes from the
+  first published entropy device without making libbase depend on RPC. Reads continue until the
+  caller's buffer is full and report an honest error when no device exists.
+- **Terminal paths and readiness.** `/dev/tty` and `/dev/console` are process-local character
+  descriptors for the process's terminal stream rather than entries in a mounted `/dev`.
+  `poll()` reports regular-file and stream readiness, including the finite checks Toybox uses while
+  decoding escape sequences.
 
 **There are no owners.** `getuid()` is 0, there is no `/etc/passwd` for `getpwuid()` to read, and
 `st_uid`/`st_gid` stay zero. `ls -l` prints numeric ids.

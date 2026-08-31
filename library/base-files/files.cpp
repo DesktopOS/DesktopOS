@@ -64,6 +64,10 @@ constexpr int kFirstDescriptor = 3;
 // console gets attached to in phase 5 of services/output.md.
 bool isConsole(int descriptor) { return (descriptor >= 0) && (descriptor < kFirstDescriptor); }
 
+bool isTerminalPath(std::string_view path) {
+  return (path == "/dev/tty") || (path == "/dev/console");
+}
+
 // One open file: the pages it lives in, where this process put them, and how far a reader has got.
 //
 // The channel it was opened on is not kept. What a descriptor is for is the bytes, and the bytes
@@ -182,6 +186,7 @@ public:
   int setTimes(int directory, const char *path, bool follow, bool updateModified,
                uint64_t modified);
   int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
+  int readiness(int descriptor, bool *readable, bool *writable);
 
 private:
   // The namespace, opened on the first call that needs it rather than at startup: opening it starts
@@ -479,6 +484,20 @@ base::Task windowOfStream(base::Executor &executor, rpc::Stream::Client &stream,
   } else {
     columns = answered.results().getColumns();
     rows = answered.results().getRows();
+    error = 0;
+  }
+
+  executor.stop();
+}
+
+base::Task readinessOfStream(base::Executor &executor, rpc::Stream::Client &stream, bool &readable,
+                             bool &writable, int &error) {
+  auto answered = co_await stream.readinessRequest().send();
+  if (!answered.ok()) {
+    error = EIO;
+  } else {
+    readable = answered.results().getReadable();
+    writable = answered.results().getWritable();
     error = 0;
   }
 
@@ -969,6 +988,24 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     return error;
   }
 
+  // There is no mounted /dev. These two names are process-local views of the terminal stream the
+  // Loader handed in as standard input, which is what applications opening their controlling tty
+  // need. Keeping it as a stream descriptor also makes fstat, termios and readiness take exactly
+  // the same path as descriptor zero.
+  if (isTerminalPath(resolved)) {
+    if ((flags & O_DIRECTORY) || ((flags & O_CREAT) && (flags & O_EXCL))) {
+      return (flags & O_DIRECTORY) ? ENOTDIR : EEXIST;
+    }
+
+    Descriptor opened;
+    opened.open = true;
+    opened.flags = flags;
+    opened.stream = 0;
+    opened.path = std::move(resolved);
+    *descriptor = place(std::move(opened));
+    return 0;
+  }
+
   auto writable = (flags & O_ACCMODE) != O_RDONLY;
 
   auto file = std::make_shared<FileDescription>();
@@ -1414,9 +1451,18 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
 
   // By path, which means walking to it and mapping it to find out about it. The mapping is dropped
   // again: what was asked for is the description, and a program that wants the bytes opens it.
+  std::string resolved;
+  if (auto error = normalize(path, resolved)) {
+    return error;
+  }
+  if (isTerminalPath(resolved)) {
+    into->kind = base::FileKind::kCharacter;
+    return 0;
+  }
+
   FileDescription measured;
   auto directory = false;
-  if (auto error = locate(path, measured, directory, follow)) {
+  if (auto error = locate(resolved.c_str(), measured, directory, follow)) {
     return error;
   }
 
@@ -1555,6 +1601,10 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
     return EXDEV;
   }
 
+  if (source == destination) {
+    return 0;
+  }
+
   auto name = destination.substr(destinationSlash + 1);
   if (name.empty()) {
     return EINVAL;
@@ -1563,6 +1613,35 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
   auto error = EIO;
   executor_.spawn(changeName(executor_, *root_, rootDevice_, source, 2, false, name, error));
   executor_.run();
+
+  // The directory service keeps its primitive rename deliberately small and reports an occupied
+  // destination. POSIX rename replaces that destination. Check the two kinds before taking it out,
+  // then retry; removing a non-empty directory is refused by the format and remains ENOTEMPTY.
+  // This is the save pattern used by editors: write FILE.swp completely, then rename it over FILE.
+  if (error == EEXIST) {
+    FileDescription sourceDescription;
+    FileDescription destinationDescription;
+    auto sourceDirectory = false;
+    auto destinationDirectory = false;
+    if (auto found = locate(source.c_str(), sourceDescription, sourceDirectory)) {
+      return found;
+    }
+    if (auto found = locate(destination.c_str(), destinationDescription, destinationDirectory)) {
+      return found;
+    }
+    if (sourceDirectory != destinationDirectory) {
+      return sourceDirectory ? ENOTDIR : EISDIR;
+    }
+
+    executor_.spawn(changeName(executor_, *root_, rootDevice_, destination, 1, destinationDirectory,
+                               "", error));
+    executor_.run();
+    if (!error) {
+      executor_.spawn(
+          changeName(executor_, *root_, rootDevice_, source, 2, sourceDirectory, name, error));
+      executor_.run();
+    }
+  }
   return error;
 }
 
@@ -1813,9 +1892,17 @@ int Files::access(const char *path, int mode) {
     return EINVAL;
   }
 
+  std::string resolved;
+  if (auto error = normalize(path, resolved)) {
+    return error;
+  }
+  if (isTerminalPath(resolved)) {
+    return 0;
+  }
+
   FileDescription found;
   bool directory = false;
-  if (auto error = locate(path, found, directory)) {
+  if (auto error = locate(resolved.c_str(), found, directory)) {
     return error;
   }
 
@@ -1956,6 +2043,38 @@ int Files::windowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
   return error;
 }
 
+int Files::readiness(int descriptor, bool *readable, bool *writable) {
+  *readable = false;
+  *writable = false;
+
+  auto stream = streamOf(descriptor);
+  if (stream >= 0) {
+    auto *client = streamFor(stream);
+    if (!client) {
+      return EIO;
+    }
+
+    int error = EIO;
+    executor_.spawn(readinessOfStream(executor_, *client, *readable, *writable, error));
+    executor_.run();
+    return error;
+  }
+
+  auto *entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (!entry->file) {
+    return ENOSYS;
+  }
+
+  // A regular file never waits for bytes to arrive or room to become available. EOF is readable:
+  // the read that reports it completes immediately.
+  *readable = true;
+  *writable = true;
+  return 0;
+}
+
 int resizeFile(int descriptor, const char *path, uint64_t length) {
   return files().resize(descriptor, path, length);
 }
@@ -2042,6 +2161,9 @@ int setTerminalMode(int descriptor, const base::TerminalSettings *mode) {
 int terminalWindowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
   return files().windowSize(descriptor, columns, rows);
 }
+int fileReadiness(int descriptor, bool *readable, bool *writable) {
+  return files().readiness(descriptor, readable, writable);
+}
 
 // Designated rather than positional. The table is a list of function pointers of similar shape, so
 // a member inserted in the middle of a positional initialiser moves every entry after it onto the
@@ -2072,7 +2194,8 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .terminalMode = terminalMode,
                                               .setTerminalMode = setTerminalMode,
                                               .windowSize = terminalWindowSize,
-                                              .readLink = readLink};
+                                              .readLink = readLink,
+                                              .readiness = fileReadiness};
 
 // Installed before the program's own code runs, which is what linking this library means. A static
 // constructor is the only place with that timing, and all it does is write one pointer -- which is

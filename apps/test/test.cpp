@@ -65,6 +65,7 @@
 #include <loader.rpc.h>
 #include <malloc.h>
 #include <mutex>
+#include <poll.h>
 #include <pthread.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -3381,6 +3382,13 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled readiness(ReadinessContext context) override {
+    context.results().setReadable(true);
+    context.results().setWritable(true);
+    context.reply();
+    co_return;
+  }
+
   const std::string &captured() const { return captured_; }
 
 private:
@@ -3403,6 +3411,13 @@ public:
       position_ += moved;
     }
 
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled readiness(ReadinessContext context) override {
+    context.results().setReadable(true);
+    context.results().setWritable(true);
     context.reply();
     co_return;
   }
@@ -3759,6 +3774,13 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled readiness(ReadinessContext context) override {
+    context.results().setReadable(position_ < typed_.size());
+    context.results().setWritable(true);
+    context.reply();
+    co_return;
+  }
+
   const std::string &captured() const { return captured_; }
 
   // How many times something asked to read a key at a time and draw its own line, which is the
@@ -3978,6 +4000,87 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
   desktop::base::handleClose(channel);
 
   return captured.captured();
+}
+
+// Runs a Toybox command with a terminal on both sides. The same service backs the two channels,
+// just as the console's keyboard and screen are one terminal reached through separate descriptor
+// handles. `typed` is the deterministic keyboard script and the returned text is what it drew.
+static desktop::base::Task
+toyboxTerminalLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
+                       desktop::ChannelHandle input, desktop::ChannelHandle output,
+                       const std::vector<std::string> &command, long &code, int &failures) {
+  auto request = loader.launchRequest();
+  request.setName(command.front().c_str());
+
+  auto arguments = request.initArguments(static_cast<unsigned>(command.size()));
+  for (unsigned i = 0; i < arguments.size(); ++i) {
+    arguments.set(i, command[i].c_str());
+  }
+
+  auto environment = request.initEnvironment(3);
+  environment.set(0, "PATH=/Desktop/Apps");
+  environment.set(1, "TERM=desktop");
+  environment.set(2, "TMPDIR=/Volumes/Data/toys");
+  request.handles.standardIn = desktop::base::ChannelRef(input);
+  request.handles.standardOut = desktop::base::ChannelRef(output);
+
+  desktop::ChannelHandle errors;
+  if (desktop::base::handleDuplicate(output, desktop::ChannelRights::kAll, &errors) ==
+      desktop::SystemCallError::kSuccess) {
+    request.handles.standardError = desktop::base::ChannelRef(errors);
+  }
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    debugf("  launching interactive toybox failed with %ld.\n",
+           static_cast<long>(launched.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  if (co_await desktop::base::Awaitable(executor, child.handle()) !=
+      desktop::SystemCallError::kSuccess) {
+    debugf("  waiting for interactive toybox failed.\n");
+    ++failures;
+  } else {
+    desktop::base::processGetExitCode(child.handle(), &code);
+  }
+  executor.stop();
+}
+
+static std::string runToyboxTerminal(const std::vector<std::string> &command, std::string typed,
+                                     long &code, int &failures) {
+  desktop::ChannelHandle channel;
+  if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
+    ++failures;
+    return {};
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    ++failures;
+    desktop::base::handleClose(channel);
+    return {};
+  }
+
+  TerminalStream terminal(std::move(typed));
+  auto input = desktop::base::Channel::create();
+  auto output = desktop::base::Channel::create();
+  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), terminal);
+  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), terminal);
+  inputServer.start();
+  outputServer.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+  executor.spawn(toyboxTerminalLauncher(executor, loader, input.second.release(),
+                                        output.second.release(), command, code, failures));
+  executor.run();
+  desktop::base::handleClose(channel);
+  return terminal.captured();
 }
 
 // The toybox port. Each of these is chosen for a part of the system it is the only proof of, not
@@ -4212,6 +4315,74 @@ static int useToybox() {
     desktop::base::logError("toybox pwgen did not produce three 12-character passwords: %.*s",
                             static_cast<int>(passwords.size()), passwords.data());
     ++failures;
+  }
+
+  auto writeFixture = [&failures](const std::string &path, std::string_view contents) {
+    auto descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if ((descriptor < 0) ||
+        (write(descriptor, contents.data(), contents.size()) !=
+         static_cast<ssize_t>(contents.size())) ||
+        close(descriptor)) {
+      desktop::base::logError("Could not write Toybox terminal fixture %s: %s.", path.c_str(),
+                              strerror(errno));
+      ++failures;
+      if (descriptor >= 0) {
+        close(descriptor);
+      }
+      return false;
+    }
+    return true;
+  };
+
+  std::string pages;
+  for (unsigned line = 0; line < 30; ++line) {
+    pages += "page-line-" + std::to_string(line) + "\n";
+  }
+  auto morePath = dynamicRoot + "/more.txt";
+  if (writeFixture(morePath, pages)) {
+    auto shown = runToyboxTerminal({"toybox", "more", morePath}, "q", dynamicCode, failures);
+    if (dynamicCode || (shown.find("page-line-0") == std::string::npos) ||
+        (shown.find("--More--") == std::string::npos)) {
+      desktop::base::logError("toybox more did not page and quit through /dev/tty: %.*s",
+                              static_cast<int>(shown.size()), shown.data());
+      ++failures;
+    }
+  }
+
+  auto viPath = dynamicRoot + "/vi.txt";
+  if (writeFixture(viPath, "old\n")) {
+    auto shown = runToyboxTerminal({"toybox", "vi", viPath}, "iNEW \33ZZ", dynamicCode, failures);
+    char changed[32] = {};
+    auto descriptor = open(viPath.c_str(), O_RDONLY);
+    auto changedSize = descriptor < 0 ? -1 : read(descriptor, changed, sizeof(changed));
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    if (dynamicCode || (changedSize != 8) || memcmp(changed, "NEW old\n", 8)) {
+      desktop::base::logError("toybox vi did not save its scripted edit (exit %ld, size %ld): %.*s",
+                              dynamicCode, static_cast<long>(changedSize),
+                              static_cast<int>(shown.size()), shown.data());
+      ++failures;
+    }
+  }
+
+  auto hexPath = dynamicRoot + "/hex.bin";
+  if (writeFixture(hexPath, "0123456789abcdef0123456789abcdef")) {
+    // Move right with an escape sequence, replace the selected byte with 0x41, then quit.
+    auto shown =
+        runToyboxTerminal({"toybox", "hexedit", hexPath}, "\33[C41q", dynamicCode, failures);
+    char changed[2] = {};
+    auto descriptor = open(hexPath.c_str(), O_RDONLY);
+    auto changedSize = descriptor < 0 ? -1 : read(descriptor, changed, sizeof(changed));
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    if (dynamicCode || (changedSize != 2) || (changed[0] != '0') || (changed[1] != 'A')) {
+      desktop::base::logError(
+          "toybox hexedit did not apply a byte edit after an arrow key (exit %ld): %.*s",
+          dynamicCode, static_cast<int>(shown.size()), shown.data());
+      ++failures;
+    }
   }
 
   runToybox({"toybox", "rm", "-rf", dynamicRoot}, dynamicCode, failures);
@@ -6891,6 +7062,23 @@ static int usePosixFiles() {
   if (descriptor < 0) {
     debugf("  open said errno %d.\n", errno);
     return failures + 1;
+  }
+
+  struct pollfd regular = {.fd = descriptor, .events = POLLIN | POLLOUT, .revents = 0};
+  if ((poll(&regular, 1, 0) != 1) ||
+      ((regular.revents & (POLLIN | POLLOUT)) != (POLLIN | POLLOUT))) {
+    debugf("  immediate polling did not report a regular file ready, revents %#x.\n",
+           regular.revents);
+    ++failures;
+  }
+  if (poll(nullptr, 0, 5) != 0) {
+    debugf("  a finite poll with nothing to watch did not reach its deadline.\n");
+    ++failures;
+  }
+  struct pollfd invalid = {.fd = 10000, .events = POLLIN, .revents = 0};
+  if ((poll(&invalid, 1, 0) != 1) || !(invalid.revents & POLLNVAL)) {
+    debugf("  polling a closed descriptor did not report POLLNVAL.\n");
+    ++failures;
   }
 
   // An offset and a length that line up with nothing, as everything else reading this file uses.

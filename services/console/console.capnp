@@ -42,6 +42,11 @@ interface Stream {
 
   # How big the terminal is, in characters. Zero by zero for a stream that is not one.
   windowSize @4 () -> (columns :UInt16, rows :UInt16);
+
+  # Whether a read or write can complete without waiting. This is deliberately a level rather
+  # than a subscription: poll() asks, waits for its own deadline when neither is ready, and asks
+  # again. End of stream is readable, because a read that returns zero completes immediately.
+  readiness @5 () -> (readable :Bool, writable :Bool);
 }
 
 # What the line discipline is doing, for the streams that have one. See services/terminal.md.

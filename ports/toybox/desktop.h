@@ -55,6 +55,10 @@ ssize_t xattr_fget(int __fd, const char *__name, void *__value, size_t __size);
 ssize_t xattr_flist(int __fd, char *__list, size_t __size);
 ssize_t xattr_fset(int __fd, const char *__name, const void *__value, size_t __size, int __flags);
 
+// mlibc provides memmem, but its declaration is a GNU extension and this port deliberately builds
+// against the POSIX surface. Hexedit uses the function without needing every other GNU declaration.
+void *memmem(const void *haystack, size_t haystackLength, const void *needle, size_t needleLength);
+
 // Give up the controlling terminal. There is no controlling terminal to give up and no tty layer
 // to ask -- ioctl() answers ENOTTY for every request it does not know, which is what this becomes.
 // The name is defined here rather than in <sys/ioctl.h> because that header says what the system

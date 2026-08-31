@@ -170,6 +170,11 @@ struct FileOperations {
   // operations are. The bytes are not terminated, and a short buffer receives a truncated target
   // rather than an error, as readlink() requires.
   int (*readLink)(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
+
+  // Whether I/O on a descriptor can complete without waiting. Regular files are always ready;
+  // streams ask the service behind them. EBADF identifies a closed descriptor, and ENOSYS a
+  // descriptor kind for which readiness has no useful meaning yet.
+  int (*readiness)(int descriptor, bool *readable, bool *writable);
 };
 
 // Installs them, which whatever provides files does once before anything can ask. Null uninstalls,

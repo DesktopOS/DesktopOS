@@ -23,6 +23,7 @@
 #include <limits.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/allocator.hpp>
+#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <string.h>
@@ -154,6 +155,86 @@ int Sysdeps<GetRusage>::operator()(int, struct rusage *usage) {
 }
 
 int Sysdeps<Pipe>::operator()(int *, int) { return ENOSYS; }
+
+int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *numEvents) {
+  if (timeout < -1) {
+    return EINVAL;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->readiness) {
+    return ENOSYS;
+  }
+
+  time_t startedSeconds = 0;
+  long startedNanos = 0;
+  if (timeout > 0) {
+    if (auto error = sysdep<ClockGet>(CLOCK_MONOTONIC, &startedSeconds, &startedNanos)) {
+      return error;
+    }
+  }
+
+  while (true) {
+    int readyCount = 0;
+    for (nfds_t index = 0; index < count; ++index) {
+      auto &entry = fds[index];
+      entry.revents = 0;
+      if (entry.fd < 0) {
+        continue;
+      }
+
+      bool readable = false;
+      bool writable = false;
+      auto error = files->readiness(entry.fd, &readable, &writable);
+      if (error == EBADF) {
+        entry.revents = POLLNVAL;
+      } else if (error) {
+        return error;
+      } else {
+        if (readable && (entry.events & POLLIN)) {
+          entry.revents |= POLLIN;
+        }
+        if (writable && (entry.events & POLLOUT)) {
+          entry.revents |= POLLOUT;
+        }
+      }
+
+      if (entry.revents) {
+        ++readyCount;
+      }
+    }
+
+    if (readyCount || !timeout) {
+      *numEvents = readyCount;
+      return 0;
+    }
+
+    long waitNanos = 1000000;
+    if (timeout > 0) {
+      time_t nowSeconds = 0;
+      long nowNanos = 0;
+      if (auto error = sysdep<ClockGet>(CLOCK_MONOTONIC, &nowSeconds, &nowNanos)) {
+        return error;
+      }
+
+      auto elapsedNanos = static_cast<int64_t>(nowSeconds - startedSeconds) * 1000000000ll +
+                          (nowNanos - startedNanos);
+      auto leftNanos = static_cast<int64_t>(timeout) * 1000000ll - elapsedNanos;
+      if (leftNanos <= 0) {
+        *numEvents = 0;
+        return 0;
+      }
+      if (leftNanos < waitNanos) {
+        waitNanos = static_cast<long>(leftNanos);
+      }
+    }
+
+    time_t seconds = 0;
+    if (auto error = sysdep<Sleep>(&seconds, &waitNanos)) {
+      return error;
+    }
+  }
+}
 
 int Sysdeps<Sigprocmask>::operator()(int, const sigset_t *, sigset_t *oldMask) {
   // Signal delivery is not present yet, so the effective mask is always empty.
