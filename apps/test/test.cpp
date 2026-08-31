@@ -3647,6 +3647,15 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
                 "written\n"
                 "EOF\n"
                 "read stored < $dir/here; print -- redir-heredoc-file:$stored; "
+                // exec, which redirects this shell rather than one command and is not put back
+                // afterwards. So the way back is the one every shell uses: keep a copy of the
+                // descriptor first. A child launched in between is given the file, because the
+                // launcher asks what descriptor 1 is rather than what it was.
+                "exec 3>&1; exec > $dir/session; "
+                "print -- session-builtin; /Desktop/Apps/printf 'session-child\\n'; "
+                "exec 1>&3 3>&-; "
+                "{ read builtinLine; read childLine } < $dir/session; "
+                "print -- redir-exec:$builtinLine:$childLine; "
                 "print -- redir-last");
 
   auto environment = request.initEnvironment(5);
@@ -3781,6 +3790,7 @@ static int useZsh() {
       "redir-heredoc:second",
       "redir-heredoc-read:alpha:beta",
       "redir-heredoc-file:written",
+      "redir-exec:session-builtin:session-child",
       "redir-last",
   };
   for (auto fragment : expected) {

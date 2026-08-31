@@ -25,6 +25,11 @@ streams this shell was given is that channel, duplicated, and one that is a file
 child as a `Stream` over the descriptor the shell is holding. So the launcher knows nothing about
 redirection syntax, and `2>&1`, `>&2` and `exec > file` all reach a child without it.
 
+`exec > file` redirects the shell itself and stays redirected, which is zsh's own behaviour: that
+path deliberately does not restore what it saved. It reaches children as well as builtins, because
+the launcher asks what descriptor 1 *is* rather than what it was given. `exec 3>&1` first is how to
+get back.
+
 Here-documents and here-strings work too, and are the one place the port does something upstream
 does not. zsh writes a here-document to a temporary file, opens it and unlinks it. There is no
 writable temporary directory here, and `Directory.remove` gives a file's blocks back rather than
