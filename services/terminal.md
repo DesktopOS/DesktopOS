@@ -133,16 +133,16 @@ The cursor set is small, and it is exactly what a line editor needs:
 | `ESC [ J` | erase to end of display | `cd` |
 | `ESC [ H` `ESC [ 2 J` | home, and clear the screen | `cl` |
 
-The screen also understands ANSI Select Graphic Rendition colour. `ESC [ m` and `ESC [ 0 m` reset
-both colours; `39` and `49` reset the foreground and background separately. `30` through `37` and
+The screen also understands ANSI Select Graphic Rendition color. `ESC [ m` and `ESC [ 0 m` reset
+both colors; `39` and `49` reset the foreground and background separately. `30` through `37` and
 `40` through `47` select the basic palette, and `90` through `97` and `100` through `107` select its
-bright half. `38;5;n` and `48;5;n` address the xterm 256-colour palette, while `38;2;r;g;b` and
+bright half. `38;5;n` and `48;5;n` address the xterm 256-color palette, while `38;2;r;g;b` and
 `48;2;r;g;b` use RGB directly. Several semicolon-separated operations can share one sequence.
 Unsupported graphic attributes are ignored independently, so `ESC [ 1;31 m` is red without being
-bold. The colon spelling of extended colours is not part of this terminal.
+bold. The colon spelling of extended colors is not part of this terminal.
 
 `Co` reports 256 to zsh, `AF` and `AB` describe the indexed foreground and background forms, and
-`COLORTERM=truecolor` tells programs about the form termcap cannot express. Those colour strings are
+`COLORTERM=truecolor` tells programs about the form termcap cannot express. Those color strings are
 the only parameterised capabilities, so `tgoto` expands their single decimal value rather than
 interpreting the rest of terminfo's expression language. Everything else a termcap can name --
 insert and delete character, insert and delete line, standout, underline, bold, save and restore

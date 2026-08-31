@@ -14,19 +14,19 @@ namespace desktop::console {
 // How much of a line or a display an erase covers, counted from the cursor.
 enum class Erase { kToEnd, kToStart, kAll };
 
-// A terminal colour after an ANSI palette entry has become pixels. Keeping the palette conversion
-// in the escape parser makes an indexed colour mean the same thing on every kind of screen.
-struct Colour {
+// A terminal color after an ANSI palette entry has become pixels. Keeping the palette conversion
+// in the escape parser makes an indexed color mean the same thing on every kind of screen.
+struct Color {
   uint8_t red;
   uint8_t green;
   uint8_t blue;
 
-  constexpr bool operator==(const Colour &) const = default;
+  constexpr bool operator==(const Color &) const = default;
 };
 
 // What a sequence asks of a screen.
 //
-// The cursor and erase operations are what our termcap advertises. Colours also accept the standard
+// The cursor and erase operations are what our termcap advertises. Colors also accept the standard
 // ANSI forms programs emit directly, including the RGB form COLORTERM says this terminal supports.
 class Surface {
 public:
@@ -45,8 +45,8 @@ public:
   virtual void eraseLine(Erase what) = 0;
   virtual void eraseDisplay(Erase what) = 0;
 
-  virtual void setForeground(Colour colour) = 0;
-  virtual void setBackground(Colour colour) = 0;
+  virtual void setForeground(Color color) = 0;
+  virtual void setBackground(Color color) = 0;
   virtual void resetForeground() = 0;
   virtual void resetBackground() = 0;
 };

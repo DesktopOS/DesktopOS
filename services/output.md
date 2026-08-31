@@ -211,8 +211,8 @@ not needed until something can spawn a pipeline.
 **More than one console.** One display, one console, one screen. Which window a program's output
 belongs to is a question that needs windows.
 
-**Terminal control.** No termios, no `ioctl`, no cursor addressing or colour from user space. The
-kernel's console had colour and cursor calls that no system call ever exposed, and they go with it.
+**Terminal control.** No termios, no `ioctl`, no cursor addressing or color from user space. The
+kernel's console had color and cursor calls that no system call ever exposed, and they go with it.
 What the console becomes when a line editor needs those things back is `services/terminal.md`.
 
 ## Phases

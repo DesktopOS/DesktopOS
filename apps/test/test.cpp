@@ -4043,12 +4043,12 @@ static int useZle() {
     ++failures;
   }
 
-  // TERM=desktop reports 256 colours and zsh also knows its conventional true-colour form. These
+  // TERM=desktop reports 256 colors and zsh also knows its conventional true-color form. These
   // are the exact sequences the console parser consumes, checked here before a screen removes them.
   if ((text.find("\33[38;5;1mbasic") == std::string::npos) ||
       (text.find("\33[38;5;196mindexed") == std::string::npos) ||
       (text.find("\33[38;2;18;52;86mrgb") == std::string::npos)) {
-    debugf("  zsh did not emit basic, indexed and RGB terminal colours.\n");
+    debugf("  zsh did not emit basic, indexed and RGB terminal colors.\n");
     ++failures;
   }
 
@@ -4914,8 +4914,8 @@ public:
     }
   }
 
-  void setForeground(desktop::console::Colour colour) override { foreground_ = colour; }
-  void setBackground(desktop::console::Colour colour) override { background_ = colour; }
+  void setForeground(desktop::console::Color color) override { foreground_ = color; }
+  void setBackground(desktop::console::Color color) override { background_ = color; }
   void resetForeground() override { foreground_ = kDefaultForeground; }
   void resetBackground() override { background_ = kDefaultBackground; }
 
@@ -4925,16 +4925,16 @@ public:
 
   unsigned column() const { return x_; }
   unsigned line() const { return y_; }
-  desktop::console::Colour foreground(unsigned row, unsigned column) const {
+  desktop::console::Color foreground(unsigned row, unsigned column) const {
     return foregrounds_[static_cast<size_t>(row) * columns_ + column];
   }
-  desktop::console::Colour background(unsigned row, unsigned column) const {
+  desktop::console::Color background(unsigned row, unsigned column) const {
     return backgrounds_[static_cast<size_t>(row) * columns_ + column];
   }
 
 private:
-  static constexpr desktop::console::Colour kDefaultForeground{0xc8, 0xc8, 0xc8};
-  static constexpr desktop::console::Colour kDefaultBackground{0x00, 0x00, 0x00};
+  static constexpr desktop::console::Color kDefaultForeground{0xc8, 0xc8, 0xc8};
+  static constexpr desktop::console::Color kDefaultBackground{0x00, 0x00, 0x00};
 
   static unsigned clamp(long value, unsigned bound) {
     if (value < 0) {
@@ -4963,10 +4963,10 @@ private:
   unsigned x_ = 0;
   unsigned y_ = 0;
   std::vector<char> cells_;
-  std::vector<desktop::console::Colour> foregrounds_;
-  std::vector<desktop::console::Colour> backgrounds_;
-  desktop::console::Colour foreground_ = kDefaultForeground;
-  desktop::console::Colour background_ = kDefaultBackground;
+  std::vector<desktop::console::Color> foregrounds_;
+  std::vector<desktop::console::Color> backgrounds_;
+  desktop::console::Color foreground_ = kDefaultForeground;
+  desktop::console::Color background_ = kDefaultBackground;
 };
 
 // What a sequence means, which is the other half of a terminal and the half a line editor writes.
@@ -5030,9 +5030,8 @@ static int useConsoleEscapes() {
   write("\33[2J");
   expect("erase the display", "        ", "        ", 2, 1);
 
-  auto expectColour = [&](const char *what, unsigned row, unsigned column,
-                          desktop::console::Colour foreground,
-                          desktop::console::Colour background) {
+  auto expectColor = [&](const char *what, unsigned row, unsigned column,
+                         desktop::console::Color foreground, desktop::console::Color background) {
     if ((surface.foreground(row, column) != foreground) ||
         (surface.background(row, column) != background)) {
       auto seenForeground = surface.foreground(row, column);
@@ -5044,32 +5043,32 @@ static int useConsoleEscapes() {
     }
   };
 
-  constexpr desktop::console::Colour defaultForeground{0xc8, 0xc8, 0xc8};
-  constexpr desktop::console::Colour black{0x00, 0x00, 0x00};
-  constexpr desktop::console::Colour red{0x80, 0x00, 0x00};
-  constexpr desktop::console::Colour brightBlue{0x00, 0x00, 0xff};
-  constexpr desktop::console::Colour cube{0xd7, 0x5f, 0xaf};
-  constexpr desktop::console::Colour rgb{0x12, 0x34, 0x56};
+  constexpr desktop::console::Color defaultForeground{0xc8, 0xc8, 0xc8};
+  constexpr desktop::console::Color black{0x00, 0x00, 0x00};
+  constexpr desktop::console::Color red{0x80, 0x00, 0x00};
+  constexpr desktop::console::Color brightBlue{0x00, 0x00, 0xff};
+  constexpr desktop::console::Color cube{0xd7, 0x5f, 0xaf};
+  constexpr desktop::console::Color rgb{0x12, 0x34, 0x56};
 
   // Basic and bright palette entries, including a style this console ignores without losing the
-  // colour beside it. The reset returns both halves to the terminal defaults.
+  // color beside it. The reset returns both halves to the terminal defaults.
   write("\33[H\33[1;31;104mA\33[0mB");
-  expectColour("basic colour", 0, 0, red, brightBlue);
-  expectColour("colour reset", 0, 1, defaultForeground, black);
+  expectColor("basic color", 0, 0, red, brightBlue);
+  expectColor("color reset", 0, 1, defaultForeground, black);
 
-  // Index 169 is one point in the xterm colour cube. Deliver the RGB background across writes,
+  // Index 169 is one point in the xterm color cube. Deliver the RGB background across writes,
   // then reset each half independently.
   write("\33[38;5;169m");
   write("\33[48;2;18;");
   write("52;86mC\33[39mD\33[49mE");
-  expectColour("indexed and RGB colour", 0, 2, cube, rgb);
-  expectColour("default foreground", 0, 3, defaultForeground, rgb);
-  expectColour("default background", 0, 4, defaultForeground, black);
+  expectColor("indexed and RGB color", 0, 2, cube, rgb);
+  expectColor("default foreground", 0, 3, defaultForeground, rgb);
+  expectColor("default background", 0, 4, defaultForeground, black);
 
   // An invalid component changes nothing, and erasing paints spaces in the active background.
   write("\33[41m\33[38;2;999;1;2m\33[K");
-  expectColour("invalid extended colour", 0, 5, defaultForeground, red);
-  expectColour("coloured erase", 0, 7, defaultForeground, red);
+  expectColor("invalid extended color", 0, 5, defaultForeground, red);
+  expectColor("colored erase", 0, 7, defaultForeground, red);
 
   return failures;
 }
@@ -5601,13 +5600,13 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
       reservation.map(pixels, extent, desktop::MemoryPermissions::kReadWrite,
                       desktop::MemoryCache::kWriteBack, 0, reservation.start()));
 
-  // Four quadrants of flat colour, which is a picture that is obviously right or obviously wrong
+  // Four quadrants of flat color, which is a picture that is obviously right or obviously wrong
   // from across a room -- and which no amount of getting the stride wrong produces by accident.
-  constexpr uint32_t kColours[] = {0x00c04040, 0x0040c040, 0x004040c0, 0x00c0c040};
+  constexpr uint32_t kColors[] = {0x00c04040, 0x0040c040, 0x004040c0, 0x00c0c040};
   for (uint32_t y = 0; y < height; ++y) {
     auto *row = reinterpret_cast<uint32_t *>(base + static_cast<size_t>(y) * stride);
     for (uint32_t x = 0; x < width; ++x) {
-      row[x] = kColours[((y >= height / 2) ? 2 : 0) + ((x >= width / 2) ? 1 : 0)];
+      row[x] = kColors[((y >= height / 2) ? 2 : 0) + ((x >= width / 2) ? 1 : 0)];
     }
   }
 

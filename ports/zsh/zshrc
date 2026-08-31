@@ -12,6 +12,6 @@ SAVEHIST=1000
 setopt APPEND_HISTORY
 setopt INC_APPEND_HISTORY
 
-# Host, abbreviated working directory and prompt marker. Each colour is reset at its boundary so a
+# Host, abbreviated working directory and prompt marker. Each color is reset at its boundary so a
 # command starts in the terminal defaults even if the prompt is interrupted or redrawn.
 PROMPT='%F{cyan}%m%f %F{green}%~%f %# '

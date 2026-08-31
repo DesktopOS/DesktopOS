@@ -79,8 +79,8 @@ public:
   void moveToColumn(unsigned column) override;
   void eraseLine(desktop::console::Erase what) override;
   void eraseDisplay(desktop::console::Erase what) override;
-  void setForeground(desktop::console::Colour colour) override;
-  void setBackground(desktop::console::Colour colour) override;
+  void setForeground(desktop::console::Color color) override;
+  void setBackground(desktop::console::Color color) override;
   void resetForeground() override;
   void resetBackground() override;
 
@@ -99,7 +99,7 @@ private:
     return reinterpret_cast<uint32_t *>(pixels_ + static_cast<size_t>(y) * stride_);
   }
 
-  void fill(uint32_t top, uint32_t height, uint32_t colour);
+  void fill(uint32_t top, uint32_t height, uint32_t color);
 
   // Blanks the cells [from, to) of one row, which is what every erase is made of.
   void blank(uint32_t row, uint32_t from, uint32_t to);
@@ -116,9 +116,9 @@ private:
   void lift();
   void place();
 
-  static uint32_t pixelFor(desktop::console::Colour colour) {
-    return static_cast<uint32_t>(colour.red) << 16 | static_cast<uint32_t>(colour.green) << 8 |
-           colour.blue;
+  static uint32_t pixelFor(desktop::console::Color color) {
+    return static_cast<uint32_t>(color.red) << 16 | static_cast<uint32_t>(color.green) << 8 |
+           color.blue;
   }
 
   uint8_t *pixels_ = nullptr;
@@ -146,14 +146,14 @@ private:
   uint32_t cursorY_ = 0;
 };
 
-void Screen::fill(uint32_t top, uint32_t height, uint32_t colour) {
+void Screen::fill(uint32_t top, uint32_t height, uint32_t color) {
   auto bottom = top + height;
   bottom = (bottom > height_) ? height_ : bottom;
 
   for (auto y = top; y < bottom; ++y) {
     auto *row = rowAt(y);
     for (uint32_t x = 0; x < width_; ++x) {
-      row[x] = colour;
+      row[x] = color;
     }
   }
 }
@@ -346,9 +346,9 @@ void Screen::eraseDisplay(desktop::console::Erase what) {
   }
 }
 
-void Screen::setForeground(desktop::console::Colour colour) { foreground_ = pixelFor(colour); }
+void Screen::setForeground(desktop::console::Color color) { foreground_ = pixelFor(color); }
 
-void Screen::setBackground(desktop::console::Colour colour) { background_ = pixelFor(colour); }
+void Screen::setBackground(desktop::console::Color color) { background_ = pixelFor(color); }
 
 void Screen::resetForeground() { foreground_ = kDefaultForeground; }
 

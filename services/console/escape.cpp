@@ -23,8 +23,8 @@ Erase eraseFor(unsigned parameter) {
   }
 }
 
-Colour indexedColour(unsigned index) {
-  constexpr Colour kAnsi[] = {
+Color indexedColor(unsigned index) {
+  constexpr Color kAnsi[] = {
       {0x00, 0x00, 0x00}, {0x80, 0x00, 0x00}, {0x00, 0x80, 0x00}, {0x80, 0x80, 0x00},
       {0x00, 0x00, 0x80}, {0x80, 0x00, 0x80}, {0x00, 0x80, 0x80}, {0xc0, 0xc0, 0xc0},
       {0x80, 0x80, 0x80}, {0xff, 0x00, 0x00}, {0x00, 0xff, 0x00}, {0xff, 0xff, 0x00},
@@ -87,7 +87,7 @@ void Escape::dispatch(char final) {
     return;
   case 'm': {
     // An empty SGR is reset. Unsupported text attributes are ignored independently, so a familiar
-    // sequence such as `1;31` still gets its colour even though this screen has no bold face.
+    // sequence such as `1;31` still gets its color even though this screen has no bold face.
     auto total = count_ ? count_ : 1;
     for (size_t index = 0; index < total; ++index) {
       auto value = (index < count_) ? parameters_[index] : 0;
@@ -95,13 +95,13 @@ void Escape::dispatch(char final) {
         surface_.resetForeground();
         surface_.resetBackground();
       } else if ((value >= 30) && (value <= 37)) {
-        surface_.setForeground(indexedColour(value - 30));
+        surface_.setForeground(indexedColor(value - 30));
       } else if ((value >= 40) && (value <= 47)) {
-        surface_.setBackground(indexedColour(value - 40));
+        surface_.setBackground(indexedColor(value - 40));
       } else if ((value >= 90) && (value <= 97)) {
-        surface_.setForeground(indexedColour(value - 90 + 8));
+        surface_.setForeground(indexedColor(value - 90 + 8));
       } else if ((value >= 100) && (value <= 107)) {
-        surface_.setBackground(indexedColour(value - 100 + 8));
+        surface_.setBackground(indexedColor(value - 100 + 8));
       } else if (value == 39) {
         surface_.resetForeground();
       } else if (value == 49) {
@@ -112,9 +112,9 @@ void Escape::dispatch(char final) {
           auto selected = parameters_[index + 2];
           if (selected <= 255) {
             if (foreground) {
-              surface_.setForeground(indexedColour(selected));
+              surface_.setForeground(indexedColor(selected));
             } else {
-              surface_.setBackground(indexedColour(selected));
+              surface_.setBackground(indexedColor(selected));
             }
           }
           index += 2;
@@ -123,12 +123,12 @@ void Escape::dispatch(char final) {
           auto green = parameters_[index + 3];
           auto blue = parameters_[index + 4];
           if ((red <= 255) && (green <= 255) && (blue <= 255)) {
-            Colour colour{static_cast<uint8_t>(red), static_cast<uint8_t>(green),
-                          static_cast<uint8_t>(blue)};
+            Color color{static_cast<uint8_t>(red), static_cast<uint8_t>(green),
+                        static_cast<uint8_t>(blue)};
             if (foreground) {
-              surface_.setForeground(colour);
+              surface_.setForeground(color);
             } else {
-              surface_.setBackground(colour);
+              surface_.setBackground(color);
             }
           }
           index += 4;
