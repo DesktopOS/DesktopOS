@@ -27,6 +27,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
+#include <sys/time.h>
 #include <sys/times.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
@@ -986,6 +987,25 @@ int Sysdeps<Sigaction>::operator()(int, const struct sigaction *, struct sigacti
   if (oldAction) {
     *oldAction = {};
     oldAction->sa_handler = SIG_DFL;
+  }
+  return 0;
+}
+
+// Interval timers, which are the same promise the handler above makes: accepted, recorded nowhere,
+// and never kept. Every one of them expires by raising a signal -- SIGALRM, SIGVTALRM or SIGPROF
+// -- so a timer armed while signal delivery is missing is a timer that cannot go off, and counting
+// one down would only make the silence look like a bug.
+//
+// It is answered rather than left out because zsh's line editor arms an alarm before every line it
+// reads and disarms it afterwards, and an unimplemented sysdep logs a line on each of those calls.
+// The old value is the zeroes of a timer that was never running, which is the truth here.
+int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *, struct itimerval *old) {
+  if (which != ITIMER_REAL && which != ITIMER_VIRTUAL && which != ITIMER_PROF) {
+    return EINVAL;
+  }
+
+  if (old) {
+    *old = {};
   }
   return 0;
 }
