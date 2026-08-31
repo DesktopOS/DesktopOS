@@ -3533,130 +3533,150 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
   arguments.set(0, "zsh");
   arguments.set(1, "-f");
   arguments.set(2, "-c");
-  arguments.set(3, // Where the shell thinks it started, before anything moves it. zsh works this
-                   // out by comparing stat(".") against stat($HOME) and then against stat($PWD), so
-                   // it is really a check that two different directories have two different inode
-                   // numbers -- with st_ino zero everywhere it accepted $HOME and believed it was
-                   // in "/" whatever the environment said.
-                "print -- start:$PWD; "
-                "print -- builtin:$DESKTOP_ZSH_TEST; "
-                "shell_function() { print -- function:$1; }; shell_function works; "
-                "cd /Desktop/Apps || exit 10; print -- cwd:$PWD; "
-                "print -- /Desktop/Apps/H*; "
-                "Hello; print -- external:$?; "
-                // A child starts where its parent is. There is no kernel record of a working
-                // directory, so this is the launcher putting getcwd() into the child's PWD and
-                // the file library reading it back: the name below is relative, and only a
-                // child that inherited the directory can resolve it.
-                //
-                // Nothing here is written with $(...). Command substitution reads a child's
-                // output through a pipe, and there are no pipes -- the port refuses the whole
-                // construct rather than half-doing it. A command's output goes to the shell's
-                // own stdout, which is what the capture is.
-                // Both commands here are reached by their own names, off PATH: /Desktop/Apps
-                // holds a link per toybox command, and the binary works out which one it is from
-                // the name it was entered under. Nothing is sourced and no function is defined,
-                // which is why -f costs this script nothing.
-                "cd /Desktop/Configuration || exit 11; wc -c Log.json; "
-                "basename /one/two/three; "
-                // Every pipeline stage is an independently launched program. Absolute names are
-                // intentional where zsh has a builtin of the same name: a builtin cannot run in
-                // the shell and the Stream relay concurrently without cloning the shell.
-                "/Desktop/Apps/printf 'alpha\\nbeta\\n' | "
-                "  /Desktop/Apps/sed 's/^/pipeline-basic:/'; "
-                "/Desktop/Apps/cat | /Desktop/Apps/sed 's/^/pipeline-input:/'; "
-                "/Desktop/Apps/printf 'three\\n' | /Desktop/Apps/tr a-z A-Z | "
-                "  /Desktop/Apps/sed 's/^/pipeline-three:/'; "
-                "value=expanded; /Desktop/Apps/printf 'pipeline-arg:%s\\n' \"$value\" | "
-                "  /Desktop/Apps/cat; "
-                "/Desktop/Apps/printf '%s\\n' /Desktop/Apps/H* | "
-                "  /Desktop/Apps/sed 's#^#pipeline-glob:#'; "
-                // More than the relay's 64 KiB capacity, proving that a writer and reader make
-                // progress together instead of the shell buffering an entire command's output.
-                "/Desktop/Apps/seq 1 20000 | /Desktop/Apps/wc -l | "
-                "  /Desktop/Apps/sed 's/^/pipeline-large:/'; "
-                // head closes its input while yes is still writing. The runner ends the producer
-                // with the conventional SIGPIPE-shaped status even though the OS has no signals.
-                "/Desktop/Apps/yes early | /Desktop/Apps/head -n 1 | "
-                "  /Desktop/Apps/sed 's/^/pipeline-early:/'; "
-                "print -- pipeline-early-status:${(j:,:)pipestatus}:$?; "
-                // The diagnostic begins on stderr, and |& is what puts it into sed's stdin.
-                "/Desktop/Apps/ls /definitely-not-present |& "
-                "  /Desktop/Apps/sed 's/^/pipeline-stderr:/'; "
-                "/Desktop/Apps/false | /Desktop/Apps/true; "
-                "print -- pipeline-status:${(j:,:)pipestatus}:$?; "
-                "setopt pipefail; /Desktop/Apps/false | /Desktop/Apps/true; "
-                "print -- pipeline-pipefail:${(j:,:)pipestatus}:$?; unsetopt pipefail; "
-                "! /Desktop/Apps/true | /Desktop/Apps/false; "
-                "print -- pipeline-not:${(j:,:)pipestatus}:$?; "
-                // Rejected before wc is launched: only external stages are in the reduced model.
-                "print nope | /Desktop/Apps/wc -l; print -- pipeline-rejected:$?; "
-                // Collection also resolves every executable before the first stage can start.
-                "/Desktop/Apps/not-there | /Desktop/Apps/true; "
-                "print -- pipeline-not-found:${(j:,:)pipestatus}:$?; "
-                // Redirection. The shell performs these on its own descriptors, upstream's way,
-                // and the launcher hands a child whatever descriptors 0, 1 and 2 have become --
-                // so a builtin, a compound command and an external command all redirect through
-                // the one mechanism. The directory is made by the test before the shell starts.
-                "dir=/Volumes/Data/redirection; "
-                "print -- one > $dir/out; print -- two >> $dir/out; "
-                // Two reads under one redirection, which is a compound command run in this shell:
-                // they share the descriptor, so the second continues where the first stopped.
-                "{ read first; read second } < $dir/out; "
-                "print -- redir-file:$first:$second; "
-                // The line that says fixfds() put descriptor 1 back. Everything after it in this
-                // capture is proof of the same thing, but this is the one that names it.
-                "print -- redir-restored; "
-                "/Desktop/Apps/sed 's/^/redir-in:/' < $dir/out; "
-                "/Desktop/Apps/printf 'copied\\n' > $dir/copied; "
-                "read copied < $dir/copied; print -- redir-copied:$copied; "
-                "/Desktop/Apps/ls /definitely-not-present 2> $dir/errors; "
-                "print -- redir-status:$?; "
-                "read failure < $dir/errors; print -- redir-stderr:${failure:+seen}; "
-                "/Desktop/Apps/ls /definitely-not-present > $dir/merged 2>&1; "
-                "read merged < $dir/merged; print -- redir-merged:${merged:+seen}; "
-                // Both ends of one child, neither of them this shell's.
-                "/Desktop/Apps/cat < $dir/out > $dir/session; "
-                "{ read through } < $dir/session; print -- redir-through:$through; "
-                // A closed descriptor. The child is given a stream that discards rather than one
-                // whose writes fail, which is not what POSIX says -- see ports/zsh/README.md.
-                "/Desktop/Apps/printf 'discarded\\n' >&-; print -- redir-closed:$?; "
-                // MULTIOS is off, so the last redirection wins rather than a tee being forked.
-                "print -- last > $dir/out > $dir/appended; "
-                "read multios < $dir/appended; print -- redir-multios:$multios; "
-                // Still rejected, and rejected before anything is opened: process substitution
-                // is a second process joined by a pipe, and a subshell is a clone of this one.
-                // Under eval, because the diagnostic is an error and an error ends a -c script --
-                // eval is what puts the shell back on its feet so the rest of this can run.
-                "eval '/Desktop/Apps/cat < <(/Desktop/Apps/true)'; "
-                "print -- redir-substitution:$?; "
-                "eval '( print -- sub ) > $dir/out'; print -- redir-subshell:$?; "
-                // A here-string and a here-document, which are one path in zsh and are bytes in a
-                // descriptor of their own here rather than a temporary file somewhere.
-                "read here <<< 'string'; print -- redir-herestring:$here; "
-                "/Desktop/Apps/sed 's/^/redir-heredoc:/' <<EOF\n"
-                "first\n"
-                "second\n"
-                "EOF\n"
-                "{ read one; read two } <<EOF\n"
-                "alpha\n"
-                "beta\n"
-                "EOF\n"
-                "print -- redir-heredoc-read:$one:$two; "
-                "/Desktop/Apps/cat <<EOF > $dir/here\n"
-                "written\n"
-                "EOF\n"
-                "read stored < $dir/here; print -- redir-heredoc-file:$stored; "
-                // exec, which redirects this shell rather than one command and is not put back
-                // afterwards. So the way back is the one every shell uses: keep a copy of the
-                // descriptor first. A child launched in between is given the file, because the
-                // launcher asks what descriptor 1 is rather than what it was.
-                "exec 3>&1; exec > $dir/session; "
-                "print -- session-builtin; /Desktop/Apps/printf 'session-child\\n'; "
-                "exec 1>&3 3>&-; "
-                "{ read builtinLine; read childLine } < $dir/session; "
-                "print -- redir-exec:$builtinLine:$childLine; "
-                "print -- redir-last");
+  arguments.set(
+      3, // Where the shell thinks it started, before anything moves it. zsh works this
+         // out by comparing stat(".") against stat($HOME) and then against stat($PWD), so
+         // it is really a check that two different directories have two different inode
+         // numbers -- with st_ino zero everywhere it accepted $HOME and believed it was
+         // in "/" whatever the environment said.
+      "print -- start:$PWD; "
+      "print -- builtin:$DESKTOP_ZSH_TEST; "
+      "shell_function() { print -- function:$1; }; shell_function works; "
+      "cd /Desktop/Apps || exit 10; print -- cwd:$PWD; "
+      "print -- /Desktop/Apps/H*; "
+      "Hello; print -- external:$?; "
+      // A child starts where its parent is. There is no kernel record of a working
+      // directory, so this is the launcher putting getcwd() into the child's PWD and
+      // the file library reading it back: the name below is relative, and only a
+      // child that inherited the directory can resolve it.
+      //
+      // Nothing here is written with $(...). Command substitution reads a child's
+      // output through a pipe, and there are no pipes -- the port refuses the whole
+      // construct rather than half-doing it. A command's output goes to the shell's
+      // own stdout, which is what the capture is.
+      // Both commands here are reached by their own names, off PATH: /Desktop/Apps
+      // holds a link per toybox command, and the binary works out which one it is from
+      // the name it was entered under. Nothing is sourced and no function is defined,
+      // which is why -f costs this script nothing.
+      "cd /Desktop/Configuration || exit 11; wc -c Log.json; "
+      "basename /one/two/three; "
+      // Every pipeline stage is an independently launched program. Absolute names are
+      // intentional where zsh has a builtin of the same name: a builtin cannot run in
+      // the shell and the Stream relay concurrently without cloning the shell.
+      "/Desktop/Apps/printf 'alpha\\nbeta\\n' | "
+      "  /Desktop/Apps/sed 's/^/pipeline-basic:/'; "
+      "/Desktop/Apps/cat | /Desktop/Apps/sed 's/^/pipeline-input:/'; "
+      "/Desktop/Apps/printf 'three\\n' | /Desktop/Apps/tr a-z A-Z | "
+      "  /Desktop/Apps/sed 's/^/pipeline-three:/'; "
+      "value=expanded; /Desktop/Apps/printf 'pipeline-arg:%s\\n' \"$value\" | "
+      "  /Desktop/Apps/cat; "
+      "/Desktop/Apps/printf '%s\\n' /Desktop/Apps/H* | "
+      "  /Desktop/Apps/sed 's#^#pipeline-glob:#'; "
+      // More than the relay's 64 KiB capacity, proving that a writer and reader make
+      // progress together instead of the shell buffering an entire command's output.
+      "/Desktop/Apps/seq 1 20000 | /Desktop/Apps/wc -l | "
+      "  /Desktop/Apps/sed 's/^/pipeline-large:/'; "
+      // head closes its input while yes is still writing. The runner ends the producer
+      // with the conventional SIGPIPE-shaped status even though the OS has no signals.
+      "/Desktop/Apps/yes early | /Desktop/Apps/head -n 1 | "
+      "  /Desktop/Apps/sed 's/^/pipeline-early:/'; "
+      "print -- pipeline-early-status:${(j:,:)pipestatus}:$?; "
+      // The diagnostic begins on stderr, and |& is what puts it into sed's stdin.
+      "/Desktop/Apps/ls /definitely-not-present |& "
+      "  /Desktop/Apps/sed 's/^/pipeline-stderr:/'; "
+      "/Desktop/Apps/false | /Desktop/Apps/true; "
+      "print -- pipeline-status:${(j:,:)pipestatus}:$?; "
+      "setopt pipefail; /Desktop/Apps/false | /Desktop/Apps/true; "
+      "print -- pipeline-pipefail:${(j:,:)pipestatus}:$?; unsetopt pipefail; "
+      "! /Desktop/Apps/true | /Desktop/Apps/false; "
+      "print -- pipeline-not:${(j:,:)pipestatus}:$?; "
+      // Rejected before wc is launched: only external stages are in the reduced model.
+      "print nope | /Desktop/Apps/wc -l; print -- pipeline-rejected:$?; "
+      // Collection also resolves every executable before the first stage can start.
+      "/Desktop/Apps/not-there | /Desktop/Apps/true; "
+      "print -- pipeline-not-found:${(j:,:)pipestatus}:$?; "
+      // Redirection. The shell performs these on its own descriptors, upstream's way,
+      // and the launcher hands a child whatever descriptors 0, 1 and 2 have become --
+      // so a builtin, a compound command and an external command all redirect through
+      // the one mechanism. The directory is made by the test before the shell starts.
+      "dir=/Volumes/Data/redirection; "
+      "print -- one > $dir/out; print -- two >> $dir/out; "
+      // Two reads under one redirection, which is a compound command run in this shell:
+      // they share the descriptor, so the second continues where the first stopped.
+      "{ read first; read second } < $dir/out; "
+      "print -- redir-file:$first:$second; "
+      // The line that says fixfds() put descriptor 1 back. Everything after it in this
+      // capture is proof of the same thing, but this is the one that names it.
+      "print -- redir-restored; "
+      "/Desktop/Apps/sed 's/^/redir-in:/' < $dir/out; "
+      "/Desktop/Apps/printf 'copied\\n' > $dir/copied; "
+      "read copied < $dir/copied; print -- redir-copied:$copied; "
+      "/Desktop/Apps/ls /definitely-not-present 2> $dir/errors; "
+      "print -- redir-status:$?; "
+      "read failure < $dir/errors; print -- redir-stderr:${failure:+seen}; "
+      "/Desktop/Apps/ls /definitely-not-present > $dir/merged 2>&1; "
+      "read merged < $dir/merged; print -- redir-merged:${merged:+seen}; "
+      // Both ends of one child, neither of them this shell's.
+      "/Desktop/Apps/cat < $dir/out > $dir/session; "
+      "{ read through } < $dir/session; print -- redir-through:$through; "
+      // A closed descriptor. The child is given a stream that discards rather than one
+      // whose writes fail, which is not what POSIX says -- see ports/zsh/README.md.
+      "/Desktop/Apps/printf 'discarded\\n' >&-; print -- redir-closed:$?; "
+      // MULTIOS is off, so the last redirection wins rather than a tee being forked.
+      "print -- last > $dir/out > $dir/appended; "
+      "read multios < $dir/appended; print -- redir-multios:$multios; "
+      // Still rejected, and rejected before anything is opened: process substitution
+      // is a second process joined by a pipe, and a subshell is a clone of this one.
+      // Under eval, because the diagnostic is an error and an error ends a -c script --
+      // eval is what puts the shell back on its feet so the rest of this can run.
+      "eval '/Desktop/Apps/cat < <(/Desktop/Apps/true)'; "
+      "print -- redir-substitution:$?; "
+      "eval '( print -- sub ) > $dir/out'; print -- redir-subshell:$?; "
+      // A here-string and a here-document, which are one path in zsh and are bytes in a
+      // descriptor of their own here rather than a temporary file somewhere.
+      "read here <<< 'string'; print -- redir-herestring:$here; "
+      "/Desktop/Apps/sed 's/^/redir-heredoc:/' <<EOF\n"
+      "first\n"
+      "second\n"
+      "EOF\n"
+      "{ read one; read two } <<EOF\n"
+      "alpha\n"
+      "beta\n"
+      "EOF\n"
+      "print -- redir-heredoc-read:$one:$two; "
+      "/Desktop/Apps/cat <<EOF > $dir/here\n"
+      "written\n"
+      "EOF\n"
+      "read stored < $dir/here; print -- redir-heredoc-file:$stored; "
+      // exec, which redirects this shell rather than one command and is not put back
+      // afterwards. So the way back is the one every shell uses: keep a copy of the
+      // descriptor first. A child launched in between is given the file, because the
+      // launcher asks what descriptor 1 is rather than what it was.
+      "exec 3>&1; exec > $dir/session; "
+      "print -- session-builtin; /Desktop/Apps/printf 'session-child\\n'; "
+      "exec 1>&3 3>&-; "
+      "{ read builtinLine; read childLine } < $dir/session; "
+      "print -- redir-exec:$builtinLine:$childLine; "
+      // A pipeline stage's own redirections, which the collector opens before any stage
+      // is launched: the shell has not become any of these processes and so cannot use
+      // its own descriptors for them.
+      "print -- gamma > $dir/out; print -- delta >> $dir/out; "
+      "/Desktop/Apps/cat < $dir/out | /Desktop/Apps/sed 's/^/stage-in:/'; "
+      "/Desktop/Apps/printf 'piped\\n' | /Desktop/Apps/tr a-z A-Z > $dir/copied; "
+      "read piped < $dir/copied; print -- stage-out:$piped; "
+      "/Desktop/Apps/sed 's/^/stage-here:/' <<EOF | /Desktop/Apps/cat\n"
+      "document\n"
+      "EOF\n"
+      "/Desktop/Apps/ls /definitely-not-present 2> $dir/errors | /Desktop/Apps/cat; "
+      "read staged < $dir/errors; print -- stage-error:${staged:+seen}; "
+      "/Desktop/Apps/ls /definitely-not-present |& /Desktop/Apps/sed 's/^/stage-merged:/' "
+      "  > $dir/merged; "
+      "read staged < $dir/merged; print -- stage-merged-file:${staged:+seen}; "
+      // Refused: the pipe owns the end a middle stage would be redirecting, and nothing
+      // is opened or launched for a pipeline that says otherwise.
+      "/Desktop/Apps/cat > $dir/session | /Desktop/Apps/wc -l; "
+      "print -- stage-rejected:$?; "
+      "print -- redir-last");
 
   auto environment = request.initEnvironment(5);
   environment.set(0, "PATH=/Desktop/Apps");
@@ -3791,6 +3811,13 @@ static int useZsh() {
       "redir-heredoc-read:alpha:beta",
       "redir-heredoc-file:written",
       "redir-exec:session-builtin:session-child",
+      "stage-in:gamma",
+      "stage-in:delta",
+      "stage-out:PIPED",
+      "stage-here:document",
+      "stage-error:seen",
+      "stage-merged-file:seen",
+      "stage-rejected:1",
       "redir-last",
   };
   for (auto fragment : expected) {

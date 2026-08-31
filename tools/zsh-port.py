@@ -157,25 +157,113 @@ desktop_redirection_supported(LinkList redir)
     return 1;
 }
 
+/*
+ * Opens what a pipeline stage redirects, before any stage is launched.
+ *
+ * A stage cannot use addfd() the way a single command does: this runs before the first process
+ * starts, so redirecting the shell's own descriptors here would redirect every stage at once and
+ * leave them redirected. The files are opened and kept as descriptors of this shell's instead, and
+ * the launcher serves each one to the child that asked for it.
+ *
+ * The pipe owns the ends it is: a stage that is not the first cannot redirect its input, and one
+ * that is not the last cannot redirect its output. Everything else is refused rather than half
+ * done, which is what the rest of this pipeline model does too.
+ */
+
 /**/
 static int
-desktop_pipeline_redirection(Execcmd_params eparams, int final, int *pipe_error)
+desktop_pipeline_open(Execcmd_params eparams, int first, int final,
+		      struct desktop_zsh_pipeline_stage *stage)
 {
     LinkNode node;
-    Redir redir;
 
-    *pipe_error = 0;
     if (!eparams->redir || empty(eparams->redir))
 	return 1;
 
-    node = firstnode(eparams->redir);
-    redir = (Redir)getdata(node);
-    if (!final && !nextnode(node) && redir->type == REDIR_MERGEOUT &&
-	redir->fd1 == 2 && !redir->varid && !strcmp(redir->name, "1")) {
-	*pipe_error = 1;
-	return 1;
+    for (node = firstnode(eparams->redir); node; incnode(node)) {
+	Redir fn = (Redir)getdata(node);
+	int *slot = NULL;
+	int opened = -1;
+
+	if (fn->varid || desktop_word_has_substitution(fn->name))
+	    return 0;
+
+	if (fn->type == REDIR_MERGEOUT) {
+	    /* 2>&1, which is what |& becomes: the error follows the output, wherever that is. */
+	    if (fn->fd1 != 2 || !fn->name || strcmp(fn->name, "1"))
+		return 0;
+	    stage->pipe_error = 1;
+	    continue;
+	}
+
+	if (fn->type == REDIR_HERESTR) {
+	    if (fn->fd1 || !first)
+		return 0;
+	    opened = getherestr(fn);
+	    slot = &stage->input;
+	} else {
+	    if (xpandredir(fn, eparams->redir) || errflag)
+		return 0;
+
+	    switch (fn->fd1) {
+	    case 0:
+		if (!first || (fn->type != REDIR_READ))
+		    return 0;
+		opened = open(unmeta(fn->name), O_RDONLY | O_NOCTTY);
+		slot = &stage->input;
+		break;
+	    case 1:
+		if (!final)
+		    return 0;
+		slot = &stage->output;
+		break;
+	    case 2:
+		slot = &stage->error;
+		break;
+	    default:
+		return 0;
+	    }
+
+	    if (fn->fd1) {
+		if (IS_APPEND_REDIR(fn->type))
+		    opened = open(unmeta(fn->name),
+				  O_WRONLY | O_APPEND | O_CREAT | O_NOCTTY, 0666);
+		else if (IS_WRITE_FILE(fn->type))
+		    opened = clobber_open(fn);
+		else
+		    return 0;
+	    }
+	}
+
+	if (opened < 0) {
+	    zwarn("%e: %s", errno, fn->name);
+	    return 0;
+	}
+
+	/* Last one wins, as it does everywhere else here: MULTIOS is off. */
+	if (*slot >= 0)
+	    close(*slot);
+	*slot = opened;
     }
-    return 0;
+
+    return 1;
+}
+
+/**/
+static void
+desktop_pipeline_close(struct desktop_zsh_pipeline_stage *stages, int count)
+{
+    int index;
+
+    for (index = 0; index < count; index++) {
+	if (stages[index].input >= 0)
+	    close(stages[index].input);
+	if (stages[index].output >= 0)
+	    close(stages[index].output);
+	if (stages[index].error >= 0)
+	    close(stages[index].error);
+	stages[index].input = stages[index].output = stages[index].error = -1;
+    }
 }
 
 /**/
@@ -185,10 +273,12 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
     struct desktop_zsh_pipeline_stage stages[MAX_PIPESTATS];
     struct estate cursor = *state;
     int statuses[MAX_PIPESTATS];
-    int count = 0, supported = 1, failure = 1;
+    int count = 0, supported = 1, failure = 1, slot;
 
     memset(stages, 0, sizeof(stages));
     memset(statuses, 0, sizeof(statuses));
+    for (slot = 0; slot < MAX_PIPESTATS; slot++)
+	stages[slot].input = stages[slot].output = stages[slot].error = -1;
 
     if ((how & (Z_ASYNC | Z_DISOWN | Z_TIMED)) || (slflags & WC_SUBLIST_COPROC)) {
 	zwarn("background, timed and coprocess pipelines are not supported");
@@ -214,10 +304,8 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
 	    char *command;
 	    char **argument;
 
-	    if (eparams.type != WC_SIMPLE || eparams.varspc ||
-		!desktop_pipeline_redirection(&eparams, final,
-					      &stages[count].pipe_error)) {
-		zwarn("pipeline stage %d must be an external command without assignments or redirections",
+	    if (eparams.type != WC_SIMPLE || eparams.varspc) {
+		zwarn("pipeline stage %d must be an external command without assignments",
 		     count + 1);
 		supported = 0;
 	    } else if (desktop_pipeline_has_substitution(eparams.args)) {
@@ -250,6 +338,17 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
 			    unmetafy(*argument, NULL);
 			unmetafy(command, NULL);
 			stages[count].path = command;
+
+			/* After the command resolves, so a stage that is not going to run
+			 * has not already made an empty file out of what it would have
+			 * written to. */
+			if (!desktop_pipeline_open(&eparams, count == 0, final,
+						  &stages[count])) {
+			    if (!errflag)
+				zwarn("pipeline stage %d has a redirection this shell cannot make in a pipeline",
+				     count + 1);
+			    supported = 0;
+			}
 		    }
 		}
 	    }
@@ -281,6 +380,7 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
 	    statuses[index] = failure;
     }
 
+    desktop_pipeline_close(stages, count);
     memcpy(pipestats, statuses, sizeof(int) * count);
     numpipestats = count;
     lastval = failure;

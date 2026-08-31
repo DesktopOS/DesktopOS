@@ -61,11 +61,18 @@ and `!` reflect every child's result, and a producer whose consumer exits early 
 status 141, the conventional `SIGPIPE`-shaped status even though DesktopOS does not deliver
 signals.
 
+A stage may redirect, with one rule: the pipe owns the ends it is. The first stage may redirect its
+input, the last may redirect its output, any stage may redirect its error or say `2>&1`, and
+anything else is refused rather than half done. These are not applied to the shell's descriptors
+the way a single command's are -- the shell has not become any of these processes -- so the files
+are opened before the first stage starts, held as descriptors of the shell's, served to the child
+that asked for them, and closed when every stage has ended.
+
 This is intentionally smaller than a Unix pipeline. Every stage must be a simple external command;
-use an absolute path for a command whose name is also a zsh builtin. Assignments, redirections
-other than `|&`, builtins, functions, compound commands, command/process substitutions, background
-jobs, coprocesses and timed pipelines are rejected before any stage is launched. Standalone
-commands keep the rest of the shell functionality described above.
+use an absolute path for a command whose name is also a zsh builtin. Assignments, builtins,
+functions, compound commands, command/process substitutions, background jobs, coprocesses and
+timed pipelines are rejected before any stage is launched. Standalone commands keep the rest of the
+shell functionality described above.
 
 ## The line editor
 

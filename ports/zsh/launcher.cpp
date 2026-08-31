@@ -390,21 +390,38 @@ public:
         environmentList.set(entry, environment_[entry].c_str());
       }
 
+      // Where each of the three comes from: what the stage redirected, else the pipe if this
+      // stage is joined on that side, else what the shell's own descriptor is.
+      auto output = [&](ChannelHandle &into) {
+        if (stages_[index].output >= 0) {
+          into = fileStream(stages_[index].output);
+          return true;
+        }
+        if (index + 1 < count_) {
+          into = pipes_[index]->writer();
+          return true;
+        }
+        return shellStream(1, into);
+      };
+
       auto streamsReady = true;
-      if (index) {
+      if (stages_[index].input >= 0) {
+        request.handles.standardIn = fileStream(stages_[index].input);
+      } else if (index) {
         request.handles.standardIn = pipes_[index - 1]->reader();
       } else {
         streamsReady = shellStream(0, request.handles.standardIn);
       }
 
-      if (index + 1 < count_) {
-        request.handles.standardOut = pipes_[index]->writer();
-      } else {
-        streamsReady = streamsReady && shellStream(1, request.handles.standardOut);
-      }
+      streamsReady = streamsReady && output(request.handles.standardOut);
 
-      if (stages_[index].pipe_error && index + 1 < count_) {
-        request.handles.standardError = pipes_[index]->writer();
+      if (stages_[index].error >= 0) {
+        request.handles.standardError = fileStream(stages_[index].error);
+      } else if (stages_[index].pipe_error) {
+        // Wherever the output went, asked for again rather than remembered: every one of the three
+        // sources hands out a channel per caller, so a second one is a second reader or writer of
+        // the same thing.
+        streamsReady = streamsReady && output(request.handles.standardError);
       } else {
         streamsReady = streamsReady && shellStream(2, request.handles.standardError);
       }
@@ -441,6 +458,12 @@ private:
   // given is that channel, duplicated -- the ordinary case, and the one where an invalid handle
   // means the child opens the console for itself. One that is a file is served from here. One
   // that was closed is served as a stream that discards.
+  // A descriptor this shell holds on a stage's behalf, served to the child that asked for it.
+  ChannelHandle fileStream(int descriptor) {
+    files_.push_back(std::make_unique<FileStream>(executor_, descriptor));
+    return files_.back()->handout();
+  }
+
   bool shellStream(int descriptor, ChannelHandle &into) {
     int stream = -1;
     const auto *files = base::fileOperations();
@@ -462,8 +485,7 @@ private:
       return passStream(given, into);
     }
 
-    files_.push_back(std::make_unique<FileStream>(executor_, closed ? -1 : descriptor));
-    into = files_.back()->handout();
+    into = fileStream(closed ? -1 : descriptor);
     return true;
   }
 
@@ -588,7 +610,10 @@ int runPipeline(const desktop_zsh_pipeline_stage *stages, size_t count, char *co
   std::vector<desktop_zsh_pipeline_stage> normalized;
   normalized.reserve(count);
   for (size_t index = 0; index < count; ++index) {
-    normalized.push_back({paths[index].c_str(), stages[index].arguments, stages[index].pipe_error});
+    // The stage as it was given, with only the path replaced. Copied rather than rebuilt field by
+    // field, so that a field added to the stage is carried without this having to be edited.
+    normalized.push_back(stages[index]);
+    normalized.back().path = paths[index].c_str();
   }
 
   base::Executor executor;
@@ -623,7 +648,12 @@ extern "C" int desktop_zsh_launch(const char *path, char *const arguments[],
     return 127;
   }
 
-  desktop_zsh_pipeline_stage stage{absolute.c_str(), arguments, false};
+  desktop_zsh_pipeline_stage stage{};
+  stage.path = absolute.c_str();
+  stage.arguments = arguments;
+  stage.input = -1;
+  stage.output = -1;
+  stage.error = -1;
   int status = 127;
   (void)runPipeline(&stage, 1, environment, &status);
   return status;
