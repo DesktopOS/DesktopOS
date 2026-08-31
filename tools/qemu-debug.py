@@ -42,7 +42,7 @@ def main() -> int:
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--boot", required=True, help="the disk GRUB is on")
     parser.add_argument("--volume", help="the system install")
-    parser.add_argument("--scratch", help="the writable volume")
+    parser.add_argument("--data", help="the writable volume")
     parser.add_argument("--memory", default="512")
     parser.add_argument(
         "--disk",
@@ -95,7 +95,7 @@ def main() -> int:
     # Each of the others on a drive of its own, in the order meson.build's "run" target attaches
     # them. Without the volumes there is no system install to mount and the boot stops at the
     # namespace, which is a long way to go to debug the wrong thing.
-    for name, path in (("volume0", options.volume), ("scratch0", options.scratch), ("disk0", options.disk)):
+    for name, path in (("volume0", options.volume), ("data0", options.data), ("disk0", options.disk)):
         if path:
             command += [
                 "-drive", f"if=none,format=raw,id={name},file=" + path,

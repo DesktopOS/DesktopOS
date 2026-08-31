@@ -127,7 +127,7 @@ def qemu_command(directory: str) -> list[str]:
 def claim(directory: str):
     """Hold the build directory for one VM.
 
-    Two QEMUs against the same raw images corrupt the scratch volume, and the first symptom is a
+    Two QEMUs against the same raw images corrupt the data volume, and the first symptom is a
     boot that fails somewhere unrelated. The lock is the directory's, so the two modes and the two
     architectures are free to run at once.
     """
@@ -141,7 +141,7 @@ def claim(directory: str):
         raise SystemExit(
             "Another QEMU is already running against "
             + os.path.basename(directory)
-            + ". Two of them share the volume images and corrupt the scratch volume."
+            + ". Two of them share the volume images and corrupt the data volume."
         ) from error
 
     return lock

@@ -4023,12 +4023,12 @@ static int useToybox() {
       // **The ones that prove writing.** A command that makes a file, one that reads it back, and
       // one that takes it away -- and the same commands refused on /Desktop, which is the system's
       // own install and is mounted read-only.
-      {"mkdir", {"toybox", "mkdir", "/Volumes/SCRATCH/toys"}, "", 0},
-      {"truncate", {"toybox", "truncate", "-s", "40", "/Volumes/SCRATCH/toys/made"}, "", 0},
-      {"ls after truncate", {"toybox", "ls", "/Volumes/SCRATCH/toys"}, "made", 0},
-      {"stat", {"toybox", "stat", "-c", "%s", "/Volumes/SCRATCH/toys/made"}, "40", 0},
-      {"rm", {"toybox", "rm", "/Volumes/SCRATCH/toys/made"}, "", 0},
-      {"rmdir", {"toybox", "rmdir", "/Volumes/SCRATCH/toys"}, "", 0},
+      {"mkdir", {"toybox", "mkdir", "/Volumes/Data/toys"}, "", 0},
+      {"truncate", {"toybox", "truncate", "-s", "40", "/Volumes/Data/toys/made"}, "", 0},
+      {"ls after truncate", {"toybox", "ls", "/Volumes/Data/toys"}, "made", 0},
+      {"stat", {"toybox", "stat", "-c", "%s", "/Volumes/Data/toys/made"}, "40", 0},
+      {"rm", {"toybox", "rm", "/Volumes/Data/toys/made"}, "", 0},
+      {"rmdir", {"toybox", "rmdir", "/Volumes/Data/toys"}, "", 0},
 
       // And refused where nothing may be written. A read-only mount answering "no" is what it is
       // for, so this is the check that /Desktop really is one.
@@ -4039,12 +4039,12 @@ static int useToybox() {
        1},
   };
 
-  // Whatever a previous boot left behind: the scratch volume is not remade between them, and a
+  // Whatever a previous boot left behind: the data volume is not remade between them, and a
   // directory that is already there is a mkdir that fails. Neither of these is expected to succeed,
   // so what they report goes nowhere.
   long left = 0;
   int ignored = 0;
-  runToybox({"toybox", "rm", "-rf", "/Volumes/SCRATCH/toys"}, left, ignored);
+  runToybox({"toybox", "rm", "-rf", "/Volumes/Data/toys"}, left, ignored);
 
   // A modification time that came off the volume. mkfatimage writes the records, so what the date
   // is depends on when the image was built -- but it cannot be 1980, which is what a zero record
@@ -5748,12 +5748,12 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 
 // The writable volume. Its label is what the namespace names its mount point after, so this is one
 // name in two forms rather than two names.
-constexpr const char *kScratchVolume = "SCRATCH";
+constexpr const char *kDataVolume = "Data";
 
 // The boot volume, which is FAT because firmware reads it and read only because it holds the
 // kernel this machine is running. Named by the boot configuration, the way the system volume is.
 constexpr const char *kBootVolume = "BOOT";
-constexpr const char *kScratchRoot = "/Volumes/SCRATCH";
+constexpr const char *kDataRoot = "/Volumes/Data";
 
 // What a written byte should be, at one offset of the file the test writes.
 //
@@ -5850,7 +5850,7 @@ static desktop::base::Async<VolumeHead> readVolumeHead(desktop::rpc::Block::Clie
 
 // Creating, writing, growing and removing, which is the whole of what a writable volume is for.
 //
-// Against /Volumes/SCRATCH, because /Desktop is the system's own install and is mounted read-only
+// Against /Volumes/Data, because /Desktop is the system's own install and is mounted read-only
 // -- and the last part of this checks that it really is, at the layer that cannot be talked round.
 static desktop::base::Task writableCaller(desktop::base::Executor &executor,
                                           desktop::rpc::Vfs::Client &vfs, int &failures) {
@@ -5872,19 +5872,18 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
 
-  auto scratch =
-      co_await desktop::vfs::openPath(executor, root, kScratchRoot, got.results().getDevice());
-  if (!scratch.ok() || !scratch.directory.isValid()) {
-    debugf("  walking to %s failed with %ld.\n", kScratchRoot, static_cast<long>(scratch.status));
+  auto data = co_await desktop::vfs::openPath(executor, root, kDataRoot, got.results().getDevice());
+  if (!data.ok() || !data.directory.isValid()) {
+    debugf("  walking to %s failed with %ld.\n", kDataRoot, static_cast<long>(data.status));
     ++failures;
     executor.stop();
     co_return;
   }
 
-  desktop::base::rpc::Client scratchTransport(executor, scratch.directory,
-                                              desktop::rpc::Directory::kInterfaceId);
-  desktop::rpc::Directory::Client writable(scratchTransport);
-  scratchTransport.start();
+  desktop::base::rpc::Client dataTransport(executor, data.directory,
+                                           desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client writable(dataTransport);
+  dataTransport.start();
 
   // A leftover from a previous boot, since the image is not remade between them. Its absence is the
   // ordinary case and its presence is not a failure.
@@ -6002,7 +6001,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
           blockTransport.start();
 
           auto described = co_await readVolumeHead(block);
-          if (!described.ok() || (described.label != kScratchVolume)) {
+          if (!described.ok() || (described.label != kDataVolume)) {
             blockTransport.stop();
             continue;
           }
@@ -6024,7 +6023,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
       }
 
       if (!checked) {
-        debugf("  the scratch volume could not be found by name.\n");
+        debugf("  the data volume could not be found by name.\n");
         ++failures;
       }
 
@@ -6201,7 +6200,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     systemTransport.stop();
   }
 
-  scratchTransport.stop();
+  dataTransport.stop();
   fileTransport.stop();
   rootTransport.stop();
   executor.stop();
@@ -6241,7 +6240,7 @@ static int useFileSystem() {
   // By the name the desktopfs format's manifest declares, that being the format the system volume
   // holds. There is a service per format, matched to a volume by asking each of them -- which the
   // namespace does; this asks the one directly, because what it is checking is the reading rather
-  // than the matching. FAT is read the same way against the scratch volume, in useWritableFiles.
+  // than the matching. FAT is read the same way against the data volume, in useWritableFiles.
   desktop::ChannelHandle channel;
   if (auto status = openService("filesystem.desktopfs", channel);
       status != desktop::SystemCallError::kSuccess) {
@@ -6341,7 +6340,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   if (!link.ok()) {
     debugf("  reading /Home as a link failed with %ld.\n", static_cast<long>(link.status()));
     ++failures;
-  } else if (strcmp(link.results().getTarget().cStr(), "/Volumes/SCRATCH/Home")) {
+  } else if (strcmp(link.results().getTarget().cStr(), "/Volumes/Data/Home")) {
     debugf("  /Home names %s rather than the home volume.\n", link.results().getTarget().cStr());
     ++failures;
   }
@@ -6431,7 +6430,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   }
 
   // The system volume is not also exposed under /Volumes. What is there is the other two volumes,
-  // each under the name it calls itself: the scratch volume, which is the one file system on this
+  // each under the name it calls itself: the data volume, which is the one file system on this
   // machine anything is allowed to write to, and the boot volume, which is FAT and is read only for
   // the reason /Desktop is -- it holds the kernel this machine is running.
   //
@@ -6458,22 +6457,22 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   mountsRequest.setCursor(0);
 
   auto mounts = co_await mountsRequest.send();
-  bool scratch = false;
+  bool data = false;
   bool boot = false;
   if (mounts.ok()) {
     for (auto entry : mounts.results().getEntries()) {
-      scratch = scratch || !strcmp(entry.getName().cStr(), kScratchVolume);
+      data = data || !strcmp(entry.getName().cStr(), kDataVolume);
       boot = boot || !strcmp(entry.getName().cStr(), kBootVolume);
     }
   }
 
-  if (!mounts.ok() || (mounts.results().getEntries().size() != 2) || !scratch || !boot) {
+  if (!mounts.ok() || (mounts.results().getEntries().size() != 2) || !data || !boot) {
     debugf("  /Volumes does not hold the two mounted volumes and nothing else.\n");
     ++failures;
   }
 
   // And the boot volume refuses to be written to, which is the configuration's decision rather than
-  // the device's -- the disk it is on is as writable as the scratch volume's.
+  // the device's -- the disk it is on is as writable as the data volume's.
   auto bootOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes/BOOT", rootDevice);
   if (!bootOpened.ok() || !bootOpened.directory.isValid()) {
     debugf("  walking to /Volumes/BOOT failed with %ld.\n", static_cast<long>(bootOpened.status));
@@ -6850,7 +6849,7 @@ static int usePosixFiles() {
   // and it is the pair zsh compares to decide whether it is standing in $HOME.
   struct stat throughLink = {};
   struct stat throughVolume = {};
-  const std::string homeOnVolume = std::string(kScratchRoot) + "/Home";
+  const std::string homeOnVolume = std::string(kDataRoot) + "/Home";
   if (stat("/Home", &throughLink) || stat(homeOnVolume.c_str(), &throughVolume)) {
     debugf("  stat of the home directory said errno %d.\n", errno);
     ++failures;
@@ -6981,14 +6980,14 @@ static int usePosixFiles() {
 // /Desktop, every one of them is refused.
 // Keeping a volume as it is, and giving it back.
 //
-// The scratch volume, because keeping one is a write and /Desktop refuses those. What is checked
+// The data volume, because keeping one is a write and /Desktop refuses those. What is checked
 // here is the bookkeeping the running system can see -- a name appears, the volume still reads, the
 // name goes -- and not that the blocks a snapshot held were retained and then reclaimed, which is
 // not visible from inside and is what tools/mkdesktopfs.py --check confirms afterwards.
 static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
                                           desktop::rpc::FileSystem::Client &fileSystem,
                                           int &failures) {
-  constexpr const char *kIdentifier = "desktopfs:53435241-0000-4000-8000-000000000001";
+  constexpr const char *kIdentifier = "desktopfs:44415441-0000-4000-8000-000000000001";
   constexpr unsigned kVolumesLookedAt = 8;
   constexpr const char *kKept = "before-the-writing";
 
@@ -7009,7 +7008,7 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
   }
 
   if (source.empty()) {
-    debugf("  no volume answers to the scratch identity %s.\n", kIdentifier);
+    debugf("  no volume answers to the data identity %s.\n", kIdentifier);
     ++failures;
     executor.stop();
     co_return;
@@ -7070,7 +7069,7 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
 
   // And writing goes on working with a root being held, which is what says the allocator noticed
   // that nothing may be given back rather than handing out a block the snapshot still points at.
-  std::string path = std::string(kScratchRoot) + "/AfterTheSnapshot.txt";
+  std::string path = std::string(kDataRoot) + "/AfterTheSnapshot.txt";
   auto written = std::string(4096, 'k');
   auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
 
@@ -7163,7 +7162,7 @@ static int useSnapshots() {
 static int usePosixWrites() {
   debugf("Writing a file through the C library:\n");
 
-  const std::string directory = std::string(kScratchRoot) + "/posix";
+  const std::string directory = std::string(kDataRoot) + "/posix";
   const std::string path = directory + "/written";
   const std::string renamed = directory + "/renamed";
   constexpr size_t kLength = 9000;
@@ -7303,7 +7302,7 @@ static int usePosixWrites() {
   failures += !stat(path.c_str(), &gone);
   failures += stat(renamed.c_str(), &gone) != 0;
 
-  auto across = std::string(kScratchRoot) + "/elsewhere";
+  auto across = std::string(kDataRoot) + "/elsewhere";
   errno = 0;
   failures += !rename(renamed.c_str(), across.c_str()) || (errno != EXDEV);
 

@@ -173,14 +173,14 @@ system_volume_identifier = 'desktopfs:' + system_volume_uuid
 boot_volume_serial = '424f4f54'
 boot_volume_identifier = 'fat:' + boot_volume_serial
 
-# And the scratch volume's, which has to differ from it: the namespace refuses to start when two
+# And the data volume's, which has to differ from it: the namespace refuses to start when two
 # volumes answer to the system identity.
-scratch_volume_uuid = '53435241-0000-4000-8000-000000000001'
+data_volume_uuid = '44415441-0000-4000-8000-000000000001'
 
-# And which volume user state belongs on, which is the scratch volume because it is the only one
+# And which volume user state belongs on, which is the data volume because it is the only one
 # that can be written to. Named by identity for the reason the other two are: a label is a display
 # name and enumeration order belongs to the machine, so neither says which bytes were meant.
-home_volume_identifier = 'desktopfs:' + scratch_volume_uuid
+home_volume_identifier = 'desktopfs:' + data_volume_uuid
 
 # And what boots. The test build starts the test suite, which runs everything and then starts a
 # shell of its own with an environment it chooses; the product starts the shell directly, so the
@@ -218,7 +218,7 @@ log_configuration = files('binaries/boot/Log.json')
 
 # And what a shell starts with, which is a plain file for the same reason: nothing in it is the
 # build's to decide. It is seeded into the home volume rather than installed under /Desktop,
-# because a startup file is the user's to edit and /Desktop cannot be written to. See the Scratch
+# because a startup file is the user's to edit and /Desktop cannot be written to. See the Data
 # section below and ports/zsh/README.md.
 zsh_default_zshrc = files('ports/zsh/zshrc')[0]
 
@@ -1309,12 +1309,11 @@ if user_space_supported
   )
 
   #############################################################
-  # Scratch
+  # Data
   #
-  # A second desktopfs volume, mounted under /Volumes and holding nothing that matters. It exists
-  # because the volume above may not be written to: /Desktop is the system's own install and is
-  # mounted read-only, so without this there would be no writable file system on the machine to
-  # test writing against, or to use.
+  # A second desktopfs volume, mounted under /Volumes, and the one thing on the machine that can be
+  # written to: the volume above is /Desktop, the system's own install, and it is mounted read-only,
+  # so without this there would be no writable file system to test writing against, or to use.
   #
   # It is also the home volume, which Boot.json names by the same identity it names the other two
   # by, and /Home is a link to the directory below. The shell's startup file is seeded here rather
@@ -1324,18 +1323,18 @@ if user_space_supported
   # One file beside it, so that a test has something to overwrite as well as something to create.
   #############################################################
 
-  scratch_image = custom_target(
-    'Scratch.img',
-    output: 'Scratch.img',
+  data_image = custom_target(
+    'Data.img',
+    output: 'Data.img',
     input: zsh_default_zshrc,
     command: [
       mkdesktopfs_tool,
       '--output',
       '@OUTPUT@',
       '--label',
-      'SCRATCH',
+      'Data',
       '--uuid',
-      scratch_volume_uuid,
+      data_volume_uuid,
       '--partition-offset',
       '1048576',
       '--entry',
@@ -1350,7 +1349,7 @@ if user_space_supported
 
   # The three media, which a plain `ninja` already builds. The name is kept because that is what
   # .vscode/tasks.json and habit ask for.
-  alias_target('disk', boot_disk, volume_image, scratch_image)
+  alias_target('disk', boot_disk, volume_image, data_image)
 
 endif  # user_space_supported
 
@@ -1416,9 +1415,9 @@ if machine == 'pc'
     '-device',
     'virtio-blk-pci,drive=volume0',
     '-drive',
-    'if=none,format=raw,id=scratch0,file=' + scratch_image.full_path(),
+    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',
-    'virtio-blk-pci,drive=scratch0',
+    'virtio-blk-pci,drive=data0',
     # And the pattern disk, which is the block driver's fixture: it holds no file system and is
     # here to check that a read comes back with the sector that was asked for.
     '-drive',
@@ -1426,7 +1425,7 @@ if machine == 'pc'
     '-device',
     'virtio-blk-pci,drive=disk0',
   ]
-  qemu_depends = [boot_disk, volume_image, scratch_image, disk_image]
+  qemu_depends = [boot_disk, volume_image, data_image, disk_image]
 else
   qemu_binary = 'qemu-system-aarch64'
 
@@ -1499,15 +1498,15 @@ else
     '-device',
     'virtio-blk-device,drive=volume0',
     '-drive',
-    'if=none,format=raw,id=scratch0,file=' + scratch_image.full_path(),
+    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',
-    'virtio-blk-device,drive=scratch0',
+    'virtio-blk-device,drive=data0',
     # The PL011 is this board's console and its debug port both, so unlike the
     # PC there is one stream and it is a serial one.
     '-serial',
     'stdio',
   ]
-  qemu_depends = [arm64_image, boot_archive, boot_disk, volume_image, scratch_image, disk_image]
+  qemu_depends = [arm64_image, boot_archive, boot_disk, volume_image, data_image, disk_image]
 endif
 
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)

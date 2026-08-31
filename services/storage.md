@@ -374,7 +374,7 @@ wherever they are attached.
 |---|---|---|
 | `Boot.disk` | FAT32 | What firmware reads before anything of ours runs. GRUB and its `grub.cfg` on the PC; `config.txt`, `kernel8.img` and the boot archive on the Pi. |
 | `Volume.img` | desktopfs | `/Desktop` -- the install. Mounted read-only. |
-| `Scratch.img` | desktopfs | `/Volumes/SCRATCH` -- writable, and the home volume. |
+| `Data.img` | desktopfs | `/Volumes/Data` -- writable, and the home volume. |
 
 **Three files rather than one**, because one file holding all three would be a second copy of every
 partition on the host and buys nothing here: QEMU is as happy with three drives as with one, and the
