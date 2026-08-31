@@ -44,6 +44,8 @@ public:
                              Entry &into) override;
   base::Async<bool> truncate(Reader &reader, Inode directory, const std::string &name,
                              uint64_t size, uint64_t modified, Entry &into) override;
+  base::Async<bool> setModified(Reader &reader, Inode directory, const std::string &name,
+                                uint64_t modified, Entry &into) override;
   base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
                            bool isDirectory, uint64_t modified, Entry &into) override;
   base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) override;

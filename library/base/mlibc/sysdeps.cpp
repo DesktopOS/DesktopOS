@@ -939,16 +939,57 @@ int Sysdeps<Faccessat>::operator()(int dirfd, const char *path, int mode, int fl
   return files->access(path, mode);
 }
 
-// Setting a file's times, which nothing here can do: a record's write time is set by writing to it
-// and there is no call that sets one on its own.
-//
-// Answered rather than left out, because a missing sysdep is not an errno in this C library -- it
-// reaches __ensure() and kills the process. A caller that is told no can decide what to do about
-// it; one that is killed cannot.
 int Sysdeps<Utimensat>::operator()(int dirfd, const char *path, const struct timespec times[2],
                                    int flags) {
-  (void)dirfd, (void)path, (void)times, (void)flags;
-  return ENOSYS;
+  if (flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) {
+    return EINVAL;
+  }
+  if (path && !*path && !(flags & AT_EMPTY_PATH)) {
+    return ENOENT;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  // Both values are validated even though access time is not stored. UTIME_NOW and UTIME_OMIT are
+  // values of tv_nsec; tv_sec is deliberately ignored for either one.
+  if (times) {
+    for (unsigned index = 0; index < 2; ++index) {
+      auto nanoseconds = times[index].tv_nsec;
+      if ((nanoseconds != UTIME_NOW) && (nanoseconds != UTIME_OMIT) &&
+          ((nanoseconds < 0) || (nanoseconds >= 1000000000))) {
+        return EINVAL;
+      }
+    }
+  }
+
+  auto updateModified = !times || (times[1].tv_nsec != UTIME_OMIT);
+  uint64_t modified = 0;
+  if (updateModified) {
+    auto now = !times || (times[1].tv_nsec == UTIME_NOW);
+    if (now) {
+      time_t seconds = 0;
+      long nanoseconds = 0;
+      if (auto error = sysdep<ClockGet>(CLOCK_REALTIME, &seconds, &nanoseconds)) {
+        return error;
+      }
+      if (seconds < 0) {
+        return EINVAL;
+      }
+      modified = static_cast<uint64_t>(seconds);
+    } else {
+      if (times[1].tv_sec < 0) {
+        return EINVAL;
+      }
+      modified = static_cast<uint64_t>(times[1].tv_sec);
+    }
+  }
+
+  auto descriptorTarget = !path || !*path;
+  return files->setTimes(dirfd, descriptorTarget ? nullptr : path, !(flags & AT_SYMLINK_NOFOLLOW),
+                         updateModified, modified);
 }
 
 int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {

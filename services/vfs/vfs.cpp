@@ -167,6 +167,15 @@ public:
 
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override;
 
+  // Mount points and namespace links are synthetic and immutable. Following a link reaches the
+  // mounted format; stopping on one or naming a mount point itself is a metadata write here and is
+  // refused as read-only.
+  base::rpc::Handled setModified(SetModifiedContext context) override {
+    (void)context.params();
+    context.fail(SystemCallError::kAccess);
+    co_return;
+  }
+
   // The namespace's own directories are made up rather than read off a volume -- there is nothing
   // that records when "/Volumes" was last written, because nothing ever wrote it. Zero is what
   // that is, and answering it is what stops a caller reading a failure as a missing directory. The

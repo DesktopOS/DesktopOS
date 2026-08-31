@@ -1138,6 +1138,30 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, Inode directory, const
   co_return co_await describe(reader, held[at].object, name, into);
 }
 
+base::Async<bool> DesktopFormat::setModified(Reader &reader, Inode directory,
+                                             const std::string &name, uint64_t modified,
+                                             Entry &into) {
+  std::vector<desktopfs::Record> held;
+  if (!co_await records(reader, directory, held)) {
+    co_return false;
+  }
+
+  auto at = indexOf(held, name);
+  if (at == held.size()) {
+    co_return false;
+  }
+
+  auto *object = co_await objectAt(reader, held[at].object);
+  if (!object || object->header.readOnly()) {
+    co_return false;
+  }
+
+  object->header.modified = modified;
+  object->dirty = true;
+  dirty_ = true;
+  co_return co_await describe(reader, held[at].object, name, into);
+}
+
 base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const std::string &name,
                                         bool isDirectory, uint64_t modified, Entry &into) {
   if (name.empty() || (name.size() > desktopfs::kMaximumNameLength)) {

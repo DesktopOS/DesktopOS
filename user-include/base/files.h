@@ -150,6 +150,12 @@ struct FileOperations {
   // it -- so this is "now" rather than "at all".
   int (*sync)(int descriptor);
 
+  // Changes the times of a path resolved against `directory`, or of the descriptor itself when
+  // `path` is null or empty. Only modification time is stored; `updateModified` false still
+  // validates that the target exists and is writable for an access-only update.
+  int (*setTimes)(int directory, const char *path, bool follow, bool updateModified,
+                  uint64_t modified);
+
   // What the terminal behind a descriptor is doing, and how big it is. ENOTTY for a descriptor
   // that is not one, which is what tcgetattr and TIOCGWINSZ answer for a file.
   //

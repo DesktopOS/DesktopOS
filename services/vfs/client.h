@@ -91,6 +91,9 @@ struct Parent {
 
 // Walks everything but the last component of `path`, and hands back that directory and the name.
 // The same refusals openPath makes, for the same reasons.
+// With `followLast`, a final symbolic link is resolved too and the answer is the effective target's
+// parent and name. Metadata operations use that form; creation, removal and rename leave it false
+// because those operate on the link's name itself.
 base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client &from,
-                               std::string_view path, uint64_t device = 0);
+                               std::string_view path, uint64_t device = 0, bool followLast = false);
 } // namespace desktop::vfs

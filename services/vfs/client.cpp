@@ -252,8 +252,8 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
 
   co_return opened;
 }
-base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client &from,
-                               std::string_view path, uint64_t device) {
+static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directory::Client &from,
+                                          std::string_view path, uint64_t device) {
   Parent parent;
   parent.device = device;
 
@@ -349,5 +349,76 @@ base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client 
   }
 
   co_return parent;
+}
+
+base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client &from,
+                               std::string_view path, uint64_t device, bool followLast) {
+  std::string current(path);
+
+  for (unsigned follows = 0;; ++follows) {
+    auto parent = co_await openParentOnce(executor, from, current, device);
+    if (!followLast || !parent.ok()) {
+      co_return parent;
+    }
+
+    std::unique_ptr<base::rpc::Client> transport;
+    std::unique_ptr<rpc::Directory::Client> owned;
+    auto *at = &from;
+    if (parent.directory.isValid()) {
+      transport = std::make_unique<base::rpc::Client>(executor, parent.directory,
+                                                      rpc::Directory::kInterfaceId);
+      transport->start();
+      owned = std::make_unique<rpc::Directory::Client>(*transport);
+      at = owned.get();
+    }
+
+    auto request = at->readLinkRequest();
+    request.setName(parent.name.c_str());
+    auto linked = co_await request.send();
+    if (!linked.ok()) {
+      if (transport) {
+        transport->stop();
+      }
+      co_return parent;
+    }
+
+    auto target = std::string(linked.results().getTarget().cStr());
+    if (transport) {
+      transport->stop();
+      base::handleClose(parent.directory);
+    }
+
+    if ((follows + 1 == kMaximumFollows) || target.empty()) {
+      parent.directory = {};
+      parent.status = SystemCallError::kTooManyLinks;
+      co_return parent;
+    }
+
+    if (target.front() == '/') {
+      current = std::move(target);
+      continue;
+    }
+
+    // A relative target is relative to the directory holding the link. Rebuilding a path from the
+    // original root deliberately walks any intermediate links again; it reaches the same
+    // capability and keeps this helper's answer independent of temporary clients used above.
+    std::vector<std::string> names;
+    if (!components(current, names) || names.empty()) {
+      parent.directory = {};
+      parent.status = SystemCallError::kInvalid;
+      co_return parent;
+    }
+    names.pop_back();
+
+    current.clear();
+    for (const auto &name : names) {
+      current += '/';
+      current += name;
+    }
+    if (!current.empty()) {
+      current += '/';
+    }
+    current += target;
+  }
 }
 } // namespace desktop::vfs

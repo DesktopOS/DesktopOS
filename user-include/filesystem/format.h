@@ -291,6 +291,14 @@ public:
     co_return false;
   }
 
+  // Changes only the time in a name's entry. Kept separate from truncate so that directories and
+  // symbolic links can be timestamped without pretending they have a file length to change.
+  virtual base::Async<bool> setModified(Reader &reader, Inode directory, const std::string &name,
+                                        uint64_t modified, Entry &into) {
+    (void)reader, (void)directory, (void)name, (void)modified, (void)into;
+    co_return false;
+  }
+
   // Puts a new name in a directory. False for a name that already exists, one this format cannot
   // hold, or a volume with no room for it.
   virtual base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,

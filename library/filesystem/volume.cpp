@@ -299,6 +299,61 @@ public:
     co_return;
   }
 
+  base::rpc::Handled setModified(SetModifiedContext context) override {
+    std::string name = context.params().getName().cStr();
+
+    if (volume_.readOnly || directory_.readOnly) {
+      context.fail(SystemCallError::kAccess);
+      co_return;
+    }
+
+    const auto *found = findEntry(directory_.entries, name.c_str(), false);
+    if (!found) {
+      found = findEntry(directory_.entries, name.c_str(), true);
+    }
+    if (!found) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (found->readOnly) {
+      context.fail(SystemCallError::kAccess);
+      co_return;
+    }
+
+    Entry updated;
+    if (!co_await volume_.format->setModified(*volume_.reader, directory_.inode, name,
+                                              context.params().getModified(), updated)) {
+      context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+
+    for (auto &entry : directory_.entries) {
+      if (base::sameName(entry.name, name)) {
+        entry = updated;
+        break;
+      }
+    }
+
+    // Open descriptions carry the attributes their parent's entry supplied. Keep every cached
+    // view in step with the entry just written so stat() through an existing descriptor and after
+    // reopening report the same value.
+    for (auto &file : volume_.files) {
+      if (!file->stale && (file->parent == directory_.inode) && base::sameName(file->name, name)) {
+        volume_.record(*file, updated);
+      }
+    }
+    if (updated.directory()) {
+      for (auto &held : volume_.directories) {
+        if (!held->stale && (held->inode == updated.inode)) {
+          held->modified = updated.modified;
+        }
+      }
+    }
+
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled remove(RemoveContext context) override {
     std::string name = context.params().getName().cStr();
 

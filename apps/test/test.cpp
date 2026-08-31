@@ -4048,6 +4048,28 @@ static int useToybox() {
        "",
        0},
       {"install directory", {"toybox", "install", "-d", "/Volumes/Data/toys/installed-dir"}, "", 0},
+      {"touch", {"toybox", "touch", "-d", "@946684802", "/Volumes/Data/toys/touched"}, "", 0},
+      {"touch timestamp",
+       {"toybox", "stat", "-c", "%Y", "/Volumes/Data/toys/touched"},
+       "946684802",
+       0},
+      {"cp preserved timestamp",
+       {"toybox", "cp", "-p", "/Volumes/Data/toys/touched", "/Volumes/Data/toys/cp-time"},
+       "",
+       0},
+      {"cp timestamp",
+       {"toybox", "stat", "-c", "%Y", "/Volumes/Data/toys/cp-time"},
+       "946684802",
+       0},
+      {"install preserved timestamp",
+       {"toybox", "install", "-p", "/Volumes/Data/toys/touched", "/Volumes/Data/toys/install-time"},
+       "",
+       0},
+      {"install timestamp",
+       {"toybox", "stat", "-c", "%Y", "/Volumes/Data/toys/install-time"},
+       "946684802",
+       0},
+      {"readlink", {"toybox", "readlink", "/Desktop/Test/Relative.txt"}, "Sectors.txt", 0},
       {"dd",
        {"toybox", "dd", "if=/Desktop/Test/Sectors.txt", "of=/Volumes/Data/toys/dd.out", "bs=512",
         "count=2", "status=none"},
@@ -4068,7 +4090,8 @@ static int useToybox() {
        {"toybox", "rm", "-rf", "/Volumes/Data/toys/preserved", "/Volumes/Data/toys/configuration",
         "/Volumes/Data/toys/below", "/Volumes/Data/toys/installed",
         "/Volumes/Data/toys/installed-dir", "/Volumes/Data/toys/dd.out",
-        "/Volumes/Data/toys/partaa", "/Volumes/Data/toys/partab"},
+        "/Volumes/Data/toys/partaa", "/Volumes/Data/toys/partab", "/Volumes/Data/toys/touched",
+        "/Volumes/Data/toys/cp-time", "/Volumes/Data/toys/install-time"},
        "",
        0},
       {"rmdir", {"toybox", "rmdir", "/Volumes/Data/toys"}, "", 0},
@@ -7321,7 +7344,67 @@ static int usePosixWrites() {
   }
 
   failures += fsync(descriptor) != 0;
+
+  // Explicit and descriptor-based timestamps. Nanoseconds are accepted but desktopfs stores the
+  // whole second, and the open description is updated along with what a later stat() reopens.
+  constexpr time_t kExplicitTime = 946684801;
+  struct timespec explicitTimes[2] = {{0, UTIME_NOW}, {kExplicitTime, 123456789}};
+  struct stat timed = {};
+  if (futimens(descriptor, explicitTimes) || fstat(descriptor, &timed) ||
+      (timed.st_mtime != kExplicitTime)) {
+    debugf("  futimens did not set the descriptor's modification time, errno %d.\n", errno);
+    ++failures;
+  }
+
   failures += close(descriptor) != 0;
+
+  if (stat(path.c_str(), &timed) || (timed.st_mtime != kExplicitTime)) {
+    debugf("  an explicit modification time did not survive reopening.\n");
+    ++failures;
+  }
+
+  // Relative updates, an access-only update, and both spellings of "now". Access time is not
+  // recorded, so UTIME_OMIT for mtime succeeds while leaving the stored value alone.
+  auto directoryDescriptor = open(directory.c_str(), O_RDONLY | O_DIRECTORY);
+  struct timespec relativeTimes[2] = {{0, UTIME_NOW}, {kExplicitTime + 1, 0}};
+  struct timespec accessOnly[2] = {{0, UTIME_NOW}, {0, UTIME_OMIT}};
+  if ((directoryDescriptor < 0) || utimensat(directoryDescriptor, "written", relativeTimes, 0) ||
+      stat(path.c_str(), &timed) || (timed.st_mtime != kExplicitTime + 1) ||
+      utimensat(directoryDescriptor, "written", accessOnly, 0)) {
+    debugf("  directory-relative or omitted timestamp update failed, errno %d.\n", errno);
+    ++failures;
+  } else {
+    struct stat unchanged = {};
+    if (stat(path.c_str(), &unchanged) || (unchanged.st_mtime != timed.st_mtime)) {
+      debugf("  an access-only update changed the modification time.\n");
+      ++failures;
+    }
+  }
+
+  auto beforeNow = time(nullptr);
+  if (utimensat(AT_FDCWD, path.c_str(), nullptr, 0) || stat(path.c_str(), &timed) ||
+      (timed.st_mtime < beforeNow) || (timed.st_mtime > time(nullptr))) {
+    debugf("  a null timestamp array did not use the current time.\n");
+    ++failures;
+  }
+  if (directoryDescriptor >= 0) {
+    close(directoryDescriptor);
+  }
+
+  // The final namespace link is either followed to the writable Home directory or, with
+  // AT_SYMLINK_NOFOLLOW, refused as immutable namespace metadata.
+  struct timespec linkTimes[2] = {{0, UTIME_NOW}, {kExplicitTime + 2, 0}};
+  errno = 0;
+  failures += !utimensat(AT_FDCWD, "/Home", linkTimes, AT_SYMLINK_NOFOLLOW) || (errno != EROFS);
+  if (utimensat(AT_FDCWD, "/Home", linkTimes, 0)) {
+    debugf("  following /Home for a timestamp update said errno %d.\n", errno);
+    ++failures;
+  } else {
+    struct stat home = {};
+    failures += stat("/Home", &home) || (home.st_mtime != kExplicitTime + 2);
+    // Do not leave the user's home directory carrying the test fixture's old timestamp.
+    failures += utimensat(AT_FDCWD, "/Home", nullptr, 0) != 0;
+  }
 
   // Read back through a descriptor of its own, which is the same pages: a file is its pages and
   // there is one of them however many things have it open.
@@ -7431,6 +7514,10 @@ static int usePosixWrites() {
 
   errno = 0;
   failures += !unlink("/Desktop/Test/Sectors.txt") || (errno != EROFS);
+
+  errno = 0;
+  failures +=
+      !utimensat(AT_FDCWD, "/Desktop/Test/Sectors.txt", explicitTimes, 0) || (errno != EROFS);
 
   errno = 0;
   auto readOnly = open("/Desktop/Test/Sectors.txt", O_RDWR);

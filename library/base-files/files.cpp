@@ -179,6 +179,8 @@ public:
   int makeDirectory(int directory, const char *path);
   int rename(int fromDirectory, const char *from, int toDirectory, const char *to);
   int sync(int descriptor);
+  int setTimes(int directory, const char *path, bool follow, bool updateModified,
+               uint64_t modified);
   int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
 
 private:
@@ -697,6 +699,50 @@ base::Task changeName(base::Executor &executor, rpc::Directory::Client &root, ui
     base::handleClose(parent.directory);
   }
 
+  executor.stop();
+  co_return;
+}
+
+base::Task changeModified(base::Executor &executor, rpc::Directory::Client &root,
+                          uint64_t rootDevice, std::string path, bool follow, uint64_t modified,
+                          int &error) {
+  error = ENOENT;
+
+  auto parent = co_await vfs::openParent(executor, root, path, rootDevice, follow);
+  if (!parent.ok()) {
+    error = (parent.status == SystemCallError::kInvalid)        ? EINVAL
+            : (parent.status == SystemCallError::kTooManyLinks) ? ELOOP
+                                                                : ENOENT;
+    executor.stop();
+    co_return;
+  }
+
+  std::unique_ptr<base::rpc::Client> transport;
+  std::unique_ptr<rpc::Directory::Client> owned;
+  auto *held = &root;
+  if (parent.directory.isValid()) {
+    transport = std::make_unique<base::rpc::Client>(executor, parent.directory,
+                                                    rpc::Directory::kInterfaceId);
+    transport->start();
+    owned = std::make_unique<rpc::Directory::Client>(*transport);
+    held = owned.get();
+  }
+
+  auto request = held->setModifiedRequest();
+  request.setName(parent.name.c_str());
+  request.setModified(modified);
+  auto answer = (co_await request.send()).status();
+
+  error = (answer == SystemCallError::kSuccess)    ? 0
+          : (answer == SystemCallError::kAccess)   ? EROFS
+          : (answer == SystemCallError::kNotFound) ? ENOENT
+          : (answer == SystemCallError::kNoCall)   ? ENOSYS
+                                                   : EIO;
+
+  if (transport) {
+    transport->stop();
+    base::handleClose(parent.directory);
+  }
   executor.stop();
   co_return;
 }
@@ -1625,6 +1671,60 @@ int Files::sync(int descriptor) {
   return flush(*entry->file);
 }
 
+int Files::setTimes(int directory, const char *path, bool follow, bool updateModified,
+                    uint64_t modified) {
+  std::string resolved;
+  if (!path || !*path) {
+    if (streamOf(directory) >= 0) {
+      return EINVAL;
+    }
+    auto *entry = find(directory);
+    if (!entry) {
+      return EBADF;
+    }
+    resolved = entry->path;
+  } else if (auto error = resolveAt(directory, path, resolved)) {
+    return error;
+  }
+
+  // Access time is not recorded. It is still a metadata update, so validate the target and the
+  // mount's writability rather than allowing a nonexistent or read-only name to succeed.
+  if (!updateModified) {
+    FileDescription found;
+    auto isDirectory = false;
+    if (auto error = locate(resolved.c_str(), found, isDirectory, follow)) {
+      return error;
+    }
+    return found.readOnly ? EROFS : 0;
+  }
+
+  if (!reach()) {
+    return ENOSYS;
+  }
+
+  auto error = EIO;
+  executor_.spawn(
+      changeModified(executor_, *root_, rootDevice_, resolved, follow, modified, error));
+  executor_.run();
+  if (!error) {
+    FileDescription refreshed;
+    auto isDirectory = false;
+    if (!locate(resolved.c_str(), refreshed, isDirectory, follow)) {
+      for (auto &entry : descriptors_) {
+        if (!entry.open || (entry.path != resolved)) {
+          continue;
+        }
+        if (entry.file) {
+          entry.file->modified = refreshed.modified;
+        } else if (entry.directory) {
+          entry.directory->modified = refreshed.modified;
+        }
+      }
+    }
+  }
+  return error;
+}
+
 int Files::openDirectory(const char *path, int *descriptor) {
   auto directory = std::make_shared<DirectoryDescription>();
   if (auto error = list(path, *directory)) {
@@ -1874,6 +1974,11 @@ int renamePath(int fromDirectory, const char *from, int toDirectory, const char 
 
 int syncFile(int descriptor) { return files().sync(descriptor); }
 
+int setFileTimes(int directory, const char *path, bool follow, bool updateModified,
+                 uint64_t modified) {
+  return files().setTimes(directory, path, follow, updateModified, modified);
+}
+
 int openFile(const char *path, int flags, int *descriptor) {
   return files().open(path, flags, descriptor);
 }
@@ -1963,6 +2068,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .makeDirectory = makeDirectoryAt,
                                               .rename = renamePath,
                                               .sync = syncFile,
+                                              .setTimes = setFileTimes,
                                               .terminalMode = terminalMode,
                                               .setTerminalMode = setTerminalMode,
                                               .windowSize = terminalWindowSize,

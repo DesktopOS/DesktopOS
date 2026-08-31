@@ -8,6 +8,7 @@
 #include "fatformat.h"
 
 #include <base/log.h>
+#include <base/name.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -815,6 +816,43 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
                .modified = modified,
                .readOnly = found.entry.readOnly};
   co_return true;
+}
+
+base::Async<bool> FatFormat::setModified(Reader &reader, Inode directory, const std::string &name,
+                                         uint64_t modified, Entry &into) {
+  if (reader.readOnly()) {
+    co_return false;
+  }
+
+  auto found = co_await locate(reader, directory, name);
+  if (!found.found || found.entry.readOnly) {
+    co_return false;
+  }
+
+  auto update = [&](uint8_t *record, uint32_t) {
+    fat::updateRecord(record, found.entry.cluster, found.entry.size, modified);
+  };
+
+  auto records = co_await chainOf(reader, directory);
+  if (!records || !co_await editRecords(reader, records,
+                                        found.entry.first + found.entry.records - 1, 1, update)) {
+    co_return false;
+  }
+
+  // Decode what was stored rather than echoing the request: FAT records two-second precision and
+  // callers should observe that native value immediately, not only after the next mount.
+  std::vector<Entry> refreshed;
+  if (!co_await list(reader, directory, refreshed)) {
+    co_return false;
+  }
+  for (auto &entry : refreshed) {
+    if (base::sameName(entry.name, name)) {
+      into = std::move(entry);
+      co_return true;
+    }
+  }
+
+  co_return false;
 }
 
 base::Async<bool> FatFormat::nameFor(Reader &reader, Inode directory, const std::string &name,

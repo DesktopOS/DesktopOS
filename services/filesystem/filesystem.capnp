@@ -195,6 +195,11 @@ interface Directory {
   #
   # kExists is a name already here and kNotFound one that is not.
   rename @6 (name :Text, to :Text) -> ();
+
+  # Changes the recorded modification time of one name. Like changing a file's length, this is a
+  # parent operation because the parent is where formats such as FAT keep the timestamp. The value
+  # is whole seconds since the epoch; access times are not part of the filesystem contract.
+  setModified @8 (name :Text, modified :UInt64) -> ();
 }
 
 # A file, which is its pages.
