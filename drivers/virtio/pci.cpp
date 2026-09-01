@@ -349,6 +349,12 @@ uint8_t PciTransport::readConfiguration8(size_t offset) {
   return device_ ? read8(device_, offset) : 0;
 }
 
+void PciTransport::writeConfiguration(size_t offset, uint32_t value) {
+  if (device_) {
+    write32(device_, offset, value);
+  }
+}
+
 void PciTransport::writeConfiguration8(size_t offset, uint8_t value) {
   if (device_) {
     write8(device_, offset, value);

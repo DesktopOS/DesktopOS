@@ -11,6 +11,7 @@
 #include <base/files.h>
 #include <base/memory.h>
 #include <base/pageset.h>
+#include <base/signal.h>
 #include <base/system/debug.h>
 #include <base/system/futex.h>
 #include <base/system/process.h>
@@ -1245,14 +1246,19 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *argument, in
   return ENOTTY;
 }
 
-int Sysdeps<Sigaction>::operator()(int, const struct sigaction *, struct sigaction *oldAction) {
-  // Signal delivery is not implemented by the kernel yet. Let programs establish their internal
-  // bookkeeping without claiming that a signal can actually arrive; the minimal zsh port rejects
-  // background/job-control constructs that would depend on it.
-  if (oldAction) {
-    *oldAction = {};
-    oldAction->sa_handler = SIG_DFL;
+int Sysdeps<Sigaction>::operator()(int signal, const struct sigaction *action,
+                                   struct sigaction *oldAction) {
+  // Recorded rather than armed. The kernel raises no signals, so nothing here makes one possible
+  // that was not; what the record is for is the one signal something does deliver -- a terminal
+  // that changed size, which library/base-files turns into SIGWINCH out of the read it interrupted.
+  // See <base/signal.h>.
+  //
+  // Everything else a program installs is still accepted and still never runs, which is why the
+  // minimal zsh port rejects the background and job-control constructs that would depend on one.
+  if (!desktop::base::setSignalAction(signal, action, oldAction)) {
+    return EINVAL;
   }
+
   return 0;
 }
 

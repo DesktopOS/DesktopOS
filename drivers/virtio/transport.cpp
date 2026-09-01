@@ -176,6 +176,10 @@ uint8_t MmioTransport::readConfiguration8(size_t offset) {
   return registers_[kConfiguration + offset];
 }
 
+void MmioTransport::writeConfiguration(size_t offset, uint32_t value) {
+  write(kConfiguration + offset, value);
+}
+
 void MmioTransport::writeConfiguration8(size_t offset, uint8_t value) {
   registers_[kConfiguration + offset] = value;
 }

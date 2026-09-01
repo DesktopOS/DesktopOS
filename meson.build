@@ -182,6 +182,16 @@ data_volume_uuid = '44415441-0000-4000-8000-000000000001'
 # name and enumeration order belongs to the machine, so neither says which bytes were meant.
 home_volume_identifier = 'desktopfs:' + data_volume_uuid
 
+# How big the screen starts out.
+#
+# QEMU's window, and nothing else: the display driver reads the mode back out of the device rather
+# than compiling one in, and the console lays itself out on whatever it is told -- so this is where
+# the resolution is decided, once, and a person dragging the window decides it again afterwards.
+# The test build is given the same numbers, which is how it checks that the driver reported what it
+# was asked for instead of a constant of its own.
+display_width = 2880
+display_height = 2160
+
 # And what boots. The test build starts the test suite, which runs everything and then starts a
 # shell of its own with an environment it chooses; the product starts the shell directly, so the
 # environment a shell needs has to come from here instead. Both are properties of an install, which
@@ -1411,7 +1421,7 @@ if machine == 'pc'
     '-vga',
     'none',
     '-device',
-    'virtio-gpu-pci,xres=2880,yres=2160',
+    'virtio-gpu-pci,xres=@0@,yres=@1@'.format(display_width, display_height),
     '-device',
     'virtio-keyboard-pci',
     # The boot disk, which SeaBIOS runs GRUB out of. bootindex says to boot it rather than any of
@@ -1486,7 +1496,7 @@ else
     'virtio-rng-device',
     # And the display, which is the PC's virtio-gpu-pci on this board's transport.
     '-device',
-    'virtio-gpu-device,xres=2880,yres=2160',
+    'virtio-gpu-device,xres=@0@,yres=@1@'.format(display_width, display_height),
     '-device',
     'virtio-keyboard-device',
     # And a disk, whose every sector says which sector it is -- see

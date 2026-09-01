@@ -134,6 +134,7 @@ static bool isFailure(long value) {
   switch (static_cast<SystemCallError>(value)) {
   case SystemCallError::kNotFound:
   case SystemCallError::kUnexpected:
+  case SystemCallError::kInterrupted:
   case SystemCallError::kBadFormat:
   case SystemCallError::kBadFile:
   case SystemCallError::kNotReady:

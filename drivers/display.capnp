@@ -17,15 +17,20 @@ interface Display {
   # from the width, because a device is free to want its rows aligned and a caller that computed
   # width * 4 would be writing diagonally when one did.
   #
-  # Fixed for the life of the device. A display that could be resized would have to say so through
-  # an event, and there is nothing that resizes one.
-  mode @0 () -> (width :UInt32, height :UInt32, stride :UInt32);
+  # Not fixed. A window somebody drags is a display that changes size, so the mode carries the
+  # generation it belongs to and watch() is how a caller hears about the next one.
+  mode @0 () -> (width :UInt32, height :UInt32, stride :UInt32, generation :UInt32);
 
   # The pixels. Little-endian 0xXXRRGGBB: blue in the lowest byte, and the top byte ignored.
   #
   # One pageset, mapped writable by whoever holds it. Every caller gets a handle to the same one --
   # there is one framebuffer and it is the device's -- so two programs mapping it are two programs
   # writing to one screen, which is a thing to be arbitrated above this and not here.
+  #
+  # Its size never changes, and is the largest mode the device will serve rather than the current
+  # one. A handle already duplicated to a caller cannot be taken back, and a caller has already
+  # mapped it -- so a resize moves the mode within this memory instead of replacing it. What that
+  # costs is the memory between the two; what it buys is that a resize breaks nobody's mapping.
   frame @1 () -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64);
 
   # Says a rectangle of the framebuffer has changed and should be shown.
@@ -37,4 +42,12 @@ interface Display {
   # Clipped to the mode rather than refused, so that a caller which rounded a rectangle outward is
   # not a caller that has to have got the arithmetic exactly right.
   flush @2 (x :UInt32, y :UInt32, width :UInt32, height :UInt32) -> ();
+
+  # The next mode, whenever there is one. Answered at once when `since` is not the generation the
+  # display is on now, and left pending until it is -- so a caller passes back what it last saw and
+  # cannot miss a change that happened while it was busy drawing.
+  #
+  # The generation rather than a subscription, because one display serves every caller through one
+  # service: there is nowhere to keep "what this caller has seen" that is not the caller itself.
+  watch @3 (since :UInt32) -> (width :UInt32, height :UInt32, stride :UInt32, generation :UInt32);
 }

@@ -58,8 +58,7 @@ inherits its output, and stderr is inherited unless `|&` joins it to the next st
 
 The shell still performs parameter and pathname expansion before launch. `pipestatus`, `PIPEFAIL`
 and `!` reflect every child's result, and a producer whose consumer exits early is terminated with
-status 141, the conventional `SIGPIPE`-shaped status even though DesktopOS does not deliver
-signals.
+status 141, the conventional `SIGPIPE`-shaped status even though nothing here raises `SIGPIPE`.
 
 A stage may redirect, with one rule: the pipe owns the ends it is. The first stage may redirect its
 input, the last may redirect its output, any stage may redirect its error or say `2>&1`, and
@@ -89,7 +88,19 @@ test suite run with `TERM=dumb` and stay byte for byte what they were.
 Two things are missing from it and are not bugs. There is no completion system: `zsh/complete`
 and the modules around it are a port of their own, and `zleentry` is patched to try `zsh/compctl`
 silently rather than complain about it before every prompt. And `^C` does nothing, because nothing
-delivers a signal.
+raises `SIGINT`.
+
+### One signal does arrive
+
+The screen can change size -- the display driver reads its mode from the device and follows the
+window, see `services/terminal.md` -- and zsh finds out the way it does anywhere: its own
+`SIGWINCH` handler runs, calls `adjustwinsize`, asks `TIOCGWINSZ` and redraws the line at the new
+width. Nothing here is patched to make that happen. The console interrupts the pending read, and
+`library/base-files` calls the handler zsh registered through `sigaction`, which `library/base` now
+keeps rather than discards.
+
+It is the only one. `sigprocmask` is still not honoured, which matters less than it sounds: the
+delivery point is inside `read()`, which is where a shell expects a signal anyway.
 
 ## Where a shell's state lives
 
@@ -109,6 +120,6 @@ and is not a preference: it writes each line as it is entered, through `open(O_A
 history survives a machine that was switched off rather than exited. It also keeps zsh off the
 `HIST_SAVE_BY_COPY` path, which writes `$HISTFILE.new` and renames over it.
 
-Background processes, subshells, job control, signal handling and loadable modules are outside this
-port. Attempts to use process constructs that require `fork()` fail with a shell diagnostic instead
-of invoking an incomplete compatibility path.
+Background processes, subshells, job control and loadable modules are outside this port, and so is
+signal handling beyond the one signal above. Attempts to use process constructs that require
+`fork()` fail with a shell diagnostic instead of invoking an incomplete compatibility path.

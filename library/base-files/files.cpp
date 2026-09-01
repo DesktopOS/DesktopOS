@@ -20,6 +20,7 @@
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
+#include <base/signal.h>
 #include <base/system/debug.h>
 #include <base/vmar.h>
 #include <dirent.h>
@@ -466,7 +467,10 @@ base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream,
 
   auto received = co_await request.send();
   if (!received.ok()) {
-    error = EIO;
+    // A read a console interrupted rather than answered is a terminal that changed size while
+    // somebody was waiting to type at it. It is not a failure and the caller should ask again; what
+    // makes it mean that to the program is Files::read, which raises the SIGWINCH it stands for.
+    error = (received.status() == SystemCallError::kInterrupted) ? EINTR : EIO;
   } else {
     auto data = received.results().getData();
     if (data.size() > count) {
@@ -1272,6 +1276,16 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
     int error = EIO;
     executor_.spawn(readFromStream(executor_, *client, buffer, count, read, error));
     executor_.run();
+
+    // The one signal this system delivers, raised here rather than inside the coroutine: the
+    // handler is the program's own code and asks the C library questions of its own -- zsh's asks
+    // how big the terminal is now -- and each of those is a spawn and a run on this executor, which
+    // is not something to do from inside one. By here the run is over.
+    if (error == EINTR) {
+      base::deliverSignal(SIGWINCH);
+      return EINTR;
+    }
+
     if (!error) {
       *transferred = read;
     }

@@ -5568,6 +5568,7 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
   auto width = mode.results().getWidth();
   auto height = mode.results().getHeight();
   auto stride = mode.results().getStride();
+  auto generation = mode.results().getGeneration();
   printf("Display: %ux%u, %u bytes to a row.\n", width, height, stride);
 
   if (!width || !height || (stride < width * 4)) {
@@ -5575,6 +5576,29 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     ++failures;
     executor.stop();
     co_return;
+  }
+
+  // The mode the run target asked QEMU for, and not one compiled into the driver. This is the whole
+  // of what "the resolution comes from the device" means: change display_width in meson.build and
+  // this is what has to change with it.
+  if ((width != DESKTOP_DISPLAY_WIDTH) || (height != DESKTOP_DISPLAY_HEIGHT)) {
+    debugf("  the display is %ux%u, and the machine was built asking for %ux%u.\n", width, height,
+           static_cast<unsigned>(DESKTOP_DISPLAY_WIDTH),
+           static_cast<unsigned>(DESKTOP_DISPLAY_HEIGHT));
+    ++failures;
+  }
+
+  // A virtio-gpu 2D resource is tightly packed, so a stride that is anything else is a driver
+  // describing memory the device does not read that way.
+  if (stride != width * 4) {
+    debugf("  a stride of %u for a width of %u, which is not how a resource is packed.\n", stride,
+           width);
+    ++failures;
+  }
+
+  if (!generation) {
+    debugf("  a mode nobody has ever set, which is a display showing nothing.\n");
+    ++failures;
   }
 
   auto frame = co_await display.frameRequest().send();
@@ -5642,6 +5666,47 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
   if (!clipped.ok()) {
     debugf("  a rectangle past the edge was refused with %ld, and should have been clipped.\n",
            static_cast<long>(clipped.status()));
+    ++failures;
+  }
+
+  // Watching for a mode that is not the one this already knows about. A caller that is behind is
+  // answered at once, which is what keeps a console from hanging on a change it has already been
+  // told about through some other route.
+  auto behind = co_await [&] {
+    auto request = display.watchRequest();
+    request.setSince(generation - 1);
+    return request.send();
+  }();
+
+  if (!behind.ok()) {
+    debugf("  watching from an older generation failed with %ld.\n",
+           static_cast<long>(behind.status()));
+    ++failures;
+  } else if (behind.results().getGeneration() != generation) {
+    debugf("  watching answered with generation %u rather than %u.\n",
+           behind.results().getGeneration(), generation);
+    ++failures;
+  }
+
+  // And one that is not behind, which stays pending. Nothing here resizes a window, so the only
+  // thing to check is that it is still waiting after another round trip has been there and back --
+  // and that leaving it pending costs the display nothing, because the transport is closed on the
+  // way out of useDisplay and the driver keeps the context until it is.
+  auto current = [&] {
+    auto request = display.watchRequest();
+    request.setSince(generation);
+    return request.send();
+  }();
+
+  auto meanwhile = co_await display.modeRequest().send();
+  if (!meanwhile.ok()) {
+    debugf("  asking for the mode behind a pending watch failed with %ld.\n",
+           static_cast<long>(meanwhile.status()));
+    ++failures;
+  }
+
+  if (current.await_ready()) {
+    debugf("  watching from the current generation answered, and there has been no new mode.\n");
     ++failures;
   }
 

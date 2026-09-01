@@ -95,6 +95,7 @@ public:
   // The device's own configuration space, which begins after the transport's registers.
   virtual uint32_t readConfiguration(size_t offset) = 0;
   virtual uint8_t readConfiguration8(size_t offset) = 0;
+  virtual void writeConfiguration(size_t offset, uint32_t value) = 0;
   virtual void writeConfiguration8(size_t offset, uint8_t value) = 0;
 
 protected:
@@ -126,6 +127,7 @@ public:
   void acknowledgeInterrupt(uint32_t status) override;
   uint32_t readConfiguration(size_t offset) override;
   uint8_t readConfiguration8(size_t offset) override;
+  void writeConfiguration(size_t offset, uint32_t value) override;
   void writeConfiguration8(size_t offset, uint8_t value) override;
 
 private:

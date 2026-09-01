@@ -5,7 +5,7 @@ agreement between them: who edits the line, who echoes it, what a byte going the
 and how big the thing is.
 
 Today there is no agreement. The console edits and echoes because that is the only behaviour it
-has, `tcsetattr` discards what it is given, `TIOCGWINSZ` answers 80x25 on a screen that is 160x60,
+has, `tcsetattr` discards what it is given, `TIOCGWINSZ` answers 80x25 on a screen that is not that size,
 and a byte going to the screen is a glyph unless it is one of four control characters. A program
 that wants to put the cursor somewhere cannot, and a program that wants to see a keystroke before
 Enter cannot either.
@@ -99,9 +99,11 @@ shared, but it does not outlive the caller that asked for it.
 
 Named so that their absence is a decision.
 
-**Signal generation.** `ISIG` is carried and ignored. The kernel delivers no signals, so `^C` at a
-prompt is a byte the editor reads and nothing else; it does not interrupt anything, and neither does
-`^Z`. This is the same absence that makes the shell refuse background jobs.
+**Signal generation from a key.** `ISIG` is carried and ignored. The kernel delivers no signals, so
+`^C` at a prompt is a byte the editor reads and nothing else; it does not interrupt anything, and
+neither does `^Z`. This is the same absence that makes the shell refuse background jobs.
+
+`SIGWINCH` is the exception, and it is not a key: see below.
 
 **`VTIME`, and therefore `KEYTIMEOUT`.** A read waits for `minimum` bytes and has no deadline. The
 one visible consequence is that pressing Escape on its own leaves the editor waiting for the next
@@ -121,6 +123,45 @@ filled. A line ends because something follows it, not because it reached the edg
 writes across the whole of the bottom row -- which is what a status line at the foot of the screen
 is -- never asked for the row above it to move, and taking the wrap early would scroll the screen
 out from under everything the program had just drawn.
+
+## The screen changes size
+
+The mode is the display's and not the console's. `drivers/display.capnp` reports one and says which
+generation it is; the console asks once at startup and then holds a `watch` call open for the next
+one, exactly as it holds a `read` open on the keyboard. A window somebody drags is a stream of
+those.
+
+What a resize is, here, is a rearrangement rather than an erasure. `Screen` keeps a `Cell` per
+character -- the byte and the two colors it was drawn in -- so a new mode is a new grid filled from
+the old one and repainted, not a screen that goes black every time the window moves. Two rules
+about which cells survive:
+
+- **The top is kept, unless the cursor would go with the bottom.** Rows are carried from row zero
+  down; a screen that shrank past the row the cursor is on scrolls up by exactly enough to keep it.
+  Growing adds blank rows below and moves nothing.
+- **Lines are not laid out again.** A cell carries no record of whether the break above it was a
+  wrap or a newline, so a narrower screen loses the ends of long lines rather than folding them. A
+  flag per row is what would fix that and is not here.
+
+The grid sits at the top left of the mode, and a mode is a window's size in pixels -- rarely a whole
+number of 16x32 cells. What is left over is a strip down the right and along the bottom, and the
+rule for it is that **the last cell in a direction owns the strip beyond it**: painted with it,
+erased with it, and flushed with it. Anything else is a border that changes color at a different
+time from the screen it borders.
+
+### And the program hears about it
+
+A program blocked reading the terminal is the one thing a console can reach that is not asking it
+anything, so that is where this is delivered. On a resize the console fails every pending
+`Stream.read` with `kInterrupted`; `library/base-files` turns that into `SIGWINCH` followed by
+`EINTR`, calling whatever handler the program registered through `sigaction`. `library/base` keeps
+those registrations -- see `<base/signal.h>` -- which it previously accepted and discarded.
+
+This is not signals arriving. Nothing is masked, nothing is queued, nothing interrupts a running
+thread, and no signal but this one is ever raised. What it is, is enough that zsh's own
+`SIGWINCH` handler runs, calls `adjustwinsize`, asks `TIOCGWINSZ` and redraws its line at the new
+width -- with zsh unmodified. Nothing typed is lost across it: the line discipline's buffer is in
+`Input` and not in the pending call, so a reader that asks again gets what it would have got.
 
 ## The escape sequences are ours to choose
 
@@ -240,7 +281,11 @@ reading it back needs `HISTFILE` on a volume that survives a boot, which now exi
 separate decision about where a shell's state lives.
 
 **More than one terminal.** One keyboard, one screen, one mode. A second terminal is a second
-`Input` and a second `Screen`, which is a question about windows and not about terminals.
+`Input` and a second `Screen`, which is a question about windows and not about terminals. The
+screen changing size is not: that is already here, and is most of what running one in a window
+would need from this side.
+
+**Reflowing wrapped lines.** See above. A resize truncates what a narrower screen cannot hold.
 
 **A pty.** Nothing here lets one program be the terminal for another. `Stream` is the interface a
 pty pair would have, and the mode methods are the half of it that would move, but nothing needs it

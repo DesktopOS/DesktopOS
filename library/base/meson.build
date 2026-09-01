@@ -221,6 +221,7 @@ base_library = static_library(
     'files.cpp',
     'log.cpp',
     'memory.cpp',
+    'signal.cpp',
   ) + [system_call_stubs],
   # stubs.cpp needs no edge of its own -- Ninja cannot compile a file it has still
   # to generate -- but the three sources above do. They include the system call

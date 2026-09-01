@@ -18,6 +18,7 @@ namespace desktop::virtiogpu {
 // a different device to drive and not one a console needs.
 constexpr uint32_t kCmdGetDisplayInfo = 0x0100;
 constexpr uint32_t kCmdResourceCreate2d = 0x0101;
+constexpr uint32_t kCmdResourceUnref = 0x0102;
 constexpr uint32_t kCmdSetScanout = 0x0103;
 constexpr uint32_t kCmdResourceFlush = 0x0104;
 constexpr uint32_t kCmdTransferToHost2d = 0x0105;
@@ -32,6 +33,11 @@ constexpr uint32_t kRespErrorUnspecified = 0x1200;
 // Little-endian 0xXXRRGGBB, which is what <drivers/display.capnp> promises and what QEMU's own
 // surface is: blue in the lowest byte, and a top byte the device ignores.
 constexpr uint32_t kFormatB8G8R8X8 = 2;
+
+// What the device puts in eventsRead to say its configuration now reads differently. The only one
+// the specification defines: a display was added, removed or resized, and the answer to
+// get-display-info has changed.
+constexpr uint32_t kEventDisplay = 1 << 0;
 
 // The most scanouts the protocol allows, which is the length of the array a display info answer
 // carries whatever the device actually has.
@@ -70,6 +76,12 @@ struct ResourceCreate2d {
   uint32_t format;
   uint32_t width;
   uint32_t height;
+} __attribute__((packed));
+
+struct ResourceUnref {
+  Header header;
+  uint32_t resourceId;
+  uint32_t padding;
 } __attribute__((packed));
 
 struct ResourceAttachBacking {

@@ -221,6 +221,16 @@ program_extra_c_flags += {
   ],
 }
 program_extra_flags += {'zsh': zsh_include_flags}
+
+# What the run target asks QEMU for, so that the suite can check the display driver reported the
+# same thing. Passed in rather than written down here, because a second copy of the resolution is
+# what this whole arrangement exists to be rid of.
+program_extra_flags += {
+  'Test': [
+    '-DDESKTOP_DISPLAY_WIDTH=@0@'.format(display_width),
+    '-DDESKTOP_DISPLAY_HEIGHT=@0@'.format(display_height),
+  ],
+}
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}
 
 app_programs += ['Test', 'Hello', 'Echo', 'zsh']

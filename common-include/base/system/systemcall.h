@@ -72,6 +72,16 @@ enum class SystemCallError : long {
   // exception it does not recognise, which is the only thing that should ever produce it.
   kUnexpected = 5,
 
+  // EINTR. What was being waited for did not arrive because something else had to be attended to
+  // first, and the wait should be made again.
+  //
+  // The kernel never returns this: it is what a *service* answers a pending call with when the
+  // reason to stop waiting is one the caller has to act on rather than an error -- a console
+  // telling a blocked reader that the terminal has changed size. library/base-files turns it into
+  // the SIGWINCH it stands for. It is not kCanceled, which says what was waited for was taken away
+  // and is not coming; this says ask again.
+  kInterrupted = 4,
+
   // ENOEXEC. Something the kernel was asked to read was malformed, or referred to a symbol that
   // could not be resolved.
   kBadFormat = 8,

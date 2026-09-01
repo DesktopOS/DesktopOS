@@ -62,14 +62,40 @@ constexpr uint32_t kDefaultBackground = 0x00000000;
 // One tab stop. Eight columns, which is what everything that has ever printed a tab assumed.
 constexpr uint32_t kTabWidth = 8;
 
+// One character on the screen, and the colors it was drawn in.
+//
+// A screen whose only record of its text is the pixels is a screen that can be cleared when it
+// changes size and not much else. This is the record, and it is what makes resize() a rearrangement
+// rather than an erasure -- which a window system will want too, for the same reason: a window
+// covered up and uncovered has to be drawn again out of something.
+struct Cell {
+  char character = ' ';
+  uint32_t foreground = kDefaultForeground;
+  uint32_t background = kDefaultBackground;
+};
+
 // The framebuffer, as the escape parser asks things of it.
 //
 // Everything here is arithmetic on the pixels a Display handed out. What decides which of these is
 // called is services/console/escape.cpp, which has no framebuffer in it -- so what a sequence means
 // is checked there, and what a cell looks like is checked by looking at it.
+//
+// The grid sits at the top left of the mode, and the mode is a window's size in pixels: rarely a
+// whole number of cells. What is left over is a strip down the right and along the bottom that no
+// cell covers, and the rule for it is that **the last cell in a direction owns the strip beyond
+// it** -- painted with it, and flushed with it. Anything else is a border that changes color at a
+// different time from the screen it borders.
 class Screen : public desktop::console::Surface {
 public:
   bool attach(desktop::base::Executor &executor, desktop::ChannelHandle device);
+
+  // Lays the screen out again on a mode of a different size.
+  //
+  // The pixels are the same pixels: the framebuffer is allocated once at the display's ceiling and
+  // a mode moves within it, so nothing is mapped or unmapped here. What changes is how much of it
+  // is the screen and how far apart its rows are. False for a mode this cannot hold a character of,
+  // or one that does not fit the memory the display handed over.
+  bool resize(uint32_t width, uint32_t height, uint32_t stride);
 
   // Draws one character and moves the cursor. Nothing reaches the display until flush().
   void put(char character) override;
@@ -104,10 +130,15 @@ public:
   bool valid() const { return pixels_ != nullptr; }
   uint32_t columns() const { return columns_; }
   uint32_t rows() const { return rows_; }
+  uint32_t generation() const { return generation_; }
 
 private:
   uint32_t *rowAt(uint32_t y) {
     return reinterpret_cast<uint32_t *>(pixels_ + static_cast<size_t>(y) * stride_);
+  }
+
+  Cell &cellAt(uint32_t column, uint32_t row) {
+    return cells_[static_cast<size_t>(row) * columns_ + column];
   }
 
   void fill(uint32_t top, uint32_t height, uint32_t color);
@@ -116,8 +147,15 @@ private:
   // them was drawing rather than the cursor moving.
   void mark(uint32_t top, uint32_t height);
 
+  // Puts one cell of the buffer on the screen. Every glyph on the screen goes through here, so a
+  // repaint after a resize is the same code that drew it in the first place.
+  void paint(uint32_t column, uint32_t row);
+
   // Blanks the cells [from, to) of one row, which is what every erase is made of.
   void blank(uint32_t row, uint32_t from, uint32_t to);
+
+  // And whole rows [row, row + count) of them.
+  void blankRows(uint32_t row, uint32_t count);
 
   void draw(char character);
   void newline();
@@ -139,6 +177,17 @@ private:
   uint8_t *pixels_ = nullptr;
   desktop::base::Pageset frame_;
   desktop::base::Vmar mapping_;
+
+  // How much memory the display handed over, which is its largest mode and not its current one. A
+  // mode is checked against this rather than against itself.
+  size_t extent_ = 0;
+
+  // What is on the screen, one entry per cell, in reading order.
+  std::vector<Cell> cells_;
+
+  // Which mode this is laid out for. Passed back to Display.watch, which answers when it is no
+  // longer the one the device is on.
+  uint32_t generation_ = 0;
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;
@@ -189,18 +238,69 @@ void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
     return;
   }
 
+  for (auto column = from; column < to; ++column) {
+    cellAt(column, row) = {' ', foreground_, background_};
+  }
+
   auto top = row * kCellHeight;
   auto left = from * kCellWidth;
-  auto width = (to - from) * kCellWidth;
+
+  // Out to the edge when this reaches the last column, because the last cell owns the strip beyond
+  // it. Anything else leaves a stripe of whatever the background used to be.
+  auto right = (to == columns_) ? width_ : to * kCellWidth;
 
   for (uint32_t line = 0; line < kCellHeight; ++line) {
-    auto *pixels = rowAt(top + line) + left;
-    for (uint32_t offset = 0; offset < width; ++offset) {
+    auto *pixels = rowAt(top + line);
+    for (auto offset = left; offset < right; ++offset) {
       pixels[offset] = background_;
     }
   }
 
   dirty(top, kCellHeight);
+}
+
+void Screen::blankRows(uint32_t row, uint32_t count) {
+  auto last = row + count;
+  last = (last > rows_) ? rows_ : last;
+  if (row >= last) {
+    return;
+  }
+
+  for (auto cleared = row; cleared < last; ++cleared) {
+    for (uint32_t column = 0; column < columns_; ++column) {
+      cellAt(column, cleared) = {' ', foreground_, background_};
+    }
+  }
+
+  auto top = row * kCellHeight;
+  auto bottom = (last == rows_) ? height_ : last * kCellHeight;
+  fill(top, bottom - top, background_);
+  dirty(top, bottom - top);
+}
+
+void Screen::paint(uint32_t column, uint32_t row) {
+  const auto &cell = cellAt(column, row);
+
+  // Anything outside the printable range is drawn as a space rather than as nothing, so that a byte
+  // nobody expected takes a column and shows as a gap instead of vanishing.
+  auto index = static_cast<uint32_t>(0);
+  if ((cell.character >= desktop::console::kFontFirst) &&
+      (cell.character <= desktop::console::kFontLast)) {
+    index = static_cast<uint32_t>(cell.character - desktop::console::kFontFirst);
+  }
+
+  const auto *glyph = desktop::console::kFont[index];
+  auto left = column * kCellWidth;
+  auto top = row * kCellHeight;
+
+  for (uint32_t line = 0; line < kCellHeight; ++line) {
+    auto *pixels = rowAt(top + line) + left;
+    auto bits = glyph[line];
+
+    for (uint32_t offset = 0; offset < kCellWidth; ++offset) {
+      pixels[offset] = (bits & (0x8000u >> offset)) ? cell.foreground : cell.background;
+    }
+  }
 }
 
 void Screen::dirty(uint32_t top, uint32_t height) {
@@ -225,38 +325,26 @@ void Screen::mark(uint32_t top, uint32_t height) {
 }
 
 void Screen::draw(char character) {
-  // Anything outside the printable range is drawn as a space rather than as nothing, so that a byte
-  // nobody expected takes a column and shows as a gap instead of vanishing.
-  auto index = static_cast<uint32_t>(0);
-  if ((character >= desktop::console::kFontFirst) && (character <= desktop::console::kFontLast)) {
-    index = static_cast<uint32_t>(character - desktop::console::kFontFirst);
-  }
-
-  const auto *glyph = desktop::console::kFont[index];
-  auto left = x_ * kCellWidth;
-  auto top = y_ * kCellHeight;
-
-  for (uint32_t line = 0; line < kCellHeight; ++line) {
-    auto *row = rowAt(top + line) + left;
-    auto bits = glyph[line];
-
-    for (uint32_t column = 0; column < kCellWidth; ++column) {
-      row[column] = (bits & (0x8000u >> column)) ? foreground_ : background_;
-    }
-  }
-
-  dirty(top, kCellHeight);
+  cellAt(x_, y_) = {character, foreground_, background_};
+  paint(x_, y_);
+  dirty(y_ * kCellHeight, kCellHeight);
 }
 
 void Screen::scroll() {
   // Up by one line, by moving the pixels. A ring of rows would save the copy and cost a translation
   // on every write and a scanout the device would have to be told about twice. This happens once a
   // line, so retaining the simple framebuffer layout is worth the copy.
-  auto moved = static_cast<size_t>(stride_) * (height_ - kCellHeight);
+  //
+  // The grid and not the mode: the strip along the bottom is not a row and moving it up would put
+  // it between the last two.
+  auto moved = static_cast<size_t>(stride_) * (rows_ - 1) * kCellHeight;
   __builtin_memmove(pixels_, pixels_ + static_cast<size_t>(stride_) * kCellHeight, moved);
 
-  fill(height_ - kCellHeight, kCellHeight, background_);
-  dirty(0, height_);
+  __builtin_memmove(cells_.data(), cells_.data() + columns_,
+                    static_cast<size_t>(columns_) * (rows_ - 1) * sizeof(Cell));
+
+  blankRows(rows_ - 1, 1);
+  dirty(0, rows_ * kCellHeight);
 }
 
 void Screen::newline() {
@@ -375,24 +463,16 @@ void Screen::eraseDisplay(desktop::console::Erase what) {
   switch (what) {
   case desktop::console::Erase::kToEnd:
     blank(y_, x_, columns_);
-    if (y_ + 1 < rows_) {
-      auto top = (y_ + 1) * kCellHeight;
-      fill(top, height_ - top, background_);
-      dirty(top, height_ - top);
-    }
+    blankRows(y_ + 1, rows_ - y_ - 1);
     return;
 
   case desktop::console::Erase::kToStart:
-    if (y_) {
-      fill(0, y_ * kCellHeight, background_);
-      dirty(0, y_ * kCellHeight);
-    }
+    blankRows(0, y_);
     blank(y_, 0, x_ + 1);
     return;
 
   case desktop::console::Erase::kAll:
-    fill(0, height_, background_);
-    dirty(0, height_);
+    blankRows(0, rows_);
     return;
   }
 }
@@ -481,11 +561,17 @@ desktop::base::Async<bool> Screen::flush(desktop::rpc::Display::Client &display)
         dirtyRows_[carried] = false;
       }
 
+      // Down to the edge when the run reaches the last row, because the last row owns the strip
+      // below it -- the same rule blank() follows across, and the reason a full-screen erase does
+      // not leave a band of the old background along the bottom.
+      auto top = first * kCellHeight;
+      auto bottom = (row == rows_) ? height_ : row * kCellHeight;
+
       auto request = display.flushRequest();
       request.setX(0);
-      request.setY(first * kCellHeight);
+      request.setY(top);
       request.setWidth(width_);
-      request.setHeight((row - first) * kCellHeight);
+      request.setHeight(bottom - top);
 
       auto shown = co_await request.send();
       if (!shown.ok()) {
@@ -550,8 +636,8 @@ desktop::base::Task attachDisplay(desktop::base::Executor &executor,
 
 desktop::base::Task readMode(desktop::base::Executor &executor,
                              desktop::rpc::Display::Client &display, uint32_t &width,
-                             uint32_t &height, uint32_t &stride, desktop::PagesetHandle &pages,
-                             uint64_t &size) {
+                             uint32_t &height, uint32_t &stride, uint32_t &generation,
+                             desktop::PagesetHandle &pages, uint64_t &size) {
   auto mode = co_await display.modeRequest().send();
   if (!mode.ok()) {
     desktop::base::logError("Asking display/0 for its mode failed with %ld.",
@@ -563,6 +649,7 @@ desktop::base::Task readMode(desktop::base::Executor &executor,
   width = mode.results().getWidth();
   height = mode.results().getHeight();
   stride = mode.results().getStride();
+  generation = mode.results().getGeneration();
 
   auto frame = co_await display.frameRequest().send();
   if (!frame.ok()) {
@@ -578,6 +665,69 @@ desktop::base::Task readMode(desktop::base::Executor &executor,
 }
 } // namespace
 
+bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
+  if (!width || !height || (stride < width * 4) ||
+      (static_cast<size_t>(stride) * height > extent_)) {
+    desktop::base::logError("A %ux%u display of stride %u does not fit %llu bytes of framebuffer.",
+                            width, height, stride, static_cast<unsigned long long>(extent_));
+    return false;
+  }
+
+  auto columns = width / kCellWidth;
+  auto rows = height / kCellHeight;
+
+  if (!columns || !rows) {
+    desktop::base::logError("A %ux%u display holds no characters of %ux%u.", width, height,
+                            kCellWidth, kCellHeight);
+    return false;
+  }
+
+  // What was on the screen, kept from the top down -- except that the row the cursor is on is kept
+  // whatever else goes. A screen that shrank past the prompt in order to keep the top of what had
+  // scrolled by would be a screen nobody could go on typing at.
+  //
+  // The lines are not laid out again. A cell carries no record of whether the break above it was a
+  // wrap or a newline, so a narrower screen loses the ends of long lines rather than folding them;
+  // a flag per row would be the way to do that, and is not here. See services/terminal.md.
+  auto carried = (rows < rows_) ? rows : rows_;
+  auto across = (columns < columns_) ? columns : columns_;
+  auto first = (y_ >= carried) ? (y_ - carried + 1) : 0;
+
+  std::vector<Cell> kept(static_cast<size_t>(columns) * rows, Cell{' ', foreground_, background_});
+  for (uint32_t row = 0; row < carried; ++row) {
+    for (uint32_t column = 0; column < across; ++column) {
+      kept[static_cast<size_t>(row) * columns + column] = cellAt(column, first + row);
+    }
+  }
+
+  width_ = width;
+  height_ = height;
+  stride_ = stride;
+  columns_ = columns;
+  rows_ = rows;
+  cells_ = std::move(kept);
+
+  y_ -= first;
+  x_ = (x_ >= columns_) ? columns_ - 1 : x_;
+  y_ = (y_ >= rows_) ? rows_ - 1 : y_;
+
+  // The cursor was inverted into pixels that are about to be painted over, and a glyph owed a line
+  // break was owed it on a line that is no longer that wide.
+  cursorShown_ = false;
+  pending_ = false;
+
+  dirtyRows_.assign(rows_, true);
+  fill(0, height_, background_);
+  for (uint32_t row = 0; row < rows_; ++row) {
+    for (uint32_t column = 0; column < columns_; ++column) {
+      paint(column, row);
+    }
+  }
+
+  drawn_ = true;
+  return true;
+}
+
 bool Screen::attach(desktop::base::Executor &executor, desktop::ChannelHandle device) {
   desktop::base::rpc::Client transport(executor, device, desktop::rpc::Display::kInterfaceId);
   desktop::rpc::Display::Client display(transport);
@@ -585,40 +735,38 @@ bool Screen::attach(desktop::base::Executor &executor, desktop::ChannelHandle de
 
   desktop::PagesetHandle pages;
   uint64_t size = 0;
-  executor.spawn(readMode(executor, display, width_, height_, stride_, pages, size));
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t stride = 0;
+  executor.spawn(readMode(executor, display, width, height, stride, generation_, pages, size));
   executor.run();
   transport.stop();
 
-  if (!pages.isValid() || !width_ || !height_ || (stride_ < width_ * 4)) {
+  if (!pages.isValid()) {
     return false;
   }
 
-  auto extent = static_cast<size_t>(size);
+  // The whole of what the display handed out, which is its largest mode rather than its current
+  // one. Mapped once and never again: a resize moves the mode within this memory, so there is no
+  // moment where the screen is somewhere else.
+  extent_ = static_cast<size_t>(size);
 
   try {
-    frame_ = desktop::base::Pageset(desktop::base::PagesetRef(pages, extent));
-    mapping_ = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+    frame_ = desktop::base::Pageset(desktop::base::PagesetRef(pages, extent_));
+    mapping_ = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent_);
     pixels_ = reinterpret_cast<uint8_t *>(
-        mapping_.map(frame_, extent, desktop::MemoryPermissions::kReadWrite,
+        mapping_.map(frame_, extent_, desktop::MemoryPermissions::kReadWrite,
                      desktop::MemoryCache::kWriteBack, 0, mapping_.start()));
   } catch (const std::exception &thrown) {
     desktop::base::logError("Could not map the framebuffer: %s.", thrown.what());
     return false;
   }
 
-  columns_ = width_ / kCellWidth;
-  rows_ = height_ / kCellHeight;
-  dirtyRows_.assign(rows_, false);
-
-  if (!columns_ || !rows_) {
-    desktop::base::logError("A %ux%u display holds no characters of %ux%u.", width_, height_,
-                            kCellWidth, kCellHeight);
+  if (!resize(width, height, stride)) {
     pixels_ = nullptr;
     return false;
   }
 
-  fill(0, height_, kDefaultBackground);
-  dirty(0, height_);
   return true;
 }
 
@@ -718,6 +866,24 @@ public:
     owner_ = nullptr;
     input_.setMode({});
     answerReaders();
+  }
+
+  // Said when the screen has changed size.
+  //
+  // Every reader waiting for a key is told that what it was waiting for was taken away, which is
+  // what library/base-files turns into SIGWINCH: a program blocked on the terminal is the one place
+  // a console can reach a program that is not asking it anything. Nothing typed is lost -- the line
+  // discipline's buffer is in Input and not in the pending call -- so a caller that reads again
+  // gets what it would have got.
+  desktop::base::Async<bool> resized() {
+    auto waiting = std::move(readers_);
+    readers_.clear();
+
+    for (auto &context : waiting) {
+      context.fail(desktop::SystemCallError::kInterrupted);
+    }
+
+    co_return co_await screen_.show(display_);
   }
 
   desktop::base::Async<bool> keys(capnp::List<::KeyEvent>::Reader events) {
@@ -847,6 +1013,41 @@ desktop::base::Task attachKeyboard(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// Follows the display's mode for as long as the console runs.
+//
+// A long-pending call and not a poll, exactly as readKeyboard is: the generation the console is
+// laid out for goes out with the request, and the answer comes back when the device is on a
+// different one -- so a change that happened while this was busy repainting is one it still hears
+// about.
+desktop::base::Task watchDisplay(desktop::base::Executor &executor,
+                                 desktop::rpc::Display::Client &display, Screen &screen,
+                                 StreamService &streams) {
+  for (auto generation = screen.generation();;) {
+    auto request = display.watchRequest();
+    request.setSince(generation);
+
+    auto changed = co_await request.send();
+    if (!changed.ok()) {
+      desktop::base::logError("Watching display/0 for a new mode failed with %ld.",
+                              static_cast<long>(changed.status()));
+      co_return;
+    }
+
+    auto width = changed.results().getWidth();
+    auto height = changed.results().getHeight();
+    generation = changed.results().getGeneration();
+
+    if (!screen.resize(width, height, changed.results().getStride())) {
+      desktop::base::logError("Could not lay the console out on a %ux%u display.", width, height);
+      co_return;
+    }
+
+    desktop::base::logInfo("%u columns of %u rows on a %ux%u display.", screen.columns(),
+                           screen.rows(), width, height);
+    (void)co_await streams.resized();
+  }
+}
+
 desktop::base::Task readKeyboard(desktop::base::Executor &executor,
                                  desktop::rpc::Keyboard::Client &keyboard, StreamService &streams,
                                  ProviderImplementation &callers) {
@@ -933,6 +1134,8 @@ int main(int, char *argv[], char *[]) {
   ProviderImplementation answering(executor, streams);
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
+
+  executor.spawn(watchDisplay(executor, display, screen, streams));
 
   // Optional by design: output remains useful on a machine with no keyboard, while a read stays
   // pending until input exists. There is no hotplug path yet, so no retry loop belongs here.
