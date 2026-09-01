@@ -75,6 +75,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <string_view>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -3976,7 +3977,7 @@ static desktop::base::Task zleLauncher(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// The line editor, end to end: a command, an up arrow, and a return.
+// The line editor, end to end: completion, a command, an up arrow, and a return.
 static int useZle() {
   debugf("Running zsh's line editor against a terminal of this program's own:\n");
 
@@ -4001,6 +4002,12 @@ static int useZle() {
   // off. Nothing here forks, so a shell that runs `true` and then still edits is a shell that did
   // not do that to itself.
   TerminalStream terminal("print -P '%F{red}basic%f %F{196}indexed%f %F{#123456}rgb%f'\r"
+                          // The first TAB loads zsh/compctl and completes a builtin command name.
+                          // No space follows it: an accepted command completion supplies its own.
+                          "ec\tcompletion-command\r"
+                          // A command argument takes the default file-completion path. basename
+                          // makes what ran distinct from the completed path ZLE drew on the line.
+                          "basename /Desktop/Test/Rel\t\r"
                           "/Desktop/Apps/true\recho $((6*7))\r\33[A\r");
 
   // Two channels and one terminal behind them, because a process is given a stream per descriptor
@@ -4040,6 +4047,28 @@ static int useZle() {
   if (ran != 2) {
     debugf("  the command ran %llu time(s) instead of twice.\n",
            static_cast<unsigned long long>(ran));
+    ++failures;
+  }
+
+  // A completed line is also present in ZLE's redraw stream. Require the transformed command
+  // output to occupy a line of its own, which proves the completion was accepted and executed.
+  auto hasOutputLine = [&text](std::string_view line) {
+    for (size_t at = text.find(line); at != std::string::npos; at = text.find(line, at + 1)) {
+      auto end = at + line.size();
+      if (at && text[at - 1] == '\n' && end < text.size() &&
+          (text[end] == '\r' || text[end] == '\n')) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (!hasOutputLine("completion-command")) {
+    debugf("  TAB did not complete and execute the echo builtin.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("Relative.txt")) {
+    debugf("  TAB did not complete /Desktop/Test/Relative.txt.\n");
     ++failures;
   }
 

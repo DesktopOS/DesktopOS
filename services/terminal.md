@@ -272,9 +272,10 @@ Two things gate it at run time and neither is obvious:
 
 ## What is not here
 
-**Completion.** `zsh/complete`, `zsh/compctl`, `zsh/complist`, `zsh/computil` and
-`zsh/zleparameter` stay out. `zle_tricky.c` is part of the editor and so TAB is bound, but the
-completion system proper is a second port and a much larger one.
+**Programmable completion.** `zsh/complete` and `zsh/compctl` are now linked in, so the editor's
+default TAB binding completes command names, shell names and paths. The larger `compinit` function
+tree and its supporting `zsh/complist`, `zsh/computil` and `zsh/zleparameter` modules stay out, so
+there are no command-specific option or argument descriptions.
 
 **Persistent history.** The editor walks the history zsh keeps in memory. Writing it to a file and
 reading it back needs `HISTFILE` on a volume that survives a boot, which now exists, and is a
@@ -302,9 +303,11 @@ until something can run a program inside a window.
 | 2 | An escape parser, a non-destructive `\b`, and a cursor on the screen | done |
 | 3 | `zsh/zle` built as a second linked-in module | done |
 | 4 | A termcap entry for `TERM=desktop`, and the editor end to end | done |
+| 5 | Core command, shell-name and path completion from TAB | done |
 
 Phases 1 and 2 are the console being a terminal and are useful on their own: they are what any
 program that wants a key before Enter or a cursor somewhere else has always needed, and both are
 testable without a shell. Phases 3 and 4 are the shell being an editor, and neither can be checked
 until the other is done -- the module has nothing to drive without the terminal, and the terminal
-has nothing driving it without the module.
+has nothing driving it without the module. Phase 5 builds on that editor and does not change the
+terminal protocol.

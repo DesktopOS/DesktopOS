@@ -63,9 +63,15 @@ ZLE = [
     "textobjects",
 ]
 
+# ZLE's completion widget is only the entry point. These two linked-in modules supply the core
+# matcher/result engine and the default command-and-file completion policy it loads by name.
+COMPLETE = ["complete", "compcore", "compmatch", "compresult"]
+COMPCTL = ["compctl"]
+ZLE_DIRECTORY_SOURCES = ZLE + COMPLETE + COMPCTL
+
 
 def generate_prototypes(source_root: pathlib.Path, source: pathlib.Path, logical_name: str) -> tuple[str, str]:
-    subdirectory = "Src/Zle" if logical_name in ZLE else "Src"
+    subdirectory = "Src/Zle" if logical_name in ZLE_DIRECTORY_SOURCES else "Src"
     result = subprocess.run(
         ["awk", "-f", str(source_root / "Src/makepro.awk"), str(source), subdirectory],
         check=True,
@@ -571,15 +577,7 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
 
 
 def patched_init(source: str) -> str:
-    """zleentry() loads zsh/compctl beside the editor, for the completion the compctl builtin used
-    to do. That module is not built here -- see ports/zsh/README.md -- and a diagnostic about it
-    before every interactive shell's first prompt is a line about something nobody asked for. So
-    the attempt is made silently, which is what the third argument is for."""
-    source = source.replace(
-        '\t\t(void)load_module("zsh/compctl", NULL, 0);',
-        '\t\t(void)load_module("zsh/compctl", NULL, 1);',
-    )
-
+    """Apply the process-model differences the shell core needs on DesktopOS."""
     # MULTIOS is what makes `cmd > a > b` write to both, and zsh does it by forking a tee between
     # the command and the files. Nothing forks here, so the option is turned off once the arguments
     # have set the emulation that would otherwise turn it on -- and the last redirection wins,
@@ -723,6 +721,49 @@ def zle_module_header() -> str:
 """
 
 
+def linked_module_header(
+    module: str, sources: list[str], dependencies: list[tuple[str, str]], headers: list[str]
+) -> str:
+    """Generate the static-module form of the header mkmakemod.sh describes in each .mdd."""
+    quoted = module.replace("/", "Qs")
+    dependency_includes = "\n".join(
+        f'# define IMPORTING_MODULE_{dependency.replace("/", "Qs")} 1\n# include "{header}"'
+        for dependency, header in dependencies
+    )
+    extra_headers = "\n".join(f'# include "{header}"' for header in headers)
+    epros = "\n".join(f'# include "{source}.epro"' for source in sources)
+    return f"""#ifndef have_{quoted}_module
+#define have_{quoted}_module
+
+# ifndef IMPORTING_MODULE_{quoted}
+#  define boot_ boot_{quoted}
+#  define cleanup_ cleanup_{quoted}
+#  define features_ features_{quoted}
+#  define enables_ enables_{quoted}
+#  define setup_ setup_{quoted}
+#  define finish_ finish_{quoted}
+# endif
+
+/* Module dependencies */
+{dependency_includes}
+
+/* Extra headers for this module */
+{extra_headers}
+
+# undef mod_import_variable
+# undef mod_import_function
+# define mod_import_function
+# define mod_import_variable
+{epros}
+# undef mod_import_variable
+# define mod_import_variable
+# ifndef mod_export
+#  define mod_export
+# endif
+#endif
+"""
+
+
 def module_header() -> str:
     epros = "\n".join(f'# include "{name}.epro"' for name in CORE[:-1])
     return f"""#ifndef have_zshQsmain_module
@@ -772,6 +813,31 @@ BUILTINS = """/* linked-in known module `zsh/main' */
     autofeatures("zsh", "zsh/zle", features, 0, 1);
   }
   add_dep("zsh/zle", "zsh/main");
+/* linked-in known module `zsh/complete' */
+  if (EMULATION(EMULATE_ZSH)) {
+    char *features[] = {
+      "b:compadd",
+      "b:compset",
+      "c:prefix",
+      "c:suffix",
+      "c:between",
+      "c:after",
+      NULL
+    };
+    autofeatures("zsh", "zsh/complete", features, 0, 1);
+  }
+  add_dep("zsh/complete", "zsh/zle");
+/* linked-in known module `zsh/compctl' */
+  if (EMULATION(EMULATE_ZSH)) {
+    char *features[] = {
+      "b:compctl",
+      "b:compcall",
+      NULL
+    };
+    autofeatures("zsh", "zsh/compctl", features, 0, 1);
+  }
+  add_dep("zsh/compctl", "zsh/complete");
+  add_dep("zsh/compctl", "zsh/zle");
 
 /* linked-in module `zsh/main' */
 {
@@ -797,6 +863,33 @@ BUILTINS = """/* linked-in known module `zsh/main' */
     register_module("zsh/zle", setup_zshQszle, features_zshQszle,
                     enables_zshQszle, boot_zshQszle, cleanup_zshQszle,
                     finish_zshQszle);
+}
+/* linked-in module `zsh/complete' */
+    /* depends on `zsh/zle' */
+{
+    extern int setup_zshQscomplete _((Module));
+    extern int boot_zshQscomplete _((Module));
+    extern int features_zshQscomplete _((Module,char***));
+    extern int enables_zshQscomplete _((Module,int**));
+    extern int cleanup_zshQscomplete _((Module));
+    extern int finish_zshQscomplete _((Module));
+    register_module("zsh/complete", setup_zshQscomplete, features_zshQscomplete,
+                    enables_zshQscomplete, boot_zshQscomplete, cleanup_zshQscomplete,
+                    finish_zshQscomplete);
+}
+/* linked-in module `zsh/compctl' */
+    /* depends on `zsh/complete' */
+    /* depends on `zsh/zle' */
+{
+    extern int setup_zshQscompctl _((Module));
+    extern int boot_zshQscompctl _((Module));
+    extern int features_zshQscompctl _((Module,char***));
+    extern int enables_zshQscompctl _((Module,int**));
+    extern int cleanup_zshQscompctl _((Module));
+    extern int finish_zshQscompctl _((Module));
+    register_module("zsh/compctl", setup_zshQscompctl, features_zshQscompctl,
+                    enables_zshQscompctl, boot_zshQscompctl, cleanup_zshQscompctl,
+                    finish_zshQscompctl);
 }
 """
 
@@ -833,12 +926,28 @@ def main() -> None:
         outputs[f"{name}.epro"].write_text(exported)
         outputs[f"{name}.pro"].write_text(local)
 
+    for name in COMPLETE + COMPCTL:
+        exported, local = generate_prototypes(source_root, source_root / f"Src/Zle/{name}.c", name)
+        outputs[f"{name}.epro"].write_text(exported)
+        outputs[f"{name}.pro"].write_text(local)
+
     widgets = internal_widgets(source_root)
     outputs["thingies.list"].write_text(thingies_list(widgets))
     outputs["widgets.list"].write_text(widgets_list(widgets))
     outputs["zle_things.h"].write_text(zle_things_header(widgets))
     outputs["zle_widget.h"].write_text(zle_widget_header(widgets))
     outputs["zle.mdh"].write_text(zle_module_header())
+    outputs["complete.mdh"].write_text(
+        linked_module_header("zsh/complete", COMPLETE, [("zsh/zle", "zle.mdh")], ["comp.h"])
+    )
+    outputs["compctl.mdh"].write_text(
+        linked_module_header(
+            "zsh/compctl",
+            COMPCTL,
+            [("zsh/complete", "complete.mdh"), ("zsh/zle", "zle.mdh")],
+            ["compctl.h"],
+        )
+    )
 
     outputs["zsh.mdh"].write_text(module_header())
     outputs["sigcount.h"].write_text("#define SIGCOUNT 31\n")

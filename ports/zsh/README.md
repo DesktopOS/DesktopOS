@@ -7,7 +7,8 @@ target-side build tool.
 The port intentionally targets a small, useful shell. It supports shell syntax, variables,
 builtins, functions, `cd`, pathname expansion, sourced scripts, foreground external commands with
 arguments, environment variables, standard handles and exit status propagation, redirection, and a
-reduced form of foreground pipelines.
+reduced form of foreground pipelines. Its linked-in core completion engine completes commands,
+paths, parameters, aliases, builtins and functions from the line editor.
 
 ## Redirection
 
@@ -85,10 +86,13 @@ one terminal, named `desktop` -- so `TERM=desktop` is what puts a shell on the e
 other value leaves it reading lines the plain way. That is deliberate: the scripted shells in the
 test suite run with `TERM=dumb` and stay byte for byte what they were.
 
-Two things are missing from it and are not bugs. There is no completion system: `zsh/complete`
-and the modules around it are a port of their own, and `zleentry` is patched to try `zsh/compctl`
-silently rather than complain about it before every prompt. And `^C` does nothing, because nothing
-raises `SIGINT`.
+`zsh/complete` and `zsh/compctl` are linked in beside ZLE. Its default `expand-or-complete` Tab
+binding loads them on the first use and supplies zsh's core command and file completion without
+startup-file configuration. The full programmable completion system is deliberately not installed:
+there is no `compinit` function tree, `zsh/computil`, `zsh/complist` or `zsh/zleparameter`, so this
+does not supply command-specific option and argument descriptions.
+
+One editor limitation is not a bug: `^C` does nothing, because nothing raises `SIGINT`.
 
 ### One signal does arrive
 
@@ -120,6 +124,7 @@ and is not a preference: it writes each line as it is entered, through `open(O_A
 history survives a machine that was switched off rather than exited. It also keeps zsh off the
 `HIST_SAVE_BY_COPY` path, which writes `$HISTFILE.new` and renames over it.
 
-Background processes, subshells, job control and loadable modules are outside this port, and so is
-signal handling beyond the one signal above. Attempts to use process constructs that require
-`fork()` fail with a shell diagnostic instead of invoking an incomplete compatibility path.
+Background processes, subshells, job control and runtime-loadable module files are outside this
+port, and so is signal handling beyond the one signal above. The zsh modules this port uses are
+linked into its binary. Attempts to use process constructs that require `fork()` fail with a shell
+diagnostic instead of invoking an incomplete compatibility path.

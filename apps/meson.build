@@ -57,6 +57,17 @@ zsh_zle_names = [
   'textobjects',
 ]
 
+# The core completion engine and its classic default-completion frontend. Together these are what
+# ZLE's expand-or-complete widget loads the first time TAB is pressed. The programmable compinit
+# function library and its additional helper modules remain outside this minimal port.
+zsh_complete_names = [
+  'complete',
+  'compcore',
+  'compmatch',
+  'compresult',
+]
+zsh_compctl_names = ['compctl']
+
 zsh_upstream_sources = []
 foreach source : zsh_core_names
   zsh_upstream_sources += files(zsh_source_root / 'Src' / (source + '.c'))
@@ -66,6 +77,9 @@ endforeach
 # the shell wants a line -- see tools/zsh-port.py for the four lists and the module header that
 # upstream's makefiles would have built with sed.
 foreach source : zsh_zle_names
+  zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Zle' / (source + '.c'))
+endforeach
+foreach source : zsh_complete_names + zsh_compctl_names
   zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Zle' / (source + '.c'))
 endforeach
 
@@ -104,16 +118,18 @@ zsh_epro_names = [
   'main',
 ]
 zsh_generated_outputs = ['desktop-exec.c', 'desktop-init.c', 'desktop-hashtable.c', 'desktop-hashnameddir.c']
-foreach source : zsh_epro_names + zsh_zle_names
+foreach source : zsh_epro_names + zsh_zle_names + zsh_complete_names + zsh_compctl_names
   zsh_generated_outputs += source + '.epro'
 endforeach
-foreach source : zsh_epro_names + zsh_zle_names
+foreach source : zsh_epro_names + zsh_zle_names + zsh_complete_names + zsh_compctl_names
   zsh_generated_outputs += source + '.pro'
 endforeach
 zsh_generated_dependency_index = zsh_generated_outputs.length() + 1
 zsh_generated_outputs += [
   'zsh.mdh',
   'zle.mdh',
+  'complete.mdh',
+  'compctl.mdh',
   'zle_things.h',
   'zle_widget.h',
   'thingies.list',
