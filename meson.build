@@ -1548,7 +1548,7 @@ if qemu.found()
   # uses. That is what lets -Dqemu_extra_args name a different one, and what lets tools/run.py add
   # "-display none" for a headless run.
   qemu_display_arguments = (
-    build_machine.system() == 'darwin' ? ['-display', 'cocoa,zoom-to-fit=on'] : []
+    build_machine.system() == 'darwin' ? ['-display', 'cocoa,zoom-to-fit=off'] : []
   )
 
   qemu_common_arguments = qemu_machine_args + [
