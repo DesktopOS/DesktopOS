@@ -189,8 +189,8 @@ home_volume_identifier = 'desktopfs:' + data_volume_uuid
 # the resolution is decided, once, and a person dragging the window decides it again afterwards.
 # The test build is given the same numbers, which is how it checks that the driver reported what it
 # was asked for instead of a constant of its own.
-display_width = 2880
-display_height = 2160
+display_width = 2560
+display_height = 1920
 
 # And what boots. The test build starts the test suite, which runs everything and then starts a
 # shell of its own with an environment it chooses; the product starts the shell directly, so the
@@ -1534,12 +1534,29 @@ endif
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
 
 if qemu.found()
+  # The window, on the one host this is developed on.
+  #
+  # QEMU's Cocoa display creates its window without a resize control and only ever adds one under
+  # "Zoom To Fit" -- zoomToFit: exclusive-ors NSWindowStyleMaskResizable onto the style mask, and
+  # nothing else sets it -- so without this there is no corner to drag, and a display driver that
+  # asks the device its mode has nothing that would ever change the answer.
+  #
+  # Only on macOS: cocoa is not a display type a QEMU built for another host has, and naming one it
+  # does not have is a run target that refuses to start.
+  #
+  # Before qemu_extra_args and not after, because the last -display QEMU is given is the one it
+  # uses. That is what lets -Dqemu_extra_args name a different one, and what lets tools/run.py add
+  # "-display none" for a headless run.
+  qemu_display_arguments = (
+    build_machine.system() == 'darwin' ? ['-display', 'cocoa,zoom-to-fit=on'] : []
+  )
+
   qemu_common_arguments = qemu_machine_args + [
     '-m',
     get_option('qemu_memory'),
     '-no-reboot',
     '-no-shutdown',
-  ] + get_option('qemu_extra_args')
+  ] + qemu_display_arguments + get_option('qemu_extra_args')
   qemu_common = [qemu] + qemu_common_arguments
 
   run_target('run', command: qemu_common, depends: qemu_depends)
