@@ -26,9 +26,11 @@ program_sources += {
   # implementation unit comes with it, for the configuration file.
   'Logger': files('logger/logger.cpp', 'logger/filter.cpp', 'loader/json.cpp') + boot_archive_source,
   'Volumes': files('volumes/volumes.cpp') + base_log_source,
-  # The glyphs come from console_font, which tools/mkfont.py writes out of the art
-  # it holds; font.h beside the console is what both of them agree on.
-  'Console': files('console/console.cpp') + console_input_source + [console_font] + base_log_source,
+  # The glyphs come from console_fonts, which tools/mkfont.py writes out of the art
+  # it holds; font.h beside the console is what both of them agree on. Three of
+  # them, because which one a cell is drawn with follows from the scale the
+  # compositor gave the window.
+  'Console': files('console/console.cpp') + console_input_source + console_fonts + base_log_source + window_library_source,
   # Compositing and placement are files of their own so that what the screen is made of and where a
   # window goes can be exercised on the build machine, the way the console's line discipline is.
   'Compositor': files(
@@ -100,7 +102,7 @@ program_schemas += {
   'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device'],
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
-  'Console': ['console', 'display', 'keyboard', 'device', 'service_registry', 'logger'],
+  'Console': ['console', 'window', 'keyboard', 'device', 'service_registry', 'logger'],
   'Compositor': ['window', 'display', 'device', 'service_registry', 'logger'],
   'DeviceManager': ['device', 'service_registry', 'logger'],
   'Volumes': ['volume', 'block', 'device', 'service_registry', 'logger'],

@@ -73,6 +73,12 @@ The screen this starts on is QEMU's, 2560 by 1920, at a scale of 2.0. That makes
 window 1280 by 960 logical, which is the 160 by 60 grid of 16 by 32 glyphs it already draws. The
 model costs nothing to adopt here because the system was already at 2x without knowing it.
 
+**And the console follows it.** A cell is a physical size, not a number of pixels, so how many
+pixels it takes is what the scale decides: Terminus at 8x16 for 1.0, 12x24 for 1.5 and 16x32 for
+2.0, chosen when the window is configured. At 1.5 the same screen is 213 columns of 80 rows instead
+of 160 of 60, and the text is the same size to look at. That is what makes a fractional scale
+something this system does rather than something its protocol merely allows.
+
 ## The compositor mints the buffers
 
 ```capnp
@@ -209,9 +215,9 @@ machine, and that assumption is load-bearing in `acquire`.
 
 | | | |
 |---|---|---|
-| 0 | This document | |
-| 1 | The protocol, the Compositor, `Scene` and `Layout` with their tests, the client library | |
-| 2 | The Console draws into a window, and the font follows the scale | |
+| 0 | This document | done |
+| 1 | The protocol, the Compositor, `Scene` and `Layout` with their tests, the client library | done |
+| 2 | The Console draws into a window, and the font follows the scale | done |
 | 3 | A pointer driver, and a `Seat` that routes both devices to the focused window | |
 | 4 | Tiling: more than one window, and a way to put a program in one | |
 

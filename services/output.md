@@ -30,9 +30,9 @@ which phase owns which part.
             ^                     levels, tags, configuration
             | every service, every driver
             |
-          printf --> fd 1 --> Stream --> Console --> Display --> VirtioGpu --> QEMU window
-            ^                            glyphs      framebuffer  virtio-gpu-pci /
-            | every app                  scrolling   pageset      virtio-gpu-device
+          printf --> fd 1 --> Stream --> Console --> Window --> Compositor --> Display --> VirtioGpu
+            ^                            glyphs      one         places and    framebuffer
+            | every app                  scrolling   window      composites    pageset
 ```
 
 Two streams, two destinations, and on both machines the same code reaches them. The left column is
@@ -208,8 +208,10 @@ one that writes a file needs writing to work, which is `services/files.md` phase
 **Pipes.** `Stream` is the interface a pipe would have, and a pipe is two of them and a buffer. It is
 not needed until something can spawn a pipeline.
 
-**More than one console.** One display, one console, one screen. Which window a program's output
-belongs to is a question that needs windows.
+**More than one console.** One console, one screen. Which window a program's output belongs to is a
+question that needs windows, and `services/windows.md` is where the answer is being built: the
+console draws into one of them now, and a second console is a second terminal rather than a second
+window.
 
 **Terminal control.** No termios, no `ioctl`, no cursor addressing or color from user space. The
 kernel's console had color and cursor calls that no system call ever exposed, and they go with it.

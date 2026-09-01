@@ -276,16 +276,35 @@ base_entropy_source = files('library/base-entropy/entropy.cpp')
 # well as into the Console, which is what makes both checkable without a keyboard or a screen.
 console_input_source = files('services/console/input.cpp', 'services/console/escape.cpp')
 
-# The printable ASCII subset of Terminus Bold 16x32. Keep the BDF as the source and derive the
-# compact table the console indexes; the generator also verifies that every selected glyph has the
-# fixed geometry the renderer relies on.
-terminus_console_font = files('external/terminus-font/ter-u32b.bdf')
-console_font = custom_target(
-  'font.cpp',
-  input: terminus_console_font,
-  output: 'font.cpp',
-  command: [mkfont_tool, '@INPUT@', '@OUTPUT@'],
-)
+# The printable ASCII subset of Terminus Bold, at the three sizes a cell is: 8x16 at a scale of
+# 1.0, 12x24 at 1.5 and 16x32 at 2.0. A cell is a physical size rather than a number of pixels, so
+# which of these the console draws follows from how dense the screen it was given is -- which is
+# what makes a fractional scale something this system does rather than something its protocol
+# merely allows. Keep the BDFs as the source and derive the compact tables the console indexes; the
+# generator also verifies that every selected glyph has the fixed geometry the renderer relies on.
+console_fonts = []
+foreach font : [
+  ['ter-u16b.bdf', 8, 16, 'kFontAtOne'],
+  ['ter-u24b.bdf', 12, 24, 'kFontAtOneAndAHalf'],
+  ['ter-u32b.bdf', 16, 32, 'kFontAtTwo'],
+]
+  console_fonts += custom_target(
+    'font-' + font[3] + '.cpp',
+    input: files('external/terminus-font' / font[0]),
+    output: 'font-' + font[3] + '.cpp',
+    command: [
+      mkfont_tool,
+      '@INPUT@',
+      '@OUTPUT@',
+      '--width',
+      font[1].to_string(),
+      '--height',
+      font[2].to_string(),
+      '--name',
+      font[3],
+    ],
+  )
+endforeach
 
 # The half of logging that needs a channel, which is the client of the Logger service. A program
 # that links this sends its log lines to the Logger; one that does not leaves the table in
