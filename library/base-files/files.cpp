@@ -208,6 +208,8 @@ public:
   int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
   int readiness(int descriptor, bool *readable, bool *writable);
   int streamIndex(int descriptor, int *stream);
+  int claimTerminalForeground(int descriptor, ChannelHandle controller);
+  int releaseTerminalForeground(int descriptor);
 
 private:
   // The namespace, opened on the first call that needs it rather than at startup: opening it starts
@@ -562,6 +564,30 @@ base::Task readinessOfStream(base::Executor &executor, rpc::Stream::Client &stre
     error = 0;
   }
 
+  executor.stop();
+}
+
+base::Task claimForegroundOfStream(base::Executor &executor, rpc::Stream::Client &stream,
+                                   ChannelHandle controller, int &error) {
+  auto request = stream.claimForegroundRequest();
+  request.handles.controller = base::ChannelRef(controller);
+  auto answered = co_await request.send();
+  if (!answered.ok()) {
+    error = EIO;
+  } else {
+    error = answered.results().getAccepted() ? 0 : ENOTTY;
+  }
+  executor.stop();
+}
+
+base::Task releaseForegroundOfStream(base::Executor &executor, rpc::Stream::Client &stream,
+                                     int &error) {
+  auto answered = co_await stream.releaseForegroundRequest().send();
+  if (!answered.ok()) {
+    error = EIO;
+  } else {
+    error = answered.results().getAccepted() ? 0 : ENOTTY;
+  }
   executor.stop();
 }
 
@@ -2284,6 +2310,42 @@ int Files::windowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
   return error;
 }
 
+int Files::claimTerminalForeground(int descriptor, ChannelHandle controller) {
+  auto stream = streamOf(descriptor);
+  if ((stream < 0) || !isTerminal(stream)) {
+    (void)base::handleClose(controller);
+    return ENOTTY;
+  }
+
+  auto *client = streamFor(stream);
+  if (!client) {
+    (void)base::handleClose(controller);
+    return EIO;
+  }
+
+  int error = EIO;
+  executor_.spawn(claimForegroundOfStream(executor_, *client, controller, error));
+  executor_.run();
+  return error;
+}
+
+int Files::releaseTerminalForeground(int descriptor) {
+  auto stream = streamOf(descriptor);
+  if ((stream < 0) || !isTerminal(stream)) {
+    return ENOTTY;
+  }
+
+  auto *client = streamFor(stream);
+  if (!client) {
+    return EIO;
+  }
+
+  int error = EIO;
+  executor_.spawn(releaseForegroundOfStream(executor_, *client, error));
+  executor_.run();
+  return error;
+}
+
 int Files::readiness(int descriptor, bool *readable, bool *writable) {
   *readable = false;
   *writable = false;
@@ -2409,6 +2471,12 @@ int terminalWindowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
 int fileReadiness(int descriptor, bool *readable, bool *writable) {
   return files().readiness(descriptor, readable, writable);
 }
+int claimTerminalForeground(int descriptor, ChannelHandle controller) {
+  return files().claimTerminalForeground(descriptor, controller);
+}
+int releaseTerminalForeground(int descriptor) {
+  return files().releaseTerminalForeground(descriptor);
+}
 
 // Designated rather than positional. The table is a list of function pointers of similar shape, so
 // a member inserted in the middle of a positional initialiser moves every entry after it onto the
@@ -2442,7 +2510,10 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .windowSize = terminalWindowSize,
                                               .readLink = readLink,
                                               .readiness = fileReadiness,
-                                              .streamIndex = fileStreamIndex};
+                                              .streamIndex = fileStreamIndex,
+                                              .claimTerminalForeground = claimTerminalForeground,
+                                              .releaseTerminalForeground =
+                                                  releaseTerminalForeground};
 
 // Installed before the program's own code runs, which is what linking this library means. A static
 // constructor is the only place with that timing, and all it does is write one pointer -- which is

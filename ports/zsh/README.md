@@ -109,6 +109,23 @@ delivery. `sigprocmask` is still not honoured: neither event can arrive anywhere
 `^D` needs no event. The console passes byte `0x04` in raw mode, and ZLE already treats it as its
 delete widget on a nonempty line and end of input on an empty one.
 
+### Foreground interrupts
+
+Before launching an external command or pipeline, the launcher claims the terminal with a callback
+served by zsh's existing port executor. The descriptor used for the claim is zsh's stable `SHTTY`,
+not fd 0, so `< file` does not detach the command from keyboard control. The console sends `^C` to
+that callback while it is installed.
+
+The launcher keeps every child process handle. On the first interrupt it stops launching stages,
+assigns status 130 to stages not yet launched, and nonblockingly terminates every child already
+running with status 130. Further interrupts repeat no state transition. The claim is released only
+after all child results are collected and before control returns to zsh, so the next `^C` once
+again follows the prompt read-event path.
+
+This is hard termination, not `SIGINT`: child handlers do not run and child syscalls do not return
+`EINTR`. Builtins, traps during child execution, background jobs and process-group job control are
+not part of this first foreground-control contract.
+
 ## Where a shell's state lives
 
 `$HOME` is `/Home`, which the namespace serves as a link to a directory on the volume `Boot.json`
@@ -128,6 +145,7 @@ history survives a machine that was switched off rather than exited. It also kee
 `HIST_SAVE_BY_COPY` path, which writes `$HISTFILE.new` and renames over it.
 
 Background processes, subshells, job control and runtime-loadable module files are outside this
-port, and so is signal handling beyond the one signal above. The zsh modules this port uses are
-linked into its binary. Attempts to use process constructs that require `fork()` fail with a shell
-diagnostic instead of invoking an incomplete compatibility path.
+port, and so is signal handling beyond the two synchronous terminal-read compatibility handlers
+above. The zsh modules this port uses are linked into its binary. Attempts to use process constructs
+that require `fork()` fail with a shell diagnostic instead of invoking an incomplete compatibility
+path.

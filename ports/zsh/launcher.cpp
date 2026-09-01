@@ -339,18 +339,31 @@ private:
   int descriptor_;
 };
 
-class Pipeline {
+class Pipeline : public rpc::TerminalForeground::Service {
 public:
   Pipeline(base::Executor &executor, const desktop_zsh_pipeline_stage *stages, size_t count,
-           const std::vector<std::string> &environment, int statuses[])
+           const std::vector<std::string> &environment, int statuses[], int terminal)
       : executor_(executor), stages_(stages), count_(count), environment_(environment),
-        statuses_(statuses), children_(count), ended_(count, false) {
+        statuses_(statuses), terminal_(terminal), children_(count), ended_(count, false) {
     for (size_t index = 1; index < count_; ++index) {
       pipes_.push_back(std::make_unique<PipeStream>(executor_));
     }
   }
 
+  base::rpc::Handled interrupt(InterruptContext context) override {
+    interrupted_ = true;
+    for (size_t index = 0; index < count_; ++index) {
+      if (children_[index].valid() && !ended_[index]) {
+        (void)base::processTerminate(children_[index].handle(), 130);
+      }
+    }
+    context.reply();
+    co_return;
+  }
+
   base::Task run() {
+    takeForeground();
+
     auto bootstrap = base::bootstrapChannel();
     if (!bootstrap.isValid()) {
       failAll(127);
@@ -376,6 +389,11 @@ public:
     loaderTransport.start();
 
     for (size_t index = 0; index < count_; ++index) {
+      if (interrupted_) {
+        abortLaunch(index, 130);
+        break;
+      }
+
       auto request = loader.launchRequest();
       request.setName(stages_[index].path);
 
@@ -428,20 +446,28 @@ public:
 
       if (!streamsReady) {
         statuses_[index] = 127;
-        failLaunch(index + 1);
+        abortLaunch(index + 1, 127);
         break;
       }
 
       auto launched = co_await request.send();
       if (!launched.ok()) {
         statuses_[index] = (launched.status() == SystemCallError::kAccess) ? 126 : 127;
-        failLaunch(index + 1);
+        abortLaunch(index + 1, 127);
         break;
       }
 
       children_[index] = base::Process(base::ProcessRef(launched.handles.process));
       ++running_;
       executor_.spawn(wait(index));
+
+      // The controller may have received Ctrl-C while the Loader was answering. It had no handle
+      // for this child then; now it does, and the child must join the cancellation already chosen.
+      if (interrupted_) {
+        (void)base::processTerminate(children_[index].handle(), 130);
+        abortLaunch(index + 1, 130);
+        break;
+      }
     }
 
     loaderTransport.stop();
@@ -451,6 +477,40 @@ public:
   }
 
 private:
+  void takeForeground() {
+    const auto *files = base::fileOperations();
+    if ((terminal_ < 0) || !files || !files->claimTerminalForeground) {
+      return;
+    }
+
+    auto pair = base::Channel::create();
+    controllerChannel_ = std::move(pair.first);
+    controllerServer_ = std::make_unique<rpc::TerminalForeground::Server>(
+        executor_, controllerChannel_.handle(), *this);
+    controllerServer_->start();
+
+    if (files->claimTerminalForeground(terminal_, pair.second.release())) {
+      controllerServer_->stop();
+      controllerChannel_.close();
+      return;
+    }
+    foreground_ = true;
+  }
+
+  void releaseForeground() {
+    if (foreground_) {
+      const auto *files = base::fileOperations();
+      if (files && files->releaseTerminalForeground) {
+        (void)files->releaseTerminalForeground(terminal_);
+      }
+      foreground_ = false;
+    }
+    if (controllerServer_) {
+      controllerServer_->stop();
+    }
+    controllerChannel_.close();
+  }
+
   // What a child's descriptor should be, given what the shell's own descriptor is now.
   //
   // zsh has already applied any redirection the ordinary way, to its own table, so asking the
@@ -520,9 +580,9 @@ private:
     stopIfDone();
   }
 
-  void failLaunch(size_t unlaunched) {
+  void abortLaunch(size_t unlaunched, int status) {
     for (size_t index = unlaunched; index < count_; ++index) {
-      statuses_[index] = 127;
+      statuses_[index] = status;
     }
     for (size_t index = 0; index < count_; ++index) {
       if (index < pipes_.size()) {
@@ -530,7 +590,7 @@ private:
         pipes_[index]->closeReader();
       }
       if (children_[index].valid() && !ended_[index]) {
-        (void)base::processTerminate(children_[index].handle(), 127);
+        (void)base::processTerminate(children_[index].handle(), status);
       }
     }
   }
@@ -543,6 +603,8 @@ private:
   }
 
   base::Task cleanup() {
+    releaseForeground();
+
     std::vector<ServedStream *> served;
     for (auto &pipe : pipes_) {
       served.push_back(pipe.get());
@@ -572,7 +634,10 @@ private:
   size_t count_;
   const std::vector<std::string> &environment_;
   int *statuses_;
+  int terminal_;
   std::vector<std::unique_ptr<PipeStream>> pipes_;
+  base::Channel controllerChannel_;
+  std::unique_ptr<rpc::TerminalForeground::Server> controllerServer_;
 
   // One per redirected descriptor a child was given, kept until every child has ended: the child
   // holds a channel to it and this is what is on the other end.
@@ -582,10 +647,12 @@ private:
   size_t running_ = 0;
   bool launching_ = true;
   bool cleaning_ = false;
+  bool foreground_ = false;
+  bool interrupted_ = false;
 };
 
 int runPipeline(const desktop_zsh_pipeline_stage *stages, size_t count, char *const environment[],
-                int statuses[]) {
+                int statuses[], int terminal) {
   if (!stages || !count || !statuses) {
     return 127;
   }
@@ -623,7 +690,7 @@ int runPipeline(const desktop_zsh_pipeline_stage *stages, size_t count, char *co
   }
 
   std::fill(statuses, statuses + count, 127);
-  Pipeline pipeline(executor, normalized.data(), count, values, statuses);
+  Pipeline pipeline(executor, normalized.data(), count, values, statuses, terminal);
   executor.spawn(pipeline.run());
   executor.run();
   return 0;
@@ -642,7 +709,7 @@ extern "C" int desktop_zsh_here_descriptor(const char *bytes, size_t length) {
 }
 
 extern "C" int desktop_zsh_launch(const char *path, char *const arguments[],
-                                  char *const environment[]) {
+                                  char *const environment[], int terminal) {
   std::string absolute(path ? path : "");
   if (absolute.empty()) {
     return 127;
@@ -655,13 +722,14 @@ extern "C" int desktop_zsh_launch(const char *path, char *const arguments[],
   stage.output = -1;
   stage.error = -1;
   int status = 127;
-  (void)runPipeline(&stage, 1, environment, &status);
+  (void)runPipeline(&stage, 1, environment, &status, terminal);
   return status;
 }
 
 extern "C" int desktop_zsh_launch_pipeline(const desktop_zsh_pipeline_stage *stages, size_t count,
-                                           char *const environment[], int statuses[]) {
-  return runPipeline(stages, count, environment, statuses);
+                                           char *const environment[], int statuses[],
+                                           int terminal) {
+  return runPipeline(stages, count, environment, statuses, terminal);
 }
 
 } // namespace desktop

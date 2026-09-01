@@ -195,6 +195,12 @@ struct FileOperations {
   // and only the file table knows. fstat cannot answer it: two descriptors are both character
   // devices and are still two different streams.
   int (*streamIndex)(int descriptor, int *stream);
+
+  // Gives the terminal an event channel for the external command or pipeline currently in front
+  // of it, and takes it back before the shell resumes reading. `controller` is consumed whether
+  // the operation succeeds or fails. ENOTTY when `descriptor` is not a terminal.
+  int (*claimTerminalForeground)(int descriptor, ChannelHandle controller);
+  int (*releaseTerminalForeground)(int descriptor);
 };
 
 // Installs them, which whatever provides files does once before anything can ask. Null uninstalls,

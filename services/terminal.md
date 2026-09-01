@@ -60,10 +60,13 @@ struct TerminalMode {
 
 interface Stream {
   write      @0 (data :Data) -> (written :UInt32);
-  read       @1 (count :UInt32) -> (data :Data);
+  read       @1 (count :UInt32) -> (data :Data, event :ReadEvent);
   mode       @2 () -> (terminal :Bool, mode :TerminalMode);
   setMode    @3 (mode :TerminalMode) -> (accepted :Bool);
   windowSize @4 () -> (columns :UInt16, rows :UInt16);
+  readiness  @5 () -> (readable :Bool, writable :Bool);
+  claimForeground @6 (controller :TerminalForeground) -> (accepted :Bool);
+  releaseForeground @7 () -> (accepted :Bool);
 }
 ```
 
@@ -100,8 +103,9 @@ shared, but it does not outlive the caller that asked for it.
 Named so that their absence is a decision.
 
 **Signal generation from a key.** `ISIG` recognizes `^C`, but it does not ask the kernel to deliver
-anything. At a prompt it becomes an explicit answer to the pending terminal read. `^Z`, process
-groups and background jobs remain absent.
+anything. At a prompt it becomes an explicit answer to the pending terminal read. While an
+external command owns the foreground, it becomes an event on the controller channel that command's
+shell installed. `^Z`, process groups and background jobs remain absent.
 
 **`VTIME`, and therefore `KEYTIMEOUT`.** A read waits for `minimum` bytes and has no deadline. The
 one visible consequence is that pressing Escape on its own leaves the editor waiting for the next
@@ -166,6 +170,24 @@ The same path answers `interrupt` for `^C`. The file library synchronously calls
 Canonical `^D` is not an event: it makes a partial line readable without a newline, or makes one
 empty read when the line is already empty. In raw mode it remains byte `0x04`, which is how ZLE
 implements both delete and end of input.
+
+### And an external command hears about Ctrl-C
+
+A shell claims foreground control by giving `Stream.claimForeground` a channel implementing
+`TerminalForeground`. The claim belongs to that particular stream connection: another claim
+replaces it, an explicit release removes it, and closing the connection removes it. This is a
+capability for one terminal, not a process-global registration.
+
+While the claim exists, `^C` is sent as `TerminalForeground.interrupt` instead of as a read event.
+The terminal does not know about processes. zsh's controller runs on its existing port executor and
+uses the process handles it retained to terminate every foreground child with status 130. A child
+blocked in the kernel may be woken so termination can complete, but no interrupted syscall result
+or handler reaches that child's user space. Repeated events are harmless, and zsh releases the
+claim before it reads the next prompt.
+
+This leaves the syscall boundary unchanged: port waits and futex waits are still the only blocking
+operations. Both kinds of Ctrl-C delivery are ordinary RPC events whose waits are implemented by
+the existing executor, not POSIX signals or a new kernel object state.
 
 ## The escape sequences are ours to choose
 

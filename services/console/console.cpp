@@ -776,10 +776,16 @@ namespace {
 // a caller has of its own is a channel, which is what will make redirection mean something when a
 // process is handed one that is not this.
 class StreamService : public desktop::rpc::Stream::Service {
+  struct ForegroundConnection {
+    desktop::base::Channel channel;
+    std::unique_ptr<desktop::base::rpc::Client> transport;
+    std::unique_ptr<desktop::rpc::TerminalForeground::Client> client;
+  };
+
 public:
-  StreamService(Screen &screen, desktop::rpc::Display::Client &display,
-                desktop::console::Input &input)
-      : screen_(screen), escape_(screen), display_(display), input_(input) {}
+  StreamService(desktop::base::Executor &executor, Screen &screen,
+                desktop::rpc::Display::Client &display, desktop::console::Input &input)
+      : executor_(executor), screen_(screen), escape_(screen), display_(display), input_(input) {}
 
   desktop::base::rpc::Handled write(WriteContext context) override {
     auto data = context.params().getData();
@@ -867,16 +873,52 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled claimForeground(ClaimForegroundContext context) override {
+    desktop::base::Channel channel{desktop::base::ChannelRef(context.paramHandles.controller)};
+    clearForeground();
+
+    if (!channel.valid()) {
+      context.results().setAccepted(false);
+      context.reply();
+      co_return;
+    }
+
+    foreground_ = std::make_unique<ForegroundConnection>();
+    foreground_->channel = std::move(channel);
+    foreground_->transport = std::make_unique<desktop::base::rpc::Client>(
+        executor_, foreground_->channel.handle(), desktop::rpc::TerminalForeground::kInterfaceId);
+    foreground_->client =
+        std::make_unique<desktop::rpc::TerminalForeground::Client>(*foreground_->transport);
+    foreground_->transport->start();
+    foregroundOwner_ = context.replyTarget().server;
+
+    context.results().setAccepted(true);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled releaseForeground(ReleaseForegroundContext context) override {
+    auto accepted = foregroundOwner_ == context.replyTarget().server;
+    if (accepted) {
+      clearForeground();
+    }
+    context.results().setAccepted(accepted);
+    context.reply();
+    co_return;
+  }
+
   // Said when a caller's channel has closed. The mode belongs to the terminal, but it does not
   // outlive the caller that asked for it.
   void forget(const desktop::base::rpc::Server *server) {
-    if (server != owner_) {
-      return;
+    if (server == foregroundOwner_) {
+      clearForeground();
     }
 
-    owner_ = nullptr;
-    input_.setMode({});
-    answerReaders();
+    if (server == owner_) {
+      owner_ = nullptr;
+      input_.setMode({});
+      answerReaders();
+    }
   }
 
   // Said when the screen has changed size.
@@ -901,7 +943,7 @@ public:
       auto echo = input_.accept(event.getKey(), event.getAction());
       escape_.write(echo.data(), echo.size());
       if (input_.takeInterrupt()) {
-        interrupted();
+        (void)co_await interrupted();
       }
     }
 
@@ -950,10 +992,18 @@ private:
 
   // With no foreground controller yet, Ctrl-C is an answer to a terminal read. If the shell is
   // between reads, remember one event so that it is not turned into an invisible key press.
-  void interrupted() {
+  desktop::base::Async<bool> interrupted() {
+    if (foreground_) {
+      auto answered = co_await foreground_->client->interruptRequest().send();
+      if (answered.ok()) {
+        co_return true;
+      }
+      clearForeground();
+    }
+
     if (readers_.empty()) {
       interruptPending_ = true;
-      return;
+      co_return false;
     }
 
     auto waiting = std::move(readers_);
@@ -961,6 +1011,22 @@ private:
     for (auto &context : waiting) {
       replyEvent(context, ::ReadEvent::INTERRUPT);
     }
+    co_return false;
+  }
+
+  void clearForeground() {
+    foregroundOwner_ = nullptr;
+    if (foreground_) {
+      foreground_->transport->stop();
+      foreground_->channel.close();
+      retiredForegrounds_.push_back(std::move(foreground_));
+    }
+
+    // A Client's reader is a detached coroutine. Keep the object until that reader has observed
+    // stop and ended; in particular, a claim can be replaced before its newly spawned reader has
+    // had its first turn on the executor.
+    std::erase_if(retiredForegrounds_,
+                  [](const auto &connection) { return connection->transport->finished(); });
   }
 
   void answerReaders() {
@@ -971,6 +1037,7 @@ private:
     }
   }
 
+  desktop::base::Executor &executor_;
   Screen &screen_;
   desktop::console::Escape escape_;
   desktop::rpc::Display::Client &display_;
@@ -978,6 +1045,9 @@ private:
   std::deque<ReadContext> readers_;
   const desktop::base::rpc::Server *owner_ = nullptr;
   bool interruptPending_ = false;
+  std::unique_ptr<ForegroundConnection> foreground_;
+  std::vector<std::unique_ptr<ForegroundConnection>> retiredForegrounds_;
+  const desktop::base::rpc::Server *foregroundOwner_ = nullptr;
 };
 
 class ProviderImplementation : public desktop::rpc::Provider::Service {
@@ -1166,7 +1236,7 @@ int main(int, char *argv[], char *[]) {
                          screen.rows(), screen.columns() * kCellWidth, screen.rows() * kCellHeight);
 
   desktop::console::Input input;
-  StreamService streams(screen, display, input);
+  StreamService streams(executor, screen, display, input);
   ProviderImplementation answering(executor, streams);
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();

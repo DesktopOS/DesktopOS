@@ -372,7 +372,7 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
 	count = MAX_PIPESTATS;
 
     if (supported) {
-	(void)desktop_zsh_launch_pipeline(stages, count, environ, statuses);
+	(void)desktop_zsh_launch_pipeline(stages, count, environ, statuses, SHTTY);
 	failure = statuses[count - 1];
 	if (isset(PIPEFAIL)) {
 	    int index;
@@ -452,7 +452,7 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "        for (pp = argv; *pp; pp++)\n"
         "            unmetafy(*pp, NULL);\n"
         "        lastval = desktop_zsh_launch(unmeta(command), argv,\n"
-        "                                     newenvp ? newenvp : environ);\n"
+        "                                     newenvp ? newenvp : environ, SHTTY);\n"
         "        return;\n"
         "    }\n"
         "#endif\n\n"

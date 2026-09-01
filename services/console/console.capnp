@@ -1,5 +1,7 @@
 @0xf95efe9e5e604009;
 
+using Rpc = import "/base/rpc/desktop.capnp";
+
 # A stream of bytes somebody is writing to.
 #
 # This is the interface services/files.md reserved for the things that are not files: *"A terminal, a
@@ -50,6 +52,18 @@ interface Stream {
   # than a subscription: poll() asks, waits for its own deadline when neither is ready, and asks
   # again. End of stream is readable, because a read that returns zero completes immediately.
   readiness @5 () -> (readable :Bool, writable :Bool);
+
+  # Installs the user-space controller for the external command or pipeline currently in front of
+  # this terminal. Ctrl-C is sent over that channel instead of becoming a read event. The claim is
+  # tied to this Stream connection and disappears with it.
+  claimForeground @6 (controller :UInt32 $Rpc.handle(channel)) -> (accepted :Bool);
+  releaseForeground @7 () -> (accepted :Bool);
+}
+
+# What a shell exposes while external processes own its terminal. The event is answered promptly:
+# stopping and then observing those processes remains the shell's work on its existing port loop.
+interface TerminalForeground {
+  interrupt @0 ();
 }
 
 enum ReadEvent {

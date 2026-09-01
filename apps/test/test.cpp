@@ -3857,8 +3857,17 @@ static int useZsh() {
 // somebody would have typed at it, and keeps what the child drew. That is what makes the line
 // editor checkable here rather than only by somebody at a keyboard.
 class TerminalStream : public desktop::rpc::Stream::Service {
+  struct ForegroundConnection {
+    desktop::base::Channel channel;
+    std::unique_ptr<desktop::base::rpc::Client> transport;
+    std::unique_ptr<desktop::rpc::TerminalForeground::Client> client;
+  };
+
 public:
-  explicit TerminalStream(std::string typed) : typed_(std::move(typed)) {}
+  TerminalStream(desktop::base::Executor &executor, std::string typed,
+                 std::vector<unsigned> interruptClaims = {})
+      : executor_(executor), typed_(std::move(typed)),
+        interruptClaims_(std::move(interruptClaims)) {}
 
   desktop::base::rpc::Handled write(WriteContext context) override {
     auto data = context.params().getData();
@@ -3934,6 +3943,43 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled claimForeground(ClaimForegroundContext context) override {
+    clearForeground();
+    desktop::base::Channel channel{desktop::base::ChannelRef(context.paramHandles.controller)};
+    if (!channel.valid()) {
+      context.results().setAccepted(false);
+      context.reply();
+      co_return;
+    }
+
+    foreground_ = std::make_unique<ForegroundConnection>();
+    foreground_->channel = std::move(channel);
+    foreground_->transport = std::make_unique<desktop::base::rpc::Client>(
+        executor_, foreground_->channel.handle(), desktop::rpc::TerminalForeground::kInterfaceId);
+    foreground_->client =
+        std::make_unique<desktop::rpc::TerminalForeground::Client>(*foreground_->transport);
+    foreground_->transport->start();
+
+    auto claim = ++foregroundClaims_;
+    auto generation = ++foregroundGeneration_;
+    if (std::find(interruptClaims_.begin(), interruptClaims_.end(), claim) !=
+        interruptClaims_.end()) {
+      executor_.spawn(interruptAfterDelay(generation));
+    }
+
+    context.results().setAccepted(true);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled releaseForeground(ReleaseForegroundContext context) override {
+    auto accepted = foreground_ != nullptr;
+    clearForeground();
+    context.results().setAccepted(accepted);
+    context.reply();
+    co_return;
+  }
+
   const std::string &captured() const { return captured_; }
 
   // How many times something asked to read a key at a time and draw its own line, which is the
@@ -3941,8 +3987,36 @@ public:
   // means it went on editing after whatever happened in between.
   unsigned edits() const { return edits_; }
   unsigned emptyReads() const { return emptyReads_; }
+  unsigned foregroundClaims() const { return foregroundClaims_; }
+  unsigned interruptReplies() const { return interruptReplies_; }
 
 private:
+  desktop::base::Task interruptAfterDelay(unsigned generation) {
+    auto timer = desktop::base::Timer::create();
+    timer.set(desktop::kSystemCallTimerRelative, 50000);
+    (void)co_await desktop::base::Awaitable(executor_, timer.handle());
+    if ((generation != foregroundGeneration_) || !foreground_) {
+      co_return;
+    }
+
+    auto answered = co_await foreground_->client->interruptRequest().send();
+    if (answered.ok()) {
+      ++interruptReplies_;
+    }
+  }
+
+  void clearForeground() {
+    ++foregroundGeneration_;
+    if (foreground_) {
+      foreground_->transport->stop();
+      foreground_->channel.close();
+      retiredForegrounds_.push_back(std::move(foreground_));
+    }
+    std::erase_if(retiredForegrounds_,
+                  [](const auto &connection) { return connection->transport->finished(); });
+  }
+
+  desktop::base::Executor &executor_;
   std::string typed_;
   std::string captured_;
   size_t position_ = 0;
@@ -3950,6 +4024,12 @@ private:
   bool echo_ = true;
   unsigned edits_ = 0;
   unsigned emptyReads_ = 0;
+  std::vector<unsigned> interruptClaims_;
+  std::unique_ptr<ForegroundConnection> foreground_;
+  std::vector<std::unique_ptr<ForegroundConnection>> retiredForegrounds_;
+  unsigned foregroundGeneration_ = 0;
+  unsigned foregroundClaims_ = 0;
+  unsigned interruptReplies_ = 0;
 };
 
 // Starts an interactive shell on that terminal. No -c and no script: what makes this shell read a
@@ -4017,21 +4097,29 @@ static int useZle() {
   // written for a process that is about to become the command -- including turning the line editor
   // off. Nothing here forks, so a shell that runs `true` and then still edits is a shell that did
   // not do that to itself.
-  TerminalStream terminal("print -P '%F{red}basic%f %F{196}indexed%f %F{#123456}rgb%f'\r"
+  TerminalStream terminal(executor,
+                          "print -P '%F{red}basic%f %F{196}indexed%f %F{#123456}rgb%f'\r"
                           // The first TAB loads zsh/compctl and completes a builtin command name.
                           // No space follows it: an accepted command completion supplies its own.
                           "ec\tcompletion-command\r"
                           // A command argument takes the default file-completion path. basename
                           // makes what ran distinct from the completed path ZLE drew on the line.
                           "basename /Desktop/Test/Rel\t\r"
-                          "/Desktop/Apps/true\recho $((6*7))\r\33[A\r"
+                          "/Desktop/Apps/true\r"
+                          "/Desktop/Apps/sleep 100\recho foreground:$?\r"
+                          "/Desktop/Apps/sleep 100 | /Desktop/Apps/sleep 100\r"
+                          "echo pipeline:${(j:,:)pipestatus}:$?\r"
+                          "/Desktop/Apps/sleep 100 < /Desktop/Test/Relative.txt\r"
+                          "echo redirected:$?\r"
+                          "echo $((6*7))\r\33[A\r"
                           // Ctrl-C is a terminal read event, not a byte. It abandons this line and
                           // the command after it proves the editor remains usable.
                           "echo should-not-run\3echo after-interrupt\r"
                           // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
                           "echo xy\33[D\4\r"
                           // On an empty line the same raw byte tells ZLE to exit.
-                          "\4");
+                          "\4",
+                          {3, 4, 5});
 
   // Two channels and one terminal behind them, because a process is given a stream per descriptor
   // and this is one screen and one keyboard -- which is exactly what the console is.
@@ -4063,6 +4151,11 @@ static int useZle() {
 
   if (terminal.emptyReads()) {
     debugf("  zsh reached backing-stream EOF instead of exiting on Ctrl-D.\n");
+    ++failures;
+  }
+  if ((terminal.foregroundClaims() != 5) || (terminal.interruptReplies() != 3)) {
+    debugf("  foreground control made %u claim(s) and answered %u interrupt(s).\n",
+           terminal.foregroundClaims(), terminal.interruptReplies());
     ++failures;
   }
 
@@ -4097,6 +4190,18 @@ static int useZle() {
   }
   if (!hasOutputLine("Relative.txt")) {
     debugf("  TAB did not complete /Desktop/Test/Relative.txt.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("foreground:130")) {
+    debugf("  Ctrl-C did not terminate a foreground command with status 130.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("pipeline:130,130:130")) {
+    debugf("  Ctrl-C did not terminate every foreground pipeline stage with status 130.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("redirected:130")) {
+    debugf("  redirected stdin disconnected foreground control from SHTTY.\n");
     ++failures;
   }
   if (hasOutputLine("should-not-run") || !hasOutputLine("after-interrupt")) {
@@ -4279,7 +4384,7 @@ static std::string runToyboxTerminal(const std::vector<std::string> &command, st
     return {};
   }
 
-  TerminalStream terminal(std::move(typed));
+  TerminalStream terminal(executor, std::move(typed));
   auto input = desktop::base::Channel::create();
   auto output = desktop::base::Channel::create();
   desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), terminal);
