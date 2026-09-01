@@ -461,17 +461,29 @@ base::Task writeToConsole(base::Executor &executor, rpc::Stream::Client &console
 // One stream read. Unlike a file read this sends a message, because a stream has no pages to map;
 // the service keeps the request pending for as long as it takes input to become available.
 base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream, void *buffer,
-                          size_t count, long &read, int &error) {
+                          size_t count, long &read, int &error, int &signal) {
   auto request = stream.readRequest();
   request.setCount(static_cast<uint32_t>(count > UINT32_MAX ? UINT32_MAX : count));
 
   auto received = co_await request.send();
   if (!received.ok()) {
-    // A read a console interrupted rather than answered is a terminal that changed size while
-    // somebody was waiting to type at it. It is not a failure and the caller should ask again; what
-    // makes it mean that to the program is Files::read, which raises the SIGWINCH it stands for.
-    error = (received.status() == SystemCallError::kInterrupted) ? EINTR : EIO;
+    error = EIO;
   } else {
+    switch (received.results().getEvent()) {
+    case ::ReadEvent::WINDOW_CHANGED:
+      signal = SIGWINCH;
+      error = EINTR;
+      executor.stop();
+      co_return;
+    case ::ReadEvent::INTERRUPT:
+      signal = SIGINT;
+      error = EINTR;
+      executor.stop();
+      co_return;
+    case ::ReadEvent::NONE:
+      break;
+    }
+
     auto data = received.results().getData();
     if (data.size() > count) {
       error = EIO;
@@ -1274,15 +1286,16 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
 
     long read = 0;
     int error = EIO;
-    executor_.spawn(readFromStream(executor_, *client, buffer, count, read, error));
+    int signal = 0;
+    executor_.spawn(readFromStream(executor_, *client, buffer, count, read, error, signal));
     executor_.run();
 
-    // The one signal this system delivers, raised here rather than inside the coroutine: the
-    // handler is the program's own code and asks the C library questions of its own -- zsh's asks
-    // how big the terminal is now -- and each of those is a spawn and a run on this executor, which
-    // is not something to do from inside one. By here the run is over.
-    if (error == EINTR) {
-      base::deliverSignal(SIGWINCH);
+    // These two terminal events are delivered here rather than inside the coroutine: a handler is
+    // the program's own code and may ask the C library questions of its own, each of which is a
+    // spawn and a run on this executor. By here the run is over. This is synchronous read handling,
+    // not asynchronous signal delivery into a thread.
+    if ((error == EINTR) && signal) {
+      base::deliverSignal(signal);
       return EINTR;
     }
 

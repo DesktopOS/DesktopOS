@@ -99,11 +99,9 @@ shared, but it does not outlive the caller that asked for it.
 
 Named so that their absence is a decision.
 
-**Signal generation from a key.** `ISIG` is carried and ignored. The kernel delivers no signals, so
-`^C` at a prompt is a byte the editor reads and nothing else; it does not interrupt anything, and
-neither does `^Z`. This is the same absence that makes the shell refuse background jobs.
-
-`SIGWINCH` is the exception, and it is not a key: see below.
+**Signal generation from a key.** `ISIG` recognizes `^C`, but it does not ask the kernel to deliver
+anything. At a prompt it becomes an explicit answer to the pending terminal read. `^Z`, process
+groups and background jobs remain absent.
 
 **`VTIME`, and therefore `KEYTIMEOUT`.** A read waits for `minimum` bytes and has no deadline. The
 one visible consequence is that pressing Escape on its own leaves the editor waiting for the next
@@ -152,16 +150,22 @@ time from the screen it borders.
 ### And the program hears about it
 
 A program blocked reading the terminal is the one thing a console can reach that is not asking it
-anything, so that is where this is delivered. On a resize the console fails every pending
-`Stream.read` with `kInterrupted`; `library/base-files` turns that into `SIGWINCH` followed by
+anything, so that is where this is delivered. `Stream.read` answers with bytes or a `ReadEvent`; a
+resize answers `windowChanged`, and `library/base-files` turns that into `SIGWINCH` followed by
 `EINTR`, calling whatever handler the program registered through `sigaction`. `library/base` keeps
 those registrations -- see `<base/signal.h>` -- which it previously accepted and discarded.
 
-This is not signals arriving. Nothing is masked, nothing is queued, nothing interrupts a running
-thread, and no signal but this one is ever raised. What it is, is enough that zsh's own
+This is not signals arriving. Nothing is masked, nothing interrupts a running thread, and the only
+delivery points are explicit terminal read events. The resize event is enough that zsh's own
 `SIGWINCH` handler runs, calls `adjustwinsize`, asks `TIOCGWINSZ` and redraws its line at the new
 width -- with zsh unmodified. Nothing typed is lost across it: the line discipline's buffer is in
 `Input` and not in the pending call, so a reader that asks again gets what it would have got.
+
+The same path answers `interrupt` for `^C`. The file library synchronously calls zsh's recorded
+`SIGINT` handler on the reading thread and returns `EINTR`; no other thread or call can receive it.
+Canonical `^D` is not an event: it makes a partial line readable without a newline, or makes one
+empty read when the line is already empty. In raw mode it remains byte `0x04`, which is how ZLE
+implements both delete and end of input.
 
 ## The escape sequences are ours to choose
 

@@ -44,6 +44,14 @@ public:
   // unsupported key, echo turned off, or input refused because its bound is full.
   std::string accept(::Key key, ::KeyAction action);
 
+  // Whether the last accepted key was the terminal's interrupt character. Taking it clears it;
+  // the event belongs to the console rather than to the byte queue a reader consumes.
+  bool takeInterrupt() {
+    auto interrupted = interrupted_;
+    interrupted_ = false;
+    return interrupted;
+  }
+
   bool readable() const { return mode_.canonical ? !lines_.empty() : !bytes_.empty(); }
 
   // What a reader may have. In canonical mode this is at most one committed line: a small count
@@ -73,6 +81,9 @@ private:
   // Everything typed and not yet read, taken out of whichever discipline holds it.
   std::string drain();
 
+  // Drops every byte and line waiting to be read, as an ISIG interrupt does.
+  void discard();
+
   // And put back into whichever holds it now.
   void fill(const std::string &bytes);
 
@@ -95,5 +106,6 @@ private:
   std::string bytes_;
 
   size_t queued_ = 0;
+  bool interrupted_ = false;
 };
 } // namespace desktop::console

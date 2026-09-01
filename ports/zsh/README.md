@@ -92,19 +92,22 @@ startup-file configuration. The full programmable completion system is deliberat
 there is no `compinit` function tree, `zsh/computil`, `zsh/complist` or `zsh/zleparameter`, so this
 does not supply command-specific option and argument descriptions.
 
-One editor limitation is not a bug: `^C` does nothing, because nothing raises `SIGINT`.
-
-### One signal does arrive
+### Terminal read events
 
 The screen can change size -- the display driver reads its mode from the device and follows the
 window, see `services/terminal.md` -- and zsh finds out the way it does anywhere: its own
 `SIGWINCH` handler runs, calls `adjustwinsize`, asks `TIOCGWINSZ` and redraws the line at the new
-width. Nothing here is patched to make that happen. The console interrupts the pending read, and
+width. Nothing here is patched to make that happen. The console answers the pending read with a
+`windowChanged` event, and
 `library/base-files` calls the handler zsh registered through `sigaction`, which `library/base` now
 keeps rather than discards.
 
-It is the only one. `sigprocmask` is still not honoured, which matters less than it sounds: the
-delivery point is inside `read()`, which is where a shell expects a signal anyway.
+`^C` at a prompt is the other read event. It calls zsh's recorded `SIGINT` handler at the same
+synchronous point and returns `EINTR`, so a partial line is abandoned without asynchronous signal
+delivery. `sigprocmask` is still not honoured: neither event can arrive anywhere but `read()`.
+
+`^D` needs no event. The console passes byte `0x04` in raw mode, and ZLE already treats it as its
+delete widget on a nonempty line and end of input on an empty one.
 
 ## Where a shell's state lives
 

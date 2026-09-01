@@ -13,14 +13,13 @@
 //
 // This is not a signal implementation and is not the beginning of one. The kernel raises nothing:
 // there is no mask, no queue, no interruption of a running thread and no default action. What is
-// here is the record -- so that the one place where something genuinely happens to a program that
-// was not asking about it can call what the program said it wanted.
+// here is the record -- so that a terminal read which answers with an event can call what the
+// program said it wanted.
 //
-// That place is a terminal changing size. A console answers a pending read with kInterrupted, and
-// library/base-files calls deliverSignal(SIGWINCH) before returning EINTR, which is exactly the
-// shape a program is written for: read fails, the handler runs, the program asks how big the
-// screen is now and reads again. Nothing else reaches here, and a handler a program installs for
-// anything else is accepted and never runs -- which is what it was before this existed.
+// Those events are a terminal changing size and its interrupt key. library/base-files calls
+// deliverSignal(SIGWINCH) or deliverSignal(SIGINT) before returning EINTR, which is exactly the
+// shape a program is written for: read fails, its handler runs, and it reads again. Nothing else
+// reaches here, and a handler a program installs for anything else is accepted and never runs.
 //
 // A handler runs on the stack of whoever called deliverSignal, synchronously, outside any executor
 // -- because it is the program's own code and may ask the C library questions of its own.

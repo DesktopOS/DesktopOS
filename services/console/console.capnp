@@ -25,7 +25,10 @@ interface Stream {
 
   # Reads up to count bytes. An empty result is end of stream; a stream with nothing available yet
   # keeps the call pending rather than answering with an empty result.
-  read @1 (count :UInt32) -> (data :Data);
+  # A terminal may answer with an event instead of bytes. This is not asynchronous delivery: the
+  # read was already waiting on the terminal, and the event is its answer. Non-terminal streams
+  # always leave this as none.
+  read @1 (count :UInt32) -> (data :Data, event :ReadEvent);
 
   # What kind of stream this is, and how it is reading if it is a terminal.
   #
@@ -47,6 +50,12 @@ interface Stream {
   # than a subscription: poll() asks, waits for its own deadline when neither is ready, and asks
   # again. End of stream is readable, because a read that returns zero completes immediately.
   readiness @5 () -> (readable :Bool, writable :Bool);
+}
+
+enum ReadEvent {
+  none          @0;
+  windowChanged @1;
+  interrupt     @2;
 }
 
 # What the line discipline is doing, for the streams that have one. See services/terminal.md.

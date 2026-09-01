@@ -3868,17 +3868,31 @@ public:
     co_return;
   }
 
-  // Once the script is used up this answers empty, which is the terminal reaching end of file and
-  // the shell exiting -- so a shell that never understood a key still ends rather than waiting.
+  // Once the script is used up this still answers empty as a safety net, but the test requires the
+  // final raw Ctrl-D to make zsh exit before it asks for that fallback.
   desktop::base::rpc::Handled read(ReadContext context) override {
     auto wanted = static_cast<size_t>(context.params().getCount());
+
+    // The real console recognizes ISIG Ctrl-C before it becomes a byte. Script the same terminal
+    // event here so the end-to-end test reaches library/base-files and zsh's own handler.
+    if (wanted && (position_ < typed_.size()) && (typed_[position_] == '\3')) {
+      ++position_;
+      context.results().initData(0);
+      context.results().setEvent(::ReadEvent::INTERRUPT);
+      context.reply();
+      co_return;
+    }
+
     auto left = typed_.size() - position_;
     auto moved = wanted < left ? wanted : left;
     auto data = context.results().initData(static_cast<unsigned>(moved));
     if (moved) {
       memcpy(data.begin(), typed_.data() + position_, moved);
       position_ += moved;
+    } else if (wanted) {
+      ++emptyReads_;
     }
+    context.results().setEvent(::ReadEvent::NONE);
     context.reply();
     co_return;
   }
@@ -3926,6 +3940,7 @@ public:
   // whole of what a line editor needs a terminal for. Once per line it edits, so more than one
   // means it went on editing after whatever happened in between.
   unsigned edits() const { return edits_; }
+  unsigned emptyReads() const { return emptyReads_; }
 
 private:
   std::string typed_;
@@ -3934,6 +3949,7 @@ private:
   bool canonical_ = true;
   bool echo_ = true;
   unsigned edits_ = 0;
+  unsigned emptyReads_ = 0;
 };
 
 // Starts an interactive shell on that terminal. No -c and no script: what makes this shell read a
@@ -4008,7 +4024,14 @@ static int useZle() {
                           // A command argument takes the default file-completion path. basename
                           // makes what ran distinct from the completed path ZLE drew on the line.
                           "basename /Desktop/Test/Rel\t\r"
-                          "/Desktop/Apps/true\recho $((6*7))\r\33[A\r");
+                          "/Desktop/Apps/true\recho $((6*7))\r\33[A\r"
+                          // Ctrl-C is a terminal read event, not a byte. It abandons this line and
+                          // the command after it proves the editor remains usable.
+                          "echo should-not-run\3echo after-interrupt\r"
+                          // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
+                          "echo xy\33[D\4\r"
+                          // On an empty line the same raw byte tells ZLE to exit.
+                          "\4");
 
   // Two channels and one terminal behind them, because a process is given a stream per descriptor
   // and this is one screen and one keyboard -- which is exactly what the console is.
@@ -4035,6 +4058,11 @@ static int useZle() {
     debugf("  the editor asked for the terminal %u time(s), so it stopped editing after a"
            " command ran.\n",
            terminal.edits());
+    ++failures;
+  }
+
+  if (terminal.emptyReads()) {
+    debugf("  zsh reached backing-stream EOF instead of exiting on Ctrl-D.\n");
     ++failures;
   }
 
@@ -4069,6 +4097,14 @@ static int useZle() {
   }
   if (!hasOutputLine("Relative.txt")) {
     debugf("  TAB did not complete /Desktop/Test/Relative.txt.\n");
+    ++failures;
+  }
+  if (hasOutputLine("should-not-run") || !hasOutputLine("after-interrupt")) {
+    debugf("  Ctrl-C did not discard one line and leave the next prompt usable.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("x")) {
+    debugf("  Ctrl-D did not retain ZLE's nonempty-line delete behavior.\n");
     ++failures;
   }
 
@@ -4712,8 +4748,8 @@ static int useConsoleInput() {
     ++failures;
   }
 
-  // A key that needs a cursor does nothing to a line the console is editing, and neither does one
-  // held with Control.
+  // A key that needs a cursor does nothing to a line the console is editing, and neither does an
+  // ordinary one held with Control.
   accept(::Key::UP, ::KeyAction::PRESS, "");
   accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
   accept(::Key::L, ::KeyAction::PRESS, "");
@@ -4722,6 +4758,44 @@ static int useConsoleInput() {
     debugf("  a key with no line meaning committed a line.\n");
     ++failures;
   }
+
+  // Canonical Ctrl-D commits an unterminated partial line, and on an empty line supplies exactly
+  // one zero-length read rather than closing the terminal forever.
+  desktop::console::Input eof;
+  eof.accept(::Key::A, ::KeyAction::PRESS);
+  eof.accept(::Key::B, ::KeyAction::PRESS);
+  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS);
+  eof.accept(::Key::D, ::KeyAction::PRESS);
+  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE);
+  if (!eof.readable() || (eof.read(64) != "ab") || eof.readable()) {
+    debugf("  canonical Ctrl-D did not commit an unterminated line.\n");
+    ++failures;
+  }
+
+  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS);
+  eof.accept(::Key::D, ::KeyAction::PRESS);
+  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE);
+  if (!eof.readable() || !eof.read(64).empty() || eof.readable()) {
+    debugf("  canonical Ctrl-D was not a one-shot empty read.\n");
+    ++failures;
+  }
+  eof.accept(::Key::C, ::KeyAction::PRESS);
+  eof.accept(::Key::ENTER, ::KeyAction::PRESS);
+  if (eof.read(64) != "c\n") {
+    debugf("  input did not resume after canonical Ctrl-D.\n");
+    ++failures;
+  }
+
+  // ISIG Ctrl-C is an event, flushes pending input and echoes visibly in canonical mode.
+  desktop::console::Input interrupted;
+  interrupted.accept(::Key::A, ::KeyAction::PRESS);
+  interrupted.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS);
+  if ((interrupted.accept(::Key::C, ::KeyAction::PRESS) != "^C\n") ||
+      !interrupted.takeInterrupt() || interrupted.takeInterrupt() || interrupted.readable()) {
+    debugf("  canonical Ctrl-C did not flush input and produce one interrupt event.\n");
+    ++failures;
+  }
+  interrupted.accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE);
 
   desktop::console::Input bounded;
   for (size_t i = 0; i < desktop::console::Input::kMaximumLine - 1; ++i) {
@@ -4818,6 +4892,34 @@ static int useConsoleModes() {
   accept(::Key::F, ::KeyAction::PRESS, "");
   accept(::Key::LEFT_ALT, ::KeyAction::RELEASE, "");
   reads("\1\5\33f");
+
+  // Ctrl-D remains the VEOF byte in raw mode, where ZLE interprets it itself.
+  accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
+  accept(::Key::D, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
+  reads("\4");
+
+  // Turning ISIG off makes Ctrl-C an ordinary control byte rather than a terminal event.
+  raw.signals = false;
+  input.setMode(raw);
+  accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
+  accept(::Key::C, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
+  reads("\3");
+  if (input.takeInterrupt()) {
+    debugf("  raw Ctrl-C produced an interrupt while ISIG was disabled.\n");
+    ++failures;
+  }
+
+  raw.signals = true;
+  input.setMode(raw);
+  accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
+  accept(::Key::C, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
+  if (!input.takeInterrupt() || input.readable()) {
+    debugf("  raw Ctrl-C was not intercepted while ISIG was enabled.\n");
+    ++failures;
+  }
 
   // Ctrl-Space is the character the others are named after, and a byte of zero is a byte like any
   // other.

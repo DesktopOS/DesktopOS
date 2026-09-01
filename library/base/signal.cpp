@@ -58,7 +58,7 @@ bool deliverSignal(int signal) {
     }
 
     // Enough of one to say which signal it is. There is no sender, no faulting address and no
-    // status to report, because nothing here raises a signal that would have any of them.
+    // status to report, because these terminal read events have none of them.
     siginfo_t information = {};
     information.si_signo = signal;
     action.sa_sigaction(signal, &information, nullptr);

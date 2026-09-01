@@ -198,11 +198,29 @@ std::string Input::accept(::Key key, ::KeyAction action) {
     return {};
   }
 
+  // ISIG is deliberately only these terminal semantics, not general signal delivery. The console
+  // turns this marker into either a read event or a message to the foreground controller.
+  if (mode_.signals && control() && (key == ::Key::C)) {
+    discard();
+    interrupted_ = true;
+    return mode_.echo ? "^C\n" : "";
+  }
+
   if (const auto *sequence = sequenceFor(key)) {
     return mode_.canonical ? std::string{} : send(sequence);
   }
 
   if (mode_.canonical) {
+    // EOF is a boundary rather than a byte in canonical mode. A partial line becomes readable
+    // without a terminator; an empty marker makes exactly one read answer zero before the terminal
+    // resumes waiting for ordinary input.
+    if (control() && (key == ::Key::D)) {
+      queued_ += editing_.size();
+      lines_.push_back(std::move(editing_));
+      editing_.clear();
+      return {};
+    }
+
     // A key held with Control is one the line discipline has nothing to do with: it would be an
     // invisible byte in the middle of a line nobody could edit back out.
     return control() ? std::string{} : edit(key, characterFor(key));
@@ -277,6 +295,14 @@ std::string Input::drain() {
   bytes_.clear();
   queued_ = 0;
   return pending;
+}
+
+void Input::discard() {
+  lines_.clear();
+  lineOffset_ = 0;
+  editing_.clear();
+  bytes_.clear();
+  queued_ = 0;
 }
 
 void Input::fill(const std::string &pending) {

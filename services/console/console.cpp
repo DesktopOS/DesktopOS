@@ -801,7 +801,18 @@ public:
   }
 
   desktop::base::rpc::Handled read(ReadContext context) override {
-    if (!context.params().getCount() || input_.readable()) {
+    if (!context.params().getCount()) {
+      replyRead(context);
+      co_return;
+    }
+
+    if (interruptPending_) {
+      interruptPending_ = false;
+      replyEvent(context, ::ReadEvent::INTERRUPT);
+      co_return;
+    }
+
+    if (input_.readable()) {
       replyRead(context);
       co_return;
     }
@@ -850,7 +861,7 @@ public:
   }
 
   desktop::base::rpc::Handled readiness(ReadinessContext context) override {
-    context.results().setReadable(input_.readable());
+    context.results().setReadable(interruptPending_ || input_.readable());
     context.results().setWritable(true);
     context.reply();
     co_return;
@@ -870,17 +881,16 @@ public:
 
   // Said when the screen has changed size.
   //
-  // Every reader waiting for a key is told that what it was waiting for was taken away, which is
-  // what library/base-files turns into SIGWINCH: a program blocked on the terminal is the one place
-  // a console can reach a program that is not asking it anything. Nothing typed is lost -- the line
-  // discipline's buffer is in Input and not in the pending call -- so a caller that reads again
-  // gets what it would have got.
+  // Every reader waiting for a key receives a window-change event. A program blocked on the
+  // terminal is the one place a console can reach a program that is not asking it anything.
+  // Nothing typed is lost -- the line discipline's buffer is in Input and not in the pending call
+  // -- so a caller that reads again gets what it would have got.
   desktop::base::Async<bool> resized() {
     auto waiting = std::move(readers_);
     readers_.clear();
 
     for (auto &context : waiting) {
-      context.fail(desktop::SystemCallError::kInterrupted);
+      replyEvent(context, ::ReadEvent::WINDOW_CHANGED);
     }
 
     co_return co_await screen_.show(display_);
@@ -890,6 +900,9 @@ public:
     for (auto event : events) {
       auto echo = input_.accept(event.getKey(), event.getAction());
       escape_.write(echo.data(), echo.size());
+      if (input_.takeInterrupt()) {
+        interrupted();
+      }
     }
 
     auto shown = co_await screen_.show(display_);
@@ -925,7 +938,29 @@ private:
     if (!data.empty()) {
       memcpy(result.begin(), data.data(), data.size());
     }
+    context.results().setEvent(::ReadEvent::NONE);
     context.reply();
+  }
+
+  void replyEvent(ReadContext &context, ::ReadEvent event) {
+    context.results().initData(0);
+    context.results().setEvent(event);
+    context.reply();
+  }
+
+  // With no foreground controller yet, Ctrl-C is an answer to a terminal read. If the shell is
+  // between reads, remember one event so that it is not turned into an invisible key press.
+  void interrupted() {
+    if (readers_.empty()) {
+      interruptPending_ = true;
+      return;
+    }
+
+    auto waiting = std::move(readers_);
+    readers_.clear();
+    for (auto &context : waiting) {
+      replyEvent(context, ::ReadEvent::INTERRUPT);
+    }
   }
 
   void answerReaders() {
@@ -942,6 +977,7 @@ private:
   desktop::console::Input &input_;
   std::deque<ReadContext> readers_;
   const desktop::base::rpc::Server *owner_ = nullptr;
+  bool interruptPending_ = false;
 };
 
 class ProviderImplementation : public desktop::rpc::Provider::Service {
