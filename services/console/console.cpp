@@ -90,9 +90,15 @@ public:
   // drawn is still in the framebuffer, and the next flush covers it.
   desktop::base::Async<bool> flush(desktop::rpc::Display::Client &display);
 
-  // Puts the cursor where the writes so far have left it, and flushes that. Separate from flush()
-  // because one redraw is several writes, and the cursor belongs where the redraw ended rather than
-  // wherever each of its pieces stopped.
+  // Puts the screen on the display with the cursor where the writing left it, and does nothing at
+  // all if nothing was drawn. Moving the cursor is not drawing: it is what a program does on the
+  // way to drawing, and a redraw that begins by moving it -- vi sends the sequence for the top left
+  // in a write of its own -- would otherwise reach the display once for the move and again for the
+  // drawing that was the point of it.
+  desktop::base::Async<bool> show(desktop::rpc::Display::Client &display);
+
+  // Puts the cursor where the writes so far have left it. For a caller that moved it and then
+  // waited to be typed at, which is the one case where a move is the whole of what there is to see.
   desktop::base::Async<bool> showCursor(desktop::rpc::Display::Client &display);
 
   bool valid() const { return pixels_ != nullptr; }
@@ -105,6 +111,10 @@ private:
   }
 
   void fill(uint32_t top, uint32_t height, uint32_t color);
+
+  // Records rows as needing to go to the display. dirty() is that plus the note that what changed
+  // them was drawing rather than the cursor moving.
+  void mark(uint32_t top, uint32_t height);
 
   // Blanks the cells [from, to) of one row, which is what every erase is made of.
   void blank(uint32_t row, uint32_t from, uint32_t to);
@@ -153,6 +163,9 @@ private:
   // Whether a rectangle is on its way to the device. See flush().
   bool flushing_ = false;
 
+  // Whether anything but the cursor has changed since the screen last went to the display.
+  bool drawn_ = false;
+
   bool cursorShown_ = false;
   uint32_t cursorX_ = 0;
   uint32_t cursorY_ = 0;
@@ -191,6 +204,11 @@ void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
 }
 
 void Screen::dirty(uint32_t top, uint32_t height) {
+  mark(top, height);
+  drawn_ = true;
+}
+
+void Screen::mark(uint32_t top, uint32_t height) {
   auto bottom = top + height;
   bottom = (bottom > height_) ? height_ : bottom;
 
@@ -398,7 +416,7 @@ void Screen::invert(uint32_t column, uint32_t row) {
     }
   }
 
-  dirty(top, kCellHeight);
+  mark(top, kCellHeight);
 }
 
 void Screen::lift() {
@@ -411,10 +429,11 @@ void Screen::lift() {
 }
 
 void Screen::place() {
-  if (cursorShown_) {
+  if (cursorShown_ && (cursorX_ == x_) && (cursorY_ == y_)) {
     return;
   }
 
+  lift();
   cursorShown_ = true;
   cursorX_ = x_;
   cursorY_ = y_;
@@ -488,6 +507,16 @@ desktop::base::Async<bool> Screen::flush(desktop::rpc::Display::Client &display)
 
   flushing_ = false;
   co_return everything;
+}
+
+desktop::base::Async<bool> Screen::show(desktop::rpc::Display::Client &display) {
+  if (!drawn_) {
+    co_return true;
+  }
+
+  drawn_ = false;
+  place();
+  co_return co_await flush(display);
 }
 
 desktop::base::Async<bool> Screen::showCursor(desktop::rpc::Display::Client &display) {
@@ -614,8 +643,9 @@ public:
     // One flush for the whole write rather than one per character, which is what makes a line of
     // text a single round trip to the device. A device that refused has already been reported;
     // the bytes were still written, so the caller is told so.
-    (void)co_await screen_.flush(display_);
-    (void)co_await settle();
+    // show() places the cursor whenever there was drawing to put it after, so a write needs no
+    // second message to say where it ended up.
+    (void)co_await screen_.show(display_);
 
     context.results().setWritten(data.size());
     context.reply();
@@ -696,7 +726,7 @@ public:
       escape_.write(echo.data(), echo.size());
     }
 
-    auto shown = co_await screen_.flush(display_);
+    auto shown = co_await screen_.show(display_);
     answerReaders();
     (void)co_await settle();
     co_return shown;

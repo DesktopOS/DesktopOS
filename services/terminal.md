@@ -163,8 +163,8 @@ one place that meant to erase.
 
 **The cursor becomes visible.** Nothing draws one today, which is invisible while the cursor is
 always after the last thing printed and useless the moment it is not. It is the cell under the
-cursor drawn inverted, put on the screen when a read is waiting and lifted before anything else is
-drawn.
+cursor drawn inverted, put on the screen with the drawing it follows and lifted before anything else
+is drawn.
 
 **What goes to the display is the rows that changed.** Not the span between the first and the
 last: a screen editor redraws the line its cursor is on and the status line at the foot of the
@@ -180,11 +180,15 @@ until nothing is marked. A row is marked clean before its rectangle is sent rath
 that drawing which lands while the rectangle is in flight is carried by the next one instead of
 being taken as already shown.
 
-**A read is what asks for it.** The cursor marks where the person typing is, and a read that
-nothing can answer is exactly when the terminal is waiting for them. Putting it on at the end of
-every write instead leaves one wherever a write happened to stop: a program draws a frame in
-several writes -- vi sends the sequence for the top left in a write of its own before the rest of
-one -- and each of those places would hold a cursor until the next write arrived.
+**Moving the cursor is not drawing.** A write that only moved it does not reach the display at all.
+Moving it is what a program does on the way to drawing, and a frame arrives as several writes: vi
+begins every one of them by sending the sequence for the top left on its own. Showing that write
+would put a cursor at the top of the screen for as long as the frame it introduces takes to arrive,
+and would spend a message on the display saying so -- so the cursor goes on where the drawing left
+it, in the same message as the drawing.
+
+**Except when the move is all there is.** A caller that moved the cursor and then waited to be typed
+at has nothing else to show, and a read that nothing can answer is what asks for it.
 
 ## The keys
 
